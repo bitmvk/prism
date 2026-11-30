@@ -1,0 +1,1820 @@
+//! The engine: opens sources, validates and renders edit records on the GPU, exports,
+//! probes, and maps on-canvas handles.
+//!
+//! Rendering runs in two phases. `plan` walks the record on the CPU (frames from geometry
+//! `bounds`, uniform bytes, atlas/data resources). `exec::Exec` then runs the stack on the
+//! GPU tile by tile: consecutive Pixel tools are fused, consecutive Geometry tools are
+//! composed into one resample, and results are cached by a hash of everything below them.
+//! Output is split into tiles whenever any texture would exceed `max_tile` px.
+
+use crate::color::{OutputTarget, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
+use crate::edit::{
+    Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, RawBlock, SourceRef, StackEntry,
+};
+use crate::exec::{CoreRes, Exec, Flow, Frame, Frm, Plan, Region, Stop, source_frame};
+use crate::geom::{Pt, Rect, Size, solve_inverse};
+use crate::gpu::{
+    GpuContext, GpuError, Img, PipelineCache, Res, bind_group, read_texture, storage, uniform,
+};
+use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
+use crate::params::{BlobRef, ParamValue};
+use crate::registry::{BITMAP_MASK, Registry};
+use crate::tool::{
+    Advisory, BakeCtx, Blob, CpuImage, Ctx, HandleShape, InputKind, ToolDef, ToolId, ToolKind,
+    ToolOutput,
+};
+use crate::util::Lru;
+use crate::wgsl::assemble::Unit;
+use crate::wgsl::{
+    ATLAS_WIDTH, BlobLookup, LUT_SIZE, Resources, SerializeCtx, ShaderError, serialize_params,
+};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error(transparent)]
+    Io(#[from] IoError),
+    #[error(transparent)]
+    Gpu(#[from] GpuError),
+    #[error("shader: {0}")]
+    Shader(#[from] ShaderError),
+    #[error("edit record is invalid:\n{}", .0.iter().map(|i| format!("  {i:?}")).collect::<Vec<_>>().join("\n"))]
+    Invalid(Vec<Issue>),
+    #[error("unknown source `{0}`; open it first")]
+    UnknownSource(String),
+    #[error("unknown tool `{0}`")]
+    UnknownTool(String),
+    #[error("unknown instance {0:?}")]
+    UnknownInstance(InstanceId),
+    #[error("{0}")]
+    Other(String),
+}
+
+pub type Result<T> = std::result::Result<T, EngineError>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Issue {
+    Error { at: Option<InstanceId>, msg: String },
+    Advisory { at: InstanceId, msg: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RenderRequest {
+    /// Region of the final frame (Pt units). `None` = whole frame.
+    pub roi: Option<Rect>,
+    /// Render px per source px.
+    pub scale: f32,
+}
+
+impl RenderRequest {
+    pub fn full(scale: f32) -> Self {
+        Self { roi: None, scale }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderStats {
+    pub dispatches: u32,
+    pub cache_hits: u32,
+    /// Geometry resamples (one per run of consecutive geometry tools).
+    pub resamples: u32,
+    /// Fused pixel units executed.
+    pub pixel_units: u32,
+    /// Output tiles rendered (1 unless the image exceeds `max_tile`).
+    pub tiles: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ProbePoint {
+    Before(InstanceId),
+    After(InstanceId),
+    Final,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sample {
+    /// Working-space linear for Before/After; encoded output values for Final.
+    pub rgba: [f32; 4],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Histogram {
+    pub r: Vec<u32>,
+    pub g: Vec<u32>,
+    pub b: Vec<u32>,
+    pub luma: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenHandle {
+    pub id: String,
+    pub shape: HandleShape,
+    /// Position in the final output frame (Pt units). The app maps it to the screen.
+    pub at: Pt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFormat {
+    Png8,
+    Png16,
+    Jpeg { quality: u8 },
+}
+
+/// Final encoded pixels (identical to what the screen receives).
+#[derive(Clone, Debug)]
+pub struct Pixels {
+    pub size: Size,
+    pub data: Vec<[f32; 4]>,
+}
+
+/// GPU memory the source-region upload cache may use by default.
+pub(crate) const DEFAULT_UPLOAD_BUDGET: u64 = 128 << 20;
+/// GPU memory the rendered-result cache may use by default.
+pub(crate) const DEFAULT_CACHE_BUDGET: u64 = 256 << 20;
+
+/// Cached result: image, frame size (Pt) and tile origin.
+type CachedFrame = (Img, [f32; 2], [i32; 2]);
+/// Output-encode pipeline and its two bind group layouts.
+type Encoder = (wgpu::RenderPipeline, [wgpu::BindGroupLayout; 2]);
+type CheckFn<'a> = dyn Fn(&Instance, &mut Vec<Issue>) -> Option<Arc<ToolDef>> + 'a;
+
+pub struct Engine {
+    gpu: GpuContext,
+    registry: Registry,
+    pub(crate) pipelines: PipelineCache,
+    units: Mutex<HashMap<String, Arc<Unit>>>,
+    sources: Mutex<HashMap<String, Arc<SourceImage>>>,
+    /// Source pixels uploaded per (source id, region) for tiled renders.
+    pub(crate) uploads: Mutex<Lru<(String, u64), Img>>,
+    blob_tex: Mutex<HashMap<BlobRef, Img>>,
+    /// Rendered stack prefixes, keyed by a hash of everything below them.
+    pub(crate) cache: Mutex<Lru<u64, CachedFrame>>,
+    /// Largest tile texture (px per side). Defaults to the device's max texture size.
+    max_tile: AtomicU32,
+    /// Decode limit; 0 disables it.
+    max_megapixels: AtomicU32,
+    encoders: Mutex<HashMap<wgpu::TextureFormat, Arc<Encoder>>>,
+    zero_tex: Img,
+}
+
+struct Lookup<'a>(&'a EditRecord);
+
+impl BlobLookup for Lookup<'_> {
+    fn lut(&self, r: &BlobRef) -> Option<Vec<[f32; 3]>> {
+        let b = self.0.blobs.get(r)?;
+        let n = b.width as usize;
+        if b.channels < 3 || b.height as usize != n * n {
+            return None;
+        }
+        let at =
+            |i: usize| -> [f32; 3] { std::array::from_fn(|c| b.data[i * b.channels as usize + c]) };
+        // Resample (trilinear) to the core's fixed LUT size.
+        let m = LUT_SIZE;
+        let mut out = Vec::with_capacity(m * m * m);
+        for bz in 0..m {
+            for gy in 0..m {
+                for rx in 0..m {
+                    let p = [rx, gy, bz].map(|v| v as f32 / (m - 1) as f32 * (n - 1) as f32);
+                    let i0 = p.map(|v| (v.floor() as usize).min(n - 1));
+                    let f = [
+                        p[0] - i0[0] as f32,
+                        p[1] - i0[1] as f32,
+                        p[2] - i0[2] as f32,
+                    ];
+                    let mut acc = [0.0f32; 3];
+                    for k in 0..8 {
+                        let o = [k & 1, (k >> 1) & 1, (k >> 2) & 1];
+                        let q: [usize; 3] = std::array::from_fn(|a| (i0[a] + o[a]).min(n - 1));
+                        let w: f32 = (0..3)
+                            .map(|a| if o[a] == 1 { f[a] } else { 1.0 - f[a] })
+                            .product();
+                        let v = at(q[0] + q[1] * n + q[2] * n * n);
+                        (0..3).for_each(|c| acc[c] += v[c] * w);
+                    }
+                    out.push(acc);
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
+/// Parses a `.cube` 3D LUT into a Blob (RGB, `size` × `size²`, r fastest).
+pub fn parse_cube(text: &str) -> std::result::Result<Blob, String> {
+    let mut size = 0usize;
+    let mut data = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(s) = line.strip_prefix("LUT_3D_SIZE") {
+            size = s.trim().parse().map_err(|_| "bad LUT_3D_SIZE")?;
+        } else if line
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit() || c == '-' || c == '.')
+        {
+            let v: Vec<f32> = line
+                .split_whitespace()
+                .filter_map(|t| t.parse().ok())
+                .collect();
+            if v.len() == 3 {
+                data.extend(v);
+            }
+        }
+    }
+    if size < 2 || data.len() != size * size * size * 3 {
+        return Err(format!(
+            "cube: expected {size}³ entries, got {}",
+            data.len() / 3
+        ));
+    }
+    Ok(Blob {
+        width: size as u32,
+        height: (size * size) as u32,
+        channels: 3,
+        data,
+    })
+}
+
+impl Engine {
+    pub fn new(gpu: GpuContext, registry: Registry) -> Self {
+        let max_tile = gpu.device.limits().max_texture_dimension_2d;
+        let zero_tex = Img::upload(
+            &gpu,
+            Size::new(1, 1),
+            wgpu::TextureFormat::Rgba32Float,
+            &[[0.0; 4]],
+            "zero",
+        );
+        Self {
+            gpu,
+            registry,
+            pipelines: PipelineCache::default(),
+            units: Mutex::default(),
+            sources: Mutex::default(),
+            uploads: Mutex::new(Lru::new(DEFAULT_UPLOAD_BUDGET)),
+            blob_tex: Mutex::default(),
+            cache: Mutex::new(Lru::new(DEFAULT_CACHE_BUDGET)),
+            encoders: Mutex::default(),
+            max_tile: AtomicU32::new(max_tile),
+            max_megapixels: AtomicU32::new(SourceImage::DEFAULT_MAX_MEGAPIXELS),
+            zero_tex,
+        }
+    }
+
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    pub fn gpu(&self) -> &GpuContext {
+        &self.gpu
+    }
+
+    // ── sources & records ───────────────────────────────────────────
+
+    /// Decodes `src`, loads its edit record from `store` (or starts a new one) and
+    /// upgrades old tool versions.
+    pub fn open(
+        &self,
+        src: &dyn SourceIo,
+        store: &dyn EditStore,
+    ) -> Result<(Arc<SourceImage>, EditRecord)> {
+        let img = SourceImage::decode_with_limit(src, self.max_megapixels())?;
+        let mut rec = match store.load(&img.id)? {
+            Some(r) => r,
+            None => {
+                let mut r = EditRecord::new(SourceRef {
+                    id: img.id.clone(),
+                    content_hash: img.content_hash,
+                });
+                self.init_raw(&img, &mut r)?;
+                r
+            }
+        };
+        self.upgrade(&mut rec);
+        let img = Arc::new(img);
+        self.insert_source(img.clone());
+        Ok((img, rec))
+    }
+
+    /// Registers an already decoded source (custom decoders, tests) and returns a fresh record.
+    pub fn add_source(&self, img: SourceImage) -> Result<EditRecord> {
+        let limit = self.max_megapixels();
+        crate::io::check_megapixels(img.size.w, img.size.h, limit)?;
+        let mut rec = EditRecord::new(SourceRef {
+            id: img.id.clone(),
+            content_hash: img.content_hash,
+        });
+        self.init_raw(&img, &mut rec)?;
+        self.insert_source(Arc::new(img));
+        Ok(rec)
+    }
+
+    fn insert_source(&self, img: Arc<SourceImage>) {
+        let id = img.id.0.clone();
+        let replaced = self
+            .sources
+            .lock()
+            .unwrap()
+            .insert(id.clone(), img)
+            .is_some();
+        if replaced {
+            // Old pixels and stack prefixes are unreachable now: free them promptly.
+            self.uploads
+                .lock()
+                .unwrap()
+                .retain(|(source, _)| source != &id);
+            self.cache.lock().unwrap().clear();
+            self.blob_tex.lock().unwrap().clear();
+        }
+    }
+
+    /// Releases a source and every GPU/CPU cache entry derived from it.
+    pub fn remove_source(&self, id: &str) {
+        if self.sources.lock().unwrap().remove(id).is_none() {
+            return;
+        }
+        self.uploads
+            .lock()
+            .unwrap()
+            .retain(|(source, _)| source != id);
+        // Result keys hash the content but not the id; dropping the whole cache is the only
+        // way to guarantee this source's textures are gone.
+        self.cache.lock().unwrap().clear();
+        self.blob_tex.lock().unwrap().clear();
+    }
+
+    /// Releases every opened source and all cached uploads/results.
+    pub fn clear_sources(&self) {
+        self.sources.lock().unwrap().clear();
+        self.uploads.lock().unwrap().clear();
+        self.cache.lock().unwrap().clear();
+        self.blob_tex.lock().unwrap().clear();
+    }
+
+    pub fn source_count(&self) -> usize {
+        self.sources.lock().unwrap().len()
+    }
+
+    /// Mosaic sources get a raw block with the best demosaic tool for their CFA.
+    fn init_raw(&self, img: &SourceImage, rec: &mut EditRecord) -> Result<()> {
+        if let SourcePixels::Mosaic(m) = &img.pixels {
+            let def = self
+                .demosaic_tools(&m.cfa)
+                .into_iter()
+                .next()
+                .cloned()
+                .ok_or_else(|| {
+                    EngineError::Other(format!(
+                        "no demosaic tool supports the {}×{} CFA",
+                        m.cfa.width, m.cfa.height
+                    ))
+                })?;
+            let demosaic = rec.instance(&def);
+            rec.raw = Some(RawBlock {
+                demosaic,
+                tools: vec![],
+            });
+        }
+        Ok(())
+    }
+
+    /// The CFA of the record's source, if it is a raw mosaic.
+    pub fn source_cfa(&self, rec: &EditRecord) -> Option<Cfa> {
+        match &self.source(rec).ok()?.pixels {
+            SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
+            _ => None,
+        }
+    }
+
+    /// Demosaic tools that handle `cfa`; tools listing its exact pattern size come first.
+    pub fn demosaic_tools(&self, cfa: &Cfa) -> Vec<&ToolDef> {
+        let mut tools: Vec<&ToolDef> = self
+            .registry
+            .tools()
+            .filter(|d| matches!(&d.kind, ToolKind::Demosaic(dm) if dm.supports(cfa)))
+            .collect();
+        tools.sort_by_key(|d| match &d.kind {
+            ToolKind::Demosaic(dm) if !dm.patterns.is_empty() => 0,
+            _ => 1,
+        });
+        tools
+    }
+
+    /// Switches the record's demosaic algorithm (fresh params). Leaves the record
+    /// unchanged if the tool is not a demosaic tool for this source's CFA.
+    pub fn set_demosaic(&self, rec: &mut EditRecord, tool: &ToolId) -> Result<()> {
+        let def = self
+            .registry
+            .tool(tool)
+            .cloned()
+            .ok_or_else(|| EngineError::Other(format!("unknown tool `{tool}`")))?;
+        let SourcePixels::Mosaic(m) = &self.source(rec)?.pixels else {
+            return Err(EngineError::Other("source is not a raw mosaic".into()));
+        };
+        match &def.kind {
+            ToolKind::Demosaic(d) if d.supports(&m.cfa) => {}
+            ToolKind::Demosaic(_) => {
+                return Err(EngineError::Other(format!(
+                    "`{tool}` does not support the {}×{} CFA",
+                    m.cfa.width, m.cfa.height
+                )));
+            }
+            _ => {
+                return Err(EngineError::Other(format!(
+                    "`{tool}` is not a demosaic tool"
+                )));
+            }
+        }
+        let inst = rec.instance(&def);
+        let raw = rec
+            .raw
+            .as_mut()
+            .ok_or_else(|| EngineError::Other("record has no raw block".into()))?;
+        raw.demosaic = inst;
+        Ok(())
+    }
+
+    /// Runs `migrate` for instances saved with an older tool version.
+    pub fn upgrade(&self, rec: &mut EditRecord) {
+        for inst in rec.instances_mut() {
+            if let Some(def) = self.registry.tool(&inst.tool)
+                && inst.tool_version < def.version
+            {
+                if let Some(m) = &def.callbacks.migrate {
+                    inst.params = m(inst.tool_version, std::mem::take(&mut inst.params));
+                }
+                inst.tool_version = def.version;
+            }
+        }
+    }
+
+    /// Where a new `tool` should be inserted in the top-level stack, from its `Placement`.
+    pub fn insert_index(&self, rec: &EditRecord, tool: &crate::tool::ToolId) -> usize {
+        let Some(def) = self.registry.tool(tool) else {
+            return rec.stack.len();
+        };
+        let rank = |e: &StackEntry| match e {
+            StackEntry::Tool(i) => self.registry.tool(&i.tool).map(|d| d.placement),
+            StackEntry::Masked(_) => Some(crate::tool::Placement::Middle),
+        };
+        rec.stack
+            .iter()
+            .rposition(|e| rank(e).is_some_and(|p| p <= def.placement))
+            .map(|i| i + 1)
+            .unwrap_or(0)
+    }
+
+    // ── validation ──────────────────────────────────────────────────
+
+    pub fn validate(&self, rec: &EditRecord) -> Vec<Issue> {
+        let src = self.source(rec).ok();
+        self.validate_with(rec, src.as_deref())
+    }
+
+    /// Validation against one already-resolved source (render paths resolve it once).
+    fn validate_with(&self, rec: &EditRecord, src: Option<&SourceImage>) -> Vec<Issue> {
+        let mut issues = Vec::new();
+        let err = |at: Option<InstanceId>, msg: String| Issue::Error { at, msg };
+        let check = |inst: &Instance, issues: &mut Vec<Issue>| -> Option<Arc<ToolDef>> {
+            let Some(def) = self.registry.tool_arc(&inst.tool) else {
+                issues.push(err(Some(inst.id), format!("unknown tool `{}`", inst.tool)));
+                return None;
+            };
+            if inst.tool_version > def.version {
+                issues.push(err(
+                    Some(inst.id),
+                    format!("saved with newer `{}` v{}", inst.tool, inst.tool_version),
+                ));
+            }
+            for (k, v) in &inst.params.0 {
+                match def.params.iter().find(|p| &p.key == k) {
+                    None => issues.push(err(Some(inst.id), format!("unknown param `{k}`"))),
+                    Some(p) if !p.kind.accepts(v) => issues.push(err(
+                        Some(inst.id),
+                        format!("param `{k}` has the wrong type"),
+                    )),
+                    _ => {}
+                }
+            }
+            Some(def)
+        };
+        if let Some(raw) = &rec.raw {
+            if let Some(d) = check(&raw.demosaic, &mut issues) {
+                let cfa = src.and_then(|s| match &s.pixels {
+                    SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
+                    _ => None,
+                });
+                match (&d.kind, cfa) {
+                    (ToolKind::Demosaic(dm), Some(cfa)) if !dm.supports(&cfa) => issues.push(err(
+                        Some(raw.demosaic.id),
+                        format!(
+                            "`{}` does not support the {}×{} CFA of this source",
+                            d.id, cfa.width, cfa.height
+                        ),
+                    )),
+                    (ToolKind::Demosaic(_), _) => {}
+                    _ => issues.push(err(
+                        Some(raw.demosaic.id),
+                        format!("`{}` is not a demosaic tool", d.id),
+                    )),
+                }
+            }
+            for t in &raw.tools {
+                if let Some(d) = check(t, &mut issues)
+                    && (d.input != InputKind::Mosaic || matches!(d.kind, ToolKind::Demosaic(_)))
+                {
+                    issues.push(err(
+                        Some(t.id),
+                        format!(
+                            "`{}` is not a Mosaic tool; it can't be in the raw block",
+                            d.id
+                        ),
+                    ));
+                }
+            }
+        }
+        fn walk(entries: &[StackEntry], in_mask: bool, issues: &mut Vec<Issue>, check: &CheckFn) {
+            let err = |at, msg| Issue::Error { at: Some(at), msg };
+            let ids: Vec<Option<crate::tool::ToolId>> = entries
+                .iter()
+                .map(|e| match e {
+                    StackEntry::Tool(i) if i.enabled => Some(i.tool.clone()),
+                    _ => None,
+                })
+                .collect();
+            for (idx, e) in entries.iter().enumerate() {
+                match e {
+                    StackEntry::Tool(inst) => {
+                        let Some(d) = check(inst, issues) else {
+                            continue;
+                        };
+                        if d.input == InputKind::Mosaic {
+                            issues.push(err(
+                                inst.id,
+                                format!("`{}` needs mosaic input; put it in the raw block", d.id),
+                            ));
+                        }
+                        if d.output == ToolOutput::Mask
+                            || matches!(d.kind, ToolKind::MaskModifier(_))
+                        {
+                            issues.push(err(
+                                inst.id,
+                                format!("`{}` is a mask tool; use it inside a mask", d.id),
+                            ));
+                        }
+                        if in_mask && d.changes_frame() {
+                            issues.push(err(
+                                inst.id,
+                                format!("`{}` changes the frame; not allowed inside a mask", d.id),
+                            ));
+                        }
+                        if inst.enabled {
+                            for a in &d.advisories {
+                                let (other, before) = match a {
+                                    Advisory::Before(t) => (t, true),
+                                    Advisory::After(t) => (t, false),
+                                };
+                                let pos = ids.iter().position(|i| i.as_ref() == Some(other));
+                                let bad = match pos {
+                                    Some(p) if before => p < idx,
+                                    Some(p) => p > idx,
+                                    None => false,
+                                };
+                                if bad {
+                                    let rel = if before { "before" } else { "after" };
+                                    issues.push(Issue::Advisory {
+                                        at: inst.id,
+                                        msg: format!("`{}` usually goes {rel} `{other}`", d.id),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    StackEntry::Masked(ms) => {
+                        for l in &ms.mask.layers {
+                            if let Some(d) = check(&l.source, issues)
+                                && (d.output != ToolOutput::Mask
+                                    || matches!(d.kind, ToolKind::MaskModifier(_)))
+                            {
+                                issues.push(err(
+                                    l.source.id,
+                                    format!("`{}` is not a mask source", d.id),
+                                ));
+                            }
+                        }
+                        for m in &ms.mask.modifiers {
+                            if let Some(d) = check(m, issues)
+                                && !matches!(d.kind, ToolKind::MaskModifier(_))
+                            {
+                                issues
+                                    .push(err(m.id, format!("`{}` is not a mask modifier", d.id)));
+                            }
+                        }
+                        walk(&ms.entries, true, issues, check);
+                    }
+                }
+            }
+        }
+        walk(&rec.stack, false, &mut issues, &check);
+        let mosaic = src
+            .map(|s| matches!(s.pixels, SourcePixels::Mosaic(_)))
+            .unwrap_or(false);
+        if rec.raw.is_some() != mosaic && src.is_some() {
+            issues.push(err(
+                None,
+                "raw block present iff the source is a raw mosaic".into(),
+            ));
+        }
+        issues
+    }
+
+    fn source(&self, rec: &EditRecord) -> Result<Arc<SourceImage>> {
+        self.sources
+            .lock()
+            .unwrap()
+            .get(&rec.source.id.0)
+            .cloned()
+            .ok_or_else(|| EngineError::UnknownSource(rec.source.id.0.clone()))
+    }
+
+    fn check_valid_src(&self, rec: &EditRecord, src: Option<&SourceImage>) -> Result<()> {
+        let errors: Vec<Issue> = self
+            .validate_with(rec, src)
+            .into_iter()
+            .filter(|i| matches!(i, Issue::Error { .. }))
+            .collect();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(EngineError::Invalid(errors))
+        }
+    }
+
+    pub(crate) fn def(&self, inst: &Instance) -> Result<Arc<ToolDef>> {
+        self.registry
+            .tool_arc(&inst.tool)
+            .ok_or_else(|| EngineError::UnknownTool(inst.tool.0.clone()))
+    }
+
+    fn ctx_for_src(&self, src: &SourceImage, scale: f32, frame: Frame) -> Ctx {
+        Ctx {
+            scale,
+            source_size: src.size,
+            frame: frame.rect(),
+        }
+    }
+
+    // ── planning ────────────────────────────────────────────────────
+
+    /// Builds the CPU-side plan for `rec` against one already-resolved source, so a render
+    /// never mixes two versions of a photo that was replaced mid-call.
+    fn plan_for(&self, rec: &EditRecord, src: &SourceImage, scale: f32) -> Result<Plan> {
+        self.check_valid_src(rec, Some(src))?;
+        let mut plan = Plan {
+            uniforms: HashMap::new(),
+            frames: HashMap::new(),
+            frames_out: HashMap::new(),
+            final_frame: source_frame(src.size),
+            res: Resources::default(),
+        };
+        let lookup = Lookup(rec);
+        let start = source_frame(src.size);
+        let mut ser = |plan: &mut Plan, inst: &Instance, frame: Frame, scale: f32| -> Result<()> {
+            let def = self.def(inst)?;
+            let mut cx = SerializeCtx {
+                scale,
+                res: &mut plan.res,
+                blobs: &lookup,
+            };
+            let bytes = serialize_params(
+                &def.params,
+                &inst.params,
+                inst.opacity,
+                inst.blend.code(),
+                frame.pt,
+                &mut cx,
+            );
+            plan.uniforms.insert(inst.id, bytes);
+            plan.frames.insert(inst.id, frame);
+            Ok(())
+        };
+        if let Some(raw) = &rec.raw {
+            for t in raw.tools.iter().chain([&raw.demosaic]) {
+                ser(&mut plan, t, start, 1.0)?;
+            }
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn walk(
+            eng: &Engine,
+            src: &SourceImage,
+            entries: &[StackEntry],
+            mut frame: Frame,
+            scale: f32,
+            plan: &mut Plan,
+            ser: &mut dyn FnMut(&mut Plan, &Instance, Frame, f32) -> Result<()>,
+        ) -> Result<Frame> {
+            for e in entries {
+                match e {
+                    StackEntry::Tool(inst) => {
+                        ser(plan, inst, frame, scale)?;
+                        let def = eng.def(inst)?;
+                        if inst.enabled && def.changes_frame() {
+                            let bounds = def.callbacks.bounds.as_ref().ok_or_else(|| {
+                                EngineError::Other(format!(
+                                    "`{}` changes the frame but has no bounds callback",
+                                    def.id
+                                ))
+                            })?;
+                            let ctx = eng.ctx_for_src(src, scale, frame);
+                            let r = bounds(&inst.params, &ctx, frame.rect());
+                            frame = Frame {
+                                pt: [r.width().max(1e-4), r.height().max(1e-4)],
+                            };
+                        }
+                        plan.frames_out.insert(inst.id, frame);
+                    }
+                    StackEntry::Masked(ms) => {
+                        plan.frames.insert(ms.id, frame);
+                        for l in &ms.mask.layers {
+                            ser(plan, &l.source, frame, scale)?;
+                        }
+                        for m in &ms.mask.modifiers {
+                            ser(plan, m, frame, scale)?;
+                        }
+                        walk(eng, src, &ms.entries, frame, scale, plan, ser)?;
+                    }
+                }
+            }
+            Ok(frame)
+        }
+        plan.final_frame = walk(self, src, &rec.stack, start, scale, &mut plan, &mut ser)?;
+        Ok(plan)
+    }
+
+    fn upload_core(&self, res: &Resources) -> CoreRes {
+        let rows = res.atlas_rows.len().max(1);
+        let mut atlas = vec![[0.0f32; 4]; ATLAS_WIDTH * rows];
+        for (r, row) in res.atlas_rows.iter().enumerate() {
+            atlas[r * ATLAS_WIDTH..(r + 1) * ATLAS_WIDTH].copy_from_slice(row);
+        }
+        let atlas = Img::upload(
+            &self.gpu,
+            Size::new(ATLAS_WIDTH as u32, rows as u32),
+            wgpu::TextureFormat::Rgba32Float,
+            &atlas,
+            "atlas",
+        );
+        let n = res.luts.len().max(1);
+        let depth = (LUT_SIZE * n) as u32;
+        let lut_tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("luts"),
+            size: wgpu::Extent3d {
+                width: LUT_SIZE as u32,
+                height: LUT_SIZE as u32,
+                depth_or_array_layers: depth,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        if !res.luts.is_empty() {
+            let flat: Vec<f32> = res
+                .luts
+                .iter()
+                .flatten()
+                .flat_map(|c| [c[0], c[1], c[2], 1.0])
+                .collect();
+            self.gpu.queue.write_texture(
+                lut_tex.as_image_copy(),
+                bytemuck::cast_slice(&flat),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(LUT_SIZE as u32 * 16),
+                    rows_per_image: Some(LUT_SIZE as u32),
+                },
+                wgpu::Extent3d {
+                    width: LUT_SIZE as u32,
+                    height: LUT_SIZE as u32,
+                    depth_or_array_layers: depth,
+                },
+            );
+        }
+        let mut data = res.data.clone();
+        if data.is_empty() {
+            data.push(0.0);
+        }
+        CoreRes {
+            atlas,
+            lut: lut_tex.create_view(&Default::default()),
+            data: storage(&self.gpu, bytemuck::cast_slice(&data), false),
+        }
+    }
+
+    pub(crate) fn unit(
+        &self,
+        key: String,
+        build: impl FnOnce() -> std::result::Result<Unit, ShaderError>,
+    ) -> Result<Arc<Unit>> {
+        if let Some(u) = self.units.lock().unwrap().get(&key) {
+            return Ok(u.clone());
+        }
+        let u = Arc::new(build()?);
+        self.units.lock().unwrap().insert(key, u.clone());
+        Ok(u)
+    }
+
+    pub(crate) fn blob_view(&self, rec: &EditRecord, r: Option<&BlobRef>) -> Img {
+        let Some(r) = r else {
+            return self.zero_tex.clone();
+        };
+        if let Some(t) = self.blob_tex.lock().unwrap().get(r) {
+            return t.clone();
+        }
+        let Some(b) = rec.blobs.get(r) else {
+            return self.zero_tex.clone();
+        };
+        let ch = b.channels.max(1) as usize;
+        let px: Vec<[f32; 4]> = b
+            .data
+            .chunks(ch)
+            .map(|c| {
+                std::array::from_fn(|i| {
+                    if i < ch {
+                        c[i]
+                    } else if i == 3 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                })
+            })
+            .collect();
+        let img = Img::upload(
+            &self.gpu,
+            Size::new(b.width, b.height),
+            wgpu::TextureFormat::Rgba32Float,
+            &px,
+            "blob",
+        );
+        self.blob_tex.lock().unwrap().insert(r.clone(), img.clone());
+        img
+    }
+
+    fn executor<'a>(
+        &'a self,
+        rec: &'a EditRecord,
+        scale: f32,
+        stop: Option<Stop>,
+    ) -> Result<Exec<'a>> {
+        let src = self.source(rec)?;
+        self.executor_with(rec, src, scale, stop, true)
+    }
+
+    fn executor_with<'a>(
+        &'a self,
+        rec: &'a EditRecord,
+        src: Arc<SourceImage>,
+        scale: f32,
+        stop: Option<Stop>,
+        caching: bool,
+    ) -> Result<Exec<'a>> {
+        let plan = self.plan_for(rec, &src, scale)?;
+        let core = self.upload_core(&plan.res);
+        let mut ex = Exec::new(self, rec, src, scale, plan, core, stop);
+        ex.caching = caching;
+        Ok(ex)
+    }
+
+    /// Runs the whole stack on whole frames (probes, bake, freeze). Returns the image at
+    /// the stop point (or the end) and whether a stop was reached.
+    fn run_full<'a>(
+        &'a self,
+        rec: &'a EditRecord,
+        scale: f32,
+        stop: Option<Stop>,
+    ) -> Result<(Frm, Exec<'a>, bool)> {
+        self.gpu.with_error_scopes(|| {
+            let mut ex = self.executor(rec, scale, stop)?;
+            let (frm, stopped) = match ex.run(Region::new(0, 0, 0, 0), true)? {
+                Flow::Done(f) => (f, false),
+                Flow::Stopped(f) => (f, true),
+            };
+            self.gpu.wait()?;
+            Ok((frm, ex, stopped))
+        })
+    }
+
+    /// Reads a whole-frame image back, without the alignment padding.
+    fn read_frame(&self, frm: &Frm, long_edge: f32, scale: f32) -> Result<(Size, Vec<[f32; 4]>)> {
+        self.gpu.with_error_scopes(|| {
+            let px = frm.frame.px(long_edge, scale);
+            let full = frm.img.read(&self.gpu)?;
+            let w = frm.img.size.w as usize;
+            let data = (0..px.h as usize)
+                .flat_map(|y| full[y * w..y * w + px.w as usize].iter().copied())
+                .collect();
+            Ok((px, data))
+        })
+    }
+
+    // ── public rendering API ────────────────────────────────────────
+
+    /// Largest texture side used for a tile. Smaller values bound GPU memory per tile
+    /// (large exports on phones); renders are identical at any tile size.
+    pub fn set_max_tile(&self, px: u32) {
+        self.max_tile
+            .store(px.max(2 * crate::exec::ALIGN as u32), Ordering::Relaxed);
+    }
+
+    pub fn max_tile(&self) -> u32 {
+        self.max_tile.load(Ordering::Relaxed)
+    }
+
+    /// Largest image (megapixels) `open`/`add_source` accept; `0` disables the limit.
+    pub fn set_max_megapixels(&self, mp: u32) {
+        self.max_megapixels.store(mp, Ordering::Relaxed);
+    }
+
+    pub fn max_megapixels(&self) -> u32 {
+        self.max_megapixels.load(Ordering::Relaxed)
+    }
+
+    /// GPU byte budget for cached rendered stack prefixes (evicts least-recently-used).
+    pub fn set_cache_budget(&self, bytes: u64) {
+        self.cache.lock().unwrap().set_budget(bytes);
+    }
+
+    pub fn cache_budget(&self) -> u64 {
+        self.cache.lock().unwrap().budget()
+    }
+
+    /// GPU byte budget for uploaded source regions.
+    pub fn set_upload_budget(&self, bytes: u64) {
+        self.uploads.lock().unwrap().set_budget(bytes);
+    }
+
+    pub fn upload_budget(&self) -> u64 {
+        self.uploads.lock().unwrap().budget()
+    }
+
+    pub fn cache_bytes(&self) -> u64 {
+        self.cache.lock().unwrap().bytes()
+    }
+
+    pub fn upload_bytes(&self) -> u64 {
+        self.uploads.lock().unwrap().bytes()
+    }
+
+    /// Drops cached render results (keeps opened sources and uploaded pixels).
+    pub fn clear_caches(&self) {
+        self.cache.lock().unwrap().clear();
+    }
+
+    /// Drops uploaded source pixels (keeps cached render results).
+    pub fn clear_uploads(&self) {
+        self.uploads.lock().unwrap().clear();
+    }
+
+    /// True after the GPU device was lost; the engine must be recreated.
+    pub fn is_gpu_lost(&self) -> bool {
+        self.gpu.is_lost()
+    }
+
+    /// The exact output pixel region of `req` in the final frame.
+    fn out_region(&self, plan: &Plan, long: f32, req: RenderRequest) -> Region {
+        match req.roi {
+            None => {
+                let px = plan.final_frame.px(long, req.scale);
+                Region::new(0, 0, px.w as i32, px.h as i32)
+            }
+            Some(r) => {
+                let px = Frame {
+                    pt: [r.width(), r.height()],
+                }
+                .px(long, req.scale);
+                let o = [r.min.x, r.min.y].map(|v| (v * long * req.scale).round() as i32);
+                Region::new(o[0], o[1], px.w as i32, px.h as i32)
+            }
+        }
+    }
+
+    /// Splits `out` into tiles small enough that no texture exceeds `max_tile`.
+    fn tiles(&self, ex: &Exec, out: Region) -> Result<Vec<Region>> {
+        let limit = self.max_tile() as i32;
+        let a = crate::exec::ALIGN;
+        let x0 = out.x.div_euclid(a) * a;
+        let y0 = out.y.div_euclid(a) * a;
+        let (x1, y1) = (out.x + out.w, out.y + out.h);
+        let mut t = ((x1 - x0).max(y1 - y0) + a - 1) / a * a;
+        loop {
+            let mut tiles = Vec::new();
+            let mut y = y0;
+            while y < y1 {
+                let mut x = x0;
+                while x < x1 {
+                    tiles.push(Region::new(x, y, t.min(x1 - x), t.min(y1 - y)));
+                    x += t;
+                }
+                y += t;
+            }
+            let mut need = 0;
+            for r in &tiles {
+                need = need.max(ex.requirements(*r, false)?.max_dim);
+            }
+            if need <= limit {
+                return Ok(tiles);
+            }
+            if t <= 2 * a {
+                return Err(EngineError::Other(format!(
+                    "cannot tile within {limit} px: even {t} px tiles need {need} px textures (tool halos)"
+                )));
+            }
+            t = ((t / 2 + a - 1) / a * a).max(2 * a);
+        }
+    }
+
+    /// Size in px of a render of `req` (the whole frame or the roi).
+    pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
+        let src = self.source(rec)?;
+        let plan = self.plan_for(rec, &src, req.scale)?;
+        let long = src.size.long_edge() as f32;
+        Ok(self.out_region(&plan, long, req).size())
+    }
+
+    /// Renders tile by tile; `sink` encodes each finished tile `frm` for output rect
+    /// `rect` (absolute px in the final frame) of the whole output region `out`.
+    fn render_tiles(
+        &self,
+        rec: &EditRecord,
+        req: RenderRequest,
+        caching: bool,
+        sink: impl FnMut(&Frm, Region, Region, &CoreRes) -> Result<()>,
+    ) -> Result<RenderStats> {
+        let src = self.source(rec)?;
+        self.render_tiles_with(rec, src, req, caching, sink)
+    }
+
+    fn render_tiles_with(
+        &self,
+        rec: &EditRecord,
+        src: Arc<SourceImage>,
+        req: RenderRequest,
+        caching: bool,
+        sink: impl FnMut(&Frm, Region, Region, &CoreRes) -> Result<()>,
+    ) -> Result<RenderStats> {
+        self.gpu.with_error_scopes(|| {
+            let mut ex = self.executor_with(rec, src, req.scale, None, caching)?;
+            let out = self.out_region(&ex.plan, ex.long_edge, req);
+            self.render_tiles_from(&mut ex, out, sink)
+        })
+    }
+
+    fn render_tiles_from(
+        &self,
+        ex: &mut Exec,
+        out: Region,
+        mut sink: impl FnMut(&Frm, Region, Region, &CoreRes) -> Result<()>,
+    ) -> Result<RenderStats> {
+        for tile in self.tiles(ex, out)? {
+            let rect = tile.intersect(out);
+            if rect.is_empty() {
+                continue;
+            }
+            let Flow::Done(frm) = ex.run(tile, false)? else {
+                return Err(EngineError::Other(
+                    "render stopped without a stop point".into(),
+                ));
+            };
+            ex.stats.tiles += 1;
+            sink(&frm, rect, out, &ex.core)?;
+        }
+        self.gpu.wait()?;
+        Ok(ex.stats)
+    }
+
+    fn tile_texture(&self, size: Size) -> wgpu::Texture {
+        self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("tile"),
+            size: wgpu::Extent3d {
+                width: size.w.max(1),
+                height: size.h.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    }
+
+    /// Renders and encodes into `into` (any color-renderable format with RENDER_ATTACHMENT,
+    /// sized like `render_size`).
+    pub fn render(
+        &self,
+        rec: &EditRecord,
+        req: RenderRequest,
+        into: &wgpu::Texture,
+    ) -> Result<RenderStats> {
+        let view = into.create_view(&Default::default());
+        self.render_tiles(rec, req, true, |frm, rect, out, core| {
+            let scissor = Region::new(rect.x - out.x, rect.y - out.y, rect.w, rect.h);
+            let texel = [out.x - frm.origin[0], out.y - frm.origin[1]];
+            self.encode(
+                &frm.img,
+                &rec.working,
+                &rec.output,
+                texel,
+                out.origin(),
+                core,
+                &view,
+                into.format(),
+                Some(scissor),
+            );
+            Ok(())
+        })
+    }
+
+    /// Renders to CPU memory, tile by tile. Values are exactly what `render` puts on screen.
+    pub fn render_pixels(
+        &self,
+        rec: &EditRecord,
+        req: RenderRequest,
+    ) -> Result<(Pixels, RenderStats)> {
+        self.render_pixels_with(rec, req, true)
+    }
+
+    fn render_pixels_with(
+        &self,
+        rec: &EditRecord,
+        req: RenderRequest,
+        caching: bool,
+    ) -> Result<(Pixels, RenderStats)> {
+        let src = self.source(rec)?;
+        self.gpu.with_error_scopes(|| {
+            let mut ex = self.executor_with(rec, src, req.scale, None, caching)?;
+            let out = self.out_region(&ex.plan, ex.long_edge, req);
+            let size = out.size();
+            let mut data = vec![[0.0f32; 4]; (size.w * size.h) as usize];
+            let stats = self.render_tiles_from(&mut ex, out, |frm, rect, out, core| {
+                let tex = self.tile_texture(rect.size());
+                let view = tex.create_view(&Default::default());
+                let texel = [rect.x - frm.origin[0], rect.y - frm.origin[1]];
+                self.encode(
+                    &frm.img,
+                    &rec.working,
+                    &rec.output,
+                    texel,
+                    rect.origin(),
+                    core,
+                    &view,
+                    tex.format(),
+                    None,
+                );
+                let px = read_texture(&self.gpu, &tex)?;
+                let (w, ox, oy) = (
+                    rect.w as usize,
+                    (rect.x - out.x) as usize,
+                    (rect.y - out.y) as usize,
+                );
+                for y in 0..rect.h as usize {
+                    let dst = (oy + y) * size.w as usize + ox;
+                    data[dst..dst + w].copy_from_slice(&px[y * w..(y + 1) * w]);
+                }
+                Ok(())
+            })?;
+            Ok((Pixels { size, data }, stats))
+        })
+    }
+
+    /// Renders tiny per-tile 8-bit buffers straight into one contiguous `N`-byte-per-pixel
+    /// image. Exports use this to avoid ever materializing a full-resolution f32 image.
+    fn render_cpu_bytes<const N: usize>(
+        &self,
+        rec: &EditRecord,
+        req: RenderRequest,
+        caching: bool,
+        convert: impl Fn([f32; 4]) -> [u8; N],
+    ) -> Result<(Size, Vec<u8>, RenderStats)> {
+        let src = self.source(rec)?;
+        self.gpu.with_error_scopes(|| {
+            let mut ex = self.executor_with(rec, src, req.scale, None, caching)?;
+            let out = self.out_region(&ex.plan, ex.long_edge, req);
+            let size = out.size();
+            let stride = size.w as usize;
+            let mut data = vec![0u8; stride * size.h as usize * N];
+            let stats = self.render_tiles_from(&mut ex, out, |frm, rect, out, core| {
+                let tex = self.tile_texture(rect.size());
+                let view = tex.create_view(&Default::default());
+                let texel = [rect.x - frm.origin[0], rect.y - frm.origin[1]];
+                self.encode(
+                    &frm.img,
+                    &rec.working,
+                    &rec.output,
+                    texel,
+                    rect.origin(),
+                    core,
+                    &view,
+                    tex.format(),
+                    None,
+                );
+                let px = read_texture(&self.gpu, &tex)?;
+                let (w, ox, oy) = (
+                    rect.w as usize,
+                    (rect.x - out.x) as usize,
+                    (rect.y - out.y) as usize,
+                );
+                for y in 0..rect.h as usize {
+                    let dst = ((oy + y) * stride + ox) * N;
+                    for (i, p) in px[y * w..(y + 1) * w].iter().enumerate() {
+                        let at = dst + i * N;
+                        data[at..at + N].copy_from_slice(&convert(*p));
+                    }
+                }
+                Ok(())
+            })?;
+            Ok((size, data, stats))
+        })
+    }
+
+    /// One-off RGB8 render (no result caching). Used by low-memory export paths.
+    pub fn render_rgb8(
+        &self,
+        rec: &EditRecord,
+        req: RenderRequest,
+    ) -> Result<(Size, Vec<u8>, RenderStats)> {
+        let (size, data, stats) = self
+            .render_cpu_bytes::<3>(rec, req, false, |p| [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])])?;
+        Ok((size, data, stats))
+    }
+
+    /// Full-resolution export to a file, with the output target's ICC profile embedded.
+    pub fn export(&self, rec: &EditRecord, path: &Path, fmt: ExportFormat) -> Result<()> {
+        let file = std::fs::File::create(path).map_err(IoError::from)?;
+        let mut out = std::io::BufWriter::new(file);
+        self.export_to(rec, &mut out, fmt)?;
+        use std::io::Write;
+        out.flush().map_err(IoError::from)?;
+        Ok(())
+    }
+
+    /// Full-resolution export to any writer (Android content URIs, memory). Tiles are
+    /// converted to their output bytes as they finish, so no full-res f32 image exists.
+    pub fn export_to(
+        &self,
+        rec: &EditRecord,
+        out: &mut dyn std::io::Write,
+        fmt: ExportFormat,
+    ) -> Result<()> {
+        let result = self.export_to_impl(rec, out, fmt);
+        // A full-res render's source uploads are not useful to the interactive preview.
+        self.clear_uploads();
+        result
+    }
+
+    fn export_to_impl(
+        &self,
+        rec: &EditRecord,
+        out: &mut dyn std::io::Write,
+        fmt: ExportFormat,
+    ) -> Result<()> {
+        use image::ImageEncoder;
+        let icc = (!matches!(rec.output.space.transfer, TransferFn::Pq | TransferFn::Hlg))
+            .then(|| crate::icc::write(&rec.output.space));
+        let fail = |e: image::ImageError| EngineError::Other(format!("export: {e}"));
+        match fmt {
+            ExportFormat::Png8 => {
+                let (size, data, _) =
+                    self.render_cpu_bytes::<4>(rec, RenderRequest::full(1.0), false, |p| {
+                        [to_u8(p[0]), to_u8(p[1]), to_u8(p[2]), to_u8(p[3])]
+                    })?;
+                let mut enc = image::codecs::png::PngEncoder::new(out);
+                if let Some(icc) = icc {
+                    let _ = enc.set_icc_profile(icc);
+                }
+                enc.write_image(&data, size.w, size.h, image::ExtendedColorType::Rgba8)
+                    .map_err(fail)?;
+            }
+            ExportFormat::Png16 => {
+                let (size, data, _) =
+                    self.render_cpu_bytes::<8>(rec, RenderRequest::full(1.0), false, |p| {
+                        let mut b = [0u8; 8];
+                        for (c, v) in p.iter().enumerate() {
+                            b[c * 2..c * 2 + 2].copy_from_slice(&to_u16(*v).to_ne_bytes());
+                        }
+                        b
+                    })?;
+                let mut enc = image::codecs::png::PngEncoder::new(out);
+                if let Some(icc) = icc {
+                    let _ = enc.set_icc_profile(icc);
+                }
+                enc.write_image(&data, size.w, size.h, image::ExtendedColorType::Rgba16)
+                    .map_err(fail)?;
+            }
+            ExportFormat::Jpeg { quality } => {
+                let (size, data, _) =
+                    self.render_cpu_bytes::<3>(rec, RenderRequest::full(1.0), false, |p| {
+                        [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])]
+                    })?;
+                let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(out, quality);
+                if let Some(icc) = icc {
+                    let _ = enc.set_icc_profile(icc);
+                }
+                enc.write_image(&data, size.w, size.h, image::ExtendedColorType::Rgb8)
+                    .map_err(fail)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Encodes a full-resolution JPEG in memory without building a full f32 image.
+    /// Does not touch the interactive result cache and clears source uploads afterward.
+    pub fn export_jpeg_bytes(&self, rec: &EditRecord, quality: u8) -> Result<Vec<u8>> {
+        let result = (|| {
+            use image::ImageEncoder;
+            let (size, data, _) =
+                self.render_cpu_bytes::<3>(rec, RenderRequest::full(1.0), false, |p| {
+                    [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])]
+                })?;
+            let mut out = Vec::new();
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+            if !matches!(rec.output.space.transfer, TransferFn::Pq | TransferFn::Hlg) {
+                let _ = enc.set_icc_profile(crate::icc::write(&rec.output.space));
+            }
+            enc.write_image(&data, size.w, size.h, image::ExtendedColorType::Rgb8)
+                .map_err(|e| EngineError::Other(format!("export: {e}")))?;
+            Ok(out)
+        })();
+        self.clear_uploads();
+        result
+    }
+
+    fn read_working(
+        &self,
+        rec: &EditRecord,
+        scale: f32,
+        stop: Option<Stop>,
+    ) -> Result<(Size, Vec<[f32; 4]>)> {
+        let (frm, ex, _) = self.run_full(rec, scale, stop)?;
+        self.read_frame(&frm, ex.long_edge, scale)
+    }
+
+    /// Samples one pixel at `pos` (Pt units of the frame at that point), at full resolution.
+    /// `Final` renders only a small tile around `pos`.
+    pub fn probe(&self, rec: &EditRecord, at: ProbePoint, pos: Pt) -> Result<Sample> {
+        let long = self.source(rec)?.size.long_edge() as f32;
+        let (size, data, origin) = match at {
+            ProbePoint::Final => {
+                let px1 = 1.0 / long;
+                let roi = Rect::new(pos, Pt::new(pos.x + px1, pos.y + px1));
+                let (px, _) = self.render_pixels(
+                    rec,
+                    RenderRequest {
+                        roi: Some(roi),
+                        scale: 1.0,
+                    },
+                )?;
+                (
+                    px.size,
+                    px.data,
+                    [(pos.x * long).round() as u32, (pos.y * long).round() as u32],
+                )
+            }
+            ProbePoint::Before(id) => {
+                let (s, d) = self.read_working(rec, 1.0, Some(Stop::Before(id)))?;
+                (s, d, [0, 0])
+            }
+            ProbePoint::After(id) => {
+                let (s, d) = self.read_working(rec, 1.0, Some(Stop::After(id)))?;
+                (s, d, [0, 0])
+            }
+        };
+        let x = ((pos.x * long) as u32)
+            .saturating_sub(origin[0])
+            .min(size.w - 1);
+        let y = ((pos.y * long) as u32)
+            .saturating_sub(origin[1])
+            .min(size.h - 1);
+        Ok(Sample {
+            rgba: data[(y * size.w + x) as usize],
+        })
+    }
+
+    /// 256-bin histogram. Final = encoded output; Before/After = working values clipped to 0..1.
+    pub fn histogram(&self, rec: &EditRecord, at: ProbePoint, scale: f32) -> Result<Histogram> {
+        let data = match at {
+            ProbePoint::Final => self.render_pixels(rec, RenderRequest::full(scale))?.0.data,
+            ProbePoint::Before(id) => self.read_working(rec, scale, Some(Stop::Before(id)))?.1,
+            ProbePoint::After(id) => self.read_working(rec, scale, Some(Stop::After(id)))?.1,
+        };
+        let y = rec.working.to_xyz().0[1];
+        let mut h = Histogram {
+            r: vec![0; 256],
+            g: vec![0; 256],
+            b: vec![0; 256],
+            luma: vec![0; 256],
+        };
+        let bin = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as usize;
+        for p in &data {
+            h.r[bin(p[0])] += 1;
+            h.g[bin(p[1])] += 1;
+            h.b[bin(p[2])] += 1;
+            h.luma[bin((y[0] * p[0] as f64 + y[1] * p[1] as f64 + y[2] * p[2] as f64) as f32)] += 1;
+        }
+        Ok(h)
+    }
+
+    // ── bake & freeze ───────────────────────────────────────────────
+
+    /// Runs the tool's `bake` on the image at its position and freezes the result.
+    pub fn rebake(&self, rec: &mut EditRecord, inst: InstanceId) -> Result<()> {
+        let target = rec
+            .find(inst)
+            .ok_or(EngineError::UnknownInstance(inst))?
+            .clone();
+        let def = self.def(&target)?;
+        let Some(bake) = def.callbacks.bake.clone() else {
+            return Err(EngineError::Other(format!(
+                "`{}` has no bake callback",
+                def.id
+            )));
+        };
+        let stop = match container_mask(&rec.stack, inst) {
+            Some(ms) => Stop::Before(ms),
+            None => Stop::Before(inst),
+        };
+        let (frm, ex, _) = self.run_full(rec, 1.0, Some(stop))?;
+        let (size, data) = self.read_frame(&frm, ex.long_edge, 1.0)?;
+        let input = CpuImage { size, data };
+        let ctx = Ctx {
+            scale: 1.0,
+            source_size: ex.src.size,
+            frame: frm.frame.rect(),
+        };
+        drop(ex);
+        let blobs = pollster::block_on(bake(BakeCtx {
+            input,
+            ctx,
+            params: target.params.clone(),
+        }))
+        .map_err(EngineError::Other)?;
+        for (key, blob) in blobs {
+            let r = rec.put_blob(blob);
+            rec.find_mut(inst)
+                .unwrap()
+                .params
+                .set(&key, ParamValue::Blob(Some(r)));
+        }
+        Ok(())
+    }
+
+    /// Replaces a ministack's mask with a frozen bitmap of its current result.
+    pub fn freeze_mask(&self, rec: &mut EditRecord, stack: InstanceId) -> Result<()> {
+        let (frm, ex, stopped) = self.run_full(rec, 1.0, Some(Stop::MaskOf(stack)))?;
+        if !stopped {
+            return Err(EngineError::UnknownInstance(stack));
+        }
+        let (size, pixels) = self.read_frame(&frm, ex.long_edge, 1.0)?;
+        drop(ex);
+        let invert = rec
+            .find_mask_stack_mut(stack)
+            .map(|m| m.mask.invert)
+            .unwrap_or(false);
+        let data: Vec<f32> = pixels
+            .iter()
+            .map(|p| if invert { 1.0 - p[0] } else { p[0] })
+            .collect();
+        let r = rec.put_blob(Blob {
+            width: size.w,
+            height: size.h,
+            channels: 1,
+            data,
+        });
+        let def = self
+            .registry
+            .tool(&crate::tool::ToolId::new(BITMAP_MASK))
+            .unwrap()
+            .clone();
+        let mut source = rec.instance(&def);
+        source.params.set("bitmap", ParamValue::Blob(Some(r)));
+        let ms = rec.find_mask_stack_mut(stack).unwrap();
+        ms.mask = Mask {
+            layers: vec![MaskLayer {
+                source,
+                combine: Combine::Add,
+                density: 1.0,
+            }],
+            modifiers: vec![],
+            invert: false,
+        };
+        Ok(())
+    }
+
+    // ── interaction ─────────────────────────────────────────────────
+
+    /// Geometry instances that run after `inst` at the top level (they move the screen
+    /// position of anything `inst` draws), with their input contexts.
+    fn geometry_after(
+        &self,
+        rec: &EditRecord,
+        src: &SourceImage,
+        inst: InstanceId,
+        plan: &Plan,
+    ) -> Result<Vec<(Instance, Ctx)>> {
+        let top = rec
+            .stack
+            .iter()
+            .position(|e| e.id() == inst || contains(e, inst))
+            .ok_or(EngineError::UnknownInstance(inst))?;
+        let mut out = Vec::new();
+        for e in &rec.stack[top + 1..] {
+            if let StackEntry::Tool(i) = e
+                && i.enabled
+                && self.def(i)?.is_geometry()
+            {
+                let ctx = self.ctx_for_src(src, 1.0, plan.frames[&i.id]);
+                out.push((i.clone(), ctx));
+            }
+        }
+        Ok(out)
+    }
+
+    fn forward(&self, i: &Instance, ctx: &Ctx, p: Pt) -> Result<Pt> {
+        let cb = &self.def(i)?.callbacks;
+        Ok(match (&cb.forward, &cb.inverse) {
+            (Some(f), _) => f(&i.params, ctx, p),
+            (None, Some(inv)) => solve_inverse(&|q| inv(&i.params, ctx, q), p),
+            _ => p,
+        })
+    }
+
+    /// The tool's on-canvas handles, mapped to the final output frame.
+    pub fn handles(&self, rec: &EditRecord, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
+        let i = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
+        let def = self.def(i)?;
+        let Some(hf) = &def.callbacks.handles else {
+            return Ok(vec![]);
+        };
+        let src = self.source(rec)?;
+        let plan = self.plan_for(rec, &src, 1.0)?;
+        let frame = plan.frames.get(&inst).copied().unwrap_or(plan.final_frame);
+        let after = self.geometry_after(rec, &src, inst, &plan)?;
+        let mut out = Vec::new();
+        for h in hf(&i.params, &self.ctx_for_src(&src, 1.0, frame)) {
+            let mut at = h.at;
+            for (g, ctx) in &after {
+                at = self.forward(g, ctx, at)?;
+            }
+            out.push(ScreenHandle {
+                id: h.id,
+                shape: h.shape,
+                at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Maps a final-output position back into `inst`'s own frame (for clicks and drags).
+    pub fn screen_to_tool(&self, rec: &EditRecord, inst: InstanceId, pos: Pt) -> Result<Pt> {
+        let src = self.source(rec)?;
+        let plan = self.plan_for(rec, &src, 1.0)?;
+        let after = self.geometry_after(rec, &src, inst, &plan)?;
+        let mut p = pos;
+        for (g, ctx) in after.iter().rev() {
+            if let Some(inv) = &self.def(g)?.callbacks.inverse {
+                p = inv(&g.params, ctx, p);
+            }
+        }
+        Ok(p)
+    }
+
+    /// The input context of `inst` (for calling its drag/stroke callbacks).
+    pub fn tool_ctx(&self, rec: &EditRecord, inst: InstanceId) -> Result<Ctx> {
+        let src = self.source(rec)?;
+        let plan = self.plan_for(rec, &src, 1.0)?;
+        let frame = plan
+            .frames
+            .get(&inst)
+            .copied()
+            .ok_or(EngineError::UnknownInstance(inst))?;
+        Ok(self.ctx_for_src(&src, 1.0, frame))
+    }
+
+    // ── output encode ───────────────────────────────────────────────
+
+    fn encoder(&self, format: wgpu::TextureFormat) -> Arc<Encoder> {
+        if let Some(e) = self.encoders.lock().unwrap().get(&format) {
+            return e.clone();
+        }
+        let d = &self.gpu.device;
+        let tex = |binding, dim| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: dim,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let buf = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let g0 = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                buf(0, wgpu::BufferBindingType::Uniform),
+                tex(1, wgpu::TextureViewDimension::D2),
+                tex(2, wgpu::TextureViewDimension::D2),
+                tex(3, wgpu::TextureViewDimension::D3),
+                buf(4, wgpu::BufferBindingType::Storage { read_only: true }),
+            ],
+        });
+        let g1 = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[buf(0, wgpu::BufferBindingType::Uniform)],
+        });
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("encode"),
+            source: wgpu::ShaderSource::Wgsl(crate::internal::encode_src().into()),
+        });
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&g0), Some(&g1)],
+            immediate_size: 0,
+        });
+        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("encode"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let e = Arc::new((pipeline, [g0, g1]));
+        self.encoders.lock().unwrap().insert(format, e.clone());
+        e
+    }
+
+    /// Output encode of `img` into `view`. Framebuffer px `p` reads texel `p + texel`;
+    /// `abs_origin` is the absolute output px of framebuffer (0,0) (keeps dither stable).
+    #[allow(clippy::too_many_arguments)]
+    fn encode(
+        &self,
+        img: &Img,
+        working: &WorkingSpace,
+        out: &OutputTarget,
+        texel: [i32; 2],
+        abs_origin: [i32; 2],
+        core: &CoreRes,
+        view: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        scissor: Option<Region>,
+    ) {
+        let m = rgb_matrix(&working.primaries, &out.space.primaries);
+        let mut table_res = Resources::default();
+        let (tf, gamma) = match &out.space.transfer {
+            TransferFn::Linear => (0u32, 1.0f32),
+            TransferFn::Gamma(g) => (1, *g as f32),
+            TransferFn::Srgb => (2, 1.0),
+            TransferFn::Pq => (3, 1.0),
+            TransferFn::Hlg => (4, 1.0),
+            other => {
+                let other = other.clone();
+                table_res.push_row(move |x| [other.encode(x as f64) as f32, 0.0, 0.0, 0.0]);
+                (5, 1.0)
+            }
+        };
+        let atlas = if tf == 5 {
+            Some(self.upload_core(&table_res))
+        } else {
+            None
+        };
+        let mut u = vec![0u8; 96];
+        u[0..48].copy_from_slice(bytemuck::cast_slice(&m.to_wgsl()));
+        u[48..56].copy_from_slice(bytemuck::cast_slice(&texel));
+        u[88..96].copy_from_slice(bytemuck::cast_slice(&abs_origin));
+        let levels = out.bit_depth.max_code().map(|n| n as f32).unwrap_or(0.0);
+        let peak = out.peak_nits.unwrap_or(10000.0) / 10000.0;
+        u[56..60].copy_from_slice(&tf.to_le_bytes());
+        u[60..64].copy_from_slice(&gamma.to_le_bytes());
+        u[64..68].copy_from_slice(&levels.to_le_bytes());
+        u[68..72].copy_from_slice(&(out.dither as u32).to_le_bytes());
+        u[72..76].copy_from_slice(&0u32.to_le_bytes());
+        u[76..80].copy_from_slice(&((SDR_WHITE_NITS / 10000.0) as f32).to_le_bytes());
+        u[80..84].copy_from_slice(&peak.to_le_bytes());
+        let e = self.encoder(format);
+        let globals = uniform(&self.gpu, &[0u8; 416]);
+        let atlas_view = atlas
+            .as_ref()
+            .map(|a| &a.atlas.view)
+            .unwrap_or(&core.atlas.view);
+        let g0 = bind_group(
+            &self.gpu,
+            &e.1[0],
+            &[
+                Res::Buffer(&globals),
+                Res::Tex(&img.view),
+                Res::Tex(atlas_view),
+                Res::Tex(&core.lut),
+                Res::Buffer(&core.data),
+            ],
+        );
+        let ub = uniform(&self.gpu, &u);
+        let g1 = bind_group(&self.gpu, &e.1[1], &[Res::Buffer(&ub)]);
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("encode"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    // Load: tiles are drawn one by one into the same target.
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&e.0);
+            if let Some(r) = scissor {
+                pass.set_scissor_rect(r.x as u32, r.y as u32, r.w as u32, r.h as u32);
+            }
+            pass.set_bind_group(0, &g0, &[]);
+            pass.set_bind_group(1, &g1, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.gpu.queue.submit([enc.finish()]);
+    }
+}
+
+fn to_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn to_u16(v: f32) -> u16 {
+    (v.clamp(0.0, 1.0) * 65535.0).round() as u16
+}
+
+fn contains(e: &StackEntry, id: InstanceId) -> bool {
+    match e {
+        StackEntry::Tool(i) => i.id == id,
+        StackEntry::Masked(ms) => {
+            ms.id == id
+                || ms.mask.layers.iter().any(|l| l.source.id == id)
+                || ms.mask.modifiers.iter().any(|m| m.id == id)
+                || ms.entries.iter().any(|e| contains(e, id))
+        }
+    }
+}
+
+/// The MaskStack whose mask (layers/modifiers) holds `id`, if any.
+fn container_mask(entries: &[StackEntry], id: InstanceId) -> Option<InstanceId> {
+    for e in entries {
+        if let StackEntry::Masked(ms) = e {
+            if ms.mask.layers.iter().any(|l| l.source.id == id)
+                || ms.mask.modifiers.iter().any(|m| m.id == id)
+            {
+                return Some(ms.id);
+            }
+            if let Some(f) = container_mask(&ms.entries, id) {
+                return Some(f);
+            }
+        }
+    }
+    None
+}

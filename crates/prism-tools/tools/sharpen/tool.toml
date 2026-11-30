@@ -1,0 +1,45 @@
+id = "builtin.sharpen"
+version = 1
+name = "Sharpen"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "late"
+
+halo = { param = "radius", factor = 3.0, add = 2 }
+
+[kind]
+type = "filter"
+
+[[kind.passes]]
+name = "blur_h"
+wgsl = "blur_h.wgsl"
+reads = ["input"]
+writes = { name = "h", format = "rgba16f" }
+
+[[kind.passes]]
+name = "blur_v"
+wgsl = "blur_v.wgsl"
+reads = ["h"]
+writes = { name = "blur", format = "rgba16f" }
+
+[[kind.passes]]
+name = "combine"
+wgsl = "combine.wgsl"
+reads = ["input", "blur"]
+writes = { name = "out", format = "rgba32f" }
+
+[[params]]
+key = "amount"
+label = "Amount"
+kind = { float = { default = 0.0, min = 0.0, max = 300.0 } }
+
+[[params]]
+key = "radius"
+label = "Radius"
+kind = { float = { default = 1.0, min = 0.5, max = 3.0, unit = "source_pixels" } }
+
+[[params]]
+key = "threshold"
+label = "Threshold"
+kind = { float = { default = 0.0, min = 0.0, max = 100.0 } }

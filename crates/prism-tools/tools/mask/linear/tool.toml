@@ -1,0 +1,21 @@
+id = "builtin.mask.linear"
+version = 1
+name = "Linear Gradient"
+icon = "icon.svg"
+input = "rgb"
+output = "mask"
+placement = "middle"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "start"
+label = "Start"
+kind = { point = { default = { x = 0.5, y = 0.2 } } }
+
+[[params]]
+key = "end"
+label = "End"
+kind = { point = { default = { x = 0.5, y = 0.5 } } }

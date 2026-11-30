@@ -1,0 +1,37 @@
+id = "builtin.mask.brush"
+version = 1
+name = "Brush"
+icon = "icon.svg"
+input = "rgb"
+output = "mask"
+placement = "middle"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "strokes"
+label = "Strokes"
+kind = "strokes"
+
+# Settings for new strokes (Pt units for size, so strokes stay attached to content).
+[[params]]
+key = "size"
+label = "Size"
+kind = { float = { default = 0.03, min = 0.001, max = 0.3 } }
+
+[[params]]
+key = "hardness"
+label = "Feather"
+kind = { float = { default = 50.0, min = 0.0, max = 100.0 } }
+
+[[params]]
+key = "flow"
+label = "Flow"
+kind = { float = { default = 100.0, min = 1.0, max = 100.0 } }
+
+[[params]]
+key = "erase"
+label = "Erase"
+kind = { bool = { default = false } }

@@ -1,0 +1,19 @@
+id = "builtin.crop"
+version = 1
+name = "Crop"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "late"
+
+[kind]
+type = "geometry"
+map = "analytic"
+inverse_wgsl = "inverse.wgsl"
+changes_frame = true
+
+# Crop rectangle in the input frame (Pt units). Clamped to the frame.
+[[params]]
+key = "rect"
+label = "Crop"
+kind = { rect = { default = { min = { x = 0.0, y = 0.0 }, max = { x = 100.0, y = 100.0 } } } }

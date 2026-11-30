@@ -1,0 +1,17 @@
+id = "builtin.mask.luminance"
+version = 1
+name = "Luminance Range"
+icon = "icon.svg"
+input = "rgb"
+output = "mask"
+placement = "middle"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+# Range on perceptual (sRGB-encoded) luminance, 0..1.
+[[params]]
+key = "range"
+label = "Range"
+kind = { range = { default = { lo = 0.25, hi = 0.75, feather = 0.1 } } }

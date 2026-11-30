@@ -1,0 +1,21 @@
+id = "builtin.presence"
+version = 1
+name = "Saturation & Vibrance"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "middle"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "vibrance"
+label = "Vibrance"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params]]
+key = "saturation"
+label = "Saturation"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }

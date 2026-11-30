@@ -1,0 +1,30 @@
+//! Prism core engine: color, parameters, tool registry, edit records and the GPU executor.
+//! The core has no tools of its own; every tool is an extension (`ToolDef`).
+
+pub mod color;
+pub mod edit;
+pub mod engine;
+mod exec;
+pub mod geom;
+pub mod gpu;
+pub mod icc;
+mod internal;
+pub mod io;
+pub mod package;
+pub mod params;
+pub mod raw;
+pub mod registry;
+pub mod tool;
+pub mod util;
+pub mod wgsl;
+
+pub use color::{BitDepth, ColorSpace, OutputTarget, Primaries, TransferFn, WorkingSpace};
+pub use edit::{
+    Blend, Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, StackEntry,
+};
+pub use engine::{Engine, ExportFormat, Issue, ProbePoint, RenderRequest, RenderStats};
+pub use geom::{Pt, Rect, Size};
+pub use gpu::GpuContext;
+pub use params::{ParamKind, ParamSpec, ParamValue, Params};
+pub use registry::{DeviceLimits, Extension, RegisterError, Registry};
+pub use tool::{ToolDef, ToolId};

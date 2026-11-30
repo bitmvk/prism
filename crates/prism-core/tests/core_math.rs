@@ -1,0 +1,261 @@
+//! CPU-only tests: color math, ICC, curves, params, WGSL codegen.
+
+use prism_core::color::{
+    ColorSpace, IccParametric, Primaries, TransferFn, bradford, cct_to_xy, rgb_matrix,
+};
+use prism_core::geom::{Mat3, Pt, homography, solve_inverse};
+use prism_core::params::{Curve, ParamKind, ParamValue, Params};
+use prism_core::util::Lru;
+use std::collections::BTreeMap;
+
+fn close(a: f64, b: f64, eps: f64) -> bool {
+    (a - b).abs() < eps
+}
+
+#[test]
+fn srgb_to_xyz_matches_the_standard() {
+    let m = Primaries::REC709.to_xyz();
+    let y = m.0[1];
+    assert!(
+        close(y[0], 0.2126, 1e-4) && close(y[1], 0.7152, 1e-4) && close(y[2], 0.0722, 1e-4),
+        "{y:?}"
+    );
+    // White maps to white.
+    let w = m.apply([1.0; 3]);
+    assert!(close(w[0], 0.9505, 1e-3) && close(w[1], 1.0, 1e-9) && close(w[2], 1.089, 1e-3));
+}
+
+#[test]
+fn matrices_roundtrip_and_adapt() {
+    let a = rgb_matrix(&Primaries::REC709, &Primaries::PROPHOTO);
+    let b = rgb_matrix(&Primaries::PROPHOTO, &Primaries::REC709);
+    let v = b.mul(&a).apply([0.2, 0.5, 0.9]);
+    assert!(close(v[0], 0.2, 1e-9) && close(v[1], 0.5, 1e-9) && close(v[2], 0.9, 1e-9));
+    // D65 white → ProPhoto (D50) white stays neutral thanks to Bradford.
+    let w = a.apply([1.0; 3]);
+    assert!(
+        close(w[0], 1.0, 1e-3) && close(w[1], 1.0, 1e-3) && close(w[2], 1.0, 1e-3),
+        "{w:?}"
+    );
+    assert_eq!(
+        bradford(Primaries::REC709.white, Primaries::REC709.white)
+            .apply([1.0, 2.0, 3.0])
+            .map(|v| (v * 1e6).round()),
+        [1e6, 2e6, 3e6]
+    );
+}
+
+#[test]
+fn transfer_functions_roundtrip() {
+    let para = TransferFn::Parametric(IccParametric {
+        function: 3,
+        g: 2.2,
+        a: 0.95,
+        b: 0.05,
+        c: 0.08,
+        d: 0.04,
+        e: 0.0,
+        f: 0.0,
+    });
+    let table = TransferFn::Table(
+        (0..1024)
+            .map(|i| (i as f32 / 1023.0).powf(1.8))
+            .collect::<Vec<_>>()
+            .into(),
+    );
+    for tf in [
+        TransferFn::Linear,
+        TransferFn::Gamma(2.2),
+        TransferFn::Srgb,
+        TransferFn::Pq,
+        TransferFn::Hlg,
+        para,
+        table,
+    ] {
+        for v in [0.0, 0.001, 0.05, 0.18, 0.5, 0.9, 1.0] {
+            let back = tf.decode(tf.encode(v));
+            assert!(close(back, v, 2e-4), "{tf:?}: {v} → {back}");
+        }
+    }
+    assert!(close(TransferFn::Srgb.encode(0.18), 0.4613, 1e-4));
+    assert!(close(TransferFn::Pq.encode(203.0 / 10000.0), 0.5806, 1e-3));
+    assert!(close(TransferFn::Hlg.encode(0.26496), 0.75, 1e-4));
+}
+
+#[test]
+fn icc_write_parse_roundtrip() {
+    for name in [
+        "srgb",
+        "display-p3",
+        "prophoto",
+        "adobe-rgb",
+        "rec2020",
+        "linear-srgb",
+    ] {
+        let cs = ColorSpace::builtin(name).unwrap();
+        let back = ColorSpace::from_icc(&prism_core::icc::write(&cs)).unwrap();
+        for (a, b) in [
+            (cs.primaries.r, back.primaries.r),
+            (cs.primaries.g, back.primaries.g),
+            (cs.primaries.white, back.primaries.white),
+        ] {
+            assert!(
+                close(a.x, b.x, 2e-4) && close(a.y, b.y, 2e-4),
+                "{name}: {a:?} vs {b:?}"
+            );
+        }
+        for v in [0.1, 0.5, 0.9] {
+            assert!(
+                close(cs.transfer.decode(v), back.transfer.decode(v), 1e-3),
+                "{name} curve"
+            );
+        }
+    }
+    assert!(ColorSpace::from_icc(b"not a profile").is_err());
+}
+
+#[test]
+fn planckian_locus() {
+    let d = cct_to_xy(6504.0, 0.0);
+    assert!(
+        close(d.x, 0.3135, 2e-3) && close(d.y, 0.3237, 2e-3),
+        "{d:?}"
+    );
+    let warm = cct_to_xy(3000.0, 0.0);
+    assert!(warm.x > d.x, "lower temperature is redder");
+    let magenta = cct_to_xy(6504.0, 50.0);
+    assert!(magenta.y < d.y, "positive tint is magenta");
+}
+
+#[test]
+fn curves_and_params() {
+    assert!((Curve::identity().eval(0.37, false) - 0.37).abs() < 1e-6);
+    let s = Curve {
+        points: vec![
+            Pt::new(0.0, 0.0),
+            Pt::new(0.25, 0.15),
+            Pt::new(0.75, 0.85),
+            Pt::new(1.0, 1.0),
+        ],
+    };
+    let mut last = -1.0;
+    for i in 0..=100 {
+        let v = s.eval(i as f32 / 100.0, false);
+        assert!(v >= last, "monotone");
+        last = v;
+    }
+    let periodic = Curve {
+        points: vec![Pt::new(0.1, 0.2), Pt::new(0.6, 0.8)],
+    };
+    assert!((periodic.eval(1.1, true) - periodic.eval(0.1, true)).abs() < 1e-6);
+    let k = ParamKind::List {
+        item: Box::new(ParamKind::Float {
+            default: 0.0,
+            min: 0.0,
+            max: 1.0,
+            soft: None,
+            unit: Default::default(),
+        }),
+        default_len: 3,
+    };
+    assert_eq!(
+        k.default_value(),
+        ParamValue::List(vec![ParamValue::Float(0.0); 3])
+    );
+    assert!(!k.accepts(&ParamValue::List(vec![ParamValue::Bool(true)])));
+}
+
+#[test]
+fn lru_hits_refresh_and_budget_evicts_least_recent() {
+    let mut lru = Lru::new(3);
+    for (i, k) in ["a", "b", "c"].into_iter().enumerate() {
+        lru.put(k, i as u32, 1);
+    }
+    assert_eq!(lru.bytes(), 3);
+    assert_eq!(lru.get(&"a"), Some(0), "a is refreshed to most recent");
+    lru.put("d", 3, 1);
+    assert!(lru.contains(&"a") && lru.contains(&"c") && lru.contains(&"d"));
+    assert!(!lru.contains(&"b"), "b was the least recently used");
+
+    // An entry larger than the budget still replaces everything older, and the newest
+    // entry is always kept (a single full-frame preview must remain visible).
+    lru.put("big", 4, 10);
+    assert_eq!((lru.len(), lru.bytes()), (1, 10));
+    lru.set_budget(1);
+    assert_eq!((lru.len(), lru.bytes()), (1, 10));
+
+    lru.retain(|k| *k != "big");
+    assert!(lru.is_empty());
+    assert_eq!(lru.bytes(), 0);
+}
+
+#[test]
+fn nested_param_path_lookup_reads_structs_and_lists() {
+    let band = |enabled: bool, sat: f32| {
+        ParamValue::Struct(BTreeMap::from([
+            ("enabled".to_string(), ParamValue::Bool(enabled)),
+            ("sat".to_string(), ParamValue::Float(sat)),
+        ]))
+    };
+    let params = Params(BTreeMap::from([
+        (
+            "bands".to_string(),
+            ParamValue::List(vec![band(true, 0.2), band(false, 0.8)]),
+        ),
+        ("enabled".to_string(), ParamValue::Bool(true)),
+    ]));
+    assert_eq!(params.get_at_as::<bool>("bands.0.enabled"), Some(true));
+    assert_eq!(params.get_at_as::<bool>("bands.1.enabled"), Some(false));
+    assert_eq!(params.get_at_as::<f32>("bands.1.sat"), Some(0.8));
+    assert_eq!(params.get_at_as::<bool>("enabled"), Some(true));
+    assert!(params.get_at("bands.9.enabled").is_none());
+    assert!(params.get_at("enabled.0").is_none());
+    assert!(params.get_at("").is_none());
+
+    let bands = params.get_at("bands").unwrap();
+    assert_eq!(bands.get_at("1.sat"), Some(&ParamValue::Float(0.8)));
+    assert!(bands.get_at("missing").is_none());
+}
+
+#[test]
+fn geometry_helpers() {
+    let from = [
+        Pt::new(0.0, 0.0),
+        Pt::new(1.0, 0.0),
+        Pt::new(1.0, 1.0),
+        Pt::new(0.0, 1.0),
+    ];
+    let to = [
+        Pt::new(0.1, 0.0),
+        Pt::new(0.9, 0.1),
+        Pt::new(1.0, 1.0),
+        Pt::new(0.0, 0.8),
+    ];
+    let h = homography(from, to).unwrap();
+    for i in 0..4 {
+        let p = h.apply_pt(from[i]);
+        assert!((p.x - to[i].x).abs() < 1e-5 && (p.y - to[i].y).abs() < 1e-5);
+    }
+    let inv = h.inverse().unwrap();
+    let p = solve_inverse(&|q| inv.apply_pt(q), Pt::new(0.4, 0.6));
+    let fwd = h.apply_pt(Pt::new(0.4, 0.6));
+    assert!((p.x - fwd.x).abs() < 1e-4 && (p.y - fwd.y).abs() < 1e-4);
+    assert_eq!(Mat3::IDENTITY.inverse(), Some(Mat3::IDENTITY));
+}
+
+#[test]
+fn wgsl_mangling_prefixes_tool_names_only() {
+    let block = "struct Params { amount: f32 }\nfn helper(x: f32) -> f32 { return x * 2.0; }\n\
+                 fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return vec4f(px.rgb * helper(p.amount), core_luminance(px.rgb)); }";
+    let m = prism_core::wgsl::mangle(block, "t3_").unwrap();
+    assert!(
+        m.contains("struct t3_Params")
+            && m.contains("fn t3_helper")
+            && m.contains("t3_helper(p.amount)"),
+        "{m}"
+    );
+    assert!(
+        m.contains("core_luminance(px.rgb)") && m.contains("p.amount") && !m.contains("t3_core_"),
+        "{m}"
+    );
+}

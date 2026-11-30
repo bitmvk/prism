@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Builds a signed release APK of the Prism Android app without Gradle
+# (adapted from Rune's scripts/android-run.sh, plus app resources and a stable signing key).
+#
+# Usage: scripts/build-apk.sh [--abi arm64-v8a|x86_64] [--keystore PATH]
+# Needs: ANDROID_HOME (platform + build-tools + ndk), kotlinc on PATH or in
+# ~/.local/share/kotlinc, and the Rust target for the ABI (`rustup target add ...`).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ABI="arm64-v8a"
+KEYSTORE="${PRISM_KEYSTORE:-$HOME/.config/prism/prism-release.keystore}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --abi) shift; ABI="$1" ;;
+    --keystore) shift; KEYSTORE="$1" ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$ABI" in
+  arm64-v8a) TARGET="aarch64-linux-android" ;;
+  x86_64) TARGET="x86_64-linux-android" ;;
+  *) echo "unsupported ABI: $ABI" >&2; exit 2 ;;
+esac
+
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+NDK="${ANDROID_NDK_HOME:-$(ls -1d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -n 1)}"
+PLATFORM_DIR="$(ls -1d "$SDK"/platforms/android-* | sort -V | tail -n 1)"
+BUILD_TOOLS="$(ls -1d "$SDK"/build-tools/* | sort -V | tail -n 1)"
+ANDROID_JAR="$PLATFORM_DIR/android.jar"
+KOTLINC="$(command -v kotlinc || echo "$HOME/.local/share/kotlinc/bin/kotlinc")"
+KOTLIN_STDLIB="$(cd "$(dirname "$KOTLINC")/.." && pwd)/lib/kotlin-stdlib.jar"
+for f in "$ANDROID_JAR" "$BUILD_TOOLS/aapt2" "$BUILD_TOOLS/d8" "$KOTLINC" "$KOTLIN_STDLIB"; do
+  [ -e "$f" ] || { echo "missing: $f" >&2; exit 1; }
+done
+
+NDK_BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+CC_PATH="$(ls -1 "$NDK_BIN/$TARGET"26-clang 2>/dev/null || ls -1 "$NDK_BIN/$TARGET"*-clang | sort -V | tail -n 1)"
+TARGET_ENV="${TARGET//-/_}"
+TARGET_UPPER="$(printf '%s' "$TARGET_ENV" | tr '[:lower:]' '[:upper:]')"
+export "CC_${TARGET_ENV}=$CC_PATH"
+export "AR_${TARGET_ENV}=$NDK_BIN/llvm-ar"
+export "CARGO_TARGET_${TARGET_UPPER}_LINKER=$CC_PATH"
+
+VERSION="$(awk -F'"' '/android:versionName=/{print $2; exit}' "$ROOT/crates/prism-android/AndroidManifest.xml")"
+echo "Building prism-android $VERSION ($TARGET, release)..."
+cargo build --manifest-path "$ROOT/Cargo.toml" --target "$TARGET" -p prism-android --lib --release
+SO="$ROOT/target/$TARGET/release/libprism_android.so"
+
+# Rune's Kotlin host (RuneActivity / RuneView), from the pinned Rune checkout.
+RUNE_DIR="$(cargo metadata --manifest-path "$ROOT/Cargo.toml" --format-version 1 \
+  | python3 -c 'import json,sys; m=json.load(sys.stdin); print(next(p["manifest_path"] for p in m["packages"] if p["name"]=="rune").rsplit("/",1)[0])')"
+OUT="$ROOT/target/android/$ABI"
+rm -rf "$OUT" && mkdir -p "$OUT/dex" "$OUT/apk/lib/$ABI"
+echo "Compiling Rune's Kotlin host..."
+"$KOTLINC" -cp "$ANDROID_JAR" -jvm-target 11 -nowarn -d "$OUT/classes.jar" "$RUNE_DIR"/android/src/main/java/dev/rune/*.kt
+"$BUILD_TOOLS/d8" --release --lib "$ANDROID_JAR" --min-api 26 --output "$OUT/dex" "$OUT/classes.jar" "$KOTLIN_STDLIB"
+
+echo "Packaging..."
+"$BUILD_TOOLS/aapt2" compile --dir "$ROOT/crates/prism-android/res" -o "$OUT/res.zip"
+"$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$ROOT/crates/prism-android/AndroidManifest.xml" \
+  -R "$OUT/res.zip" --auto-add-overlay -o "$OUT/unaligned.apk"
+cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
+cp "$SO" "$OUT/apk/lib/$ABI/libprism_android.so"
+python3 -I - "$OUT/unaligned.apk" "$OUT/apk" "lib/$ABI/libprism_android.so" <<'PY'
+import sys, zipfile
+apk, base, so = sys.argv[1:4]
+with zipfile.ZipFile(apk, "a", zipfile.ZIP_DEFLATED) as z:
+    for name in ("classes.dex", so):
+        z.write(f"{base}/{name}", name)
+PY
+"$BUILD_TOOLS/zipalign" -f -p 4 "$OUT/unaligned.apk" "$OUT/aligned.apk"
+
+# A stable key outside the repo, so later builds install as updates.
+if [ ! -f "$KEYSTORE" ]; then
+  mkdir -p "$(dirname "$KEYSTORE")"
+  keytool -genkeypair -noprompt -keystore "$KEYSTORE" -storepass prism-local -keypass prism-local \
+    -alias prism -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Prism,O=Prism" >/dev/null 2>&1
+  echo "Created signing key $KEYSTORE (back it up: updates need the same key)."
+fi
+mkdir -p "$ROOT/dist"
+APK="$ROOT/dist/prism-$VERSION-$ABI.apk"
+"$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:prism-local --key-pass pass:prism-local \
+  --ks-key-alias prism --out "$APK" "$OUT/aligned.apk"
+"$BUILD_TOOLS/apksigner" verify "$APK"
+echo "Built $APK ($(du -h "$APK" | cut -f1))"

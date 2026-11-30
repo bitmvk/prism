@@ -1,0 +1,16 @@
+id = "builtin.channel_mixer"
+version = 1
+name = "Channel Mixer"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "middle"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "matrix"
+label = "Matrix"
+kind = { matrix3 = {} }

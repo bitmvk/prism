@@ -1,0 +1,31 @@
+id = "builtin.tone_curve"
+version = 1
+name = "Tone Curve"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "middle"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "master"
+label = "RGB"
+kind = { curve = {} }
+
+[[params]]
+key = "red"
+label = "Red"
+kind = { curve = {} }
+
+[[params]]
+key = "green"
+label = "Green"
+kind = { curve = {} }
+
+[[params]]
+key = "blue"
+label = "Blue"
+kind = { curve = {} }

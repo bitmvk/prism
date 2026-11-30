@@ -1,0 +1,31 @@
+id = "builtin.color_grading"
+version = 1
+name = "Color Grading"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "middle"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "shadows"
+label = "Shadows"
+kind = { wheel = {} }
+
+[[params]]
+key = "midtones"
+label = "Midtones"
+kind = { wheel = {} }
+
+[[params]]
+key = "highlights"
+label = "Highlights"
+kind = { wheel = {} }
+
+[[params]]
+key = "balance"
+label = "Balance"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }

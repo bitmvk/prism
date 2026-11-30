@@ -1,0 +1,48 @@
+<p align="center"><img src="crates/prism-android/res-src/icon-512.png" width="96" alt="Prism icon"></p>
+
+# Prism
+
+A personal, extensible photo editor (Lightroom-style, non-destructive) written in Rust.
+The core has no tools of its own: every tool — exposure, curves, masks, crop, even the
+demosaic algorithm — is an extension described as data (a `tool.toml` manifest, WGSL
+shaders and an icon), so users can add their own.
+
+## Install (Android)
+
+Download `prism-<version>-arm64-v8a.apk` from the latest [release](../../releases) and open it
+on your phone (allow installs from your browser or file manager when asked). Requires a
+64-bit Android 8+ phone with Vulkan.
+
+In the app: the folder icon opens a photo (camera raw — CR2, NEF, ARW, RAF and many more —
+or JPEG/PNG/TIFF), the tool icons along the bottom add or select tools, the stack icon (top
+right) reorders, hides and removes tools, and the download icon exports a full-resolution JPEG.
+
+## Workspace
+
+| Crate | What it is |
+|---|---|
+| `crates/prism-core` | Color management, ICC, parameter schema → WGSL codegen, tool registry (naga-validated), edit record with masked ministacks, tiled GPU executor (wgpu), raw decoding (rawler), export |
+| `crates/prism-tools` | Built-in tools as packages under `tools/` (tone, color, curves, HSL, grading, LUT, sharpen, clarity, crop/rotate/flip, masks, demosaic: Malvar-He-Cutler and bilinear) |
+| `crates/prism-android` | The phone app (Rune UI); `cargo run -p prism-android --bin prism-desktop` runs it on desktop |
+
+## Design highlights
+
+- **Single output path**: the screen shows exactly the encoded pixels the export writes.
+- **User-ordered stack**; masks are *ministacks* (`out = mix(in, stack(in), mask)`), nestable.
+- **Tools are data**: WGSL for pixel math (Rust and, later, Luau tools are equally capable),
+  a typed parameter schema drives the UI, the sidecar and the shader uniforms.
+- **Tiling**: renders are split into tiles from each tool's declared halo; tiled output is
+  identical to untiled output.
+
+## Build
+
+```sh
+cargo test --workspace                 # needs a Vulkan device (lavapipe works)
+scripts/build-apk.sh                   # needs ANDROID_HOME (platform, build-tools, NDK) and kotlinc
+```
+
+## Licenses
+
+MIT for this project. App icon based on Lucide `aperture` (ISC / Feather MIT), UI icons from
+Lucide (ISC); see `crates/prism-android/res-src/ICON_LICENSE.md` and
+`crates/prism-android/assets/ui/LICENSE.md`. UI framework: [Rune](https://github.com/anomalyco/rune) (MIT).

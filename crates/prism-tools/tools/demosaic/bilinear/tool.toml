@@ -1,0 +1,19 @@
+id = "builtin.demosaic.bilinear"
+version = 1
+name = "Bilinear (any CFA)"
+icon = "icon.svg"
+input = "mosaic"
+output = "image"
+placement = "early"
+halo = 2
+
+# Works with any CFA pattern (Bayer, X-Trans, …): each missing color is a
+# distance-weighted average of nearby photosites of that color.
+[kind]
+type = "demosaic"
+
+[[kind.passes]]
+name = "main"
+wgsl = "main.wgsl"
+reads = ["input"]
+writes = { name = "out", format = "rgba32f" }

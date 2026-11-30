@@ -1,0 +1,246 @@
+//! The edit record: pure data, serialized as a sidecar or catalog entry.
+//!
+//! The stack runs bottom (index 0) to top. A `MaskStack` is a ministack:
+//! `out = mix(input, entries(input), mask * opacity)`; its entries see the full image.
+
+use crate::color::{OutputTarget, WorkingSpace};
+use crate::params::{BlobRef, Params};
+use crate::tool::{Blob, ToolDef, ToolId};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct InstanceId(pub u64);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SourceId(pub String);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SourceRef {
+    pub id: SourceId,
+    pub content_hash: u64,
+}
+
+/// Fixed core block at the bottom of the stack: mosaic tools, white balance, demosaic.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RawBlock {
+    /// Instance of the user's chosen `ToolKind::Demosaic` tool (with its params).
+    pub demosaic: Instance,
+    /// Tools with `InputKind::Mosaic`, run before demosaic.
+    pub tools: Vec<Instance>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Blend {
+    #[default]
+    Normal,
+    /// Keep the input's color, take the tool's luminance.
+    Luminosity,
+    /// Keep the input's luminance, take the tool's color.
+    Color,
+    Multiply,
+}
+
+impl Blend {
+    pub fn code(self) -> u32 {
+        self as u32
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Instance {
+    pub id: InstanceId,
+    pub tool: ToolId,
+    pub tool_version: u32,
+    pub enabled: bool,
+    pub params: Params,
+    pub opacity: f32,
+    pub blend: Blend,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Combine {
+    #[default]
+    Add,
+    Subtract,
+    Intersect,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MaskLayer {
+    /// Instance of a `ToolOutput::Mask` tool.
+    pub source: Instance,
+    pub combine: Combine,
+    pub density: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Mask {
+    pub layers: Vec<MaskLayer>,
+    /// Instances of `MaskModifier` tools, applied in order after combining.
+    pub modifiers: Vec<Instance>,
+    pub invert: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MaskStack {
+    pub id: InstanceId,
+    pub name: String,
+    pub enabled: bool,
+    pub mask: Mask,
+    pub opacity: f32,
+    pub entries: Vec<StackEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum StackEntry {
+    Tool(Instance),
+    Masked(MaskStack),
+}
+
+impl StackEntry {
+    pub fn id(&self) -> InstanceId {
+        match self {
+            StackEntry::Tool(i) => i.id,
+            StackEntry::Masked(m) => m.id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EditRecord {
+    pub format_version: u32,
+    pub source: SourceRef,
+    pub working: WorkingSpace,
+    pub raw: Option<RawBlock>,
+    /// Bottom (index 0) runs first. Order is user-controlled.
+    pub stack: Vec<StackEntry>,
+    pub output: OutputTarget,
+    /// Baked and frozen data (ML masks, frozen masks, LUTs, displacement fields).
+    pub blobs: BTreeMap<BlobRef, Blob>,
+    pub next_id: u64,
+}
+
+pub const FORMAT_VERSION: u32 = 1;
+
+impl EditRecord {
+    pub fn new(source: SourceRef) -> Self {
+        Self {
+            format_version: FORMAT_VERSION,
+            source,
+            working: WorkingSpace::default(),
+            raw: None,
+            stack: Vec::new(),
+            output: OutputTarget::default(),
+            blobs: BTreeMap::new(),
+            next_id: 1,
+        }
+    }
+
+    pub fn alloc_id(&mut self) -> InstanceId {
+        let id = InstanceId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    /// A new instance of `def` with default params (not yet inserted).
+    pub fn instance(&mut self, def: &ToolDef) -> Instance {
+        Instance {
+            id: self.alloc_id(),
+            tool: def.id.clone(),
+            tool_version: def.version,
+            enabled: true,
+            params: def.default_params(),
+            opacity: 1.0,
+            blend: Blend::Normal,
+        }
+    }
+
+    pub fn mask_stack(&mut self, name: &str, mask: Mask) -> MaskStack {
+        MaskStack {
+            id: self.alloc_id(),
+            name: name.to_string(),
+            enabled: true,
+            mask,
+            opacity: 1.0,
+            entries: Vec::new(),
+        }
+    }
+
+    /// Stores a blob under its content hash and returns the reference.
+    pub fn put_blob(&mut self, blob: Blob) -> BlobRef {
+        let r = BlobRef(format!("{:016x}", crate::util::hash_of(&blob)));
+        self.blobs.insert(r.clone(), blob);
+        r
+    }
+
+    /// Visits every instance (stack tools, raw tools, mask sources and modifiers).
+    pub fn instances(&self) -> Vec<&Instance> {
+        let mut out = Vec::new();
+        if let Some(raw) = &self.raw {
+            out.push(&raw.demosaic);
+            out.extend(raw.tools.iter());
+        }
+        fn walk<'a>(entries: &'a [StackEntry], out: &mut Vec<&'a Instance>) {
+            for e in entries {
+                match e {
+                    StackEntry::Tool(i) => out.push(i),
+                    StackEntry::Masked(m) => {
+                        out.extend(m.mask.layers.iter().map(|l| &l.source));
+                        out.extend(m.mask.modifiers.iter());
+                        walk(&m.entries, out);
+                    }
+                }
+            }
+        }
+        walk(&self.stack, &mut out);
+        out
+    }
+
+    pub fn instances_mut(&mut self) -> Vec<&mut Instance> {
+        let mut out = Vec::new();
+        if let Some(raw) = &mut self.raw {
+            out.push(&mut raw.demosaic);
+            out.extend(raw.tools.iter_mut());
+        }
+        fn walk<'a>(entries: &'a mut [StackEntry], out: &mut Vec<&'a mut Instance>) {
+            for e in entries {
+                match e {
+                    StackEntry::Tool(i) => out.push(i),
+                    StackEntry::Masked(m) => {
+                        out.extend(m.mask.layers.iter_mut().map(|l| &mut l.source));
+                        out.extend(m.mask.modifiers.iter_mut());
+                        walk(&mut m.entries, out);
+                    }
+                }
+            }
+        }
+        walk(&mut self.stack, &mut out);
+        out
+    }
+
+    pub fn find(&self, id: InstanceId) -> Option<&Instance> {
+        self.instances().into_iter().find(|i| i.id == id)
+    }
+
+    pub fn find_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
+        self.instances_mut().into_iter().find(|i| i.id == id)
+    }
+
+    pub fn find_mask_stack_mut(&mut self, id: InstanceId) -> Option<&mut MaskStack> {
+        fn walk(entries: &mut [StackEntry], id: InstanceId) -> Option<&mut MaskStack> {
+            for e in entries {
+                if let StackEntry::Masked(m) = e {
+                    if m.id == id {
+                        return Some(m);
+                    }
+                    if let Some(f) = walk(&mut m.entries, id) {
+                        return Some(f);
+                    }
+                }
+            }
+            None
+        }
+        walk(&mut self.stack, id)
+    }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "prism-tools"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+prism-core = { path = "../prism-core" }
+
+[dev-dependencies]
+image.workspace = true
+pollster.workspace = true
+wgpu.workspace = true

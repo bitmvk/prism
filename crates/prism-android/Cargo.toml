@@ -1,0 +1,18 @@
+[package]
+name = "prism-android"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[lib]
+name = "prism_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+prism-core = { path = "../prism-core" }
+prism-tools = { path = "../prism-tools" }
+rune.workspace = true
+rune-kit.workspace = true
+resvg = "0.45"
+image.workspace = true

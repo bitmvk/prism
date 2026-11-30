@@ -1,0 +1,36 @@
+id = "builtin.mask.radial"
+version = 1
+name = "Radial Gradient"
+icon = "icon.svg"
+input = "rgb"
+output = "mask"
+placement = "middle"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "center"
+label = "Center"
+kind = { point = { default = { x = 0.5, y = 0.33 } } }
+
+[[params]]
+key = "radius_x"
+label = "Width"
+kind = { float = { default = 0.2, min = 0.001, max = 2.0 } }
+
+[[params]]
+key = "radius_y"
+label = "Height"
+kind = { float = { default = 0.15, min = 0.001, max = 2.0 } }
+
+[[params]]
+key = "angle"
+label = "Angle"
+kind = { angle = { default = 0.0 } }
+
+[[params]]
+key = "feather"
+label = "Feather"
+kind = { float = { default = 50.0, min = 0.0, max = 100.0 } }

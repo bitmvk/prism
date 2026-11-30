@@ -1,0 +1,29 @@
+id = "builtin.mask.feather"
+version = 1
+name = "Feather Mask"
+icon = "icon.svg"
+input = "rgb"
+output = "mask"
+placement = "middle"
+
+halo = { param = "radius", factor = 1.5, add = 2 }
+
+[kind]
+type = "mask_modifier"
+
+[[kind.passes]]
+name = "blur_h"
+wgsl = "blur_h.wgsl"
+reads = ["mask"]
+writes = { name = "h", format = "r32f" }
+
+[[kind.passes]]
+name = "blur_v"
+wgsl = "blur_v.wgsl"
+reads = ["h"]
+writes = { name = "out", format = "r32f" }
+
+[[params]]
+key = "radius"
+label = "Radius"
+kind = { float = { default = 20.0, min = 0.0, max = 200.0, unit = "source_pixels" } }

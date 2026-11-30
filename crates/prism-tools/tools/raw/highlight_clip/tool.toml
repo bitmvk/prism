@@ -1,0 +1,17 @@
+id = "builtin.raw.highlight_clip"
+version = 1
+name = "Highlight Clip"
+icon = "icon.svg"
+input = "mosaic"
+output = "image"
+placement = "early"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+# Clips every photosite at the threshold so partially clipped highlights stay neutral.
+[[params]]
+key = "threshold"
+label = "Threshold"
+kind = { float = { default = 1.0, min = 0.2, max = 1.0 } }

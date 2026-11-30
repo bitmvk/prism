@@ -1,0 +1,22 @@
+id = "builtin.flip"
+version = 1
+name = "Flip"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "late"
+
+[kind]
+type = "geometry"
+map = "analytic"
+inverse_wgsl = "inverse.wgsl"
+
+[[params]]
+key = "horizontal"
+label = "Horizontal"
+kind = { bool = { default = false } }
+
+[[params]]
+key = "vertical"
+label = "Vertical"
+kind = { bool = { default = false } }

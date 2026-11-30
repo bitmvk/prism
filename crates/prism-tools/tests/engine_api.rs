@@ -1,0 +1,831 @@
+//! Engine API surface: validation, raw, export, screen path, cache, probes, handles,
+//! bake/freeze, migration, packages, limits, stores and output targets.
+
+mod common;
+use common::*;
+use prism_core::edit::{SourceId, StackEntry};
+use prism_core::engine::{ExportFormat, Issue, ProbePoint};
+use prism_core::io::{
+    CatalogStore, EditStore, Mosaic, PathSource, SidecarStore, SourceImage, SourcePixels,
+};
+use prism_core::params::{ParamKind, ParamSpec, ParamValue};
+use prism_core::tool::*;
+use prism_core::{
+    BitDepth, ColorSpace, Combine, DeviceLimits, OutputTarget, Primaries, Pt, Rect, RegisterError,
+    Registry, RenderRequest, Size, TransferFn,
+};
+use std::sync::Arc;
+
+fn tmp(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("prism-test-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn errors(issues: &[Issue]) -> usize {
+    issues
+        .iter()
+        .filter(|i| matches!(i, Issue::Error { .. }))
+        .count()
+}
+
+#[test]
+fn validation_rules() {
+    let eng = engine();
+    // Mask tool in the main stack, unknown param.
+    let mut rec = pattern_record(&eng, "val");
+    push(&eng, &mut rec, "builtin.mask.radial", |_| {});
+    push(&eng, &mut rec, "builtin.exposure", |p| {
+        p.set("bogus", 1.0f32)
+    });
+    assert_eq!(errors(&eng.validate(&rec)), 2, "{:?}", eng.validate(&rec));
+
+    // Frame-changing geometry inside a ministack.
+    let mut rec = pattern_record(&eng, "val");
+    let crop = inst(&eng, &mut rec, "builtin.crop", |_| {});
+    let src = inst(&eng, &mut rec, "builtin.mask.radial", |_| {});
+    let ms = masked(
+        &mut rec,
+        "m",
+        vec![layer(src, Combine::Add)],
+        vec![StackEntry::Tool(crop)],
+    );
+    rec.stack.push(StackEntry::Masked(ms));
+    assert_eq!(errors(&eng.validate(&rec)), 1);
+    assert!(eng.render_pixels(&rec, RenderRequest::full(1.0)).is_err());
+
+    // Advisory only: exposure after tone map.
+    let mut rec = pattern_record(&eng, "val");
+    push(&eng, &mut rec, "builtin.tonemap", |_| {});
+    push(&eng, &mut rec, "builtin.exposure", |_| {});
+    let issues = eng.validate(&rec);
+    assert_eq!(errors(&issues), 0);
+    assert!(
+        issues.iter().any(|i| matches!(i, Issue::Advisory { .. })),
+        "{issues:?}"
+    );
+    assert!(
+        eng.render_pixels(&rec, RenderRequest::full(1.0)).is_ok(),
+        "advisories never block"
+    );
+}
+
+#[test]
+fn insert_index_follows_placement() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "ins");
+    push(&eng, &mut rec, "builtin.exposure", |_| {});
+    push(&eng, &mut rec, "builtin.sharpen", |_| {});
+    let at = |t: &str| eng.insert_index(&rec, &prism_core::ToolId::new(t));
+    assert_eq!(at("builtin.white_balance"), 1);
+    assert_eq!(at("builtin.tone"), 1);
+    assert_eq!(at("builtin.crop"), 2);
+}
+
+fn mosaic_record(
+    eng: &prism_core::Engine,
+    name: &str,
+    f: impl Fn(u32, u32) -> f32,
+) -> prism_core::EditRecord {
+    let data = (0..H)
+        .flat_map(|y| (0..W).map(move |x| (x, y)))
+        .map(|(x, y)| f(x, y))
+        .collect();
+    let img = SourceImage {
+        id: SourceId(name.into()),
+        content_hash: prism_core::util::hash_bytes(name.as_bytes()),
+        size: Size::new(W, H),
+        primaries: Primaries::REC709,
+        pixels: SourcePixels::Mosaic(Mosaic {
+            cfa: prism_core::io::Cfa::bayer("RGGB"),
+            data,
+            wb: [1.0, 1.0, 1.0],
+            cam_to_xyz: Primaries::REC709.to_xyz(),
+        }),
+    };
+    eng.add_source(img).unwrap()
+}
+
+#[test]
+fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
+    let eng = engine();
+    let rec = mosaic_record(&eng, "raw-gray", |_, _| 0.18);
+    assert!(rec.raw.is_some());
+    let s = eng
+        .probe(&rec, ProbePoint::Final, Pt::new(0.5, 0.3))
+        .unwrap()
+        .rgba;
+    let want = (srgb_encode(0.18) * 255.0).round() / 255.0;
+    for c in 0..3 {
+        assert!((s[c] - want).abs() <= 1.0 / 255.0 + 1e-6, "{s:?} vs {want}");
+    }
+    // Highlight clip in the raw block clips the photosites before demosaic.
+    let mut rec = mosaic_record(&eng, "raw-white", |_, _| 1.0);
+    let def = eng
+        .registry()
+        .tool(&prism_core::ToolId::new("builtin.raw.highlight_clip"))
+        .unwrap()
+        .clone();
+    let mut clip = rec.instance(&def);
+    clip.params.set("threshold", 0.5f32);
+    rec.raw.as_mut().unwrap().tools.push(clip);
+    let s = eng
+        .probe(&rec, ProbePoint::Final, Pt::new(0.5, 0.3))
+        .unwrap()
+        .rgba;
+    assert!(
+        (s[0] - (srgb_encode(0.5) * 255.0).round() / 255.0).abs() < 1.5 / 255.0,
+        "{s:?}"
+    );
+
+    // An RGB tool in the raw block is rejected.
+    let ex = rec.instance(
+        eng.registry()
+            .tool(&prism_core::ToolId::new("builtin.exposure"))
+            .unwrap(),
+    );
+    rec.raw.as_mut().unwrap().tools.push(ex);
+    assert_eq!(errors(&eng.validate(&rec)), 1);
+}
+
+fn srgb_encode(l: f32) -> f32 {
+    if l <= 0.0031308 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+#[test]
+fn export_matches_screen_and_embeds_icc() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "export");
+    push(&eng, &mut rec, "builtin.exposure", |p| {
+        p.set("exposure", 0.3f32)
+    });
+    push(&eng, &mut rec, "builtin.vignette", |p| {
+        p.set("amount", -40.0f32)
+    });
+    let dir = tmp("export");
+    let png = dir.join("out.png");
+    eng.export(&rec, &png, ExportFormat::Png8).unwrap();
+
+    // File bytes.
+    use image::ImageDecoder;
+    let mut dec = image::codecs::png::PngDecoder::new(std::io::BufReader::new(
+        std::fs::File::open(&png).unwrap(),
+    ))
+    .unwrap();
+    let icc = dec.icc_profile().unwrap().expect("ICC profile embedded");
+    let cs = ColorSpace::from_icc(&icc).unwrap();
+    assert_eq!(cs.transfer, TransferFn::Srgb);
+    assert!(
+        (cs.primaries.r.x - 0.64).abs() < 1e-3 && (cs.primaries.white.x - 0.3127).abs() < 1e-3,
+        "{cs:?}"
+    );
+    let file = image::DynamicImage::from_decoder(dec).unwrap().to_rgba8();
+
+    // Screen bytes: render into an Rgba8Unorm texture like a swapchain image.
+    let size = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
+    let tex = eng.gpu().device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: size.w,
+            height: size.h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    eng.render(&rec, RenderRequest::full(1.0), &tex).unwrap();
+    let screen = prism_core::gpu::read_texture(eng.gpu(), &tex).unwrap();
+    for (i, (s, f)) in screen.iter().zip(file.pixels()).enumerate() {
+        let s8 = s.map(|v| (v * 255.0).round() as u8);
+        assert_eq!(s8, f.0, "pixel {i}: screen and file differ");
+    }
+
+    // 16-bit and JPEG exports work.
+    eng.export(&rec, &dir.join("out16.png"), ExportFormat::Png16)
+        .unwrap();
+    let p16 = image::open(dir.join("out16.png")).unwrap().to_rgba16();
+    assert_eq!(
+        p16.get_pixel(10, 10).0[0],
+        (file.get_pixel(10, 10).0[0] as u16) * 257
+    );
+    eng.export(
+        &rec,
+        &dir.join("out.jpg"),
+        ExportFormat::Jpeg { quality: 90 },
+    )
+    .unwrap();
+    assert_eq!(image::open(dir.join("out.jpg")).unwrap().width(), W);
+}
+
+#[test]
+fn cache_resumes_from_the_deepest_unchanged_entry() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "cache");
+    push(&eng, &mut rec, "builtin.exposure", |p| {
+        p.set("exposure", 0.5f32)
+    });
+    push(&eng, &mut rec, "builtin.sharpen", |p| {
+        p.set("amount", 50.0f32)
+    });
+    let last = push(&eng, &mut rec, "builtin.tone", |p| {
+        p.set("contrast", 10.0f32)
+    });
+    let (_, s1) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (_, s2) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert_eq!(s2.cache_hits, 1);
+    assert_eq!(s2.dispatches, 0, "fully cached (first: {s1:?})");
+    rec.find_mut(last).unwrap().params.set("contrast", 20.0f32);
+    let (_, s3) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert_eq!(
+        (s3.cache_hits, s3.dispatches),
+        (1, 1),
+        "only the changed tool reruns"
+    );
+}
+
+#[test]
+fn probe_histogram_roi_and_scale() {
+    let eng = engine();
+    let rec = pattern_record(&eng, "probe");
+    let full = render(&eng, &rec);
+    let h = eng.histogram(&rec, ProbePoint::Final, 1.0).unwrap();
+    assert_eq!(h.r.iter().sum::<u32>(), W * H);
+    assert_eq!(h.b[128], W * H, "blue channel is constant 128");
+
+    let roi = Rect::new(Pt::new(0.25, 0.125), Pt::new(0.5, 0.375));
+    let (part, _) = eng
+        .render_pixels(
+            &rec,
+            RenderRequest {
+                roi: Some(roi),
+                scale: 1.0,
+            },
+        )
+        .unwrap();
+    assert_eq!((part.size.w, part.size.h), (16, 16));
+    assert_eq!(px(&part, 0, 0), px(&full, 16, 8));
+    assert_eq!(px(&part, 15, 15), px(&full, 31, 23));
+
+    let (half, _) = eng.render_pixels(&rec, RenderRequest::full(0.5)).unwrap();
+    assert_eq!((half.size.w, half.size.h), (32, 24));
+
+    let s = eng
+        .probe(&rec, ProbePoint::Final, Pt::new(10.0 / 64.0, 5.0 / 64.0))
+        .unwrap();
+    assert_eq!(s.rgba, px(&full, 10, 5));
+}
+
+#[test]
+fn handles_map_through_geometry_above_and_back() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "handles");
+    let src = inst(&eng, &mut rec, "builtin.mask.linear", |p| {
+        p.set("start", Pt::new(0.4, 0.3));
+        p.set("end", Pt::new(0.6, 0.3));
+    });
+    let src_id = src.id;
+    let exp = inst(&eng, &mut rec, "builtin.exposure", |_| {});
+    let ms = masked(
+        &mut rec,
+        "m",
+        vec![layer(src, Combine::Add)],
+        vec![StackEntry::Tool(exp)],
+    );
+    rec.stack.push(StackEntry::Masked(ms));
+    push(&eng, &mut rec, "builtin.crop", |p| {
+        p.set(
+            "rect",
+            Rect::new(Pt::new(0.25, 0.125), Pt::new(0.75, 0.625)),
+        )
+    });
+    push(&eng, &mut rec, "builtin.rotate", |p| {
+        p.set("angle", 90.0f32)
+    });
+
+    let hs = eng.handles(&rec, src_id).unwrap();
+    let start = hs.iter().find(|h| h.id == "start").unwrap().at;
+    // After crop the start is at (0.15, 0.175) in a 0.5×0.5 frame; rotating 90° clockwise
+    // about (0.25, 0.25) sends it to (0.325, 0.15).
+    assert!(
+        (start.x - 0.325).abs() < 1e-4 && (start.y - 0.15).abs() < 1e-4,
+        "{start:?}"
+    );
+    let back = eng.screen_to_tool(&rec, src_id, start).unwrap();
+    assert!(
+        (back.x - 0.4).abs() < 1e-4 && (back.y - 0.3).abs() < 1e-4,
+        "{back:?}"
+    );
+
+    // Dragging the crop corner through its callback.
+    let crop_id = rec.stack[1].id();
+    let def = eng
+        .registry()
+        .tool(&prism_core::ToolId::new("builtin.crop"))
+        .unwrap()
+        .clone();
+    let ctx = eng.tool_ctx(&rec, crop_id).unwrap();
+    let crop = rec.find_mut(crop_id).unwrap();
+    (def.callbacks.drag.as_ref().unwrap())(&mut crop.params, &ctx, "br", Pt::new(0.5, 0.5));
+    // Crop is now 0.25 × 0.375 (16 × 24 px); rotate keeps the frame size.
+    assert_eq!(
+        eng.render_size(&rec, RenderRequest::full(1.0)).unwrap(),
+        Size::new(16, 24)
+    );
+}
+
+fn bake_tool() -> ToolDef {
+    ToolDef {
+        id: prism_core::ToolId::new("test.bake_mask"),
+        version: 1,
+        name: "Baked".into(),
+        icon: Icon::Raster(vec![0x89, b'P', b'N', b'G']),
+        input: InputKind::Rgb,
+        output: ToolOutput::Mask,
+        placement: Placement::Middle,
+        advisories: vec![],
+        params: vec![ParamSpec {
+            key: "bits".into(),
+            label: "Bits".into(),
+            kind: ParamKind::Blob,
+            group: None,
+        }],
+        kind: ToolKind::Pixel {
+            wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
+                   if (p.bits == 0u) { return 0.0; }\n\
+                   return core_sample_frame(blob_bits, ctx.pos, ctx.frame).r;\n}"
+                .into(),
+        },
+        callbacks: Callbacks {
+            // Pretend ML: select pixels whose red channel is above 0.5 (linear).
+            bake: Some(Arc::new(|cx: BakeCtx| {
+                Box::pin(async move {
+                    let data = cx
+                        .input
+                        .data
+                        .iter()
+                        .map(|p| if p[0] > 0.5 { 1.0 } else { 0.0 })
+                        .collect();
+                    Ok(vec![(
+                        "bits".to_string(),
+                        Blob {
+                            width: cx.input.size.w,
+                            height: cx.input.size.h,
+                            channels: 1,
+                            data,
+                        },
+                    )])
+                })
+            })),
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
+    let mut reg = registry();
+    reg.add_tool(bake_tool()).unwrap();
+    let eng = prism_core::Engine::new(gpu(), reg);
+    let mut rec = pattern_record(&eng, "bake");
+    let base = render(&eng, &rec);
+    let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
+    let src_id = src.id;
+    let exp = inst(&eng, &mut rec, "builtin.exposure", |p| {
+        p.set("exposure", -2.0f32)
+    });
+    let ms = masked(
+        &mut rec,
+        "baked",
+        vec![layer(src, Combine::Add)],
+        vec![StackEntry::Tool(exp)],
+    );
+    let ms_id = ms.id;
+    rec.stack.push(StackEntry::Masked(ms));
+    assert_eq!(
+        max_diff(&render(&eng, &rec), &base),
+        0.0,
+        "not baked yet: empty mask"
+    );
+    eng.rebake(&mut rec, src_id).unwrap();
+    assert_eq!(rec.blobs.len(), 1);
+    let baked = render(&eng, &rec);
+    assert!(
+        px(&baked, 63, 10)[0] < px(&base, 63, 10)[0] - 0.1,
+        "bright red side selected"
+    );
+    assert_eq!(
+        px(&baked, 2, 10),
+        px(&base, 2, 10),
+        "dark side not selected"
+    );
+
+    // Freezing the whole mask into a bitmap renders the same.
+    eng.freeze_mask(&mut rec, ms_id).unwrap();
+    let StackEntry::Masked(ms) = &rec.stack[0] else {
+        panic!()
+    };
+    assert_eq!(
+        ms.mask.layers[0].source.tool.0,
+        prism_core::registry::BITMAP_MASK
+    );
+    assert!(max_diff(&render(&eng, &rec), &baked) <= 1.0 / 255.0 + 1e-6);
+}
+
+#[test]
+fn mask_modifier_feathers_edges() {
+    let eng = engine();
+    let mut rec = flat_record(&eng, "feather", 0.18);
+    let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
+        p.set("center", Pt::new(0.5, 0.375));
+        p.set("feather", 0.0f32);
+    });
+    let exp = inst(&eng, &mut rec, "builtin.exposure", |_| {});
+    let ms = masked(
+        &mut rec,
+        "hard",
+        vec![layer(src, Combine::Add)],
+        vec![StackEntry::Tool(exp)],
+    );
+    let ms_id = ms.id;
+    rec.stack.push(StackEntry::Masked(ms));
+    let soft_count = |rec: &mut prism_core::EditRecord| {
+        let mut r = rec.clone();
+        eng.freeze_mask(&mut r, ms_id).unwrap();
+        r.blobs
+            .values()
+            .next()
+            .unwrap()
+            .data
+            .iter()
+            .filter(|v| **v > 0.05 && **v < 0.95)
+            .count()
+    };
+    let hard = soft_count(&mut rec);
+    let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {
+        p.set("radius", 6.0f32)
+    });
+    let StackEntry::Masked(ms) = &mut rec.stack[0] else {
+        panic!()
+    };
+    ms.mask.modifiers.push(feather);
+    let soft = soft_count(&mut rec);
+    assert!(soft > hard * 3, "hard edge {hard} px, feathered {soft} px");
+}
+
+#[test]
+fn migrate_upgrades_old_params() {
+    let mut reg = registry();
+    let mut def = bake_tool();
+    def.id = prism_core::ToolId::new("test.renamed");
+    def.version = 2;
+    def.params.push(ParamSpec {
+        key: "strength".into(),
+        label: "Strength".into(),
+        kind: ParamKind::Float {
+            default: 0.0,
+            min: 0.0,
+            max: 1.0,
+            soft: None,
+            unit: Default::default(),
+        },
+        group: None,
+    });
+    def.callbacks.migrate = Some(Arc::new(|from, mut p| {
+        if from < 2
+            && let Some(v) = p.0.remove("amount")
+        {
+            p.0.insert("strength".into(), v);
+        }
+        p
+    }));
+    reg.add_tool(def.clone()).unwrap();
+    let eng = prism_core::Engine::new(gpu(), reg);
+    let mut rec = pattern_record(&eng, "migrate");
+    let mut i = rec.instance(&def);
+    i.tool_version = 1;
+    i.params.0.remove("strength");
+    i.params.set("amount", 0.7f32);
+    let src = layer(i, Combine::Add);
+    let ms = masked(&mut rec, "m", vec![src], vec![]);
+    rec.stack.push(StackEntry::Masked(ms));
+    assert!(
+        errors(&eng.validate(&rec)) > 0,
+        "old param is unknown before upgrade"
+    );
+    eng.upgrade(&mut rec);
+    let StackEntry::Masked(ms) = &rec.stack[0] else {
+        panic!()
+    };
+    let s = &ms.mask.layers[0].source;
+    assert_eq!(
+        (s.tool_version, s.params.get::<f32>("strength")),
+        (2, Some(0.7))
+    );
+    assert_eq!(errors(&eng.validate(&rec)), 0);
+}
+
+#[test]
+fn user_tool_package_from_a_folder() {
+    let dir = tmp("pkg");
+    std::fs::write(
+        dir.join("tool.toml"),
+        r#"
+id = "user.invert"
+version = 1
+name = "Invert"
+icon = "icon.png"
+input = "rgb"
+output = "image"
+placement = "late"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("icon.png"), [0x89, b'P', b'N', b'G']).unwrap();
+    std::fs::write(dir.join("shader.wgsl"), "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return vec4f(1.0 - px.rgb, px.a); }").unwrap();
+    let mut reg = registry();
+    let id = reg.load_dir(&dir).unwrap();
+    assert!(matches!(reg.tool(&id).unwrap().icon, Icon::Raster(_)));
+    let eng = prism_core::Engine::new(gpu(), reg);
+    let mut rec = flat_record(&eng, "invert", 0.25);
+    push(&eng, &mut rec, "user.invert", |_| {});
+    let s = eng
+        .probe(&rec, ProbePoint::Final, Pt::new(0.5, 0.3))
+        .unwrap()
+        .rgba;
+    assert!(
+        (s[0] - (srgb_encode(0.75) * 255.0).round() / 255.0).abs() < 1.5 / 255.0,
+        "{s:?}"
+    );
+
+    // A broken shader is rejected with naga's message.
+    std::fs::write(
+        dir.join("shader.wgsl"),
+        "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px.rgb; }",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("tool.toml"),
+        std::fs::read_to_string(dir.join("tool.toml"))
+            .unwrap()
+            .replace("user.invert", "user.broken"),
+    )
+    .unwrap();
+    match registry().load_dir(&dir) {
+        Err(RegisterError::Shader { msg, .. }) => assert!(msg.contains("error"), "{msg}"),
+        other => panic!("expected shader error, got {:?}", other.err()),
+    }
+}
+
+#[test]
+fn mobile_limits_reject_large_workgroups() {
+    let pass = |wg: &str| Pass {
+        name: "p".into(),
+        wgsl: format!(
+            "@compute @workgroup_size({wg})\nfn main(@builtin(global_invocation_id) id: vec3u) {{\n\
+             textureStore(core_out, vec2i(id.xy), textureLoad(core_input, vec2i(id.xy), 0));\n}}"
+        ),
+        reads: vec![TexRef::Input],
+        writes: TexDecl {
+            name: "out".into(),
+            scale: 1.0,
+            format: TexFormat::Rgba32f,
+        },
+    };
+    let tool = |wg: &str| ToolDef {
+        id: prism_core::ToolId::new("test.big"),
+        version: 1,
+        name: "Big".into(),
+        icon: Icon::Svg("<svg/>".into()),
+        input: InputKind::Rgb,
+        output: ToolOutput::Image,
+        placement: Placement::Late,
+        advisories: vec![],
+        params: vec![],
+        kind: ToolKind::Filter(FilterGraph {
+            passes: vec![pass(wg)],
+        }),
+        callbacks: Default::default(),
+    };
+    assert!(matches!(
+        Registry::new(DeviceLimits::MOBILE).add_tool(tool("16, 16")),
+        Err(RegisterError::Limits { .. })
+    ));
+    assert!(
+        Registry::new(DeviceLimits::DESKTOP)
+            .add_tool(tool("16, 16"))
+            .is_ok()
+    );
+    assert!(
+        Registry::new(DeviceLimits::MOBILE)
+            .add_tool(tool("8, 8"))
+            .is_ok()
+    );
+}
+
+#[test]
+fn open_from_path_and_stores_roundtrip() {
+    let eng = engine();
+    let dir = tmp("open");
+    let path = dir.join("pattern.png");
+    let bytes: Vec<u8> = pattern_u8().into_iter().flatten().collect();
+    image::save_buffer(&path, &bytes, W, H, image::ExtendedColorType::Rgba8).unwrap();
+    let src = PathSource(path.clone());
+    let (img, mut rec) = eng.open(&src, &SidecarStore).unwrap();
+    assert_eq!(img.size, Size::new(W, H));
+    let out = render(&eng, &rec);
+    assert_eq!((px(&out, 63, 47)[0] * 255.0).round() as u8, 255);
+    push(&eng, &mut rec, "builtin.exposure", |p| {
+        p.set("exposure", 1.0f32)
+    });
+    SidecarStore.save(&img.id, &rec).unwrap();
+    let (_, reopened) = eng.open(&src, &SidecarStore).unwrap();
+    assert_eq!(reopened, rec);
+
+    let cat = CatalogStore {
+        dir: dir.join("catalog"),
+    };
+    let id = SourceId("content://media/external/images/1234".into());
+    assert_eq!(cat.load(&id).unwrap(), None);
+    cat.save(&id, &rec).unwrap();
+    assert_eq!(cat.load(&id).unwrap(), Some(rec));
+}
+
+#[test]
+fn lut_hsl_grading_and_gradient_map_change_the_image() {
+    let eng = engine();
+    let base = render(&eng, &pattern_record(&eng, "looks"));
+
+    // Identity and inverting 2³ .cube LUTs.
+    let cube = |f: fn(f32) -> f32| {
+        let mut s = String::from("LUT_3D_SIZE 2\n");
+        for b in 0..2 {
+            for g in 0..2 {
+                for r in 0..2 {
+                    s += &format!("{} {} {}\n", f(r as f32), f(g as f32), f(b as f32));
+                }
+            }
+        }
+        prism_core::engine::parse_cube(&s).unwrap()
+    };
+    type Case = (fn(f32) -> f32, bool);
+    let cases: [Case; 2] = [(|v| v, false), (|v| 1.0 - v, true)];
+    for (f, invert) in cases {
+        let mut rec = pattern_record(&eng, "looks");
+        let r = rec.put_blob(cube(f));
+        push(&eng, &mut rec, "builtin.lut", |p| {
+            p.set("lut", ParamValue::Lut3d(Some(r)))
+        });
+        let out = render(&eng, &rec);
+        if invert {
+            let p = px(&out, 0, 0);
+            assert!(
+                p[0] > 0.99 && p[1] > 0.99 && (p[2] - 127.0 / 255.0).abs() < 1.5 / 255.0,
+                "{p:?}"
+            );
+        } else {
+            assert!(max_diff(&out, &base) <= 1.0 / 255.0 + 1e-6);
+        }
+    }
+
+    // HSL: −100 saturation in every band → neutral.
+    let mut rec = pattern_record(&eng, "looks");
+    let band = |sat: f32| {
+        ParamValue::Struct(
+            [("hue", 0.0f32), ("sat", sat), ("lum", 0.0)]
+                .iter()
+                .map(|(k, v)| (k.to_string(), ParamValue::Float(*v)))
+                .collect(),
+        )
+    };
+    push(&eng, &mut rec, "builtin.hsl", |p| {
+        p.set("bands", ParamValue::List(vec![band(-100.0); 8]))
+    });
+    let p = px(&render(&eng, &rec), 63, 0);
+    assert!(
+        (p[0] - p[1]).abs() < 0.02 && (p[1] - p[2]).abs() < 0.02,
+        "desaturated: {p:?}"
+    );
+
+    // Color grading shadows wheel moves dark pixels, not the brightest ones.
+    let mut rec = pattern_record(&eng, "looks");
+    push(&eng, &mut rec, "builtin.color_grading", |p| {
+        p.set(
+            "shadows",
+            prism_core::params::WheelVal {
+                hue: 250.0,
+                sat: 1.0,
+                lum: 0.0,
+            },
+        )
+    });
+    let out = render(&eng, &rec);
+    let d = |x, y| {
+        (0..3)
+            .map(|c| (px(&out, x, y)[c] - px(&base, x, y)[c]).abs())
+            .fold(0.0f32, f32::max)
+    };
+    assert!(
+        d(0, 0) > 0.03 && d(0, 0) > d(63, 47) * 2.0,
+        "dark {} bright {}",
+        d(0, 0),
+        d(63, 47)
+    );
+
+    // Gradient map to a two-color ramp.
+    let mut rec = pattern_record(&eng, "looks");
+    push(&eng, &mut rec, "builtin.gradient_map", |p| {
+        p.set(
+            "ramp",
+            prism_core::params::ColorRamp {
+                stops: vec![
+                    prism_core::params::RampStop {
+                        pos: 0.0,
+                        color: [0.0, 0.0, 0.2],
+                    },
+                    prism_core::params::RampStop {
+                        pos: 1.0,
+                        color: [1.0, 0.9, 0.0],
+                    },
+                ],
+            },
+        )
+    });
+    let p = px(&render(&eng, &rec), 0, 0);
+    assert!(p[2] > p[0], "shadows mapped to blue: {p:?}");
+}
+
+#[test]
+fn output_targets_match_the_cpu_reference() {
+    let eng = engine();
+    let targets = [
+        ("display-p3", None),
+        ("rec2020-pq", Some(1000.0)),
+        ("rec2020-hlg", None),
+        ("prophoto", None),
+        ("adobe-rgb", None),
+    ];
+    for (name, peak) in targets {
+        let mut rec = flat_record(&eng, "targets", 0.3);
+        rec.output = OutputTarget {
+            space: ColorSpace::builtin(name).unwrap(),
+            bit_depth: BitDepth::F16,
+            dither: false,
+            peak_nits: peak,
+        };
+        let got = eng
+            .probe(&rec, ProbePoint::Final, Pt::new(0.5, 0.3))
+            .unwrap()
+            .rgba;
+        let working = prism_core::color::rgb_matrix(&Primaries::REC709, &rec.working.primaries)
+            .apply([0.3; 3]);
+        let want = rec.output.encode_pixel(&rec.working, working);
+        for c in 0..3 {
+            assert!(
+                (got[c] as f64 - want[c]).abs() < 2e-3,
+                "{name}: {got:?} vs {want:?}"
+            );
+        }
+    }
+    // Arbitrary ICC curves go through the encode table path.
+    let mut rec = flat_record(&eng, "targets", 0.3);
+    let table: Vec<f32> = (0..256).map(|i| (i as f32 / 255.0).powf(2.0)).collect();
+    rec.output = OutputTarget {
+        space: ColorSpace::new("table", Primaries::REC709, TransferFn::Table(table.into())),
+        bit_depth: BitDepth::F16,
+        dither: false,
+        peak_nits: None,
+    };
+    let got = eng
+        .probe(&rec, ProbePoint::Final, Pt::new(0.5, 0.3))
+        .unwrap()
+        .rgba;
+    assert!((got[0] - 0.3f32.sqrt()).abs() < 3e-3, "{got:?}");
+}
+
+#[test]
+fn dither_varies_codes_but_keeps_the_mean() {
+    let eng = engine();
+    let mut rec = flat_record(&eng, "dither", 0.18);
+    rec.output.dither = true;
+    let out = render(&eng, &rec);
+    let codes: Vec<f32> = out.data.iter().map(|p| (p[0] * 255.0).round()).collect();
+    let mean = codes.iter().sum::<f32>() / codes.len() as f32;
+    let distinct: std::collections::BTreeSet<i32> = codes.iter().map(|c| *c as i32).collect();
+    assert!(distinct.len() >= 2, "{distinct:?}");
+    assert!(
+        (mean - srgb_encode(0.18) * 255.0).abs() < 0.3,
+        "mean {mean}"
+    );
+}

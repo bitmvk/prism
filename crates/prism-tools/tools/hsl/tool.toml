@@ -1,0 +1,21 @@
+id = "builtin.hsl"
+version = 1
+name = "HSL"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "middle"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+# Eight bands: red, orange, yellow, green, aqua, blue, purple, magenta.
+[[params]]
+key = "bands"
+label = "Bands"
+kind = { list = { default_len = 8, item = { struct = { fields = [
+    { key = "hue", label = "Hue", kind = { float = { default = 0.0, min = -100.0, max = 100.0 } } },
+    { key = "sat", label = "Saturation", kind = { float = { default = 0.0, min = -100.0, max = 100.0 } } },
+    { key = "lum", label = "Luminance", kind = { float = { default = 0.0, min = -100.0, max = 100.0 } } },
+] } } } }

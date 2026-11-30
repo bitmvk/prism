@@ -1,0 +1,21 @@
+id = "builtin.mask.color"
+version = 1
+name = "Color Range"
+icon = "icon.svg"
+input = "rgb"
+output = "mask"
+placement = "middle"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "color"
+label = "Color"
+kind = { color = { default = [0.5, 0.2, 0.1], picker = true } }
+
+[[params]]
+key = "tolerance"
+label = "Tolerance"
+kind = { float = { default = 30.0, min = 1.0, max = 100.0 } }

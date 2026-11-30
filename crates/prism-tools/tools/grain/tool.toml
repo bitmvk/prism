@@ -1,0 +1,21 @@
+id = "builtin.grain"
+version = 1
+name = "Grain"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "late"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "amount"
+label = "Amount"
+kind = { float = { default = 0.0, min = 0.0, max = 100.0 } }
+
+[[params]]
+key = "size"
+label = "Size"
+kind = { float = { default = 1.5, min = 0.5, max = 10.0, unit = "source_pixels" } }

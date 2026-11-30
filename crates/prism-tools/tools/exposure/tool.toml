@@ -1,0 +1,17 @@
+id = "builtin.exposure"
+version = 1
+name = "Exposure"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "early"
+advisories = [{ before = "builtin.tonemap" }]
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "exposure"
+label = "Exposure"
+kind = { float = { default = 0.0, min = -5.0, max = 5.0, unit = "stops" } }

@@ -1,0 +1,18 @@
+id = "builtin.rotate"
+version = 1
+name = "Straighten"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "late"
+
+[kind]
+type = "geometry"
+map = "analytic"
+inverse_wgsl = "inverse.wgsl"
+
+# Positive angles rotate the image clockwise around the frame center.
+[[params]]
+key = "angle"
+label = "Angle"
+kind = { angle = { default = 0.0 } }
