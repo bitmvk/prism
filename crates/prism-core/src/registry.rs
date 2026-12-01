@@ -5,7 +5,7 @@ use crate::io::Cfa;
 use crate::package::PackageError;
 use crate::params::ParamKind;
 use crate::tool::{
-    GeometryMap, InputKind, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
+    GeometryMap, InputKind, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::wgsl::assemble::{Unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::list_item_ok;
@@ -143,10 +143,22 @@ impl Registry {
             ToolKind::Geometry(_) => Ok(vec![geometry_unit(&[def]).map_err(|e| shader(None, e))?]),
             ToolKind::Filter(_) | ToolKind::MaskModifier(_) | ToolKind::Demosaic(_) => {
                 let g = def.kind.graph().unwrap();
-                g.passes
-                    .iter()
-                    .map(|p| pass_unit(def, g, p).map_err(|e| shader(Some(&p.name), e)))
-                    .collect()
+                let mut units = Vec::with_capacity(g.passes.len() + 1);
+                if g.pixel_wgsl.is_some() {
+                    let fmt = if def.output == ToolOutput::Mask {
+                        wgpu::TextureFormat::R32Float
+                    } else {
+                        crate::wgsl::WORKING
+                    };
+                    units.push(
+                        pixel_unit(&[def], fmt, def.output == ToolOutput::Mask)
+                            .map_err(|e| shader(Some("pixel"), e))?,
+                    );
+                }
+                for p in &g.passes {
+                    units.push(pass_unit(def, g, p).map_err(|e| shader(Some(&p.name), e))?);
+                }
+                Ok(units)
             }
         }
     }
@@ -239,8 +251,18 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
         _ => {}
     }
     if let Some(g) = def.kind.graph() {
-        let mut written = std::collections::HashSet::new();
-        for p in &g.passes {
+        for path in &g.pixel_when_default {
+            if crate::params::kind_at(&def.params, &crate::params::ParamPath::parse(path)).is_none()
+            {
+                return Err(format!(
+                    "`pixel_when_default` refers to unknown param `{path}`"
+                ));
+            }
+        }
+        // Index of the pass that last writes each intermediate, in execution order.
+        let mut writers: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (i, p) in g.passes.iter().enumerate() {
             // Tiles are aligned to 8 px, so these scales keep intermediates pixel-exact.
             if ![1.0, 0.5, 0.25, 0.125].contains(&p.writes.scale) {
                 return Err(format!(
@@ -248,14 +270,79 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
                     p.name
                 ));
             }
-            for r in &p.reads {
-                if let TexRef::Intermediate(n) = r
-                    && !written.contains(n)
+            for path in &p.when {
+                if crate::params::kind_at(&def.params, &crate::params::ParamPath::parse(path))
+                    .is_none()
                 {
                     return Err(format!(
-                        "pass `{}` reads `{n}` before any pass writes it",
+                        "pass `{}`: `when` refers to unknown param `{path}`",
                         p.name
                     ));
+                }
+            }
+            if let Some(fb) = &p.fallback {
+                let fb_decl = match fb {
+                    TexRef::Input => TexDecl {
+                        name: "input".into(),
+                        scale: 1.0,
+                        format: TexFormat::Rgba32f,
+                    },
+                    TexRef::Mask => {
+                        if !matches!(def.kind, ToolKind::MaskModifier(_)) {
+                            return Err(format!(
+                                "pass `{}` fallback reads `mask`, only MaskModifier tools can",
+                                p.name
+                            ));
+                        }
+                        TexDecl {
+                            name: "mask".into(),
+                            scale: 1.0,
+                            format: TexFormat::R32f,
+                        }
+                    }
+                    TexRef::Intermediate(n) => {
+                        let w = *writers.get(n).ok_or_else(|| {
+                            format!(
+                                "pass `{}` fallback reads `{n}` before any pass writes it",
+                                p.name
+                            )
+                        })?;
+                        g.passes[w].writes.clone()
+                    }
+                    TexRef::Param(k) => {
+                        return Err(format!(
+                            "pass `{}` fallback reads param `{k}`, only textures can be aliased",
+                            p.name
+                        ));
+                    }
+                };
+                if fb_decl.format != p.writes.format || fb_decl.scale != p.writes.scale {
+                    return Err(format!(
+                        "pass `{}` fallback `{fb:?}` is {:?} at scale {}, but the pass writes {:?} at scale {}",
+                        p.name, fb_decl.format, fb_decl.scale, p.writes.format, p.writes.scale
+                    ));
+                }
+            }
+            for r in &p.reads {
+                if let TexRef::Intermediate(n) = r {
+                    let w = *writers.get(n).ok_or_else(|| {
+                        format!("pass `{}` reads `{n}` before any pass writes it", p.name)
+                    })?;
+                    let writer = &g.passes[w];
+                    // A skipped pass with no fallback leaves its intermediate absent. A
+                    // reader may then only run where the writer also runs: `when` is an OR
+                    // over paths, so every reader path must be one of the writer's paths.
+                    // (When the writer has a fallback its output always exists.)
+                    if !writer.when.is_empty()
+                        && writer.fallback.is_none()
+                        && (p.when.is_empty()
+                            || !p.when.iter().all(|path| writer.when.contains(path)))
+                    {
+                        return Err(format!(
+                            "pass `{}` reads `{n}` from pass `{}`, which `when = {:?}` may skip without a fallback; add a fallback to `{}` or gate `{}` with a subset of that `when`",
+                            p.name, writer.name, writer.when, writer.name, p.name
+                        ));
+                    }
                 }
                 if *r == TexRef::Mask && !matches!(def.kind, ToolKind::MaskModifier(_)) {
                     return Err(format!(
@@ -264,7 +351,7 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
                     ));
                 }
             }
-            written.insert(p.writes.name.clone());
+            writers.insert(p.writes.name.clone(), i);
         }
         let out = g
             .passes

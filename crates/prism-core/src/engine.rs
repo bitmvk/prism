@@ -23,10 +23,10 @@ use crate::params::{BlobRef, ParamValue};
 use crate::raw::Original;
 use crate::registry::{BITMAP_MASK, Registry};
 use crate::tool::{
-    Advisory, BakeCtx, Blob, CpuImage, Ctx, HandleShape, InputKind, ToolDef, ToolId, ToolKind,
-    ToolOutput,
+    Advisory, BakeCtx, Blob, CpuImage, Ctx, HandleShape, InputKind, ProbeCtx, ToolDef, ToolId,
+    ToolKind, ToolOutput,
 };
-use crate::util::Lru;
+use crate::util::{Lru, hash_of, mix};
 use crate::wgsl::assemble::Unit;
 use crate::wgsl::{
     ATLAS_WIDTH, BlobLookup, LUT_SIZE, Resources, SerializeCtx, ShaderError, serialize_params,
@@ -223,6 +223,12 @@ pub(crate) const DEFAULT_CACHE_BUDGET: u64 = 256 << 20;
 /// of `Rgba16Float`, which holds the proxy for a 1600 px preview of a 50 MP frame cropped
 /// to about a third of each side.
 pub(crate) const PROXY_BYTE_CAP: u64 = 128 << 20;
+/// CPU memory budget for cached low-res whole-frame probe images (at most 128 px long edge).
+const DEFAULT_PROBE_BUDGET: u64 = 8 << 20;
+/// CPU memory budget for cached `FrameProbe` results: a few hundred bytes each.
+const DEFAULT_PROBE_STAT_BUDGET: u64 = 1 << 20;
+/// Long edge in px of the low-resolution whole-frame probe image handed to `FrameProbe`.
+const PROBE_LONG_EDGE: f32 = 128.0;
 
 /// Cached result: image, frame size (Pt) and tile origin.
 type CachedFrame = (Img, [f32; 2], [i32; 2]);
@@ -266,6 +272,11 @@ pub struct Engine {
     blob_tex: Mutex<HashMap<BlobRef, Img>>,
     /// Rendered stack prefixes, keyed by a hash of everything below them.
     pub(crate) cache: Mutex<Lru<u64, CachedFrame>>,
+    /// Low-resolution whole-frame working images for `FrameProbe` callbacks (CPU memory).
+    probe_cache: Mutex<Lru<u64, Arc<CpuImage>>>,
+    /// Computed `FrameProbe` results, keyed by the probe input and the tool's params, so
+    /// every tile of a render (and every render of an unchanged record) skips the CPU work.
+    probe_stats: Mutex<Lru<u64, [f32; 4]>>,
     /// Developed, downscaled preview bases (scale < 1), keyed by source id. See `ProxyEntry`.
     pub(crate) proxy: Mutex<HashMap<String, ProxyEntry>>,
     /// How many preview proxies were developed (a diagnostic counter).
@@ -380,6 +391,8 @@ impl Engine {
             uploads: Mutex::new(Lru::new(DEFAULT_UPLOAD_BUDGET)),
             blob_tex: Mutex::default(),
             cache: Mutex::new(Lru::new(DEFAULT_CACHE_BUDGET)),
+            probe_cache: Mutex::new(Lru::new(DEFAULT_PROBE_BUDGET)),
+            probe_stats: Mutex::new(Lru::new(DEFAULT_PROBE_STAT_BUDGET)),
             proxy: Mutex::default(),
             proxy_builds: AtomicU64::new(0),
             proxy_enabled: AtomicBool::new(true),
@@ -453,6 +466,8 @@ impl Engine {
                 .unwrap()
                 .retain(|(source, _)| source != &id);
             self.cache.lock().unwrap().clear();
+            self.probe_cache.lock().unwrap().clear();
+            self.probe_stats.lock().unwrap().clear();
             self.blob_tex.lock().unwrap().clear();
             self.proxy.lock().unwrap().remove(&id);
         }
@@ -470,6 +485,8 @@ impl Engine {
         // Result keys hash the content but not the id; dropping the whole cache is the only
         // way to guarantee this source's textures are gone.
         self.cache.lock().unwrap().clear();
+        self.probe_cache.lock().unwrap().clear();
+        self.probe_stats.lock().unwrap().clear();
         self.blob_tex.lock().unwrap().clear();
         self.proxy.lock().unwrap().remove(id);
     }
@@ -479,6 +496,8 @@ impl Engine {
         self.sources.lock().unwrap().clear();
         self.uploads.lock().unwrap().clear();
         self.cache.lock().unwrap().clear();
+        self.probe_cache.lock().unwrap().clear();
+        self.probe_stats.lock().unwrap().clear();
         self.blob_tex.lock().unwrap().clear();
         self.proxy.lock().unwrap().clear();
     }
@@ -836,6 +855,7 @@ impl Engine {
             uniforms: HashMap::new(),
             frames: HashMap::new(),
             frames_out: HashMap::new(),
+            probes: HashMap::new(),
             final_frame: source_frame(src.size),
             res: Resources::default(),
         };
@@ -1049,12 +1069,217 @@ impl Engine {
         stop: Option<Stop>,
         caching: bool,
     ) -> Result<Exec<'a>> {
-        let plan = self.plan_for(rec, &src, req.scale)?;
+        let mut plan = self.plan_for(rec, &src, req.scale)?;
+        self.compute_probes(rec, &src, &mut plan, stop)?;
         let core = self.upload_core(&plan.res);
         let proxy_scale = req.develop_scale();
         let mut ex = Exec::new(self, rec, src, req.scale, proxy_scale, plan, core, stop);
         ex.caching = caching;
         Ok(ex)
+    }
+
+    /// Populates `plan.probes` for every enabled, non-identity instance whose `FrameProbe`
+    /// callback requests a whole-frame statistic. Each probe renders the stack prefix
+    /// strictly before that instance at a fixed low resolution (`PROBE_LONG_EDGE`), tile by
+    /// tile within `max_tile`, so the statistic is identical for tiled, untiled and ROI
+    /// renders.
+    ///
+    /// Probes never reuse the preview proxy: the prefix is always developed directly at the
+    /// fixed probe size, so the statistic cannot depend on whether (or when) a proxy exists,
+    /// on the render's scale, or on `caching`. Instances at or past `stop` are skipped; their
+    /// results are never read.
+    ///
+    /// Inside a masked stack a probe sees only the outer, unmasked stack before the group:
+    /// masked siblings are excluded, because their blended contribution needs the mask and a
+    /// whole-frame statistic is mask-independent. (The mask's own effect is likewise not
+    /// part of the probe input.)
+    fn compute_probes(
+        &self,
+        rec: &EditRecord,
+        src: &Arc<SourceImage>,
+        plan: &mut Plan,
+        stop: Option<Stop>,
+    ) -> Result<()> {
+        let probe_scale = (PROBE_LONG_EDGE / src.size.long_edge().max(1) as f32).min(1.0);
+        let mut prefix: Vec<StackEntry> = Vec::new();
+        self.collect_probes(
+            rec,
+            src,
+            &rec.stack,
+            &mut prefix,
+            probe_scale,
+            stop,
+            false,
+            plan,
+        )
+        .map(|_| ())
+    }
+
+    /// Walks `entries`, computing probes until `stop` is reached. Returns true when the
+    /// stack stop was hit, so the caller stops walking. `frozen` keeps `prefix` at the
+    /// outer stack for entries inside a masked group (see `compute_probes`).
+    #[allow(clippy::too_many_arguments)]
+    fn collect_probes(
+        &self,
+        rec: &EditRecord,
+        src: &Arc<SourceImage>,
+        entries: &[StackEntry],
+        prefix: &mut Vec<StackEntry>,
+        probe_scale: f32,
+        stop: Option<Stop>,
+        frozen: bool,
+        plan: &mut Plan,
+    ) -> Result<bool> {
+        for e in entries {
+            match e {
+                StackEntry::Tool(inst) => {
+                    if inst.enabled {
+                        // A disabled tool is skipped before its stop point is checked.
+                        if stop == Some(Stop::Before(inst.id)) {
+                            return Ok(true);
+                        }
+                        let def = self.def(inst)?;
+                        if !inst.is_identity(&def)
+                            && let Some(fp) = &def.callbacks.frame_probe
+                            && (fp.needed)(&inst.params)
+                        {
+                            let key = Self::probe_input_key(src, rec, prefix);
+                            let stat_key = mix(key, hash_of(&inst.params));
+                            let cached = self.probe_stats.lock().unwrap().get(&stat_key);
+                            let stat = match cached {
+                                Some(v) => v,
+                                None => {
+                                    let input =
+                                        self.probe_input(rec, src, prefix, probe_scale, key)?;
+                                    let frame = plan
+                                        .frames
+                                        .get(&inst.id)
+                                        .copied()
+                                        .unwrap_or_else(|| source_frame(src.size));
+                                    let ctx = self.ctx_for_src(src, probe_scale, frame);
+                                    let stat = (fp.compute)(
+                                        &inst.params,
+                                        &ProbeCtx {
+                                            input: (*input).clone(),
+                                            working: rec.working,
+                                            ctx,
+                                        },
+                                    );
+                                    self.probe_stats.lock().unwrap().put(stat_key, stat, 64);
+                                    stat
+                                }
+                            };
+                            plan.probes.insert(inst.id, stat);
+                        }
+                        if stop == Some(Stop::After(inst.id)) {
+                            return Ok(true);
+                        }
+                    }
+                    if !frozen {
+                        prefix.push(e.clone());
+                    }
+                }
+                StackEntry::Masked(ms) => {
+                    if ms.enabled {
+                        if stop == Some(Stop::Before(ms.id)) || stop == Some(Stop::MaskOf(ms.id)) {
+                            return Ok(true);
+                        }
+                        // `frozen` means the inner walk cannot push masked siblings into the
+                        // prefix, so passing it through is enough to exclude them.
+                        if self.collect_probes(
+                            rec,
+                            src,
+                            &ms.entries,
+                            prefix,
+                            probe_scale,
+                            stop,
+                            true,
+                            plan,
+                        )? {
+                            return Ok(true);
+                        }
+                        if stop == Some(Stop::After(ms.id)) {
+                            return Ok(true);
+                        }
+                    }
+                    if !frozen {
+                        prefix.push(e.clone());
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Cache key of a probe's input image: the source pixels, working space, raw block and
+    /// the stack prefix before the probe. It excludes the preview proxy and render scale by
+    /// design: a probe is always developed directly at `PROBE_LONG_EDGE`.
+    fn probe_input_key(src: &SourceImage, rec: &EditRecord, prefix: &[StackEntry]) -> u64 {
+        let raw = rec.raw.as_ref().map(hash_of).unwrap_or(0);
+        mix(
+            mix(src.content_hash, hash_of(&src.size)),
+            mix(mix(hash_of(&rec.working), raw), hash_of(prefix)),
+        )
+    }
+
+    /// Renders (or fetches from `probe_cache`) the working-space linear whole-frame image
+    /// produced by `prefix` at `probe_scale`, tile by tile within `max_tile`. `key` is
+    /// [`Self::probe_input_key`]; the develop is always direct (never the preview proxy).
+    fn probe_input(
+        &self,
+        rec: &EditRecord,
+        src: &Arc<SourceImage>,
+        prefix: &[StackEntry],
+        probe_scale: f32,
+        key: u64,
+    ) -> Result<Arc<CpuImage>> {
+        if let Some(hit) = self.probe_cache.lock().unwrap().get(&key) {
+            return Ok(hit);
+        }
+        let mut prefix_rec = EditRecord::new(rec.source.clone());
+        prefix_rec.working = rec.working;
+        prefix_rec.raw = rec.raw.clone();
+        prefix_rec.stack = prefix.to_vec();
+        prefix_rec.output = rec.output.clone();
+        prefix_rec.blobs = rec.blobs.clone();
+        prefix_rec.next_id = rec.next_id;
+
+        let req = RenderRequest::full(probe_scale);
+        let mut ex = self.executor_with(&prefix_rec, src.clone(), req, None, false)?;
+        let out = self.out_region(&ex.plan, ex.long_edge, req);
+        let size = out.size();
+        let mut data = vec![[0.0f32; 4]; (size.w * size.h) as usize];
+        for tile in self.tiles(&ex, out)? {
+            let rect = tile.intersect(out);
+            if rect.is_empty() {
+                continue;
+            }
+            let Flow::Done(frm) = ex.run(tile, false)? else {
+                return Err(EngineError::Other(
+                    "probe render stopped unexpectedly".into(),
+                ));
+            };
+            let px = frm.img.read(&self.gpu)?;
+            let fw = frm.img.size.w as usize;
+            let (ox, oy) = ((rect.x - out.x) as usize, (rect.y - out.y) as usize);
+            let (sx, sy) = (
+                (rect.x - frm.origin[0]) as usize,
+                (rect.y - frm.origin[1]) as usize,
+            );
+            let rw = rect.w as usize;
+            for y in 0..rect.h as usize {
+                let src_off = (sy + y) * fw + sx;
+                let dst_off = (oy + y) * size.w as usize + ox;
+                data[dst_off..dst_off + rw].copy_from_slice(&px[src_off..src_off + rw]);
+            }
+        }
+        let img = Arc::new(CpuImage { size, data });
+        let bytes = (size.w as u64) * (size.h as u64) * 16;
+        self.probe_cache
+            .lock()
+            .unwrap()
+            .put(key, img.clone(), bytes);
+        Ok(img)
     }
 
     /// Runs the whole stack on whole frames (probes, bake, freeze). Returns the image at
@@ -1180,6 +1405,8 @@ impl Engine {
     /// Drops cached render results (keeps opened sources and uploaded pixels).
     pub fn clear_caches(&self) {
         self.cache.lock().unwrap().clear();
+        self.probe_cache.lock().unwrap().clear();
+        self.probe_stats.lock().unwrap().clear();
     }
 
     /// Drops uploaded source pixels (keeps cached render results).
@@ -2078,7 +2305,7 @@ impl Engine {
         u[76..80].copy_from_slice(&((SDR_WHITE_NITS / 10000.0) as f32).to_le_bytes());
         u[80..84].copy_from_slice(&peak.to_le_bytes());
         let e = self.encoder(format);
-        let globals = uniform(&self.gpu, &[0u8; 416]);
+        let globals = uniform(&self.gpu, &[0u8; 432]);
         let atlas_view = atlas
             .as_ref()
             .map(|a| &a.atlas.view)

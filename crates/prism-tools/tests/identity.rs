@@ -13,6 +13,7 @@ type FlaggedTool = (&'static str, &'static str, fn() -> ParamValue);
 
 /// Every built-in flagged `identity_at_default`, in registry (id) order.
 const FLAGGED: &[FlaggedTool] = &[
+    ("builtin.basic", "light", basic_exposure),
     ("builtin.channel_mixer", "matrix", || {
         ParamValue::Matrix3(Mat3::diag([1.2, 1.0, 1.0]))
     }),
@@ -48,6 +49,23 @@ const FLAGGED: &[FlaggedTool] = &[
         ParamValue::Float(7000.0)
     }),
 ];
+
+/// The `light` struct of `builtin.basic` with only exposure off its default.
+fn basic_exposure() -> ParamValue {
+    ParamValue::Struct(
+        [
+            ("exposure", 1.0f32),
+            ("contrast", 0.0),
+            ("highlights", 0.0),
+            ("shadows", 0.0),
+            ("whites", 0.0),
+            ("blacks", 0.0),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
+        .collect(),
+    )
+}
 
 /// The `geometry` struct with only its rotation off the default.
 fn geometry_rotate() -> ParamValue {

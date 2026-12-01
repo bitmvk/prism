@@ -1,5 +1,8 @@
 //! Tool packages: a folder with `tool.toml` (manifest + param schema), an icon and WGSL.
 //! Callbacks are attached afterwards by Rust code (and later by `tool.luau`).
+//!
+//! `#include "path"` in WGSL resolves from the package root, never relative to the including
+//! file, so a shared helper is written the same way from every package file.
 
 use crate::params::{ParamKind, ParamSpec, Params, Unit};
 use crate::tool::{
@@ -70,6 +73,10 @@ enum KindManifest {
     },
     Filter {
         passes: Vec<PassManifest>,
+        #[serde(default)]
+        pixel_wgsl: Option<String>,
+        #[serde(default)]
+        pixel_when_default: Vec<String>,
     },
     MaskModifier {
         passes: Vec<PassManifest>,
@@ -105,6 +112,10 @@ struct PassManifest {
     #[serde(default)]
     reads: Vec<String>,
     writes: WriteManifest,
+    #[serde(default)]
+    when: Vec<String>,
+    #[serde(default)]
+    fallback: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +141,90 @@ fn tex_ref(s: &str) -> TexRef {
     }
 }
 
+/// Normalises an `#include` path for lookup, dedup and error messages. Includes always
+/// resolve from the package root (never relative to the including file), so `.` segments and
+/// repeated or leading slashes are dropped. `..` is refused: it could leave the package.
+fn normalize_include(path: &str) -> Result<String, PackageError> {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                return Err(PackageError::Invalid(format!(
+                    "#include path `{path}` may not contain `..` (includes resolve from the package root)"
+                )));
+            }
+            p => parts.push(p),
+        }
+    }
+    if parts.is_empty() {
+        return Err(PackageError::Invalid(format!(
+            "#include has an empty path: `{path}`"
+        )));
+    }
+    Ok(parts.join("/"))
+}
+
+/// Expands `#include "path"` lines in a WGSL source using `text`. Paths resolve from the
+/// package root, and each file is emitted at most once per shader (preventing duplicate
+/// declarations when two helpers include the same file). A trailing `// comment` after the
+/// closing quote is allowed. Cyclic includes return `PackageError::Invalid`.
+fn expand_wgsl(
+    name: &str,
+    text: &dyn Fn(&str) -> Result<String, PackageError>,
+) -> Result<String, PackageError> {
+    fn walk(
+        name: &str,
+        text: &dyn Fn(&str) -> Result<String, PackageError>,
+        stack: &mut Vec<String>,
+        included: &mut std::collections::HashSet<String>,
+        out: &mut String,
+    ) -> Result<(), PackageError> {
+        if stack.iter().any(|s| s == name) {
+            return Err(PackageError::Invalid(format!(
+                "cyclic WGSL #include involving `{name}`"
+            )));
+        }
+        let src = text(name)?;
+        stack.push(name.to_string());
+        for line in src.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("#include") {
+                let rest = rest.trim_start();
+                let (inc, tail) = rest
+                    .strip_prefix('"')
+                    .and_then(|s| s.split_once('"'))
+                    .ok_or_else(|| {
+                        PackageError::Invalid(format!(
+                            "malformed #include in `{name}`: `{trimmed}`"
+                        ))
+                    })?;
+                let tail = tail.trim_start();
+                if !(tail.is_empty() || tail.starts_with("//")) {
+                    return Err(PackageError::Invalid(format!(
+                        "malformed #include in `{name}`: `{trimmed}`"
+                    )));
+                }
+                let inc = normalize_include(inc)?;
+                if included.insert(inc.clone()) {
+                    walk(&inc, text, stack, included, out)?;
+                }
+            } else {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        stack.pop();
+        Ok(())
+    }
+    let mut out = String::new();
+    let mut stack = Vec::new();
+    let mut included = std::collections::HashSet::new();
+    let name = normalize_include(name)?;
+    walk(&name, text, &mut stack, &mut included, &mut out)?;
+    Ok(out)
+}
+
 impl ToolDef {
     /// Builds a tool from package files provided by `read` (relative names → bytes).
     pub fn from_files(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<ToolDef, PackageError> {
@@ -138,18 +233,22 @@ impl ToolDef {
             String::from_utf8(b)
                 .map_err(|_| PackageError::Invalid(format!("`{name}` is not UTF-8")))
         };
+        let wgsl = |name: &str| expand_wgsl(name, &text);
         let m: Manifest = toml::from_str(&text("tool.toml")?)?;
         let icon = if m.icon.ends_with(".svg") {
             Icon::Svg(text(&m.icon)?)
         } else {
             Icon::Raster(read(&m.icon).ok_or_else(|| PackageError::MissingFile(m.icon.clone()))?)
         };
-        let graph = |passes: Vec<PassManifest>| -> Result<FilterGraph, PackageError> {
+        let graph = |passes: Vec<PassManifest>,
+                     pixel_wgsl: Option<String>,
+                     pixel_when_default: Vec<String>|
+         -> Result<FilterGraph, PackageError> {
             let passes = passes
                 .into_iter()
                 .map(|p| {
                     Ok(Pass {
-                        wgsl: text(&p.wgsl)?,
+                        wgsl: wgsl(&p.wgsl)?,
                         name: p.name,
                         reads: p.reads.iter().map(|r| tex_ref(r)).collect(),
                         writes: TexDecl {
@@ -157,17 +256,30 @@ impl ToolDef {
                             scale: p.writes.scale,
                             format: p.writes.format,
                         },
+                        when: p.when,
+                        fallback: p.fallback.as_deref().map(tex_ref),
                     })
                 })
                 .collect::<Result<_, PackageError>>()?;
-            Ok(FilterGraph { passes })
+            let pixel_wgsl = pixel_wgsl.as_deref().map(wgsl).transpose()?;
+            Ok(FilterGraph {
+                passes,
+                pixel_wgsl,
+                pixel_when_default,
+            })
         };
         let kind = match m.kind {
-            KindManifest::Pixel { wgsl } => ToolKind::Pixel { wgsl: text(&wgsl)? },
-            KindManifest::Filter { passes } => ToolKind::Filter(graph(passes)?),
-            KindManifest::MaskModifier { passes } => ToolKind::MaskModifier(graph(passes)?),
+            KindManifest::Pixel { wgsl: w } => ToolKind::Pixel { wgsl: wgsl(&w)? },
+            KindManifest::Filter {
+                passes,
+                pixel_wgsl,
+                pixel_when_default,
+            } => ToolKind::Filter(graph(passes, pixel_wgsl, pixel_when_default)?),
+            KindManifest::MaskModifier { passes } => {
+                ToolKind::MaskModifier(graph(passes, None, Vec::new())?)
+            }
             KindManifest::Demosaic { passes, patterns } => ToolKind::Demosaic(DemosaicDef {
-                graph: graph(passes)?,
+                graph: graph(passes, None, Vec::new())?,
                 patterns,
             }),
             KindManifest::Geometry {
@@ -178,7 +290,7 @@ impl ToolDef {
             } => {
                 let map = match map {
                     MapManifest::Analytic => GeometryMap::Analytic {
-                        inverse_wgsl: text(&inverse_wgsl.ok_or_else(|| {
+                        inverse_wgsl: wgsl(&inverse_wgsl.ok_or_else(|| {
                             PackageError::Invalid("analytic geometry needs `inverse_wgsl`".into())
                         })?)?,
                     },
@@ -235,6 +347,157 @@ impl ToolDef {
     }
 
     pub fn from_dir(dir: &Path) -> Result<ToolDef, PackageError> {
-        Self::from_files(&|name| std::fs::read(dir.join(name)).ok())
+        let root = dir
+            .canonicalize()
+            .map_err(|e| PackageError::Invalid(format!("tool package `{}`: {e}", dir.display())))?;
+        Self::from_files(&|name| {
+            let rel = Path::new(name);
+            if rel.is_absolute()
+                || rel
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return None;
+            }
+            // Resolve symlinks and refuse any file that points outside the package: a
+            // package may include its own files, never arbitrary ones on disk.
+            let path = root.join(rel).canonicalize().ok()?;
+            if !path.starts_with(&root) {
+                return None;
+            }
+            std::fs::read(path).ok()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MANIFEST: &str = r#"
+id = "test.includes"
+version = 1
+name = "Includes"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "middle"
+
+[kind]
+type = "filter"
+
+[[kind.passes]]
+name = "out"
+wgsl = "main.wgsl"
+reads = ["input"]
+writes = { name = "out", format = "rgba32f" }
+"#;
+
+    fn build(files: &[(&str, &str)]) -> Result<ToolDef, PackageError> {
+        ToolDef::from_files(&|name| {
+            files
+                .iter()
+                .find(|(file, _)| *file == name)
+                .map(|(_, text)| text.as_bytes().to_vec())
+        })
+    }
+
+    fn count(haystack: &str, needle: &str) -> usize {
+        haystack.matches(needle).count()
+    }
+
+    #[test]
+    fn includes_are_normalised_before_dedup_and_allow_trailing_comments() {
+        let files = [
+            ("tool.toml", MANIFEST),
+            ("icon.svg", "<svg/>"),
+            (
+                "main.wgsl",
+                "#include \"./shared/a.wgsl\"\n\
+                 #include \"shared/a.wgsl\" // same file again\n\
+                 #include \"shared//b.wgsl\"\n\
+                 fn main() {}\n",
+            ),
+            ("shared/a.wgsl", "#include \"./shared/c.wgsl\"\n// A\n"),
+            ("shared/b.wgsl", "#include \"shared/c.wgsl\"\n// B\n"),
+            ("shared/c.wgsl", "// C\n"),
+        ];
+        let def = build(&files).unwrap();
+        let ToolKind::Filter(graph) = &def.kind else {
+            panic!("expected a filter")
+        };
+        let wgsl = &graph.passes[0].wgsl;
+        assert_eq!(count(wgsl, "// A"), 1, "{wgsl}");
+        assert_eq!(count(wgsl, "// B"), 1, "{wgsl}");
+        assert_eq!(
+            count(wgsl, "// C"),
+            1,
+            "the shared file is emitted once: {wgsl}"
+        );
+    }
+
+    #[test]
+    fn includes_resolve_from_the_package_root() {
+        let files = [
+            ("tool.toml", MANIFEST),
+            ("icon.svg", "<svg/>"),
+            ("main.wgsl", "#include \"sub/x.wgsl\"\nfn main() {}\n"),
+            ("sub/x.wgsl", "#include \"shared/c.wgsl\"\n// X\n"),
+            ("shared/c.wgsl", "// C\n"),
+        ];
+        let def = build(&files).unwrap();
+        let ToolKind::Filter(graph) = &def.kind else {
+            panic!("expected a filter")
+        };
+        let wgsl = &graph.passes[0].wgsl;
+        assert!(wgsl.contains("// X") && wgsl.contains("// C"), "{wgsl}");
+    }
+
+    #[test]
+    fn includes_may_not_escape_the_package_root() {
+        let files = [
+            ("tool.toml", MANIFEST),
+            ("icon.svg", "<svg/>"),
+            ("main.wgsl", "#include \"../escape.wgsl\"\nfn main() {}\n"),
+        ];
+        assert!(matches!(
+            build(&files),
+            Err(PackageError::Invalid(msg)) if msg.contains("..")
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn from_dir_refuses_a_symlink_outside_the_package() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("prism-pkg-{}", std::process::id()));
+        let pkg = base.join("pkg");
+        std::fs::create_dir_all(&pkg).unwrap();
+        let outside = base.join("outside.wgsl");
+        std::fs::write(&outside, "// outside\n").unwrap();
+        std::fs::write(pkg.join("tool.toml"), MANIFEST).unwrap();
+        std::fs::write(pkg.join("icon.svg"), "<svg/>").unwrap();
+        std::fs::write(
+            pkg.join("main.wgsl"),
+            "#include \"secret.wgsl\"\nfn main() {}\n",
+        )
+        .unwrap();
+        symlink(&outside, pkg.join("secret.wgsl")).unwrap();
+
+        match ToolDef::from_dir(&pkg) {
+            Err(PackageError::MissingFile(name)) => assert_eq!(name, "secret.wgsl"),
+            other => panic!("expected the escaping include to be refused, got {other:?}"),
+        }
+
+        // A symlink that stays inside the package is fine.
+        std::fs::write(pkg.join("real.wgsl"), "// inside\n").unwrap();
+        symlink(pkg.join("real.wgsl"), pkg.join("inside.wgsl")).unwrap();
+        std::fs::write(
+            pkg.join("main.wgsl"),
+            "#include \"inside.wgsl\"\nfn main() {}\n",
+        )
+        .unwrap();
+        ToolDef::from_dir(&pkg).unwrap();
+        let _ = std::fs::remove_dir_all(base);
     }
 }

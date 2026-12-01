@@ -1,0 +1,228 @@
+id = "builtin.basic"
+version = 1
+name = "Basic"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "early"
+advisories = [{ before = "builtin.tonemap" }]
+
+identity_at_default = true
+
+# Order: White Balance -> Exposure -> Tone -> Dehaze -> Texture -> Clarity -> Vibrance & Saturation.
+# When Texture, Clarity and Dehaze are all 0, `pixel_wgsl` runs as a single fusable pixel pass
+# (fusing with adjacent Pixel tools in the stack). Otherwise only the non-default stages dispatch.
+[kind]
+type = "filter"
+pixel_wgsl = "pixel.wgsl"
+pixel_when_default = ["effects.texture", "effects.clarity", "effects.dehaze"]
+
+[[kind.passes]]
+name = "pre"
+wgsl = "pre.wgsl"
+reads = ["input"]
+writes = { name = "s0", format = "rgba32f" }
+when = [
+    "color.temperature",
+    "color.tint",
+    "light.exposure",
+    "light.contrast",
+    "light.highlights",
+    "light.shadows",
+    "light.whites",
+    "light.blacks",
+]
+fallback = "input"
+
+[[kind.passes]]
+name = "dehaze_down"
+wgsl = "dehaze_down.wgsl"
+reads = ["s0"]
+writes = { name = "dz_down", scale = 0.25, format = "rgba32f" }
+when = ["effects.dehaze"]
+
+[[kind.passes]]
+name = "dehaze_min_h"
+wgsl = "dehaze_min_h.wgsl"
+reads = ["dz_down"]
+writes = { name = "dz_min_h", scale = 0.25, format = "rgba32f" }
+when = ["effects.dehaze"]
+
+[[kind.passes]]
+name = "dehaze_min_v"
+wgsl = "dehaze_min_v.wgsl"
+reads = ["dz_min_h"]
+writes = { name = "dz_gf_in", scale = 0.25, format = "rgba32f" }
+when = ["effects.dehaze"]
+
+[[kind.passes]]
+name = "dehaze_gf1_h"
+wgsl = "dehaze_gf1_h.wgsl"
+reads = ["dz_gf_in"]
+writes = { name = "dz_gf1_h", scale = 0.25, format = "rgba32f" }
+when = ["effects.dehaze"]
+
+[[kind.passes]]
+name = "dehaze_gf1_v"
+wgsl = "dehaze_gf1_v.wgsl"
+reads = ["dz_gf1_h"]
+writes = { name = "dz_ab", scale = 0.25, format = "rgba32f" }
+when = ["effects.dehaze"]
+
+[[kind.passes]]
+name = "dehaze_gf2_h"
+wgsl = "dehaze_gf2_h.wgsl"
+reads = ["dz_ab"]
+writes = { name = "dz_ab_h", scale = 0.25, format = "rgba32f" }
+when = ["effects.dehaze"]
+
+[[kind.passes]]
+name = "dehaze_gf2_v"
+wgsl = "dehaze_gf2_v.wgsl"
+reads = ["dz_ab_h"]
+writes = { name = "dz_ab_blur", scale = 0.25, format = "rgba32f" }
+when = ["effects.dehaze"]
+
+[[kind.passes]]
+name = "dehaze_apply"
+wgsl = "dehaze_apply.wgsl"
+reads = ["s0", "dz_ab_blur"]
+writes = { name = "s1", format = "rgba32f" }
+when = ["effects.dehaze"]
+fallback = "s0"
+
+[[kind.passes]]
+name = "texture_h"
+wgsl = "texture_h.wgsl"
+reads = ["s1"]
+writes = { name = "tex_h", format = "rgba32f" }
+when = ["effects.texture"]
+
+[[kind.passes]]
+name = "texture_v"
+wgsl = "texture_v.wgsl"
+reads = ["tex_h"]
+writes = { name = "tex_blur", format = "rgba32f" }
+when = ["effects.texture"]
+
+[[kind.passes]]
+name = "texture_combine"
+wgsl = "texture_combine.wgsl"
+reads = ["s1", "tex_blur"]
+writes = { name = "s2", format = "rgba32f" }
+when = ["effects.texture"]
+fallback = "s1"
+
+[[kind.passes]]
+name = "clarity_down"
+wgsl = "clarity_down.wgsl"
+reads = ["s2"]
+writes = { name = "cl_small", scale = 0.25, format = "rgba16f" }
+when = ["effects.clarity"]
+
+[[kind.passes]]
+name = "clarity_blur_h"
+wgsl = "clarity_blur_h.wgsl"
+reads = ["cl_small"]
+writes = { name = "cl_h", scale = 0.25, format = "rgba16f" }
+when = ["effects.clarity"]
+
+[[kind.passes]]
+name = "clarity_blur_v"
+wgsl = "clarity_blur_v.wgsl"
+reads = ["cl_h"]
+writes = { name = "cl_blur", scale = 0.25, format = "rgba16f" }
+when = ["effects.clarity"]
+
+[[kind.passes]]
+name = "clarity_combine"
+wgsl = "clarity_combine.wgsl"
+reads = ["s2", "cl_blur"]
+writes = { name = "s3", format = "rgba32f" }
+when = ["effects.clarity"]
+fallback = "s2"
+
+[[kind.passes]]
+name = "post"
+wgsl = "post.wgsl"
+reads = ["s3"]
+writes = { name = "out", format = "rgba32f" }
+when = ["color.vibrance", "color.saturation"]
+fallback = "s3"
+
+[[params]]
+key = "light"
+label = "Light"
+[params.kind.struct]
+[[params.kind.struct.fields]]
+key = "exposure"
+label = "Exposure"
+kind = { float = { default = 0.0, min = -5.0, max = 5.0, unit = "stops" } }
+
+[[params.kind.struct.fields]]
+key = "contrast"
+label = "Contrast"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "highlights"
+label = "Highlights"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "shadows"
+label = "Shadows"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "whites"
+label = "Whites"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "blacks"
+label = "Blacks"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params]]
+key = "color"
+label = "Color"
+[params.kind.struct]
+[[params.kind.struct.fields]]
+key = "temperature"
+label = "Temperature"
+kind = { float = { default = 6500.0, min = 2000.0, max = 12000.0, unit = "kelvin" } }
+
+[[params.kind.struct.fields]]
+key = "tint"
+label = "Tint"
+kind = { float = { default = 0.0, min = -150.0, max = 150.0 } }
+
+[[params.kind.struct.fields]]
+key = "vibrance"
+label = "Vibrance"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "saturation"
+label = "Saturation"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params]]
+key = "effects"
+label = "Effects"
+[params.kind.struct]
+[[params.kind.struct.fields]]
+key = "texture"
+label = "Texture"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "clarity"
+label = "Clarity"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "dehaze"
+label = "Dehaze"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }

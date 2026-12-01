@@ -82,8 +82,12 @@ pub fn pixel_unit(
     let mut g1 = Vec::new();
     let mut body = String::new();
     for (i, def) in tools.iter().enumerate() {
-        let ToolKind::Pixel { wgsl } = &def.kind else {
-            return Err(ShaderError(format!("{} is not a Pixel tool", def.id)));
+        let wgsl = match &def.kind {
+            ToolKind::Pixel { wgsl } => wgsl.as_str(),
+            ToolKind::Filter(g) => g.pixel_wgsl.as_deref().ok_or_else(|| {
+                ShaderError(format!("{} has no pixel fast path", def.id))
+            })?,
+            _ => return Err(ShaderError(format!("{} is not a Pixel tool", def.id))),
         };
         let (block, binds) = tool_block(def, i, g1.len() as u32, wgsl)?;
         src.push_str(&format!("\n// ── tool {i}: {} ──\n{block}\n", def.id));

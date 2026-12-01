@@ -12,7 +12,7 @@
 //! (`rune::Latest`) through the Prism core on its own wgpu device; the preview shows exactly
 //! the sRGB pixels the export encodes.
 
-use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
+use prism_core::edit::{EditRecord, InstanceId, RawBlock, SourceId, StackEntry};
 use prism_core::engine::{Issue, RenderRequest, RenderedPixels};
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::{EditStore, IoError, MemorySource};
@@ -1469,28 +1469,36 @@ fn write_jpeg(handle: &FileHandle, jpeg: &[u8]) -> Result<String, String> {
     Ok(handle.name().to_string())
 }
 
+/// Resets `orig`'s raw block to the unedited settings used by "show original": the default
+/// demosaic tool with default parameters and no mosaic tools. Non-raw sources keep `None`.
+fn reset_original_raw(eng: &Engine, rec: &EditRecord, orig: &mut EditRecord) {
+    orig.raw = None;
+    if rec.raw.is_some()
+        && let Some(cfa) = eng.source_cfa(rec)
+        && let Some(def) = eng.demosaic_tools(&cfa).into_iter().next().cloned()
+    {
+        let demosaic = orig.instance(&def);
+        orig.raw = Some(RawBlock {
+            demosaic,
+            tools: Vec::new(),
+        });
+    }
+}
+
 /// Unedited record for press-and-hold "show original" at fit: empty stack and default RAW
 /// settings (default demosaic tool with default parameters, no mosaic tools).
 fn original_fit_record(eng: &Engine, rec: &EditRecord) -> EditRecord {
     let mut orig = EditRecord::new(rec.source.clone());
     orig.working = rec.working;
     orig.output = rec.output.clone();
-    if rec.raw.is_some()
-        && let Some(cfa) = eng.source_cfa(rec)
-        && let Some(def) = eng.demosaic_tools(&cfa).into_iter().next().cloned()
-    {
-        let demosaic = orig.instance(&def);
-        orig.raw = Some(prism_core::edit::RawBlock {
-            demosaic,
-            tools: Vec::new(),
-        });
-    }
+    reset_original_raw(eng, rec, &mut orig);
     orig
 }
 
 /// Content-only record for press-and-hold "show original" while zoomed: keeps geometry
-/// transforms as-is so pixels line up at the exact on-screen location and zoom level, and
-/// disables every non-geometry stack entry.
+/// transforms as-is so pixels line up at the exact on-screen location and zoom level,
+/// disables every non-geometry stack entry, and resets the raw block to the same defaults
+/// as the fit-level original (a zoomed original must not keep raw edits).
 fn original_zoomed_record(eng: &Engine, rec: &EditRecord) -> EditRecord {
     let mut orig = rec.clone();
     for entry in &mut orig.stack {
@@ -1509,6 +1517,7 @@ fn original_zoomed_record(eng: &Engine, rec: &EditRecord) -> EditRecord {
             }
         }
     }
+    reset_original_raw(eng, rec, &mut orig);
     orig
 }
 
@@ -2241,6 +2250,8 @@ fn current_bool(s: &State, id: InstanceId, path: &[Seg]) -> bool {
         .unwrap_or(false)
 }
 
+/// Formats a value using only its unit. Slider labels go through [`slider_text`], which also
+/// looks at the schema range.
 fn unit_text(v: f32, unit: Unit) -> String {
     match unit {
         Unit::Stops => format!("{v:+.2} EV"),
@@ -2249,6 +2260,22 @@ fn unit_text(v: f32, unit: Unit) -> String {
         Unit::Percent => format!("{v:.0}%"),
         Unit::SourcePixels => format!("{v:.1} px"),
         Unit::None => format!("{v:.2}"),
+    }
+}
+
+/// A slider's value label, following the schema's unit, step and range. Units with a fixed
+/// precision keep it (whole kelvin and percent, one decimal for degrees and source pixels,
+/// two for stops so "+0.35 EV" stays legible). A unitless slider shows whole numbers, like
+/// Lightroom's "22", when its step is whole (Int sliders pass 1) or its range is both
+/// integral and wide (`-100..100`, `0..100`, `1..64`). Narrow continuous ranges (`0..1`
+/// blends, `0.5..10` radii) keep decimals, where they carry information.
+fn slider_text(v: f32, unit: Unit, range: (f32, f32), step: f32) -> String {
+    let whole_step = step >= 1.0 && step.fract() == 0.0;
+    let whole_range =
+        (range.1 - range.0) >= 10.0 && range.0.fract() == 0.0 && range.1.fract() == 0.0;
+    match unit {
+        Unit::None if whole_step || whole_range => format!("{v:.0}"),
+        _ => unit_text(v, unit),
     }
 }
 

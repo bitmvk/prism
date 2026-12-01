@@ -149,6 +149,8 @@ pub(crate) struct Plan {
     pub frames: HashMap<InstanceId, Frame>,
     /// Output frame of every stack instance (differs only for frame-changing geometry).
     pub frames_out: HashMap<InstanceId, Frame>,
+    /// Tile-consistent whole-frame probe values (delivered as `core_probe()`).
+    pub probes: HashMap<InstanceId, [f32; 4]>,
     pub final_frame: Frame,
     pub res: Resources,
 }
@@ -190,12 +192,14 @@ pub(crate) enum Flow {
     Stopped(Frm),
 }
 
-/// Where a dispatch runs: frame, scale and the full-scale tile it belongs to.
+/// Where a dispatch runs: frame, scale, the full-scale tile it belongs to, and optional
+/// tile-consistent whole-frame probe value (`core_probe()`).
 #[derive(Clone, Copy)]
 struct Site {
     frame: Frame,
     scale: f32,
     region: Region,
+    probe: [f32; 4],
 }
 
 /// Regions for one tile, from the backward pass.
@@ -315,9 +319,15 @@ fn largest_proxy_scale(size: Size, want: f32, max_side: u32) -> f32 {
 }
 
 /// Hash of what a developed proxy shows, apart from its scale.
-fn proxy_content_key(src: &SourceImage, rec: &EditRecord) -> u64 {
+pub(crate) fn proxy_content_key(src: &SourceImage, rec: &EditRecord) -> u64 {
     let raw = rec.raw.as_ref().map(hash_of).unwrap_or(0);
     mix(src.content_hash, mix(hash_of(&rec.working), raw))
+}
+
+/// Whether `inst` executes as a fusable per-pixel op right now: either a `Pixel` tool or a
+/// `Filter` tool taking its `pixel_wgsl` fast path.
+fn is_pixel_run(def: &ToolDef, inst: &Instance) -> bool {
+    matches!(def.kind, ToolKind::Pixel { .. }) || def.uses_pixel_fast_path(&inst.params)
 }
 
 fn unit_key(prefix: &str, defs: &[(Arc<ToolDef>, &Instance)]) -> String {
@@ -519,11 +529,16 @@ impl<'a> Exec<'a> {
             if full { bound } else { r }
         } else {
             match e {
-                StackEntry::Tool(inst) => match &self.eng.def(inst)?.kind {
-                    ToolKind::Geometry(_) => self.geometry_back(inst, r)?,
-                    ToolKind::Filter(_) => self.halo(inst, frame, self.scale, r)?,
-                    _ => r,
-                },
+                StackEntry::Tool(inst) => {
+                    let def = self.eng.def(inst)?;
+                    match &def.kind {
+                        ToolKind::Geometry(_) => self.geometry_back(inst, r)?,
+                        ToolKind::Filter(_) if !def.uses_pixel_fast_path(&inst.params) => {
+                            self.halo(inst, frame, self.scale, r)?
+                        }
+                        _ => r,
+                    }
+                }
                 StackEntry::Masked(ms) => {
                     let inner = self.back_entries(&ms.entries, r, full, max)?;
                     r.union(inner).union(self.mask_back(&ms.mask, frame, r)?)
@@ -579,9 +594,9 @@ impl<'a> Exec<'a> {
         })
     }
 
-    /// Whether this render develops through the cached preview proxy. Probes/`run_full`,
-    /// one-off renders (caching off), full-scale renders and renders whose scale no proxy
-    /// within bounds reaches keep the per-tile develop path.
+    /// Whether this render develops through the cached preview proxy. Non-caching renders
+    /// (exports and probe inputs), `run_full`, full-scale renders and renders whose scale no
+    /// proxy within bounds reaches keep the per-tile develop path.
     fn proxy_mode(&self) -> bool {
         self.use_proxy && self.caching
     }
@@ -622,7 +637,7 @@ impl<'a> Exec<'a> {
     fn globals(&self, site: Site, input_origin: [i32; 2], grid: Size) -> wgpu::Buffer {
         let to = self.rec.working.to_xyz();
         let from = to.inverse().unwrap();
-        let mut b = vec![0u8; 416];
+        let mut b = vec![0u8; 432];
         b[0..48].copy_from_slice(bytemuck::cast_slice(&to.to_wgsl()));
         b[48..96].copy_from_slice(bytemuck::cast_slice(&from.to_wgsl()));
         b[96..104].copy_from_slice(bytemuck::cast_slice(&site.frame.pt));
@@ -638,6 +653,7 @@ impl<'a> Exec<'a> {
             let colors: Vec<u32> = m.cfa.colors.iter().map(|&c| c as u32).collect();
             b[160..160 + 4 * colors.len()].copy_from_slice(bytemuck::cast_slice(&colors));
         }
+        b[416..432].copy_from_slice(bytemuck::cast_slice(&site.probe));
         uniform(self.gpu(), &b)
     }
 
@@ -724,7 +740,28 @@ impl<'a> Exec<'a> {
             frame: f.frame,
             scale,
             region: f.region(),
+            probe: [0.0; 4],
         }
+    }
+
+    /// Hash of every probe value an entry's result depends on: its own instance's probe
+    /// (for a Tool) plus, for a masked stack, all probes of its inner entries. A result
+    /// cached under a key without this could pair pixels computed with one airlight with a
+    /// probe value from another.
+    fn probe_hash(&self, e: &StackEntry) -> u64 {
+        fn value_hash(p: &[f32; 4]) -> u64 {
+            p.iter().fold(0, |h, v| mix(h, v.to_bits() as u64))
+        }
+        fn walk(probes: &HashMap<InstanceId, [f32; 4]>, e: &StackEntry, h: u64) -> u64 {
+            match e {
+                StackEntry::Tool(i) => match probes.get(&i.id) {
+                    Some(p) => mix(h, value_hash(p)),
+                    None => h,
+                },
+                StackEntry::Masked(m) => m.entries.iter().fold(h, |h, e| walk(probes, e, h)),
+            }
+        }
+        walk(&self.plan.probes, e, 0)
     }
 
     fn run_pixel(
@@ -793,6 +830,7 @@ impl<'a> Exec<'a> {
             frame: out_frame,
             scale: self.scale,
             region: out_region,
+            probe: [0.0; 4],
         };
         self.dispatch(
             &unit,
@@ -825,13 +863,47 @@ impl<'a> Exec<'a> {
         })?;
         let defs = vec![(def.clone(), inst)];
         let (bufs, blobs) = self.tool_binds(&defs);
+        #[derive(Clone)]
         enum Inter {
             Tex(Img),
-            Buf(wgpu::Buffer),
+            Buf(Arc<wgpu::Buffer>),
         }
         let mut inter: HashMap<String, Inter> = HashMap::new();
-        let site = self.site_of(input, scale);
+        let mut site = self.site_of(input, scale);
+        site.probe = self.plan.probes.get(&inst.id).copied().unwrap_or([0.0; 4]);
         for pass in &graph.passes {
+            if !def.pass_enabled(pass, &inst.params) {
+                if let Some(fb) = &pass.fallback {
+                    let alias = match fb {
+                        TexRef::Input => Inter::Tex(input.img.clone()),
+                        TexRef::Mask => Inter::Tex(
+                            mask.ok_or_else(|| {
+                                crate::engine::EngineError::Other(format!(
+                                    "`{}` fallback reads a mask outside a mask stack",
+                                    def.id
+                                ))
+                            })?
+                            .clone(),
+                        ),
+                        TexRef::Intermediate(n) => {
+                            inter.get(n).cloned().ok_or_else(|| {
+                                crate::engine::EngineError::Other(format!(
+                                    "`{}` pass `{}` falls back to `{n}`, which no pass left available (its writer was skipped)",
+                                    def.id, pass.name
+                                ))
+                            })?
+                        }
+                        TexRef::Param(k) => {
+                            return Err(crate::engine::EngineError::Other(format!(
+                                "`{}` pass `{}` cannot fall back to param `{k}`",
+                                def.id, pass.name
+                            )));
+                        }
+                    };
+                    inter.insert(pass.writes.name.clone(), alias);
+                }
+                continue;
+            }
             let key = format!("pass:{}@{}:{}", def.id, def.version, pass.name);
             let unit = self.eng.unit(key, || pass_unit(&def, graph, pass))?;
             let size = {
@@ -840,11 +912,11 @@ impl<'a> Exec<'a> {
                 Size::new(f(s.w), f(s.h))
             };
             let out = match pass.writes.format {
-                TexFormat::Reduction { len } => Inter::Buf(storage(
+                TexFormat::Reduction { len } => Inter::Buf(Arc::new(storage(
                     self.gpu(),
                     &vec![0u8; len.max(1) as usize * 4],
                     true,
-                )),
+                ))),
                 f => Inter::Tex(Img::new(
                     self.gpu(),
                     size,
@@ -871,15 +943,22 @@ impl<'a> Exec<'a> {
                             })?;
                             g2.push(Res::Tex(&m.view));
                         }
-                        TexRef::Intermediate(n) => match &inter[n] {
-                            Inter::Tex(t) => g2.push(Res::Tex(&t.view)),
-                            Inter::Buf(b) => g2.push(Res::Buffer(b)),
-                        },
+                        TexRef::Intermediate(n) => {
+                            match inter.get(n).ok_or_else(|| {
+                                crate::engine::EngineError::Other(format!(
+                                    "`{}` pass `{}` reads `{n}`, which no pass left available (its writer was skipped)",
+                                    def.id, pass.name
+                                ))
+                            })? {
+                                Inter::Tex(t) => g2.push(Res::Tex(&t.view)),
+                                Inter::Buf(b) => g2.push(Res::Buffer(b.as_ref())),
+                            }
+                        }
                     }
                 }
                 match &out {
                     Inter::Tex(t) => g2.push(Res::Tex(&t.view)),
-                    Inter::Buf(b) => g2.push(Res::Buffer(b)),
+                    Inter::Buf(b) => g2.push(Res::Buffer(b.as_ref())),
                 }
                 let g1 = Self::g1(&defs, &bufs, &blobs);
                 self.dispatch(&unit, &input.img, input.origin, site, &g1, &g2, grid);
@@ -923,6 +1002,15 @@ impl<'a> Exec<'a> {
 
     fn run_filter_tool(&mut self, inst: &Instance, input: &Frm) -> Result<Frm> {
         let result = self.run_graph(inst, input, None, self.scale)?;
+        if inst.opacity == 1.0
+            && inst.blend == crate::edit::Blend::Normal
+            && result.format() == crate::wgsl::WORKING
+        {
+            return Ok(Frm {
+                img: result,
+                ..input.clone()
+            });
+        }
         let out = Img::new(self.gpu(), input.img.size, crate::wgsl::WORKING, "blend");
         let mut u = [0u8; 16];
         u[0..4].copy_from_slice(&inst.opacity.to_le_bytes());
@@ -1109,6 +1197,7 @@ impl<'a> Exec<'a> {
             frame,
             scale: 1.0,
             region: sreg,
+            probe: [0.0; 4],
         };
         let mut linear = Frm {
             img: full,
@@ -1171,6 +1260,7 @@ impl<'a> Exec<'a> {
             frame,
             scale,
             region: reqs_base,
+            probe: [0.0; 4],
         };
         self.internal(
             "resample",
@@ -1316,6 +1406,7 @@ impl<'a> Exec<'a> {
             frame,
             scale: self.scale,
             region: base_region,
+            probe: [0.0; 4],
         };
         let input = Frm {
             img: proxy.clone(),
@@ -1364,7 +1455,10 @@ impl<'a> Exec<'a> {
                     produced = reqs.need_out[i];
                 }
             }
-            k = mix(mix(k, hash_of(e)), hash_of(&produced));
+            k = mix(
+                mix(mix(k, hash_of(e)), hash_of(&produced)),
+                self.probe_hash(e),
+            );
             keys.push(k);
         }
         let caching = self.stop.is_none() && self.caching;
@@ -1484,73 +1578,75 @@ impl<'a> Exec<'a> {
                         // Untouched: no dispatch.
                         i += 1;
                     } else {
-                        match &def.kind {
-                            ToolKind::Pixel { .. } => {
-                                let mut group = vec![inst];
-                                i += 1;
-                                while fuse && i < n && group.len() < 8 {
-                                    match &entries[i] {
-                                        StackEntry::Tool(t) if !t.enabled => i += 1,
-                                        StackEntry::Tool(t) => {
-                                            let d = self.eng.def(t)?;
-                                            if t.is_identity(&d) {
-                                                i += 1;
-                                            } else if matches!(d.kind, ToolKind::Pixel { .. }) {
-                                                group.push(t);
-                                                i += 1;
-                                            } else {
-                                                break;
-                                            }
+                        if is_pixel_run(&def, inst) {
+                            let mut group = vec![inst];
+                            i += 1;
+                            while fuse && i < n && group.len() < 8 {
+                                match &entries[i] {
+                                    StackEntry::Tool(t) if !t.enabled => i += 1,
+                                    StackEntry::Tool(t) => {
+                                        let d = self.eng.def(t)?;
+                                        if t.is_identity(&d) {
+                                            i += 1;
+                                        } else if is_pixel_run(&d, t) {
+                                            group.push(t);
+                                            i += 1;
+                                        } else {
+                                            break;
                                         }
-                                        _ => break,
                                     }
+                                    _ => break,
                                 }
-                                let out = self.run_pixel(&group, &img, false, false, self.scale)?;
-                                img = Frm { img: out, ..img };
                             }
-                            ToolKind::Geometry(_) => {
-                                let mut group = vec![inst];
-                                let mut last_idx = i;
-                                i += 1;
-                                while fuse && i < n {
-                                    match &entries[i] {
-                                        StackEntry::Tool(t) if !t.enabled => i += 1,
-                                        StackEntry::Tool(t) => {
-                                            let d = self.eng.def(t)?;
-                                            if t.is_identity(&d) {
-                                                i += 1;
-                                            } else if d.is_geometry() {
-                                                group.push(t);
-                                                last_idx = i;
-                                                i += 1;
-                                            } else {
-                                                break;
+                            let out = self.run_pixel(&group, &img, false, false, self.scale)?;
+                            img = Frm { img: out, ..img };
+                        } else {
+                            match &def.kind {
+                                ToolKind::Geometry(_) => {
+                                    let mut group = vec![inst];
+                                    let mut last_idx = i;
+                                    i += 1;
+                                    while fuse && i < n {
+                                        match &entries[i] {
+                                            StackEntry::Tool(t) if !t.enabled => i += 1,
+                                            StackEntry::Tool(t) => {
+                                                let d = self.eng.def(t)?;
+                                                if t.is_identity(&d) {
+                                                    i += 1;
+                                                } else if d.is_geometry() {
+                                                    group.push(t);
+                                                    last_idx = i;
+                                                    i += 1;
+                                                } else {
+                                                    break;
+                                                }
                                             }
+                                            _ => break,
                                         }
-                                        _ => break,
                                     }
+                                    let Some(last) = group.last() else {
+                                        return Err(crate::engine::EngineError::Other(
+                                            "empty geometry group".into(),
+                                        ));
+                                    };
+                                    let out_frame = self.plan.frames_out[&last.id];
+                                    let out_region = match (&self.reqs, top) {
+                                        (Some(r), true) => r.need_out[last_idx],
+                                        _ => img.region(), // local warps inside ministacks keep the tile
+                                    };
+                                    img = self.run_geometry(&group, &img, out_frame, out_region)?;
                                 }
-                                let Some(last) = group.last() else {
-                                    return Err(crate::engine::EngineError::Other(
-                                        "empty geometry group".into(),
-                                    ));
-                                };
-                                let out_frame = self.plan.frames_out[&last.id];
-                                let out_region = match (&self.reqs, top) {
-                                    (Some(r), true) => r.need_out[last_idx],
-                                    _ => img.region(), // local warps inside ministacks keep the tile
-                                };
-                                img = self.run_geometry(&group, &img, out_frame, out_region)?;
-                            }
-                            ToolKind::Filter(_) => {
-                                img = self.run_filter_tool(inst, &img)?;
-                                i += 1;
-                            }
-                            ToolKind::MaskModifier(_) | ToolKind::Demosaic(_) => {
-                                return Err(crate::engine::EngineError::Other(format!(
-                                    "`{}` cannot run in the normal stack",
-                                    def.id
-                                )));
+                                ToolKind::Filter(_) => {
+                                    img = self.run_filter_tool(inst, &img)?;
+                                    i += 1;
+                                }
+                                ToolKind::Pixel { .. } => unreachable!(),
+                                ToolKind::MaskModifier(_) | ToolKind::Demosaic(_) => {
+                                    return Err(crate::engine::EngineError::Other(format!(
+                                        "`{}` cannot run in the normal stack",
+                                        def.id
+                                    )));
+                                }
                             }
                         }
                     }

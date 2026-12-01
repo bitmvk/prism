@@ -9,7 +9,7 @@
 
 use crate::{
     CanvasDrag, Quality, Seg, State, ZoomView, current_scalar, current_value, param_key, set_param,
-    set_param_value, unit_text,
+    set_param_value, slider_text,
 };
 use prism_core::Params;
 use prism_core::edit::{Instance, InstanceId};
@@ -116,7 +116,7 @@ pub(crate) fn slider(
         default,
         range,
         step,
-        unit_text(value, unit),
+        slider_text(value, unit, range, step),
         width,
     )
 }

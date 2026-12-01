@@ -3679,6 +3679,34 @@ fn crop_handle_drag_updates_rect_and_output_size() {
 }
 
 #[test]
+fn slider_labels_are_whole_for_whole_unitless_ranges() {
+    // Lightroom-style: unitless -100..100 and 0..100 sliders show an integer, not "22.00".
+    assert_eq!(slider_text(22.0, Unit::None, (-100.0, 100.0), 0.0), "22");
+    assert_eq!(slider_text(-5.0, Unit::None, (0.0, 100.0), 0.0), "-5");
+    assert_eq!(slider_text(4.0, Unit::None, (1.0, 64.0), 0.0), "4");
+    // An integral step is whole even in a narrow range (Int sliders pass step 1).
+    assert_eq!(slider_text(2.0, Unit::None, (0.0, 3.0), 1.0), "2");
+    // Narrow continuous ranges keep decimals (0..1 blends, 0.5..10 radii).
+    assert_eq!(slider_text(0.25, Unit::None, (0.0, 1.0), 0.0), "0.25");
+    assert_eq!(slider_text(1.5, Unit::None, (0.5, 10.0), 0.0), "1.50");
+    // Units keep their own precision.
+    assert_eq!(slider_text(0.35, Unit::Stops, (-5.0, 5.0), 0.0), "+0.35 EV");
+    assert_eq!(
+        slider_text(12.0, Unit::Degrees, (-45.0, 45.0), 0.0),
+        "12.0°"
+    );
+    assert_eq!(
+        slider_text(6500.0, Unit::Kelvin, (2000.0, 12000.0), 0.0),
+        "6500 K"
+    );
+    assert_eq!(slider_text(100.0, Unit::Percent, (0.0, 100.0), 0.0), "100%");
+    assert_eq!(
+        slider_text(20.0, Unit::SourcePixels, (1.0, 64.0), 0.0),
+        "20.0 px"
+    );
+}
+
+#[test]
 fn dragging_straighten_updates_the_geometry_rotate_slider() {
     let mut rt = opened();
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
@@ -4355,6 +4383,54 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     assert!(
         rt.state.original_fit.is_none(),
         "opening a new photo invalidates the cached original fit"
+    );
+}
+
+#[test]
+fn zoomed_original_resets_raw_edits_to_defaults() {
+    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+    let eng = make_engine().unwrap();
+    let cfa = Cfa::bayer("RGGB");
+    let data = (0..120 * 80)
+        .map(|i| 0.15 + 0.1 * ((i % 7) as f32 / 7.0))
+        .collect();
+    let mut rec = eng
+        .add_source(SourceImage::new(
+            SourceId("raw-zoomed-original".into()),
+            99,
+            prism_core::Size::new(120, 80),
+            prism_core::Primaries::REC709,
+            SourcePixels::Mosaic(Mosaic {
+                cfa,
+                data,
+                wb: [2.0, 1.0, 1.5],
+                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+            }),
+        ))
+        .unwrap();
+    let default_demosaic = rec.raw.as_ref().unwrap().demosaic.tool.clone();
+    let bilinear = ToolId::new("builtin.demosaic.bilinear");
+    assert_ne!(bilinear, default_demosaic, "test needs a non-default demosaic");
+    eng.set_demosaic(&mut rec, &bilinear).unwrap();
+    let clip = eng
+        .registry()
+        .tool(&ToolId::new("builtin.raw.highlight_clip"))
+        .unwrap()
+        .clone();
+    let tool = rec.instance(&clip);
+    rec.raw.as_mut().unwrap().tools.push(tool);
+    assert_eq!(rec.raw.as_ref().unwrap().demosaic.tool, bilinear);
+    assert_eq!(rec.raw.as_ref().unwrap().tools.len(), 1);
+
+    let zrec = original_zoomed_record(&eng, &rec);
+    let raw = zrec.raw.as_ref().expect("the zoomed original keeps a raw block");
+    assert_eq!(
+        raw.demosaic.tool, default_demosaic,
+        "zoomed original restores the default demosaic"
+    );
+    assert!(
+        raw.tools.is_empty(),
+        "zoomed original drops every raw tool"
     );
 }
 
@@ -5727,4 +5803,147 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
         "handle drag at 1600% mapped accurately: got {:?}, expected ({expected_x}, {expected_y})",
         moved.min
     );
+}
+
+#[test]
+fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() {
+    let mut rt = opened();
+    let eng = rt.state.engine.clone().unwrap();
+
+    // Basic is the first tool in the toolbar order.
+    let order = tool_order(&eng);
+    assert_eq!(order[0].id.0, "builtin.basic", "Basic must come first");
+
+    // Tapping Basic opens it pending with three section tabs: Light, Color, Effects.
+    tap(&mut rt, "tool-builtin.basic");
+    rt.frame(0.0);
+    let id = rt.state.pending.as_ref().expect("basic opens pending").id;
+    assert!(instances(&rt.state).is_empty());
+
+    let light_tab = format!("tab-{}-light", id.0);
+    let color_tab = format!("tab-{}-color", id.0);
+    let effects_tab = format!("tab-{}-effects", id.0);
+    assert!(rt.find(&light_tab).is_some(), "Light tab visible");
+    assert!(rt.find(&color_tab).is_some(), "Color tab visible");
+    assert!(rt.find(&effects_tab).is_some(), "Effects tab visible");
+
+    // Default open tab is Light: its sliders are mounted.
+    for k in [
+        "light.exposure",
+        "light.contrast",
+        "light.highlights",
+        "light.shadows",
+        "light.whites",
+        "light.blacks",
+    ] {
+        assert!(
+            rt.find(&format!("p{}-{k}", id.0)).is_some(),
+            "Light tab must show {k}"
+        );
+    }
+
+    // Editing through set_param promotes Basic into rec.stack and updates the preview.
+    let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
+            1.2,
+            Quality::Final,
+        )
+    });
+    settle(&mut rt, "basic light edit", idle);
+    assert_eq!(instances(&rt.state), [("builtin.basic".to_string(), true)]);
+    assert_eq!(rt.state.selected, Some(id));
+    assert!(rt.state.pending.is_none());
+    let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
+    assert_ne!(after, before, "Basic exposure changed preview");
+
+    // Switch to Color tab and verify all 4 Color controls + edits + double-tap reset.
+    tap(&mut rt, &color_tab);
+    rt.frame(0.0);
+    for k in [
+        "color.temperature",
+        "color.tint",
+        "color.vibrance",
+        "color.saturation",
+    ] {
+        assert!(
+            rt.find(&format!("p{}-{k}", id.0)).is_some(),
+            "Color tab must show {k}"
+        );
+    }
+    let temp_path = [Seg::Key("color".into()), Seg::Key("temperature".into())];
+    rt.update(|s, _| set_param(s, id, &temp_path, 4800.0, Quality::Final));
+    settle(&mut rt, "basic color edit", idle);
+    assert_eq!(
+        rt.state
+            .rec
+            .as_ref()
+            .unwrap()
+            .find(id)
+            .unwrap()
+            .params
+            .get_at_as::<f32>("color.temperature"),
+        Some(4800.0)
+    );
+    // Double-tap resets Temperature back to 6500 K.
+    let (tx, ty) = rt.find(&format!("p{}-color.temperature", id.0)).unwrap();
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(tx, ty);
+        rt.pointer_up(tx, ty);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "basic temperature reset", idle);
+    assert_eq!(
+        rt.state
+            .rec
+            .as_ref()
+            .unwrap()
+            .find(id)
+            .unwrap()
+            .params
+            .get_at_as::<f32>("color.temperature"),
+        Some(6500.0)
+    );
+
+    // Switch to Effects tab and verify Texture, Clarity, Dehaze sliders + set_param edits.
+    tap(&mut rt, &effects_tab);
+    rt.frame(0.0);
+    for k in ["effects.texture", "effects.clarity", "effects.dehaze"] {
+        assert!(
+            rt.find(&format!("p{}-{k}", id.0)).is_some(),
+            "Effects tab must show {k}"
+        );
+    }
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("effects".into()), Seg::Key("texture".into())],
+            35.0,
+            Quality::Final,
+        );
+        set_param(
+            s,
+            id,
+            &[Seg::Key("effects".into()), Seg::Key("clarity".into())],
+            20.0,
+            Quality::Final,
+        );
+        set_param(
+            s,
+            id,
+            &[Seg::Key("effects".into()), Seg::Key("dehaze".into())],
+            40.0,
+            Quality::Final,
+        );
+    });
+    settle(&mut rt, "basic effects edit", idle);
+    let params = &rt.state.rec.as_ref().unwrap().find(id).unwrap().params;
+    assert_eq!(params.get_at_as::<f32>("effects.texture"), Some(35.0));
+    assert_eq!(params.get_at_as::<f32>("effects.clarity"), Some(20.0));
+    assert_eq!(params.get_at_as::<f32>("effects.dehaze"), Some(40.0));
 }

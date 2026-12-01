@@ -619,6 +619,8 @@ fn mobile_limits_reject_large_workgroups() {
             scale: 1.0,
             format: TexFormat::Rgba32f,
         },
+        when: vec![],
+        fallback: None,
     };
     let tool = |wg: &str| ToolDef {
         id: prism_core::ToolId::new("test.big"),
@@ -633,6 +635,8 @@ fn mobile_limits_reject_large_workgroups() {
         params: vec![],
         kind: ToolKind::Filter(FilterGraph {
             passes: vec![pass(wg)],
+            pixel_wgsl: None,
+            pixel_when_default: vec![],
         }),
         callbacks: Default::default(),
     };
@@ -846,4 +850,83 @@ fn dither_varies_codes_but_keeps_the_mean() {
         (mean - srgb_encode(0.18) * 255.0).abs() < 0.3,
         "mean {mean}"
     );
+}
+
+/// A Filter tool whose second pass falls back to an intermediate that its writer may skip:
+/// registration accepts it (the fallback's format and scale match), but running it with
+/// both `when` params at their defaults leaves the fallback missing.
+fn conditional_fallback_tool() -> ToolDef {
+    let manifest = r#"
+id = "test.conditional"
+version = 1
+name = "Conditional"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "middle"
+
+[[params]]
+key = "a"
+label = "A"
+kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
+
+[[params]]
+key = "b"
+label = "B"
+kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
+
+[kind]
+type = "filter"
+
+[[kind.passes]]
+name = "a"
+wgsl = "main.wgsl"
+reads = ["input"]
+writes = { name = "a", format = "rgba32f" }
+when = ["a"]
+
+[[kind.passes]]
+name = "b"
+wgsl = "main.wgsl"
+reads = ["input"]
+writes = { name = "b", format = "rgba32f" }
+when = ["b"]
+fallback = "a"
+
+[[kind.passes]]
+name = "out"
+wgsl = "main.wgsl"
+reads = ["b"]
+writes = { name = "out", format = "rgba32f" }
+"#;
+    let shader = "@compute @workgroup_size(8, 8)\n\
+fn main(@builtin(global_invocation_id) id: vec3u) {\n\
+    let p = vec2i(id.xy);\n\
+    textureStore(core_out, p, textureLoad(core_input, p, 0));\n\
+}";
+    let files: Vec<(&str, Vec<u8>)> = vec![
+        ("tool.toml", manifest.as_bytes().to_vec()),
+        ("icon.svg", b"<svg/>".to_vec()),
+        ("main.wgsl", shader.as_bytes().to_vec()),
+    ];
+    ToolDef::from_files(&|n| {
+        files
+            .iter()
+            .find(|(f, _)| *f == n)
+            .map(|(_, b)| b.clone())
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_missing_graph_texture_returns_an_error_instead_of_panicking() {
+    let mut reg = registry();
+    reg.add_tool(conditional_fallback_tool()).unwrap();
+    let eng = prism_core::Engine::new(gpu(), reg);
+    let mut rec = pattern_record(&eng, "missing-intermediate");
+    push(&eng, &mut rec, "test.conditional", |_| {});
+    let err = eng
+        .render_pixels(&rec, RenderRequest::full(1.0))
+        .expect_err("the fallback's writer was skipped");
+    assert!(err.to_string().contains("falls back to `a`"), "{err}");
 }

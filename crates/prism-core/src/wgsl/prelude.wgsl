@@ -17,6 +17,7 @@ struct CoreGlobals {
     cfa_size: vec2u,      // raw CFA pattern width, height (up to 8×8)
     pad: vec2u,
     cfa: array<vec4u, 16>, // raw CFA colors (0 R, 1 G, 2 B), row-major, 4 per vec4
+    probe: vec4f,         // tile-consistent whole-frame probe statistic for the active tool
 }
 
 @group(0) @binding(0) var<uniform> core_globals: CoreGlobals;
@@ -46,6 +47,7 @@ fn core_px_to_pos(px: vec2f) -> vec2f { return (px + vec2f(core_globals.origin))
 fn core_pos_to_px(pos: vec2f) -> vec2f { return pos * core_globals.scale * core_globals.long_edge - vec2f(core_globals.origin); }
 fn core_source_px(v: f32) -> f32 { return v * core_globals.scale; }
 fn core_frame_size() -> vec2f { return core_globals.frame; }
+fn core_probe() -> vec4f { return core_globals.probe; }
 
 fn core_ctx(px: vec2i, frame: vec2f) -> PixelCtx {
     return PixelCtx(core_px_to_pos(vec2f(px) + 0.5), px, core_globals.scale, frame);

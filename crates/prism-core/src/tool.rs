@@ -109,6 +109,12 @@ impl DemosaicDef {
 #[derive(Clone, Debug)]
 pub struct FilterGraph {
     pub passes: Vec<Pass>,
+    /// Optional per-pixel fast path (`fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f`).
+    /// Used (and fused with adjacent `Pixel` tools) when every parameter path listed in
+    /// `pixel_when_default` equals its schema default and no `frame_probe` is needed.
+    pub pixel_wgsl: Option<String>,
+    /// Parameter paths that must all be at their schema defaults to take `pixel_wgsl`.
+    pub pixel_when_default: Vec<String>,
 }
 
 /// One compute pass: `@compute fn main(@builtin(global_invocation_id) id: vec3u)`.
@@ -120,6 +126,12 @@ pub struct Pass {
     pub wgsl: String,
     pub reads: Vec<TexRef>,
     pub writes: TexDecl,
+    /// When non-empty, the pass runs only if at least one listed parameter path differs
+    /// from its schema default. Empty means the pass always runs.
+    pub when: Vec<String>,
+    /// When the pass is skipped by `when`, its `writes.name` aliases this texture instead
+    /// of dispatching a pass.
+    pub fallback: Option<TexRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,6 +243,27 @@ pub struct BakeCtx {
     pub params: Params,
 }
 
+/// Low-resolution whole-frame input handed to a [`FrameProbe`] callback (working-space
+/// linear RGBA right before the tool runs).
+#[derive(Clone, Debug)]
+pub struct ProbeCtx {
+    pub input: CpuImage,
+    pub working: crate::color::WorkingSpace,
+    pub ctx: Ctx,
+}
+
+pub type ProbeNeededFn = Arc<dyn Fn(&Params) -> bool + Send + Sync>;
+pub type ProbeComputeFn = Arc<dyn Fn(&Params, &ProbeCtx) -> [f32; 4] + Send + Sync>;
+
+/// Tile-consistent whole-frame statistic computed once per render from a low-resolution
+/// whole-frame input (up to 128 px long edge) and delivered to shaders via `core_probe()`.
+/// Runs only when `needed(&params)` returns `true`.
+#[derive(Clone)]
+pub struct FrameProbe {
+    pub needed: ProbeNeededFn,
+    pub compute: ProbeComputeFn,
+}
+
 /// Single-channel or multi-channel float image stored in the edit record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Blob {
@@ -281,6 +314,9 @@ pub struct Callbacks {
     /// `changed` itself is discarded. Data-only `tool.toml` tools will get the same hook
     /// from Luau scripts later.
     pub on_change: Option<OnChangeFn>,
+    /// Optional whole-frame statistic computed from a low-res probe image before tiling,
+    /// delivered to the tool's shaders as `core_probe()`.
+    pub frame_probe: Option<FrameProbe>,
 }
 
 impl std::fmt::Debug for Callbacks {
@@ -293,6 +329,7 @@ impl std::fmt::Debug for Callbacks {
             .field("handles", &set(self.handles.is_some()))
             .field("bake", &set(self.bake.is_some()))
             .field("on_change", &set(self.on_change.is_some()))
+            .field("frame_probe", &set(self.frame_probe.is_some()))
             .finish_non_exhaustive()
     }
 }
@@ -332,6 +369,47 @@ impl ToolDef {
 
     pub fn changes_frame(&self) -> bool {
         matches!(&self.kind, ToolKind::Geometry(g) if g.changes_frame)
+    }
+
+    /// True if `path` in `params` equals its declared schema default (or is absent).
+    pub(crate) fn param_is_default(&self, params: &Params, path: &str) -> bool {
+        let p = ParamPath::parse(path);
+        let Some(kind) = kind_at(&self.params, &p) else {
+            return true;
+        };
+        let default = kind.default_value();
+        params.at(&p).is_none_or(|v| *v == default)
+    }
+
+    /// True if a `Filter` tool can take its fused per-pixel fast path for `params`.
+    pub(crate) fn uses_pixel_fast_path(&self, params: &Params) -> bool {
+        let ToolKind::Filter(g) = &self.kind else {
+            return false;
+        };
+        if g.pixel_wgsl.is_none() {
+            return false;
+        }
+        if self
+            .callbacks
+            .frame_probe
+            .as_ref()
+            .is_some_and(|fp| (fp.needed)(params))
+        {
+            return false;
+        }
+        g.pixel_when_default
+            .iter()
+            .all(|path| self.param_is_default(params, path))
+    }
+
+    /// True if `pass` should execute for `params` (empty `when` always runs; otherwise at
+    /// least one listed parameter path must differ from its schema default).
+    pub(crate) fn pass_enabled(&self, pass: &Pass, params: &Params) -> bool {
+        pass.when.is_empty()
+            || pass
+                .when
+                .iter()
+                .any(|path| !self.param_is_default(params, path))
     }
 
     /// Checks `value` against the schema at `path`: the path exists, the value has its
