@@ -1745,6 +1745,7 @@ pub(crate) fn on_canvas(
     frame: Rect,
     aspect: f32,
     zoom: ZoomView,
+    hide_visuals: bool,
 ) -> Option<El> {
     let id = inst.id;
     let mut targets = Vec::new();
@@ -1802,7 +1803,11 @@ pub(crate) fn on_canvas(
             .w_full()
             .h_full()
             .shape_with(move |[w, h], _| {
-                targets_shape(&draw, [w, h], aspect, display_frame, &zoom, is_geom_crop)
+                if hide_visuals {
+                    Shape::new()
+                } else {
+                    targets_shape(&draw, [w, h], aspect, display_frame, &zoom, is_geom_crop)
+                }
             })
             .on_drag(move |s: &mut State, d: &mut Drag, tx| {
                 let img = s.zoom.image_rect(d.w, d.h, aspect);
@@ -1810,9 +1815,9 @@ pub(crate) fn on_canvas(
                     Phase::Down => {
                         let hits = handle_hits(&drag_targets, display_frame, img);
                         let Some(hit_idx) = nearest_hit(&hits, d.x, d.y) else {
-                            // Missed all handles: delegate to photo pan / double-tap zoom.
+                            // Missed all handles: delegate to photo pan / double-tap / hold.
                             d.data = -1.0;
-                            crate::handle_photo_drag(s, d, aspect);
+                            crate::handle_photo_drag(s, d, aspect, tx);
                             return;
                         };
                         let hit = &hits[hit_idx];
@@ -1852,7 +1857,7 @@ pub(crate) fn on_canvas(
                             return;
                         }
                         if d.data == -1.0 {
-                            crate::handle_photo_drag(s, d, aspect);
+                            crate::handle_photo_drag(s, d, aspect, tx);
                             return;
                         }
                         if d.data <= 0.0 {
@@ -1893,7 +1898,7 @@ pub(crate) fn on_canvas(
                             return;
                         }
                         if d.data == -1.0 {
-                            crate::handle_photo_drag(s, d, aspect);
+                            crate::handle_photo_drag(s, d, aspect, tx);
                             d.data = 0.0;
                             return;
                         }

@@ -65,11 +65,41 @@ fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
 /// No work in flight and every landed answer consumed by `poll` (status updated).
 fn idle(s: &State) -> bool {
     !s.rendered.is_pending()
+        && s.render_in_flight.is_none()
+        && !s.tile_worker.is_busy()
+        && !s.original_rendered.is_pending()
+        && s.original_in_flight.is_none()
         && !s.opened.is_pending()
         && !s.exported.is_pending()
         && !s.saved.is_pending()
         && !s.settle.is_pending()
         && !s.status.ends_with('…')
+}
+
+/// Returns the visible pyramid tile slots at the current zoom level for `ns`.
+fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<tiles::TileSlot> {
+    if !s.zoom.is_zoomed() || s.base_frame_px.0 == 0 || s.base_frame_px.1 == 0 {
+        return Vec::new();
+    }
+    let pyramid = tiles::Pyramid::new(s.base_frame_px);
+    let aspect = s.preview_aspect();
+    let uv = s.zoom.visible_uv(aspect);
+    let level = pyramid.target_level(s.zoom.displayed_width_px(aspect));
+    let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
+    let mut out = Vec::new();
+    for ty in ty0..=ty1 {
+        for tx in tx0..=tx1 {
+            out.push(tiles::TileSlot {
+                ns,
+                crop_view: s.base_crop_view,
+                frame_px: s.base_frame_px,
+                level,
+                tx,
+                ty,
+            });
+        }
+    }
+    out
 }
 
 fn tap(rt: &mut Runtime<State>, key: &str) {
@@ -393,7 +423,6 @@ fn stale_render_answers_never_reach_the_preview() {
                 original: (0, 0),
                 editing: None,
                 frame_px: (320, 200),
-                roi_uv: None,
                 crop_view: None,
                 edit_rev: 0,
                 w: 4,
@@ -488,7 +517,6 @@ fn a_late_interactive_frame_never_replaces_the_final() {
                 original: (1800, 900),
                 editing: None,
                 frame_px: (1800, 900),
-                roi_uv: None,
                 crop_view: None,
                 edit_rev: 0,
                 w: 4,
@@ -608,7 +636,6 @@ fn a_slider_drag_renders_coarse_and_its_release_renders_final() {
 fn a_panicking_worker_surfaces_an_error_instead_of_hanging() {
     let mut rt = opened();
     rt.update(|s, _| {
-        s.status = "Rendering…".into();
         s.rendered.request((), move |_| {
             guard(
                 || -> Result<PreviewOut, String> { panic!("worker exploded") },
@@ -1296,8 +1323,16 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
         state: s,
     };
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0));
-    let handles =
-        widgets::on_canvas(inst, &def, &def.params, frame, 1.0, ZoomView::default()).unwrap();
+    let handles = widgets::on_canvas(
+        inst,
+        &def,
+        &def.params,
+        frame,
+        1.0,
+        ZoomView::default(),
+        false,
+    )
+    .unwrap();
     let mut c = col()
         .w_full()
         .gap(14.0)
@@ -1342,6 +1377,7 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
             Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0)),
             1.0,
             ZoomView::default(),
+            false,
         )
     {
         c = c.child(el().size(200.0, 200.0).child(overlay));
@@ -2738,59 +2774,71 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
         rt.find("reset-zoom").is_some(),
         "reset-zoom button visible while zoomed"
     );
-    settle(&mut rt, "interactive pinch ROI", |s| {
-        s.zoom_tile
-            .as_ref()
-            .is_some_and(|t| t.quality == Quality::Interactive)
+    settle(&mut rt, "interactive pinch tiles", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    // Release both fingers -> Final sharp ROI lands.
+    // Release both fingers -> Final sharp tiles (+ margin ring) land.
     rt.touch(2, TouchPhase::Ended, px + 75.0, py, 0.04);
     rt.touch(1, TouchPhase::Ended, px - 75.0, py, 0.05);
-    settle(&mut rt, "final pinch ROI", |s| {
-        idle(s)
-            && s.zoom_tile
-                .as_ref()
-                .is_some_and(|t| t.quality == Quality::Final)
+    settle(&mut rt, "final pinch tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    let tile_uv = rt.state.zoom_tile.as_ref().unwrap().uv;
+    let vis_before = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    assert!(!vis_before.is_empty(), "visible pyramid tiles rendered");
+    let min_u_before = vis_before
+        .iter()
+        .map(|slot| rt.state.tile_cache.get(slot).unwrap().uv[0])
+        .fold(f32::INFINITY, f32::min);
+    let max_u_before = vis_before
+        .iter()
+        .map(|slot| rt.state.tile_cache.get(slot).unwrap().uv[2])
+        .fold(0.0f32, f32::max);
     assert!(
-        (tile_uv[2] - tile_uv[0]) < 0.7,
-        "only the visible ROI was rendered: {tile_uv:?}"
+        (max_u_before - min_u_before) < 0.85,
+        "only the visible pyramid tiles were rendered: {min_u_before}..{max_u_before}"
     );
     assert_eq!(
         eng.debug_stats().proxy_builds,
         initial_proxies,
-        "zoomed ROI rendering must not rebuild the full-frame fit proxy"
+        "zoomed pyramid tile rendering must not rebuild the full-frame fit proxy"
     );
 
-    // 2. One-finger drag pans while zoomed and shifts the rendered ROI.
+    // 2. One-finger drag pans while zoomed and shifts the visible tiles.
     let pan_before = rt.state.zoom.pan;
+    let uv_before = rt.state.zoom.visible_uv(rt.state.preview_aspect());
     rt.frame(1.0);
     rt.pointer_down(px, py);
     rt.pointer_move(px + 60.0, py + 25.0);
     rt.pointer_up(px + 60.0, py + 25.0);
-    settle(&mut rt, "pan ROI", idle);
+    settle(&mut rt, "pan tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
     assert!(
         (rt.state.zoom.pan[0] - pan_before[0]).abs() > 10.0,
         "one-finger drag panned horizontally: {:?} -> {:?}",
         pan_before,
         rt.state.zoom.pan
     );
-    let tile_uv_after = rt.state.zoom_tile.as_ref().unwrap().uv;
+    let uv_after = rt.state.zoom.visible_uv(rt.state.preview_aspect());
     assert!(
-        tile_uv_after[0] < tile_uv[0],
-        "panning right shifted ROI left: {:?} -> {:?}",
-        tile_uv,
-        tile_uv_after
+        uv_after[0] < uv_before[0],
+        "panning right shifted visible UV left: {:?} -> {:?}",
+        uv_before,
+        uv_after
     );
 
     // 3. Tapping reset-zoom returns to fit and hides the button.
     tap(&mut rt, "reset-zoom");
     settle(&mut rt, "reset zoom", idle);
     assert!(!rt.state.zoom.is_zoomed());
-    assert!(rt.state.zoom_tile.is_none());
     rt.frame(0.0);
     assert!(rt.find("reset-zoom").is_none());
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("tile-"))),
+        "no tile elements mounted at fit"
+    );
 
     // 4. Double-tap on photo toggles fit <-> 100%.
     rt.frame(1.0);
@@ -2801,7 +2849,7 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
     }
     settle(&mut rt, "double-tap 100%", idle);
     assert!(rt.state.zoom.is_zoomed(), "double-tap zoomed in");
-    assert!(rt.state.zoom_tile.is_some());
+    assert!(rt.state.visible_tiles_fresh(tiles::TileNamespace::Edited));
     rt.frame(1.0);
     for _ in 0..2 {
         rt.pointer_down(px, py);
@@ -2831,10 +2879,7 @@ fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed geometry", |s| {
-        idle(s)
-            && s.zoom_tile
-                .as_ref()
-                .is_some_and(|t| t.quality == Quality::Final)
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     let before = rt.state.frame_px;
 
@@ -2842,9 +2887,8 @@ fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
     settle(&mut rt, "rotated while zoomed", |s| {
         idle(s)
             && s.frame_px != before
-            && s.zoom_tile
-                .as_ref()
-                .is_some_and(|t| t.quality == Quality::Final && t.frame_px == s.frame_px)
+            && s.base_frame_px == s.frame_px
+            && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
     assert_eq!(
@@ -2852,15 +2896,12 @@ fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
         (before.1, before.0),
         "rotate 90° swaps the output frame"
     );
-    let aspect = rt.state.preview_aspect();
-    let want = rt.state.zoom.visible_uv(aspect);
-    let tile = rt.state.zoom_tile.as_ref().expect("fresh tile");
-    assert!(
-        uv_covers(tile.uv, want),
-        "the rotated tile covers the visible region: {:?} vs {want:?}",
-        tile.uv
-    );
-    assert_eq!(tile.frame_px, rt.state.frame_px);
+    let vis = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    assert!(!vis.is_empty());
+    for slot in &vis {
+        let tile = rt.state.tile_cache.get(slot).expect("fresh rotated tile");
+        assert_eq!(tile.frame_px, rt.state.frame_px);
+    }
     let max = max_pan(&rt.state);
     assert!(
         rt.state.zoom.pan[0] <= max[0] + 1e-3 && rt.state.zoom.pan[1] <= max[1] + 1e-3,
@@ -2906,17 +2947,17 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed crop", |s| {
-        idle(s)
-            && s.zoom_tile
-                .as_ref()
-                .is_some_and(|t| t.quality == Quality::Final)
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
     // Re-open Geometry: the panel shows Crop & Rotate, so the preview must become the
-    // uncropped frame; the base and the zoom tile both have to follow it.
+    // uncropped frame; the base and the pyramid tiles both have to follow it.
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
-    settle(&mut rt, "uncropped base and tile", |s| {
-        idle(s) && crop_view(s) == Some(id) && s.base_crop_view == Some(id)
+    settle(&mut rt, "uncropped base and tiles", |s| {
+        idle(s)
+            && crop_view(s) == Some(id)
+            && s.base_crop_view == Some(id)
+            && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
     let eng = rt.state.engine.clone().unwrap();
@@ -2945,15 +2986,12 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
         (base_aspect - frame_aspect).abs() < 1e-2,
         "the fit base was refreshed for the uncropped frame: {base_aspect} vs {frame_aspect}"
     );
-    let aspect = rt.state.preview_aspect();
-    let want_uv = rt.state.zoom.visible_uv(aspect);
-    let tile = rt.state.zoom_tile.as_ref().expect("uncropped tile");
-    assert_eq!(tile.frame_px, rt.state.frame_px);
-    assert!(
-        uv_covers(tile.uv, want_uv),
-        "the tile covers the uncropped visible region: {:?} vs {want_uv:?}",
-        tile.uv
-    );
+    let vis = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    assert!(!vis.is_empty());
+    for slot in &vis {
+        let tile = rt.state.tile_cache.get(slot).expect("uncropped tile");
+        assert_eq!(tile.frame_px, rt.state.frame_px);
+    }
 }
 
 #[test]
@@ -2971,30 +3009,25 @@ fn panning_before_the_rotated_fit_lands_still_refreshes_the_base() {
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed geometry", |s| {
-        idle(s) && s.zoom_tile.is_some()
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     let before = rt.state.frame_px;
 
-    // The rotation's ROI comes back with the new frame and is rejected: the tile is dropped
-    // and a fit is in flight. Pan before it lands, superseding it with another ROI.
-    rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum(1), Quality::Final));
-    settle(&mut rt, "rotated ROI rejected", |s| {
-        s.zoom_tile.is_none() && s.rendered.is_pending()
-    });
-    assert_eq!(
-        rt.state.frame_px, before,
-        "a rejected ROI must not move the frame ahead of the base"
-    );
+    // Rotation changes the output frame: `render_inner` sees the new `render_size` differs
+    // from `base_frame_px` and starts a fit refresh directly. Pan before it lands.
     rt.update(|s, _| {
+        set_param_value(s, id, &rotate90, ParamValue::Enum(1), Quality::Final);
+        assert!(s.rendered.is_pending(), "fit refresh started immediately");
+        assert_eq!(s.frame_px, before, "frame_px waits for the new fit base");
         let aspect = s.preview_aspect();
         s.zoom.pan_by(20.0, 10.0, aspect);
         s.render(Quality::Final);
     });
     settle(&mut rt, "base refreshed for the rotated frame", |s| {
         idle(s)
-            && s.zoom_tile
-                .as_ref()
-                .is_some_and(|t| t.quality == Quality::Final && t.frame_px == s.frame_px)
+            && s.frame_px == (before.1, before.0)
+            && s.base_frame_px == s.frame_px
+            && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     assert_eq!(rt.state.frame_px, (before.1, before.0));
     assert_eq!(rt.state.base_frame_px, rt.state.frame_px);
@@ -3040,14 +3073,11 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed", |s| {
-        idle(s)
-            && s.zoom_tile
-                .as_ref()
-                .is_some_and(|t| t.quality == Quality::Final)
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
-    // Re-open Geometry, pan, and supersede its fit with a zoomed ROI in the same turn: the
-    // ROI lands on the old base, so only the forced fit can restore `base_crop_view`.
+    // Re-open Geometry, pan, and supersede its fit with a render in the same turn:
+    // `base_crop_view` mismatches `crop_view(s)`, so `render` still forces the fit base.
     rt.update(|s, _| {
         tap_tool(s, &ToolId::new("builtin.geometry"));
         let aspect = s.preview_aspect();
@@ -3289,10 +3319,7 @@ fn pan_stays_clamped_when_the_panel_toggles() {
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed to the bottom", |s| {
-        idle(s)
-            && s.zoom_tile
-                .as_ref()
-                .is_some_and(|t| t.quality == Quality::Final)
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     let open_max = max_pan(&rt.state);
     assert!(
@@ -3422,34 +3449,52 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
 
     // Build initial fit preview (builds the 1600 px fit proxy once).
     let t0 = Instant::now();
-    let fit = render_preview(&eng, &rec, 1, Quality::Final, None, None, 1).unwrap();
+    let fit = render_preview(&eng, &rec, 1, Quality::Final, None, 1).unwrap();
     let fit_ms = t0.elapsed().as_secs_f64() * 1000.0;
     assert_eq!((fit.w, fit.h), (1600, 1067));
     let after_fit = eng.debug_stats();
     assert_eq!(after_fit.proxy_builds, 1);
 
-    // Strategy A (chosen): zoom steps at 2.0×, 2.5×, 3.0× using render_preview's ROI path
-    // (reuses fit proxy when scale <= fit_proxy_scale, bypasses full-frame proxy via
-    // develop_at(1.0) above that), then return to fit.
+    // Strategy A (chosen): render zoomed pyramid tiles at level 1 (scale 1.0, proxy_scale 1.0)
+    // directly without rebuilding the full-frame fit proxy, then return to fit.
+    let pyramid = tiles::Pyramid::new((w, h));
+    let level = pyramid.max_level;
+    let rec_arc = Arc::new(rec.clone());
     let mut direct_times_ms = Vec::new();
-    for (i, z) in [2.0f32, 2.5, 3.0].iter().enumerate() {
-        let half = 0.5 / z;
-        let zr = ZoomRequest {
-            uv: [0.5 - half, 0.5 - half, 0.5 + half, 0.5 + half],
-            displayed_width_px: 1110.0 * z,
+    for (tx, ty) in [(4u32, 3u32), (5, 3), (4, 4)] {
+        let px_rect = pyramid.tile_px_rect(level, tx, ty).unwrap();
+        let uv = pyramid.tile_uv(level, tx, ty).unwrap();
+        let job = tiles::TileJob {
+            eng: eng.clone(),
+            key: tiles::TileKey {
+                ns: tiles::TileNamespace::Edited,
+                edit_rev: 1,
+                crop_view: None,
+                level,
+                tx,
+                ty,
+            },
+            frame_px: (w, h),
+            scale: pyramid.level_scale(level),
+            proxy_scale: pyramid.proxy_scale_for(level),
+            px_rect,
+            uv,
+            rec: rec_arc.clone(),
+            open_gen: 0,
+            is_visible: true,
+            quality: Quality::Final,
         };
         let t = Instant::now();
-        let _ =
-            render_preview(&eng, &rec, 2 + i as u64, Quality::Final, Some(zr), None, 1).unwrap();
+        let _ = tiles::render_tile(&eng, &job).unwrap();
         direct_times_ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
     let after_direct = eng.debug_stats();
     assert_eq!(
         after_direct.proxy_builds, after_fit.proxy_builds,
-        "direct ROI strategy never rebuilds the full-frame fit proxy"
+        "direct pyramid tile strategy never rebuilds the full-frame fit proxy"
     );
     let t_unzoom = Instant::now();
-    let _ = render_preview(&eng, &rec, 10, Quality::Final, None, None, 1).unwrap();
+    let _ = render_preview(&eng, &rec, 10, Quality::Final, None, 1).unwrap();
     let unzoom_direct_ms = t_unzoom.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(
         eng.debug_stats().proxy_builds,
@@ -3481,7 +3526,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
         "rebuilding proxy per zoom step triggers 3 full-frame proxy builds"
     );
     let t_unzoom2 = Instant::now();
-    let _ = render_preview(&eng, &rec, 20, Quality::Final, None, None, 1).unwrap();
+    let _ = render_preview(&eng, &rec, 20, Quality::Final, None, 1).unwrap();
     let unzoom_rebuild_ms = t_unzoom2.elapsed().as_secs_f64() * 1000.0;
 
     eprintln!(
@@ -3758,4 +3803,1928 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     settle(&mut rt, "geometry tab render", idle);
     assert_eq!(crop_view(&rt.state), None);
     assert!(rt.state.frame_px.0 < 320, "{:?}", rt.state.frame_px);
+}
+
+/// Asserts that on the current frame, the photo viewport has non-empty, full-opacity drawable
+/// pixels with no exiting photo ghost and no empty `Pixels` handle drawn.
+fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
+    use rune::render::KIND_IMAGE;
+    assert!(rt.state.has_preview, "{context}: has_preview became false");
+    let (pw, ph) = rt.state.preview.size();
+    assert!(pw > 0 && ph > 0, "{context}: preview Pixels is empty ({pw}x{ph})");
+    for (slot, tile) in rt.state.tile_cache.iter() {
+        let (tw, th) = tile.pixels.size();
+        assert!(
+            tw > 0 && th > 0,
+            "{context}: cached tile {slot:?} Pixels is empty ({tw}x{th})"
+        );
+    }
+
+    let els = rt.elements();
+    let preview_el = els
+        .iter()
+        .find(|e| e.key.as_deref() == Some("preview") && !e.exiting)
+        .unwrap_or_else(|| panic!("{context}: missing live preview element"));
+    let scale = rt.window_scale();
+    let pr = [
+        preview_el.rect[0] * scale,
+        preview_el.rect[1] * scale,
+        preview_el.rect[2] * scale,
+        preview_el.rect[3] * scale,
+    ];
+
+    // No photo layer element (or pyramid tile) may fade in from low opacity or linger exiting.
+    for e in &els {
+        let Some(key) = e.key.as_deref() else {
+            continue;
+        };
+        if !matches!(key, "preview" | "preview-clip" | "preview-fit")
+            && !key.starts_with("tile-")
+        {
+            continue;
+        }
+        assert!(
+            !e.exiting,
+            "{context}: photo element `{key}` is exiting (opacity={}, rect={:?})",
+            e.opacity, e.rect
+        );
+        assert!(
+            e.opacity >= 0.99,
+            "{context}: photo element `{key}` has low opacity {} (black flash!)",
+            e.opacity
+        );
+    }
+
+    // Check the actual GPU instance list emitted for this frame: at least one full-opacity
+    // photo KIND_IMAGE instance must overlap the preview stage with valid UV & active atlas page.
+    let mut photo_instances = 0usize;
+    let mut full_opacity_photo = false;
+    for inst in &rt.instances {
+        if inst.params[1] != KIND_IMAGE {
+            continue;
+        }
+        let r = inst.rect;
+        // Skip small UI icons (header/tool bar/reset-zoom icon <= 24pt).
+        if r[2] < 40.0 * scale || r[3] < 40.0 * scale {
+            continue;
+        }
+        let overlaps_preview = r[0] < pr[0] + pr[2]
+            && r[0] + r[2] > pr[0]
+            && r[1] < pr[1] + pr[3]
+            && r[1] + r[3] > pr[1];
+        if !overlaps_preview {
+            continue;
+        }
+        photo_instances += 1;
+        assert!(
+            inst.uv[2] > 0.0 && inst.uv[3] > 0.0,
+            "{context}: photo KIND_IMAGE has empty UV {:?}",
+            inst.uv
+        );
+        let page = inst.params[0] as usize;
+        assert!(
+            rt.images.pages.get(page).is_some_and(|p| p.is_active()),
+            "{context}: photo KIND_IMAGE references inactive atlas page {page}"
+        );
+        if inst.fill[3] >= 0.99 {
+            full_opacity_photo = true;
+        }
+    }
+    assert!(
+        photo_instances >= 1 && full_opacity_photo,
+        "{context}: no full-opacity photo KIND_IMAGE drawn! photo_instances={photo_instances}, zoom={}, cached_tiles={}",
+        rt.state.zoom.zoom,
+        rt.state.tile_cache.len()
+    );
+}
+
+/// Steps frames until `done` holds, checking `check` on every frame in between.
+fn settle_checking(
+    rt: &mut Runtime<State>,
+    what: &str,
+    done: impl Fn(&State) -> bool,
+    mut check: impl FnMut(&Runtime<State>, usize),
+) {
+    for step in 0..3000 {
+        rt.frame(1.0 / 60.0);
+        check(rt, step);
+        if done(&rt.state) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {what}; status: {}", rt.state.status);
+}
+
+#[test]
+fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
+    use rune::TouchPhase;
+    let mut rt = big_opened();
+    rt.frame(1.0 / 60.0);
+    assert_photo_visible_this_frame(&rt, "initial fit");
+
+    let (px, py) = rt.find("preview").expect("preview");
+
+    // 1. Pinch in across several frames, checking every frame between touch steps and render.
+    rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
+    rt.touch(2, TouchPhase::Started, px + 30.0, py, 0.01);
+    rt.frame(1.0 / 60.0);
+    assert_photo_visible_this_frame(&rt, "pinch started");
+    for i in 1..=3 {
+        let d = 30.0 + i as f32 * 20.0;
+        rt.touch(1, TouchPhase::Moved, px - d, py, 0.01 + i as f64 * 0.01);
+        rt.touch(2, TouchPhase::Moved, px + d, py, 0.015 + i as f64 * 0.01);
+        rt.frame(1.0 / 60.0);
+        assert_photo_visible_this_frame(&rt, &format!("pinch in step {i}"));
+    }
+    rt.touch(2, TouchPhase::Ended, px + 90.0, py, 0.06);
+    rt.touch(1, TouchPhase::Ended, px - 90.0, py, 0.07);
+    settle_checking(
+        &mut rt,
+        "final pinch in",
+        |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
+        |rt, step| assert_photo_visible_this_frame(rt, &format!("pinch in settle {step}")),
+    );
+    // Fit base is always drawn underneath the pyramid tiles.
+    let els = rt.elements();
+    assert!(
+        els.iter()
+            .any(|e| e.key.as_deref() == Some("preview-fit") && !e.exiting && e.opacity >= 0.99),
+        "fit base stays visible under the pyramid tiles"
+    );
+    assert!(
+        els.iter().any(|e| e
+            .key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("tile-"))
+            && !e.exiting
+            && e.opacity >= 0.99),
+        "pyramid tiles are visible on top of fit base"
+    );
+
+    // 2. Pan while zoomed: check every move and settle frame.
+    rt.frame(1.0);
+    rt.pointer_down(px, py);
+    rt.frame(1.0 / 60.0);
+    assert_photo_visible_this_frame(&rt, "pan down");
+    for i in 1..=3 {
+        rt.pointer_move(px + i as f32 * 20.0, py + i as f32 * 8.0);
+        rt.frame(1.0 / 60.0);
+        assert_photo_visible_this_frame(&rt, &format!("pan move {i}"));
+    }
+    rt.pointer_up(px + 60.0, py + 24.0);
+    settle_checking(&mut rt, "pan settle", idle, |rt, step| {
+        assert_photo_visible_this_frame(rt, &format!("pan settle {step}"));
+    });
+
+    // 3. Pinch out back to fit: fit base must be visible immediately on unzoom.
+    rt.touch(3, TouchPhase::Started, px - 90.0, py, 1.0);
+    rt.touch(4, TouchPhase::Started, px + 90.0, py, 1.01);
+    rt.touch(3, TouchPhase::Moved, px - 15.0, py, 1.02);
+    rt.touch(4, TouchPhase::Moved, px + 15.0, py, 1.03);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.zoom.is_zoomed(), "pinch out returned to fit");
+    assert_photo_visible_this_frame(&rt, "immediately after pinch out to fit");
+    rt.touch(4, TouchPhase::Ended, px + 15.0, py, 1.04);
+    rt.touch(3, TouchPhase::Ended, px - 15.0, py, 1.05);
+    rt.frame(1.0 / 60.0);
+    assert_photo_visible_this_frame(&rt, "after pinch out release");
+
+    // 4. Double-tap fit -> 100% -> fit -> 100% (including back-to-back toggle).
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+        assert_photo_visible_this_frame(&rt, "double-tap to 100%");
+    }
+    assert!(rt.state.zoom.is_zoomed());
+    settle_checking(
+        &mut rt,
+        "double-tap 100% tile",
+        |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
+        |rt, step| assert_photo_visible_this_frame(rt, &format!("double-tap 100% settle {step}")),
+    );
+
+    // Double-tap back to fit: fit base visible immediately on the unzoom frame!
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+        assert_photo_visible_this_frame(&rt, "double-tap back to fit");
+    }
+    assert!(!rt.state.zoom.is_zoomed());
+    let fit_el = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("preview-fit") && !e.exiting)
+        .expect("fit base immediately present on unzoom");
+    assert!(fit_el.opacity >= 0.99);
+
+    // Immediately double-tap back to 100% again, then tap reset-zoom pill.
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+        assert_photo_visible_this_frame(&rt, "second double-tap to 100%");
+    }
+    assert!(rt.state.zoom.is_zoomed());
+    settle_checking(
+        &mut rt,
+        "second 100% tile",
+        |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
+        |rt, step| assert_photo_visible_this_frame(rt, &format!("second 100% settle {step}")),
+    );
+
+    let (rx, ry) = rt.find("reset-zoom").expect("reset-zoom pill");
+    rt.pointer_down(rx, ry);
+    rt.pointer_up(rx, ry);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.zoom.is_zoomed());
+    assert_photo_visible_this_frame(&rt, "immediately after reset-zoom pill");
+    settle_checking(&mut rt, "reset-zoom settle", idle, |rt, step| {
+        assert_photo_visible_this_frame(rt, &format!("reset-zoom settle {step}"));
+    });
+}
+
+#[test]
+fn status_line_never_shows_rendering_during_edits_or_zoom() {
+    use rune::TouchPhase;
+    let mut rt = big_opened();
+    let expected = "big.png · 1800×900";
+    assert_eq!(rt.state.status, expected);
+
+    let check_status = |rt: &Runtime<State>, ctx: &str| {
+        assert!(
+            !rt.state.status.contains("Rendering"),
+            "{ctx}: status showed Rendering: {:?}",
+            rt.state.status
+        );
+        assert_eq!(rt.state.status, expected, "{ctx}: status changed unexpectedly");
+    };
+
+    // Edits (interactive + final) never overwrite status with "Rendering…".
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    check_status(&rt, "immediately after add_tool");
+    settle_checking(&mut rt, "exposure added", idle, |rt, i| {
+        check_status(rt, &format!("add_tool frame {i}"));
+    });
+    let id = rt.state.selected.expect("exposure selected");
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("exposure".into())],
+            0.8,
+            Quality::Interactive,
+        );
+    });
+    check_status(&rt, "interactive edit requested");
+    settle_checking(
+        &mut rt,
+        "interactive edit",
+        |s| preview_long_edge(s) == 800,
+        |rt, i| check_status(rt, &format!("interactive frame {i}")),
+    );
+    rt.update(|s, _| {
+        set_param(s, id, &[Seg::Key("exposure".into())], 1.1, Quality::Final);
+    });
+    check_status(&rt, "final edit requested");
+    settle_checking(&mut rt, "final edit", idle, |rt, i| {
+        check_status(rt, &format!("final frame {i}"));
+    });
+
+    // Zoom (pinch, pan, double-tap, reset) never overwrites status with "Rendering…".
+    let (px, py) = rt.find("preview").expect("preview");
+    rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
+    rt.touch(2, TouchPhase::Started, px + 30.0, py, 0.01);
+    rt.touch(1, TouchPhase::Moved, px - 80.0, py, 0.02);
+    rt.touch(2, TouchPhase::Moved, px + 80.0, py, 0.03);
+    rt.frame(1.0 / 60.0);
+    check_status(&rt, "during pinch");
+    rt.touch(2, TouchPhase::Ended, px + 80.0, py, 0.04);
+    rt.touch(1, TouchPhase::Ended, px - 80.0, py, 0.05);
+    settle_checking(&mut rt, "pinch final", idle, |rt, i| {
+        check_status(rt, &format!("pinch frame {i}"));
+    });
+
+    rt.frame(1.0);
+    rt.pointer_down(px, py);
+    rt.pointer_move(px + 40.0, py);
+    rt.frame(1.0 / 60.0);
+    check_status(&rt, "during pan");
+    rt.pointer_up(px + 40.0, py);
+    settle_checking(&mut rt, "pan final", idle, |rt, i| {
+        check_status(rt, &format!("pan frame {i}"));
+    });
+
+    tap(&mut rt, "reset-zoom");
+    check_status(&rt, "after reset-zoom");
+    settle_checking(&mut rt, "reset-zoom final", idle, |rt, i| {
+        check_status(rt, &format!("reset-zoom frame {i}"));
+    });
+}
+
+#[test]
+fn slow_render_indicator_appears_only_for_slow_renders() {
+    let mut rt = opened();
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.show_render_indicator);
+    assert!(rt.find("render-indicator").is_none());
+
+    // Fast render (< SLOW_RENDER_MS): indicator must never appear before the delay elapses,
+    // and must be absent once idle.
+    let fast_start = std::time::Instant::now();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle_checking(&mut rt, "fast render", idle, |rt, _| {
+        if fast_start.elapsed() < Duration::from_millis(SLOW_RENDER_MS.saturating_sub(50)) {
+            assert!(
+                !rt.state.show_render_indicator,
+                "render must not show the slow indicator before SLOW_RENDER_MS"
+            );
+        }
+    });
+    assert!(!rt.state.show_render_indicator);
+    assert!(rt.find("render-indicator").is_none());
+
+    // Slow render (> 400ms): hold `render_lock` on a background thread so the render waits.
+    let lock = rt.state.render_lock.clone();
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let blocker = std::thread::spawn(move || {
+        let _guard = lock.lock().unwrap();
+        let _ = locked_tx.send(());
+        let _ = release_rx.recv();
+    });
+    locked_rx.recv().unwrap();
+
+    let id = rt.state.selected.expect("exposure selected");
+    rt.update(|s, _| {
+        set_param(s, id, &[Seg::Key("exposure".into())], 1.2, Quality::Final);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state.show_render_indicator,
+        "indicator stays hidden before SLOW_RENDER_MS"
+    );
+    assert!(rt.find("render-indicator").is_none());
+    assert!(!rt.state.status.contains("Rendering"));
+
+    // Wait past SLOW_RENDER_MS while the render is still blocked.
+    settle(&mut rt, "slow render indicator appears", |s| {
+        s.show_render_indicator
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("render-indicator").is_some(),
+        "corner indicator appears for slow renders"
+    );
+    assert!(
+        !rt.state.status.contains("Rendering"),
+        "status line stays free of Rendering text: {}",
+        rt.state.status
+    );
+
+    // Release the lock: the render finishes and the indicator disappears.
+    let _ = release_tx.send(());
+    blocker.join().unwrap();
+    settle(&mut rt, "slow render completes", idle);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.show_render_indicator);
+    assert!(rt.find("render-indicator").is_none());
+    assert_eq!(rt.state.status, "test.png · 320×200");
+}
+
+#[test]
+fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
+    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    let eng = rt.state.engine.clone().unwrap();
+
+    // Open a RAW mosaic so we can verify default demosaic + empty stack on original hold.
+    let cfa = Cfa::bayer("RGGB");
+    let data = (0..120 * 80)
+        .map(|i| 0.15 + 0.1 * ((i % 7) as f32 / 7.0))
+        .collect();
+    let initial_rec = eng
+        .add_source(SourceImage::new(
+            SourceId("raw-orig".into()),
+            42,
+            prism_core::Size::new(120, 80),
+            prism_core::Primaries::REC709,
+            SourcePixels::Mosaic(Mosaic {
+                cfa,
+                data,
+                wb: [2.0, 1.0, 1.5],
+                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+            }),
+        ))
+        .unwrap();
+    let default_demosaic = initial_rec.raw.as_ref().unwrap().demosaic.tool.clone();
+    rt.update(|s, _| {
+        s.open_result(Ok(Opened {
+            rec: initial_rec,
+            name: "raw.dng".into(),
+            open_gen: s.open_gen.load(Ordering::SeqCst),
+        }));
+    });
+    settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
+
+    // Change demosaic, rotate 90° (changes aspect!), and boost exposure by +3 EV.
+    let bilinear = ToolId::new("builtin.demosaic.bilinear");
+    rt.update(|s, _| {
+        let eng = s.engine.clone().unwrap();
+        s.edit(Quality::Final, |rec| {
+            eng.set_demosaic(rec, &bilinear).unwrap();
+        });
+        add_tool(s, &ToolId::new("builtin.geometry"));
+        let geom_id = s.selected.unwrap();
+        set_param_value(
+            s,
+            geom_id,
+            &[Seg::Key("crop".into()), Seg::Key("rotate90".into())],
+            ParamValue::Enum(1),
+            Quality::Final,
+        );
+        add_tool(s, &ToolId::new("builtin.exposure"));
+        let exp_id = s.selected.unwrap();
+        set_param(s, exp_id, &[Seg::Key("exposure".into())], 3.0, Quality::Final);
+    });
+    settle(&mut rt, "edited raw", idle);
+    rt.frame(1.0 / 60.0);
+
+    // Verify `original_fit_record` builds an empty stack with default demosaic and default params.
+    let orig_rec = original_fit_record(&eng, rt.state.rec.as_ref().unwrap());
+    assert!(orig_rec.stack.is_empty(), "original fit has empty stack");
+    assert_eq!(
+        orig_rec.raw.as_ref().unwrap().demosaic.tool,
+        default_demosaic,
+        "original fit restores default demosaic"
+    );
+    assert!(
+        orig_rec.raw.as_ref().unwrap().tools.is_empty(),
+        "original fit has empty raw tools"
+    );
+
+    let rec_before = rt.state.rec.clone();
+    let edited_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
+    let status_before = rt.state.status.clone();
+    let gen_before = rt.state.generation.load(Ordering::SeqCst);
+    assert_eq!(rt.state.frame_px, (80, 120), "edited view is rotated 90°");
+
+    // Press and hold at fit for > 300ms.
+    let (px, py) = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    rt.pointer_down(px, py);
+    for _ in 0..25 {
+        rt.frame(1.0 / 60.0);
+        assert_photo_visible_this_frame(&rt, "during hold-at-fit warmup");
+    }
+    assert!(rt.state.holding_original, "300ms hold activated original view");
+    assert!(rt.find("original-badge").is_some(), "Original label is visible");
+    assert_eq!(rt.state.status, status_before, "status line untouched");
+    assert_eq!(rt.state.rec, rec_before, "edit record not modified");
+
+    // Wait for the original fit render to land.
+    settle_checking(
+        &mut rt,
+        "original fit lands",
+        |s| s.original_fit.is_some() && s.original_in_flight.is_none(),
+        |rt, step| assert_photo_visible_this_frame(rt, &format!("original fit settle {step}")),
+    );
+    let orig_fit = rt.state.original_fit.as_ref().unwrap();
+    assert_eq!(
+        orig_fit.frame_px,
+        (120, 80),
+        "fit original undoes rotation/geometry back to unrotated frame"
+    );
+    let orig_bytes = orig_fit.pixels.with_rgba(|_, _, b| b.to_vec()).unwrap();
+    let mean = |v: &[u8]| v.iter().map(|&x| x as f64).sum::<f64>() / v.len() as f64;
+    assert!(
+        mean(&edited_pixels) > mean(&orig_bytes) + 30.0,
+        "original fit is darker than +3 EV edited preview ({} vs {})",
+        mean(&orig_bytes),
+        mean(&edited_pixels)
+    );
+    let orig_gen_after_first = rt.state.original_gen.load(Ordering::SeqCst);
+
+    // Release: swaps straight back to cached edited pixels with NO re-render.
+    rt.pointer_up(px, py);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.holding_original);
+    assert!(rt.find("original-badge").is_none());
+    assert_photo_visible_this_frame(&rt, "immediately after release at fit");
+    assert_eq!(
+        rt.state.generation.load(Ordering::SeqCst),
+        gen_before,
+        "release must not trigger a new render"
+    );
+    assert!(!rt.state.rendered.is_pending());
+    assert_eq!(
+        rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap(),
+        edited_pixels
+    );
+    assert_eq!(rt.state.rec, rec_before);
+
+    // Hold a second time at fit: hits `original_fit` cache with NO new original render.
+    rt.frame(1.0);
+    rt.pointer_down(px, py);
+    for _ in 0..25 {
+        rt.frame(1.0 / 60.0);
+        assert_photo_visible_this_frame(&rt, "second hold-at-fit");
+    }
+    assert!(rt.state.holding_original);
+    assert!(!rt.state.original_rendered.is_pending());
+    assert!(rt.state.original_in_flight.is_none());
+    assert_eq!(
+        rt.state.original_gen.load(Ordering::SeqCst),
+        orig_gen_after_first,
+        "second fit hold reuses cached original fit without re-rendering"
+    );
+    rt.pointer_up(px, py);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.holding_original);
+
+    // Opening a new photo invalidates `original_fit`.
+    open_via(&mut rt, "other.png", photo_png());
+    settle(&mut rt, "new photo opens", |s| s.has_preview && idle(s));
+    assert!(
+        rt.state.original_fit.is_none(),
+        "opening a new photo invalidates the cached original fit"
+    );
+}
+
+#[test]
+fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
+    let mut rt = big_opened();
+    // Add geometry (rotate 90°) + exposure (+3 EV), then close panel and zoom in.
+    rt.update(|s, _| {
+        add_tool(s, &ToolId::new("builtin.geometry"));
+        let geom_id = s.selected.unwrap();
+        set_param_value(
+            s,
+            geom_id,
+            &[Seg::Key("crop".into()), Seg::Key("rotate90".into())],
+            ParamValue::Enum(1),
+            Quality::Final,
+        );
+        add_tool(s, &ToolId::new("builtin.exposure"));
+        let exp_id = s.selected.unwrap();
+        set_param(s, exp_id, &[Seg::Key("exposure".into())], 3.0, Quality::Final);
+    });
+    settle(&mut rt, "geometry + exposure", idle);
+    tap(&mut rt, "panel-close");
+    settle(&mut rt, "panel closed", idle);
+
+    // Verify `original_zoomed_record` keeps geometry enabled and disables exposure.
+    let eng = rt.state.engine.clone().unwrap();
+    let zrec = original_zoomed_record(&eng, rt.state.rec.as_ref().unwrap());
+    for entry in &zrec.stack {
+        if let StackEntry::Tool(i) = entry {
+            let is_geom = eng
+                .registry()
+                .tool(&i.tool)
+                .is_some_and(|d| matches!(d.kind, ToolKind::Geometry(_)));
+            assert_eq!(i.enabled, is_geom, "tool {} enabled={}", i.tool, i.enabled);
+        }
+    }
+
+    // Double-tap to zoom in to 100%.
+    let (px, py) = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "zoomed tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+
+    let rec_before = rt.state.rec.clone();
+    let gen_before = rt.state.generation.load(Ordering::SeqCst);
+    let status_before = rt.state.status.clone();
+    let edited_slots = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    assert!(!edited_slots.is_empty());
+    let edited_tile_bytes: Vec<Vec<u8>> = edited_slots
+        .iter()
+        .map(|slot| {
+            rt.state
+                .tile_cache
+                .get(slot)
+                .unwrap()
+                .pixels
+                .with_rgba(|_, _, b| b.to_vec())
+                .unwrap()
+        })
+        .collect();
+
+    // Press and hold while zoomed.
+    rt.frame(1.0);
+    rt.pointer_down(px, py);
+    for _ in 0..25 {
+        rt.frame(1.0 / 60.0);
+        assert_photo_visible_this_frame(&rt, "zoomed hold warmup");
+    }
+    assert!(rt.state.holding_original);
+    assert!(rt.find("original-badge").is_some());
+    assert_eq!(rt.state.status, status_before);
+
+    settle_checking(
+        &mut rt,
+        "zoomed original tiles",
+        |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Original),
+        |rt, step| assert_photo_visible_this_frame(rt, &format!("zoomed original settle {step}")),
+    );
+    let orig_slots = current_visible_tiles(&rt.state, tiles::TileNamespace::Original);
+    assert_eq!(
+        orig_slots.len(),
+        edited_slots.len(),
+        "zoomed original covers the exact same visible tiles"
+    );
+    let mean = |v: &[u8]| v.iter().map(|&x| x as f64).sum::<f64>() / v.len() as f64;
+    for (i, slot) in orig_slots.iter().enumerate() {
+        let orig_tile = rt.state.tile_cache.get(slot).unwrap();
+        assert_eq!(
+            orig_tile.frame_px, rt.state.frame_px,
+            "zoomed original keeps the geometry frame"
+        );
+        let orig_bytes = orig_tile.pixels.with_rgba(|_, _, b| b.to_vec()).unwrap();
+        assert_eq!(orig_bytes.len(), edited_tile_bytes[i].len());
+        assert!(
+            mean(&edited_tile_bytes[i]) > mean(&orig_bytes) + 30.0,
+            "zoomed original tile {i} disables exposure ({} vs {})",
+            mean(&orig_bytes),
+            mean(&edited_tile_bytes[i])
+        );
+    }
+
+    // Release: restores edited tiles immediately with NO new render.
+    rt.pointer_up(px, py);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.holding_original);
+    assert!(
+        !rt.state
+            .tile_cache
+            .iter()
+            .any(|(slot, _)| slot.ns == tiles::TileNamespace::Original),
+        "original zoomed tiles cleared on release"
+    );
+    assert!(rt.find("original-badge").is_none());
+    assert_photo_visible_this_frame(&rt, "immediately after zoomed hold release");
+    assert_eq!(
+        rt.state.generation.load(Ordering::SeqCst),
+        gen_before,
+        "release must not trigger a new render"
+    );
+    assert!(!rt.state.rendered.is_pending());
+    assert!(!rt.state.tile_worker.is_busy());
+    for (i, slot) in edited_slots.iter().enumerate() {
+        assert_eq!(
+            rt.state
+                .tile_cache
+                .get(slot)
+                .unwrap()
+                .pixels
+                .with_rgba(|_, _, b| b.to_vec())
+                .unwrap(),
+            edited_tile_bytes[i]
+        );
+    }
+    assert_eq!(rt.state.rec, rec_before);
+}
+
+#[test]
+fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
+    let mut rt = opened(); // 320×200 photo
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    let rect_path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
+    let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.8, 0.5));
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &[Seg::Key("crop".into()), Seg::Key("aspect".into())],
+            ParamValue::Enum(1),
+            Quality::Final,
+        );
+        set_param_value(s, id, &rect_path, ParamValue::Rect(crop), Quality::Final);
+    });
+    settle(&mut rt, "crop set", idle);
+    rt.frame(1.0 / 60.0);
+
+    let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
+    let (pcx, pcy) = rt.find("preview").expect("preview");
+    let [ow, oh] = rt.state.zoom.stage_size();
+    let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
+    let img = rt.state.zoom.image_rect(ow, oh, rt.state.preview_aspect());
+    let tl = widgets::image_to_local(crop.min, frame, img);
+    let (hx, hy) = (ox + tl[0], oy + tl[1]);
+
+    // Press right on the top-left crop handle, wait > 350ms, then drag it.
+    rt.frame(1.0);
+    rt.pointer_down(hx, hy);
+    for _ in 0..25 {
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.state.holding_original,
+            "holding a crop handle must never trigger show-original"
+        );
+    }
+    assert!(rt.find("original-badge").is_none());
+    rt.pointer_move(hx + 20.0, hy + 10.0);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.holding_original);
+    rt.pointer_up(hx + 20.0, hy + 10.0);
+    settle(&mut rt, "crop handle drag", idle);
+    let Some(ParamValue::Rect(after)) = current_value(&rt.state, id, &rect_path).cloned() else {
+        panic!("missing crop.rect");
+    };
+    assert!(
+        after.min.x > crop.min.x + 0.01 && after.min.y > crop.min.y + 0.01,
+        "handle drag moved the crop corner: {crop:?} -> {after:?}"
+    );
+
+    // Pressing away from all handles (centre of the crop box) DOES trigger show-original.
+    rt.frame(1.0);
+    rt.pointer_down(pcx, pcy);
+    for _ in 0..25 {
+        rt.frame(1.0 / 60.0);
+        assert_photo_visible_this_frame(&rt, "hold on crop background");
+    }
+    assert!(
+        rt.state.holding_original,
+        "holding away from handles shows original"
+    );
+    assert!(rt.find("original-badge").is_some());
+    rt.pointer_up(pcx, pcy);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.holding_original);
+    assert!(rt.find("original-badge").is_none());
+}
+
+#[test]
+fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
+    for frame in [
+        (320, 200),
+        (1600, 1067),
+        (1800, 900),
+        (2400, 1600),
+        (6000, 4000),
+        (8704, 5800),
+    ] {
+        let p = tiles::Pyramid::new(frame);
+        let long = frame.0.max(frame.1) as f32;
+        let expected_fit = (PREVIEW_LONG_EDGE / long).min(1.0);
+        assert!(
+            (p.fit_scale - expected_fit).abs() < 1e-6,
+            "frame {frame:?}: fit_scale={} expected={expected_fit}",
+            p.fit_scale
+        );
+        assert!(
+            (p.level_scale(p.max_level) - 1.0).abs() < 1e-6,
+            "frame {frame:?}: max_level={} must reach 1.0",
+            p.max_level
+        );
+        for lvl in 0..=p.max_level {
+            if lvl > 0 {
+                assert!(
+                    p.level_scale(lvl) > p.level_scale(lvl - 1),
+                    "frame {frame:?}: level {lvl} scale increases"
+                );
+                if lvl < p.max_level {
+                    let ratio = p.level_scale(lvl) / p.level_scale(lvl - 1);
+                    assert!(
+                        (ratio - 2.0).abs() < 1e-4,
+                        "frame {frame:?}: power-of-two step at lvl {lvl}: ratio={ratio}"
+                    );
+                }
+            }
+            let (lw, lh) = p.level_dims(lvl);
+            let (gx, gy) = p.grid_dims(lvl);
+            // Every row/column tiles [0..lw) x [0..lh) with exact shared edges.
+            for ty in 0..gy {
+                let mut cur_x = 0u32;
+                let mut prev_u1: Option<f32> = None;
+                for tx in 0..gx {
+                    let [x0, y0, w, h] = p.tile_px_rect(lvl, tx, ty).unwrap();
+                    let uv = p.tile_uv(lvl, tx, ty).unwrap();
+                    assert_eq!(x0, cur_x, "no horizontal gap/overlap at lvl {lvl} ({tx},{ty})");
+                    assert!(w > 0 && w <= tiles::TILE_PX);
+                    assert!(h > 0 && h <= tiles::TILE_PX);
+                    if let Some(pu1) = prev_u1 {
+                        assert_eq!(
+                            uv[0], pu1,
+                            "adjacent horizontal tiles share exact f32 U edge"
+                        );
+                    }
+                    if ty > 0 {
+                        let above = p.tile_px_rect(lvl, tx, ty - 1).unwrap();
+                        let above_uv = p.tile_uv(lvl, tx, ty - 1).unwrap();
+                        assert_eq!(
+                            y0,
+                            above[1] + above[3],
+                            "no vertical gap/overlap at lvl {lvl} ({tx},{ty})"
+                        );
+                        assert_eq!(
+                            uv[1], above_uv[3],
+                            "adjacent vertical tiles share exact f32 V edge"
+                        );
+                    }
+                    assert!(p.tile_roi(lvl, tx, ty, long).is_some());
+                    cur_x = x0 + w;
+                    prev_u1 = Some(uv[2]);
+                }
+                assert_eq!(cur_x, lw, "row {ty} at lvl {lvl} covers full width {lw}");
+            }
+            let last_y = p.tile_px_rect(lvl, 0, gy - 1).unwrap();
+            assert_eq!(last_y[1] + last_y[3], lh, "last row covers full height {lh}");
+        }
+        // Snapped level selection always picks the coarsest level >= screen_scale.
+        for frac in [0.15f32, 0.35, 0.6, 0.9, 1.0, 2.0] {
+            let disp_w = frame.0 as f32 * frac;
+            let lvl = p.target_level(disp_w);
+            let screen_scale = frac.min(1.0);
+            assert!(
+                p.level_scale(lvl) >= screen_scale - 1e-4,
+                "frame {frame:?} frac={frac}: level {lvl} scale {} < {screen_scale}",
+                p.level_scale(lvl)
+            );
+            if lvl > 0 {
+                assert!(
+                    p.level_scale(lvl - 1) < screen_scale - 1e-4,
+                    "frame {frame:?} frac={frac}: level {lvl} is not coarsest >= {screen_scale}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
+    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+
+    let eng = make_engine().expect("GPU");
+    let (w, h) = (2400u32, 1600u32);
+    // High-frequency spatial pattern crossing every tile boundary so any halo, filter,
+    // or demosaic mismatch along the shared edge shows up immediately.
+    let mut data = vec![0.0f32; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let fx = x as f32;
+            let fy = y as f32;
+            let v = 0.25
+                + 0.20 * (fx * 0.031).sin() * (fy * 0.023).cos()
+                + 0.15 * ((fx * 0.17 + fy * 0.11).sin())
+                + 0.10 * (((x / 37 + y / 29) & 1) as f32);
+            data[(y * w + x) as usize] = v.clamp(0.02, 0.95);
+        }
+    }
+    let mut rec = eng
+        .add_source(SourceImage::new(
+            SourceId("seam-test-raw".into()),
+            7,
+            prism_core::Size::new(w, h),
+            prism_core::Primaries::REC709,
+            SourcePixels::Mosaic(Mosaic {
+                cfa: Cfa::bayer("RGGB"),
+                data,
+                wb: [1.85, 1.0, 1.45],
+                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+            }),
+        ))
+        .unwrap();
+
+    // Add scale-dependent and spatial-halo tools: Exposure, Clarity, Sharpen, Grain.
+    for (tool_id, params) in [
+        ("builtin.exposure", vec![("exposure", ParamValue::Float(0.4))]),
+        (
+            "builtin.clarity",
+            vec![
+                ("amount", ParamValue::Float(45.0)),
+                ("radius", ParamValue::Float(30.0)),
+            ],
+        ),
+        (
+            "builtin.sharpen",
+            vec![
+                ("amount", ParamValue::Float(150.0)),
+                ("radius", ParamValue::Float(2.0)),
+            ],
+        ),
+        (
+            "builtin.grain",
+            vec![
+                ("amount", ParamValue::Float(25.0)),
+                ("size", ParamValue::Float(1.5)),
+            ],
+        ),
+    ] {
+        let tid = ToolId::new(tool_id);
+        let def = eng.registry().tool(&tid).unwrap().clone();
+        let idx = eng.insert_index(&rec, &tid);
+        let inst = rec.instance(&def);
+        let id = inst.id;
+        rec.stack.insert(idx, StackEntry::Tool(inst));
+        for (path, val) in params {
+            eng.set_param(&mut rec, id, &ParamPath::parse(path), val)
+                .unwrap();
+        }
+    }
+
+    let pyramid = tiles::Pyramid::new((w, h));
+    let long = w.max(h) as f32;
+    let rec_arc = Arc::new(rec.clone());
+
+    // Test both level 0 (fit_scale via cached proxy) and max_level (1:1 direct develop).
+    for level in [0u8, pyramid.max_level] {
+        let scale = pyramid.level_scale(level);
+        let proxy_scale = pyramid.proxy_scale_for(level);
+        let (tx, ty) = (1u32, 1u32);
+
+        let make_job = |x: u32, y: u32| tiles::TileJob {
+            eng: eng.clone(),
+            key: tiles::TileKey {
+                ns: tiles::TileNamespace::Edited,
+                edit_rev: 1,
+                crop_view: None,
+                level,
+                tx: x,
+                ty: y,
+            },
+            frame_px: (w, h),
+            scale,
+            proxy_scale,
+            px_rect: pyramid.tile_px_rect(level, x, y).unwrap(),
+            uv: pyramid.tile_uv(level, x, y).unwrap(),
+            rec: rec_arc.clone(),
+            open_gen: 0,
+            is_visible: true,
+            quality: Quality::Final,
+        };
+
+        let tile_a = tiles::render_tile(&eng, &make_job(tx, ty)).unwrap();
+        let tile_b = tiles::render_tile(&eng, &make_job(tx + 1, ty)).unwrap();
+        let tile_c = tiles::render_tile(&eng, &make_job(tx, ty + 1)).unwrap();
+
+        let ra = tile_a.px_rect;
+        let rb = tile_b.px_rect;
+        let rc = tile_c.px_rect;
+        assert_eq!((tile_a.w, tile_a.h), (ra[2], ra[3]));
+        assert_eq!((tile_b.w, tile_b.h), (rb[2], rb[3]));
+        assert_eq!((tile_c.w, tile_c.h), (rc[2], rc[3]));
+
+        let render_union = |ux0: u32, uy0: u32, uw: u32, uh: u32| -> Vec<u8> {
+            let inv = 1.0 / (long * scale);
+            let roi = Rect::new(
+                Pt::new(ux0 as f32 * inv, uy0 as f32 * inv),
+                Pt::new((ux0 + uw) as f32 * inv, (uy0 + uh) as f32 * inv),
+            );
+            let (sz, out, _) = eng
+                .render_pixels_native(
+                    &rec,
+                    RenderRequest {
+                        roi: Some(roi),
+                        scale,
+                        proxy_scale: Some(proxy_scale),
+                    },
+                )
+                .unwrap();
+            assert_eq!((sz.w, sz.h), (uw, uh));
+            match out {
+                RenderedPixels::Rgba8(b) => b,
+                _ => panic!("expected Rgba8"),
+            }
+        };
+
+        // Horizontal union A U B.
+        let union_ab = render_union(ra[0], ra[1], ra[2] + rb[2], ra[3]);
+        let mut max_diff_h = 0u8;
+        for y in 0..ra[3] {
+            for x in 0..ra[2] {
+                let ti = ((y * ra[2] + x) * 4) as usize;
+                let ui = ((y * (ra[2] + rb[2]) + x) * 4) as usize;
+                for ch in 0..4 {
+                    max_diff_h = max_diff_h.max(tile_a.rgba[ti + ch].abs_diff(union_ab[ui + ch]));
+                }
+            }
+            for x in 0..rb[2] {
+                let ti = ((y * rb[2] + x) * 4) as usize;
+                let ui = ((y * (ra[2] + rb[2]) + ra[2] + x) * 4) as usize;
+                for ch in 0..4 {
+                    max_diff_h = max_diff_h.max(tile_b.rgba[ti + ch].abs_diff(union_ab[ui + ch]));
+                }
+            }
+        }
+        assert!(
+            max_diff_h <= 1,
+            "level {level} horizontal neighbours A+B must match union A∪B within 1 code (got max_diff={max_diff_h})"
+        );
+
+        // Vertical union A U C.
+        let union_ac = render_union(ra[0], ra[1], ra[2], ra[3] + rc[3]);
+        let mut max_diff_v = 0u8;
+        for y in 0..ra[3] {
+            for x in 0..ra[2] {
+                let ti = ((y * ra[2] + x) * 4) as usize;
+                let ui = ((y * ra[2] + x) * 4) as usize;
+                for ch in 0..4 {
+                    max_diff_v = max_diff_v.max(tile_a.rgba[ti + ch].abs_diff(union_ac[ui + ch]));
+                }
+            }
+        }
+        for y in 0..rc[3] {
+            for x in 0..rc[2] {
+                let ti = ((y * rc[2] + x) * 4) as usize;
+                let ui = (((ra[3] + y) * ra[2] + x) * 4) as usize;
+                for ch in 0..4 {
+                    max_diff_v = max_diff_v.max(tile_c.rgba[ti + ch].abs_diff(union_ac[ui + ch]));
+                }
+            }
+        }
+        assert!(
+            max_diff_v <= 1,
+            "level {level} vertical neighbours A+C must match union A∪C within 1 code (got max_diff={max_diff_v})"
+        );
+        eprintln!(
+            "SEAM_CHECK level={level} scale={scale:.3} proxy={proxy_scale:.3}: max_diff_h={max_diff_h} max_diff_v={max_diff_v}"
+        );
+    }
+}
+
+#[test]
+fn pyramid_pan_by_half_tile_shows_ready_tiles_immediately_with_no_blank_frames() {
+    let mut rt = big_opened(); // 1800×900
+    rt.frame(1.0 / 60.0);
+    let (px, py) = rt.find("preview").expect("preview");
+
+    // Double-tap to 100% and settle so visible tiles + 1-tile margin ring are cached.
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "initial 100% tiles + margin", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+
+    // Pan by half a tile (0.5 * TILE_PX physical px = 0.5 * TILE_PX / scale screen points).
+    let half_tile_pt = 0.5 * tiles::TILE_PX as f32 / rt.window_scale();
+    rt.frame(1.0);
+    rt.pointer_down(px, py);
+    rt.pointer_move(px + half_tile_pt, py + half_tile_pt * 0.5);
+    rt.frame(1.0 / 60.0);
+    // Because the 1-tile margin ring was pre-rendered, EVERY visible tile after panning by
+    // half a tile is ALREADY ready on the very first frame — zero blanks, zero wait!
+    assert!(
+        rt.state.visible_tiles_fresh(tiles::TileNamespace::Edited),
+        "panning by half a tile must hit pre-rendered margin tiles immediately"
+    );
+    assert_photo_visible_this_frame(&rt, "first frame after half-tile pan");
+    let vis = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    let els = rt.elements();
+    for slot in &vis {
+        let key = format!("tile-{}-{}-{}", slot.level, slot.tx, slot.ty);
+        assert!(
+            els.iter()
+                .any(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting && e.opacity >= 0.99),
+            "visible tile `{key}` must be mounted at full opacity immediately after half-tile pan"
+        );
+    }
+    rt.pointer_up(px + half_tile_pt, py + half_tile_pt * 0.5);
+    settle_checking(&mut rt, "half-tile pan settle", idle, |rt, step| {
+        assert_photo_visible_this_frame(rt, &format!("half-tile pan settle {step}"));
+    });
+}
+
+#[test]
+fn pyramid_shows_coarser_level_placeholders_while_finer_level_loads() {
+    let mut rt = big_opened(); // 1800×900: level 0 = 0.889, level 1 = 1.0
+    rt.frame(1.0 / 60.0);
+    let aspect = rt.state.preview_aspect();
+    let stage = rt.state.zoom.stage_size();
+    let pyramid = tiles::Pyramid::new(rt.state.frame_px);
+    assert_eq!(pyramid.max_level, 1);
+
+    // 1. Zoom modestly (1.2× at 3× DPI = ~1332 px <= 1600 px fit_scale) so target_level == 0
+    //    and populate level 0 tiles.
+    rt.update(|s, _| {
+        s.zoom
+            .zoom_at(1.2, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "level 0 tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    assert_eq!(
+        pyramid.target_level(rt.state.zoom.displayed_width_px(aspect)),
+        0
+    );
+
+    // 2. Hold `render_lock` so level 1 tiles stay pending, then zoom to 100% (level 1).
+    let lock = rt.state.render_lock.clone();
+    let held = lock.lock().unwrap();
+    rt.update(|s, _| {
+        let z100 = s.zoom.one_to_one_zoom(s.frame_px);
+        s.zoom
+            .zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.render(Quality::Final);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        pyramid.target_level(rt.state.zoom.displayed_width_px(aspect)),
+        1
+    );
+    assert_photo_visible_this_frame(&rt, "waiting for level 1 with level 0 placeholder");
+    let els_waiting = rt.elements();
+    assert!(
+        els_waiting.iter().any(|e| e
+            .key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("tile-0-"))
+            && !e.exiting
+            && e.opacity >= 0.99),
+        "level 0 tiles must display as placeholders while level 1 tiles are missing"
+    );
+
+    // 3. Release the lock: level 1 tiles land and replace the level 0 placeholders cleanly.
+    drop(held);
+    settle_checking(
+        &mut rt,
+        "level 1 tiles replace placeholders",
+        |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
+        |rt, step| assert_photo_visible_this_frame(rt, &format!("level 1 settle {step}")),
+    );
+    let els_done = rt.elements();
+    assert!(
+        els_done.iter().any(|e| e
+            .key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("tile-1-"))
+            && !e.exiting
+            && e.opacity >= 0.99),
+        "level 1 tiles are displayed once ready"
+    );
+    assert!(
+        !els_done.iter().any(|e| e
+            .key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("tile-0-"))),
+        "coarser level 0 placeholders are removed once all visible level 1 tiles are ready"
+    );
+}
+
+#[test]
+fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
+    let mut rt = big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle(&mut rt, "exposure added", idle);
+    let exp_id = rt.state.selected.expect("exposure selected");
+    let exp_path = [Seg::Key("exposure".into())];
+    tap(&mut rt, "panel-close");
+    rt.frame(1.0 / 60.0);
+
+    // Zoom to 100% and settle.
+    let (px, py) = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "100% tiles ready", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+
+    let old_rev = rt.state.edit_rev;
+    let fit_rev_before = rt.state.fit_preview_rev;
+    let vis_slots = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    assert!(!vis_slots.is_empty());
+    let old_mean: f64 = {
+        let bytes = rt
+            .state
+            .tile_cache
+            .get(&vis_slots[0])
+            .unwrap()
+            .pixels
+            .with_rgba(|_, _, b| b.to_vec())
+            .unwrap();
+        bytes.iter().map(|&v| v as f64).sum::<f64>() / bytes.len() as f64
+    };
+
+    // Hold `render_lock` so the worker cannot finish the new edit's tiles yet.
+    let lock = rt.state.render_lock.clone();
+    let held = lock.lock().unwrap();
+    rt.update(|s, _| set_param(s, exp_id, &exp_path, 1.8, Quality::Final));
+    assert!(rt.state.edit_rev > old_rev);
+    let new_rev = rt.state.edit_rev;
+
+    // Step several frames while blocked: old-revision tiles must stay visible at full opacity.
+    for step in 0..5 {
+        rt.frame(1.0 / 60.0);
+        assert_photo_visible_this_frame(&rt, &format!("zoomed edit blocked frame {step}"));
+        let els = rt.elements();
+        for slot in &vis_slots {
+            let cached = rt.state.tile_cache.get(slot).expect("old tile retained");
+            assert_eq!(cached.edit_rev, old_rev, "old tile stays until new lands");
+            let key = format!("tile-{}-{}-{}", slot.level, slot.tx, slot.ty);
+            assert!(
+                els.iter().any(|e| e.key.as_deref() == Some(key.as_str())
+                    && !e.exiting
+                    && e.opacity >= 0.99),
+                "old tile `{key}` remains displayed while edit renders"
+            );
+        }
+    }
+    assert_eq!(
+        rt.state.fit_preview_rev, fit_rev_before,
+        "editing while zoomed does not re-render fit base"
+    );
+
+    // Release the lock and verify tiles update in place to the brighter `new_rev`.
+    drop(held);
+    settle_checking(
+        &mut rt,
+        "zoomed edit tiles land",
+        |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
+        |rt, step| assert_photo_visible_this_frame(rt, &format!("zoomed edit settle {step}")),
+    );
+    for slot in &vis_slots {
+        let cached = rt.state.tile_cache.get(slot).expect("updated tile");
+        assert_eq!(cached.edit_rev, new_rev);
+    }
+    let new_mean: f64 = {
+        let bytes = rt
+            .state
+            .tile_cache
+            .get(&vis_slots[0])
+            .unwrap()
+            .pixels
+            .with_rgba(|_, _, b| b.to_vec())
+            .unwrap();
+        bytes.iter().map(|&v| v as f64).sum::<f64>() / bytes.len() as f64
+    };
+    assert!(
+        new_mean > old_mean + 25.0,
+        "updated zoomed tile reflects +1.8 EV exposure ({old_mean:.1} -> {new_mean:.1})"
+    );
+}
+
+#[test]
+fn pyramid_tile_cache_enforces_lru_byte_budget() {
+    let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
+    let budget = tile_bytes * 4; // fits at most 4 full tiles
+    let mut cache = tiles::TileCache::with_budget(budget);
+
+    let make_slot = |tx: u32, ty: u32| tiles::TileSlot {
+        ns: tiles::TileNamespace::Edited,
+        crop_view: None,
+        frame_px: (4000, 3000),
+        level: 2,
+        tx,
+        ty,
+    };
+
+    let protected: HashSet<tiles::TileSlot> = [make_slot(0, 0), make_slot(1, 0)]
+        .into_iter()
+        .collect();
+
+    // Insert 12 tiles (3x over budget); cache must never exceed budget and must retain the
+    // protected visible tiles.
+    for i in 0..12u32 {
+        let slot = make_slot(i, 0);
+        let rev = if i < 6 { 1 } else { 2 };
+        cache.insert(
+            slot,
+            rev,
+            tiles::TILE_PX,
+            tiles::TILE_PX,
+            vec![128u8; tile_bytes],
+            [0.0, 0.0, 0.1, 0.1],
+            [i * tiles::TILE_PX, 0, tiles::TILE_PX, tiles::TILE_PX],
+            &protected,
+            None,
+            (4000, 3000),
+            2,
+        );
+        assert!(
+            cache.total_bytes() <= cache.budget_bytes(),
+            "insert {i}: total_bytes={} exceeded budget={}",
+            cache.total_bytes(),
+            cache.budget_bytes()
+        );
+    }
+    assert!(cache.len() <= 4);
+    assert!(cache.get(&make_slot(0, 0)).is_some(), "protected tile (0,0) kept");
+    assert!(cache.get(&make_slot(1, 0)).is_some(), "protected tile (1,0) kept");
+    assert!(
+        cache.get(&make_slot(2, 0)).is_none(),
+        "stale unprotected tile (2,0) evicted"
+    );
+
+    // Shrinking the budget immediately evicts down to the new cap.
+    cache.set_budget(tile_bytes * 2);
+    assert!(cache.total_bytes() <= tile_bytes * 2);
+    assert!(cache.len() <= 2);
+}
+
+#[test]
+fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
+    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+    use std::time::Instant;
+
+    let eng = make_engine().expect("GPU");
+    // 8704×5800 = 50.48 MP synthetic RGGB Bayer RAW (within desktop 128 MP cap -> full res).
+    let (w, h) = (8704u32, 5800u32);
+    let mut data = vec![0.0f32; (w * h) as usize];
+    for (i, px) in data.iter_mut().enumerate() {
+        *px = 0.12 + 0.55 * (((i * 17) & 255) as f32 / 255.0);
+    }
+    let rec = eng
+        .add_source(SourceImage::new(
+            SourceId("bench-50mp-raw".into()),
+            99,
+            prism_core::Size::new(w, h),
+            prism_core::Primaries::REC709,
+            SourcePixels::Mosaic(Mosaic {
+                cfa: Cfa::bayer("RGGB"),
+                data,
+                wb: [1.9, 1.0, 1.45],
+                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+            }),
+        ))
+        .unwrap();
+
+    // 1. Initial fit preview (builds 1600 px fit proxy once).
+    let t_fit = Instant::now();
+    let fit = render_preview(&eng, &rec, 1, Quality::Final, None, 1).unwrap();
+    let fit_ms = t_fit.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(fit.frame_px, (w, h));
+    let proxies_after_fit = eng.debug_stats().proxy_builds;
+    assert_eq!(proxies_after_fit, 1);
+
+    // 2. Phone-sized viewport (390×680 pt @ 2x = 780×1360 physical px) zoomed to 1:1.
+    let mut zoom = ZoomView::default();
+    zoom.sync_layout([390.0, 680.0], 2.0);
+    let aspect = w as f32 / h as f32;
+    let z100 = zoom.one_to_one_zoom((w, h));
+    zoom.zoom_at(z100, [195.0, 340.0], aspect, (w, h));
+    let visible_uv = zoom.visible_uv(aspect);
+    let pyramid = tiles::Pyramid::new((w, h));
+    let level = pyramid.target_level(zoom.displayed_width_px(aspect));
+    assert_eq!(level, pyramid.max_level, "1:1 zoom selects max pyramid level");
+    assert!((pyramid.level_scale(level) - 1.0).abs() < 1e-6);
+
+    let visible = pyramid.prioritized_tiles(level, visible_uv, 0);
+    let scale = pyramid.level_scale(level);
+    let proxy_scale = pyramid.proxy_scale_for(level);
+    let rec_arc = Arc::new(rec);
+
+    let t_tiles = Instant::now();
+    let mut total_px = 0usize;
+    for &(tx, ty, _) in &visible {
+        let px_rect = pyramid.tile_px_rect(level, tx, ty).unwrap();
+        let uv = pyramid.tile_uv(level, tx, ty).unwrap();
+        let job = tiles::TileJob {
+            eng: eng.clone(),
+            key: tiles::TileKey {
+                ns: tiles::TileNamespace::Edited,
+                edit_rev: 1,
+                crop_view: None,
+                level,
+                tx,
+                ty,
+            },
+            frame_px: (w, h),
+            scale,
+            proxy_scale,
+            px_rect,
+            uv,
+            rec: rec_arc.clone(),
+            open_gen: 0,
+            is_visible: true,
+            quality: Quality::Final,
+        };
+        let res = tiles::render_tile(&eng, &job).unwrap();
+        assert_eq!((res.w, res.h), (px_rect[2], px_rect[3]));
+        total_px += (res.w as usize) * (res.h as usize);
+    }
+    let fill_ms = t_tiles.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(
+        eng.debug_stats().proxy_builds,
+        proxies_after_fit,
+        "1:1 tiles must never rebuild the fit proxy"
+    );
+    eprintln!(
+        "PYRAMID_50MP_BENCH {}x{} ({:.2} MP): TILE_PX={} | fit={fit_ms:.1}ms | 1:1 screen fill: {} tiles ({:.2} MP) in {fill_ms:.1}ms ({:.1}ms/tile)",
+        w,
+        h,
+        (w as f64 * h as f64) / 1e6,
+        tiles::TILE_PX,
+        visible.len(),
+        total_px as f64 / 1e6,
+        fill_ms / visible.len().max(1) as f64,
+    );
+}
+
+#[test]
+fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
+    let mut rt = big_opened(); // 1800×900
+    rt.frame(1.0 / 60.0);
+    let aspect = rt.state.preview_aspect();
+    let frame_px = rt.state.frame_px;
+    let stage = rt.state.zoom.stage_size();
+    let centre = [stage[0] * 0.5, stage[1] * 0.5];
+
+    // 1. Zooming to 1600% displays "1600% · Fit" on the reset pill.
+    rt.update(|s, _| {
+        let z1600 = s.zoom.one_to_one_zoom(frame_px) * 16.0;
+        s.zoom.zoom_at(z1600, centre, aspect, frame_px);
+        s.render(Quality::Final);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.zoom.display_percent(frame_px), 1600);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("1600% · Fit")),
+        "reset pill must show real 1600% zoom"
+    );
+
+    // 2. Repeated two-finger pinch-in gestures and extreme zoom_at clamp strictly at 3200%.
+    let (px, py) = rt.find("preview").expect("preview");
+    for round in 0..4 {
+        let t0 = 1.0 + round as f64;
+        let id1 = (round * 2 + 1) as u64;
+        let id2 = id1 + 1;
+        rt.touch(id1, rune::TouchPhase::Started, px - 15.0, py, t0);
+        rt.touch(id2, rune::TouchPhase::Started, px + 15.0, py, t0 + 0.01);
+        rt.touch(id1, rune::TouchPhase::Moved, px - 150.0, py, t0 + 0.02);
+        rt.touch(id2, rune::TouchPhase::Moved, px + 150.0, py, t0 + 0.03);
+        rt.touch(id2, rune::TouchPhase::Ended, px + 150.0, py, t0 + 0.04);
+        rt.touch(id1, rune::TouchPhase::Ended, px - 150.0, py, t0 + 0.05);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.update(|s, _| {
+        s.zoom.zoom_at(1e6, centre, aspect, frame_px);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "3200% tiles", idle);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.zoom.display_percent(frame_px),
+        3200,
+        "zoom must clamp at 3200%"
+    );
+    assert!(
+        (rt.state.zoom.pixel_scale(frame_px) - 32.0).abs() < 1e-3,
+        "pixel_scale clamped at 32.0 (got {})",
+        rt.state.zoom.pixel_scale(frame_px)
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("3200% · Fit")),
+        "reset pill must show 3200% · Fit"
+    );
+
+    // 3. Pan clamping stays valid even at the extreme corners of 3200% zoom.
+    for [dx, dy] in [[1e7, 1e7], [-1e7, -1e7], [1e7, -1e7], [-1e7, 1e7]] {
+        rt.update(|s, _| s.zoom.pan_by(dx, dy, aspect));
+        let max = max_pan(&rt.state);
+        assert!(
+            rt.state.zoom.pan[0].abs() <= max[0] + 1e-2
+                && rt.state.zoom.pan[1].abs() <= max[1] + 1e-2,
+            "pan clamped at 3200%: {:?} within {max:?}",
+            rt.state.zoom.pan
+        );
+        let uv = rt.state.zoom.visible_uv(aspect);
+        assert!(
+            uv[0] >= 0.0 && uv[1] >= 0.0 && uv[2] <= 1.0 && uv[3] <= 1.0 && uv[2] >= uv[0] && uv[3] >= uv[1],
+            "visible_uv stays valid at 3200% corner: {uv:?}"
+        );
+    }
+
+    // 4. Reset pill returns to fit cleanly, and double-tap still toggles fit <-> 100%.
+    tap(&mut rt, "reset-zoom");
+    settle(&mut rt, "reset from 3200%", idle);
+    assert!(!rt.state.zoom.is_zoomed());
+    assert_photo_visible_this_frame(&rt, "after reset from 3200%");
+
+    let (px, py) = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "double-tap 100%", idle);
+    assert_eq!(
+        rt.state.zoom.display_percent(frame_px),
+        100,
+        "double-tap from fit still targets 100%"
+    );
+}
+
+#[test]
+fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
+    use rune::render::KIND_IMAGE;
+    const IMAGE_FLAG_NEAREST: u32 = 4;
+
+    let mut rt = big_opened(); // 1800×900
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle(&mut rt, "exposure added", idle);
+    let exp_id = rt.state.selected.expect("exposure selected");
+    rt.update(|s, _| {
+        set_param(
+            s,
+            exp_id,
+            &[Seg::Key("exposure".into())],
+            1.2,
+            Quality::Final,
+        );
+    });
+    settle(&mut rt, "exposure applied", idle);
+    tap(&mut rt, "panel-close");
+    rt.frame(1.0 / 60.0);
+
+    let aspect = rt.state.preview_aspect();
+    let frame_px = rt.state.frame_px;
+    let stage = rt.state.zoom.stage_size();
+    let centre = [stage[0] * 0.5, stage[1] * 0.5];
+    let pyramid = tiles::Pyramid::new(frame_px);
+
+    // Helper: inspect GPU KIND_IMAGE instances matching tile dimensions inside preview.
+    let tile_nearest_flags = |rt: &Runtime<State>| -> Vec<bool> {
+        let els = rt.elements();
+        let preview_el = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some("preview") && !e.exiting)
+            .expect("preview element");
+        let s = rt.window_scale();
+        let pr = preview_el.rect.map(|v| v * s);
+        let fit_el = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some("preview-fit") && !e.exiting)
+            .expect("preview-fit element");
+        let fr = fit_el.rect.map(|v| v * s);
+        rt.instances
+            .iter()
+            .filter(|inst| {
+                if inst.params[1] != KIND_IMAGE {
+                    return false;
+                }
+                let r = inst.rect;
+                // Exclude small UI icons and the full `preview-fit` base rect.
+                let is_fit = (r[0] - fr[0]).abs() < 2.0
+                    && (r[1] - fr[1]).abs() < 2.0
+                    && (r[2] - fr[2]).abs() < 2.0
+                    && (r[3] - fr[3]).abs() < 2.0;
+                if is_fit || r[2] < 40.0 * s || r[3] < 40.0 * s {
+                    return false;
+                }
+                r[0] < pr[0] + pr[2]
+                    && r[0] + r[2] > pr[0]
+                    && r[1] < pr[1] + pr[3]
+                    && r[1] + r[3] > pr[1]
+            })
+            .map(|inst| (inst.params[2] as u32 & IMAGE_FLAG_NEAREST) != 0)
+            .collect()
+    };
+
+    // 1. Below 100% (downscaled level 0): tiles use Linear sampling.
+    rt.update(|s, _| {
+        s.zoom.zoom_at(1.2, centre, aspect, frame_px);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "level 0 tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    rt.frame(1.0 / 60.0);
+    let flags_below = tile_nearest_flags(&rt);
+    assert!(!flags_below.is_empty(), "expected tile instances at level 0");
+    assert!(
+        flags_below.iter().all(|&near| !near),
+        "downscaled tiles below 100% use Linear sampling: {flags_below:?}"
+    );
+
+    // 2. Zoom to 100% and settle (renders 1:1 visible tiles + 1-tile margin ring).
+    rt.update(|s, _| {
+        let z100 = s.zoom.one_to_one_zoom(frame_px);
+        s.zoom.zoom_at(z100, centre, aspect, frame_px);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "100% tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    let jobs_at_100 = rt.state.tile_worker.jobs_submitted();
+    assert!(jobs_at_100 > 0);
+    assert_eq!(
+        rt.state.tile_worker.max_level_submitted(),
+        Some(pyramid.max_level)
+    );
+
+    // 3. Zoom further past 100% -> 400% -> 1600% -> 3200%: ZERO new tile renders, and
+    //    every displayed tile uses Nearest sampling!
+    for mult in [4.0f32, 16.0, 32.0] {
+        rt.update(|s, _| {
+            let z = s.zoom.one_to_one_zoom(frame_px) * mult;
+            s.zoom.zoom_at(z, centre, aspect, frame_px);
+            s.render(Quality::Interactive);
+            s.render(Quality::Final);
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.tile_worker.jobs_submitted(),
+            jobs_at_100,
+            "zooming to {}% must render NOTHING new",
+            (mult * 100.0) as u32
+        );
+        assert_photo_visible_this_frame(&rt, &format!("{}% nearest", (mult * 100.0) as u32));
+        let flags = tile_nearest_flags(&rt);
+        assert!(
+            !flags.is_empty() && flags.iter().all(|&near| near),
+            "tiles at {}% must use Nearest sampling: {flags:?}",
+            (mult * 100.0) as u32
+        );
+    }
+
+    // 4. Pan far across the image at 1600% into uncached regions: only 1:1 tiles are requested,
+    //    never any level past `pyramid.max_level`.
+    rt.update(|s, _| {
+        let z1600 = s.zoom.one_to_one_zoom(frame_px) * 16.0;
+        s.zoom.zoom_at(z1600, centre, aspect, frame_px);
+        s.zoom.pan_by(1e6, 1e6, aspect);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "1600% far corner pan", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    assert_eq!(
+        rt.state.tile_worker.max_level_submitted(),
+        Some(pyramid.max_level),
+        "tile requests must never exceed level 1:1"
+    );
+
+    // 5. Press-and-hold Original at 1600% uses 1:1 original tiles and restores edited on release.
+    let (px, py) = rt.find("preview").expect("preview");
+    let jobs_before_hold = rt.state.tile_worker.jobs_submitted();
+    rt.frame(1.0);
+    rt.pointer_down(px, py);
+    for _ in 0..25 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.holding_original);
+    settle(&mut rt, "1600% original hold", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Original)
+    });
+    assert!(rt.state.tile_worker.jobs_submitted() > jobs_before_hold);
+    assert_eq!(
+        rt.state.tile_worker.max_level_submitted(),
+        Some(pyramid.max_level),
+        "original tiles at 1600% stay at level 1:1"
+    );
+    let jobs_after_hold = rt.state.tile_worker.jobs_submitted();
+    rt.pointer_up(px, py);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.holding_original);
+    assert_eq!(
+        rt.state.tile_worker.jobs_submitted(),
+        jobs_after_hold,
+        "releasing hold at 1600% swaps straight back with zero new renders"
+    );
+}
+
+#[test]
+fn pixel_grid_appears_only_at_600_percent_and_aligns_to_integer_image_pixels() {
+    use rune::render::KIND_RECT;
+
+    let mut rt = big_opened(); // 1800×900
+    rt.frame(1.0 / 60.0);
+    let aspect = rt.state.preview_aspect();
+    let frame_px = rt.state.frame_px;
+    let stage = rt.state.zoom.stage_size();
+    let centre = [stage[0] * 0.5, stage[1] * 0.5];
+
+    // 1. No grid at fit, 100%, 500%, or 595%.
+    assert!(!rt.state.zoom.shows_pixel_grid(frame_px));
+    assert!(rt.find("pixel-grid").is_none());
+    for mult in [1.0f32, 5.0, 5.95] {
+        rt.update(|s, _| {
+            let z = s.zoom.one_to_one_zoom(frame_px) * mult;
+            s.zoom.zoom_at(z, centre, aspect, frame_px);
+            s.render(Quality::Final);
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.state.zoom.shows_pixel_grid(frame_px),
+            "grid must be off at {}%",
+            (mult * 100.0) as u32
+        );
+        assert!(
+            rt.find("pixel-grid").is_none(),
+            "no pixel-grid element below 600% ({}%)",
+            (mult * 100.0) as u32
+        );
+    }
+
+    // 2. Grid appears at 600%, 1600%, and 3200% (including panned), with every line aligned to
+    //    exact integer image-pixel boundaries and 1-physical-px thickness.
+    for (mult, pan) in [
+        (6.0f32, [0.0f32, 0.0f32]),
+        (16.0, [47.3, -29.7]),
+        (32.0, [-81.5, 63.2]),
+    ] {
+        rt.update(|s, _| {
+            let z = s.zoom.one_to_one_zoom(frame_px) * mult;
+            s.zoom.zoom_at(z, centre, aspect, frame_px);
+            s.zoom.pan_by(pan[0], pan[1], aspect);
+            s.render(Quality::Final);
+        });
+        settle(&mut rt, "grid zoom settle", idle);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.zoom.shows_pixel_grid(frame_px),
+            "grid must show at {}%",
+            (mult * 100.0) as u32
+        );
+        let grid_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("pixel-grid"))
+            .expect("pixel-grid element mounted at >= 600%");
+        assert!(!grid_el.exiting && grid_el.opacity >= 0.99);
+
+        let cur_stage = rt.state.zoom.stage_size();
+        let img = rt.state.zoom.image_rect(cur_stage[0], cur_stage[1], aspect);
+        let grid = tiles::pixel_grid_lines(cur_stage, img, frame_px);
+        assert!(!grid.xs.is_empty(), "visible vertical grid lines at {}%", mult * 100.0);
+        assert!(!grid.ys.is_empty(), "visible horizontal grid lines at {}%", mult * 100.0);
+
+        let step_x = img[2] / frame_px.0 as f32;
+        let step_y = img[3] / frame_px.1 as f32;
+        for (idx, &x) in grid.xs.iter().enumerate() {
+            assert!(
+                x >= grid.clip[0] - 1e-3 && x <= grid.clip[2] + 1e-3,
+                "vertical line {x} within visible image span {:?}",
+                grid.clip
+            );
+            let k = (x - img[0]) / step_x;
+            assert!(
+                (k - k.round()).abs() < 1e-3 && k.round() >= 1.0 && k.round() < frame_px.0 as f32,
+                "vertical line {x} lands on integer image column (got k={k})"
+            );
+            if idx > 0 {
+                let dx = x - grid.xs[idx - 1];
+                assert!(
+                    (dx - step_x).abs() < 1e-3,
+                    "adjacent vertical lines spaced by 1 image pixel ({dx} vs {step_x})"
+                );
+            }
+        }
+        for (idx, &y) in grid.ys.iter().enumerate() {
+            assert!(
+                y >= grid.clip[1] - 1e-3 && y <= grid.clip[3] + 1e-3,
+                "horizontal line {y} within visible image span {:?}",
+                grid.clip
+            );
+            let j = (y - img[1]) / step_y;
+            assert!(
+                (j - j.round()).abs() < 1e-3 && j.round() >= 1.0 && j.round() < frame_px.1 as f32,
+                "horizontal line {y} lands on integer image row (got j={j})"
+            );
+            if idx > 0 {
+                let dy = y - grid.ys[idx - 1];
+                assert!(
+                    (dy - step_y).abs() < 1e-3,
+                    "adjacent horizontal lines spaced by 1 image pixel ({dy} vs {step_y})"
+                );
+            }
+        }
+
+        // Verify the GPU emits 1-physical-px KIND_RECT instances matching the line count.
+        let s = rt.window_scale();
+        let pr = grid_el.rect.map(|v| v * s);
+        let one_px_lines = rt
+            .instances
+            .iter()
+            .filter(|inst| {
+                if inst.params[1] != KIND_RECT {
+                    return false;
+                }
+                let r = inst.rect;
+                let inside = r[0] >= pr[0] - 1.0
+                    && r[1] >= pr[1] - 1.0
+                    && r[0] + r[2] <= pr[0] + pr[2] + 1.0
+                    && r[1] + r[3] <= pr[1] + pr[3] + 1.0;
+                inside && ((r[2] - 1.0).abs() < 0.01 || (r[3] - 1.0).abs() < 0.01)
+            })
+            .count();
+        assert_eq!(
+            one_px_lines,
+            grid.xs.len() + grid.ys.len(),
+            "expected exactly {} 1-physical-px grid line instances at {}%",
+            grid.xs.len() + grid.ys.len(),
+            mult * 100.0
+        );
+    }
+}
+
+#[test]
+fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
+    let mut rt = big_opened(); // 1800×900
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    let rect_path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
+    let eng = rt.state.engine.clone().unwrap();
+    let frame = eng
+        .tool_ctx(rt.state.rec.as_ref().unwrap(), id)
+        .unwrap()
+        .frame;
+
+    // Place the top-left crop corner right at the centre of the image so zooming to 1600%
+    // about the centre puts that handle dead-centre in the viewport.
+    let start_rect = Rect::new(
+        Pt::new(frame.width() * 0.5, frame.height() * 0.5),
+        Pt::new(frame.width() * 0.85, frame.height() * 0.85),
+    );
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &rect_path,
+            ParamValue::Rect(start_rect),
+            Quality::Final,
+        );
+    });
+    settle(&mut rt, "initial crop rect", idle);
+    rt.frame(0.0);
+
+    let aspect = rt.state.preview_aspect();
+    let frame_px = rt.state.frame_px;
+    let stage = rt.state.zoom.stage_size();
+    rt.update(|s, _| {
+        let z1600 = s.zoom.one_to_one_zoom(frame_px) * 16.0;
+        s.zoom
+            .zoom_at(z1600, [stage[0] * 0.5, stage[1] * 0.5], aspect, frame_px);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "1600% geometry", idle);
+    rt.frame(0.0);
+    assert_eq!(rt.state.zoom.display_percent(frame_px), 1600);
+
+    let (pcx, pcy) = rt.find("preview").expect("preview");
+    let [ow, oh] = rt.state.zoom.stage_size();
+    let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
+    let img = rt.state.zoom.image_rect(ow, oh, aspect);
+    let handle_local = widgets::image_to_local(start_rect.min, frame, img);
+    let (hx, hy) = (ox + handle_local[0], oy + handle_local[1]);
+
+    // 1. Pressing 35 pt away from the handle misses HIT_R (constant on-screen radius) and pans
+    //    the photo instead of dragging the crop corner.
+    let pan_before = rt.state.zoom.pan;
+    rt.frame(1.0);
+    rt.pointer_down(hx + 35.0, hy + 35.0);
+    rt.pointer_move(hx + 55.0, hy + 45.0);
+    rt.pointer_up(hx + 55.0, hy + 45.0);
+    settle(&mut rt, "off-handle pan at 1600%", idle);
+    assert!(
+        (rt.state.zoom.pan[0] - pan_before[0]).abs() > 10.0,
+        "pressing outside constant HIT_R pans instead of grabbing handle"
+    );
+    assert_eq!(
+        current_value(&rt.state, id, &rect_path).cloned(),
+        Some(ParamValue::Rect(start_rect)),
+        "off-handle drag left crop rect untouched"
+    );
+
+    // 2. Re-read the handle position after the pan, grab it directly, and drag by (+32, +16) pt.
+    rt.frame(0.0);
+    let img = rt.state.zoom.image_rect(ow, oh, aspect);
+    let handle_local = widgets::image_to_local(start_rect.min, frame, img);
+    let (hx, hy) = (ox + handle_local[0], oy + handle_local[1]);
+    rt.frame(1.0);
+    rt.pointer_down(hx, hy);
+    rt.pointer_move(hx + 32.0, hy + 16.0);
+    rt.pointer_up(hx + 32.0, hy + 16.0);
+    settle(&mut rt, "handle drag at 1600%", idle);
+
+    let Some(ParamValue::Rect(moved)) = current_value(&rt.state, id, &rect_path).cloned() else {
+        panic!("missing crop rect");
+    };
+    let expected_x = start_rect.min.x + 32.0 / img[2] * frame.width();
+    let expected_y = start_rect.min.y + 16.0 / img[3] * frame.height();
+    assert!(
+        (moved.min.x - expected_x).abs() < 1e-4 && (moved.min.y - expected_y).abs() < 1e-4,
+        "handle drag at 1600% mapped accurately: got {:?}, expected ({expected_x}, {expected_y})",
+        moved.min
+    );
 }

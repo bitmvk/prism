@@ -24,11 +24,11 @@ use prism_core::util::hash_bytes;
 use prism_core::{Blend, DeviceLimits, Engine, GpuContext, Instance, Registry};
 use rune::tok::{self, type_};
 use rune::{
-    App, AppSpec, Color, Cx, Drag, El, FileDialogOptions, FileHandle, GesturePhase, Latest,
-    MagnifyEvent, Phase, Pixels, ScrollSpec, Shadow, SurfaceFit, Tx, Waker, WheelEvent, col, el,
-    row, text,
+    App, AppSpec, Color, Cx, Drag, El, FileDialogOptions, FileHandle, GesturePhase, ImageFilter,
+    Latest, MagnifyEvent, Phase, Pixels, ScrollSpec, Shadow, SurfaceFit, Transition, Tx, Waker,
+    WheelEvent, col, el, row, text,
 };
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Loader, Switch};
 use std::any::Any;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -46,6 +46,17 @@ const INTERACTIVE_LONG_EDGE: f32 = PREVIEW_LONG_EDGE / 2.0;
 /// frame, for controls that report no gesture end (the colour picker) so they never stay
 /// coarse. A new interactive request cancels the wait, so a continuous drag never pays it.
 const SETTLE_MS: u64 = 250;
+/// Delay before showing the unobtrusive corner activity indicator for a long render.
+const SLOW_RENDER_MS: u64 = 400;
+/// Press-and-hold duration (milliseconds) on the photo before showing the original image.
+const HOLD_ORIGINAL_MS: u64 = 300;
+/// Maximum pointer movement (points) allowed during a press-and-hold on the photo.
+const HOLD_SLOP: f32 = 4.0;
+/// Maximum magnification in physical display pixels per image pixel (3200%).
+const MAX_ZOOM_PIXEL_SCALE: f32 = 32.0;
+/// Magnification threshold in physical display pixels per image pixel (600%) at which the
+/// pixel-boundary grid appears.
+const PIXEL_GRID_MIN_SCALE: f32 = 6.0;
 /// Largest GPU texture side per tile: bounds memory on phones (2048² RGBA f32 = 64 MB).
 const MAX_TILE: u32 = 2048;
 /// Icons are rasterized once, at this many pixels per side (crisp at 3× density).
@@ -157,27 +168,51 @@ impl ZoomView {
         ]
     }
 
+    /// Exact zoom factor that displays 1 image pixel per physical screen pixel (100%), or
+    /// `None` if `frame_px` or layout is not yet known.
+    fn natural_one_to_one_zoom(&self, frame_px: (u32, u32)) -> Option<f32> {
+        if frame_px.0 == 0 || frame_px.1 == 0 {
+            return None;
+        }
+        let stage = self.stage_size();
+        let aspect = frame_px.0 as f32 / frame_px.1 as f32;
+        let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
+        let fit_px = fit[2] * self.dpi_scale.get().max(0.5);
+        (fit_px > 0.0).then(|| frame_px.0 as f32 / fit_px)
+    }
+
     /// Zoom factor that displays the photo at 100% (1 image pixel per physical screen pixel).
     /// Falls back to 2× fit when the photo already fits at ≥100% (small photos).
     pub(crate) fn one_to_one_zoom(&self, frame_px: (u32, u32)) -> f32 {
-        let stage = self.stage_size();
-        let aspect = if frame_px.0 > 0 && frame_px.1 > 0 {
-            frame_px.0 as f32 / frame_px.1 as f32
-        } else {
-            1.0
-        };
-        let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
-        let fit_px = fit[2] * self.dpi_scale.get().max(0.5);
-        let natural = if fit_px > 0.0 && frame_px.0 > 0 {
-            frame_px.0 as f32 / fit_px
-        } else {
-            2.0
-        };
-        if natural > 1.05 { natural } else { 2.0 }
+        match self.natural_one_to_one_zoom(frame_px) {
+            Some(natural) if natural > 1.05 => natural,
+            _ => 2.0,
+        }
     }
 
-    fn max_zoom(&self, frame_px: (u32, u32)) -> f32 {
-        (self.one_to_one_zoom(frame_px) * 4.0).max(8.0)
+    /// Maximum allowed zoom factor: 3200% (32 physical screen pixels per image pixel).
+    pub(crate) fn max_zoom(&self, frame_px: (u32, u32)) -> f32 {
+        match self.natural_one_to_one_zoom(frame_px) {
+            Some(natural) => (natural * MAX_ZOOM_PIXEL_SCALE).max(1.0),
+            None => MAX_ZOOM_PIXEL_SCALE,
+        }
+    }
+
+    /// Physical display pixels per full-resolution image pixel (`1.0` = 100%, `32.0` = 3200%).
+    pub(crate) fn pixel_scale(&self, frame_px: (u32, u32)) -> f32 {
+        if frame_px.0 == 0 || frame_px.1 == 0 {
+            return self.zoom;
+        }
+        let aspect = frame_px.0 as f32 / frame_px.1 as f32;
+        self.displayed_width_px(aspect) / frame_px.0 as f32
+    }
+
+    /// True when zoomed to at least 600% of image pixels, where the pixel-boundary grid shows.
+    pub(crate) fn shows_pixel_grid(&self, frame_px: (u32, u32)) -> bool {
+        self.is_zoomed()
+            && frame_px.0 > 0
+            && frame_px.1 > 0
+            && self.pixel_scale(frame_px) >= PIXEL_GRID_MIN_SCALE - 1e-3
     }
 
     /// Zooms to `next_zoom` keeping the image point under `at` (stage points) stationary.
@@ -243,20 +278,17 @@ impl ZoomView {
         self.set_pan(next, aspect);
     }
 
-    /// Normalised `[u0, v0, u1, v1]` of the full image currently visible inside the stage,
-    /// expanded by a small 1% overscan (clamped to `0..=1`) so pixel rounding never leaves
-    /// an uncovered edge sliver.
+    /// Normalised `[u0, v0, u1, v1]` of the full image currently visible inside the stage.
     pub(crate) fn visible_uv(&self, aspect: f32) -> [f32; 4] {
         let stage = self.stage_size();
         let img = self.image_rect(stage[0], stage[1], aspect);
         if img[2] <= 0.0 || img[3] <= 0.0 {
             return [0.0, 0.0, 1.0, 1.0];
         }
-        let pad = 0.01;
-        let u0 = ((0.0 - img[0]) / img[2] - pad).clamp(0.0, 1.0);
-        let v0 = ((0.0 - img[1]) / img[3] - pad).clamp(0.0, 1.0);
-        let u1 = ((stage[0] - img[0]) / img[2] + pad).clamp(u0 + 1e-4, 1.0);
-        let v1 = ((stage[1] - img[1]) / img[3] + pad).clamp(v0 + 1e-4, 1.0);
+        let u0 = ((0.0 - img[0]) / img[2]).clamp(0.0, 1.0);
+        let v0 = ((0.0 - img[1]) / img[3]).clamp(0.0, 1.0);
+        let u1 = ((stage[0] - img[0]) / img[2]).clamp(u0, 1.0);
+        let v1 = ((stage[1] - img[1]) / img[3]).clamp(v0, 1.0);
         [u0, v0, u1, v1]
     }
 
@@ -269,40 +301,15 @@ impl ZoomView {
 
     /// Displayed zoom percentage relative to 1:1 image pixels (or fit zoom if frame unknown).
     fn display_percent(&self, frame_px: (u32, u32)) -> u32 {
-        let one = self.one_to_one_zoom(frame_px);
-        if one > 0.0 {
-            ((self.zoom / one) * 100.0).round().max(1.0) as u32
-        } else {
-            (self.zoom * 100.0).round().max(1.0) as u32
-        }
+        (self.pixel_scale(frame_px) * 100.0).round().max(1.0) as u32
     }
 }
 
-/// Whether an ROI tile `outer` covers the visible `inner`, allowing for the pixel rounding
-/// in `render_preview`'s integer ROI origin.
-fn uv_covers(outer: [f32; 4], inner: [f32; 4]) -> bool {
-    const EPS: f32 = 1e-3;
-    outer[0] <= inner[0] + EPS
-        && outer[1] <= inner[1] + EPS
-        && outer[2] >= inner[2] - EPS
-        && outer[3] >= inner[3] - EPS
-}
-
-/// Sharp ROI pixels rendered for a zoomed viewport, placed at their exact normalised rect
-/// `uv = [u0, v0, u1, v1]` inside the displayed image.
-struct ZoomTile {
+/// Cached fit-resolution unedited photo (empty stack, default RAW), invalidated only on open.
+struct CachedOriginalFit {
     pixels: Pixels,
-    uv: [f32; 4],
     #[cfg(test)]
-    quality: Quality,
     frame_px: (u32, u32),
-}
-
-/// Parameters sent to the render worker when rendering a zoomed visible region.
-#[derive(Clone, Copy, Debug)]
-struct ZoomRequest {
-    uv: [f32; 4],
-    displayed_width_px: f32,
 }
 
 /// Active drag-and-drop reorder gesture in the bottom-to-top stack panel.
@@ -405,6 +412,27 @@ pub struct State {
     /// when an interactive frame lands with nothing newer in flight, and `poll` renders the
     /// final frame if no newer request superseded it. A new render cancels it first.
     settle: Latest<u64>,
+    /// Delayed wake for the corner activity indicator: only fires when a render stays in
+    /// flight past [`SLOW_RENDER_MS`].
+    slow_render: Latest<u64>,
+    /// Generation of the active preview render currently in flight (cleared when consumed in
+    /// `poll` or superseded/cancelled without a replacement).
+    render_in_flight: Option<u64>,
+    /// True once `slow_render` fires while a render is still running; cleared when idle.
+    show_render_indicator: bool,
+    /// Background render slot for press-and-hold "show original", kept separate from
+    /// `rendered` so the edited preview and zoom tile are never overwritten.
+    original_rendered: Latest<Result<PreviewOut, String>>,
+    /// Generation counter for original-hold renders.
+    original_gen: Arc<AtomicU64>,
+    /// Active original-hold render generation currently in flight.
+    original_in_flight: Option<u64>,
+    /// Cached unedited fit preview (empty stack, default RAW), invalidated only on photo open.
+    original_fit: Option<CachedOriginalFit>,
+    /// True while a single-finger press on the photo is waiting for the hold threshold.
+    hold_armed: bool,
+    /// True while the user is holding the photo to view the original.
+    holding_original: bool,
     /// Export render: produces the JPEG bytes, before any output file is touched.
     exported: Latest<Result<ExportOut, String>>,
     /// Export write: the save dialog answered with a handle.
@@ -415,9 +443,10 @@ pub struct State {
     has_preview: bool,
     /// Photo viewport zoom/pan state (`zoom == 1.0` is fit).
     zoom: ZoomView,
-    /// Sharp ROI overlay for the visible region while zoomed; drawn over the upscaled fit
-    /// `preview` until replaced or cleared on unzoom.
-    zoom_tile: Option<ZoomTile>,
+    /// Tiled zoom pyramid cache (LRU byte-budgeted; namespaces for edited and original views).
+    tile_cache: tiles::TileCache,
+    /// Prioritized background tile renderer draining visible tiles centre-out then margin ring.
+    tile_worker: tiles::TileWorker,
     /// Full-resolution output frame size (`scale = 1.0`) from the most recent render.
     frame_px: (u32, u32),
     /// Output frame size of the full-frame pixels in `preview` (the fit base). While zoomed,
@@ -501,6 +530,15 @@ impl State {
             opened: Latest::default(),
             rendered: Latest::default(),
             settle: Latest::default().debounce(Duration::from_millis(SETTLE_MS)),
+            slow_render: Latest::default().debounce(Duration::from_millis(SLOW_RENDER_MS)),
+            render_in_flight: None,
+            show_render_indicator: false,
+            original_rendered: Latest::default(),
+            original_gen: Arc::new(AtomicU64::new(0)),
+            original_in_flight: None,
+            original_fit: None,
+            hold_armed: false,
+            holding_original: false,
             exported: Latest::default(),
             saved: Latest::default(),
             rec: None,
@@ -508,7 +546,8 @@ impl State {
             preview: Pixels::new(),
             has_preview: false,
             zoom: ZoomView::default(),
-            zoom_tile: None,
+            tile_cache: tiles::TileCache::default(),
+            tile_worker: tiles::TileWorker::default(),
             frame_px: (0, 0),
             base_frame_px: (0, 0),
             edit_rev: 0,
@@ -586,7 +625,17 @@ impl State {
         self.raw_open = false;
         self.clear_drags();
         self.zoom.reset();
-        self.zoom_tile = None;
+        self.tile_cache.clear();
+        self.tile_worker.cancel();
+        self.original_fit = None;
+        self.hold_armed = false;
+        self.holding_original = false;
+        self.original_gen.fetch_add(1, Ordering::SeqCst);
+        self.original_rendered.cancel();
+        self.original_in_flight = None;
+        self.render_in_flight = None;
+        self.show_render_indicator = false;
+        self.slow_render.cancel();
         self.frame_px = (0, 0);
         self.base_frame_px = (0, 0);
         self.fit_preview_rev = 0;
@@ -627,6 +676,181 @@ impl State {
         }
     }
 
+    fn any_render_in_flight(&self) -> bool {
+        self.render_in_flight.is_some()
+            || self.original_in_flight.is_some()
+            || self.tile_worker.has_visible_pending()
+    }
+
+    /// Currently visible pyramid tile slots at the active zoom level (used to protect
+    /// on-screen tiles from LRU eviction). When `ns == Original`, visible `Edited` tiles are
+    /// protected too so hold release always swaps straight back with zero re-render.
+    fn visible_tile_slots(&self, ns: tiles::TileNamespace) -> HashSet<tiles::TileSlot> {
+        let mut out = HashSet::new();
+        if !self.zoom.is_zoomed() || self.base_frame_px.0 == 0 || self.base_frame_px.1 == 0 {
+            return out;
+        }
+        let pyramid = tiles::Pyramid::new(self.base_frame_px);
+        let aspect = self.base_frame_px.0 as f32 / self.base_frame_px.1.max(1) as f32;
+        let uv = self.zoom.visible_uv(aspect);
+        let level = pyramid.target_level(self.zoom.displayed_width_px(aspect));
+        let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                out.insert(tiles::TileSlot {
+                    ns,
+                    crop_view: self.base_crop_view,
+                    frame_px: self.base_frame_px,
+                    level,
+                    tx,
+                    ty,
+                });
+                if ns == tiles::TileNamespace::Original {
+                    out.insert(tiles::TileSlot {
+                        ns: tiles::TileNamespace::Edited,
+                        crop_view: self.base_crop_view,
+                        frame_px: self.base_frame_px,
+                        level,
+                        tx,
+                        ty,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// True when every visible tile at the current zoom level is already cached for `edit_rev`.
+    fn visible_tiles_fresh(&self, ns: tiles::TileNamespace) -> bool {
+        if !self.zoom.is_zoomed() || self.base_frame_px.0 == 0 || self.base_frame_px.1 == 0 {
+            return true;
+        }
+        let pyramid = tiles::Pyramid::new(self.base_frame_px);
+        let aspect = self.base_frame_px.0 as f32 / self.base_frame_px.1.max(1) as f32;
+        let uv = self.zoom.visible_uv(aspect);
+        let level = pyramid.target_level(self.zoom.displayed_width_px(aspect));
+        let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                let slot = tiles::TileSlot {
+                    ns,
+                    crop_view: self.base_crop_view,
+                    frame_px: self.base_frame_px,
+                    level,
+                    tx,
+                    ty,
+                };
+                if !self.tile_cache.has_fresh(&slot, self.edit_rev) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Queues missing pyramid tiles for the current zoomed viewport: visible tiles first
+    /// (centre-out), then a 1-tile margin ring on `Edited + Final` so panning reveals ready
+    /// tiles. Already-fresh tiles are touched in LRU and skipped.
+    fn schedule_tiles(&mut self, ns: tiles::TileNamespace, quality: Quality) {
+        let (Some(eng), Some(base_rec)) = (self.engine.clone(), self.preview_record()) else {
+            return;
+        };
+        let frame_px = self.base_frame_px;
+        if !self.zoom.is_zoomed() || frame_px.0 == 0 || frame_px.1 == 0 {
+            return;
+        }
+        let rec = match ns {
+            tiles::TileNamespace::Edited => Arc::new(base_rec),
+            tiles::TileNamespace::Original => Arc::new(original_zoomed_record(&eng, &base_rec)),
+        };
+        let crop_view = self.base_crop_view;
+        let pyramid = tiles::Pyramid::new(frame_px);
+        let aspect = frame_px.0 as f32 / frame_px.1.max(1) as f32;
+        let visible_uv = self.zoom.visible_uv(aspect);
+        let level = pyramid.target_level(self.zoom.displayed_width_px(aspect));
+        let scale = pyramid.level_scale(level);
+        let proxy_scale = pyramid.proxy_scale_for(level);
+        let margin = if ns == tiles::TileNamespace::Edited && quality == Quality::Final {
+            1
+        } else {
+            0
+        };
+        let plan = pyramid.prioritized_tiles(level, visible_uv, margin);
+        let open_gen = self.open_gen.load(Ordering::SeqCst);
+        let mut jobs = Vec::new();
+        for (tx, ty, is_visible) in plan {
+            let slot = tiles::TileSlot {
+                ns,
+                crop_view,
+                frame_px,
+                level,
+                tx,
+                ty,
+            };
+            if self.tile_cache.has_fresh(&slot, self.edit_rev) {
+                self.tile_cache.touch(&slot);
+                continue;
+            }
+            let (Some(px_rect), Some(uv)) = (
+                pyramid.tile_px_rect(level, tx, ty),
+                pyramid.tile_uv(level, tx, ty),
+            ) else {
+                continue;
+            };
+            jobs.push(tiles::TileJob {
+                eng: eng.clone(),
+                key: tiles::TileKey {
+                    ns,
+                    edit_rev: self.edit_rev,
+                    crop_view,
+                    level,
+                    tx,
+                    ty,
+                },
+                frame_px,
+                scale,
+                proxy_scale,
+                px_rect,
+                uv,
+                rec: rec.clone(),
+                open_gen,
+                is_visible,
+                quality,
+            });
+        }
+        self.tile_worker
+            .set_jobs(jobs, self.render_lock.clone(), self.open_gen.clone());
+        if self.tile_worker.has_visible_pending() {
+            let tag = self.generation.load(Ordering::SeqCst);
+            self.note_render_started(tag);
+        } else {
+            self.sync_render_indicator();
+        }
+    }
+
+    fn note_render_started(&mut self, tag: u64) {
+        if !self.show_render_indicator && !self.slow_render.is_pending() {
+            self.slow_render.request(tag, |g| g);
+        }
+    }
+
+    fn sync_render_indicator(&mut self) {
+        if !self.any_render_in_flight() {
+            self.show_render_indicator = false;
+            self.slow_render.cancel();
+        }
+    }
+
+    fn clear_render_busy(&mut self) {
+        self.render_in_flight = None;
+        self.sync_render_indicator();
+    }
+
+    fn clear_original_busy(&mut self) {
+        self.original_in_flight = None;
+        self.sync_render_indicator();
+    }
+
     /// Re-renders the preview (full frame at fit, or visible ROI while zoomed) on a worker
     /// thread. Pixels are applied in `poll` only when the answer is still the newest.
     fn render(&mut self, quality: Quality) {
@@ -650,22 +874,31 @@ impl State {
         // an interactive frame has actually landed and nothing newer is in flight, so a
         // continuous drag never pays for a full render; the release renders Final itself.
         self.settle.cancel();
-        // The ROI is derived from the base preview's frame and crop view. If either is
-        // stale (an edit changed the frame, or the panel switched to/from a crop edit), a
-        // zoomed ROI would be drawn over the wrong base: render the whole fit first.
-        let zoom_req =
-            if allow_zoom && self.zoom.is_zoomed() && self.base_is_current(next_crop_view) {
-                let aspect = self.preview_aspect();
-                Some(ZoomRequest {
-                    uv: self.zoom.visible_uv(aspect),
-                    displayed_width_px: self.zoom.displayed_width_px(aspect),
-                })
-            } else {
-                None
-            };
+        // Pyramid tiles are derived from the base preview's frame and crop view. If both
+        // match the record's current full output size, schedule tiles directly on the
+        // pyramid worker; otherwise render a fresh full fit base first and schedule tiles
+        // once that base lands.
+        if allow_zoom
+            && self.zoom.is_zoomed()
+            && self.has_preview
+            && self.base_crop_view == next_crop_view
+            && let Ok(frame) = eng.render_size(&rec, RenderRequest::full(1.0))
+            && self.base_frame_px == (frame.w, frame.h)
+            && frame.w > 0
+            && frame.h > 0
+        {
+            self.frame_px = (frame.w, frame.h);
+            self.render_in_flight = None;
+            self.schedule_tiles(tiles::TileNamespace::Edited, quality);
+            return;
+        }
+        // Full-frame fit render: cancel any tile work for the old frame/view while keeping
+        // previously cached tiles visible until the new base lands.
+        self.tile_worker.cancel();
         let edit_rev = self.edit_rev;
         let (lock, gens) = (self.render_lock.clone(), self.generation.clone());
-        self.status = "Rendering…".into();
+        self.render_in_flight = Some(generation);
+        self.note_render_started(generation);
         self.rendered.request((), move |_| {
             guard(
                 move || {
@@ -679,19 +912,69 @@ impl State {
                     if gens.load(Ordering::SeqCst) != generation {
                         return Ok(PreviewOut::skip(generation, quality));
                     }
-                    render_preview(
-                        &eng,
-                        &rec,
-                        generation,
-                        quality,
-                        zoom_req,
-                        next_crop_view,
-                        edit_rev,
-                    )
+                    render_preview(&eng, &rec, generation, quality, next_crop_view, edit_rev)
                 },
                 |e| e,
             )
         });
+    }
+
+    /// Starts press-and-hold "show original". Keeps the edited image visible until the
+    /// original pixels are ready (or swaps immediately from cache). Never mutates `rec`.
+    fn start_original_hold(&mut self) {
+        if !self.has_preview || self.rec.is_none() {
+            return;
+        }
+        self.holding_original = true;
+        if self.zoom.is_zoomed() {
+            self.schedule_tiles(tiles::TileNamespace::Original, Quality::Final);
+            return;
+        }
+        if self.original_fit.is_some() {
+            return;
+        }
+        let (Some(eng), Some(rec)) = (self.engine.clone(), self.rec.as_ref()) else {
+            return;
+        };
+        let orig_rec = original_fit_record(&eng, rec);
+        let generation = self.original_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let (lock, gens) = (self.render_lock.clone(), self.original_gen.clone());
+        let edit_rev = self.edit_rev;
+        self.original_in_flight = Some(generation);
+        self.note_render_started(generation);
+        self.original_rendered.request((), move |_| {
+            guard(
+                move || {
+                    if gens.load(Ordering::SeqCst) != generation {
+                        return Ok(PreviewOut::skip(generation, Quality::Final));
+                    }
+                    let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
+                    if gens.load(Ordering::SeqCst) != generation {
+                        return Ok(PreviewOut::skip(generation, Quality::Final));
+                    }
+                    render_preview(&eng, &orig_rec, generation, Quality::Final, None, edit_rev)
+                },
+                |e| e,
+            )
+        });
+    }
+
+    /// Ends press-and-hold "show original", swapping straight back to the cached edited
+    /// pixels with no re-render. Keeps `original_fit` cached until the next photo open.
+    fn end_original_hold(&mut self) {
+        self.hold_armed = false;
+        if self.holding_original || self.original_in_flight.is_some() {
+            self.holding_original = false;
+            self.tile_cache.clear_namespace(tiles::TileNamespace::Original);
+            self.tile_worker.cancel_namespace(tiles::TileNamespace::Original);
+            if self.original_in_flight.is_some() || self.original_rendered.is_pending() {
+                self.original_gen.fetch_add(1, Ordering::SeqCst);
+                self.original_rendered.cancel();
+                self.clear_original_busy();
+            } else {
+                self.sync_render_indicator();
+            }
+        }
     }
 
     /// What the preview renders: the record, except that while a crop is being edited
@@ -711,22 +994,25 @@ impl State {
     /// Resets zoom to fit and refreshes the full-frame preview only if edits landed while
     /// zoomed in; otherwise the existing fit preview is already up to date.
     fn reset_zoom(&mut self) {
+        self.end_original_hold();
         self.zoom.reset();
         self.finish_unzoom();
     }
 
     fn finish_unzoom(&mut self) {
-        self.zoom_tile = None;
+        self.tile_worker.cancel();
+        self.tile_cache.clear_namespace(tiles::TileNamespace::Original);
         if self.rec.is_none() {
             return;
         }
         if self.fit_preview_rev != self.edit_rev || !self.has_preview {
             self.render(Quality::Final);
         } else {
-            // Cancel any superseded zoomed render and restore the photo status line.
+            // Cancel any superseded zoomed render without disturbing the status line.
             self.generation.fetch_add(1, Ordering::SeqCst);
             self.settle.cancel();
-            if self.last_original.0 > 0 {
+            self.clear_render_busy();
+            if self.last_original.0 > 0 && self.status.starts_with("Render failed") {
                 self.status = photo_status(&self.name, self.last_original, self.last_editing);
             }
         }
@@ -755,7 +1041,10 @@ impl State {
         // this open owns the generation the worker must still see to be allowed to
         // touch the engine.
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.tile_worker.cancel();
         self.settle.cancel();
+        self.clear_render_busy();
+        self.end_original_hold();
         let open_gen = self.open_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.status = format!("Opening {}…", handle.name());
         let (gens, lock) = (self.open_gen.clone(), self.render_lock.clone());
@@ -866,6 +1155,8 @@ impl State {
         // already landed is dropped by the tags in `poll` and `open_result`.
         self.opened.cancel();
         self.settle.cancel();
+        self.slow_render.cancel();
+        self.original_rendered.cancel();
         self.exported.cancel();
         self.open_gen.fetch_add(1, Ordering::SeqCst);
         self.engine_epoch += 1;
@@ -1004,8 +1295,8 @@ fn make_engine() -> Result<Arc<Engine>, String> {
     Ok(Arc::new(eng))
 }
 
-/// One finished preview render: pixels plus the generation they belong to. `poll`
-/// applies the pixels only when the generation still matches the app's.
+/// One finished full-frame preview render: pixels plus the generation they belong to.
+/// `poll` applies the pixels only when the generation still matches the app's.
 struct PreviewOut {
     generation: u64,
     /// Which gesture state produced this frame: a Final frame concludes the status line,
@@ -1019,8 +1310,6 @@ struct PreviewOut {
     editing: Option<(u32, u32)>,
     /// Output frame size at scale 1.0 (after crop/rotate).
     frame_px: (u32, u32),
-    /// Normalised `[u0, v0, u1, v1]` if this is a zoomed ROI tile, or `None` for full-frame.
-    roi_uv: Option<[f32; 4]>,
     /// Which instance this request showed uncropped ([`crop_view`]), captured with the
     /// request so a full-frame answer can record exactly what its base pixels show.
     crop_view: Option<InstanceId>,
@@ -1040,7 +1329,6 @@ impl PreviewOut {
             original: (0, 0),
             editing: None,
             frame_px: (0, 0),
-            roi_uv: None,
             crop_view: None,
             edit_rev: 0,
             w: 0,
@@ -1050,21 +1338,14 @@ impl PreviewOut {
     }
 }
 
-/// Renders the preview off the UI thread (either the full frame at fit, or only the visible
-/// ROI at screen resolution while zoomed). Pixels are applied on the UI thread in `poll`.
-///
-/// Proxy policy:
-/// - At fit (and at zoomed scales `<= fit_proxy_scale`), both Interactive and Final pass
-///   `.develop_at(fit_proxy_scale)`, reusing the cached 1600 px full-frame proxy with zero
-///   rebuilds.
-/// - When zoomed past `fit_proxy_scale`, we pass `.develop_at(1.0)` so the engine renders the
-///   small visible ROI directly without rebuilding or evicting the full-frame fit proxy.
+/// Renders the full-frame fit preview off the UI thread. Both Interactive and Final pass
+/// `.develop_at(fit_proxy_scale)`, reusing the cached 1600 px full-frame proxy with zero
+/// rebuilds. Zoomed tiles are rendered separately through [`tiles::TileWorker`].
 fn render_preview(
     eng: &Engine,
     rec: &EditRecord,
     generation: u64,
     quality: Quality,
-    zoom: Option<ZoomRequest>,
     crop_view: Option<InstanceId>,
     edit_rev: u64,
 ) -> Result<PreviewOut, String> {
@@ -1076,47 +1357,11 @@ fn render_preview(
     let source = eng.source_size(rec).map_err(|e| e.to_string())?;
     let orig = eng.source_original_size(rec).map_err(|e| e.to_string())?;
     let fit_proxy_scale = (PREVIEW_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0);
-    let long = source.long_edge().max(1) as f32;
-
-    let (req, roi_meta) = if let Some(z) = zoom {
-        let frame_pt = [frame.w as f32 / long, frame.h as f32 / long];
-        let roi = Rect::new(
-            Pt::new(z.uv[0] * frame_pt[0], z.uv[1] * frame_pt[1]),
-            Pt::new(z.uv[2] * frame_pt[0], z.uv[3] * frame_pt[1]),
-        );
-        let screen_scale = (z.displayed_width_px / frame.w.max(1) as f32).min(1.0);
-        let roi_long_1 = (roi.width() * long).max(roi.height() * long).max(1.0);
-        let cap_scale = (PREVIEW_LONG_EDGE / roi_long_1).min(1.0);
-        let final_scale = screen_scale.min(cap_scale).max(1.0 / long);
-        let scale = match quality {
-            Quality::Final => final_scale,
-            Quality::Interactive => (final_scale * 0.5).max(1.0 / long),
-        };
-        // Reuse the cached fit proxy whenever it is at least as fine as `scale`; above that,
-        // `develop_at(1.0)` turns the full-frame proxy off for this ROI render so we only
-        // develop the small visible patch and keep the cached fit proxy intact for zoom-out.
-        let proxy_scale = if scale <= fit_proxy_scale {
-            Some(fit_proxy_scale)
-        } else {
-            Some(1.0)
-        };
-        (
-            RenderRequest {
-                roi: Some(roi),
-                scale,
-                proxy_scale,
-            },
-            Some((roi, frame_pt, scale)),
-        )
-    } else {
-        let scale = match quality {
-            Quality::Final => fit_proxy_scale,
-            Quality::Interactive => {
-                (INTERACTIVE_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0)
-            }
-        };
-        (RenderRequest::full(scale).develop_at(fit_proxy_scale), None)
+    let scale = match quality {
+        Quality::Final => fit_proxy_scale,
+        Quality::Interactive => (INTERACTIVE_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0),
     };
+    let req = RenderRequest::full(scale).develop_at(fit_proxy_scale);
 
     // Read back at the output bit depth so there is no CPU float→u8 pass.
     let (size, out, _) = eng
@@ -1128,27 +1373,12 @@ fn render_preview(
         // are unreachable here; Rune's `Pixels` is RGBA8, so they'd need a CPU conversion.
         _ => return Err("preview: non-8-bit output".into()),
     };
-    let roi_uv = roi_meta.map(|(roi, frame_pt, scale)| {
-        // Match `Engine::out_region`'s exact integer pixel origin so the sharp tile lines up
-        // to the pixel over the upscaled fit preview.
-        let ox = (roi.min.x * long * scale).round();
-        let oy = (roi.min.y * long * scale).round();
-        let fw = (frame_pt[0] * long * scale).max(1.0);
-        let fh = (frame_pt[1] * long * scale).max(1.0);
-        [
-            ox / fw,
-            oy / fh,
-            (ox + size.w as f32) / fw,
-            (oy + size.h as f32) / fh,
-        ]
-    });
     Ok(PreviewOut {
         generation,
         quality,
         original: (orig.w, orig.h),
         editing: (source != orig).then_some((source.w, source.h)),
         frame_px: (frame.w, frame.h),
-        roi_uv,
         crop_view,
         edit_rev,
         w: size.w,
@@ -1239,11 +1469,57 @@ fn write_jpeg(handle: &FileHandle, jpeg: &[u8]) -> Result<String, String> {
     Ok(handle.name().to_string())
 }
 
+/// Unedited record for press-and-hold "show original" at fit: empty stack and default RAW
+/// settings (default demosaic tool with default parameters, no mosaic tools).
+fn original_fit_record(eng: &Engine, rec: &EditRecord) -> EditRecord {
+    let mut orig = EditRecord::new(rec.source.clone());
+    orig.working = rec.working;
+    orig.output = rec.output.clone();
+    if rec.raw.is_some()
+        && let Some(cfa) = eng.source_cfa(rec)
+        && let Some(def) = eng.demosaic_tools(&cfa).into_iter().next().cloned()
+    {
+        let demosaic = orig.instance(&def);
+        orig.raw = Some(prism_core::edit::RawBlock {
+            demosaic,
+            tools: Vec::new(),
+        });
+    }
+    orig
+}
+
+/// Content-only record for press-and-hold "show original" while zoomed: keeps geometry
+/// transforms as-is so pixels line up at the exact on-screen location and zoom level, and
+/// disables every non-geometry stack entry.
+fn original_zoomed_record(eng: &Engine, rec: &EditRecord) -> EditRecord {
+    let mut orig = rec.clone();
+    for entry in &mut orig.stack {
+        match entry {
+            StackEntry::Tool(inst) => {
+                let is_geometry = eng
+                    .registry()
+                    .tool(&inst.tool)
+                    .is_some_and(|d| matches!(d.kind, ToolKind::Geometry(_)));
+                if !is_geometry {
+                    inst.enabled = false;
+                }
+            }
+            StackEntry::Masked(m) => {
+                m.enabled = false;
+            }
+        }
+    }
+    orig
+}
+
 fn setup(s: &mut State, waker: Waker) {
     s.startup.set_waker(waker.clone());
     s.opened.set_waker(waker.clone());
     s.rendered.set_waker(waker.clone());
+    s.tile_worker.set_waker(waker.clone());
     s.settle.set_waker(waker.clone());
+    s.slow_render.set_waker(waker.clone());
+    s.original_rendered.set_waker(waker.clone());
     s.exported.set_waker(waker.clone());
     s.saved.set_waker(waker);
     // A desktop scene may already have opened a photo on its own engine before setup runs;
@@ -1257,7 +1533,7 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     // Opening or leaving a crop (tab switch, panel close, another tool) changes what the
     // preview shows without editing the record. While zoomed the fit base is stale too, so
-    // refresh it first; the ROI is re-derived once that full frame lands.
+    // refresh it first; pyramid tiles are scheduled once that full frame lands.
     if s.has_preview && s.rec.is_some() && crop_view(s) != s.shown_crop_view {
         s.edit_rev += 1;
         if s.zoom.is_zoomed() {
@@ -1267,18 +1543,19 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
-    // A zoomed view keeps its pan and tile valid through stage changes (the panel opening
-    // or closing) and frame changes. Re-clamp every frame; if the sharp tile no longer
-    // covers the visible region (and nothing is already rendering), re-derive it.
+    // A zoomed view keeps its pan and visible tiles valid through stage changes (the panel
+    // opening or closing) and frame changes. Re-clamp every frame; if any visible tile at
+    // the current level is missing (and nothing is already rendering), schedule tiles.
     let mut zoom_refresh = false;
     if s.has_preview && s.zoom.is_zoomed() {
         let aspect = s.preview_aspect();
         s.zoom.reclamp(aspect);
-        let want = s.zoom.visible_uv(aspect);
-        let covered = s.zoom_tile.as_ref().is_some_and(|t| {
-            (s.frame_px == (0, 0) || t.frame_px == s.frame_px) && uv_covers(t.uv, want)
-        });
-        if !covered && !s.rendered.is_pending() {
+        if !s.holding_original
+            && !s.rendered.is_pending()
+            && !s.tile_worker.is_busy()
+            && s.base_is_current(crop_view(s))
+            && !s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+        {
             zoom_refresh = true;
         }
     }
@@ -1300,6 +1577,82 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
         changed = true;
         s.open_result(r);
     }
+    let tile_results = s.tile_worker.drain_completed();
+    if !tile_results.is_empty() {
+        changed = true;
+        let current_open = s.open_gen.load(Ordering::SeqCst);
+        let mut saw_interactive = false;
+        let mut saw_tile_dims = false;
+        for res in tile_results {
+            match res {
+                Ok(tile) => {
+                    if tile.open_gen != current_open || s.rec.is_none() {
+                        continue;
+                    }
+                    if tile.key.ns == tiles::TileNamespace::Original && !s.holding_original {
+                        continue;
+                    }
+                    if tile.original.0 > 0 {
+                        s.last_original = tile.original;
+                        s.last_editing = tile.editing;
+                        saw_tile_dims = true;
+                    }
+                    if tile.quality == Quality::Interactive {
+                        saw_interactive = true;
+                    }
+                    let slot = tiles::TileSlot {
+                        ns: tile.key.ns,
+                        crop_view: tile.key.crop_view,
+                        frame_px: tile.frame_px,
+                        level: tile.key.level,
+                        tx: tile.key.tx,
+                        ty: tile.key.ty,
+                    };
+                    let protected = s.visible_tile_slots(tile.key.ns);
+                    s.tile_cache.insert(
+                        slot,
+                        tile.key.edit_rev,
+                        tile.w,
+                        tile.h,
+                        tile.rgba,
+                        tile.uv,
+                        tile.px_rect,
+                        &protected,
+                        s.base_crop_view,
+                        s.base_frame_px,
+                        s.edit_rev,
+                    );
+                }
+                Err(e) => {
+                    if s.gpu_lost() {
+                        s.engine_lost();
+                        break;
+                    } else if s.engine.is_some() {
+                        s.status = format!("Render failed: {e}");
+                    }
+                }
+            }
+        }
+        if saw_tile_dims
+            && s.status.starts_with("Render failed")
+            && !s.opened.is_pending()
+            && !s.exported.is_pending()
+            && !s.saved.is_pending()
+            && s.pending_jpeg.is_none()
+        {
+            s.status = photo_status(&s.name, s.last_original, s.last_editing);
+        }
+        if saw_interactive
+            && s.zoom.is_zoomed()
+            && !s.tile_worker.is_busy()
+            && !s.rendered.is_pending()
+            && !s.holding_original
+        {
+            let generation = s.generation.load(Ordering::SeqCst);
+            s.settle.request(generation, |g| g);
+        }
+        s.sync_render_indicator();
+    }
     if let Some(r) = s.rendered.take() {
         changed = true;
         match r {
@@ -1308,101 +1661,70 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
                 // computed before the latest open or a newer request is stale. Every
                 // request bumps the generation and has exactly one quality, so a late
                 // Interactive answer can never overwrite the Final frame requested after it.
-                if p.generation == s.generation.load(Ordering::SeqCst) && s.rec.is_some() {
-                    let old_frame = s.frame_px;
-                    let frame_changed =
-                        p.frame_px.0 > 0 && p.frame_px.1 > 0 && p.frame_px != old_frame;
-                    // A zoomed ROI that came back with a new frame was derived from the old
-                    // fit base and must not move `frame_px`: the base would then claim a
-                    // shape its pixels do not have, so a later ROI would look current and
-                    // the fit refresh would never be requested again.
-                    let reject_roi = p.roi_uv.is_some() && frame_changed && s.zoom.is_zoomed();
-                    if !reject_roi && p.frame_px.0 > 0 && p.frame_px.1 > 0 {
+                let current_gen = s.generation.load(Ordering::SeqCst);
+                if p.generation == current_gen
+                    && s.rec.is_some()
+                    && p.w > 0
+                    && p.h > 0
+                    && !p.rgba.is_empty()
+                {
+                    if p.frame_px.0 > 0 && p.frame_px.1 > 0 {
                         s.frame_px = p.frame_px;
+                        s.base_frame_px = p.frame_px;
                     }
                     if p.original.0 > 0 {
                         s.last_original = p.original;
                         s.last_editing = p.editing;
                     }
-                    let mut request_fit = false;
-                    let mut request_roi = false;
-                    if let Some(uv) = p.roi_uv {
-                        if reject_roi {
-                            // The ROI was derived from the pre-edit frame. Drop it and
-                            // refresh the fit base for the new frame before deriving a new
-                            // visible region.
-                            s.zoom_tile = None;
-                            request_fit = true;
-                        } else {
-                            let px = s
-                                .zoom_tile
-                                .as_ref()
-                                .map(|t| t.pixels.clone())
-                                .unwrap_or_default();
-                            px.set(p.w, p.h, p.rgba);
-                            s.zoom_tile = Some(ZoomTile {
-                                pixels: px,
-                                uv,
-                                #[cfg(test)]
-                                quality: p.quality,
-                                frame_px: p.frame_px,
-                            });
-                        }
-                    } else {
-                        s.preview.set(p.w, p.h, p.rgba);
-                        s.has_preview = true;
-                        if p.quality == Quality::Final {
-                            s.fit_preview_rev = p.edit_rev;
-                        }
-                        if p.frame_px.0 > 0 && p.frame_px.1 > 0 {
-                            s.base_frame_px = p.frame_px;
-                        }
-                        // The answer names what it actually rendered uncropped; never infer
-                        // that from the newest request, which this answer may have superseded.
-                        s.base_crop_view = p.crop_view;
-                        // A full frame is the base, never the sharp zoom tile: ask for the
-                        // visible ROI against the freshly landed frame.
-                        s.zoom_tile = None;
-                        if s.zoom.is_zoomed() {
-                            request_roi = true;
-                        }
+                    s.preview.set(p.w, p.h, p.rgba);
+                    s.has_preview = true;
+                    if p.quality == Quality::Final {
+                        s.fit_preview_rev = p.edit_rev;
+                    }
+                    // The answer names what it actually rendered uncropped; never infer
+                    // that from the newest request, which this answer may have superseded.
+                    s.base_crop_view = p.crop_view;
+                    // Update the photo name/size status when a final frame lands, without
+                    // clobbering active open or export progress.
+                    if !s.rendered.is_pending()
+                        && p.quality == Quality::Final
+                        && p.original.0 > 0
+                        && !s.opened.is_pending()
+                        && !s.exported.is_pending()
+                        && !s.saved.is_pending()
+                        && s.pending_jpeg.is_none()
+                    {
+                        s.status = photo_status(&s.name, p.original, p.editing);
+                    }
+                    if !s.rendered.is_pending() {
+                        s.render_in_flight = None;
                     }
                     // Keep pan valid whenever the frame, the stage (panel open/close) or
-                    // the aspect changed. Then make sure the tile still covers what is on
-                    // screen; if not, re-derive it from the clamped view.
+                    // the aspect changed, then schedule pyramid tiles against the new base.
                     if s.zoom.is_zoomed() {
                         let aspect = s.preview_aspect();
                         s.zoom.reclamp(aspect);
-                        if !request_fit && !request_roi {
-                            let want = s.zoom.visible_uv(aspect);
-                            let covered = s.zoom_tile.as_ref().is_some_and(|t| {
-                                (s.frame_px == (0, 0) || t.frame_px == s.frame_px)
-                                    && uv_covers(t.uv, want)
-                            });
-                            if !covered {
-                                request_roi = true;
-                            }
+                        if !s.holding_original {
+                            s.schedule_tiles(tiles::TileNamespace::Edited, p.quality);
+                            zoom_refresh = false;
                         }
-                    }
-                    // Only the full frame concludes the status line; an interactive frame
-                    // still has its final render coming.
-                    if !s.rendered.is_pending() && p.quality == Quality::Final {
-                        s.status = photo_status(&s.name, p.original, p.editing);
-                    }
-                    // A control with no end flag (the colour picker, or wheel zoom) must not
-                    // stay coarse: once its interactive frame is on screen and no newer render
-                    // is in flight, a short pause renders the final frame.
-                    if p.quality == Quality::Interactive && !s.rendered.is_pending() {
+                    } else if p.quality == Quality::Interactive && !s.rendered.is_pending() {
+                        // A control with no end flag (the colour picker) must not stay
+                        // coarse: once its interactive frame is on screen and no newer
+                        // render is in flight, a short pause renders the final frame.
                         s.settle.request(p.generation, |g| g);
                     }
-                    if request_fit {
-                        s.render_fit(Quality::Final);
-                    } else if request_roi {
-                        s.render(Quality::Final);
-                    }
+                    s.sync_render_indicator();
+                } else if !s.rendered.is_pending()
+                    && s.render_in_flight.is_some_and(|g| g != current_gen)
+                {
+                    s.clear_render_busy();
                 }
             }
             Err(e) => {
+                if !s.rendered.is_pending() {
+                    s.clear_render_busy();
+                }
                 if s.gpu_lost() {
                     s.engine_lost();
                 } else if s.engine.is_some() {
@@ -1411,6 +1733,48 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
                 // No engine: it was already lost and dropped; this error is stale.
             }
         }
+    }
+    if let Some(r) = s.original_rendered.take() {
+        changed = true;
+        match r {
+            Ok(p) => {
+                if p.generation == s.original_gen.load(Ordering::SeqCst)
+                    && s.rec.is_some()
+                    && p.w > 0
+                    && p.h > 0
+                    && !p.rgba.is_empty()
+                {
+                    let px = s
+                        .original_fit
+                        .as_ref()
+                        .map(|c| c.pixels.clone())
+                        .unwrap_or_default();
+                    px.set(p.w, p.h, p.rgba);
+                    s.original_fit = Some(CachedOriginalFit {
+                        pixels: px,
+                        #[cfg(test)]
+                        frame_px: p.frame_px,
+                    });
+                }
+                if !s.original_rendered.is_pending() {
+                    s.clear_original_busy();
+                }
+            }
+            Err(e) => {
+                if !s.original_rendered.is_pending() {
+                    s.clear_original_busy();
+                }
+                if s.gpu_lost() {
+                    s.engine_lost();
+                } else if s.engine.is_some() {
+                    s.status = format!("Render failed: {e}");
+                }
+            }
+        }
+    }
+    if s.slow_render.take().is_some() && s.has_preview && s.any_render_in_flight() {
+        s.show_render_indicator = true;
+        changed = true;
     }
     if let Some(generation) = s.settle.take() {
         // No interactive frame replaced this gesture's newest one within the pause, so it
@@ -1488,8 +1852,8 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
             Err(e) => format!("Export failed: {e}"),
         };
     }
-    if zoom_refresh && !s.rendered.is_pending() {
-        s.render(Quality::Final);
+    if zoom_refresh && !s.rendered.is_pending() && !s.tile_worker.is_busy() {
+        s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
         changed = true;
     }
     changed
@@ -2270,7 +2634,9 @@ fn crop_view(s: &State) -> Option<InstanceId> {
 
 fn tool_order(eng: &Engine) -> Vec<&ToolDef> {
     let mut defs: Vec<&ToolDef> = eng.registry().tools().filter(|d| addable(d)).collect();
-    defs.sort_by_key(|d| (d.placement, d.name.clone()));
+    // Basic sits first after RAW (Lightroom-style), followed by the remaining tools by
+    // placement and name.
+    defs.sort_by_key(|d| (d.id.0 != "builtin.basic", d.placement, d.name.clone()));
     defs
 }
 
@@ -2913,9 +3279,9 @@ fn panel_view(s: &State) -> PanelView {
     PanelView::Hidden
 }
 
-/// Photo pan and double-tap zoom (shared by the preview surface and by `widgets::on_canvas`
-/// when a press misses all handles).
-pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32) {
+/// Photo pan, double-tap zoom, and press-and-hold "show original" (shared by the preview
+/// surface and by `widgets::on_canvas` when a press misses all handles).
+pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     if !s.has_preview {
         return;
     }
@@ -2925,6 +3291,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32) {
     match d.phase {
         Phase::Down => {
             if d.clicks >= 2 {
+                s.end_original_hold();
                 s.zoom.drag_start_pan = None;
                 s.zoom.drag_moved = false;
                 if s.zoom.is_zoomed() {
@@ -2934,8 +3301,11 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32) {
                     s.zoom.zoom_at(target, [d.x, d.y], aspect, s.frame_px);
                     s.render(Quality::Final);
                 }
+                tx.instant();
                 return;
             }
+            s.hold_armed = true;
+            tx.drag_repeat_after(Duration::from_millis(HOLD_ORIGINAL_MS));
             if s.zoom.is_zoomed() {
                 s.zoom.reclamp(aspect);
                 s.zoom.drag_start_pan = Some(s.zoom.pan);
@@ -2946,17 +3316,46 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32) {
             }
         }
         Phase::Move => {
+            if tx.drag_repeat() {
+                if s.hold_armed
+                    && !s.holding_original
+                    && !s.zoom.drag_moved
+                    && d.dx.hypot(d.dy) < HOLD_SLOP
+                {
+                    s.hold_armed = false;
+                    s.zoom.drag_start_pan = None;
+                    s.start_original_hold();
+                    tx.instant();
+                }
+                return;
+            }
+            if s.holding_original {
+                return;
+            }
+            if d.dx.hypot(d.dy) >= HOLD_SLOP {
+                s.hold_armed = false;
+            }
             let Some(start) = s.zoom.drag_start_pan else {
                 return;
             };
             if !s.zoom.drag_moved && d.dx.hypot(d.dy) < 2.0 {
                 return;
             }
+            s.hold_armed = false;
             s.zoom.drag_moved = true;
             s.zoom.set_pan([start[0] + d.dx, start[1] + d.dy], aspect);
+            tx.instant();
             s.render(Quality::Interactive);
         }
         Phase::Up => {
+            s.hold_armed = false;
+            if s.holding_original {
+                s.end_original_hold();
+                s.zoom.drag_start_pan = None;
+                s.zoom.drag_moved = false;
+                tx.instant();
+                return;
+            }
             let Some(start) = s.zoom.drag_start_pan.take() else {
                 return;
             };
@@ -2964,12 +3363,14 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32) {
             if d.cancelled() {
                 if moved {
                     s.zoom.set_pan(start, aspect);
+                    tx.instant();
                     s.render(Quality::Final);
                 }
                 return;
             }
             if moved {
                 s.zoom.set_pan([start[0] + d.dx, start[1] + d.dy], aspect);
+                tx.instant();
                 s.render(Quality::Final);
             }
         }
@@ -2981,6 +3382,7 @@ fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32) -> bool {
     if !s.has_preview {
         return false;
     }
+    s.end_original_hold();
     let factor = (1.0 + e.delta).clamp(0.1, 10.0);
     let was_zoomed = s.zoom.is_zoomed();
     s.zoom
@@ -3012,6 +3414,7 @@ fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32) -> bool {
         return false;
     }
     if e.touch {
+        s.end_original_hold();
         if s.zoom.is_zoomed() {
             if e.dx != 0.0 || e.dy != 0.0 {
                 s.zoom.pan_by(e.dx, e.dy, aspect);
@@ -3028,6 +3431,7 @@ fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32) -> bool {
     if !s.zoom.is_zoomed() {
         return false;
     }
+    s.end_original_hold();
     if e.dx != 0.0 || e.dy != 0.0 {
         s.zoom.pan_by(e.dx, e.dy, aspect);
     }
@@ -3071,50 +3475,188 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .on_drag(move |s: &mut State, d: &mut Drag, _| handle_photo_drag(s, d, aspect))
-            .on_magnify(move |s: &mut State, e, _| handle_photo_magnify(s, e, aspect))
-            .on_wheel(move |s: &mut State, e, _| handle_photo_wheel(s, e, aspect));
+            .on_drag(move |s: &mut State, d: &mut Drag, tx| handle_photo_drag(s, d, aspect, tx))
+            .on_magnify(move |s: &mut State, e, tx| {
+                if handle_photo_magnify(s, e, aspect) {
+                    tx.instant();
+                    true
+                } else {
+                    false
+                }
+            })
+            .on_wheel(move |s: &mut State, e, tx| {
+                if handle_photo_wheel(s, e, aspect) {
+                    tx.instant();
+                    true
+                } else {
+                    false
+                }
+            });
+        // Keep `preview-clip` and `preview-fit` mounted across fit <-> zoom and original-hold
+        // swaps, with `instant_changes` + `Transition::none()` so Rune never fades the photo
+        // out to background or springs its geometry behind gestures.
+        let mut clipped = el()
+            .key("preview-clip")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .clip_soft(0.0)
+            .instant_changes()
+            .transition(Transition::none())
+            .a11y_hidden();
         if s.zoom.is_zoomed() {
             let [ix, iy, iw, ih] = s.zoom.image_rect(stage_size[0], stage_size[1], aspect);
-            let mut clipped = el()
-                .key("preview-clip")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .clip_soft(0.0)
-                .a11y_hidden()
-                .child(
-                    // Upscaled fit preview stays visible immediately during pinch/pan until
-                    // the sharp ROI tile lands.
-                    el().key("preview-fit")
-                        .absolute(ix, iy)
-                        .size(iw, ih)
-                        .pixels(&s.preview)
-                        .a11y_hidden(),
-                );
-            if let Some(tile) = &s.zoom_tile
-                && (s.frame_px == (0, 0) || tile.frame_px == s.frame_px)
-            {
-                let tx = ix + tile.uv[0] * iw;
-                let ty = iy + tile.uv[1] * ih;
-                let tw = (tile.uv[2] - tile.uv[0]) * iw;
-                let th = (tile.uv[3] - tile.uv[1]) * ih;
-                clipped = clipped.child(
-                    el().key("preview-tile")
-                        .absolute(tx, ty)
-                        .size(tw, th)
-                        .pixels(&tile.pixels)
-                        .a11y_hidden(),
-                );
+            clipped = clipped.child(
+                // Upscaled fit preview always stays underneath until pyramid tiles land.
+                el().key("preview-fit")
+                    .absolute(ix, iy)
+                    .size(iw, ih)
+                    .pixels(&s.preview)
+                    .transition(Transition::none())
+                    .a11y_hidden(),
+            );
+            let display_frame = s.base_frame_px;
+            let display_crop = s.base_crop_view;
+            if display_frame.0 > 0 && display_frame.1 > 0 {
+                let pyramid = tiles::Pyramid::new(display_frame);
+                let visible_uv = s.zoom.visible_uv(aspect);
+                let displayed_w = s.zoom.displayed_width_px(aspect);
+                let target_level = pyramid.target_level(displayed_w);
+                let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(target_level, visible_uv);
+
+                let all_orig_ready = s.holding_original
+                    && (ty0..=ty1).all(|ty| {
+                        (tx0..=tx1).all(|tx| {
+                            let slot = tiles::TileSlot {
+                                ns: tiles::TileNamespace::Original,
+                                crop_view: display_crop,
+                                frame_px: display_frame,
+                                level: target_level,
+                                tx,
+                                ty,
+                            };
+                            s.tile_cache.has_fresh(&slot, s.edit_rev)
+                        })
+                    });
+                let display_ns = if all_orig_ready {
+                    tiles::TileNamespace::Original
+                } else {
+                    tiles::TileNamespace::Edited
+                };
+                let all_target_ready = all_orig_ready
+                    || (ty0..=ty1).all(|ty| {
+                        (tx0..=tx1).all(|tx| {
+                            let slot = tiles::TileSlot {
+                                ns: tiles::TileNamespace::Edited,
+                                crop_view: display_crop,
+                                frame_px: display_frame,
+                                level: target_level,
+                                tx,
+                                ty,
+                            };
+                            s.tile_cache.get(&slot).is_some_and(|t| {
+                                t.edit_rev >= s.fit_preview_rev && t.pixels.size() != (0, 0)
+                            })
+                        })
+                    });
+
+                let push_level = |parent: El, lvl: u8, ns: tiles::TileNamespace| -> El {
+                    let mut p = parent;
+                    let (lx0, lx1, ly0, ly1) = pyramid.visible_tile_range(lvl, visible_uv);
+                    let filter = if pyramid.display_scale(lvl, displayed_w) >= 1.0 - 1e-3 {
+                        ImageFilter::Nearest
+                    } else {
+                        ImageFilter::Linear
+                    };
+                    for ty in ly0..=ly1 {
+                        for tx in lx0..=lx1 {
+                            let slot = tiles::TileSlot {
+                                ns,
+                                crop_view: display_crop,
+                                frame_px: display_frame,
+                                level: lvl,
+                                tx,
+                                ty,
+                            };
+                            let Some(tile) = s.tile_cache.get(&slot) else {
+                                continue;
+                            };
+                            let rev_ok = match ns {
+                                tiles::TileNamespace::Edited => tile.edit_rev >= s.fit_preview_rev,
+                                tiles::TileNamespace::Original => tile.edit_rev == s.edit_rev,
+                            };
+                            if !rev_ok || tile.pixels.size() == (0, 0) {
+                                continue;
+                            }
+                            let x0 = ix + tile.uv[0] * iw;
+                            let y0 = iy + tile.uv[1] * ih;
+                            let x1 = ix + tile.uv[2] * iw;
+                            let y1 = iy + tile.uv[3] * ih;
+                            p = p.child(
+                                el().key(format!("tile-{lvl}-{tx}-{ty}"))
+                                    .absolute(x0, y0)
+                                    .size((x1 - x0).max(0.0), (y1 - y0).max(0.0))
+                                    .pixels(&tile.pixels)
+                                    .image_filter(filter)
+                                    .transition(Transition::none())
+                                    .a11y_hidden(),
+                            );
+                        }
+                    }
+                    p
+                };
+
+                // While target-level tiles are still landing, show coarser cached levels
+                // (coarsest -> nearest) underneath instead of falling all the way back to fit.
+                if !all_target_ready && display_ns == tiles::TileNamespace::Edited {
+                    for lvl in 0..target_level {
+                        clipped = push_level(clipped, lvl, tiles::TileNamespace::Edited);
+                    }
+                }
+                clipped = push_level(clipped, target_level, display_ns);
+                // Photoshop-style pixel-boundary grid at >= 600% magnification (one Shape with
+                // only the visible 1-physical-px lines).
+                if s.zoom.shows_pixel_grid(display_frame) {
+                    let zoom_for_grid = s.zoom.clone();
+                    clipped = clipped.child(
+                        el().key("pixel-grid")
+                            .absolute(0.0, 0.0)
+                            .w_full()
+                            .h_full()
+                            .shape_with(move |[w, h], _| {
+                                let img = zoom_for_grid.image_rect(w, h, aspect);
+                                let grid = tiles::pixel_grid_lines([w, h], img, display_frame);
+                                tiles::pixel_grid_shape(&grid, scale)
+                            })
+                            .transition(Transition::none())
+                            .a11y_hidden(),
+                    );
+                }
             }
-            p = p.child(clipped);
         } else {
-            p = p.pixels_fit(&s.preview, SurfaceFit::Fit);
+            let fit_pixels = if s.holding_original
+                && let Some(orig) = &s.original_fit
+                && orig.pixels.size() != (0, 0)
+            {
+                &orig.pixels
+            } else {
+                &s.preview
+            };
+            clipped = clipped.child(
+                el().key("preview-fit")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .pixels_fit(fit_pixels, SurfaceFit::Fit)
+                    .transition(Transition::none())
+                    .a11y_hidden(),
+            );
         }
+        p = p.child(clipped);
         p
     } else {
         let (msg, hint) = if s.rec.is_some() {
-            ("Rendering…", "")
+            ("Opening…", "")
         } else {
             ("No photo yet", "Tap the folder button to open one.")
         };
@@ -3153,9 +3695,39 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             ctx.frame,
             aspect,
             s.zoom.clone(),
+            s.holding_original,
         )
     {
         preview = preview.child(overlay);
+    }
+    // Small "Original" pill while press-and-holding the photo.
+    if s.has_preview && s.holding_original {
+        let badge = el()
+            .key("original-badge")
+            .pin(Some(10.0), Some(10.0), None, None)
+            .h(28.0)
+            .px(10.0)
+            .radius(14.0)
+            .center()
+            .fill(t.card.alpha(0.88))
+            .border(1.0, t.card_border)
+            .transition(Transition::none())
+            .child(text("Original").font(type_::LABEL).color(t.text).nowrap());
+        preview = preview.child(badge);
+    }
+    // Subtle corner activity indicator shown only when a render takes longer than SLOW_RENDER_MS.
+    if s.has_preview && s.show_render_indicator {
+        let indicator = el()
+            .key("render-indicator")
+            .pin(None, Some(10.0), Some(10.0), None)
+            .size(24.0, 24.0)
+            .radius(12.0)
+            .center()
+            .fill(t.card.alpha(0.82))
+            .border(1.0, t.card_border.alpha(0.7))
+            .child(Loader::new().size(14.0).color(t.text).build(&k))
+            .a11y_hidden();
+        preview = preview.child(indicator);
     }
     // Reset-zoom pill button over the photo, visible only while zoomed.
     if s.has_preview && s.zoom.is_zoomed() {
@@ -3175,7 +3747,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             })
             .role("button")
             .label("Reset zoom")
-            .on_press(|s: &mut State| s.reset_zoom())
+            .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                s.reset_zoom();
+                tx.instant();
+            })
             .child(
                 row()
                     .gap(6.0)
@@ -3265,6 +3840,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// - `PRISM_SNAP_GEOMETRY=crop|tilt|geometry`: open the geometry tool on Crop & Rotate with a
 ///   crop box over the straightened photo, a Constrain-off tilt (white corners), or the
 ///   Geometry tab.
+/// - `PRISM_SNAP_BASIC=light|color|effects`: open the Basic tool on the requested section tab.
 pub fn scene_photo(s: &mut State) {
     let Ok(path) = std::env::var("PRISM_SNAP_FILE") else {
         return;
@@ -3299,9 +3875,29 @@ pub fn scene_photo(s: &mut State) {
                 .expect("scene value");
         }
     };
-    add_tool(s, &ToolId::new("builtin.vignette"));
-    add_tool(s, &ToolId::new("builtin.exposure"));
-    set(s, "exposure", ParamValue::Float(0.8));
+    if let Ok(tab) = std::env::var("PRISM_SNAP_BASIC") {
+        add_tool(s, &ToolId::new("builtin.basic"));
+        let id = s.selected.expect("basic selected");
+        set(s, "light.exposure", ParamValue::Float(0.35));
+        set(s, "light.contrast", ParamValue::Float(22.0));
+        set(s, "light.highlights", ParamValue::Float(-30.0));
+        set(s, "light.shadows", ParamValue::Float(25.0));
+        set(s, "color.temperature", ParamValue::Float(6850.0));
+        set(s, "color.vibrance", ParamValue::Float(20.0));
+        set(s, "effects.texture", ParamValue::Float(25.0));
+        set(s, "effects.clarity", ParamValue::Float(15.0));
+        set(s, "effects.dehaze", ParamValue::Float(30.0));
+        let idx = match tab.as_str() {
+            "color" => 1,
+            "effects" => 2,
+            _ => 0,
+        };
+        s.tabs.insert(id, idx);
+    } else {
+        add_tool(s, &ToolId::new("builtin.vignette"));
+        add_tool(s, &ToolId::new("builtin.exposure"));
+        set(s, "exposure", ParamValue::Float(0.8));
+    }
     if std::env::var("PRISM_SNAP_COLOR_GRADING").is_ok() {
         add_tool(s, &ToolId::new("builtin.color_grading"));
         let wheel = |hue, sat, lum| ParamValue::Wheel(WheelVal { hue, sat, lum });
@@ -3340,12 +3936,12 @@ pub fn scene_photo(s: &mut State) {
     s.shown_crop_view = crop_view(s);
     let generation = s.generation.fetch_add(1, Ordering::SeqCst) + 1;
     s.settle.cancel();
+    s.clear_render_busy();
     let p = render_preview(
         &eng,
         &s.preview_record().unwrap(),
         generation,
         Quality::Final,
-        None,
         s.shown_crop_view,
         s.edit_rev,
     )
@@ -3385,29 +3981,63 @@ pub fn scene_photo(s: &mut State) {
         s.zoom.sync_layout([370.0, 680.0], 2.0);
         let aspect = s.preview_aspect();
         s.zoom.zoom_at(z, [185.0, 340.0], aspect, s.frame_px);
-        let zr = ZoomRequest {
-            uv: s.zoom.visible_uv(aspect),
-            displayed_width_px: s.zoom.displayed_width_px(aspect),
-        };
-        if let Ok(tp) = render_preview(
-            &eng,
-            s.rec.as_ref().unwrap(),
-            0,
-            Quality::Final,
-            Some(zr),
-            s.shown_crop_view,
-            s.edit_rev,
-        ) && let Some(uv) = tp.roi_uv
-        {
-            let px = Pixels::new();
-            px.set(tp.w, tp.h, tp.rgba);
-            s.zoom_tile = Some(ZoomTile {
-                pixels: px,
+        let pyramid = tiles::Pyramid::new(s.frame_px);
+        let level = pyramid.target_level(s.zoom.displayed_width_px(aspect));
+        let scale = pyramid.level_scale(level);
+        let proxy_scale = pyramid.proxy_scale_for(level);
+        let visible_uv = s.zoom.visible_uv(aspect);
+        let rec = Arc::new(s.preview_record().unwrap());
+        let protected = s.visible_tile_slots(tiles::TileNamespace::Edited);
+        for (tx, ty, _) in pyramid.prioritized_tiles(level, visible_uv, 0) {
+            let (Some(px_rect), Some(uv)) = (
+                pyramid.tile_px_rect(level, tx, ty),
+                pyramid.tile_uv(level, tx, ty),
+            ) else {
+                continue;
+            };
+            let job = tiles::TileJob {
+                eng: eng.clone(),
+                key: tiles::TileKey {
+                    ns: tiles::TileNamespace::Edited,
+                    edit_rev: s.edit_rev,
+                    crop_view: s.shown_crop_view,
+                    level,
+                    tx,
+                    ty,
+                },
+                frame_px: s.frame_px,
+                scale,
+                proxy_scale,
+                px_rect,
                 uv,
-                #[cfg(test)]
+                rec: rec.clone(),
+                open_gen,
+                is_visible: true,
                 quality: Quality::Final,
-                frame_px: tp.frame_px,
-            });
+            };
+            if let Ok(tp) = tiles::render_tile(&eng, &job) {
+                let slot = tiles::TileSlot {
+                    ns: tiles::TileNamespace::Edited,
+                    crop_view: s.shown_crop_view,
+                    frame_px: tp.frame_px,
+                    level,
+                    tx,
+                    ty,
+                };
+                s.tile_cache.insert(
+                    slot,
+                    s.edit_rev,
+                    tp.w,
+                    tp.h,
+                    tp.rgba,
+                    tp.uv,
+                    tp.px_rect,
+                    &protected,
+                    s.base_crop_view,
+                    s.base_frame_px,
+                    s.edit_rev,
+                );
+            }
         }
     }
 }
@@ -3427,6 +4057,7 @@ pub fn start() {
 
 rune::android_main!(start);
 
+mod tiles;
 mod widgets;
 
 #[cfg(test)]
