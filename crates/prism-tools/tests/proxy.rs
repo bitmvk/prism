@@ -270,11 +270,16 @@ fn android_50mp(name: &str, keep: f32) -> (Engine, EditRecord, f32) {
     push(&eng, &mut rec, "builtin.exposure", |p| {
         p.set("exposure", 0.3f32)
     });
-    push(&eng, &mut rec, "builtin.crop", |p| {
+    push(&eng, &mut rec, "builtin.geometry", |p| {
         let side = [1.0, H as f32 / W as f32];
         let [x0, y0] = side.map(|v| v * (1.0 - keep) / 2.0);
         let [x1, y1] = side.map(|v| v * (1.0 + keep) / 2.0);
-        p.set("rect", Rect::new(Pt::new(x0, y0), Pt::new(x1, y1)));
+        set_field(
+            p,
+            "crop",
+            "rect",
+            Rect::new(Pt::new(x0, y0), Pt::new(x1, y1)),
+        );
     });
     let frame = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
     (eng, rec, 1600.0 / frame.long_edge() as f32)
@@ -463,9 +468,15 @@ fn proxy_matches_direct_with_geometry() {
     push(&eng, &mut rec, "builtin.exposure", |p| {
         p.set("exposure", 0.2f32)
     });
-    push(&eng, &mut rec, "builtin.rotate", |p| p.set("angle", 9.0f32));
-    push(&eng, &mut rec, "builtin.crop", |p| {
-        p.set("rect", Rect::new(Pt::new(0.05, 0.04), Pt::new(0.9, 0.7)))
+    push(&eng, &mut rec, "builtin.geometry", |p| {
+        set_field(p, "geometry", "rotate", 9.0f32);
+        set_field(p, "crop", "aspect", 1usize);
+        set_field(
+            p,
+            "crop",
+            "rect",
+            Rect::new(Pt::new(0.05, 0.04), Pt::new(0.9, 0.7)),
+        );
     });
     let req = RenderRequest::full(0.5);
 

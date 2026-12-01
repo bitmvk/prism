@@ -166,9 +166,18 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
             "{t} has no rasterized icon"
         );
     }
-    // Add every tool through its icon handler and show its panel: no panics, renders succeed.
+    // Open every tool through its icon handler (pending, stack stays empty), build its panel,
+    // and also verify explicit insertion renders cleanly with no panics.
     for t in &tools {
         rt.update(|s, _| tap_tool(s, t));
+        rt.frame(0.0);
+        assert!(
+            instances(&rt.state).is_empty(),
+            "tapping {t} without editing must not add it to the stack"
+        );
+    }
+    for t in &tools {
+        rt.update(|s, _| add_tool(s, t));
         settle(&mut rt, "render after adding a tool", idle);
         assert!(rt.state.status.contains('×'), "{t}: {}", rt.state.status);
         rt.frame(0.0);
@@ -180,13 +189,28 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
 fn tapping_icons_adds_selects_and_edits() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.exposure");
-    let id = rt.state.selected.expect("exposure selected");
+    assert!(rt.state.pending.is_some(), "exposure opens pending");
+    assert!(
+        instances(&rt.state).is_empty(),
+        "opening a tool without editing leaves the stack empty"
+    );
+    // Closing without changes leaves the stack untouched.
+    tap(&mut rt, "tool-builtin.exposure");
+    assert!(instances(&rt.state).is_empty());
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
+    // Re-open pending and make a real edit: now it enters the stack.
+    tap(&mut rt, "tool-builtin.exposure");
+    let id = rt.state.pending.as_ref().expect("pending again").id;
+    let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
+    rt.update(|s, _| set_param(s, id, &[Seg::Key("exposure".into())], 1.5, Quality::Final));
+    settle(&mut rt, "render after edit", idle);
     assert_eq!(
         instances(&rt.state),
         [("builtin.exposure".to_string(), true)]
     );
-    // Tapping the active icon again closes its panel; a third tap selects it again (it is
-    // never added twice).
+    assert_eq!(rt.state.selected, Some(id));
+    assert!(rt.state.pending.is_none());
+    // Tapping the active icon closes its panel; tapping again re-selects it without adding twice.
     tap(&mut rt, "tool-builtin.exposure");
     assert_eq!(instances(&rt.state).len(), 1);
     assert_eq!(rt.state.selected, None, "the active icon deselects");
@@ -194,18 +218,19 @@ fn tapping_icons_adds_selects_and_edits() {
     tap(&mut rt, "tool-builtin.exposure");
     assert_eq!(instances(&rt.state).len(), 1);
     assert_eq!(rt.state.selected, Some(id));
-    settle(&mut rt, "render", idle);
-    let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
-    rt.update(|s, _| set_param(s, id, &[Seg::Key("exposure".into())], 1.5, Quality::Final));
-    settle(&mut rt, "render after edit", idle);
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     let mean = |v: &[u8]| v.iter().map(|&x| x as f64).sum::<f64>() / v.len() as f64;
     assert!(
         mean(&after) > mean(&before) + 10.0,
         "exposure brightened the preview"
     );
-    // Reset and the enable toggle in the tool header.
+    // Reset keeps the already-added instance in the stack, and the enable toggle works.
     tap(&mut rt, &format!("reset-{}", id.0));
+    assert_eq!(
+        instances(&rt.state).len(),
+        1,
+        "reset does not remove an already-added instance"
+    );
     assert_eq!(
         rt.state
             .rec
@@ -224,8 +249,8 @@ fn tapping_icons_adds_selects_and_edits() {
 #[test]
 fn stack_panel_reorders_hides_and_removes() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.exposure");
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.vignette")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
     settle(&mut rt, "render", idle);
     assert_eq!(
         instances(&rt.state)
@@ -236,12 +261,37 @@ fn stack_panel_reorders_hides_and_removes() {
     );
     tap(&mut rt, "stack");
     assert!(rt.state.show_stack);
+    rt.frame(0.0);
+    let exposure = rt.state.rec.as_ref().unwrap().stack[0].id();
     let vignette = rt.state.rec.as_ref().unwrap().stack[1].id();
-    tap(&mut rt, &format!("up-{}", vignette.0));
+    // Bottom-to-top display: vignette (last-applied) sits ABOVE exposure (first-applied).
+    let (_, ey) = rt
+        .find(&format!("entry-{}", exposure.0))
+        .expect("exposure row");
+    let (_, vy) = rt
+        .find(&format!("entry-{}", vignette.0))
+        .expect("vignette row");
+    assert!(
+        vy < ey,
+        "stack displays bottom-to-top: vignette (y={vy}) must appear above exposure (y={ey})"
+    );
+    // Drag vignette's handle down onto exposure's slot to move vignette earlier.
+    let (hx, hy) = rt
+        .find(&format!("drag-{}", vignette.0))
+        .expect("drag handle");
+    rt.pointer_down(hx, hy);
+    rt.pointer_move(hx, hy + STACK_ROW_PITCH);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("stack-drop-indicator").is_some(),
+        "shows insertion indicator mid-drag"
+    );
+    rt.pointer_up(hx, hy + STACK_ROW_PITCH);
+    rt.frame(1.0 / 60.0);
     assert_eq!(
         instances(&rt.state)[0].0,
         "builtin.vignette",
-        "moved earlier"
+        "moved earlier by drag-and-drop"
     );
     tap(&mut rt, &format!("toggle-{}", vignette.0));
     assert!(!instances(&rt.state)[0].1, "hidden");
@@ -251,6 +301,51 @@ fn stack_panel_reorders_hides_and_removes() {
     assert!(!rt.state.status.contains("failed"), "{}", rt.state.status);
     tap(&mut rt, "stack-close");
     assert!(!rt.state.show_stack);
+}
+
+#[test]
+fn reorder_advisories_warn_but_do_not_block() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tonemap")));
+    settle(&mut rt, "tools added", idle);
+    let exposure = rt.state.rec.as_ref().unwrap().stack[0].id();
+    let tonemap = rt.state.rec.as_ref().unwrap().stack[1].id();
+    assert_eq!(instances(&rt.state)[0].0, "builtin.exposure");
+
+    // Moving tonemap before exposure violates exposure's "before tonemap" advisory. The
+    // move still happens (the stack is free) but the warning must persist.
+    rt.update(|s, _| {
+        assert!(reorder_entry(s, tonemap, 0), "the move is allowed");
+    });
+    settle(&mut rt, "warning render", idle);
+    assert_eq!(instances(&rt.state)[0].0, "builtin.tonemap");
+    let warning = rt.state.warning.clone().expect("advisory warning");
+    assert!(
+        warning.contains("usually goes before"),
+        "warning shows the advisory: {warning}"
+    );
+    rt.frame(0.0);
+    assert!(rt.find("warning").is_some(), "warning note is on screen");
+    assert!(
+        !rt.state.status.contains("usually goes"),
+        "the warning is kept apart from the render status"
+    );
+
+    // The next edit clears it.
+    rt.update(|s, _| {
+        set_param(
+            s,
+            exposure,
+            &[Seg::Key("exposure".into())],
+            0.5,
+            Quality::Final,
+        )
+    });
+    settle(&mut rt, "edit after warning", idle);
+    assert!(rt.state.warning.is_none(), "an edit clears the warning");
+    rt.frame(0.0);
+    assert!(rt.find("warning").is_none());
 }
 
 #[test]
@@ -297,6 +392,10 @@ fn stale_render_answers_never_reach_the_preview() {
                 quality: Quality::Final,
                 original: (0, 0),
                 editing: None,
+                frame_px: (320, 200),
+                roi_uv: None,
+                crop_view: None,
+                edit_rev: 0,
                 w: 4,
                 h: 4,
                 rgba: [255u8, 0, 0, 255].repeat(16),
@@ -388,6 +487,10 @@ fn a_late_interactive_frame_never_replaces_the_final() {
                 quality: Quality::Interactive,
                 original: (1800, 900),
                 editing: None,
+                frame_px: (1800, 900),
+                roi_uv: None,
+                crop_view: None,
+                edit_rev: 0,
                 w: 4,
                 h: 4,
                 rgba: [255u8, 0, 0, 255].repeat(16),
@@ -413,38 +516,37 @@ fn a_late_interactive_frame_never_replaces_the_final() {
 #[test]
 fn a_geometry_drag_reuses_the_proxy() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.rotate")));
-    settle(&mut rt, "rotate added", idle);
-    let id = rt.state.selected.expect("rotate selected");
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
     let eng = rt.state.engine.clone().unwrap();
     let before = eng.debug_stats().proxy_builds;
 
-    // Rotating changes the output frame's bounds (and therefore its scale), yet coarse
+    // Straightening re-maps the whole frame (and Constrain crop zooms it), yet coarse
     // interactive renders during a drag must still reuse the cached proxy without rebuilding.
+    let path = [Seg::Key("crop".into()), Seg::Key("straighten".into())];
     for angle in [3.0f32, 7.0, 12.0] {
-        rt.update(|s, _| {
-            set_param(
-                s,
-                id,
-                &[Seg::Key("angle".into())],
-                angle,
-                Quality::Interactive,
-            )
-        });
-        settle(&mut rt, "interactive rotate", |s| {
+        rt.update(|s, _| set_param(s, id, &path, angle, Quality::Interactive));
+        settle(&mut rt, "interactive straighten", |s| {
             preview_long_edge(s) == 800
         });
         assert_eq!(
             eng.debug_stats().proxy_builds,
             before,
-            "interactive rotate at {angle}° must not rebuild the proxy"
+            "interactive straighten at {angle}° must not rebuild the proxy"
         );
     }
 
-    // Releasing renders the full 1600 px frame.
-    rt.update(|s, _| set_param(s, id, &[Seg::Key("angle".into())], 12.0, Quality::Final));
-    settle(&mut rt, "final rotate", idle);
-    assert_eq!(preview_long_edge(&rt.state), 1600);
+    // Releasing renders the full frame (the same size: straighten keeps it), capped at 1600 px.
+    rt.update(|s, _| set_param(s, id, &path, 12.0, Quality::Final));
+    settle(&mut rt, "final straighten", idle);
+    let expected = eng
+        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(1.0))
+        .unwrap()
+        .long_edge()
+        .min(PREVIEW_LONG_EDGE as u32);
+    assert_eq!(preview_long_edge(&rt.state), expected);
+    assert!(expected > INTERACTIVE_LONG_EDGE as u32);
 }
 
 #[test]
@@ -580,7 +682,7 @@ fn a_failed_export_never_creates_the_output_file() {
 fn early_open_failures_keep_the_current_photo_and_its_edits() {
     let mut rt = opened();
     // An edit on the current photo, landed.
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
     settle(&mut rt, "render", idle);
     let id = rt.state.selected.expect("exposure selected");
     rt.update(|s, _| set_param(s, id, &[Seg::Key("exposure".into())], 1.5, Quality::Final));
@@ -878,7 +980,7 @@ fn nested_bool_params_toggle_on_and_off() {
     );
     rec.stack.push(StackEntry::Tool(Instance {
         id,
-        tool: ToolId::new("builtin.hsl"),
+        tool: ToolId::new("test.bands"),
         tool_version: 1,
         enabled: true,
         params: Params::default()
@@ -887,6 +989,28 @@ fn nested_bool_params_toggle_on_and_off() {
         opacity: 1.0,
         blend: Blend::default(),
     }));
+    let spec = |key: &str, kind: ParamKind| ParamSpec {
+        key: key.into(),
+        label: key.into(),
+        kind,
+        group: None,
+    };
+    let bool_kind = ParamKind::Bool { default: false };
+    s.engine = Some(engine_with(vec![test_tool(
+        "test.bands",
+        vec![
+            spec(
+                "bands",
+                ParamKind::List {
+                    item: Box::new(ParamKind::Struct {
+                        fields: vec![spec("enabled", bool_kind.clone())],
+                    }),
+                    default_len: 1,
+                },
+            ),
+            spec("horizontal", bool_kind),
+        ],
+    )]));
     s.rec = Some(rec);
     let nested = vec![
         Seg::Key("bands".into()),
@@ -1013,7 +1137,12 @@ fn the_panel_appears_and_disappears_from_real_taps() {
     let mut rt = opened();
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     tap(&mut rt, "tool-builtin.exposure");
-    let id = rt.state.selected.expect("exposure selected");
+    let id = rt
+        .state
+        .pending
+        .as_ref()
+        .expect("exposure opened pending")
+        .id;
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
     tap(&mut rt, &format!("reset-{}", id.0)); // a second tap on the icon is not needed
     tap(&mut rt, "tool-builtin.exposure");
@@ -1023,6 +1152,7 @@ fn the_panel_appears_and_disappears_from_real_taps() {
     tap(&mut rt, "panel-close");
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "× closes");
     assert_eq!(rt.state.selected, None);
+    assert!(rt.state.pending.is_none());
     tap(&mut rt, "stack");
     assert_eq!(panel_view(&rt.state), PanelView::Stack);
     tap(&mut rt, "stack-close");
@@ -1031,9 +1161,34 @@ fn the_panel_appears_and_disappears_from_real_taps() {
 
 /// A tool with every parameter kind that has a reset control, each with a schema default
 /// that differs from the kind's zero value. Temperature is a real built-in parameter.
+/// An engine with the built-ins plus `extra` test tools. Every value the app writes is
+/// validated against the registered schema, so tests with made-up params register them.
+fn engine_with(extra: Vec<ToolDef>) -> Arc<Engine> {
+    let mut reg = Registry::new(DeviceLimits::MOBILE);
+    reg.install(&prism_tools::Builtins).unwrap();
+    for def in extra {
+        reg.add_tool(def).unwrap();
+    }
+    Arc::new(Engine::new(gpu_context().unwrap(), reg))
+}
+
+/// A pass-through Pixel tool `id` with the given parameters.
+fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
+    let mut def = prism_tools::tools()
+        .into_iter()
+        .find(|d| d.id.0 == "builtin.exposure")
+        .unwrap();
+    def.id = ToolId::new(id);
+    def.kind = ToolKind::Pixel {
+        wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }".into(),
+    };
+    def.callbacks = Default::default();
+    def.params = params;
+    def
+}
+
 fn every_kind_tool() -> ToolDef {
-    let mut tools = prism_tools::tools().into_iter();
-    let mut def = tools.find(|d| d.id.0 == "builtin.crop").unwrap();
+    let mut def = test_tool("test.every_kind", vec![]);
     let temperature = prism_tools::tools()
         .into_iter()
         .find(|d| d.id.0 == "builtin.white_balance")
@@ -1065,7 +1220,7 @@ fn every_kind_tool() -> ToolDef {
         ),
         spec("angle", ParamKind::Angle { default: 12.0 }),
         spec(
-            "struct",
+            "nest",
             ParamKind::Struct {
                 fields: vec![spec("inner", float)],
             },
@@ -1141,7 +1296,8 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
         state: s,
     };
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0));
-    let handles = widgets::on_canvas(inst.id, rec, &def, frame, 1.0).unwrap();
+    let handles =
+        widgets::on_canvas(inst, &def, &def.params, frame, 1.0, ZoomView::default()).unwrap();
     let mut c = col()
         .w_full()
         .gap(14.0)
@@ -1150,6 +1306,129 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
         c = c.child(child);
     }
     c
+}
+
+/// One test tool with Point parameters, for the mid-drag tool-switch regression.
+fn canvas_tool(id: &str, keys: &[&str]) -> ToolDef {
+    let params = keys
+        .iter()
+        .map(|k| ParamSpec {
+            key: (*k).into(),
+            label: (*k).into(),
+            kind: ParamKind::Point {
+                default: Pt::new(50.0, 50.0),
+            },
+            group: None,
+        })
+        .collect();
+    test_tool(id, params)
+}
+
+/// Shows only the selected instance's on-canvas overlay: switching tools replaces the
+/// overlay exactly like the real panel does.
+fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
+    let id = s.selected.unwrap_or(InstanceId(0));
+    let def = if id == InstanceId(1) {
+        canvas_tool("test.canvas_a", &["p1", "p2"])
+    } else {
+        canvas_tool("test.canvas_b", &["p1"])
+    };
+    let mut c = col().w_full().h_full();
+    if let Some(inst) = s.rec.as_ref().and_then(|r| r.find(id))
+        && let Some(overlay) = widgets::on_canvas(
+            inst,
+            &def,
+            &def.params,
+            Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0)),
+            1.0,
+            ZoomView::default(),
+        )
+    {
+        c = c.child(el().size(200.0, 200.0).child(overlay));
+    }
+    c
+}
+
+#[test]
+fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
+    let (a, b) = (InstanceId(1), InstanceId(2));
+    let mut rec = EditRecord::new(SourceRef {
+        id: SourceId("canvas-switch".into()),
+        content_hash: 0,
+    });
+    let mut put = |id, tool: &str, points: &[(&str, Pt)]| {
+        let params = points
+            .iter()
+            .fold(Params::default(), |p, (k, at)| p.with(k, *at));
+        rec.stack.push(StackEntry::Tool(Instance {
+            id,
+            tool: ToolId::new(tool),
+            tool_version: 1,
+            enabled: true,
+            params,
+            opacity: 1.0,
+            blend: Blend::default(),
+        }));
+    };
+    put(
+        a,
+        "test.canvas_a",
+        &[("p1", Pt::new(30.0, 30.0)), ("p2", Pt::new(70.0, 70.0))],
+    );
+    put(b, "test.canvas_b", &[("p1", Pt::new(50.0, 50.0))]);
+
+    let spec = AppSpec {
+        init: State::new,
+        view: canvas_switch_view,
+        setup: None,
+        poll: None,
+        ..app()
+    };
+    let mut rt = App::new(spec).headless_runtime((390.0, 400.0), Env::new(true, 1.0));
+    let eng = engine_with(vec![
+        canvas_tool("test.canvas_a", &["p1", "p2"]),
+        canvas_tool("test.canvas_b", &["p1"]),
+    ]);
+    rt.update(|s, _| {
+        s.engine = Some(eng);
+        s.rec = Some(rec);
+        s.set_selected(Some(a));
+    });
+    rt.frame(0.0);
+
+    let (cx, cy) = rt
+        .find(&format!("on-canvas-{}", a.0))
+        .expect("tool A overlay");
+    let (ox, oy) = (cx - 100.0, cy - 100.0);
+    // Tool A's second Point is at (70, 70) in a 100×100 frame over a 200×200 overlay.
+    let (hx, hy) = (ox + 140.0, oy + 140.0);
+    rt.frame(1.0);
+    rt.pointer_down(hx, hy);
+    rt.pointer_move(hx + 4.0, hy + 4.0);
+    rt.frame(1.0 / 60.0);
+
+    // Switch to tool B mid-drag: its overlay has only one target, so a stale target index
+    // would be out of bounds (or, with matching paths, write B's value).
+    rt.update(|s, _| s.set_selected(Some(b)));
+    rt.frame(0.0);
+    rt.pointer_move(hx + 20.0, hy + 20.0);
+    rt.pointer_up(hx + 20.0, hy + 20.0);
+    rt.frame(1.0 / 60.0);
+
+    let b_point = rt
+        .state
+        .rec
+        .as_ref()
+        .unwrap()
+        .find(b)
+        .unwrap()
+        .params
+        .get::<Pt>("p1");
+    assert_eq!(
+        b_point,
+        Some(Pt::new(50.0, 50.0)),
+        "tool B was never written"
+    );
 }
 
 #[test]
@@ -1161,7 +1440,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
     let wheel = |hue, sat, lum| V::Wheel(WheelVal { hue, sat, lum });
 
     // Every parameter starts away from its default.
-    let mut rec = record_with(id, "builtin.crop");
+    let mut rec = record_with(id, "test.every_kind");
     let point = Pt::new(25.0, 75.0);
     let rect = Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0));
     rec.find_mut(id).unwrap().params = Params::default()
@@ -1170,7 +1449,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         .with("int", V::Int(8))
         .with("angle", V::Float(-90.0))
         .with(
-            "struct",
+            "nest",
             V::Struct([("inner".to_string(), V::Float(-4.0))].into()),
         )
         .with("range", range(0.4, 0.6, 0.3))
@@ -1188,7 +1467,11 @@ fn double_tap_defaults_come_from_each_param_kind() {
         ..app()
     };
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
-    rt.update(|s, _| s.rec = Some(rec));
+    let eng = engine_with(vec![every_kind_tool()]);
+    rt.update(|s, _| {
+        s.engine = Some(eng);
+        s.rec = Some(rec);
+    });
 
     // Two quick taps on `at(element centre)`; the value at `path` must become `want`.
     let mut resets = |element: String, offset: [f32; 2], path: &[Seg], want: ParamValue| {
@@ -1228,7 +1511,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         resets(at(&path), off, &path, want);
     }
     // A component slider (and the nested one) reads back through its containing value.
-    let nested = [key("struct"), key("inner")];
+    let nested = [key("nest"), key("inner")];
     resets(at(&nested), off, &nested, V::Float(2.5));
     let feather = [key("range"), Seg::Comp(2)];
     resets(at(&feather), off, &feather, range(0.4, 0.6, 0.1));
@@ -1273,13 +1556,13 @@ fn double_tap_defaults_come_from_each_param_kind() {
     // On-canvas handles sit at twice their frame position from the stand-in's top left.
     let handle = |p: Pt| [p.x * 2.0 - 100.0, p.y * 2.0 - 100.0];
     resets(
-        "on-canvas".into(),
+        format!("on-canvas-{}", id.0),
         handle(point),
         &[key("point")],
         V::Point(Pt::new(50.0, 50.0)),
     );
     resets(
-        "on-canvas".into(),
+        format!("on-canvas-{}", id.0),
         handle(rect.min),
         &[key("rect")],
         V::Rect(Rect::new(Pt::new(60.0, 60.0), Pt::new(90.0, 90.0))),
@@ -1669,20 +1952,38 @@ fn wheel_double_tap_resets_to_default() {
         .find(&format!("p{}-shadows-disc", id.0))
         .expect("shadows disc");
     let path = [Seg::Key("shadows".into())];
-    // Drag off-centre so hue and sat move away from default.
+    // Single tap off-centre must NOT jump the puck.
     let (tx, ty) = (cx + 50.0, cy - 30.0);
     rt.pointer_down(tx, ty);
     rt.pointer_up(tx, ty);
     rt.frame(1.0 / 60.0);
+    assert_eq!(
+        current_value(&rt.state, id, &path),
+        Some(&ParamValue::Wheel(WheelVal::default())),
+        "a single tap on the wheel disc does not jump the puck"
+    );
+
+    // Drag off-centre so hue and sat move relatively away from default.
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    rt.pointer_move(cx + 50.0, cy - 30.0);
+    rt.pointer_up(cx + 50.0, cy - 30.0);
+    rt.frame(1.0 / 60.0);
     let Some(ParamValue::Wheel(moved)) = current_value(&rt.state, id, &path).cloned() else {
         panic!("shadows wheel value missing");
     };
-    assert!(moved.sat > 0.2, "tap off-centre moved the puck: {moved:?}");
+    assert!(moved.sat > 0.2, "drag moved the puck: {moved:?}");
 
-    // Double-tap off-centre: the release must not overwrite the reset back to the tap point.
+    // Double-tap off-centre: tap 1 must not jump, and tap 2 resets to default.
+    rt.frame(1.0);
     rt.pointer_down(tx, ty);
     rt.pointer_up(tx, ty);
     rt.frame(1.0 / 60.0);
+    assert_eq!(
+        current_value(&rt.state, id, &path),
+        Some(&ParamValue::Wheel(moved)),
+        "first tap of a double-tap leaves no intermediate value"
+    );
     rt.pointer_down(tx, ty);
     rt.pointer_up(tx, ty);
     rt.frame(1.0 / 60.0);
@@ -1776,12 +2077,13 @@ fn synthetic_dng(w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-/// Adds a crop that keeps the left half of the frame and waits for its final render.
-fn crop_to_half(rt: &mut Runtime<State>) {
+/// Adds a crop that keeps the left half of the frame, closes its panel and waits for the
+/// final render. Returns the geometry instance.
+fn crop_to_half(rt: &mut Runtime<State>) -> InstanceId {
     let full_width = preview_width(&rt.state);
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.crop")));
-    settle(rt, "crop added", idle);
-    let id = rt.state.selected.expect("crop selected");
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
     let eng = rt.state.engine.clone().unwrap();
     let frame = eng
         .tool_ctx(rt.state.rec.as_ref().unwrap(), id)
@@ -1795,20 +2097,39 @@ fn crop_to_half(rt: &mut Runtime<State>) {
         set_param_value(
             s,
             id,
-            &[Seg::Key("rect".into())],
+            &[Seg::Key("crop".into()), Seg::Key("rect".into())],
             ParamValue::Rect(half),
             Quality::Final,
         )
     });
     settle(rt, "cropped render", idle);
+    assert_eq!(
+        preview_width(&rt.state),
+        full_width,
+        "while Crop & Rotate is open the preview shows the uncropped photo"
+    );
+    rt.update(|s, _| s.selected = None);
+    rt.frame(0.0);
+    settle(rt, "closed crop render", idle);
     assert!(
         preview_width(&rt.state) < full_width,
         "the crop narrowed the preview"
     );
+    id
 }
 
 fn preview_width(s: &State) -> u32 {
     s.preview.with_rgba(|w, _, _| w).unwrap_or(0)
+}
+
+/// The furthest pan the current stage, zoom and aspect allow on each axis.
+fn max_pan(s: &State) -> [f32; 2] {
+    let stage = s.zoom.stage_size();
+    let fit = widgets::image_fit_rect(stage[0], stage[1], s.preview_aspect());
+    [
+        ((fit[2] * s.zoom.zoom - stage[0]) * 0.5).max(0.0),
+        ((fit[3] * s.zoom.zoom - stage[1]) * 0.5).max(0.0),
+    ]
 }
 
 #[test]
@@ -1844,17 +2165,12 @@ fn proxied_overcap_raw_shows_reduced_resolution_status_and_exports_full_res() {
         "proxied open status must explain reduced resolution and show both sizes"
     );
 
-    crop_to_half(&mut rt);
+    let crop = crop_to_half(&mut rt);
     assert_eq!(
         rt.state.status, "huge.dng · 600×500 of 1200×1000 (reduced resolution)",
         "both sizes stay source sizes after a crop"
     );
-    rt.update(|s, _| {
-        s.selected
-            .take()
-            .into_iter()
-            .for_each(|id| remove_entry(s, id))
-    });
+    rt.update(|s, _| remove_entry(s, crop));
     settle(&mut rt, "crop removed", idle);
 
     // Export still produces the full-resolution 1200×1000 JPEG, not the 600×500 proxy.
@@ -1863,4 +2179,1583 @@ fn proxied_overcap_raw_shows_reduced_resolution_status_and_exports_full_res() {
     let jpeg = export_jpeg(&eng, &rec).expect("full-res export");
     let decoded = image::load_from_memory(&jpeg).expect("valid JPEG");
     assert_eq!((decoded.width(), decoded.height()), (1200, 1000));
+}
+
+#[test]
+fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle(&mut rt, "exposure added", idle);
+    let id = rt.state.selected.expect("exposure selected");
+    let path = [Seg::Key("exposure".into())];
+    rt.update(|s, _| set_param(s, id, &path, 1.5, Quality::Final));
+    settle(&mut rt, "exposure set", idle);
+    rt.frame(0.0);
+
+    let (cx, cy) = rt.find(&param_key(id, &path)).expect("exposure slider");
+    // 80 pt left of centre is well off the thumb (which sits right of centre at +1.5 EV).
+    let off_x = cx - 80.0;
+    let on_x = cx + 80.0;
+
+    // 1. A single tap off-thumb steps one notch: left of the thumb decreases by 1% of range.
+    rt.frame(1.0);
+    rt.pointer_down(off_x, cy);
+    rt.pointer_up(off_x, cy);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        (current_scalar(&rt.state, id, &path).unwrap() - 1.4).abs() < 1e-4,
+        "left tap steps down one 0.1 EV notch"
+    );
+    // Right of the thumb steps back up by the same notch.
+    rt.pointer_down(on_x, cy);
+    rt.pointer_up(on_x, cy);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        (current_scalar(&rt.state, id, &path).unwrap() - 1.5).abs() < 1e-4,
+        "right tap steps up one notch"
+    );
+
+    // 2. Dragging starting off-thumb moves the value RELATIVELY by the drag delta.
+    rt.frame(1.0);
+    rt.pointer_down(off_x, cy);
+    rt.pointer_move(off_x + 40.0, cy);
+    rt.frame(1.0 / 60.0);
+    let mid = current_scalar(&rt.state, id, &path).expect("moved value");
+    assert!(
+        mid > 1.5,
+        "dragging right from left of thumb moves relatively upward from +1.5, got {mid}"
+    );
+    rt.pointer_up(off_x + 40.0, cy);
+    settle(&mut rt, "drag settled", idle);
+    let after_drag = current_scalar(&rt.state, id, &path).expect("final drag value");
+    assert!((after_drag - mid).abs() < 1e-4);
+
+    // 3. Double-tap off-thumb: the first tap's nudge may land, the second resets to the
+    // schema default (0.0), ending exactly there.
+    rt.frame(1.0);
+    rt.pointer_down(off_x, cy);
+    rt.pointer_up(off_x, cy);
+    rt.frame(1.0 / 60.0);
+    let after_first = current_scalar(&rt.state, id, &path).expect("first tap value");
+    assert!(
+        (after_first - (after_drag - 0.1)).abs() < 1e-4,
+        "first tap of a double-tap nudges one notch: {after_first} vs {after_drag}"
+    );
+    rt.pointer_down(off_x, cy);
+    rt.pointer_up(off_x, cy);
+    settle(&mut rt, "double-tap reset", idle);
+    assert_eq!(
+        current_scalar(&rt.state, id, &path),
+        Some(0.0),
+        "double-tap off-thumb resets to schema default"
+    );
+}
+
+#[test]
+fn slider_tap_on_the_thumb_does_nothing() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle(&mut rt, "exposure added", idle);
+    let id = rt.state.selected.expect("exposure selected");
+    let path = [Seg::Key("exposure".into())];
+    // The default 0 EV puts the thumb at the centre of the track.
+    rt.frame(0.0);
+    let (cx, cy) = rt.find(&param_key(id, &path)).expect("exposure slider");
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        current_scalar(&rt.state, id, &path),
+        Some(0.0),
+        "a tap on the thumb is not a step"
+    );
+}
+
+#[test]
+fn slider_tap_step_clamps_at_the_range_ends_and_ignores_the_thumb() {
+    // Exposure is -5..5, so the continuous slider's tap step is 0.1.
+    assert_eq!(
+        widgets::slider_tap_value(4.95, 200.0, 100.0, (-5.0, 5.0), 0.0),
+        Some(5.0),
+        "right tap clamps at the maximum"
+    );
+    assert_eq!(
+        widgets::slider_tap_value(-4.95, 0.0, 100.0, (-5.0, 5.0), 0.0),
+        Some(-5.0),
+        "left tap clamps at the minimum"
+    );
+    assert_eq!(
+        widgets::slider_tap_value(0.0, 100.0, 100.0, (-5.0, 5.0), 0.0),
+        None,
+        "a tap on the thumb does not step"
+    );
+    // An integer slider's schema step of 1 is used as-is.
+    assert_eq!(
+        widgets::slider_tap_value(8.0, 300.0, 280.0, (0.0, 9.0), 1.0),
+        Some(9.0)
+    );
+}
+
+#[test]
+fn opening_a_new_photo_resets_the_geometry_panel_tab() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let first = rt.state.selected.expect("geometry selected");
+    tap(&mut rt, &format!("tab-{}-geometry", first.0));
+    rt.frame(0.0);
+    assert_eq!(rt.state.tabs.get(&first), Some(&1), "Geometry tab is open");
+
+    open_via(&mut rt, "second.png", photo_png2());
+    settle(&mut rt, "second photo", |s| {
+        s.name == "second.png" && s.has_preview && idle(s)
+    });
+    assert!(rt.state.tabs.is_empty(), "per-photo tab state was dropped");
+    assert!(rt.state.base_crop_view.is_none());
+    assert!(rt.state.wheel_selection.is_empty());
+
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added on new photo", idle);
+    let second = rt.state.selected.expect("geometry selected again");
+    let eng = rt.state.engine.clone().unwrap();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap();
+    assert_eq!(
+        active_tab(&rt.state, second, def).unwrap().key,
+        "crop",
+        "a new photo starts Geometry on Crop & Rotate"
+    );
+}
+
+#[test]
+fn lazy_tool_insertion_and_in_stack_dot() {
+    let mut rt = opened();
+    rt.frame(0.0);
+    assert!(rt.find("in-stack-builtin.exposure").is_none());
+
+    // Opening a tool creates a pending panel without adding it to the stack.
+    tap(&mut rt, "tool-builtin.exposure");
+    assert!(instances(&rt.state).is_empty());
+    let pending_id = rt.state.pending.as_ref().expect("pending exposure").id;
+    let exp_path = [Seg::Key("exposure".into())];
+    rt.frame(0.0);
+
+    // Tapping the thumb (the value is at its default, so the thumb sits at the centre)
+    // and double-tapping it must NOT insert the pending tool: neither changes the value.
+    let (sx, sy) = rt.find(&param_key(pending_id, &exp_path)).expect("slider");
+    rt.frame(1.0);
+    rt.pointer_down(sx, sy);
+    rt.pointer_up(sx, sy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_down(sx, sy);
+    rt.pointer_up(sx, sy);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        instances(&rt.state).is_empty(),
+        "tapping a pending control's thumb at default must not insert into stack"
+    );
+
+    // Closing the panel without changes leaves the stack untouched and shows no dot.
+    tap(&mut rt, "panel-close");
+    assert!(instances(&rt.state).is_empty());
+    rt.frame(0.0);
+    assert!(
+        rt.find("in-stack-builtin.exposure").is_none(),
+        "closed unedited tool gets no in-stack dot"
+    );
+
+    // Reopen and drag the slider: first real change inserts at Engine::insert_index.
+    tap(&mut rt, "tool-builtin.exposure");
+    let id = rt.state.pending.as_ref().expect("pending exposure").id;
+    rt.frame(0.0);
+    let (sx, sy) = rt.find(&param_key(id, &exp_path)).expect("slider");
+    rt.frame(1.0);
+    rt.pointer_down(sx, sy);
+    rt.pointer_move(sx + 40.0, sy);
+    rt.pointer_up(sx + 40.0, sy);
+    settle(&mut rt, "pending promoted", idle);
+    assert_eq!(
+        instances(&rt.state),
+        [("builtin.exposure".to_string(), true)]
+    );
+    assert_eq!(rt.state.selected, Some(id));
+    assert!(rt.state.pending.is_none());
+
+    // Closing the panel now shows the "already in stack" dot on the exposure icon.
+    tap(&mut rt, "panel-close");
+    rt.frame(0.0);
+    assert!(
+        rt.find("in-stack-builtin.exposure").is_some(),
+        "committed tool shows in-stack dot when not active"
+    );
+
+    // Double-tapping back to default does NOT remove an already-added instance.
+    tap(&mut rt, "tool-builtin.exposure");
+    rt.frame(0.0);
+    let (sx, sy) = rt.find(&param_key(id, &exp_path)).expect("slider");
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(sx - 40.0, sy);
+        rt.pointer_up(sx - 40.0, sy);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "reset to default", idle);
+    assert_eq!(current_scalar(&rt.state, id, &exp_path), Some(0.0));
+    assert_eq!(
+        instances(&rt.state).len(),
+        1,
+        "double-tap reset does not remove an already-added instance"
+    );
+
+    // Placement ordering via Engine::insert_index: late tool goes after early, another early
+    // tool goes before late.
+    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.vignette")));
+    let vig_id = rt.state.pending.as_ref().unwrap().id;
+    rt.update(|s, _| {
+        set_param(
+            s,
+            vig_id,
+            &[Seg::Key("amount".into())],
+            -0.4,
+            Quality::Final,
+        )
+    });
+    settle(&mut rt, "vignette promoted", idle);
+    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.white_balance")));
+    let wb_id = rt.state.pending.as_ref().unwrap().id;
+    rt.update(|s, _| {
+        set_param(
+            s,
+            wb_id,
+            &[Seg::Key("temperature".into())],
+            5500.0,
+            Quality::Final,
+        )
+    });
+    settle(&mut rt, "white balance promoted", idle);
+    let order: Vec<String> = instances(&rt.state).into_iter().map(|(t, _)| t).collect();
+    assert_eq!(
+        order,
+        [
+            "builtin.exposure",
+            "builtin.white_balance",
+            "builtin.vignette"
+        ],
+        "pending tools insert at Engine::insert_index"
+    );
+}
+
+#[test]
+fn stack_drag_reordering_validates_rules_and_renders_once() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
+    settle(&mut rt, "three tools", idle);
+    let exp_id = rt.state.rec.as_ref().unwrap().stack[0].id();
+    let cg_id = rt.state.rec.as_ref().unwrap().stack[1].id();
+    let vig_id = rt.state.rec.as_ref().unwrap().stack[2].id();
+    rt.update(|s, _| {
+        set_param(
+            s,
+            exp_id,
+            &[Seg::Key("exposure".into())],
+            1.2,
+            Quality::Final,
+        )
+    });
+    settle(&mut rt, "exposure edited", idle);
+
+    tap(&mut rt, "stack");
+    rt.frame(0.0);
+    // Verify bottom-to-top display: vignette (top) -> color_grading -> exposure (bottom).
+    let (_, y_vig) = rt.find(&format!("entry-{}", vig_id.0)).expect("vig");
+    let (_, y_cg) = rt.find(&format!("entry-{}", cg_id.0)).expect("cg");
+    let (_, y_exp) = rt.find(&format!("entry-{}", exp_id.0)).expect("exp");
+    assert!(y_vig < y_cg && y_cg < y_exp, "{y_vig} < {y_cg} < {y_exp}");
+
+    // Row reset button resets the tool's params while keeping it in the stack.
+    tap(&mut rt, &format!("stack-reset-{}", exp_id.0));
+    settle(&mut rt, "row reset", idle);
+    assert_eq!(
+        current_scalar(&rt.state, exp_id, &[Seg::Key("exposure".into())]),
+        Some(0.0)
+    );
+    assert_eq!(instances(&rt.state).len(), 3);
+
+    // Drag exposure (bottom) up by 2 rows to top: exactly ONE Final render follows drop.
+    let gen_before = rt.state.generation.load(Ordering::SeqCst);
+    let (hx, hy) = rt.find(&format!("drag-{}", exp_id.0)).expect("exp handle");
+    rt.pointer_down(hx, hy);
+    rt.pointer_move(hx, hy - STACK_ROW_PITCH * 2.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.generation.load(Ordering::SeqCst),
+        gen_before,
+        "dragging in the stack does not render mid-drag"
+    );
+    rt.pointer_up(hx, hy - STACK_ROW_PITCH * 2.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.generation.load(Ordering::SeqCst),
+        gen_before + 1,
+        "dropping triggers exactly one Final render"
+    );
+    settle(&mut rt, "reordered render", idle);
+    let order: Vec<String> = instances(&rt.state).into_iter().map(|(t, _)| t).collect();
+    assert_eq!(
+        order,
+        [
+            "builtin.color_grading",
+            "builtin.vignette",
+            "builtin.exposure"
+        ]
+    );
+
+    // Engine::validate rule: an invalid mosaic entry in the RGB stack causes reorder refusal.
+    let mosaic_id = {
+        let eng = rt.state.engine.clone().unwrap();
+        let def = eng
+            .registry()
+            .tool(&ToolId::new("builtin.raw.highlight_clip"))
+            .unwrap()
+            .clone();
+        let rec = rt.state.rec.as_mut().unwrap();
+        let inst = rec.instance(&def);
+        let id = inst.id;
+        rec.stack.push(StackEntry::Tool(inst));
+        id
+    };
+    let before_stack = rt.state.rec.as_ref().unwrap().stack.clone();
+    let mut moved = true;
+    rt.update(|s, _| moved = reorder_entry(s, mosaic_id, 0));
+    assert!(!moved, "invalid input-kind move must be refused");
+    assert_eq!(rt.state.rec.as_ref().unwrap().stack, before_stack);
+    assert!(
+        rt.state.status.starts_with("Cannot move:"),
+        "status explains refusal: {}",
+        rt.state.status
+    );
+}
+
+#[test]
+fn raw_block_entries_cannot_be_reordered_or_undercut() {
+    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    let eng = rt.state.engine.clone().unwrap();
+    let rec = eng
+        .add_source(SourceImage::new(
+            SourceId("raw-reorder".into()),
+            9,
+            prism_core::Size::new(96, 64),
+            prism_core::Primaries::REC709,
+            SourcePixels::Mosaic(Mosaic {
+                cfa: Cfa::bayer("RGGB"),
+                data: vec![0.25; 96 * 64],
+                wb: [1.8, 1.0, 1.5],
+                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+            }),
+        ))
+        .unwrap();
+    let raw_demosaic_id = rec.raw.as_ref().unwrap().demosaic.id;
+    rt.update(|s, _| {
+        s.open_result(Ok(Opened {
+            rec,
+            name: "raw.dng".into(),
+            open_gen: s.open_gen.load(Ordering::SeqCst),
+        }))
+    });
+    settle(&mut rt, "raw preview", |s| s.has_preview && idle(s));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle(&mut rt, "exposure", idle);
+    let exp_id = rt.state.selected.unwrap();
+
+    // Direct refusal when trying to move the RAW demosaic entry itself.
+    let mut moved = true;
+    rt.update(|s, _| moved = reorder_entry(s, raw_demosaic_id, 0));
+    assert!(!moved, "RAW demosaic cannot move");
+    assert!(
+        rt.state.status.contains("RAW"),
+        "short refusal message mentions RAW: {}",
+        rt.state.status
+    );
+
+    // Dragging a tool downward past the bottom onto the fixed RAW row refuses with status.
+    tap(&mut rt, "stack");
+    rt.frame(0.0);
+    assert!(rt.find("entry-raw").is_some(), "RAW block shown at bottom");
+    let (hx, hy) = rt.find(&format!("drag-{}", exp_id.0)).expect("exp handle");
+    rt.pointer_down(hx, hy);
+    rt.pointer_move(hx, hy + STACK_ROW_PITCH * 2.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(hx, hy + STACK_ROW_PITCH * 2.0);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.status.contains("RAW"),
+        "dropping below RAW sets refusal status: {}",
+        rt.state.status
+    );
+}
+
+#[test]
+fn color_grading_saturation_slider_and_fourth_global_wheel() {
+    // 1. Unit-check Lightroom wheel ordering: Global always moves to the 4th tab even if
+    //    listed first in the schema.
+    let make = |k: &str, l: &str| widgets::WheelEntry {
+        label: l.into(),
+        value: WheelVal::default(),
+        default: WheelVal::default(),
+        path: vec![Seg::Key(k.into())],
+    };
+    let mut wheels = vec![
+        make("global", "Global"),
+        make("shadows", "Shadows"),
+        make("midtones", "Midtones"),
+        make("highlights", "Highlights"),
+    ];
+    widgets::order_wheels(&mut wheels);
+    let labels: Vec<&str> = wheels.iter().map(|w| w.label.as_str()).collect();
+    assert_eq!(labels, ["Shadows", "Midtones", "Highlights", "Global"]);
+
+    // 2. End-to-end with the real builtin.color_grading panel (4 wheels + Sat & Lum sliders).
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
+    settle(&mut rt, "color grading", idle);
+    let id = rt.state.selected.expect("color grading selected");
+    rt.frame(0.0);
+
+    // All 4 swatches exist and sit on one horizontal row.
+    let mut ys = Vec::new();
+    for i in 0..4 {
+        let (_, y) = rt
+            .find(&widgets::wheel_swatch_key(id, &[], i))
+            .unwrap_or_else(|| panic!("missing swatch {i}"));
+        ys.push(y);
+    }
+    assert!(
+        ys.iter().all(|&y| (y - ys[0]).abs() < 2.0),
+        "4 swatches sit neatly on one row: {ys:?}"
+    );
+
+    // Select the 4th (Global) swatch and verify its disc + Saturation + Luminance sliders render.
+    tap(&mut rt, &widgets::wheel_swatch_key(id, &[], 3));
+    rt.frame(0.0);
+    let global_path = [Seg::Key("global".into())];
+    let sat_path = [Seg::Key("global".into()), Seg::Comp(1)];
+    let lum_path = [Seg::Key("global".into()), Seg::Comp(2)];
+    assert!(rt.find(&format!("p{}-global-disc", id.0)).is_some());
+    assert!(rt.find(&param_key(id, &sat_path)).is_some());
+    assert!(rt.find(&param_key(id, &lum_path)).is_some());
+
+    // Two-way binding: drag the wheel puck first to set hue + sat, then adjust via Sat slider.
+    let (cx, cy) = rt.find(&format!("p{}-global-disc", id.0)).unwrap();
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    rt.pointer_move(cx + 35.0, cy - 20.0);
+    rt.pointer_up(cx + 35.0, cy - 20.0);
+    settle(&mut rt, "puck dragged", idle);
+    let Some(ParamValue::Wheel(after_puck)) = current_value(&rt.state, id, &global_path).cloned()
+    else {
+        panic!("missing global wheel");
+    };
+    assert!(
+        after_puck.sat > 0.2,
+        "puck drag updated sat: {after_puck:?}"
+    );
+    assert_eq!(
+        current_scalar(&rt.state, id, &sat_path),
+        Some(after_puck.sat),
+        "Saturation slider reflects puck sat"
+    );
+
+    // Drag the Saturation slider right -> wheel sat increases while hue stays preserved.
+    let (sx, sy) = rt.find(&param_key(id, &sat_path)).unwrap();
+    rt.frame(1.0);
+    rt.pointer_down(sx, sy);
+    rt.pointer_move(sx + 60.0, sy);
+    rt.pointer_up(sx + 60.0, sy);
+    settle(&mut rt, "sat slider dragged", idle);
+    let Some(ParamValue::Wheel(after_slider)) = current_value(&rt.state, id, &global_path).cloned()
+    else {
+        panic!("missing global wheel");
+    };
+    assert!(
+        after_slider.sat > after_puck.sat + 0.05,
+        "Saturation slider increased wheel sat: {after_puck:?} -> {after_slider:?}"
+    );
+    assert!(
+        (after_slider.hue - after_puck.hue).abs() < 1e-4,
+        "Saturation slider keeps hue intact"
+    );
+
+    // Double-tap Saturation slider off-thumb resets sat to 0.0 without altering hue/lum.
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(sx + 50.0, sy);
+        rt.pointer_up(sx + 50.0, sy);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "sat double-tap reset", idle);
+    let Some(ParamValue::Wheel(after_reset)) = current_value(&rt.state, id, &global_path).cloned()
+    else {
+        panic!("missing global wheel");
+    };
+    assert_eq!(after_reset.sat, 0.0);
+    assert!((after_reset.hue - after_puck.hue).abs() < 1e-4);
+}
+
+#[test]
+fn pinch_zoom_pan_double_tap_and_reset_button() {
+    use rune::TouchPhase;
+    let mut rt = big_opened();
+    let eng = rt.state.engine.clone().unwrap();
+    let initial_proxies = eng.debug_stats().proxy_builds;
+    rt.frame(0.0);
+    assert!(
+        rt.find("reset-zoom").is_none(),
+        "reset-zoom button hidden at fit"
+    );
+    let (px, py) = rt.find("preview").expect("preview");
+
+    // 1. Two-finger touch pinch zooms about the pinch centre, renders ROI without rebuilding
+    //    the full-frame fit proxy, and shows the reset-zoom button.
+    rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
+    rt.touch(2, TouchPhase::Started, px + 30.0, py, 0.01);
+    rt.touch(1, TouchPhase::Moved, px - 75.0, py, 0.02);
+    rt.touch(2, TouchPhase::Moved, px + 75.0, py, 0.03);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.zoom.zoom > 1.8,
+        "pinch zoomed in: {}",
+        rt.state.zoom.zoom
+    );
+    assert!(
+        rt.find("reset-zoom").is_some(),
+        "reset-zoom button visible while zoomed"
+    );
+    settle(&mut rt, "interactive pinch ROI", |s| {
+        s.zoom_tile
+            .as_ref()
+            .is_some_and(|t| t.quality == Quality::Interactive)
+    });
+    // Release both fingers -> Final sharp ROI lands.
+    rt.touch(2, TouchPhase::Ended, px + 75.0, py, 0.04);
+    rt.touch(1, TouchPhase::Ended, px - 75.0, py, 0.05);
+    settle(&mut rt, "final pinch ROI", |s| {
+        idle(s)
+            && s.zoom_tile
+                .as_ref()
+                .is_some_and(|t| t.quality == Quality::Final)
+    });
+    let tile_uv = rt.state.zoom_tile.as_ref().unwrap().uv;
+    assert!(
+        (tile_uv[2] - tile_uv[0]) < 0.7,
+        "only the visible ROI was rendered: {tile_uv:?}"
+    );
+    assert_eq!(
+        eng.debug_stats().proxy_builds,
+        initial_proxies,
+        "zoomed ROI rendering must not rebuild the full-frame fit proxy"
+    );
+
+    // 2. One-finger drag pans while zoomed and shifts the rendered ROI.
+    let pan_before = rt.state.zoom.pan;
+    rt.frame(1.0);
+    rt.pointer_down(px, py);
+    rt.pointer_move(px + 60.0, py + 25.0);
+    rt.pointer_up(px + 60.0, py + 25.0);
+    settle(&mut rt, "pan ROI", idle);
+    assert!(
+        (rt.state.zoom.pan[0] - pan_before[0]).abs() > 10.0,
+        "one-finger drag panned horizontally: {:?} -> {:?}",
+        pan_before,
+        rt.state.zoom.pan
+    );
+    let tile_uv_after = rt.state.zoom_tile.as_ref().unwrap().uv;
+    assert!(
+        tile_uv_after[0] < tile_uv[0],
+        "panning right shifted ROI left: {:?} -> {:?}",
+        tile_uv,
+        tile_uv_after
+    );
+
+    // 3. Tapping reset-zoom returns to fit and hides the button.
+    tap(&mut rt, "reset-zoom");
+    settle(&mut rt, "reset zoom", idle);
+    assert!(!rt.state.zoom.is_zoomed());
+    assert!(rt.state.zoom_tile.is_none());
+    rt.frame(0.0);
+    assert!(rt.find("reset-zoom").is_none());
+
+    // 4. Double-tap on photo toggles fit <-> 100%.
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "double-tap 100%", idle);
+    assert!(rt.state.zoom.is_zoomed(), "double-tap zoomed in");
+    assert!(rt.state.zoom_tile.is_some());
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "double-tap back to fit", idle);
+    assert!(
+        !rt.state.zoom.is_zoomed(),
+        "second double-tap returned to fit"
+    );
+}
+
+#[test]
+fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
+    let mut rt = big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    let rotate90 = [Seg::Key("crop".into()), Seg::Key("rotate90".into())];
+
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let stage = s.zoom.stage_size();
+        s.zoom
+            .zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed geometry", |s| {
+        idle(s)
+            && s.zoom_tile
+                .as_ref()
+                .is_some_and(|t| t.quality == Quality::Final)
+    });
+    let before = rt.state.frame_px;
+
+    rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum(1), Quality::Final));
+    settle(&mut rt, "rotated while zoomed", |s| {
+        idle(s)
+            && s.frame_px != before
+            && s.zoom_tile
+                .as_ref()
+                .is_some_and(|t| t.quality == Quality::Final && t.frame_px == s.frame_px)
+    });
+
+    assert_eq!(
+        rt.state.frame_px,
+        (before.1, before.0),
+        "rotate 90° swaps the output frame"
+    );
+    let aspect = rt.state.preview_aspect();
+    let want = rt.state.zoom.visible_uv(aspect);
+    let tile = rt.state.zoom_tile.as_ref().expect("fresh tile");
+    assert!(
+        uv_covers(tile.uv, want),
+        "the rotated tile covers the visible region: {:?} vs {want:?}",
+        tile.uv
+    );
+    assert_eq!(tile.frame_px, rt.state.frame_px);
+    let max = max_pan(&rt.state);
+    assert!(
+        rt.state.zoom.pan[0] <= max[0] + 1e-3 && rt.state.zoom.pan[1] <= max[1] + 1e-3,
+        "pan re-clamped for the new aspect: {:?} within {max:?}",
+        rt.state.zoom.pan
+    );
+}
+
+#[test]
+fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
+    let mut rt = big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("crop".into()), Seg::Key("straighten".into())],
+            6.0,
+            Quality::Final,
+        );
+        set_param_value(
+            s,
+            id,
+            &[Seg::Key("crop".into()), Seg::Key("rect".into())],
+            ParamValue::Rect(Rect::new(Pt::new(0.3, 0.3), Pt::new(0.7, 0.7))),
+            Quality::Final,
+        );
+    });
+    settle(&mut rt, "cropped", idle);
+    // Close Crop & Rotate: the preview becomes the cropped output.
+    tap(&mut rt, "panel-close");
+    settle(&mut rt, "cropped preview", idle);
+    let cropped_frame = rt.state.frame_px;
+
+    // Zoom while the cropped preview is the base.
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let stage = s.zoom.stage_size();
+        s.zoom
+            .zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed crop", |s| {
+        idle(s)
+            && s.zoom_tile
+                .as_ref()
+                .is_some_and(|t| t.quality == Quality::Final)
+    });
+
+    // Re-open Geometry: the panel shows Crop & Rotate, so the preview must become the
+    // uncropped frame; the base and the zoom tile both have to follow it.
+    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "uncropped base and tile", |s| {
+        idle(s) && crop_view(s) == Some(id) && s.base_crop_view == Some(id)
+    });
+
+    let eng = rt.state.engine.clone().unwrap();
+    let mut uncropped = rt.state.rec.clone().unwrap();
+    uncropped.find_mut(id).unwrap().params =
+        prism_tools::geometry_uncropped(&rt.state.find_instance(id).unwrap().params).unwrap();
+    let want_frame = eng
+        .render_size(&uncropped, RenderRequest::full(1.0))
+        .unwrap();
+    assert_eq!(
+        rt.state.frame_px,
+        (want_frame.w, want_frame.h),
+        "the uncropped frame replaced the cropped one"
+    );
+    assert_ne!(
+        rt.state.frame_px, cropped_frame,
+        "the crop did change the frame"
+    );
+    let base_aspect = rt
+        .state
+        .preview
+        .with_rgba(|w, h, _| w as f32 / h as f32)
+        .unwrap();
+    let frame_aspect = want_frame.w as f32 / want_frame.h as f32;
+    assert!(
+        (base_aspect - frame_aspect).abs() < 1e-2,
+        "the fit base was refreshed for the uncropped frame: {base_aspect} vs {frame_aspect}"
+    );
+    let aspect = rt.state.preview_aspect();
+    let want_uv = rt.state.zoom.visible_uv(aspect);
+    let tile = rt.state.zoom_tile.as_ref().expect("uncropped tile");
+    assert_eq!(tile.frame_px, rt.state.frame_px);
+    assert!(
+        uv_covers(tile.uv, want_uv),
+        "the tile covers the uncropped visible region: {:?} vs {want_uv:?}",
+        tile.uv
+    );
+}
+
+#[test]
+fn panning_before_the_rotated_fit_lands_still_refreshes_the_base() {
+    let mut rt = big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    let rotate90 = [Seg::Key("crop".into()), Seg::Key("rotate90".into())];
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let stage = s.zoom.stage_size();
+        s.zoom
+            .zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed geometry", |s| {
+        idle(s) && s.zoom_tile.is_some()
+    });
+    let before = rt.state.frame_px;
+
+    // The rotation's ROI comes back with the new frame and is rejected: the tile is dropped
+    // and a fit is in flight. Pan before it lands, superseding it with another ROI.
+    rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum(1), Quality::Final));
+    settle(&mut rt, "rotated ROI rejected", |s| {
+        s.zoom_tile.is_none() && s.rendered.is_pending()
+    });
+    assert_eq!(
+        rt.state.frame_px, before,
+        "a rejected ROI must not move the frame ahead of the base"
+    );
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        s.zoom.pan_by(20.0, 10.0, aspect);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "base refreshed for the rotated frame", |s| {
+        idle(s)
+            && s.zoom_tile
+                .as_ref()
+                .is_some_and(|t| t.quality == Quality::Final && t.frame_px == s.frame_px)
+    });
+    assert_eq!(rt.state.frame_px, (before.1, before.0));
+    assert_eq!(rt.state.base_frame_px, rt.state.frame_px);
+    let (w, h) = rt.state.preview.with_rgba(|w, h, _| (w, h)).unwrap();
+    let want = before.1 as f32 / before.0 as f32;
+    assert!(
+        (w as f32 / h as f32 - want).abs() < 0.05,
+        "the fit base has the rotated shape: {w}x{h}, want aspect {want}"
+    );
+}
+
+#[test]
+fn an_roi_is_never_requested_from_a_stale_fit_base() {
+    let mut s = State::new();
+    s.zoom.zoom = 2.0;
+    s.frame_px = (400, 600);
+    s.base_frame_px = (600, 400);
+    assert!(
+        !s.base_is_current(None),
+        "a base with the old frame cannot anchor an ROI"
+    );
+    s.base_frame_px = (400, 600);
+    assert!(s.base_is_current(None));
+    s.base_crop_view = Some(InstanceId(1));
+    assert!(!s.base_is_current(None), "a different crop view is stale");
+    assert!(s.base_is_current(Some(InstanceId(1))));
+}
+
+#[test]
+fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
+    let mut rt = big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    // Close the panel and zoom in on the cropped output.
+    tap(&mut rt, "panel-close");
+    settle(&mut rt, "cropped preview", idle);
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let stage = s.zoom.stage_size();
+        s.zoom
+            .zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed", |s| {
+        idle(s)
+            && s.zoom_tile
+                .as_ref()
+                .is_some_and(|t| t.quality == Quality::Final)
+    });
+
+    // Re-open Geometry, pan, and supersede its fit with a zoomed ROI in the same turn: the
+    // ROI lands on the old base, so only the forced fit can restore `base_crop_view`.
+    rt.update(|s, _| {
+        tap_tool(s, &ToolId::new("builtin.geometry"));
+        let aspect = s.preview_aspect();
+        s.zoom.pan_by(25.0, 10.0, aspect);
+        s.render_fit(Quality::Final);
+        s.render(Quality::Final);
+    });
+    settle(
+        &mut rt,
+        "crop-view base lands despite the superseded fit",
+        |s| idle(s) && crop_view(s) == Some(id) && s.base_crop_view == Some(id),
+    );
+    rt.frame(0.0);
+    assert!(
+        rt.find(&format!("on-canvas-{}", id.0)).is_some(),
+        "the crop overlay must appear after the pan won the race"
+    );
+}
+
+#[test]
+fn disabling_geometry_hides_its_crop_view_and_overlay() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    rt.frame(0.0);
+    assert_eq!(crop_view(&rt.state), Some(id));
+    assert!(rt.find(&format!("on-canvas-{}", id.0)).is_some());
+
+    rt.update(|s, _| toggle_entry(s, id));
+    settle(&mut rt, "geometry disabled", idle);
+    assert_eq!(crop_view(&rt.state), None, "a disabled crop has no overlay");
+    rt.frame(0.0);
+    assert!(
+        rt.find(&format!("on-canvas-{}", id.0)).is_none(),
+        "the on-canvas box is hidden with the disabled tool"
+    );
+}
+
+#[test]
+fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
+    let mut rt = opened();
+    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
+    rt.frame(0.0);
+    let id = rt.state.pending.as_ref().expect("pending geometry").id;
+    tap(&mut rt, &format!("tab-{}-geometry", id.0));
+    assert_eq!(rt.state.tabs.get(&id), Some(&1), "Geometry tab is open");
+
+    tap(&mut rt, "panel-close");
+    rt.frame(0.0);
+    assert!(rt.state.pending.is_none());
+    assert!(
+        !rt.state.tabs.contains_key(&id),
+        "closing the unedited pending tool drops its tab choice"
+    );
+
+    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
+    rt.frame(0.0);
+    let reopened = rt
+        .state
+        .pending
+        .as_ref()
+        .expect("pending geometry again")
+        .id;
+    assert_eq!(
+        reopened, id,
+        "the next id is reused until the tool is edited"
+    );
+    let straighten = [Seg::Key("crop".into()), Seg::Key("straighten".into())];
+    let rotate = [Seg::Key("geometry".into()), Seg::Key("rotate".into())];
+    assert_eq!(rt.state.tabs.get(&reopened).copied().unwrap_or(0), 0);
+    assert!(rt.find(&param_key(reopened, &straighten)).is_some());
+    assert!(
+        rt.find(&param_key(reopened, &rotate)).is_none(),
+        "Crop & Rotate is the open tab again"
+    );
+}
+
+#[test]
+fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    let path = |k: &str| [Seg::Key("geometry".into()), Seg::Key(k.into())];
+    let extremes = [
+        ("distortion", -100.0),
+        ("vertical", -100.0),
+        ("horizontal", -100.0),
+        ("rotate", -45.0),
+        ("aspect", -100.0),
+        ("offset_x", 100.0),
+        ("offset_y", -100.0),
+    ];
+    rt.update(|s, _| {
+        for (key, value) in extremes {
+            set_param(s, id, &path(key), value, Quality::Final);
+        }
+    });
+    settle(&mut rt, "uncoverable transform", idle);
+    let constrain = [Seg::Key("crop".into()), Seg::Key("constrain".into())];
+    assert!(
+        !current_bool(&rt.state, id, &constrain),
+        "another param already turned Constrain off"
+    );
+    let key = param_key(id, &constrain);
+    rt.frame(0.0);
+    assert!(rt.find(&key).is_some(), "Constrain switch");
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Can't fill the crop at these settings"),
+        "the disabled toggle explains why: {texts:?}"
+    );
+
+    let switch = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key.as_str()))
+            .expect("Constrain switch element")
+    };
+    assert!(
+        !switch(&rt).focusable,
+        "the disabled switch is not focusable, so it cannot be toggled"
+    );
+    assert!(
+        !current_bool(&rt.state, id, &constrain),
+        "the disabled toggle stays off"
+    );
+
+    // Once the transform is coverable again, the same switch is enabled.
+    rt.update(|s, _| {
+        for (key, _) in extremes {
+            set_param(s, id, &path(key), 0.0, Quality::Final);
+        }
+    });
+    settle(&mut rt, "coverable again", idle);
+    rt.frame(0.0);
+    assert!(
+        switch(&rt).focusable,
+        "Constrain is focusable again when 400% covers"
+    );
+}
+
+#[test]
+fn slider_drag_back_to_its_start_does_not_step_on_release() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle(&mut rt, "exposure added", idle);
+    let id = rt.state.selected.expect("exposure selected");
+    let path = [Seg::Key("exposure".into())];
+    rt.update(|s, _| set_param(s, id, &path, 1.5, Quality::Final));
+    settle(&mut rt, "exposure set", idle);
+    rt.frame(0.0);
+    let (cx, cy) = rt.find(&param_key(id, &path)).expect("exposure slider");
+    let start_x = cx - 80.0; // off the thumb, so the press is a drag, not a tap on it
+
+    rt.frame(1.0);
+    rt.pointer_down(start_x, cy);
+    rt.pointer_move(start_x + 40.0, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(start_x, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(start_x, cy);
+    settle(&mut rt, "drag released back at its start", idle);
+    assert_eq!(
+        current_scalar(&rt.state, id, &path),
+        Some(1.5),
+        "a drag that returned to its starting value must not step like a tap"
+    );
+}
+
+#[test]
+fn range_drag_back_to_its_start_does_not_step_on_release() {
+    let id = InstanceId(1);
+    let path = [Seg::Key("range".into())];
+    let mut rec = record_with(id, "test.every_kind");
+    rec.find_mut(id).unwrap().params = every_kind_tool().default_params().with(
+        "range",
+        ParamValue::Range(RangeVal {
+            lo: 0.2,
+            hi: 0.8,
+            feather: 0.1,
+        }),
+    );
+    let spec = AppSpec {
+        init: State::new,
+        view: every_kind_view,
+        setup: None,
+        poll: None,
+        ..app()
+    };
+    let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
+    let eng = engine_with(vec![every_kind_tool()]);
+    rt.update(|s, _| {
+        s.engine = Some(eng);
+        s.rec = Some(rec);
+    });
+    rt.frame(0.0);
+    let key = format!("{}-bar", param_key(id, &path));
+    let (cx, cy) = rt.find(&key).expect("range bar");
+    // Right of the 0.8 handle (near the right end of the 330 pt bar) and off it, so a
+    // release there without the drag would step it like a tap.
+    let hi_x = cx + 91.0 + 20.0;
+
+    rt.frame(1.0);
+    rt.pointer_down(hi_x, cy);
+    rt.pointer_move(hi_x + 40.0, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(hi_x, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(hi_x, cy);
+    rt.frame(1.0 / 60.0);
+    let Some(ParamValue::Range(r)) = current_value(&rt.state, id, &path).cloned() else {
+        panic!("range value missing");
+    };
+    assert!(
+        (r.hi - 0.8).abs() < 1e-4,
+        "a range drag that returned to its start must not step on release: {r:?}"
+    );
+}
+
+#[test]
+fn pan_stays_clamped_when_the_panel_toggles() {
+    let mut rt = big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle(&mut rt, "panel open", idle);
+    let open_stage = rt.state.zoom.stage_size();
+
+    // Zoom far enough that the image is taller than the stage, then pin the pan to its
+    // bottom limit while the panel is open.
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let stage = s.zoom.stage_size();
+        s.zoom
+            .zoom_at(6.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.zoom.pan_by(0.0, 1e6, aspect);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed to the bottom", |s| {
+        idle(s)
+            && s.zoom_tile
+                .as_ref()
+                .is_some_and(|t| t.quality == Quality::Final)
+    });
+    let open_max = max_pan(&rt.state);
+    assert!(
+        open_max[1] > 1.0 && (rt.state.zoom.pan[1] - open_max[1]).abs() < 1e-3,
+        "pan reached the open-panel bottom limit: {:?} / {open_max:?}",
+        rt.state.zoom.pan
+    );
+
+    tap(&mut rt, "panel-close");
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    let closed_stage = rt.state.zoom.stage_size();
+    assert!(
+        closed_stage[1] > open_stage[1] + 1.0,
+        "closing the panel grew the stage: {open_stage:?} -> {closed_stage:?}"
+    );
+    let closed_max = max_pan(&rt.state);
+    assert!(
+        closed_max[1] < open_max[1] - 1.0,
+        "the closed stage has a lower allowed pan: {open_max:?} -> {closed_max:?}"
+    );
+    assert!(
+        (rt.state.zoom.pan[1] - closed_max[1]).abs() < 1e-3,
+        "pan re-clamped after the panel closed: {:?} / {closed_max:?}",
+        rt.state.zoom.pan
+    );
+}
+
+#[test]
+fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
+    let mut rt = big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    let rect_path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
+    let eng = rt.state.engine.clone().unwrap();
+    let frame = eng
+        .tool_ctx(rt.state.rec.as_ref().unwrap(), id)
+        .unwrap()
+        .frame;
+    // Place the crop rect inside the middle of the frame so its top-left corner stays inside
+    // the zoomed viewport after zooming & panning.
+    let start_rect = Rect::new(
+        Pt::new(frame.width() * 0.35, frame.height() * 0.35),
+        Pt::new(frame.width() * 0.75, frame.height() * 0.75),
+    );
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &rect_path,
+            ParamValue::Rect(start_rect),
+            Quality::Final,
+        )
+    });
+    settle(&mut rt, "initial crop", idle);
+    rt.frame(0.0);
+
+    // Zoom in 2.5× about the centre and pan slightly.
+    let aspect = rt.state.preview_aspect();
+    let frame_px = rt.state.frame_px;
+    let stage = rt.state.zoom.stage_size();
+    rt.update(|s, _| {
+        s.zoom
+            .zoom_at(2.5, [stage[0] * 0.5, stage[1] * 0.5], aspect, frame_px);
+        s.zoom.pan_by(20.0, -10.0, aspect);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed geometry", idle);
+    rt.frame(0.0);
+
+    let (pcx, pcy) = rt.find("preview").expect("preview centre");
+    let [ow, oh] = rt.state.zoom.stage_size();
+    let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
+    let img = rt.state.zoom.image_rect(ow, oh, aspect);
+    let handle_local = widgets::image_to_local(start_rect.min, frame, img);
+    let (hx, hy) = (ox + handle_local[0], oy + handle_local[1]);
+
+    // Drag the top-left crop corner handle by (+40, +20) screen points; image-space delta
+    // must match 40/img_w * frame_w and 20/img_h * frame_h.
+    rt.frame(1.0);
+    rt.pointer_down(hx, hy);
+    rt.pointer_move(hx + 40.0, hy + 20.0);
+    rt.pointer_up(hx + 40.0, hy + 20.0);
+    settle(&mut rt, "zoomed handle drag", idle);
+    let Some(ParamValue::Rect(moved_rect)) = current_value(&rt.state, id, &rect_path).cloned()
+    else {
+        panic!("missing crop rect");
+    };
+    let expected_x = start_rect.min.x + 40.0 / img[2] * frame.width();
+    let expected_y = start_rect.min.y + 20.0 / img[3] * frame.height();
+    assert!(
+        (moved_rect.min.x - expected_x).abs() < 1e-3
+            && (moved_rect.min.y - expected_y).abs() < 1e-3,
+        "handle mapped accurately while zoomed+panned: got {:?}, expected ({expected_x}, {expected_y})",
+        moved_rect.min
+    );
+}
+
+#[test]
+fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
+    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+    use std::time::Instant;
+
+    let eng = make_engine().expect("GPU");
+    // 2400×1600 Bayer RAW (3.84 MP): large enough that fit proxy scale is 1600/2400 = 0.667,
+    // while zoomed 100% view needs scale = 1.0 over a small visible ROI.
+    let (w, h) = (2400u32, 1600u32);
+    let data: Vec<f32> = (0..(w * h) as usize)
+        .map(|i| 0.15 + 0.5 * ((i % 257) as f32 / 256.0))
+        .collect();
+    let rec = eng
+        .add_source(SourceImage::new(
+            SourceId("zoom-bench".into()),
+            42,
+            prism_core::Size::new(w, h),
+            prism_core::Primaries::REC709,
+            SourcePixels::Mosaic(Mosaic {
+                cfa: Cfa::bayer("RGGB"),
+                data,
+                wb: [1.9, 1.0, 1.4],
+                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+            }),
+        ))
+        .unwrap();
+
+    // Build initial fit preview (builds the 1600 px fit proxy once).
+    let t0 = Instant::now();
+    let fit = render_preview(&eng, &rec, 1, Quality::Final, None, None, 1).unwrap();
+    let fit_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!((fit.w, fit.h), (1600, 1067));
+    let after_fit = eng.debug_stats();
+    assert_eq!(after_fit.proxy_builds, 1);
+
+    // Strategy A (chosen): zoom steps at 2.0×, 2.5×, 3.0× using render_preview's ROI path
+    // (reuses fit proxy when scale <= fit_proxy_scale, bypasses full-frame proxy via
+    // develop_at(1.0) above that), then return to fit.
+    let mut direct_times_ms = Vec::new();
+    for (i, z) in [2.0f32, 2.5, 3.0].iter().enumerate() {
+        let half = 0.5 / z;
+        let zr = ZoomRequest {
+            uv: [0.5 - half, 0.5 - half, 0.5 + half, 0.5 + half],
+            displayed_width_px: 1110.0 * z,
+        };
+        let t = Instant::now();
+        let _ =
+            render_preview(&eng, &rec, 2 + i as u64, Quality::Final, Some(zr), None, 1).unwrap();
+        direct_times_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let after_direct = eng.debug_stats();
+    assert_eq!(
+        after_direct.proxy_builds, after_fit.proxy_builds,
+        "direct ROI strategy never rebuilds the full-frame fit proxy"
+    );
+    let t_unzoom = Instant::now();
+    let _ = render_preview(&eng, &rec, 10, Quality::Final, None, None, 1).unwrap();
+    let unzoom_direct_ms = t_unzoom.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(
+        eng.debug_stats().proxy_builds,
+        after_fit.proxy_builds,
+        "returning to fit reuses the intact fit proxy"
+    );
+
+    // Strategy B (alternative): rebuilding the full-frame proxy at each zoom scale < 1.0
+    // (0.75, 0.85, 0.95), then returning to fit.
+    let roi = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.7, 0.5));
+    let mut rebuild_times_ms = Vec::new();
+    for scale in [0.75f32, 0.85, 0.95] {
+        let t = Instant::now();
+        let _ = eng
+            .render_pixels_native(
+                &rec,
+                RenderRequest {
+                    roi: Some(roi),
+                    scale,
+                    proxy_scale: Some(scale),
+                },
+            )
+            .unwrap();
+        rebuild_times_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let after_rebuild = eng.debug_stats();
+    assert!(
+        after_rebuild.proxy_builds >= after_fit.proxy_builds + 3,
+        "rebuilding proxy per zoom step triggers 3 full-frame proxy builds"
+    );
+    let t_unzoom2 = Instant::now();
+    let _ = render_preview(&eng, &rec, 20, Quality::Final, None, None, 1).unwrap();
+    let unzoom_rebuild_ms = t_unzoom2.elapsed().as_secs_f64() * 1000.0;
+
+    eprintln!(
+        "ZOOM_BENCH 2400x1600 RAW: fit={fit_ms:.1}ms | direct_roi={direct_times_ms:?}ms (unzoom={unzoom_direct_ms:.1}ms, proxy_builds={}) | proxy_rebuild={rebuild_times_ms:?}ms (unzoom={unzoom_rebuild_ms:.1}ms, proxy_builds={})",
+        after_direct.proxy_builds,
+        eng.debug_stats().proxy_builds
+    );
+}
+
+#[test]
+fn crop_handle_drag_updates_rect_and_output_size() {
+    let mut rt = opened(); // 320×200 photo
+    let full_w = preview_width(&rt.state);
+    let eng = rt.state.engine.clone().unwrap();
+
+    // Open Geometry through the normal toolbar tap flow (starts pending at default 0..100 rect).
+    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let id = rt.state.pending.as_ref().expect("pending geometry").id;
+    let rect_path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
+    let aspect_path = [Seg::Key("crop".into()), Seg::Key("aspect".into())];
+    let rot90_path = [Seg::Key("crop".into()), Seg::Key("rotate90".into())];
+
+    let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
+    let (pcx, pcy) = rt.find("preview").expect("preview centre");
+    let [ow, oh] = rt.state.zoom.stage_size();
+    let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
+    let img = rt.state.zoom.image_rect(ow, oh, rt.state.preview_aspect());
+
+    // 1. Grab the bottom-right corner handle (comp = 2) and drag inward by (-60, -40) pt.
+    // Nudge 2 pt inward so the press lands strictly inside the preview bounds (well within HIT_R).
+    let br = widgets::image_to_local(frame.max, frame, img);
+    let (hx, hy) = (ox + br[0] - 2.0, oy + br[1] - 2.0);
+    rt.frame(1.0);
+    rt.pointer_down(hx, hy);
+    rt.pointer_move(hx - 60.0, hy - 40.0);
+    rt.pointer_up(hx - 60.0, hy - 40.0);
+    settle(&mut rt, "br handle drag", idle);
+
+    assert!(rt.state.pending.is_none(), "drag promoted pending geometry");
+    assert_eq!(rt.state.selected, Some(id));
+    let Some(ParamValue::Rect(r1)) = current_value(&rt.state, id, &rect_path).cloned() else {
+        panic!("missing crop.rect after br drag");
+    };
+    assert!(
+        r1.min.x.abs() < 1e-4 && r1.min.y.abs() < 1e-4,
+        "dragging bottom-right corner keeps top-left anchor fixed: {r1:?}"
+    );
+    assert!(
+        r1.max.x < frame.max.x - 0.05 && r1.max.x > 0.2,
+        "bottom-right x moved inward without collapsing: {r1:?}"
+    );
+    assert!(
+        r1.max.y < frame.max.y - 0.03 && r1.max.y > 0.1,
+        "bottom-right y moved inward without collapsing: {r1:?}"
+    );
+    let out1 = eng
+        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(1.0))
+        .unwrap();
+    assert!(
+        out1.w < 320 && out1.h < 200 && out1.w > 60 && out1.h > 40,
+        "rendered output size shrank to match crop: {out1:?}"
+    );
+    assert_eq!(
+        preview_width(&rt.state),
+        full_w,
+        "Crop & Rotate keeps showing the uncropped photo under the box"
+    );
+
+    // 2. Switch aspect to 1:1 (Enum(2)), reset rect to full, drag top-left inward -> stays square.
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &rect_path,
+            ParamValue::Rect(Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))),
+            Quality::Final,
+        );
+        set_param_value(s, id, &aspect_path, ParamValue::Enum(2), Quality::Final);
+    });
+    settle(&mut rt, "1:1 aspect", idle);
+    rt.frame(0.0);
+
+    // Effective 1:1 rect centered inside 1.0 × 0.625 is [0.1875..0.8125, 0..0.625].
+    let eff_tl = Pt::new((1.0 - frame.height()) * 0.5, 0.0);
+    let img2 = rt.state.zoom.image_rect(ow, oh, rt.state.preview_aspect());
+    let tl = widgets::image_to_local(eff_tl, frame, img2);
+    let (tx, ty) = (ox + tl[0], oy + tl[1]);
+    rt.frame(1.0);
+    rt.pointer_down(tx, ty);
+    rt.pointer_move(tx + 30.0, ty + 10.0);
+    rt.pointer_up(tx + 30.0, ty + 10.0);
+    settle(&mut rt, "1:1 tl drag", idle);
+
+    let Some(ParamValue::Rect(r2)) = current_value(&rt.state, id, &rect_path).cloned() else {
+        panic!("missing crop.rect after 1:1 drag");
+    };
+    assert!(
+        (r2.width() - r2.height()).abs() < 1e-3,
+        "1:1 aspect lock kept dragged crop square: {r2:?}"
+    );
+    let out2 = eng
+        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(1.0))
+        .unwrap();
+    assert!(
+        (out2.w as i32 - out2.h as i32).abs() <= 1 && out2.w < 200,
+        "rendered output is square and smaller than 200px: {out2:?}"
+    );
+
+    // 3. Rotate 90° CW (portrait pre_crop_frame 0.625 × 1.0) with Free aspect, drag bottom-right.
+    rt.update(|s, _| {
+        set_param_value(s, id, &aspect_path, ParamValue::Enum(1), Quality::Final);
+        set_param_value(
+            s,
+            id,
+            &rect_path,
+            ParamValue::Rect(Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))),
+            Quality::Final,
+        );
+        set_param_value(s, id, &rot90_path, ParamValue::Enum(1), Quality::Final);
+    });
+    settle(&mut rt, "rotate 90", idle);
+    rt.frame(0.0);
+
+    let pre_rot = Rect::new(Pt::new(0.0, 0.0), Pt::new(200.0 / 320.0, 1.0));
+    let img3 = rt.state.zoom.image_rect(ow, oh, rt.state.preview_aspect());
+    let br3 = widgets::image_to_local(pre_rot.max, pre_rot, img3);
+    let (bx, by) = (ox + br3[0] - 2.0, oy + br3[1] - 2.0);
+    rt.frame(1.0);
+    rt.pointer_down(bx, by);
+    rt.pointer_move(bx - 30.0, by - 40.0);
+    rt.pointer_up(bx - 30.0, by - 40.0);
+    settle(&mut rt, "rotated br drag", idle);
+
+    let Some(ParamValue::Rect(r3)) = current_value(&rt.state, id, &rect_path).cloned() else {
+        panic!("missing crop.rect after rotated drag");
+    };
+    assert!(
+        r3.max.x < pre_rot.max.x - 0.03 && r3.max.y < pre_rot.max.y - 0.05,
+        "handle mapped in post-rotate pre_crop_frame: {r3:?}"
+    );
+    let out3 = eng
+        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(1.0))
+        .unwrap();
+    assert!(
+        out3.w < 200 && out3.h < 320,
+        "rotated cropped output shrank below 200×320: {out3:?}"
+    );
+}
+
+#[test]
+fn dragging_straighten_updates_the_geometry_rotate_slider() {
+    let mut rt = opened();
+    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let id = rt.state.pending.as_ref().expect("pending geometry").id;
+    let straighten = [Seg::Key("crop".into()), Seg::Key("straighten".into())];
+    let rotate = [Seg::Key("geometry".into()), Seg::Key("rotate".into())];
+    let scale = [Seg::Key("geometry".into()), Seg::Key("scale".into())];
+
+    // Crop & Rotate is the first tab: its Straighten slider shows, Geometry's sliders don't.
+    assert!(rt.find(&param_key(id, &rotate)).is_none());
+    let (cx, cy) = rt
+        .find(&param_key(id, &straighten))
+        .expect("Straighten slider");
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    rt.pointer_move(cx + 40.0, cy);
+    rt.frame(1.0 / 60.0);
+    let mid = current_scalar(&rt.state, id, &straighten).expect("dragged");
+    assert!(mid > 0.0, "dragging right tilts clockwise: {mid}");
+    assert_eq!(
+        current_scalar(&rt.state, id, &rotate),
+        Some(mid),
+        "every drag step writes Geometry › Rotate too"
+    );
+    rt.pointer_up(cx + 40.0, cy);
+    settle(&mut rt, "straighten released", idle);
+    let angle = current_scalar(&rt.state, id, &straighten).unwrap();
+    assert_eq!(current_scalar(&rt.state, id, &rotate), Some(angle));
+    let zoom = current_scalar(&rt.state, id, &scale).unwrap();
+    assert!(
+        zoom > 100.0,
+        "Constrain crop zoomed to cover the tilt: {zoom}"
+    );
+
+    // The Geometry tab's sliders show the real state.
+    tap(&mut rt, &format!("tab-{}-geometry", id.0));
+    rt.frame(0.0);
+    assert!(rt.find(&param_key(id, &straighten)).is_none());
+    assert!(rt.find(&param_key(id, &rotate)).is_some(), "Rotate slider");
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    for want in [
+        unit_text(angle, Unit::Degrees),
+        unit_text(zoom, Unit::Percent),
+    ] {
+        assert!(
+            texts.contains(&want),
+            "Geometry tab shows {want}: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_crop_box_maps_onto_the_uncropped_preview() {
+    let mut rt = opened(); // 320×200 photo
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.7, 0.5));
+    rt.update(|s, _| {
+        let path = |k: &str| [Seg::Key("crop".into()), Seg::Key(k.into())];
+        set_param(s, id, &path("straighten"), 10.0, Quality::Final);
+        set_param_value(s, id, &path("aspect"), ParamValue::Enum(1), Quality::Final);
+        set_param_value(s, id, &path("rect"), ParamValue::Rect(crop), Quality::Final);
+    });
+    settle(&mut rt, "cropped", idle);
+    rt.frame(0.0);
+    settle(&mut rt, "crop view render", idle);
+    let eng = rt.state.engine.clone().unwrap();
+    let cropped = eng
+        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(1.0))
+        .unwrap();
+    assert_eq!(
+        (cropped.w, cropped.h),
+        (160, 128),
+        "the edit itself is cropped"
+    );
+
+    // Crop & Rotate open: the preview is the straightened photo without the crop.
+    assert_eq!(crop_view(&rt.state), Some(id));
+    assert_eq!(rt.state.frame_px, (320, 200));
+    let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
+    let (pcx, pcy) = rt.find("preview").expect("preview");
+    let [ow, oh] = rt.state.zoom.stage_size();
+    let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
+    let img = rt.state.zoom.image_rect(ow, oh, rt.state.preview_aspect());
+
+    // The top-left handle sits where the crop's corner is on that preview: grabbing it there
+    // and dragging moves exactly that corner. Mid-drag a preview of another shape lands; the
+    // drag keeps mapping through the image rect it started with.
+    let tl = widgets::image_to_local(crop.min, frame, img);
+    let (hx, hy) = (ox + tl[0], oy + tl[1]);
+    rt.frame(1.0);
+    rt.pointer_down(hx, hy);
+    rt.pointer_move(hx + 10.0, hy + 6.0);
+    rt.update(|s, _| s.frame_px = (200, 320));
+    rt.pointer_move(hx + 20.0, hy + 12.0);
+    rt.pointer_up(hx + 20.0, hy + 12.0);
+    settle(&mut rt, "corner drag", idle);
+    let Some(ParamValue::Rect(r)) = current_value(
+        &rt.state,
+        id,
+        &[Seg::Key("crop".into()), Seg::Key("rect".into())],
+    )
+    .cloned() else {
+        panic!("crop rect");
+    };
+    let want = Pt::new(
+        crop.min.x + 20.0 / img[2] * frame.width(),
+        crop.min.y + 12.0 / img[3] * frame.height(),
+    );
+    assert!(
+        (r.min.x - want.x).abs() < 1e-3 && (r.min.y - want.y).abs() < 1e-3,
+        "the grabbed corner followed the pointer: {r:?} vs {want:?}"
+    );
+    assert_eq!(r.max, crop.max, "the opposite corner stayed");
+
+    // The Geometry tab shows the cropped result again.
+    tap(&mut rt, &format!("tab-{}-geometry", id.0));
+    rt.frame(0.0);
+    settle(&mut rt, "geometry tab render", idle);
+    assert_eq!(crop_view(&rt.state), None);
+    assert!(rt.state.frame_px.0 < 320, "{:?}", rt.state.frame_px);
 }

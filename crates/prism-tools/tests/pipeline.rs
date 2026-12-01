@@ -61,7 +61,7 @@ fn default_params_are_identity() {
         .map(|d| d.id.0.clone())
         .filter(|id| !not_identity.contains(&id.as_str()))
         .collect();
-    assert!(tools.len() >= 16, "{tools:?}");
+    assert!(tools.len() >= 14, "{tools:?}");
     for t in tools {
         let mut rec = pattern_record(&eng, "id-base");
         push(&eng, &mut rec, &t, |_| {});
@@ -115,23 +115,37 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
 fn consecutive_geometry_resamples_once() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geo");
-    push(&eng, &mut rec, "builtin.rotate", |p| p.set("angle", 5.0f32));
-    push(&eng, &mut rec, "builtin.crop", |p| {
-        p.set("rect", Rect::new(Pt::new(0.1, 0.1), Pt::new(0.6, 0.4)))
+    push(&eng, &mut rec, "builtin.geometry", |p| {
+        set_field(p, "geometry", "rotate", 5.0f32);
+    });
+    push(&eng, &mut rec, "builtin.geometry", |p| {
+        set_field(p, "crop", "aspect", 1usize);
+        set_field(
+            p,
+            "crop",
+            "rect",
+            Rect::new(Pt::new(0.1, 0.1), Pt::new(0.6, 0.4)),
+        );
     });
     let (out, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!(s.resamples, 1);
     assert_eq!((out.size.w, out.size.h), (32, 19));
 
     let mut split = pattern_record(&eng, "geo");
-    push(&eng, &mut split, "builtin.rotate", |p| {
-        p.set("angle", 5.0f32)
+    push(&eng, &mut split, "builtin.geometry", |p| {
+        set_field(p, "geometry", "rotate", 5.0f32);
     });
     push(&eng, &mut split, "builtin.exposure", |p| {
         p.set("exposure", 0.5f32)
     });
-    push(&eng, &mut split, "builtin.crop", |p| {
-        p.set("rect", Rect::new(Pt::new(0.1, 0.1), Pt::new(0.6, 0.4)))
+    push(&eng, &mut split, "builtin.geometry", |p| {
+        set_field(p, "crop", "aspect", 1usize);
+        set_field(
+            p,
+            "crop",
+            "rect",
+            Rect::new(Pt::new(0.1, 0.1), Pt::new(0.6, 0.4)),
+        );
     });
     let (_, s2) = eng.render_pixels(&split, RenderRequest::full(1.0)).unwrap();
     assert_eq!(s2.resamples, 2);
@@ -142,8 +156,8 @@ fn crop_and_flip_move_pixels_correctly() {
     let eng = engine();
     let base = render(&eng, &pattern_record(&eng, "cf"));
     let mut rec = pattern_record(&eng, "cf");
-    push(&eng, &mut rec, "builtin.flip", |p| {
-        p.set("horizontal", true)
+    push(&eng, &mut rec, "builtin.geometry", |p| {
+        set_field(p, "crop", "flip_h", true);
     });
     let flipped = render(&eng, &rec);
     for y in [0, 10, 47] {
@@ -153,11 +167,14 @@ fn crop_and_flip_move_pixels_correctly() {
     }
     let mut rec = pattern_record(&eng, "cf");
     // Crop to source pixels 16..48 × 8..40 (Pt = px / 64).
-    push(&eng, &mut rec, "builtin.crop", |p| {
-        p.set(
+    push(&eng, &mut rec, "builtin.geometry", |p| {
+        set_field(p, "crop", "aspect", 1usize);
+        set_field(
+            p,
+            "crop",
             "rect",
             Rect::new(Pt::new(0.25, 0.125), Pt::new(0.75, 0.625)),
-        )
+        );
     });
     let cropped = render(&eng, &rec);
     assert_eq!((cropped.size.w, cropped.size.h), (32, 32));

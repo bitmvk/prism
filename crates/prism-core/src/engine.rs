@@ -51,6 +51,8 @@ pub enum EngineError {
     UnknownTool(String),
     #[error("unknown instance {0:?}")]
     UnknownInstance(InstanceId),
+    #[error(transparent)]
+    Param(#[from] crate::params::ParamError),
     #[error("{0}")]
     Other(String),
 }
@@ -580,7 +582,8 @@ impl Engine {
         }
     }
 
-    /// Where a new `tool` should be inserted in the top-level stack, from its `Placement`.
+    /// Where a new `tool` should be inserted in the top-level stack, from its `Placement`
+    /// and `Advisory` ordering hints (both on `tool` and on tools already in the stack).
     pub fn insert_index(&self, rec: &EditRecord, tool: &crate::tool::ToolId) -> usize {
         let Some(def) = self.registry.tool(tool) else {
             return rec.stack.len();
@@ -589,11 +592,37 @@ impl Engine {
             StackEntry::Tool(i) => self.registry.tool(&i.tool).map(|d| d.placement),
             StackEntry::Masked(_) => Some(crate::tool::Placement::Middle),
         };
-        rec.stack
+        let idx = rec
+            .stack
             .iter()
             .rposition(|e| rank(e).is_some_and(|p| p <= def.placement))
             .map(|i| i + 1)
-            .unwrap_or(0)
+            .unwrap_or(0);
+        let (mut lo, mut hi) = (0usize, rec.stack.len());
+        for (i, e) in rec.stack.iter().enumerate() {
+            let StackEntry::Tool(inst) = e else {
+                continue;
+            };
+            let must_before = def
+                .advisories
+                .contains(&Advisory::Before(inst.tool.clone()))
+                || self
+                    .registry
+                    .tool(&inst.tool)
+                    .is_some_and(|d| d.advisories.contains(&Advisory::After(def.id.clone())));
+            let must_after = def.advisories.contains(&Advisory::After(inst.tool.clone()))
+                || self
+                    .registry
+                    .tool(&inst.tool)
+                    .is_some_and(|d| d.advisories.contains(&Advisory::Before(def.id.clone())));
+            if must_before {
+                hi = hi.min(i);
+            }
+            if must_after {
+                lo = lo.max(i + 1);
+            }
+        }
+        if lo <= hi { idx.clamp(lo, hi) } else { idx }
     }
 
     // ── validation ──────────────────────────────────────────────────
@@ -1891,6 +1920,34 @@ impl Engine {
             .copied()
             .ok_or(EngineError::UnknownInstance(inst))?;
         Ok(self.ctx_for_src(&src, 1.0, frame))
+    }
+
+    /// Sets one value of instance `id` (anywhere in the stack, masks included): validates
+    /// `value` against the tool's schema (kind and range), writes it at `path` and runs the
+    /// tool's `on_change` exactly once. See [`ToolDef::apply_param`]; on error `rec` is
+    /// unchanged.
+    pub fn set_param(
+        &self,
+        rec: &mut EditRecord,
+        id: InstanceId,
+        path: &crate::params::ParamPath,
+        value: ParamValue,
+    ) -> Result<()> {
+        let inst = rec.find(id).ok_or(EngineError::UnknownInstance(id))?;
+        let def = self.def(inst)?;
+        let mut params = inst.params.clone();
+        // The context is only computed for tools with an `on_change`: it needs a plan.
+        let mut ctx_err = None;
+        def.apply_param_with(&mut params, path, value, || {
+            self.tool_ctx(rec, id).map_err(|e| ctx_err = Some(e)).ok()
+        })?;
+        if let Some(e) = ctx_err {
+            return Err(e);
+        }
+        if let Some(inst) = rec.find_mut(id) {
+            inst.params = params;
+        }
+        Ok(())
     }
 
     // ── output encode ───────────────────────────────────────────────

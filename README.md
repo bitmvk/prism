@@ -22,7 +22,7 @@ right) reorders, hides and removes tools, and the download icon exports a full-r
 | Crate | What it is |
 |---|---|
 | `crates/prism-core` | Color management, ICC, parameter schema → WGSL codegen, tool registry (naga-validated), edit record with masked ministacks, tiled GPU executor (wgpu), raw decoding (rawler), export |
-| `crates/prism-tools` | Built-in tools as packages under `tools/` (tone, color, curves, HSL, grading, LUT, sharpen, clarity, crop/rotate/flip, masks, demosaic: Malvar-He-Cutler and bilinear) |
+| `crates/prism-tools` | Built-in tools as packages under `tools/` (tone, color, curves, HSL, grading, LUT, sharpen, clarity, geometry (crop & rotate, perspective, distortion), masks, demosaic: Malvar-He-Cutler and bilinear) |
 | `crates/prism-android` | The phone app (Rune UI); `cargo run -p prism-android --bin prism-desktop` runs it on desktop |
 
 ## Design highlights
@@ -31,6 +31,10 @@ right) reorders, hides and removes tools, and the download icon exports a full-r
 - **User-ordered stack**; masks are *ministacks* (`out = mix(in, stack(in), mask)`), nestable.
 - **Tools are data**: WGSL for pixel math (Rust and, later, Luau tools are equally capable),
   a typed parameter schema drives the UI, the sidecar and the shader uniforms.
+- **One validated write path**: every value change goes through `Engine::set_param` (or
+  `ToolDef::apply_param` for a tool not in the stack yet), which checks it against the schema
+  and runs the tool's `on_change` once so linked values follow (Straighten ↔ Geometry › Rotate).
+  Rust tools set `on_change` today; data-only `tool.toml` tools get it with Luau later.
 - **Tiling**: renders are split into tiles from each tool's declared halo; tiled output is
   identical to untiled output.
 

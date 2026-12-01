@@ -29,6 +29,6 @@ pub use engine::{
 };
 pub use geom::{Pt, Rect, Size};
 pub use gpu::GpuContext;
-pub use params::{ParamKind, ParamSpec, ParamValue, Params};
+pub use params::{ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathSeg};
 pub use registry::{DeviceLimits, Extension, RegisterError, Registry};
 pub use tool::{ToolDef, ToolId};

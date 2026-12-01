@@ -2,7 +2,7 @@
 //! plus optional CPU callbacks. Rust packages and (later) Luau scripts build the same struct.
 
 use crate::geom::{Pt, PxRect, Rect, Size};
-use crate::params::{ParamSpec, Params};
+use crate::params::{ParamError, ParamPath, ParamSpec, ParamValue, Params, check_value, kind_at};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
@@ -252,6 +252,9 @@ pub type HandlesFn = Arc<dyn Fn(&Params, &Ctx) -> Vec<Handle> + Send + Sync>;
 pub type DragFn = Arc<dyn Fn(&mut Params, &Ctx, &str, Pt) + Send + Sync>;
 pub type StrokeFn = Arc<dyn Fn(&mut Params, &Ctx, StrokeEvent) + Send + Sync>;
 pub type MigrateFn = Arc<dyn Fn(u32, Params) -> Params + Send + Sync>;
+/// Runs after one value at `changed` was written through [`ToolDef::apply_param`]; may
+/// update other, linked values (see [`Callbacks::on_change`]).
+pub type OnChangeFn = Arc<dyn Fn(&mut Params, &Ctx, &ParamPath) + Send + Sync>;
 
 /// Optional CPU-side behaviour. Same signatures will be exposed to Luau.
 #[derive(Clone, Default)]
@@ -271,6 +274,13 @@ pub struct Callbacks {
     pub stroke: Option<StrokeFn>,
     pub migrate: Option<MigrateFn>,
     pub bake: Option<BakeFn>,
+    /// Keeps linked values consistent when one value changes (a Straighten slider that
+    /// also sets the rotation, a toggle that recomputes a zoom). Runs exactly once per
+    /// [`ToolDef::apply_param`] / [`crate::Engine::set_param`] call, after the new value
+    /// is written: writes it makes do not run it again (no cascades), and its write to
+    /// `changed` itself is discarded. Data-only `tool.toml` tools will get the same hook
+    /// from Luau scripts later.
+    pub on_change: Option<OnChangeFn>,
 }
 
 impl std::fmt::Debug for Callbacks {
@@ -282,6 +292,7 @@ impl std::fmt::Debug for Callbacks {
             .field("bounds", &set(self.bounds.is_some()))
             .field("handles", &set(self.handles.is_some()))
             .field("bake", &set(self.bake.is_some()))
+            .field("on_change", &set(self.on_change.is_some()))
             .finish_non_exhaustive()
     }
 }
@@ -321,5 +332,79 @@ impl ToolDef {
 
     pub fn changes_frame(&self) -> bool {
         matches!(&self.kind, ToolKind::Geometry(g) if g.changes_frame)
+    }
+
+    /// Checks `value` against the schema at `path`: the path exists, the value has its
+    /// kind, and Float / Int values are finite and inside the declared range.
+    pub fn check_param(&self, path: &ParamPath, value: &ParamValue) -> Result<(), ParamError> {
+        let kind =
+            kind_at(&self.params, path).ok_or_else(|| ParamError::UnknownPath(path.to_string()))?;
+        check_value(kind, value, &path.to_string())
+    }
+
+    /// Writes one value: validates it ([`ToolDef::check_param`]), sets it in `params`, then
+    /// runs `on_change` once. This is the single write path for an instance's values;
+    /// [`crate::Engine::set_param`] calls it for instances in a record, and callers holding an
+    /// instance that is not in a record yet (a tool still being added) call it directly
+    /// with that instance's `ctx`.
+    ///
+    /// `on_change` cannot change the value at `path` (it is restored afterwards) and must
+    /// leave every other value valid; if it does not, `params` is left unchanged and the
+    /// call fails.
+    pub fn apply_param(
+        &self,
+        params: &mut Params,
+        ctx: &Ctx,
+        path: &ParamPath,
+        value: ParamValue,
+    ) -> Result<(), ParamError> {
+        self.apply_param_with(params, path, value, || Some(*ctx))
+    }
+
+    /// [`ToolDef::apply_param`] with a lazily computed `ctx`, so tools without `on_change`
+    /// never pay for it. `None` from `ctx` skips `on_change`.
+    pub(crate) fn apply_param_with(
+        &self,
+        params: &mut Params,
+        path: &ParamPath,
+        value: ParamValue,
+        ctx: impl FnOnce() -> Option<Ctx>,
+    ) -> Result<(), ParamError> {
+        self.check_param(path, &value)?;
+        let mut next = params.clone();
+        let slot = next
+            .at_mut(path)
+            .ok_or_else(|| ParamError::UnknownPath(path.to_string()))?;
+        *slot = value.clone();
+        if let Some(cb) = &self.callbacks.on_change
+            && let Some(ctx) = ctx()
+        {
+            cb(&mut next, &ctx, path);
+            // `on_change` may delete the changed path (e.g. clear the list holding a list
+            // item). Do not silently drop the caller's write: fail and roll back.
+            let slot = next.at_mut(path).ok_or_else(|| ParamError::Callback {
+                path: path.to_string(),
+                at: path.to_string(),
+            })?;
+            *slot = value;
+            for spec in &self.params {
+                let v = next.0.get(&spec.key).ok_or_else(|| ParamError::Callback {
+                    path: path.to_string(),
+                    at: spec.key.clone(),
+                })?;
+                check_value(&spec.kind, v, &spec.key).map_err(|e| ParamError::Callback {
+                    path: path.to_string(),
+                    at: match e {
+                        ParamError::WrongKind { path }
+                        | ParamError::MissingField { path }
+                        | ParamError::OutOfRange { path, .. }
+                        | ParamError::NotFinite { path } => path,
+                        other => other.to_string(),
+                    },
+                })?;
+            }
+        }
+        *params = next;
+        Ok(())
     }
 }

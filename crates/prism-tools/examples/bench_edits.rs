@@ -191,15 +191,22 @@ fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(1.0);
     if keep < 1.0 {
-        let crop = add_tool(&eng, &mut rec, "builtin.crop");
+        let geom = add_tool(&eng, &mut rec, "builtin.geometry");
         let long = w.max(h) as f32;
         let frame = [w as f32 / long, h as f32 / long];
         let [x0, y0] = frame.map(|v| v * (1.0 - keep) / 2.0);
         let [x1, y1] = frame.map(|v| v * (1.0 + keep) / 2.0);
-        rec.find_mut(crop).unwrap().params.set(
-            "rect",
-            prism_core::Rect::new(prism_core::Pt::new(x0, y0), prism_core::Pt::new(x1, y1)),
-        );
+        if let Some(prism_core::ParamValue::Struct(crop)) =
+            rec.find_mut(geom).unwrap().params.0.get_mut("crop")
+        {
+            crop.insert(
+                "rect".into(),
+                prism_core::ParamValue::Rect(prism_core::Rect::new(
+                    prism_core::Pt::new(x0, y0),
+                    prism_core::Pt::new(x1, y1),
+                )),
+            );
+        }
     }
     let exposure = ids
         .iter()

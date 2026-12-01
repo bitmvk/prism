@@ -5,7 +5,7 @@ icon = "icon.svg"
 input = "rgb"
 output = "image"
 placement = "late"
-advisories = [{ after = "builtin.crop" }]
+advisories = [{ after = "builtin.geometry" }]
 
 identity_at_default = true
 

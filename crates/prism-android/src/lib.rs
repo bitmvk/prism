@@ -3,28 +3,35 @@
 //!
 //! Layout: open (top left), export and the stack (top right), the photo, then a bar of tool
 //! icons and, only while a tool, the RAW settings or the stack is open, that panel. Tapping a
-//! tool icon adds it, selects it, or closes it when it already owns the panel; the stack button
-//! lists the stack for reordering, toggling and removing. Controls are generated from each
-//! tool's parameter schema, so tools added later as packages get controls without app changes.
+//! tool icon opens it for editing; a tool that is not in the stack yet is added on its first
+//! real change, so opening and closing a panel leaves the stack untouched. Tapping the active
+//! icon again closes it; the stack button lists the stack for reordering, toggling and
+//! removing. Controls are generated from each tool's parameter schema, so tools added later
+//! as packages get controls without app changes.
 //! Rendering runs on worker threads
 //! (`rune::Latest`) through the Prism core on its own wgpu device; the preview shows exactly
 //! the sRGB pixels the export encodes.
 
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
-use prism_core::engine::{RenderRequest, RenderedPixels};
+use prism_core::engine::{Issue, RenderRequest, RenderedPixels};
+use prism_core::geom::{Pt, Rect};
 use prism_core::io::{EditStore, IoError, MemorySource};
-use prism_core::params::{ParamKind, ParamValue, Unit};
-use prism_core::tool::{Icon, InputKind, ToolDef, ToolId, ToolKind, ToolOutput};
+use prism_core::params::{
+    Curve, ParamKind, ParamPath, ParamSpec, ParamValue, PathSeg, Unit, WheelVal,
+};
+use prism_core::tool::{Ctx, Icon, InputKind, ToolDef, ToolId, ToolKind, ToolOutput};
 use prism_core::util::hash_bytes;
-use prism_core::{DeviceLimits, Engine, GpuContext, Instance, Registry};
+use prism_core::{Blend, DeviceLimits, Engine, GpuContext, Instance, Registry};
 use rune::tok::{self, type_};
 use rune::{
-    App, AppSpec, Cx, El, FileDialogOptions, FileHandle, Latest, Pixels, ScrollSpec, SurfaceFit,
-    Tx, Waker, col, el, row, text,
+    App, AppSpec, Color, Cx, Drag, El, FileDialogOptions, FileHandle, GesturePhase, Latest,
+    MagnifyEvent, Phase, Pixels, ScrollSpec, Shadow, SurfaceFit, Tx, Waker, WheelEvent, col, el,
+    row, text,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch};
 use std::any::Any;
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,14 +51,18 @@ const MAX_TILE: u32 = 2048;
 /// Icons are rasterized once, at this many pixels per side (crisp at 3× density).
 const ICON_PX: u32 = 96;
 const ICON_COLOR: &str = "#E6E7EB";
+/// Stack row layout dimensions (points), shared between layout and drag-and-drop hit math.
+const STACK_ROW_H: f32 = 48.0;
+const STACK_ROW_GAP: f32 = 6.0;
+const STACK_ROW_PITCH: f32 = STACK_ROW_H + STACK_ROW_GAP;
+/// Height of the stack panel's header row (its tallest child is a 44 pt icon button).
+const STACK_HEADER_H: f32 = 44.0;
 
 /// UI icons (Lucide, ISC license; see assets/ui/LICENSE.md).
 const UI_ICONS: &[(&str, &str)] = &[
     ("open", include_str!("../assets/ui/folder-open.svg")),
     ("export", include_str!("../assets/ui/download.svg")),
     ("stack", include_str!("../assets/ui/layers.svg")),
-    ("up", include_str!("../assets/ui/chevron-up.svg")),
-    ("down", include_str!("../assets/ui/chevron-down.svg")),
     ("on", include_str!("../assets/ui/eye.svg")),
     ("off", include_str!("../assets/ui/eye-off.svg")),
     ("remove", include_str!("../assets/ui/trash-2.svg")),
@@ -68,6 +79,257 @@ const UI_ICONS: &[(&str, &str)] = &[
 enum Quality {
     Interactive,
     Final,
+}
+
+/// Photo viewport zoom and pan state: `zoom == 1.0` is fit-to-stage, `pan` is the offset
+/// (in stage points) of the zoomed image's centre from the stage centre.
+#[derive(Clone, Debug)]
+pub(crate) struct ZoomView {
+    pub zoom: f32,
+    pub pan: [f32; 2],
+    drag_start_pan: Option<[f32; 2]>,
+    drag_moved: bool,
+    /// Last measured preview stage size in points (updated by `view` and gestures).
+    stage: Cell<[f32; 2]>,
+    /// Last observed window device pixels per point (updated by `view`).
+    dpi_scale: Cell<f32>,
+}
+
+impl Default for ZoomView {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            drag_start_pan: None,
+            drag_moved: false,
+            stage: Cell::new([370.0, 500.0]),
+            dpi_scale: Cell::new(1.0),
+        }
+    }
+}
+
+impl ZoomView {
+    pub(crate) fn is_zoomed(&self) -> bool {
+        self.zoom > 1.001
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.zoom = 1.0;
+        self.pan = [0.0, 0.0];
+        self.drag_start_pan = None;
+        self.drag_moved = false;
+    }
+
+    fn sync_layout(&self, stage: [f32; 2], dpi_scale: f32) {
+        if stage[0] > 0.0 && stage[1] > 0.0 {
+            self.stage.set(stage);
+        }
+        if dpi_scale.is_finite() && dpi_scale > 0.0 {
+            self.dpi_scale.set(dpi_scale);
+        }
+    }
+
+    fn stage_size(&self) -> [f32; 2] {
+        rune::memo::layout_size("preview")
+            .filter(|s| s[0] > 0.0 && s[1] > 0.0)
+            .unwrap_or_else(|| self.stage.get())
+    }
+
+    /// Clamps `pan` so the zoomed image never exposes dead margin past its edges when larger
+    /// than the stage, and stays centred along any axis where it still fits inside the stage.
+    fn clamp_pan(stage: [f32; 2], img_w: f32, img_h: f32, pan: [f32; 2]) -> [f32; 2] {
+        let max_x = ((img_w - stage[0]) * 0.5).max(0.0);
+        let max_y = ((img_h - stage[1]) * 0.5).max(0.0);
+        [pan[0].clamp(-max_x, max_x), pan[1].clamp(-max_y, max_y)]
+    }
+
+    /// Displayed image rect `[x, y, w, h]` inside a stage of `stage_w × stage_h` points.
+    pub(crate) fn image_rect(&self, stage_w: f32, stage_h: f32, aspect: f32) -> [f32; 4] {
+        let fit = widgets::image_fit_rect(stage_w, stage_h, aspect);
+        let w = fit[2] * self.zoom;
+        let h = fit[3] * self.zoom;
+        let pan = Self::clamp_pan([stage_w, stage_h], w, h, self.pan);
+        [
+            (stage_w - w) * 0.5 + pan[0],
+            (stage_h - h) * 0.5 + pan[1],
+            w,
+            h,
+        ]
+    }
+
+    /// Zoom factor that displays the photo at 100% (1 image pixel per physical screen pixel).
+    /// Falls back to 2× fit when the photo already fits at ≥100% (small photos).
+    pub(crate) fn one_to_one_zoom(&self, frame_px: (u32, u32)) -> f32 {
+        let stage = self.stage_size();
+        let aspect = if frame_px.0 > 0 && frame_px.1 > 0 {
+            frame_px.0 as f32 / frame_px.1 as f32
+        } else {
+            1.0
+        };
+        let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
+        let fit_px = fit[2] * self.dpi_scale.get().max(0.5);
+        let natural = if fit_px > 0.0 && frame_px.0 > 0 {
+            frame_px.0 as f32 / fit_px
+        } else {
+            2.0
+        };
+        if natural > 1.05 { natural } else { 2.0 }
+    }
+
+    fn max_zoom(&self, frame_px: (u32, u32)) -> f32 {
+        (self.one_to_one_zoom(frame_px) * 4.0).max(8.0)
+    }
+
+    /// Zooms to `next_zoom` keeping the image point under `at` (stage points) stationary.
+    pub(crate) fn zoom_at(
+        &mut self,
+        next_zoom: f32,
+        at: [f32; 2],
+        aspect: f32,
+        frame_px: (u32, u32),
+    ) {
+        if !next_zoom.is_finite() {
+            return;
+        }
+        let stage = self.stage_size();
+        let next = next_zoom.clamp(1.0, self.max_zoom(frame_px));
+        if next <= 1.001 {
+            self.reset();
+            return;
+        }
+        let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
+        let cur_pan = Self::clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, self.pan);
+        let ratio = next / self.zoom.max(1e-4);
+        let a = [at[0] - stage[0] * 0.5, at[1] - stage[1] * 0.5];
+        let next_pan = [
+            a[0] - (a[0] - cur_pan[0]) * ratio,
+            a[1] - (a[1] - cur_pan[1]) * ratio,
+        ];
+        self.zoom = next;
+        self.pan = Self::clamp_pan(stage, fit[2] * next, fit[3] * next, next_pan);
+    }
+
+    pub(crate) fn set_pan(&mut self, pan: [f32; 2], aspect: f32) {
+        if !self.is_zoomed() {
+            self.pan = [0.0, 0.0];
+            return;
+        }
+        let stage = self.stage_size();
+        let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
+        self.pan = Self::clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, pan);
+    }
+
+    /// The current pan clamped for the current stage and image aspect.
+    fn clamped_pan(&self, aspect: f32) -> [f32; 2] {
+        if !self.is_zoomed() {
+            return [0.0, 0.0];
+        }
+        let stage = self.stage_size();
+        let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
+        Self::clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, self.pan)
+    }
+
+    /// Re-clamps `pan` in place for the current stage and `aspect` (called when a frame or
+    /// the stage size changes).
+    pub(crate) fn reclamp(&mut self, aspect: f32) {
+        if self.is_zoomed() {
+            self.pan = self.clamped_pan(aspect);
+        }
+    }
+
+    pub(crate) fn pan_by(&mut self, dx: f32, dy: f32, aspect: f32) {
+        let base = self.clamped_pan(aspect);
+        let next = [base[0] + dx, base[1] + dy];
+        self.set_pan(next, aspect);
+    }
+
+    /// Normalised `[u0, v0, u1, v1]` of the full image currently visible inside the stage,
+    /// expanded by a small 1% overscan (clamped to `0..=1`) so pixel rounding never leaves
+    /// an uncovered edge sliver.
+    pub(crate) fn visible_uv(&self, aspect: f32) -> [f32; 4] {
+        let stage = self.stage_size();
+        let img = self.image_rect(stage[0], stage[1], aspect);
+        if img[2] <= 0.0 || img[3] <= 0.0 {
+            return [0.0, 0.0, 1.0, 1.0];
+        }
+        let pad = 0.01;
+        let u0 = ((0.0 - img[0]) / img[2] - pad).clamp(0.0, 1.0);
+        let v0 = ((0.0 - img[1]) / img[3] - pad).clamp(0.0, 1.0);
+        let u1 = ((stage[0] - img[0]) / img[2] + pad).clamp(u0 + 1e-4, 1.0);
+        let v1 = ((stage[1] - img[1]) / img[3] + pad).clamp(v0 + 1e-4, 1.0);
+        [u0, v0, u1, v1]
+    }
+
+    /// Physical width (pixels) the full displayed image would occupy at the current zoom.
+    fn displayed_width_px(&self, aspect: f32) -> f32 {
+        let stage = self.stage_size();
+        let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
+        fit[2] * self.zoom * self.dpi_scale.get().max(0.5)
+    }
+
+    /// Displayed zoom percentage relative to 1:1 image pixels (or fit zoom if frame unknown).
+    fn display_percent(&self, frame_px: (u32, u32)) -> u32 {
+        let one = self.one_to_one_zoom(frame_px);
+        if one > 0.0 {
+            ((self.zoom / one) * 100.0).round().max(1.0) as u32
+        } else {
+            (self.zoom * 100.0).round().max(1.0) as u32
+        }
+    }
+}
+
+/// Whether an ROI tile `outer` covers the visible `inner`, allowing for the pixel rounding
+/// in `render_preview`'s integer ROI origin.
+fn uv_covers(outer: [f32; 4], inner: [f32; 4]) -> bool {
+    const EPS: f32 = 1e-3;
+    outer[0] <= inner[0] + EPS
+        && outer[1] <= inner[1] + EPS
+        && outer[2] >= inner[2] - EPS
+        && outer[3] >= inner[3] - EPS
+}
+
+/// Sharp ROI pixels rendered for a zoomed viewport, placed at their exact normalised rect
+/// `uv = [u0, v0, u1, v1]` inside the displayed image.
+struct ZoomTile {
+    pixels: Pixels,
+    uv: [f32; 4],
+    #[cfg(test)]
+    quality: Quality,
+    frame_px: (u32, u32),
+}
+
+/// Parameters sent to the render worker when rendering a zoomed visible region.
+#[derive(Clone, Copy, Debug)]
+struct ZoomRequest {
+    uv: [f32; 4],
+    displayed_width_px: f32,
+}
+
+/// Active drag-and-drop reorder gesture in the bottom-to-top stack panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StackDrag {
+    id: InstanceId,
+    /// Visual row index (0 = top of list = last-applied in `rec.stack`).
+    from_display: usize,
+    /// Target visual row index (0..stack_len; `stack_len` means dragged into the RAW block).
+    to_display: usize,
+    /// Vertical pointer offset from drag start, in points.
+    dy: f32,
+}
+
+/// Active on-canvas Point/Rect handle drag state, kept for relative movement & cancel restore.
+#[derive(Clone, Debug)]
+pub(crate) struct CanvasDrag {
+    /// The instance whose overlay started the drag. A tool switch clears the drag, and this
+    /// also makes a stale handler a no-op instead of writing the new tool.
+    pub instance: InstanceId,
+    pub target: usize,
+    pub comp: usize,
+    pub start_val: ParamValue,
+    pub start_pt: Pt,
+    /// The displayed image rect `[x, y, w, h]` when the drag started: the drag maps through
+    /// it to the end, even if a new preview of another shape lands meanwhile.
+    pub img: [f32; 4],
 }
 
 /// Edits live only for the session in this first version (no catalog yet).
@@ -151,18 +413,59 @@ pub struct State {
     name: String,
     preview: Pixels,
     has_preview: bool,
+    /// Photo viewport zoom/pan state (`zoom == 1.0` is fit).
+    zoom: ZoomView,
+    /// Sharp ROI overlay for the visible region while zoomed; drawn over the upscaled fit
+    /// `preview` until replaced or cleared on unzoom.
+    zoom_tile: Option<ZoomTile>,
+    /// Full-resolution output frame size (`scale = 1.0`) from the most recent render.
+    frame_px: (u32, u32),
+    /// Output frame size of the full-frame pixels in `preview` (the fit base). While zoomed,
+    /// `frame_px` can move ahead of it when an edit changes the frame; `render_inner` then
+    /// renders a new fit before deriving any ROI from the new shape.
+    base_frame_px: (u32, u32),
+    /// Monotonic counter bumped on every record edit or open; paired with `fit_preview_rev`
+    /// so returning from zoom to fit skips re-rendering when `preview` is already fresh.
+    edit_rev: u64,
+    fit_preview_rev: u64,
+    /// Last reported photo dimensions for restoring the status bar on instant unzoom.
+    last_original: (u32, u32),
+    last_editing: Option<(u32, u32)>,
     status: String,
     selected: Option<InstanceId>,
+    /// A tool opened from the tool bar that is still at schema defaults and not yet in
+    /// `rec.stack`. Promoted into `rec.stack` (at `Engine::insert_index`) on the first real
+    /// value change; closing the panel leaves the stack untouched.
+    pending: Option<Instance>,
     show_stack: bool,
+    /// Active drag-and-drop reorder in the stack panel.
+    stack_drag: Option<StackDrag>,
     /// The RAW settings panel (demosaic choice) is open. It is its own panel entry, so it
     /// never appears merely because no tool is selected.
     raw_open: bool,
-    /// The curve point added by the most recent tap, keyed by widget: a double-tap on it
-    /// resets the curve instead of removing the point the first tap just added.
-    curve_tap: Option<(String, [f32; 2])>,
+    /// Starting values for active widget drags (relative drag + cancel restore).
+    pub(crate) wheel_drag: Option<WheelVal>,
+    pub(crate) curve_drag: Option<Curve>,
+    pub(crate) canvas_drag: Option<CanvasDrag>,
+    /// Widget keys whose current pointer gesture ever crossed the drag slop. A slider or
+    /// range bar then stays a drag even if the pointer returns to where it started, so the
+    /// release is not mistaken for a tap.
+    pub(crate) drag_moved: HashSet<String>,
     /// Which wheel a multi-wheel group shows, per tool instance and group path (the path's
     /// dotted form; empty for a tool's top-level params). Missing entries mean the first wheel.
     wheel_selection: HashMap<(InstanceId, String), usize>,
+    /// The open tab of each tabbed tool's panel (see [`tabbed`]); missing means the first.
+    tabs: HashMap<InstanceId, usize>,
+    /// Which instance's overlay the current base preview shows uncropped (see [`crop_view`]);
+    /// updated when a full-frame answer lands. On-canvas handles are hidden until it matches
+    /// the open panel, so they never draw over a preview of the other shape.
+    base_crop_view: Option<InstanceId>,
+    /// Advisory warning from the last successful reorder. Kept apart from `status` so renders
+    /// cannot overwrite it; cleared by the next edit or successful reorder.
+    warning: Option<String>,
+    /// The instance the last preview request showed uncropped (see [`crop_view`]); `poll`
+    /// re-renders when the panel's crop view changes.
+    shown_crop_view: Option<InstanceId>,
     /// JPEG bytes rendered but not yet written: the output file is only ever created
     /// after these exist, so a failed export never leaves a 0-byte file behind.
     pending_jpeg: Option<Vec<u8>>,
@@ -204,12 +507,29 @@ impl State {
             name: String::new(),
             preview: Pixels::new(),
             has_preview: false,
+            zoom: ZoomView::default(),
+            zoom_tile: None,
+            frame_px: (0, 0),
+            base_frame_px: (0, 0),
+            edit_rev: 0,
+            fit_preview_rev: 0,
+            last_original: (0, 0),
+            last_editing: None,
             status: "Starting GPU…".into(),
             selected: None,
+            pending: None,
             show_stack: false,
+            stack_drag: None,
             raw_open: false,
-            curve_tap: None,
+            wheel_drag: None,
+            curve_drag: None,
+            canvas_drag: None,
+            drag_moved: HashSet::new(),
             wheel_selection: HashMap::new(),
+            tabs: HashMap::new(),
+            base_crop_view: None,
+            warning: None,
+            shown_crop_view: None,
             pending_jpeg: None,
             generation: Arc::new(AtomicU64::new(0)),
             open_gen: Arc::new(AtomicU64::new(0)),
@@ -219,17 +539,131 @@ impl State {
         }
     }
 
-    /// Re-renders the preview for the current record on a worker thread. Pixels are
-    /// applied to `preview` in `poll`, only when the answer is still the newest.
+    fn clear_drags(&mut self) {
+        self.wheel_drag = None;
+        self.curve_drag = None;
+        self.canvas_drag = None;
+        self.drag_moved.clear();
+    }
+
+    /// Changes the open tool, ending any drag whose handler would otherwise write the
+    /// previously open instance.
+    fn set_selected(&mut self, id: Option<InstanceId>) {
+        if self.selected != id {
+            self.clear_drags();
+        }
+        self.selected = id;
+    }
+
+    /// Replaces the pending tool, ending drags when the instance changes.
+    fn set_pending(&mut self, inst: Option<Instance>) {
+        if self.pending.as_ref().map(|p| p.id) != inst.as_ref().map(|p| p.id) {
+            self.clear_drags();
+        }
+        self.pending = inst;
+    }
+
+    /// Moves the pending instance into the stack without ending a drag that is already
+    /// writing it: promotion keeps the same id, so the handlers stay valid.
+    fn promote_pending(&mut self, id: InstanceId) {
+        self.pending = None;
+        self.selected = Some(id);
+    }
+
+    fn clear_pending(&mut self) {
+        if let Some(inst) = self.pending.take() {
+            self.wheel_selection.retain(|(id, _), _| *id != inst.id);
+            self.tabs.remove(&inst.id);
+            self.clear_drags();
+        }
+    }
+
+    fn reset_view_state(&mut self) {
+        self.set_selected(None);
+        self.clear_pending();
+        self.show_stack = false;
+        self.stack_drag = None;
+        self.raw_open = false;
+        self.clear_drags();
+        self.zoom.reset();
+        self.zoom_tile = None;
+        self.frame_px = (0, 0);
+        self.base_frame_px = (0, 0);
+        self.fit_preview_rev = 0;
+        self.last_original = (0, 0);
+        self.last_editing = None;
+        self.tabs.clear();
+        self.wheel_selection.clear();
+        self.base_crop_view = None;
+        self.shown_crop_view = None;
+        self.warning = None;
+    }
+
+    /// Finds an instance by id in either `rec.stack` or the uncommitted `pending` slot.
+    pub(crate) fn find_instance(&self, id: InstanceId) -> Option<&Instance> {
+        if let Some(p) = &self.pending
+            && p.id == id
+        {
+            return Some(p);
+        }
+        self.rec.as_ref()?.find(id)
+    }
+
+    /// Whether `preview` is the fit base for the current output frame and crop view. While
+    /// this is false, a zoomed ROI would be derived from the wrong shape or content, so
+    /// `render_inner` renders the full fit first.
+    fn base_is_current(&self, next_crop_view: Option<InstanceId>) -> bool {
+        self.base_crop_view == next_crop_view && self.base_frame_px == self.frame_px
+    }
+
+    /// Current preview aspect ratio (output frame width / height).
+    fn preview_aspect(&self) -> f32 {
+        if self.frame_px.0 > 0 && self.frame_px.1 > 0 {
+            self.frame_px.0 as f32 / self.frame_px.1 as f32
+        } else {
+            self.preview
+                .with_rgba(|w, h, _| w as f32 / h.max(1) as f32)
+                .unwrap_or(1.0)
+        }
+    }
+
+    /// Re-renders the preview (full frame at fit, or visible ROI while zoomed) on a worker
+    /// thread. Pixels are applied in `poll` only when the answer is still the newest.
     fn render(&mut self, quality: Quality) {
-        let (Some(eng), Some(rec)) = (self.engine.clone(), self.rec.clone()) else {
+        self.render_inner(quality, true);
+    }
+
+    /// Renders the full fit frame even while zoomed. Used when the frame or the crop view
+    /// changed: the base pixels must match the new view before a fresh ROI is derived.
+    fn render_fit(&mut self, quality: Quality) {
+        self.render_inner(quality, false);
+    }
+
+    fn render_inner(&mut self, quality: Quality, allow_zoom: bool) {
+        let (Some(eng), Some(rec)) = (self.engine.clone(), self.preview_record()) else {
             return;
         };
+        let next_crop_view = crop_view(self);
+        self.shown_crop_view = next_crop_view;
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         // A new request supersedes any gesture-end fallback. `poll` starts one only when
         // an interactive frame has actually landed and nothing newer is in flight, so a
         // continuous drag never pays for a full render; the release renders Final itself.
         self.settle.cancel();
+        // The ROI is derived from the base preview's frame and crop view. If either is
+        // stale (an edit changed the frame, or the panel switched to/from a crop edit), a
+        // zoomed ROI would be drawn over the wrong base: render the whole fit first.
+        let zoom_req =
+            if allow_zoom && self.zoom.is_zoomed() && self.base_is_current(next_crop_view) {
+                let aspect = self.preview_aspect();
+                Some(ZoomRequest {
+                    uv: self.zoom.visible_uv(aspect),
+                    displayed_width_px: self.zoom.displayed_width_px(aspect),
+                })
+            } else {
+                None
+            };
+        let edit_rev = self.edit_rev;
         let (lock, gens) = (self.render_lock.clone(), self.generation.clone());
         self.status = "Rendering…".into();
         self.rendered.request((), move |_| {
@@ -245,17 +679,65 @@ impl State {
                     if gens.load(Ordering::SeqCst) != generation {
                         return Ok(PreviewOut::skip(generation, quality));
                     }
-                    render_preview(&eng, &rec, generation, quality)
+                    render_preview(
+                        &eng,
+                        &rec,
+                        generation,
+                        quality,
+                        zoom_req,
+                        next_crop_view,
+                        edit_rev,
+                    )
                 },
                 |e| e,
             )
         });
     }
 
+    /// What the preview renders: the record, except that while a crop is being edited
+    /// ([`crop_view`]) that instance shows every transform but no crop, so the crop box can
+    /// be drawn over everything it could keep.
+    fn preview_record(&self) -> Option<EditRecord> {
+        let mut rec = self.rec.clone()?;
+        if let Some(id) = crop_view(self)
+            && let Some(inst) = rec.find_mut(id)
+            && let Some(p) = prism_tools::geometry_uncropped(&inst.params)
+        {
+            inst.params = p;
+        }
+        Some(rec)
+    }
+
+    /// Resets zoom to fit and refreshes the full-frame preview only if edits landed while
+    /// zoomed in; otherwise the existing fit preview is already up to date.
+    fn reset_zoom(&mut self) {
+        self.zoom.reset();
+        self.finish_unzoom();
+    }
+
+    fn finish_unzoom(&mut self) {
+        self.zoom_tile = None;
+        if self.rec.is_none() {
+            return;
+        }
+        if self.fit_preview_rev != self.edit_rev || !self.has_preview {
+            self.render(Quality::Final);
+        } else {
+            // Cancel any superseded zoomed render and restore the photo status line.
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            self.settle.cancel();
+            if self.last_original.0 > 0 {
+                self.status = photo_status(&self.name, self.last_original, self.last_editing);
+            }
+        }
+    }
+
     /// Applies an edit to the record and re-renders the preview.
     fn edit(&mut self, quality: Quality, f: impl FnOnce(&mut EditRecord)) {
         if let Some(rec) = &mut self.rec {
+            self.warning = None;
             f(rec);
+            self.edit_rev += 1;
             self.render(quality);
         }
     }
@@ -343,9 +825,8 @@ impl State {
                 self.generation.fetch_add(1, Ordering::SeqCst);
                 self.rec = Some(o.rec);
                 self.name = o.name;
-                self.selected = None;
-                self.show_stack = false;
-                self.raw_open = false;
+                self.reset_view_state();
+                self.edit_rev += 1;
                 self.has_preview = false;
                 self.render(Quality::Final);
             }
@@ -360,9 +841,7 @@ impl State {
                     // longer render.
                     self.rec = None;
                     self.name.clear();
-                    self.selected = None;
-                    self.show_stack = false;
-                    self.raw_open = false;
+                    self.reset_view_state();
                     self.has_preview = false;
                 }
                 // An early failure (unreadable or empty file) never touched the engine:
@@ -393,9 +872,7 @@ impl State {
         self.engine = None;
         self.rec = None;
         self.name.clear();
-        self.selected = None;
-        self.show_stack = false;
-        self.raw_open = false;
+        self.reset_view_state();
         self.has_preview = false;
         self.pending_jpeg = None;
         self.status = "GPU reset — reopen the photo".into();
@@ -540,6 +1017,15 @@ struct PreviewOut {
     /// The size of the source being edited, when it differs from `original` (an over-cap
     /// raw opened as a downscaled proxy).
     editing: Option<(u32, u32)>,
+    /// Output frame size at scale 1.0 (after crop/rotate).
+    frame_px: (u32, u32),
+    /// Normalised `[u0, v0, u1, v1]` if this is a zoomed ROI tile, or `None` for full-frame.
+    roi_uv: Option<[f32; 4]>,
+    /// Which instance this request showed uncropped ([`crop_view`]), captured with the
+    /// request so a full-frame answer can record exactly what its base pixels show.
+    crop_view: Option<InstanceId>,
+    /// Edit revision of the record that produced these pixels.
+    edit_rev: u64,
     w: u32,
     h: u32,
     rgba: Vec<u8>,
@@ -553,6 +1039,10 @@ impl PreviewOut {
             quality,
             original: (0, 0),
             editing: None,
+            frame_px: (0, 0),
+            roi_uv: None,
+            crop_view: None,
+            edit_rev: 0,
             w: 0,
             h: 0,
             rgba: Vec::new(),
@@ -560,17 +1050,23 @@ impl PreviewOut {
     }
 }
 
-/// Renders the preview off the UI thread. The worker only computes pixels; they are
-/// applied to the preview on the UI thread in `poll`, after the freshness check.
+/// Renders the preview off the UI thread (either the full frame at fit, or only the visible
+/// ROI at screen resolution while zoomed). Pixels are applied on the UI thread in `poll`.
 ///
-/// Both qualities ask for the proxy at the final preview density, so an interactive frame
-/// reuses the expensive develop and only runs the base and the stack at a smaller size.
-/// The engine caps the proxy's size, so a deep crop gets a coarser one, or none.
+/// Proxy policy:
+/// - At fit (and at zoomed scales `<= fit_proxy_scale`), both Interactive and Final pass
+///   `.develop_at(fit_proxy_scale)`, reusing the cached 1600 px full-frame proxy with zero
+///   rebuilds.
+/// - When zoomed past `fit_proxy_scale`, we pass `.develop_at(1.0)` so the engine renders the
+///   small visible ROI directly without rebuilding or evicting the full-frame fit proxy.
 fn render_preview(
     eng: &Engine,
     rec: &EditRecord,
     generation: u64,
     quality: Quality,
+    zoom: Option<ZoomRequest>,
+    crop_view: Option<InstanceId>,
+    edit_rev: u64,
 ) -> Result<PreviewOut, String> {
     // The frame at scale 1 sets the preview density. The status line reports source sizes
     // instead: a crop or a rotate changes the frame, never the source.
@@ -579,14 +1075,52 @@ fn render_preview(
         .map_err(|e| e.to_string())?;
     let source = eng.source_size(rec).map_err(|e| e.to_string())?;
     let orig = eng.source_original_size(rec).map_err(|e| e.to_string())?;
-    let proxy_scale = (PREVIEW_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0);
-    let scale = match quality {
-        Quality::Final => proxy_scale,
-        Quality::Interactive => (INTERACTIVE_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0),
+    let fit_proxy_scale = (PREVIEW_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0);
+    let long = source.long_edge().max(1) as f32;
+
+    let (req, roi_meta) = if let Some(z) = zoom {
+        let frame_pt = [frame.w as f32 / long, frame.h as f32 / long];
+        let roi = Rect::new(
+            Pt::new(z.uv[0] * frame_pt[0], z.uv[1] * frame_pt[1]),
+            Pt::new(z.uv[2] * frame_pt[0], z.uv[3] * frame_pt[1]),
+        );
+        let screen_scale = (z.displayed_width_px / frame.w.max(1) as f32).min(1.0);
+        let roi_long_1 = (roi.width() * long).max(roi.height() * long).max(1.0);
+        let cap_scale = (PREVIEW_LONG_EDGE / roi_long_1).min(1.0);
+        let final_scale = screen_scale.min(cap_scale).max(1.0 / long);
+        let scale = match quality {
+            Quality::Final => final_scale,
+            Quality::Interactive => (final_scale * 0.5).max(1.0 / long),
+        };
+        // Reuse the cached fit proxy whenever it is at least as fine as `scale`; above that,
+        // `develop_at(1.0)` turns the full-frame proxy off for this ROI render so we only
+        // develop the small visible patch and keep the cached fit proxy intact for zoom-out.
+        let proxy_scale = if scale <= fit_proxy_scale {
+            Some(fit_proxy_scale)
+        } else {
+            Some(1.0)
+        };
+        (
+            RenderRequest {
+                roi: Some(roi),
+                scale,
+                proxy_scale,
+            },
+            Some((roi, frame_pt, scale)),
+        )
+    } else {
+        let scale = match quality {
+            Quality::Final => fit_proxy_scale,
+            Quality::Interactive => {
+                (INTERACTIVE_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0)
+            }
+        };
+        (RenderRequest::full(scale).develop_at(fit_proxy_scale), None)
     };
+
     // Read back at the output bit depth so there is no CPU float→u8 pass.
     let (size, out, _) = eng
-        .render_pixels_native(rec, RenderRequest::full(scale).develop_at(proxy_scale))
+        .render_pixels_native(rec, req)
         .map_err(|e| e.to_string())?;
     let rgba: Vec<u8> = match out {
         RenderedPixels::Rgba8(bytes) => bytes,
@@ -594,11 +1128,29 @@ fn render_preview(
         // are unreachable here; Rune's `Pixels` is RGBA8, so they'd need a CPU conversion.
         _ => return Err("preview: non-8-bit output".into()),
     };
+    let roi_uv = roi_meta.map(|(roi, frame_pt, scale)| {
+        // Match `Engine::out_region`'s exact integer pixel origin so the sharp tile lines up
+        // to the pixel over the upscaled fit preview.
+        let ox = (roi.min.x * long * scale).round();
+        let oy = (roi.min.y * long * scale).round();
+        let fw = (frame_pt[0] * long * scale).max(1.0);
+        let fh = (frame_pt[1] * long * scale).max(1.0);
+        [
+            ox / fw,
+            oy / fh,
+            (ox + size.w as f32) / fw,
+            (oy + size.h as f32) / fh,
+        ]
+    });
     Ok(PreviewOut {
         generation,
         quality,
         original: (orig.w, orig.h),
         editing: (source != orig).then_some((source.w, source.h)),
+        frame_px: (frame.w, frame.h),
+        roi_uv,
+        crop_view,
+        edit_rev,
         w: size.w,
         h: size.h,
         rgba,
@@ -703,6 +1255,33 @@ fn setup(s: &mut State, waker: Waker) {
 
 fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    // Opening or leaving a crop (tab switch, panel close, another tool) changes what the
+    // preview shows without editing the record. While zoomed the fit base is stale too, so
+    // refresh it first; the ROI is re-derived once that full frame lands.
+    if s.has_preview && s.rec.is_some() && crop_view(s) != s.shown_crop_view {
+        s.edit_rev += 1;
+        if s.zoom.is_zoomed() {
+            s.render_fit(Quality::Final);
+        } else {
+            s.render(Quality::Final);
+        }
+        changed = true;
+    }
+    // A zoomed view keeps its pan and tile valid through stage changes (the panel opening
+    // or closing) and frame changes. Re-clamp every frame; if the sharp tile no longer
+    // covers the visible region (and nothing is already rendering), re-derive it.
+    let mut zoom_refresh = false;
+    if s.has_preview && s.zoom.is_zoomed() {
+        let aspect = s.preview_aspect();
+        s.zoom.reclamp(aspect);
+        let want = s.zoom.visible_uv(aspect);
+        let covered = s.zoom_tile.as_ref().is_some_and(|t| {
+            (s.frame_px == (0, 0) || t.frame_px == s.frame_px) && uv_covers(t.uv, want)
+        });
+        if !covered && !s.rendered.is_pending() {
+            zoom_refresh = true;
+        }
+    }
     if let Some(r) = s.startup.take() {
         changed = true;
         match r {
@@ -730,18 +1309,96 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
                 // request bumps the generation and has exactly one quality, so a late
                 // Interactive answer can never overwrite the Final frame requested after it.
                 if p.generation == s.generation.load(Ordering::SeqCst) && s.rec.is_some() {
-                    s.preview.set(p.w, p.h, p.rgba);
-                    s.has_preview = true;
+                    let old_frame = s.frame_px;
+                    let frame_changed =
+                        p.frame_px.0 > 0 && p.frame_px.1 > 0 && p.frame_px != old_frame;
+                    // A zoomed ROI that came back with a new frame was derived from the old
+                    // fit base and must not move `frame_px`: the base would then claim a
+                    // shape its pixels do not have, so a later ROI would look current and
+                    // the fit refresh would never be requested again.
+                    let reject_roi = p.roi_uv.is_some() && frame_changed && s.zoom.is_zoomed();
+                    if !reject_roi && p.frame_px.0 > 0 && p.frame_px.1 > 0 {
+                        s.frame_px = p.frame_px;
+                    }
+                    if p.original.0 > 0 {
+                        s.last_original = p.original;
+                        s.last_editing = p.editing;
+                    }
+                    let mut request_fit = false;
+                    let mut request_roi = false;
+                    if let Some(uv) = p.roi_uv {
+                        if reject_roi {
+                            // The ROI was derived from the pre-edit frame. Drop it and
+                            // refresh the fit base for the new frame before deriving a new
+                            // visible region.
+                            s.zoom_tile = None;
+                            request_fit = true;
+                        } else {
+                            let px = s
+                                .zoom_tile
+                                .as_ref()
+                                .map(|t| t.pixels.clone())
+                                .unwrap_or_default();
+                            px.set(p.w, p.h, p.rgba);
+                            s.zoom_tile = Some(ZoomTile {
+                                pixels: px,
+                                uv,
+                                #[cfg(test)]
+                                quality: p.quality,
+                                frame_px: p.frame_px,
+                            });
+                        }
+                    } else {
+                        s.preview.set(p.w, p.h, p.rgba);
+                        s.has_preview = true;
+                        if p.quality == Quality::Final {
+                            s.fit_preview_rev = p.edit_rev;
+                        }
+                        if p.frame_px.0 > 0 && p.frame_px.1 > 0 {
+                            s.base_frame_px = p.frame_px;
+                        }
+                        // The answer names what it actually rendered uncropped; never infer
+                        // that from the newest request, which this answer may have superseded.
+                        s.base_crop_view = p.crop_view;
+                        // A full frame is the base, never the sharp zoom tile: ask for the
+                        // visible ROI against the freshly landed frame.
+                        s.zoom_tile = None;
+                        if s.zoom.is_zoomed() {
+                            request_roi = true;
+                        }
+                    }
+                    // Keep pan valid whenever the frame, the stage (panel open/close) or
+                    // the aspect changed. Then make sure the tile still covers what is on
+                    // screen; if not, re-derive it from the clamped view.
+                    if s.zoom.is_zoomed() {
+                        let aspect = s.preview_aspect();
+                        s.zoom.reclamp(aspect);
+                        if !request_fit && !request_roi {
+                            let want = s.zoom.visible_uv(aspect);
+                            let covered = s.zoom_tile.as_ref().is_some_and(|t| {
+                                (s.frame_px == (0, 0) || t.frame_px == s.frame_px)
+                                    && uv_covers(t.uv, want)
+                            });
+                            if !covered {
+                                request_roi = true;
+                            }
+                        }
+                    }
                     // Only the full frame concludes the status line; an interactive frame
                     // still has its final render coming.
                     if !s.rendered.is_pending() && p.quality == Quality::Final {
                         s.status = photo_status(&s.name, p.original, p.editing);
                     }
-                    // A control with no end flag (the colour picker) must not stay coarse:
-                    // once its interactive frame is on screen and no newer render is in
-                    // flight, a short pause renders the final frame.
+                    // A control with no end flag (the colour picker, or wheel zoom) must not
+                    // stay coarse: once its interactive frame is on screen and no newer render
+                    // is in flight, a short pause renders the final frame.
                     if p.quality == Quality::Interactive && !s.rendered.is_pending() {
                         s.settle.request(p.generation, |g| g);
+                    }
+                    if request_fit {
+                        s.render_fit(Quality::Final);
+                    } else if request_roi {
+                        s.render(Quality::Final);
                     }
                 }
             }
@@ -831,34 +1488,65 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
             Err(e) => format!("Export failed: {e}"),
         };
     }
+    if zoom_refresh && !s.rendered.is_pending() {
+        s.render(Quality::Final);
+        changed = true;
+    }
     changed
 }
 
 // ── edits ───────────────────────────────────────────────────────────
 
-/// Selects the topmost instance of `tool`, adds one when the tool is not in the stack yet, or
-/// deselects it when it already owns the open panel.
+/// Selects the topmost instance of `tool` if it is already in the stack, closes its panel if
+/// it already owns the open panel, or opens a pending (not-yet-added) instance at defaults.
+/// A pending tool is only inserted into `rec.stack` on its first real parameter change.
 fn tap_tool(s: &mut State, tool: &ToolId) {
-    if let Some(rec) = &s.rec
-        && let Some(id) = rec.stack.iter().rev().find_map(|e| match e {
+    let Some((existing, next_id)) = s.rec.as_ref().map(|rec| {
+        let existing = rec.stack.iter().rev().find_map(|e| match e {
             StackEntry::Tool(i) if &i.tool == tool => Some(i.id),
             _ => None,
-        })
-    {
-        if s.selected == Some(id) {
-            // The same icon again closes the panel (and the stack or RAW view, if it had
-            // taken the panel over).
-            s.selected = None;
-            s.show_stack = false;
-            s.raw_open = false;
+        });
+        (existing, rec.next_id)
+    }) else {
+        return;
+    };
+    if let Some(id) = existing {
+        s.clear_pending();
+        if s.selected == Some(id) && !s.show_stack && !s.raw_open {
+            s.set_selected(None);
             return;
         }
-        s.selected = Some(id);
+        s.set_selected(Some(id));
         s.show_stack = false;
         s.raw_open = false;
         return;
     }
-    add_tool(s, tool);
+    // Not in the stack yet: toggle the pending panel without mutating `rec.stack`.
+    if s.pending.as_ref().is_some_and(|p| &p.tool == tool) && !s.show_stack && !s.raw_open {
+        s.clear_pending();
+        return;
+    }
+    let Some(eng) = s.engine.clone() else { return };
+    let Some(def) = eng.registry().tool(tool).cloned() else {
+        return;
+    };
+    s.clear_pending();
+    // Reserve the next available InstanceId without mutating `rec.next_id` until commit:
+    // widget keys, `wheel_selection`, and active drag closures keep the same id across
+    // promotion into `rec.stack` so an active drag never drops mid-gesture.
+    let id = InstanceId(next_id);
+    s.set_pending(Some(Instance {
+        id,
+        tool: def.id.clone(),
+        tool_version: def.version,
+        enabled: true,
+        params: def.default_params(),
+        opacity: 1.0,
+        blend: Blend::default(),
+    }));
+    s.set_selected(None);
+    s.show_stack = false;
+    s.raw_open = false;
 }
 
 fn add_tool(s: &mut State, tool: &ToolId) {
@@ -866,6 +1554,7 @@ fn add_tool(s: &mut State, tool: &ToolId) {
     let Some(def) = eng.registry().tool(tool).cloned() else {
         return;
     };
+    s.clear_pending();
     let mut new_id = None;
     s.edit(Quality::Final, |rec| {
         let idx = eng.insert_index(rec, tool);
@@ -873,23 +1562,67 @@ fn add_tool(s: &mut State, tool: &ToolId) {
         new_id = Some(inst.id);
         rec.stack.insert(idx, StackEntry::Tool(inst));
     });
-    s.selected = new_id;
+    s.set_selected(new_id);
     s.show_stack = false;
     s.raw_open = false;
 }
 
-fn move_entry(s: &mut State, id: InstanceId, delta: isize) {
+/// Moves stack entry `id` to `target_stack_idx` (0 = first-applied / bottom, `len - 1` =
+/// last-applied / top). Validates the proposed stack against [`Engine::validate`] and refuses
+/// invalid moves (raw block entries, input-kind violations, or any `Issue::Error`) with a
+/// short status message. Valid moves trigger exactly one [`Quality::Final`] render.
+fn reorder_entry(s: &mut State, id: InstanceId, target_stack_idx: usize) -> bool {
+    let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
+        return false;
+    };
+    // Raw block entries (demosaic and mosaic tools) are fixed at the bottom.
+    if let Some(raw) = &rec.raw
+        && (raw.demosaic.id == id || raw.tools.iter().any(|t| t.id == id))
+    {
+        s.status = "RAW entries stay at the bottom".into();
+        return false;
+    }
+    let Some(from) = rec.stack.iter().position(|e| e.id() == id) else {
+        return false;
+    };
+    if rec.stack.is_empty() {
+        return false;
+    }
+    let to = target_stack_idx.min(rec.stack.len() - 1);
+    if from == to {
+        return false;
+    }
+    let mut candidate = rec.clone();
+    let entry = candidate.stack.remove(from);
+    candidate.stack.insert(to, entry);
+    let issues = eng.validate(&candidate);
+    if let Some(msg) = issues.iter().find_map(|i| match i {
+        Issue::Error { msg, .. } => Some(msg.clone()),
+        Issue::Advisory { .. } => None,
+    }) {
+        s.status = format!("Cannot move: {msg}");
+        return false;
+    }
+    let warnings: Vec<String> = issues
+        .iter()
+        .filter_map(|i| match i {
+            Issue::Advisory { msg, .. } => Some(msg.clone()),
+            Issue::Error { .. } => None,
+        })
+        .collect();
     s.edit(Quality::Final, |rec| {
-        if let Some(i) = rec.stack.iter().position(|e| e.id() == id) {
-            let j = i as isize + delta;
-            if j >= 0 && (j as usize) < rec.stack.len() {
-                rec.stack.swap(i, j as usize);
-            }
-        }
+        rec.stack = candidate.stack;
     });
+    // Advisories never block a move (the stack is free), but they must stay visible after
+    // the render status is replaced by the next frame.
+    s.warning = (!warnings.is_empty()).then(|| warnings.join(" · "));
+    true
 }
 
 fn toggle_entry(s: &mut State, id: InstanceId) {
+    if s.pending.as_ref().is_some_and(|p| p.id == id) {
+        return;
+    }
     s.edit(Quality::Final, |rec| {
         if let Some(i) = rec.find_mut(id) {
             i.enabled = !i.enabled;
@@ -899,13 +1632,22 @@ fn toggle_entry(s: &mut State, id: InstanceId) {
 
 fn remove_entry(s: &mut State, id: InstanceId) {
     if s.selected == Some(id) {
-        s.selected = None;
+        s.set_selected(None);
+    }
+    if s.pending.as_ref().is_some_and(|p| p.id == id) {
+        s.clear_pending();
+        return;
     }
     s.wheel_selection.retain(|(instance, _), _| *instance != id);
+    s.tabs.remove(&id);
     s.edit(Quality::Final, |rec| rec.stack.retain(|e| e.id() != id));
 }
 
 fn reset_entry(s: &mut State, id: InstanceId) {
+    // A pending tool is already at defaults; resetting it must not insert it into the stack.
+    if s.pending.as_ref().is_some_and(|p| p.id == id) {
+        return;
+    }
     let Some(eng) = s.engine.clone() else { return };
     s.edit(Quality::Final, |rec| {
         if let Some(i) = rec.find_mut(id)
@@ -955,54 +1697,130 @@ fn set_at(v: &mut ParamValue, path: &[Seg], x: f32) {
     }
 }
 
-fn set_param(s: &mut State, id: InstanceId, path: &[Seg], x: f32, quality: Quality) {
+/// Reads a scalar value addressed by `path` (mirroring [`set_at`]).
+fn scalar_at(v: &ParamValue, path: &[Seg]) -> Option<f32> {
+    use ParamValue as V;
+    match (v, path) {
+        (V::Float(f), []) => Some(*f),
+        (V::Int(i), []) => Some(*i as f32),
+        (V::Bool(b), []) => Some(if *b { 1.0 } else { 0.0 }),
+        (V::Enum(e), []) => Some(*e as f32),
+        (V::Range(r), [Seg::Comp(c)]) => [r.lo, r.hi, r.feather].get(*c).copied(),
+        (V::Wheel(w), [Seg::Comp(c)]) => [w.hue, w.sat, w.lum].get(*c).copied(),
+        (V::Color(c), [Seg::Comp(i)]) => c.get(*i).copied(),
+        (V::Point(p), [Seg::Comp(c)]) => [p.x, p.y].get(*c).copied(),
+        (V::Rect(r), [Seg::Comp(c)]) => [r.min.x, r.min.y, r.max.x, r.max.y].get(*c).copied(),
+        (V::Matrix3(m), [Seg::Comp(i)]) => m.0.get(*i / 3)?.get(*i % 3).map(|&x| x as f32),
+        (V::Struct(map), [Seg::Key(k), rest @ ..]) => scalar_at(map.get(k)?, rest),
+        (V::List(items), [Seg::Index(i), rest @ ..]) => scalar_at(items.get(*i)?, rest),
+        _ => None,
+    }
+}
+
+pub(crate) fn current_scalar(s: &State, id: InstanceId, path: &[Seg]) -> Option<f32> {
     let [Seg::Key(key), rest @ ..] = path else {
+        return None;
+    };
+    s.find_instance(id)?
+        .params
+        .0
+        .get(key)
+        .and_then(|v| scalar_at(v, rest))
+}
+
+/// The schema address of `path` (its key and index steps) and the component steps after it
+/// (a wheel's hue, a rect's corner), which address a number inside that one value.
+fn split_path(path: &[Seg]) -> (ParamPath, &[Seg]) {
+    let n = path
+        .iter()
+        .position(|s| matches!(s, Seg::Comp(_)))
+        .unwrap_or(path.len());
+    let schema = path[..n]
+        .iter()
+        .map(|s| match s {
+            Seg::Key(k) => PathSeg::Key(k.clone()),
+            Seg::Index(i) | Seg::Comp(i) => PathSeg::Index(*i),
+        })
+        .collect();
+    (ParamPath(schema), &path[n..])
+}
+
+/// The one way the app changes a tool value: `edit` gets a copy of the value at `path`'s
+/// schema address, and the result is written through the core, which validates it and runs
+/// the tool's `on_change` once (so linked values, like Straighten and Geometry › Rotate,
+/// follow). A committed instance goes through [`Engine::set_param`]; the pending tool (not
+/// in the stack yet) through [`ToolDef::apply_param`], and it is promoted into the stack at
+/// `Engine::insert_index` only when that really changes its params. A refused value
+/// changes nothing.
+fn write_param(
+    s: &mut State,
+    id: InstanceId,
+    path: &[Seg],
+    quality: Quality,
+    edit: impl FnOnce(&mut ParamValue),
+) {
+    let (schema, _) = split_path(path);
+    let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
         return;
     };
-    s.edit(quality, |rec| {
-        if let Some(inst) = rec.find_mut(id)
-            && let Some(v) = inst.params.0.get_mut(key)
+    let Some(mut value) = s
+        .find_instance(id)
+        .and_then(|i| i.params.get_at(&schema.to_string()))
+        .cloned()
+    else {
+        return;
+    };
+    edit(&mut value);
+    if let Some(pending) = s.pending.as_ref().filter(|p| p.id == id) {
+        let Some(def) = eng.registry().tool(&pending.tool) else {
+            return;
+        };
+        let Some(ctx) = tool_ctx_for(&eng, rec, pending, true) else {
+            return;
+        };
+        let mut inst = pending.clone();
+        if def
+            .apply_param(&mut inst.params, &ctx, &schema, value)
+            .is_err()
+            || inst.params == pending.params
         {
-            set_at(v, rest, x);
+            // Refused, or not a real change (double-tapping a default control): stay pending.
+            return;
         }
-    });
+        s.promote_pending(id);
+        s.edit(quality, |rec| {
+            rec.next_id = rec.next_id.max(inst.id.0 + 1);
+            let idx = eng.insert_index(rec, &inst.tool);
+            rec.stack.insert(idx, StackEntry::Tool(inst));
+        });
+        return;
+    }
+    // Validate and apply on a copy first: a refused value must not clear the warning, bump
+    // the edit revision, or start a render.
+    let mut next = rec.clone();
+    if eng.set_param(&mut next, id, &schema, value).is_err() {
+        return;
+    }
+    // Even an unchanged value re-renders: a gesture's last write asks for the Final frame.
+    s.edit(quality, |rec| *rec = next);
+}
+
+/// Sets one number: a scalar parameter, or a component of a Range, Wheel, Point, Rect…
+fn set_param(s: &mut State, id: InstanceId, path: &[Seg], x: f32, quality: Quality) {
+    let (_, comps) = split_path(path);
+    let comps = comps.to_vec();
+    write_param(s, id, path, quality, |v| set_at(v, &comps, x));
 }
 
 /// Replaces the value at `path` (a whole Wheel, Curve, Point…) in one edit, so a drag
-/// re-renders once rather than once per component.
+/// re-renders once rather than once per component. `path` names a whole leaf; components
+/// inside a leaf are written by [`set_param`].
 fn set_param_value(s: &mut State, id: InstanceId, path: &[Seg], new: ParamValue, quality: Quality) {
-    let [Seg::Key(key), rest @ ..] = path else {
-        return;
-    };
-    s.edit(quality, |rec| {
-        if let Some(inst) = rec.find_mut(id)
-            && let Some(v) = inst.params.0.get_mut(key)
-        {
-            set_value_at(v, rest, new);
-        }
-    });
-}
-
-/// Writes `new` over the value at `path` inside `v`.
-fn set_value_at(v: &mut ParamValue, path: &[Seg], new: ParamValue) {
-    match path {
-        [] => *v = new,
-        [Seg::Key(k), rest @ ..] => {
-            if let ParamValue::Struct(map) = v
-                && let Some(child) = map.get_mut(k)
-            {
-                set_value_at(child, rest, new);
-            }
-        }
-        [Seg::Index(i), rest @ ..] => {
-            if let ParamValue::List(items) = v
-                && let Some(child) = items.get_mut(*i)
-            {
-                set_value_at(child, rest, new);
-            }
-        }
-        _ => {}
-    }
+    debug_assert!(
+        split_path(path).1.is_empty(),
+        "set_param_value replaces whole leaves"
+    );
+    write_param(s, id, path, quality, |v| *v = new);
 }
 
 /// Borrows the value at `path` (struct fields and list items; component segments keep the
@@ -1022,9 +1840,7 @@ fn current_value<'a>(s: &'a State, id: InstanceId, path: &[Seg]) -> Option<&'a P
     let [Seg::Key(key), rest @ ..] = path else {
         return None;
     };
-    s.rec
-        .as_ref()?
-        .find(id)?
+    s.find_instance(id)?
         .params
         .0
         .get(key)
@@ -1055,9 +1871,7 @@ fn seg_path(path: &[Seg]) -> String {
 }
 
 fn current_bool(s: &State, id: InstanceId, path: &[Seg]) -> bool {
-    s.rec
-        .as_ref()
-        .and_then(|r| r.find(id))
+    s.find_instance(id)
         // Nested lookup: a Bool inside a Struct or List toggles both ways.
         .and_then(|i| i.params.get_at_as::<bool>(&seg_path(path)))
         .unwrap_or(false)
@@ -1098,8 +1912,29 @@ impl Ctl<'_> {
         c
     }
 
-    /// The controls of every parameter of one tool instance, as its panel shows them.
+    /// The controls of every parameter of one tool instance, as its panel shows them; for a
+    /// tabbed tool, the fields of the open tab's struct.
     fn tool_params(&self, def: &ToolDef, inst: &Instance) -> Vec<El> {
+        if let Some(tab) = active_tab(self.state, self.id, def)
+            && let ParamKind::Struct { fields } = &tab.kind
+        {
+            let map = match inst.params.value(&tab.key) {
+                Some(ParamValue::Struct(m)) => m.clone(),
+                _ => Default::default(),
+            };
+            let items = fields
+                .iter()
+                .map(|f| {
+                    let v = map
+                        .get(&f.key)
+                        .cloned()
+                        .unwrap_or_else(|| f.kind.default_value());
+                    let path = vec![Seg::Key(tab.key.clone()), Seg::Key(f.key.clone())];
+                    (f.label.clone(), f.kind.clone(), v, path)
+                })
+                .collect();
+            return self.children(&[Seg::Key(tab.key.clone())], items);
+        }
         let items = def
             .params
             .iter()
@@ -1128,7 +1963,7 @@ impl Ctl<'_> {
         parent: &[Seg],
         items: Vec<(String, ParamKind, ParamValue, Vec<Seg>)>,
     ) -> Vec<El> {
-        let wheels: Vec<widgets::WheelEntry> = items
+        let mut wheels: Vec<widgets::WheelEntry> = items
             .iter()
             .filter_map(|(label, kind, value, path)| {
                 let ParamKind::Wheel { default } = kind else {
@@ -1145,10 +1980,11 @@ impl Ctl<'_> {
                 })
             })
             .collect();
+        widgets::order_wheels(&mut wheels);
         let mut out = Vec::new();
         if wheels.len() >= 2 {
             out.push(widgets::wheel_group(
-                self.k, self.state, self.id, parent, &wheels, self.width, self.scale,
+                self.state, self.id, parent, &wheels, self.width, self.scale,
             ));
         }
         for (label, kind, value, path) in items {
@@ -1176,7 +2012,6 @@ impl Ctl<'_> {
                 },
                 V::Float(x),
             ) => widgets::slider(
-                self.k,
                 id,
                 &path,
                 label,
@@ -1188,7 +2023,6 @@ impl Ctl<'_> {
                 self.width,
             ),
             (K::Angle { default }, V::Float(x)) => widgets::slider(
-                self.k,
                 id,
                 &path,
                 label,
@@ -1200,7 +2034,6 @@ impl Ctl<'_> {
                 self.width,
             ),
             (K::Int { default, min, max }, V::Int(x)) => widgets::slider(
-                self.k,
                 id,
                 &path,
                 label,
@@ -1211,13 +2044,47 @@ impl Ctl<'_> {
                 Unit::None,
                 self.width,
             ),
-            (K::Bool { .. }, V::Bool(b)) => Switch::new(*b)
-                .label(label)
-                .on_toggle(move |s: &mut State| {
-                    let next = if current_bool(s, id, &path) { 0.0 } else { 1.0 };
-                    set_param(s, id, &path, next, Quality::Final);
-                })
-                .build(self.k),
+            (K::Bool { .. }, V::Bool(b)) => {
+                // Constrain crop cannot be turned on when even the maximum Scale leaves part
+                // of the crop uncovered. Disable it there rather than let a true toggle lie;
+                // a toggle that is somehow already on stays enabled so it can be turned off.
+                let is_constrain = !*b
+                    && matches!(
+                        path.as_slice(),
+                        [Seg::Key(k0), Seg::Key(k1)] if k0 == "crop" && k1 == "constrain"
+                    );
+                let cannot_cover = is_constrain
+                    && self
+                        .state
+                        .engine
+                        .as_ref()
+                        .zip(self.state.rec.as_ref())
+                        .and_then(|(eng, rec)| {
+                            let inst = self.state.find_instance(id)?;
+                            let is_pending =
+                                self.state.pending.as_ref().is_some_and(|p| p.id == id);
+                            let ctx = tool_ctx_for(eng, rec, inst, is_pending)?;
+                            Some(!prism_tools::geometry_can_constrain(
+                                &inst.params,
+                                ctx.frame,
+                            ))
+                        })
+                        .unwrap_or(false);
+                let key = param_key(id, &path);
+                let mut switch = Switch::new(*b).label(label);
+                if cannot_cover {
+                    switch = switch
+                        .disabled(true)
+                        .description("Can't fill the crop at these settings");
+                }
+                switch
+                    .on_toggle(move |s: &mut State| {
+                        let next = if current_bool(s, id, &path) { 0.0 } else { 1.0 };
+                        set_param(s, id, &path, next, Quality::Final);
+                    })
+                    .build(self.k)
+                    .key(key)
+            }
             (K::Enum { options, .. }, V::Enum(i)) => {
                 let mut r = row().gap(6.0).flex_wrap();
                 for (n, o) in options.iter().enumerate() {
@@ -1240,11 +2107,11 @@ impl Ctl<'_> {
                 self.group(label, vec![r])
             }
             (K::Range { default }, V::Range(r)) => {
-                widgets::range(self.k, id, &path, label, *r, *default, self.width)
+                widgets::range(id, &path, label, *r, *default, self.width)
             }
-            (K::Wheel { default }, V::Wheel(w)) => widgets::wheel(
-                self.k, id, &path, label, *w, *default, self.width, self.scale,
-            ),
+            (K::Wheel { default }, V::Wheel(w)) => {
+                widgets::wheel(id, &path, label, *w, *default, self.width, self.scale)
+            }
             (K::Curve { default, periodic }, V::Curve(c)) => {
                 widgets::curve(id, &path, label, c, default, *periodic, self.width)
             }
@@ -1332,6 +2199,75 @@ fn addable(def: &ToolDef) -> bool {
         && def.params.iter().any(|p| editable(&p.kind))
 }
 
+/// Tools whose top-level parameters are all structs, two or more, show one tab per struct
+/// (the geometry tool's Crop & Rotate and Geometry) instead of one long list.
+fn tabbed(def: &ToolDef) -> bool {
+    def.params.len() >= 2
+        && def
+            .params
+            .iter()
+            .all(|p| matches!(p.kind, ParamKind::Struct { .. }))
+}
+
+/// The open tab of a tabbed tool's panel.
+fn active_tab<'a>(s: &State, id: InstanceId, def: &'a ToolDef) -> Option<&'a ParamSpec> {
+    if !tabbed(def) {
+        return None;
+    }
+    let i = s.tabs.get(&id).copied().unwrap_or(0);
+    def.params.get(i.min(def.params.len() - 1))
+}
+
+/// The parameters an instance's panel shows right now: the open tab, or all of them.
+fn visible_specs<'a>(s: &State, id: InstanceId, def: &'a ToolDef) -> &'a [ParamSpec] {
+    match active_tab(s, id, def) {
+        Some(tab) => std::slice::from_ref(tab),
+        None => &def.params,
+    }
+}
+
+fn kind_has_rect(kind: &ParamKind) -> bool {
+    match kind {
+        ParamKind::Rect { .. } => true,
+        ParamKind::Struct { fields } => fields.iter().any(|f| kind_has_rect(&f.kind)),
+        ParamKind::List { item, .. } => kind_has_rect(item),
+        _ => false,
+    }
+}
+
+/// Whether a parameter list can produce on-canvas handles at all. `view` uses it to skip
+/// `tool_ctx_for` (which plans the stack) for tools made only of ordinary controls.
+fn has_canvas_targets(specs: &[ParamSpec]) -> bool {
+    fn kind_has(kind: &ParamKind) -> bool {
+        match kind {
+            ParamKind::Point { .. } | ParamKind::Rect { .. } => true,
+            ParamKind::Struct { fields } => fields.iter().any(|f| kind_has(&f.kind)),
+            ParamKind::List { item, .. } => kind_has(item),
+            _ => false,
+        }
+    }
+    specs.iter().any(|p| kind_has(&p.kind))
+}
+
+/// The frame-changing tool whose crop is being edited: its panel is open on parameters that
+/// hold its crop rect (the Crop & Rotate tab). The preview then shows it uncropped, with
+/// every transform kept, under the crop box.
+fn crop_view(s: &State) -> Option<InstanceId> {
+    let PanelView::Tool(id) = panel_view(s) else {
+        return None;
+    };
+    let inst = s.find_instance(id)?;
+    if !inst.enabled {
+        return None;
+    }
+    let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
+    let shows_rect = visible_specs(s, id, def)
+        .iter()
+        .any(|p| kind_has_rect(&p.kind));
+    (def.changes_frame() && shows_rect && prism_tools::geometry_uncropped(&inst.params).is_some())
+        .then_some(id)
+}
+
 fn tool_order(eng: &Engine) -> Vec<&ToolDef> {
     let mut defs: Vec<&ToolDef> = eng.registry().tools().filter(|d| addable(d)).collect();
     defs.sort_by_key(|d| (d.placement, d.name.clone()));
@@ -1388,6 +2324,7 @@ fn header(s: &State) -> El {
         .on_press(|s: &mut State| {
             if s.rec.is_some() {
                 s.show_stack = !s.show_stack;
+                s.stack_drag = None;
                 if s.show_stack {
                     s.raw_open = false;
                 }
@@ -1405,18 +2342,24 @@ fn header(s: &State) -> El {
         .child(stack)
 }
 
-/// Every offered tool as an icon; the selected one is filled, tools already in the stack carry
-/// a small accent dot. (A border here used to read as a focus ring, so it is a dot now.)
+/// Every offered tool as an icon; the open tool (committed or pending) is filled, and tools
+/// already in `rec.stack` carry a small accent dot when not active. A pending tool that has
+/// not been edited yet does NOT get the in-stack dot.
 fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord) -> El {
-    let selected_tool = s
-        .selected
-        .and_then(|id| rec.find(id))
-        .map(|i| i.tool.clone());
+    let selected_tool = if !s.show_stack && !s.raw_open {
+        s.pending.as_ref().map(|p| p.tool.clone()).or_else(|| {
+            s.selected
+                .and_then(|id| rec.find(id))
+                .map(|i| i.tool.clone())
+        })
+    } else {
+        None
+    };
     let mut bar = row().key("tools").gap(10.0).px(12.0).py(8.0);
     // RAW settings sit first: they belong to the photo, not to a stack position, and the
     // bar scrolls many tools past the first screen.
     if rec.raw.is_some() {
-        let active = s.raw_open && !s.show_stack && s.selected.is_none();
+        let active = s.raw_open && !s.show_stack && s.selected.is_none() && s.pending.is_none();
         bar = bar.child(
             icon_button(s, "tool-raw".into(), "ui:raw", "RAW settings", active)
                 .on_press(|s: &mut State| tap_raw(s)),
@@ -1433,7 +2376,7 @@ fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord) -> El {
             .on_press(move |s: &mut State| tap_tool(s, &id));
         if in_stack && !active {
             b = b.child(
-                el().key("in-stack")
+                el().key(format!("in-stack-{}", def.id))
                     .size(8.0, 8.0)
                     .radius(4.0)
                     .absolute(31.0, 5.0)
@@ -1451,68 +2394,204 @@ fn tap_raw(s: &mut State) {
     if s.rec.as_ref().is_none_or(|r| r.raw.is_none()) {
         return;
     }
-    let open = s.raw_open && !s.show_stack && s.selected.is_none();
+    let open = s.raw_open && !s.show_stack && s.selected.is_none() && s.pending.is_none();
     s.raw_open = !open;
-    s.selected = None;
+    s.set_selected(None);
+    s.clear_pending();
     s.show_stack = false;
+    s.stack_drag = None;
 }
 
+/// Bottom-to-top layer stack: last-applied at the top, first-applied at the bottom (with any
+/// RAW demosaic block fixed below it). Drag handles reorder entries; dropping validates via
+/// [`Engine::validate`] and runs one Final render.
 fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     let t = tok::theme(true);
-    let mut list = col().w_full().gap(6.0).child(
+    let accent = tok::accent(0, true);
+    let mut list = col().w_full().gap(STACK_ROW_GAP).child(
         row()
             .w_full()
+            .h(STACK_HEADER_H)
             .center_y()
             .child(
-                text("Stack · runs top to bottom")
+                text("Stack · runs bottom to top")
                     .font(type_::SECTION)
                     .color(t.text_secondary)
                     .grow(1.0),
             )
             .child(
-                icon_button(s, "stack-close".into(), "ui:close", "Close stack", false)
-                    .on_press(|s: &mut State| s.show_stack = false),
+                icon_button(s, "stack-close".into(), "ui:close", "Close stack", false).on_press(
+                    |s: &mut State| {
+                        s.show_stack = false;
+                        s.stack_drag = None;
+                    },
+                ),
             ),
     );
-    if rec.stack.is_empty() {
+    // Display top-to-bottom as last-applied to first-applied (reverse of `rec.stack`).
+    let visible: Vec<(usize, &Instance)> = rec
+        .stack
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(stack_idx, e)| match e {
+            StackEntry::Tool(inst) => Some((stack_idx, inst)),
+            _ => None,
+        })
+        .collect();
+    let has_raw = rec.raw.is_some();
+    if visible.is_empty() && !has_raw {
         return list.child(
             text("No tools yet. Tap a tool icon below.")
                 .font(type_::BODY)
                 .color(t.text_secondary),
         );
     }
-    let n = rec.stack.len();
-    for (idx, e) in rec.stack.iter().enumerate() {
-        let StackEntry::Tool(inst) = e else { continue };
+    let n = visible.len();
+    let drag = s.stack_drag;
+    let drop_line = |invalid: bool, y: f32| {
+        el().key("stack-drop-indicator")
+            .absolute(0.0, y)
+            .w_full()
+            .h(3.0)
+            .radius(1.5)
+            .paint_order(20)
+            .fill(if invalid {
+                Color {
+                    r: 0.82,
+                    g: 0.10,
+                    b: 0.10,
+                    a: 1.0,
+                }
+            } else {
+                accent
+            })
+            .a11y_hidden()
+    };
+    // Absolute y of the insertion line before row `display_idx` (the flexible list used to
+    // insert a 3 pt row plus a gap, shifting the dragged row by 9 pt mid-gesture).
+    let drop_y =
+        |display_idx: usize| STACK_HEADER_H + STACK_ROW_GAP + display_idx as f32 * STACK_ROW_PITCH;
+
+    for (display_idx, &(_stack_idx, inst)) in visible.iter().enumerate() {
+        // Insertion line before this row when dragging upward to `display_idx`.
+        if let Some(d) = drag
+            && d.to_display < d.from_display
+            && d.to_display == display_idx
+        {
+            list = list.child(drop_line(false, drop_y(display_idx)));
+        }
+
         let id = inst.id;
         let name = eng
             .registry()
             .tool(&inst.tool)
             .map(|d| d.name.clone())
             .unwrap_or_else(|| inst.tool.0.clone());
+        let is_dragged = drag.is_some_and(|d| d.id == id);
         let small = |key: &str, ic: &str, label: &str| {
             el().key(format!("{key}-{}", id.0))
-                .size(36.0, 36.0)
-                .radius(18.0)
+                .size(32.0, 32.0)
+                .radius(16.0)
                 .center()
                 .role("button")
                 .label(label.to_string())
-                .child(icon(s, ic, 20.0))
+                .child(icon(s, ic, 18.0))
         };
+        let handle = el()
+            .key(format!("drag-{}", id.0))
+            .size(28.0, 36.0)
+            .center()
+            .role("button")
+            .label(format!("Reorder {name}"))
+            .touch_drags_at_once()
+            .shape_with(move |sz, _| {
+                widgets::grip_shape(
+                    sz,
+                    if is_dragged {
+                        accent
+                    } else {
+                        t.text_secondary.alpha(0.75)
+                    },
+                )
+            })
+            .on_drag(move |s: &mut State, d: &mut Drag, tx| {
+                let max_valid = n.saturating_sub(1);
+                let max_drag = if has_raw { n } else { max_valid };
+                match d.phase {
+                    Phase::Down => {
+                        s.stack_drag = Some(StackDrag {
+                            id,
+                            from_display: display_idx,
+                            to_display: display_idx,
+                            dy: 0.0,
+                        });
+                    }
+                    Phase::Move => {
+                        let delta_rows = (d.dy / STACK_ROW_PITCH).round() as isize;
+                        let to_display = (display_idx as isize + delta_rows)
+                            .clamp(0, max_drag as isize)
+                            as usize;
+                        s.stack_drag = Some(StackDrag {
+                            id,
+                            from_display: display_idx,
+                            to_display,
+                            dy: d.dy,
+                        });
+                        tx.instant();
+                    }
+                    Phase::Up => {
+                        let active = s.stack_drag.take();
+                        if d.cancelled() {
+                            return;
+                        }
+                        let Some(active) = active else { return };
+                        if has_raw && active.to_display >= n {
+                            s.status = "Tools cannot move below RAW demosaic".into();
+                            return;
+                        }
+                        if active.to_display == active.from_display {
+                            return;
+                        }
+                        // Map visual display index back to `rec.stack` index (reversed).
+                        let Some(rec) = &s.rec else { return };
+                        let stack_indices: Vec<usize> = rec
+                            .stack
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .filter_map(|(si, e)| matches!(e, StackEntry::Tool(_)).then_some(si))
+                            .collect();
+                        if let Some(&target_stack_idx) = stack_indices.get(active.to_display) {
+                            reorder_entry(s, id, target_stack_idx);
+                        }
+                    }
+                }
+            });
+
         let mut r = row()
             .key(format!("entry-{}", id.0))
             .w_full()
-            .h(48.0)
-            .px(8.0)
-            .gap(6.0)
+            .h(STACK_ROW_H)
+            .px(6.0)
+            .gap(4.0)
             .center_y()
             .radius(10.0)
-            .fill(if s.selected == Some(id) {
+            .fill(if is_dragged {
+                // Opaque elevated surface so a lifted row never bleeds sibling text through it.
+                Color {
+                    r: 0.042,
+                    g: 0.046,
+                    b: 0.055,
+                    a: 1.0,
+                }
+            } else if s.selected == Some(id) {
                 t.control_off
             } else {
                 t.bg
             })
-            .child(icon(s, &inst.tool.0, 22.0))
+            .child(handle)
+            .child(icon(s, &inst.tool.0, 20.0))
             .child(
                 text(name)
                     .font(type_::BODY)
@@ -1522,25 +2601,20 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                         t.text_secondary
                     })
                     .grow(1.0)
+                    .min_w(0.0)
+                    .nowrap()
                     .on_press(move |s: &mut State| {
-                        s.selected = Some(id);
+                        s.clear_pending();
+                        s.set_selected(Some(id));
                         s.show_stack = false;
+                        s.stack_drag = None;
                         s.raw_open = false;
                     }),
-            );
-        if idx > 0 {
-            r = r.child(
-                small("up", "ui:up", "Move earlier")
-                    .on_press(move |s: &mut State| move_entry(s, id, -1)),
-            );
-        }
-        if idx + 1 < n {
-            r = r.child(
-                small("down", "ui:down", "Move later")
-                    .on_press(move |s: &mut State| move_entry(s, id, 1)),
-            );
-        }
-        r = r
+            )
+            .child(
+                small("stack-reset", "ui:reset", "Reset tool")
+                    .on_press(move |s: &mut State| reset_entry(s, id)),
+            )
             .child(
                 small(
                     "toggle",
@@ -1553,27 +2627,87 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                 small("remove", "ui:remove", "Remove")
                     .on_press(move |s: &mut State| remove_entry(s, id)),
             );
+        if is_dragged {
+            let dy = drag.map_or(0.0, |d| d.dy);
+            r = r
+                .border(1.5, accent)
+                .offset(0.0, dy)
+                .paint_order(10)
+                .box_shadow(Shadow {
+                    blur: 10.0,
+                    y: 4.0,
+                    color: Color::BLACK.alpha(0.45),
+                    ..Shadow::default()
+                });
+        }
         list = list.child(r);
+
+        // Insertion line after this row when dragging downward to `display_idx`.
+        if let Some(d) = drag
+            && d.to_display > d.from_display
+            && d.to_display == display_idx
+            && d.to_display < n
+        {
+            list = list.child(drop_line(false, drop_y(display_idx + 1)));
+        }
+    }
+
+    // Fixed RAW demosaic block at the bottom of the stack when editing a RAW photo.
+    if let Some(raw) = &rec.raw {
+        if let Some(d) = drag
+            && d.to_display >= n
+        {
+            list = list.child(drop_line(true, drop_y(n)));
+        }
+        let demosaic_name = eng
+            .registry()
+            .tool(&raw.demosaic.tool)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| raw.demosaic.tool.0.clone());
+        let raw_row = row()
+            .key("entry-raw")
+            .w_full()
+            .h(44.0)
+            .px(10.0)
+            .gap(8.0)
+            .center_y()
+            .radius(10.0)
+            .fill(t.bg)
+            .opacity(0.8)
+            .child(icon(s, "ui:raw", 18.0))
+            .child(
+                text(format!("RAW · {demosaic_name}"))
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .grow(1.0),
+            )
+            .child(
+                text("fixed")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .opacity(0.7),
+            )
+            .on_press(|s: &mut State| {
+                s.show_stack = false;
+                s.stack_drag = None;
+                s.set_selected(None);
+                s.clear_pending();
+                s.raw_open = true;
+            });
+        list = list.child(raw_row);
     }
     list
 }
 
-fn tool_panel(
-    s: &State,
-    eng: &Engine,
-    rec: &EditRecord,
-    id: InstanceId,
-    k: &Kit,
-    width: f32,
-    scale: f32,
-) -> El {
+fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scale: f32) -> El {
     let t = tok::theme(true);
-    let Some(inst) = rec.find(id) else {
+    let Some(inst) = s.find_instance(id) else {
         return col();
     };
     let Some(def) = eng.registry().tool(&inst.tool) else {
         return col();
     };
+    let is_pending = s.pending.as_ref().is_some_and(|p| p.id == id);
     let ctl = Ctl {
         k,
         id,
@@ -1594,6 +2728,7 @@ fn tool_panel(
         )
         .child(
             icon_button(s, format!("reset-{}", id.0), "ui:reset", "Reset", false)
+                .opacity(if is_pending { 0.4 } else { 1.0 })
                 .on_press(move |s: &mut State| reset_entry(s, id)),
         )
         .child(
@@ -1604,13 +2739,40 @@ fn tool_panel(
                 "Enable or disable",
                 false,
             )
+            .opacity(if is_pending { 0.4 } else { 1.0 })
             .on_press(move |s: &mut State| toggle_entry(s, id)),
         )
         .child(
-            icon_button(s, "panel-close".into(), "ui:close", "Close panel", false)
-                .on_press(|s: &mut State| s.selected = None),
+            icon_button(s, "panel-close".into(), "ui:close", "Close panel", false).on_press(
+                |s: &mut State| {
+                    s.set_selected(None);
+                    s.clear_pending();
+                },
+            ),
         );
     let mut c = col().w_full().gap(14.0).child(header);
+    if tabbed(def) {
+        let open = active_tab(s, id, def).map(|t| t.key.clone());
+        let mut tabs = row().w_full().gap(6.0);
+        for (n, spec) in def.params.iter().enumerate() {
+            let variant = if open.as_deref() == Some(spec.key.as_str()) {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Outline
+            };
+            tabs = tabs.child(
+                Button::new(spec.label.clone())
+                    .variant(variant)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut State| {
+                        s.tabs.insert(id, n);
+                    })
+                    .build(k)
+                    .key(format!("tab-{}-{}", id.0, spec.key)),
+            );
+        }
+        c = c.child(tabs);
+    }
     for child in ctl.tool_params(def, inst) {
         c = c.child(child);
     }
@@ -1678,7 +2840,7 @@ fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> El {
     };
     match panel_view(s) {
         PanelView::Stack => stack_panel(s, eng, rec),
-        PanelView::Tool(id) => tool_panel(s, eng, rec, id, k, width, scale),
+        PanelView::Tool(id) => tool_panel(s, eng, id, k, width, scale),
         PanelView::Raw => raw_panel(s, eng, rec, k).unwrap_or_else(col),
         PanelView::Hidden => col(),
     }
@@ -1703,26 +2865,25 @@ fn kind_has_wheel_group(kind: &ParamKind) -> bool {
     }
 }
 
-/// Height of the bottom panel in points. A tool with a wheel group needs room for the selector,
-/// one large wheel, its readout and luminance slider; other tools keep the usual panel.
+/// Height of the bottom panel in points. A tool with a wheel group needs room for the 4-swatch
+/// selector, one wheel, its readout, Saturation slider and Luminance slider; other tools keep
+/// the usual panel.
 fn panel_height(s: &State, view: PanelView) -> f32 {
     let tall = match view {
         PanelView::Tool(id) => s
-            .rec
-            .as_ref()
-            .and_then(|rec| rec.find(id))
+            .find_instance(id)
             .and_then(|inst| s.engine.as_ref()?.registry().tool(&inst.tool))
             .is_some_and(|def| {
                 wheel_group(&def.params.iter().map(|p| &p.kind).collect::<Vec<_>>())
             }),
         _ => false,
     };
-    if tall { 420.0 } else { 340.0 }
+    if tall { 450.0 } else { 340.0 }
 }
 
-/// Which panel the bottom area shows. Precedence: stack, then the selected tool, then RAW.
-/// The stack and a tool are independent (closing the stack returns to the tool); selecting a
-/// tool or RAW clears the other.
+/// Which panel the bottom area shows. Precedence: stack, then the open tool (committed or
+/// pending), then RAW. The stack and a tool are independent (closing the stack returns to the
+/// tool); selecting a tool or RAW clears the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PanelView {
     Hidden,
@@ -1736,6 +2897,11 @@ fn panel_view(s: &State) -> PanelView {
     if s.show_stack && rec.is_some() {
         return PanelView::Stack;
     }
+    if let Some(p) = &s.pending
+        && rec.is_some()
+    {
+        return PanelView::Tool(p.id);
+    }
     if let Some(id) = s.selected
         && rec.is_some_and(|r| r.find(id).is_some())
     {
@@ -1747,10 +2913,147 @@ fn panel_view(s: &State) -> PanelView {
     PanelView::Hidden
 }
 
+/// Photo pan and double-tap zoom (shared by the preview surface and by `widgets::on_canvas`
+/// when a press misses all handles).
+pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32) {
+    if !s.has_preview {
+        return;
+    }
+    if d.w > 0.0 && d.h > 0.0 {
+        s.zoom.stage.set([d.w, d.h]);
+    }
+    match d.phase {
+        Phase::Down => {
+            if d.clicks >= 2 {
+                s.zoom.drag_start_pan = None;
+                s.zoom.drag_moved = false;
+                if s.zoom.is_zoomed() {
+                    s.reset_zoom();
+                } else {
+                    let target = s.zoom.one_to_one_zoom(s.frame_px);
+                    s.zoom.zoom_at(target, [d.x, d.y], aspect, s.frame_px);
+                    s.render(Quality::Final);
+                }
+                return;
+            }
+            if s.zoom.is_zoomed() {
+                s.zoom.reclamp(aspect);
+                s.zoom.drag_start_pan = Some(s.zoom.pan);
+                s.zoom.drag_moved = false;
+            } else {
+                s.zoom.drag_start_pan = None;
+                s.zoom.drag_moved = false;
+            }
+        }
+        Phase::Move => {
+            let Some(start) = s.zoom.drag_start_pan else {
+                return;
+            };
+            if !s.zoom.drag_moved && d.dx.hypot(d.dy) < 2.0 {
+                return;
+            }
+            s.zoom.drag_moved = true;
+            s.zoom.set_pan([start[0] + d.dx, start[1] + d.dy], aspect);
+            s.render(Quality::Interactive);
+        }
+        Phase::Up => {
+            let Some(start) = s.zoom.drag_start_pan.take() else {
+                return;
+            };
+            let moved = std::mem::take(&mut s.zoom.drag_moved);
+            if d.cancelled() {
+                if moved {
+                    s.zoom.set_pan(start, aspect);
+                    s.render(Quality::Final);
+                }
+                return;
+            }
+            if moved {
+                s.zoom.set_pan([start[0] + d.dx, start[1] + d.dy], aspect);
+                s.render(Quality::Final);
+            }
+        }
+    }
+}
+
+/// Two-finger pinch (and Ctrl+wheel) zooming about the pinch midpoint.
+fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32) -> bool {
+    if !s.has_preview {
+        return false;
+    }
+    let factor = (1.0 + e.delta).clamp(0.1, 10.0);
+    let was_zoomed = s.zoom.is_zoomed();
+    s.zoom
+        .zoom_at(s.zoom.zoom * factor, [e.x, e.y], aspect, s.frame_px);
+    match e.phase {
+        GesturePhase::Ended => {
+            if s.zoom.is_zoomed() {
+                s.render(Quality::Final);
+            } else {
+                s.finish_unzoom();
+            }
+        }
+        GesturePhase::Began | GesturePhase::Moved => {
+            if s.zoom.is_zoomed() {
+                if e.delta.abs() > 1e-5 {
+                    s.render(Quality::Interactive);
+                }
+            } else if was_zoomed {
+                s.finish_unzoom();
+            }
+        }
+    }
+    true
+}
+
+/// Two-finger touch pan during pinch (and desktop trackpad pan while zoomed).
+fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32) -> bool {
+    if !s.has_preview {
+        return false;
+    }
+    if e.touch {
+        if s.zoom.is_zoomed() {
+            if e.dx != 0.0 || e.dy != 0.0 {
+                s.zoom.pan_by(e.dx, e.dy, aspect);
+                if e.phase != GesturePhase::Ended {
+                    s.render(Quality::Interactive);
+                }
+            }
+            if e.phase == GesturePhase::Ended {
+                s.render(Quality::Final);
+            }
+        }
+        return true;
+    }
+    if !s.zoom.is_zoomed() {
+        return false;
+    }
+    if e.dx != 0.0 || e.dy != 0.0 {
+        s.zoom.pan_by(e.dx, e.dy, aspect);
+    }
+    match e.phase {
+        GesturePhase::Ended => s.render(Quality::Final),
+        _ => s.render(Quality::Interactive),
+    }
+    true
+}
+
+/// `Engine::tool_ctx` for `inst`, whether it is committed in `rec.stack` or still pending
+/// (then as if inserted at `Engine::insert_index`).
+fn tool_ctx_for(eng: &Engine, rec: &EditRecord, inst: &Instance, is_pending: bool) -> Option<Ctx> {
+    if !is_pending {
+        return eng.tool_ctx(rec, inst.id).ok();
+    }
+    let mut tmp = rec.clone();
+    let idx = eng.insert_index(&tmp, &inst.tool);
+    tmp.stack.insert(idx, StackEntry::Tool(inst.clone()));
+    eng.tool_ctx(&tmp, inst.id).ok()
+}
+
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok::theme(true);
     let k = Kit::neutral(true);
-    // Physical pixels per point: baked widgets (the wheel disc) need it to stay sharp.
+    // Physical pixels per point: baked widgets (the wheel disc) and zoomed ROI renders need it.
     let scale = cx.env().scale.max(0.5);
     let [top, right, bottom, left] = cx.safe_area();
     // Sliders fill the panel (its content width from the last layout; 330 before the first).
@@ -1758,13 +3061,57 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .map(|s| s[0] - 24.0)
         .unwrap_or(330.0)
         .max(200.0);
+    let stage_size = rune::memo::layout_size("preview").unwrap_or_else(|| s.zoom.stage.get());
+    s.zoom.sync_layout(stage_size, scale);
     let pv = panel_view(s);
+    let aspect = s.preview_aspect();
     let mut preview = if s.has_preview {
-        el().key("preview")
+        let mut p = el()
+            .key("preview")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .pixels_fit(&s.preview, SurfaceFit::Fit)
+            .on_drag(move |s: &mut State, d: &mut Drag, _| handle_photo_drag(s, d, aspect))
+            .on_magnify(move |s: &mut State, e, _| handle_photo_magnify(s, e, aspect))
+            .on_wheel(move |s: &mut State, e, _| handle_photo_wheel(s, e, aspect));
+        if s.zoom.is_zoomed() {
+            let [ix, iy, iw, ih] = s.zoom.image_rect(stage_size[0], stage_size[1], aspect);
+            let mut clipped = el()
+                .key("preview-clip")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .clip_soft(0.0)
+                .a11y_hidden()
+                .child(
+                    // Upscaled fit preview stays visible immediately during pinch/pan until
+                    // the sharp ROI tile lands.
+                    el().key("preview-fit")
+                        .absolute(ix, iy)
+                        .size(iw, ih)
+                        .pixels(&s.preview)
+                        .a11y_hidden(),
+                );
+            if let Some(tile) = &s.zoom_tile
+                && (s.frame_px == (0, 0) || tile.frame_px == s.frame_px)
+            {
+                let tx = ix + tile.uv[0] * iw;
+                let ty = iy + tile.uv[1] * ih;
+                let tw = (tile.uv[2] - tile.uv[0]) * iw;
+                let th = (tile.uv[3] - tile.uv[1]) * ih;
+                clipped = clipped.child(
+                    el().key("preview-tile")
+                        .absolute(tx, ty)
+                        .size(tw, th)
+                        .pixels(&tile.pixels)
+                        .a11y_hidden(),
+                );
+            }
+            p = p.child(clipped);
+        } else {
+            p = p.pixels_fit(&s.preview, SurfaceFit::Fit);
+        }
+        p
     } else {
         let (msg, hint) = if s.rec.is_some() {
             ("Rendering…", "")
@@ -1788,21 +3135,61 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         c
     };
-    // On-canvas handles for the selected tool's Point/Rect params.
+    // On-canvas handles for the open tool's Point/Rect params (committed or pending).
     if s.has_preview
         && let PanelView::Tool(id) = pv
         && let (Some(eng), Some(rec)) = (&s.engine, &s.rec)
-        && let Some(inst) = rec.find(id)
+        && let Some(inst) = s.find_instance(id)
+        && inst.enabled
         && let Some(def) = eng.registry().tool(&inst.tool)
-        && let Ok(ctx) = eng.tool_ctx(rec, id)
+        && s.base_crop_view == crop_view(s)
+        && has_canvas_targets(visible_specs(s, id, def))
+        && let is_pending = s.pending.as_ref().is_some_and(|p| p.id == id)
+        && let Some(ctx) = tool_ctx_for(eng, rec, inst, is_pending)
+        && let Some(overlay) = widgets::on_canvas(
+            inst,
+            def,
+            visible_specs(s, id, def),
+            ctx.frame,
+            aspect,
+            s.zoom.clone(),
+        )
     {
-        let aspect = s
-            .preview
-            .with_rgba(|w, h, _| w as f32 / h.max(1) as f32)
-            .unwrap_or(1.0);
-        if let Some(overlay) = widgets::on_canvas(id, rec, def, ctx.frame, aspect) {
-            preview = preview.child(overlay);
-        }
+        preview = preview.child(overlay);
+    }
+    // Reset-zoom pill button over the photo, visible only while zoomed.
+    if s.has_preview && s.zoom.is_zoomed() {
+        let reset_btn = el()
+            .key("reset-zoom")
+            .pin(None, None, Some(10.0), Some(10.0))
+            .h(34.0)
+            .px(12.0)
+            .radius(17.0)
+            .fill(t.card.alpha(0.92))
+            .border(1.0, t.card_border)
+            .box_shadow(Shadow {
+                blur: 6.0,
+                y: 2.0,
+                color: Color::BLACK.alpha(0.35),
+                ..Shadow::default()
+            })
+            .role("button")
+            .label("Reset zoom")
+            .on_press(|s: &mut State| s.reset_zoom())
+            .child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .h_full()
+                    .child(icon(s, "ui:reset", 15.0))
+                    .child(
+                        text(format!("{}% · Fit", s.zoom.display_percent(s.frame_px)))
+                            .font(type_::LABEL)
+                            .color(t.text)
+                            .nowrap(),
+                    ),
+            );
+        preview = preview.child(reset_btn);
     }
     if s.has_preview {
         // A small inset gives the on-canvas handles at the image edge room to draw whole.
@@ -1821,6 +3208,20 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .px(12.0)
         .py(4.0)
         .nowrap();
+    let warning = s.warning.as_ref().map(|w| {
+        text(w.clone())
+            .key("warning")
+            .font(type_::LABEL)
+            .color(Color {
+                r: 0.95,
+                g: 0.66,
+                b: 0.22,
+                a: 1.0,
+            })
+            .px(12.0)
+            .py(2.0)
+            .wrap()
+    });
     let mut body = col()
         .w_full()
         .h_full()
@@ -1832,6 +3233,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(header(s))
         .child(preview)
         .child(status);
+    if let Some(warning) = warning {
+        body = body.child(warning);
+    }
     if let (Some(eng), Some(rec)) = (&s.engine, &s.rec) {
         body = body.child(tool_bar(s, eng, rec));
     }
@@ -1853,7 +3257,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 /// Desktop development scene: preloads `$PRISM_SNAP_FILE` synchronously (for `--snap`),
-/// adds exposure and vignette, and selects the exposure tool.
+/// adds exposure and vignette, and selects the exposure tool. Optional env vars configure
+/// specific screenshot states:
+/// - `PRISM_SNAP_STACK=1`: open the stack panel (with `PRISM_SNAP_STACK_DRAG=1` for mid-drag).
+/// - `PRISM_SNAP_COLOR_GRADING=1`: open the colour-grading panel with a tinted wheel.
+/// - `PRISM_SNAP_ZOOM=<factor>`: show a zoomed view with the sharp ROI tile and reset button.
+/// - `PRISM_SNAP_GEOMETRY=crop|tilt|geometry`: open the geometry tool on Crop & Rotate with a
+///   crop box over the straightened photo, a Constrain-off tilt (white corners), or the
+///   Geometry tab.
 pub fn scene_photo(s: &mut State) {
     let Ok(path) = std::env::var("PRISM_SNAP_FILE") else {
         return;
@@ -1881,20 +3292,123 @@ pub fn scene_photo(s: &mut State) {
     s.set_engine(eng.clone());
     s.rec = Some(o.rec);
     s.name = o.name;
+    // Scene values go through the same validated write as the controls.
+    let set = |s: &mut State, path: &str, v: ParamValue| {
+        if let (Some(rec), Some(id)) = (&mut s.rec, s.selected) {
+            eng.set_param(rec, id, &ParamPath::parse(path), v)
+                .expect("scene value");
+        }
+    };
     add_tool(s, &ToolId::new("builtin.vignette"));
     add_tool(s, &ToolId::new("builtin.exposure"));
-    if let (Some(rec), Some(id)) = (&mut s.rec, s.selected)
-        && let Some(i) = rec.find_mut(id)
-    {
-        i.params.set("exposure", 0.8f32);
+    set(s, "exposure", ParamValue::Float(0.8));
+    if std::env::var("PRISM_SNAP_COLOR_GRADING").is_ok() {
+        add_tool(s, &ToolId::new("builtin.color_grading"));
+        let wheel = |hue, sat, lum| ParamValue::Wheel(WheelVal { hue, sat, lum });
+        set(s, "shadows", wheel(215.0, 0.45, -0.15));
+        set(s, "highlights", wheel(38.0, 0.35, 0.1));
     }
-    // Synchronous preview for the snap; generation 0 is current because nothing else ran.
-    let p = render_preview(&eng, s.rec.as_ref().unwrap(), 0, Quality::Final).expect("render");
+    if let Ok(mode) = std::env::var("PRISM_SNAP_GEOMETRY") {
+        add_tool(s, &ToolId::new("builtin.geometry"));
+        let id = s.selected.expect("geometry selected");
+        match mode.as_str() {
+            // Constrain off: a tilt keeps the frame and shows white corners.
+            "tilt" => {
+                set(s, "crop.constrain", ParamValue::Bool(false));
+                set(s, "crop.straighten", ParamValue::Float(12.0));
+            }
+            // The Geometry tab: Straighten and Constrain show up as Rotate and Scale.
+            "geometry" => {
+                set(s, "crop.straighten", ParamValue::Float(6.0));
+                set(s, "geometry.vertical", ParamValue::Float(35.0));
+                s.tabs.insert(id, 1);
+            }
+            // Crop & Rotate: the box over the uncropped (but straightened) photo.
+            _ => {
+                set(s, "crop.straighten", ParamValue::Float(6.0));
+                set(s, "crop.aspect", ParamValue::Enum(1));
+                set(
+                    s,
+                    "crop.rect",
+                    ParamValue::Rect(Rect::new(Pt::new(0.12, 0.1), Pt::new(0.78, 0.55))),
+                );
+            }
+        }
+    }
+    // Synchronous preview for the snap. `add_tool` queued async renders of the record as it
+    // was before the scene's values: a newer generation makes `poll` drop their answers.
+    s.shown_crop_view = crop_view(s);
+    let generation = s.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    s.settle.cancel();
+    let p = render_preview(
+        &eng,
+        &s.preview_record().unwrap(),
+        generation,
+        Quality::Final,
+        None,
+        s.shown_crop_view,
+        s.edit_rev,
+    )
+    .expect("render");
     s.preview.set(p.w, p.h, p.rgba);
+    s.frame_px = p.frame_px;
+    s.base_frame_px = p.frame_px;
+    s.last_original = p.original;
+    s.last_editing = p.editing;
+    s.fit_preview_rev = s.edit_rev;
+    s.base_crop_view = s.shown_crop_view;
     s.has_preview = true;
     s.status = photo_status(&s.name, p.original, p.editing);
     if std::env::var("PRISM_SNAP_STACK").is_ok() {
+        if std::env::var("PRISM_SNAP_COLOR_GRADING").is_err() {
+            add_tool(s, &ToolId::new("builtin.color_grading"));
+        }
         s.show_stack = true;
+        if std::env::var("PRISM_SNAP_STACK_DRAG").is_ok()
+            && let Some(rec) = &s.rec
+            && let Some(top_id) = rec.stack.last().map(StackEntry::id)
+        {
+            s.stack_drag = Some(StackDrag {
+                id: top_id,
+                from_display: 0,
+                to_display: 1,
+                dy: STACK_ROW_PITCH * 0.55,
+            });
+        }
+    }
+    if let Ok(zstr) = std::env::var("PRISM_SNAP_ZOOM")
+        && let Ok(z) = zstr.parse::<f32>()
+        && z > 1.0
+    {
+        s.set_selected(None);
+        s.show_stack = false;
+        s.zoom.sync_layout([370.0, 680.0], 2.0);
+        let aspect = s.preview_aspect();
+        s.zoom.zoom_at(z, [185.0, 340.0], aspect, s.frame_px);
+        let zr = ZoomRequest {
+            uv: s.zoom.visible_uv(aspect),
+            displayed_width_px: s.zoom.displayed_width_px(aspect),
+        };
+        if let Ok(tp) = render_preview(
+            &eng,
+            s.rec.as_ref().unwrap(),
+            0,
+            Quality::Final,
+            Some(zr),
+            s.shown_crop_view,
+            s.edit_rev,
+        ) && let Some(uv) = tp.roi_uv
+        {
+            let px = Pixels::new();
+            px.set(tp.w, tp.h, tp.rgba);
+            s.zoom_tile = Some(ZoomTile {
+                pixels: px,
+                uv,
+                #[cfg(test)]
+                quality: Quality::Final,
+                frame_px: tp.frame_px,
+            });
+        }
     }
 }
 

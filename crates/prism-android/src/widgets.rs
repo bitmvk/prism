@@ -7,17 +7,20 @@
 //! writes it back through [`crate::set_param`] / [`crate::set_param_value`], so the view stays a
 //! pure function of `State`. Double-tapping any control writes the tool schema's default back.
 
-use crate::{Quality, Seg, State, current_value, param_key, set_param, set_param_value, unit_text};
-use prism_core::Params;
-use prism_core::edit::{EditRecord, InstanceId};
-use prism_core::geom::{Mat3, Pt, Rect};
-use prism_core::params::{Curve, ParamKind, ParamSpec, ParamValue, RangeVal, Unit, WheelVal};
-use prism_core::tool::ToolDef;
-use rune::{
-    Color, Drag, El, LineCap, Phase, Pixels, Shape, canvas_with, col, el, row, text, tok,
-    tok::type_,
+use crate::{
+    CanvasDrag, Quality, Seg, State, ZoomView, current_scalar, current_value, param_key, set_param,
+    set_param_value, unit_text,
 };
-use rune_kit::{ColorPicker, Hsv, Kit, Slider};
+use prism_core::Params;
+use prism_core::edit::{Instance, InstanceId};
+use prism_core::geom::{Mat3, Pt, Rect, Size};
+use prism_core::params::{Curve, ParamKind, ParamSpec, ParamValue, RangeVal, Unit, WheelVal};
+use prism_core::tool::{Ctx, DragFn, HandleShape, ToolDef};
+use rune::{
+    Color, Direction, Drag, El, LineCap, Phase, Pixels, Shadow, Shape, canvas_with, col, el, row,
+    text, tok, tok::type_,
+};
+use rune_kit::{ColorPicker, Hsv, Kit};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::sync::{Mutex, OnceLock};
@@ -27,24 +30,74 @@ const HIT_R: f32 = 24.0;
 const TRACK_PAD: f32 = 14.0;
 /// Room between the disc rim and the puck's outer edge at full saturation.
 const WHEEL_RING: f32 = 13.0;
+/// Minimum pointer travel (points) before a drag starts changing a value, so a slightly
+/// wobbly tap or the first tap of a double-tap never writes an intermediate value.
+const DRAG_SLOP: f32 = 2.0;
 
-/// The render quality of a drag event: the release ends the gesture, so it renders the
-/// full preview; everything before it is a coarse interactive frame.
-fn drag_quality(d: &Drag) -> Quality {
-    if d.phase == Phase::Up {
-        Quality::Final
-    } else {
-        Quality::Interactive
+/// Slider track geometry in points.
+const SLIDER_HIT_H: f32 = 30.0;
+const SLIDER_KNOB_D: f32 = 18.0;
+const SLIDER_BAR_H: f32 = 4.0;
+
+/// 6-dot vertical grip icon for draggable stack rows.
+pub(crate) fn grip_shape([w, h]: [f32; 2], color: Color) -> Shape {
+    let mut s = Shape::new();
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    for dx in [-3.0f32, 3.0] {
+        for dy in [-5.0f32, 0.0, 5.0] {
+            s = s.fill(disc([cx + dx, cy + dy], 1.5), color);
+        }
     }
+    s
+}
+
+/// Snaps `target` to `step` (if positive and finite) and clamps to `[lo, hi]`.
+fn snap_slider(target: f32, lo: f32, hi: f32, step: f32) -> f32 {
+    let clamped = target.clamp(lo, hi);
+    if step > 0.0 && step.is_finite() {
+        let n = ((clamped - lo) / step).round();
+        (lo + n * step).clamp(lo, hi)
+    } else {
+        clamped
+    }
+}
+
+/// The value a single tap on a slider produces: one step up when the tap is right of the
+/// thumb, one step down when left of it, `None` when it lands on the thumb or outside the
+/// range. `thumb_x` is the thumb's centre in the control's local points.
+pub(crate) fn slider_tap_value(
+    value: f32,
+    x: f32,
+    thumb_x: f32,
+    range: (f32, f32),
+    step: f32,
+) -> Option<f32> {
+    if (x - thumb_x).abs() <= SLIDER_KNOB_D * 0.5 {
+        return None;
+    }
+    let (lo, hi) = range;
+    let span = (hi - lo).max(1e-6);
+    let step = if step > 0.0 && step.is_finite() {
+        step
+    } else {
+        span * 0.01
+    };
+    let dir = if x < thumb_x { -1.0 } else { 1.0 };
+    Some((value + dir * step).clamp(lo, hi))
 }
 
 // ── shared scalar slider ────────────────────────────────────────────
 
-/// A labelled scalar slider. `default` is what a double-tap restores (the schema default, not
-/// zero). A `step` of zero means continuous dragging, as `Slider::step` documents.
+/// A labelled Lightroom-style relative scalar slider:
+/// - A single tap left of the thumb steps the value down, right of it steps it up; a tap
+///   on the thumb does nothing. The step is `step` when the schema declares one, else 1 %
+///   of the range (Int sliders pass step 1).
+/// - Dragging anywhere on the track moves the value relatively by the drag delta.
+/// - Double-tapping anywhere on the track restores `default` (the schema default).
+/// - `step` of zero means continuous dragging.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn slider(
-    k: &Kit,
     id: InstanceId,
     path: &[Seg],
     label: &str,
@@ -55,39 +108,216 @@ pub(crate) fn slider(
     unit: Unit,
     width: f32,
 ) -> El {
+    slider_with_text(
+        id,
+        path,
+        label,
+        value,
+        default,
+        range,
+        step,
+        unit_text(value, unit),
+        width,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn slider_with_text(
+    id: InstanceId,
+    path: &[Seg],
+    label: &str,
+    value: f32,
+    default: f32,
+    range: (f32, f32),
+    step: f32,
+    value_text: String,
+    width: f32,
+) -> El {
     let (lo, hi) = if range.1 > range.0 {
         range
     } else {
         (range.0, range.0 + 1.0)
     };
-    let key = param_key(id, path);
-    let change_path = path.to_vec();
-    let mut sl = Slider::new(key, value.clamp(lo, hi))
-        .range(lo..=hi)
-        .label(label)
-        .value_text(unit_text(value, unit))
-        .width(width)
-        .on_change(move |s: &mut State, v: f32, done: bool| {
-            let quality = if done {
-                Quality::Final
-            } else {
-                Quality::Interactive
-            };
-            set_param(s, id, &change_path, v, quality);
-        });
-    if step > 0.0 {
-        sl = sl.step(step);
-    }
-    let reset_path = path.to_vec();
+    let span = hi - lo;
+    let clamped = value.clamp(lo, hi);
+    let default_clamped = default.clamp(lo, hi);
+    let frac = ((clamped - lo) / span).clamp(0.0, 1.0);
+    let default_frac = ((default_clamped - lo) / span).clamp(0.0, 1.0);
+    let w = if width.is_finite() {
+        width.max(SLIDER_KNOB_D)
+    } else {
+        200.0
+    };
+    let travel = (w - SLIDER_KNOB_D).max(0.0);
+    let knob_x = frac * travel;
+    let knob_cx = knob_x + SLIDER_KNOB_D * 0.5;
+    let def_cx = default_frac * travel + SLIDER_KNOB_D * 0.5;
+    let bipolar = default_clamped > lo + span * 1e-4 && default_clamped < hi - span * 1e-4;
+    let (fill_x, fill_w) = if bipolar {
+        (knob_cx.min(def_cx), (knob_cx - def_cx).abs())
+    } else {
+        (0.0, knob_cx.min(w))
+    };
+
     let t = tok::theme(true);
-    // The reset rides on the slider's own element: a wrapper around it would never see the
-    // press, because the slider itself is the topmost primary target.
-    let control = sl
-        .hide_label()
-        .build(k)
-        .on_double_press(move |s: &mut State| {
-            set_param(s, id, &reset_path, default, Quality::Final)
+    let accent = tok::accent(0, true);
+    let bar_y = (SLIDER_HIT_H - SLIDER_BAR_H) * 0.5;
+    let track = el()
+        .key("track")
+        .size(w, SLIDER_BAR_H)
+        .absolute(0.0, bar_y)
+        .radius(SLIDER_BAR_H * 0.5)
+        .fill(t.control_track)
+        .a11y_hidden();
+    let fill = el()
+        .key("fill")
+        .size(fill_w.max(0.0), SLIDER_BAR_H)
+        .absolute(fill_x, bar_y)
+        .radius(SLIDER_BAR_H * 0.5)
+        .fill(accent)
+        .a11y_hidden();
+    let knob = el()
+        .key("knob")
+        .size(SLIDER_KNOB_D, SLIDER_KNOB_D)
+        .absolute(knob_x, (SLIDER_HIT_H - SLIDER_KNOB_D) * 0.5)
+        .radius(SLIDER_KNOB_D * 0.5)
+        .fill(Color::WHITE)
+        .border(1.0, Color::BLACK.alpha(0.28))
+        .box_shadow(Shadow {
+            blur: 3.0,
+            y: 1.0,
+            color: Color::BLACK.alpha(0.35),
+            ..Shadow::default()
+        })
+        .a11y_hidden();
+
+    let key = param_key(id, path);
+    let drag_path = path.to_vec();
+    let step_path = path.to_vec();
+    let limit_path = path.to_vec();
+    let set_path = path.to_vec();
+    let kbd_step = if step > 0.0 && step.is_finite() {
+        step
+    } else {
+        span / 20.0
+    };
+
+    let mut control = el()
+        .key(key.clone())
+        .role("slider")
+        .label(label.to_string())
+        .range_value(f64::from(clamped), f64::from(lo), f64::from(hi))
+        .range_step(f64::from(kbd_step))
+        .a11y_value(value_text.clone())
+        .focusable(true)
+        .size(w, SLIDER_HIT_H)
+        .touch_drag_axis(true)
+        .child(track)
+        .child(fill);
+    if bipolar {
+        control = control.child(
+            el().key("default-tick")
+                .size(2.0, 10.0)
+                .absolute(def_cx - 1.0, (SLIDER_HIT_H - 10.0) * 0.5)
+                .radius(1.0)
+                .fill(t.text_secondary.alpha(0.45))
+                .a11y_hidden(),
+        );
+    }
+    control = control
+        .child(knob)
+        .on_drag(move |s: &mut State, d: &mut Drag, tx| {
+            let live_val = |s: &State| {
+                current_scalar(s, id, &drag_path)
+                    .unwrap_or(clamped)
+                    .clamp(lo, hi)
+            };
+            match d.phase {
+                Phase::Down => {
+                    s.drag_moved.remove(&key);
+                    if d.clicks >= 2 {
+                        // Double-tap anywhere on the track restores the schema default.
+                        set_param(s, id, &drag_path, default, Quality::Final);
+                        d.data = f32::NAN;
+                        return;
+                    }
+                    // Save the starting value; Up decides between a tap and a drag.
+                    d.data = live_val(s);
+                }
+                Phase::Move => {
+                    if d.data.is_nan() {
+                        return;
+                    }
+                    // `moved` covers a write from elsewhere; the set covers a pointer that
+                    // crossed the slop and then came back to where it started.
+                    let moved = s.drag_moved.contains(&key) || (live_val(s) - d.data).abs() > 1e-6;
+                    if d.dx.abs() < DRAG_SLOP && !moved {
+                        return;
+                    }
+                    if d.dx.abs() >= DRAG_SLOP {
+                        s.drag_moved.insert(key.clone());
+                    }
+                    let travel = (d.w - SLIDER_KNOB_D).max(1.0);
+                    let dx = if d.direction() == Direction::Rtl {
+                        -d.dx
+                    } else {
+                        d.dx
+                    };
+                    let next = snap_slider(d.data + (dx / travel) * span, lo, hi, step);
+                    tx.instant();
+                    set_param(s, id, &drag_path, next, Quality::Interactive);
+                }
+                Phase::Up => {
+                    if d.data.is_nan() {
+                        return;
+                    }
+                    let start = d.data;
+                    let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
+                    let moved = (live_val(s) - start).abs() > 1e-6;
+                    if d.cancelled() {
+                        if moved {
+                            set_param(s, id, &drag_path, start, Quality::Final);
+                        }
+                        return;
+                    }
+                    if !dragged {
+                        // A single tap steps one notch: left of the thumb down, right up.
+                        let cur = live_val(s);
+                        let travel = (d.w - SLIDER_KNOB_D).max(1.0);
+                        let frac = ((cur - lo) / span).clamp(0.0, 1.0);
+                        let thumb_x = frac * travel + SLIDER_KNOB_D * 0.5;
+                        if let Some(next) = slider_tap_value(cur, d.x, thumb_x, (lo, hi), step) {
+                            set_param(s, id, &drag_path, next, Quality::Final);
+                        }
+                        return;
+                    }
+                    let travel = (d.w - SLIDER_KNOB_D).max(1.0);
+                    let dx = if d.direction() == Direction::Rtl {
+                        -d.dx
+                    } else {
+                        d.dx
+                    };
+                    let next = snap_slider(start + (dx / travel) * span, lo, hi, step);
+                    set_param(s, id, &drag_path, next, Quality::Final);
+                }
+            }
+        })
+        .on_step(move |s: &mut State, delta: i32, _tx| {
+            let cur = current_scalar(s, id, &step_path).unwrap_or(clamped);
+            let next = snap_slider(cur + delta as f32 * kbd_step, lo, hi, step);
+            set_param(s, id, &step_path, next, Quality::Final);
+        })
+        .on_step_limit(move |s: &mut State, to_max: bool, _tx| {
+            let next = if to_max { hi } else { lo };
+            set_param(s, id, &limit_path, next, Quality::Final);
+        })
+        .on_set_value(move |s: &mut State, target: f64, _tx| {
+            if target.is_finite() {
+                let next = snap_slider(target as f32, lo, hi, step);
+                set_param(s, id, &set_path, next, Quality::Final);
+            }
         });
+
     col()
         .w_full()
         .gap(2.0)
@@ -96,20 +326,16 @@ pub(crate) fn slider(
                 .w_full()
                 .justify_between()
                 .child(text(label.to_string()).font(type_::LABEL).color(t.text))
-                .child(
-                    text(unit_text(value, unit))
-                        .font(type_::LABEL)
-                        .color(t.text_secondary),
-                ),
+                .child(text(value_text).font(type_::LABEL).color(t.text_secondary)),
         )
         .child(control)
 }
 
 // ── colour wheel ────────────────────────────────────────────────────
 
-/// Largest wheel disc in points. The panel is made tall enough to fit a selector, this disc,
-/// the readout and the luminance slider.
-const WHEEL_MAX: f32 = 224.0;
+/// Largest wheel disc in points. Sized so a 4-swatch selector, the disc, the readout,
+/// Saturation slider and Luminance slider all fit cleanly in the colour-grading panel.
+const WHEEL_MAX: f32 = 184.0;
 
 // The reference wheel is HSV-like: the hue is the angle, the value is near 1 at the primaries
 // and dips at the secondaries, and the saturation rises with radius. A 6-harmonic Fourier
@@ -133,6 +359,7 @@ const WHEEL_VAL_POWER: f32 = 0.70;
 const WHEEL_TABLE_STEPS: usize = 1024;
 
 /// One wheel in a multi-wheel group.
+#[derive(Clone)]
 pub(crate) struct WheelEntry {
     pub label: String,
     pub value: WheelVal,
@@ -140,15 +367,34 @@ pub(crate) struct WheelEntry {
     pub path: Vec<Seg>,
 }
 
-/// A hue/saturation wheel with a luminance slider under it. Hue is the angle (0° right, growing
-/// counter-clockwise) and saturation the distance from the centre, matching the disc drawn by
-/// [`wheel_pixels`]. Double-tapping the disc restores the schema default.
+/// Keeps non-Global wheels in schema order and places any Global wheel last, matching
+/// Lightroom's 4-tab colour-grading layout (Shadows / Midtones / Highlights / Global).
+pub(crate) fn order_wheels(wheels: &mut [WheelEntry]) {
+    let mut non_global = Vec::with_capacity(wheels.len());
+    let mut global = Vec::new();
+    for w in wheels.iter().cloned() {
+        let is_global = w.label.eq_ignore_ascii_case("global")
+            || matches!(w.path.last(), Some(Seg::Key(k)) if k.eq_ignore_ascii_case("global"));
+        if is_global {
+            global.push(w);
+        } else {
+            non_global.push(w);
+        }
+    }
+    for (slot, item) in wheels.iter_mut().zip(non_global.into_iter().chain(global)) {
+        *slot = item;
+    }
+}
+
+/// A hue/saturation wheel with Saturation and Luminance sliders under it. Hue is the angle
+/// (0° right, growing counter-clockwise) and saturation the distance from the centre, matching
+/// the disc drawn by [`wheel_pixels`]. Dragging moves the puck relatively; double-tapping the
+/// disc restores the schema default.
 ///
 /// `scale` is the window's device pixels per point: the disc is baked at its physical size so a
 /// phone's 2.6× density gets a crisp image instead of a stretched 256 px one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn wheel(
-    k: &Kit,
     id: InstanceId,
     path: &[Seg],
     label: &str,
@@ -159,11 +405,13 @@ pub(crate) fn wheel(
 ) -> El {
     let t = tok::theme(true);
     let size = wheel_size(width);
+    let mut sat_path = path.to_vec();
+    sat_path.push(Seg::Comp(1));
     let mut lum_path = path.to_vec();
     lum_path.push(Seg::Comp(2));
     col()
         .w_full()
-        .gap(8.0)
+        .gap(6.0)
         .child(
             row()
                 .w_full()
@@ -185,8 +433,18 @@ pub(crate) fn wheel(
                 .justify_center()
                 .child(wheel_disc(id, path, label, value, default, size, scale)),
         )
+        .child(slider_with_text(
+            id,
+            &sat_path,
+            "Saturation",
+            value.sat,
+            default.sat,
+            (0.0, 1.0),
+            0.0,
+            format!("{:.0}%", value.sat * 100.0),
+            width,
+        ))
         .child(slider(
-            k,
             id,
             &lum_path,
             "Luminance",
@@ -199,11 +457,11 @@ pub(crate) fn wheel(
         ))
 }
 
-/// Several wheels in one group, shown one at a time. A row of round swatches picks the wheel
-/// (each tinted with that wheel's current colour); the selected wheel, its name and readout,
-/// and its luminance slider follow. Kept in [`State`] per tool instance and group path.
+/// Several wheels in one group, shown one at a time. A row of labelled round swatches picks
+/// the wheel (each tinted with that wheel's current colour, laid out cleanly for 3 or 4 wheels
+/// with Global last as in Lightroom); the selected wheel, its readout, Saturation slider and
+/// Luminance slider follow. Kept in [`State`] per tool instance and group path.
 pub(crate) fn wheel_group(
-    k: &Kit,
     state: &State,
     id: InstanceId,
     parent: &[Seg],
@@ -214,14 +472,13 @@ pub(crate) fn wheel_group(
     let t = tok::theme(true);
     let group = crate::seg_path(parent);
     let pick = state.wheel_pick(id, &group, wheels.len());
-    let mut selector = row().w_full().gap(10.0).center_y().justify_center();
+    let mut selector = row().w_full().gap(6.0).center_y().justify_center();
     for (i, entry) in wheels.iter().enumerate() {
         let selected = i == pick;
         let el_key = wheel_swatch_key(id, parent, i);
         let group_key = group.clone();
         let swatch = wheel_color(entry.value.hue, entry.value.sat);
-        let mut sw = el()
-            .key(el_key)
+        let mut disc_el = el()
             .size(30.0, 30.0)
             .radius(15.0)
             .center()
@@ -234,9 +491,7 @@ pub(crate) fn wheel_group(
                     t.card_border
                 },
             )
-            .role("button")
-            .label(format!("Select the {} wheel", entry.label))
-            .on_press(move |s: &mut State| s.select_wheel(id, &group_key, i));
+            .a11y_hidden();
         if selected {
             // A contrast dot keeps the selection readable even when the accent ring sits on a
             // swatch of a similar blue.
@@ -245,16 +500,36 @@ pub(crate) fn wheel_group(
             } else {
                 Color::WHITE.alpha(0.9)
             };
-            sw = sw.child(el().size(7.0, 7.0).radius(3.5).fill(dot));
+            disc_el = disc_el.child(el().size(7.0, 7.0).radius(3.5).fill(dot));
         }
-        selector = selector.child(sw);
+        let tab = col()
+            .key(el_key)
+            .grow(1.0)
+            .min_w(0.0)
+            .py(2.0)
+            .gap(3.0)
+            .items_center()
+            .role("button")
+            .label(format!("Select the {} wheel", entry.label))
+            .on_press(move |s: &mut State| s.select_wheel(id, &group_key, i))
+            .child(disc_el)
+            .child(
+                text(entry.label.clone())
+                    .font(type_::LABEL)
+                    .color(if selected { t.text } else { t.text_secondary })
+                    .nowrap()
+                    .a11y_hidden(),
+            );
+        selector = selector.child(tab);
     }
     let entry = &wheels[pick];
+    let mut sat_path = entry.path.clone();
+    sat_path.push(Seg::Comp(1));
     let mut lum_path = entry.path.clone();
     lum_path.push(Seg::Comp(2));
     col()
         .w_full()
-        .gap(8.0)
+        .gap(6.0)
         .child(selector)
         .child(row().w_full().justify_center().child(wheel_disc(
             id,
@@ -284,8 +559,18 @@ pub(crate) fn wheel_group(
                     .color(t.text_secondary),
                 ),
         )
+        .child(slider_with_text(
+            id,
+            &sat_path,
+            "Saturation",
+            entry.value.sat,
+            entry.default.sat,
+            (0.0, 1.0),
+            0.0,
+            format!("{:.0}%", entry.value.sat * 100.0),
+            width,
+        ))
         .child(slider(
-            k,
             id,
             &lum_path,
             "Luminance",
@@ -334,31 +619,89 @@ fn wheel_disc(
         .role("slider")
         .label(format!("{label} hue and saturation"))
         .child(puck)
-        .on_drag(move |s: &mut State, d: &mut Drag, _tx| {
-            if d.phase == Phase::Down {
-                if d.clicks >= 2 {
+        .on_drag(move |s: &mut State, d: &mut Drag, tx| {
+            let live_wheel = |s: &State| match current_value(s, id, &disc_path) {
+                Some(ParamValue::Wheel(w)) => Some(*w),
+                _ => None,
+            };
+            match d.phase {
+                Phase::Down => {
+                    if d.clicks >= 2 {
+                        s.wheel_drag = None;
+                        set_param_value(
+                            s,
+                            id,
+                            &disc_path,
+                            ParamValue::Wheel(default),
+                            Quality::Final,
+                        );
+                        d.data = -1.0;
+                        return;
+                    }
+                    // Save starting puck state without jumping: a plain tap does nothing.
+                    s.wheel_drag = live_wheel(s);
+                    d.data = 1.0;
+                }
+                Phase::Move => {
+                    if d.data <= 0.0 {
+                        return;
+                    }
+                    let Some(start) = s.wheel_drag else { return };
+                    let moved = live_wheel(s).is_some_and(|cur| cur != start);
+                    if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
+                        return;
+                    }
+                    let c = [d.w * 0.5, d.h * 0.5];
+                    let r = wheel_radius(d.w.min(d.h));
+                    let p0 = wheel_point(start.hue, start.sat, c, r);
+                    let (hue, sat) = wheel_from_point(p0[0] + d.dx, p0[1] + d.dy, c, r);
+                    let mut next = live_wheel(s).unwrap_or(start);
+                    next.hue = hue;
+                    next.sat = sat;
+                    tx.instant();
                     set_param_value(
                         s,
                         id,
                         &disc_path,
-                        ParamValue::Wheel(default),
-                        Quality::Final,
+                        ParamValue::Wheel(next),
+                        Quality::Interactive,
                     );
-                    d.data = -1.0;
-                    return;
                 }
-                d.data = 0.0;
-            } else if d.data < 0.0 {
-                if d.phase == Phase::Up {
+                Phase::Up => {
+                    if d.data <= 0.0 {
+                        d.data = 0.0;
+                        return;
+                    }
                     d.data = 0.0;
+                    let Some(start) = s.wheel_drag.take() else {
+                        return;
+                    };
+                    let moved = live_wheel(s).is_some_and(|cur| cur != start);
+                    if d.cancelled() {
+                        if moved {
+                            set_param_value(
+                                s,
+                                id,
+                                &disc_path,
+                                ParamValue::Wheel(start),
+                                Quality::Final,
+                            );
+                        }
+                        return;
+                    }
+                    if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
+                        // Single tap leaves the wheel untouched.
+                        return;
+                    }
+                    let c = [d.w * 0.5, d.h * 0.5];
+                    let r = wheel_radius(d.w.min(d.h));
+                    let p0 = wheel_point(start.hue, start.sat, c, r);
+                    let (hue, sat) = wheel_from_point(p0[0] + d.dx, p0[1] + d.dy, c, r);
+                    let mut next = live_wheel(s).unwrap_or(start);
+                    next.hue = hue;
+                    next.sat = sat;
+                    set_param_value(s, id, &disc_path, ParamValue::Wheel(next), Quality::Final);
                 }
-                return;
-            }
-            let (hue, sat) = wheel_from_point(d.x, d.y, [d.w * 0.5, d.h * 0.5], wheel_radius(d.w));
-            if let Some(ParamValue::Wheel(mut w)) = current_value(s, id, &disc_path).cloned() {
-                w.hue = hue;
-                w.sat = sat;
-                set_param_value(s, id, &disc_path, ParamValue::Wheel(w), drag_quality(d));
             }
         })
 }
@@ -593,8 +936,10 @@ fn disc(center: [f32; 2], radius: f32) -> Vec<[f32; 2]> {
 
 // ── curve editor ────────────────────────────────────────────────────
 
-/// An interactive tone curve: drag points, tap the graph to add one, drag a point off the graph
-/// or double-tap it to remove it, and double-tap empty graph space to reset the curve.
+/// An interactive tone curve: drag existing points, drag empty graph space to add and position
+/// a point, drag a point off the graph or double-tap an added point to remove it, and
+/// double-tap empty graph space (or a 2-point curve) to reset to the schema default. A single
+/// tap without dragging never mutates the curve, so double-tap leaves no intermediate value.
 pub(crate) fn curve(
     id: InstanceId,
     path: &[Seg],
@@ -615,7 +960,7 @@ pub(crate) fn curve(
         .size(width, height)
         .role("application")
         .label(format!("{label} curve"))
-        .on_drag(move |s: &mut State, d: &mut Drag, _tx| {
+        .on_drag(move |s: &mut State, d: &mut Drag, tx| {
             let Some(mut c) = current_curve(s, id, &path) else {
                 return;
             };
@@ -623,20 +968,13 @@ pub(crate) fn curve(
             match d.phase {
                 Phase::Down => {
                     if d.clicks >= 2 {
-                        // The first tap of a double on empty graph space adds a point. A tap
-                        // landing on that just-added point still means "reset the curve".
-                        let fresh = s.curve_tap.as_ref().is_some_and(|(tap_key, at)| {
-                            tap_key == &key
-                                && (at[0] - d.x).abs() < 12.0
-                                && (at[1] - d.y).abs() < 12.0
-                        });
-                        s.curve_tap = None;
+                        s.curve_drag = None;
                         let hit = nearest_curve_point(&c, d.x, d.y, rect, HIT_R);
-                        if !fresh && let Some(i) = hit {
-                            if c.points.len() > 2 {
-                                c.points.remove(i);
-                                set_param_value(s, id, &path, ParamValue::Curve(c), Quality::Final);
-                            }
+                        if let Some(i) = hit
+                            && c.points.len() > 2
+                        {
+                            c.points.remove(i);
+                            set_param_value(s, id, &path, ParamValue::Curve(c), Quality::Final);
                         } else {
                             set_param_value(
                                 s,
@@ -649,12 +987,27 @@ pub(crate) fn curve(
                         d.data = -2.0;
                         return;
                     }
-                    s.curve_tap = None;
+                    // Save original curve without mutating: a plain tap does nothing.
+                    s.curve_drag = Some(c.clone());
                     d.data =
                         nearest_curve_point(&c, d.x, d.y, rect, HIT_R).map_or(-1.0, |i| i as f32);
                 }
                 Phase::Move => {
-                    if d.data >= 0.0 {
+                    if d.data == -2.0 {
+                        return;
+                    }
+                    let moved = s.curve_drag.as_ref() != Some(&c);
+                    if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
+                        return;
+                    }
+                    if d.data == -1.0 {
+                        let (x, y) = curve_local_value(d.x, d.y, rect);
+                        c.points.push(Pt::new(x, y));
+                        d.data = (c.points.len() - 1) as f32;
+                        tx.instant();
+                        set_param_value(s, id, &path, ParamValue::Curve(c), Quality::Interactive);
+                    } else if d.data >= 0.0 {
+                        tx.instant();
                         let mut edit = CurveEdit {
                             state: s,
                             id,
@@ -666,7 +1019,27 @@ pub(crate) fn curve(
                     }
                 }
                 Phase::Up => {
+                    if d.data == -2.0 {
+                        d.data = 0.0;
+                        return;
+                    }
+                    let start = s.curve_drag.take();
+                    let moved = start.as_ref() != Some(&c);
+                    if d.cancelled() {
+                        if let Some(orig) = start
+                            && orig != c
+                        {
+                            set_param_value(s, id, &path, ParamValue::Curve(orig), Quality::Final);
+                        }
+                        d.data = 0.0;
+                        return;
+                    }
                     if d.data >= 0.0 {
+                        if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
+                            // Plain single tap on a point does nothing.
+                            d.data = 0.0;
+                            return;
+                        }
                         let i = d.data as usize;
                         if d.x < rect[0] - 4.0
                             || d.y < rect[1] - 4.0
@@ -689,16 +1062,6 @@ pub(crate) fn curve(
                             };
                             set_curve_point(&mut edit, &mut c, i, d.x, d.y);
                         }
-                    } else if d.data == -1.0
-                        && d.clicks == 1
-                        && d.dx.abs() < 4.0
-                        && d.dy.abs() < 4.0
-                        && nearest_curve_point(&c, d.x, d.y, rect, HIT_R).is_none()
-                    {
-                        let (x, y) = curve_local_value(d.x, d.y, rect);
-                        c.points.push(Pt::new(x, y));
-                        set_param_value(s, id, &path, ParamValue::Curve(c), Quality::Final);
-                        s.curve_tap = Some((key.clone(), [d.x, d.y]));
                     }
                     d.data = 0.0;
                 }
@@ -848,9 +1211,10 @@ fn curve_shape(c: &Curve, periodic: bool, [w, h]: [f32; 2]) -> Shape {
 // ── range ───────────────────────────────────────────────────────────
 
 /// One bar with low and high handles plus a feather slider, instead of three unrelated sliders.
-/// Double-tapping a handle restores the range's schema default (lo, hi and feather).
+/// Dragging anywhere moves the nearest handle relatively; a single tap steps the nearest
+/// handle by 1 % of the bar (left of it down, right up; a tap on the handle does nothing);
+/// double-tapping anywhere restores the range's schema default (lo, hi and feather).
 pub(crate) fn range(
-    k: &Kit,
     id: InstanceId,
     path: &[Seg],
     label: &str,
@@ -866,30 +1230,101 @@ pub(crate) fn range(
         .size(width, 44.0)
         .role("slider")
         .label(format!("{label} range"))
+        .touch_drag_axis(true)
         .shape_with(move |[w, _], _| range_shape(value, [w, 44.0]))
-        .on_drag(move |s: &mut State, d: &mut Drag, _tx| {
-            if d.phase == Phase::Down && d.clicks >= 2 {
-                set_param_value(s, id, &bar_path, ParamValue::Range(default), Quality::Final);
-                d.data = -1.0;
-                return;
-            }
+        .on_drag(move |s: &mut State, d: &mut Drag, tx| {
             let Some(ParamValue::Range(mut r)) = current_value(s, id, &bar_path).cloned() else {
                 return;
             };
             let track = range_track(d.w);
-            if d.phase == Phase::Down {
-                d.data = nearest_range_handle(r, d.x, track) as f32;
+            let span = (track.1 - track.0).max(1.0);
+            match d.phase {
+                Phase::Down => {
+                    s.drag_moved.remove(&key);
+                    if d.clicks >= 2 {
+                        set_param_value(
+                            s,
+                            id,
+                            &bar_path,
+                            ParamValue::Range(default),
+                            Quality::Final,
+                        );
+                        d.data = f32::NAN;
+                        return;
+                    }
+                    // Encode handle index in sign and starting value + 1.0 in magnitude:
+                    // lo -> +(lo + 1.0), hi -> -(hi + 1.0). Never mutates on Down.
+                    let h = nearest_range_handle(r, d.x, track);
+                    d.data = if h == 0 { r.lo + 1.0 } else { -(r.hi + 1.0) };
+                }
+                Phase::Move => {
+                    if d.data.is_nan() || d.data == 0.0 {
+                        return;
+                    }
+                    let is_lo = d.data > 0.0;
+                    let start = d.data.abs() - 1.0;
+                    let cur = if is_lo { r.lo } else { r.hi };
+                    let moved = s.drag_moved.contains(&key) || (cur - start).abs() > 1e-6;
+                    if d.dx.abs() < DRAG_SLOP && !moved {
+                        return;
+                    }
+                    if d.dx.abs() >= DRAG_SLOP {
+                        s.drag_moved.insert(key.clone());
+                    }
+                    let v = (start + d.dx / span).clamp(0.0, 1.0);
+                    if is_lo {
+                        r.lo = v.min(r.hi);
+                    } else {
+                        r.hi = v.max(r.lo);
+                    }
+                    tx.instant();
+                    set_param_value(s, id, &bar_path, ParamValue::Range(r), Quality::Interactive);
+                }
+                Phase::Up => {
+                    if d.data.is_nan() || d.data == 0.0 {
+                        return;
+                    }
+                    let is_lo = d.data > 0.0;
+                    let start = d.data.abs() - 1.0;
+                    let cur = if is_lo { r.lo } else { r.hi };
+                    let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
+                    let moved = (cur - start).abs() > 1e-6;
+                    if d.cancelled() {
+                        if moved {
+                            if is_lo {
+                                r.lo = start.min(r.hi);
+                            } else {
+                                r.hi = start.max(r.lo);
+                            }
+                            set_param_value(s, id, &bar_path, ParamValue::Range(r), Quality::Final);
+                        }
+                        return;
+                    }
+                    if !dragged {
+                        // A single tap steps the nearest handle; on its handle, nothing.
+                        let handle_x = track.0 + start * span;
+                        if (d.x - handle_x).abs() <= HANDLE_R {
+                            return;
+                        }
+                        let dir = if d.x < handle_x { -1.0 } else { 1.0 };
+                        let v = (start + dir * 0.01).clamp(0.0, 1.0);
+                        if is_lo {
+                            r.lo = v.min(r.hi);
+                        } else {
+                            r.hi = v.max(r.lo);
+                        }
+                        set_param_value(s, id, &bar_path, ParamValue::Range(r), Quality::Final);
+                        return;
+                    }
+                    let v = (start + d.dx / span).clamp(0.0, 1.0);
+                    if is_lo {
+                        r.lo = v.min(r.hi);
+                    } else {
+                        r.hi = v.max(r.lo);
+                    }
+                    set_param_value(s, id, &bar_path, ParamValue::Range(r), Quality::Final);
+                }
             }
-            if d.data < 0.0 {
-                return;
-            }
-            let v = range_value_at(d.x, track);
-            if d.data == 0.0 {
-                r.lo = v.min(r.hi);
-            } else {
-                r.hi = v.max(r.lo);
-            }
-            set_param_value(s, id, &bar_path, ParamValue::Range(r), drag_quality(d));
         });
     let mut feather_path = path.to_vec();
     feather_path.push(Seg::Comp(2));
@@ -913,7 +1348,6 @@ pub(crate) fn range(
         )
         .child(bar)
         .child(slider(
-            k,
             id,
             &feather_path,
             "Feather",
@@ -931,6 +1365,7 @@ pub(crate) fn range_track(w: f32) -> (f32, f32) {
     (TRACK_PAD, (w - TRACK_PAD).max(TRACK_PAD + 1.0))
 }
 
+#[cfg(test)]
 pub(crate) fn range_value_at(x: f32, track: (f32, f32)) -> f32 {
     ((x - track.0) / (track.1 - track.0)).clamp(0.0, 1.0)
 }
@@ -1109,33 +1544,81 @@ pub(crate) fn matrix3(
                 .role("slider")
                 .label(name)
                 .child(text(format!("{v:+.2}")).font(type_::LABEL).color(t.text))
-                .on_drag(move |s: &mut State, d: &mut Drag, _tx| {
+                .on_drag(move |s: &mut State, d: &mut Drag, tx| {
                     let Some(ParamValue::Matrix3(mut m)) =
                         current_value(s, id, &cell_path).cloned()
                     else {
                         return;
                     };
-                    if d.phase == Phase::Down {
-                        if d.clicks >= 2 {
+                    match d.phase {
+                        Phase::Down => {
+                            if d.clicks >= 2 {
+                                set_param_value(
+                                    s,
+                                    id,
+                                    &cell_path,
+                                    ParamValue::Matrix3(default),
+                                    Quality::Final,
+                                );
+                                d.data = f32::NAN;
+                                return;
+                            }
+                            d.data = m.0[row_i][col_i] as f32;
+                        }
+                        Phase::Move => {
+                            if d.data.is_nan() {
+                                return;
+                            }
+                            let cur = m.0[row_i][col_i] as f32;
+                            let moved = (cur - d.data).abs() > 1e-6;
+                            if d.dx.abs() < DRAG_SLOP && !moved {
+                                return;
+                            }
+                            let next = (d.data + d.dx * 0.01).clamp(-2.0, 2.0);
+                            m.0[row_i][col_i] = next as f64;
+                            tx.instant();
                             set_param_value(
                                 s,
                                 id,
                                 &cell_path,
-                                ParamValue::Matrix3(default),
+                                ParamValue::Matrix3(m),
+                                Quality::Interactive,
+                            );
+                        }
+                        Phase::Up => {
+                            if d.data.is_nan() {
+                                return;
+                            }
+                            let cur = m.0[row_i][col_i] as f32;
+                            let moved = (cur - d.data).abs() > 1e-6;
+                            if d.cancelled() {
+                                if moved {
+                                    m.0[row_i][col_i] = d.data as f64;
+                                    set_param_value(
+                                        s,
+                                        id,
+                                        &cell_path,
+                                        ParamValue::Matrix3(m),
+                                        Quality::Final,
+                                    );
+                                }
+                                return;
+                            }
+                            if d.dx.abs() < DRAG_SLOP && !moved {
+                                // Single tap leaves the matrix untouched.
+                                return;
+                            }
+                            let next = (d.data + d.dx * 0.01).clamp(-2.0, 2.0);
+                            m.0[row_i][col_i] = next as f64;
+                            set_param_value(
+                                s,
+                                id,
+                                &cell_path,
+                                ParamValue::Matrix3(m),
                                 Quality::Final,
                             );
-                            d.data = f32::NAN;
-                            return;
                         }
-                        d.data = m.0[row_i][col_i] as f32;
-                        return;
                     }
-                    if d.data.is_nan() {
-                        return;
-                    }
-                    let next = (d.data + d.dx * 0.01).clamp(-2.0, 2.0);
-                    m.0[row_i][col_i] = next as f64;
-                    set_param_value(s, id, &cell_path, ParamValue::Matrix3(m), drag_quality(d));
                 });
             r = r.child(cell);
         }
@@ -1252,16 +1735,20 @@ fn collect_kind(kind: &ParamKind, value: &ParamValue, path: &[Seg], out: &mut Ve
 }
 
 /// A transparent overlay over the preview image with draggable Point/Rect handles.
+/// Handles map through `zoom`'s displayed image rectangle so they stay aligned when zoomed
+/// or panned. Presses that miss all handles delegate to photo zoom/pan gestures.
+/// `specs` are the parameters the panel shows (the open tab), so only their handles appear.
 pub(crate) fn on_canvas(
-    id: InstanceId,
-    rec: &EditRecord,
+    inst: &Instance,
     def: &ToolDef,
+    specs: &[ParamSpec],
     frame: Rect,
     aspect: f32,
+    zoom: ZoomView,
 ) -> Option<El> {
-    let inst = rec.find(id)?;
+    let id = inst.id;
     let mut targets = Vec::new();
-    collect_targets(&def.params, &inst.params, &[], &mut targets);
+    collect_targets(specs, &inst.params, &[], &mut targets);
     if targets.is_empty() {
         return None;
     }
@@ -1270,72 +1757,260 @@ pub(crate) fn on_canvas(
     } else {
         1.0
     };
+    let tool_ctx = Ctx {
+        scale: 1.0,
+        source_size: Size::new(1, 1),
+        frame,
+    };
+    // A frame-changing tool's crop is edited over its uncropped output (the preview shows
+    // the same, see `crate::crop_view`): handles live in the pre-crop frame, the box is the
+    // effective crop the tool's `handles` report (aspect applied), and outside it is dimmed.
+    let uncropped = def
+        .changes_frame()
+        .then(|| prism_tools::geometry_uncropped(&inst.params))
+        .flatten();
+    let is_geom_crop =
+        uncropped.is_some() && targets.iter().any(|t| matches!(t.kind, TargetKind::Rect));
+    let display_frame = match (&uncropped, &def.callbacks.bounds) {
+        (Some(p), Some(bounds_cb)) if is_geom_crop => bounds_cb(p, &tool_ctx, frame),
+        _ => frame,
+    };
+    if is_geom_crop
+        && let Some(handles_cb) = &def.callbacks.handles
+        && let Some(eff_r) = handles_cb(&inst.params, &tool_ctx)
+            .into_iter()
+            .find_map(|h| match h.shape {
+                HandleShape::Rect(r) => Some(r),
+                _ => None,
+            })
+        && let Some(t) = targets
+            .iter_mut()
+            .find(|t| matches!(t.kind, TargetKind::Rect))
+    {
+        t.value = ParamValue::Rect(eff_r);
+    }
+    let drag_cb = if is_geom_crop {
+        def.callbacks.drag.clone()
+    } else {
+        None
+    };
     let draw = targets.clone();
     let drag_targets = targets;
     Some(
-        el().key("on-canvas")
+        el().key(format!("on-canvas-{}", id.0))
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
-            .shape_with(move |[w, h], _| targets_shape(&draw, [w, h], aspect, frame))
-            .on_drag(move |s: &mut State, d: &mut Drag, _tx| {
-                let img = image_fit_rect(d.w, d.h, aspect);
-                let hits = handle_hits(&drag_targets, frame, img);
-                if d.phase == Phase::Down {
-                    let Some((index, _, _)) = nearest_hit(&hits, d.x, d.y) else {
-                        d.data = 0.0;
-                        return;
-                    };
-                    if d.clicks >= 2 {
-                        set_param_value(
-                            s,
-                            id,
-                            &drag_targets[index].path,
-                            drag_targets[index].default.clone(),
-                            Quality::Final,
-                        );
-                        d.data = 0.0;
-                        return;
-                    }
-                    d.data = (index + 1) as f32;
-                }
-                if d.data <= 0.0 {
-                    return;
-                }
-                let Some(hit) = hits.get(d.data as usize - 1) else {
-                    return;
-                };
-                let (index, comp) = (hit.target, hit.comp);
-                let target = &drag_targets[index];
-                let p = local_to_image(d.x, d.y, frame, img);
-                let Some(live) = current_value(s, id, &target.path).cloned() else {
-                    return;
-                };
-                let new = match (target.kind, live) {
-                    (TargetKind::Point, ParamValue::Point(_)) => ParamValue::Point(p),
-                    (TargetKind::Rect, ParamValue::Rect(mut r)) => {
-                        let (xc, yc) = match comp {
-                            0 => (0, 1),
-                            1 => (2, 1),
-                            2 => (2, 3),
-                            _ => (0, 3),
+            .shape_with(move |[w, h], _| {
+                targets_shape(&draw, [w, h], aspect, display_frame, &zoom, is_geom_crop)
+            })
+            .on_drag(move |s: &mut State, d: &mut Drag, tx| {
+                let img = s.zoom.image_rect(d.w, d.h, aspect);
+                match d.phase {
+                    Phase::Down => {
+                        let hits = handle_hits(&drag_targets, display_frame, img);
+                        let Some(hit_idx) = nearest_hit(&hits, d.x, d.y) else {
+                            // Missed all handles: delegate to photo pan / double-tap zoom.
+                            d.data = -1.0;
+                            crate::handle_photo_drag(s, d, aspect);
+                            return;
                         };
-                        set_rect_comp(&mut r, xc, p.x);
-                        set_rect_comp(&mut r, yc, p.y);
-                        if r.min.x > r.max.x {
-                            std::mem::swap(&mut r.min.x, &mut r.max.x);
+                        let hit = &hits[hit_idx];
+                        let Some(target) = drag_targets.get(hit.target) else {
+                            d.data = 0.0;
+                            return;
+                        };
+                        if d.clicks >= 2 {
+                            s.canvas_drag = None;
+                            set_param_value(
+                                s,
+                                id,
+                                &target.path,
+                                target.default.clone(),
+                                Quality::Final,
+                            );
+                            d.data = -2.0;
+                            return;
                         }
-                        if r.min.y > r.max.y {
-                            std::mem::swap(&mut r.min.y, &mut r.max.y);
-                        }
-                        ParamValue::Rect(r)
+                        // Save start value and start handle coordinate without jumping.
+                        let Some(start_val) = current_value(s, id, &target.path).cloned() else {
+                            d.data = 0.0;
+                            return;
+                        };
+                        s.canvas_drag = Some(CanvasDrag {
+                            instance: id,
+                            target: hit.target,
+                            comp: hit.comp,
+                            start_val,
+                            start_pt: hit.pt,
+                            img,
+                        });
+                        d.data = (hit_idx + 1) as f32;
                     }
-                    _ => return,
-                };
-                set_param_value(s, id, &target.path, new, drag_quality(d));
+                    Phase::Move => {
+                        if d.data == -2.0 {
+                            return;
+                        }
+                        if d.data == -1.0 {
+                            crate::handle_photo_drag(s, d, aspect);
+                            return;
+                        }
+                        if d.data <= 0.0 {
+                            return;
+                        }
+                        let Some(cd) = s.canvas_drag.clone() else {
+                            return;
+                        };
+                        if cd.instance != id {
+                            s.canvas_drag = None;
+                            return;
+                        }
+                        let Some(target) = drag_targets.get(cd.target) else {
+                            s.canvas_drag = None;
+                            return;
+                        };
+                        let moved = current_value(s, id, &target.path) != Some(&cd.start_val);
+                        if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
+                            return;
+                        }
+                        let new = if matches!(target.kind, TargetKind::Rect)
+                            && let Some(cb) = &drag_cb
+                        {
+                            drag_point(&cd, d.dx, d.dy, display_frame, cd.img).and_then(|p| {
+                                apply_geometry_crop_drag(s, id, &cd, p, cb, &tool_ctx)
+                            })
+                        } else {
+                            apply_handle_drag(target.kind, &cd, d.dx, d.dy, display_frame, cd.img)
+                        };
+                        if let Some(new) = new {
+                            tx.instant();
+                            set_param_value(s, id, &target.path, new, Quality::Interactive);
+                        }
+                    }
+                    Phase::Up => {
+                        if d.data == -2.0 {
+                            d.data = 0.0;
+                            return;
+                        }
+                        if d.data == -1.0 {
+                            crate::handle_photo_drag(s, d, aspect);
+                            d.data = 0.0;
+                            return;
+                        }
+                        if d.data <= 0.0 {
+                            d.data = 0.0;
+                            return;
+                        }
+                        d.data = 0.0;
+                        let Some(cd) = s.canvas_drag.take() else {
+                            return;
+                        };
+                        if cd.instance != id {
+                            return;
+                        }
+                        let Some(target) = drag_targets.get(cd.target) else {
+                            return;
+                        };
+                        let moved = current_value(s, id, &target.path) != Some(&cd.start_val);
+                        if d.cancelled() {
+                            if moved {
+                                set_param_value(s, id, &target.path, cd.start_val, Quality::Final);
+                            }
+                            return;
+                        }
+                        if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
+                            // Single tap on a handle leaves it untouched.
+                            return;
+                        }
+                        let new = if matches!(target.kind, TargetKind::Rect)
+                            && let Some(cb) = &drag_cb
+                        {
+                            drag_point(&cd, d.dx, d.dy, display_frame, cd.img).and_then(|p| {
+                                apply_geometry_crop_drag(s, id, &cd, p, cb, &tool_ctx)
+                            })
+                        } else {
+                            apply_handle_drag(target.kind, &cd, d.dx, d.dy, display_frame, cd.img)
+                        };
+                        if let Some(new) = new {
+                            set_param_value(s, id, &target.path, new, Quality::Final);
+                        }
+                    }
+                }
             })
             .a11y_hidden(),
     )
+}
+
+fn drag_point(cd: &CanvasDrag, dx: f32, dy: f32, frame: Rect, img: [f32; 4]) -> Option<Pt> {
+    if img[2] <= 0.0 || img[3] <= 0.0 {
+        return None;
+    }
+    Some(clamp_point(
+        Pt::new(
+            cd.start_pt.x + dx / img[2] * frame.width(),
+            cd.start_pt.y + dy / img[3] * frame.height(),
+        ),
+        frame,
+    ))
+}
+
+fn apply_geometry_crop_drag(
+    s: &State,
+    id: InstanceId,
+    cd: &CanvasDrag,
+    p: Pt,
+    drag_cb: &DragFn,
+    tool_ctx: &Ctx,
+) -> Option<ParamValue> {
+    let mut params = s.find_instance(id)?.params.clone();
+    // The geometry tool's crop lives in its `crop` struct; the core keeps nested mutable
+    // traversal private, so replace the one field through the public `Params` map.
+    let Some(ParamValue::Struct(crop)) = params.0.get_mut("crop") else {
+        return None;
+    };
+    crop.insert("rect".into(), cd.start_val.clone());
+    let handle_id = match cd.comp {
+        0 => "tl",
+        1 => "tr",
+        2 => "br",
+        _ => "bl",
+    };
+    drag_cb(&mut params, tool_ctx, handle_id, p);
+    params.get_at("crop.rect").cloned()
+}
+
+/// Applies a relative screen drag `(dx, dy)` to the grabbed Point or Rect corner.
+fn apply_handle_drag(
+    kind: TargetKind,
+    cd: &CanvasDrag,
+    dx: f32,
+    dy: f32,
+    frame: Rect,
+    img: [f32; 4],
+) -> Option<ParamValue> {
+    let p = drag_point(cd, dx, dy, frame, img)?;
+    match (kind, cd.start_val.clone()) {
+        (TargetKind::Point, ParamValue::Point(_)) => Some(ParamValue::Point(p)),
+        (TargetKind::Rect, ParamValue::Rect(mut r)) => {
+            r = clamp_rect(r, frame);
+            let (xc, yc) = match cd.comp {
+                0 => (0, 1),
+                1 => (2, 1),
+                2 => (2, 3),
+                _ => (0, 3),
+            };
+            set_rect_comp(&mut r, xc, p.x);
+            set_rect_comp(&mut r, yc, p.y);
+            if r.min.x > r.max.x {
+                std::mem::swap(&mut r.min.x, &mut r.max.x);
+            }
+            if r.min.y > r.max.y {
+                std::mem::swap(&mut r.min.y, &mut r.max.y);
+            }
+            Some(ParamValue::Rect(r))
+        }
+        _ => None,
+    }
 }
 
 fn set_rect_comp(r: &mut Rect, comp: usize, v: f32) {
@@ -1350,6 +2025,7 @@ fn set_rect_comp(r: &mut Rect, comp: usize, v: f32) {
 struct Hit {
     target: usize,
     comp: usize,
+    pt: Pt,
     at: [f32; 2],
 }
 
@@ -1360,6 +2036,7 @@ fn handle_hits(targets: &[Target], frame: Rect, img: [f32; 4]) -> Vec<Hit> {
             hits.push(Hit {
                 target: i,
                 comp,
+                pt: p,
                 at: image_to_local(p, frame, img),
             });
         }
@@ -1367,27 +2044,53 @@ fn handle_hits(targets: &[Target], frame: Rect, img: [f32; 4]) -> Vec<Hit> {
     hits
 }
 
-fn nearest_hit(hits: &[Hit], x: f32, y: f32) -> Option<(usize, usize, [f32; 2])> {
+fn nearest_hit(hits: &[Hit], x: f32, y: f32) -> Option<usize> {
     hits.iter()
-        .filter_map(|h| {
+        .enumerate()
+        .filter_map(|(idx, h)| {
             let d = ((h.at[0] - x).powi(2) + (h.at[1] - y).powi(2)).sqrt();
-            (d <= HIT_R).then_some((h.target, h.comp, h.at, d))
+            (d <= HIT_R).then_some((idx, d))
         })
-        .min_by(|a, b| a.3.total_cmp(&b.3))
-        .map(|(t, c, at, _)| (t, c, at))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(idx, _)| idx)
 }
 
-fn targets_shape(targets: &[Target], [w, h]: [f32; 2], aspect: f32, frame: Rect) -> Shape {
-    let img = image_fit_rect(w, h, aspect);
+/// Draws the handles; with `dim_outside` (a crop box), the image outside each Rect is
+/// darkened so the kept part stands out.
+fn targets_shape(
+    targets: &[Target],
+    [w, h]: [f32; 2],
+    aspect: f32,
+    frame: Rect,
+    zoom: &ZoomView,
+    dim_outside: bool,
+) -> Shape {
+    let img = zoom.image_rect(w, h, aspect);
     let mut s = Shape::new();
     for target in targets {
         if let (TargetKind::Rect, ParamValue::Rect(r)) = (&target.kind, &target.value) {
             let r = clamp_rect(*r, frame);
+            if dim_outside {
+                let [a, b] = [
+                    image_to_local(r.min, frame, img),
+                    image_to_local(r.max, frame, img),
+                ];
+                let (x0, y0, x1, y1) = (img[0], img[1], img[0] + img[2], img[1] + img[3]);
+                let quad = |l: f32, t: f32, r: f32, b: f32| vec![[l, t], [r, t], [r, b], [l, b]];
+                let shade = Color::BLACK.alpha(0.55);
+                s = s
+                    .fill(quad(x0, y0, x1, a[1]), shade)
+                    .fill(quad(x0, b[1], x1, y1), shade)
+                    .fill(quad(x0, a[1], a[0], b[1]), shade)
+                    .fill(quad(b[0], a[1], x1, b[1]), shade);
+            }
+            let tl = image_to_local(r.min, frame, img);
             let corners = [
-                image_to_local(r.min, frame, img),
+                tl,
                 image_to_local(Pt::new(r.max.x, r.min.y), frame, img),
                 image_to_local(r.max, frame, img),
                 image_to_local(Pt::new(r.min.x, r.max.y), frame, img),
+                tl,
             ];
             s = s.stroke(corners.to_vec(), 2.0, Color::WHITE);
         }
@@ -1451,6 +2154,7 @@ pub(crate) fn image_to_local(p: Pt, frame: Rect, img: [f32; 4]) -> [f32; 2] {
 }
 
 /// Points inside the overlay to image (Pt) coordinates, clamped to the tool's frame.
+#[cfg(test)]
 pub(crate) fn local_to_image(x: f32, y: f32, frame: Rect, img: [f32; 4]) -> Pt {
     if img[2] <= 0.0 || img[3] <= 0.0 {
         return frame.min;

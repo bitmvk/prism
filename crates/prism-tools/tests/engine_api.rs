@@ -42,13 +42,13 @@ fn validation_rules() {
 
     // Frame-changing geometry inside a ministack.
     let mut rec = pattern_record(&eng, "val");
-    let crop = inst(&eng, &mut rec, "builtin.crop", |_| {});
+    let geom = inst(&eng, &mut rec, "builtin.geometry", |_| {});
     let src = inst(&eng, &mut rec, "builtin.mask.radial", |_| {});
     let ms = masked(
         &mut rec,
         "m",
         vec![layer(src, Combine::Add)],
-        vec![StackEntry::Tool(crop)],
+        vec![StackEntry::Tool(geom)],
     );
     rec.stack.push(StackEntry::Masked(ms));
     assert_eq!(errors(&eng.validate(&rec)), 1);
@@ -76,10 +76,23 @@ fn insert_index_follows_placement() {
     let mut rec = pattern_record(&eng, "ins");
     push(&eng, &mut rec, "builtin.exposure", |_| {});
     push(&eng, &mut rec, "builtin.sharpen", |_| {});
-    let at = |t: &str| eng.insert_index(&rec, &prism_core::ToolId::new(t));
-    assert_eq!(at("builtin.white_balance"), 1);
-    assert_eq!(at("builtin.tone"), 1);
-    assert_eq!(at("builtin.crop"), 2);
+    let at =
+        |rec: &prism_core::EditRecord, t: &str| eng.insert_index(rec, &prism_core::ToolId::new(t));
+    assert_eq!(at(&rec, "builtin.white_balance"), 1);
+    assert_eq!(at(&rec, "builtin.tone"), 1);
+    assert_eq!(at(&rec, "builtin.geometry"), 2);
+
+    // Vignette declares `after = "builtin.geometry"`: inserting vignette after geometry
+    // places it after, and inserting geometry when vignette is already present places
+    // geometry BEFORE vignette so vignette always runs on the post-geometry frame.
+    let mut rec = pattern_record(&eng, "ins-adv");
+    push(&eng, &mut rec, "builtin.geometry", |_| {});
+    assert_eq!(at(&rec, "builtin.vignette"), 1);
+
+    let mut rec = pattern_record(&eng, "ins-adv2");
+    push(&eng, &mut rec, "builtin.exposure", |_| {});
+    push(&eng, &mut rec, "builtin.vignette", |_| {});
+    assert_eq!(at(&rec, "builtin.geometry"), 1);
 }
 
 fn mosaic_record(
@@ -300,20 +313,23 @@ fn handles_map_through_geometry_above_and_back() {
         vec![StackEntry::Tool(exp)],
     );
     rec.stack.push(StackEntry::Masked(ms));
-    push(&eng, &mut rec, "builtin.crop", |p| {
-        p.set(
+    push(&eng, &mut rec, "builtin.geometry", |p| {
+        set_field(p, "crop", "aspect", 1usize);
+        set_field(
+            p,
+            "crop",
             "rect",
             Rect::new(Pt::new(0.25, 0.125), Pt::new(0.75, 0.625)),
-        )
+        );
     });
-    push(&eng, &mut rec, "builtin.rotate", |p| {
-        p.set("angle", 90.0f32)
+    push(&eng, &mut rec, "builtin.geometry", |p| {
+        set_field(p, "crop", "rotate90", 1usize);
     });
 
     let hs = eng.handles(&rec, src_id).unwrap();
     let start = hs.iter().find(|h| h.id == "start").unwrap().at;
     // After crop the start is at (0.15, 0.175) in a 0.5×0.5 frame; rotating 90° clockwise
-    // about (0.25, 0.25) sends it to (0.325, 0.15).
+    // sends (x, y) to (0.5 - y, x) = (0.325, 0.15).
     assert!(
         (start.x - 0.325).abs() < 1e-4 && (start.y - 0.15).abs() < 1e-4,
         "{start:?}"
@@ -324,20 +340,20 @@ fn handles_map_through_geometry_above_and_back() {
         "{back:?}"
     );
 
-    // Dragging the crop corner through its callback.
-    let crop_id = rec.stack[1].id();
+    // Dragging the geometry crop corner through its callback.
+    let geom_id = rec.stack[1].id();
     let def = eng
         .registry()
-        .tool(&prism_core::ToolId::new("builtin.crop"))
+        .tool(&prism_core::ToolId::new("builtin.geometry"))
         .unwrap()
         .clone();
-    let ctx = eng.tool_ctx(&rec, crop_id).unwrap();
-    let crop = rec.find_mut(crop_id).unwrap();
-    (def.callbacks.drag.as_ref().unwrap())(&mut crop.params, &ctx, "br", Pt::new(0.5, 0.5));
-    // Crop is now 0.25 × 0.375 (16 × 24 px); rotate keeps the frame size.
+    let ctx = eng.tool_ctx(&rec, geom_id).unwrap();
+    let geom = rec.find_mut(geom_id).unwrap();
+    (def.callbacks.drag.as_ref().unwrap())(&mut geom.params, &ctx, "br", Pt::new(0.5, 0.5));
+    // Crop is now 0.25 × 0.375 (16 × 24 px); the 90° rotate swaps it to 24 × 16 px.
     assert_eq!(
         eng.render_size(&rec, RenderRequest::full(1.0)).unwrap(),
-        Size::new(16, 24)
+        Size::new(24, 16)
     );
 }
 

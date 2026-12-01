@@ -15,9 +15,9 @@ use crate::engine::{Engine, PROXY_BYTE_CAP, RenderStats, Result};
 use crate::geom::{Pt, PxRect, Rect, Size};
 use crate::gpu::{GpuContext, Img, Res, bind_group, storage, uniform};
 use crate::io::{SourceImage, SourcePixels};
-use crate::params::BlobRef;
+use crate::params::{BlobRef, Params};
 use crate::raw::Original;
-use crate::tool::{Ctx, GeometryMap, TexFormat, TexRef, ToolDef, ToolKind};
+use crate::tool::{Ctx, GeometryMap, MapFn, TexFormat, TexRef, ToolDef, ToolKind};
 use crate::util::{hash_of, mix};
 use crate::wgsl::Resources;
 use crate::wgsl::assemble::{Unit, geometry_unit, pass_unit, pixel_unit};
@@ -220,6 +220,49 @@ pub(crate) fn img_bytes(img: &Img) -> u64 {
     img.size.w as u64 * img.size.h as u64 * bpp
 }
 
+/// Bounds (in render px) of the input region an analytic map reads for output `r`, or `None`
+/// when any boundary sample is non-finite or farther than `limit`. Every sample is checked
+/// here: `f32::min`/`max` ignore a NaN, so checking only the accumulated bounds would drop a
+/// bad point whenever another sample stayed finite.
+fn mapped_bounds(
+    inv: &MapFn,
+    params: &Params,
+    ctx: &Ctx,
+    r: Region,
+    fout: Frame,
+    k: f32,
+    limit: f32,
+) -> Option<[f32; 4]> {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    const N: i32 = 8;
+    for i in 0..=N {
+        let t = i as f32 / N as f32;
+        let (xs, ys) = (r.x as f32 + t * r.w as f32, r.y as f32 + t * r.h as f32);
+        for (px, py) in [
+            (xs, r.y as f32),
+            (xs, r.y1() as f32),
+            (r.x as f32, ys),
+            (r.x1() as f32, ys),
+        ] {
+            // Same edge clamp as the geometry shader.
+            let pos = Pt::new(
+                (px / k).min(fout.pt[0] - 1e-6),
+                (py / k).min(fout.pt[1] - 1e-6),
+            );
+            let q = inv(params, ctx, pos);
+            let (qx, qy) = (q.x * k, q.y * k);
+            if !qx.is_finite() || !qy.is_finite() || qx.abs() > limit || qy.abs() > limit {
+                return None;
+            }
+            x0 = x0.min(qx);
+            y0 = y0.min(qy);
+            x1 = x1.max(qx);
+            y1 = y1.max(qy);
+        }
+    }
+    Some([x0, y0, x1, y1])
+}
+
 pub(crate) struct Exec<'a> {
     pub eng: &'a Engine,
     pub rec: &'a EditRecord,
@@ -401,34 +444,20 @@ impl<'a> Exec<'a> {
         }
         let ctx = self.ctx(fin, self.scale);
         let k = self.scale * self.long_edge;
-        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        const N: i32 = 8;
-        for i in 0..=N {
-            let t = i as f32 / N as f32;
-            let (xs, ys) = (r.x as f32 + t * r.w as f32, r.y as f32 + t * r.h as f32);
-            for (px, py) in [
-                (xs, r.y as f32),
-                (xs, r.y1() as f32),
-                (r.x as f32, ys),
-                (r.x1() as f32, ys),
-            ] {
-                // Same edge clamp as the geometry shader.
-                let pos = Pt::new(
-                    (px / k).min(fout.pt[0] - 1e-6),
-                    (py / k).min(fout.pt[1] - 1e-6),
-                );
-                let q = inv(&inst.params, &ctx, pos);
-                x0 = x0.min(q.x * k);
-                y0 = y0.min(q.y * k);
-                x1 = x1.max(q.x * k);
-                y1 = y1.max(q.y * k);
-            }
-        }
+        // Extreme maps (a homography near its horizon, a "behind the camera" sentinel)
+        // give non-finite or huge positions: read the whole input then.
+        let limit = 64.0 * (bound.w.max(bound.h) as f32).max(1.0);
+        let Some([x0, y0, x1, y1]) = mapped_bounds(inv, &inst.params, &ctx, r, fout, k, limit)
+        else {
+            return Ok(bound);
+        };
+        let cx = |v: f32| v.clamp(bound.x as f32, bound.x1() as f32);
+        let cy = |v: f32| v.clamp(bound.y as f32, bound.y1() as f32);
         Ok(Region::from_bounds(
-            x0.floor() as i32,
-            y0.floor() as i32,
-            x1.ceil() as i32,
-            y1.ceil() as i32,
+            cx(x0.floor()) as i32,
+            cy(y0.floor()) as i32,
+            cx(x1.ceil()) as i32,
+            cy(y1.ceil()) as i32,
         )
         .expand(GEOMETRY_MARGIN))
     }
@@ -1556,6 +1585,40 @@ impl<'a> Exec<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_bound_sampling_rejects_a_single_nan_sample() {
+        let ctx = Ctx {
+            scale: 1.0,
+            source_size: Size::new(100, 100),
+            frame: Rect::from_size(1.0, 1.0),
+        };
+        let r = Region::new(0, 0, 100, 100);
+        let fout = Frame { pt: [1.0, 1.0] };
+        // One boundary sample (i = 1, on the top edge) maps to NaN; every other sample is
+        // finite. `f32::min`/`max` would ignore it, but the whole input must be read.
+        let inv: MapFn = Arc::new(|_, _, p| {
+            if (p.x - 0.125).abs() < 1e-4 && p.y.abs() < 1e-6 {
+                Pt::new(f32::NAN, 0.0)
+            } else {
+                p
+            }
+        });
+        assert_eq!(
+            mapped_bounds(&inv, &Params::default(), &ctx, r, fout, 100.0, 1e6),
+            None
+        );
+        // A finite map still returns its bounds (the far edges sit just inside the frame,
+        // as the shader clamps them).
+        let identity: MapFn = Arc::new(|_, _, p| p);
+        let b = mapped_bounds(&identity, &Params::default(), &ctx, r, fout, 100.0, 1e6)
+            .expect("finite bounds");
+        let want = [0.0, 0.0, 100.0, 100.0];
+        assert!(
+            b.iter().zip(want).all(|(v, w)| (v - w).abs() < 1e-3),
+            "{b:?}"
+        );
+    }
 
     #[test]
     fn proxy_scale_is_the_largest_within_both_limits() {

@@ -162,3 +162,11 @@ pub fn max_diff(a: &prism_core::engine::Pixels, b: &prism_core::engine::Pixels) 
         .flat_map(|(p, q)| (0..3).map(move |c| (p[c] - q[c]).abs()))
         .fold(0.0, f32::max)
 }
+
+/// Sets a field inside a Struct parameter (e.g. `set_field(p, "crop", "rect", rect)`).
+pub fn set_field(p: &mut Params, group: &str, key: &str, v: impl Into<prism_core::ParamValue>) {
+    let Some(prism_core::ParamValue::Struct(m)) = p.0.get_mut(group) else {
+        panic!("missing struct param `{group}`");
+    };
+    m.insert(key.to_string(), v.into());
+}

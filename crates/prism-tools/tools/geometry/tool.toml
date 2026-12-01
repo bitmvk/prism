@@ -1,0 +1,114 @@
+id = "builtin.geometry"
+# v2: two levels. `crop` is Lightroom's "Crop & Rotate" (crop, aspect + orientation,
+# straighten, rotate 90°, flips, constrain); `geometry` holds the full transform (distortion,
+# perspective, rotate, aspect, scale, offsets). Straighten is linked to `geometry.rotate` and
+# Constrain crop writes `geometry.scale` (both through the tool's `on_change`). The frame no
+# longer shrinks on straighten.
+version = 2
+name = "Geometry"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "late"
+
+identity_at_default = true
+
+[kind]
+type = "geometry"
+map = "analytic"
+inverse_wgsl = "inverse.wgsl"
+changes_frame = true
+
+# Forward order (input -> output): distortion -> vertical/horizontal keystone -> rotate ->
+# aspect -> scale -> offset -> rotate 90° -> flip -> crop. Every parameter is a no-op at
+# its default.
+
+[[params]]
+key = "crop"
+label = "Crop & Rotate"
+[params.kind.struct]
+[[params.kind.struct.fields]]
+key = "rect"
+label = "Crop"
+kind = { rect = { default = { min = { x = 0.0, y = 0.0 }, max = { x = 100.0, y = 100.0 } } } }
+
+[[params.kind.struct.fields]]
+key = "aspect"
+label = "Aspect"
+# Ratios are orientation-free: `orientation` decides landscape or portrait.
+kind = { enum = { default = 0, options = ["Original", "Free", "1:1", "4:5", "5:7", "3:4", "2:3", "9:16"] } }
+
+[[params.kind.struct.fields]]
+key = "orientation"
+label = "Orientation"
+# Auto follows the (rotated) photo.
+kind = { enum = { default = 0, options = ["Auto", "Landscape", "Portrait"] } }
+
+[[params.kind.struct.fields]]
+key = "straighten"
+label = "Straighten"
+kind = { float = { default = 0.0, min = -45.0, max = 45.0, unit = "degrees" } }
+
+[[params.kind.struct.fields]]
+key = "rotate90"
+label = "Rotate 90°"
+kind = { enum = { default = 0, options = ["0°", "90°", "180°", "270°"] } }
+
+[[params.kind.struct.fields]]
+key = "flip_h"
+label = "Flip Horizontal"
+kind = { bool = { default = false } }
+
+[[params.kind.struct.fields]]
+key = "flip_v"
+label = "Flip Vertical"
+kind = { bool = { default = false } }
+
+[[params.kind.struct.fields]]
+key = "constrain"
+label = "Constrain crop"
+kind = { bool = { default = true } }
+
+[[params]]
+key = "geometry"
+label = "Geometry"
+[params.kind.struct]
+[[params.kind.struct.fields]]
+key = "distortion"
+label = "Distortion"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "vertical"
+label = "Vertical"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "horizontal"
+label = "Horizontal"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "rotate"
+label = "Rotate"
+kind = { float = { default = 0.0, min = -45.0, max = 45.0, unit = "degrees" } }
+
+[[params.kind.struct.fields]]
+key = "aspect"
+label = "Aspect"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "scale"
+label = "Scale"
+kind = { float = { default = 100.0, min = 50.0, max = 400.0, unit = "percent" } }
+
+[[params.kind.struct.fields]]
+key = "offset_x"
+label = "X Offset"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "offset_y"
+label = "Y Offset"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }

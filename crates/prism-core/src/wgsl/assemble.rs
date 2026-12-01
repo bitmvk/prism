@@ -114,6 +114,8 @@ pub fn pixel_unit(
 
 /// Composed geometry chain: one resample for all tools. Output → input mapping runs
 /// from the last tool to the first, then the source is sampled once (Catmull-Rom).
+/// A position that leaves any tool's input frame on the way back has no source pixel and
+/// is filled opaque white.
 pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
     let mut src = String::from(PRELUDE);
     let mut g1 = Vec::new();
@@ -136,7 +138,8 @@ pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
     let mut chain = String::new();
     for i in (0..tools.len()).rev() {
         chain.push_str(&format!(
-            "    q = t{i}_inverse(q, PixelCtx(q, px, core_globals.scale, t{i}_params.core_frame), t{i}_params);\n"
+            "    q = t{i}_inverse(q, PixelCtx(q, px, core_globals.scale, t{i}_params.core_frame), t{i}_params);\n\
+             \x20   inside = inside && all(q >= vec2f(0.0)) && all(q <= t{i}_params.core_frame);\n"
         ));
     }
     src.push_str(&format!(
@@ -146,10 +149,11 @@ pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
          \x20   if (id.x >= dims.x || id.y >= dims.y) {{ return; }}\n\
          \x20   let px = vec2i(id.xy);\n\
          \x20   // Padding px beyond the output frame replicate its edge (like a clamped load).\n\
-         \x20   var q = min(core_px_to_pos(vec2f(px) + 0.5), core_globals.frame - vec2f(1e-6));\n{chain}\
-         \x20   let frame = t0_params.core_frame;\n\
-         \x20   var c = vec4f(0.0);\n\
-         \x20   if (all(q >= vec2f(0.0)) && all(q <= frame)) {{\n\
+         \x20   var q = min(core_px_to_pos(vec2f(px) + 0.5), core_globals.frame - vec2f(1e-6));\n\
+         \x20   var inside = true;\n{chain}\
+         \x20   // Output no input covers (a tilt without auto-zoom) is opaque white.\n\
+         \x20   var c = vec4f(1.0);\n\
+         \x20   if (inside) {{\n\
          \x20       let t = q * core_globals.scale * core_globals.long_edge - vec2f(core_globals.input_origin) - 0.5;\n\
          \x20       c = core_sample_bicubic_texel(core_input, t);\n\
          \x20   }}\n\

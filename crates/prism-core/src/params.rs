@@ -456,13 +456,11 @@ impl Params {
     }
     /// Looks up a nested path: `"bands.0.sat"` reads list item 0's `sat` field.
     pub fn get_at(&self, path: &str) -> Option<&ParamValue> {
-        let (head, rest) = path.split_once('.').unwrap_or((path, ""));
-        let first = self.0.get(head)?;
-        if rest.is_empty() {
-            Some(first)
-        } else {
-            first.get_at(rest)
+        // The common top-level case does not need a parsed path (or its allocation).
+        if !path.contains('.') {
+            return self.0.get(path);
         }
+        self.at(&ParamPath::parse(path))
     }
     /// `get_at` converted with `FromParam` (e.g. `get_at_as::<bool>("bands.0.enabled")`).
     pub fn get_at_as<T: FromParam>(&self, path: &str) -> Option<T> {
@@ -509,3 +507,250 @@ param_conv!(Vec<Stroke>, Strokes => Strokes);
 param_conv!(Option<BlobRef>, Blob | Lut3d => Blob);
 param_conv!(Vec<ParamValue>, List => List);
 param_conv!(BTreeMap<String, ParamValue>, Struct => Struct);
+
+// ── addressing and validating one value ─────────────────────────────
+
+/// One step of a [`ParamPath`]: a top-level or struct field key, or a list index.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PathSeg {
+    Key(String),
+    Index(usize),
+}
+
+/// Address of one value inside a tool's `Params`: a top-level key, then struct fields and
+/// list indices. Written and parsed as the dotted form `Params::get_at` walks
+/// (`"crop.straighten"`, `"bands.0.sat"`); a numeric segment after the first is an index.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ParamPath(pub Vec<PathSeg>);
+
+impl ParamPath {
+    pub fn parse(dotted: &str) -> Self {
+        Self(
+            dotted
+                .split('.')
+                .enumerate()
+                .map(|(i, s)| match s.parse::<usize>() {
+                    Ok(n) if i > 0 => PathSeg::Index(n),
+                    _ => PathSeg::Key(s.to_string()),
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether this path is exactly `dotted` (`changed.is("crop.straighten")`).
+    pub fn is(&self, dotted: &str) -> bool {
+        *self == Self::parse(dotted)
+    }
+
+    /// Whether this path is `dotted` or lies inside it (`"crop.rect"` is under `"crop"`).
+    pub fn is_under(&self, dotted: &str) -> bool {
+        let prefix = Self::parse(dotted);
+        self.0.starts_with(&prefix.0)
+    }
+}
+
+impl From<&str> for ParamPath {
+    fn from(dotted: &str) -> Self {
+        Self::parse(dotted)
+    }
+}
+
+impl std::fmt::Display for ParamPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, s) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(".")?;
+            }
+            match s {
+                PathSeg::Key(k) => f.write_str(k)?,
+                PathSeg::Index(n) => write!(f, "{n}")?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Why a single-value write was refused.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum ParamError {
+    #[error("no parameter at `{0}`")]
+    UnknownPath(String),
+    #[error("`{path}`: value does not match the parameter's kind")]
+    WrongKind { path: String },
+    #[error("`{path}`: value is missing a field the parameter's kind declares")]
+    MissingField { path: String },
+    #[error("`{path}`: {value} is outside {min}..={max}")]
+    OutOfRange {
+        path: String,
+        value: f32,
+        min: f32,
+        max: f32,
+    },
+    #[error("`{path}`: value is not finite")]
+    NotFinite { path: String },
+    #[error("`{path}`: the tool's on_change left an invalid value at `{at}`")]
+    Callback { path: String, at: String },
+}
+
+/// The schema kind at `path`, walking struct fields and list items.
+pub(crate) fn kind_at<'a>(specs: &'a [ParamSpec], path: &ParamPath) -> Option<&'a ParamKind> {
+    let [PathSeg::Key(head), rest @ ..] = path.0.as_slice() else {
+        return None;
+    };
+    let mut kind = &specs.iter().find(|s| &s.key == head)?.kind;
+    for seg in rest {
+        kind = match (kind, seg) {
+            (ParamKind::Struct { fields }, PathSeg::Key(k)) => {
+                &fields.iter().find(|f| &f.key == k)?.kind
+            }
+            (ParamKind::List { item, .. }, PathSeg::Index(_)) => item,
+            _ => return None,
+        };
+    }
+    Some(kind)
+}
+
+/// Whether every float (or matrix element) inside a leaf `ParamValue` is finite.
+fn floats_are_finite(v: &ParamValue) -> bool {
+    use ParamValue as V;
+    match v {
+        V::Range(r) => r.lo.is_finite() && r.hi.is_finite() && r.feather.is_finite(),
+        V::Color(c) => c.iter().all(|x| x.is_finite()),
+        V::Wheel(w) => w.hue.is_finite() && w.sat.is_finite() && w.lum.is_finite(),
+        V::Curve(c) => c.points.iter().all(|p| p.x.is_finite() && p.y.is_finite()),
+        V::Gradient(g) => g
+            .stops
+            .iter()
+            .all(|s| s.pos.is_finite() && s.color.iter().all(|x| x.is_finite())),
+        V::Matrix3(m) => m.0.iter().flatten().all(|x| x.is_finite()),
+        V::Point(p) => p.x.is_finite() && p.y.is_finite(),
+        V::Rect(r) => {
+            r.min.x.is_finite() && r.min.y.is_finite() && r.max.x.is_finite() && r.max.y.is_finite()
+        }
+        V::Path(p) => p.points.iter().all(|p| {
+            p.at.x.is_finite()
+                && p.at.y.is_finite()
+                && p.handle_in.x.is_finite()
+                && p.handle_in.y.is_finite()
+                && p.handle_out.x.is_finite()
+                && p.handle_out.y.is_finite()
+        }),
+        V::Strokes(strokes) => strokes.iter().all(|s| {
+            s.radius.is_finite()
+                && s.hardness.is_finite()
+                && s.flow.is_finite()
+                && s.points
+                    .iter()
+                    .all(|p| p.at.x.is_finite() && p.at.y.is_finite() && p.pressure.is_finite())
+        }),
+        // Structs and lists are traversed by `check_value`, which checks each field and item.
+        V::Float(_)
+        | V::Int(_)
+        | V::Bool(_)
+        | V::Enum(_)
+        | V::Lut3d(_)
+        | V::Blob(_)
+        | V::Struct(_)
+        | V::List(_) => true,
+    }
+}
+
+/// Checks `v` against `kind`: the shape (`ParamKind::accepts`), finite floats, and the
+/// declared `min..=max` of Float and Int values, recursively through structs and lists.
+/// `path` names the value in errors.
+pub(crate) fn check_value(kind: &ParamKind, v: &ParamValue, path: &str) -> Result<(), ParamError> {
+    use ParamKind as K;
+    use ParamValue as V;
+    // Structs and lists are traversed here rather than through `accepts`, which is
+    // all-or-nothing and would hide which field is missing or wrong.
+    match (kind, v) {
+        (K::Struct { fields }, V::Struct(m)) => {
+            return fields.iter().try_for_each(|f| {
+                let v = m.get(&f.key).ok_or_else(|| ParamError::MissingField {
+                    path: format!("{path}.{}", f.key),
+                })?;
+                check_value(&f.kind, v, &format!("{path}.{}", f.key))
+            });
+        }
+        (K::List { item, .. }, V::List(items)) => {
+            return items
+                .iter()
+                .enumerate()
+                .try_for_each(|(i, iv)| check_value(item, iv, &format!("{path}.{i}")));
+        }
+        _ => {}
+    }
+    if !kind.accepts(v) {
+        return Err(ParamError::WrongKind { path: path.into() });
+    }
+    if !floats_are_finite(v) {
+        return Err(ParamError::NotFinite { path: path.into() });
+    }
+    let range = |x: f32, min: f32, max: f32| {
+        if !x.is_finite() {
+            Err(ParamError::NotFinite { path: path.into() })
+        } else if x < min || x > max {
+            Err(ParamError::OutOfRange {
+                path: path.into(),
+                value: x,
+                min,
+                max,
+            })
+        } else {
+            Ok(())
+        }
+    };
+    match (kind, v) {
+        (K::Float { min, max, .. }, V::Float(x)) => range(*x, *min, *max),
+        (K::Angle { .. }, V::Float(x)) => range(*x, f32::MIN, f32::MAX),
+        // Compare integers as integers: casting to f32 would let values above 2^24 slip past
+        // a bound they exceed by less than one float ulp.
+        (K::Int { min, max, .. }, V::Int(x)) => {
+            if *x < *min || *x > *max {
+                Err(ParamError::OutOfRange {
+                    path: path.into(),
+                    value: *x as f32,
+                    min: *min as f32,
+                    max: *max as f32,
+                })
+            } else {
+                Ok(())
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+impl Params {
+    /// The value at `path` (struct fields and list items).
+    pub(crate) fn at(&self, path: &ParamPath) -> Option<&ParamValue> {
+        let [PathSeg::Key(head), rest @ ..] = path.0.as_slice() else {
+            return None;
+        };
+        let mut cur = self.0.get(head)?;
+        for seg in rest {
+            cur = match (cur, seg) {
+                (ParamValue::Struct(m), PathSeg::Key(k)) => m.get(k)?,
+                (ParamValue::List(items), PathSeg::Index(i)) => items.get(*i)?,
+                _ => return None,
+            };
+        }
+        Some(cur)
+    }
+
+    /// Mutable [`Params::at`].
+    pub(crate) fn at_mut(&mut self, path: &ParamPath) -> Option<&mut ParamValue> {
+        let [PathSeg::Key(head), rest @ ..] = path.0.as_slice() else {
+            return None;
+        };
+        let mut cur = self.0.get_mut(head)?;
+        for seg in rest {
+            cur = match (cur, seg) {
+                (ParamValue::Struct(m), PathSeg::Key(k)) => m.get_mut(k)?,
+                (ParamValue::List(items), PathSeg::Index(i)) => items.get_mut(*i)?,
+                _ => return None,
+            };
+        }
+        Some(cur)
+    }
+}

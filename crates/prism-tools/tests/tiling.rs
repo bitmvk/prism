@@ -78,9 +78,15 @@ fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
         p.set("amount", 60.0f32);
         p.set("radius", 20.0f32);
     });
-    push(eng, rec, "builtin.rotate", |p| p.set("angle", 7.0f32));
-    push(eng, rec, "builtin.crop", |p| {
-        p.set("rect", Rect::new(Pt::new(0.05, 0.04), Pt::new(0.93, 0.62)))
+    push(eng, rec, "builtin.geometry", |p| {
+        set_field(p, "geometry", "rotate", 7.0f32);
+        set_field(p, "crop", "aspect", 1usize);
+        set_field(
+            p,
+            "crop",
+            "rect",
+            Rect::new(Pt::new(0.05, 0.04), Pt::new(0.93, 0.62)),
+        );
     });
     let src = inst(eng, rec, "builtin.mask.radial", |p| {
         p.set("center", Pt::new(0.4, 0.3));

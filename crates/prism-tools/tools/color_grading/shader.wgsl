@@ -23,13 +23,15 @@ fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {
     let s = p.shadows;
     let m = p.midtones;
     let h = p.highlights;
-    if (s.sat == 0.0 && m.sat == 0.0 && h.sat == 0.0 && s.lum == 0.0 && m.lum == 0.0 && h.lum == 0.0) { return px; }
+    let g = p.global;
+    if (s.sat == 0.0 && m.sat == 0.0 && h.sat == 0.0 && g.sat == 0.0
+        && s.lum == 0.0 && m.lum == 0.0 && h.lum == 0.0 && g.lum == 0.0) { return px; }
     var lab = core_to_oklab(px.rgb);
     let t = clamp(lab.x + p.balance / 200.0, 0.0, 1.0);
     let ws = (1.0 - t) * (1.0 - t);
     let wh = t * t;
     let wm = max(1.0 - ws - wh, 0.0);
-    lab = vec3f(lab.x, lab.yz + ws * tint(s) + wm * tint(m) + wh * tint(h));
-    lab.x = lab.x * (1.0 + 0.5 * (ws * s.lum + wm * m.lum + wh * h.lum));
+    lab = vec3f(lab.x, lab.yz + ws * tint(s) + wm * tint(m) + wh * tint(h) + tint(g));
+    lab.x = lab.x * (1.0 + 0.5 * (ws * s.lum + wm * m.lum + wh * h.lum + g.lum));
     return vec4f(core_from_oklab(lab), px.a);
 }

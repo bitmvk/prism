@@ -24,21 +24,14 @@ const FLAGGED: &[FlaggedTool] = &[
             lum: 0.0,
         })
     }),
-    ("builtin.crop", "rect", || {
-        ParamValue::Rect(prism_core::Rect::new(
-            prism_core::Pt::new(0.05, 0.05),
-            prism_core::Pt::new(0.9, 0.9),
-        ))
-    }),
     ("builtin.exposure", "exposure", || ParamValue::Float(1.0)),
-    ("builtin.flip", "horizontal", || ParamValue::Bool(true)),
+    ("builtin.geometry", "geometry", geometry_rotate),
     ("builtin.grain", "amount", || ParamValue::Float(30.0)),
     ("builtin.hsl", "bands", hsl_band),
     ("builtin.lut", "lut", || {
         ParamValue::Lut3d(Some(BlobRef("missing".into())))
     }),
     ("builtin.presence", "saturation", || ParamValue::Float(30.0)),
-    ("builtin.rotate", "angle", || ParamValue::Float(5.0)),
     ("builtin.sharpen", "amount", || ParamValue::Float(80.0)),
     ("builtin.tone", "contrast", || ParamValue::Float(25.0)),
     ("builtin.tone_curve", "master", || {
@@ -55,6 +48,25 @@ const FLAGGED: &[FlaggedTool] = &[
         ParamValue::Float(7000.0)
     }),
 ];
+
+/// The `geometry` struct with only its rotation off the default.
+fn geometry_rotate() -> ParamValue {
+    ParamValue::Struct(
+        [
+            ("distortion", 0.0f32),
+            ("vertical", 0.0),
+            ("horizontal", 0.0),
+            ("rotate", 5.0),
+            ("aspect", 0.0),
+            ("scale", 100.0),
+            ("offset_x", 0.0),
+            ("offset_y", 0.0),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
+        .collect(),
+    )
+}
 
 /// Eight HSL bands with only the red band's saturation lifted off its default.
 fn hsl_band() -> ParamValue {
@@ -362,14 +374,18 @@ fn defaults_roundtrip_through_serialization() {
 fn skipped_tools_do_not_break_fusion() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "fuse-geo");
-    push(&eng, &mut rec, "builtin.rotate", |p| p.set("angle", 5.0f32));
-    push(&eng, &mut rec, "builtin.crop", |_| {}); // same as rotate alone: skipped
-    push(&eng, &mut rec, "builtin.flip", |_| {}); // skipped too
-    push(&eng, &mut rec, "builtin.crop", |p| {
-        p.set(
+    push(&eng, &mut rec, "builtin.geometry", |p| {
+        set_field(p, "geometry", "rotate", 5.0f32);
+    });
+    push(&eng, &mut rec, "builtin.geometry", |_| {}); // skipped
+    push(&eng, &mut rec, "builtin.geometry", |p| {
+        set_field(p, "crop", "aspect", 1usize);
+        set_field(
+            p,
+            "crop",
             "rect",
             prism_core::Rect::new(prism_core::Pt::new(0.1, 0.1), prism_core::Pt::new(0.6, 0.4)),
-        )
+        );
     });
     let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!(
