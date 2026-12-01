@@ -11,11 +11,12 @@
 
 use crate::color::{Chromaticity, bradford, rgb_matrix};
 use crate::edit::{Combine, EditRecord, Instance, InstanceId, Mask, MaskStack, StackEntry};
-use crate::engine::{Engine, RenderStats, Result};
+use crate::engine::{Engine, PROXY_BYTE_CAP, RenderStats, Result};
 use crate::geom::{Pt, PxRect, Rect, Size};
 use crate::gpu::{GpuContext, Img, Res, bind_group, storage, uniform};
 use crate::io::{SourceImage, SourcePixels};
 use crate::params::BlobRef;
+use crate::raw::Original;
 use crate::tool::{Ctx, GeometryMap, TexFormat, TexRef, ToolDef, ToolKind};
 use crate::util::{hash_of, mix};
 use crate::wgsl::Resources;
@@ -223,7 +224,16 @@ pub(crate) struct Exec<'a> {
     pub eng: &'a Engine,
     pub rec: &'a EditRecord,
     pub src: Arc<SourceImage>,
+    /// Render px per source px of the output (the stack runs at this scale).
     pub scale: f32,
+    /// Render px per source px the preview proxy is developed at, at least `scale`: larger
+    /// when an interactive frame samples a finer proxy. May be below the requested develop
+    /// scale, to fit (`largest_proxy_scale`). Ignored unless `use_proxy`.
+    pub proxy_scale: f32,
+    /// Whether the develop may go through the cached preview proxy: a plain `scale < 1`
+    /// render for which a proxy at least as fine as `scale` fits. Decided once, so tiling
+    /// and execution agree even if the cached proxy changes meanwhile.
+    use_proxy: bool,
     pub plan: Plan,
     pub core: CoreRes,
     pub stop: Option<Stop>,
@@ -232,6 +242,39 @@ pub(crate) struct Exec<'a> {
     /// Off for one-off renders (exports) so they don't evict the interactive cache.
     pub caching: bool,
     reqs: Option<Reqs>,
+}
+
+/// Whether a full-frame proxy of a `size` source at `scale` stays within `max_side` (the
+/// device's texture limit) and, in bytes (`Rgba16Float`), `PROXY_BYTE_CAP`.
+fn proxy_fits(size: Size, scale: f32, max_side: u32) -> bool {
+    let full = padded(source_frame(size).px(size.long_edge() as f32, scale));
+    full.w.max(full.h) as u32 <= max_side && full.w as u64 * full.h as u64 * 8 <= PROXY_BYTE_CAP
+}
+
+/// The scale to build a proxy of a `size` source at when `want` is asked for: `want` if it
+/// fits (`proxy_fits`), else the largest smaller scale, in whole px of the long edge, that
+/// does.
+fn largest_proxy_scale(size: Size, want: f32, max_side: u32) -> f32 {
+    if proxy_fits(size, want, max_side) {
+        return want;
+    }
+    let long = size.long_edge() as f32;
+    // Start just above what the byte cap allows an unpadded frame, then step down.
+    let area = size.w as f32 * size.h as f32;
+    let by_bytes = ((PROXY_BYTE_CAP / 8) as f32 / area).sqrt() * long;
+    let top = (want * long).min(by_bytes + 1.0).min(max_side as f32) as u32;
+    (1..=top)
+        .rev()
+        .map(|px| px as f32 / long)
+        .find(|&s| proxy_fits(size, s, max_side))
+        // Nothing fits: a scale below every render's keeps the proxy unused.
+        .unwrap_or(0.0)
+}
+
+/// Hash of what a developed proxy shows, apart from its scale.
+fn proxy_content_key(src: &SourceImage, rec: &EditRecord) -> u64 {
+    let raw = rec.raw.as_ref().map(hash_of).unwrap_or(0);
+    mix(src.content_hash, mix(hash_of(&rec.working), raw))
 }
 
 fn unit_key(prefix: &str, defs: &[(Arc<ToolDef>, &Instance)]) -> String {
@@ -243,21 +286,50 @@ fn unit_key(prefix: &str, defs: &[(Arc<ToolDef>, &Instance)]) -> String {
 }
 
 impl<'a> Exec<'a> {
+    #[allow(clippy::too_many_arguments)] // private plumbing: source, scales, plan, stop
     pub fn new(
         eng: &'a Engine,
         rec: &'a EditRecord,
         src: Arc<SourceImage>,
         scale: f32,
+        mut proxy_scale: f32,
         plan: Plan,
         core: CoreRes,
         stop: Option<Stop>,
     ) -> Self {
+        let mut use_proxy = false;
+        if proxy_scale < 1.0 && stop.is_none() && eng.proxy_enabled() {
+            let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
+            // An interactive frame (`scale < proxy_scale`) only needs a coarse base, so
+            // reuse any cached proxy for the same developed content that is at least as
+            // fine as the frame, even if a geometry drag (crop or rotate) shifted the
+            // final preview's scale since the proxy was built.
+            let cached = (scale < proxy_scale)
+                .then(|| {
+                    let content = proxy_content_key(&src, rec);
+                    eng.proxy
+                        .lock()
+                        .unwrap()
+                        .get(&src.id.0)
+                        .filter(|e| e.content_key == content && e.scale >= scale)
+                        .map(|e| e.scale)
+                })
+                .flatten();
+            let built =
+                cached.unwrap_or_else(|| largest_proxy_scale(src.size, proxy_scale, max_side));
+            if built >= scale {
+                proxy_scale = built;
+                use_proxy = true;
+            }
+        }
         let long_edge = src.size.long_edge() as f32;
         Self {
             eng,
             rec,
             src,
             scale,
+            proxy_scale,
+            use_proxy,
             plan,
             core,
             stop,
@@ -278,7 +350,8 @@ impl<'a> Exec<'a> {
 
     fn ctx(&self, frame: Frame, scale: f32) -> Ctx {
         Ctx {
-            scale,
+            // Source-pixel quantities are in full-res pixels; scale to the proxy.
+            scale: scale / self.src.bin() as f32,
             source_size: self.src.size,
             frame: frame.rect(),
         }
@@ -288,6 +361,9 @@ impl<'a> Exec<'a> {
 
     fn halo(&self, inst: &Instance, frame: Frame, scale: f32, r: Region) -> Result<Region> {
         let def = self.eng.def(inst)?;
+        if inst.is_identity(&def) {
+            return Ok(r);
+        }
         let ctx = self.ctx(frame, scale);
         if let Some(roi) = &def.callbacks.input_roi {
             let p = roi(
@@ -311,6 +387,9 @@ impl<'a> Exec<'a> {
     /// Region of the input frame a geometry instance reads for output region `r`.
     fn geometry_back(&self, inst: &Instance, r: Region) -> Result<Region> {
         let def = self.eng.def(inst)?;
+        if inst.is_identity(&def) {
+            return Ok(r);
+        }
         let fin = self.plan.frames[&inst.id];
         let fout = self.plan.frames_out[&inst.id];
         let bound = self.padded_px(fin, self.scale);
@@ -366,6 +445,28 @@ impl<'a> Exec<'a> {
         Ok(need.union(m))
     }
 
+    /// Whether an entry has no effect: a disabled/identity tool, or a ministack whose
+    /// entries are all no-ops (its mix of `inner == input` is exactly the input).
+    fn entry_noop(&self, e: &StackEntry) -> Result<bool> {
+        match e {
+            StackEntry::Tool(i) if !i.enabled => Ok(true),
+            StackEntry::Tool(i) => {
+                let def = self.eng.def(i)?;
+                Ok(i.is_identity(&def))
+            }
+            StackEntry::Masked(m) => Ok(!m.enabled || self.entries_noop(&m.entries)?),
+        }
+    }
+
+    fn entries_noop(&self, entries: &[StackEntry]) -> Result<bool> {
+        for e in entries {
+            if !self.entry_noop(e)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Input region of one entry for output region `r` (`full`: whole frames).
     fn back_entry(&self, e: &StackEntry, r: Region, full: bool, max: &mut i32) -> Result<Region> {
         let (id, enabled) = match e {
@@ -374,7 +475,18 @@ impl<'a> Exec<'a> {
         };
         let frame = self.plan.frames[&id];
         let bound = self.padded_px(frame, self.scale);
-        let need = if full || !enabled {
+        // Tools are skipped wherever they run; a no-op ministack is only skipped when no
+        // stop point can ask for its mask (see `run_mask_stack`).
+        let skip = !full
+            && enabled
+            && match e {
+                StackEntry::Tool(i) => {
+                    let def = self.eng.def(i)?;
+                    i.is_identity(&def)
+                }
+                StackEntry::Masked(m) => self.stop.is_none() && self.entries_noop(&m.entries)?,
+            };
+        let need = if full || !enabled || skip {
             if full { bound } else { r }
         } else {
             match e {
@@ -423,9 +535,32 @@ impl<'a> Exec<'a> {
             r = self.back_entry(&entries[i], r, full, &mut max)?;
         }
         let base = r;
-        // Source pixels (full resolution) behind the base region, plus the raw halo.
+        let source = self.source_region_at(base, self.scale)?;
+        // In proxy mode the source develop runs once into the proxy, not per tile, so the
+        // per-tile texture bound is set by stack halos only — a scale < 1 preview is one
+        // tile instead of a grid sized by the full-res source.
+        if !self.proxy_mode() {
+            max = max.max(source.w).max(source.h);
+        }
+        Ok(Reqs {
+            need_out,
+            base,
+            source,
+            max_dim: max,
+        })
+    }
+
+    /// Whether this render develops through the cached preview proxy. Probes/`run_full`,
+    /// one-off renders (caching off), full-scale renders and renders whose scale no proxy
+    /// within bounds reaches keep the per-tile develop path.
+    fn proxy_mode(&self) -> bool {
+        self.use_proxy && self.caching
+    }
+
+    /// Full-resolution source pixels behind a `base` region at `scale`, plus the raw halo.
+    fn source_region_at(&self, base: Region, scale: f32) -> Result<Region> {
         let sf = source_frame(self.src.size);
-        let fpx = sf.px(self.long_edge, self.scale);
+        let fpx = sf.px(self.long_edge, scale);
         let inv = [
             self.src.size.w as f32 / fpx.w as f32,
             self.src.size.h as f32 / fpx.h as f32,
@@ -438,7 +573,7 @@ impl<'a> Exec<'a> {
                 halo += self.halo(t, sf, 1.0, probe)?.x1();
             }
         }
-        let source = Region::from_bounds(
+        Ok(Region::from_bounds(
             (base.x as f32 * inv[0]).floor() as i32,
             (base.y as f32 * inv[1]).floor() as i32,
             (base.x1() as f32 * inv[0]).ceil() as i32,
@@ -450,14 +585,7 @@ impl<'a> Exec<'a> {
             0,
             self.src.size.w as i32,
             self.src.size.h as i32,
-        ));
-        max = max.max(source.w).max(source.h);
-        Ok(Reqs {
-            need_out,
-            base,
-            source,
-            max_dim: max,
-        })
+        )))
     }
 
     // ── dispatch ────────────────────────────────────────────────────
@@ -791,6 +919,10 @@ impl<'a> Exec<'a> {
         let site = self.site_of(input, self.scale);
         for layer in mask.layers.iter().filter(|l| l.source.enabled) {
             let def = self.eng.def(&layer.source)?;
+            // A skipped layer contributes nothing, exactly as if it were not in the mask.
+            if layer.source.is_identity(&def) {
+                continue;
+            }
             let m = match def.kind {
                 ToolKind::Pixel { .. } => {
                     self.run_pixel(&[&layer.source], input, false, true, self.scale)?
@@ -834,6 +966,10 @@ impl<'a> Exec<'a> {
             ),
         };
         for m in mask.modifiers.iter().filter(|m| m.enabled) {
+            let def = self.eng.def(m)?;
+            if m.is_identity(&def) {
+                continue;
+            }
             acc = self.run_graph(m, input, Some(&acc), self.scale)?;
         }
         Ok(acc)
@@ -842,6 +978,12 @@ impl<'a> Exec<'a> {
     fn run_mask_stack(&mut self, ms: &MaskStack, input: &Frm) -> Result<Flow> {
         if self.stop == Some(Stop::Before(ms.id)) {
             return Ok(Flow::Stopped(input.clone()));
+        }
+        // All entries are no-ops, so `mix(input, inner, mask)` is exactly the input: skip
+        // the mask evaluation and the mix pass. Stops can ask for the mask itself, so only
+        // do this for a plain render.
+        if self.stop.is_none() && self.entries_noop(&ms.entries)? {
+            return Ok(Flow::Done(input.clone()));
         }
         let mask = self.eval_mask(&ms.mask, input)?;
         if self.stop == Some(Stop::MaskOf(ms.id)) {
@@ -890,36 +1032,35 @@ impl<'a> Exec<'a> {
     /// Uploads the source pixels of `region` (full resolution), cached per region.
     fn upload_source(&self, region: Region) -> Img {
         let src = &self.src;
-        let key = (src.id.0.clone(), mix(src.content_hash, hash_of(&region)));
+        // Include `src.size` so a proxied raw and its full-res export (same id and file
+        // hash, different sizes) never collide on identical tile regions.
+        let key = (
+            src.id.0.clone(),
+            mix(src.content_hash, hash_of(&(src.size, region))),
+        );
         if let Some(i) = self.eng.uploads.lock().unwrap().get(&key) {
             return i;
         }
         let (w, sw) = (region.w as usize, src.size.w as usize);
         let rows = (region.y as usize..region.y1() as usize).map(|y| y * sw + region.x as usize);
-        let img = match &src.pixels {
-            SourcePixels::Rgb(d) => {
-                let data: Vec<[f32; 4]> = rows.flat_map(|i| d[i..i + w].iter().copied()).collect();
-                Img::upload(
-                    self.gpu(),
-                    region.size(),
-                    wgpu::TextureFormat::Rgba32Float,
-                    &data,
-                    "source",
-                )
-            }
-            SourcePixels::Mosaic(m) => {
-                let data: Vec<[f32; 4]> = rows
-                    .flat_map(|i| m.data[i..i + w].iter().map(|&v| [v, 0.0, 0.0, 1.0]))
-                    .collect();
-                Img::upload(
-                    self.gpu(),
-                    region.size(),
-                    wgpu::TextureFormat::R32Float,
-                    &data,
-                    "mosaic",
-                )
-            }
+        // The region's RGBA texels; a mosaic carries its value in R.
+        let data: Vec<[f32; 4]> = match (&src.original, &src.pixels) {
+            // Export of a proxied raw: develop each tile from the sensor samples on
+            // upload, so no full-resolution f32 image is ever built.
+            (Some(Original::FullRes(full)), _) => full.texels(
+                region.x as usize..region.x1() as usize,
+                region.y as usize..region.y1() as usize,
+            ),
+            (_, SourcePixels::Rgb(d)) => rows.flat_map(|i| d[i..i + w].iter().copied()).collect(),
+            (_, SourcePixels::Mosaic(m)) => rows
+                .flat_map(|i| m.data[i..i + w].iter().map(|&v| [v, 0.0, 0.0, 1.0]))
+                .collect(),
         };
+        let (format, label) = match &src.pixels {
+            SourcePixels::Rgb(_) => (wgpu::TextureFormat::Rgba32Float, "source"),
+            SourcePixels::Mosaic(_) => (wgpu::TextureFormat::R32Float, "mosaic"),
+        };
+        let img = Img::upload(self.gpu(), region.size(), format, &data, label);
         let bytes = img_bytes(&img);
         self.eng
             .uploads
@@ -929,9 +1070,9 @@ impl<'a> Exec<'a> {
         img
     }
 
-    /// Source → working space at render scale over the base region
+    /// Source → working space at `scale` over the base region
     /// (raw: mosaic tools, white balance, demosaic tool first, at full resolution).
-    fn base(&mut self, reqs_base: Region, sreg: Region) -> Result<Frm> {
+    fn base(&mut self, reqs_base: Region, sreg: Region, scale: f32) -> Result<Frm> {
         let src = self.src.clone();
         let frame = source_frame(src.size);
         let full = self.upload_source(sreg);
@@ -952,6 +1093,10 @@ impl<'a> Exec<'a> {
                     crate::engine::EngineError::Other("raw mosaic source has no raw block".into())
                 })?;
                 for t in raw.tools.iter().filter(|t| t.enabled) {
+                    let def = self.eng.def(t)?;
+                    if t.is_identity(&def) {
+                        continue;
+                    }
                     let img = self.run_pixel(&[t], &linear, true, false, 1.0)?;
                     linear = Frm { img, ..linear };
                 }
@@ -980,7 +1125,7 @@ impl<'a> Exec<'a> {
                 xyz_to_working.mul(&adapt).mul(&m.cam_to_xyz)
             }
         };
-        let fpx = frame.px(self.long_edge, self.scale);
+        let fpx = frame.px(self.long_edge, scale);
         let out = Img::new(self.gpu(), reqs_base.size(), crate::wgsl::WORKING, "base");
         let inv = [
             src.size.w as f32 / fpx.w as f32,
@@ -995,7 +1140,7 @@ impl<'a> Exec<'a> {
         ]));
         let site = Site {
             frame,
-            scale: self.scale,
+            scale,
             region: reqs_base,
         };
         self.internal(
@@ -1017,8 +1162,158 @@ impl<'a> Exec<'a> {
     fn base_key(&self, reqs: &Reqs) -> u64 {
         let raw = self.rec.raw.as_ref().map(hash_of).unwrap_or(0);
         let a = mix(self.src.content_hash, self.scale.to_bits() as u64);
+        // A base sampled from the proxy (f16, at the proxy's density) differs from one
+        // developed directly, so the develop path is part of its content (0 = direct).
+        let proxy = if self.proxy_mode() {
+            self.proxy_scale.to_bits()
+        } else {
+            0
+        };
+        let a = mix(a, proxy as u64);
         let b = mix(hash_of(&self.rec.working), raw);
         mix(mix(a, b), mix(hash_of(&reqs.base), hash_of(&reqs.source)))
+    }
+
+    /// Key of the developed preview proxy: source + raw block + working space + proxy scale
+    /// (exactly what the develop depends on; independent of the stack).
+    fn proxy_key(&self) -> u64 {
+        mix(
+            proxy_content_key(&self.src, self.rec),
+            self.proxy_scale.to_bits() as u64,
+        )
+    }
+
+    /// Splits the full frame into develop tiles whose full-res source region fits `max_tile`
+    /// (so no develop intermediate exceeds the tile bound).
+    fn develop_tiles(&self, full: Region) -> Result<Vec<Region>> {
+        let limit = self.eng.max_tile() as i32;
+        let a = ALIGN;
+        let x0 = full.x.div_euclid(a) * a;
+        let y0 = full.y.div_euclid(a) * a;
+        let (x1, y1) = (full.x + full.w, full.y + full.h);
+        let mut t = ((x1 - x0).max(y1 - y0) + a - 1) / a * a;
+        loop {
+            let mut tiles = Vec::new();
+            let mut y = y0;
+            while y < y1 {
+                let mut x = x0;
+                while x < x1 {
+                    tiles.push(Region::new(x, y, t.min(x1 - x), t.min(y1 - y)));
+                    x += t;
+                }
+                y += t;
+            }
+            let mut need = 0;
+            for r in &tiles {
+                let s = self.source_region_at(*r, self.proxy_scale)?;
+                need = need.max(s.w).max(s.h);
+            }
+            if need <= limit {
+                return Ok(tiles);
+            }
+            if t <= 2 * a {
+                return Err(crate::engine::EngineError::Other(format!(
+                    "cannot develop the preview within {limit} px: even {t} px tiles need {need} px source"
+                )));
+            }
+            t = ((t / 2 + a - 1) / a * a).max(2 * a);
+        }
+    }
+
+    /// Returns the cached developed preview proxy, building it on first use (or when its
+    /// key changed). The proxy is a full-frame `Rgba16Float` texture at `proxy_scale`.
+    fn get_or_build_proxy(&mut self) -> Result<Img> {
+        let id = self.src.id.0.clone();
+        let key = self.proxy_key();
+        if let Some(e) = self.eng.proxy.lock().unwrap().get(&id)
+            && e.key == key
+        {
+            return Ok(e.img.clone());
+        }
+        let frame = source_frame(self.src.size);
+        let full = self.padded_px(frame, self.proxy_scale);
+        let proxy = Img::new(
+            self.gpu(),
+            full.size(),
+            wgpu::TextureFormat::Rgba16Float,
+            "proxy",
+        );
+        for tile in self.develop_tiles(full)? {
+            let sreg = self.source_region_at(tile, self.proxy_scale)?;
+            let b = self.base(tile, sreg, self.proxy_scale)?;
+            self.stamp_to_proxy(&b, &proxy, tile.origin())?;
+        }
+        let content_key = proxy_content_key(&self.src, self.rec);
+        self.eng.proxy.lock().unwrap().insert(
+            id,
+            crate::engine::ProxyEntry {
+                key,
+                content_key,
+                scale: self.proxy_scale,
+                img: proxy.clone(),
+            },
+        );
+        self.eng
+            .proxy_builds
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(proxy)
+    }
+
+    /// Copies a developed working tile into the full-frame proxy at `offset` (absolute px).
+    fn stamp_to_proxy(&mut self, src: &Frm, dst: &Img, offset: [i32; 2]) -> Result<()> {
+        let site = self.site_of(src, self.proxy_scale);
+        let mut u = [0u8; 8];
+        u[..].copy_from_slice(bytemuck::cast_slice(&offset));
+        self.internal(
+            "stamp_to_proxy",
+            crate::internal::stamp_to_proxy,
+            src,
+            site,
+            &u,
+            &[Res::Tex(&dst.view)],
+            src.img.size,
+        )
+    }
+
+    /// Builds the stack's base tile for `base_region` by sampling that region out of the
+    /// full-frame proxy into a fresh `Rgba32Float` working tile (the stack then runs on
+    /// working images exactly as before; only the base has been f16-rounded by the proxy).
+    /// When the proxy is finer than the render (`proxy_scale > scale`), the sample
+    /// downsamples it, so interactive frames reuse the full-size proxy.
+    fn base_from_proxy(&mut self, proxy: &Img, base_region: Region) -> Result<Frm> {
+        let frame = source_frame(self.src.size);
+        let out = Img::new(self.gpu(), base_region.size(), crate::wgsl::WORKING, "base");
+        let site = Site {
+            frame,
+            scale: self.scale,
+            region: base_region,
+        };
+        let input = Frm {
+            img: proxy.clone(),
+            frame,
+            origin: [0, 0],
+        };
+        let ratio = self.proxy_scale / self.scale;
+        let mut u = [0u8; 16];
+        u[0..8].copy_from_slice(bytemuck::cast_slice(&[
+            base_region.x as f32 * ratio,
+            base_region.y as f32 * ratio,
+        ]));
+        u[8..12].copy_from_slice(&ratio.to_le_bytes());
+        self.internal(
+            "stamp_from_proxy",
+            crate::internal::stamp_from_proxy,
+            &input,
+            site,
+            &u,
+            &[Res::Tex(&out.view)],
+            out.size,
+        )?;
+        Ok(Frm {
+            img: out,
+            frame,
+            origin: base_region.origin(),
+        })
     }
 
     /// Runs the whole stack for one output region (or whole frames for probes).
@@ -1034,20 +1329,25 @@ impl<'a> Exec<'a> {
         for (i, e) in entries.iter().enumerate() {
             if let StackEntry::Tool(t) = e
                 && t.enabled
-                && self.eng.def(t)?.is_geometry()
             {
-                produced = reqs.need_out[i];
+                let def = self.eng.def(t)?;
+                if def.is_geometry() && !t.is_identity(&def) {
+                    produced = reqs.need_out[i];
+                }
             }
             k = mix(mix(k, hash_of(e)), hash_of(&produced));
             keys.push(k);
         }
         let caching = self.stop.is_none() && self.caching;
+        let use_proxy = self.proxy_mode();
         let mut start = 0;
         let mut img = None;
         if caching {
             let mut cache = self.eng.cache.lock().unwrap();
             let hit = (0..entries.len()).rev().find_map(|i| {
+                self.stats.cache_queries += 1;
                 cache.get(&keys[i]).map(|(t, pt, o)| {
+                    self.stats.cache_entry_hits += 1;
                     (
                         i,
                         Frm {
@@ -1064,6 +1364,7 @@ impl<'a> Exec<'a> {
                     start = i + 1;
                 }
                 None => {
+                    self.stats.cache_queries += 1;
                     img = cache.get(&base_key).map(|(t, pt, o)| Frm {
                         img: t,
                         frame: Frame { pt },
@@ -1075,13 +1376,24 @@ impl<'a> Exec<'a> {
                 self.stats.cache_hits += 1;
             }
         }
-        let (base_region, source_region) = (reqs.base, reqs.source);
+        let base_region = reqs.base;
+        let source_region = reqs.source;
         self.reqs = Some(reqs);
         let img = match img {
             Some(i) => i,
             None => {
-                let b = self.base(base_region, source_region)?;
-                if caching {
+                let t = std::time::Instant::now();
+                let b = if use_proxy {
+                    let proxy = self.get_or_build_proxy()?;
+                    self.base_from_proxy(&proxy, base_region)?
+                } else {
+                    self.base(base_region, source_region, self.scale)?
+                };
+                self.stats.base_micros += t.elapsed().as_micros() as u64;
+                // The proxy already holds the developed base, so a per-tile f32 copy adds
+                // nothing but result-LRU pressure (a preview base + its prefixes would
+                // exceed the phone budget); skip caching it in proxy mode.
+                if caching && !use_proxy {
                     self.cache_put(base_key, &b);
                 }
                 b
@@ -1131,6 +1443,7 @@ impl<'a> Exec<'a> {
         let fuse = self.stop.is_none();
         while i < n {
             let first = i;
+            let before = img.img.tex.clone();
             match &entries[i] {
                 StackEntry::Tool(inst) if !inst.enabled => i += 1,
                 StackEntry::Tool(inst) => {
@@ -1138,67 +1451,78 @@ impl<'a> Exec<'a> {
                         return Ok(Flow::Stopped(img));
                     }
                     let def = self.eng.def(inst)?;
-                    match &def.kind {
-                        ToolKind::Pixel { .. } => {
-                            let mut group = vec![inst];
-                            i += 1;
-                            while fuse && i < n && group.len() < 8 {
-                                match &entries[i] {
-                                    StackEntry::Tool(t) if !t.enabled => i += 1,
-                                    StackEntry::Tool(t) => {
-                                        if matches!(self.eng.def(t)?.kind, ToolKind::Pixel { .. }) {
-                                            group.push(t);
-                                            i += 1;
-                                        } else {
-                                            break;
+                    if inst.is_identity(&def) {
+                        // Untouched: no dispatch.
+                        i += 1;
+                    } else {
+                        match &def.kind {
+                            ToolKind::Pixel { .. } => {
+                                let mut group = vec![inst];
+                                i += 1;
+                                while fuse && i < n && group.len() < 8 {
+                                    match &entries[i] {
+                                        StackEntry::Tool(t) if !t.enabled => i += 1,
+                                        StackEntry::Tool(t) => {
+                                            let d = self.eng.def(t)?;
+                                            if t.is_identity(&d) {
+                                                i += 1;
+                                            } else if matches!(d.kind, ToolKind::Pixel { .. }) {
+                                                group.push(t);
+                                                i += 1;
+                                            } else {
+                                                break;
+                                            }
                                         }
+                                        _ => break,
                                     }
-                                    _ => break,
                                 }
+                                let out = self.run_pixel(&group, &img, false, false, self.scale)?;
+                                img = Frm { img: out, ..img };
                             }
-                            let out = self.run_pixel(&group, &img, false, false, self.scale)?;
-                            img = Frm { img: out, ..img };
-                        }
-                        ToolKind::Geometry(_) => {
-                            let mut group = vec![inst];
-                            let mut last_idx = i;
-                            i += 1;
-                            while fuse && i < n {
-                                match &entries[i] {
-                                    StackEntry::Tool(t) if !t.enabled => i += 1,
-                                    StackEntry::Tool(t) => {
-                                        if self.eng.def(t)?.is_geometry() {
-                                            group.push(t);
-                                            last_idx = i;
-                                            i += 1;
-                                        } else {
-                                            break;
+                            ToolKind::Geometry(_) => {
+                                let mut group = vec![inst];
+                                let mut last_idx = i;
+                                i += 1;
+                                while fuse && i < n {
+                                    match &entries[i] {
+                                        StackEntry::Tool(t) if !t.enabled => i += 1,
+                                        StackEntry::Tool(t) => {
+                                            let d = self.eng.def(t)?;
+                                            if t.is_identity(&d) {
+                                                i += 1;
+                                            } else if d.is_geometry() {
+                                                group.push(t);
+                                                last_idx = i;
+                                                i += 1;
+                                            } else {
+                                                break;
+                                            }
                                         }
+                                        _ => break,
                                     }
-                                    _ => break,
                                 }
+                                let Some(last) = group.last() else {
+                                    return Err(crate::engine::EngineError::Other(
+                                        "empty geometry group".into(),
+                                    ));
+                                };
+                                let out_frame = self.plan.frames_out[&last.id];
+                                let out_region = match (&self.reqs, top) {
+                                    (Some(r), true) => r.need_out[last_idx],
+                                    _ => img.region(), // local warps inside ministacks keep the tile
+                                };
+                                img = self.run_geometry(&group, &img, out_frame, out_region)?;
                             }
-                            let Some(last) = group.last() else {
-                                return Err(crate::engine::EngineError::Other(
-                                    "empty geometry group".into(),
-                                ));
-                            };
-                            let out_frame = self.plan.frames_out[&last.id];
-                            let out_region = match (&self.reqs, top) {
-                                (Some(r), true) => r.need_out[last_idx],
-                                _ => img.region(), // local warps inside ministacks keep the tile
-                            };
-                            img = self.run_geometry(&group, &img, out_frame, out_region)?;
-                        }
-                        ToolKind::Filter(_) => {
-                            img = self.run_filter_tool(inst, &img)?;
-                            i += 1;
-                        }
-                        ToolKind::MaskModifier(_) | ToolKind::Demosaic(_) => {
-                            return Err(crate::engine::EngineError::Other(format!(
-                                "`{}` cannot run in the normal stack",
-                                def.id
-                            )));
+                            ToolKind::Filter(_) => {
+                                img = self.run_filter_tool(inst, &img)?;
+                                i += 1;
+                            }
+                            ToolKind::MaskModifier(_) | ToolKind::Demosaic(_) => {
+                                return Err(crate::engine::EngineError::Other(format!(
+                                    "`{}` cannot run in the normal stack",
+                                    def.id
+                                )));
+                            }
                         }
                     }
                     if self.stop == Some(Stop::After(inst.id)) {
@@ -1214,12 +1538,35 @@ impl<'a> Exec<'a> {
                     i += 1;
                 }
             }
+            // Cache the prefix this step produced. A step that left the image alone
+            // (disabled, identity or no-op entries) stores nothing: the same texture
+            // would be counted against the budget twice, and `run`'s lookup already
+            // falls back to the earlier key (or the base).
             if let Some(keys) = keys
                 && i > first
+                && img.img.tex != before
             {
                 self.cache_put(keys[i - 1], &img);
             }
         }
         Ok(Flow::Done(img))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_scale_is_the_largest_within_both_limits() {
+        let size = Size::new(8192, 6144);
+        assert_eq!(largest_proxy_scale(size, 0.5, 16384), 0.5);
+        // The texture limit, and then the byte cap, is the tighter one.
+        for max_side in [4096, 16384] {
+            let s = largest_proxy_scale(size, 0.9, max_side);
+            assert!(s < 0.9 && proxy_fits(size, s, max_side));
+            assert!(!proxy_fits(size, s + 1.0 / 8192.0, max_side), "{s}");
+        }
+        assert_eq!(largest_proxy_scale(size, 0.9, 4096), 0.5);
     }
 }

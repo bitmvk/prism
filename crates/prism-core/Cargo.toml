@@ -4,6 +4,11 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[features]
+# Diagnostics and test switches (`Engine::debug_stats`, `Engine::set_proxy_enabled`) for
+# this workspace's tests and benches. Not part of the supported API.
+test-util = []
+
 [dependencies]
 wgpu.workspace = true
 naga.workspace = true

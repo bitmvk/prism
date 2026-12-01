@@ -8,6 +8,9 @@ version.workspace = true
 prism-core = { path = "../prism-core" }
 
 [dev-dependencies]
+half.workspace = true
+prism-core = { path = "../prism-core", features = ["test-util"] }
 image.workspace = true
 pollster.workspace = true
+serde_json.workspace = true
 wgpu.workspace = true

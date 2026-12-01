@@ -1,6 +1,22 @@
+// The fully saturated sRGB colour at a wheel hue: the HSV ramp with its corner every 60 degrees
+// rounded (a triangular average over +/-15 degrees). The app draws its colour wheel from the same
+// function and prism-tools' v1 migration has a CPU copy, so all three must change together.
+fn hue_srgb(hue: f32) -> vec3f {
+    // Each channel's distance from its peak (0, 120, 240 degrees) in 60-degree sectors, 0..3.
+    // The plain ramp has its corners at distances 1 and 2.
+    let away = abs(fract((vec3f(hue) - vec3f(0.0, 120.0, 240.0)) / 360.0 + 0.5) - 0.5) * 6.0;
+    let near1 = max(1.0 - abs(away - 1.0) * 4.0, vec3f(0.0));
+    let near2 = max(1.0 - abs(away - 2.0) * 4.0, vec3f(0.0));
+    let ramp = clamp(2.0 - away, vec3f(0.0), vec3f(1.0));
+    return ramp + (near2 * near2 * near2 - near1 * near1 * near1) / 24.0;
+}
+
+// A wheel's `hue` is an HSV hue in degrees (0 red, 60 yellow, 120 green, 240 blue), the angle on
+// the app's colour wheel. The tint moves OKLab a/b toward the OKLab hue of the wheel's saturated
+// colour there; `sat` alone sets the strength.
 fn tint(w: CoreWheel) -> vec2f {
-    let h = radians(w.hue);
-    return vec2f(cos(h), sin(h)) * w.sat * 0.1;
+    let lab = core_to_oklab(core_from_srgb_linear(core_decode_srgb(hue_srgb(w.hue))));
+    return normalize(lab.yz) * w.sat * 0.1;
 }
 
 fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {

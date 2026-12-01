@@ -6,6 +6,8 @@ input = "rgb"
 output = "image"
 placement = "late"
 
+identity_at_default = true
+
 [kind]
 type = "pixel"
 wgsl = "shader.wgsl"

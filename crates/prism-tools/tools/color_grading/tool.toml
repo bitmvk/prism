@@ -1,10 +1,13 @@
 id = "builtin.color_grading"
-version = 1
+# v2: a wheel's `hue` is an HSV hue (v1 stored the OKLab hue angle of the tint).
+version = 2
 name = "Color Grading"
 icon = "icon.svg"
 input = "rgb"
 output = "image"
 placement = "middle"
+
+identity_at_default = true
 
 [kind]
 type = "pixel"

@@ -8,6 +8,8 @@ placement = "middle"
 
 halo = { param = "radius", factor = 1.5, add = 16 }
 
+identity_at_default = true
+
 [kind]
 type = "filter"
 

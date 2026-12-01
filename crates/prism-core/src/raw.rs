@@ -5,17 +5,126 @@
 //! white balance and the camera matrix then run in the core's raw block on the GPU;
 //! the demosaic algorithm is a user-selectable tool.
 //! Linear (already demosaiced) DNGs and monochrome sensors become RGB sources.
+//!
+//! Images larger than the engine's megapixel limit are still opened, but as a *proxy*. The
+//! limit applies to the decoded frame (after the recommended crop). An over-cap sensor is
+//! binned straight from its samples — a CFA sensor per color into a valid (smaller) mosaic,
+//! linear and monochrome sensors by box average — and never developed to a full-resolution
+//! `f32` image. The original file is kept with the source (`OriginalRaw`), so export can
+//! re-decode it (`FullRes`) and develop it tile by tile.
+//!
+//! ## Binning rule
+//!
+//! The bin factor is always a multiple of the CFA period (`lcm(pattern w, h)`), so every
+//! output photosite averages only photosites of its own color and the proxy is a true mosaic
+//! of the same pattern; the normal raw block (white balance, demosaic tool) then applies
+//! unchanged.
+//!
+//! * Bayer (2×2) at 200 MP with a 64 MP cap → bin 2 (50 MP), the smallest factor that fits.
+//! * X-Trans (6×6) is *not* binnable by an arbitrary factor: binning by 2 leaves a 3×3 pattern
+//!   whose 2×2 blocks need not contain the block's own color (some blocks would come out
+//!   black), and binning by 3 samples the all-green diagonal of the 6×6 cell (an all-G
+//!   "mosaic" with no red or blue). So its smallest valid bin is the full period, 6: the
+//!   proxy is a genuine 6×6 X-Trans mosaic sampled 36:1 (5.6 MP at 200 MP, coarser than the
+//!   2× needed for the cap) which the any-pattern bilinear demosaic on the raw block handles.
+//!   Keeping a real mosaic matters more than proxy resolution: only the proxy is reduced, the
+//!   export is still developed from the full-resolution original.
 
 use crate::color::Primaries;
 use crate::edit::SourceId;
 use crate::geom::{Mat3, Size};
-use crate::io::{Cfa, IoError, Mosaic, SourceImage, SourcePixels, check_megapixels};
+use crate::io::{Cfa, IoError, Mosaic, SourceImage, SourcePixels};
 use rawler::RawImage;
 use rawler::decoders::{Orientation, RawDecodeParams};
 use rawler::imgop::xyz::Illuminant;
-use rawler::rawimage::RawPhotometricInterpretation;
+use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
+use std::ops::Range;
 use std::sync::Arc;
+
+/// What an over-cap raw's `SourceImage` carries besides its public fields.
+#[derive(Clone, Debug)]
+pub(crate) enum Original {
+    /// `pixels` is a binned proxy for editing; the file is kept for full-res export.
+    Proxy(OriginalRaw),
+    /// The export's re-decode: the full-resolution sensor samples. The source's `pixels`
+    /// holds no data (a mosaic still carries the CFA, white balance and matrix).
+    FullRes(Box<FullRes>),
+}
+
+/// Why a `SourceImage` is smaller than the file it came from: an over-cap raw was decoded
+/// and bin-averaged into a proxy for editing, and its original kept for full-res export.
+#[derive(Clone, Debug)]
+pub(crate) struct OriginalRaw {
+    /// Full-resolution frame size (after crop and orientation).
+    pub(crate) size: Size,
+    /// Binning factor used to build the proxy (proxy px ≈ full-res px / `bin`, per axis).
+    pub(crate) bin: u32,
+    /// The raw file bytes, kept so export can re-decode at full resolution. Held as an owned
+    /// `Arc<Vec<u8>>` so the re-decode borrows them without copying.
+    pub(crate) bytes: Arc<Vec<u8>>,
+}
+
+/// A full-resolution sensor kept as decoded samples (`u16` for most files), never developed
+/// to `f32` in full: the export path develops each tile on upload.
+#[derive(Clone, Debug)]
+pub(crate) struct FullRes {
+    dev: Develop,
+    /// Whole-sensor samples (uncropped, unoriented).
+    data: RawImageData,
+}
+
+impl FullRes {
+    /// RGBA texels of the rectangle `xs × ys` of the cropped, oriented frame, row-major; a
+    /// mosaic carries its value in R. Bit-identical to an uncapped decode of the file.
+    pub(crate) fn texels(&self, xs: Range<usize>, ys: Range<usize>) -> Vec<[f32; 4]> {
+        self.dev.texels((&self.data).into(), xs, ys).collect()
+    }
+}
+
+/// Black-subtracted sensor value scaled so `white` maps to 1.0, clamped at 0.
+fn normalize(v: f32, black: f32, white: f32) -> f32 {
+    ((v - black) / (white - black).max(1.0)).max(0.0)
+}
+
+/// Sensor orientation, mirroring rawler's. Values are applied to source coordinates
+/// within the recommended crop; see [`Orient::map`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Orient {
+    Normal,
+    HorizontalFlip,
+    Rotate180,
+    VerticalFlip,
+    Transpose,
+    Rotate90,
+    Transverse,
+    Rotate270,
+}
+
+impl Orient {
+    /// Whether this orientation swaps the two axes (the output size is `h × w`).
+    fn transposes(&self) -> bool {
+        matches!(
+            self,
+            Orient::Transpose | Orient::Rotate90 | Orient::Transverse | Orient::Rotate270
+        )
+    }
+
+    /// Maps an oriented output pixel `(x, y)` (of a `w × h` source) back to its source
+    /// pixel. `w, h` are the source (cropped) dimensions.
+    fn map(&self, x: usize, y: usize, w: usize, h: usize) -> (usize, usize) {
+        match self {
+            Orient::Normal => (x, y),
+            Orient::HorizontalFlip => (w - 1 - x, y),
+            Orient::Rotate180 => (w - 1 - x, h - 1 - y),
+            Orient::VerticalFlip => (x, h - 1 - y),
+            Orient::Transpose => (y, x),
+            Orient::Rotate90 => (y, h - 1 - x),
+            Orient::Transverse => (w - 1 - y, h - 1 - x),
+            Orient::Rotate270 => (w - 1 - y, x),
+        }
+    }
+}
 
 /// Decodes `bytes` as a camera raw file. `Ok(None)` means "not a raw file rawler knows".
 pub fn decode(
@@ -27,7 +136,8 @@ pub fn decode(
 }
 
 /// `decode` with an explicit megapixel limit (`0` disables it). Decoder panics on
-/// malformed files become `Err` instead of unwinding through the engine.
+/// malformed files become `Err` instead of unwinding through the engine. Images over the
+/// limit become a downscaled proxy (see module docs).
 pub fn decode_with_limit(
     id: SourceId,
     content_hash: u64,
@@ -35,52 +145,100 @@ pub fn decode_with_limit(
     max_megapixels: u32,
 ) -> Result<Option<SourceImage>, IoError> {
     decode_source(
-        RawSource::new_from_shared_vec(bytes),
+        RawSource::new_from_shared_vec(bytes.clone()),
         id,
         content_hash,
+        bytes,
         max_megapixels,
     )
 }
 
-/// Like `decode_with_limit`, but for bytes that are already shared as a slice
-/// (`SourceIo::bytes`). Rawler still needs an owned buffer, so this copies once; callers
-/// that have a `Vec` should use `decode_with_limit` to skip that copy.
-pub(crate) fn decode_shared(
+/// Full-resolution re-decode for export: the sensor samples are kept as decoded
+/// (`Original::FullRes`) and developed per tile on upload, so no full-resolution `f32`
+/// image exists for any sensor layout.
+pub(crate) fn decode_full(
     id: SourceId,
     content_hash: u64,
-    bytes: Arc<[u8]>,
-    max_megapixels: u32,
-) -> Result<Option<SourceImage>, IoError> {
-    decode_source(
-        RawSource::new_from_slice(&bytes),
-        id,
-        content_hash,
-        max_megapixels,
-    )
+    bytes: &Arc<Vec<u8>>,
+) -> Result<SourceImage, IoError> {
+    let src = RawSource::new_from_shared_vec(bytes.clone());
+    let raw = decode_real(&src)?;
+    let Some(raw) = raw else {
+        return Err(IoError::Decode("not a raw file".into()));
+    };
+    let dev = Develop::new(&raw)?;
+    let pixels = match dev.kind {
+        DevKind::Cfa => SourcePixels::Mosaic(dev.mosaic(Vec::new())),
+        DevKind::LinearRgb | DevKind::Mono => SourcePixels::Rgb(Vec::new()),
+    };
+    let mut img = SourceImage::new(id, content_hash, dev.size(), dev.primaries(), pixels);
+    img.original = Some(Original::FullRes(Box::new(FullRes {
+        dev,
+        data: raw.data,
+    })));
+    Ok(img)
 }
 
 fn decode_source(
     src: RawSource,
     id: SourceId,
     content_hash: u64,
+    bytes: Arc<Vec<u8>>,
     max_megapixels: u32,
 ) -> Result<Option<SourceImage>, IoError> {
-    let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        rawler::decode(&src, &RawDecodeParams::default())
-    }));
-    let raw = match decoded {
-        Ok(Ok(r)) => r,
-        Ok(Err(_)) => return Ok(None),
-        Err(_) => {
-            return Err(IoError::Decode("raw decoder panicked on this file".into()));
-        }
+    let Some(raw) = decode_real(&src)? else {
+        return Ok(None);
     };
-    check_megapixels(
-        raw.width.try_into().unwrap_or(u32::MAX),
-        raw.height.try_into().unwrap_or(u32::MAX),
-        max_megapixels,
-    )?;
-    convert(raw, id, content_hash).map(Some)
+    let dev = Develop::new(&raw)?;
+    let full_size = dev.size();
+    // The decoded, cropped frame decides: it is what would be developed to full `f32`.
+    if !over_cap(full_size.w, full_size.h, max_megapixels) {
+        return dev.source((&raw.data).into(), id, content_hash).map(Some);
+    }
+    let bin = bin_factor(full_size.w, full_size.h, dev.period(), max_megapixels);
+    let (pixels, primaries, size) = dev.binned((&raw.data).into(), bin)?;
+    let mut img = SourceImage::new(id, content_hash, size, primaries, pixels);
+    img.original = Some(Original::Proxy(OriginalRaw {
+        size: full_size,
+        bin,
+        bytes,
+    }));
+    Ok(Some(img))
+}
+
+/// Whether a frame of `w × h` photosites is over the limit (`0` disables the limit).
+fn over_cap(w: u32, h: u32, max_megapixels: u32) -> bool {
+    max_megapixels > 0 && w as u64 * h as u64 > max_megapixels as u64 * 1_000_000
+}
+
+/// Full decompress; `Ok(None)` means "not a raw file rawler knows".
+fn decode_real(src: &RawSource) -> Result<Option<RawImage>, IoError> {
+    let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rawler::decode(src, &RawDecodeParams::default())
+    }));
+    match decoded {
+        Ok(Ok(r)) => Ok(Some(r)),
+        Ok(Err(_)) => Ok(None),
+        Err(_) => Err(IoError::Decode("raw decoder panicked on this file".into())),
+    }
+}
+
+/// The smallest bin factor that brings an over-cap image under the limit, as a multiple of
+/// the CFA period (so binning keeps a valid mosaic).
+fn bin_factor(w: u32, h: u32, period: u32, max_megapixels: u32) -> u32 {
+    let period = period.max(1);
+    let mut n = period;
+    while (w.div_ceil(n) as u64) * (h.div_ceil(n) as u64) > max_megapixels as u64 * 1_000_000 {
+        n += period;
+    }
+    n
+}
+
+fn lcm(a: u32, b: u32) -> u32 {
+    a / gcd(a, b) * b
+}
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
 }
 
 /// Linear sRGB (D65) → XYZ.
@@ -125,151 +283,633 @@ fn white_balance(raw: &RawImage) -> [f32; 3] {
     [wb[0] / wb[1], 1.0, wb[2] / wb[1]]
 }
 
-/// Maps an output pixel to its source pixel.
-type PixelMap = Box<dyn Fn(usize, usize) -> (usize, usize)>;
-
-/// Output pixel (x, y) → source pixel, for an image of source size (w, h).
-fn orient(o: Orientation, w: usize, h: usize) -> (usize, usize, PixelMap) {
+fn orient_from_rawler(o: Orientation) -> Orient {
     match o {
-        Orientation::HorizontalFlip => (w, h, Box::new(move |x, y| (w - 1 - x, y))),
-        Orientation::Rotate180 => (w, h, Box::new(move |x, y| (w - 1 - x, h - 1 - y))),
-        Orientation::VerticalFlip => (w, h, Box::new(move |x, y| (x, h - 1 - y))),
-        Orientation::Transpose => (h, w, Box::new(|x, y| (y, x))),
-        Orientation::Rotate90 => (h, w, Box::new(move |x, y| (y, h - 1 - x))),
-        Orientation::Transverse => (h, w, Box::new(move |x, y| (w - 1 - y, h - 1 - x))),
-        Orientation::Rotate270 => (h, w, Box::new(move |x, y| (w - 1 - y, x))),
-        Orientation::Normal | Orientation::Unknown => (w, h, Box::new(|x, y| (x, y))),
+        Orientation::Normal | Orientation::Unknown => Orient::Normal,
+        Orientation::HorizontalFlip => Orient::HorizontalFlip,
+        Orientation::Rotate180 => Orient::Rotate180,
+        Orientation::VerticalFlip => Orient::VerticalFlip,
+        Orientation::Transpose => Orient::Transpose,
+        Orientation::Rotate90 => Orient::Rotate90,
+        Orientation::Transverse => Orient::Transverse,
+        Orientation::Rotate270 => Orient::Rotate270,
     }
 }
 
-fn convert(raw: RawImage, id: SourceId, content_hash: u64) -> Result<SourceImage, IoError> {
-    let fail = |m: String| IoError::Decode(m);
-    let data = raw.data.as_f32();
-    let (fw, cpp) = (raw.width, raw.cpp);
-    // Recommended crop, else the active (non-masked) area, else everything.
-    let (x0, y0, w, h) = match raw.crop_area.or(raw.active_area) {
-        Some(r) => (r.p.x, r.p.y, r.d.w, r.d.h),
-        None => (0, 0, raw.width, raw.height),
-    };
-    if x0 + w > raw.width || y0 + h > raw.height || w == 0 || h == 0 {
-        return Err(fail(format!(
-            "raw crop {x0},{y0} {w}×{h} outside the {}×{} sensor",
-            raw.width, raw.height
-        )));
-    }
-    let bl = &raw.blacklevel;
-    let black = |x: usize, y: usize, c: usize| -> f32 {
-        if bl.levels.len() == 1 {
-            return bl.levels[0].as_f32();
-        }
-        let i = ((y % bl.height) * bl.width + (x % bl.width)) * bl.cpp + c.min(bl.cpp - 1);
-        bl.levels.get(i).map(|r| r.as_f32()).unwrap_or(0.0)
-    };
-    let white = |c: usize| -> f32 {
-        let wl = &raw.whitelevel.0;
-        *wl.get(c).or(wl.first()).unwrap_or(&65535) as f32
-    };
-    let norm = |v: f32, b: f32, wv: f32| ((v - b) / (wv - b).max(1.0)).max(0.0);
-    let (ow, oh, map) = orient(raw.orientation, w, h);
-    let size = Size::new(ow as u32, oh as u32);
-    let wb = white_balance(&raw);
-    let cam = cam_to_xyz(&raw);
+/// Borrowed sensor samples (u16 or float), indexed by flat source offset.
+#[derive(Clone, Copy)]
+enum DevData<'a> {
+    U16(&'a [u16]),
+    F32(&'a [f32]),
+}
 
-    let pixels = match &raw.photometric {
-        RawPhotometricInterpretation::Cfa(cfg) if cpp == 1 => {
-            let cfa = &cfg.cfa;
-            let max = Cfa::MAX as usize;
-            if cfa.width > max || cfa.height > max || !cfa.is_rgb() {
-                return Err(fail(format!(
-                    "unsupported CFA pattern `{}` ({}×{}); RGB patterns up to {max}×{max} are supported",
-                    cfa.name, cfa.width, cfa.height
-                )));
-            }
-            let color = |sx: usize, sy: usize| cfa.color_at(y0 + sy, x0 + sx).min(2);
-            let mut out = Vec::with_capacity(ow * oh);
-            for y in 0..oh {
-                for x in 0..ow {
-                    let (sx, sy) = map(x, y);
-                    let (ax, ay) = (x0 + sx, y0 + sy);
-                    let c = color(sx, sy);
-                    out.push(norm(data[ay * fw + ax], black(ax, ay, 0), white(c)));
-                }
-            }
-            // The pattern in output (oriented) coordinates; transposing orientations swap
-            // its width and height. Flips keep it periodic, so one period is enough.
-            let transposed = matches!(
-                raw.orientation,
-                Orientation::Transpose
-                    | Orientation::Rotate90
-                    | Orientation::Transverse
-                    | Orientation::Rotate270
-            );
-            let (pw, ph) = if transposed {
-                (cfa.height, cfa.width)
-            } else {
-                (cfa.width, cfa.height)
-            };
-            let mut colors = Vec::with_capacity(pw * ph);
-            for r in 0..ph {
-                for c in 0..pw {
-                    let (sx, sy) = map(c, r);
-                    colors.push(color(sx, sy) as u8);
-                }
-            }
-            SourcePixels::Mosaic(Mosaic {
-                cfa: Cfa::new(pw as u32, ph as u32, colors),
-                data: out,
-                wb,
-                cam_to_xyz: cam,
-            })
+impl<'a> From<&'a RawImageData> for DevData<'a> {
+    fn from(data: &'a RawImageData) -> Self {
+        match data {
+            RawImageData::Integer(d) => DevData::U16(d),
+            RawImageData::Float(d) => DevData::F32(d),
         }
-        RawPhotometricInterpretation::LinearRaw if cpp >= 3 => {
-            // Already demosaiced camera RGB: apply WB + camera matrix here, store as Rec.2020.
-            let to_2020 = Primaries::REC2020.to_xyz().inverse().unwrap().mul(&cam);
-            let mut out = Vec::with_capacity(ow * oh);
-            for y in 0..oh {
-                for x in 0..ow {
-                    let (sx, sy) = map(x, y);
-                    let (ax, ay) = (x0 + sx, y0 + sy);
-                    let i = (ay * fw + ax) * cpp;
-                    let c: [f64; 3] = std::array::from_fn(|k| {
-                        (norm(data[i + k], black(ax, ay, k), white(k)) * wb[k]) as f64
-                    });
-                    let v = to_2020.apply(c);
-                    out.push([v[0] as f32, v[1] as f32, v[2] as f32, 1.0]);
-                }
-            }
-            return Ok(SourceImage {
-                id,
-                content_hash,
-                size,
-                primaries: Primaries::REC2020,
-                pixels: SourcePixels::Rgb(out),
-            });
+    }
+}
+
+impl DevData<'_> {
+    fn get(&self, i: usize) -> f32 {
+        match self {
+            DevData::U16(d) => d[i] as f32,
+            DevData::F32(d) => d[i],
         }
-        RawPhotometricInterpretation::BlackIsZero if cpp == 1 => {
-            let mut out = Vec::with_capacity(ow * oh);
-            for y in 0..oh {
-                for x in 0..ow {
-                    let (sx, sy) = map(x, y);
-                    let (ax, ay) = (x0 + sx, y0 + sy);
-                    let v = norm(data[ay * fw + ax], black(ax, ay, 0), white(0));
-                    out.push([v, v, v, 1.0]);
-                }
-            }
-            SourcePixels::Rgb(out)
-        }
-        other => {
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DevKind {
+    Cfa,
+    LinearRgb,
+    Mono,
+}
+
+/// Everything needed to develop a raw except its pixel data (which is passed separately so
+/// the export path can move the samples into `FullRes` without copying). Fully owned;
+/// computed once from the decoded `RawImage`.
+#[derive(Clone, Debug)]
+struct Develop {
+    fw: usize,
+    x0: usize,
+    y0: usize,
+    w: usize,
+    h: usize,
+    orientation: Orient,
+    ow: usize,
+    oh: usize,
+    wb: [f32; 3],
+    cam: Mat3,
+    /// Mosaic only: (oriented CFA, source flat pattern, source pattern width, height).
+    cfa: Option<(Cfa, Vec<u8>, usize, usize)>,
+    cpp: usize,
+    kind: DevKind,
+    blacklevel: Vec<f32>,
+    bl_w: usize,
+    bl_h: usize,
+    bl_cpp: usize,
+    whitelevel: [f32; 3],
+}
+
+impl Develop {
+    fn new(raw: &RawImage) -> Result<Self, IoError> {
+        let fail = |m: String| IoError::Decode(m);
+        let (fw, cpp) = (raw.width, raw.cpp);
+        // Recommended crop, else the active (non-masked) area, else everything.
+        let (x0, y0, w, h) = match raw.crop_area.or(raw.active_area) {
+            Some(r) => (r.p.x, r.p.y, r.d.w, r.d.h),
+            None => (0, 0, raw.width, raw.height),
+        };
+        if x0 + w > raw.width || y0 + h > raw.height || w == 0 || h == 0 {
             return Err(fail(format!(
-                "unsupported raw layout {other:?} with {cpp} components"
+                "raw crop {x0},{y0} {w}×{h} outside the {}×{} sensor",
+                raw.width, raw.height
             )));
         }
-    };
-    Ok(SourceImage {
-        id,
-        content_hash,
-        size,
-        primaries: Primaries::REC709,
-        pixels,
-    })
+        let orientation = orient_from_rawler(raw.orientation);
+        let (ow, oh) = if orientation.transposes() {
+            (h, w)
+        } else {
+            (w, h)
+        };
+        let wb = white_balance(raw);
+        let cam = cam_to_xyz(raw);
+
+        // Black level (source space), flattened to a small periodic table.
+        let bl = &raw.blacklevel;
+        let (blacklevel, bl_w, bl_h, bl_cpp) = if bl.levels.len() <= 1 {
+            (
+                vec![bl.levels.first().map(|r| r.as_f32()).unwrap_or(0.0)],
+                1usize,
+                1usize,
+                1usize,
+            )
+        } else {
+            let bw = bl.width.max(1);
+            let bh = bl.height.max(1);
+            let bc = bl.cpp.max(1);
+            (bl.levels.iter().map(|r| r.as_f32()).collect(), bw, bh, bc)
+        };
+        let whitelevel = [
+            white_level(raw, 0),
+            white_level(raw, 1),
+            white_level(raw, 2),
+        ];
+
+        let (kind, cfa) = match &raw.photometric {
+            RawPhotometricInterpretation::Cfa(cfg) if cpp == 1 => {
+                let c = &cfg.cfa;
+                let max = Cfa::MAX as usize;
+                if c.width > max || c.height > max || !c.is_rgb() {
+                    return Err(fail(format!(
+                        "unsupported CFA pattern `{}` ({}×{}); RGB patterns up to {max}×{max} are supported",
+                        c.name, c.width, c.height
+                    )));
+                }
+                let color = |sx: usize, sy: usize| c.color_at(y0 + sy, x0 + sx).min(2);
+                let (pw, ph) = if orientation.transposes() {
+                    (c.height, c.width)
+                } else {
+                    (c.width, c.height)
+                };
+                let mut colors = Vec::with_capacity(pw * ph);
+                for r in 0..ph {
+                    for cc in 0..pw {
+                        let (sx, sy) = orientation.map(cc, r, w, h);
+                        colors.push(color(sx, sy) as u8);
+                    }
+                }
+                let flat: Vec<u8> = (0..c.height)
+                    .flat_map(|r| (0..c.width).map(move |cc| c.color_at(r, cc) as u8))
+                    .collect();
+                (
+                    DevKind::Cfa,
+                    Some((
+                        Cfa::new(pw as u32, ph as u32, colors),
+                        flat,
+                        c.width,
+                        c.height,
+                    )),
+                )
+            }
+            RawPhotometricInterpretation::LinearRaw if cpp >= 3 => (DevKind::LinearRgb, None),
+            RawPhotometricInterpretation::BlackIsZero if cpp == 1 => (DevKind::Mono, None),
+            other => {
+                return Err(fail(format!(
+                    "unsupported raw layout {other:?} with {cpp} components"
+                )));
+            }
+        };
+
+        Ok(Develop {
+            fw,
+            x0,
+            y0,
+            w,
+            h,
+            orientation,
+            ow,
+            oh,
+            wb,
+            cam,
+            cfa,
+            cpp,
+            kind,
+            blacklevel,
+            bl_w,
+            bl_h,
+            bl_cpp,
+            whitelevel,
+        })
+    }
+
+    fn size(&self) -> Size {
+        Size::new(self.ow as u32, self.oh as u32)
+    }
+
+    fn cfa(&self) -> &Cfa {
+        &self.cfa.as_ref().expect("mosaic source has a CFA").0
+    }
+
+    /// Source-space CFA color at source pixel `(sx, sy)` (0..3), clamped to RGB.
+    fn color(&self, sx: usize, sy: usize) -> u8 {
+        match &self.cfa {
+            Some((_, flat, w, h)) => flat[((self.y0 + sy) % *h) * *w + (self.x0 + sx) % *w].min(2),
+            None => 0,
+        }
+    }
+
+    /// Maps an oriented output pixel to its source pixel.
+    fn map(&self, x: usize, y: usize) -> (usize, usize) {
+        self.orientation.map(x, y, self.w, self.h)
+    }
+
+    fn black(&self, ax: usize, ay: usize, k: usize) -> f32 {
+        if self.blacklevel.len() == 1 {
+            return self.blacklevel[0];
+        }
+        let i = ((ay % self.bl_h) * self.bl_w + (ax % self.bl_w)) * self.bl_cpp
+            + k.min(self.bl_cpp - 1);
+        self.blacklevel.get(i).copied().unwrap_or(0.0)
+    }
+
+    /// Normalized value at source pixel `(sx, sy)` (single-component mosaic/mono).
+    fn sample(&self, data: DevData, sx: usize, sy: usize, c: usize) -> f32 {
+        let (ax, ay) = (self.x0 + sx, self.y0 + sy);
+        normalize(
+            data.get(ay * self.fw + ax),
+            self.black(ax, ay, 0),
+            self.whitelevel[c.min(2)],
+        )
+    }
+
+    /// The full-resolution developed source (f32).
+    fn source(
+        &self,
+        data: DevData,
+        id: SourceId,
+        content_hash: u64,
+    ) -> Result<SourceImage, IoError> {
+        let (pixels, primaries) = self.pixels(data)?;
+        Ok(SourceImage::new(
+            id,
+            content_hash,
+            self.size(),
+            primaries,
+            pixels,
+        ))
+    }
+
+    /// A CFA source's `Mosaic` around already normalized `data`.
+    fn mosaic(&self, data: Vec<f32>) -> Mosaic {
+        Mosaic {
+            cfa: self.cfa().clone(),
+            data,
+            wb: self.wb,
+            cam_to_xyz: self.cam,
+        }
+    }
+
+    /// The CFA period that must divide a valid bin factor (`1` for non-mosaic sources).
+    fn period(&self) -> u32 {
+        self.cfa
+            .as_ref()
+            .map_or(1, |(c, _, _, _)| lcm(c.width, c.height))
+    }
+
+    /// The primaries of the developed pixels (unused for mosaics).
+    fn primaries(&self) -> Primaries {
+        match self.kind {
+            DevKind::LinearRgb => Primaries::REC2020,
+            DevKind::Cfa | DevKind::Mono => Primaries::REC709,
+        }
+    }
+
+    /// White-balanced camera RGB → linear Rec.2020 (linear sensors).
+    fn cam_to_rec2020(&self) -> Mat3 {
+        Primaries::REC2020
+            .to_xyz()
+            .inverse()
+            .unwrap()
+            .mul(&self.cam)
+    }
+
+    /// Normalized, white-balanced camera RGB at source pixel `(sx, sy)` of a linear sensor.
+    fn camera_rgb(&self, data: DevData, sx: usize, sy: usize) -> [f64; 3] {
+        let (ax, ay) = (self.x0 + sx, self.y0 + sy);
+        let i = (ay * self.fw + ax) * self.cpp;
+        std::array::from_fn(|k| {
+            (normalize(data.get(i + k), self.black(ax, ay, k), self.whitelevel[k]) * self.wb[k])
+                as f64
+        })
+    }
+
+    /// Develops the rectangle `xs × ys` of the cropped, oriented frame to RGBA texels,
+    /// row-major. A mosaic carries its value in R. The uncapped decode and the export's
+    /// per-tile upload both go through here.
+    fn texels<'a>(
+        &'a self,
+        data: DevData<'a>,
+        xs: Range<usize>,
+        ys: Range<usize>,
+    ) -> impl Iterator<Item = [f32; 4]> + 'a {
+        let matrix = self.cam_to_rec2020();
+        ys.flat_map(move |y| xs.clone().map(move |x| (x, y)))
+            .map(move |(x, y)| {
+                let (sx, sy) = self.map(x, y);
+                match self.kind {
+                    DevKind::Cfa => {
+                        let c = self.color(sx, sy);
+                        [self.sample(data, sx, sy, c as usize), 0.0, 0.0, 1.0]
+                    }
+                    DevKind::LinearRgb => {
+                        let v = matrix.apply(self.camera_rgb(data, sx, sy));
+                        [v[0] as f32, v[1] as f32, v[2] as f32, 1.0]
+                    }
+                    DevKind::Mono => {
+                        let v = self.sample(data, sx, sy, 0);
+                        [v, v, v, 1.0]
+                    }
+                }
+            })
+    }
+
+    /// Full-resolution `SourcePixels` + primaries.
+    fn pixels(&self, data: DevData) -> Result<(SourcePixels, Primaries), IoError> {
+        let len = self.ow * self.oh;
+        let texels = self.texels(data, 0..self.ow, 0..self.oh);
+        // `flat_map` hides the length: reserve once so a full frame is not over-allocated.
+        let pixels = match self.kind {
+            DevKind::Cfa => {
+                let mut out = Vec::with_capacity(len);
+                out.extend(texels.map(|t| t[0]));
+                SourcePixels::Mosaic(self.mosaic(out))
+            }
+            DevKind::LinearRgb | DevKind::Mono => {
+                let mut out = Vec::with_capacity(len);
+                out.extend(texels);
+                SourcePixels::Rgb(out)
+            }
+        };
+        Ok((pixels, self.primaries()))
+    }
+
+    /// The binned (proxy) source. Returns `(pixels, primaries, size)`.
+    fn binned(&self, data: DevData, bin: u32) -> Result<(SourcePixels, Primaries, Size), IoError> {
+        let bin = bin.max(1) as usize;
+        let bw = self.ow.div_ceil(bin);
+        let bh = self.oh.div_ceil(bin);
+        match self.kind {
+            DevKind::Cfa => {
+                let cfa = self.cfa();
+                let mut out = vec![0.0f32; bw * bh];
+                for by in 0..bh {
+                    let ys = cfa_window(by, bin, self.oh);
+                    for bx in 0..bw {
+                        // The proxy is a mosaic of the same pattern: each photosite averages
+                        // the block's photosites of the color the pattern has *there*.
+                        let target = cfa.color_at(bx as u32, by as u32);
+                        let mut sum = 0.0f32;
+                        let mut cnt = 0u32;
+                        for y in ys.clone() {
+                            for x in cfa_window(bx, bin, self.ow) {
+                                let (sx, sy) = self.map(x, y);
+                                let c = self.color(sx, sy);
+                                if c == target {
+                                    sum += self.sample(data, sx, sy, c as usize);
+                                    cnt += 1;
+                                }
+                            }
+                        }
+                        out[by * bw + bx] = if cnt > 0 { sum / cnt as f32 } else { 0.0 };
+                    }
+                }
+                Ok((
+                    SourcePixels::Mosaic(self.mosaic(out)),
+                    Primaries::REC709,
+                    Size::new(bw as u32, bh as u32),
+                ))
+            }
+            DevKind::LinearRgb => {
+                let to_2020 = self.cam_to_rec2020();
+                let mut out = vec![[0.0f32; 4]; bw * bh];
+                for by in 0..bh {
+                    let y0 = by * bin;
+                    let y1 = (y0 + bin).min(self.oh);
+                    for bx in 0..bw {
+                        let x0 = bx * bin;
+                        let x1 = (x0 + bin).min(self.ow);
+                        let mut acc = [0.0f64; 3];
+                        let mut cnt = 0u32;
+                        for y in y0..y1 {
+                            for x in x0..x1 {
+                                let (sx, sy) = self.map(x, y);
+                                let rgb = self.camera_rgb(data, sx, sy);
+                                acc.iter_mut().zip(rgb).for_each(|(a, v)| *a += v);
+                                cnt += 1;
+                            }
+                        }
+                        let c = if cnt > 0 {
+                            std::array::from_fn(|k| acc[k] / cnt as f64)
+                        } else {
+                            [0.0; 3]
+                        };
+                        let v = to_2020.apply(c);
+                        out[by * bw + bx] = [v[0] as f32, v[1] as f32, v[2] as f32, 1.0];
+                    }
+                }
+                Ok((
+                    SourcePixels::Rgb(out),
+                    Primaries::REC2020,
+                    Size::new(bw as u32, bh as u32),
+                ))
+            }
+            DevKind::Mono => {
+                let mut out = vec![[0.0f32; 4]; bw * bh];
+                for by in 0..bh {
+                    let y0 = by * bin;
+                    let y1 = (y0 + bin).min(self.oh);
+                    for bx in 0..bw {
+                        let x0 = bx * bin;
+                        let x1 = (x0 + bin).min(self.ow);
+                        let mut sum = 0.0f32;
+                        let mut cnt = 0u32;
+                        for y in y0..y1 {
+                            for x in x0..x1 {
+                                let (sx, sy) = self.map(x, y);
+                                sum += self.sample(data, sx, sy, 0);
+                                cnt += 1;
+                            }
+                        }
+                        let v = if cnt > 0 { sum / cnt as f32 } else { 0.0 };
+                        out[by * bw + bx] = [v, v, v, 1.0];
+                    }
+                }
+                Ok((
+                    SourcePixels::Rgb(out),
+                    Primaries::REC709,
+                    Size::new(bw as u32, bh as u32),
+                ))
+            }
+        }
+    }
+}
+
+/// The photosites proxy pixel `i` averages along one axis of a CFA sensor `len` long. The
+/// last window slides back when the frame ends mid-block, so it still spans a whole CFA
+/// period (`bin` is a multiple of it) and holds every color.
+fn cfa_window(i: usize, bin: usize, len: usize) -> Range<usize> {
+    let start = (i * bin).min(len.saturating_sub(bin));
+    start..(start + bin).min(len)
+}
+
+fn white_level(raw: &RawImage, c: usize) -> f32 {
+    let wl = &raw.whitelevel.0;
+    *wl.get(c).or(wl.first()).unwrap_or(&65535) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bin_factor_keeps_the_proxy_under_the_cap_at_a_valid_cfa_period() {
+        // 200 MP Bayer (2×2), 64 MP cap → n = 2 (200 / 4 = 50 ≤ 64).
+        assert_eq!(bin_factor(16000, 12500, 2, 64), 2);
+        // 500 MP, 64 MP cap → n = 4 (500 / 16 = 31.25).
+        assert_eq!(bin_factor(25000, 20000, 2, 64), 4);
+        // X-Trans (6×6) at 200 MP: the smallest valid bin is a multiple of 6, so n = 6
+        // (a 2×2 bin would misalign the pattern; see the module docs).
+        assert_eq!(bin_factor(16000, 12500, 6, 64), 6);
+        // A multiple-of-2 bin that already fits stays at the period (no over-reduction).
+        assert_eq!(bin_factor(4000, 3000, 2, 64), 2);
+        // Non-mosaic period 1: any integer n is valid.
+        assert_eq!(bin_factor(16000, 12500, 1, 64), 2);
+    }
+
+    #[test]
+    fn lcm_of_the_pattern_dims() {
+        assert_eq!(lcm(2, 2), 2);
+        assert_eq!(lcm(6, 6), 6);
+        assert_eq!(lcm(2, 3), 6);
+    }
+
+    const ORIENTATIONS: [Orient; 8] = [
+        Orient::Normal,
+        Orient::HorizontalFlip,
+        Orient::Rotate180,
+        Orient::VerticalFlip,
+        Orient::Transpose,
+        Orient::Rotate90,
+        Orient::Transverse,
+        Orient::Rotate270,
+    ];
+
+    /// The Bayer RGGB and Fuji X-Trans patterns as `(width, colors)`.
+    fn patterns() -> [(usize, Vec<u8>); 2] {
+        let xtrans = "GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG"
+            .chars()
+            .map(|c| "RGB".find(c).unwrap() as u8)
+            .collect();
+        [(2, vec![0, 1, 1, 2]), (6, xtrans)]
+    }
+
+    /// A develop of the crop `(x0, y0, w, h)` of an `fw`-wide sensor, with an identity
+    /// white balance. `cfa` is the square sensor pattern (`None` for linear and mono).
+    fn develop(
+        kind: DevKind,
+        cfa: Option<(usize, &[u8])>,
+        fw: usize,
+        (x0, y0, w, h): (usize, usize, usize, usize),
+        orientation: Orient,
+    ) -> Develop {
+        let (ow, oh) = if orientation.transposes() {
+            (h, w)
+        } else {
+            (w, h)
+        };
+        let cfa = cfa.map(|(n, flat)| {
+            // The oriented pattern, built as `Develop::new` does.
+            let colors = (0..n * n)
+                .map(|i| {
+                    let (sx, sy) = orientation.map(i % n, i / n, w, h);
+                    flat[((y0 + sy) % n) * n + (x0 + sx) % n]
+                })
+                .collect();
+            (Cfa::new(n as u32, n as u32, colors), flat.to_vec(), n, n)
+        });
+        Develop {
+            fw,
+            x0,
+            y0,
+            w,
+            h,
+            orientation,
+            ow,
+            oh,
+            wb: [1.0; 3],
+            cam: srgb_to_xyz(),
+            cfa,
+            cpp: if kind == DevKind::LinearRgb { 3 } else { 1 },
+            kind,
+            blacklevel: vec![0.0],
+            bl_w: 1,
+            bl_h: 1,
+            bl_cpp: 1,
+            whitelevel: [1000.0; 3],
+        }
+    }
+
+    /// Every proxy photosite averages photosites of the color its own pattern position has:
+    /// a sensor with one value per color bins to a mosaic with those same values, for any
+    /// orientation, crop phase and frame size that ends mid-block.
+    #[test]
+    fn binned_mosaic_keeps_each_color_plane() {
+        const VALUE: [u16; 3] = [800, 400, 100];
+        let (fw, fh) = (32usize, 28usize);
+        for (n, flat) in patterns() {
+            let data: Vec<u16> = (0..fw * fh)
+                .map(|i| VALUE[flat[(i / fw % n) * n + i % fw % n] as usize])
+                .collect();
+            for orientation in ORIENTATIONS {
+                // Odd origin; 27 × 21 is not a multiple of either bin.
+                let dev = develop(
+                    DevKind::Cfa,
+                    Some((n, &flat)),
+                    fw,
+                    (3, 1, 27, 21),
+                    orientation,
+                );
+                for bin in [n, 2 * n] {
+                    let (SourcePixels::Mosaic(m), _, size) =
+                        dev.binned(DevData::U16(&data), bin as u32).unwrap()
+                    else {
+                        panic!("a CFA sensor bins to a mosaic");
+                    };
+                    assert_eq!(m.cfa, *dev.cfa());
+                    for y in 0..size.h {
+                        for x in 0..size.w {
+                            let c = m.cfa.color_at(x, y) as usize;
+                            let got = m.data[(y * size.w + x) as usize];
+                            assert!(
+                                (got - VALUE[c] as f32 / 1000.0).abs() < 1e-6,
+                                "{n}×{n} {orientation:?} bin {bin} at {x},{y} (color {c}): {got}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The export's per-tile development is bit-identical to the uncapped decode, for every
+    /// layout and orientation, with an odd crop and a black level pattern.
+    #[test]
+    fn full_res_tiles_equal_the_developed_source() {
+        let (fw, fh) = (9usize, 7usize);
+        let data: Vec<u16> = (0..fw * fh * 3)
+            .map(|i| (i * 1013 % 65536) as u16)
+            .collect();
+        for (kind, cfa) in [
+            (DevKind::Cfa, Some((2, [0, 1, 1, 2].as_slice()))),
+            (DevKind::LinearRgb, None),
+            (DevKind::Mono, None),
+        ] {
+            for orientation in ORIENTATIONS {
+                let mut dev = develop(kind, cfa, fw, (1, 1, 6, 4), orientation);
+                dev.blacklevel = [64.0, 80.0, 96.0, 112.0]
+                    .iter()
+                    .flat_map(|&v| [v, v + 1.0, v + 2.0])
+                    .collect();
+                (dev.bl_w, dev.bl_h, dev.bl_cpp) = (2, 2, 3);
+                dev.wb = [2.0, 1.0, 1.5];
+                dev.whitelevel = [60000.0, 62000.0, 64000.0];
+                let want: Vec<[f32; 4]> = match dev.pixels(DevData::U16(&data)).unwrap().0 {
+                    SourcePixels::Mosaic(m) => m.data.iter().map(|&v| [v, 0.0, 0.0, 1.0]).collect(),
+                    SourcePixels::Rgb(d) => d,
+                };
+                let (ow, oh) = (dev.ow, dev.oh);
+                let full = FullRes {
+                    dev,
+                    data: RawImageData::Integer(data.clone()),
+                };
+                // A tile that starts inside the frame.
+                let tile = full.texels(1..ow, 2..oh);
+                let expected: Vec<[f32; 4]> = (2..oh)
+                    .flat_map(|y| want[y * ow + 1..(y + 1) * ow].iter().copied())
+                    .collect();
+                assert_eq!(tile, expected, "{kind:?} {orientation:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn over_cap_is_a_strict_limit_that_zero_disables() {
+        assert!(!over_cap(8000, 8000, 64));
+        assert!(over_cap(8001, 8000, 64));
+        assert!(!over_cap(u32::MAX, u32::MAX, 0));
+    }
 }

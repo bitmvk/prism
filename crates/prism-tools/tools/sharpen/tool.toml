@@ -8,6 +8,8 @@ placement = "late"
 
 halo = { param = "radius", factor = 3.0, add = 2 }
 
+identity_at_default = true
+
 [kind]
 type = "filter"
 

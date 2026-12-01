@@ -6,6 +6,27 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use wgpu::util::DeviceExt;
 
+/// Total bytes written to GPU textures by `Img::upload` (diagnostic counter; the number
+/// only grows, so callers diff it between renders to measure per-render uploads).
+#[cfg(feature = "test-util")]
+static UPLOADED_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "test-util")]
+pub(crate) fn uploaded_bytes() -> u64 {
+    UPLOADED_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Bytes per texel of a texture format the engine reads back, or `None` if unsupported.
+fn texel_bytes(format: wgpu::TextureFormat) -> Option<u32> {
+    use wgpu::TextureFormat as F;
+    Some(match format {
+        F::Rgba32Float => 16,
+        F::Rgba16Float => 8,
+        F::R32Float | F::Rgba8Unorm | F::Bgra8Unorm | F::Rgb10a2Unorm => 4,
+        _ => return None,
+    })
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum GpuError {
     #[error("no suitable GPU adapter: {0}")]
@@ -193,6 +214,8 @@ impl Img {
             }
             f => panic!("upload: unsupported format {f:?}"),
         };
+        #[cfg(feature = "test-util")]
+        UPLOADED_BYTES.fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
         let bpp = (bytes.len() / (size.w as usize * size.h as usize).max(1)) as u32;
         let row_bytes = (size.w * bpp) as usize;
         let band = chunk_rows(row_bytes as u64);
@@ -318,6 +341,65 @@ pub fn read_texture(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<[f32; 4
     Ok(out)
 }
 
+/// Reads a texture back as tightly packed raw bytes (row alignment stripped), with no
+/// format conversion. Used for the output-bit-depth readback path, which copies the
+/// encoded texture's bytes verbatim instead of widening to `[f32; 4]`.
+pub(crate) fn read_texture_raw(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>, GpuError> {
+    let (w, h) = (tex.width(), tex.height());
+    let bpp = texel_bytes(tex.format()).ok_or(GpuError::Format(tex.format()))? as usize;
+    let row = (w as usize * bpp).div_ceil(256) * 256;
+    let mut out = Vec::with_capacity(w as usize * h as usize * bpp);
+    let band = chunk_rows(row as u64);
+    let mut y0 = 0;
+    while y0 < h {
+        let rows = band.min(h - y0);
+        let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: (row * rows as usize) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row as u32),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: rows,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit([enc.finish()]);
+        let slice = buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        gpu.wait()?;
+        {
+            let data = slice
+                .get_mapped_range()
+                .map_err(|e| GpuError::Poll(format!("map: {e:?}")))?;
+            for y in 0..rows as usize {
+                let r = &data[y * row..y * row + (w as usize) * bpp];
+                out.extend_from_slice(r);
+            }
+        }
+        buf.unmap();
+        y0 += rows;
+    }
+    Ok(out)
+}
+
 pub enum Res<'a> {
     Buffer(&'a wgpu::Buffer),
     Tex(&'a wgpu::TextureView),
@@ -391,6 +473,12 @@ pub struct PipelineCache {
 }
 
 impl PipelineCache {
+    /// Compiled pipelines so far (a diagnostic counter).
+    #[cfg(feature = "test-util")]
+    pub(crate) fn len(&self) -> usize {
+        self.map.lock().unwrap().len()
+    }
+
     pub fn get(&self, gpu: &GpuContext, unit: &Unit) -> Arc<Compiled> {
         let key = crate::util::hash_bytes(unit.src.as_bytes());
         if let Some(c) = self.map.lock().unwrap().get(&key) {

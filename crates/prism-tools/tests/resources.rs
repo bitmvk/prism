@@ -25,13 +25,13 @@ fn big_record(eng: &prism_core::Engine, name: &str) -> prism_core::EditRecord {
             })
         })
         .collect();
-    eng.add_source(SourceImage {
-        id: SourceId(name.into()),
-        content_hash: prism_core::util::hash_bytes(name.as_bytes()),
-        size: prism_core::Size::new(BW, BH),
-        primaries: prism_core::Primaries::REC709,
-        pixels: SourcePixels::Rgb(data),
-    })
+    eng.add_source(SourceImage::new(
+        SourceId(name.into()),
+        prism_core::util::hash_bytes(name.as_bytes()),
+        prism_core::Size::new(BW, BH),
+        prism_core::Primaries::REC709,
+        SourcePixels::Rgb(data),
+    ))
     .unwrap()
 }
 
@@ -143,13 +143,13 @@ fn megapixel_limit_rejects_before_full_decode() {
     assert_eq!((img.size.w, img.size.h), (w, h));
 
     // Already-decoded sources are checked too.
-    let oversized = SourceImage {
-        id: SourceId("too-big".into()),
-        content_hash: 1,
-        size: prism_core::Size::new(3000, 1000),
-        primaries: prism_core::Primaries::REC709,
-        pixels: SourcePixels::Rgb(Vec::new()),
-    };
+    let oversized = SourceImage::new(
+        SourceId("too-big".into()),
+        1,
+        prism_core::Size::new(3000, 1000),
+        prism_core::Primaries::REC709,
+        SourcePixels::Rgb(Vec::new()),
+    );
     assert!(matches!(
         eng.add_source(oversized),
         Err(EngineError::Io(IoError::TooLarge { .. }))
@@ -201,7 +201,7 @@ fn opening_from_memory_bytes_matches_path_decoding() {
     let file = std::fs::read(&path).unwrap();
     let src = MemorySource {
         id: SourceId("memory://pattern".into()),
-        bytes: std::sync::Arc::from(file),
+        bytes: std::sync::Arc::new(file),
     };
     let (img, _) = eng.open(&src, &SidecarStore).unwrap();
     assert_eq!((img.size.w, img.size.h), (W, H));

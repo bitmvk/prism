@@ -94,7 +94,11 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
     push(&eng, &mut split, "builtin.exposure", |p| {
         p.set("exposure", 0.5f32)
     });
-    push(&eng, &mut split, "builtin.sharpen", |_| {}); // amount 0: identity, but breaks fusion
+    // Sharpen at amount 0 is identity but not skipped (its radius is changed), so it
+    // breaks fusion without changing pixels.
+    push(&eng, &mut split, "builtin.sharpen", |p| {
+        p.set("radius", 2.0f32)
+    });
     push(&eng, &mut split, "builtin.tone", |p| {
         p.set("contrast", 30.0f32)
     });
@@ -123,7 +127,9 @@ fn consecutive_geometry_resamples_once() {
     push(&eng, &mut split, "builtin.rotate", |p| {
         p.set("angle", 5.0f32)
     });
-    push(&eng, &mut split, "builtin.exposure", |_| {});
+    push(&eng, &mut split, "builtin.exposure", |p| {
+        p.set("exposure", 0.5f32)
+    });
     push(&eng, &mut split, "builtin.crop", |p| {
         p.set("rect", Rect::new(Pt::new(0.1, 0.1), Pt::new(0.6, 0.4)))
     });

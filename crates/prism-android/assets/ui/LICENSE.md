@@ -2,7 +2,7 @@
 
 `*.svg` in this folder are from [Lucide](https://lucide.dev) `lucide-static@1.84.0`
 (folder-open, download, layers, chevron-up, chevron-down, eye, eye-off, trash-2,
-rotate-ccw, plus, x), used under the ISC License:
+rotate-ccw, plus, x, sliders-horizontal), used under the ISC License:
 
 ISC License
 

@@ -297,6 +297,15 @@ pub struct ToolDef {
     pub placement: Placement,
     pub advisories: Vec<Advisory>,
     pub params: Vec<ParamSpec>,
+    /// True when an instance at exactly `default_params()` is a no-op. The engine then
+    /// skips the instance entirely: no dispatch, no `halo`/`input_roi` contribution, no
+    /// geometry step, and it does not break pixel/geometry fusion. Skipping must be
+    /// invisible — a stack with the tool at its defaults renders exactly like the same
+    /// stack without it. Cache keys are unchanged, so resetting a tool reuses everything
+    /// cached below it. A skipped mask source contributes no mask; a skipped mask modifier
+    /// passes the mask through. Demosaic tools cannot be flagged (the raw block always
+    /// needs one to run).
+    pub identity_at_default: bool,
     pub kind: ToolKind,
     pub callbacks: Callbacks,
 }

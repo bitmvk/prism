@@ -5,19 +5,22 @@
 //! `bounds`, uniform bytes, atlas/data resources). `exec::Exec` then runs the stack on the
 //! GPU tile by tile: consecutive Pixel tools are fused, consecutive Geometry tools are
 //! composed into one resample, and results are cached by a hash of everything below them.
-//! Output is split into tiles whenever any texture would exceed `max_tile` px.
+//! Output is split into tiles whenever any tile texture would exceed `max_tile` px (the
+//! preview proxy is bounded separately, see `ProxyEntry`).
 
-use crate::color::{OutputTarget, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
+use crate::color::{BitDepth, OutputTarget, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
 use crate::edit::{
     Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, RawBlock, SourceRef, StackEntry,
 };
 use crate::exec::{CoreRes, Exec, Flow, Frame, Frm, Plan, Region, Stop, source_frame};
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
-    GpuContext, GpuError, Img, PipelineCache, Res, bind_group, read_texture, storage, uniform,
+    GpuContext, GpuError, Img, PipelineCache, Res, bind_group, read_texture, read_texture_raw,
+    storage, uniform,
 };
 use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
 use crate::params::{BlobRef, ParamValue};
+use crate::raw::Original;
 use crate::registry::{BITMAP_MASK, Registry};
 use crate::tool::{
     Advisory, BakeCtx, Blob, CpuImage, Ctx, HandleShape, InputKind, ToolDef, ToolId, ToolKind,
@@ -30,7 +33,7 @@ use crate::wgsl::{
 };
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -66,11 +69,46 @@ pub struct RenderRequest {
     pub roi: Option<Rect>,
     /// Render px per source px.
     pub scale: f32,
+    /// Render px per source px at which the preview proxy (the cached, developed source)
+    /// is built, while the stack still runs at `scale`. `None` = develop at `scale`.
+    ///
+    /// Interactive previews pass the final preview's scale here: the expensive develop
+    /// (and demosaic) is reused, and only the base and the stack run at the smaller output
+    /// size. A proxy already cached for the same developed source (same pixels, raw block
+    /// and working space) is reused even if its density differs, as long as it is at least
+    /// `scale`.
+    ///
+    /// It only affects `scale < 1` renders and never the output size. It must be at least
+    /// `scale` (smaller values are raised to `scale`), and 1.0 or more turns the proxy off,
+    /// as in a full-scale render.
+    ///
+    /// The proxy is one texture of the whole source frame, bounded by the device's texture
+    /// size and 128 MiB (not by `Engine::max_tile` or `Engine::cache_budget`). A proxy
+    /// too large for that is built at the largest scale that fits, if that is still at least
+    /// `scale`. Otherwise, and in `Engine::render_rgb8`, the source is developed tile by
+    /// tile at `scale` without the proxy.
+    pub proxy_scale: Option<f32>,
 }
 
 impl RenderRequest {
+    /// The whole frame at `scale`.
     pub fn full(scale: f32) -> Self {
-        Self { roi: None, scale }
+        Self {
+            roi: None,
+            scale,
+            proxy_scale: None,
+        }
+    }
+
+    /// Builds the preview proxy at `proxy_scale`; see [`Self::proxy_scale`].
+    pub fn develop_at(mut self, proxy_scale: f32) -> Self {
+        self.proxy_scale = Some(proxy_scale);
+        self
+    }
+
+    /// The density the source is developed at: `proxy_scale`, never below `scale`.
+    fn develop_scale(&self) -> f32 {
+        self.proxy_scale.map_or(self.scale, |p| p.max(self.scale))
     }
 }
 
@@ -84,6 +122,29 @@ pub struct RenderStats {
     pub pixel_units: u32,
     /// Output tiles rendered (1 unless the image exceeds `max_tile`).
     pub tiles: u32,
+    /// Time spent developing the source (upload + raw block + resample), µs. Includes the
+    /// proxy build on the first scale < 1 render; later renders reuse the cached proxy.
+    pub base_micros: u64,
+    /// Keys probed in the result cache and how many matched.
+    pub cache_queries: u32,
+    pub cache_entry_hits: u32,
+}
+
+/// Engine cache/allocation counters, for diagnosing render cost. Cheap to read; the
+/// `uploaded_bytes` value only grows (diff it between renders to measure per-render uploads).
+#[cfg(feature = "test-util")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DebugStats {
+    pub cache_entries: usize,
+    pub cache_bytes: u64,
+    pub upload_entries: usize,
+    pub upload_bytes: u64,
+    pub proxy_bytes: u64,
+    /// Preview proxies developed so far (one per rebuild; the expensive path).
+    pub proxy_builds: u64,
+    pub units: usize,
+    pub pipelines: usize,
+    pub uploaded_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -129,16 +190,68 @@ pub struct Pixels {
     pub data: Vec<[f32; 4]>,
 }
 
+/// Final encoded pixels at the output target's bit depth. Channel layouts:
+/// - `Rgba8`: 4 bytes/px, RGBA (bit depth U8).
+/// - `Rgb10a2`: 4 bytes/px, little-endian u32 packed RGB10A2 (bit depth U10).
+/// - `Rgba16`: 8 bytes/px, native-endian u16 per RGBA channel (bit depth U16).
+/// - `Rgba16Float`: 8 bytes/px, half-floats RGBA (bit depth F16).
+#[derive(Clone, Debug)]
+pub enum RenderedPixels {
+    Rgba8(Vec<u8>),
+    Rgb10a2(Vec<u8>),
+    Rgba16(Vec<u8>),
+    Rgba16Float(Vec<u8>),
+}
+
+impl RenderedPixels {
+    /// Bytes per pixel.
+    pub fn bytes_per_pixel(&self) -> usize {
+        match self {
+            RenderedPixels::Rgba8(_) | RenderedPixels::Rgb10a2(_) => 4,
+            RenderedPixels::Rgba16(_) | RenderedPixels::Rgba16Float(_) => 8,
+        }
+    }
+}
+
 /// GPU memory the source-region upload cache may use by default.
 pub(crate) const DEFAULT_UPLOAD_BUDGET: u64 = 128 << 20;
 /// GPU memory the rendered-result cache may use by default.
 pub(crate) const DEFAULT_CACHE_BUDGET: u64 = 256 << 20;
+/// GPU memory one source's preview proxy may use, separate from the budgets above: 16.7 MP
+/// of `Rgba16Float`, which holds the proxy for a 1600 px preview of a 50 MP frame cropped
+/// to about a third of each side.
+pub(crate) const PROXY_BYTE_CAP: u64 = 128 << 20;
 
 /// Cached result: image, frame size (Pt) and tile origin.
 type CachedFrame = (Img, [f32; 2], [i32; 2]);
 /// Output-encode pipeline and its two bind group layouts.
 type Encoder = (wgpu::RenderPipeline, [wgpu::BindGroupLayout; 2]);
 type CheckFn<'a> = dyn Fn(&Instance, &mut Vec<Issue>) -> Option<Arc<ToolDef>> + 'a;
+
+/// A developed, downscaled preview base (the "proxy"). For proxy-scale < 1 renders the
+/// source's raw block is developed once into a full-frame `Rgba16Float` texture at the
+/// proxy scale and the stack runs from that, so tiling depends only on stack halos (a
+/// preview within `max_tile` is one tile) and repeated renders reuse the expensive develop.
+/// The proxy is developed in tiles within `max_tile`, but may itself be larger: it is
+/// bounded by the device's texture size and `PROXY_BYTE_CAP`, which can lower its scale
+/// (`exec::largest_proxy_scale`). The stack may run at a smaller scale than the proxy
+/// (`RenderRequest::proxy_scale`), which downsamples the base instead of rebuilding the
+/// proxy for every interactive frame.
+///
+/// Keyed by source content + raw block (demosaic choice and raw tool params) + working
+/// space + proxy scale — not the stack. Stored outside the evictable result LRU (one slot
+/// per source id, replaced when the key changes) and released with
+/// `remove_source`/`clear_sources`. `Rgba16Float` keeps the proxy at half the bytes of a
+/// working image; full-scale renders and exports are unaffected and stay `Rgba32Float`.
+pub(crate) struct ProxyEntry {
+    pub(crate) key: u64,
+    /// Hash of source + raw block + working space (everything except proxy scale), so
+    /// coarse interactive frames can reuse an existing proxy even while a geometry drag
+    /// changes the output frame's scale.
+    pub(crate) content_key: u64,
+    pub(crate) scale: f32,
+    pub(crate) img: Img,
+}
 
 pub struct Engine {
     gpu: GpuContext,
@@ -151,6 +264,13 @@ pub struct Engine {
     blob_tex: Mutex<HashMap<BlobRef, Img>>,
     /// Rendered stack prefixes, keyed by a hash of everything below them.
     pub(crate) cache: Mutex<Lru<u64, CachedFrame>>,
+    /// Developed, downscaled preview bases (scale < 1), keyed by source id. See `ProxyEntry`.
+    pub(crate) proxy: Mutex<HashMap<String, ProxyEntry>>,
+    /// How many preview proxies were developed (a diagnostic counter).
+    pub(crate) proxy_builds: AtomicU64,
+    /// When false, scale < 1 renders develop per tile as before (used by tests to compare
+    /// the proxy path against the reference).
+    proxy_enabled: AtomicBool,
     /// Largest tile texture (px per side). Defaults to the device's max texture size.
     max_tile: AtomicU32,
     /// Decode limit; 0 disables it.
@@ -258,6 +378,9 @@ impl Engine {
             uploads: Mutex::new(Lru::new(DEFAULT_UPLOAD_BUDGET)),
             blob_tex: Mutex::default(),
             cache: Mutex::new(Lru::new(DEFAULT_CACHE_BUDGET)),
+            proxy: Mutex::default(),
+            proxy_builds: AtomicU64::new(0),
+            proxy_enabled: AtomicBool::new(true),
             encoders: Mutex::default(),
             max_tile: AtomicU32::new(max_tile),
             max_megapixels: AtomicU32::new(SourceImage::DEFAULT_MAX_MEGAPIXELS),
@@ -329,6 +452,7 @@ impl Engine {
                 .retain(|(source, _)| source != &id);
             self.cache.lock().unwrap().clear();
             self.blob_tex.lock().unwrap().clear();
+            self.proxy.lock().unwrap().remove(&id);
         }
     }
 
@@ -345,6 +469,7 @@ impl Engine {
         // way to guarantee this source's textures are gone.
         self.cache.lock().unwrap().clear();
         self.blob_tex.lock().unwrap().clear();
+        self.proxy.lock().unwrap().remove(id);
     }
 
     /// Releases every opened source and all cached uploads/results.
@@ -353,6 +478,7 @@ impl Engine {
         self.uploads.lock().unwrap().clear();
         self.cache.lock().unwrap().clear();
         self.blob_tex.lock().unwrap().clear();
+        self.proxy.lock().unwrap().clear();
     }
 
     pub fn source_count(&self) -> usize {
@@ -362,15 +488,16 @@ impl Engine {
     /// Mosaic sources get a raw block with the best demosaic tool for their CFA.
     fn init_raw(&self, img: &SourceImage, rec: &mut EditRecord) -> Result<()> {
         if let SourcePixels::Mosaic(m) = &img.pixels {
+            let cfa = &m.cfa;
             let def = self
-                .demosaic_tools(&m.cfa)
+                .demosaic_tools(cfa)
                 .into_iter()
                 .next()
                 .cloned()
                 .ok_or_else(|| {
                     EngineError::Other(format!(
                         "no demosaic tool supports the {}×{} CFA",
-                        m.cfa.width, m.cfa.height
+                        cfa.width, cfa.height
                     ))
                 })?;
             let demosaic = rec.instance(&def);
@@ -412,7 +539,8 @@ impl Engine {
             .tool(tool)
             .cloned()
             .ok_or_else(|| EngineError::Other(format!("unknown tool `{tool}`")))?;
-        let SourcePixels::Mosaic(m) = &self.source(rec)?.pixels else {
+        let src = self.source(rec)?;
+        let SourcePixels::Mosaic(m) = &src.pixels else {
             return Err(EngineError::Other("source is not a raw mosaic".into()));
         };
         match &def.kind {
@@ -662,7 +790,8 @@ impl Engine {
 
     fn ctx_for_src(&self, src: &SourceImage, scale: f32, frame: Frame) -> Ctx {
         Ctx {
-            scale,
+            // Source-pixel quantities are in full-res pixels; scale to the proxy.
+            scale: scale / src.bin() as f32,
             source_size: src.size,
             frame: frame.rect(),
         }
@@ -685,20 +814,25 @@ impl Engine {
         let start = source_frame(src.size);
         let mut ser = |plan: &mut Plan, inst: &Instance, frame: Frame, scale: f32| -> Result<()> {
             let def = self.def(inst)?;
-            let mut cx = SerializeCtx {
-                scale,
-                res: &mut plan.res,
-                blobs: &lookup,
-            };
-            let bytes = serialize_params(
-                &def.params,
-                &inst.params,
-                inst.opacity,
-                inst.blend.code(),
-                frame.pt,
-                &mut cx,
-            );
-            plan.uniforms.insert(inst.id, bytes);
+            // An untouched identity tool never reads its uniform or resources; leaving it
+            // out keeps the atlas/data/LUT uploads as small as a stack without it.
+            if !inst.enabled || !inst.is_identity(&def) {
+                let mut cx = SerializeCtx {
+                    // Source-pixel quantities are in full-res pixels; scale to the proxy.
+                    scale: scale / src.bin() as f32,
+                    res: &mut plan.res,
+                    blobs: &lookup,
+                };
+                let bytes = serialize_params(
+                    &def.params,
+                    &inst.params,
+                    inst.opacity,
+                    inst.blend.code(),
+                    frame.pt,
+                    &mut cx,
+                );
+                plan.uniforms.insert(inst.id, bytes);
+            }
             plan.frames.insert(inst.id, frame);
             Ok(())
         };
@@ -722,7 +856,7 @@ impl Engine {
                     StackEntry::Tool(inst) => {
                         ser(plan, inst, frame, scale)?;
                         let def = eng.def(inst)?;
-                        if inst.enabled && def.changes_frame() {
+                        if inst.enabled && def.changes_frame() && !inst.is_identity(&def) {
                             let bounds = def.callbacks.bounds.as_ref().ok_or_else(|| {
                                 EngineError::Other(format!(
                                     "`{}` changes the frame but has no bounds callback",
@@ -874,20 +1008,22 @@ impl Engine {
         stop: Option<Stop>,
     ) -> Result<Exec<'a>> {
         let src = self.source(rec)?;
-        self.executor_with(rec, src, scale, stop, true)
+        self.executor_with(rec, src, RenderRequest::full(scale), stop, true)
     }
 
+    /// An executor for `req`'s scales (its `roi` is applied by the caller) over `src`.
     fn executor_with<'a>(
         &'a self,
         rec: &'a EditRecord,
         src: Arc<SourceImage>,
-        scale: f32,
+        req: RenderRequest,
         stop: Option<Stop>,
         caching: bool,
     ) -> Result<Exec<'a>> {
-        let plan = self.plan_for(rec, &src, scale)?;
+        let plan = self.plan_for(rec, &src, req.scale)?;
         let core = self.upload_core(&plan.res);
-        let mut ex = Exec::new(self, rec, src, scale, plan, core, stop);
+        let proxy_scale = req.develop_scale();
+        let mut ex = Exec::new(self, rec, src, req.scale, proxy_scale, plan, core, stop);
         ex.caching = caching;
         Ok(ex)
     }
@@ -927,7 +1063,8 @@ impl Engine {
     // ── public rendering API ────────────────────────────────────────
 
     /// Largest texture side used for a tile. Smaller values bound GPU memory per tile
-    /// (large exports on phones); renders are identical at any tile size.
+    /// (large exports on phones); renders are identical at any tile size. The preview proxy
+    /// is not a tile and may be larger (see `RenderRequest::proxy_scale`).
     pub fn set_max_tile(&self, px: u32) {
         self.max_tile
             .store(px.max(2 * crate::exec::ALIGN as u32), Ordering::Relaxed);
@@ -937,7 +1074,9 @@ impl Engine {
         self.max_tile.load(Ordering::Relaxed)
     }
 
-    /// Largest image (megapixels) `open`/`add_source` accept; `0` disables the limit.
+    /// The megapixel limit; `0` disables it. `open` loads larger raw files as a
+    /// reduced-size proxy (exports stay full resolution) and rejects other larger images,
+    /// as `add_source` does.
     pub fn set_max_megapixels(&self, mp: u32) {
         self.max_megapixels.store(mp, Ordering::Relaxed);
     }
@@ -970,6 +1109,43 @@ impl Engine {
 
     pub fn upload_bytes(&self) -> u64 {
         self.uploads.lock().unwrap().bytes()
+    }
+
+    /// Enables/disables the developed preview proxy (scale < 1). Disabling makes those
+    /// renders develop per tile; used by tests to compare the two paths.
+    #[cfg(feature = "test-util")]
+    pub fn set_proxy_enabled(&self, enabled: bool) {
+        self.proxy_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn proxy_enabled(&self) -> bool {
+        self.proxy_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Counters for the render-time performance investigation.
+    #[cfg(feature = "test-util")]
+    pub fn debug_stats(&self) -> DebugStats {
+        // GPU bytes held by the preview proxies (outside the result cache).
+        let proxy_bytes = self
+            .proxy
+            .lock()
+            .unwrap()
+            .values()
+            .map(|e| crate::exec::img_bytes(&e.img))
+            .sum();
+        let cache = self.cache.lock().unwrap();
+        let uploads = self.uploads.lock().unwrap();
+        DebugStats {
+            cache_entries: cache.len(),
+            cache_bytes: cache.bytes(),
+            upload_entries: uploads.len(),
+            upload_bytes: uploads.bytes(),
+            proxy_bytes,
+            proxy_builds: self.proxy_builds.load(Ordering::Relaxed),
+            units: self.units.lock().unwrap().len(),
+            pipelines: self.pipelines.len(),
+            uploaded_bytes: crate::gpu::uploaded_bytes(),
+        }
     }
 
     /// Drops cached render results (keeps opened sources and uploaded pixels).
@@ -1048,6 +1224,23 @@ impl Engine {
         Ok(self.out_region(&plan, long, req).size())
     }
 
+    /// The size of the source as it is held in memory: for a proxied over-cap raw this is
+    /// the reduced size being edited, otherwise the source's own size.
+    pub fn source_size(&self, rec: &EditRecord) -> Result<Size> {
+        Ok(self.source(rec)?.size)
+    }
+
+    /// The original full-resolution size of a source: for a proxied over-cap raw this is
+    /// the full-resolution frame size (larger than `source_size`), otherwise it is the
+    /// source's own size.
+    pub fn source_original_size(&self, rec: &EditRecord) -> Result<Size> {
+        let src = self.source(rec)?;
+        Ok(match &src.original {
+            Some(Original::Proxy(o)) => o.size,
+            _ => src.size,
+        })
+    }
+
     /// Renders tile by tile; `sink` encodes each finished tile `frm` for output rect
     /// `rect` (absolute px in the final frame) of the whole output region `out`.
     fn render_tiles(
@@ -1058,19 +1251,8 @@ impl Engine {
         sink: impl FnMut(&Frm, Region, Region, &CoreRes) -> Result<()>,
     ) -> Result<RenderStats> {
         let src = self.source(rec)?;
-        self.render_tiles_with(rec, src, req, caching, sink)
-    }
-
-    fn render_tiles_with(
-        &self,
-        rec: &EditRecord,
-        src: Arc<SourceImage>,
-        req: RenderRequest,
-        caching: bool,
-        sink: impl FnMut(&Frm, Region, Region, &CoreRes) -> Result<()>,
-    ) -> Result<RenderStats> {
         self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor_with(rec, src, req.scale, None, caching)?;
+            let mut ex = self.executor_with(rec, src, req, None, caching)?;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
             self.render_tiles_from(&mut ex, out, sink)
         })
@@ -1099,7 +1281,7 @@ impl Engine {
         Ok(ex.stats)
     }
 
-    fn tile_texture(&self, size: Size) -> wgpu::Texture {
+    fn tile_texture(&self, size: Size, format: wgpu::TextureFormat) -> wgpu::Texture {
         self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("tile"),
             size: wgpu::Extent3d {
@@ -1110,7 +1292,7 @@ impl Engine {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Float,
+            format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         })
@@ -1160,12 +1342,12 @@ impl Engine {
     ) -> Result<(Pixels, RenderStats)> {
         let src = self.source(rec)?;
         self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor_with(rec, src, req.scale, None, caching)?;
+            let mut ex = self.executor_with(rec, src, req, None, caching)?;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
             let size = out.size();
             let mut data = vec![[0.0f32; 4]; (size.w * size.h) as usize];
             let stats = self.render_tiles_from(&mut ex, out, |frm, rect, out, core| {
-                let tex = self.tile_texture(rect.size());
+                let tex = self.tile_texture(rect.size(), wgpu::TextureFormat::Rgba32Float);
                 let view = tex.create_view(&Default::default());
                 let texel = [rect.x - frm.origin[0], rect.y - frm.origin[1]];
                 self.encode(
@@ -1195,6 +1377,73 @@ impl Engine {
         })
     }
 
+    /// Renders to CPU memory at the output target's bit depth, without ever holding an
+    /// f32 copy of the whole image. Returns the raw bytes in a `RenderedPixels` variant
+    /// matching `rec.output.bit_depth`. Values are exactly what `render` puts on screen;
+    /// the app hands `Rgba8` straight to Rune instead of a CPU float→u8 pass. Tiles are
+    /// read back verbatim, except U16, which is quantized from f32 per tile on the CPU.
+    pub fn render_pixels_native(
+        &self,
+        rec: &EditRecord,
+        req: RenderRequest,
+    ) -> Result<(Size, RenderedPixels, RenderStats)> {
+        let depth = rec.output.bit_depth;
+        let format = encode_format(depth);
+        let src = self.source(rec)?;
+        self.gpu.with_error_scopes(|| {
+            let mut ex = self.executor_with(rec, src, req, None, true)?;
+            let out = self.out_region(&ex.plan, ex.long_edge, req);
+            let size = out.size();
+            let bpp = match depth {
+                BitDepth::U8 | BitDepth::U10 => 4,
+                BitDepth::U16 | BitDepth::F16 => 8,
+            };
+            let mut data = vec![0u8; (size.w as usize) * (size.h as usize) * bpp];
+            let stats = self.render_tiles_from(&mut ex, out, |frm, rect, out, core| {
+                let tex = self.tile_texture(rect.size(), format);
+                let view = tex.create_view(&Default::default());
+                let texel = [rect.x - frm.origin[0], rect.y - frm.origin[1]];
+                self.encode(
+                    &frm.img,
+                    &rec.working,
+                    &rec.output,
+                    texel,
+                    rect.origin(),
+                    core,
+                    &view,
+                    format,
+                    None,
+                );
+                let raw = match depth {
+                    BitDepth::U16 => read_texture(&self.gpu, &tex)?
+                        .iter()
+                        .flatten()
+                        .flat_map(|&v| to_u16(v).to_ne_bytes())
+                        .collect(),
+                    _ => read_texture_raw(&self.gpu, &tex)?,
+                };
+                let (w, ox, oy) = (
+                    rect.w as usize,
+                    (rect.x - out.x) as usize,
+                    (rect.y - out.y) as usize,
+                );
+                for y in 0..rect.h as usize {
+                    let src_row = &raw[y * w * bpp..(y + 1) * w * bpp];
+                    let dst = ((oy + y) * size.w as usize + ox) * bpp;
+                    data[dst..dst + w * bpp].copy_from_slice(src_row);
+                }
+                Ok(())
+            })?;
+            let pixels = match depth {
+                BitDepth::U8 => RenderedPixels::Rgba8(data),
+                BitDepth::U10 => RenderedPixels::Rgb10a2(data),
+                BitDepth::U16 => RenderedPixels::Rgba16(data),
+                BitDepth::F16 => RenderedPixels::Rgba16Float(data),
+            };
+            Ok((size, pixels, stats))
+        })
+    }
+
     /// Renders tiny per-tile 8-bit buffers straight into one contiguous `N`-byte-per-pixel
     /// image. Exports use this to avoid ever materializing a full-resolution f32 image.
     fn render_cpu_bytes<const N: usize>(
@@ -1205,14 +1454,25 @@ impl Engine {
         convert: impl Fn([f32; 4]) -> [u8; N],
     ) -> Result<(Size, Vec<u8>, RenderStats)> {
         let src = self.source(rec)?;
+        self.render_cpu_bytes_from(rec, src, req, caching, convert)
+    }
+
+    fn render_cpu_bytes_from<const N: usize>(
+        &self,
+        rec: &EditRecord,
+        src: Arc<SourceImage>,
+        req: RenderRequest,
+        caching: bool,
+        convert: impl Fn([f32; 4]) -> [u8; N],
+    ) -> Result<(Size, Vec<u8>, RenderStats)> {
         self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor_with(rec, src, req.scale, None, caching)?;
+            let mut ex = self.executor_with(rec, src, req, None, caching)?;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
             let size = out.size();
             let stride = size.w as usize;
             let mut data = vec![0u8; stride * size.h as usize * N];
             let stats = self.render_tiles_from(&mut ex, out, |frm, rect, out, core| {
-                let tex = self.tile_texture(rect.size());
+                let tex = self.tile_texture(rect.size(), wgpu::TextureFormat::Rgba32Float);
                 let view = tex.create_view(&Default::default());
                 let texel = [rect.x - frm.origin[0], rect.y - frm.origin[1]];
                 self.encode(
@@ -1243,6 +1503,20 @@ impl Engine {
             })?;
             Ok((size, data, stats))
         })
+    }
+
+    /// The source an export renders at full resolution. For a proxied over-cap raw this
+    /// re-decodes the original file (CFA samples stay `u16`, normalized per tile on
+    /// upload); otherwise it is the stored source.
+    fn export_source(&self, rec: &EditRecord) -> Result<Arc<SourceImage>> {
+        let src = self.source(rec)?;
+        match &src.original {
+            Some(Original::Proxy(o)) => {
+                let full = crate::raw::decode_full(src.id.clone(), src.content_hash, &o.bytes)?;
+                Ok(Arc::new(full))
+            }
+            _ => Ok(src),
+        }
     }
 
     /// One-off RGB8 render (no result caching). Used by low-memory export paths.
@@ -1290,12 +1564,16 @@ impl Engine {
         let icc = (!matches!(rec.output.space.transfer, TransferFn::Pq | TransferFn::Hlg))
             .then(|| crate::icc::write(&rec.output.space));
         let fail = |e: image::ImageError| EngineError::Other(format!("export: {e}"));
+        let src = self.export_source(rec)?;
         match fmt {
             ExportFormat::Png8 => {
-                let (size, data, _) =
-                    self.render_cpu_bytes::<4>(rec, RenderRequest::full(1.0), false, |p| {
-                        [to_u8(p[0]), to_u8(p[1]), to_u8(p[2]), to_u8(p[3])]
-                    })?;
+                let (size, data, _) = self.render_cpu_bytes_from::<4>(
+                    rec,
+                    src,
+                    RenderRequest::full(1.0),
+                    false,
+                    |p| [to_u8(p[0]), to_u8(p[1]), to_u8(p[2]), to_u8(p[3])],
+                )?;
                 let mut enc = image::codecs::png::PngEncoder::new(out);
                 if let Some(icc) = icc {
                     let _ = enc.set_icc_profile(icc);
@@ -1304,14 +1582,19 @@ impl Engine {
                     .map_err(fail)?;
             }
             ExportFormat::Png16 => {
-                let (size, data, _) =
-                    self.render_cpu_bytes::<8>(rec, RenderRequest::full(1.0), false, |p| {
+                let (size, data, _) = self.render_cpu_bytes_from::<8>(
+                    rec,
+                    src,
+                    RenderRequest::full(1.0),
+                    false,
+                    |p| {
                         let mut b = [0u8; 8];
                         for (c, v) in p.iter().enumerate() {
                             b[c * 2..c * 2 + 2].copy_from_slice(&to_u16(*v).to_ne_bytes());
                         }
                         b
-                    })?;
+                    },
+                )?;
                 let mut enc = image::codecs::png::PngEncoder::new(out);
                 if let Some(icc) = icc {
                     let _ = enc.set_icc_profile(icc);
@@ -1320,10 +1603,13 @@ impl Engine {
                     .map_err(fail)?;
             }
             ExportFormat::Jpeg { quality } => {
-                let (size, data, _) =
-                    self.render_cpu_bytes::<3>(rec, RenderRequest::full(1.0), false, |p| {
-                        [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])]
-                    })?;
+                let (size, data, _) = self.render_cpu_bytes_from::<3>(
+                    rec,
+                    src,
+                    RenderRequest::full(1.0),
+                    false,
+                    |p| [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])],
+                )?;
                 let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(out, quality);
                 if let Some(icc) = icc {
                     let _ = enc.set_icc_profile(icc);
@@ -1340,8 +1626,9 @@ impl Engine {
     pub fn export_jpeg_bytes(&self, rec: &EditRecord, quality: u8) -> Result<Vec<u8>> {
         let result = (|| {
             use image::ImageEncoder;
+            let src = self.export_source(rec)?;
             let (size, data, _) =
-                self.render_cpu_bytes::<3>(rec, RenderRequest::full(1.0), false, |p| {
+                self.render_cpu_bytes_from::<3>(rec, src, RenderRequest::full(1.0), false, |p| {
                     [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])]
                 })?;
             let mut out = Vec::new();
@@ -1379,7 +1666,7 @@ impl Engine {
                     rec,
                     RenderRequest {
                         roi: Some(roi),
-                        scale: 1.0,
+                        ..RenderRequest::full(1.0)
                     },
                 )?;
                 (
@@ -1454,11 +1741,7 @@ impl Engine {
         let (frm, ex, _) = self.run_full(rec, 1.0, Some(stop))?;
         let (size, data) = self.read_frame(&frm, ex.long_edge, 1.0)?;
         let input = CpuImage { size, data };
-        let ctx = Ctx {
-            scale: 1.0,
-            source_size: ex.src.size,
-            frame: frm.frame.rect(),
-        };
+        let ctx = self.ctx_for_src(&ex.src, 1.0, frm.frame);
         drop(ex);
         let blobs = pollster::block_on(bake(BakeCtx {
             input,
@@ -1538,10 +1821,12 @@ impl Engine {
         for e in &rec.stack[top + 1..] {
             if let StackEntry::Tool(i) = e
                 && i.enabled
-                && self.def(i)?.is_geometry()
             {
-                let ctx = self.ctx_for_src(src, 1.0, plan.frames[&i.id]);
-                out.push((i.clone(), ctx));
+                let def = self.def(i)?;
+                if def.is_geometry() && !i.is_identity(&def) {
+                    let ctx = self.ctx_for_src(src, 1.0, plan.frames[&i.id]);
+                    out.push((i.clone(), ctx));
+                }
             }
         }
         Ok(out)
@@ -1788,6 +2073,18 @@ fn to_u8(v: f32) -> u8 {
 
 fn to_u16(v: f32) -> u16 {
     (v.clamp(0.0, 1.0) * 65535.0).round() as u16
+}
+
+/// The texture format `render_pixels_native` encodes tiles into for an output bit depth.
+/// `Rgba16Unorm` is not a render target in wgpu's portable format table (not even with
+/// `TEXTURE_FORMAT_16BIT_NORM`), so U16 encodes to f32 and is quantized on the CPU.
+fn encode_format(bit_depth: BitDepth) -> wgpu::TextureFormat {
+    match bit_depth {
+        BitDepth::U8 => wgpu::TextureFormat::Rgba8Unorm,
+        BitDepth::U10 => wgpu::TextureFormat::Rgb10a2Unorm,
+        BitDepth::U16 => wgpu::TextureFormat::Rgba32Float,
+        BitDepth::F16 => wgpu::TextureFormat::Rgba16Float,
+    }
 }
 
 fn contains(e: &StackEntry, id: InstanceId) -> bool {

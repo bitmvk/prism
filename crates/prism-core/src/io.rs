@@ -4,6 +4,7 @@
 use crate::color::{ColorSpace, Primaries, TransferFn};
 use crate::edit::{EditRecord, SourceId};
 use crate::geom::{Mat3, Size};
+use crate::raw::Original;
 use crate::util::hash_bytes;
 use std::io::{Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
@@ -49,8 +50,9 @@ pub trait SourceIo: Send + Sync {
     fn id(&self) -> SourceId;
     fn read(&self) -> Result<Box<dyn ReadSeek>, IoError>;
     /// The whole source when it is already in memory, so decoding can reuse the bytes
-    /// instead of reading them into a second buffer.
-    fn bytes(&self) -> Option<std::sync::Arc<[u8]>> {
+    /// instead of reading them into a second buffer. An owned `Arc<Vec<u8>>` so the raw
+    /// decoder can borrow it without copying.
+    fn bytes(&self) -> Option<std::sync::Arc<Vec<u8>>> {
         None
     }
 }
@@ -69,10 +71,19 @@ impl SourceIo for PathSource {
     }
 }
 
+/// Shared bytes behind a `Cursor`, so reading them doesn't copy the buffer.
+struct SharedBytes(std::sync::Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// In-memory source (tests, Android bytes handed over from a content resolver).
 pub struct MemorySource {
     pub id: SourceId,
-    pub bytes: std::sync::Arc<[u8]>,
+    pub bytes: std::sync::Arc<Vec<u8>>,
 }
 
 impl SourceIo for MemorySource {
@@ -80,9 +91,9 @@ impl SourceIo for MemorySource {
         self.id.clone()
     }
     fn read(&self) -> Result<Box<dyn ReadSeek>, IoError> {
-        Ok(Box::new(Cursor::new(self.bytes.clone())))
+        Ok(Box::new(Cursor::new(SharedBytes(self.bytes.clone()))))
     }
-    fn bytes(&self) -> Option<std::sync::Arc<[u8]>> {
+    fn bytes(&self) -> Option<std::sync::Arc<Vec<u8>>> {
         Some(self.bytes.clone())
     }
 }
@@ -212,15 +223,50 @@ pub struct SourceImage {
     pub size: Size,
     pub primaries: Primaries,
     pub pixels: SourcePixels,
+    /// Set for the two sources of an over-cap raw (its editing proxy and its full-res
+    /// export decode); `None` when `pixels` is the whole source.
+    pub(crate) original: Option<Original>,
 }
 
 impl SourceImage {
-    /// Images larger than this are rejected by `decode` unless the engine raises the limit.
+    /// The default megapixel limit of `decode` and the engine: larger raw files open as a
+    /// reduced-size proxy, other larger images are rejected.
     pub const DEFAULT_MAX_MEGAPIXELS: u32 = 64;
 
+    /// A source from already decoded pixels (custom decoders, tests), ready for
+    /// `Engine::add_source`. `content_hash` identifies the pixel content: it keys the
+    /// engine's caches and is stored in edit records.
+    pub fn new(
+        id: SourceId,
+        content_hash: u64,
+        size: Size,
+        primaries: Primaries,
+        pixels: SourcePixels,
+    ) -> Self {
+        Self {
+            id,
+            content_hash,
+            size,
+            primaries,
+            pixels,
+            original: None,
+        }
+    }
+
+    /// The proxy binning factor (`1` for non-proxied sources). Source-pixel quantities
+    /// (e.g. a sharpen radius in `Unit::SourcePixels`) are expressed in full-resolution
+    /// pixels, so the engine scales them by the render scale divided by this factor.
+    pub(crate) fn bin(&self) -> u32 {
+        match &self.original {
+            Some(Original::Proxy(o)) => o.bin.max(1),
+            _ => 1,
+        }
+    }
+
     /// Decodes camera raw files (via `rawler`), then PNG / JPEG / TIFF / EXR. Embedded ICC profiles are honored; untagged
-    /// integer files are assumed sRGB, EXR is assumed linear Rec.709. Images over
-    /// `DEFAULT_MAX_MEGAPIXELS` are rejected before their pixels are decoded.
+    /// integer files are assumed sRGB, EXR is assumed linear Rec.709. Over
+    /// `DEFAULT_MAX_MEGAPIXELS`, raw files open as a binned proxy (see `crate::raw`) and
+    /// other images are rejected before their pixels are decoded.
     pub fn decode(src: &dyn SourceIo) -> Result<SourceImage, IoError> {
         Self::decode_with_limit(src, Self::DEFAULT_MAX_MEGAPIXELS)
     }
@@ -231,39 +277,21 @@ impl SourceImage {
         max_megapixels: u32,
     ) -> Result<SourceImage, IoError> {
         use image::ImageDecoder;
-        enum Bytes {
-            Owned(std::sync::Arc<Vec<u8>>),
-            Shared(std::sync::Arc<[u8]>),
-        }
-        impl Bytes {
-            fn as_slice(&self) -> &[u8] {
-                match self {
-                    Bytes::Owned(v) => v,
-                    Bytes::Shared(s) => s,
-                }
-            }
-        }
         let id = src.id();
         // In-memory sources hand over their bytes; paths are read once into a Vec.
-        let bytes = match src.bytes() {
-            Some(b) => Bytes::Shared(b),
+        let bytes: std::sync::Arc<Vec<u8>> = match src.bytes() {
+            Some(b) => b,
             None => {
                 let mut v = Vec::new();
                 src.read()?.read_to_end(&mut v)?;
-                Bytes::Owned(std::sync::Arc::new(v))
+                std::sync::Arc::new(v)
             }
         };
-        let content_hash = hash_bytes(bytes.as_slice());
+        let content_hash = hash_bytes(&bytes);
         // Camera raw first: many raw formats are TIFF containers the image crate would
         // misread (e.g. as the embedded thumbnail).
-        let raw = match &bytes {
-            Bytes::Owned(v) => {
-                crate::raw::decode_with_limit(id.clone(), content_hash, v.clone(), max_megapixels)?
-            }
-            Bytes::Shared(s) => {
-                crate::raw::decode_shared(id.clone(), content_hash, s.clone(), max_megapixels)?
-            }
-        };
+        let raw =
+            crate::raw::decode_with_limit(id.clone(), content_hash, bytes.clone(), max_megapixels)?;
         if let Some(img) = raw {
             return Ok(img);
         }
@@ -356,12 +384,12 @@ impl SourceImage {
                 );
             }
         }
-        Ok(SourceImage {
+        Ok(SourceImage::new(
             id,
             content_hash,
             size,
-            primaries: space.primaries,
-            pixels: SourcePixels::Rgb(data),
-        })
+            space.primaries,
+            SourcePixels::Rgb(data),
+        ))
     }
 }

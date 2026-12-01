@@ -16,3 +16,7 @@ rune.workspace = true
 rune-kit.workspace = true
 resvg = "0.45"
 image.workspace = true
+
+[dev-dependencies]
+prism-core = { path = "../prism-core", features = ["test-util"] }
+serde_json.workspace = true

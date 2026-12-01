@@ -185,6 +185,10 @@ fn check_schema(def: &ToolDef) -> Result<(), String> {
 
 fn check_kind(def: &ToolDef) -> Result<(), String> {
     let cb = &def.callbacks;
+    // The raw block must always run its demosaic; skipping it would leave mosaic data.
+    if def.identity_at_default && matches!(def.kind, ToolKind::Demosaic(_)) {
+        return Err("demosaic tools can't be `identity_at_default`".into());
+    }
     match (&def.kind, def.input, def.output) {
         (ToolKind::Pixel { .. }, InputKind::Mosaic, ToolOutput::Image) => {}
         (ToolKind::Demosaic(d), InputKind::Mosaic, ToolOutput::Image) => {
@@ -297,6 +301,7 @@ fn bitmap_mask_tool() -> ToolDef {
         placement: Placement::Middle,
         advisories: vec![],
         params: vec![ParamSpec { key: "bitmap".into(), label: "Bitmap".into(), kind: ParamKind::Blob, group: None }],
+        identity_at_default: false,
         kind: ToolKind::Pixel {
             wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
                    \x20   if (p.bitmap == 0u) { return 0.0; }\n\

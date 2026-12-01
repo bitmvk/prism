@@ -259,3 +259,98 @@ fn wgsl_mangling_prefixes_tool_names_only() {
         "{m}"
     );
 }
+
+/// Reading an in-memory source shares its buffer instead of copying it.
+#[test]
+fn memory_source_reader_does_not_copy() {
+    use prism_core::edit::SourceId;
+    use prism_core::io::{MemorySource, SourceIo};
+    use std::io::{Read, Seek, SeekFrom};
+    use std::sync::Arc;
+    let src = MemorySource {
+        id: SourceId("mem".into()),
+        bytes: Arc::new((0..=255).collect()),
+    };
+    let mut reader = src.read().unwrap();
+    assert_eq!(
+        Arc::strong_count(&src.bytes),
+        2,
+        "the reader holds the buffer"
+    );
+    let mut out = Vec::new();
+    reader.read_to_end(&mut out).unwrap();
+    assert_eq!(out, *src.bytes);
+    reader.seek(SeekFrom::Start(250)).unwrap();
+    out.clear();
+    reader.read_to_end(&mut out).unwrap();
+    assert_eq!(out, [250, 251, 252, 253, 254, 255]);
+    drop(reader);
+    assert_eq!(Arc::strong_count(&src.bytes), 1);
+}
+
+#[test]
+fn identity_at_default_manifest_field() {
+    use prism_core::tool::ToolDef;
+    use prism_core::{DeviceLimits, RegisterError, Registry};
+
+    let pixel = r#"
+id = "user.identity"
+version = 1
+name = "Identity"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "middle"
+identity_at_default = true
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "amount"
+label = "Amount"
+kind = { float = { default = 0.1, min = 0.0, max = 1.0 } }
+"#;
+    let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }";
+    let build = |toml: &str| {
+        let files: &[(&str, &[u8])] = &[
+            ("tool.toml", toml.as_bytes()),
+            ("icon.svg", b"<svg/>"),
+            ("shader.wgsl", shader.as_bytes()),
+            (
+                "main.wgsl",
+                b"@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) { \
+                  textureStore(core_out, vec2i(id.xy), textureLoad(core_input, vec2i(id.xy), 0)); }",
+            ),
+        ];
+        ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
+            .unwrap()
+    };
+
+    let def = build(pixel);
+    assert!(def.identity_at_default);
+    let defaults = def.default_params();
+    assert_eq!(defaults.get::<f32>("amount"), Some(0.1));
+    // A reset writes `default_params()`; serialized records must give back the same floats.
+    let json = serde_json::to_string(&defaults).unwrap();
+    assert_eq!(serde_json::from_str::<Params>(&json).unwrap(), defaults);
+    assert_eq!(Params::defaults(&def.params), defaults);
+
+    // Omitted in a manifest = false.
+    assert!(!build(&pixel.replace("identity_at_default = true\n", "")).identity_at_default);
+
+    // The raw block always needs a demosaic to run, so it can't opt into skipping.
+    let demosaic = pixel
+        .replace("id = \"user.identity\"", "id = \"user.demosaic\"")
+        .replace(
+            "type = \"pixel\"\nwgsl = \"shader.wgsl\"",
+            "type = \"demosaic\"\n\n[[kind.passes]]\nname = \"out\"\nwgsl = \"main.wgsl\"\nreads = [\"input\"]\nwrites = { name = \"out\", format = \"rgba32f\" }",
+        );
+    match Registry::new(DeviceLimits::MOBILE).add_tool(build(&demosaic)) {
+        Err(RegisterError::Invalid { msg, .. }) => {
+            assert!(msg.contains("identity_at_default"), "{msg}")
+        }
+        other => panic!("expected an invalid-tool error, got {:?}", other.err()),
+    }
+}

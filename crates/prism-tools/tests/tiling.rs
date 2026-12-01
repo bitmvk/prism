@@ -35,13 +35,13 @@ fn textured(eng: &Engine, name: &str) -> EditRecord {
         .flat_map(|y| (0..TW).map(move |x| texture(x, y)))
         .map(|c| [c[0], c[1], c[2], 1.0])
         .collect();
-    eng.add_source(SourceImage {
-        id: SourceId(name.into()),
-        content_hash: prism_core::util::hash_bytes(name.as_bytes()),
-        size: Size::new(TW, TH),
-        primaries: Primaries::REC709,
-        pixels: SourcePixels::Rgb(data),
-    })
+    eng.add_source(SourceImage::new(
+        SourceId(name.into()),
+        prism_core::util::hash_bytes(name.as_bytes()),
+        Size::new(TW, TH),
+        Primaries::REC709,
+        SourcePixels::Rgb(data),
+    ))
     .unwrap()
 }
 
@@ -51,18 +51,18 @@ fn mosaiced(eng: &Engine, name: &str, cfa: Cfa) -> EditRecord {
         .flat_map(|y| (0..TW).map(move |x| (x, y)))
         .map(|(x, y)| texture(x, y)[cfa.color_at(x, y) as usize])
         .collect();
-    eng.add_source(SourceImage {
-        id: SourceId(name.into()),
-        content_hash: prism_core::util::hash_bytes(name.as_bytes()),
-        size: Size::new(TW, TH),
-        primaries: Primaries::REC709,
-        pixels: SourcePixels::Mosaic(Mosaic {
+    eng.add_source(SourceImage::new(
+        SourceId(name.into()),
+        prism_core::util::hash_bytes(name.as_bytes()),
+        Size::new(TW, TH),
+        Primaries::REC709,
+        SourcePixels::Mosaic(Mosaic {
             cfa,
             data,
             wb: [1.0; 3],
             cam_to_xyz: Primaries::REC709.to_xyz(),
         }),
-    })
+    ))
     .unwrap()
 }
 
@@ -124,6 +124,10 @@ fn render_with(
     if let Some(t) = max_tile {
         eng.set_max_tile(t);
     }
+    // These tests exercise source-bounded tiling; disable the scale < 1 preview proxy so
+    // downscaled renders tile by their full-res source exactly as full-scale ones do (the
+    // proxy path is covered by tests/proxy.rs).
+    eng.set_proxy_enabled(false);
     let rec = build(&eng);
     eng.render_pixels(&rec, req)
         .unwrap_or_else(|e| panic!("{e}"))
@@ -177,7 +181,7 @@ fn tiled_roi_and_screen_path_match() {
         build,
         RenderRequest {
             roi: Some(roi),
-            scale: 1.0,
+            ..RenderRequest::full(1.0)
         },
     );
     assert!(s.tiles > 1);

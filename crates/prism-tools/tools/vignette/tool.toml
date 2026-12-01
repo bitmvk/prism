@@ -7,6 +7,8 @@ output = "image"
 placement = "late"
 advisories = [{ after = "builtin.crop" }]
 
+identity_at_default = true
+
 [kind]
 type = "pixel"
 wgsl = "shader.wgsl"

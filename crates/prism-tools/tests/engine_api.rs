@@ -91,18 +91,18 @@ fn mosaic_record(
         .flat_map(|y| (0..W).map(move |x| (x, y)))
         .map(|(x, y)| f(x, y))
         .collect();
-    let img = SourceImage {
-        id: SourceId(name.into()),
-        content_hash: prism_core::util::hash_bytes(name.as_bytes()),
-        size: Size::new(W, H),
-        primaries: Primaries::REC709,
-        pixels: SourcePixels::Mosaic(Mosaic {
+    let img = SourceImage::new(
+        SourceId(name.into()),
+        prism_core::util::hash_bytes(name.as_bytes()),
+        Size::new(W, H),
+        Primaries::REC709,
+        SourcePixels::Mosaic(Mosaic {
             cfa: prism_core::io::Cfa::bayer("RGGB"),
             data,
             wb: [1.0, 1.0, 1.0],
             cam_to_xyz: Primaries::REC709.to_xyz(),
         }),
-    };
+    );
     eng.add_source(img).unwrap()
 }
 
@@ -266,7 +266,7 @@ fn probe_histogram_roi_and_scale() {
             &rec,
             RenderRequest {
                 roi: Some(roi),
-                scale: 1.0,
+                ..RenderRequest::full(1.0)
             },
         )
         .unwrap();
@@ -351,6 +351,7 @@ fn bake_tool() -> ToolDef {
         output: ToolOutput::Mask,
         placement: Placement::Middle,
         advisories: vec![],
+        identity_at_default: false,
         params: vec![ParamSpec {
             key: "bits".into(),
             label: "Bits".into(),
@@ -612,6 +613,7 @@ fn mobile_limits_reject_large_workgroups() {
         output: ToolOutput::Image,
         placement: Placement::Late,
         advisories: vec![],
+        identity_at_default: false,
         params: vec![],
         kind: ToolKind::Filter(FilterGraph {
             passes: vec![pass(wg)],

@@ -7,6 +7,8 @@ output = "image"
 placement = "early"
 advisories = [{ before = "builtin.tonemap" }]
 
+identity_at_default = true
+
 [kind]
 type = "pixel"
 wgsl = "shader.wgsl"

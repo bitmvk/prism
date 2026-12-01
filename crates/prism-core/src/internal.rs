@@ -81,6 +81,53 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
+/// Copies a working tile into the full-frame preview proxy (`rgba16float`) at `offset`
+/// (absolute proxy px). Used to build the proxy from developed tiles without ever
+/// materializing a full-resolution working image.
+pub fn stamp_to_proxy() -> Unit {
+    unit(
+        r#"
+struct P { offset: vec2i }
+@group(1) @binding(0) var<uniform> p: P;
+@group(2) @binding(0) var core_out: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x >= core_globals.render_size.x || id.y >= core_globals.render_size.y) { return; }
+    let px = vec2i(id.xy);
+    textureStore(core_out, px + p.offset, core_load(core_input, px));
+}
+"#,
+        vec![Bind::Uniform],
+        vec![Bind::StorageTex(wgpu::TextureFormat::Rgba16Float)],
+    )
+}
+
+/// Samples a sub-region of the full-frame preview proxy into an `rgba32float` working tile.
+/// `offset` is the proxy texel under the tile's top-left output pixel (fractional when the
+/// proxy is finer than the output); `stride` is proxy px per output px, so 1 copies and 2+
+/// bilinearly downsamples. `texel + offset` is the absolute proxy coordinate of the tile.
+pub fn stamp_from_proxy() -> Unit {
+    unit(
+        r#"
+struct P { offset: vec2f, stride: f32 }
+@group(1) @binding(0) var<uniform> p: P;
+@group(2) @binding(0) var core_out: texture_storage_2d<rgba32float, write>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x >= core_globals.render_size.x || id.y >= core_globals.render_size.y) { return; }
+    let pos = (vec2f(id.xy) + 0.5) * p.stride + p.offset - 0.5;
+    let i = vec2i(floor(pos));
+    let f = pos - floor(pos);
+    let a = mix(core_load(core_input, i), core_load(core_input, i + vec2i(1, 0)), f.x);
+    let b = mix(core_load(core_input, i + vec2i(0, 1)), core_load(core_input, i + vec2i(1, 1)), f.x);
+    textureStore(core_out, vec2i(id.xy), mix(a, b, f.y));
+}
+"#,
+        vec![Bind::Uniform],
+        vec![Bind::StorageTex(wgpu::TextureFormat::Rgba32Float)],
+    )
+}
+
 /// acc ∘ layer → acc, Photoshop-style: 0 add = max(a, b), 1 subtract = a·(1 − b),
 /// 2 intersect = a·b.
 pub fn mask_combine() -> Unit {

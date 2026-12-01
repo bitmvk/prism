@@ -22,7 +22,11 @@ pub use color::{BitDepth, ColorSpace, OutputTarget, Primaries, TransferFn, Worki
 pub use edit::{
     Blend, Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, StackEntry,
 };
-pub use engine::{Engine, ExportFormat, Issue, ProbePoint, RenderRequest, RenderStats};
+#[cfg(feature = "test-util")]
+pub use engine::DebugStats;
+pub use engine::{
+    Engine, ExportFormat, Issue, ProbePoint, RenderRequest, RenderStats, RenderedPixels,
+};
 pub use geom::{Pt, Rect, Size};
 pub use gpu::GpuContext;
 pub use params::{ParamKind, ParamSpec, ParamValue, Params};

@@ -61,13 +61,13 @@ pub fn pattern_record(eng: &Engine, name: &str) -> EditRecord {
         .map(|p| [0, 1, 2].map(|c| srgb_decode(p[c] as f32 / 255.0)))
         .map(|c| [c[0], c[1], c[2], 1.0])
         .collect();
-    let img = SourceImage {
-        id: SourceId(name.into()),
-        content_hash: prism_core::util::hash_bytes(name.as_bytes()),
-        size: prism_core::Size::new(W, H),
-        primaries: Primaries::REC709,
-        pixels: SourcePixels::Rgb(data),
-    };
+    let img = SourceImage::new(
+        SourceId(name.into()),
+        prism_core::util::hash_bytes(name.as_bytes()),
+        prism_core::Size::new(W, H),
+        Primaries::REC709,
+        SourcePixels::Rgb(data),
+    );
     let mut rec = eng.add_source(img).unwrap();
     rec.output = OutputTarget {
         space: ColorSpace::builtin("srgb").unwrap(),
@@ -80,13 +80,13 @@ pub fn pattern_record(eng: &Engine, name: &str) -> EditRecord {
 
 /// Uniform linear-gray source.
 pub fn flat_record(eng: &Engine, name: &str, v: f32) -> EditRecord {
-    let img = SourceImage {
-        id: SourceId(name.into()),
-        content_hash: prism_core::util::hash_bytes(format!("{name}{v}").as_bytes()),
-        size: prism_core::Size::new(W, H),
-        primaries: Primaries::REC709,
-        pixels: SourcePixels::Rgb(vec![[v, v, v, 1.0]; (W * H) as usize]),
-    };
+    let img = SourceImage::new(
+        SourceId(name.into()),
+        prism_core::util::hash_bytes(format!("{name}{v}").as_bytes()),
+        prism_core::Size::new(W, H),
+        Primaries::REC709,
+        SourcePixels::Rgb(vec![[v, v, v, 1.0]; (W * H) as usize]),
+    );
     eng.add_source(img).unwrap()
 }
 

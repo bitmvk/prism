@@ -1,0 +1,468 @@
+//! `identity_at_default`: an untouched tool must cost nothing and be invisible.
+
+mod common;
+use common::*;
+use prism_core::edit::StackEntry;
+use prism_core::engine::RenderStats;
+use prism_core::geom::Mat3;
+use prism_core::params::{BlobRef, Curve, ParamValue, WheelVal};
+use prism_core::{Combine, Engine, Params, RenderRequest, ToolId};
+
+/// (tool id, param key, value that moves the param off its default)
+type FlaggedTool = (&'static str, &'static str, fn() -> ParamValue);
+
+/// Every built-in flagged `identity_at_default`, in registry (id) order.
+const FLAGGED: &[FlaggedTool] = &[
+    ("builtin.channel_mixer", "matrix", || {
+        ParamValue::Matrix3(Mat3::diag([1.2, 1.0, 1.0]))
+    }),
+    ("builtin.clarity", "amount", || ParamValue::Float(50.0)),
+    ("builtin.color_grading", "shadows", || {
+        ParamValue::Wheel(WheelVal {
+            hue: 30.0,
+            sat: 0.5,
+            lum: 0.0,
+        })
+    }),
+    ("builtin.crop", "rect", || {
+        ParamValue::Rect(prism_core::Rect::new(
+            prism_core::Pt::new(0.05, 0.05),
+            prism_core::Pt::new(0.9, 0.9),
+        ))
+    }),
+    ("builtin.exposure", "exposure", || ParamValue::Float(1.0)),
+    ("builtin.flip", "horizontal", || ParamValue::Bool(true)),
+    ("builtin.grain", "amount", || ParamValue::Float(30.0)),
+    ("builtin.hsl", "bands", hsl_band),
+    ("builtin.lut", "lut", || {
+        ParamValue::Lut3d(Some(BlobRef("missing".into())))
+    }),
+    ("builtin.presence", "saturation", || ParamValue::Float(30.0)),
+    ("builtin.rotate", "angle", || ParamValue::Float(5.0)),
+    ("builtin.sharpen", "amount", || ParamValue::Float(80.0)),
+    ("builtin.tone", "contrast", || ParamValue::Float(25.0)),
+    ("builtin.tone_curve", "master", || {
+        ParamValue::Curve(Curve {
+            points: vec![
+                prism_core::Pt::new(0.0, 0.0),
+                prism_core::Pt::new(0.5, 0.7),
+                prism_core::Pt::new(1.0, 1.0),
+            ],
+        })
+    }),
+    ("builtin.vignette", "amount", || ParamValue::Float(-30.0)),
+    ("builtin.white_balance", "temperature", || {
+        ParamValue::Float(7000.0)
+    }),
+];
+
+/// Eight HSL bands with only the red band's saturation lifted off its default.
+fn hsl_band() -> ParamValue {
+    let band = |sat: f32| {
+        ParamValue::Struct(
+            [("hue", 0.0f32), ("sat", sat), ("lum", 0.0)]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
+                .collect(),
+        )
+    };
+    ParamValue::List(
+        (0..8)
+            .map(|i| band(if i == 0 { 40.0 } else { 0.0 }))
+            .collect(),
+    )
+}
+
+fn stats(
+    eng: &Engine,
+    name: &str,
+    build: impl Fn(&Engine, &mut prism_core::EditRecord),
+) -> RenderStats {
+    let mut rec = pattern_record(eng, name);
+    build(eng, &mut rec);
+    eng.render_pixels(&rec, RenderRequest::full(1.0))
+        .unwrap_or_else(|e| panic!("{e}"))
+        .1
+}
+
+#[test]
+fn builtins_mark_their_noop_defaults() {
+    let reg = registry();
+    let flagged: Vec<&str> = reg
+        .tools()
+        .filter(|d| d.identity_at_default)
+        .map(|d| d.id.0.as_str())
+        .collect();
+    let expected: Vec<&str> = FLAGGED.iter().map(|(t, _, _)| *t).collect();
+    assert_eq!(flagged, expected);
+
+    // Defaults that visibly change the image, and tools the raw path always needs.
+    for t in [
+        "builtin.tonemap",
+        "builtin.gradient_map",
+        "builtin.mask.linear",
+        "builtin.mask.radial",
+        "builtin.mask.luminance",
+        "builtin.mask.color",
+        "builtin.mask.feather",
+        "builtin.raw.highlight_clip",
+        "builtin.demosaic.mhc",
+        "builtin.demosaic.bilinear",
+    ] {
+        let def = reg
+            .tool(&ToolId::new(t))
+            .unwrap_or_else(|| panic!("no tool {t}"));
+        assert!(!def.identity_at_default, "{t} must not be flagged");
+    }
+}
+
+#[test]
+fn flagged_defaults_are_invisible() {
+    let eng = engine();
+    let base = render(&eng, &pattern_record(&eng, "identity-base"));
+    for (tool, _, _) in FLAGGED {
+        // Same source id, so replacing it also clears caches: each case renders fresh.
+        let mut rec = pattern_record(&eng, "identity-base");
+        push(&eng, &mut rec, tool, |_| {});
+        let out = render(&eng, &rec);
+        assert_eq!(out.data, base.data, "{tool} at defaults changed the output");
+    }
+}
+
+#[test]
+fn untouched_tool_does_not_run() {
+    let eng = engine();
+    for (tool, key, off) in FLAGGED {
+        let empty = stats(&eng, &format!("cost-empty-{tool}"), |_, _| {});
+        let untouched = stats(&eng, &format!("cost-default-{tool}"), |eng, rec| {
+            push(eng, rec, tool, |_| {});
+        });
+        assert_eq!(
+            (
+                untouched.dispatches,
+                untouched.pixel_units,
+                untouched.resamples
+            ),
+            (empty.dispatches, empty.pixel_units, empty.resamples),
+            "{tool} at defaults must not dispatch ({untouched:?} vs empty {empty:?})"
+        );
+
+        let touched = stats(&eng, &format!("cost-changed-{tool}"), |eng, rec| {
+            push(eng, rec, tool, |p| p.set(key, off()));
+        });
+        assert!(
+            touched.dispatches > untouched.dispatches,
+            "{tool} with `{key}` changed must run ({touched:?} vs {untouched:?})"
+        );
+    }
+}
+
+#[test]
+fn resetting_a_tool_reuses_the_cache_below_it() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "reset");
+    push(&eng, &mut rec, "builtin.exposure", |p| {
+        p.set("exposure", 0.5f32)
+    });
+    let sharpen = push(&eng, &mut rec, "builtin.sharpen", |p| {
+        p.set("amount", 50.0f32)
+    });
+    let (first, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+
+    // Reset == exactly the manifest defaults, as the UI does.
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.sharpen"))
+        .unwrap()
+        .clone();
+    rec.find_mut(sharpen).unwrap().params = def.default_params();
+    let (reset, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert_eq!(
+        s.dispatches, 0,
+        "reset tool must reuse cached results: {s:?}"
+    );
+    assert_eq!(s.cache_hits, 1, "{s:?}");
+    assert!(
+        max_diff(&reset, &first) > 0.0,
+        "sharpen 50 must have changed pixels"
+    );
+
+    // Same pixels as a stack that never had the tool.
+    let mut plain = pattern_record(&eng, "reset-plain");
+    push(&eng, &mut plain, "builtin.exposure", |p| {
+        p.set("exposure", 0.5f32)
+    });
+    let (plain_out, _) = eng.render_pixels(&plain, RenderRequest::full(1.0)).unwrap();
+    assert_eq!(
+        reset.data, plain_out.data,
+        "reset sharpen must be invisible"
+    );
+
+    // Moving a slider wakes it up again.
+    rec.find_mut(sharpen).unwrap().params.set("amount", 10.0f32);
+    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert!(s.dispatches > 0, "edited tool must rerun: {s:?}");
+}
+
+/// Entries that leave the image alone (identity, disabled, no-op ministack) don't store it
+/// in the result cache again.
+#[test]
+fn unchanged_entries_are_not_cached_twice() {
+    let eng = engine();
+    let mut plain = pattern_record(&eng, "once");
+    push(&eng, &mut plain, "builtin.exposure", |p| {
+        p.set("exposure", 0.5f32)
+    });
+    let (plain_out, _) = eng.render_pixels(&plain, RenderRequest::full(1.0)).unwrap();
+    let plain_bytes = eng.cache_bytes();
+
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "once");
+    push(&eng, &mut rec, "builtin.sharpen", |_| {});
+    push(&eng, &mut rec, "builtin.exposure", |p| {
+        p.set("exposure", 0.5f32)
+    });
+    push(&eng, &mut rec, "builtin.sharpen", |_| {});
+    let disabled = push(&eng, &mut rec, "builtin.exposure", |p| {
+        p.set("exposure", 1.0f32)
+    });
+    rec.find_mut(disabled).unwrap().enabled = false;
+    let untouched = inst(&eng, &mut rec, "builtin.exposure", |_| {});
+    let ms = masked(&mut rec, "noop", vec![], vec![StackEntry::Tool(untouched)]);
+    rec.stack.push(StackEntry::Masked(ms));
+    push(&eng, &mut rec, "builtin.clarity", |_| {});
+    let (out, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert_eq!(out.data, plain_out.data);
+    assert_eq!(
+        eng.cache_bytes(),
+        plain_bytes,
+        "unchanged entries must not be counted again"
+    );
+
+    // Their keys fall back to the last image that was produced.
+    let (again, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert_eq!((s.dispatches, s.cache_hits), (0, 1), "{s:?}");
+    assert_eq!(again.data, out.data);
+}
+
+#[test]
+fn skipped_filter_halo_does_not_grow_tiles() {
+    let eng = engine();
+    eng.set_max_tile(40);
+    let tiles = |name: &str, build: &dyn Fn(&Engine, &mut prism_core::EditRecord)| {
+        let mut rec = pattern_record(&eng, name);
+        build(&eng, &mut rec);
+        eng.render_pixels(&rec, RenderRequest::full(1.0))
+            .unwrap()
+            .1
+            .tiles
+    };
+    let base = tiles("halo-base", &|_, _| {});
+    assert!(base > 1, "the 64×48 test image must tile at max_tile 40");
+    let untouched = tiles("halo-default", &|eng, rec| {
+        push(eng, rec, "builtin.sharpen", |_| {});
+    });
+    assert_eq!(untouched, base, "a skipped blur must not enlarge tiles");
+    let touched = tiles("halo-changed", &|eng, rec| {
+        push(eng, rec, "builtin.sharpen", |p| p.set("amount", 80.0f32));
+    });
+    assert!(
+        touched > untouched,
+        "a running sharpen's halo must enlarge tiles ({touched} vs {untouched})"
+    );
+}
+
+#[test]
+fn noop_ministack_skips_the_mask_and_mix() {
+    let eng = engine();
+    let base = pattern_record(&eng, "mini-base");
+    let (base_out, base_stats) = eng.render_pixels(&base, RenderRequest::full(1.0)).unwrap();
+
+    // A real mask in front of an untouched tool: mix(input, input, mask) is the input.
+    let mut rec = pattern_record(&eng, "mini-noop");
+    let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
+        p.set("feather", 10.0f32)
+    });
+    let exposure = inst(&eng, &mut rec, "builtin.exposure", |_| {});
+    let exposure_id = exposure.id;
+    let mut ms = masked(
+        &mut rec,
+        "noop",
+        vec![layer(src, Combine::Add)],
+        vec![StackEntry::Tool(exposure)],
+    );
+    ms.mask
+        .modifiers
+        .push(inst(&eng, &mut rec, "builtin.mask.feather", |p| {
+            p.set("radius", 6.0f32)
+        }));
+    rec.stack.push(StackEntry::Masked(ms));
+    let (out, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert_eq!(out.data, base_out.data, "no-op ministack must be invisible");
+    assert_eq!(
+        (s.dispatches, s.pixel_units),
+        (base_stats.dispatches, base_stats.pixel_units),
+        "no-op ministack must cost no mask/mix pass: {s:?} vs {base_stats:?}"
+    );
+
+    // Editing the inner tool brings the whole ministack back.
+    rec.find_mut(exposure_id)
+        .unwrap()
+        .params
+        .set("exposure", 1.0f32);
+    let (out, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert!(s.dispatches > base_stats.dispatches, "{s:?}");
+    assert!(max_diff(&out, &base_out) > 0.01);
+}
+
+#[test]
+fn opacity_and_blend_keep_an_untouched_tool_running() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "opacity");
+    let id = push(&eng, &mut rec, "builtin.exposure", |_| {});
+    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert_eq!(s.pixel_units, 0, "flat default must be skipped: {s:?}");
+
+    rec.find_mut(id).unwrap().opacity = 0.5;
+    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert_eq!(s.pixel_units, 1, "partial opacity must run: {s:?}");
+
+    rec.find_mut(id).unwrap().opacity = 1.0;
+    rec.find_mut(id).unwrap().blend = prism_core::Blend::Multiply;
+    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert_eq!(s.pixel_units, 1, "a non-normal blend must run: {s:?}");
+
+    rec.find_mut(id).unwrap().blend = prism_core::Blend::Normal;
+    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert_eq!(s.pixel_units, 0, "back to defaults is skipped: {s:?}");
+}
+
+#[test]
+fn defaults_roundtrip_through_serialization() {
+    for def in registry().tools() {
+        let defaults = def.default_params();
+        let json = serde_json::to_string(&defaults).unwrap();
+        let back: Params = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            back, defaults,
+            "{}: JSON roundtrip changed defaults",
+            def.id
+        );
+
+        // What a slider reset does: write every declared default back.
+        let mut reset = Params::default();
+        for spec in &def.params {
+            reset.set(&spec.key, spec.kind.default_value());
+        }
+        assert_eq!(reset, defaults, "{}: per-param reset differs", def.id);
+    }
+}
+
+#[test]
+fn skipped_tools_do_not_break_fusion() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "fuse-geo");
+    push(&eng, &mut rec, "builtin.rotate", |p| p.set("angle", 5.0f32));
+    push(&eng, &mut rec, "builtin.crop", |_| {}); // same as rotate alone: skipped
+    push(&eng, &mut rec, "builtin.flip", |_| {}); // skipped too
+    push(&eng, &mut rec, "builtin.crop", |p| {
+        p.set(
+            "rect",
+            prism_core::Rect::new(prism_core::Pt::new(0.1, 0.1), prism_core::Pt::new(0.6, 0.4)),
+        )
+    });
+    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert_eq!(
+        s.resamples, 1,
+        "skipped geometry stays in the same group: {s:?}"
+    );
+
+    let mut rec = pattern_record(&eng, "fuse-pixel");
+    push(&eng, &mut rec, "builtin.exposure", |p| {
+        p.set("exposure", 0.5f32)
+    });
+    push(&eng, &mut rec, "builtin.tone", |_| {}); // skipped
+    push(&eng, &mut rec, "builtin.presence", |p| {
+        p.set("saturation", 20.0f32)
+    });
+    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert_eq!(
+        s.pixel_units, 1,
+        "skipped pixel tool stays in the group: {s:?}"
+    );
+}
+
+#[test]
+fn skipped_tool_inside_a_ministack_runs_nothing() {
+    let eng = engine();
+    let build = |name: &str, with_exposure: bool| {
+        let mut rec = pattern_record(&eng, name);
+        let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
+            p.set("feather", 10.0f32)
+        });
+        let mut entries = vec![];
+        if with_exposure {
+            entries.push(StackEntry::Tool(inst(
+                &eng,
+                &mut rec,
+                "builtin.exposure",
+                |_| {},
+            )));
+        }
+        entries.push(StackEntry::Tool(inst(
+            &eng,
+            &mut rec,
+            "builtin.tone",
+            |p| p.set("contrast", 20.0f32),
+        )));
+        let ms = masked(&mut rec, "m", vec![layer(src, Combine::Add)], entries);
+        rec.stack.push(StackEntry::Masked(ms));
+        rec
+    };
+    let with = build("mini-skip-with", true);
+    let without = build("mini-skip-without", false);
+    let (a, sa) = eng.render_pixels(&with, RenderRequest::full(1.0)).unwrap();
+    let (b, sb) = eng
+        .render_pixels(&without, RenderRequest::full(1.0))
+        .unwrap();
+    assert_eq!(a.data, b.data, "skipped inner tool must be invisible");
+    assert_eq!(
+        (sa.pixel_units, sa.dispatches),
+        (sb.pixel_units, sb.dispatches),
+        "skipped inner tool must not cost a pass"
+    );
+}
+
+#[test]
+fn probes_see_a_skipped_tool_as_a_noop() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "probe-skip");
+    let id = push(&eng, &mut rec, "builtin.exposure", |_| {});
+    let at = prism_core::Pt::new(0.4, 0.3);
+    let before = eng
+        .probe(&rec, prism_core::ProbePoint::Before(id), at)
+        .unwrap()
+        .rgba;
+    let after = eng
+        .probe(&rec, prism_core::ProbePoint::After(id), at)
+        .unwrap()
+        .rgba;
+    assert_eq!(
+        before, after,
+        "Before/After of a skipped tool are the same image"
+    );
+
+    let plain = pattern_record(&eng, "probe-skip-plain");
+    let want = eng
+        .probe(&plain, prism_core::ProbePoint::Final, at)
+        .unwrap()
+        .rgba;
+    let got = eng
+        .probe(&rec, prism_core::ProbePoint::Final, at)
+        .unwrap()
+        .rgba;
+    assert_eq!(
+        got, want,
+        "the skipped tool does not change the final probe"
+    );
+}

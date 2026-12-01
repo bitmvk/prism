@@ -29,6 +29,14 @@ struct Manifest {
     input: InputKind,
     output: ToolOutput,
     placement: Placement,
+    /// Opt in when the tool's default params are a no-op (exposure 0, radius 0, an
+    /// identity matrix…). The engine then skips an instance whose params still equal
+    /// `ToolDef::default_params()` and its opacity/blend are default: no dispatch, no
+    /// halo, no geometry step, and no fusion break. Only set it when a stack with the
+    /// tool at its defaults must render the same image as the same stack without it
+    /// (skipping makes that exact). Not allowed on demosaic tools.
+    #[serde(default)]
+    identity_at_default: bool,
     #[serde(default)]
     advisories: Vec<Advisory>,
     #[serde(default)]
@@ -220,6 +228,7 @@ impl ToolDef {
             placement: m.placement,
             advisories: m.advisories,
             params: m.params,
+            identity_at_default: m.identity_at_default,
             kind,
             callbacks,
         })
