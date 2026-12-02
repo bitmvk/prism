@@ -3,7 +3,7 @@
 //! callbacks that need code: geometry maps, on-canvas handles, brush strokes, linked values
 //! (`on_change`) and upgrades of params saved by older tool versions.
 
-use prism_core::geom::{Pt, Rect};
+use prism_core::geom::{Pt, Rect, rotate};
 use prism_core::params::{Curve, ParamValue, Stroke, StrokePoint, WheelVal};
 use prism_core::registry::{Extension, RegisterError, Registry};
 use prism_core::tool::{Ctx, FrameProbe, Handle, HandleShape, Phase, ProbeCtx, ToolDef};
@@ -111,7 +111,16 @@ fn packages() -> Vec<ToolDef> {
         package!("mask/color", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!(
             "mask/feather",
-            ["tool.toml", "blur_h.wgsl", "blur_v.wgsl", "icon.svg"]
+            [
+                "tool.toml",
+                "common.wgsl",
+                "down.wgsl",
+                "lo_h.wgsl",
+                "lo_v.wgsl",
+                "blur_h.wgsl",
+                "blur_v.wgsl",
+                "icon.svg"
+            ]
         ),
         package!(
             "raw/highlight_clip",
@@ -1175,6 +1184,148 @@ fn basic_airlight_probe(p: &Params, probe: &ProbeCtx) -> [f32; 4] {
     ]
 }
 
+/// Px the mask feather reads around each output px (see `mask/feather/common.wgsl`): its
+/// 3 sigma (1.5 radius), plus the 8 px blocks the 1/8 size path rounds to and interpolates.
+/// That path starts above 64 px; one less allows for rounding.
+fn feather_halo(p: &Params, ctx: &Ctx) -> u32 {
+    let reach = p.get::<f32>("radius").unwrap_or(0.0) * ctx.scale * 1.5;
+    let extra = if reach > 63.0 { 24.0 } else { 2.0 };
+    (reach + extra).max(0.0).ceil() as u32
+}
+
+// ── mask handles ────────────────────────────────────────────────────
+
+fn point_handle(id: &str, at: Pt) -> Handle {
+    Handle {
+        id: id.into(),
+        shape: HandleShape::Point,
+        at,
+    }
+}
+
+fn linear_ends(p: &Params) -> (Pt, Pt) {
+    (
+        p.get("start").unwrap_or_default(),
+        p.get("end").unwrap_or_default(),
+    )
+}
+
+fn midpoint(a: Pt, b: Pt) -> Pt {
+    Pt::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
+}
+
+/// `start` (carrying the gradient line), `end` and `move`, halfway between them.
+fn linear_handles(p: &Params, _: &Ctx) -> Vec<Handle> {
+    let (start, end) = linear_ends(p);
+    vec![
+        Handle {
+            id: "start".into(),
+            shape: HandleShape::Line(end),
+            at: start,
+        },
+        point_handle("end", end),
+        point_handle("move", midpoint(start, end)),
+    ]
+}
+
+fn linear_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
+    match id {
+        "start" | "end" => p.set(id, pos),
+        "move" => {
+            let (start, end) = linear_ends(p);
+            let mid = midpoint(start, end);
+            let shift = |q: Pt| Pt::new(q.x + pos.x - mid.x, q.y + pos.y - mid.y);
+            p.set("start", shift(start));
+            p.set("end", shift(end));
+        }
+        _ => {}
+    }
+}
+
+/// Pt between the top of the ellipse and the `rotation` handle above it.
+const ROTATION_GAP: f32 = 0.04;
+/// Range of the radial mask's radii (keep in sync with tool.toml).
+const RADIUS_RANGE: (f32, f32) = (0.001, 2.0);
+
+/// The radial mask's ellipse. "Local" positions are Pt offsets from its center along its own
+/// axes; Pt is isotropic, so turning them needs no aspect correction.
+struct Ellipse {
+    center: Pt,
+    rx: f32,
+    ry: f32,
+    angle: f32,
+    /// Feather share of the radius, 0..1.
+    feather: f32,
+}
+
+impl Ellipse {
+    fn from_params(p: &Params) -> Self {
+        let f = |k: &str| p.get::<f32>(k).unwrap_or(0.0);
+        Self {
+            center: p.get("center").unwrap_or_default(),
+            rx: f("radius_x"),
+            ry: f("radius_y"),
+            angle: f("angle"),
+            feather: f("feather") / 100.0,
+        }
+    }
+
+    fn to_frame(&self, local: Pt) -> Pt {
+        let p = Pt::new(self.center.x + local.x, self.center.y + local.y);
+        rotate(p, self.angle, self.center)
+    }
+
+    fn to_local(&self, pos: Pt) -> Pt {
+        let p = rotate(pos, -self.angle, self.center);
+        Pt::new(p.x - self.center.x, p.y - self.center.y)
+    }
+}
+
+/// `center` (carrying the ellipse), `width` and `height` on its edge, `rotation` beyond its
+/// top and `feather` where the full effect ends, opposite `width` (on the center at 100 %).
+fn radial_handles(p: &Params, _: &Ctx) -> Vec<Handle> {
+    let e = Ellipse::from_params(p);
+    vec![
+        Handle {
+            id: "center".into(),
+            shape: HandleShape::Ellipse {
+                rx: e.rx,
+                ry: e.ry,
+                angle: e.angle,
+            },
+            at: e.center,
+        },
+        point_handle("width", e.to_frame(Pt::new(e.rx, 0.0))),
+        point_handle("height", e.to_frame(Pt::new(0.0, e.ry))),
+        point_handle("rotation", e.to_frame(Pt::new(0.0, -e.ry - ROTATION_GAP))),
+        point_handle(
+            "feather",
+            e.to_frame(Pt::new(-e.rx * (1.0 - e.feather), 0.0)),
+        ),
+    ]
+}
+
+fn radial_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
+    let e = Ellipse::from_params(p);
+    let local = e.to_local(pos);
+    let radius = |v: f32| v.abs().clamp(RADIUS_RANGE.0, RADIUS_RANGE.1);
+    match id {
+        "center" => p.set("center", pos),
+        "width" => p.set("radius_x", radius(local.x)),
+        "height" => p.set("radius_y", radius(local.y)),
+        // The handle points up at 0°; on the center itself there is no direction.
+        "rotation" if pos.dist(e.center) > 1e-6 => {
+            let d = Pt::new(pos.x - e.center.x, pos.y - e.center.y);
+            p.set("angle", d.x.atan2(-d.y).to_degrees());
+        }
+        "feather" => {
+            let r = (local.x / e.rx).hypot(local.y / e.ry);
+            p.set("feather", (100.0 * (1.0 - r)).clamp(0.0, 100.0));
+        }
+        _ => {}
+    }
+}
+
 fn attach_callbacks(def: &mut ToolDef) {
     let cb = &mut def.callbacks;
     match def.id.0.as_str() {
@@ -1236,50 +1387,14 @@ fn attach_callbacks(def: &mut ToolDef) {
             cb.on_change = Some(Arc::new(geometry_on_change));
             cb.migrate = Some(Arc::new(migrate_geometry));
         }
+        "builtin.mask.feather" => cb.halo = Some(Arc::new(feather_halo)),
         "builtin.mask.linear" => {
-            cb.handles = Some(Arc::new(|p, _| {
-                let (s, e): (Pt, Pt) = (
-                    p.get("start").unwrap_or_default(),
-                    p.get("end").unwrap_or_default(),
-                );
-                vec![
-                    Handle {
-                        id: "start".into(),
-                        shape: HandleShape::Line(e),
-                        at: s,
-                    },
-                    Handle {
-                        id: "end".into(),
-                        shape: HandleShape::Point,
-                        at: e,
-                    },
-                ]
-            }));
-            cb.drag = Some(Arc::new(|p, _, id, pos| {
-                if id == "start" || id == "end" {
-                    p.set(id, pos);
-                }
-            }));
+            cb.handles = Some(Arc::new(linear_handles));
+            cb.drag = Some(Arc::new(linear_drag));
         }
         "builtin.mask.radial" => {
-            cb.handles = Some(Arc::new(|p, _| {
-                let f = |k: &str| p.get::<f32>(k).unwrap_or(0.0);
-                let shape = HandleShape::Ellipse {
-                    rx: f("radius_x"),
-                    ry: f("radius_y"),
-                    angle: f("angle"),
-                };
-                vec![Handle {
-                    id: "center".into(),
-                    shape,
-                    at: p.get("center").unwrap_or_default(),
-                }]
-            }));
-            cb.drag = Some(Arc::new(|p, _, id, pos| {
-                if id == "center" {
-                    p.set("center", pos);
-                }
-            }));
+            cb.handles = Some(Arc::new(radial_handles));
+            cb.drag = Some(Arc::new(radial_drag));
         }
         "builtin.mask.brush" => {
             cb.stroke = Some(Arc::new(|p, _, ev| {

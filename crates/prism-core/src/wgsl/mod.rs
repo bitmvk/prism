@@ -316,6 +316,9 @@ pub fn list_item_ok(kind: &ParamKind) -> bool {
     }
 }
 
+/// Floats per dab in `core_data`.
+pub(crate) const DAB_LEN: usize = 6;
+
 /// Converts strokes to dabs (x, y, radius, hardness, flow, erase) at ¼-radius spacing.
 pub fn stroke_dabs(strokes: &[Stroke]) -> Vec<f32> {
     let mut out = Vec::new();
@@ -335,17 +338,20 @@ pub fn stroke_dabs(strokes: &[Stroke]) -> Vec<f32> {
             continue;
         };
         emit(first.at, first.pressure);
+        // Path length since the last dab, carried over points closer than the spacing.
+        let mut since = 0.0f32;
         for w in s.points.windows(2) {
             let d = w[0].at.dist(w[1].at);
-            let n = (d / spacing).floor() as usize;
+            let n = ((since + d) / spacing).floor() as usize;
             for k in 1..=n {
-                let t = k as f32 * spacing / d;
+                let t = ((k as f32 * spacing - since) / d).clamp(0.0, 1.0);
                 let p = crate::geom::Pt::new(
                     w[0].at.x + (w[1].at.x - w[0].at.x) * t,
                     w[0].at.y + (w[1].at.y - w[0].at.y) * t,
                 );
                 emit(p, w[0].pressure + (w[1].pressure - w[0].pressure) * t);
             }
+            since = (since + d - n as f32 * spacing).max(0.0);
         }
     }
     out
@@ -403,9 +409,9 @@ fn write_value(
         (_, V::Strokes(s)) => {
             let dabs = stroke_dabs(s);
             let offset = cx.res.data.len() as u32;
-            let count = (dabs.len() / 6) as u32;
+            let count = (dabs.len() / DAB_LEN) as u32;
             cx.res.data.extend(dabs);
-            put_u32s(buf, off, &[offset, count, 6]);
+            put_u32s(buf, off, &[offset, count, DAB_LEN as u32]);
         }
         (K::List { item, .. }, V::List(items)) => {
             let mut stride_probe = Vec::new();
@@ -453,6 +459,16 @@ fn write_value(
         }
         _ => {}
     }
+}
+
+/// Byte offset of param `key` in the uniform `serialize_params` writes.
+pub(crate) fn param_offset(specs: &[ParamSpec], key: &str) -> Option<usize> {
+    let WTy::Struct(_, fields) = params_ty(specs) else {
+        unreachable!()
+    };
+    let i = specs.iter().position(|s| s.key == key)?;
+    let before = struct_end(&fields[..i]);
+    Some(round_up(before, fields[i].1.align()))
 }
 
 /// Serializes `params` into the uniform layout of the generated `Params` struct.

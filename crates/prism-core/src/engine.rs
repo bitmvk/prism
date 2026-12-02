@@ -12,7 +12,10 @@ use crate::color::{BitDepth, OutputTarget, SDR_WHITE_NITS, TransferFn, WorkingSp
 use crate::edit::{
     Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, RawBlock, SourceRef, StackEntry,
 };
-use crate::exec::{CoreRes, Exec, Flow, Frame, Frm, Plan, Region, Stop, source_frame};
+use crate::exec::{
+    CoreRes, Exec, Flow, Frame, Frm, LayerRaster, Plan, Region, Stop, asks_mask_in, mask_index,
+    source_frame,
+};
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
     GpuContext, GpuError, Img, PipelineCache, Res, bind_group, read_texture, read_texture_raw,
@@ -232,6 +235,8 @@ impl RenderedPixels {
 pub(crate) const DEFAULT_UPLOAD_BUDGET: u64 = 128 << 20;
 /// GPU memory the rendered-result cache may use by default.
 pub(crate) const DEFAULT_CACHE_BUDGET: u64 = 256 << 20;
+/// Memory the rasterized mask layers may use: eight at 1600×1200.
+const MASK_LAYER_BUDGET: u64 = 64 << 20;
 /// GPU memory one source's preview proxy may use, separate from the budgets above: 16.7 MP
 /// of `Rgba16Float`, which holds the proxy for a 1600 px preview of a 50 MP frame cropped
 /// to about a third of each side.
@@ -288,6 +293,9 @@ pub struct Engine {
     blob_tex: Mutex<HashMap<BlobRef, Img>>,
     /// Rendered stack prefixes, keyed by a hash of everything below them.
     pub(crate) cache: Mutex<Lru<u64, CachedFrame>>,
+    /// Rasterized mask layer sources, so one edited layer does not rerun the others and a
+    /// brush only adds its new dabs (see `Exec::mask_source`).
+    pub(crate) mask_layers: Mutex<Lru<u64, LayerRaster>>,
     /// Low-resolution whole-frame working images for `FrameProbe` callbacks (CPU memory).
     probe_cache: Mutex<Lru<u64, Arc<CpuImage>>>,
     /// Computed `FrameProbe` results, keyed by the probe input and the tool's params, so
@@ -410,6 +418,7 @@ impl Engine {
             uploads: Mutex::new(Lru::new(DEFAULT_UPLOAD_BUDGET)),
             blob_tex: Mutex::default(),
             cache: Mutex::new(Lru::new(DEFAULT_CACHE_BUDGET)),
+            mask_layers: Mutex::new(Lru::new(MASK_LAYER_BUDGET)),
             probe_cache: Mutex::new(Lru::new(DEFAULT_PROBE_BUDGET)),
             probe_stats: Mutex::new(Lru::new(DEFAULT_PROBE_STAT_BUDGET)),
             proxy: Mutex::default(),
@@ -501,6 +510,7 @@ impl Engine {
                 .unwrap()
                 .retain(|(source, _)| source != &id);
             self.cache.lock().unwrap().clear();
+            self.mask_layers.lock().unwrap().clear();
             self.probe_cache.lock().unwrap().clear();
             self.probe_stats.lock().unwrap().clear();
             self.blob_tex.lock().unwrap().clear();
@@ -523,6 +533,7 @@ impl Engine {
         // Result keys hash the content but not the id; dropping the whole cache is the only
         // way to guarantee this source's textures are gone.
         self.cache.lock().unwrap().clear();
+        self.mask_layers.lock().unwrap().clear();
         self.probe_cache.lock().unwrap().clear();
         self.probe_stats.lock().unwrap().clear();
         self.blob_tex.lock().unwrap().clear();
@@ -537,6 +548,7 @@ impl Engine {
         self.binned_sources.lock().unwrap().clear();
         self.uploads.lock().unwrap().clear();
         self.cache.lock().unwrap().clear();
+        self.mask_layers.lock().unwrap().clear();
         self.probe_cache.lock().unwrap().clear();
         self.probe_stats.lock().unwrap().clear();
         self.blob_tex.lock().unwrap().clear();
@@ -1139,16 +1151,6 @@ impl Engine {
         img
     }
 
-    fn executor<'a>(
-        &'a self,
-        rec: &'a EditRecord,
-        scale: f32,
-        stop: Option<Stop>,
-    ) -> Result<Exec<'a>> {
-        let src = self.source(rec)?;
-        self.executor_with(rec, src, RenderRequest::full(scale), stop, true)
-    }
-
     /// An executor for `req`'s scales (its `roi` is applied by the caller) over `src`.
     fn executor_with<'a>(
         &'a self,
@@ -1269,7 +1271,7 @@ impl Engine {
                     }
                 }
                 StackEntry::Masked(ms) => {
-                    if ms.enabled {
+                    if ms.enabled || asks_mask_in(stop, ms) {
                         if stop == Some(Stop::Before(ms.id)) || stop == Some(Stop::MaskOf(ms.id)) {
                             return Ok(true);
                         }
@@ -1343,11 +1345,7 @@ impl Engine {
             if rect.is_empty() {
                 continue;
             }
-            let Flow::Done(frm) = ex.run(tile, false)? else {
-                return Err(EngineError::Other(
-                    "probe render stopped unexpectedly".into(),
-                ));
-            };
+            let frm = ex.run_tile(tile)?;
             let px = frm.img.read(&self.gpu)?;
             let fw = frm.img.size.w as usize;
             let (ox, oy) = ((rect.x - out.x) as usize, (rect.y - out.y) as usize);
@@ -1380,7 +1378,8 @@ impl Engine {
         stop: Option<Stop>,
     ) -> Result<(Frm, Exec<'a>, bool)> {
         self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor(rec, scale, stop)?;
+            let src = self.source(rec)?;
+            let mut ex = self.executor_with(rec, src, RenderRequest::full(scale), stop, false)?;
             let (frm, stopped) = match ex.run(Region::new(0, 0, 0, 0), true)? {
                 Flow::Done(f) => (f, false),
                 Flow::Stopped(f) => (f, true),
@@ -1494,6 +1493,7 @@ impl Engine {
     /// Drops cached render results (keeps opened sources and uploaded pixels).
     pub fn clear_caches(&self) {
         self.cache.lock().unwrap().clear();
+        self.mask_layers.lock().unwrap().clear();
         self.probe_cache.lock().unwrap().clear();
         self.probe_stats.lock().unwrap().clear();
     }
@@ -1614,11 +1614,7 @@ impl Engine {
             if rect.is_empty() {
                 continue;
             }
-            let Flow::Done(frm) = ex.run(tile, false)? else {
-                return Err(EngineError::Other(
-                    "render stopped without a stop point".into(),
-                ));
-            };
+            let frm = ex.run_tile(tile)?;
             ex.stats.tiles += 1;
             sink(&frm, rect, out, &ex.core)?;
         }
@@ -1843,6 +1839,52 @@ impl Engine {
                         let at = dst + i * N;
                         data[at..at + N].copy_from_slice(&convert(*p));
                     }
+                }
+                Ok(())
+            })?;
+            Ok((size, data, stats))
+        })
+    }
+
+    /// Renders the mask of `stack_id` (at any depth) as it lies on the photo `render` shows
+    /// for the same `request`: one value 0..1 per pixel of `render_size`, row by row. It is
+    /// the whole mask (layers, modifiers and `Mask::invert`) before the stack's `opacity`,
+    /// warped through the geometry that runs above the stack; output that geometry leaves
+    /// uncovered (filled white) is 0. The mask of a nested stack is its own, not cut by the
+    /// masks around it.
+    ///
+    /// It does not matter whether the stack, or one around it, is enabled or has any effect.
+    /// Nothing above the stack but geometry runs, and the steps below it share `render`'s
+    /// caches, so it is cheap enough to call for every move of a brush.
+    pub fn render_mask(
+        &self,
+        rec: &EditRecord,
+        stack_id: InstanceId,
+        request: RenderRequest,
+    ) -> Result<(Size, Vec<f32>, RenderStats)> {
+        if mask_index(&rec.stack, stack_id).is_none() {
+            return Err(EngineError::UnknownInstance(stack_id));
+        }
+        let (src, req) = self.resolve_render_source(rec, request)?;
+        self.gpu.with_error_scopes(|| {
+            let stop = Some(Stop::MaskOf(stack_id));
+            let mut ex = self.executor_with(rec, src, req, stop, true)?;
+            let out = self.out_region(&ex.plan, ex.long_edge, req);
+            let size = out.size();
+            let stride = size.w as usize;
+            let mut data = vec![0.0f32; stride * size.h as usize];
+            let stats = self.render_tiles_from(&mut ex, out, |frm, rect, out, _| {
+                let px = frm.img.read(&self.gpu)?;
+                let (w, tw) = (rect.w as usize, frm.img.size.w as usize);
+                let (ox, oy) = ((rect.x - out.x) as usize, (rect.y - out.y) as usize);
+                let (sx, sy) = (
+                    (rect.x - frm.origin[0]) as usize,
+                    (rect.y - frm.origin[1]) as usize,
+                );
+                for y in 0..rect.h as usize {
+                    let row = &px[(sy + y) * tw + sx..][..w];
+                    let dst = &mut data[(oy + y) * stride + ox..][..w];
+                    dst.iter_mut().zip(row).for_each(|(d, p)| *d = p[0]);
                 }
                 Ok(())
             })?;
@@ -2139,6 +2181,7 @@ impl Engine {
                 source,
                 combine: Combine::Add,
                 density: 1.0,
+                invert: false,
             }],
             modifiers: vec![],
             invert: false,

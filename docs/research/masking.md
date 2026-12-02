@@ -28,7 +28,7 @@ are given below.
 | `Mask` = ordered `layers` + ordered `modifiers` + one whole-mask `invert` | [edit.rs:97-103](../../crates/prism-core/src/edit.rs) |
 | A layer is `{ source: Instance, combine: Add/Subtract/Intersect, density }` | [edit.rs:81-95](../../crates/prism-core/src/edit.rs) |
 | Combine is `add=max(a,b)`, `subtract=a*(1-b)`, `intersect=a*b`; `b` is pre-multiplied by `density` | [internal.rs:133-158](../../crates/prism-core/src/internal.rs) |
-| The first layer seeds the accumulator regardless of its `combine`; `has_a` is false for it | [exec.rs:1095-1099](../../crates/prism-core/src/exec.rs), [internal.rs:146-148](../../crates/prism-core/src/internal.rs) |
+| Layers start from an empty mask (`a = 0`, `has_a` false): a first Add layer is the mask, a first Subtract or Intersect leaves it empty (corrected 2026-12-02; this row first said the first layer seeds the accumulator regardless of its `combine`) | [exec.rs:1095-1099](../../crates/prism-core/src/exec.rs), [internal.rs:146-148](../../crates/prism-core/src/internal.rs) |
 | `invert` is applied once, at `mask_mix`, after every layer and modifier; stack opacity multiplies the result | [exec.rs:1157-1172](../../crates/prism-core/src/exec.rs) |
 | Mask layers are evaluated on the mask stack's **input** frame, before the ministack's entries run | [exec.rs:1069-1082](../../crates/prism-core/src/exec.rs) |
 | No separate mask-result cache: `eval_mask` allocates new `R32Float` textures and re-runs each layer on every render that invalidates the masked entry. The normal prefix cache starts at the masked stack entry, so it does not save mask work within a drag; editing an inner entry also changes the masked entry's hash, so the mask re-runs even when its own layers did not change | [exec.rs:1069-1128](../../crates/prism-core/src/exec.rs) |
@@ -45,7 +45,11 @@ are given below.
 | The Android on-canvas overlay only collects `Point` and `Rect` params; it does not use `Engine::handles` or `HandleShape::Ellipse/Line` | [widgets.rs:2930-3006](../../crates/prism-android/src/widgets.rs), [widgets.rs:3008-3025](../../crates/prism-android/src/widgets.rs) |
 | There is no undo/history system in core or app | no `undo` in `crates/prism-core` or `crates/prism-android` |
 
-Two consequences worth stating up front:
+Changed since this table was written (2026-12-02): mask layers are cached and brush dabs are
+rasterized in chunks on top of the cached result, `MaskLayer.invert` and `Engine::render_mask`
+exist, and the feather modifier no longer cuts off radii above 42 render px.
+
+Two consequences worth stating up front (both as of the table; the first is no longer true):
 
 1. The brush's cost is `O(rendered pixels × total dabs)`, and the dab list grows with the
    whole stroke. A small brush on a long stroke is the worst case. There is no incremental

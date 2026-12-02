@@ -6,10 +6,26 @@ input = "rgb"
 output = "mask"
 placement = "middle"
 
-halo = { param = "radius", factor = 1.5, add = 2 }
-
 [kind]
 type = "mask_modifier"
+
+[[kind.passes]]
+name = "down"
+wgsl = "down.wgsl"
+reads = ["mask"]
+writes = { name = "lo", format = "r32f", scale = 0.125 }
+
+[[kind.passes]]
+name = "lo_h"
+wgsl = "lo_h.wgsl"
+reads = ["lo"]
+writes = { name = "lo_h", format = "r32f", scale = 0.125 }
+
+[[kind.passes]]
+name = "lo_v"
+wgsl = "lo_v.wgsl"
+reads = ["lo_h"]
+writes = { name = "lo_v", format = "r32f", scale = 0.125 }
 
 [[kind.passes]]
 name = "blur_h"
@@ -20,7 +36,7 @@ writes = { name = "h", format = "r32f" }
 [[kind.passes]]
 name = "blur_v"
 wgsl = "blur_v.wgsl"
-reads = ["h"]
+reads = ["h", "lo_v"]
 writes = { name = "out", format = "r32f" }
 
 [[params]]

@@ -19,8 +19,8 @@ use crate::params::{BlobRef, Params};
 use crate::raw::Original;
 use crate::tool::{Ctx, GeometryMap, MapFn, TexFormat, TexRef, ToolDef, ToolKind};
 use crate::util::{hash_of, mix};
-use crate::wgsl::Resources;
-use crate::wgsl::assemble::{Unit, geometry_unit, pass_unit, pixel_unit};
+use crate::wgsl::assemble::{Unit, dab_unit, geometry_unit, pass_unit, pixel_unit};
+use crate::wgsl::{DAB_LEN, Resources, param_offset};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -187,9 +187,68 @@ impl Frm {
     }
 }
 
+/// A rasterized mask layer source, kept between renders (`Engine::mask_layers`).
+#[derive(Clone)]
+pub(crate) struct LayerRaster {
+    img: Img,
+    /// The dabs in it, for a source rasterized dab by dab; empty otherwise.
+    dabs: Arc<[[f32; DAB_LEN]]>,
+}
+
 pub(crate) enum Flow {
     Done(Frm),
     Stopped(Frm),
+}
+
+/// Whether `ms` is mask stack `id` or holds it at any depth.
+pub(crate) fn holds_mask(ms: &MaskStack, id: InstanceId) -> bool {
+    ms.id == id || mask_index(&ms.entries, id).is_some()
+}
+
+/// Index of the entry that is, or holds, mask stack `id`.
+pub(crate) fn mask_index(entries: &[StackEntry], id: InstanceId) -> Option<usize> {
+    entries
+        .iter()
+        .position(|e| matches!(e, StackEntry::Masked(m) if holds_mask(m, id)))
+}
+
+/// Whether `stop` asks for the mask of `ms` or of a stack nested in it: `ms` then runs up to
+/// that mask even if it is disabled or a no-op.
+pub(crate) fn asks_mask_in(stop: Option<Stop>, ms: &MaskStack) -> bool {
+    matches!(stop, Some(Stop::MaskOf(id)) if holds_mask(ms, id))
+}
+
+/// Dabs rasterized by one dispatch: few enough that their bounds stay tight.
+const DAB_CHUNK: usize = 64;
+
+/// The next run of dabs to rasterize together: at most `DAB_CHUNK`, ended where the brush
+/// was lifted (a jump of more than the radius), so the run covers a small rectangle.
+fn dab_chunk(dabs: &[[f32; DAB_LEN]]) -> usize {
+    dabs.windows(2)
+        .take(DAB_CHUNK - 1)
+        .take_while(|w| {
+            let at = |d: &[f32; DAB_LEN]| Pt::new(d[0], d[1]);
+            at(&w[0]).dist(at(&w[1])) <= w[0][2]
+        })
+        .count()
+        + 1
+}
+
+/// Bounds of the px (`k` per Pt) `dabs` can change.
+fn dab_bounds(dabs: &[[f32; DAB_LEN]], k: f32) -> Region {
+    // Far off-frame dabs saturate instead of overflowing.
+    let px = |v: f32| (v * k).clamp(-1e7, 1e7);
+    dabs.iter()
+        .map(|&[x, y, r, ..]| {
+            Region::from_bounds(
+                px(x - r).floor() as i32 - 1,
+                px(y - r).floor() as i32 - 1,
+                px(x + r).ceil() as i32 + 1,
+                px(y + r).ceil() as i32 + 1,
+            )
+        })
+        .reduce(Region::union)
+        .unwrap_or(Region::new(0, 0, 0, 0))
 }
 
 /// Where a dispatch runs: frame, scale, the full-scale tile it belongs to, and optional
@@ -358,7 +417,8 @@ impl<'a> Exec<'a> {
     ) -> Self {
         let is_binned = matches!(src.original, Some(Original::QuickProxy { .. }));
         let mut use_proxy = false;
-        if proxy_scale < 1.0 && stop.is_none() && eng.proxy_enabled() {
+        let previews = matches!(stop, None | Some(Stop::MaskOf(_)));
+        if proxy_scale < 1.0 && previews && eng.proxy_enabled() {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
             // An interactive frame (`scale < proxy_scale`) only needs a coarse base, so
             // reuse any cached proxy for the same developed content that is at least as
@@ -492,6 +552,12 @@ impl<'a> Exec<'a> {
         Ok(need.union(m))
     }
 
+    /// Whether steps run as in a plain render: a mask stop only ends the run early. The
+    /// stops at an instance need every step before it to run on its own.
+    fn plain_steps(&self) -> bool {
+        matches!(self.stop, None | Some(Stop::MaskOf(_)))
+    }
+
     /// Whether an entry has no effect: a disabled/identity tool, or a ministack whose
     /// entries are all no-ops (its mix of `inner == input` is exactly the input).
     fn entry_noop(&self, e: &StackEntry) -> Result<bool> {
@@ -535,6 +601,8 @@ impl<'a> Exec<'a> {
         };
         let frame = self.plan.frames[&id];
         let bound = self.padded_px(frame, self.scale);
+        let asked = matches!(e, StackEntry::Masked(m) if asks_mask_in(self.stop, m));
+        let enabled = enabled || asked;
         // Tools are skipped wherever they run; a no-op ministack is only skipped when no
         // stop point can ask for its mask (see `run_mask_stack`).
         let skip = !full
@@ -544,7 +612,9 @@ impl<'a> Exec<'a> {
                     let def = self.eng.def(i)?;
                     i.is_identity(&def)
                 }
-                StackEntry::Masked(m) => self.stop.is_none() && self.entries_noop(&m.entries)?,
+                StackEntry::Masked(m) => {
+                    self.plain_steps() && !asked && self.entries_noop(&m.entries)?
+                }
             };
         let need = if full || !enabled || skip {
             if full { bound } else { r }
@@ -1066,7 +1136,153 @@ impl<'a> Exec<'a> {
         })
     }
 
-    fn eval_mask(&mut self, mask: &Mask, input: &Frm) -> Result<Img> {
+    /// The raster of one mask layer's source over `input`'s tile. With `input_key` (which
+    /// identifies `input`) it is reused while neither the source nor its input changed.
+    fn mask_source(
+        &mut self,
+        inst: &Instance,
+        def: &Arc<ToolDef>,
+        input: &Frm,
+        input_key: Option<u64>,
+    ) -> Result<Img> {
+        if let Some(param) = def.dab_param() {
+            return self.run_dabs(inst, def, param, input);
+        }
+        let key = input_key.map(|k| mix(k, hash_of(inst)));
+        if let Some(k) = key
+            && let Some(hit) = self.eng.mask_layers.lock().unwrap().get(&k)
+        {
+            return Ok(hit.img);
+        }
+        let img = match def.kind {
+            ToolKind::Pixel { .. } => self.run_pixel(&[inst], input, false, true, self.scale)?,
+            _ => self.run_graph(inst, input, None, self.scale)?,
+        };
+        if let Some(k) = key {
+            self.layer_put(k, &img, Arc::new([]));
+        }
+        Ok(img)
+    }
+
+    fn layer_put(&self, key: u64, img: &Img, dabs: Arc<[[f32; DAB_LEN]]>) {
+        let bytes = img_bytes(img) + size_of_val(&*dabs) as u64;
+        let raster = LayerRaster {
+            img: img.clone(),
+            dabs,
+        };
+        self.eng.mask_layers.lock().unwrap().put(key, raster, bytes);
+    }
+
+    /// Rasterizes the dabs of `param` (see `ToolDef::dab_param`), a chunk at a time over
+    /// the pixels it can change, on top of the cached raster when that holds a prefix of
+    /// them. Chunks are split anywhere, so this equals running all dabs at once.
+    fn run_dabs(
+        &mut self,
+        inst: &Instance,
+        def: &Arc<ToolDef>,
+        param: &str,
+        input: &Frm,
+    ) -> Result<Img> {
+        let region = input.region();
+        let uniform_bytes = self.plan.uniforms[&inst.id].clone();
+        let at = param_offset(&def.params, param).ok_or_else(|| {
+            crate::engine::EngineError::Other(format!("`{}` has no param `{param}`", def.id))
+        })?;
+        let field = |i: usize| -> usize {
+            u32::from_le_bytes(std::array::from_fn(|b| uniform_bytes[at + 4 * i + b])) as usize
+        };
+        let (first, count) = (field(0), field(1));
+        let data = &self.plan.res.data[first..first + count * DAB_LEN];
+        let dabs: Arc<[[f32; DAB_LEN]]> = bytemuck::cast_slice(data).into();
+
+        // Everything the raster depends on except the dabs; the image is not part of it.
+        let others: Vec<_> = inst.params.0.iter().filter(|(k, _)| *k != param).collect();
+        let key = mix(
+            hash_of(&(inst.id, &inst.tool, def.version, inst.opacity, inst.blend)),
+            hash_of(&(
+                others,
+                &self.rec.working,
+                (self.src.size, self.src.bin()),
+                (input.frame.pt, self.scale.to_bits(), region),
+            )),
+        );
+        let cached = self
+            .caching
+            .then(|| self.eng.mask_layers.lock().unwrap().get(&key))
+            .flatten()
+            .filter(|c| dabs.starts_with(&c.dabs));
+        if let Some(c) = &cached
+            && c.dabs.len() == dabs.len()
+        {
+            return Ok(c.img.clone());
+        }
+        let acc = Img::new(
+            self.gpu(),
+            region.size(),
+            wgpu::TextureFormat::R32Float,
+            "dabs",
+        );
+        let mut done = 0;
+        if let Some(c) = cached {
+            self.copy_into(&c.img, &acc, [0, 0]);
+            done = c.dabs.len();
+        }
+        let defs = [(def.clone(), inst)];
+        let unit = self.eng.unit(unit_key("dabs", &defs), || dab_unit(def))?;
+        let (mut bufs, blobs) = self.tool_binds(&defs);
+        while done < dabs.len() {
+            let n = dab_chunk(&dabs[done..]);
+            let chunk = &dabs[done..done + n];
+            let r = dab_bounds(chunk, self.scale * self.long_edge).intersect(region);
+            if !r.is_empty() {
+                let mut u = uniform_bytes.clone();
+                let part = [(first + done * DAB_LEN) as u32, n as u32];
+                u[at..at + 8].copy_from_slice(bytemuck::cast_slice(&part));
+                bufs[0] = uniform(self.gpu(), &u);
+                let g1 = Self::g1(&defs, &bufs, &blobs);
+                let out = Img::new(self.gpu(), r.size(), acc.format(), "dab chunk");
+                let site = self.site_of(input, self.scale);
+                self.dispatch(
+                    &unit,
+                    &input.img,
+                    r.origin(),
+                    site,
+                    &g1,
+                    &[Res::Tex(&acc.view), Res::Tex(&out.view)],
+                    out.size,
+                );
+                self.copy_into(&out, &acc, [r.x - region.x, r.y - region.y]);
+            }
+            done += n;
+        }
+        if self.caching {
+            self.layer_put(key, &acc, dabs);
+        }
+        Ok(acc)
+    }
+
+    /// Copies all of `src` into `dst` at `at` (same format).
+    fn copy_into(&self, src: &Img, dst: &Img, at: [i32; 2]) {
+        let mut enc = self
+            .gpu()
+            .device
+            .create_command_encoder(&Default::default());
+        enc.copy_texture_to_texture(
+            src.tex.as_image_copy(),
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d {
+                    x: at[0] as u32,
+                    y: at[1] as u32,
+                    z: 0,
+                },
+                ..dst.tex.as_image_copy()
+            },
+            src.tex.size(),
+        );
+        self.gpu().queue.submit([enc.finish()]);
+    }
+
+    fn eval_mask(&mut self, mask: &Mask, input: &Frm, input_key: Option<u64>) -> Result<Img> {
         let mut acc: Option<Img> = None;
         let site = self.site_of(input, self.scale);
         for layer in mask.layers.iter().filter(|l| l.source.enabled) {
@@ -1075,12 +1291,7 @@ impl<'a> Exec<'a> {
             if layer.source.is_identity(&def) {
                 continue;
             }
-            let m = match def.kind {
-                ToolKind::Pixel { .. } => {
-                    self.run_pixel(&[&layer.source], input, false, true, self.scale)?
-                }
-                _ => self.run_graph(&layer.source, input, None, self.scale)?,
-            };
+            let m = self.mask_source(&layer.source, &def, input, input_key)?;
             let out = Img::new(
                 self.gpu(),
                 input.img.size,
@@ -1096,6 +1307,7 @@ impl<'a> Exec<'a> {
             u[0..4].copy_from_slice(&mode.to_le_bytes());
             u[4..8].copy_from_slice(&layer.density.to_le_bytes());
             u[8..12].copy_from_slice(&(acc.is_some() as u32).to_le_bytes());
+            u[12..16].copy_from_slice(&(layer.invert as u32).to_le_bytes());
             let a = acc.as_ref().unwrap_or(&m).view.clone();
             self.internal(
                 "mask_combine",
@@ -1127,24 +1339,34 @@ impl<'a> Exec<'a> {
         Ok(acc)
     }
 
-    fn run_mask_stack(&mut self, ms: &MaskStack, input: &Frm) -> Result<Flow> {
+    /// `input_key` identifies `input`, for the mask layer cache (`None` = don't cache).
+    fn run_mask_stack(
+        &mut self,
+        ms: &MaskStack,
+        input: &Frm,
+        input_key: Option<u64>,
+    ) -> Result<Flow> {
         if self.stop == Some(Stop::Before(ms.id)) {
             return Ok(Flow::Stopped(input.clone()));
         }
         // All entries are no-ops, so `mix(input, inner, mask)` is exactly the input: skip
-        // the mask evaluation and the mix pass. Stops can ask for the mask itself, so only
-        // do this for a plain render.
-        if self.stop.is_none() && self.entries_noop(&ms.entries)? {
+        // the mask evaluation and the mix pass, unless a stop asks for the mask itself.
+        let asked = asks_mask_in(self.stop, ms);
+        if self.plain_steps() && !asked && self.entries_noop(&ms.entries)? {
             return Ok(Flow::Done(input.clone()));
         }
-        let mask = self.eval_mask(&ms.mask, input)?;
-        if self.stop == Some(Stop::MaskOf(ms.id)) {
+        if asked && self.stop != Some(Stop::MaskOf(ms.id)) {
+            // The mask is in a nested stack, whose input does not depend on this mask.
+            return self.stack(&ms.entries, input.clone(), input_key);
+        }
+        let mask = self.eval_mask(&ms.mask, input, input_key)?;
+        if asked {
             return Ok(Flow::Stopped(Frm {
                 img: mask,
                 ..input.clone()
             }));
         }
-        let inner = match self.stack(&ms.entries, input.clone(), None, false)? {
+        let inner = match self.stack(&ms.entries, input.clone(), input_key)? {
             Flow::Done(f) => f,
             stopped => return Ok(stopped),
         };
@@ -1503,19 +1725,21 @@ impl<'a> Exec<'a> {
                     produced = reqs.need_out[i];
                 }
             }
-            k = mix(
-                mix(mix(k, hash_of(e)), hash_of(&produced)),
-                self.probe_hash(e),
-            );
+            k = mix(self.entry_key(k, e), hash_of(&produced));
             keys.push(k);
         }
-        let caching = self.stop.is_none() && self.caching;
+        let caching = self.plain_steps() && self.caching;
+        // A result at or above the stack a mask stop asks for is past it.
+        let usable = match self.stop {
+            Some(Stop::MaskOf(id)) => mask_index(entries, id).unwrap_or(entries.len()),
+            _ => entries.len(),
+        };
         let use_proxy = self.proxy_mode();
         let mut start = 0;
         let mut img = None;
         if caching {
             let mut cache = self.eng.cache.lock().unwrap();
-            let hit = (0..entries.len()).rev().find_map(|i| {
+            let hit = (0..usable).rev().find_map(|i| {
                 self.stats.cache_queries += 1;
                 cache.get(&keys[i]).map(|(t, pt, o)| {
                     self.stats.cache_entry_hits += 1;
@@ -1571,13 +1795,98 @@ impl<'a> Exec<'a> {
             }
         };
         let keys = caching.then_some(keys);
-        let flow = self.stack_from(start, img, keys.as_deref())?;
-        Ok(flow)
+        let input_key = caching.then_some(base_key);
+        self.stack_indexed(entries, start, img, keys.as_deref(), input_key, true)
     }
 
-    fn stack_from(&mut self, start: usize, img: Frm, keys: Option<&[u64]>) -> Result<Flow> {
-        let entries = &self.rec.stack;
-        self.stack_indexed(entries, start, img, keys, true)
+    /// Runs one tile of the final frame: the finished image or, for a mask stop, the mask
+    /// (one channel, inverted as its stack asks) warped through the geometry above it.
+    pub fn run_tile(&mut self, tile: Region) -> Result<Frm> {
+        match (self.run(tile, false)?, self.stop) {
+            (Flow::Done(f), None) => Ok(f),
+            (Flow::Stopped(mask), Some(Stop::MaskOf(id))) => self.finish_mask(mask, id, tile),
+            _ => Err(crate::engine::EngineError::Other(
+                "render did not reach its stop point".into(),
+            )),
+        }
+    }
+
+    fn finish_mask(&mut self, mut mask: Frm, id: InstanceId, tile: Region) -> Result<Frm> {
+        let mut invert = false;
+        let mut above = Vec::new();
+        self.geometry_above(&self.rec.stack, id, &mut invert, &mut above)?;
+        if let Some(last) = above.last() {
+            // One resample for all of them, whatever runs between them.
+            let top = self.rec.stack.iter().position(|e| e.id() == last.id);
+            let region = match (top, &self.reqs) {
+                (Some(i), Some(r)) => r.need_out[i],
+                _ => mask.region(), // local warps inside ministacks keep the tile
+            };
+            mask = self.run_geometry(&above, &mask, self.plan.frames_out[&last.id], region)?;
+        }
+        let out = Img::new(
+            self.gpu(),
+            tile.size(),
+            wgpu::TextureFormat::R32Float,
+            "mask",
+        );
+        let mut u = [0u8; 16];
+        u[0..4].copy_from_slice(&(invert as u32).to_le_bytes());
+        let site = Site {
+            region: tile,
+            ..self.site_of(&mask, self.scale)
+        };
+        self.internal(
+            "mask_finish",
+            crate::internal::mask_finish,
+            &mask,
+            site,
+            &u,
+            &[Res::Tex(&out.view)],
+            out.size,
+        )?;
+        Ok(Frm {
+            img: out,
+            frame: mask.frame,
+            origin: tile.origin(),
+        })
+    }
+
+    /// Collects the geometry that runs after mask stack `id`, in order (inside the stacks
+    /// that hold it first), and whether its mask is inverted.
+    fn geometry_above(
+        &self,
+        entries: &'a [StackEntry],
+        id: InstanceId,
+        invert: &mut bool,
+        out: &mut Vec<&'a Instance>,
+    ) -> Result<()> {
+        let Some(i) = mask_index(entries, id) else {
+            return Ok(());
+        };
+        if let StackEntry::Masked(m) = &entries[i] {
+            if m.id == id {
+                *invert = m.mask.invert;
+            } else {
+                self.geometry_above(&m.entries, id, invert, out)?;
+            }
+        }
+        for e in &entries[i + 1..] {
+            if let StackEntry::Tool(t) = e
+                && t.enabled
+            {
+                let def = self.eng.def(t)?;
+                if def.is_geometry() && !t.is_identity(&def) {
+                    out.push(t);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Key of `e`'s result on an input with key `k`, apart from the region it produces.
+    fn entry_key(&self, k: u64, e: &StackEntry) -> u64 {
+        mix(mix(k, hash_of(e)), self.probe_hash(e))
     }
 
     fn cache_put(&self, key: u64, f: &Frm) {
@@ -1589,29 +1898,26 @@ impl<'a> Exec<'a> {
             .put(key, (f.img.clone(), f.frame.pt, f.origin), bytes);
     }
 
-    fn stack(
-        &mut self,
-        entries: &[StackEntry],
-        img: Frm,
-        keys: Option<&[u64]>,
-        top: bool,
-    ) -> Result<Flow> {
-        self.stack_indexed(entries, 0, img, keys, top)
+    /// Runs a ministack's entries.
+    fn stack(&mut self, entries: &[StackEntry], img: Frm, input_key: Option<u64>) -> Result<Flow> {
+        self.stack_indexed(entries, 0, img, None, input_key, false)
     }
 
     /// Runs `entries[start..]` on `img`. At the top level, geometry produces the region
     /// the backward pass asked for and `keys[i]` caches the result after entry i.
+    /// `input_key` identifies the image before `entries[0]`.
     fn stack_indexed(
         &mut self,
         entries: &[StackEntry],
         start: usize,
         mut img: Frm,
         keys: Option<&[u64]>,
+        input_key: Option<u64>,
         top: bool,
     ) -> Result<Flow> {
         let n = entries.len();
         let mut i = start;
-        let fuse = self.stop.is_none();
+        let fuse = self.plain_steps();
         while i < n {
             let first = i;
             let before = img.img.tex.clone();
@@ -1702,9 +2008,16 @@ impl<'a> Exec<'a> {
                         return Ok(Flow::Stopped(img));
                     }
                 }
-                StackEntry::Masked(ms) if !ms.enabled => i += 1,
+                StackEntry::Masked(ms) if !ms.enabled && !asks_mask_in(self.stop, ms) => i += 1,
                 StackEntry::Masked(ms) => {
-                    match self.run_mask_stack(ms, &img)? {
+                    let key = match keys {
+                        Some(k) if i > 0 => Some(k[i - 1]),
+                        _ => input_key.map(|k| {
+                            let before = &entries[..i];
+                            before.iter().fold(k, |k, e| self.entry_key(k, e))
+                        }),
+                    };
+                    match self.run_mask_stack(ms, &img, key)? {
                         Flow::Done(f) => img = f,
                         stopped => return Ok(stopped),
                     }

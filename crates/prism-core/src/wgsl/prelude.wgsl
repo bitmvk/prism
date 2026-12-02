@@ -1,4 +1,5 @@
-// Prism core prelude: prepended to every shader. Tools may call any `core_*` function.
+// Prism core prelude: prepended to every shader. Tools may call any `core_*` function except
+// `core_internal_*`, which are not part of the tool API.
 // Group 0 is owned by the core. Group 1 holds tool params/blobs, group 2 pass I/O.
 
 // Images are tiles: a texture covers `region_size` px starting at `origin` (px at
@@ -303,6 +304,14 @@ fn core_dab(r: CoreDataRef, i: u32) -> CoreDab {
     let b = r.offset + i * r.stride;
     return CoreDab(vec2f(core_data[b], core_data[b + 1u]), core_data[b + 2u], core_data[b + 3u], core_data[b + 4u], core_data[b + 5u]);
 }
+
+// Internal: the mask value to start folding dabs from. A Pixel mask tool with one Strokes
+// param that reads this promises that its result is its dabs applied in order, starting from this
+// value, that a dab only changes pixels closer than its radius, and that nothing else in
+// the image affects it (`px` is 0). The core may then hand it only some of the dabs at a
+// time, with the result of the earlier ones here. 0 without earlier dabs.
+var<private> core_internal_dab_base_value: f32;
+fn core_internal_dab_base() -> f32 { return core_internal_dab_base_value; }
 
 fn core_path_point(r: CoreDataRef, i: u32) -> vec2f {
     let b = r.offset + i * r.stride;

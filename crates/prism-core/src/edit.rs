@@ -81,17 +81,28 @@ impl Instance {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Combine {
     #[default]
+    /// `max(a, b)`.
     Add,
+    /// `a * (1 - b)`.
     Subtract,
+    /// `a * b`.
     Intersect,
 }
 
+/// One layer of a mask: `b = clamp(source * density, 0, 1)`, combined with the layers before
+/// it (`a`) by `combine`. The layers start from an empty mask (`a = 0`), so a first layer
+/// that subtracts or intersects leaves the mask empty whatever its source, density or
+/// invert; only Add (or [`Mask::invert`]) puts something in it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MaskLayer {
-    /// Instance of a `ToolOutput::Mask` tool.
+    /// Instance of a `ToolOutput::Mask` tool. A disabled or untouched identity source is
+    /// skipped, as if the layer were not in the mask.
     pub source: Instance,
     pub combine: Combine,
     pub density: f32,
+    /// Uses `1 - source` in place of `source`, before `density` and `combine`.
+    #[serde(default)]
+    pub invert: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

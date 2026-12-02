@@ -116,6 +116,31 @@ pub fn pixel_unit(
     finish(src, g1, vec![Bind::StorageTex(out)], "core_main")
 }
 
+/// One chunk of dabs of a mask tool that folds them (`ToolDef::dab_param`): starts from the
+/// mask so far (`core_prior`, the whole tile) and writes the `core_out` rectangle of the
+/// tile that begins at `input_origin` (absolute px).
+pub(crate) fn dab_unit(def: &ToolDef) -> Result<Unit, ShaderError> {
+    let ToolKind::Pixel { wgsl } = &def.kind else {
+        return Err(ShaderError(format!("{} is not a Pixel tool", def.id)));
+    };
+    let (block, g1) = tool_block(def, 0, 0, wgsl)?;
+    let src = format!(
+        "{PRELUDE}\n// ── {} ──\n{block}\n\
+         @group(2) @binding(0) var core_prior: texture_2d<f32>;\n\
+         @group(2) @binding(1) var core_out: texture_storage_2d<r32float, write>;\n\
+         @compute @workgroup_size(8, 8)\nfn core_main(@builtin(global_invocation_id) id: vec3u) {{\n\
+         \x20   let dims = textureDimensions(core_out);\n\
+         \x20   if (id.x >= dims.x || id.y >= dims.y) {{ return; }}\n\
+         \x20   let px = vec2i(id.xy) + core_globals.input_origin - core_globals.origin;\n\
+         \x20   core_internal_dab_base_value = textureLoad(core_prior, px, 0).r;\n\
+         \x20   let m = t0_apply(vec4f(0.0), core_ctx(px, t0_params.core_frame), t0_params);\n\
+         \x20   textureStore(core_out, vec2i(id.xy), vec4f(m, 0.0, 0.0, 1.0));\n}}\n",
+        def.id
+    );
+    let r32 = Bind::StorageTex(wgpu::TextureFormat::R32Float);
+    finish(src, g1, vec![Bind::Texture, r32], "core_main")
+}
+
 /// Composed geometry chain: one resample for all tools. Output → input mapping runs
 /// from the last tool to the first, then the source is sampled once (Catmull-Rom).
 /// A position that leaves any tool's input frame on the way back has no source pixel and

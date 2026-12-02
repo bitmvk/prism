@@ -1,5 +1,5 @@
 fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {
-    var c = 0.0;
+    var c = core_internal_dab_base();
     for (var i = 0u; i < p.strokes.count; i++) {
         let dab = core_dab(p.strokes, i);
         let d = distance(ctx.pos, dab.pos) / max(dab.radius, 1e-6);

@@ -129,11 +129,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 
 /// acc ∘ layer → acc, Photoshop-style: 0 add = max(a, b), 1 subtract = a·(1 − b),
-/// 2 intersect = a·b.
+/// 2 intersect = a·b. The layer is inverted before density; without `has_a` a = 0.
 pub fn mask_combine() -> Unit {
     unit(
         r#"
-struct P { mode: u32, density: f32, has_a: u32 }
+struct P { mode: u32, density: f32, has_a: u32, invert: u32 }
 @group(1) @binding(0) var<uniform> p: P;
 @group(2) @binding(0) var tex_a: texture_2d<f32>;
 @group(2) @binding(1) var tex_b: texture_2d<f32>;
@@ -145,7 +145,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let px = vec2i(id.xy);
     var a = 0.0;
     if (p.has_a != 0u) { a = textureLoad(tex_a, px, 0).r; }
-    let b = clamp(textureLoad(tex_b, px, 0).r * p.density, 0.0, 1.0);
+    var b = textureLoad(tex_b, px, 0).r;
+    if (p.invert != 0u) { b = 1.0 - b; }
+    b = clamp(b * p.density, 0.0, 1.0);
     var r = max(a, b);
     if (p.mode == 1u) { r = a * (1.0 - b); }
     if (p.mode == 2u) { r = a * b; }
@@ -154,6 +156,31 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 "#,
         vec![Bind::Uniform],
         vec![Bind::Texture, Bind::Texture, R32],
+    )
+}
+
+/// A mask tile as `Engine::render_mask` returns it, cut to the requested tile. The input is
+/// the combined mask (r), possibly after a geometry resample, which fills what no input
+/// covers with opaque white: only those pixels have g, and they are not masked.
+pub fn mask_finish() -> Unit {
+    unit(
+        r#"
+struct P { invert: u32 }
+@group(1) @binding(0) var<uniform> p: P;
+@group(2) @binding(0) var core_out: texture_storage_2d<r32float, write>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    let dims = textureDimensions(core_out);
+    if (id.x >= dims.x || id.y >= dims.y) { return; }
+    let s = core_load(core_input, vec2i(id.xy) + core_globals.origin - core_globals.input_origin);
+    var m = clamp(s.r, 0.0, 1.0);
+    if (p.invert != 0u) { m = 1.0 - m; }
+    if (s.g > 0.5) { m = 0.0; }
+    textureStore(core_out, vec2i(id.xy), vec4f(m, 0.0, 0.0, 1.0));
+}
+"#,
+        vec![Bind::Uniform],
+        vec![R32],
     )
 }
 

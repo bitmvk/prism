@@ -141,6 +141,7 @@ pub fn layer(source: Instance, combine: prism_core::Combine) -> MaskLayer {
         source,
         combine,
         density: 1.0,
+        invert: false,
     }
 }
 

@@ -2,7 +2,9 @@
 //! plus optional CPU callbacks. Rust packages and (later) Luau scripts build the same struct.
 
 use crate::geom::{Pt, PxRect, Rect, Size};
-use crate::params::{ParamError, ParamPath, ParamSpec, ParamValue, Params, check_value, kind_at};
+use crate::params::{
+    ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, Params, check_value, kind_at,
+};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
@@ -400,6 +402,23 @@ impl ToolDef {
         g.pixel_when_default
             .iter()
             .all(|path| self.param_is_default(params, path))
+    }
+
+    /// Key of the Strokes param whose dabs the core may rasterize in parts: the only one of
+    /// a Pixel mask tool whose shader folds them from `core_internal_dab_base()` (see the prelude).
+    pub(crate) fn dab_param(&self) -> Option<&str> {
+        let ToolKind::Pixel { wgsl } = &self.kind else {
+            return None;
+        };
+        if self.output != ToolOutput::Mask || !wgsl.contains("core_internal_dab_base()") {
+            return None;
+        }
+        let mut strokes = self
+            .params
+            .iter()
+            .filter(|s| matches!(s.kind, ParamKind::Strokes));
+        let only = strokes.next()?;
+        strokes.next().is_none().then_some(only.key.as_str())
     }
 
     /// True if `pass` should execute for `params` (empty `when` always runs; otherwise at
