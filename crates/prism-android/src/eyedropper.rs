@@ -6,7 +6,7 @@
 use crate::masks::{Mapping, full};
 use crate::{
     Ctl, PREVIEW_LONG_EDGE, PanelView, Quality, Seg, StageLayout, State, ToastKind, current_value,
-    entry_button, guard, input_record, panel_view, set_param, set_param_value, widgets,
+    entry_button, guard, history, input_record, panel_view, set_param, set_param_value, widgets,
 };
 use prism_core::Engine;
 use prism_core::color::{
@@ -30,10 +30,12 @@ const PICK_PX: f32 = 3.0;
 const LOUPE_R: f32 = 24.0;
 const LOUPE_GAP: f32 = 64.0;
 /// What the brightest channel of a neutral sample must lie within (working-space linear) to
-/// tell its cast. The top leaves room for a channel that clipped in the photo's own, narrower
-/// space.
+/// tell its cast.
 const NEUTRAL_MIN: f32 = 0.004;
 const NEUTRAL_MAX: f32 = 0.95;
+/// The same top in linear Rec.709, where a channel of a non-raw photo clips: in the wider
+/// working space a clipped channel can read well below 1.
+const NEUTRAL_MAX_709: f32 = 0.99;
 
 /// What a pick sets.
 #[derive(Clone, Debug, PartialEq)]
@@ -325,10 +327,21 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
     let (Some(rec), Some(eng)) = (&s.rec, s.engine.clone()) else {
         return;
     };
-    if s.find_instance(id).is_none_or(|i| i.tool != *tool) {
+    let (working, is_raw) = (rec.working, rec.raw.is_some());
+    match s.find_instance(id) {
+        Some(i) if i.tool == *tool => {
+            if !i.enabled {
+                s.show_toast("This is turned off", ToastKind::Info);
+                return;
+            }
+        }
+        _ => return,
+    }
+    // A pick is its own undo step: it ends a gesture that went quiet, and yields to a live one.
+    history::gesture_settled(s);
+    if s.history.in_gesture() {
         return;
     }
-    let working = rec.working;
     match pick {
         Pick::Param(path) => {
             let value = match current_value(s, id, path) {
@@ -352,7 +365,7 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
             let max = rgb[0].max(rgb[1]).max(rgb[2]);
             let problem = if max < NEUTRAL_MIN {
                 Some("Too dark to pick")
-            } else if max > NEUTRAL_MAX {
+            } else if max > NEUTRAL_MAX || (!is_raw && max_709(&working, rgb) > NEUTRAL_MAX_709) {
                 Some("Too bright to pick")
             } else {
                 None
@@ -371,6 +384,12 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
             set_param(s, id, &key("tint"), tint, Quality::Final);
         }
     }
+}
+
+/// The brightest channel of `rgb` in linear Rec.709.
+fn max_709(working: &WorkingSpace, rgb: [f32; 3]) -> f32 {
+    let c = rgb_matrix(&working.primaries, &Primaries::REC709).apply(rgb.map(f64::from));
+    c.into_iter().fold(0.0, f64::max) as f32
 }
 
 /// The tone a luminance range compares: the sRGB-encoded luminance.

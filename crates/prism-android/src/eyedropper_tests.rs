@@ -436,3 +436,15 @@ fn answers_for_what_is_gone_are_dropped() {
     assert!(armed(&rt.state).is_none());
     assert!(rt.state.rec.as_ref().unwrap().stack.is_empty() && steps(&rt) == 0);
 }
+
+/// sRGB (255, 200, 150): red has clipped, though it reads well below 1 in the working space.
+#[test]
+fn a_clipped_channel_shows_in_rec709() {
+    let working = WorkingSpace::default();
+    let lin = |v: f32| ((v / 255.0 + 0.055) / 1.055).powf(2.4);
+    let rgb = rgb_matrix(&Primaries::REC709, &working.primaries)
+        .apply([255.0, 200.0, 150.0].map(|v| f64::from(lin(v))))
+        .map(|v| v as f32);
+    assert!(rgb[0] < NEUTRAL_MAX);
+    assert!(max_709(&working, rgb) > NEUTRAL_MAX_709);
+}

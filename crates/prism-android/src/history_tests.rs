@@ -375,3 +375,25 @@ fn the_headers_fit_a_phone() {
     adjust(&mut rt);
     fits(&rt, &["mask-back", "undo", "redo", "mask-overlay-toggle", "stack"]);
 }
+
+/// The color picker reports no end: its edits are one step until a pause, even while no frame
+/// lands to say the gesture is over.
+#[test]
+fn a_control_without_a_gesture_end_steps_after_a_pause() {
+    let mut rt = opened();
+    let id = basic(&mut rt, 1.0);
+    let before = counts(&rt).0;
+    let drag = |rt: &mut Rt, x: f32| {
+        rt.update(|s, _| set_param(s, id, &exposure(), x, Quality::Interactive));
+    };
+    drag(&mut rt, 1.1);
+    rt.frame(0.1);
+    drag(&mut rt, 1.2);
+    assert_eq!(counts(&rt).0, before + 1);
+    rt.frame(0.1);
+    rt.frame(QUIET_SECS + 0.1);
+    assert!(!rt.state.history.in_gesture());
+    drag(&mut rt, 1.3);
+    assert_eq!(counts(&rt).0, before + 2, "the next drag is its own step");
+    settled(&mut rt);
+}

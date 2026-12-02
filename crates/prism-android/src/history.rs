@@ -2,9 +2,7 @@
 //! and the mask screens. [`State::edit`] takes the steps, one per gesture; this module steps
 //! through them and puts the screen back in order around what came or went.
 
-use crate::{
-    Quality, State, eyedropper, header_button, masks, open_tool, value_entry,
-};
+use crate::{Quality, State, eyedropper, header_button, masks, open_tool, value_entry};
 use prism_core::Instance;
 use prism_core::edit::{EditRecord, RawBlock, StackEntry};
 use prism_core::params::ParamValue;
@@ -15,6 +13,9 @@ use std::time::Duration;
 const STEP_LIMIT: usize = 100;
 /// What the strokes in the undo steps may take; older steps are dropped.
 const STEP_BYTES: usize = 32 << 20;
+
+/// A gesture whose control reports no end (the color picker) ends after this pause.
+const QUIET_SECS: f64 = 0.3;
 
 /// How many polls a cancelled gesture gets to put back what it changed.
 const CANCEL_POLLS: u8 = 3;
@@ -58,6 +59,8 @@ pub(crate) struct History {
     redo: Vec<Step>,
     /// An edit gesture is running: its edits share the undo step already taken.
     in_gesture: bool,
+    /// Since when that gesture has seen no edit and no finger on a control.
+    quiet_since: Option<f64>,
     /// A step asked for while a finger was mid-gesture: taken by `poll`, once that gesture's
     /// widget has heard that it is cancelled (or after this many more polls).
     waiting: Option<(Dir, u8)>,
@@ -82,6 +85,7 @@ impl History {
 
     /// Before an edit: takes an undo step unless a gesture has already taken one.
     pub(crate) fn before_edit(&mut self, rec: &EditRecord) {
+        self.quiet_since = None;
         if !self.in_gesture {
             self.undo.push(Step::of(rec));
             self.in_gesture = true;
@@ -172,10 +176,11 @@ pub(crate) fn step(s: &mut State, dir: Dir, tx: &mut Tx) {
     take_step(s, dir);
 }
 
-/// Takes the step that waited for a cancelled gesture; true when the view must be rebuilt.
+/// Takes the step that waited for a cancelled gesture, and ends a gesture that went quiet; true
+/// when the view must be rebuilt.
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let Some((dir, polls)) = s.history.waiting.take() else {
-        return false;
+        return poll_quiet(s, tx);
     };
     if gesture_live(s) && polls > 0 {
         s.history.waiting = Some((dir, polls - 1));
@@ -190,6 +195,21 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         restore(s, step);
     }
     take_step(s, dir);
+    true
+}
+
+/// Ends a gesture whose control never says so, whatever renders are doing meanwhile.
+fn poll_quiet(s: &mut State, tx: &mut Tx) -> bool {
+    if !s.history.in_gesture || gesture_live(s) {
+        s.history.quiet_since = None;
+        return false;
+    }
+    let since = *s.history.quiet_since.get_or_insert(s.clock);
+    if s.clock - since < QUIET_SECS {
+        tx.wake_after(Duration::from_secs_f64(QUIET_SECS + 0.02));
+        return false;
+    }
+    gesture_settled(s);
     true
 }
 

@@ -2613,7 +2613,7 @@ fn render_preview_with(
 }
 
 /// Where a screen's tools live: the photo's stack, or one mask's adjustments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     Stack,
     Mask(InstanceId),
@@ -2709,18 +2709,24 @@ fn input_record(
     inst: &Instance,
     pending: Option<Place>,
 ) -> EditRecord {
-    let mut prefix = rec.clone();
-    prefix.stack = entries_before(eng, rec, inst, pending)
-        .into_iter()
-        .cloned()
-        .collect();
-    prefix.output = OutputTarget {
-        space: prefix.working.as_color_space(),
-        bit_depth: BitDepth::F16,
-        dither: false,
-        peak_nits: None,
-    };
-    prefix
+    EditRecord {
+        format_version: rec.format_version,
+        source: rec.source.clone(),
+        working: rec.working,
+        raw: rec.raw.clone(),
+        stack: entries_before(eng, rec, inst, pending)
+            .into_iter()
+            .cloned()
+            .collect(),
+        output: OutputTarget {
+            space: rec.working.as_color_space(),
+            bit_depth: BitDepth::F16,
+            dither: false,
+            peak_nits: None,
+        },
+        blobs: rec.blobs.clone(),
+        next_id: rec.next_id,
+    }
 }
 
 /// Renders the stack strictly BEFORE `inst` at low resolution (~256 px) into linear working-space
@@ -3851,9 +3857,9 @@ fn add_tool(s: &mut State, tool: &ToolId) {
 }
 
 /// Moves entry `id` of the place being edited to `target_idx` (0 = first-applied / bottom,
-/// `len - 1` = last-applied / top). Validates the proposed stack against [`Engine::validate`] and refuses
-/// invalid moves (raw block entries, input-kind violations, or any `Issue::Error`) with a
-/// transient toast. Valid moves trigger exactly one [`Quality::Final`] render.
+/// `len - 1` = last-applied / top). Validates the proposed stack against [`Engine::validate`]
+/// and refuses invalid moves (raw block entries, input-kind violations, or any
+/// `Issue::Error`) with a transient toast. Valid moves trigger exactly one [`Quality::Final`] render.
 fn reorder_entry(s: &mut State, id: InstanceId, target_idx: usize) -> bool {
     let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
         return false;
@@ -5201,8 +5207,9 @@ fn panel_content_transition(e: El) -> El {
 }
 
 /// The tools of the place being edited as a bottom-to-top stack: last-applied at the top,
-/// first-applied at the bottom (with any RAW demosaic block fixed below it). Flat, borderless rows animate smoothly into their new
-/// slots during drag, and a dropped row glides from the finger into its final slot.
+/// first-applied at the bottom (with any RAW demosaic block fixed below it). Flat, borderless
+/// rows animate smoothly into their new slots during drag, and a dropped row glides from the
+/// finger into its final slot.
 fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     let t = tok::theme(true);
     let place = place(s);
