@@ -110,6 +110,15 @@ fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<tiles::Tile
     out
 }
 
+/// The drawn box `[x, y, w, h]` of a mounted element.
+fn element_rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("no element `{key}`"))
+        .rect
+}
+
 fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.frame(0.0);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
@@ -2785,11 +2794,15 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
         "Saturation slider keeps hue intact"
     );
 
-    // Double-tap Saturation slider off-thumb resets sat to 0.0 without altering hue/lum.
+    // Double-tapping the Saturation thumb resets sat to 0.0 without altering hue/lum.
+    let track = element_rect(&rt, &param_key(id, &sat_path));
+    let thumb_x = track[0]
+        + widgets::SLIDER_KNOB_D * 0.5
+        + after_slider.sat * (track[2] - widgets::SLIDER_KNOB_D);
     rt.frame(1.0);
     for _ in 0..2 {
-        rt.pointer_down(sx + 50.0, sy);
-        rt.pointer_up(sx + 50.0, sy);
+        rt.pointer_down(thumb_x, sy);
+        rt.pointer_up(thumb_x, sy);
         rt.frame(1.0 / 60.0);
     }
     settle(&mut rt, "sat double-tap reset", idle);
@@ -8593,6 +8606,10 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     // Close and reopen the panel -> remembers Hue vs Sat selection per instance.
     tap(&mut rt, "panel-close");
     rt.frame(0.0);
+    // Its cell is past the right edge: scroll the tool row to its end first.
+    let (tx, ty) = rt.find("tools").expect("tool row");
+    rt.wheel_xy(tx, ty, -1000.0, 0.0);
+    rt.frame(1.0);
     tap(&mut rt, "tool-builtin.tone_curve");
     rt.frame(0.0);
     assert!(
@@ -9343,7 +9360,7 @@ fn photo_stage_resize_animates_smoothly_without_per_frame_renders() {
     rt.frame(0.5);
     let gen_before = rt.state.generation.load(Ordering::SeqCst);
 
-    // Open Basic (0 -> 360 pt panel): stage animates smoothly over ~220ms with zero renders.
+    // Open Basic (0 -> PANEL_H panel): stage animates smoothly over ~220ms with zero renders.
     tap(&mut rt, "tool-builtin.basic");
     assert!(
         rt.state.stage_anim.is_some(),
@@ -9673,19 +9690,18 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
     let (role, _) = states(&rt, &format!("instance-delete-{}", id1.0));
     assert_eq!(role, "button");
 
-    // 48 dp targets for the dropdown, its rows and their delete buttons.
-    for key in [
-        "instance-dropdown-builtin.basic".to_string(),
-        format!("instance-option-{}", id1.0),
-        format!("instance-delete-{}", id1.0),
+    // 48 dp targets for the dropdown's rows and their delete buttons; the dropdown itself is a
+    // panel-header control, which is 40 dp tall.
+    for (key, min_h) in [
+        (
+            "instance-dropdown-builtin.basic".to_string(),
+            PANEL_HEADER_H,
+        ),
+        (format!("instance-option-{}", id1.0), 48.0),
+        (format!("instance-delete-{}", id1.0), 48.0),
     ] {
-        let rect = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key.as_str()))
-            .unwrap()
-            .rect;
-        assert!(rect[2] >= 48.0 && rect[3] >= 48.0, "{key}: {rect:?}");
+        let rect = element_rect(&rt, &key);
+        assert!(rect[2] >= 48.0 && rect[3] >= min_h, "{key}: {rect:?}");
     }
 }
 
@@ -9862,5 +9878,282 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
             assert_eq!(m.0[0][0], 1.0, "other cells untouched");
         }
         other => panic!("expected Matrix3, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
+    let mut rt = opened();
+    let bottom_inset = 24.0;
+    rt.set_safe_area([0.0, 0.0, bottom_inset, 0.0]);
+    rt.frame(0.5);
+    let row = element_rect(&rt, "tool-row");
+    assert_eq!(row[1] + row[3], 844.0, "the row fills down to the window edge");
+    let cell = element_rect(&rt, "tool-builtin.basic");
+    assert!(
+        cell[1] + cell[3] <= 844.0 - bottom_inset,
+        "its cells stay above the safe area: {cell:?}"
+    );
+    assert!(cell[2] >= 48.0 && cell[3] >= 48.0, "{cell:?}");
+
+    let check = |rt: &mut Runtime<State>, what: &str, panel_h: f32| {
+        let mut animated = false;
+        for frame in 0..30 {
+            rt.frame(1.0 / 60.0);
+            animated |= rt.state.stage_anim.is_some();
+            assert_eq!(
+                element_rect(rt, "tool-row"),
+                row,
+                "{what}, frame {frame}: the tool row moved"
+            );
+            let shell = element_rect(rt, "panel-shell");
+            assert!(
+                (shell[1] + shell[3] - row[1]).abs() < 0.5,
+                "{what}, frame {frame}: the panel ends at the tool row: {shell:?}"
+            );
+            let stage = element_rect(rt, "preview-stage");
+            assert!(
+                (stage[1] + stage[3] - shell[1]).abs() < 0.5,
+                "{what}, frame {frame}: the photo ends at the panel: {stage:?} {shell:?}"
+            );
+        }
+        assert!(animated, "{what}: the stage resize animates");
+        assert!((element_rect(rt, "panel-shell")[3] - panel_h).abs() < 0.5, "{what}");
+    };
+    tap(&mut rt, "tool-builtin.basic");
+    check(&mut rt, "open Basic", PANEL_H);
+    tap(&mut rt, "tool-builtin.color_grading");
+    check(&mut rt, "switch to Color Grading", WHEEL_PANEL_H);
+    tap(&mut rt, "panel-close");
+    check(&mut rt, "close", 0.0);
+}
+
+#[test]
+fn tool_row_labels_fit_their_cells() {
+    let rt = opened();
+    let eng = rt.state.engine.clone().unwrap();
+    for def in tool_order(&eng) {
+        let cell = element_rect(&rt, &format!("tool-{}", def.id));
+        let label = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                e.text.as_deref() == Some(tool_label(def))
+                    && e.rect[0] >= cell[0]
+                    && e.rect[0] < cell[0] + cell[2]
+            })
+            .unwrap_or_else(|| panic!("{} has a label", def.name));
+        assert!(
+            label.rect[0] + label.rect[2] <= cell[0] + cell[2],
+            "{}: {:?} in {cell:?}",
+            def.name,
+            label.rect
+        );
+    }
+}
+
+/// Asserts that every mounted slider's value ends at its track's right edge, on its name's
+/// centre line, with the name starting at the track's left edge. Returns how many it checked.
+fn check_slider_heads(rt: &Runtime<State>) -> usize {
+    let els = rt.elements();
+    let mut checked = 0;
+    for value in els.iter().filter(|e| !e.exiting) {
+        let Some(key) = value.key.as_deref().and_then(|k| k.strip_suffix("-value")) else {
+            continue;
+        };
+        let track = element_rect(rt, key);
+        let name = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .and_then(|e| e.label.clone())
+            .unwrap();
+        let centre = |r: [f32; 4]| r[1] + r[3] * 0.5;
+        let head = value.rect;
+        let name_rect = els
+            .iter()
+            .find(|e| {
+                e.text.as_deref() == Some(name.as_str())
+                    && (centre(e.rect) - centre(head)).abs() < 12.0
+            })
+            .unwrap_or_else(|| panic!("{key}: no name next to its value"))
+            .rect;
+        let text_rect = els
+            .iter()
+            .find(|e| e.text.is_some() && e.path.starts_with(&value.path) && e.path != value.path)
+            .unwrap_or_else(|| panic!("{key}: no value text"))
+            .rect;
+        assert!(
+            (text_rect[0] + text_rect[2] - (track[0] + track[2])).abs() < 0.5,
+            "{key}: value {text_rect:?} ends at the track's right edge {track:?}"
+        );
+        assert!((name_rect[0] - track[0]).abs() < 0.5, "{key}: {name_rect:?}");
+        assert!(
+            (centre(text_rect) - centre(name_rect)).abs() < 0.5
+                && (text_rect[3] - name_rect[3]).abs() < 0.5,
+            "{key}: value {text_rect:?} shares the name's line {name_rect:?}"
+        );
+        // The thumb sits on the track's centre line, 26 dp under the name's.
+        assert!(
+            (centre(track)
+                - centre(name_rect)
+                - (widgets::CONTROL_LABEL_H + widgets::SLIDER_TRACK_H) * 0.5)
+                .abs()
+                < 0.5,
+            "{key}: track {track:?} under {name_rect:?}"
+        );
+        checked += 1;
+    }
+    checked
+}
+
+#[test]
+fn slider_values_share_the_right_edge_and_the_names_line() {
+    let mut rt = opened();
+    // Plain sliders, short ("22") and long ("+0.35 EV") values.
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    let id = rt.state.selected.unwrap();
+    let tone = |k: &str| [Seg::Key("tone".into()), Seg::Key(k.into())];
+    rt.update(|s, _| {
+        set_param(s, id, &tone("exposure"), 0.35, Quality::Final);
+        set_param(s, id, &tone("contrast"), 22.0, Quality::Final);
+    });
+    settle(&mut rt, "basic", idle);
+    rt.frame(0.5);
+    assert_eq!(check_slider_heads(&rt), 13);
+    // Percent and wheel sliders, then gradient tracks.
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
+    settle(&mut rt, "color grading", idle);
+    rt.frame(0.5);
+    assert_eq!(check_slider_heads(&rt), 3);
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.hsl")));
+    settle(&mut rt, "hsl", idle);
+    rt.frame(0.5);
+    assert_eq!(check_slider_heads(&rt), 3);
+}
+
+#[test]
+fn taps_between_adjacent_sliders_reach_the_right_control() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    let id = rt.state.selected.unwrap();
+    let exposure = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+    let contrast = [Seg::Key("tone".into()), Seg::Key("contrast".into())];
+    // Both thumbs at the right end, under the value labels.
+    rt.update(|s, _| {
+        set_param(s, id, &exposure, 5.0, Quality::Final);
+        set_param(s, id, &contrast, 100.0, Quality::Final);
+    });
+    settle(&mut rt, "basic", idle);
+    rt.frame(0.5);
+    let track = element_rect(&rt, &param_key(id, &exposure));
+    let next = element_rect(&rt, &param_key(id, &contrast));
+    let mid = track[1] + track[3] * 0.5;
+    let thumb_x = track[0] + track[2] - widgets::SLIDER_KNOB_D * 0.5;
+    assert_eq!(track[3], 48.0, "the thumb keeps a 48 dp touch area");
+    assert!((next[1] - track[1] - widgets::SLIDER_ROW_H).abs() < 0.5);
+    let values = |rt: &Runtime<State>| {
+        (
+            current_scalar(&rt.state, id, &exposure).unwrap(),
+            current_scalar(&rt.state, id, &contrast).unwrap(),
+        )
+    };
+    // One tap, far enough in time from the last that no pair makes a double-tap.
+    let tap_at = |rt: &mut Runtime<State>, x: f32, y: f32| {
+        rt.frame(1.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    };
+
+    // Value labels win over both neighbouring tracks, even under a thumb, edge to edge.
+    for (path, name) in [(&exposure, "Exposure"), (&contrast, "Contrast")] {
+        let label = element_rect(&rt, &format!("{}-value", param_key(id, path)));
+        assert!((label[3] - widgets::VALUE_HIT_H).abs() < 0.1, "{label:?}");
+        for dy in [1.0, label[3] * 0.5, label[3] - 1.0] {
+            tap_at(&mut rt, thumb_x, label[1] + dy);
+            let field = rt.state.value_entry.clone().unwrap_or_else(|| {
+                panic!("{name}: a tap {dy} into its value label opens the dialog")
+            });
+            assert_eq!(field.label, name);
+            assert_eq!(values(&rt), (5.0, 100.0));
+            rt.update(|s, _| s.value_entry = None);
+        }
+    }
+
+    // A thumb's visible part is never covered by a label: double-tapping its edges resets it.
+    for dy in [-9.0, 9.0] {
+        rt.update(|s, _| set_param(s, id, &exposure, 5.0, Quality::Final));
+        rt.frame(1.0);
+        for _ in 0..2 {
+            rt.pointer_down(thumb_x, mid + dy);
+            rt.pointer_up(thumb_x, mid + dy);
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.value_entry.is_none());
+        assert_eq!(values(&rt), (0.0, 100.0), "double-tap {dy} off the thumb's centre");
+    }
+
+    // Off the thumb, the track zone steps its own slider...
+    let left_x = track[0] + 30.0;
+    for (n, dy) in [-15.0, 15.0].into_iter().enumerate() {
+        tap_at(&mut rt, left_x, mid + dy);
+        let (e, c) = values(&rt);
+        assert!((e + 0.1 * (n + 1) as f32).abs() < 1e-4 && c == 100.0, "{dy}: {e} {c}");
+    }
+    // ...but the overhang over either name line does nothing, for taps and drags.
+    let before = values(&rt);
+    for dy in [-20.0, 20.0] {
+        tap_at(&mut rt, left_x, mid + dy);
+        rt.frame(1.0);
+        rt.pointer_down(left_x, mid + dy);
+        rt.pointer_move(left_x + 60.0, mid + dy);
+        rt.pointer_up(left_x + 60.0, mid + dy);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(values(&rt), before);
+    assert!(rt.state.value_entry.is_none());
+
+    // The thumb itself drags from its whole 48 dp, over the name lines too.
+    for dy in [-22.0, 22.0] {
+        rt.update(|s, _| set_param(s, id, &exposure, 0.0, Quality::Final));
+        rt.frame(1.0);
+        let x = track[0] + track[2] * 0.5;
+        rt.pointer_down(x, mid + dy);
+        rt.pointer_move(x + 60.0, mid + dy);
+        rt.pointer_up(x + 60.0, mid + dy);
+        rt.frame(1.0 / 60.0);
+        let (e, c) = values(&rt);
+        assert!(e > 1.0 && c == 100.0, "{dy}: {e} {c}");
+    }
+}
+
+#[test]
+fn a_touch_pan_over_the_sliders_scrolls_the_panel() {
+    use rune::TouchPhase;
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    let id = rt.state.selected.unwrap();
+    let exposure = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+    settle(&mut rt, "basic", idle);
+    rt.frame(0.5);
+    let key = param_key(id, &exposure);
+    let track = element_rect(&rt, &key);
+    // From the overhang over the next name line and from the track zone.
+    for (n, dy) in [20.0, 0.0].into_iter().enumerate() {
+        let start = element_rect(&rt, &key)[1];
+        let (x, y) = (track[0] + 30.0, start + 24.0 + dy);
+        let t = n as f64 * 5.0;
+        rt.touch(1, TouchPhase::Started, x, y, t);
+        for step in 1..=6 {
+            rt.touch(1, TouchPhase::Moved, x, y - 8.0 * step as f32, t + 0.02 * step as f64);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.touch(1, TouchPhase::Ended, x, y - 48.0, t + 0.5);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            element_rect(&rt, &key)[1] < start - 20.0,
+            "pan from {dy} off the track's centre scrolls the panel"
+        );
+        assert_eq!(current_scalar(&rt.state, id, &exposure), Some(0.0));
     }
 }

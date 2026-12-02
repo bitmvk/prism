@@ -21,7 +21,7 @@ use prism_core::tool::{Ctx, DragFn, HandleShape, ToolDef};
 use prism_core::{Params, WorkingSpace};
 use rune::{
     Color, Curve as MotionCurve, Direction, Drag, Easing, El, LineCap, Phase, Pixels, Shadow,
-    Shape, Spring, canvas_with, col, el, row, text, tok, tok::type_,
+    Shape, Spring, TextStyle, canvas_with, col, el, row, text, tok, tok::type_,
 };
 use rune_kit::{ColorPicker, Hsv, Kit};
 use std::collections::HashMap;
@@ -30,24 +30,37 @@ use std::sync::{Mutex, OnceLock};
 
 const HANDLE_R: f32 = 9.0;
 const HIT_R: f32 = 24.0;
-const TRACK_PAD: f32 = 16.0;
 /// Room between the disc rim and the puck's outer edge at full saturation.
 const WHEEL_RING: f32 = 13.0;
 /// Minimum pointer travel (points) before a drag starts changing a value, so a slightly
 /// wobbly tap or the first tap of a double-tap never writes an intermediate value.
 const DRAG_SLOP: f32 = 2.0;
 
-/// Phone-friendly slider track geometry in points (48 dp hit row, 26 dp visual thumb with
-/// 48 dp invisible hit diameter, ~4.5 dp track).
+/// A compact slider row in points: the name and value on a [`CONTROL_LABEL_H`] line, then a
+/// [`SLIDER_TRACK_H`] track zone with a [`SLIDER_KNOB_D`] thumb. The control itself is
+/// [`SLIDER_HIT_H`] tall and reaches [`SLIDER_HIT_OVERHANG`] past the track zone on both sides
+/// (through negative margins), so the thumb keeps a 48 dp touch area.
+///
+/// The overhang lies over this row's label line and the next row's. Who gets a touch there:
+/// 1. a value label ([`VALUE_HIT_H`] tall) always wins: its line paints above its own slider,
+///    and the next row paints above this one;
+/// 2. otherwise the slider gets it, but acts only when it lands on the thumb. Off the thumb,
+///    only the track zone steps or drags ([`in_track_zone`]).
+pub(crate) const CONTROL_LABEL_H: f32 = 20.0;
+pub(crate) const SLIDER_TRACK_H: f32 = 32.0;
+pub(crate) const SLIDER_ROW_H: f32 = CONTROL_LABEL_H + SLIDER_TRACK_H;
 pub(crate) const SLIDER_HIT_H: f32 = 48.0;
-pub(crate) const SLIDER_KNOB_D: f32 = 26.0;
+const SLIDER_HIT_OVERHANG: f32 = (SLIDER_HIT_H - SLIDER_TRACK_H) * 0.5;
+pub(crate) const SLIDER_KNOB_D: f32 = 20.0;
 pub(crate) const SLIDER_THUMB_HIT_R: f32 = 24.0;
 const SLIDER_BAR_H: f32 = 4.5;
 const GRADIENT_BAR_H: f32 = 6.0;
+/// A value label's tap height: its line plus 2 dp on each side, half of the empty space
+/// between the text and the nearest thumbs, so neither covers the other's visible part.
+pub(crate) const VALUE_HIT_H: f32 = 24.0;
 
-/// Range bar geometry (48 dp hit height, 24 dp handles with 48 dp hit diameter).
-pub(crate) const RANGE_HIT_H: f32 = 48.0;
-const RANGE_HANDLE_R: f32 = 12.0;
+/// Range bar geometry: the slider's zones, handles and thickness.
+const RANGE_HANDLE_R: f32 = SLIDER_KNOB_D * 0.5;
 pub(crate) const RANGE_HANDLE_HIT_R: f32 = 24.0;
 
 /// Wheel puck hit radius (48 dp hit circle around the ~24 dp visual puck).
@@ -80,6 +93,12 @@ fn snap_slider(target: f32, lo: f32, hi: f32, step: f32) -> f32 {
 /// True when a pointer X position (local points) lands inside the slider thumb's hit radius.
 pub(crate) fn is_on_slider_thumb(x: f32, thumb_x: f32) -> bool {
     (x - thumb_x).abs() <= SLIDER_THUMB_HIT_R
+}
+
+/// True when a touch at `y` in a [`SLIDER_HIT_H`] control is in its track zone rather than in
+/// the overhang over a neighbouring label line.
+pub(crate) fn in_track_zone(y: f32) -> bool {
+    (y - SLIDER_HIT_H * 0.5).abs() <= SLIDER_TRACK_H * 0.5
 }
 
 /// The value a single tap on a slider produces: one step up when the tap is right of the
@@ -117,8 +136,8 @@ pub(crate) enum SliderTrack {
 }
 
 /// A labelled phone-friendly Lightroom-style relative scalar slider:
-/// - 48 dp touch-target row height, 26 dp visual thumb with 48 dp invisible hit diameter,
-///   4.5 dp track.
+/// - A [`SLIDER_ROW_H`] row whose 20 dp thumb has a 48 dp invisible hit area (the sizes and
+///   the overlap rule are at [`CONTROL_LABEL_H`]), 4.5 dp track.
 /// - A single tap left of the thumb steps the value down, right of it steps it up; a tap
 ///   inside the thumb hit area does nothing. The step is `step` when the schema declares one,
 ///   else 1 % of the range (Int sliders pass step 1).
@@ -262,6 +281,8 @@ pub(crate) fn slider_with_track(
         .a11y_value(value_text.clone())
         .focusable(true)
         .size(w, SLIDER_HIT_H)
+        .mt(-SLIDER_HIT_OVERHANG)
+        .mb(-SLIDER_HIT_OVERHANG)
         .touch_drag_axis(true);
 
     match track_style {
@@ -330,6 +351,12 @@ pub(crate) fn slider_with_track(
                         // first tap just off it may step and move the thumb under the
                         // pointer; that second tap must step again, not reset.
                         set_param(s, id, &drag_path, default, Quality::Final);
+                        s.slider_thumb_tap.remove(&key);
+                        d.data = f32::NAN;
+                        return;
+                    }
+                    if !on_thumb && !in_track_zone(d.y) {
+                        // Over a neighbouring label line: not this track's touch.
                         s.slider_thumb_tap.remove(&key);
                         d.data = f32::NAN;
                         return;
@@ -417,15 +444,10 @@ pub(crate) fn slider_with_track(
 
     col()
         .w_full()
-        .gap(0.0)
         .child(
-            row()
-                .w_full()
-                .px(2.0)
-                .justify_between()
-                .center_y()
-                .child(text(label.to_string()).font(type_::BODY).color(t.text))
-                .child(value_label(
+            control_head(
+                text(label.to_string()).font(type_::BODY).color(t.text),
+                value_label(
                     ValueField {
                         id,
                         path: path.to_vec(),
@@ -436,33 +458,49 @@ pub(crate) fn slider_with_track(
                     },
                     &value_text,
                     if modified { accent } else { t.text_secondary },
-                )),
+                ),
+            )
+            .paint_order(1),
         )
         .child(control)
 }
 
-/// A slider's value label, which opens the value dialog on tap. Its 48 dp hit area reaches
-/// past the 20 dp label row through negative margins (over the gap above and the slider's
-/// empty top edge below) so the row keeps its height, and paints above the slider there.
+/// The line above a control: its name flush with the track's left end and its value flush with
+/// the right end, on one centre line.
+fn control_head(name: El, value: El) -> El {
+    row()
+        .w_full()
+        .h(CONTROL_LABEL_H)
+        .gap(8.0)
+        .justify_between()
+        .center_y()
+        .child(name.nowrap())
+        .child(value.nowrap())
+}
+
+/// A slider's value label, which opens the value dialog on tap. Its text ends at the track's
+/// right end and shares the name's font size, so both sit on one baseline; its tap area
+/// ([`VALUE_HIT_H`]) reaches past the label line through negative margins.
 fn value_label(field: ValueField, value_text: &str, color: Color) -> El {
     let t = tok::theme(true);
-    el().key(format!("{}-value", param_key(field.id, &field.path)))
+    row()
+        .key(format!("{}-value", param_key(field.id, &field.path)))
         .min_w(48.0)
-        .h(48.0)
-        .mt(-16.0)
-        .mb(-12.0)
+        .h(VALUE_HIT_H)
+        .mt((CONTROL_LABEL_H - VALUE_HIT_H) * 0.5)
+        .mb((CONTROL_LABEL_H - VALUE_HIT_H) * 0.5)
         .mr(-6.0)
         .px(6.0)
-        .center()
-        .radius(10.0)
+        .justify_end()
+        .center_y()
+        .radius(8.0)
         .hover(t.hover)
         .press(t.press)
-        .paint_order(1)
         .role("button")
         .label(format!("{} {value_text}, enter a value", field.label))
         .child(
             text(value_text.to_string())
-                .font(type_::LABEL)
+                .font(TextStyle::new(type_::BODY.size, type_::LABEL.weight))
                 .color(color)
                 .nowrap()
                 .a11y_hidden(),
@@ -550,7 +588,6 @@ pub(crate) fn toggle(
         .key(key)
         .w_full()
         .min_h(48.0)
-        .px(2.0)
         .py(6.0)
         .gap(12.0)
         .radius(10.0)
@@ -587,8 +624,8 @@ pub(crate) fn toggle(
 // ── colour wheel ────────────────────────────────────────────────────
 
 /// Largest wheel disc in points. Sized so a 4-swatch selector, the disc, the readout,
-/// Saturation slider and Luminance slider all fit cleanly in the colour-grading panel.
-const WHEEL_MAX: f32 = 184.0;
+/// Saturation slider and Luminance slider all fit in [`crate::WHEEL_PANEL_H`].
+const WHEEL_MAX: f32 = 156.0;
 
 // The reference wheel is HSV-like: the hue is the angle, the value is near 1 at the primaries
 // and dips at the secondaries, and the saturation rises with radius. A 6-harmonic Fourier
@@ -664,25 +701,18 @@ pub(crate) fn wheel(
     lum_path.push(Seg::Comp(2));
     col()
         .w_full()
-        .gap(6.0)
+        .child(control_head(
+            text(label.to_string())
+                .font(type_::SECTION)
+                .color(t.text_secondary),
+            text(format!("{:.0}° · {:.0}%", value.hue, value.sat * 100.0))
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        ))
         .child(
             row()
                 .w_full()
-                .justify_between()
-                .child(
-                    text(label.to_string())
-                        .font(type_::SECTION)
-                        .color(t.text_secondary),
-                )
-                .child(
-                    text(format!("{:.0}° · {:.0}%", value.hue, value.sat * 100.0))
-                        .font(type_::LABEL)
-                        .color(t.text_secondary),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
+                .py(4.0)
                 .justify_center()
                 .child(wheel_disc(id, path, label, value, default, size, scale)),
         )
@@ -756,7 +786,7 @@ pub(crate) fn wheel_group(
             .key(el_key)
             .grow(1.0)
             .min_w(0.0)
-            .min_h(46.0)
+            .min_h(48.0)
             .py(3.0)
             .gap(3.0)
             .radius(10.0)
@@ -785,9 +815,8 @@ pub(crate) fn wheel_group(
     lum_path.push(Seg::Comp(2));
     col()
         .w_full()
-        .gap(6.0)
         .child(selector)
-        .child(row().w_full().justify_center().child(wheel_disc(
+        .child(row().w_full().py(4.0).justify_center().child(wheel_disc(
             id,
             &entry.path,
             &entry.label,
@@ -796,25 +825,18 @@ pub(crate) fn wheel_group(
             wheel_size(width),
             scale,
         )))
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .child(
-                    text(entry.label.clone())
-                        .font(type_::SECTION)
-                        .color(t.text_secondary),
-                )
-                .child(
-                    text(format!(
-                        "Hue {:.0}° · Sat {:.0}%",
-                        entry.value.hue,
-                        entry.value.sat * 100.0
-                    ))
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
-                ),
-        )
+        .child(control_head(
+            text(entry.label.clone())
+                .font(type_::SECTION)
+                .color(t.text_secondary),
+            text(format!(
+                "Hue {:.0}° · Sat {:.0}%",
+                entry.value.hue,
+                entry.value.sat * 100.0
+            ))
+            .font(type_::LABEL)
+            .color(t.text_secondary),
+        ))
         .child(percent_slider(
             id,
             &sat_path,
@@ -1485,12 +1507,11 @@ pub(crate) fn band_group(
 
     let mut body = col()
         .w_full()
-        .gap(8.0)
         .child(selector)
         .child(
             row()
                 .w_full()
-                .px(2.0)
+                .h(CONTROL_LABEL_H)
                 .gap(8.0)
                 .center_y()
                 .child(
@@ -1555,6 +1576,10 @@ pub(crate) fn band_group(
 }
 
 // ── curve editor ────────────────────────────────────────────────────
+
+/// Tallest curve graph in points. Sized so the tab strip, graph and hue strip all fit in
+/// [`crate::CURVE_PANEL_H`].
+const CURVE_GRAPH_MAX_H: f32 = 180.0;
 
 /// Number of horizontal bins in a curve background histogram.
 pub(crate) const CURVE_HIST_BINS: usize = 128;
@@ -1791,7 +1816,7 @@ pub(crate) fn curve_group(
     let group = crate::seg_path(parent);
     let pick = state.curve_pick(id, &group, curves.len());
 
-    let mut selector = row().w_full().gap(6.0).py(2.0).center_y();
+    let mut selector = row().w_full().gap(6.0).center_y();
     for (i, entry) in curves.iter().enumerate() {
         let selected = i == pick;
         let short = curve_short_label(&entry.key, &entry.label);
@@ -1841,8 +1866,8 @@ pub(crate) fn curve_group(
         let mut tab = el()
             .key(curve_tab_key(id, parent, i))
             .min_w(44.0)
-            .h(46.0)
-            .py(6.0)
+            .h(48.0)
+            .py(7.0)
             .center()
             .hover(t.hover)
             .press(t.press)
@@ -1873,7 +1898,7 @@ pub(crate) fn curve_group(
     let hist = state.curve_histogram_for(id);
     col()
         .w_full()
-        .gap(6.0)
+        .gap(4.0)
         .child(selector.scroll_x())
         .child(curve_with_style(
             id,
@@ -1976,7 +2001,7 @@ fn curve_with_style(
     hist_kind: CurveHistKind,
 ) -> El {
     let t = tok::theme(true);
-    let height = (width * 0.62).clamp(165.0, 225.0);
+    let height = (width * 0.5).clamp(150.0, CURVE_GRAPH_MAX_H);
     let path = path.to_vec();
     let default = default.clone();
     let neutral_y = flat_neutral_y(&default);
@@ -2098,23 +2123,14 @@ fn curve_with_style(
     let mut out = col()
         .w_full()
         .gap(4.0)
-        .child(
-            row()
-                .w_full()
-                .px(2.0)
-                .justify_between()
-                .center_y()
-                .child(
-                    text(label.to_string())
-                        .font(type_::SECTION)
-                        .color(t.text_secondary),
-                )
-                .child(
-                    text(format!("{} points", value.points.len()))
-                        .font(type_::LABEL)
-                        .color(t.text_secondary),
-                ),
-        )
+        .child(control_head(
+            text(label.to_string())
+                .font(type_::SECTION)
+                .color(t.text_secondary),
+            text(format!("{} points", value.points.len()))
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        ))
         .child(canvas);
 
     if periodic {
@@ -2441,11 +2457,13 @@ pub(crate) fn range(
     let bar_path = path.to_vec();
     let bar = el()
         .key(format!("{key}-bar"))
-        .size(width, RANGE_HIT_H)
+        .size(width, SLIDER_HIT_H)
+        .mt(-SLIDER_HIT_OVERHANG)
+        .mb(-SLIDER_HIT_OVERHANG)
         .role("slider")
         .label(format!("{label} range"))
         .touch_drag_axis(true)
-        .shape_with(move |[w, _], _| range_shape(value, [w, RANGE_HIT_H]))
+        .shape_with(move |[w, _], _| range_shape(value, [w, SLIDER_HIT_H]))
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
             let Some(ParamValue::Range(mut r)) = current_value(s, id, &bar_path).cloned() else {
                 return;
@@ -2467,6 +2485,11 @@ pub(crate) fn range(
                             ParamValue::Range(default),
                             Quality::Final,
                         );
+                        d.data = f32::NAN;
+                        return;
+                    }
+                    if !on_handle && !in_track_zone(d.y) {
+                        // Over a neighbouring label line: not this track's touch.
                         d.data = f32::NAN;
                         return;
                     }
@@ -2548,22 +2571,14 @@ pub(crate) fn range(
     feather_path.push(Seg::Comp(2));
     col()
         .w_full()
-        .gap(6.0)
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .child(
-                    text(label.to_string())
-                        .font(type_::SECTION)
-                        .color(t.text_secondary),
-                )
-                .child(
-                    text(format!("{:.2} – {:.2}", value.lo, value.hi))
-                        .font(type_::LABEL)
-                        .color(t.text_secondary),
-                ),
-        )
+        .child(control_head(
+            text(label.to_string())
+                .font(type_::SECTION)
+                .color(t.text_secondary),
+            text(format!("{:.2} – {:.2}", value.lo, value.hi))
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        ))
         .child(bar)
         .child(slider(
             id,
@@ -2578,9 +2593,9 @@ pub(crate) fn range(
         ))
 }
 
-/// The usable track inside a range bar of width `w`.
+/// The handles' travel inside a range bar of width `w`, inset like a slider's thumb.
 pub(crate) fn range_track(w: f32) -> (f32, f32) {
-    (TRACK_PAD, (w - TRACK_PAD).max(TRACK_PAD + 1.0))
+    (RANGE_HANDLE_R, (w - RANGE_HANDLE_R).max(RANGE_HANDLE_R + 1.0))
 }
 
 #[cfg(test)]
@@ -2603,12 +2618,12 @@ fn range_shape(v: RangeVal, [w, h]: [f32; 2]) -> Shape {
     let (x0, x1) = range_track(w);
     let span = (x1 - x0).max(1.0);
     let mid = h * 0.5;
-    let bar = 8.0;
+    let bar = SLIDER_BAR_H;
     let lo = x0 + v.lo * span;
     let hi = x0 + v.hi * span;
     let feather = (v.feather.clamp(0.0, 0.5) * span).min((hi - lo) * 0.5);
     let mut s = Shape::new()
-        .rounded_rect([x0, mid - bar * 0.5, span, bar], bar * 0.5, t.control_track)
+        .rounded_rect([0.0, mid - bar * 0.5, w, bar], bar * 0.5, t.control_track)
         .rounded_rect(
             [lo, mid - bar * 0.5, (hi - lo).max(0.0), bar],
             bar * 0.5,
@@ -2732,6 +2747,12 @@ pub(crate) fn color(
 /// The coefficient range matrix cells drag (and type) within.
 const MATRIX_RANGE: (f32, f32) = (-2.0, 2.0);
 
+const MATRIX_CELL_H: f32 = 48.0;
+const MATRIX_GAP: f32 = 6.0;
+const MATRIX_ROW_LABEL_W: f32 = 14.0;
+/// Height of the whole matrix control: its head line and three rows of cells.
+pub(crate) const MATRIX_H: f32 = CONTROL_LABEL_H + (MATRIX_GAP + MATRIX_CELL_H) * 3.0;
+
 /// A 3×3 matrix of drag cells: drag horizontally to change a coefficient, double-tap a cell to
 /// reset that cell to its schema default. Each cell is labelled by its output and input channel.
 pub(crate) fn matrix3(
@@ -2744,15 +2765,15 @@ pub(crate) fn matrix3(
 ) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
-    let gap = 6.0;
-    let cell_w = ((width - gap * 3.0) / 3.0).max(40.0);
+    let gap = MATRIX_GAP;
+    let cell_w = ((width - MATRIX_ROW_LABEL_W - gap * 3.0) / 3.0).max(40.0);
     let mut grid = col().gap(gap);
     for row_i in 0..3 {
         let mut r = row().gap(gap).center_y().child(
             text(["R", "G", "B"][row_i])
                 .font(type_::LABEL)
                 .color(t.text_secondary)
-                .w(14.0),
+                .w(MATRIX_ROW_LABEL_W),
         );
         for col_i in 0..3 {
             let v = value.0[row_i][col_i] as f32;
@@ -2768,7 +2789,7 @@ pub(crate) fn matrix3(
             );
             let cell = el()
                 .key(cell_key.clone())
-                .size(cell_w, 48.0)
+                .size(cell_w, MATRIX_CELL_H)
                 .radius(10.0)
                 .center()
                 .fill(t.bg)
@@ -2900,23 +2921,18 @@ pub(crate) fn matrix3(
         }
         grid = grid.child(r);
     }
-    let mut c = col().w_full().gap(8.0);
-    c = c.child(
-        row()
-            .w_full()
-            .justify_between()
-            .child(
-                text(label.to_string())
-                    .font(type_::SECTION)
-                    .color(t.text_secondary),
-            )
-            .child(
-                text("drag · tap to type · double-tap resets")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
-            ),
-    );
-    c.child(grid)
+    col()
+        .w_full()
+        .gap(gap)
+        .child(control_head(
+            text(label.to_string())
+                .font(type_::SECTION)
+                .color(t.text_secondary),
+            text("drag · tap to type · double-tap resets")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        ))
+        .child(grid)
 }
 
 // ── on-canvas handles ───────────────────────────────────────────────

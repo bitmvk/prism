@@ -96,11 +96,36 @@ const MAX_TILE: u32 = 2048;
 const ICON_PX: u32 = 96;
 const ICON_COLOR: &str = "#E6E7EB";
 /// Stack row layout dimensions (points), shared between layout and drag-and-drop hit math.
-const STACK_ROW_H: f32 = 56.0;
-const STACK_ROW_GAP: f32 = 8.0;
+const STACK_ROW_H: f32 = 48.0;
+const STACK_ROW_GAP: f32 = 4.0;
 const STACK_ROW_PITCH: f32 = STACK_ROW_H + STACK_ROW_GAP;
-/// Height of the stack panel's header row (its tallest child is a 48 pt icon button).
-const STACK_HEADER_H: f32 = 48.0;
+
+// Editor layout sizes in points, shared by every editing view. Slider rows have theirs in
+// `widgets` ([`widgets::SLIDER_ROW_H`]).
+/// The top bar, and its plain icon buttons.
+const HEADER_H: f32 = 48.0;
+/// The tool row at the bottom, its cells, and what they hold.
+const TOOL_ROW_H: f32 = 60.0;
+const TOOL_CELL_W: f32 = 60.0;
+const TOOL_CELL_H: f32 = 52.0;
+const TOOL_ICON: f32 = 22.0;
+const TOOL_LABEL: f32 = 11.0;
+/// A panel's header row and its square icon buttons.
+const PANEL_HEADER_H: f32 = 40.0;
+const PANEL_ICON: f32 = 20.0;
+/// A panel's side and bottom padding.
+const PANEL_PAD_X: f32 = 16.0;
+const PANEL_PAD_B: f32 = 8.0;
+/// A section heading line inside a panel.
+const SECTION_H: f32 = 16.0;
+/// Panel heights. Content without its own height scrolls inside [`PANEL_H`] (Basic shows four
+/// sliders); panels whose content is shorter shrink to it ([`panel_height`]).
+const PANEL_H: f32 = 260.0;
+const RAW_PANEL_H: f32 = 180.0;
+const WHEEL_PANEL_H: f32 = 380.0;
+const CURVE_PANEL_H: f32 = 320.0;
+const BAND_PANEL_H: f32 = 272.0;
+const TABBED_PANEL_H: f32 = 300.0;
 
 /// UI icons (Lucide, ISC license; see assets/ui/LICENSE.md).
 const UI_ICONS: &[(&str, &str)] = &[
@@ -4149,10 +4174,11 @@ struct Ctl<'a> {
 impl Ctl<'_> {
     fn group(&self, label: &str, items: Vec<El>) -> El {
         let t = tok::theme(true);
-        let mut c = col().w_full().gap(8.0).child(
+        let mut c = col().w_full().child(
             text(label.to_string())
                 .font(type_::SECTION)
-                .color(t.text_secondary),
+                .color(t.text_secondary)
+                .h(SECTION_H),
         );
         for i in items {
             c = c.child(i);
@@ -4423,6 +4449,7 @@ impl Ctl<'_> {
                     text("Drag the handles on the photo.")
                         .font(type_::LABEL)
                         .color(t.text_secondary)
+                        .pb(6.0)
                         .wrap(),
                 ],
             ),
@@ -4598,6 +4625,19 @@ fn tool_order(eng: &Engine) -> Vec<&ToolDef> {
     defs
 }
 
+/// The tool row's label: the tool's name, or a shorter one where the name is wider than a cell
+/// (longer names without one are cut with "…").
+fn tool_label(def: &ToolDef) -> &str {
+    match def.id.0.as_str() {
+        "builtin.white_balance" => "Balance",
+        "builtin.tone_curve" => "Curves",
+        "builtin.color_grading" => "Grading",
+        "builtin.channel_mixer" => "Mixer",
+        "builtin.gradient_map" => "Gradient",
+        _ => &def.name,
+    }
+}
+
 // ── view ────────────────────────────────────────────────────────────
 
 fn icon(s: &State, id: &str, size: f32) -> El {
@@ -4608,22 +4648,84 @@ fn icon(s: &State, id: &str, size: f32) -> El {
     }
 }
 
-/// Round 48 dp icon button on the main `t.bg` canvas (top header and bottom tool bar).
-fn icon_button(s: &State, key: String, icon_id: &str, label: &str, active: bool) -> El {
+/// Plain 48 dp icon button of the top header; `active` gets a quiet rounded highlight.
+fn header_button(s: &State, key: &str, icon_id: &str, label: &str, active: bool) -> El {
     let t = tok::theme(true);
-    let accent = tok::accent(0, true);
-    el().key(key)
-        .size(48.0, 48.0)
-        .radius(24.0)
+    el().key(key.to_string())
+        .size(HEADER_H, HEADER_H)
+        .radius(12.0)
         .center()
-        .fill(if active { accent } else { t.card })
-        .border(1.0, if active { accent } else { t.card_border })
+        .fill(if active {
+            t.control_off
+        } else {
+            Color::TRANSPARENT
+        })
         .hover(t.hover)
         .press(t.press)
         .press_scale(0.94)
         .role("button")
         .label(label.to_string())
         .child(icon(s, icon_id, 22.0))
+}
+
+/// One tool-row cell: an icon over a short label; the open tool has a quiet rounded highlight.
+/// `name` is the accessibility label.
+fn tool_cell(
+    s: &State,
+    key: String,
+    icon_id: &str,
+    label: &str,
+    name: &str,
+    active: bool,
+) -> El {
+    let t = tok::theme(true);
+    col()
+        .key(key)
+        .size(TOOL_CELL_W, TOOL_CELL_H)
+        .px(2.0)
+        .gap(3.0)
+        .radius(10.0)
+        .items_center()
+        .justify_center()
+        .fill(if active {
+            t.control_off
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(t.hover)
+        .press(t.press)
+        .press_scale(0.96)
+        .role("button")
+        .label(name.to_string())
+        .child(icon(s, icon_id, TOOL_ICON))
+        .child(
+            text(label.to_string())
+                .font(TextStyle::new(TOOL_LABEL, 500.0))
+                .color(if active { t.text } else { t.text_secondary })
+                .truncate()
+                .max_w(TOOL_CELL_W - 4.0)
+                .a11y_hidden(),
+        )
+}
+
+/// A square icon button in a panel's header row.
+fn panel_button(s: &State, key: String, icon_id: &str, label: &str) -> El {
+    let t = tok::theme(true);
+    el().key(key)
+        .size(PANEL_HEADER_H, PANEL_HEADER_H)
+        .radius(12.0)
+        .center()
+        .hover(t.hover)
+        .press(t.press)
+        .press_scale(0.94)
+        .role("button")
+        .label(label.to_string())
+        .child(icon(s, icon_id, PANEL_ICON))
+}
+
+/// The close button ending a panel's header row, its icon flush with the panel's content.
+fn panel_close(s: &State, key: &str, label: &str) -> El {
+    panel_button(s, key.to_string(), "ui:close", label).mr((PANEL_ICON - PANEL_HEADER_H) * 0.5)
 }
 
 /// Compact 2–4 option segmented control: ~36 dp visual dark trough with ≥ 48 dp touch targets
@@ -4730,9 +4832,8 @@ fn pill_button(key: String, label: &str, selected: bool) -> El {
 }
 
 fn header(s: &State) -> El {
-    let t = tok::theme(true);
     let has_photo = s.rec.is_some();
-    let open = icon_button(s, "open".into(), "ui:open", "Open photo", false).on_press_tx(
+    let open = header_button(s, "open", "ui:open", "Open photo", false).on_press_tx(
         |s: &mut State, tx: &mut Tx| {
             if s.engine.is_none() {
                 return;
@@ -4748,10 +4849,10 @@ fn header(s: &State) -> El {
             });
         },
     );
-    let export = icon_button(s, "export".into(), "ui:export", "Export JPEG", false)
+    let export = header_button(s, "export", "ui:export", "Export JPEG", false)
         .opacity(if has_photo { 1.0 } else { 0.4 })
         .on_press(|s: &mut State| s.export());
-    let stack = icon_button(s, "stack".into(), "ui:stack", "Edit stack", s.show_stack)
+    let stack = header_button(s, "stack", "ui:stack", "Edit stack", s.show_stack)
         .opacity(if has_photo { 1.0 } else { 0.4 })
         .on_press(|s: &mut State| {
             if s.rec.is_some() {
@@ -4764,20 +4865,21 @@ fn header(s: &State) -> El {
         });
     row()
         .w_full()
-        .px(12.0)
-        .h(60.0)
-        .gap(10.0)
+        .px(4.0)
+        .h(HEADER_H)
         .center_y()
         .child(open)
-        .child(text("Prism").font(type_::TITLE).color(t.text).grow(1.0))
+        .child(el().grow(1.0))
         .child(export)
         .child(stack)
 }
 
-/// Every offered tool as an icon; the open tool (committed or pending) is filled, and tools
+/// The bottom row: every offered tool as an icon and label, scrolling sideways, above the
+/// `bottom` safe-area inset. The open tool (committed or pending) is highlighted, and tools
 /// already in `rec.stack` carry a small accent dot when not active. A pending tool that has
 /// not been edited yet does NOT get the in-stack dot.
-fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord) -> El {
+fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -> El {
+    let t = tok::theme(true);
     let selected_tool = if !s.show_stack && !s.raw_open {
         s.pending.as_ref().map(|p| p.tool.clone()).or_else(|| {
             s.selected
@@ -4787,14 +4889,27 @@ fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     } else {
         None
     };
-    let mut bar = row().key("tools").gap(10.0).px(12.0).py(8.0);
+    let mut bar = row()
+        .key("tools")
+        .w_full()
+        .h(TOOL_ROW_H)
+        .gap(2.0)
+        .px(4.0)
+        .center_y();
     // RAW settings sit first: they belong to the photo, not to a stack position, and the
     // bar scrolls many tools past the first screen.
     if rec.raw.is_some() {
         let active = s.raw_open && !s.show_stack && s.selected.is_none() && s.pending.is_none();
         bar = bar.child(
-            icon_button(s, "tool-raw".into(), "ui:raw", "RAW settings", active)
-                .on_press(|s: &mut State| tap_raw(s)),
+            tool_cell(
+                s,
+                "tool-raw".into(),
+                "ui:raw",
+                "RAW",
+                "RAW settings",
+                active,
+            )
+            .on_press(|s: &mut State| tap_raw(s)),
         );
     }
     for def in tool_order(eng) {
@@ -4804,21 +4919,41 @@ fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord) -> El {
             .any(|e| matches!(e, StackEntry::Tool(i) if i.tool == def.id));
         let active = selected_tool.as_ref() == Some(&def.id);
         let id = def.id.clone();
-        let mut b = icon_button(s, format!("tool-{}", def.id), &def.id.0, &def.name, active)
-            .on_press(move |s: &mut State| tap_tool(s, &id));
+        let mut b = tool_cell(
+            s,
+            format!("tool-{}", def.id),
+            &def.id.0,
+            tool_label(def),
+            &def.name,
+            active,
+        )
+        .on_press(move |s: &mut State| tap_tool(s, &id));
         if in_stack && !active {
             b = b.child(
                 el().key(format!("in-stack-{}", def.id))
                     .size(8.0, 8.0)
                     .radius(4.0)
-                    .absolute(35.0, 5.0)
+                    .absolute((TOOL_CELL_W + TOOL_ICON) * 0.5, 4.0)
                     .fill(tok::accent(0, true))
                     .a11y_hidden(),
             );
         }
         bar = bar.child(b);
     }
-    bar.scroll_x().paint_order(2)
+    col()
+        .key("tool-row")
+        .w_full()
+        .h(TOOL_ROW_H + bottom)
+        .pb(bottom)
+        .fill(t.card)
+        .child(bar.scroll_x())
+        .child(
+            el().absolute(0.0, 0.0)
+                .w_full()
+                .h(1.0)
+                .fill(t.separator)
+                .a11y_hidden(),
+        )
 }
 
 /// Opens or closes the RAW settings panel as its own tool-bar entry.
@@ -4856,7 +4991,7 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
             row()
                 .key("stack-header")
                 .w_full()
-                .h(STACK_HEADER_H)
+                .h(PANEL_HEADER_H)
                 .center_y()
                 .child(
                     text("Stack · runs bottom to top")
@@ -4865,22 +5000,12 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                         .color(t.text_secondary)
                         .grow(1.0),
                 )
-                .child(
-                    el().key("stack-close")
-                        .size(48.0, 48.0)
-                        .radius(24.0)
-                        .center()
-                        .hover(t.hover)
-                        .press(t.press)
-                        .press_scale(0.94)
-                        .role("button")
-                        .label("Close stack")
-                        .child(icon(s, "ui:close", 20.0))
-                        .on_press(|s: &mut State| {
-                            s.show_stack = false;
-                            s.stack_drag = None;
-                        }),
-                ),
+                .child(panel_close(s, "stack-close", "Close stack").on_press(
+                    |s: &mut State| {
+                        s.show_stack = false;
+                        s.stack_drag = None;
+                    },
+                )),
         );
     // Display top-to-bottom as last-applied to first-applied (reverse of `rec.stack`).
     let visible: Vec<(usize, &Instance)> = rec
@@ -5109,7 +5234,7 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
         let raw_row = row()
             .key("entry-raw")
             .w_full()
-            .h(52.0)
+            .h(STACK_ROW_H)
             .px(12.0)
             .gap(8.0)
             .center_y()
@@ -5325,18 +5450,6 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         scale,
         state: s,
     };
-    let header_btn = |key: String, ic: &str, label: &str| {
-        el().key(key)
-            .size(48.0, 48.0)
-            .radius(24.0)
-            .center()
-            .hover(t.hover)
-            .press(t.press)
-            .press_scale(0.94)
-            .role("button")
-            .label(label.to_string())
-            .child(icon(s, ic, 20.0))
-    };
     // The title is the instance dropdown once the stack holds an instance of this tool (even
     // one, so Delete stays reachable): the open instance's name and a chevron.
     let committed = s
@@ -5358,7 +5471,7 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
     let title = if committed > 0 {
         row()
             .key(format!("instance-dropdown-{}", inst.tool.0))
-            .h(48.0)
+            .h(PANEL_HEADER_H)
             .min_w(0.0)
             .shrink()
             .pl(6.0)
@@ -5388,6 +5501,7 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
     let header = row()
         .key(format!("tool-header-{}", id.0))
         .w_full()
+        .h(PANEL_HEADER_H)
         .gap(2.0)
         .center_y()
         .child(
@@ -5397,7 +5511,8 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         )
         .child(row().grow(1.0).min_w(0.0).center_y().child(title))
         .child(
-            header_btn(
+            panel_button(
+                s,
                 format!("add-instance-{}", id.0),
                 "ui:add",
                 &format!("Add another {}", def.name),
@@ -5408,12 +5523,13 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
             }),
         )
         .child(
-            header_btn(format!("reset-{}", id.0), "ui:reset", "Reset")
+            panel_button(s, format!("reset-{}", id.0), "ui:reset", "Reset")
                 .opacity(if is_pending { 0.38 } else { 1.0 })
                 .on_press(move |s: &mut State| reset_entry(s, id)),
         )
         .child(
-            header_btn(
+            panel_button(
+                s,
                 format!("toggle-tool-{}", id.0),
                 if inst.enabled { "ui:on" } else { "ui:off" },
                 "Enable or disable",
@@ -5422,7 +5538,7 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
             .on_press(move |s: &mut State| toggle_entry(s, id)),
         )
         .child(
-            header_btn("panel-close".into(), "ui:close", "Close panel").on_press(|s: &mut State| {
+            panel_close(s, "panel-close", "Close panel").on_press(|s: &mut State| {
                 s.set_selected(None);
                 s.instance_menu = false;
                 s.clear_pending();
@@ -5431,7 +5547,6 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
     let mut c = col()
         .key(format!("panel-tool-{}", id.0))
         .w_full()
-        .gap(10.0)
         .child(header);
 
     if tabbed(def) {
@@ -5460,7 +5575,7 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
     let t = tok::theme(true);
     let raw = rec.raw.as_ref()?;
     let cfa = eng.source_cfa(rec)?;
-    let mut r = row().w_full().gap(8.0).flex_wrap();
+    let mut r = row().w_full().gap(4.0).flex_wrap();
     for def in eng.demosaic_tools(&cfa) {
         let id = def.id.clone();
         let current = raw.demosaic.tool == def.id;
@@ -5479,11 +5594,12 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
         col()
             .key("panel-raw")
             .w_full()
-            .gap(12.0)
+            .gap(4.0)
             .child(
                 row()
                     .key("raw-header")
                     .w_full()
+                    .h(PANEL_HEADER_H)
                     .center_y()
                     .child(
                         text("RAW · demosaic")
@@ -5493,16 +5609,7 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
                             .grow(1.0),
                     )
                     .child(
-                        el().key("raw-close")
-                            .size(48.0, 48.0)
-                            .radius(24.0)
-                            .center()
-                            .hover(t.hover)
-                            .press(t.press)
-                            .press_scale(0.94)
-                            .role("button")
-                            .label("Close panel")
-                            .child(icon(s, "ui:close", 20.0))
+                        panel_close(s, "raw-close", "Close panel")
                             .on_press(|s: &mut State| s.raw_open = false),
                     ),
             )
@@ -5516,7 +5623,7 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
 }
 
 /// The open panel's content. Which panel is open is decided by [`panel_view`]; nothing but the
-/// photo, status and tool bar is drawn when no tool, RAW settings or the stack is open.
+/// photo and tool row is drawn when no tool, RAW settings or the stack is open.
 fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> El {
     let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
         return col();
@@ -5590,28 +5697,45 @@ fn kind_has_band_group(kind: &ParamKind) -> bool {
     }
 }
 
-/// Height of the bottom panel in points: sized to fit wheel groups, curve groups, band groups,
-/// and standard phone-friendly slider panels cleanly while keeping the photo generous.
+/// Height of a run of plain controls, for panels short enough to shrink to their content;
+/// `None` when the list holds something whose height isn't known up front.
+fn controls_height(kinds: &[&ParamKind]) -> Option<f32> {
+    use ParamKind as K;
+    kinds.iter().try_fold(0.0, |h, k| match k {
+        K::Float { .. } | K::Int { .. } | K::Angle { .. } => Some(h + widgets::SLIDER_ROW_H),
+        K::Matrix3 { .. } => Some(h + widgets::MATRIX_H),
+        _ => None,
+    })
+}
+
+/// Height of the panel between the photo and the tool row in points: sized to fit wheel groups,
+/// curve groups, band groups and tabs, else [`PANEL_H`] or a shorter content.
 fn panel_height(s: &State, view: PanelView) -> f32 {
+    if view == PanelView::Raw {
+        return RAW_PANEL_H;
+    }
     if let PanelView::Tool(id) = view
         && let Some(inst) = s.find_instance(id)
         && let Some(def) = s.engine.as_ref().and_then(|e| e.registry().tool(&inst.tool))
     {
         let kinds: Vec<&ParamKind> = def.params.iter().map(|p| &p.kind).collect();
         if wheel_group(&kinds) {
-            return 470.0;
+            return WHEEL_PANEL_H;
         }
         if has_curve_group(&kinds) {
-            return 420.0;
+            return CURVE_PANEL_H;
         }
         if has_band_group(&kinds) {
-            return 390.0;
+            return BAND_PANEL_H;
         }
         if tabbed(def) {
-            return 410.0;
+            return TABBED_PANEL_H;
+        }
+        if let Some(h) = controls_height(&kinds) {
+            return (PANEL_HEADER_H + h + PANEL_PAD_B).min(PANEL_H);
         }
     }
-    360.0
+    PANEL_H
 }
 
 fn desired_panel_height(s: &State) -> f32 {
@@ -6263,7 +6387,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let [top, right, bottom, left] = cx.safe_area();
     // Sliders fill the panel (its content width from the last layout; 330 before the first).
     let width = rune::memo::layout_size("panel")
-        .map(|s| s[0] - 24.0)
+        .map(|s| s[0] - PANEL_PAD_X * 2.0)
         .unwrap_or(330.0)
         .max(200.0);
     let stage_size = if let Some(anim) = s.stage_anim {
@@ -6764,16 +6888,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .pt(top)
         .pr(right)
-        .pb(bottom)
         .pl(left)
         .fill(t.bg)
         .child(header(s))
         .child(preview);
-    if let (Some(eng), Some(rec)) = (&s.engine, &s.rec) {
-        body = body.child(tool_bar(s, eng, rec).frame_motion(stage_motion));
-    }
     // Always-mounted panel shell animates height smoothly (0 ↔ panel_height, or between panel
-    // heights) in lockstep with `preview-stage` over `PANEL_ANIM_SECS`.
+    // heights) in lockstep with `preview-stage` over `PANEL_ANIM_SECS`, between the photo and
+    // the tool row, which stays put.
     let panel_h = desired_panel_height(s);
     let mut shell = col()
         .key("panel-shell")
@@ -6788,7 +6909,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .key("panel")
                 .w_full()
                 .h(panel_h)
-                .padding(12.0)
+                .px(PANEL_PAD_X)
+                .pb(PANEL_PAD_B)
                 .child(panel(s, &k, width, scale))
                 .scroll(ScrollSpec {
                     stick_bottom: s.snap_panel_bottom,
@@ -6796,6 +6918,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     body = body.child(shell);
+    body = match (&s.engine, &s.rec) {
+        (Some(eng), Some(rec)) => body.child(tool_bar(s, eng, rec, bottom)),
+        _ => body.pb(bottom),
+    };
     for layer in instance_menu(s).into_iter().chain(value_entry::dialog(s)) {
         body = body.children(layer);
     }
@@ -6814,6 +6940,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 ///   Geometry tab.
 /// - `PRISM_SNAP_BASIC=1`: add a White Balance instance and open the Basic tool (divided
 ///   Tone / Presence / Levels sections).
+/// - `PRISM_SNAP_TOOL=<tool id>`: open that tool at its defaults.
 pub fn scene_photo(s: &mut State) {
     let Ok(path) = std::env::var("PRISM_SNAP_FILE") else {
         return;
@@ -6948,6 +7075,9 @@ pub fn scene_photo(s: &mut State) {
                 );
             }
         }
+    }
+    if let Ok(tool) = std::env::var("PRISM_SNAP_TOOL") {
+        add_tool(s, &ToolId::new(&tool));
     }
     // Synchronous preview for the snap. `add_tool` queued async renders of the record as it
     // was before the scene's values: a newer generation makes `poll` drop their answers.
