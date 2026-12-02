@@ -23,6 +23,7 @@ fn settled(rt: &mut Rt) {
         idle(s)
             && !s.masks.overlay_req.is_pending()
             && !s.masks.pick_req.is_pending()
+            && s.masks.view.as_ref().is_none_or(|v| v.pick.is_none())
             && s.masks.view.as_ref().is_none_or(|v| v.shown == wanted_overlay(s) || !overlay_on(s))
     });
     // An answer may have landed right after that frame's `poll`.
@@ -164,6 +165,12 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     assert!(mask_of(&rt.state).mask.layers[1].invert);
     tap(&mut rt, &format!("toggle-{}", ids[0].0));
     assert!(!mask_of(&rt.state).mask.layers[1].source.enabled);
+    tap(&mut rt, &format!("toggle-{}", ids[0].0));
+    // With the first layer off, the next enabled one would subtract from nothing: it adds.
+    tap(&mut rt, &format!("toggle-{}", ids[1].0));
+    assert_eq!(mask_of(&rt.state).mask.layers[1].combine, Combine::Add);
+    tap(&mut rt, &format!("toggle-{}", ids[1].0));
+    tap(&mut rt, &format!("toggle-{}", ids[0].0));
 
     // Deleting the first leaves the other, adding; deleting that leaves an empty mask.
     tap(&mut rt, &format!("layer-delete-{}", ids[1].0));
@@ -733,4 +740,52 @@ fn exports_include_the_mask() {
     assert!(b[1] > a[1] + 30, "brighter inside: {a:?} {b:?}");
     let (a, b) = (px(&plain, 5, 5), px(&masked, 5, 5));
     assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 6), "{a:?} {b:?}");
+}
+
+#[test]
+fn picks_wait_out_a_double_tap_and_keep_the_range_width() {
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.luminance");
+    let id = view_of(&rt.state).layer.unwrap();
+    let range = |rt: &Rt| -> RangeVal {
+        rt.state.find_instance(id).unwrap().params.get("range").unwrap()
+    };
+    let before = range(&rt);
+    let at = on_photo(&rt, [0.5, 0.5]);
+    tap_at(&mut rt, at);
+    tap_at(&mut rt, at);
+    settled(&mut rt);
+    assert_eq!(range(&rt), before, "a double tap zooms");
+
+    // A pick at either end moves the range without narrowing it.
+    let width = before.hi - before.lo;
+    for rgb in [[0.0; 3], [1.0; 3], [0.2; 3]] {
+        rt.update(move |s, _| {
+            let epoch = s.masks.epoch.load(Ordering::SeqCst);
+            apply_pick(s, PickOut { epoch, layer: id, rgb });
+        });
+        let r = range(&rt);
+        assert!((r.hi - r.lo - width).abs() < 1e-5, "{r:?}");
+        assert!(r.lo >= 0.0 && r.hi <= 1.0 + 1e-6, "{r:?}");
+    }
+}
+
+#[test]
+fn a_disabled_gradients_handles_are_not_draggable() {
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.radial");
+    let id = view_of(&rt.state).layer.unwrap();
+    tap(&mut rt, &format!("toggle-{}", id.0));
+    settled(&mut rt);
+    let center = |rt: &Rt| -> Pt {
+        rt.state.find_instance(id).unwrap().params.get("center").unwrap()
+    };
+    let before = center(&rt);
+    let r = photo_rect(&rt);
+    let eng = rt.state.engine.clone().unwrap();
+    let handles = mapping_of(&rt.state).handles(&eng, r);
+    let at = handles.iter().find(|(h, _)| h == "center").unwrap().1;
+    drag(&mut rt, (at[0], at[1]), (at[0] + 40.0, at[1] + 10.0));
+    settled(&mut rt);
+    assert_eq!(center(&rt), before);
 }

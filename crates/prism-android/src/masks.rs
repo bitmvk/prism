@@ -49,6 +49,10 @@ const OVERLAY_ALPHA: f32 = 0.5;
 const OVERLAY_RGB: [u8; 3] = [235, 40, 40];
 /// Undo steps kept per visit.
 const UNDO_LIMIT: usize = 50;
+/// What the strokes in the undo steps may take; older steps are dropped.
+const UNDO_BYTES: usize = 32 << 20;
+/// Screen points a finger moves before its stroke gets another point.
+const STROKE_POINT_GAP: f32 = 1.0;
 /// A second finger landing this soon (seconds) after the first drops the stroke it began.
 const STROKE_CANCEL_SECS: f64 = 0.3;
 /// Travel (points) before a stroke shows, so that the first finger of a pinch paints nothing.
@@ -126,6 +130,9 @@ struct View {
     in_gesture: bool,
     stroke: Option<LiveStroke>,
     handle: Option<HandleDrag>,
+    /// A tap that picks at this point of the layer's frame, unless a second tap makes it a
+    /// double tap first.
+    pick: Option<PendingPick>,
     /// A gradient just added: a drag on the photo places it.
     place: Option<InstanceId>,
     /// What `overlay_px` holds, what is being rendered, and what could not be.
@@ -135,6 +142,13 @@ struct View {
     /// Counts mask edits that skip the photo render (see [`edit_live`]).
     live_rev: u64,
     editor: Editor,
+}
+
+#[derive(Clone, Copy)]
+struct PendingPick {
+    layer: InstanceId,
+    pos: Pt,
+    tapped: f64,
 }
 
 /// Everything an overlay image depends on.
@@ -175,6 +189,8 @@ struct LiveStroke {
     /// The finger left [`STROKE_SLOP`]: the stroke may show.
     moved: bool,
     dirty: bool,
+    /// Where the last point was, in stage points.
+    last: [f32; 2],
 }
 
 /// A gradient handle being dragged, or a new gradient being placed (`id` is `None`).
@@ -221,6 +237,7 @@ impl Masks {
             v.shown = None;
             v.requested = None;
             v.failed = None;
+            v.pick = None;
         }
     }
 
@@ -229,10 +246,11 @@ impl Masks {
     pub(crate) fn before_edit(&mut self, rec: &EditRecord, quality: Quality) {
         let Some(v) = &mut self.view else { return };
         if !v.in_gesture {
-            if v.undo.len() == UNDO_LIMIT {
-                v.undo.remove(0);
-            }
             v.undo.push(rec.stack.clone());
+            let mut bytes: usize = v.undo.iter().map(|u| stroke_bytes(u)).sum();
+            while v.undo.len() > UNDO_LIMIT || (bytes > UNDO_BYTES && v.undo.len() > 1) {
+                bytes -= stroke_bytes(&v.undo.remove(0));
+            }
         }
         v.in_gesture = quality == Quality::Interactive;
     }
@@ -249,6 +267,33 @@ impl Masks {
 }
 
 // ── the record ──────────────────────────────────────────────────────
+
+/// Memory the strokes of `entries` take.
+fn stroke_bytes(entries: &[StackEntry]) -> usize {
+    let of = |i: &Instance| -> usize {
+        i.params
+            .0
+            .values()
+            .map(|v| match v {
+                ParamValue::Strokes(s) => s
+                    .iter()
+                    .map(|s| size_of_val(s) + size_of_val(&*s.points))
+                    .sum(),
+                _ => 0,
+            })
+            .sum()
+    };
+    entries
+        .iter()
+        .map(|e| match e {
+            StackEntry::Tool(i) => of(i),
+            StackEntry::Masked(m) => {
+                let layers: usize = m.mask.layers.iter().map(|l| of(&l.source)).sum();
+                layers + stroke_bytes(&m.entries)
+            }
+        })
+        .sum()
+}
 
 fn find_stack(entries: &[StackEntry], id: InstanceId) -> Option<&MaskStack> {
     entries.iter().find_map(|e| match e {
@@ -295,8 +340,8 @@ fn current_layer(s: &State) -> Option<(&MaskStack, &MaskLayer, &ToolDef)> {
     Some((m, l, def))
 }
 
-/// The one way the view changes the open mask. The first layer always adds: anything else
-/// would leave the mask empty.
+/// The one way the view changes the open mask. The first layer always adds, and so does the
+/// first enabled one: anything else would leave the mask empty.
 fn edit_mask(s: &mut State, quality: Quality, f: impl FnOnce(&mut MaskStack)) {
     let Some(id) = s.masks.open_mask() else { return };
     s.edit(quality, |rec| {
@@ -308,9 +353,16 @@ fn edit_mask(s: &mut State, quality: Quality, f: impl FnOnce(&mut MaskStack)) {
 }
 
 fn first_adds(m: &mut MaskStack) {
-    if let Some(l) = m.mask.layers.first_mut() {
-        l.combine = Combine::Add;
+    for i in 0..m.mask.layers.len() {
+        if always_adds(&m.mask.layers, i) {
+            m.mask.layers[i].combine = Combine::Add;
+        }
     }
+}
+
+/// Layer `i` comes first, or is the first that is enabled.
+fn always_adds(layers: &[MaskLayer], i: usize) -> bool {
+    i == 0 || layers.iter().position(|l| l.source.enabled) == Some(i)
 }
 
 fn edit_layer(s: &mut State, id: InstanceId, quality: Quality, f: impl FnOnce(&mut MaskLayer)) {
@@ -490,7 +542,8 @@ fn duplicate_mask(s: &mut State) {
             return;
         };
         fresh_ids(rec, &mut m);
-        m.name = mask_name(rec, &format!("{} copy", m.name));
+        let base = m.name.split(" copy").next().unwrap_or_default();
+        m.name = mask_name(rec, &format!("{base} copy"));
         copied = Some(m.id);
         rec.stack.insert(at + 1, StackEntry::Masked(m));
     });
@@ -558,6 +611,10 @@ pub(crate) fn gesture_settled(s: &mut State) {
 
 /// Opens the view on `mask`, or on the list of masks.
 pub(crate) fn open(s: &mut State, mask: Option<InstanceId>) {
+    // The record is about to be replaced.
+    if s.open_in_flight {
+        return;
+    }
     let Some(rec) = &s.rec else { return };
     let first = mask.or_else(|| mask_list(rec).next().map(|m| m.id));
     value_entry::close(s);
@@ -588,6 +645,7 @@ pub(crate) fn open(s: &mut State, mask: Option<InstanceId>) {
         in_gesture: false,
         stroke: None,
         handle: None,
+        pick: None,
         place: None,
         shown: None,
         requested: None,
@@ -661,6 +719,7 @@ fn set_layer(s: &mut State, id: Option<InstanceId>) {
     s.masks.pick_req.cancel();
     if let Some(v) = &mut s.masks.view {
         v.layer = id;
+        v.pick = None;
         v.place = None;
         v.overlay = true;
     }
@@ -692,11 +751,7 @@ fn adjusting(s: &State) -> bool {
     s.masks
         .view
         .as_ref()
-        .is_some_and(|v| v.section == Some(Section::Adjust))
-        && (!s.drag_moved.is_empty()
-            || s.wheel_drag.is_some()
-            || s.curve_drag.is_some()
-            || s.canvas_drag.is_some())
+        .is_some_and(|v| v.section == Some(Section::Adjust) && v.in_gesture)
 }
 
 fn overlay_on(s: &State) -> bool {
@@ -852,6 +907,13 @@ pub(crate) fn poll(s: &mut State) -> bool {
             }
             Err(e) => s.show_toast(format!("Could not pick: {e}"), ToastKind::Error),
         }
+    }
+    if let Some(v) = &mut s.masks.view
+        && let Some(p) = v
+            .pick
+            .take_if(|p| s.clock - p.tapped > crate::DOUBLE_TAP_WINDOW_SECS)
+    {
+        request_pick(s, p.layer, p.pos);
     }
     flush_stroke(s);
     request_overlay(s);
@@ -1038,6 +1100,7 @@ fn paint(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
 }
 
 fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: f64) {
+    end_stroke(s);
     let Some(eng) = s.engine.clone() else { return };
     let Some(map) = layer_mapping(s) else { return };
     let Some((_, l, def)) = current_layer(s) else {
@@ -1068,11 +1131,12 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
     }
     // The size is the same on screen at every zoom.
     let radius = brush_radius(&l.source.params, stage, aspect);
-    if let Some(ParamKind::Float { min, max, .. }) =
+    // Only the top of the range limits it: zoomed in, strokes can be finer than the slider.
+    if let Some(ParamKind::Float { max, .. }) =
         def.params.iter().find(|p| p.key == "size").map(|p| &p.kind)
         && let Some(r) = tool_length(&map, &eng, at, radius, img)
     {
-        scratch.set("size", r.clamp(*min, *max));
+        scratch.set("size", r.min(*max));
     }
     let layer = map.layer;
     if let Some(v) = &mut s.masks.view {
@@ -1086,6 +1150,7 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
             began: now,
             moved: false,
             dirty: false,
+            last: at,
         });
     }
     stroke_point(s, prism_core::tool::Phase::Begin, at, stage, aspect);
@@ -1103,6 +1168,11 @@ fn stroke_point(
     let Some(st) = s.masks.view.as_mut().and_then(|v| v.stroke.as_mut()) else {
         return;
     };
+    let gap = (at[0] - st.last[0]).hypot(at[1] - st.last[1]);
+    if phase == prism_core::tool::Phase::Move && gap < STROKE_POINT_GAP {
+        return;
+    }
+    st.last = at;
     let Some(at) = st.map.to_tool(&eng, at, img) else {
         return;
     };
@@ -1237,6 +1307,10 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: f32) -> bool {
     let Some(eng) = s.engine.clone() else {
         return false;
     };
+    // The handles of a disabled layer are not drawn.
+    if current_layer(s).is_none_or(|(_, l, _)| !l.source.enabled) {
+        return false;
+    }
     let Some(map) = layer_mapping(s) else {
         return false;
     };
@@ -1318,6 +1392,10 @@ fn move_handle(s: &mut State, by: [f32; 2], quality: Quality) {
     }
     h.moved = true;
     let Some(params) = dragged_params(h, &eng, by) else {
+        // Off the map: the release still renders what the drag last set.
+        if quality == Quality::Final {
+            s.edit(quality, |_| {});
+        }
         return;
     };
     let layer = h.layer;
@@ -1417,30 +1495,54 @@ fn picks(def: &ToolDef) -> bool {
     })
 }
 
-/// One finger on the photo with a range layer open: a tap picks, anything else moves the photo.
+/// One finger on the photo with a range layer open: a single tap picks (once no second tap can
+/// make it a zoom), anything else moves the photo.
 fn tap_pick(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     let tap = d.phase == Phase::Up
         && !d.cancelled()
         && d.dx.hypot(d.dy) < PHOTO_TOUCH_SLOP
         && !s.holding_original
         && s.double_tap_drag.is_none();
+    if d.phase == Phase::Down
+        && let Some(v) = &mut s.masks.view
+    {
+        v.pick = None;
+    }
+    let pick = tap
+        .then(|| pick_at(s, [d.x, d.y], [d.w, d.h], aspect))
+        .flatten();
     crate::handle_photo_drag(s, d, aspect, tx);
-    if tap {
-        request_pick(s, [d.x, d.y], [d.w, d.h], aspect);
+    if let Some((layer, pos)) = pick
+        && s.zoom_anim.is_none()
+        && let Some(v) = &mut s.masks.view
+    {
+        let tapped = tx.clock().max(s.clock);
+        v.pick = Some(PendingPick { layer, pos, tapped });
+        tx.wake_after(Duration::from_secs_f64(
+            crate::DOUBLE_TAP_WINDOW_SECS + 0.02,
+        ));
     }
 }
 
-/// Reads the pixels the mask sees at `at` (stage points) on a worker, from a small render of
-/// the stack below the mask at the preview's scale (so it also works for a disabled mask).
-fn request_pick(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32) {
+/// The open layer and the point of its frame at `at` (stage points), inside the photo.
+fn pick_at(
+    s: &State,
+    at: [f32; 2],
+    stage: [f32; 2],
+    aspect: f32,
+) -> Option<(InstanceId, Pt)> {
     let img = s.zoom.image_rect(stage[0], stage[1], aspect);
     let inside = (img[0]..=img[0] + img[2]).contains(&at[0])
         && (img[1]..=img[1] + img[3]).contains(&at[1]);
-    let Some(map) = layer_mapping(s) else { return };
+    let map = layer_mapping(s)?;
+    let pos = map.to_tool(s.engine.as_ref()?, at, img).filter(|_| inside)?;
+    Some((map.layer, pos))
+}
+
+/// Reads the pixels the mask sees at `pos` on a worker, from a small render of the stack below
+/// the mask at the preview's scale (so it also works for a disabled mask).
+fn request_pick(s: &mut State, layer: InstanceId, pos: Pt) {
     let (Some(eng), Some(rec)) = (s.engine.clone(), &s.rec) else {
-        return;
-    };
-    let Some(pos) = map.to_tool(&eng, at, img).filter(|_| inside) else {
         return;
     };
     let mask = s.masks.open_mask();
@@ -1456,7 +1558,6 @@ fn request_pick(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32) {
     let (lock, epochs) = (s.render_lock.clone(), s.masks.epoch.clone());
     let epoch = epochs.load(Ordering::SeqCst);
     let binned = s.needs_full_proxy;
-    let layer = map.layer;
     s.masks.pick_req.request((), move |_| {
         guard(
             move || {
@@ -1522,9 +1623,11 @@ fn apply_pick(s: &mut State, out: PickOut) {
                 let luma: f32 = (0..3).map(|c| y[c] as f32 * out.rgb[c]).sum();
                 let mid = widgets::encode_srgb_channel(luma.clamp(0.0, 1.0));
                 let half = (r.hi - r.lo) * 0.5;
+                // Near black or white the range moves over rather than shrinking.
+                let lo = (mid - half).min(1.0 - 2.0 * half).max(0.0);
                 ParamValue::Range(RangeVal {
-                    lo: (mid - half).max(0.0),
-                    hi: (mid + half).min(1.0),
+                    lo,
+                    hi: (lo + 2.0 * half).min(1.0),
                     ..*r
                 })
             }
@@ -1590,6 +1693,10 @@ fn top_bar(s: &State, v: &View) -> El {
     // A button that does nothing is dimmed and inert.
     let button = |key, ic, label, active, enabled: bool, f: fn(&mut State)| {
         let b = header_button(s, key, ic, label, active);
+        let b = match key {
+            "mask-invert" | "mask-overlay-toggle" => b.role("switch").checked(active),
+            _ => b,
+        };
         if enabled {
             b.on_press(f)
         } else {
@@ -1695,6 +1802,10 @@ fn section_row(s: &State, v: &View, bottom: f32) -> El {
 /// The layers over the photo: the overlay and the open layer's drawing, and its input.
 fn canvas(s: &State, lay: &StageLayout, showing_original: bool) -> Option<(El, El)> {
     let v = s.masks.view.as_ref()?;
+    // Until the photo shows the final crop, nothing on it maps right.
+    if s.base_crop_view != crate::crop_view(s) {
+        return Some((full(el()), full(el())));
+    }
     // An open adjustment's own handles take the photo, as in the editor.
     if v.section == Some(Section::Adjust)
         && let PanelView::Tool(id) = panel_view(s)
@@ -1882,14 +1993,20 @@ fn row_main(s: &State, icon_id: &str, name: String, detail: &str, enabled: bool)
         .child(names.a11y_hidden())
 }
 
-fn toggle_button(s: &State, id: InstanceId, enabled: bool, name: &str) -> El {
+fn toggle_button(
+    s: &State,
+    id: InstanceId,
+    enabled: bool,
+    name: &str,
+    toggle: fn(&mut State, InstanceId),
+) -> El {
     entry_button(
         s,
         format!("toggle-{}", id.0),
         if enabled { "ui:on" } else { "ui:off" },
         &format!("Enable or disable {name}"),
     )
-    .on_press(move |s: &mut State| crate::toggle_entry(s, id))
+    .on_press(move |s: &mut State| toggle(s, id))
 }
 
 fn mask_panel(s: &State, rec: &EditRecord) -> El {
@@ -1919,7 +2036,7 @@ fn mask_panel(s: &State, rec: &EditRecord) -> El {
                             set_section(s, Some(Section::Layers));
                         }),
                 )
-                .child(toggle_button(s, id, m.enabled, &m.name))
+                .child(toggle_button(s, id, m.enabled, &m.name, crate::toggle_entry))
                 .child(
                     entry_button(
                         s,
@@ -2030,7 +2147,13 @@ fn layers_panel(s: &State, eng: &Engine, k: &Kit, scale: f32) -> El {
                 .on_press(move |s: &mut State| select_layer(s, id)),
             )
             .child(invert)
-            .child(toggle_button(s, id, l.source.enabled, &name))
+            .child(
+                toggle_button(s, id, l.source.enabled, &name, |s, id| {
+                    edit_layer(s, id, Quality::Final, |l| {
+                        l.source.enabled = !l.source.enabled;
+                    });
+                }),
+            )
             .child(
                 entry_button(
                     s,
@@ -2043,7 +2166,10 @@ fn layers_panel(s: &State, eng: &Engine, k: &Kit, scale: f32) -> El {
         list = list.child(reorder_row(drag, id, i, n, r));
     }
     if let Some((_, l, def)) = current_layer(s) {
-        let first = layers.first().is_some_and(|f| f.source.id == l.source.id);
+        let first = layers
+            .iter()
+            .position(|f| f.source.id == l.source.id)
+            .is_some_and(|i| always_adds(layers, i));
         list = list.child(layer_settings(s, l, def, first, k, scale));
     }
     list = list.child(feather_settings(s, m, k, scale));
@@ -2077,10 +2203,14 @@ fn layer_settings(
                 .pb(4.0),
         );
     }
-    // The color picker is tall: the sliders come first.
-    let is_color = |p: &&prism_core::params::ParamSpec| matches!(p.kind, ParamKind::Color { .. });
-    let (colors, rest): (Vec<_>, Vec<_>) = def.params.iter().partition(is_color);
-    for spec in rest.into_iter().chain(colors) {
+    // Erase is switched while painting, so it comes first; the color picker is tall, so last.
+    let mut specs: Vec<_> = def.params.iter().collect();
+    specs.sort_by_key(|p| match p.kind {
+        ParamKind::Bool { .. } => 0,
+        ParamKind::Color { .. } => 2,
+        _ => 1,
+    });
+    for spec in specs {
         // Positions are dragged on the photo, strokes are painted there.
         if matches!(spec.kind, ParamKind::Point { .. } | ParamKind::Strokes) {
             continue;
@@ -2211,7 +2341,7 @@ fn adjust_panel(s: &State, eng: &Engine, rec: &EditRecord, k: &Kit, scale: f32) 
                         .key(format!("adjust-open-{}", id.0))
                         .on_press(move |s: &mut State| s.set_selected(Some(id))),
                 )
-                .child(toggle_button(s, id, inst.enabled, &name))
+                .child(toggle_button(s, id, inst.enabled, &name, crate::toggle_entry))
                 .child(
                     entry_button(
                         s,

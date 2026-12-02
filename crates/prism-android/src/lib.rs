@@ -6,8 +6,8 @@
 //! tool icon opens it for editing; a tool that is not in the stack yet is added on its first
 //! real change, so opening and closing a panel leaves the stack untouched. Tapping the active
 //! icon again closes it; the stack button lists the stack for reordering, toggling and
-//! removing. Masks are edited in their own view ([`masks`]). Controls are generated from each tool's parameter schema, so tools added later
-//! as packages get controls without app changes.
+//! removing. Masks are edited in their own view ([`masks`]). Controls are generated from each
+//! tool's parameter schema, so tools added later as packages get controls without app changes.
 //! Rendering runs on worker threads
 //! (`rune::Latest`) through the Prism core on its own wgpu device; the preview shows exactly
 //! the sRGB pixels the export encodes.
@@ -4198,7 +4198,7 @@ fn param_key(id: InstanceId, path: &[Seg]) -> String {
         .map(|s| match s {
             Seg::Key(k) => k.clone(),
             Seg::Index(i) | Seg::Comp(i) => i.to_string(),
-            Seg::Density => "density".into(),
+            Seg::Density => "#density".into(),
         })
         .collect();
     format!("p{}-{}", id.0, p.join("."))
@@ -4210,7 +4210,7 @@ fn seg_path(path: &[Seg]) -> String {
         .map(|s| match s {
             Seg::Key(k) => k.clone(),
             Seg::Index(i) | Seg::Comp(i) => i.to_string(),
-            Seg::Density => "density".into(),
+            Seg::Density => "#density".into(),
         })
         .collect::<Vec<_>>()
         .join(".")
@@ -5150,7 +5150,7 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                 return;
             }
             // Map the visual index back to a `rec.stack` index (reversed).
-            reorder_entry(s, id, n - 1 - to);
+            reorder_entry(s, id, n.saturating_sub(1 + to));
         });
         let edit = move |s: &mut State| {
             s.stack_drag = None;
@@ -6433,7 +6433,7 @@ fn tool_prefix_sig(eng: &Engine, rec: &EditRecord, inst: &Instance, is_pending: 
 impl State {
     /// [`tool_prefix_sig`] of `inst` in `rec`, cached until the record changes. `rec` must be
     /// `self.rec`: every write to it goes through [`State::edit`] or an open, which bump
-    /// `edit_rev` or `open_gen`.
+    /// `edit_rev` or `open_gen`, or through `masks::edit_live`, whose gesture ends in an edit.
     fn prefix_sig(&self, eng: &Engine, rec: &EditRecord, inst: &Instance, is_pending: bool) -> u64 {
         let key = (
             self.open_gen.load(Ordering::SeqCst),
