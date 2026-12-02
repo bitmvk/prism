@@ -709,7 +709,8 @@ fn blurred_step(d: f32, sigma: f32) -> f32 {
 fn feather_agrees_across_scales_at_any_radius() {
     let size = Size::new(1600, 1200);
     let long = 1600.0;
-    for radius in [30.0f32, 60.0, 200.0] {
+    // 42 and 43 sit on either side of the switch to the 1/8 size path.
+    for radius in [30.0f32, 42.0, 43.0, 60.0, 200.0] {
         let build = |eng: &Engine, vertical: bool| {
             let mut rec = gray(eng, "feather", size, 0.25);
             let at = |d: f32| {
@@ -1033,5 +1034,25 @@ fn slow_strokes_keep_the_dab_spacing() {
     assert!(far.len().abs_diff(close.len()) <= 6);
     for (a, b) in far.as_chunks::<6>().0.iter().zip(close.as_chunks::<6>().0) {
         assert!((a[0] - b[0]).abs() < 1e-4, "{a:?} vs {b:?}");
+    }
+
+    // A finger at rest repeats points; that adds no dab. The second length is one whose
+    // carried rest rounds up to the whole spacing.
+    for (radius, len) in [(0.04f32, 0.5f32), (0.036_197_17, 0.524_858_95)] {
+        let points = [0.0, len, len, len].map(|x| StrokePoint {
+            at: Pt::new(x, 0.0),
+            pressure: 1.0,
+        });
+        let dabs = |n: usize| {
+            prism_core::wgsl::stroke_dabs(&[Stroke {
+                points: points[..n].to_vec(),
+                radius,
+                hardness: 0.5,
+                flow: 1.0,
+                erase: false,
+            }])
+        };
+        assert!(dabs(4).iter().all(|v| v.is_finite()));
+        assert_eq!(dabs(2), dabs(4));
     }
 }

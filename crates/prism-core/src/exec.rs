@@ -221,6 +221,9 @@ pub(crate) fn asks_mask_in(stop: Option<Stop>, ms: &MaskStack) -> bool {
 /// Dabs rasterized by one dispatch: few enough that their bounds stay tight.
 const DAB_CHUNK: usize = 64;
 
+/// Chunk textures `run_dabs` may queue before it waits for the GPU.
+const DAB_QUEUE_BYTES: u64 = 64 << 20;
+
 /// The next run of dabs to rasterize together: at most `DAB_CHUNK`, ended where the brush
 /// was lifted (a jump of more than the radius), so the run covers a small rectangle.
 fn dab_chunk(dabs: &[[f32; DAB_LEN]]) -> usize {
@@ -228,7 +231,8 @@ fn dab_chunk(dabs: &[[f32; DAB_LEN]]) -> usize {
         .take(DAB_CHUNK - 1)
         .take_while(|w| {
             let at = |d: &[f32; DAB_LEN]| Pt::new(d[0], d[1]);
-            at(&w[0]).dist(at(&w[1])) <= w[0][2]
+            // The floor keeps near-zero radii from making every dab its own run.
+            at(&w[0]).dist(at(&w[1])) <= w[0][2].max(1e-4)
         })
         .count()
         + 1
@@ -336,8 +340,8 @@ pub(crate) struct Exec<'a> {
     /// when an interactive frame samples a finer proxy. May be below the requested develop
     /// scale, to fit (`largest_proxy_scale`). Ignored unless `use_proxy`.
     pub proxy_scale: f32,
-    /// Whether the develop may go through the cached preview proxy: a plain `scale < 1`
-    /// render for which a proxy at least as fine as `scale` fits. Decided once, so tiling
+    /// Whether the develop may go through the cached preview proxy: a plain (or mask)
+    /// `scale < 1` render for which a proxy at least as fine as `scale` fits. Decided once, so tiling
     /// and execution agree even if the cached proxy changes meanwhile.
     use_proxy: bool,
     /// True when `src` is a Stage-2 quick-develop binned source variant (`Original::QuickProxy`),
@@ -1223,6 +1227,8 @@ impl<'a> Exec<'a> {
             "dabs",
         );
         let mut done = 0;
+        // Chunk textures stay alive until the GPU is done with them.
+        let mut queued = 0u64;
         if let Some(c) = cached {
             self.copy_into(&c.img, &acc, [0, 0]);
             done = c.dabs.len();
@@ -1252,6 +1258,11 @@ impl<'a> Exec<'a> {
                     out.size,
                 );
                 self.copy_into(&out, &acc, [r.x - region.x, r.y - region.y]);
+                queued += img_bytes(&out);
+                if queued > DAB_QUEUE_BYTES {
+                    self.gpu().wait()?;
+                    queued = 0;
+                }
             }
             done += n;
         }

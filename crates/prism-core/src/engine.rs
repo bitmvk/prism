@@ -1430,6 +1430,9 @@ impl Engine {
     /// GPU byte budget for cached rendered stack prefixes (evicts least-recently-used).
     pub fn set_cache_budget(&self, bytes: u64) {
         self.cache.lock().unwrap().set_budget(bytes);
+        // The mask layers follow, up to half of it.
+        let layers = (bytes / 2).min(MASK_LAYER_BUDGET);
+        self.mask_layers.lock().unwrap().set_budget(layers);
     }
 
     pub fn cache_budget(&self) -> u64 {

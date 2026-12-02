@@ -342,6 +342,9 @@ pub fn stroke_dabs(strokes: &[Stroke]) -> Vec<f32> {
         let mut since = 0.0f32;
         for w in s.points.windows(2) {
             let d = w[0].at.dist(w[1].at);
+            if d <= 0.0 {
+                continue;
+            }
             let n = ((since + d) / spacing).floor() as usize;
             for k in 1..=n {
                 let t = ((k as f32 * spacing - since) / d).clamp(0.0, 1.0);

@@ -22,6 +22,9 @@ are given below.
 
 ## 0. Prism today (verified)
 
+Code line references and the state described here are from before the mask engine work
+(cf7617c).
+
 | Capability | Where |
 | --- | --- |
 | A `MaskStack` is a ministack: `out = mix(input, entries(input), mask * opacity)`; its entries see the full input image | [edit.rs:1-4](../../crates/prism-core/src/edit.rs), [exec.rs:1130-1175](../../crates/prism-core/src/exec.rs) |
