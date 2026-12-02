@@ -1,0 +1,438 @@
+//! Headless tests of the eyedropper.
+
+use super::*;
+use crate::history::Dir;
+use crate::masks::tests::{Rt, add, adjust, on_photo, photo_rect, rotate_photo, settled, tap_at};
+use crate::tests::{element_rect, idle, open_via, opened, photo_png2, settle, tap, toast_text};
+use crate::{entries_before, write_param};
+use prism_core::engine::ProbePoint;
+use prism_core::params::ParamPath;
+use rune::{FileHandle, Key, KeyEvent, TouchPhase};
+
+fn has_key(rt: &Rt, key: &str) -> bool {
+    rt.elements().iter().any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+}
+
+fn steps(rt: &Rt) -> usize {
+    rt.state.history.len(Dir::Undo)
+}
+
+/// Where the open instance's frame lies under `uv` of the photo.
+fn frame_pos(rt: &Rt, id: InstanceId, uv: [f32; 2]) -> Pt {
+    let map = mapping(&rt.state, id).unwrap();
+    let (at, r) = (on_photo(rt, uv), photo_rect(rt));
+    map.to_tool(rt.state.engine.as_ref().unwrap(), [at.0, at.1], r).unwrap()
+}
+
+fn tap_photo(rt: &mut Rt, uv: [f32; 2]) {
+    let at = on_photo(rt, uv);
+    tap_at(rt, at);
+}
+
+fn probe(rt: &Rt, at: ProbePoint, pos: Pt) -> [f32; 3] {
+    let s = &rt.state;
+    let rgba = s.engine.as_ref().unwrap().probe(s.rec.as_ref().unwrap(), at, pos).unwrap().rgba;
+    [rgba[0], rgba[1], rgba[2]]
+}
+
+fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+    (0..3).all(|c| (a[c] - b[c]).abs() < 0.03)
+}
+
+fn expose(rt: &mut Rt, ev: f32) {
+    rt.update(|s, _| {
+        let eng = s.engine.clone().unwrap();
+        crate::add_tool(s, &ToolId::new("builtin.basic"));
+        let id = s.selected.unwrap();
+        s.edit(Quality::Final, |rec| {
+            let path = ParamPath::parse("tone.exposure");
+            eng.set_param(rec, id, &path, ParamValue::Float(ev)).unwrap();
+        });
+        s.set_selected(None);
+    });
+    settled(rt);
+}
+
+#[test]
+fn the_light_is_found_again_wherever_it_lies() {
+    // What a neutral surface looks like under (temp, tint), by the tool's own math.
+    let working = WorkingSpace::default();
+    let (temps, tints) = ((2000.0, 12000.0), (-150.0, 150.0));
+    for (temp, tint) in [(3200.0, 0.0), (9500.0, 0.0), (5000.0, 60.0), (7000.0, -80.0)] {
+        let m = working
+            .to_xyz()
+            .inverse()
+            .unwrap()
+            .mul(&bradford(cct_to_xy(6500.0, 0.0), cct_to_xy(temp, tint)))
+            .mul(&working.to_xyz());
+        let rgb = m.apply([0.3; 3]).map(|v| v as f32);
+        let (t, n) = neutral_light(&working, rgb, temps, tints).unwrap();
+        assert!((f64::from(t) / temp - 1.0).abs() < 0.01, "{t} for {temp}");
+        assert!((f64::from(n) - tint).abs() < 1.5, "{n} for {tint}");
+    }
+    // Past what the sliders reach, the ends of their ranges.
+    let (t, _) = neutral_light(&working, [0.6, 0.2, 0.01], temps, tints).unwrap();
+    assert!((t - 2000.0).abs() < 1.0, "{t}");
+    let (_, n) = neutral_light(&working, [0.5, 0.05, 0.5], temps, tints).unwrap();
+    assert_eq!(n, 150.0);
+}
+
+#[test]
+fn it_arms_and_disarms() {
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.white_balance");
+    settled(&mut rt);
+    let id = rt.state.pending.as_ref().unwrap().id;
+    let button = format!("eyedropper-{}-neutral", id.0);
+    let r = element_rect(&rt, &button);
+    assert!(r[2] >= 48.0 && r[3] >= 48.0);
+    assert!(!has_key(&rt, "eyedropper-input"));
+    let is_on = |rt: &Rt| armed(&rt.state).is_some();
+    tap(&mut rt, &button);
+    assert!(is_on(&rt));
+    element_rect(&rt, "eyedropper-input");
+    tap(&mut rt, &button);
+    assert!(!is_on(&rt), "its button again");
+    tap(&mut rt, &button);
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert!(!is_on(&rt), "Back");
+    tap(&mut rt, &button);
+    tap(&mut rt, "tool-builtin.basic");
+    assert!(!is_on(&rt), "another tool");
+    tap(&mut rt, "tool-builtin.white_balance");
+    rt.frame(1.0 / 60.0);
+    assert!(!is_on(&rt));
+    tap(&mut rt, &button);
+    tap(&mut rt, "panel-close");
+    rt.frame(1.0 / 60.0);
+    assert!(!is_on(&rt), "its panel closed");
+    assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
+    // Other controls have no button: an ordinary color is mixed, an ordinary slider dragged.
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    assert!(!rt.elements().iter().any(|e| {
+        e.key.as_deref().is_some_and(|k| k.starts_with("eyedropper-")) && !e.exiting
+    }));
+}
+
+#[test]
+fn while_armed_one_finger_samples_and_two_still_zoom() {
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.white_balance");
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        s.zoom.zoom_at(2.0, [150.0, 150.0], aspect, s.frame_px);
+        s.schedule_zoom_tiles(Quality::Final);
+    });
+    settled(&mut rt);
+    let id = rt.state.pending.as_ref().unwrap().id;
+    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    let p = element_rect(&rt, "preview");
+    let c = (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5);
+    let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
+
+    // A second finger drops the sample and pinches; it stays armed, and nothing is picked.
+    rt.touch(1, TouchPhase::Started, c.0, c.1, 0.0);
+    rt.frame(1.0 / 60.0);
+    rt.touch(1, TouchPhase::Moved, c.0 + 12.0, c.1, 0.02);
+    rt.frame(1.0 / 60.0);
+    element_rect(&rt, "eyedropper-loupe");
+    assert_eq!((rt.state.zoom.zoom, rt.state.zoom.pan), (zoom, pan), "no pan");
+    rt.touch(2, TouchPhase::Started, c.0 + 60.0, c.1, 0.04);
+    rt.frame(1.0 / 60.0);
+    assert!(armed(&rt.state).is_some_and(|a| a.sample.is_none()));
+    rt.touch(1, TouchPhase::Moved, c.0 - 40.0, c.1, 0.06);
+    rt.touch(2, TouchPhase::Moved, c.0 + 90.0, c.1, 0.08);
+    rt.frame(1.0 / 60.0);
+    rt.touch(2, TouchPhase::Ended, c.0 + 90.0, c.1, 0.1);
+    rt.touch(1, TouchPhase::Ended, c.0 - 40.0, c.1, 0.12);
+    rt.frame(1.0 / 60.0);
+    settled(&mut rt);
+    assert!(rt.state.zoom.zoom > zoom, "the two fingers zoomed");
+    assert!(armed(&rt.state).is_some());
+    assert!(rt.state.pending.is_some() && steps(&rt) == 0);
+
+    // Dragging moves the point, with its color in the loupe; lifting picks there, once.
+    let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
+    rt.pointer_down(c.0, c.1);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(c.0 + 30.0, c.1 + 10.0);
+    settle(&mut rt, "its color", |s| {
+        armed(s).and_then(|a| a.sample.as_ref()).is_some_and(|s| s.rgb.is_some())
+    });
+    rt.pointer_up(c.0 + 30.0, c.1 + 10.0);
+    rt.frame(1.0 / 60.0);
+    settled(&mut rt);
+    assert_eq!((rt.state.zoom.zoom, rt.state.zoom.pan), (zoom, pan));
+    assert_eq!(rt.state.selected, Some(id), "the pick committed the pending instance");
+    assert_eq!(steps(&rt), 1);
+    assert!(armed(&rt.state).is_none(), "one pick per arming");
+
+    // Two quick taps do not zoom while armed.
+    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    tap_at(&mut rt, c);
+    tap_at(&mut rt, c);
+    settled(&mut rt);
+    let p = element_rect(&rt, "preview");
+    let outside = (p[0] + 2.0, p[1] + 2.0);
+    assert_eq!(rt.state.zoom.zoom, zoom);
+    // Off the photo there is nothing to pick.
+    rt.update(|s, _| {
+        s.zoom.reset();
+        s.finish_unzoom();
+    });
+    settled(&mut rt);
+    let before = steps(&rt);
+    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    tap_at(&mut rt, outside);
+    settled(&mut rt);
+    assert!(armed(&rt.state).is_some());
+    assert_eq!(steps(&rt), before);
+}
+
+#[test]
+fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
+    let mut rt = opened();
+    expose(&mut rt, 0.5);
+    rotate_photo(&mut rt);
+    let id = add(&mut rt, "builtin.mask.color");
+    assert!(armed(&rt.state).is_some(), "armed right after it is added");
+    let (mask, _) = crate::masks::layer(rt.state.rec.as_ref().unwrap(), id).unwrap();
+    let mask = mask.id;
+    let uv = [0.62, 0.4];
+    let at = on_photo(&rt, uv);
+    let pos = frame_pos(&rt, id, uv);
+    let want = probe(&rt, ProbePoint::Before(mask), pos);
+    rt.update(|s, _| crate::toggle_entry(s, mask));
+    settled(&mut rt);
+    let before = steps(&rt);
+    tap_at(&mut rt, at);
+    settled(&mut rt);
+    let color = |rt: &Rt| -> [f32; 3] {
+        rt.state.find_instance(id).unwrap().params.get("color").unwrap()
+    };
+    assert!(close(color(&rt), want), "{:?} vs {want:?}", color(&rt));
+    assert_eq!(steps(&rt), before + 1, "one step");
+
+    // Unarmed, a tap is the photo's own.
+    let picked = color(&rt);
+    tap_photo(&mut rt, [0.2, 0.2]);
+    settled(&mut rt);
+    assert_eq!(color(&rt), picked);
+    let twice = on_photo(&rt, [0.5, 0.5]);
+    rt.frame(1.0);
+    tap_at(&mut rt, twice);
+    tap_at(&mut rt, twice);
+    settled(&mut rt);
+    assert!(rt.state.zoom.is_zoomed(), "a double tap zooms");
+    rt.update(|s, _| {
+        s.zoom.reset();
+        s.finish_unzoom();
+        crate::toggle_entry(s, mask);
+    });
+    settled(&mut rt);
+
+    tap(&mut rt, "layer-tool-builtin.mask.luminance");
+    settled(&mut rt);
+    let id = crate::masks::tests::layer_ids(&rt.state)[1];
+    let range = |rt: &Rt| -> RangeVal {
+        rt.state.find_instance(id).unwrap().params.get("range").unwrap()
+    };
+    let width = range(&rt).hi - range(&rt).lo;
+    tap_at(&mut rt, at);
+    settled(&mut rt);
+    let r = range(&rt);
+    let mid = tone(&rt.state.rec.as_ref().unwrap().working, want);
+    assert!(((r.lo + r.hi) * 0.5 - mid).abs() < 0.03, "{r:?} {mid}");
+    // At either end the range moves over without narrowing.
+    for mid in [0.0, 1.0, 0.5] {
+        let r = centred(r, mid);
+        assert!((r.hi - r.lo - width).abs() < 1e-5, "{r:?}");
+        assert!(r.lo >= 0.0 && r.hi <= 1.0 + 1e-6, "{r:?}");
+    }
+    // Its button arms it again, and undo takes the pick back.
+    let key = format!("eyedropper-{}-range", id.0);
+    let b = element_rect(&rt, &key);
+    assert!(b[0] + b[2] <= 390.0 && b[2] >= 48.0, "{b:?}");
+    tap(&mut rt, &key);
+    assert!(armed(&rt.state).is_some());
+    tap(&mut rt, "undo");
+    settled(&mut rt);
+    assert_ne!(range(&rt), r);
+}
+
+/// A flat photo of one sRGB color.
+fn flat(rgb: [u8; 3]) -> Vec<u8> {
+    let img = image::RgbImage::from_pixel(96, 64, image::Rgb(rgb));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+fn open_flat(rt: &mut Rt, name: &str, rgb: [u8; 3]) {
+    rt.update(|s, _| s.open(FileHandle::from_bytes(name, flat(rgb))));
+    settle(rt, "flat photo", |s| s.has_preview && idle(s) && s.name == name);
+}
+
+fn assert_neutral(rgb: [f32; 3], what: &str) {
+    let max = rgb.iter().copied().fold(0.0, f32::max);
+    let min = rgb.iter().copied().fold(f32::MAX, f32::min);
+    assert!(min > 0.0 && max / min < 1.02, "{what}: {rgb:?}");
+}
+
+#[test]
+fn white_balance_makes_the_picked_pixel_neutral() {
+    let mut rt = opened();
+    let casts = [
+        ("warm", [190, 150, 110]),
+        ("cool", [125, 140, 165]),
+        ("green", [132, 140, 130]),
+        ("magenta", [148, 136, 146]),
+    ];
+    for (name, rgb) in casts {
+        open_flat(&mut rt, name, rgb);
+        tap(&mut rt, "tool-builtin.white_balance");
+        settled(&mut rt);
+        let id = rt.state.pending.as_ref().unwrap().id;
+        tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+        let uv = [0.5, 0.5];
+        let pos = frame_pos(&rt, id, uv);
+        tap_photo(&mut rt, uv);
+        settled(&mut rt);
+        assert_eq!(steps(&rt), 1, "{name}: Temp and Tint are one step");
+        assert_neutral(probe(&rt, ProbePoint::After(id), pos), name);
+        // What it renders is what it measures: picking the result again changes nothing much.
+        let px = rt.state.preview.with_rgba(|_, _, px| [px[0], px[1], px[2]]).unwrap();
+        assert!(px.iter().all(|c| c.abs_diff(px[1]) <= 2), "{name}: {px:?}");
+        tap(&mut rt, "undo");
+        settled(&mut rt);
+        assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
+    }
+    // A cast past the sliders' ends goes as far as they do.
+    open_flat(&mut rt, "very green", [120, 150, 118]);
+    tap(&mut rt, "tool-builtin.white_balance");
+    settled(&mut rt);
+    let id = rt.state.pending.as_ref().unwrap().id;
+    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    tap_photo(&mut rt, [0.5, 0.5]);
+    settled(&mut rt);
+    let tint = crate::current_scalar(&rt.state, id, &[Seg::Key("tint".into())]);
+    assert_eq!(tint, Some(-150.0));
+    for (name, rgb) in [("dark", [1, 1, 2]), ("clipped", [255, 250, 240])] {
+        open_flat(&mut rt, name, rgb);
+        tap(&mut rt, "tool-builtin.white_balance");
+        settled(&mut rt);
+        let id = rt.state.pending.as_ref().unwrap().id;
+        tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+        tap_photo(&mut rt, [0.5, 0.5]);
+        settle(&mut rt, "its answer", |s| !is_busy(s) && s.toast.is_some());
+        assert!(toast_text(&rt.state).contains("to pick"), "{}", toast_text(&rt.state));
+        let rec = rt.state.rec.as_ref().unwrap();
+        assert!(rec.stack.is_empty() && steps(&rt) == 0, "{name}: {:?}", rec.stack);
+    }
+}
+
+#[test]
+fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
+    let mut rt = opened();
+    // Above an exposure, rotated and zoomed.
+    tap(&mut rt, "tool-builtin.white_balance");
+    let id = rt.state.pending.as_ref().unwrap().id;
+    rt.update(|s, _| {
+        let path = [Seg::Key("temperature".into())];
+        write_param(s, id, &path, Quality::Final, |v| *v = ParamValue::Float(4000.0));
+        s.set_selected(None);
+    });
+    rotate_photo(&mut rt);
+    rt.update(|s, _| {
+        s.set_selected(Some(id));
+        let aspect = s.preview_aspect();
+        s.zoom.zoom_at(2.0, [150.0, 150.0], aspect, s.frame_px);
+        s.schedule_zoom_tiles(Quality::Final);
+    });
+    settled(&mut rt);
+    let p = element_rect(&rt, "preview");
+    let at = (p[0] + p[2] * 0.55, p[1] + p[3] * 0.5);
+    let pos = mapping(&rt.state, id)
+        .unwrap()
+        .to_tool(rt.state.engine.as_ref().unwrap(), [at.0, at.1], photo_rect(&rt))
+        .unwrap();
+    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    tap_at(&mut rt, at);
+    settled(&mut rt);
+    // The test photo is a fine gradient: the sample averages a few of its pixels.
+    let out = probe(&rt, ProbePoint::After(id), pos);
+    let input = probe(&rt, ProbePoint::Before(id), pos);
+    let spread = |c: [f32; 3]| {
+        c.iter().copied().fold(0.0, f32::max) / c.iter().copied().fold(f32::MAX, f32::min)
+    };
+    let working = rt.state.rec.as_ref().unwrap().working;
+    let (t, n) = neutral_light(&working, input, (2000.0, 12000.0), (-150.0, 150.0)).unwrap();
+    let get = |key: &str| crate::current_scalar(&rt.state, id, &[Seg::Key(key.into())]).unwrap();
+    assert!((get("temperature") / t - 1.0).abs() < 0.12, "{} {t}", get("temperature"));
+    assert!((get("tint") - n).abs() < 20.0, "{} {n}", get("tint"));
+    assert!(spread(out) < spread(input), "{out:?} {input:?}");
+    rt.update(|s, _| {
+        s.zoom.reset();
+        s.finish_unzoom();
+        s.set_selected(None);
+    });
+    settled(&mut rt);
+
+    // In a mask: what the mask gets, and the tools below it there.
+    add(&mut rt, "builtin.mask.radial");
+    let mask = adjust(&mut rt);
+    expose(&mut rt, 0.7);
+    tap(&mut rt, "tool-builtin.white_balance");
+    settled(&mut rt);
+    let id = rt.state.pending.as_ref().unwrap().id;
+    let s = &rt.state;
+    let before = entries_before(
+        s.engine.as_ref().unwrap(),
+        s.rec.as_ref().unwrap(),
+        s.find_instance(id).unwrap(),
+        s.pending_place(id),
+    );
+    // White Balance goes below Basic there; the photo's own one is below the mask.
+    assert!(before.iter().all(|e| e.id() != mask));
+    assert_eq!(before.len(), 1, "{before:?}");
+    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    tap_photo(&mut rt, [0.5, 0.5]);
+    settled(&mut rt);
+    let entries = &crate::masks::find_stack(&rt.state.rec.as_ref().unwrap().stack, mask)
+        .unwrap()
+        .entries;
+    assert_eq!(entries[0].id(), id, "the pick committed it into the mask");
+}
+
+#[test]
+fn answers_for_what_is_gone_are_dropped() {
+    let mut rt = opened();
+    let id = add(&mut rt, "builtin.mask.color");
+    let tool = ToolId::new("builtin.mask.color");
+    let at = on_photo(&rt, [0.5, 0.5]);
+    let stale = |rt: &Rt| rt.state.eyedropper.epoch.load(Ordering::SeqCst);
+    let epoch = stale(&rt);
+    // Undo while the pick is on its way.
+    rt.pointer_down(at.0, at.1);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(at.0, at.1);
+    rt.update(|s, tx| crate::history::step(s, Dir::Undo, tx));
+    settled(&mut rt);
+    assert!(stale(&rt) > epoch);
+    assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
+    rt.update(|s, _| apply(s, id, &tool, &Pick::Param(vec![Seg::Key("color".into())]), [0.1; 3]));
+    assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
+
+    // Another photo.
+    tap(&mut rt, "tool-builtin.white_balance");
+    let id = rt.state.pending.as_ref().unwrap().id;
+    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    tap_at(&mut rt, at);
+    open_via(&mut rt, "other.png", photo_png2());
+    settle(&mut rt, "second photo", |s| s.has_preview && idle(s) && s.name == "other.png");
+    settled(&mut rt);
+    assert!(armed(&rt.state).is_none());
+    assert!(rt.state.rec.as_ref().unwrap().stack.is_empty() && steps(&rt) == 0);
+}

@@ -2652,8 +2652,9 @@ fn range_shape(v: RangeVal, [w, h]: [f32; 2]) -> Shape {
 
 // ── colour ──────────────────────────────────────────────────────────
 
-/// A swatch, hex code and HSV square: the colour control a photo editor uses, replacing three
-/// channel sliders. Values are working-space linear RGB, converted for the sRGB picker.
+/// A swatch, hex code, the eyedropper (`pick`) and HSV square: the colour control a photo editor
+/// uses, replacing three channel sliders. Values are working-space linear RGB, converted for the sRGB picker.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn color(
     k: &Kit,
     id: InstanceId,
@@ -2662,6 +2663,7 @@ pub(crate) fn color(
     value: [f32; 3],
     default: [f32; 3],
     width: f32,
+    pick: Option<El>,
 ) -> El {
     let t = tok::theme(true);
     let linear = Color {
@@ -2713,6 +2715,7 @@ pub(crate) fn color(
                         .font(type_::SECTION)
                         .color(t.text_secondary),
                 )
+                .children(pick)
                 .child(
                     el().key(format!("{}-reset", param_key(id, path)))
                         .min_w(64.0)

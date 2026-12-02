@@ -1,16 +1,19 @@
 //! Prism for Android (phone-first). Open a photo (camera raw, JPEG, PNG, TIFF) through the
 //! system picker, stack the built-in tools, and export a JPEG.
 //!
-//! Layout: open (top left), export and the stack (top right), the photo, then a bar of tool
-//! icons and, only while a tool, the RAW settings or the stack is open, that panel. Tapping a
-//! tool icon opens it for editing; a tool that is not in the stack yet is added on its first
-//! real change, so opening and closing a panel leaves the stack untouched. Tapping the active
-//! icon again closes it; the stack button lists the stack for reordering, toggling and
-//! removing. Masks are edited in their own view ([`masks`]). Controls are generated from each
-//! tool's parameter schema, so tools added later as packages get controls without app changes.
-//! Rendering runs on worker threads
-//! (`rune::Latest`) through the Prism core on its own wgpu device; the preview shows exactly
-//! the sRGB pixels the export encodes.
+//! Layout: open (top left), undo, redo, export and the stack (top right), the photo, then a bar
+//! of tool icons and, only while a tool, the RAW settings, the masks or the stack is open, that
+//! panel. Tapping a tool icon opens it for editing; a tool that is not in the stack yet is added
+//! on its first real change, so opening and closing a panel leaves the stack untouched. Tapping
+//! the active icon again closes it; the stack button lists the stack for reordering, toggling
+//! and removing. The Masks panel lists the masks; a mask itself and its adjustments are each
+//! edited on a screen of their own, built like the editor ([`masks`]): the adjustments' screen
+//! is the editor on another list of tools ([`Place`]). Undo and redo span all of them
+//! ([`history`]), and an eyedropper button stands by every control that takes a color or tone
+//! from the photo ([`eyedropper`]). Controls are generated from each tool's parameter schema, so
+//! tools added later as packages get controls without app changes. Rendering runs on worker
+//! threads (`rune::Latest`) through the Prism core on its own wgpu device; the preview shows
+//! exactly the sRGB pixels the export encodes.
 
 use prism_core::color::{BitDepth, OutputTarget};
 use prism_core::edit::{EditRecord, InstanceId, RawBlock, SourceId, StackEntry};
@@ -26,9 +29,9 @@ use prism_core::{Blend, DeviceLimits, Engine, GpuContext, Instance, Registry};
 use rune::tok::{self, TextStyle, type_};
 use rune::{
     Anim, App, AppSpec, Color, Curve as MotionCurve, Cx, Drag, Easing, El, FileDialogOptions,
-    FileHandle, GesturePhase, GrowthSpec, HasPopup, ImageFilter, Latest, Live, MagnifyEvent, Phase,
-    Pixels, ScrollSpec, Shadow, SurfaceFit, TextEdit, Transition, Tx, Waker, WheelEvent, col, el,
-    row, text,
+    FileHandle, GesturePhase, GrowthSpec, HasPopup, ImageFilter, Key, KeyEvent, Latest, Live,
+    MagnifyEvent, Phase, Pixels, ScrollSpec, Shadow, SurfaceFit, TextEdit, Transition, Tx, Waker,
+    WheelEvent, col, el, row, text,
 };
 use rune_kit::{Kit, Loader};
 use std::any::Any;
@@ -126,6 +129,7 @@ const WHEEL_PANEL_H: f32 = 380.0;
 const CURVE_PANEL_H: f32 = 320.0;
 const BAND_PANEL_H: f32 = 272.0;
 const TABBED_PANEL_H: f32 = 300.0;
+const LAYER_PANEL_H: f32 = 320.0;
 
 /// UI icons (Lucide, ISC license; see assets/ui/LICENSE.md).
 const UI_ICONS: &[(&str, &str)] = &[
@@ -144,6 +148,8 @@ const UI_ICONS: &[(&str, &str)] = &[
     ("mask", include_str!("../assets/ui/circle-dashed.svg")),
     ("back", include_str!("../assets/ui/arrow-left.svg")),
     ("undo", include_str!("../assets/ui/undo-2.svg")),
+    ("redo", include_str!("../assets/ui/redo-2.svg")),
+    ("pipette", include_str!("../assets/ui/pipette.svg")),
     ("invert", include_str!("../assets/ui/contrast.svg")),
     ("overlay", include_str!("../assets/ui/blend.svg")),
     ("more", include_str!("../assets/ui/ellipsis-vertical.svg")),
@@ -500,7 +506,7 @@ struct CachedOriginalFit {
     frame_px: (u32, u32),
 }
 
-/// Active drag-and-drop reorder gesture of the stack panel or the mask view's layer list.
+/// Active drag-and-drop reorder gesture of the stack panel or a mask's layer list.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct StackDrag {
     id: InstanceId,
@@ -613,9 +619,9 @@ struct ExportOut {
 /// Cached input [`Ctx`] entry for the currently open tool on the UI thread.
 type CachedToolCtx = (u64, InstanceId, bool, u64, Ctx);
 
-/// [`State::prefix_sig`] cache entry: `(open_gen, edit_rev, id, is_pending, tool)` and the
+/// [`State::prefix_sig`] cache entry: `(open_gen, edit_rev, id, pending, tool)` and the
 /// signature computed for it.
-type CachedPrefixSig = ((u64, u64, InstanceId, bool, ToolId), u64);
+type CachedPrefixSig = ((u64, u64, InstanceId, Option<Place>, ToolId), u64);
 
 /// Last full-frame fit preview render `(generation, record, crop view, binned, quality)`,
 /// for skipping redundant GPU renders. The generation makes an entry obsolete as soon as
@@ -756,13 +762,18 @@ pub struct State {
     /// value change; closing the panel leaves the stack untouched.
     pending: Option<Instance>,
     show_stack: bool,
-    /// Active drag-and-drop reorder in the stack panel or the mask view's layer list.
+    /// Active drag-and-drop reorder in the stack panel or a mask's layer list.
     stack_drag: Option<StackDrag>,
-    /// The mask view: its own screen over the same photo (see [`masks`]).
+    /// The mask screens over the same photo (see [`masks`]).
     masks: masks::Masks,
+    /// The Masks panel is open.
+    masks_open: bool,
     /// The RAW settings panel (demosaic choice) is open. It is its own panel entry, so it
     /// never appears merely because no tool is selected.
     raw_open: bool,
+    /// Undo and redo of the open photo's record.
+    history: history::History,
+    eyedropper: eyedropper::Eyedropper,
     /// Starting values for active widget drags (relative drag + cancel restore).
     pub(crate) wheel_drag: Option<WheelVal>,
     pub(crate) curve_drag: Option<Curve>,
@@ -917,7 +928,10 @@ impl State {
             show_stack: false,
             stack_drag: None,
             masks: masks::Masks::default(),
+            masks_open: false,
             raw_open: false,
+            history: history::History::default(),
+            eyedropper: eyedropper::Eyedropper::default(),
             wheel_drag: None,
             curve_drag: None,
             canvas_drag: None,
@@ -1002,6 +1016,21 @@ impl State {
         }
     }
 
+    /// Lets the open tool's panel show: no other panel is open over or under it.
+    fn close_other_panels(&mut self) {
+        self.show_stack = false;
+        self.raw_open = false;
+        self.masks_open = false;
+    }
+
+    /// Where `id` will be inserted if it is the pending instance.
+    pub(crate) fn pending_place(&self, id: InstanceId) -> Option<Place> {
+        self.pending
+            .as_ref()
+            .filter(|p| p.id == id)
+            .map(|_| place(self))
+    }
+
     fn clear_pending(&mut self) {
         if let Some(inst) = self.pending.take() {
             self.wheel_selection.retain(|(id, _), _| *id != inst.id);
@@ -1032,12 +1061,14 @@ impl State {
     fn reset_view_state(&mut self) {
         value_entry::close(self);
         self.masks.reset();
+        self.history = history::History::default();
+        eyedropper::disarm(self);
+        eyedropper::drop_answers(self);
         self.instance_menu = false;
         self.set_selected(None);
         self.clear_pending();
-        self.show_stack = false;
+        self.close_other_panels();
         self.stack_drag = None;
-        self.raw_open = false;
         self.clear_drags();
         self.clear_photo_tap();
         self.zoom.reset();
@@ -2105,14 +2136,15 @@ impl State {
         }
     }
 
-    /// Applies an edit to the record and re-renders the preview.
+    /// Applies an edit to the record, as an undo step (or part of its gesture's), and
+    /// re-renders the preview.
     fn edit(&mut self, quality: Quality, f: impl FnOnce(&mut EditRecord)) {
         // Any edit supersedes a matrix tap still waiting to open its value dialog.
         self.matrix_last_tap = None;
         if let Some(rec) = &mut self.rec {
-            self.masks.before_edit(rec, quality);
+            self.history.before_edit(rec);
             f(rec);
-            self.masks.after_edit(rec, quality);
+            self.history.after_edit(rec, quality);
             self.edit_rev += 1;
             self.render(quality);
         }
@@ -2580,20 +2612,71 @@ fn render_preview_with(
     })
 }
 
+/// Where a screen's tools live: the photo's stack, or one mask's adjustments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Place {
+    Stack,
+    Mask(InstanceId),
+}
+
+impl Place {
+    fn entries(self, rec: &EditRecord) -> &[StackEntry] {
+        match self {
+            Place::Stack => &rec.stack,
+            Place::Mask(id) => masks::find_stack(&rec.stack, id).map_or(&[], |m| &m.entries),
+        }
+    }
+
+    fn entries_mut(self, rec: &mut EditRecord) -> Option<&mut Vec<StackEntry>> {
+        match self {
+            Place::Stack => Some(&mut rec.stack),
+            Place::Mask(id) => rec.find_mask_stack_mut(id).map(|m| &mut m.entries),
+        }
+    }
+
+    /// [`Engine::insert_index`] among this place's entries.
+    fn insert_index(self, eng: &Engine, rec: &EditRecord, tool: &ToolId) -> usize {
+        match self {
+            Place::Stack => eng.insert_index(rec, tool),
+            Place::Mask(_) => {
+                let mut list = EditRecord::new(rec.source.clone());
+                list.stack = self.entries(rec).to_vec();
+                eng.insert_index(&list, tool)
+            }
+        }
+    }
+
+    /// Adds `inst` where its tool belongs.
+    fn insert(self, eng: &Engine, rec: &mut EditRecord, inst: Instance) {
+        let at = self.insert_index(eng, rec, &inst.tool);
+        if let Some(entries) = self.entries_mut(rec) {
+            entries.insert(at, StackEntry::Tool(inst));
+        }
+    }
+}
+
+/// The place whose tools the open screen edits.
+fn place(s: &State) -> Place {
+    s.masks.adjusted().map_or(Place::Stack, Place::Mask)
+}
+
 /// The stack entries whose result `inst` sees: those before it and, when it is in a mask,
-/// those before that mask and then the ones before it inside (mask entries see the whole
-/// image). A pending instance counts as inserted at `Engine::insert_index`.
+/// those before that mask and then, for an adjustment, the ones before it inside (mask entries
+/// see the whole image). A pending instance counts as inserted in its place.
 fn entries_before<'a>(
     eng: &Engine,
     rec: &'a EditRecord,
     inst: &Instance,
-    is_pending: bool,
+    pending: Option<Place>,
 ) -> Vec<&'a StackEntry> {
     fn walk<'a>(entries: &'a [StackEntry], id: InstanceId, out: &mut Vec<&'a StackEntry>) -> bool {
         for e in entries {
             match e {
                 _ if e.id() == id => return true,
                 StackEntry::Masked(m) => {
+                    if m.mask.layers.iter().any(|l| l.source.id == id) {
+                        return true;
+                    }
                     let len = out.len();
                     if walk(&m.entries, id, out) {
                         return true;
@@ -2606,25 +2689,28 @@ fn entries_before<'a>(
         }
         false
     }
-    if is_pending {
-        return rec.stack[..eng.insert_index(rec, &inst.tool)].iter().collect();
-    }
     let mut out = Vec::new();
+    if let Some(place) = pending {
+        if let Place::Mask(id) = place {
+            walk(&rec.stack, id, &mut out);
+        }
+        let at = place.insert_index(eng, rec, &inst.tool);
+        out.extend(&place.entries(rec)[..at]);
+        return out;
+    }
     walk(&rec.stack, inst.id, &mut out);
     out
 }
 
-/// Renders the stack strictly BEFORE `inst` at low resolution (~256 px) into linear working-space
-/// pixels using `Engine::render_pixels` and bins the curve histograms in one pass.
-fn render_curve_histogram(
+/// A record whose output is what `inst` sees, in the linear working space.
+fn input_record(
     eng: &Engine,
     rec: &EditRecord,
     inst: &Instance,
-    is_pending: bool,
-    binned: bool,
-) -> Result<widgets::CurveHistogram, String> {
+    pending: Option<Place>,
+) -> EditRecord {
     let mut prefix = rec.clone();
-    prefix.stack = entries_before(eng, rec, inst, is_pending)
+    prefix.stack = entries_before(eng, rec, inst, pending)
         .into_iter()
         .cloned()
         .collect();
@@ -2634,6 +2720,19 @@ fn render_curve_histogram(
         dither: false,
         peak_nits: None,
     };
+    prefix
+}
+
+/// Renders the stack strictly BEFORE `inst` at low resolution (~256 px) into linear working-space
+/// pixels using `Engine::render_pixels` and bins the curve histograms in one pass.
+fn render_curve_histogram(
+    eng: &Engine,
+    rec: &EditRecord,
+    inst: &Instance,
+    pending: Option<Place>,
+    binned: bool,
+) -> Result<widgets::CurveHistogram, String> {
+    let prefix = input_record(eng, rec, inst, pending);
     let frame = eng
         .render_size(&prefix, RenderRequest::full(1.0))
         .map_err(|e| e.to_string())?;
@@ -2888,6 +2987,7 @@ fn setup(s: &mut State, waker: Waker) {
     s.original_rendered.set_waker(waker.clone());
     s.curve_hist_req.set_waker(waker.clone());
     s.masks.set_waker(waker.clone());
+    eyedropper::set_waker(s, waker.clone());
     s.exported.set_waker(waker.clone());
     s.saved.set_waker(waker);
     // A desktop scene may already have opened a photo on its own engine before setup runs;
@@ -2899,7 +2999,7 @@ fn setup(s: &mut State, waker: Waker) {
 
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     s.clock = clock;
-    let mut changed = false;
+    let mut changed = history::poll(s, tx);
     // A matrix cell tap that no second tap turned into a reset opens the value dialog.
     if s.matrix_last_tap
         .as_ref()
@@ -3536,9 +3636,10 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         && let Some(def) = eng.registry().tool(&inst.tool)
         && tool_has_curves(def)
     {
-        let is_pending = s.pending.as_ref().is_some_and(|p| p.id == id);
+        let pending = s.pending_place(id);
+        let is_pending = pending.is_some();
         let open_gen = s.open_gen.load(Ordering::SeqCst);
-        let sig = s.prefix_sig(&eng, rec, &inst, is_pending);
+        let sig = s.prefix_sig(&eng, rec, &inst, pending);
         let fresh = s
             .curve_histograms
             .get(&(id, is_pending))
@@ -3567,7 +3668,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             return Err("superseded".into());
                         }
                         let hist =
-                            render_curve_histogram(&eng, &rec_clone, &inst, is_pending, binned)?;
+                            render_curve_histogram(&eng, &rec_clone, &inst, pending, binned)?;
                         Ok(CurveHistOut {
                             open_gen,
                             id,
@@ -3590,7 +3691,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         // ended without reporting (the colour picker has no end flag): render the final.
         changed = true;
         if generation == s.generation.load(Ordering::SeqCst) && s.rec.is_some() {
-            masks::gesture_settled(s);
+            history::gesture_settled(s);
             s.render(Quality::Final);
         }
     }
@@ -3664,51 +3765,61 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
         changed = true;
     }
+    changed |= eyedropper::poll(s);
     changed | masks::poll(s)
 }
 
 // ── edits ───────────────────────────────────────────────────────────
 
-/// Selects the topmost instance of `tool` if it is already in the stack, closes its panel if
-/// it already owns the open panel, or opens a pending (not-yet-added) instance at defaults.
-/// A pending tool is only inserted into `rec.stack` on its first real parameter change.
+/// The topmost instance of `tool` in the place being edited.
+fn topmost(s: &State, tool: &ToolId) -> Option<InstanceId> {
+    let entries = place(s).entries(s.rec.as_ref()?);
+    entries.iter().rev().find_map(|e| match e {
+        StackEntry::Tool(i) if &i.tool == tool => Some(i.id),
+        _ => None,
+    })
+}
+
+/// Selects the topmost instance of `tool` if it is already in the place being edited, closes
+/// its panel if it already owns the open panel, or opens a pending (not-yet-added) instance at
+/// defaults. A pending tool is only inserted on its first real parameter change.
 fn tap_tool(s: &mut State, tool: &ToolId) {
-    let Some((existing, next_id)) = s.rec.as_ref().map(|rec| {
-        let existing = rec.stack.iter().rev().find_map(|e| match e {
-            StackEntry::Tool(i) if &i.tool == tool => Some(i.id),
-            _ => None,
-        });
-        (existing, rec.next_id)
-    }) else {
-        return;
+    let open = match panel_view(s) {
+        PanelView::Tool(id) => Some(id),
+        _ => None,
     };
-    if let Some(id) = existing {
+    let own = topmost(s, tool).or_else(|| {
+        let pending = s.pending.as_ref()?;
+        (&pending.tool == tool).then_some(pending.id)
+    });
+    if own.is_some() && own == open {
         s.clear_pending();
-        if s.selected == Some(id) && !s.show_stack && !s.raw_open {
-            s.set_selected(None);
-            return;
-        }
-        s.set_selected(Some(id));
-        s.show_stack = false;
-        s.raw_open = false;
+        s.set_selected(None);
         return;
     }
-    // Not in the stack yet: toggle the pending panel without mutating `rec.stack`.
-    if s.pending.as_ref().is_some_and(|p| &p.tool == tool) && !s.show_stack && !s.raw_open {
-        s.clear_pending();
-        return;
-    }
-    let Some(eng) = s.engine.clone() else { return };
-    let Some(def) = eng.registry().tool(tool).cloned() else {
+    open_tool(s, tool);
+    s.close_other_panels();
+}
+
+/// Opens the topmost instance of `tool` in the place being edited, or a pending one.
+fn open_tool(s: &mut State, tool: &ToolId) {
+    let Some(next_id) = s.rec.as_ref().map(|r| r.next_id) else {
         return;
     };
     s.clear_pending();
+    if let Some(id) = topmost(s, tool) {
+        s.set_selected(Some(id));
+        return;
+    }
+    let Some(eng) = s.engine.clone() else { return };
+    let Some(def) = eng.registry().tool(tool) else {
+        return;
+    };
     // Reserve the next available InstanceId without mutating `rec.next_id` until commit:
     // widget keys, `wheel_selection`, and active drag closures keep the same id across
-    // promotion into `rec.stack` so an active drag never drops mid-gesture.
-    let id = InstanceId(next_id);
+    // promotion into the stack so an active drag never drops mid-gesture.
     s.set_pending(Some(Instance {
-        id,
+        id: InstanceId(next_id),
         tool: def.id.clone(),
         tool_version: def.version,
         enabled: true,
@@ -3717,14 +3828,11 @@ fn tap_tool(s: &mut State, tool: &ToolId) {
         blend: Blend::default(),
     }));
     s.set_selected(None);
-    s.show_stack = false;
-    s.raw_open = false;
 }
 
-/// Commits a new default instance of `tool` to the stack, or in the mask view to the open
-/// mask's adjustments, at [`Engine::insert_index`], and opens it (the "+" in a tool header).
-/// Opening a tool from the tool bar stays pending instead
-/// ([`tap_tool`]).
+/// Commits a new default instance of `tool` to the place being edited, where its tool belongs,
+/// and opens it (the "+" in a tool header). Opening a tool from the tool bar stays pending
+/// instead ([`tap_tool`]).
 fn add_tool(s: &mut State, tool: &ToolId) {
     let Some(eng) = s.engine.clone() else { return };
     let Some(def) = eng.registry().tool(tool).cloned() else {
@@ -3732,61 +3840,21 @@ fn add_tool(s: &mut State, tool: &ToolId) {
     };
     s.clear_pending();
     let mut new_id = None;
-    let mask = s.masks.open_mask();
+    let place = place(s);
     s.edit(Quality::Final, |rec| {
         let inst = rec.instance(&def);
         new_id = Some(inst.id);
-        let mut list = EditRecord::new(rec.source.clone());
-        let entries = match mask.and_then(|id| rec.find_mask_stack_mut(id)) {
-            Some(m) => &mut m.entries,
-            None => &mut rec.stack,
-        };
-        std::mem::swap(&mut list.stack, entries);
-        let idx = eng.insert_index(&list, tool);
-        std::mem::swap(&mut list.stack, entries);
-        entries.insert(idx, StackEntry::Tool(inst));
+        place.insert(&eng, rec, inst);
     });
     s.set_selected(new_id);
-    s.show_stack = false;
-    s.raw_open = false;
+    s.close_other_panels();
 }
 
-/// Opens a new pending instance of `tool` (at schema defaults) without mutating `rec.stack` yet.
-/// On its first real edit, `write_param` promotes it into `rec.stack` at `Engine::insert_index`.
-/// The instance dropdown opens one when the open tool's last instance is deleted.
-fn add_pending_tool(s: &mut State, tool: &ToolId) {
-    let Some(next_id) = s.rec.as_ref().map(|r| r.next_id) else {
-        return;
-    };
-    // Already editing an uncommitted pending instance of this tool: wait for its first edit.
-    if s.pending.as_ref().is_some_and(|p| &p.tool == tool) {
-        return;
-    }
-    let Some(eng) = s.engine.clone() else { return };
-    let Some(def) = eng.registry().tool(tool).cloned() else {
-        return;
-    };
-    s.clear_pending();
-    let id = InstanceId(next_id);
-    s.set_pending(Some(Instance {
-        id,
-        tool: def.id.clone(),
-        tool_version: def.version,
-        enabled: true,
-        params: def.default_params(),
-        opacity: 1.0,
-        blend: Blend::default(),
-    }));
-    s.set_selected(None);
-    s.show_stack = false;
-    s.raw_open = false;
-}
-
-/// Moves stack entry `id` to `target_stack_idx` (0 = first-applied / bottom, `len - 1` =
-/// last-applied / top). Validates the proposed stack against [`Engine::validate`] and refuses
+/// Moves entry `id` of the place being edited to `target_idx` (0 = first-applied / bottom,
+/// `len - 1` = last-applied / top). Validates the proposed stack against [`Engine::validate`] and refuses
 /// invalid moves (raw block entries, input-kind violations, or any `Issue::Error`) with a
 /// transient toast. Valid moves trigger exactly one [`Quality::Final`] render.
-fn reorder_entry(s: &mut State, id: InstanceId, target_stack_idx: usize) -> bool {
+fn reorder_entry(s: &mut State, id: InstanceId, target_idx: usize) -> bool {
     let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
         return false;
     };
@@ -3797,19 +3865,19 @@ fn reorder_entry(s: &mut State, id: InstanceId, target_stack_idx: usize) -> bool
         s.show_toast("RAW entries stay at the bottom", ToastKind::Error);
         return false;
     }
-    let Some(from) = rec.stack.iter().position(|e| e.id() == id) else {
+    let mut candidate = rec.clone();
+    let Some(entries) = place(s).entries_mut(&mut candidate) else {
         return false;
     };
-    if rec.stack.is_empty() {
+    let Some(from) = entries.iter().position(|e| e.id() == id) else {
         return false;
-    }
-    let to = target_stack_idx.min(rec.stack.len() - 1);
+    };
+    let to = target_idx.min(entries.len() - 1);
     if from == to {
         return false;
     }
-    let mut candidate = rec.clone();
-    let entry = candidate.stack.remove(from);
-    candidate.stack.insert(to, entry);
+    let entry = entries.remove(from);
+    entries.insert(to, entry);
     let issues = eng.validate(&candidate);
     if let Some(msg) = issues.iter().find_map(|i| match i {
         Issue::Error { msg, .. } => Some(msg.clone()),
@@ -3827,6 +3895,9 @@ fn reorder_entry(s: &mut State, id: InstanceId, target_stack_idx: usize) -> bool
 fn toggle_entry(s: &mut State, id: InstanceId) {
     if s.pending.as_ref().is_some_and(|p| p.id == id) {
         return;
+    }
+    if s.rec.as_ref().is_some_and(|r| masks::layer(r, id).is_some()) {
+        return masks::toggle_layer(s, id);
     }
     s.edit(Quality::Final, |rec| {
         if let Some(i) = rec.find_mut(id) {
@@ -3877,8 +3948,9 @@ fn reset_entry(s: &mut State, id: InstanceId) {
     });
 }
 
-/// The list holding entry `id`: a mask's entries, else (also for a pending instance) the stack.
-fn entries_with(rec: &EditRecord, id: InstanceId) -> &[StackEntry] {
+/// The list holding entry `id`: a mask's entries, the stack, or (for a pending instance) those
+/// of `place`.
+fn entries_with(rec: &EditRecord, place: Place, id: InstanceId) -> &[StackEntry] {
     fn walk(entries: &[StackEntry], id: InstanceId) -> Option<&[StackEntry]> {
         if entries.iter().any(|e| e.id() == id) {
             return Some(entries);
@@ -3888,7 +3960,7 @@ fn entries_with(rec: &EditRecord, id: InstanceId) -> &[StackEntry] {
             StackEntry::Tool(_) => None,
         })
     }
-    walk(&rec.stack, id).unwrap_or(&rec.stack)
+    walk(&rec.stack, id).unwrap_or_else(|| place.entries(rec))
 }
 
 /// The instances of `tool` in one list of entries, bottom (first-applied) to top, each with
@@ -3904,37 +3976,55 @@ fn tool_instances<'a>(entries: &'a [StackEntry], tool: &ToolId) -> Vec<(usize, &
         .collect()
 }
 
-/// An instance's display name: the tool name, numbered "Basic · 2" (bottom to top) when the
-/// stack (or the mask it is in) holds several instances of the tool.
+/// The instances of `inst`'s tool where it is, first-applied first, each with its 1-based
+/// position there: among its mask's layers for a layer's source, else in its list of entries.
+fn siblings<'a>(rec: &'a EditRecord, place: Place, inst: &Instance) -> Vec<(usize, &'a Instance)> {
+    if let Some((m, _)) = masks::layer(rec, inst.id) {
+        let layers = m.mask.layers.iter().enumerate();
+        return layers
+            .filter(|(_, l)| l.source.tool == inst.tool)
+            .map(|(i, l)| (i + 1, &l.source))
+            .collect();
+    }
+    tool_instances(entries_with(rec, place, inst.id), &inst.tool)
+}
+
+/// An instance's display name: the tool name, numbered "Basic · 2" (in the order they apply)
+/// when the stack (or the mask it is in) holds several instances of the tool.
 fn instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
     let base = eng
         .registry()
         .tool(&inst.tool)
         .map(|d| d.name.clone())
         .unwrap_or_else(|| inst.tool.0.clone());
-    let siblings = tool_instances(entries_with(rec, inst.id), &inst.tool);
+    let siblings = siblings(rec, Place::Stack, inst);
     match siblings.iter().position(|(_, i)| i.id == inst.id) {
         Some(n) if siblings.len() > 1 => format!("{base} · {}", n + 1),
         _ => base,
     }
 }
 
-/// Opens stack instance `id` in the tool panel (dropping an untouched pending instance).
+/// Opens instance `id` in the tool panel (dropping an untouched pending instance), or the mask
+/// layer it is the source of.
 fn switch_instance(s: &mut State, id: InstanceId) {
+    s.instance_menu = false;
+    if s.rec.as_ref().is_some_and(|r| masks::layer(r, id).is_some()) {
+        return masks::open_layer(s, id);
+    }
     s.clear_pending();
     s.set_selected(Some(id));
-    s.show_stack = false;
-    s.raw_open = false;
-    s.instance_menu = false;
+    s.close_other_panels();
 }
 
-/// Deletes stack instance `id` from the instance dropdown. When it was the open instance, the
-/// panel moves to the nearest remaining instance of the same tool (by stack position, the
-/// one below on a tie), or, when none remain, to a fresh pending instance (a mask's
-/// adjustment closes).
+/// Deletes instance `id` from the instance dropdown. When it was the open instance, the panel
+/// moves to the nearest remaining instance of the same tool (by stack position, the one below
+/// on a tie), or, when none remain, to a fresh pending instance (a mask layer's panel closes).
 fn delete_instance(s: &mut State, id: InstanceId) {
     let Some(rec) = s.rec.as_ref() else { return };
-    let entries = entries_with(rec, id);
+    if masks::layer(rec, id).is_some() {
+        return masks::delete_layer(s, id);
+    }
+    let entries = entries_with(rec, Place::Stack, id);
     let Some(from) = entries.iter().position(|e| e.id() == id) else {
         return;
     };
@@ -3957,8 +4047,10 @@ fn delete_instance(s: &mut State, id: InstanceId) {
             Some(next) => {
                 s.set_selected(Some(next));
             }
-            None if s.masks.is_open() => s.set_selected(None),
-            None => add_pending_tool(s, &tool),
+            None => {
+                open_tool(s, &tool);
+                s.close_other_panels();
+            }
         }
     }
 }
@@ -3966,7 +4058,7 @@ fn delete_instance(s: &mut State, id: InstanceId) {
 // ── schema-driven controls ──────────────────────────────────────────
 
 /// Address of one number inside a (possibly nested) parameter value.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Seg {
     Key(String),
     Index(usize),
@@ -4027,7 +4119,7 @@ fn scalar_at(v: &ParamValue, path: &[Seg]) -> Option<f32> {
 
 pub(crate) fn current_scalar(s: &State, id: InstanceId, path: &[Seg]) -> Option<f32> {
     if let [Seg::Density] = path {
-        return masks::layer(s.rec.as_ref()?, id).map(|l| l.density);
+        return masks::layer(s.rec.as_ref()?, id).map(|(_, l)| l.density);
     }
     let [Seg::Key(key), rest @ ..] = path else {
         return None;
@@ -4061,8 +4153,8 @@ fn split_path(path: &[Seg]) -> (ParamPath, &[Seg]) {
 /// schema address, and the result is written through the core, which validates it and runs
 /// the tool's `on_change` once (so linked values, like Straighten and Geometry › Rotate,
 /// follow). A committed instance goes through [`Engine::set_param`]; the pending tool (not
-/// in the stack yet) through [`ToolDef::apply_param`], and it is promoted into the stack at
-/// `Engine::insert_index` only when that really changes its params. A refused value
+/// in the stack yet) through [`ToolDef::apply_param`], and it is promoted into its place
+/// ([`Place::insert`]) only when that really changes its params. A refused value
 /// changes nothing.
 fn write_param(
     s: &mut State,
@@ -4087,7 +4179,8 @@ fn write_param(
         let Some(def) = eng.registry().tool(&pending.tool) else {
             return;
         };
-        let Some(ctx) = s.tool_ctx_cached(&eng, rec, pending, true) else {
+        let place = place(s);
+        let Some(ctx) = s.tool_ctx_cached(&eng, rec, pending, Some(place)) else {
             return;
         };
         let mut inst = pending.clone();
@@ -4102,8 +4195,7 @@ fn write_param(
         s.promote_pending(id);
         s.edit(quality, |rec| {
             rec.next_id = rec.next_id.max(inst.id.0 + 1);
-            let idx = eng.insert_index(rec, &inst.tool);
-            rec.stack.insert(idx, StackEntry::Tool(inst));
+            place.insert(&eng, rec, inst);
         });
         return;
     }
@@ -4118,7 +4210,7 @@ fn write_param(
     };
     let mut params = inst.params.clone();
     if def.callbacks.on_change.is_some() {
-        let Some(ctx) = s.tool_ctx_cached(&eng, rec, inst, false) else {
+        let Some(ctx) = s.tool_ctx_cached(&eng, rec, inst, None) else {
             return;
         };
         if def.apply_param(&mut params, &ctx, &schema, value).is_err() {
@@ -4468,9 +4560,8 @@ impl Ctl<'_> {
                         .zip(self.state.rec.as_ref())
                         .and_then(|(eng, rec)| {
                             let inst = self.state.find_instance(id)?;
-                            let is_pending =
-                                self.state.pending.as_ref().is_some_and(|p| p.id == id);
-                            let ctx = self.state.tool_ctx_cached(eng, rec, inst, is_pending)?;
+                            let pending = self.state.pending_place(id);
+                            let ctx = self.state.tool_ctx_cached(eng, rec, inst, pending)?;
                             Some(!prism_tools::geometry_can_constrain(
                                 &inst.params,
                                 ctx.frame,
@@ -4515,7 +4606,17 @@ impl Ctl<'_> {
                 self.group(label, vec![control])
             }
             (K::Range { default }, V::Range(r)) => {
-                widgets::range(id, &path, label, *r, *default, self.width)
+                let pick = self.eyedropper(label, kind, &path);
+                let width = self.width - if pick.is_some() { 52.0 } else { 0.0 };
+                let range = widgets::range(id, &path, label, *r, *default, width);
+                match pick {
+                    Some(pick) => row()
+                        .w_full()
+                        .gap(4.0)
+                        .child(el().w(width).child(range))
+                        .child(pick),
+                    None => range,
+                }
             }
             (K::Wheel { default }, V::Wheel(w)) => {
                 widgets::wheel(id, &path, label, *w, *default, self.width, self.scale)
@@ -4532,7 +4633,8 @@ impl Ctl<'_> {
                 self.scale,
             ),
             (K::Color { default, .. }, V::Color(c)) => {
-                widgets::color(self.k, id, &path, label, *c, *default, self.width)
+                let pick = self.eyedropper(label, kind, &path);
+                widgets::color(self.k, id, &path, label, *c, *default, self.width, pick)
             }
             (K::Point { .. }, V::Point(_)) | (K::Rect { .. }, V::Rect(_)) => self.group(
                 label,
@@ -4725,6 +4827,10 @@ fn tool_label(def: &ToolDef) -> &str {
         "builtin.color_grading" => "Grading",
         "builtin.channel_mixer" => "Mixer",
         "builtin.gradient_map" => "Gradient",
+        "builtin.mask.linear" => "Linear",
+        "builtin.mask.radial" => "Radial",
+        "builtin.mask.color" => "Color",
+        "builtin.mask.luminance" => "Luma",
         _ => &def.name,
     }
 }
@@ -4943,17 +5049,6 @@ fn header(s: &State) -> El {
     let export = header_button(s, "export", "ui:export", "Export JPEG", false)
         .opacity(if has_photo { 1.0 } else { 0.4 })
         .on_press(|s: &mut State| s.export());
-    let stack = header_button(s, "stack", "ui:stack", "Edit stack", s.show_stack)
-        .opacity(if has_photo { 1.0 } else { 0.4 })
-        .on_press(|s: &mut State| {
-            if s.rec.is_some() {
-                s.show_stack = !s.show_stack;
-                s.stack_drag = None;
-                if s.show_stack {
-                    s.raw_open = false;
-                }
-            }
-        });
     row()
         .w_full()
         .px(4.0)
@@ -4961,23 +5056,38 @@ fn header(s: &State) -> El {
         .center_y()
         .child(open)
         .child(el().grow(1.0))
+        .children(history::buttons(s))
         .child(export)
-        .child(stack)
+        .child(stack_button(s, "Edit stack"))
 }
 
-/// The bottom row: every offered tool as an icon and label, scrolling sideways, above the
-/// `bottom` safe-area inset. The open tool (committed or pending) is highlighted, and tools
-/// already in `rec.stack` carry a small accent dot when not active. A pending tool that has
-/// not been edited yet does NOT get the in-stack dot.
-fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -> El {
-    let selected_tool = if !s.show_stack && !s.raw_open {
-        s.pending.as_ref().map(|p| p.tool.clone()).or_else(|| {
-            s.selected
-                .and_then(|id| rec.find(id))
-                .map(|i| i.tool.clone())
+/// Toggles the panel listing the tools of the place being edited.
+fn stack_button(s: &State, label: &str) -> El {
+    header_button(s, "stack", "ui:stack", label, s.show_stack)
+        .opacity(if s.rec.is_some() { 1.0 } else { 0.4 })
+        .on_press(|s: &mut State| {
+            if s.rec.is_some() {
+                s.show_stack = !s.show_stack;
+                s.stack_drag = None;
+                if s.show_stack {
+                    s.raw_open = false;
+                    s.masks_open = false;
+                }
+            }
         })
-    } else {
-        None
+}
+
+/// The bottom row: every tool the place being edited offers as an icon and label, scrolling
+/// sideways, above the `bottom` safe-area inset. The open tool (committed or pending) is
+/// highlighted, and tools already in that place carry a small accent dot when not active. A
+/// pending tool that has not been edited yet does NOT get the dot. The RAW settings, the masks
+/// and tools that change the frame are the stack's alone.
+fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -> El {
+    let place = place(s);
+    let open = panel_view(s);
+    let selected_tool = match open {
+        PanelView::Tool(id) => s.find_instance(id).map(|i| &i.tool),
+        _ => None,
     };
     let mut bar = row()
         .key("tools")
@@ -4986,55 +5096,56 @@ fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -> El {
         .gap(2.0)
         .px(4.0)
         .center_y();
-    // RAW settings sit first: they belong to the photo, not to a stack position, and the
-    // bar scrolls many tools past the first screen.
-    if rec.raw.is_some() {
-        let active = s.raw_open && !s.show_stack && s.selected.is_none() && s.pending.is_none();
-        bar = bar.child(
-            tool_cell(
-                s,
-                "tool-raw".into(),
-                "ui:raw",
-                "RAW",
-                "RAW settings",
-                active,
-            )
-            .on_press(|s: &mut State| tap_raw(s)),
-        );
-    }
-    bar = bar.child(
-        tool_cell(s, "tool-masks".into(), "ui:mask", "Masks", "Masks", false)
-            .on_press(|s: &mut State| masks::open(s, None)),
-    );
-    for def in tool_order(eng) {
-        let in_stack = rec
-            .stack
-            .iter()
-            .any(|e| matches!(e, StackEntry::Tool(i) if i.tool == def.id));
-        let active = selected_tool.as_ref() == Some(&def.id);
-        let id = def.id.clone();
-        let mut b = tool_cell(
-            s,
-            format!("tool-{}", def.id),
-            &def.id.0,
-            tool_label(def),
-            &def.name,
-            active,
-        )
-        .on_press(move |s: &mut State| tap_tool(s, &id));
-        if in_stack && !active {
-            b = b.child(
-                el().key(format!("in-stack-{}", def.id))
-                    .size(8.0, 8.0)
-                    .radius(4.0)
-                    .absolute((TOOL_CELL_W + TOOL_ICON) * 0.5, 4.0)
-                    .fill(tok::accent(0, true))
-                    .a11y_hidden(),
+    if place == Place::Stack {
+        // RAW settings sit first: they belong to the photo, not to a stack position, and the
+        // bar scrolls many tools past the first screen.
+        if rec.raw.is_some() {
+            let active = open == PanelView::Raw;
+            bar = bar.child(
+                tool_cell(
+                    s,
+                    "tool-raw".into(),
+                    "ui:raw",
+                    "RAW",
+                    "RAW settings",
+                    active,
+                )
+                .on_press(tap_raw),
             );
         }
-        bar = bar.child(b);
+        let active = open == PanelView::Masks;
+        bar = bar.child(
+            tool_cell(s, "tool-masks".into(), "ui:mask", "Masks", "Masks", active)
+                .on_press(tap_masks),
+        );
+    }
+    for def in tool_order(eng) {
+        if place != Place::Stack && def.changes_frame() {
+            continue;
+        }
+        let in_place = !tool_instances(place.entries(rec), &def.id).is_empty();
+        let active = selected_tool == Some(&def.id);
+        let id = def.id.clone();
+        let label = tool_label(def);
+        let b = tool_cell(s, format!("tool-{}", def.id), &def.id.0, label, &def.name, active)
+            .on_press(move |s: &mut State| tap_tool(s, &id));
+        bar = bar.child(if in_place && !active {
+            b.child(in_use_dot(&def.id))
+        } else {
+            b
+        });
     }
     bottom_row("tool-row", bar.scroll_x(), bottom)
+}
+
+/// The dot of a tool-row cell whose tool is in use but not open.
+fn in_use_dot(tool: &ToolId) -> El {
+    el().key(format!("in-stack-{tool}"))
+        .size(8.0, 8.0)
+        .radius(4.0)
+        .absolute((TOOL_CELL_W + TOOL_ICON) * 0.5, 4.0)
+        .fill(tok::accent(0, true))
+        .a11y_hidden()
 }
 
 /// The row at the bottom of an editing view, above the `bottom` safe-area inset.
@@ -5058,14 +5169,26 @@ fn bottom_row(key: &str, content: El, bottom: f32) -> El {
 
 /// Opens or closes the RAW settings panel as its own tool-bar entry.
 fn tap_raw(s: &mut State) {
-    if s.rec.as_ref().is_none_or(|r| r.raw.is_none()) {
-        return;
+    if s.rec.as_ref().is_some_and(|r| r.raw.is_some()) {
+        let open = panel_view(s) != PanelView::Raw;
+        close_panels(s);
+        s.raw_open = open;
     }
-    let open = s.raw_open && !s.show_stack && s.selected.is_none() && s.pending.is_none();
-    s.raw_open = !open;
+}
+
+/// Opens or closes the Masks panel.
+fn tap_masks(s: &mut State) {
+    let open = panel_view(s) != PanelView::Masks;
+    close_panels(s);
+    s.masks_open = open;
+}
+
+/// Closes whatever panel is open.
+fn close_panels(s: &mut State) {
     s.set_selected(None);
     s.clear_pending();
-    s.show_stack = false;
+    s.close_other_panels();
+    s.instance_menu = false;
     s.stack_drag = None;
 }
 
@@ -5077,11 +5200,16 @@ fn panel_content_transition(e: El) -> El {
     .transition_motion(MotionCurve::tween(0.14, Easing::EASE_OUT), Anim::INSTANT)
 }
 
-/// Bottom-to-top layer stack: last-applied at the top, first-applied at the bottom (with any
-/// RAW demosaic block fixed below it). Flat, borderless rows animate smoothly into their new
+/// The tools of the place being edited as a bottom-to-top stack: last-applied at the top,
+/// first-applied at the bottom (with any RAW demosaic block fixed below it). Flat, borderless rows animate smoothly into their new
 /// slots during drag, and a dropped row glides from the finger into its final slot.
 fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     let t = tok::theme(true);
+    let place = place(s);
+    let (title, empty) = match place {
+        Place::Stack => ("Stack", "No tools yet. Tap a tool icon below."),
+        Place::Mask(_) => ("Adjustments", "No adjustments yet. Tap a tool icon below."),
+    };
     let mut list = col()
         .key("panel-stack")
         .w_full()
@@ -5093,7 +5221,7 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                 .h(PANEL_HEADER_H)
                 .center_y()
                 .child(
-                    text("Stack · runs bottom to top")
+                    text(format!("{title} · runs bottom to top"))
                         .key("stack-header-title")
                         .font(type_::SECTION)
                         .color(t.text_secondary)
@@ -5106,13 +5234,14 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                     },
                 )),
         );
-    // Display top-to-bottom as last-applied to first-applied (reverse of `rec.stack`).
-    let visible: Vec<&StackEntry> = rec.stack.iter().rev().collect();
-    let has_raw = rec.raw.is_some();
+    // Display top-to-bottom as last-applied to first-applied.
+    let visible: Vec<&StackEntry> = place.entries(rec).iter().rev().collect();
+    let raw = rec.raw.as_ref().filter(|_| place == Place::Stack);
+    let has_raw = raw.is_some();
     if visible.is_empty() && !has_raw {
         return panel_content_transition(
             list.child(
-                text("No tools yet. Tap a tool icon below.")
+                text(empty)
                     .font(type_::BODY)
                     .color(t.text_secondary),
             ),
@@ -5149,19 +5278,16 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                 s.show_toast("Tools cannot move below RAW demosaic", ToastKind::Error);
                 return;
             }
-            // Map the visual index back to a `rec.stack` index (reversed).
+            // Map the visual index back to an entry index (reversed).
             reorder_entry(s, id, n.saturating_sub(1 + to));
         });
         let edit = move |s: &mut State| {
             s.stack_drag = None;
             if is_mask {
-                masks::open(s, Some(id));
-                return;
+                masks::open(s, masks::Screen::Mask, Some(id));
+            } else {
+                switch_instance(s, id);
             }
-            s.clear_pending();
-            s.set_selected(Some(id));
-            s.show_stack = false;
-            s.raw_open = false;
         };
         let r = entry_row(format!("entry-{}", id.0), s.selected == Some(id))
             .child(handle)
@@ -5186,7 +5312,7 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     list = list.child(rows);
 
     // Fixed RAW demosaic block at the bottom of the stack when editing a RAW photo.
-    if let Some(raw) = &rec.raw {
+    if let Some(raw) = raw {
         if let Some(d) = drag
             && d.to_display >= n
         {
@@ -5236,10 +5362,7 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                     .opacity(0.7),
             )
             .on_press(|s: &mut State| {
-                s.show_stack = false;
-                s.stack_drag = None;
-                s.set_selected(None);
-                s.clear_pending();
+                close_panels(s);
                 s.raw_open = true;
             });
         list = list.child(raw_row);
@@ -5392,24 +5515,30 @@ fn entry_button(s: &State, key: String, ic: &str, label: &str) -> El {
         .child(icon(s, ic, 19.0))
 }
 
-/// The open tool's instance dropdown list, when open: every stack instance of the tool in
-/// stack order (top of the list runs last, as in the stack panel), in stack-row style. A row
-/// switches to its instance; its trash button deletes it.
+/// The open tool's instance dropdown list, when open: every instance of the tool where it is,
+/// in stack order (top of the list runs last, as in the stack panel; a mask's layers are
+/// listed as they apply), in stack-row style. A row switches to its instance; its trash button
+/// deletes it.
 fn instance_menu(s: &State) -> Option<[El; 2]> {
     let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
         return None;
     };
-    let PanelView::Tool(open) = panel_view(s) else {
-        return None;
+    let (open, order, holder) = match panel_view(s) {
+        PanelView::Tool(id) => (id, "runs bottom to top", "stack"),
+        PanelView::Layer(id) => (id, "applies top to bottom", "mask"),
+        _ => return None,
     };
     if !s.instance_menu {
         return None;
     }
-    let tool = s.find_instance(open)?.tool.clone();
-    let def = eng.registry().tool(&tool)?;
-    let instances = tool_instances(entries_with(rec, open), &tool);
+    let inst = s.find_instance(open)?;
+    let def = eng.registry().tool(&inst.tool)?;
+    let mut instances = siblings(rec, place(s), inst);
     if instances.is_empty() {
         return None;
+    }
+    if holder == "stack" {
+        instances.reverse();
     }
     let t = tok::theme(true);
     let current = (s.pending.is_none()).then_some(open);
@@ -5419,7 +5548,7 @@ fn instance_menu(s: &State) -> Option<[El; 2]> {
         .gap(STACK_ROW_GAP)
         .role("radiogroup")
         .label(format!("{} instances", def.name));
-    for &(pos, inst) in instances.iter().rev() {
+    for (pos, inst) in instances {
         let id = inst.id;
         let name = instance_name(eng, rec, inst);
         let is_current = current == Some(id);
@@ -5437,7 +5566,7 @@ fn instance_menu(s: &State) -> Option<[El; 2]> {
             .role("radio")
             .checked(is_current)
             .label(format!(
-                "{name}, position {pos} in the stack{}",
+                "{name}, position {pos} in the {holder}{}",
                 if inst.enabled { "" } else { ", disabled" }
             ))
             .child(icon(s, &inst.tool.0, 20.0).a11y_hidden())
@@ -5478,7 +5607,7 @@ fn instance_menu(s: &State) -> Option<[El; 2]> {
         .border(1.0, t.card_border)
         .modal(true, |s: &mut State| s.instance_menu = false)
         .child(
-            text(format!("{} · runs bottom to top", def.name))
+            text(format!("{} · {order}", def.name))
                 .font(type_::SECTION)
                 .color(t.text_secondary)
                 .px(4.0),
@@ -5516,34 +5645,22 @@ fn modal_layers(key: &str, scrim_alpha: f32, card: El) -> [El; 2] {
     [scrim, layer]
 }
 
-fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scale: f32) -> El {
+/// The header of a tool's or a mask layer's panel: its name, which is the instance dropdown,
+/// and the buttons adding another, resetting, switching and closing it.
+fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
     let t = tok::theme(true);
-    let Some(inst) = s.find_instance(id) else {
-        return col();
-    };
-    let Some(def) = eng.registry().tool(&inst.tool) else {
-        return col();
-    };
+    let id = inst.id;
     let is_pending = s.pending.as_ref().is_some_and(|p| p.id == id);
+    let is_layer = panel_view(s) == PanelView::Layer(id);
     let tool_id = inst.tool.clone();
-    let ctl = Ctl {
-        k,
-        id,
-        width,
-        scale,
-        state: s,
-    };
     // The title is the instance dropdown once the stack holds an instance of this tool (even
     // one, so Delete stays reachable): the open instance's name and a chevron.
     let committed = s
         .rec
         .as_ref()
-        .map_or(0, |rec| {
-            tool_instances(entries_with(rec, id), &inst.tool).len()
-        });
-    let title_text = match &s.rec {
-        Some(rec) if !is_pending => instance_name(eng, rec, inst),
-        _ if committed > 0 => format!("{} · New", def.name),
+        .map_or(0, |rec| siblings(rec, place(s), inst).len());
+    let title_text = match (&s.rec, &s.engine) {
+        (Some(rec), Some(eng)) if !is_pending => instance_name(eng, rec, inst),
         _ => def.name.clone(),
     };
     let title = text(title_text.clone())
@@ -5570,12 +5687,13 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
             .has_popup(HasPopup::Dialog)
             .expanded(s.instance_menu)
             .label(format!(
-                "{title_text}, {committed} {} in the stack",
+                "{title_text}, {committed} {} in the {}",
                 if committed == 1 {
                     "instance"
                 } else {
                     "instances"
-                }
+                },
+                if is_layer { "mask" } else { "stack" }
             ))
             .child(title.a11y_hidden())
             .child(icon(s, "ui:chevron", 18.0).a11y_hidden())
@@ -5583,7 +5701,7 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
     } else {
         title.pl(6.0)
     };
-    let header = row()
+    row()
         .key(format!("tool-header-{}", id.0))
         .w_full()
         .h(PANEL_HEADER_H)
@@ -5604,7 +5722,11 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
             )
             .on_press(move |s: &mut State| {
                 s.instance_menu = false;
-                add_tool(s, &tool_id);
+                if is_layer {
+                    masks::add_layer(s, &tool_id);
+                } else {
+                    add_tool(s, &tool_id);
+                }
             }),
         )
         .child(
@@ -5624,15 +5746,33 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         )
         .child(
             panel_close(s, "panel-close", "Close panel").on_press(|s: &mut State| {
-                s.set_selected(None);
-                s.instance_menu = false;
-                s.clear_pending();
+                close_panels(s);
+                masks::close_layer(s);
             }),
-        );
+        )
+}
+
+fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scale: f32) -> El {
+    let Some(inst) = s.find_instance(id) else {
+        return col();
+    };
+    let Some(def) = eng.registry().tool(&inst.tool) else {
+        return col();
+    };
+    let ctl = Ctl {
+        k,
+        id,
+        width,
+        scale,
+        state: s,
+    };
     let mut c = col()
         .key(format!("panel-tool-{}", id.0))
         .w_full()
-        .child(header);
+        .child(instance_header(s, def, inst));
+    if eyedropper::picks_neutral(&inst.tool) {
+        c = c.child(eyedropper::neutral_row(s, id));
+    }
 
     if tabbed(def) {
         let open = active_tab(s, id, def).map(|t| t.key.clone());
@@ -5708,7 +5848,7 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
 }
 
 /// The open panel's content. Which panel is open is decided by [`panel_view`]; nothing but the
-/// photo and tool row is drawn when no tool, RAW settings or the stack is open.
+/// photo and bottom row is drawn when none is.
 fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> El {
     let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
         return col();
@@ -5717,6 +5857,9 @@ fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> El {
         PanelView::Stack => stack_panel(s, eng, rec),
         PanelView::Tool(id) => tool_panel(s, eng, id, k, width, scale),
         PanelView::Raw => raw_panel(s, eng, rec).unwrap_or_else(col),
+        PanelView::Masks => masks::list_panel(s, rec),
+        PanelView::Layer(id) => masks::layer_panel(s, id, k, width, scale),
+        PanelView::Layers => masks::layers_panel(s, eng, rec, k, width, scale),
         PanelView::Hidden => col(),
     }
 }
@@ -5796,8 +5939,11 @@ fn controls_height(kinds: &[&ParamKind]) -> Option<f32> {
 /// Height of the panel between the photo and the tool row in points: sized to fit wheel groups,
 /// curve groups, band groups and tabs, else [`PANEL_H`] or a shorter content.
 fn panel_height(s: &State, view: PanelView) -> f32 {
-    if view == PanelView::Raw {
-        return RAW_PANEL_H;
+    match view {
+        PanelView::Hidden => return 0.0,
+        PanelView::Raw => return RAW_PANEL_H,
+        PanelView::Layer(_) => return LAYER_PANEL_H,
+        _ => {}
     }
     if let PanelView::Tool(id) = view
         && let Some(inst) = s.find_instance(id)
@@ -5817,36 +5963,40 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
             return TABBED_PANEL_H;
         }
         if let Some(h) = controls_height(&kinds) {
-            return (PANEL_HEADER_H + h + PANEL_PAD_B).min(PANEL_H);
+            let neutral = if eyedropper::picks_neutral(&def.id) {
+                eyedropper::NEUTRAL_ROW_H
+            } else {
+                0.0
+            };
+            return (PANEL_HEADER_H + neutral + h + PANEL_PAD_B).min(PANEL_H);
         }
     }
     PANEL_H
 }
 
 fn desired_panel_height(s: &State) -> f32 {
-    if let Some(h) = masks::panel_height(s) {
-        return h;
-    }
-    let pv = panel_view(s);
-    if pv == PanelView::Hidden {
-        0.0
-    } else {
-        panel_height(s, pv)
-    }
+    panel_height(s, panel_view(s))
 }
 
 /// Which panel the bottom area shows. Precedence: stack, then the open tool (committed or
-/// pending), then RAW. The stack and a tool are independent (closing the stack returns to the
-/// tool); selecting a tool or RAW clears the other.
+/// pending), then RAW or the masks. The stack and a tool are independent (closing the stack
+/// returns to the tool); selecting a tool, RAW or the masks clears the others. Edit Mask shows
+/// its own: the list of layers over the open layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PanelView {
     Hidden,
     Tool(InstanceId),
     Stack,
     Raw,
+    Masks,
+    Layer(InstanceId),
+    Layers,
 }
 
 fn panel_view(s: &State) -> PanelView {
+    if let Some(v) = masks::panel_view(s) {
+        return v;
+    }
     let rec = s.rec.as_ref();
     if s.show_stack && rec.is_some() {
         return PanelView::Stack;
@@ -5863,6 +6013,9 @@ fn panel_view(s: &State) -> PanelView {
     }
     if s.raw_open && rec.is_some_and(|r| r.raw.is_some()) {
         return PanelView::Raw;
+    }
+    if s.masks_open && rec.is_some() {
+        return PanelView::Masks;
     }
     PanelView::Hidden
 }
@@ -6251,14 +6404,18 @@ fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: &mut Tx) ->
 }
 
 /// `Engine::tool_ctx` for `inst`, whether it is committed in `rec.stack` or still pending
-/// (then as if inserted at `Engine::insert_index`).
-fn tool_ctx_for(eng: &Engine, rec: &EditRecord, inst: &Instance, is_pending: bool) -> Option<Ctx> {
-    if !is_pending {
+/// (then as if inserted in its place).
+fn tool_ctx_for(
+    eng: &Engine,
+    rec: &EditRecord,
+    inst: &Instance,
+    pending: Option<Place>,
+) -> Option<Ctx> {
+    let Some(place) = pending else {
         return eng.tool_ctx(rec, inst.id).ok();
-    }
+    };
     let mut tmp = rec.clone();
-    let idx = eng.insert_index(&tmp, &inst.tool);
-    tmp.stack.insert(idx, StackEntry::Tool(inst.clone()));
+    place.insert(eng, &mut tmp, inst.clone());
     eng.tool_ctx(&tmp, inst.id).ok()
 }
 
@@ -6266,7 +6423,12 @@ fn tool_ctx_for(eng: &Engine, rec: &EditRecord, inst: &Instance, is_pending: boo
 /// `raw` settings, and every entry of [`entries_before`]. Changing `inst`'s own
 /// parameters (e.g. during a geometry slider drag) leaves this signature unchanged. Values
 /// are hashed field by field, without allocating; [`State::prefix_sig`] caches the result.
-fn tool_prefix_sig(eng: &Engine, rec: &EditRecord, inst: &Instance, is_pending: bool) -> u64 {
+fn tool_prefix_sig(
+    eng: &Engine,
+    rec: &EditRecord,
+    inst: &Instance,
+    pending: Option<Place>,
+) -> u64 {
     use std::hash::{Hash, Hasher};
 
     fn hash_f32(h: &mut impl Hasher, x: f32) {
@@ -6425,21 +6587,27 @@ fn tool_prefix_sig(eng: &Engine, rec: &EditRecord, inst: &Instance, is_pending: 
     }
     hash_entries(
         &mut h,
-        entries_before(eng, rec, inst, is_pending).into_iter(),
+        entries_before(eng, rec, inst, pending).into_iter(),
     );
     h.finish()
 }
 
 impl State {
     /// [`tool_prefix_sig`] of `inst` in `rec`, cached until the record changes. `rec` must be
-    /// `self.rec`: every write to it goes through [`State::edit`] or an open, which bump
-    /// `edit_rev` or `open_gen`, or through `masks::edit_live`, whose gesture ends in an edit.
-    fn prefix_sig(&self, eng: &Engine, rec: &EditRecord, inst: &Instance, is_pending: bool) -> u64 {
+    /// `self.rec`: every write to it goes through [`State::edit`], [`history`] or an open, which
+    /// bump `edit_rev` or `open_gen`, or through `masks::edit_live`, whose gesture ends in an edit.
+    fn prefix_sig(
+        &self,
+        eng: &Engine,
+        rec: &EditRecord,
+        inst: &Instance,
+        pending: Option<Place>,
+    ) -> u64 {
         let key = (
             self.open_gen.load(Ordering::SeqCst),
             self.edit_rev,
             inst.id,
-            is_pending,
+            pending,
             inst.tool.clone(),
         );
         if let Some((k, sig)) = &*self.prefix_sig_cache.borrow()
@@ -6447,22 +6615,23 @@ impl State {
         {
             return *sig;
         }
-        let sig = tool_prefix_sig(eng, rec, inst, is_pending);
+        let sig = tool_prefix_sig(eng, rec, inst, pending);
         *self.prefix_sig_cache.borrow_mut() = Some((key, sig));
         sig
     }
 
     /// Returns the input [`Ctx`] of `inst`, hitting a single-entry UI-thread cache when
-    /// `open_gen`, `inst.id`, `is_pending`, and the upstream stack prefix are unchanged.
+    /// `open_gen`, `inst.id`, whether it is pending, and the upstream prefix are unchanged.
     fn tool_ctx_cached(
         &self,
         eng: &Engine,
         rec: &EditRecord,
         inst: &Instance,
-        is_pending: bool,
+        pending: Option<Place>,
     ) -> Option<Ctx> {
+        let is_pending = pending.is_some();
         let open_gen = self.open_gen.load(Ordering::SeqCst);
-        let sig = self.prefix_sig(eng, rec, inst, is_pending);
+        let sig = self.prefix_sig(eng, rec, inst, pending);
         if let Some((cg, cid, cp, csig, ctx)) = self.cached_tool_ctx.get()
             && cg == open_gen
             && cid == inst.id
@@ -6471,7 +6640,7 @@ impl State {
         {
             return Some(ctx);
         }
-        let ctx = tool_ctx_for(eng, rec, inst, is_pending)?;
+        let ctx = tool_ctx_for(eng, rec, inst, pending)?;
         self.cached_tool_ctx
             .set(Some((open_gen, inst.id, is_pending, sig, ctx)));
         Some(ctx)
@@ -6485,16 +6654,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let scale = cx.env().scale.max(0.5);
     let [top, right, bottom, left] = cx.safe_area();
     let lay = stage_layout(s, scale);
-    if s.masks.is_open() {
-        return masks::view(s, &k, &lay, [top, right, bottom, left]);
-    }
-    let pv = panel_view(s);
-    let photo = photo_stage(s, &k, &lay, |showing_original| {
-        let PanelView::Tool(id) = pv else {
-            return None;
-        };
-        tool_canvas(s, id, &lay, showing_original)
+    let screen = s.masks.screen();
+    let photo = photo_stage(s, &k, &lay, |showing_original| match screen {
+        Some(_) => masks::canvas(s, &lay, showing_original),
+        None => tool_canvas(s, &lay, showing_original),
     });
+    let open = panel_view(s) != PanelView::Hidden;
+    let content = open.then(|| panel(s, &k, panel_width(), scale));
     let mut body = col()
         .w_full()
         .h_full()
@@ -6502,16 +6668,21 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .pr(right)
         .pl(left)
         .fill(t.bg)
-        .child(header(s))
-        .child(photo);
-    let content =
-        (pv != PanelView::Hidden).then(|| panel(s, &k, panel_width(), scale));
-    body = body.child(panel_shell(s, content));
+        .child(match screen {
+            Some(screen) => masks::header(s, screen),
+            None => header(s),
+        })
+        .child(photo)
+        .child(panel_shell(s, content));
     body = match (&s.engine, &s.rec) {
+        (Some(eng), Some(_)) if screen == Some(masks::Screen::Mask) => {
+            body.child(masks::layer_row(s, eng, bottom))
+        }
         (Some(eng), Some(rec)) => body.child(tool_bar(s, eng, rec, bottom)),
         _ => body.pb(bottom),
     };
-    for layer in instance_menu(s).into_iter().chain(value_entry::dialog(s)) {
+    let layers = [masks::menu(s), instance_menu(s), value_entry::dialog(s)];
+    for layer in layers.into_iter().flatten() {
         body = body.children(layer);
     }
     body
@@ -6596,15 +6767,13 @@ fn stage_layout(s: &State, scale: f32) -> StageLayout {
     }
 }
 
-/// On-canvas handles for a tool's Point/Rect params (committed or pending): the visuals, which
-/// mount inside `preview-scale` so they follow the GPU parent transform during gestures with
-/// zero Shape rebuilds, and the hit-test layer, which stays unscaled on `preview`.
-fn tool_canvas(
-    s: &State,
-    id: InstanceId,
-    lay: &StageLayout,
-    hide_visuals: bool,
-) -> Option<(El, El)> {
+/// On-canvas handles for the open tool's Point/Rect params (committed or pending): the visuals,
+/// which mount inside `preview-scale` so they follow the GPU parent transform during gestures
+/// with zero Shape rebuilds, and the hit-test layer, which stays unscaled on `preview`.
+fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> Option<(El, El)> {
+    let PanelView::Tool(id) = panel_view(s) else {
+        return None;
+    };
     let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
     let inst = s.find_instance(id)?;
     let def = eng.registry().tool(&inst.tool)?;
@@ -6612,8 +6781,7 @@ fn tool_canvas(
     if !inst.enabled || s.base_crop_view != crop_view(s) || !has_canvas_targets(specs) {
         return None;
     }
-    let is_pending = s.pending.as_ref().is_some_and(|p| p.id == id);
-    let ctx = s.tool_ctx_cached(eng, rec, inst, is_pending)?;
+    let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
     widgets::on_canvas(
         inst,
         def,
@@ -6839,6 +7007,8 @@ fn photo_stage(
             scale_layer = scale_layer.child(visuals);
             canvas_input = Some(input);
         }
+        // An armed eyedropper takes the photo's one-finger input from everything else.
+        canvas_input = eyedropper::input(s, lay).or(canvas_input);
         let mut pan_layer = el()
             .key("preview-pan")
             .absolute(0.0, 0.0)
@@ -7110,7 +7280,9 @@ fn photo_stage(
 /// - `PRISM_SNAP_BASIC=1`: add a White Balance instance and open the Basic tool (divided
 ///   Tone / Presence / Levels sections).
 /// - `PRISM_SNAP_TOOL=<tool id>`: open that tool at its defaults.
-/// - `PRISM_SNAP_MASKS=list|empty|brush|radial|linear|color|adjust|menu`: open the mask view.
+/// - `PRISM_SNAP_MASKS=list|empty|brush|radial|linear|color|layers|adjust|menu`: the Masks panel
+///   or one of the mask screens.
+/// - `PRISM_SNAP_EYEDROPPER=1`: open White Balance with its eyedropper armed and sampling.
 pub fn scene_photo(s: &mut State) {
     let Ok(path) = std::env::var("PRISM_SNAP_FILE") else {
         return;
@@ -7253,6 +7425,10 @@ pub fn scene_photo(s: &mut State) {
     if let Some(mode) = &masks_mode {
         masks::scene(s, mode);
     }
+    if std::env::var("PRISM_SNAP_EYEDROPPER").is_ok() {
+        tap_tool(s, &ToolId::new("builtin.white_balance"));
+        eyedropper::scene(s);
+    }
     // Synchronous preview for the snap. `add_tool` queued async renders of the record as it
     // was before the scene's values: a newer generation makes `poll` drop their answers.
     s.shown_crop_view = crop_view(s);
@@ -7284,9 +7460,10 @@ pub fn scene_photo(s: &mut State) {
         && let Some(def) = eng.registry().tool(&inst.tool)
         && tool_has_curves(def)
     {
-        let is_pending = s.pending.as_ref().is_some_and(|p| p.id == id);
-        let sig = tool_prefix_sig(&eng, rec, &inst, is_pending);
-        if let Ok(hist) = render_curve_histogram(&eng, rec, &inst, is_pending, false) {
+        let pending = s.pending_place(id);
+        let is_pending = pending.is_some();
+        let sig = tool_prefix_sig(&eng, rec, &inst, pending);
+        if let Ok(hist) = render_curve_histogram(&eng, rec, &inst, pending, false) {
             s.curve_histograms.insert(
                 (id, is_pending),
                 CachedCurveHist {
@@ -7400,12 +7577,18 @@ pub fn scene_photo(s: &mut State) {
     s.panel_h_target = desired_panel_height(s);
 }
 
+/// Android's Back (and Escape): puts an armed eyedropper away, else leaves a mask screen. An
+/// open dialog has already taken the key.
+fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+    ev.key == Key::Escape && (eyedropper::disarm(s) || masks::leave(s))
+}
+
 /// The app definition (shared by the Android entry point and desktop development runs).
 pub fn app() -> AppSpec<State> {
     AppSpec {
         setup: Some(setup),
         poll: Some(poll),
-        on_key: Some(masks::on_key),
+        on_key: Some(on_key),
         ..AppSpec::new("Prism", (390.0, 844.0), State::new, view)
     }
 }
@@ -7416,6 +7599,8 @@ pub fn start() {
 
 rune::android_main!(start);
 
+mod eyedropper;
+mod history;
 mod masks;
 mod tiles;
 mod value_entry;

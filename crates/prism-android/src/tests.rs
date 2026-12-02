@@ -1005,6 +1005,16 @@ fn raw_mosaic_offers_demosaic_choice() {
             .tool,
         bilinear
     );
+    // The choice is an undo step like any edit.
+    let demosaic = |rt: &Runtime<State>| {
+        rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap().demosaic.tool.clone()
+    };
+    tap(&mut rt, "undo");
+    settle(&mut rt, "undone", idle);
+    assert_ne!(demosaic(&rt), bilinear);
+    tap(&mut rt, "redo");
+    settle(&mut rt, "redone", idle);
+    assert_eq!(demosaic(&rt), bilinear);
     assert!(
         !toast_text(&rt.state).contains("failed"),
         "{:?}",
