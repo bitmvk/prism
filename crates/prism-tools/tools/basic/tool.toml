@@ -1,5 +1,6 @@
 id = "builtin.basic"
-version = 1
+# v2: adds the levels-style Black Point / White Point clipping points to Light.
+version = 2
 name = "Basic"
 icon = "icon.svg"
 input = "rgb"
@@ -9,7 +10,8 @@ advisories = [{ before = "builtin.tonemap" }]
 
 identity_at_default = true
 
-# Order: White Balance -> Exposure -> Tone -> Dehaze -> Texture -> Clarity -> Vibrance & Saturation.
+# Order: White Balance -> Exposure -> Levels (Black/White Point) -> Tone -> Dehaze ->
+# Texture -> Clarity -> Vibrance & Saturation.
 # When Texture, Clarity and Dehaze are all 0, `pixel_wgsl` runs as a single fusable pixel pass
 # (fusing with adjacent Pixel tools in the stack). Otherwise only the non-default stages dispatch.
 [kind]
@@ -26,6 +28,8 @@ when = [
     "color.temperature",
     "color.tint",
     "light.exposure",
+    "light.black_point",
+    "light.white_point",
     "light.contrast",
     "light.highlights",
     "light.shadows",
@@ -183,6 +187,20 @@ kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
 key = "blacks"
 label = "Blacks"
 kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+# Levels-style input clipping points (percent of the scene-referred linear 0..1 range),
+# separate from Whites/Blacks (tonal sliders). Black point maps to 0, white point maps to
+# 1, linearly before Tone. 0 / 100 is an exact no-op; a closed gap is widened so it stays
+# finite. Values above the white point are not clipped, so highlight recovery still works.
+[[params.kind.struct.fields]]
+key = "black_point"
+label = "Black Point"
+kind = { float = { default = 0.0, min = 0.0, max = 100.0, unit = "percent" } }
+
+[[params.kind.struct.fields]]
+key = "white_point"
+label = "White Point"
+kind = { float = { default = 100.0, min = 0.0, max = 100.0, unit = "percent" } }
 
 [[params]]
 key = "color"

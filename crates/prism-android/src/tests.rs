@@ -75,6 +75,7 @@ fn idle(s: &State) -> bool {
         && !s.exported.is_pending()
         && !s.saved.is_pending()
         && !s.settle.is_pending()
+        && s.zoom_anim.is_none()
         && !s.status.ends_with('…')
 }
 
@@ -123,7 +124,7 @@ fn opened() -> Runtime<State> {
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
     assert!(
-        rt.state.icons.contains_key("builtin.exposure"),
+        rt.state.icons.contains_key("builtin.basic"),
         "tool icons rasterized"
     );
     assert!(
@@ -191,7 +192,9 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
     let tools: Vec<ToolId> = tool_order(&eng).iter().map(|d| d.id.clone()).collect();
-    assert!(tools.len() >= 15, "{tools:?}");
+    // The standalone exposure / white balance / tone / presence / clarity tools were folded
+    // into Basic, leaving 12 offered image tools.
+    assert!(tools.len() >= 12, "{tools:?}");
     for t in &tools {
         assert!(
             rt.state.icons.contains_key(&t.0),
@@ -220,34 +223,34 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
 #[test]
 fn tapping_icons_adds_selects_and_edits() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.exposure");
+    tap(&mut rt, "tool-builtin.basic");
     assert!(rt.state.pending.is_some(), "exposure opens pending");
     assert!(
         instances(&rt.state).is_empty(),
         "opening a tool without editing leaves the stack empty"
     );
     // Closing without changes leaves the stack untouched.
-    tap(&mut rt, "tool-builtin.exposure");
+    tap(&mut rt, "tool-builtin.basic");
     assert!(instances(&rt.state).is_empty());
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     // Re-open pending and make a real edit: now it enters the stack.
-    tap(&mut rt, "tool-builtin.exposure");
+    tap(&mut rt, "tool-builtin.basic");
     let id = rt.state.pending.as_ref().expect("pending again").id;
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
-    rt.update(|s, _| set_param(s, id, &[Seg::Key("exposure".into())], 1.5, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 1.5, Quality::Final));
     settle(&mut rt, "render after edit", idle);
     assert_eq!(
         instances(&rt.state),
-        [("builtin.exposure".to_string(), true)]
+        [("builtin.basic".to_string(), true)]
     );
     assert_eq!(rt.state.selected, Some(id));
     assert!(rt.state.pending.is_none());
     // Tapping the active icon closes its panel; tapping again re-selects it without adding twice.
-    tap(&mut rt, "tool-builtin.exposure");
+    tap(&mut rt, "tool-builtin.basic");
     assert_eq!(instances(&rt.state).len(), 1);
     assert_eq!(rt.state.selected, None, "the active icon deselects");
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    tap(&mut rt, "tool-builtin.exposure");
+    tap(&mut rt, "tool-builtin.basic");
     assert_eq!(instances(&rt.state).len(), 1);
     assert_eq!(rt.state.selected, Some(id));
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
@@ -271,7 +274,7 @@ fn tapping_icons_adds_selects_and_edits() {
             .find(id)
             .unwrap()
             .params
-            .get::<f32>("exposure"),
+            .get_at_as::<f32>("light.exposure"),
         Some(0.0)
     );
     tap(&mut rt, &format!("toggle-tool-{}", id.0));
@@ -281,7 +284,7 @@ fn tapping_icons_adds_selects_and_edits() {
 #[test]
 fn stack_panel_reorders_hides_and_removes() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
     settle(&mut rt, "render", idle);
     assert_eq!(
@@ -289,7 +292,7 @@ fn stack_panel_reorders_hides_and_removes() {
             .iter()
             .map(|i| i.0.as_str())
             .collect::<Vec<_>>(),
-        ["builtin.exposure", "builtin.vignette"]
+        ["builtin.basic", "builtin.vignette"]
     );
     tap(&mut rt, "stack");
     assert!(rt.state.show_stack);
@@ -338,12 +341,12 @@ fn stack_panel_reorders_hides_and_removes() {
 #[test]
 fn reorder_advisories_warn_but_do_not_block() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tonemap")));
     settle(&mut rt, "tools added", idle);
     let exposure = rt.state.rec.as_ref().unwrap().stack[0].id();
     let tonemap = rt.state.rec.as_ref().unwrap().stack[1].id();
-    assert_eq!(instances(&rt.state)[0].0, "builtin.exposure");
+    assert_eq!(instances(&rt.state)[0].0, "builtin.basic");
 
     // Moving tonemap before exposure violates exposure's "before tonemap" advisory. The
     // move still happens (the stack is free) but the warning must persist.
@@ -369,7 +372,7 @@ fn reorder_advisories_warn_but_do_not_block() {
         set_param(
             s,
             exposure,
-            &[Seg::Key("exposure".into())],
+            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
             0.5,
             Quality::Final,
         )
@@ -590,7 +593,7 @@ fn a_geometry_drag_reuses_the_proxy() {
 #[test]
 fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
     let eng = rt.state.engine.clone().unwrap();
@@ -604,12 +607,12 @@ fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
             set_param(
                 s,
                 id,
-                &[Seg::Key("exposure".into())],
+                &[Seg::Key("light".into()), Seg::Key("exposure".into())],
                 v,
                 Quality::Interactive,
             );
         }
-        set_param(s, id, &[Seg::Key("exposure".into())], 1.5, Quality::Final);
+        set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 1.5, Quality::Final);
     });
     settle(&mut rt, "final after burst", idle);
     assert_eq!(preview_long_edge(&rt.state), 1600, "final frame landed");
@@ -623,12 +626,12 @@ fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
 #[test]
 fn a_slider_drag_renders_coarse_and_its_release_renders_final() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure", idle);
     let id = rt.state.selected.expect("exposure selected");
     rt.frame(0.0);
     let (x, y) = rt
-        .find(&param_key(id, &[Seg::Key("exposure".into())]))
+        .find(&param_key(id, &[Seg::Key("light".into()), Seg::Key("exposure".into())]))
         .expect("exposure slider");
     // Press, move (the slider's live changes), then release: `done` is true only on Up.
     rt.pointer_down(x, y);
@@ -667,7 +670,7 @@ fn a_panicking_worker_surfaces_an_error_instead_of_hanging() {
 #[test]
 fn export_renders_jpeg_bytes_before_touching_any_file() {
     let mut rt = opened();
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "render", idle);
     tap(&mut rt, "export");
     // The full-resolution render finishes before any dialog or file exists.
@@ -719,10 +722,10 @@ fn a_failed_export_never_creates_the_output_file() {
 fn early_open_failures_keep_the_current_photo_and_its_edits() {
     let mut rt = opened();
     // An edit on the current photo, landed.
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "render", idle);
     let id = rt.state.selected.expect("exposure selected");
-    rt.update(|s, _| set_param(s, id, &[Seg::Key("exposure".into())], 1.5, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 1.5, Quality::Final));
     settle(&mut rt, "render after edit", idle);
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     let edits = instances(&rt.state);
@@ -745,7 +748,7 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
             .find(id)
             .unwrap()
             .params
-            .get::<f32>("exposure"),
+            .get_at_as::<f32>("light.exposure"),
         Some(1.5),
         "the edit value is kept"
     );
@@ -762,7 +765,7 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
     );
 
     // The kept photo still edits and renders after the failure.
-    rt.update(|s, _| set_param(s, id, &[Seg::Key("exposure".into())], -0.5, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], -0.5, Quality::Final));
     settle(&mut rt, "edit after failure", idle);
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_ne!(before, after, "the kept photo still renders edits");
@@ -1117,7 +1120,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     let id = InstanceId(7);
     let mut s = State::new();
     assert_eq!(panel_view(&s), PanelView::Hidden, "nothing to show");
-    s.rec = Some(record_with(id, "builtin.exposure"));
+    s.rec = Some(record_with(id, "builtin.basic"));
     assert_eq!(
         panel_view(&s),
         PanelView::Hidden,
@@ -1176,7 +1179,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
 fn the_panel_appears_and_disappears_from_real_taps() {
     let mut rt = opened();
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    tap(&mut rt, "tool-builtin.exposure");
+    tap(&mut rt, "tool-builtin.basic");
     let id = rt
         .state
         .pending
@@ -1185,9 +1188,9 @@ fn the_panel_appears_and_disappears_from_real_taps() {
         .id;
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
     tap(&mut rt, &format!("reset-{}", id.0)); // a second tap on the icon is not needed
-    tap(&mut rt, "tool-builtin.exposure");
+    tap(&mut rt, "tool-builtin.basic");
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "icon closes");
-    tap(&mut rt, "tool-builtin.exposure");
+    tap(&mut rt, "tool-builtin.basic");
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
     tap(&mut rt, "panel-close");
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "× closes");
@@ -1216,7 +1219,7 @@ fn engine_with(extra: Vec<ToolDef>) -> Arc<Engine> {
 fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
     let mut def = prism_tools::tools()
         .into_iter()
-        .find(|d| d.id.0 == "builtin.exposure")
+        .find(|d| d.id.0 == "builtin.basic")
         .unwrap();
     def.id = ToolId::new(id);
     def.kind = ToolKind::Pixel {
@@ -1231,8 +1234,15 @@ fn every_kind_tool() -> ToolDef {
     let mut def = test_tool("test.every_kind", vec![]);
     let temperature = prism_tools::tools()
         .into_iter()
-        .find(|d| d.id.0 == "builtin.white_balance")
-        .and_then(|d| d.params.into_iter().find(|p| p.key == "temperature"))
+        .find(|d| d.id.0 == "builtin.basic")
+        .and_then(|d| {
+            d.params.into_iter().find_map(|p| match p.kind {
+                ParamKind::Struct { fields } if p.key == "color" => {
+                    fields.into_iter().find(|f| f.key == "temperature")
+                }
+                _ => None,
+            })
+        })
         .unwrap();
     let spec = |key: &str, kind: ParamKind| ParamSpec {
         key: key.into(),
@@ -1336,7 +1346,7 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
         state: s,
     };
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0));
-    let handles = widgets::on_canvas(
+    let (handles_vis, handles_in) = widgets::on_canvas(
         inst,
         &def,
         &def.params,
@@ -1349,7 +1359,7 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
     let mut c = col()
         .w_full()
         .gap(14.0)
-        .child(el().size(200.0, 200.0).child(handles));
+        .child(el().size(200.0, 200.0).child(handles_vis).child(handles_in));
     for child in ctl.tool_params(&def, inst) {
         c = c.child(child);
     }
@@ -1383,7 +1393,7 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
     };
     let mut c = col().w_full().h_full();
     if let Some(inst) = s.rec.as_ref().and_then(|r| r.find(id))
-        && let Some(overlay) = widgets::on_canvas(
+        && let Some((vis, input)) = widgets::on_canvas(
             inst,
             &def,
             &def.params,
@@ -1393,7 +1403,7 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
             false,
         )
     {
-        c = c.child(el().size(200.0, 200.0).child(overlay));
+        c = c.child(el().size(200.0, 200.0).child(vis).child(input));
     }
     c
 }
@@ -1522,21 +1532,23 @@ fn double_tap_defaults_come_from_each_param_kind() {
         s.rec = Some(rec);
     });
 
-    // Two quick taps on `at(element centre)`; the value at `path` must become `want`.
-    let mut resets = |element: String, offset: [f32; 2], path: &[Seg], want: ParamValue| {
+    // Two quick taps at `(x, y)`; the value at `path` must become `want`.
+    let resets_at = |rt: &mut Runtime<State>,
+                     element: &str,
+                     x: f32,
+                     y: f32,
+                     path: &[Seg],
+                     want: ParamValue| {
         // Let any earlier tap age out, so clicks are counted from one again.
         rt.frame(1.0);
-        let (x, y) = rt
-            .find(&element)
-            .unwrap_or_else(|| panic!("no element `{element}`"));
         assert_ne!(
             current_value(&rt.state, id, path),
             Some(&want),
             "{element} starts away from the default"
         );
         for _ in 0..2 {
-            rt.pointer_down(x + offset[0], y + offset[1]);
-            rt.pointer_up(x + offset[0], y + offset[1]);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
             rt.frame(1.0 / 60.0);
         }
         assert_eq!(
@@ -1545,55 +1557,71 @@ fn double_tap_defaults_come_from_each_param_kind() {
             "{element} resets to the schema default"
         );
     };
-    let centre = [0.0, 0.0];
+    let elem_rect = |rt: &Runtime<State>, key: &str| -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no element `{key}`"))
+            .rect
+    };
     let at = |path: &[Seg]| param_key(id, path);
 
-    // Scalar sliders, including the real white-balance schema and a nested field. Off-centre
-    // taps, so the tap's own value differs from the default being restored.
-    let off = [60.0, 0.0];
-    for (path, want) in [
-        (vec![key("temperature")], V::Float(6500.0)),
-        (vec![key("float")], V::Float(2.5)),
-        (vec![key("int")], V::Int(3)),
-        (vec![key("angle")], V::Float(12.0)),
+    // Scalar sliders reset ONLY when double-tap lands on the thumb.
+    rt.frame(0.0);
+    for (path, cur, (lo, hi), want) in [
+        (vec![key("temperature")], 4000.0f32, (2000.0f32, 12000.0f32), V::Float(6500.0)),
+        (vec![key("float")], -4.0, (-10.0, 10.0), V::Float(2.5)),
+        (vec![key("int")], 8.0, (0.0, 9.0), V::Int(3)),
+        (vec![key("angle")], -90.0, (-180.0, 180.0), V::Float(12.0)),
+        (vec![key("nest"), key("inner")], -4.0, (-10.0, 10.0), V::Float(2.5)),
+        (vec![key("range"), Seg::Comp(2)], 0.3, (0.0, 0.5), range(0.4, 0.6, 0.1)),
+        (vec![key("wheel"), Seg::Comp(2)], 0.5, (-1.0, 1.0), wheel(10.0, 0.9, -0.2)),
     ] {
-        resets(at(&path), off, &path, want);
+        let k = at(&path);
+        let r = elem_rect(&rt, &k);
+        let t = ((cur - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let thumb_x = r[0] + t * r[2];
+        let cy = r[1] + r[3] * 0.5;
+        resets_at(&mut rt, &k, thumb_x, cy, &path, want);
     }
-    // A component slider (and the nested one) reads back through its containing value.
-    let nested = [key("nest"), key("inner")];
-    resets(at(&nested), off, &nested, V::Float(2.5));
-    let feather = [key("range"), Seg::Comp(2)];
-    resets(at(&feather), off, &feather, range(0.4, 0.6, 0.1));
+    // Range bar resets when double-tap lands on a handle (lo = 0.4).
     let path = [key("range")];
-    resets(
-        format!("{}-bar", at(&path)),
-        off,
-        &path,
-        range(0.2, 0.8, 0.1),
-    );
-    let lum = [key("wheel"), Seg::Comp(2)];
-    resets(at(&lum), off, &lum, wheel(10.0, 0.9, -0.2));
+    let bar_k = format!("{}-bar", at(&path));
+    let bar_r = elem_rect(&rt, &bar_k);
+    let lo_x = bar_r[0] + 16.0 + 0.4 * (bar_r[2] - 32.0);
+    resets_at(&mut rt, &bar_k, lo_x, bar_r[1] + bar_r[3] * 0.5, &path, range(0.2, 0.8, 0.1));
+    // Wheel resets when double-tap lands on the puck (hue = 10°, sat = 0.9).
     let path = [key("wheel")];
-    resets(
-        format!("{}-disc", at(&path)),
-        [30.0, -20.0],
-        &path,
-        wheel(120.0, 0.4, -0.2),
-    );
+    let disc_k = format!("{}-disc", at(&path));
+    let disc_r = elem_rect(&rt, &disc_k);
+    let radius = disc_r[2].min(disc_r[3]) * 0.5;
+    let angle = 10.0f32.to_radians();
+    let puck_x = disc_r[0] + disc_r[2] * 0.5 + angle.cos() * 0.9 * radius;
+    let puck_y = disc_r[1] + disc_r[3] * 0.5 - angle.sin() * 0.9 * radius;
+    resets_at(&mut rt, &disc_k, puck_x, puck_y, &path, wheel(120.0, 0.4, -0.2));
+    // Curve resets on double-tap on empty graph space; matrix cell resets on double-tap.
     let path = [key("curve")];
-    resets(
-        format!("{}-graph", at(&path)),
-        centre,
-        &path,
-        V::Curve(Curve::flat(0.35)),
-    );
+    let graph_k = format!("{}-graph", at(&path));
+    let (gx, gy) = rt.find(&graph_k).unwrap();
+    resets_at(&mut rt, &graph_k, gx, gy, &path, V::Curve(Curve::flat(0.35)));
     let path = [key("matrix")];
-    resets(
-        format!("{}-4", at(&path)),
-        centre,
+    let mat_k = format!("{}-4", at(&path));
+    let (mx, my) = rt.find(&mat_k).unwrap();
+    resets_at(
+        &mut rt,
+        &mat_k,
+        mx,
+        my,
         &path,
         V::Matrix3(Mat3([[1.0, 0.25, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])),
     );
+    let mut resets = |element: String, offset: [f32; 2], path: &[Seg], want: ParamValue| {
+        let (x, y) = rt
+            .find(&element)
+            .unwrap_or_else(|| panic!("no element `{element}`"));
+        resets_at(&mut rt, &element, x + offset[0], y + offset[1], path, want);
+    };
+    let centre = [0.0, 0.0];
     // The colour control resets from its button.
     let path = [key("color")];
     resets(
@@ -2233,10 +2261,10 @@ fn proxied_overcap_raw_shows_reduced_resolution_status_and_exports_full_res() {
 #[test]
 fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
-    let path = [Seg::Key("exposure".into())];
+    let path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
     rt.update(|s, _| set_param(s, id, &path, 1.5, Quality::Final));
     settle(&mut rt, "exposure set", idle);
     rt.frame(0.0);
@@ -2279,8 +2307,7 @@ fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
     let after_drag = current_scalar(&rt.state, id, &path).expect("final drag value");
     assert!((after_drag - mid).abs() < 1e-4);
 
-    // 3. Double-tap off-thumb: the first tap's nudge may land, the second resets to the
-    // schema default (0.0), ending exactly there.
+    // 3. Double-tap off-thumb: acts as two step-taps (never resets to default).
     rt.frame(1.0);
     rt.pointer_down(off_x, cy);
     rt.pointer_up(off_x, cy);
@@ -2288,25 +2315,48 @@ fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
     let after_first = current_scalar(&rt.state, id, &path).expect("first tap value");
     assert!(
         (after_first - (after_drag - 0.1)).abs() < 1e-4,
-        "first tap of a double-tap nudges one notch: {after_first} vs {after_drag}"
+        "first tap of an off-thumb double-tap nudges one notch: {after_first} vs {after_drag}"
     );
     rt.pointer_down(off_x, cy);
     rt.pointer_up(off_x, cy);
-    settle(&mut rt, "double-tap reset", idle);
+    settle(&mut rt, "off-thumb double-tap steps", idle);
+    let after_second = current_scalar(&rt.state, id, &path).expect("second tap value");
+    assert!(
+        (after_second - (after_drag - 0.2)).abs() < 1e-4,
+        "second tap off-thumb nudges a second notch instead of resetting: {after_second} vs {after_drag}"
+    );
+
+    // 4. Double-tap ON the thumb: resets cleanly to the schema default (0.0).
+    let slider_k = param_key(id, &path);
+    let slider_rect = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(slider_k.as_str()))
+        .unwrap()
+        .rect;
+    let thumb_t = (after_second - (-5.0)) / 10.0;
+    let thumb_x = slider_rect[0] + thumb_t * slider_rect[2];
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(thumb_x, cy);
+        rt.pointer_up(thumb_x, cy);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "thumb double-tap reset", idle);
     assert_eq!(
         current_scalar(&rt.state, id, &path),
         Some(0.0),
-        "double-tap off-thumb resets to schema default"
+        "double-tap on thumb resets to schema default"
     );
 }
 
 #[test]
 fn slider_tap_on_the_thumb_does_nothing() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
-    let path = [Seg::Key("exposure".into())];
+    let path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
     // The default 0 EV puts the thumb at the centre of the track.
     rt.frame(0.0);
     let (cx, cy) = rt.find(&param_key(id, &path)).expect("exposure slider");
@@ -2339,9 +2389,14 @@ fn slider_tap_step_clamps_at_the_range_ends_and_ignores_the_thumb() {
         None,
         "a tap on the thumb does not step"
     );
-    // An integer slider's schema step of 1 is used as-is.
+    // Tap within the generous 24 dp phone thumb hit radius (|300 - 280| = 20 <= 24) is ignored;
+    // tap cleanly outside it (|310 - 280| = 30 > 24) steps by the integer schema step of 1.
     assert_eq!(
         widgets::slider_tap_value(8.0, 300.0, 280.0, (0.0, 9.0), 1.0),
+        None
+    );
+    assert_eq!(
+        widgets::slider_tap_value(8.0, 310.0, 280.0, (0.0, 9.0), 1.0),
         Some(9.0)
     );
 }
@@ -2383,13 +2438,13 @@ fn opening_a_new_photo_resets_the_geometry_panel_tab() {
 fn lazy_tool_insertion_and_in_stack_dot() {
     let mut rt = opened();
     rt.frame(0.0);
-    assert!(rt.find("in-stack-builtin.exposure").is_none());
+    assert!(rt.find("in-stack-builtin.basic").is_none());
 
     // Opening a tool creates a pending panel without adding it to the stack.
-    tap(&mut rt, "tool-builtin.exposure");
+    tap(&mut rt, "tool-builtin.basic");
     assert!(instances(&rt.state).is_empty());
     let pending_id = rt.state.pending.as_ref().expect("pending exposure").id;
-    let exp_path = [Seg::Key("exposure".into())];
+    let exp_path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
     rt.frame(0.0);
 
     // Tapping the thumb (the value is at its default, so the thumb sits at the centre)
@@ -2412,12 +2467,12 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     assert!(instances(&rt.state).is_empty());
     rt.frame(0.0);
     assert!(
-        rt.find("in-stack-builtin.exposure").is_none(),
+        rt.find("in-stack-builtin.basic").is_none(),
         "closed unedited tool gets no in-stack dot"
     );
 
     // Reopen and drag the slider: first real change inserts at Engine::insert_index.
-    tap(&mut rt, "tool-builtin.exposure");
+    tap(&mut rt, "tool-builtin.basic");
     let id = rt.state.pending.as_ref().expect("pending exposure").id;
     rt.frame(0.0);
     let (sx, sy) = rt.find(&param_key(id, &exp_path)).expect("slider");
@@ -2428,7 +2483,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     settle(&mut rt, "pending promoted", idle);
     assert_eq!(
         instances(&rt.state),
-        [("builtin.exposure".to_string(), true)]
+        [("builtin.basic".to_string(), true)]
     );
     assert_eq!(rt.state.selected, Some(id));
     assert!(rt.state.pending.is_none());
@@ -2437,18 +2492,27 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     tap(&mut rt, "panel-close");
     rt.frame(0.0);
     assert!(
-        rt.find("in-stack-builtin.exposure").is_some(),
+        rt.find("in-stack-builtin.basic").is_some(),
         "committed tool shows in-stack dot when not active"
     );
 
-    // Double-tapping back to default does NOT remove an already-added instance.
-    tap(&mut rt, "tool-builtin.exposure");
+    // Double-tapping ON the thumb back to default does NOT remove an already-added instance.
+    tap(&mut rt, "tool-builtin.basic");
     rt.frame(0.0);
-    let (sx, sy) = rt.find(&param_key(id, &exp_path)).expect("slider");
+    let exp_k = param_key(id, &exp_path);
+    let r = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(exp_k.as_str()))
+        .expect("slider")
+        .rect;
+    let cur = current_scalar(&rt.state, id, &exp_path).unwrap();
+    let thumb_x = r[0] + ((cur - (-5.0)) / 10.0) * r[2];
+    let sy = r[1] + r[3] * 0.5;
     rt.frame(1.0);
     for _ in 0..2 {
-        rt.pointer_down(sx - 40.0, sy);
-        rt.pointer_up(sx - 40.0, sy);
+        rt.pointer_down(thumb_x, sy);
+        rt.pointer_up(thumb_x, sy);
         rt.frame(1.0 / 60.0);
     }
     settle(&mut rt, "reset to default", idle);
@@ -2473,24 +2537,24 @@ fn lazy_tool_insertion_and_in_stack_dot() {
         )
     });
     settle(&mut rt, "vignette promoted", idle);
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.white_balance")));
-    let wb_id = rt.state.pending.as_ref().unwrap().id;
+    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.color_grading")));
+    let cg_id = rt.state.pending.as_ref().unwrap().id;
     rt.update(|s, _| {
         set_param(
             s,
-            wb_id,
-            &[Seg::Key("temperature".into())],
-            5500.0,
+            cg_id,
+            &[Seg::Key("balance".into())],
+            25.0,
             Quality::Final,
         )
     });
-    settle(&mut rt, "white balance promoted", idle);
+    settle(&mut rt, "color grading promoted", idle);
     let order: Vec<String> = instances(&rt.state).into_iter().map(|(t, _)| t).collect();
     assert_eq!(
         order,
         [
-            "builtin.exposure",
-            "builtin.white_balance",
+            "builtin.basic",
+            "builtin.color_grading",
             "builtin.vignette"
         ],
         "pending tools insert at Engine::insert_index"
@@ -2500,7 +2564,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
 #[test]
 fn stack_drag_reordering_validates_rules_and_renders_once() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
     settle(&mut rt, "three tools", idle);
@@ -2511,7 +2575,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("exposure".into())],
+            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
             1.2,
             Quality::Final,
         )
@@ -2530,7 +2594,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     tap(&mut rt, &format!("stack-reset-{}", exp_id.0));
     settle(&mut rt, "row reset", idle);
     assert_eq!(
-        current_scalar(&rt.state, exp_id, &[Seg::Key("exposure".into())]),
+        current_scalar(&rt.state, exp_id, &[Seg::Key("light".into()), Seg::Key("exposure".into())]),
         Some(0.0)
     );
     assert_eq!(instances(&rt.state).len(), 3);
@@ -2560,7 +2624,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
         [
             "builtin.color_grading",
             "builtin.vignette",
-            "builtin.exposure"
+            "builtin.basic"
         ]
     );
 
@@ -2621,7 +2685,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
         }))
     });
     settle(&mut rt, "raw preview", |s| s.has_preview && idle(s));
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure", idle);
     let exp_id = rt.state.selected.unwrap();
 
@@ -2772,8 +2836,10 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
     );
     let (px, py) = rt.find("preview").expect("preview");
 
-    // 1. Two-finger touch pinch zooms about the pinch centre, renders ROI without rebuilding
-    //    the full-frame fit proxy, and shows the reset-zoom button.
+    // 1. Two-finger touch pinch zooms about the pinch centre via GPU frame transform (deferring
+    //    tile rendering until gesture end), shows reset-zoom, and renders sharp ROI on release
+    //    without rebuilding the full-frame fit proxy.
+    let gen_before_pinch = rt.state.generation.load(Ordering::SeqCst);
     rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
     rt.touch(2, TouchPhase::Started, px + 30.0, py, 0.01);
     rt.touch(1, TouchPhase::Moved, px - 75.0, py, 0.02);
@@ -2784,14 +2850,16 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
         "pinch zoomed in: {}",
         rt.state.zoom.zoom
     );
+    assert_eq!(
+        rt.state.generation.load(Ordering::SeqCst),
+        gen_before_pinch,
+        "no engine/tile render scheduled mid-pinch"
+    );
     assert!(
         rt.find("reset-zoom").is_some(),
         "reset-zoom button visible while zoomed"
     );
-    settle(&mut rt, "interactive pinch tiles", |s| {
-        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
-    });
-    // Release both fingers -> Final sharp tiles (+ margin ring) land.
+    // Release both fingers -> Final sharp tiles (+ margin ring) land immediately.
     rt.touch(2, TouchPhase::Ended, px + 75.0, py, 0.04);
     rt.touch(1, TouchPhase::Ended, px - 75.0, py, 0.05);
     settle(&mut rt, "final pinch tiles", |s| {
@@ -3240,10 +3308,10 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
 #[test]
 fn slider_drag_back_to_its_start_does_not_step_on_release() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
-    let path = [Seg::Key("exposure".into())];
+    let path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
     rt.update(|s, _| set_param(s, id, &path, 1.5, Quality::Final));
     settle(&mut rt, "exposure set", idle);
     rt.frame(0.0);
@@ -3318,7 +3386,7 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
 #[test]
 fn pan_stays_clamped_when_the_panel_toggles() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "panel open", idle);
     let open_stage = rt.state.zoom.stage_size();
 
@@ -4033,7 +4101,7 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
     rt.frame(1.0 / 60.0);
     assert_photo_visible_this_frame(&rt, "after pinch out release");
 
-    // 4. Double-tap fit -> 100% -> fit -> 100% (including back-to-back toggle).
+    // 4. Animated double-tap fit -> 100% -> fit -> 100% (including back-to-back toggle).
     rt.frame(1.0);
     for _ in 0..2 {
         rt.pointer_down(px, py);
@@ -4041,15 +4109,15 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
         rt.frame(1.0 / 60.0);
         assert_photo_visible_this_frame(&rt, "double-tap to 100%");
     }
-    assert!(rt.state.zoom.is_zoomed());
     settle_checking(
         &mut rt,
         "double-tap 100% tile",
         |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
         |rt, step| assert_photo_visible_this_frame(rt, &format!("double-tap 100% settle {step}")),
     );
+    assert!(rt.state.zoom.is_zoomed());
 
-    // Double-tap back to fit: fit base visible immediately on the unzoom frame!
+    // Animated double-tap back to fit: photo stays visible on every animation frame and lands on fit.
     rt.frame(1.0);
     for _ in 0..2 {
         rt.pointer_down(px, py);
@@ -4057,6 +4125,12 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
         rt.frame(1.0 / 60.0);
         assert_photo_visible_this_frame(&rt, "double-tap back to fit");
     }
+    settle_checking(
+        &mut rt,
+        "double-tap back to fit anim",
+        idle,
+        |rt, step| assert_photo_visible_this_frame(rt, &format!("double-tap fit anim {step}")),
+    );
     assert!(!rt.state.zoom.is_zoomed());
     let fit_el = rt
         .elements()
@@ -4073,23 +4147,23 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
         rt.frame(1.0 / 60.0);
         assert_photo_visible_this_frame(&rt, "second double-tap to 100%");
     }
-    assert!(rt.state.zoom.is_zoomed());
     settle_checking(
         &mut rt,
         "second 100% tile",
         |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
         |rt, step| assert_photo_visible_this_frame(rt, &format!("second 100% settle {step}")),
     );
+    assert!(rt.state.zoom.is_zoomed());
 
     let (rx, ry) = rt.find("reset-zoom").expect("reset-zoom pill");
     rt.pointer_down(rx, ry);
     rt.pointer_up(rx, ry);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.zoom.is_zoomed());
     assert_photo_visible_this_frame(&rt, "immediately after reset-zoom pill");
     settle_checking(&mut rt, "reset-zoom settle", idle, |rt, step| {
         assert_photo_visible_this_frame(rt, &format!("reset-zoom settle {step}"));
     });
+    assert!(!rt.state.zoom.is_zoomed());
 }
 
 #[test]
@@ -4109,7 +4183,7 @@ fn status_line_never_shows_rendering_during_edits_or_zoom() {
     };
 
     // Edits (interactive + final) never overwrite status with "Rendering…".
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     check_status(&rt, "immediately after add_tool");
     settle_checking(&mut rt, "exposure added", idle, |rt, i| {
         check_status(rt, &format!("add_tool frame {i}"));
@@ -4119,7 +4193,7 @@ fn status_line_never_shows_rendering_during_edits_or_zoom() {
         set_param(
             s,
             id,
-            &[Seg::Key("exposure".into())],
+            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
             0.8,
             Quality::Interactive,
         );
@@ -4132,7 +4206,7 @@ fn status_line_never_shows_rendering_during_edits_or_zoom() {
         |rt, i| check_status(rt, &format!("interactive frame {i}")),
     );
     rt.update(|s, _| {
-        set_param(s, id, &[Seg::Key("exposure".into())], 1.1, Quality::Final);
+        set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 1.1, Quality::Final);
     });
     check_status(&rt, "final edit requested");
     settle_checking(&mut rt, "final edit", idle, |rt, i| {
@@ -4180,7 +4254,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
     // Fast render (< SLOW_RENDER_MS): indicator must never appear before the delay elapses,
     // and must be absent once idle.
     let fast_start = std::time::Instant::now();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle_checking(&mut rt, "fast render", idle, |rt, _| {
         if fast_start.elapsed() < Duration::from_millis(SLOW_RENDER_MS.saturating_sub(50)) {
             assert!(
@@ -4205,7 +4279,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
 
     let id = rt.state.selected.expect("exposure selected");
     rt.update(|s, _| {
-        set_param(s, id, &[Seg::Key("exposure".into())], 1.2, Quality::Final);
+        set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 1.2, Quality::Final);
     });
     rt.frame(1.0 / 60.0);
     assert!(
@@ -4294,9 +4368,9 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
             ParamValue::Enum(1),
             Quality::Final,
         );
-        add_tool(s, &ToolId::new("builtin.exposure"));
+        add_tool(s, &ToolId::new("builtin.basic"));
         let exp_id = s.selected.unwrap();
-        set_param(s, exp_id, &[Seg::Key("exposure".into())], 3.0, Quality::Final);
+        set_param(s, exp_id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
     });
     settle(&mut rt, "edited raw", idle);
     rt.frame(1.0 / 60.0);
@@ -4476,9 +4550,9 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
             ParamValue::Enum(1),
             Quality::Final,
         );
-        add_tool(s, &ToolId::new("builtin.exposure"));
+        add_tool(s, &ToolId::new("builtin.basic"));
         let exp_id = s.selected.unwrap();
-        set_param(s, exp_id, &[Seg::Key("exposure".into())], 3.0, Quality::Final);
+        set_param(s, exp_id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
     });
     settle(&mut rt, "geometry + exposure", idle);
     tap(&mut rt, "panel-close");
@@ -4807,12 +4881,11 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
 
     // Add scale-dependent and spatial-halo tools: Exposure, Clarity, Sharpen, Grain.
     for (tool_id, params) in [
-        ("builtin.exposure", vec![("exposure", ParamValue::Float(0.4))]),
         (
-            "builtin.clarity",
+            "builtin.basic",
             vec![
-                ("amount", ParamValue::Float(45.0)),
-                ("radius", ParamValue::Float(30.0)),
+                ("light.exposure", ParamValue::Float(0.4)),
+                ("effects.clarity", ParamValue::Float(45.0)),
             ],
         ),
         (
@@ -5089,10 +5162,10 @@ fn pyramid_shows_coarser_level_placeholders_while_finer_level_loads() {
 #[test]
 fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
-    let exp_path = [Seg::Key("exposure".into())];
+    let exp_path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
     tap(&mut rt, "panel-close");
     rt.frame(1.0 / 60.0);
 
@@ -5377,7 +5450,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
 
     // 2b. After a slider edit (+0.85 EV exposure): per-tile (before) vs batched (after).
     let mut edited_rec = rec;
-    let exp_tid = ToolId::new("builtin.exposure");
+    let exp_tid = ToolId::new("builtin.basic");
     let exp_def = eng.registry().tool(&exp_tid).unwrap().clone();
     let idx = eng.insert_index(&edited_rec, &exp_tid);
     let exp_inst = edited_rec.instance(&exp_def);
@@ -5386,7 +5459,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     eng.set_param(
         &mut edited_rec,
         exp_id,
-        &ParamPath::parse("exposure"),
+        &ParamPath::parse("light.exposure"),
         ParamValue::Float(0.85),
     )
     .unwrap();
@@ -5518,14 +5591,14 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     const IMAGE_FLAG_NEAREST: u32 = 4;
 
     let mut rt = big_opened(); // 1800×900
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
     rt.update(|s, _| {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("exposure".into())],
+            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
             1.2,
             Quality::Final,
         );
@@ -5917,20 +5990,26 @@ fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() 
     let order = tool_order(&eng);
     assert_eq!(order[0].id.0, "builtin.basic", "Basic must come first");
 
-    // Tapping Basic opens it pending with three section tabs: Light, Color, Effects.
+    // Tapping Basic opens it pending as one scrolling list with divided sections (NO tabs).
     tap(&mut rt, "tool-builtin.basic");
     rt.frame(0.0);
     let id = rt.state.pending.as_ref().expect("basic opens pending").id;
     assert!(instances(&rt.state).is_empty());
 
-    let light_tab = format!("tab-{}-light", id.0);
-    let color_tab = format!("tab-{}-color", id.0);
-    let effects_tab = format!("tab-{}-effects", id.0);
-    assert!(rt.find(&light_tab).is_some(), "Light tab visible");
-    assert!(rt.find(&color_tab).is_some(), "Color tab visible");
-    assert!(rt.find(&effects_tab).is_some(), "Effects tab visible");
+    assert!(rt.find(&format!("tab-{}-light", id.0)).is_none(), "no Light tab");
+    assert!(rt.find(&format!("tab-{}-color", id.0)).is_none(), "no Color tab");
+    assert!(rt.find(&format!("tab-{}-effects", id.0)).is_none(), "no Effects tab");
+    assert!(
+        rt.find(&format!("divider-{}-color", id.0)).is_some(),
+        "thin divider before Color section"
+    );
+    assert!(
+        rt.find(&format!("divider-{}-effects", id.0)).is_some(),
+        "thin divider before Effects section"
+    );
 
-    // Default open tab is Light: its sliders are mounted.
+    // All three sections (Light including Black Point & White Point, Color, Effects) are mounted
+    // together in the single scrolling list without switching tabs.
     for k in [
         "light.exposure",
         "light.contrast",
@@ -5938,10 +6017,19 @@ fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() 
         "light.shadows",
         "light.whites",
         "light.blacks",
+        "light.black_point",
+        "light.white_point",
+        "color.temperature",
+        "color.tint",
+        "color.vibrance",
+        "color.saturation",
+        "effects.texture",
+        "effects.clarity",
+        "effects.dehaze",
     ] {
         assert!(
             rt.find(&format!("p{}-{k}", id.0)).is_some(),
-            "Light tab must show {k}"
+            "Basic scrolling list must mount {k}"
         );
     }
 
@@ -5963,20 +6051,7 @@ fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() 
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_ne!(after, before, "Basic exposure changed preview");
 
-    // Switch to Color tab and verify all 4 Color controls + edits + double-tap reset.
-    tap(&mut rt, &color_tab);
-    rt.frame(0.0);
-    for k in [
-        "color.temperature",
-        "color.tint",
-        "color.vibrance",
-        "color.saturation",
-    ] {
-        assert!(
-            rt.find(&format!("p{}-{k}", id.0)).is_some(),
-            "Color tab must show {k}"
-        );
-    }
+    // Color edit + reset via set_param / thumb double-tap.
     let temp_path = [Seg::Key("color".into()), Seg::Key("temperature".into())];
     rt.update(|s, _| set_param(s, id, &temp_path, 4800.0, Quality::Final));
     settle(&mut rt, "basic color edit", idle);
@@ -5991,15 +6066,23 @@ fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() 
             .get_at_as::<f32>("color.temperature"),
         Some(4800.0)
     );
-    // Double-tap resets Temperature back to 6500 K.
-    let (tx, ty) = rt.find(&format!("p{}-color.temperature", id.0)).unwrap();
+    // Double-tap on Exposure thumb resets Exposure back to 0.0 (visible at top of Basic).
+    let exp_key = format!("p{}-light.exposure", id.0);
+    let exp_rect = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(exp_key.as_str()))
+        .unwrap()
+        .rect;
+    let thumb_x = exp_rect[0] + ((1.2 - (-5.0)) / 10.0) * exp_rect[2];
+    let thumb_y = exp_rect[1] + exp_rect[3] * 0.5;
     rt.frame(1.0);
     for _ in 0..2 {
-        rt.pointer_down(tx, ty);
-        rt.pointer_up(tx, ty);
+        rt.pointer_down(thumb_x, thumb_y);
+        rt.pointer_up(thumb_x, thumb_y);
         rt.frame(1.0 / 60.0);
     }
-    settle(&mut rt, "basic temperature reset", idle);
+    settle(&mut rt, "basic exposure reset", idle);
     assert_eq!(
         rt.state
             .rec
@@ -6008,19 +6091,11 @@ fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() 
             .find(id)
             .unwrap()
             .params
-            .get_at_as::<f32>("color.temperature"),
-        Some(6500.0)
+            .get_at_as::<f32>("light.exposure"),
+        Some(0.0)
     );
 
-    // Switch to Effects tab and verify Texture, Clarity, Dehaze sliders + set_param edits.
-    tap(&mut rt, &effects_tab);
-    rt.frame(0.0);
-    for k in ["effects.texture", "effects.clarity", "effects.dehaze"] {
-        assert!(
-            rt.find(&format!("p{}-{k}", id.0)).is_some(),
-            "Effects tab must show {k}"
-        );
-    }
+    // Effects edits work directly from the same scrolling list.
     rt.update(|s, _| {
         set_param(
             s,
@@ -6054,10 +6129,10 @@ fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() 
 #[test]
 fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     let mut rt = big_opened(); // 1800×900
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
-    let exp_path = [Seg::Key("exposure".into())];
+    let exp_path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
     tap(&mut rt, "panel-close");
     rt.frame(1.0 / 60.0);
 
@@ -6197,10 +6272,10 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
 #[test]
 fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     let mut rt = big_opened(); // 1800×900: level 0 = 0.889, level 1 = 1.0
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
-    let exp_path = [Seg::Key("exposure".into())];
+    let exp_path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
     tap(&mut rt, "panel-close");
     rt.frame(1.0 / 60.0);
 
@@ -6286,10 +6361,10 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
 #[test]
 fn fit_layer_and_tiles_stay_consistent() {
     let mut rt = big_opened(); // 1800×900
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
-    let exp_path = [Seg::Key("exposure".into())];
+    let exp_path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
     tap(&mut rt, "panel-close");
     rt.frame(1.0 / 60.0);
 
@@ -6510,6 +6585,17 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
         }
 
         expect_zoomed = !expect_zoomed;
+        // Double-tap animates smoothly over ZOOM_ANIM_SECS (~220 ms); step through completion.
+        for _ in 0..25 {
+            if rt.state.zoom_anim.is_none() {
+                break;
+            }
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(
+            rt.state.zoom_anim.is_none(),
+            "round {round}: zoom animation finished cleanly"
+        );
         assert_eq!(
             rt.state.zoom.is_zoomed(),
             expect_zoomed,
@@ -6546,9 +6632,9 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
 fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
     let mut rt = opened(); // 320×200
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.exposure"));
+        add_tool(s, &ToolId::new("builtin.basic"));
         let id = s.selected.unwrap();
-        set_param(s, id, &[Seg::Key("exposure".into())], 3.0, Quality::Final);
+        set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
     });
     settle(&mut rt, "edited photo + background original fit", idle);
     rt.frame(1.0 / 60.0);
@@ -6606,9 +6692,9 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
 fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold() {
     let mut rt = big_opened(); // 1800×900
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.exposure"));
+        add_tool(s, &ToolId::new("builtin.basic"));
         let id = s.selected.unwrap();
-        set_param(s, id, &[Seg::Key("exposure".into())], 3.0, Quality::Final);
+        set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
     });
     settle(&mut rt, "exposure applied", idle);
     tap(&mut rt, "panel-close");
@@ -6725,9 +6811,9 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
 
     let mut rt = big_opened(); // 1800×900
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.exposure"));
+        add_tool(s, &ToolId::new("builtin.basic"));
         let id = s.selected.unwrap();
-        set_param(s, id, &[Seg::Key("exposure".into())], 2.5, Quality::Final);
+        set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 2.5, Quality::Final);
     });
     settle(&mut rt, "exposure applied", idle);
     tap(&mut rt, "panel-close");
@@ -6949,7 +7035,7 @@ fn synthetic_dng_with_preview(
 #[test]
 fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
     let eng = rt.state.engine.clone().unwrap();
@@ -6962,7 +7048,7 @@ fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("exposure".into())],
+            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
             1.6,
             Quality::Final,
         );
@@ -7000,9 +7086,66 @@ fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
 }
 
 #[test]
+fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
+    let mut rt = big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let gid = rt.state.selected.expect("geometry selected");
+    let path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            gid,
+            &path,
+            ParamValue::Rect(Rect::new(Pt::new(0.1, 0.1), Pt::new(0.9, 0.9))),
+            Quality::Final,
+        )
+    });
+    settle(&mut rt, "crop set", idle);
+
+    // Dispatch a Final, then nudge the crop handle before it can land. The nudge's
+    // preview record is identical (crop is stripped while editing), so dedup must leave
+    // the in-flight Final alone instead of bumping its generation and cancelling it.
+    let mut final_gen = 0;
+    rt.update(|s, _| {
+        s.last_preview_render = None;
+        s.applied_fit_log.clear();
+        s.render(Quality::Final);
+        final_gen = s.generation.load(Ordering::SeqCst);
+        set_param_value(
+            s,
+            gid,
+            &path,
+            ParamValue::Rect(Rect::new(Pt::new(0.11, 0.1), Pt::new(0.9, 0.9))),
+            Quality::Interactive,
+        );
+        assert_eq!(
+            s.generation.load(Ordering::SeqCst),
+            final_gen,
+            "a preview-neutral nudge must not supersede the in-flight Final"
+        );
+    });
+    settle(&mut rt, "final after crop nudge", idle);
+    assert!(
+        rt.state
+            .applied_fit_log
+            .iter()
+            .any(|&(generation, quality, _)| {
+                generation == final_gen && quality == Quality::Final
+            }),
+        "in-flight Final was cancelled instead of landing: {:?}",
+        rt.state.applied_fit_log
+    );
+    assert_eq!(
+        rt.state.fit_preview_rev, rt.state.edit_rev,
+        "a deduped nudge must leave the fit layer marked current"
+    );
+}
+
+#[test]
 fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
 
@@ -7013,7 +7156,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("exposure".into())],
+            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
             1.1,
             Quality::Final,
         );
@@ -7045,7 +7188,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("exposure".into())],
+            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
             1.8,
             Quality::Final,
         );
@@ -7063,7 +7206,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
 #[test]
 fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
 
@@ -7074,7 +7217,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("exposure".into())],
+            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
             0.9,
             Quality::Final,
         );
@@ -7148,7 +7291,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
 #[test]
 fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
     tap(&mut rt, "panel-close");
@@ -7177,7 +7320,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("exposure".into())],
+            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
             1.4,
             Quality::Final,
         );
@@ -7220,7 +7363,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("exposure".into())],
+            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
             2.1,
             Quality::Interactive,
         );
@@ -7334,9 +7477,9 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
 
     // Edit exposure during Stage 2 (while full proxy has not been built yet).
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.exposure"));
+        add_tool(s, &ToolId::new("builtin.basic"));
         let id = s.selected.unwrap();
-        set_param(s, id, &[Seg::Key("exposure".into())], 2.0, Quality::Final);
+        set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 2.0, Quality::Final);
     });
     settle(&mut rt, "stage 2 edit rendered", |s| {
         !s.rendered.is_pending() && s.render_in_flight.is_none()
@@ -7375,7 +7518,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
             .find(exp_id)
             .unwrap()
             .params
-            .get::<f32>("exposure"),
+            .get_at_as::<f32>("light.exposure"),
         Some(2.0)
     );
 }
@@ -7437,12 +7580,19 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     });
     let exp_def = eng
         .registry()
-        .tool(&ToolId::new("builtin.exposure"))
+        .tool(&ToolId::new("builtin.basic"))
         .unwrap()
         .clone();
-    let mut exp_inst = saved_rec.instance(&exp_def);
-    exp_inst.params.set("exposure", 1.5f32);
+    let exp_inst = saved_rec.instance(&exp_def);
+    let exp_id = exp_inst.id;
     saved_rec.stack.push(StackEntry::Tool(exp_inst));
+    eng.set_param(
+        &mut saved_rec,
+        exp_id,
+        &ParamPath::parse("light.exposure"),
+        ParamValue::Float(1.5),
+    )
+    .unwrap();
 
     rt.update(|s, _| {
         s.open_stage_log.clear();
@@ -7459,4 +7609,1342 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
         vec![OpenStage::Binned, OpenStage::Full],
         "photo with saved edits must skip unedited Stage-1 embedded JPEG"
     );
+}
+
+#[test]
+fn measure_zoom_and_geometry_latency() {
+    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+    use rune::TouchPhase;
+    use std::time::Instant;
+
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    let eng = rt.state.engine.clone().unwrap();
+
+    // 50 MP synthetic Bayer RAW (8192x6144), matching the phone-sized 390x844 @ 3x viewport.
+    let (w, h) = (8192u32, 6144u32);
+    let data: Vec<f32> = (0..(w as usize * h as usize))
+        .map(|i| {
+            let x = i % w as usize;
+            let y = i / w as usize;
+            0.05 + 0.7 * ((x as f32 / w as f32) * 0.6 + (y as f32 / h as f32) * 0.4)
+        })
+        .collect();
+    let src = SourceImage::new(
+        SourceId("bench-50mp-zoom".into()),
+        prism_core::util::hash_bytes(b"bench-50mp-zoom-8192x6144"),
+        prism_core::Size::new(w, h),
+        prism_core::Primaries::REC709,
+        SourcePixels::Mosaic(Mosaic {
+            cfa: Cfa::bayer("RGGB"),
+            data,
+            wb: [1.0, 1.0, 1.0],
+            cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+        }),
+    );
+    let rec = eng.add_source(src).unwrap();
+    rt.update(|s, _| {
+        s.rec = Some(rec);
+        s.name = "bench_50mp.dng".into();
+        s.edit_rev += 1;
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "50mp initial fit", |s| s.has_preview && idle(s));
+    rt.frame(1.0 / 60.0);
+    let (px, py) = rt.find("preview").expect("preview");
+
+    let stats_ms = |mut v: Vec<f64>| -> (f64, f64, f64) {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mean = v.iter().sum::<f64>() / v.len().max(1) as f64;
+        let p95 = v[((v.len() as f64 * 0.95) as usize).min(v.len().saturating_sub(1))];
+        let max = *v.last().unwrap_or(&0.0);
+        (mean, p95, max)
+    };
+
+    // 1. Pinch fit -> ~400% (30 move ticks).
+    let mut t = 1.0f64;
+    let gen0 = rt.state.generation.load(Ordering::SeqCst);
+    let mut pinch1_event = Vec::new();
+    let mut pinch1_frame = Vec::new();
+    rt.touch(1, TouchPhase::Started, px - 20.0, py, t);
+    rt.touch(2, TouchPhase::Started, px + 20.0, py, t + 0.004);
+    for i in 1..=30 {
+        t += 1.0 / 60.0;
+        let spread = 20.0 * (25.0f32).powf(i as f32 / 30.0);
+        let t0 = Instant::now();
+        rt.touch(1, TouchPhase::Moved, px - spread, py, t);
+        rt.touch(2, TouchPhase::Moved, px + spread, py, t + 0.001);
+        pinch1_event.push(t0.elapsed().as_secs_f64() * 1000.0);
+        let tf = Instant::now();
+        rt.frame(1.0 / 60.0);
+        pinch1_frame.push(tf.elapsed().as_secs_f64() * 1000.0);
+    }
+    let gens_during_pinch1 = rt.state.generation.load(Ordering::SeqCst) - gen0;
+    let end_t0 = Instant::now();
+    rt.touch(2, TouchPhase::Ended, px + 500.0, py, t + 0.01);
+    rt.touch(1, TouchPhase::Ended, px - 500.0, py, t + 0.012);
+    settle(&mut rt, "sharp tiles at ~400%", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    let sharp1_ms = end_t0.elapsed().as_secs_f64() * 1000.0;
+    let pct1 = rt.state.zoom.display_percent(rt.state.frame_px);
+    settle(&mut rt, "margin idle after pinch1", idle);
+
+    // 2. Pan at ~400% (24 move ticks).
+    let mut pan1_event = Vec::new();
+    let mut pan1_frame = Vec::new();
+    let gen_pan0 = rt.state.generation.load(Ordering::SeqCst);
+    rt.pointer_down(px, py);
+    for i in 1..=24 {
+        let t0 = Instant::now();
+        rt.pointer_move(px + i as f32 * 5.0, py + i as f32 * 2.5);
+        pan1_event.push(t0.elapsed().as_secs_f64() * 1000.0);
+        let tf = Instant::now();
+        rt.frame(1.0 / 60.0);
+        pan1_frame.push(tf.elapsed().as_secs_f64() * 1000.0);
+    }
+    let gens_during_pan1 = rt.state.generation.load(Ordering::SeqCst) - gen_pan0;
+    let pan_end_t0 = Instant::now();
+    rt.pointer_up(px + 120.0, py + 60.0);
+    settle(&mut rt, "sharp tiles after pan1", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    let sharp_pan1_ms = pan_end_t0.elapsed().as_secs_f64() * 1000.0;
+    settle(&mut rt, "margin idle after pan1", idle);
+
+    // 3. Pinch ~400% -> 3200% (24 move ticks) + pan at 3200% (pixel grid active!).
+    let mut pinch2_event = Vec::new();
+    let mut pinch2_frame = Vec::new();
+    let gen_p2 = rt.state.generation.load(Ordering::SeqCst);
+    t += 0.5;
+    rt.touch(3, TouchPhase::Started, px - 25.0, py, t);
+    rt.touch(4, TouchPhase::Started, px + 25.0, py, t + 0.004);
+    for i in 1..=24 {
+        t += 1.0 / 60.0;
+        let spread = 25.0 * (12.0f32).powf(i as f32 / 24.0);
+        let t0 = Instant::now();
+        rt.touch(3, TouchPhase::Moved, px - spread, py, t);
+        rt.touch(4, TouchPhase::Moved, px + spread, py, t + 0.001);
+        pinch2_event.push(t0.elapsed().as_secs_f64() * 1000.0);
+        let tf = Instant::now();
+        rt.frame(1.0 / 60.0);
+        pinch2_frame.push(tf.elapsed().as_secs_f64() * 1000.0);
+    }
+    let gens_during_pinch2 = rt.state.generation.load(Ordering::SeqCst) - gen_p2;
+    let p2_end_t0 = Instant::now();
+    rt.touch(4, TouchPhase::Ended, px + 300.0, py, t + 0.01);
+    rt.touch(3, TouchPhase::Ended, px - 300.0, py, t + 0.012);
+    settle(&mut rt, "sharp tiles at 3200%", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    let sharp2_ms = p2_end_t0.elapsed().as_secs_f64() * 1000.0;
+    let pct2 = rt.state.zoom.display_percent(rt.state.frame_px);
+
+    let (e1m, e1p, e1x) = stats_ms(pinch1_event);
+    let (f1m, f1p, f1x) = stats_ms(pinch1_frame);
+    let (pe1m, pe1p, pe1x) = stats_ms(pan1_event);
+    let (pf1m, pf1p, pf1x) = stats_ms(pan1_frame);
+    let (e2m, e2p, e2x) = stats_ms(pinch2_event);
+    let (f2m, f2p, f2x) = stats_ms(pinch2_frame);
+    eprintln!(
+        "ZOOM_BENCH_50MP:\n  pinch fit->{pct1}%: event mean={e1m:.2}ms p95={e1p:.2}ms max={e1x:.2}ms | frame mean={f1m:.2}ms p95={f1p:.2}ms max={f1x:.2}ms | gens_mid={gens_during_pinch1} | sharp={sharp1_ms:.1}ms\n  pan @{pct1}%: event mean={pe1m:.2}ms p95={pe1p:.2}ms max={pe1x:.2}ms | frame mean={pf1m:.2}ms p95={pf1p:.2}ms max={pf1x:.2}ms | gens_mid={gens_during_pan1} | sharp={sharp_pan1_ms:.1}ms\n  pinch {pct1}%->{pct2}%: event mean={e2m:.2}ms p95={e2p:.2}ms max={e2x:.2}ms | frame mean={f2m:.2}ms p95={f2p:.2}ms max={f2x:.2}ms | gens_mid={gens_during_pinch2} | sharp={sharp2_ms:.1}ms"
+    );
+
+    // 4. Geometry slider latency (at fit, with Basic + Tone Curve + Geometry in stack).
+    rt.update(|s, _| s.reset_zoom());
+    settle(&mut rt, "back to fit", idle);
+    rt.update(|s, _| {
+        add_tool(s, &ToolId::new("builtin.basic"));
+        let bid = s.selected.unwrap();
+        set_param(s, bid, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 0.35, Quality::Final);
+        set_param(s, bid, &[Seg::Key("effects".into()), Seg::Key("clarity".into())], 20.0, Quality::Final);
+        add_tool(s, &ToolId::new("builtin.geometry"));
+    });
+    settle(&mut rt, "geometry added", idle);
+    let gid = rt.state.selected.unwrap();
+    let proxies_before_geom = eng.debug_stats().proxy_builds;
+    let mut ui_ticks = Vec::new();
+    let mut render_latencies = Vec::new();
+    let straight_path = [Seg::Key("crop".into()), Seg::Key("straighten".into())];
+    for i in 1..=15 {
+        let angle = i as f32 * 0.8;
+        let t0 = Instant::now();
+        rt.update(|s, _| set_param(s, gid, &straight_path, angle, Quality::Interactive));
+        rt.frame(1.0 / 60.0);
+        ui_ticks.push(t0.elapsed().as_secs_f64() * 1000.0);
+        let tr = Instant::now();
+        settle(&mut rt, "geom interactive frame", |s| !s.rendered.is_pending());
+        render_latencies.push(tr.elapsed().as_secs_f64() * 1000.0);
+    }
+    let proxies_after_geom = eng.debug_stats().proxy_builds;
+    let (um, up, ux) = stats_ms(ui_ticks);
+    let (rm, rp, rx) = stats_ms(render_latencies);
+    assert_eq!(gens_during_pinch1, 0, "zero mid-pinch renders (fit->400%)");
+    assert_eq!(gens_during_pan1, 0, "zero mid-pan renders (@400%)");
+    assert_eq!(gens_during_pinch2, 0, "zero mid-pinch renders (400%->3200%)");
+    assert!(
+        rt.live_only_warnings().is_empty(),
+        "live_only self-check warnings: {:?}",
+        rt.live_only_warnings()
+    );
+    eprintln!(
+        "GEOM_BENCH_50MP:\n  straighten drag: ui_tick mean={um:.2}ms p95={up:.2}ms max={ux:.2}ms | interactive_render mean={rm:.1}ms p95={rp:.1}ms max={rx:.1}ms | proxy_builds={}\n  live_only_events={} warnings={}",
+        proxies_after_geom - proxies_before_geom,
+        rt.live_only_events(),
+        rt.live_only_warnings().len(),
+    );
+}
+
+#[test]
+fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame_renders() {
+    let mut rt = big_opened(); // 1800×900
+    rt.frame(1.0 / 60.0);
+    let prev_rect = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("preview"))
+        .expect("preview")
+        .rect;
+    let px = prev_rect[0] + prev_rect[2] * 0.5;
+    let py = prev_rect[1] + prev_rect[3] * 0.5;
+    let anchor = [px + 35.0, py - 20.0];
+    let anchor_local = [anchor[0] - prev_rect[0], anchor[1] - prev_rect[1]];
+    let aspect = rt.state.preview_aspect();
+    let expected_100 = rt.state.zoom.one_to_one_zoom(rt.state.frame_px);
+    let (expected_z, expected_pan) =
+        rt.state
+            .zoom
+            .compute_zoom_at(expected_100, anchor_local, aspect, rt.state.frame_px);
+
+    // 1. Double-tap from fit -> 100%: animates smoothly over ~220 ms, requests tiles ONCE for
+    //    the target view, and issues zero intermediate renders per animation frame.
+    rt.frame(1.0);
+    rt.pointer_down(anchor[0], anchor[1]);
+    rt.pointer_up(anchor[0], anchor[1]);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_down(anchor[0], anchor[1]);
+    rt.pointer_up(anchor[0], anchor[1]);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.zoom_anim.is_some(),
+        "double-tap starts smooth zoom animation"
+    );
+    let gen_after_start = rt.state.generation.load(Ordering::SeqCst);
+    let jobs_after_start = rt.state.tile_worker.jobs_submitted();
+
+    // Mid-animation (~80 ms in): zoom is strictly between 1.0 and target, with zero extra renders.
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    let mid_z = rt.state.zoom.zoom;
+    assert!(
+        mid_z > 1.05 && mid_z < expected_z - 0.05,
+        "mid-animation zoom {mid_z} should be smoothly between 1.0 and {expected_z}"
+    );
+    assert_eq!(
+        rt.state.generation.load(Ordering::SeqCst),
+        gen_after_start,
+        "no per-frame render requests during zoom-in animation"
+    );
+    assert_eq!(
+        rt.state.tile_worker.jobs_submitted(),
+        jobs_after_start,
+        "tiles scheduled once for target view, never per animation frame"
+    );
+
+    // Finish animation and settle sharp tiles.
+    settle(&mut rt, "double-tap 100% anim + tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    assert!((rt.state.zoom.zoom - expected_z).abs() < 1e-3);
+    assert!((rt.state.zoom.pan[0] - expected_pan[0]).abs() < 1e-2);
+    assert!((rt.state.zoom.pan[1] - expected_pan[1]).abs() < 1e-2);
+
+    // 2. Double-tap back to fit animates smoothly to 1.0 and [0, 0].
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(anchor[0], anchor[1]);
+        rt.pointer_up(anchor[0], anchor[1]);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.zoom_anim.is_some(), "return to fit animates");
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    let mid_back = rt.state.zoom.zoom;
+    assert!(
+        mid_back > 1.05 && mid_back < expected_z - 0.05,
+        "mid-return zoom {mid_back} should smoothly interpolate back to 1.0"
+    );
+    settle(&mut rt, "double-tap back to fit", idle);
+    assert!(!rt.state.zoom.is_zoomed());
+    assert_eq!(rt.state.zoom.pan, [0.0, 0.0]);
+
+    // 3. Double-tap to 100% again, then tap reset-zoom pill -> animates back to fit the same way.
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "re-zoomed to 100%", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    let (rx, ry) = rt.find("reset-zoom").expect("reset-zoom pill");
+    rt.pointer_down(rx, ry);
+    rt.pointer_up(rx, ry);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.zoom_anim.is_some(),
+        "reset-zoom pill triggers smooth ease-out animation"
+    );
+    assert!(
+        rt.find("reset-zoom").is_none(),
+        "reset-zoom pill hides once animating back to fit"
+    );
+    settle(&mut rt, "reset-zoom anim done", idle);
+    assert!(!rt.state.zoom.is_zoomed());
+    assert!(
+        rt.live_only_warnings().is_empty(),
+        "live_only warnings: {:?}",
+        rt.live_only_warnings()
+    );
+}
+
+#[test]
+fn zoom_animation_rebakes_when_the_preview_aspect_changes() {
+    let mut rt = big_opened(); // 1800×900, aspect 2:1
+    rt.frame(1.0);
+    let pr = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("preview"))
+        .expect("preview")
+        .rect;
+    let anchor = [pr[0] + pr[2] * 0.5 + 120.0, pr[1] + pr[3] * 0.5 - 80.0];
+    for _ in 0..2 {
+        rt.pointer_down(anchor[0], anchor[1]);
+        rt.pointer_up(anchor[0], anchor[1]);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.zoom_anim.is_some(), "double-tap starts the animation");
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+    }
+    // Rotate the output frame mid-animation: the baked baseline must be re-clamped for the
+    // new aspect, and the live transform must use it, or the photo jumps.
+    rt.update(|s, _| {
+        let (w, h) = s.frame_px;
+        s.frame_px = (h, w);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.zoom_anim.is_some(), "animation is still running");
+
+    let stage = rt.state.zoom.stage_size();
+    let aspect = rt.state.preview_aspect();
+    let (bz, bp) = rt.state.zoom_baked.get();
+    let baked = rt.state.zoom.with_zoom_pan(bz, bp);
+    let br = baked.image_rect(stage[0], stage[1], aspect);
+    let k = rt.state.zoom_live_scale.get();
+    let off = rt.state.zoom_live_offset.get();
+    let mapped = [
+        stage[0] * 0.5 + (br[0] + br[2] * 0.5 - stage[0] * 0.5) * k + off[0],
+        stage[1] * 0.5 + (br[1] + br[3] * 0.5 - stage[1] * 0.5) * k + off[1],
+    ];
+    let want = rt.state.zoom.clamped_pan(aspect);
+    assert!(
+        (mapped[0] - (stage[0] * 0.5 + want[0])).abs() < 0.05
+            && (mapped[1] - (stage[1] * 0.5 + want[1])).abs() < 0.05,
+        "live transform does not match the re-baked baseline: {mapped:?} vs {:?}",
+        [stage[0] * 0.5 + want[0], stage[1] * 0.5 + want[1]]
+    );
+    settle(&mut rt, "aspect-change animation", idle);
+}
+
+#[test]
+fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestures() {
+    let mut rt = big_opened(); // 1800×900
+    rt.frame(1.0 / 60.0);
+    let (px, py) = rt.find("preview").expect("preview");
+    let anchor = [px + 25.0, py - 15.0];
+
+    // 1. Second tap held down + drag down -> zooms in continuously, never triggers Original hold,
+    //    never triggers 1-finger pan, and defers tile scheduling until release.
+    rt.frame(1.0);
+    rt.pointer_down(anchor[0], anchor[1]);
+    rt.pointer_up(anchor[0], anchor[1]);
+    rt.frame(0.1);
+    rt.pointer_down(anchor[0], anchor[1]);
+    let gen0 = rt.state.generation.load(Ordering::SeqCst);
+    let jobs0 = rt.state.tile_worker.jobs_submitted();
+    for step in 1..=10 {
+        rt.pointer_move(anchor[0], anchor[1] + step as f32 * 22.0);
+        rt.frame(0.05); // 500 ms total > HOLD_ORIGINAL_MS (300 ms)
+        assert!(
+            !rt.state.holding_original,
+            "double-tap-drag must never activate Original hold"
+        );
+    }
+    let zoomed_in = rt.state.zoom.zoom;
+    assert!(
+        zoomed_in > 2.2,
+        "dragging down on second tap zoomed in continuously: {zoomed_in}"
+    );
+    assert_eq!(
+        rt.state.generation.load(Ordering::SeqCst),
+        gen0,
+        "zero mid-gesture renders during double-tap-drag"
+    );
+    assert_eq!(
+        rt.state.tile_worker.jobs_submitted(),
+        jobs0,
+        "zero mid-gesture tile jobs during double-tap-drag"
+    );
+
+    // Dragging back up zooms out continuously.
+    rt.pointer_move(anchor[0], anchor[1] + 50.0);
+    rt.frame(1.0 / 60.0);
+    let zoomed_mid = rt.state.zoom.zoom;
+    assert!(
+        zoomed_mid < zoomed_in && zoomed_mid > 1.05,
+        "dragging up zoomed back out smoothly: {zoomed_in} -> {zoomed_mid}"
+    );
+
+    // Release ends the gesture and immediately schedules sharp tiles once.
+    rt.pointer_up(anchor[0], anchor[1] + 50.0);
+    settle(&mut rt, "double-tap-drag sharp tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    assert!(
+        rt.state.tile_worker.jobs_submitted() > jobs0,
+        "release scheduled sharp tiles"
+    );
+    assert!(
+        (rt.state.zoom.zoom - zoomed_mid).abs() < 1e-3,
+        "release keeps the exact final zoom level"
+    );
+
+    // 2. Does not conflict with plain double-tap: double-tap without drag returns cleanly to fit.
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "plain double-tap back to fit", idle);
+    assert!(!rt.state.zoom.is_zoomed());
+
+    // 3. Does not conflict with on-canvas crop handle drags or double-tap handle reset.
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry opened", idle);
+    let gid = rt.state.selected.unwrap();
+    let crop_path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            gid,
+            &crop_path,
+            ParamValue::Rect(Rect::new(Pt::new(0.2, 0.2), Pt::new(0.8, 0.8))),
+            Quality::Final,
+        )
+    });
+    settle(&mut rt, "custom crop set", idle);
+    let ov_rect = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(&format!("on-canvas-{}", gid.0)))
+        .unwrap()
+        .rect;
+    let img = rt
+        .state
+        .zoom
+        .image_rect(ov_rect[2], ov_rect[3], rt.state.preview_aspect());
+    let eng = rt.state.engine.clone().unwrap();
+    let rec = rt.state.rec.as_ref().unwrap();
+    let ctx = eng.tool_ctx(rec, gid).unwrap();
+    let eff = match current_value(&rt.state, gid, &crop_path) {
+        Some(ParamValue::Rect(r)) => *r,
+        _ => unreachable!(),
+    };
+    let tl = widgets::image_to_local(eff.min, ctx.frame, img);
+    let hx = ov_rect[0] + tl[0];
+    let hy = ov_rect[1] + tl[1];
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(hx, hy);
+        rt.pointer_up(hx, hy);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "handle double-tap", idle);
+    assert!(
+        !rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
+        "double-tapping a crop handle must not trigger photo zoom"
+    );
+}
+
+#[test]
+fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_scheduling() {
+    use rune::TouchPhase;
+    let mut rt = big_opened(); // 1800×900
+    rt.frame(1.0 / 60.0);
+    let (px, py) = rt.find("preview").expect("preview");
+
+    // 1. Multi-step two-finger pinch from fit -> ~400%: ZERO engine/tile scheduling during move.
+    let gen0 = rt.state.generation.load(Ordering::SeqCst);
+    let jobs0 = rt.state.tile_worker.jobs_submitted();
+    let live_before = rt.live_only_events();
+    let mut t = 1.0f64;
+    rt.touch(1, TouchPhase::Started, px - 25.0, py, t);
+    rt.touch(2, TouchPhase::Started, px + 25.0, py, t + 0.004);
+    for i in 1..=20 {
+        t += 1.0 / 60.0;
+        let spread = 25.0 * (6.0f32).powf(i as f32 / 20.0);
+        rt.touch(1, TouchPhase::Moved, px - spread, py, t);
+        rt.touch(2, TouchPhase::Moved, px + spread, py, t + 0.001);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        rt.state.generation.load(Ordering::SeqCst),
+        gen0,
+        "pinch move events must not trigger engine renders"
+    );
+    assert_eq!(
+        rt.state.tile_worker.jobs_submitted(),
+        jobs0,
+        "pinch move events must not schedule tile jobs"
+    );
+    assert!(
+        rt.live_only_events() > live_before + 10,
+        "pinch moves must run on the GPU live-only fast path"
+    );
+    assert!(
+        rt.live_only_warnings().is_empty(),
+        "live_only warnings during pinch: {:?}",
+        rt.live_only_warnings()
+    );
+    // Gesture end schedules sharp tiles immediately.
+    rt.touch(2, TouchPhase::Ended, px + 150.0, py, t + 0.01);
+    rt.touch(1, TouchPhase::Ended, px - 150.0, py, t + 0.012);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.tile_worker.jobs_submitted() > jobs0,
+        "pinch end immediately schedules sharp tiles"
+    );
+    settle(&mut rt, "sharp tiles after pinch", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+
+    // 2. Multi-step one-finger pan: ZERO engine/tile scheduling during move, immediate on release.
+    rt.frame(1.0);
+    rt.pointer_down(px, py);
+    rt.frame(1.0 / 60.0);
+    // Record counters after pointer_down has been processed (which may speculatively queue Original).
+    let gen_pan = rt.state.generation.load(Ordering::SeqCst);
+    let jobs_pan = rt.state.tile_worker.jobs_submitted();
+    let live_pan = rt.live_only_events();
+    for i in 1..=15 {
+        rt.pointer_move(px + i as f32 * 6.0, py + i as f32 * 3.0);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        rt.state.generation.load(Ordering::SeqCst),
+        gen_pan,
+        "pan move events must not trigger engine renders"
+    );
+    assert_eq!(
+        rt.state.tile_worker.jobs_submitted(),
+        jobs_pan,
+        "pan move events must not schedule tile jobs"
+    );
+    assert!(
+        rt.live_only_events() > live_pan + 10,
+        "pan moves must run on the GPU live-only fast path"
+    );
+    rt.pointer_up(px + 90.0, py + 45.0);
+    settle(&mut rt, "sharp tiles after pan", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    assert!(
+        rt.live_only_warnings().is_empty(),
+        "live_only warnings after pan: {:?}",
+        rt.live_only_warnings()
+    );
+}
+
+#[test]
+fn unphased_ctrl_wheel_and_notched_wheel_zoom_end_and_schedule_sharp_tiles() {
+    let mut rt = big_opened(); // 1800×900
+    rt.frame(1.0 / 60.0);
+    let (px, py) = rt.find("preview").expect("preview");
+    let at = [px + 60.0, py + 40.0];
+
+    // Ctrl+wheel arrives as unphased `Moved` ticks and never sends `Ended`.
+    let jobs0 = rt.state.tile_worker.jobs_submitted();
+    rt.magnify_event(MagnifyEvent::new(0.5).at(at[0], at[1]).wheel(true));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.zoom.is_zoomed(), "ctrl+wheel zoomed in");
+    assert!(
+        !rt.state.zoom_gesture_active,
+        "ctrl+wheel must not leave an open-ended zoom gesture"
+    );
+    assert!(
+        rt.state.tile_worker.jobs_submitted() > jobs0,
+        "ctrl+wheel zoom schedules sharp tiles immediately"
+    );
+    settle(&mut rt, "sharp tiles after ctrl+wheel", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+
+    // A notched wheel pan while zoomed is also unphased (no `Ended`).
+    let gen1 = rt.state.generation.load(Ordering::SeqCst);
+    let pan_before = rt.state.zoom.pan;
+    rt.wheel_event(
+        WheelEvent::new(240.0, 120.0)
+            .at(at[0], at[1])
+            .notch(true)
+            .phase(GesturePhase::Moved),
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state.zoom_gesture_active,
+        "notched wheel must not leave an open-ended zoom gesture"
+    );
+    assert_ne!(rt.state.zoom.pan, pan_before, "notched wheel panned the view");
+    assert!(
+        rt.state.generation.load(Ordering::SeqCst) > gen1,
+        "notched wheel pan reaches the tile scheduler"
+    );
+    settle(&mut rt, "sharp tiles after notched wheel", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+}
+
+#[test]
+fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
+    use ParamValue as V;
+    let id = InstanceId(1);
+    let key = |k: &str| Seg::Key(k.into());
+    let range = |lo, hi, feather| V::Range(RangeVal { lo, hi, feather });
+    let wheel = |hue, sat, lum| V::Wheel(WheelVal { hue, sat, lum });
+
+    let mut rec = record_with(id, "test.every_kind");
+    rec.find_mut(id).unwrap().params = Params::default()
+        .with("float", V::Float(4.0)) // default 2.5, range -10..10
+        .with("range", range(0.35, 0.65, 0.1)) // default 0.2..0.8
+        .with("wheel", wheel(45.0, 0.75, 0.0)) // default 120, 0.4, -0.2
+        .with("point", V::Point(Pt::new(50.0, 50.0)))
+        .with("rect", V::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))));
+    let spec = AppSpec {
+        init: State::new,
+        view: every_kind_view,
+        setup: None,
+        poll: None,
+        ..app()
+    };
+    let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
+    let eng = engine_with(vec![every_kind_tool()]);
+    rt.update(|s, _| {
+        s.engine = Some(eng);
+        s.rec = Some(rec);
+    });
+    rt.frame(0.0);
+
+    let elem_rect = |rt: &Runtime<State>, k: &str| -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(k))
+            .unwrap()
+            .rect
+    };
+
+    // 1. Scalar slider: off-thumb double-tap = two step-taps (no reset); on-thumb = reset.
+    let fp = [key("float")];
+    let fk = param_key(id, &fp);
+    let fr = elem_rect(&rt, &fk);
+    let fcy = fr[1] + fr[3] * 0.5;
+    // 1a. A first tap just outside the thumb steps the value and moves the thumb under
+    // the same pointer x; the quick second tap must step again, not reset.
+    let travel = fr[2] - widgets::SLIDER_KNOB_D;
+    let old_thumb = fr[0] + 0.7 * travel + widgets::SLIDER_KNOB_D * 0.5;
+    let near_x = old_thumb + widgets::SLIDER_THUMB_HIT_R + 1.0;
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(near_x, fcy);
+        rt.pointer_up(near_x, fcy);
+        rt.frame(1.0 / 60.0);
+    }
+    let after_near = current_scalar(&rt.state, id, &fp).unwrap();
+    assert!(
+        (after_near - 4.2).abs() < 1e-3,
+        "a near-thumb double-tap stepped once and must not reset after the thumb moves: {after_near}"
+    );
+    rt.update(|s, _| {
+        s.rec
+            .as_mut()
+            .unwrap()
+            .find_mut(id)
+            .unwrap()
+            .params
+            .set("float", 4.0f32)
+    });
+    rt.frame(0.0);
+    // Value 4.0 -> thumb at t = 0.7; tap far left at t = 0.15 -> steps down twice by 0.2.
+    let off_x = fr[0] + fr[2] * 0.15;
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(off_x, fcy);
+        rt.pointer_up(off_x, fcy);
+        rt.frame(1.0 / 60.0);
+    }
+    let after_off = current_scalar(&rt.state, id, &fp).unwrap();
+    assert!(
+        (after_off - 3.6).abs() < 1e-3,
+        "off-thumb double-tap steps twice instead of resetting: {after_off}"
+    );
+    let thumb_x = fr[0] + ((after_off + 10.0) / 20.0) * fr[2];
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(thumb_x, fcy);
+        rt.pointer_up(thumb_x, fcy);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        current_scalar(&rt.state, id, &fp),
+        Some(2.5),
+        "on-thumb double-tap resets slider to default"
+    );
+
+    // 2. Range bar: off-handle double-tap steps instead of resetting; on-handle resets.
+    let rp = [key("range")];
+    let rk = format!("{}-bar", param_key(id, &rp));
+    let rr = elem_rect(&rt, &rk);
+    let rcy = rr[1] + rr[3] * 0.5;
+    let span = rr[2] - 32.0;
+    // Tap far left (0.05) away from lo handle (0.35): steps lo down twice without resetting.
+    let off_rx = rr[0] + 16.0 + 0.05 * span;
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(off_rx, rcy);
+        rt.pointer_up(off_rx, rcy);
+        rt.frame(1.0 / 60.0);
+    }
+    let cur_lo = match current_value(&rt.state, id, &rp) {
+        Some(V::Range(r)) => r.lo,
+        other => panic!("expected range, got {other:?}"),
+    };
+    assert!(
+        (cur_lo - 0.33).abs() < 1e-3,
+        "off-handle double-tap stepped range lo twice (0.01 each) instead of resetting: {cur_lo}"
+    );
+    // Double-tap on the hi handle (0.65): resets range to schema default (0.2..0.8).
+    let hi_x = rr[0] + 16.0 + 0.65 * span;
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(hi_x, rcy);
+        rt.pointer_up(hi_x, rcy);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        current_value(&rt.state, id, &rp),
+        Some(&range(0.2, 0.8, 0.1)),
+        "on-handle double-tap resets range bar to default"
+    );
+
+    // 3. Color wheel: off-puck double-tap leaves wheel unchanged; on-puck resets.
+    let wp = [key("wheel")];
+    let wk = format!("{}-disc", param_key(id, &wp));
+    let wr = elem_rect(&rt, &wk);
+    let radius = wr[2].min(wr[3]) * 0.5;
+    let cx = wr[0] + wr[2] * 0.5;
+    let cy = wr[1] + wr[3] * 0.5;
+    let angle = 45.0f32.to_radians();
+    let puck_x = cx + angle.cos() * 0.75 * radius;
+    let puck_y = cy - angle.sin() * 0.75 * radius;
+    // Opposite side of the wheel from the puck (far outside 24 dp puck hit radius).
+    let off_wx = cx - angle.cos() * 0.6 * radius;
+    let off_wy = cy + angle.sin() * 0.6 * radius;
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(off_wx, off_wy);
+        rt.pointer_up(off_wx, off_wy);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        current_value(&rt.state, id, &wp),
+        Some(&wheel(45.0, 0.75, 0.0)),
+        "off-puck double-tap must not reset wheel"
+    );
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(puck_x, puck_y);
+        rt.pointer_up(puck_x, puck_y);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        current_value(&rt.state, id, &wp),
+        Some(&wheel(120.0, 0.4, -0.2)),
+        "on-puck double-tap resets wheel to schema default"
+    );
+}
+
+#[test]
+fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_double_tap() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
+    settle(&mut rt, "tone_curve added", idle);
+    let id = rt.state.selected.unwrap();
+
+    // 1. Standard curve (`master`): add an interior point, then drag it far off-graph -> clamps,
+    //    NEVER deletes the point!
+    let master_path = [Seg::Key("master".into())];
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &master_path,
+            ParamValue::Curve(Curve {
+                points: vec![Pt::new(0.0, 0.0), Pt::new(0.5, 0.5), Pt::new(1.0, 1.0)],
+            }),
+            Quality::Final,
+        )
+    });
+    settle(&mut rt, "master interior point", idle);
+    let gk = format!("{}-graph", param_key(id, &master_path));
+    let gr = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(gk.as_str()))
+        .unwrap()
+        .rect;
+    let mid_x = gr[0] + 0.5 * gr[2];
+    let mid_y = gr[1] + 0.5 * gr[3];
+    rt.frame(1.0);
+    rt.pointer_down(mid_x, mid_y);
+    // Drag way above the top and past the right edge of the graph.
+    rt.pointer_move(gr[0] + gr[2] + 120.0, gr[1] - 120.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(gr[0] + gr[2] + 120.0, gr[1] - 120.0);
+    settle(&mut rt, "clamped off-graph drag", idle);
+    let c = match current_value(&rt.state, id, &master_path) {
+        Some(ParamValue::Curve(c)) => c.clone(),
+        other => panic!("expected curve, got {other:?}"),
+    };
+    assert_eq!(
+        c.points.len(),
+        3,
+        "dragging a curve point off-graph must clamp and NEVER delete it: {:?}",
+        c.points
+    );
+    assert!(
+        c.points.iter().all(|p| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y)),
+        "all dragged points stay clamped in [0, 1]: {:?}",
+        c.points
+    );
+
+    // 2. Double-tap on endpoints NEVER deletes them; double-tap on an interior point deletes ONLY it.
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &master_path,
+            ParamValue::Curve(Curve {
+                points: vec![Pt::new(0.0, 0.0), Pt::new(0.5, 0.65), Pt::new(1.0, 1.0)],
+            }),
+            Quality::Final,
+        )
+    });
+    settle(&mut rt, "3-point curve", idle);
+    // Double-tap left endpoint (0, 0) -> bottom-left of graph.
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(gr[0] + 2.0, gr[1] + gr[3] - 2.0);
+        rt.pointer_up(gr[0] + 2.0, gr[1] + gr[3] - 2.0);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "endpoint double-tap", idle);
+    let after_ep = match current_value(&rt.state, id, &master_path) {
+        Some(ParamValue::Curve(c)) => c.clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!(
+        after_ep.points.len(),
+        3,
+        "double-tapping an endpoint must never delete it"
+    );
+    // Double-tap the interior point (0.5, 0.65) -> deletes ONLY that point.
+    let ix = gr[0] + 0.5 * gr[2];
+    let iy = gr[1] + (1.0 - 0.65) * gr[3];
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(ix, iy);
+        rt.pointer_up(ix, iy);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "interior point deleted", idle);
+    let after_del = match current_value(&rt.state, id, &master_path) {
+        Some(ParamValue::Curve(c)) => c.clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!(
+        after_del.points.len(),
+        2,
+        "double-tapping an interior point deletes only that point: {:?}",
+        after_del.points
+    );
+
+    // 3. Periodic hue curve (`hue_hue`): dragging past X > 1 wraps X into [0, 1) and never deletes.
+    rt.update(|s, _| s.select_curve(id, "", 6)); // hue_hue
+    rt.frame(0.0);
+    let hh_path = [Seg::Key("hue_hue".into())];
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &hh_path,
+            ParamValue::Curve(Curve {
+                points: vec![Pt::new(0.1, 0.5), Pt::new(0.85, 0.5)],
+            }),
+            Quality::Final,
+        )
+    });
+    settle(&mut rt, "periodic hue_hue points", idle);
+    let hgk = format!("{}-graph", param_key(id, &hh_path));
+    let hgr = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(hgk.as_str()))
+        .unwrap()
+        .rect;
+    let pad = 14.0;
+    let inner_w = hgr[2] - pad * 2.0;
+    let px_start = hgr[0] + pad + 0.85 * inner_w;
+    let py_start = hgr[1] + hgr[3] * 0.5;
+    rt.frame(1.0);
+    rt.pointer_down(px_start, py_start);
+    // Drag right by 0.30 of inner graph width -> 0.85 + 0.30 = 1.15 -> wraps to ~0.15!
+    rt.pointer_move(px_start + 0.30 * inner_w, py_start - 20.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(px_start + 0.30 * inner_w, py_start - 20.0);
+    settle(&mut rt, "periodic wrap drag", idle);
+    let hc = match current_value(&rt.state, id, &hh_path) {
+        Some(ParamValue::Curve(c)) => c.clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!(
+        hc.points.len(),
+        2,
+        "periodic wrap drag keeps point count intact: {:?}",
+        hc.points
+    );
+    assert!(
+        hc.points.iter().any(|p| (p.x - 0.15).abs() < 0.05),
+        "dragging past right edge wrapped X around to ~0.15: {:?}",
+        hc.points
+    );
+
+    // 4. A vertical drag on the right-seam handle keeps it at x = 1.0 instead of folding it
+    // onto the left seam twin at x = 0.0 (which made the right handle vanish).
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &hh_path,
+            ParamValue::Curve(Curve {
+                points: vec![Pt::new(0.0, 0.5), Pt::new(1.0, 0.5)],
+            }),
+            Quality::Final,
+        )
+    });
+    settle(&mut rt, "periodic seam points", idle);
+    rt.frame(0.0);
+    let seam_x = hgr[0] + hgr[2] - pad;
+    let seam_y = hgr[1] + hgr[3] * 0.5;
+    rt.pointer_down(seam_x, seam_y);
+    rt.pointer_move(seam_x, seam_y - 40.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(seam_x, seam_y - 40.0);
+    settle(&mut rt, "right seam vertical drag", idle);
+    let seam = match current_value(&rt.state, id, &hh_path) {
+        Some(ParamValue::Curve(c)) => c.clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!(seam.points.len(), 2, "{:?}", seam.points);
+    let left = seam
+        .points
+        .iter()
+        .find(|p| p.x.abs() < 1e-3)
+        .unwrap_or_else(|| panic!("left seam handle lost: {:?}", seam.points));
+    let right = seam
+        .points
+        .iter()
+        .find(|p| (p.x - 1.0).abs() < 1e-3)
+        .unwrap_or_else(|| panic!("right seam handle folded to x = 0: {:?}", seam.points));
+    assert!(
+        (left.y - right.y).abs() < 1e-4,
+        "seam twins must keep the same Y: {:?}",
+        seam.points
+    );
+    assert!(right.y > 0.5, "vertical drag raised the seam: {:?}", seam.points);
+}
+
+#[test]
+fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
+    settle(&mut rt, "tone_curve added", idle);
+    let id = rt.state.selected.unwrap();
+    rt.frame(0.0);
+
+    // All 9 curves in `builtin.tone_curve` appear as schema-driven tabs, with ONLY 1 graph mounted.
+    for i in 0..9 {
+        assert!(
+            rt.find(&widgets::curve_tab_key(id, &[], i)).is_some(),
+            "curve tab {i} visible"
+        );
+    }
+    let graphs_at_start = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.ends_with("-graph")))
+        .count();
+    assert_eq!(graphs_at_start, 1, "only one curve editor shown at a time");
+
+    // Tapping a visible tab (`red`, index 1) switches to Red curve.
+    tap(&mut rt, &widgets::curve_tab_key(id, &[], 1));
+    rt.frame(0.0);
+    let red_path = [Seg::Key("red".into())];
+    assert!(
+        rt.find(&format!("{}-graph", param_key(id, &red_path)))
+            .is_some(),
+        "Red graph shown after tapping R tab"
+    );
+
+    // Select a periodic hue curve (`hue_sat`, index 7): mounts OKLCH hue strip underneath.
+    rt.update(|s, _| s.select_curve(id, "", 7));
+    rt.frame(0.0);
+    let hs_path = [Seg::Key("hue_sat".into())];
+    assert!(
+        rt.find(&format!("{}-graph", param_key(id, &hs_path)))
+            .is_some(),
+        "Hue vs Sat graph shown"
+    );
+    assert!(
+        rt.find(&format!("{}-hue-strip", param_key(id, &hs_path)))
+            .is_some(),
+        "periodic hue curve draws hue gradient strip underneath"
+    );
+
+    // Close and reopen the panel -> remembers Hue vs Sat selection per instance.
+    tap(&mut rt, "panel-close");
+    rt.frame(0.0);
+    tap(&mut rt, "tool-builtin.tone_curve");
+    rt.frame(0.0);
+    assert!(
+        rt.find(&format!("{}-graph", param_key(id, &hs_path)))
+            .is_some(),
+        "curve tab selection remembered per instance"
+    );
+
+    // Schema-driven check: a synthetic tool with 3 curves automatically renders 3 tabs.
+    let spec_curve = |k: &str, periodic: bool| ParamSpec {
+        key: k.into(),
+        label: k.into(),
+        kind: ParamKind::Curve {
+            default: Curve::identity(),
+            periodic,
+        },
+        group: None,
+    };
+    let custom = test_tool(
+        "test.custom_curves",
+        vec![
+            spec_curve("alpha", false),
+            spec_curve("beta", false),
+            spec_curve("gamma_hue", true),
+        ],
+    );
+    let eng = engine_with(vec![custom]);
+    let cid = InstanceId(9);
+    let rec = record_with(cid, "test.custom_curves");
+    let app_spec = AppSpec {
+        init: State::new,
+        view: |s: &State, cx: &mut Cx<State>| {
+            let k = Kit::neutral(true);
+            let eng = s.engine.as_ref().unwrap();
+            tool_panel(s, eng, InstanceId(9), &k, 350.0, cx.env().scale)
+        },
+        setup: None,
+        poll: None,
+        ..app()
+    };
+    let mut crt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
+    crt.update(|s, _| {
+        s.engine = Some(eng);
+        s.rec = Some(rec);
+    });
+    crt.frame(0.0);
+    for i in 0..3 {
+        assert!(crt.find(&widgets::curve_tab_key(cid, &[], i)).is_some());
+    }
+    assert!(crt.find(&widgets::curve_tab_key(cid, &[], 3)).is_none());
+}
+
+#[test]
+fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selection() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.hsl")));
+    settle(&mut rt, "hsl added", idle);
+    let id = rt.state.selected.unwrap();
+    rt.frame(0.0);
+
+    let parent = [Seg::Key("bands".into())];
+    // 8 round colour swatch buttons (Red..Magenta) and one band's 3 sliders shown at a time.
+    for i in 0..8 {
+        assert!(
+            rt.find(&widgets::band_swatch_key(id, &parent, i)).is_some(),
+            "HSL swatch {i} visible"
+        );
+    }
+    let band_name_key = format!("band-name-{}-bands", id.0);
+    let name_text = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(band_name_key.as_str()))
+            .and_then(|e| e.text)
+    };
+    assert_eq!(name_text(&rt).as_deref(), Some("Red"));
+    for f in ["hue", "sat", "lum"] {
+        let p = [Seg::Key("bands".into()), Seg::Index(0), Seg::Key(f.into())];
+        assert!(rt.find(&param_key(id, &p)).is_some(), "Red {f} slider visible");
+    }
+    let green_hue = [Seg::Key("bands".into()), Seg::Index(3), Seg::Key("hue".into())];
+    assert!(
+        rt.find(&param_key(id, &green_hue)).is_none(),
+        "only selected band's sliders are mounted"
+    );
+
+    // Select Green swatch (index 3): switches header to "Green", shows Green's Hue/Sat/Lum,
+    // and edits Green's Hue cleanly.
+    tap(&mut rt, &widgets::band_swatch_key(id, &parent, 3));
+    rt.frame(0.0);
+    assert_eq!(name_text(&rt).as_deref(), Some("Green"));
+    assert!(rt.find(&param_key(id, &green_hue)).is_some());
+    rt.update(|s, _| set_param(s, id, &green_hue, 12.0, Quality::Final));
+    settle(&mut rt, "hsl green hue edit", idle);
+    assert_eq!(current_scalar(&rt.state, id, &green_hue), Some(12.0));
+
+    // Close and reopen HSL -> remembers Green selection per instance.
+    tap(&mut rt, "panel-close");
+    rt.frame(0.0);
+    tap(&mut rt, "tool-builtin.hsl");
+    rt.frame(0.0);
+    assert_eq!(
+        name_text(&rt).as_deref(),
+        Some("Green"),
+        "HSL band selection remembered per instance"
+    );
+
+    // Schema-driven check: synthetic List<Struct> with 3 bands automatically renders 3 swatches.
+    let f = |k: &str, l: &str| ParamSpec {
+        key: k.into(),
+        label: l.into(),
+        kind: ParamKind::Float {
+            default: 0.0,
+            min: -100.0,
+            max: 100.0,
+            soft: None,
+            unit: Unit::None,
+        },
+        group: None,
+    };
+    let custom = test_tool(
+        "test.custom_bands",
+        vec![ParamSpec {
+            key: "tones".into(),
+            label: "Tones".into(),
+            kind: ParamKind::List {
+                item: Box::new(ParamKind::Struct {
+                    fields: vec![f("hue", "Hue"), f("sat", "Saturation"), f("lum", "Luminance")],
+                }),
+                default_len: 3,
+            },
+            group: None,
+        }],
+    );
+    let eng = engine_with(vec![custom]);
+    let cid = InstanceId(10);
+    let rec = record_with(cid, "test.custom_bands");
+    let app_spec = AppSpec {
+        init: State::new,
+        view: |s: &State, cx: &mut Cx<State>| {
+            let k = Kit::neutral(true);
+            let eng = s.engine.as_ref().unwrap();
+            tool_panel(s, eng, InstanceId(10), &k, 350.0, cx.env().scale)
+        },
+        setup: None,
+        poll: None,
+        ..app()
+    };
+    let mut brt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
+    brt.update(|s, _| {
+        s.engine = Some(eng);
+        s.rec = Some(rec);
+    });
+    brt.frame(0.0);
+    let bp = [Seg::Key("tones".into())];
+    for i in 0..3 {
+        assert!(brt.find(&widgets::band_swatch_key(cid, &bp, i)).is_some());
+    }
+    assert!(brt.find(&widgets::band_swatch_key(cid, &bp, 3)).is_none());
+}
+
+#[test]
+fn curve_modified_dot_pins_to_each_tabs_top_right() {
+    let spec_curve = |k: &str, label: &str| ParamSpec {
+        key: k.into(),
+        label: label.into(),
+        kind: ParamKind::Curve {
+            default: Curve::identity(),
+            periodic: false,
+        },
+        group: None,
+    };
+    let custom = test_tool(
+        "test.wide_curve_tabs",
+        vec![spec_curve("long", "WWWWW"), spec_curve("short", "RGB")],
+    );
+    let eng = engine_with(vec![custom]);
+    let cid = InstanceId(9);
+    let mut rec = record_with(cid, "test.wide_curve_tabs");
+    rec.find_mut(cid).unwrap().params = Params::default()
+        .with(
+            "long",
+            ParamValue::Curve(Curve {
+                points: vec![Pt::new(0.0, 0.1), Pt::new(1.0, 0.9)],
+            }),
+        )
+        .with("short", ParamValue::Curve(Curve::identity()));
+    let app_spec = AppSpec {
+        init: State::new,
+        view: |s: &State, cx: &mut Cx<State>| {
+            let k = Kit::neutral(true);
+            let eng = s.engine.as_ref().unwrap();
+            tool_panel(s, eng, InstanceId(9), &k, 350.0, cx.env().scale)
+        },
+        setup: None,
+        poll: None,
+        ..app()
+    };
+    let mut crt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
+    crt.update(|s, _| {
+        s.engine = Some(eng);
+        s.rec = Some(rec);
+    });
+    crt.frame(0.0);
+    let rect_of = |k: String| {
+        crt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(k.as_str()))
+            .unwrap_or_else(|| panic!("no element {k}"))
+            .rect
+    };
+    let tab = rect_of(widgets::curve_tab_key(cid, &[], 0));
+    let dot = rect_of(widgets::curve_modified_key(cid, &[], 0));
+    assert!(tab[2] > 48.5, "wide label must grow the tab: {tab:?}");
+    assert!(
+        (dot[0] - (tab[0] + tab[2] - 10.0)).abs() < 1.0
+            && (dot[1] - (tab[1] + 5.0)).abs() < 1.0,
+        "modified dot must sit 5 pt from the tab's top-right, not at a fixed x: dot {dot:?} tab {tab:?}"
+    );
+    assert!(
+        crt.find(&widgets::curve_modified_key(cid, &[], 1))
+            .is_none(),
+        "only modified tabs carry a dot"
+    );
+}
+
+#[test]
+fn non_float_list_structs_fall_back_to_the_generic_editor() {
+    let float = ParamSpec {
+        key: "hue".into(),
+        label: "Hue".into(),
+        kind: ParamKind::Float {
+            default: 0.0,
+            min: -1.0,
+            max: 1.0,
+            soft: None,
+            unit: Unit::None,
+        },
+        group: None,
+    };
+    let boolean = ParamSpec {
+        key: "enabled".into(),
+        label: "Enabled".into(),
+        kind: ParamKind::Bool { default: true },
+        group: None,
+    };
+    let list = ParamSpec {
+        key: "items".into(),
+        label: "Bands".into(),
+        kind: ParamKind::List {
+            item: Box::new(ParamKind::Struct {
+                fields: vec![float, boolean],
+            }),
+            default_len: 2,
+        },
+        group: None,
+    };
+    let custom = test_tool("test.mixed_bands", vec![list]);
+    let eng = engine_with(vec![custom]);
+    let cid = InstanceId(9);
+    let mut rec = record_with(cid, "test.mixed_bands");
+    let item = |hue: f32, enabled: bool| {
+        ParamValue::Struct(std::collections::BTreeMap::from([
+            ("hue".to_string(), ParamValue::Float(hue)),
+            ("enabled".to_string(), ParamValue::Bool(enabled)),
+        ]))
+    };
+    rec.find_mut(cid).unwrap().params =
+        Params::default().with("items", ParamValue::List(vec![item(0.1, true), item(0.2, false)]));
+
+    let app_spec = AppSpec {
+        init: State::new,
+        view: |s: &State, cx: &mut Cx<State>| {
+            let k = Kit::neutral(true);
+            let eng = s.engine.as_ref().unwrap();
+            tool_panel(s, eng, InstanceId(9), &k, 350.0, cx.env().scale)
+        },
+        setup: None,
+        poll: None,
+        ..app()
+    };
+    let mut crt = App::new(app_spec).headless_runtime((390.0, 900.0), Env::new(true, 1.0));
+    crt.update(|s, _| {
+        s.engine = Some(eng);
+        s.rec = Some(rec);
+    });
+    crt.frame(0.0);
+
+    // Not the HSL colour-band UI (a bool field would silently disappear there).
+    assert!(
+        crt.find(&widgets::band_swatch_key(cid, &[Seg::Key("items".into())], 0))
+            .is_none(),
+        "non-float list struct must not use colour-band swatches"
+    );
+    // The generic editor renders every field of every item.
+    for i in 0..2 {
+        for (field, key) in [("hue", "hue"), ("enabled", "enabled")] {
+            let p = [
+                Seg::Key("items".into()),
+                Seg::Index(i),
+                Seg::Key(key.into()),
+            ];
+            assert!(
+                crt.find(&param_key(cid, &p)).is_some(),
+                "generic editor is missing item {i} field {field}"
+            );
+        }
+    }
 }

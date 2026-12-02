@@ -6,14 +6,15 @@
 use prism_core::color::{Chromaticity, cct_to_xy};
 use prism_core::geom::Mat3;
 use prism_core::geom::{Pt, Rect};
-use prism_core::params::{ParamValue, Stroke, StrokePoint, WheelVal};
+use prism_core::params::{Curve, ParamValue, Stroke, StrokePoint, WheelVal};
 use prism_core::registry::{Extension, RegisterError, Registry};
 use prism_core::tool::{Ctx, FrameProbe, Handle, HandleShape, Phase, ProbeCtx, ToolDef};
 use prism_core::{ParamPath, Params};
 use std::sync::Arc;
 
-/// Shared WGSL snippets included by multiple built-in tools (`#include "shared/..."`),
-/// keeping Basic and the standalone tools on the exact same shader math.
+/// Shared WGSL snippets included by multiple built-in tools (`#include "shared/..."`).
+/// Basic is the only place the Light/Color/Effects stages live now; the shared files keep
+/// its spatial (filter-pass) and fused (pixel-pass) paths on the exact same math.
 const SHARED_WGSL: &[(&str, &[u8])] = &[
     (
         "shared/exposure.wgsl",
@@ -26,6 +27,10 @@ const SHARED_WGSL: &[(&str, &[u8])] = &[
     (
         "shared/tone.wgsl",
         include_bytes!("../tools/shared/tone.wgsl"),
+    ),
+    (
+        "shared/levels.wgsl",
+        include_bytes!("../tools/shared/levels.wgsl"),
     ),
     (
         "shared/presence.wgsl",
@@ -80,10 +85,6 @@ fn packages() -> Vec<ToolDef> {
                 "clarity_combine.wgsl",
             ]
         ),
-        package!("exposure", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("white_balance", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("tone", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("presence", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("tone_curve", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("hsl", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("color_grading", ["tool.toml", "shader.wgsl", "icon.svg"]),
@@ -97,17 +98,6 @@ fn packages() -> Vec<ToolDef> {
             "sharpen",
             [
                 "tool.toml",
-                "blur_h.wgsl",
-                "blur_v.wgsl",
-                "combine.wgsl",
-                "icon.svg"
-            ]
-        ),
-        package!(
-            "clarity",
-            [
-                "tool.toml",
-                "down.wgsl",
                 "blur_h.wgsl",
                 "blur_v.wgsl",
                 "combine.wgsl",
@@ -131,6 +121,41 @@ fn packages() -> Vec<ToolDef> {
         package!("demosaic/bilinear", ["tool.toml", "main.wgsl", "icon.svg"]),
         package!("demosaic/mhc", ["tool.toml", "main.wgsl", "icon.svg"]),
     ]
+}
+
+// ── tone curve migration ───────────────────────────────────────────
+
+/// Tone curve v1 → v2: fills the Luminance point curve (identity) and the four "vs" curves
+/// (flat at 0.5 = no change).
+fn migrate_tone_curve(from: u32, mut p: Params) -> Params {
+    if from >= 2 {
+        return p;
+    }
+    p.0.entry("luminance".into())
+        .or_insert_with(|| ParamValue::Curve(Curve::identity()));
+    for key in ["lum_sat", "hue_hue", "hue_sat", "hue_lum"] {
+        p.0.entry(key.into())
+            .or_insert_with(|| ParamValue::Curve(Curve::flat(0.5)));
+    }
+    p
+}
+
+// ── basic migration ────────────────────────────────────────────────
+
+/// Basic v1 → v2: fills Light › Black Point / White Point at their defaults (0 / 100 %).
+/// Both are exact no-ops, so a v1 record renders exactly as before.
+fn migrate_basic(from: u32, mut p: Params) -> Params {
+    if from < 2
+        && let Some(ParamValue::Struct(light)) = p.0.get_mut("light")
+    {
+        light
+            .entry("black_point".to_string())
+            .or_insert(ParamValue::Float(0.0));
+        light
+            .entry("white_point".to_string())
+            .or_insert(ParamValue::Float(100.0));
+    }
+    p
 }
 
 // ── geometry (matches tools/geometry/inverse.wgsl) ──────────────────
@@ -494,14 +519,21 @@ fn covers_crop(g: &GeomParams, in_frame: [f32; 2]) -> bool {
         Pt::new(w, h),
         Pt::new(0.0, h),
     ];
+    let mapped = |p: Pt| inside(inverse_geom(g, in_frame, p));
+    // Without distortion the map is affine or a homography: straight edges stay straight, so
+    // the four mapped corners bound the whole mapped crop. This is the common drag (rotate,
+    // keystone, scale) and 8x cheaper than the dense border walk.
+    if g.distortion == 0.0 {
+        return corners.iter().all(|&p| mapped(p));
+    }
     (0..4).all(|e| {
         let (a, b) = (corners[e], corners[(e + 1) % 4]);
         let uniform = (0..=N).all(|i| {
             let t = i as f32 / N as f32;
             let p = Pt::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
-            inside(inverse_geom(g, in_frame, p))
+            mapped(p)
         });
-        uniform && (g.distortion == 0.0 || axis_crossings_inside(g, in_frame, a, b, &inside))
+        uniform && axis_crossings_inside(g, in_frame, a, b, &inside)
     })
 }
 
@@ -992,12 +1024,14 @@ impl WbAdapt {
     }
 }
 
-/// Basic's pre-Dehaze pixel stages (WB → Exposure → Tone), mirroring
-/// `shared/{white_balance,exposure,tone}.wgsl` stage for stage.
+/// Basic's pre-Dehaze pixel stages (WB → Exposure → Levels → Tone), mirroring
+/// `shared/{white_balance,exposure,levels,tone}.wgsl` stage for stage.
 struct BasicPre {
     wb: Option<WbAdapt>,
     exposure: f32,
     exp_mul: f32,
+    /// `(black, white - black)` in working-space linear units, when Levels is active.
+    levels: Option<(f32, f32)>,
     tone: Option<[f32; 5]>,
     luma: [f32; 3],
 }
@@ -1008,6 +1042,8 @@ impl BasicPre {
         let temp = get("color.temperature", 6500.0);
         let tint = get("color.tint", 0.0);
         let exposure = get("light.exposure", 0.0);
+        let black_point = get("light.black_point", 0.0);
+        let white_point = get("light.white_point", 100.0);
         let tone = [
             get("light.contrast", 0.0),
             get("light.highlights", 0.0),
@@ -1030,6 +1066,11 @@ impl BasicPre {
             } else {
                 1.0
             },
+            levels: (black_point != 0.0 || white_point != 100.0).then(|| {
+                let lo = black_point / 100.0;
+                let hi = white_point / 100.0;
+                (lo, (hi - lo).max(1e-3))
+            }),
             tone: tone.iter().any(|&v| v != 0.0).then_some(tone),
             luma: to_xyz.0[1].map(|v| v as f32),
         }
@@ -1042,6 +1083,9 @@ impl BasicPre {
         };
         if self.exposure != 0.0 {
             c = c.map(|v| v * self.exp_mul);
+        }
+        if let Some((lo, gap)) = self.levels {
+            c = c.map(|v| ((v - lo) / gap).max(0.0));
         }
         if let Some([contrast, highlights, shadows, whites, blacks]) = self.tone {
             let l = self.luma[0] * c[0] + self.luma[1] * c[1] + self.luma[2] * c[2];
@@ -1062,8 +1106,9 @@ impl BasicPre {
 
 /// Tile-consistent atmospheric light (airlight) estimate for `builtin.basic`'s Dehaze stage
 /// (He et al. / darktable dark-channel prior):
-/// 1. Applies Basic's pre-dehaze pixel stages (WB -> Exposure -> Tone) to the low-res whole-
-///    frame working-space probe image so airlight matches the pixels entering Dehaze.
+/// 1. Applies Basic's pre-dehaze pixel stages (WB -> Exposure -> Levels -> Tone) to the
+///    low-res whole-frame working-space probe image so airlight matches the pixels entering
+///    Dehaze.
 /// 2. Computes the dark channel `min_{patch} min(r, g, b)` via a separable 2D min filter.
 /// 3. Averages the RGB values of the brightest 0.1% dark-channel pixels (clamped >= 0.02 per
 ///    channel to avoid division by zero on near-black frames).
@@ -1139,8 +1184,10 @@ fn attach_callbacks(def: &mut ToolDef) {
                 needed: Arc::new(|p| p.get_at_as::<f32>("effects.dehaze").unwrap_or(0.0) != 0.0),
                 compute: Arc::new(basic_airlight_probe),
             });
+            cb.migrate = Some(Arc::new(migrate_basic));
         }
         "builtin.color_grading" => cb.migrate = Some(Arc::new(migrate_color_grading)),
+        "builtin.tone_curve" => cb.migrate = Some(Arc::new(migrate_tone_curve)),
         "builtin.geometry" => {
             cb.inverse = Some(Arc::new(|p, ctx, q| geometry_inverse(p, ctx.frame, q)));
             cb.forward = Some(Arc::new(|p, ctx, q| geometry_forward(p, ctx.frame, q)));
@@ -1331,6 +1378,8 @@ mod tests {
             ("color.temperature", 4300.0f32),
             ("color.tint", 22.0),
             ("light.exposure", 0.7),
+            ("light.black_point", 3.0),
+            ("light.white_point", 92.0),
             ("light.contrast", 25.0),
             ("light.highlights", -30.0),
             ("light.shadows", 40.0),

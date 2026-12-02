@@ -42,14 +42,12 @@ fn tiled_cache_survives_toggling_a_tool_back_and_forth() {
     // the old fixed 24-entry cache. Large RAW previews need the same headroom.
     eng.set_max_tile(20);
     let mut rec = big_record(&eng, "lru-tiles");
-    push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 0.3f32)
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.3f32);
+        set_field(p, "light", "contrast", 10.0f32);
     });
-    push(&eng, &mut rec, "builtin.tone", |p| {
-        p.set("contrast", 10.0f32)
-    });
-    let last = push(&eng, &mut rec, "builtin.white_balance", |p| {
-        p.set("temperature", 6500.0f32)
+    let last = push(&eng, &mut rec, "builtin.vignette", |p| {
+        p.set("amount", -30.0f32)
     });
 
     let (base, s1) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
@@ -57,17 +55,11 @@ fn tiled_cache_survives_toggling_a_tool_back_and_forth() {
     let (_, s2) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!((s2.dispatches, s2.cache_hits), (0, s1.tiles));
 
-    rec.find_mut(last)
-        .unwrap()
-        .params
-        .set("temperature", 7000.0f32);
+    rec.find_mut(last).unwrap().params.set("amount", -40.0f32);
     let (_, s3) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert!(s3.dispatches > 0, "changed tool must recompute: {s3:?}");
 
-    rec.find_mut(last)
-        .unwrap()
-        .params
-        .set("temperature", 6500.0f32);
+    rec.find_mut(last).unwrap().params.set("amount", -30.0f32);
     let (back, s4) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!(
         s4.dispatches, 0,
@@ -160,8 +152,8 @@ fn megapixel_limit_rejects_before_full_decode() {
 fn low_memory_jpeg_export_is_valid_and_does_not_pollute_the_cache() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "export-mem");
-    push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 0.3f32)
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.3f32)
     });
     let _ = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     let cache_before = eng.cache_bytes();

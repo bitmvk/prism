@@ -48,7 +48,9 @@ fn all_builtins_register_and_validate() {
     if let Err(e) = reg.install(&prism_tools::Builtins) {
         panic!("{e}");
     }
-    assert_eq!(reg.tools().count(), 27);
+    // 22 = 27 - the five standalone tools folded into Basic (exposure, white balance, tone,
+    // presence, clarity).
+    assert_eq!(reg.tools().count(), 22);
 }
 
 #[test]

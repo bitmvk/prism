@@ -38,15 +38,16 @@ fn mosaiced(eng: &Engine, name: &str) -> EditRecord {
 
 /// A stack with a pixel tool, a filter with a halo, and a filter with a pyramid.
 fn stack(eng: &Engine, rec: &mut EditRecord) {
-    push(eng, rec, "builtin.exposure", |p| p.set("exposure", 0.4f32));
-    push(eng, rec, "builtin.tone", |p| p.set("contrast", 15.0f32));
+    push(eng, rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.4f32);
+        set_field(p, "light", "contrast", 15.0f32);
+    });
     push(eng, rec, "builtin.sharpen", |p| {
         p.set("amount", 80.0f32);
         p.set("radius", 1.5f32);
     });
-    push(eng, rec, "builtin.clarity", |p| {
-        p.set("amount", 40.0f32);
-        p.set("radius", 20.0f32);
+    push(eng, rec, "builtin.basic", |p| {
+        set_field(p, "effects", "clarity", 40.0f32)
     });
 }
 
@@ -198,8 +199,8 @@ fn native_u8_readback_matches_f32_path() {
 /// A stack with a halo, for the tiling tests.
 fn tiling_record(eng: &Engine, name: &str) -> EditRecord {
     let mut rec = mosaiced(eng, name);
-    push(eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 0.3f32)
+    push(eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.3f32)
     });
     push(eng, &mut rec, "builtin.sharpen", |p| {
         p.set("amount", 60.0f32);
@@ -267,8 +268,8 @@ fn android_50mp(name: &str, keep: f32) -> (Engine, EditRecord, f32) {
             }),
         ))
         .unwrap();
-    push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 0.3f32)
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.3f32)
     });
     push(&eng, &mut rec, "builtin.geometry", |p| {
         let side = [1.0, H as f32 / W as f32];
@@ -300,10 +301,12 @@ fn cropped_50mp_preview_reuses_one_proxy() {
         StackEntry::Tool(i) => i.id,
         StackEntry::Masked(_) => unreachable!(),
     };
-    rec.find_mut(exposure)
-        .unwrap()
-        .params
-        .set("exposure", 0.6f32);
+    set_field(
+        &mut rec.find_mut(exposure).unwrap().params,
+        "light",
+        "exposure",
+        0.6f32,
+    );
     // Without cached results or uploads, any develop would have to upload source pixels.
     eng.clear_caches();
     eng.clear_uploads();
@@ -465,8 +468,8 @@ fn native_wide_readback_matches_f32_path() {
 fn proxy_matches_direct_with_geometry() {
     let eng = engine();
     let mut rec = mosaiced(&eng, "proxy-geom");
-    push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 0.2f32)
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.2f32)
     });
     push(&eng, &mut rec, "builtin.geometry", |p| {
         set_field(p, "geometry", "rotate", 9.0f32);
@@ -521,16 +524,15 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
             }),
         ))
         .unwrap();
-    push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 0.35f32)
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.35f32)
     });
     push(&eng, &mut rec, "builtin.sharpen", |p| {
         p.set("amount", 80.0f32);
         p.set("radius", 2.0f32);
     });
-    push(&eng, &mut rec, "builtin.clarity", |p| {
-        p.set("amount", 35.0f32);
-        p.set("radius", 16.0f32);
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "effects", "clarity", 35.0f32)
     });
 
     let scale = 1600.0 / W as f32;
@@ -548,10 +550,12 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
         StackEntry::Tool(i) => i.id,
         StackEntry::Masked(_) => unreachable!(),
     };
-    rec.find_mut(exp_id)
-        .unwrap()
-        .params
-        .set("exposure", 0.6f32);
+    set_field(
+        &mut rec.find_mut(exp_id).unwrap().params,
+        "light",
+        "exposure",
+        0.6f32,
+    );
     let (binned_edited, _) = eng.render_pixels(&rec, req_binned).unwrap();
     assert_eq!(eng.debug_stats().proxy_builds, after_binned);
 

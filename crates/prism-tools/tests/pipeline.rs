@@ -27,8 +27,8 @@ fn empty_stack_roundtrips_8bit_srgb_exactly() {
 fn exposure_plus_one_doubles_linear_light() {
     let eng = engine();
     let mut rec = flat_record(&eng, "exp", 0.18);
-    let id = push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 1.0f32)
+    let id = push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 1.0f32)
     });
     let before = eng
         .probe(&rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
@@ -61,7 +61,7 @@ fn default_params_are_identity() {
         .map(|d| d.id.0.clone())
         .filter(|id| !not_identity.contains(&id.as_str()))
         .collect();
-    assert!(tools.len() >= 14, "{tools:?}");
+    assert!(tools.len() >= 10, "{tools:?}");
     for t in tools {
         let mut rec = pattern_record(&eng, "id-base");
         push(&eng, &mut rec, &t, |_| {});
@@ -77,33 +77,27 @@ fn default_params_are_identity() {
 fn consecutive_pixel_tools_fuse_into_one_pass() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "fuse");
-    push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 0.5f32)
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.5f32)
     });
-    push(&eng, &mut rec, "builtin.tone", |p| {
-        p.set("contrast", 30.0f32)
-    });
-    push(&eng, &mut rec, "builtin.presence", |p| {
-        p.set("saturation", 20.0f32)
+    push(&eng, &mut rec, "builtin.vignette", |p| {
+        p.set("amount", -20.0f32)
     });
     let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!(s.pixel_units, 1);
 
     // The fused result equals running the tools one by one (probe after each).
     let mut split = pattern_record(&eng, "fuse");
-    push(&eng, &mut split, "builtin.exposure", |p| {
-        p.set("exposure", 0.5f32)
+    push(&eng, &mut split, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.5f32)
     });
     // Sharpen at amount 0 is identity but not skipped (its radius is changed), so it
     // breaks fusion without changing pixels.
     push(&eng, &mut split, "builtin.sharpen", |p| {
         p.set("radius", 2.0f32)
     });
-    push(&eng, &mut split, "builtin.tone", |p| {
-        p.set("contrast", 30.0f32)
-    });
-    push(&eng, &mut split, "builtin.presence", |p| {
-        p.set("saturation", 20.0f32)
+    push(&eng, &mut split, "builtin.vignette", |p| {
+        p.set("amount", -20.0f32)
     });
     let (b, s2) = eng.render_pixels(&split, RenderRequest::full(1.0)).unwrap();
     assert_eq!(s2.pixel_units, 2);
@@ -135,8 +129,8 @@ fn consecutive_geometry_resamples_once() {
     push(&eng, &mut split, "builtin.geometry", |p| {
         set_field(p, "geometry", "rotate", 5.0f32);
     });
-    push(&eng, &mut split, "builtin.exposure", |p| {
-        p.set("exposure", 0.5f32)
+    push(&eng, &mut split, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.5f32)
     });
     push(&eng, &mut split, "builtin.geometry", |p| {
         set_field(p, "crop", "aspect", 1usize);
@@ -193,8 +187,8 @@ fn radial_ministack_only_changes_inside_the_mask() {
         p.set("radius_y", 0.1f32);
         p.set("feather", 10.0f32);
     });
-    let exp = inst(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 2.0f32)
+    let exp = inst(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 2.0f32)
     });
     let ms = masked(
         &mut rec,
@@ -228,8 +222,8 @@ fn nested_ministacks_intersect() {
         p.set("radius_y", 0.2f32);
         p.set("feather", 1.0f32);
     });
-    let exp = inst(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 2.0f32)
+    let exp = inst(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 2.0f32)
     });
     let inner = masked(
         &mut rec,
@@ -275,7 +269,9 @@ fn mask_combine_is_photoshop_style() {
     };
     let run = |rec: &mut prism_core::EditRecord, combine: Combine, invert: bool| {
         let (a, b) = (disc(&eng, rec), disc(&eng, rec));
-        let exp = inst(&eng, rec, "builtin.exposure", |p| p.set("exposure", 2.0f32));
+        let exp = inst(&eng, rec, "builtin.basic", |p| {
+            set_field(p, "light", "exposure", 2.0f32)
+        });
         let mut ms = masked(
             rec,
             "m",
@@ -322,7 +318,7 @@ fn luminance_range_mask_follows_the_image_below_it() {
     let eng = engine();
     // 0.05 linear ≈ 0.25 encoded: just at the range's lower edge (0.3..0.7 with feather 0.02).
     let mut rec = flat_record(&eng, "lum", 0.05);
-    let exp_below = push(&eng, &mut rec, "builtin.exposure", |_| {});
+    let exp_below = push(&eng, &mut rec, "builtin.basic", |_| {});
     let src = inst(&eng, &mut rec, "builtin.mask.luminance", |p| {
         p.set(
             "range",
@@ -333,8 +329,8 @@ fn luminance_range_mask_follows_the_image_below_it() {
             },
         )
     });
-    let sat = inst(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 1.0f32)
+    let sat = inst(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 1.0f32)
     });
     let ms = masked(
         &mut rec,
@@ -360,10 +356,12 @@ fn luminance_range_mask_follows_the_image_below_it() {
         "dark image: outside the range"
     );
     // Brighten the image below the mask: now it is midtone, so the mask selects it.
-    rec.find_mut(exp_below)
-        .unwrap()
-        .params
-        .set("exposure", 2.0f32);
+    set_field(
+        &mut rec.find_mut(exp_below).unwrap().params,
+        "light",
+        "exposure",
+        2.0f32,
+    );
     assert!(
         (probe(&rec) - 2.0).abs() < 1e-2,
         "brightened image: inside the range"
@@ -397,8 +395,8 @@ fn brush_strokes_from_the_stroke_callback() {
         };
         stroke(&mut src.params, &ctx, ev);
     }
-    let exp = inst(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 2.0f32)
+    let exp = inst(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 2.0f32)
     });
     let ms = masked(
         &mut rec,

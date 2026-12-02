@@ -5,6 +5,7 @@
 mod common;
 use common::*;
 use prism_core::edit::StackEntry;
+use prism_core::engine::ExportFormat;
 use prism_core::{Combine, ParamPath, ParamValue, Pt, Rect, RenderRequest, Size, ToolId};
 
 #[test]
@@ -703,8 +704,8 @@ fn radial_mask_after_geometry_uses_post_geometry_frame() {
         p.set("radius_y", side_pt * 0.25);
         p.set("feather", 20.0f32);
     });
-    let exp = inst(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 2.0f32)
+    let exp = inst(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 2.0f32)
     });
     let ms = masked(
         &mut rec,
@@ -1225,4 +1226,130 @@ fn v1_params_migrate_to_the_two_level_schema() {
         "migrated transforms start with Constrain on (v1 auto-cropped)"
     );
     assert!(eng.render_size(&rec, RenderRequest::full(1.0)).is_ok());
+}
+
+/// A geometry slider drag on a whole-frame preview keeps everything below the resample
+/// cached: the upstream region is the whole input frame, not a crop region that moves with
+/// the transform, so a drag costs one resample instead of rerunning the stack.
+#[test]
+fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
+    let eng = engine();
+    let mut rec = eng
+        .add_source(prism_core::io::SourceImage::new(
+            prism_core::edit::SourceId("geom-drag-cache".into()),
+            prism_core::util::hash_bytes(b"geom-drag-cache"),
+            Size::new(256, 192),
+            prism_core::Primaries::REC709,
+            prism_core::io::SourcePixels::Rgb(vec![[0.3, 0.2, 0.12, 1.0]; 256 * 192]),
+        ))
+        .unwrap();
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.3f32)
+    });
+    let geom = push(&eng, &mut rec, "builtin.geometry", |p| {
+        // A 40 % crop: the inverse-mapped input region inside geometry moves with the
+        // rotation, so only the whole-input expansion keeps the upstream prefixes cached.
+        set_field(
+            p,
+            "crop",
+            "rect",
+            Rect::new(Pt::new(0.3, 0.26), Pt::new(0.7, 0.49)),
+        );
+        set_field(p, "crop", "constrain", false);
+        set_field(p, "geometry", "rotate", 5.0f32)
+    });
+    let preview = || RenderRequest::full(0.5).develop_at(0.5);
+    let (_, first) = eng.render_pixels(&rec, preview()).unwrap();
+    assert!(first.dispatches >= 2, "base + resample: {first:?}");
+
+    // Straighten one tick: the pixel stage below geometry must stay cached.
+    eng.set_param(
+        &mut rec,
+        geom,
+        &ParamPath::parse("crop.straighten"),
+        ParamValue::Float(20.0),
+    )
+    .unwrap();
+    let (_, second) = eng.render_pixels(&rec, preview()).unwrap();
+    assert_eq!(
+        (second.cache_hits, second.pixel_units, second.resamples),
+        (1, 0, 1),
+        "a whole-frame geometry change must only rerun the resample: {second:?}"
+    );
+
+    // And the next tick too (steady state, not a one-off from the first render).
+    eng.set_param(
+        &mut rec,
+        geom,
+        &ParamPath::parse("crop.straighten"),
+        ParamValue::Float(38.0),
+    )
+    .unwrap();
+    let (_, third) = eng.render_pixels(&rec, preview()).unwrap();
+    assert_eq!(
+        (third.cache_hits, third.pixel_units, third.resamples),
+        (1, 0, 1),
+        "{third:?}"
+    );
+
+    // A zoomed ROI (smaller than the whole frame) still maps its own region: correctness
+    // first, no whole-frame expansion.
+    let roi = Rect::new(Pt::new(0.2, 0.2), Pt::new(0.6, 0.6));
+    let (_, roi_stats) = eng
+        .render_pixels(
+            &rec,
+            RenderRequest {
+                roi: Some(roi),
+                ..preview()
+            },
+        )
+        .unwrap();
+    assert!(roi_stats.dispatches >= 1, "{roi_stats:?}");
+}
+
+/// An export is neither cached nor proxied, so a tight crop must not request (upload and
+/// develop) the whole input frame just because the render covers the whole output frame.
+#[test]
+fn exporting_a_tight_crop_does_not_upload_the_whole_input_frame() {
+    let eng = engine();
+    let (w, h) = (1024u32, 768u32);
+    let mut rec = eng
+        .add_source(prism_core::io::SourceImage::new(
+            prism_core::edit::SourceId("geom-export-crop".into()),
+            prism_core::util::hash_bytes(b"geom-export-crop"),
+            Size::new(w, h),
+            prism_core::Primaries::REC709,
+            prism_core::io::SourcePixels::Rgb(vec![[0.3, 0.2, 0.12, 1.0]; (w * h) as usize]),
+        ))
+        .unwrap();
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.3f32)
+    });
+    push(&eng, &mut rec, "builtin.geometry", |p| {
+        set_field(
+            p,
+            "crop",
+            "rect",
+            Rect::new(Pt::new(0.02, 0.02), Pt::new(0.06, 0.06)),
+        );
+        set_field(p, "crop", "constrain", false)
+    });
+
+    let before = eng.debug_stats().uploaded_bytes;
+    let mut png = Vec::new();
+    eng.export_to(&rec, &mut png, ExportFormat::Png8).unwrap();
+    let uploaded = eng.debug_stats().uploaded_bytes - before;
+
+    let output = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
+    assert!(
+        output.w < 64 && output.h < 64,
+        "tight crop output {output:?}"
+    );
+    // The whole 1024×768 frame as Rgba32Float is 12 MiB; the crop needs a tiny region.
+    assert!(
+        uploaded < 1_000_000,
+        "export uploaded {uploaded} bytes for a {}×{} crop of a {w}×{h} source",
+        output.w,
+        output.h
+    );
 }

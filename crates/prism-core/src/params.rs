@@ -78,6 +78,14 @@ impl Curve {
         }
         let x = if periodic { x.rem_euclid(1.0) } else { x };
         if periodic {
+            // x = 0 and x = 1 are the same angle. Keeping both as real knots would add
+            // zero-length ghost segments when wrapping, which forces the Fritsch–Carlson
+            // tangents at the seam to zero and pinches the spline. Treat them as one knot
+            // so the wrap joins the actual neighbours on either side.
+            let (first, last) = (pts[0], pts[pts.len() - 1]);
+            if first.x.abs() <= 1e-5 && (last.x - 1.0).abs() <= 1e-5 {
+                pts.pop();
+            }
             let (first, last) = (pts[0], pts[pts.len() - 1]);
             pts.insert(0, Pt::new(last.x - 1.0, last.y));
             pts.push(Pt::new(first.x + 1.0, first.y));
@@ -752,5 +760,44 @@ impl Params {
             };
         }
         Some(cur)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn curve(points: &[(f32, f32)]) -> Curve {
+        Curve {
+            points: points.iter().map(|&(x, y)| Pt::new(x, y)).collect(),
+        }
+    }
+
+    /// Both seam knots describe the same angle: the spline must join through the real
+    /// neighbours with one continuous, non-zero tangent instead of flattening at 0/1.
+    #[test]
+    fn periodic_curve_has_a_smooth_nonzero_tangent_at_the_seam() {
+        let c = curve(&[(0.0, 0.5), (0.25, 0.7), (0.75, 0.3), (1.0, 0.5)]);
+        let e = 1e-4;
+        let left = (c.eval(1.0, true) - c.eval(1.0 - e, true)) / e;
+        let right = (c.eval(e, true) - c.eval(0.0, true)) / e;
+        assert!(
+            (left - right).abs() < 5e-3,
+            "tangent jumps across the seam: {left} vs {right}"
+        );
+        assert!(
+            left > 0.5,
+            "seam tangent is pinched flat by duplicate 0/1 knots: {left}"
+        );
+        assert!((c.eval(0.0, true) - c.eval(1.0, true)).abs() < 1e-6);
+    }
+
+    /// A plain flat seam (the schema default for hue curves) stays flat everywhere.
+    #[test]
+    fn periodic_flat_curve_with_seam_knots_stays_flat() {
+        let c = Curve::flat(0.5);
+        for x in [0.0, 0.001, 0.25, 0.5, 0.75, 0.999, 1.0] {
+            assert_eq!(c.eval(x, true), 0.5, "x = {x}");
+        }
     }
 }

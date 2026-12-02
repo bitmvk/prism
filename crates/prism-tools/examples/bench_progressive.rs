@@ -43,6 +43,16 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
     id
 }
 
+/// Sets one field of a Basic struct param (`light`, `color`, `effects`).
+fn set_basic(rec: &mut EditRecord, id: InstanceId, group: &str, key: &str, v: f32) {
+    let Some(prism_core::ParamValue::Struct(m)) =
+        rec.find_mut(id).unwrap().params.0.get_mut(group)
+    else {
+        panic!("missing struct `{group}`");
+    };
+    m.insert(key.into(), prism_core::ParamValue::Float(v));
+}
+
 /// Builds a synthetic 50 MP Bayer RGGB DNG with an embedded 2048×1536 JPEG preview SubIFD
 /// (Orientation = 1).
 fn synthetic_50mp_dng_with_jpeg(w: u32, h: u32) -> Vec<u8> {
@@ -245,13 +255,11 @@ fn main() {
     );
 
     // ── Edit latency benchmark (with vs without quick pass) ─────────
-    // Heavy realistic stack: exposure + tone + clarity + dehaze (via basic) + sharpen.
-    let exp_id = add_tool(&eng, &mut rec, "builtin.exposure");
-    let tone_id = add_tool(&eng, &mut rec, "builtin.tone");
-    rec.find_mut(tone_id).unwrap().params.set("contrast", 25.0f32);
-    let clarity_id = add_tool(&eng, &mut rec, "builtin.clarity");
-    rec.find_mut(clarity_id).unwrap().params.set("amount", 45.0f32);
-    rec.find_mut(clarity_id).unwrap().params.set("radius", 24.0f32);
+    // Heavy realistic stack: Basic (exposure, contrast, clarity, dehaze) + sharpen.
+    let exp_id = add_tool(&eng, &mut rec, "builtin.basic");
+    set_basic(&mut rec, exp_id, "light", "contrast", 25.0);
+    set_basic(&mut rec, exp_id, "effects", "clarity", 45.0);
+    set_basic(&mut rec, exp_id, "effects", "dehaze", 20.0);
     let sharpen_id = add_tool(&eng, &mut rec, "builtin.sharpen");
     rec.find_mut(sharpen_id).unwrap().params.set("amount", 90.0f32);
     rec.find_mut(sharpen_id).unwrap().params.set("radius", 2.0f32);
@@ -270,7 +278,7 @@ fn main() {
     let mut fit_final_ms = Vec::new();
     for i in 0..10 {
         let v = -1.0 + 0.25 * i as f32;
-        rec.find_mut(exp_id).unwrap().params.set("exposure", v);
+        set_basic(&mut rec, exp_id, "light", "exposure", v);
         let t = Instant::now();
         let _ = eng
             .render_pixels_native(&rec, RenderRequest::full(quick_scale).develop_at(fit_scale))
@@ -306,7 +314,7 @@ fn main() {
     let mut zoom_target_ms = Vec::new();
     for i in 0..10 {
         let v = -0.8 + 0.2 * i as f32;
-        rec.find_mut(exp_id).unwrap().params.set("exposure", v);
+        set_basic(&mut rec, exp_id, "light", "exposure", v);
         let t = Instant::now();
         let _ = eng.render_pixels_native(&rec, coarse_req).unwrap();
         zoom_coarse_ms.push(t.elapsed().as_secs_f64() * 1000.0);

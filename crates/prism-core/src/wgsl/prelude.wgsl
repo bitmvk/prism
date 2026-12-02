@@ -15,7 +15,8 @@ struct CoreGlobals {
     render_size: vec2u,   // dispatch grid size in px
     region_size: vec2u,   // size of this dispatch's full-scale tile in px
     cfa_size: vec2u,      // raw CFA pattern width, height (up to 8×8)
-    pad: vec2u,
+    source_scale: f32,    // render px per full-resolution source px (= scale / proxy bin)
+    pad: u32,
     cfa: array<vec4u, 16>, // raw CFA colors (0 R, 1 G, 2 B), row-major, 4 per vec4
     probe: vec4f,         // tile-consistent whole-frame probe statistic for the active tool
 }
@@ -45,7 +46,7 @@ struct CoreDab { pos: vec2f, radius: f32, hardness: f32, flow: f32, erase: f32 }
 // Tile-local px ↔ absolute Pt position.
 fn core_px_to_pos(px: vec2f) -> vec2f { return (px + vec2f(core_globals.origin)) / (core_globals.scale * core_globals.long_edge); }
 fn core_pos_to_px(pos: vec2f) -> vec2f { return pos * core_globals.scale * core_globals.long_edge - vec2f(core_globals.origin); }
-fn core_source_px(v: f32) -> f32 { return v * core_globals.scale; }
+fn core_source_px(v: f32) -> f32 { return v * core_globals.source_scale; }
 fn core_frame_size() -> vec2f { return core_globals.frame; }
 fn core_probe() -> vec4f { return core_globals.probe; }
 
@@ -102,9 +103,15 @@ fn core_from_oklab(lab: vec3f) -> vec3f {
 // LCh: L, chroma, hue in degrees 0..360.
 fn core_to_oklch(rgb: vec3f) -> vec3f {
     let lab = core_to_oklab(rgb);
-    var h = degrees(atan2(lab.z, lab.y));
-    if (h < 0.0) { h += 360.0; }
-    return vec3f(lab.x, length(lab.yz), h);
+    let c = length(lab.yz);
+    // atan2(0, 0) is undefined (and NaN on some mobile Vulkan drivers): a neutral has no
+    // hue, so pin it to 0 instead of letting NaN propagate through the hue curves.
+    var h = 0.0;
+    if (c > 1e-8) {
+        h = degrees(atan2(lab.z, lab.y));
+        if (h < 0.0) { h += 360.0; }
+    }
+    return vec3f(lab.x, c, h);
 }
 
 fn core_from_oklch(lch: vec3f) -> vec3f {

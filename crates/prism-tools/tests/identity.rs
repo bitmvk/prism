@@ -17,7 +17,6 @@ const FLAGGED: &[FlaggedTool] = &[
     ("builtin.channel_mixer", "matrix", || {
         ParamValue::Matrix3(Mat3::diag([1.2, 1.0, 1.0]))
     }),
-    ("builtin.clarity", "amount", || ParamValue::Float(50.0)),
     ("builtin.color_grading", "shadows", || {
         ParamValue::Wheel(WheelVal {
             hue: 30.0,
@@ -25,16 +24,13 @@ const FLAGGED: &[FlaggedTool] = &[
             lum: 0.0,
         })
     }),
-    ("builtin.exposure", "exposure", || ParamValue::Float(1.0)),
     ("builtin.geometry", "geometry", geometry_rotate),
     ("builtin.grain", "amount", || ParamValue::Float(30.0)),
     ("builtin.hsl", "bands", hsl_band),
     ("builtin.lut", "lut", || {
         ParamValue::Lut3d(Some(BlobRef("missing".into())))
     }),
-    ("builtin.presence", "saturation", || ParamValue::Float(30.0)),
     ("builtin.sharpen", "amount", || ParamValue::Float(80.0)),
-    ("builtin.tone", "contrast", || ParamValue::Float(25.0)),
     ("builtin.tone_curve", "master", || {
         ParamValue::Curve(Curve {
             points: vec![
@@ -45,9 +41,6 @@ const FLAGGED: &[FlaggedTool] = &[
         })
     }),
     ("builtin.vignette", "amount", || ParamValue::Float(-30.0)),
-    ("builtin.white_balance", "temperature", || {
-        ParamValue::Float(7000.0)
-    }),
 ];
 
 /// The `light` struct of `builtin.basic` with only exposure off its default.
@@ -60,6 +53,8 @@ fn basic_exposure() -> ParamValue {
             ("shadows", 0.0),
             ("whites", 0.0),
             ("blacks", 0.0),
+            ("black_point", 0.0),
+            ("white_point", 100.0),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
@@ -191,8 +186,8 @@ fn untouched_tool_does_not_run() {
 fn resetting_a_tool_reuses_the_cache_below_it() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "reset");
-    push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 0.5f32)
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.5f32)
     });
     let sharpen = push(&eng, &mut rec, "builtin.sharpen", |p| {
         p.set("amount", 50.0f32)
@@ -219,8 +214,8 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
 
     // Same pixels as a stack that never had the tool.
     let mut plain = pattern_record(&eng, "reset-plain");
-    push(&eng, &mut plain, "builtin.exposure", |p| {
-        p.set("exposure", 0.5f32)
+    push(&eng, &mut plain, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.5f32)
     });
     let (plain_out, _) = eng.render_pixels(&plain, RenderRequest::full(1.0)).unwrap();
     assert_eq!(
@@ -240,8 +235,8 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
 fn unchanged_entries_are_not_cached_twice() {
     let eng = engine();
     let mut plain = pattern_record(&eng, "once");
-    push(&eng, &mut plain, "builtin.exposure", |p| {
-        p.set("exposure", 0.5f32)
+    push(&eng, &mut plain, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.5f32)
     });
     let (plain_out, _) = eng.render_pixels(&plain, RenderRequest::full(1.0)).unwrap();
     let plain_bytes = eng.cache_bytes();
@@ -249,18 +244,18 @@ fn unchanged_entries_are_not_cached_twice() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "once");
     push(&eng, &mut rec, "builtin.sharpen", |_| {});
-    push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 0.5f32)
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.5f32)
     });
     push(&eng, &mut rec, "builtin.sharpen", |_| {});
-    let disabled = push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 1.0f32)
+    let disabled = push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 1.0f32)
     });
     rec.find_mut(disabled).unwrap().enabled = false;
-    let untouched = inst(&eng, &mut rec, "builtin.exposure", |_| {});
+    let untouched = inst(&eng, &mut rec, "builtin.basic", |_| {});
     let ms = masked(&mut rec, "noop", vec![], vec![StackEntry::Tool(untouched)]);
     rec.stack.push(StackEntry::Masked(ms));
-    push(&eng, &mut rec, "builtin.clarity", |_| {});
+    push(&eng, &mut rec, "builtin.grain", |_| {});
     let (out, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!(out.data, plain_out.data);
     assert_eq!(
@@ -313,7 +308,7 @@ fn noop_ministack_skips_the_mask_and_mix() {
     let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
         p.set("feather", 10.0f32)
     });
-    let exposure = inst(&eng, &mut rec, "builtin.exposure", |_| {});
+    let exposure = inst(&eng, &mut rec, "builtin.basic", |_| {});
     let exposure_id = exposure.id;
     let mut ms = masked(
         &mut rec,
@@ -336,10 +331,12 @@ fn noop_ministack_skips_the_mask_and_mix() {
     );
 
     // Editing the inner tool brings the whole ministack back.
-    rec.find_mut(exposure_id)
-        .unwrap()
-        .params
-        .set("exposure", 1.0f32);
+    set_field(
+        &mut rec.find_mut(exposure_id).unwrap().params,
+        "light",
+        "exposure",
+        1.0f32,
+    );
     let (out, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert!(s.dispatches > base_stats.dispatches, "{s:?}");
     assert!(max_diff(&out, &base_out) > 0.01);
@@ -349,7 +346,7 @@ fn noop_ministack_skips_the_mask_and_mix() {
 fn opacity_and_blend_keep_an_untouched_tool_running() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "opacity");
-    let id = push(&eng, &mut rec, "builtin.exposure", |_| {});
+    let id = push(&eng, &mut rec, "builtin.basic", |_| {});
     let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!(s.pixel_units, 0, "flat default must be skipped: {s:?}");
 
@@ -412,12 +409,12 @@ fn skipped_tools_do_not_break_fusion() {
     );
 
     let mut rec = pattern_record(&eng, "fuse-pixel");
-    push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 0.5f32)
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.5f32)
     });
-    push(&eng, &mut rec, "builtin.tone", |_| {}); // skipped
-    push(&eng, &mut rec, "builtin.presence", |p| {
-        p.set("saturation", 20.0f32)
+    push(&eng, &mut rec, "builtin.tone_curve", |_| {}); // skipped
+    push(&eng, &mut rec, "builtin.vignette", |p| {
+        p.set("amount", -30.0f32)
     });
     let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!(
@@ -439,15 +436,15 @@ fn skipped_tool_inside_a_ministack_runs_nothing() {
             entries.push(StackEntry::Tool(inst(
                 &eng,
                 &mut rec,
-                "builtin.exposure",
+                "builtin.basic",
                 |_| {},
             )));
         }
         entries.push(StackEntry::Tool(inst(
             &eng,
             &mut rec,
-            "builtin.tone",
-            |p| p.set("contrast", 20.0f32),
+            "builtin.basic",
+            |p| set_field(p, "light", "contrast", 20.0f32),
         )));
         let ms = masked(&mut rec, "m", vec![layer(src, Combine::Add)], entries);
         rec.stack.push(StackEntry::Masked(ms));
@@ -471,7 +468,7 @@ fn skipped_tool_inside_a_ministack_runs_nothing() {
 fn probes_see_a_skipped_tool_as_a_noop() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "probe-skip");
-    let id = push(&eng, &mut rec, "builtin.exposure", |_| {});
+    let id = push(&eng, &mut rec, "builtin.basic", |_| {});
     let at = prism_core::Pt::new(0.4, 0.3);
     let before = eng
         .probe(&rec, prism_core::ProbePoint::Before(id), at)

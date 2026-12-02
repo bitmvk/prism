@@ -1,13 +1,15 @@
-//! End-to-end tests for `builtin.basic`: equivalence with standalone tools, pixel fusion,
-//! conditional filter execution, tiling invariance, Dehaze physics and Texture frequency
-//! selectivity.
+//! End-to-end tests for `builtin.basic`: the Light/Color/Effects stages (Basic is now their
+//! only home), pixel fusion, conditional filter execution, tiling invariance, Dehaze
+//! physics and Texture frequency selectivity.
 
 mod common;
 use common::*;
 use prism_core::edit::{EditRecord, SourceId};
-use prism_core::engine::Pixels;
+use prism_core::engine::{Pixels, ProbePoint};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
-use prism_core::{BitDepth, Engine, ParamPath, ParamValue, Primaries, Pt, Rect, RenderRequest, Size};
+use prism_core::{
+    BitDepth, Engine, ParamPath, ParamValue, Primaries, Pt, Rect, RenderRequest, Size,
+};
 
 const TW: u32 = 384;
 const TH: u32 = 240;
@@ -15,6 +17,19 @@ const TH: u32 = 240;
 fn set_basic(eng: &Engine, rec: &mut EditRecord, id: prism_core::InstanceId, path: &str, v: f32) {
     eng.set_param(rec, id, &ParamPath::parse(path), ParamValue::Float(v))
         .unwrap_or_else(|e| panic!("set {path} = {v}: {e}"));
+}
+
+/// `probe_after / probe_before` on channel `c` at the centre of `rec`.
+fn ratio(eng: &Engine, rec: &EditRecord, id: prism_core::InstanceId, c: usize) -> f32 {
+    let before = eng
+        .probe(rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
+        .unwrap()
+        .rgba;
+    let after = eng
+        .probe(rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+        .unwrap()
+        .rgba;
+    after[c] / before[c]
 }
 
 /// Detailed RGB test image spanning shadows, midtones, highlights and saturated colors.
@@ -83,114 +98,221 @@ fn raw_scene(eng: &Engine, name: &str) -> EditRecord {
     rec
 }
 
+/// Basic is the only home of the Light/Color/Effects stages now, so these check the stage
+/// math against its documented definition: exposure in stops, the log-luminance tone
+/// response, neutral white balance at 6500 K, OKLCH presence, and clarity as local contrast.
 #[test]
-fn basic_matches_each_standalone_tool() {
+fn basic_stages_match_their_known_math() {
     let eng = engine();
 
-    // 1. Exposure
+    // 1. Exposure: +ev stops multiply working-space linear light by 2^ev.
     for ev in [-1.75f32, 0.65, 2.25] {
-        let mut a = rich_scene(&eng, "eq-exp", 96, 64);
-        let id = push(&eng, &mut a, "builtin.basic", |_| {});
-        set_basic(&eng, &mut a, id, "light.exposure", ev);
-
-        let mut b = rich_scene(&eng, "eq-exp", 96, 64);
-        push(&eng, &mut b, "builtin.exposure", |p| p.set("exposure", ev));
-
-        let d = max_diff(&render(&eng, &a), &render(&eng, &b));
-        assert!(d <= 1e-6, "exposure {ev}: diff {d}");
+        let mut rec = flat_record(&eng, "basic-exp", 0.18);
+        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        set_basic(&eng, &mut rec, id, "light.exposure", ev);
+        for c in 0..3 {
+            let got = ratio(&eng, &rec, id, c);
+            let want = ev.exp2();
+            assert!(
+                (got - want).abs() <= 1e-3 * want,
+                "exposure {ev} channel {c}: ratio {got} vs {want}"
+            );
+        }
     }
 
-    // 2. Tone (contrast, highlights, shadows, whites, blacks)
+    // 2. Tone: works in stops around middle gray (0.18).
+    let tone = |name: &str, value: f32, path: &str, slider: f32, want: f32| {
+        let mut rec = flat_record(&eng, name, value);
+        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        set_basic(&eng, &mut rec, id, path, slider);
+        for c in 0..3 {
+            let got = ratio(&eng, &rec, id, c);
+            assert!(
+                (got - want).abs() <= 2e-3,
+                "{path} {slider} on {value} channel {c}: ratio {got} vs {want}"
+            );
+        }
+    };
+    // Contrast +100 doubles the distance from middle gray (+2 EV → +1 stop, -2 EV → -1).
+    tone(
+        "basic-contrast-hi",
+        0.18 * 4.0,
+        "light.contrast",
+        100.0,
+        2.0,
+    );
+    tone(
+        "basic-contrast-lo",
+        0.18 / 4.0,
+        "light.contrast",
+        100.0,
+        0.5,
+    );
+    // Highlights -100 pulls a +4 EV pixel down one stop; shadows +100 lifts -4 EV.
+    tone(
+        "basic-highlights",
+        0.18 * 16.0,
+        "light.highlights",
+        -100.0,
+        0.5,
+    );
+    tone("basic-shadows", 0.18 / 16.0, "light.shadows", 100.0, 2.0);
+    // Whites +100 lifts +4 EV one stop; blacks -100 crushes -6 EV one stop.
+    tone("basic-whites", 0.18 * 16.0, "light.whites", 100.0, 2.0);
+    tone("basic-blacks", 0.18 / 64.0, "light.blacks", -100.0, 0.5);
+
+    // 3. White balance: neutral at 6500 K, and the slider direction is the physical one
+    // (a lower scene temperature cools the corrected image, positive tint goes green).
     {
-        let mut a = rich_scene(&eng, "eq-tone", 96, 64);
-        let id = push(&eng, &mut a, "builtin.basic", |_| {});
-        set_basic(&eng, &mut a, id, "light.contrast", 35.0);
-        set_basic(&eng, &mut a, id, "light.highlights", -45.0);
-        set_basic(&eng, &mut a, id, "light.shadows", 50.0);
-        set_basic(&eng, &mut a, id, "light.whites", 20.0);
-        set_basic(&eng, &mut a, id, "light.blacks", -25.0);
-
-        let mut b = rich_scene(&eng, "eq-tone", 96, 64);
-        push(&eng, &mut b, "builtin.tone", |p| {
-            p.set("contrast", 35.0f32);
-            p.set("highlights", -45.0f32);
-            p.set("shadows", 50.0f32);
-            p.set("whites", 20.0f32);
-            p.set("blacks", -25.0f32);
-        });
-
-        let d = max_diff(&render(&eng, &a), &render(&eng, &b));
-        assert!(d <= 1e-6, "tone: diff {d}");
+        let mut rec = flat_record(&eng, "basic-wb-neutral", 0.3);
+        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        let before = eng
+            .probe(&rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
+            .unwrap()
+            .rgba;
+        let after = eng
+            .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+            .unwrap()
+            .rgba;
+        assert_eq!(before, after, "6500 K / 0 tint must be neutral");
     }
-
-    // 3. Presence (vibrance & saturation)
     {
-        let mut a = rich_scene(&eng, "eq-pres", 96, 64);
-        let id = push(&eng, &mut a, "builtin.basic", |_| {});
-        set_basic(&eng, &mut a, id, "color.vibrance", 40.0);
-        set_basic(&eng, &mut a, id, "color.saturation", -20.0);
+        let mut cool = flat_record(&eng, "basic-wb-cool", 0.3);
+        let id = push(&eng, &mut cool, "builtin.basic", |_| {});
+        set_basic(&eng, &mut cool, id, "color.temperature", 4000.0);
+        assert!(
+            ratio(&eng, &cool, id, 2) > ratio(&eng, &cool, id, 0),
+            "a lower scene temperature must make the corrected image bluer"
+        );
 
-        let mut b = rich_scene(&eng, "eq-pres", 96, 64);
-        push(&eng, &mut b, "builtin.presence", |p| {
-            p.set("vibrance", 40.0f32);
-            p.set("saturation", -20.0f32);
-        });
+        let mut warm = flat_record(&eng, "basic-wb-warm", 0.3);
+        let id = push(&eng, &mut warm, "builtin.basic", |_| {});
+        set_basic(&eng, &mut warm, id, "color.temperature", 9000.0);
+        assert!(
+            ratio(&eng, &warm, id, 2) < ratio(&eng, &warm, id, 0),
+            "a higher scene temperature must make the corrected image warmer"
+        );
 
-        let d = max_diff(&render(&eng, &a), &render(&eng, &b));
-        assert!(d <= 1e-6, "presence: diff {d}");
+        let mut green = flat_record(&eng, "basic-wb-tint", 0.3);
+        let id = push(&eng, &mut green, "builtin.basic", |_| {});
+        set_basic(&eng, &mut green, id, "color.tint", 60.0);
+        assert!(
+            ratio(&eng, &green, id, 1) > ratio(&eng, &green, id, 0),
+            "positive tint corrects a magenta cast toward green"
+        );
+    }
+    // The same stages on a raw mosaic (the raw block develops first, then Basic runs).
+    {
+        let base = raw_scene(&eng, "basic-wb-raw");
+        let mut rec = raw_scene(&eng, "basic-wb-raw");
+        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        set_basic(&eng, &mut rec, id, "color.temperature", 4200.0);
+        set_basic(&eng, &mut rec, id, "color.tint", 30.0);
+        let d = max_diff(&render(&eng, &base), &render(&eng, &rec));
+        assert!(d > 0.01, "raw Basic WB changed nothing: {d}");
     }
 
-    // 4. White Balance (RGB and RAW mosaic)
-    for (temp, tint) in [(4200.0f32, -30.0f32), (8800.0, 45.0)] {
-        let mut a = rich_scene(&eng, "eq-wb-rgb", 96, 64);
-        let id = push(&eng, &mut a, "builtin.basic", |_| {});
-        set_basic(&eng, &mut a, id, "color.temperature", temp);
-        set_basic(&eng, &mut a, id, "color.tint", tint);
-
-        let mut b = rich_scene(&eng, "eq-wb-rgb", 96, 64);
-        push(&eng, &mut b, "builtin.white_balance", |p| {
-            p.set("temperature", temp);
-            p.set("tint", tint);
-        });
-
-        let d = max_diff(&render(&eng, &a), &render(&eng, &b));
-        assert!(d <= 1e-6, "WB RGB ({temp}, {tint}): diff {d}");
-
-        let mut ra = raw_scene(&eng, "eq-wb-raw");
-        let rid = push(&eng, &mut ra, "builtin.basic", |_| {});
-        set_basic(&eng, &mut ra, rid, "color.temperature", temp);
-        set_basic(&eng, &mut ra, rid, "color.tint", tint);
-
-        let mut rb = raw_scene(&eng, "eq-wb-raw");
-        push(&eng, &mut rb, "builtin.white_balance", |p| {
-            p.set("temperature", temp);
-            p.set("tint", tint);
-        });
-
-        let d = max_diff(&render(&eng, &ra), &render(&eng, &rb));
-        assert!(d <= 1e-6, "WB RAW ({temp}, {tint}): diff {d}");
+    // 4. Presence: saturation -100 is grey; vibrance lifts low chroma more than high chroma.
+    {
+        let mut rec = rich_scene(&eng, "basic-grey", 96, 64);
+        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        set_basic(&eng, &mut rec, id, "color.saturation", -100.0);
+        for (x, y) in [(8, 8), (48, 32), (90, 60)] {
+            let c = eng
+                .probe(
+                    &rec,
+                    ProbePoint::After(id),
+                    Pt::new(x as f32 / 96.0, y as f32 / 64.0),
+                )
+                .unwrap()
+                .rgba;
+            let d = (c[0] - c[1])
+                .abs()
+                .max((c[1] - c[2]).abs())
+                .max((c[0] - c[2]).abs());
+            // The OKLab matrices are rounded to 10 digits; a neutral round trip leaves a
+            // ~1e-3 relative channel spread (the same for every neutral colour).
+            assert!(d < 1.5e-3, "saturation -100 left chroma {d} at ({x},{y})");
+        }
     }
+    let spread = |name: &str, rgb: [f32; 3], vibrance: f32| {
+        let data = vec![[rgb[0], rgb[1], rgb[2], 1.0]; (W * H) as usize];
+        let mut rec = eng
+            .add_source(SourceImage::new(
+                SourceId(name.into()),
+                prism_core::util::hash_bytes(name.as_bytes()),
+                Size::new(W, H),
+                Primaries::REC709,
+                SourcePixels::Rgb(data),
+            ))
+            .unwrap();
+        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        set_basic(&eng, &mut rec, id, "color.vibrance", vibrance);
+        let before = eng
+            .probe(&rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
+            .unwrap()
+            .rgba;
+        let after = eng
+            .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+            .unwrap()
+            .rgba;
+        let s = |c: [f32; 4]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+        s(after) / s(before).max(1e-6)
+    };
+    let low = spread("basic-vib-low", [0.30, 0.34, 0.30], 100.0);
+    let high = spread("basic-vib-high", [0.80, 0.02, 0.02], 100.0);
+    assert!(
+        low > 1.2 && high < 1.05,
+        "vibrance must favour low chroma: low {low:.3}, high {high:.3}"
+    );
 
-    // 5. Clarity (default radius 40 source px)
-    for amount in [-60.0f32, 55.0] {
-        let mut a = rich_scene(&eng, "eq-clarity", 128, 96);
-        let id = push(&eng, &mut a, "builtin.basic", |_| {});
-        set_basic(&eng, &mut a, id, "effects.clarity", amount);
+    // 5. Clarity is local contrast: a flat frame is untouched, structure is boosted.
+    {
+        let mut flat = flat_record(&eng, "basic-clarity-flat", 0.18);
+        let id = push(&eng, &mut flat, "builtin.basic", |_| {});
+        set_basic(&eng, &mut flat, id, "effects.clarity", 70.0);
+        let before = eng
+            .render_pixels(&flat, RenderRequest::full(1.0))
+            .unwrap()
+            .0;
+        let mut untouched = flat.clone();
+        untouched.stack.clear();
+        let plain = eng
+            .render_pixels(&untouched, RenderRequest::full(1.0))
+            .unwrap()
+            .0;
+        let d = max_diff(&before, &plain);
+        assert!(d < 1e-6, "clarity must not change a flat frame: {d}");
 
-        let mut b = rich_scene(&eng, "eq-clarity", 128, 96);
-        push(&eng, &mut b, "builtin.clarity", |p| p.set("amount", amount));
-
-        let d = max_diff(&render(&eng, &a), &render(&eng, &b));
-        assert!(d <= 1e-6, "clarity {amount}: diff {d}");
+        let mut rec = rich_scene(&eng, "basic-clarity", 128, 96);
+        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        set_basic(&eng, &mut rec, id, "effects.clarity", 70.0);
+        let after = render(&eng, &rec);
+        let base = rich_scene(&eng, "basic-clarity", 128, 96);
+        let d = max_diff(&render(&eng, &base), &after);
+        assert!(d > 0.01, "clarity must change structured content: {d}");
     }
 }
 
-/// Basic's stage order is WB → Exposure → Tone → Dehaze → Texture → Clarity → Presence.
-/// With an effect active the pre stages move from the fused pixel pass into `pre.wgsl` and
-/// Vibrance/Saturation into `post.wgsl`; both must stay identical to the standalone tools
-/// applied in that order. These are the pre/post-path equivalence checks.
+/// Basic's stage order is WB → Exposure → Levels → Tone → Dehaze → Texture → Clarity →
+/// Presence. With a spatial effect active the pre stages move from the fused pixel pass into
+/// `pre.wgsl` and Vibrance/Saturation into `post.wgsl`. Running one Basic instance per stage
+/// must produce the identical image, so both paths hold the same math.
 #[test]
-fn basic_pre_and_post_stages_match_the_standalone_chain() {
+fn basic_pre_and_post_paths_match_one_instance_per_stage() {
+    const PRE: [(&str, f32); 10] = [
+        ("color.temperature", 4800.0),
+        ("color.tint", 25.0),
+        ("light.exposure", 0.6),
+        ("light.black_point", 2.0),
+        ("light.white_point", 95.0),
+        ("light.contrast", 30.0),
+        ("light.highlights", -35.0),
+        ("light.shadows", 45.0),
+        ("light.whites", 15.0),
+        ("light.blacks", -20.0),
+    ];
+
     fn basic_record(eng: &Engine, name: &str, edits: &[(&str, f32)]) -> EditRecord {
         let mut rec = rich_scene(eng, name, 256, 192);
         let id = push(eng, &mut rec, "builtin.basic", |_| {});
@@ -199,37 +321,15 @@ fn basic_pre_and_post_stages_match_the_standalone_chain() {
         }
         rec
     }
-    fn chain_record(eng: &Engine, name: &str, effect: (&str, f32)) -> EditRecord {
-        let mut rec = rich_scene(eng, name, 256, 192);
-        push(eng, &mut rec, "builtin.white_balance", |p| {
-            p.set("temperature", 4800.0f32);
-            p.set("tint", 25.0f32);
-        });
-        push(eng, &mut rec, "builtin.exposure", |p| {
-            p.set("exposure", 0.6f32)
-        });
-        push(eng, &mut rec, "builtin.tone", |p| {
-            p.set("contrast", 30.0f32);
-            p.set("highlights", -35.0f32);
-            p.set("shadows", 45.0f32);
-            p.set("whites", 15.0f32);
-            p.set("blacks", -20.0f32);
-        });
-        let id = push(eng, &mut rec, "builtin.basic", |_| {});
-        set_basic(eng, &mut rec, id, effect.0, effect.1);
+    /// The PRE stages in one Basic, then one Basic per extra stage.
+    fn chain_record(eng: &Engine, name: &str, effects: &[(&str, f32)]) -> EditRecord {
+        let mut rec = basic_record(eng, name, &PRE);
+        for &(k, v) in effects {
+            let id = push(eng, &mut rec, "builtin.basic", |_| {});
+            set_basic(eng, &mut rec, id, k, v);
+        }
         rec
     }
-
-    const PRE: [(&str, f32); 8] = [
-        ("color.temperature", 4800.0),
-        ("color.tint", 25.0),
-        ("light.exposure", 0.6),
-        ("light.contrast", 30.0),
-        ("light.highlights", -35.0),
-        ("light.shadows", 45.0),
-        ("light.whites", 15.0),
-        ("light.blacks", -20.0),
-    ];
 
     // Pre + Texture + Post: covers pre.wgsl and post.wgsl.
     {
@@ -239,11 +339,12 @@ fn basic_pre_and_post_stages_match_the_standalone_chain() {
         edits.push(("color.vibrance", 35.0));
         edits.push(("color.saturation", -15.0));
         let a = basic_record(&eng, "eq-chain-all", &edits);
-        let mut b = chain_record(&eng, "eq-chain-all", ("effects.texture", 60.0));
-        push(&eng, &mut b, "builtin.presence", |p| {
-            p.set("vibrance", 35.0f32);
-            p.set("saturation", -15.0f32);
-        });
+        let mut b = chain_record(&eng, "eq-chain-all", &[("effects.texture", 60.0)]);
+        // Vibrance and saturation are one OKLCH round trip in `apply_presence`: keep them on
+        // one instance so the comparison is about the pre/post passes, not float re-rounding.
+        let id = push(&eng, &mut b, "builtin.basic", |_| {});
+        set_basic(&eng, &mut b, id, "color.vibrance", 35.0);
+        set_basic(&eng, &mut b, id, "color.saturation", -15.0);
         let d = max_diff(&render(&eng, &a), &render(&eng, &b));
         assert!(d <= 1e-6, "pre+texture+post chain: diff {d}");
     }
@@ -254,7 +355,7 @@ fn basic_pre_and_post_stages_match_the_standalone_chain() {
         let mut edits = PRE.to_vec();
         edits.push(("effects.dehaze", 55.0));
         let a = basic_record(&eng, "eq-chain-dehaze", &edits);
-        let b = chain_record(&eng, "eq-chain-dehaze", ("effects.dehaze", 55.0));
+        let b = chain_record(&eng, "eq-chain-dehaze", &[("effects.dehaze", 55.0)]);
         let d = max_diff(&render(&eng, &a), &render(&eng, &b));
         assert!(d <= 2e-5, "pre+dehaze chain: diff {d}");
     }
@@ -265,9 +366,85 @@ fn basic_pre_and_post_stages_match_the_standalone_chain() {
         let mut edits = PRE.to_vec();
         edits.push(("effects.clarity", 50.0));
         let a = basic_record(&eng, "eq-chain-clarity", &edits);
-        let b = chain_record(&eng, "eq-chain-clarity", ("effects.clarity", 50.0));
+        let b = chain_record(&eng, "eq-chain-clarity", &[("effects.clarity", 50.0)]);
         let d = max_diff(&render(&eng, &a), &render(&eng, &b));
         assert!(d <= 1e-6, "pre+clarity chain: diff {d}");
+    }
+}
+
+/// Levels-style Black/White Point: linear remap before Tone, in scene-referred working
+/// space. Defaults are an exact no-op; a closed gap stays finite and non-negative.
+#[test]
+fn basic_black_and_white_points_remap_before_tone() {
+    let eng = engine();
+    let remap = |black: f32, white: f32, v: f32| -> f32 {
+        ((v - black / 100.0) / ((white - black) / 100.0).max(1e-3)).max(0.0)
+    };
+
+    // Default is exact identity.
+    {
+        let mut rec = flat_record(&eng, "levels-default", 0.3);
+        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        let before = eng
+            .probe(&rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
+            .unwrap()
+            .rgba;
+        let after = eng
+            .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+            .unwrap()
+            .rgba;
+        assert_eq!(before, after);
+    }
+
+    // Remap correctness: black 20 % / white 100 % maps 0.2 → 0.0 and 0.6 → 0.5.
+    {
+        let mut rec = flat_record(&eng, "levels-remap", 0.6);
+        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        set_basic(&eng, &mut rec, id, "light.black_point", 20.0);
+        let after = eng
+            .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+            .unwrap()
+            .rgba;
+        for (c, got) in after.iter().take(3).enumerate() {
+            assert!(
+                (got - remap(20.0, 100.0, 0.6)).abs() < 1e-5,
+                "channel {c}: {got} vs {}",
+                remap(20.0, 100.0, 0.6)
+            );
+        }
+
+        let mut rec = flat_record(&eng, "levels-white", 0.3);
+        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        set_basic(&eng, &mut rec, id, "light.white_point", 50.0);
+        let after = eng
+            .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+            .unwrap()
+            .rgba;
+        for (c, got) in after.iter().take(3).enumerate() {
+            assert!(
+                (got - 2.0 * 0.3).abs() < 1e-5,
+                "white 50 %: channel {c} {got} vs {}",
+                2.0 * 0.3
+            );
+        }
+    }
+
+    // Extremes and a closed gap: finite, non-negative, no NaN in the rendered output.
+    for (black, white) in [(100.0f32, 0.0f32), (100.0, 100.0), (0.0, 0.0)] {
+        let mut rec = pattern_record(&eng, "levels-extreme");
+        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        set_basic(&eng, &mut rec, id, "light.black_point", black);
+        set_basic(&eng, &mut rec, id, "light.white_point", white);
+        let a = eng
+            .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+            .unwrap()
+            .rgba;
+        assert!(
+            a.iter().all(|v| v.is_finite() && *v >= 0.0),
+            "black {black} white {white}: {a:?}"
+        );
+        let out = render(&eng, &rec);
+        assert!(out.data.iter().flatten().all(|v| v.is_finite()));
     }
 }
 
@@ -402,7 +579,9 @@ fn basic_fuses_pixel_parts_and_skips_inactive_effects() {
     set_basic(&eng, &mut all_fx, id, "effects.texture", 40.0);
     set_basic(&eng, &mut all_fx, id, "effects.clarity", 40.0);
     set_basic(&eng, &mut all_fx, id, "effects.dehaze", 40.0);
-    let (_, s_all) = eng.render_pixels(&all_fx, RenderRequest::full(1.0)).unwrap();
+    let (_, s_all) = eng
+        .render_pixels(&all_fx, RenderRequest::full(1.0))
+        .unwrap();
 
     // Base resample (1) + texture_h + texture_v + texture_combine (3) = 4 dispatches.
     assert_eq!(
@@ -507,7 +686,10 @@ fn basic_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
             }
         }
     }
-    assert!(worst < 1e-5, "dehaze ROI differs from full render by {worst}");
+    assert!(
+        worst < 1e-5,
+        "dehaze ROI differs from full render by {worst}"
+    );
 }
 
 fn mean_dark_channel(img: &Pixels) -> f32 {
@@ -833,27 +1015,77 @@ fn render_basic_visual_crops() {
     set_basic(&eng, &mut tx_rec, tid, "effects.texture", 85.0);
     let tx_px = render(&eng, &tx_rec);
 
-    let save_split = |before: &Pixels, after: &Pixels, rx: u32, ry: u32, cw: u32, ch: u32, name: &str| {
-        let gap = 4u32;
-        let out = image::RgbImage::from_fn(cw * 2 + gap, ch, |x, y| {
-            if x >= cw && x < cw + gap {
-                return image::Rgb([230, 230, 230]);
-            }
-            let (src, sx) = if x < cw {
-                (before, rx + x)
-            } else {
-                (after, rx + (x - cw - gap))
-            };
-            let c = px(src, sx, ry + y);
-            image::Rgb([
-                (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-                (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-                (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-            ])
-        });
-        out.save(dir.join(name)).unwrap();
-    };
+    let save_split =
+        |before: &Pixels, after: &Pixels, rx: u32, ry: u32, cw: u32, ch: u32, name: &str| {
+            let gap = 4u32;
+            let out = image::RgbImage::from_fn(cw * 2 + gap, ch, |x, y| {
+                if x >= cw && x < cw + gap {
+                    return image::Rgb([230, 230, 230]);
+                }
+                let (src, sx) = if x < cw {
+                    (before, rx + x)
+                } else {
+                    (after, rx + (x - cw - gap))
+                };
+                let c = px(src, sx, ry + y);
+                image::Rgb([
+                    (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                ])
+            });
+            out.save(dir.join(name)).unwrap();
+        };
 
-    save_split(&base_px, &dz_px, 160, 120, 400, 320, "dehaze_before_after.png");
-    save_split(&base_px, &tx_px, 240, 320, 400, 300, "texture_before_after.png");
+    save_split(
+        &base_px,
+        &dz_px,
+        160,
+        120,
+        400,
+        320,
+        "dehaze_before_after.png",
+    );
+    save_split(
+        &base_px,
+        &tx_px,
+        240,
+        320,
+        400,
+        300,
+        "texture_before_after.png",
+    );
+}
+
+#[test]
+fn v1_records_get_the_levels_points_on_upgrade() {
+    use prism_core::edit::StackEntry;
+    use prism_core::tool::ToolId;
+    let eng = engine();
+    let mut rec = flat_record(&eng, "basic-upgrade", 0.3);
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.basic"))
+        .unwrap()
+        .clone();
+    let mut inst = rec.instance(&def);
+    if let prism_core::ParamValue::Struct(light) = inst.params.0.get_mut("light").unwrap() {
+        light.remove("black_point");
+        light.remove("white_point");
+    }
+    inst.tool_version = 1;
+    let id = inst.id;
+    rec.stack.push(StackEntry::Tool(inst));
+
+    eng.upgrade(&mut rec);
+    let p = &rec.find(id).unwrap().params;
+    assert_eq!(p.get_at_as::<f32>("light.black_point"), Some(0.0));
+    assert_eq!(p.get_at_as::<f32>("light.white_point"), Some(100.0));
+    let def = eng.registry().tool(&ToolId::new("builtin.basic")).unwrap();
+    assert!(
+        def.params
+            .iter()
+            .all(|s| s.kind.accepts(p.value(&s.key).unwrap())),
+        "migrated params match the v2 schema"
+    );
 }

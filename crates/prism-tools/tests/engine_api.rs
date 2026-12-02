@@ -11,8 +11,8 @@ use prism_core::io::{
 use prism_core::params::{ParamKind, ParamSpec, ParamValue};
 use prism_core::tool::*;
 use prism_core::{
-    BitDepth, ColorSpace, Combine, DeviceLimits, OutputTarget, Primaries, Pt, Rect, RegisterError,
-    Registry, RenderRequest, Size, TransferFn,
+    BitDepth, ColorSpace, Combine, DeviceLimits, Engine, OutputTarget, Primaries, Pt, Rect,
+    RegisterError, Registry, RenderRequest, Size, TransferFn,
 };
 use std::sync::Arc;
 
@@ -35,9 +35,7 @@ fn validation_rules() {
     // Mask tool in the main stack, unknown param.
     let mut rec = pattern_record(&eng, "val");
     push(&eng, &mut rec, "builtin.mask.radial", |_| {});
-    push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("bogus", 1.0f32)
-    });
+    push(&eng, &mut rec, "builtin.basic", |p| p.set("bogus", 1.0f32));
     assert_eq!(errors(&eng.validate(&rec)), 2, "{:?}", eng.validate(&rec));
 
     // Frame-changing geometry inside a ministack.
@@ -54,10 +52,10 @@ fn validation_rules() {
     assert_eq!(errors(&eng.validate(&rec)), 1);
     assert!(eng.render_pixels(&rec, RenderRequest::full(1.0)).is_err());
 
-    // Advisory only: exposure after tone map.
+    // Advisory only: Basic (early) after the tone map.
     let mut rec = pattern_record(&eng, "val");
     push(&eng, &mut rec, "builtin.tonemap", |_| {});
-    push(&eng, &mut rec, "builtin.exposure", |_| {});
+    push(&eng, &mut rec, "builtin.basic", |_| {});
     let issues = eng.validate(&rec);
     assert_eq!(errors(&issues), 0);
     assert!(
@@ -74,12 +72,12 @@ fn validation_rules() {
 fn insert_index_follows_placement() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "ins");
-    push(&eng, &mut rec, "builtin.exposure", |_| {});
+    push(&eng, &mut rec, "builtin.basic", |_| {});
     push(&eng, &mut rec, "builtin.sharpen", |_| {});
     let at =
         |rec: &prism_core::EditRecord, t: &str| eng.insert_index(rec, &prism_core::ToolId::new(t));
-    assert_eq!(at(&rec, "builtin.white_balance"), 1);
-    assert_eq!(at(&rec, "builtin.tone"), 1);
+    assert_eq!(at(&rec, "builtin.basic"), 1);
+    assert_eq!(at(&rec, "builtin.tone_curve"), 1);
     assert_eq!(at(&rec, "builtin.geometry"), 2);
 
     // Vignette declares `after = "builtin.geometry"`: inserting vignette after geometry
@@ -90,7 +88,7 @@ fn insert_index_follows_placement() {
     assert_eq!(at(&rec, "builtin.vignette"), 1);
 
     let mut rec = pattern_record(&eng, "ins-adv2");
-    push(&eng, &mut rec, "builtin.exposure", |_| {});
+    push(&eng, &mut rec, "builtin.basic", |_| {});
     push(&eng, &mut rec, "builtin.vignette", |_| {});
     assert_eq!(at(&rec, "builtin.geometry"), 1);
 }
@@ -154,11 +152,66 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
     // An RGB tool in the raw block is rejected.
     let ex = rec.instance(
         eng.registry()
-            .tool(&prism_core::ToolId::new("builtin.exposure"))
+            .tool(&prism_core::ToolId::new("builtin.basic"))
             .unwrap(),
     );
     rec.raw.as_mut().unwrap().tools.push(ex);
     assert_eq!(errors(&eng.validate(&rec)), 1);
+}
+
+/// `frame_at` must know raw-block instances: the demosaic and every mosaic tool before it
+/// see the source frame, not `UnknownInstance`. A raw tool's `on_change` runs through the
+/// same `tool_ctx` path.
+#[test]
+fn raw_block_instances_have_a_source_frame_context() {
+    let mut def = prism_tools::tools()
+        .into_iter()
+        .find(|d| d.id.0 == "builtin.raw.highlight_clip")
+        .unwrap();
+    def.id = prism_core::ToolId::new("test.raw.highlight_clip");
+    let seen: Arc<std::sync::Mutex<Option<Ctx>>> = Arc::new(std::sync::Mutex::default());
+    let seen_cb = seen.clone();
+    def.callbacks.on_change = Some(Arc::new(move |_params, ctx, _path| {
+        *seen_cb.lock().unwrap() = Some(*ctx);
+    }));
+    let mut reg = Registry::new(DeviceLimits::MOBILE);
+    reg.install(&prism_tools::Builtins).unwrap();
+    reg.add_tool(def.clone()).unwrap();
+    let eng = Engine::new(gpu(), reg);
+
+    let mut rec = mosaic_record(&eng, "raw-ctx", |_, _| 0.18);
+    let demosaic = rec.raw.as_ref().unwrap().demosaic.id;
+    let ctx = eng.tool_ctx(&rec, demosaic).unwrap();
+    assert_eq!(ctx.source_size, Size::new(W, H));
+    assert!((ctx.frame.width() / ctx.frame.height() - W as f32 / H as f32).abs() < 1e-5);
+
+    let mut clip = rec.instance(&def);
+    clip.params.set("threshold", 0.8f32);
+    let clip_id = clip.id;
+    rec.raw.as_mut().unwrap().tools.push(clip);
+    let ctx = eng.tool_ctx(&rec, clip_id).unwrap();
+    assert_eq!(ctx.frame, eng.tool_ctx(&rec, demosaic).unwrap().frame);
+
+    eng.set_param(
+        &mut rec,
+        clip_id,
+        &prism_core::ParamPath::parse("threshold"),
+        ParamValue::Float(0.7),
+    )
+    .unwrap();
+    assert_eq!(
+        rec.find(clip_id)
+            .unwrap()
+            .params
+            .get_at_as::<f32>("threshold"),
+        Some(0.7)
+    );
+    let seen = seen
+        .lock()
+        .unwrap()
+        .expect("raw tool on_change saw its ctx");
+    assert_eq!(seen.source_size, Size::new(W, H));
+    assert_eq!(seen.frame, ctx.frame);
 }
 
 fn srgb_encode(l: f32) -> f32 {
@@ -173,8 +226,8 @@ fn srgb_encode(l: f32) -> f32 {
 fn export_matches_screen_and_embeds_icc() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "export");
-    push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 0.3f32)
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.3f32)
     });
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -40.0f32)
@@ -242,20 +295,20 @@ fn export_matches_screen_and_embeds_icc() {
 fn cache_resumes_from_the_deepest_unchanged_entry() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "cache");
-    push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 0.5f32)
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.5f32)
     });
     push(&eng, &mut rec, "builtin.sharpen", |p| {
         p.set("amount", 50.0f32)
     });
-    let last = push(&eng, &mut rec, "builtin.tone", |p| {
-        p.set("contrast", 10.0f32)
+    let last = push(&eng, &mut rec, "builtin.vignette", |p| {
+        p.set("amount", -30.0f32)
     });
     let (_, s1) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     let (_, s2) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!(s2.cache_hits, 1);
     assert_eq!(s2.dispatches, 0, "fully cached (first: {s1:?})");
-    rec.find_mut(last).unwrap().params.set("contrast", 20.0f32);
+    rec.find_mut(last).unwrap().params.set("amount", -40.0f32);
     let (_, s3) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!(
         (s3.cache_hits, s3.dispatches),
@@ -305,7 +358,7 @@ fn handles_map_through_geometry_above_and_back() {
         p.set("end", Pt::new(0.6, 0.3));
     });
     let src_id = src.id;
-    let exp = inst(&eng, &mut rec, "builtin.exposure", |_| {});
+    let exp = inst(&eng, &mut rec, "builtin.basic", |_| {});
     let ms = masked(
         &mut rec,
         "m",
@@ -415,8 +468,8 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
     let base = render(&eng, &rec);
     let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
     let src_id = src.id;
-    let exp = inst(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", -2.0f32)
+    let exp = inst(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", -2.0f32)
     });
     let ms = masked(
         &mut rec,
@@ -464,7 +517,7 @@ fn mask_modifier_feathers_edges() {
         p.set("center", Pt::new(0.5, 0.375));
         p.set("feather", 0.0f32);
     });
-    let exp = inst(&eng, &mut rec, "builtin.exposure", |_| {});
+    let exp = inst(&eng, &mut rec, "builtin.basic", |_| {});
     let ms = masked(
         &mut rec,
         "hard",
@@ -668,8 +721,8 @@ fn open_from_path_and_stores_roundtrip() {
     assert_eq!(img.size, Size::new(W, H));
     let out = render(&eng, &rec);
     assert_eq!((px(&out, 63, 47)[0] * 255.0).round() as u8, 255);
-    push(&eng, &mut rec, "builtin.exposure", |p| {
-        p.set("exposure", 1.0f32)
+    push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 1.0f32)
     });
     SidecarStore.save(&img.id, &rec).unwrap();
     let (_, reopened) = eng.open(&src, &SidecarStore).unwrap();
@@ -909,13 +962,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {\n\
         ("icon.svg", b"<svg/>".to_vec()),
         ("main.wgsl", shader.as_bytes().to_vec()),
     ];
-    ToolDef::from_files(&|n| {
-        files
-            .iter()
-            .find(|(f, _)| *f == n)
-            .map(|(_, b)| b.clone())
-    })
-    .unwrap()
+    ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.clone())).unwrap()
 }
 
 #[test]

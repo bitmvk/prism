@@ -69,14 +69,15 @@ fn mosaiced(eng: &Engine, name: &str, cfa: Cfa) -> EditRecord {
 /// A stack touching every executor path: fused pixels, filters with halos (one with a
 /// quarter-res pyramid), geometry, a feathered ministack with a nested local edit.
 fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
-    push(eng, rec, "builtin.exposure", |p| p.set("exposure", 0.4f32));
+    push(eng, rec, "builtin.basic", |p| {
+        set_field(p, "light", "exposure", 0.4f32)
+    });
     push(eng, rec, "builtin.sharpen", |p| {
         p.set("amount", 150.0f32);
         p.set("radius", 2.0f32);
     });
-    push(eng, rec, "builtin.clarity", |p| {
-        p.set("amount", 60.0f32);
-        p.set("radius", 20.0f32);
+    push(eng, rec, "builtin.basic", |p| {
+        set_field(p, "effects", "clarity", 60.0f32)
     });
     push(eng, rec, "builtin.geometry", |p| {
         set_field(p, "geometry", "rotate", 7.0f32);
@@ -152,8 +153,10 @@ fn tiled_renders_equal_untiled_renders() {
         busy_stack(eng, &mut rec);
         rec
     };
-    // max_tile bounds every texture, including the halo around each tile.
-    for (scale, tiles) in [(1.0, [288, 240]), (0.5, [384, 352])] {
+    // max_tile bounds every texture, including the halo around each tile. Basic's clarity
+    // stage is a fixed 40-source-px local contrast (76 px halo at scale 1.0), so the caps
+    // below are larger than a small-radius clarity would need.
+    for (scale, tiles) in [(1.0, [336, 320]), (0.5, [384, 352])] {
         let req = RenderRequest::full(scale);
         let (whole, s1) = render_with(None, build, req);
         assert_eq!(s1.tiles, 1);
@@ -183,7 +186,7 @@ fn tiled_roi_and_screen_path_match() {
     // A region of interest, rendered tiled, equals the same pixels of the full render.
     let roi = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.7, 0.45));
     let (part, s) = render_with(
-        Some(240),
+        Some(320),
         build,
         RenderRequest {
             roi: Some(roi),
@@ -206,7 +209,7 @@ fn tiled_roi_and_screen_path_match() {
     }
     // Rendering tiled into one texture (the screen path) gives the same bytes.
     let eng = engine();
-    eng.set_max_tile(240);
+    eng.set_max_tile(320);
     let rec = build(&eng);
     let size = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
     let tex = eng.gpu().device.create_texture(&wgpu::TextureDescriptor {

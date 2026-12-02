@@ -2227,15 +2227,93 @@ impl Engine {
     }
 
     /// The input context of `inst` (for calling its drag/stroke callbacks).
+    ///
+    /// Walks only the frame-changing `bounds` callbacks instead of building a full plan:
+    /// tools with `on_change` (geometry) call this for every drag tick on the UI thread,
+    /// and the value it needs (one frame) must not cost the uniform/atlas serialization of
+    /// the whole stack.
     pub fn tool_ctx(&self, rec: &EditRecord, inst: InstanceId) -> Result<Ctx> {
         let src = self.source(rec)?;
-        let plan = self.plan_for(rec, &src, 1.0)?;
-        let frame = plan
-            .frames
-            .get(&inst)
-            .copied()
+        let frame = self
+            .frame_at(rec, &src, inst, 1.0)?
             .ok_or(EngineError::UnknownInstance(inst))?;
         Ok(self.ctx_for_src(&src, 1.0, frame))
+    }
+
+    /// Input frame of one instance, walking only the frame-changing `bounds` callbacks.
+    /// [`Self::tool_ctx`] uses this instead of [`Self::plan_for`]: `on_change` runs on the
+    /// UI thread for every drag tick and needs one frame, not every uniform and atlas row.
+    fn frame_at(
+        &self,
+        rec: &EditRecord,
+        src: &SourceImage,
+        inst: InstanceId,
+        scale: f32,
+    ) -> Result<Option<Frame>> {
+        fn walk(
+            eng: &Engine,
+            src: &SourceImage,
+            entries: &[StackEntry],
+            mut frame: Frame,
+            scale: f32,
+            inst: InstanceId,
+            found: &mut Option<Frame>,
+        ) -> Result<Frame> {
+            for e in entries {
+                match e {
+                    StackEntry::Tool(i) => {
+                        if i.id == inst {
+                            *found = Some(frame);
+                        }
+                        let def = eng.def(i)?;
+                        if i.enabled && def.changes_frame() && !i.is_identity(&def) {
+                            let bounds = def.callbacks.bounds.as_ref().ok_or_else(|| {
+                                EngineError::Other(format!(
+                                    "`{}` changes the frame but has no bounds callback",
+                                    def.id
+                                ))
+                            })?;
+                            let ctx = eng.ctx_for_src(src, scale, frame);
+                            let r = bounds(&i.params, &ctx, frame.rect());
+                            frame = Frame {
+                                pt: [r.width().max(1e-4), r.height().max(1e-4)],
+                            };
+                        }
+                    }
+                    StackEntry::Masked(ms) => {
+                        if ms.id == inst {
+                            *found = Some(frame);
+                        }
+                        for l in &ms.mask.layers {
+                            if l.source.id == inst {
+                                *found = Some(frame);
+                            }
+                        }
+                        for m in &ms.mask.modifiers {
+                            if m.id == inst {
+                                *found = Some(frame);
+                            }
+                        }
+                        // Frames of a ministack's entries stay inside it, exactly as
+                        // `plan_for` discards the frame `walk` returns for the group.
+                        walk(eng, src, &ms.entries, frame, scale, inst, found)?;
+                    }
+                }
+            }
+            Ok(frame)
+        }
+
+        let start = source_frame(src.size);
+        // Raw-block instances (demosaic and the mosaic tools before it) all see the
+        // source frame, exactly as `plan_for` records them.
+        if let Some(raw) = &rec.raw
+            && (raw.demosaic.id == inst || raw.tools.iter().any(|t| t.id == inst))
+        {
+            return Ok(Some(start));
+        }
+        let mut found = None;
+        walk(self, src, &rec.stack, start, scale, inst, &mut found)?;
+        Ok(found)
     }
 
     /// Sets one value of instance `id` (anywhere in the stack, masks included): validates
@@ -2252,7 +2330,8 @@ impl Engine {
         let inst = rec.find(id).ok_or(EngineError::UnknownInstance(id))?;
         let def = self.def(inst)?;
         let mut params = inst.params.clone();
-        // The context is only computed for tools with an `on_change`: it needs a plan.
+        // The context is only computed for tools with an `on_change`, and comes from
+        // `tool_ctx` (a bounds-only walk) rather than a full plan.
         let mut ctx_err = None;
         def.apply_param_with(&mut params, path, value, || {
             self.tool_ctx(rec, id).map_err(|e| ctx_err = Some(e)).ok()

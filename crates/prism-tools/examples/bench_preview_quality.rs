@@ -90,12 +90,7 @@ fn main() {
         }),
     );
     let mut rec = eng.add_source(img).unwrap();
-    for id in [
-        "builtin.exposure",
-        "builtin.tone",
-        "builtin.presence",
-        "builtin.sharpen",
-    ] {
+    for id in ["builtin.basic", "builtin.sharpen"] {
         add_tool(&eng, &mut rec, id);
     }
 
@@ -142,17 +137,19 @@ fn main() {
         .stack
         .iter()
         .find_map(|e| match e {
-            StackEntry::Tool(i) if i.tool == prism_core::ToolId::new("builtin.exposure") => {
-                Some(i.id)
-            }
+            StackEntry::Tool(i) if i.tool == prism_core::ToolId::new("builtin.basic") => Some(i.id),
             _ => None,
         })
-        .expect("exposure in the stack");
+        .expect("basic in the stack");
     let mut inter = Vec::new();
     let mut fin = Vec::new();
     for i in 0..n {
         let v = -2.0 + 4.0 * (i as f32 / (n.max(2) - 1) as f32);
-        rec.find_mut(exposure).unwrap().params.set("exposure", v);
+        if let Some(prism_core::ParamValue::Struct(light)) =
+            rec.find_mut(exposure).unwrap().params.0.get_mut("light")
+        {
+            light.insert("exposure".into(), prism_core::ParamValue::Float(v));
+        }
         inter.push(preview(&eng, &rec, INTERACTIVE_LONG_EDGE));
         // Release: same parameters, full preview, from the same cached proxy.
         fin.push(preview(&eng, &rec, PREVIEW_LONG_EDGE));

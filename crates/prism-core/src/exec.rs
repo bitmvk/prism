@@ -515,7 +515,20 @@ impl<'a> Exec<'a> {
     }
 
     /// Input region of one entry for output region `r` (`full`: whole frames).
-    fn back_entry(&self, e: &StackEntry, r: Region, full: bool, max: &mut i32) -> Result<Region> {
+    ///
+    /// `whole` marks a request whose output is the entire final frame. A top-level geometry
+    /// tool then asks for its whole input frame instead of the inverse-mapped crop region:
+    /// the upstream stack's region stays put while the geometry sliders move, so its cached
+    /// prefixes survive a drag and only the resample reruns. Geometry samples the same
+    /// absolute positions either way, so the extra border pixels do not change the output.
+    fn back_entry(
+        &self,
+        e: &StackEntry,
+        r: Region,
+        full: bool,
+        whole: bool,
+        max: &mut i32,
+    ) -> Result<Region> {
         let (id, enabled) = match e {
             StackEntry::Tool(i) => (i.id, i.enabled),
             StackEntry::Masked(m) => (m.id, m.enabled),
@@ -539,7 +552,11 @@ impl<'a> Exec<'a> {
             match e {
                 StackEntry::Tool(inst) => {
                     let def = self.eng.def(inst)?;
+                    // A whole input frame is only useful (and safe to request as one
+                    // develop region) when it fits within the tile bound.
+                    let whole = whole && bound.w.max(bound.h) <= self.eng.max_tile() as i32;
                     match &def.kind {
+                        ToolKind::Geometry(_) if whole => bound,
                         ToolKind::Geometry(_) => self.geometry_back(inst, r)?,
                         ToolKind::Filter(_) if !def.uses_pixel_fast_path(&inst.params) => {
                             self.halo(inst, frame, self.scale, r)?
@@ -566,7 +583,7 @@ impl<'a> Exec<'a> {
         max: &mut i32,
     ) -> Result<Region> {
         for e in entries.iter().rev() {
-            r = self.back_entry(e, r, full, max)?;
+            r = self.back_entry(e, r, full, false, max)?;
         }
         Ok(r)
     }
@@ -579,12 +596,18 @@ impl<'a> Exec<'a> {
         } else {
             out.fit(final_bound)
         };
+        // The whole final frame is being rendered through a cached preview proxy: let
+        // top-level geometry read the whole input frame so the stack below it is
+        // crop-independent during a drag. Exports (`caching == false`) get no cache benefit
+        // and must not pull a whole 50 MP frame for a tight crop; non-proxy renders develop
+        // per tile, so the input frame must fit one instead.
+        let whole = self.caching && self.proxy_mode() && r == final_bound;
         let mut max = r.w.max(r.h);
         let entries = &self.rec.stack;
         let mut need_out = vec![r; entries.len()];
         for i in (0..entries.len()).rev() {
             need_out[i] = r;
-            r = self.back_entry(&entries[i], r, full, &mut max)?;
+            r = self.back_entry(&entries[i], r, full, whole, &mut max)?;
         }
         let base = r;
         let source = self.source_region_at(base, self.scale)?;
@@ -656,6 +679,10 @@ impl<'a> Exec<'a> {
         b[128..136].copy_from_slice(bytemuck::cast_slice(&[grid.w, grid.h]));
         let rs = site.region.size();
         b[136..144].copy_from_slice(bytemuck::cast_slice(&[rs.w, rs.h]));
+        // Hard-coded source-pixel distances in shaders (`core_source_px`) are full-resolution
+        // pixels, like `Unit::SourcePixels` params and CPU halo callbacks (`Ctx::scale`).
+        let source_scale = site.scale / self.src.bin() as f32;
+        b[152..156].copy_from_slice(&source_scale.to_le_bytes());
         if let SourcePixels::Mosaic(m) = &self.src.pixels {
             b[144..152].copy_from_slice(bytemuck::cast_slice(&[m.cfa.width, m.cfa.height]));
             let colors: Vec<u32> = m.cfa.colors.iter().map(|&c| c as u32).collect();
