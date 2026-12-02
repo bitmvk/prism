@@ -1,7 +1,9 @@
 id = "builtin.basic"
 # v3: reorganises the Light / Color / Effects sections into Lightroom's White Balance, Tone
 # and Presence groups, plus a final Levels section for the clipping points.
-version = 3
+# v4: White Balance moves out into its own tool, `builtin.white_balance`, which runs just below
+# Basic in the stack (where it ran first inside Basic before).
+version = 4
 name = "Basic"
 icon = "icon.svg"
 input = "rgb"
@@ -10,10 +12,10 @@ placement = "early"
 
 identity_at_default = true
 
-# Panel order follows Lightroom's Basic panel: White Balance -> Tone -> Presence, with
-# Levels (Black/White Point clipping points, which Lightroom has no equivalent for) as a
-# final section. Processing order is unchanged: White Balance -> Exposure -> Levels ->
-# Tone -> Dehaze -> Texture -> Clarity -> Vibrance & Saturation.
+# Panel order follows Lightroom's Basic panel: Tone -> Presence, with Levels (Black/White
+# Point clipping points, which Lightroom has no equivalent for) as a final section.
+# Processing order: Exposure -> Levels -> Tone -> Dehaze -> Texture -> Clarity -> Vibrance &
+# Saturation. White Balance is the separate `builtin.white_balance` tool below Basic.
 # When Texture, Clarity and Dehaze are all 0, `pixel_wgsl` runs as a single fusable pixel pass
 # (fusing with adjacent Pixel tools in the stack). Otherwise only the non-default stages dispatch.
 [kind]
@@ -27,8 +29,6 @@ wgsl = "pre.wgsl"
 reads = ["input"]
 writes = { name = "s0", format = "rgba32f" }
 when = [
-    "white_balance.temperature",
-    "white_balance.tint",
     "tone.exposure",
     "levels.black_point",
     "levels.white_point",
@@ -155,20 +155,6 @@ reads = ["s3"]
 writes = { name = "out", format = "rgba32f" }
 when = ["presence.vibrance", "presence.saturation"]
 fallback = "s3"
-
-[[params]]
-key = "white_balance"
-label = "White Balance"
-[params.kind.struct]
-[[params.kind.struct.fields]]
-key = "temperature"
-label = "Temperature"
-kind = { float = { default = 6500.0, min = 2000.0, max = 12000.0, unit = "kelvin" } }
-
-[[params.kind.struct.fields]]
-key = "tint"
-label = "Tint"
-kind = { float = { default = 0.0, min = -150.0, max = 150.0 } }
 
 [[params]]
 key = "tone"

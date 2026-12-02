@@ -48,9 +48,10 @@ fn all_builtins_register_and_validate() {
     if let Err(e) = reg.install(&prism_tools::Builtins) {
         panic!("{e}");
     }
-    // 21 = 20 built-in packages + the core bitmap mask. The standalone exposure, white
-    // balance, tone, presence and clarity tools were folded into Basic.
-    assert_eq!(reg.tools().count(), 21);
+    // 22 = 21 built-in packages + the core bitmap mask. The standalone exposure, tone,
+    // presence and clarity tools were folded into Basic; White Balance is its own tool again
+    // since Basic v4.
+    assert_eq!(reg.tools().count(), 22);
 }
 
 #[test]

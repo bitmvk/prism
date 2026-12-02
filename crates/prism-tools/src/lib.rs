@@ -3,8 +3,6 @@
 //! callbacks that need code: geometry maps, on-canvas handles, brush strokes, linked values
 //! (`on_change`) and upgrades of params saved by older tool versions.
 
-use prism_core::color::{Chromaticity, cct_to_xy};
-use prism_core::geom::Mat3;
 use prism_core::geom::{Pt, Rect};
 use prism_core::params::{Curve, ParamValue, Stroke, StrokePoint, WheelVal};
 use prism_core::registry::{Extension, RegisterError, Registry};
@@ -13,9 +11,9 @@ use prism_core::{ParamPath, Params};
 use std::sync::Arc;
 
 /// Shared WGSL snippets included by multiple built-in tools (`#include "shared/..."`).
-/// Basic is the only place the White Balance/Tone/Presence/Levels stages live now; the
-/// shared files keep its spatial (filter-pass) and fused (pixel-pass) paths on the exact
-/// same math.
+/// Basic is the only place the Tone/Presence/Levels stages live, and White Balance (Basic's
+/// first stage up to v3) is its own tool; the shared files keep Basic's spatial (filter-pass)
+/// and fused (pixel-pass) paths on the exact same math.
 const SHARED_WGSL: &[(&str, &[u8])] = &[
     (
         "shared/exposure.wgsl",
@@ -86,6 +84,7 @@ fn packages() -> Vec<ToolDef> {
                 "clarity_combine.wgsl",
             ]
         ),
+        package!("white_balance", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("tone_curve", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("hsl", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("color_grading", ["tool.toml", "shader.wgsl", "icon.svg"]),
@@ -142,12 +141,13 @@ fn migrate_tone_curve(from: u32, mut p: Params) -> Params {
 
 // ── basic migration ────────────────────────────────────────────────
 
-/// Basic v1 → v3, applied in order:
+/// Basic v1 → v4, applied in order:
 /// - v1 → v2: fills Light › Black Point / White Point at their defaults (0 / 100 %). Both
 ///   are exact no-ops, so a v1 record renders exactly as before.
 /// - v2 → v3: splits the Light / Color / Effects groups into White Balance, Tone, Presence
 ///   and Levels. This is a schema reorganisation only; every value moves to its new key
 ///   and the shader stage order is unchanged, so the record renders exactly as before.
+/// - v3 → v4: removes the White Balance section, which is now `builtin.white_balance`.
 fn migrate_basic(from: u32, mut p: Params) -> Params {
     if from < 2
         && let Some(ParamValue::Struct(light)) = p.0.get_mut("light")
@@ -211,6 +211,11 @@ fn migrate_basic(from: u32, mut p: Params) -> Params {
         p.0.remove("light");
         p.0.remove("color");
         p.0.remove("effects");
+    }
+    if from < 4 {
+        // The section moved to `builtin.white_balance`. A params-only migration cannot add
+        // that instance to the stack, so Temp/Tint is dropped (no saved edits had it).
+        p.0.remove("white_balance");
     }
     p
 }
@@ -1032,59 +1037,9 @@ fn basic_halo(p: &Params, ctx: &Ctx) -> u32 {
     halo
 }
 
-/// Bradford matrices exactly as `core_adapt` in `prelude.wgsl` hard-codes them (the WGSL
-/// writes them column-major; these are the same matrices row-major). Using the shader's
-/// constants, rather than `Mat3::inverse`, keeps the CPU airlight port from drifting away
-/// from the pixels the GPU actually feeds Dehaze.
-const BRADFORD: [[f64; 3]; 3] = [
-    [0.8951, 0.2664, -0.1614],
-    [-0.7502, 1.7135, 0.0367],
-    [0.0389, -0.0685, 1.0296],
-];
-const BRADFORD_INV: [[f64; 3]; 3] = [
-    [0.9869929, -0.1470543, 0.1599627],
-    [0.4323053, 0.5183603, 0.0492912],
-    [-0.0085287, 0.0400428, 0.9684867],
-];
-
-fn mat_apply(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|r| m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2])
-}
-
-/// `core_adapt` for one working-space RGB pixel.
-struct WbAdapt {
-    /// `d / s` from the shader.
-    scale: [f64; 3],
-    to_xyz: Mat3,
-    from_xyz: Mat3,
-}
-
-impl WbAdapt {
-    fn new(from: Chromaticity, to: Chromaticity, to_xyz: Mat3) -> Self {
-        let s = mat_apply(&BRADFORD, from.to_xyz());
-        let d = mat_apply(&BRADFORD, to.to_xyz());
-        let from_xyz = to_xyz.inverse().unwrap();
-        Self {
-            scale: std::array::from_fn(|i| d[i] / s[i]),
-            to_xyz,
-            from_xyz,
-        }
-    }
-
-    fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
-        let xyz = self.to_xyz.apply(rgb.map(f64::from));
-        let lms = mat_apply(&BRADFORD, xyz);
-        let lms = std::array::from_fn(|i| lms[i] * self.scale[i]);
-        let out = mat_apply(&BRADFORD_INV, lms);
-        let out = self.from_xyz.apply(out);
-        out.map(|v| v as f32)
-    }
-}
-
-/// Basic's pre-Dehaze pixel stages (WB → Exposure → Levels → Tone), mirroring
-/// `shared/{white_balance,exposure,levels,tone}.wgsl` stage for stage.
+/// Basic's pre-Dehaze pixel stages (Exposure → Levels → Tone), mirroring
+/// `shared/{exposure,levels,tone}.wgsl` stage for stage.
 struct BasicPre {
-    wb: Option<WbAdapt>,
     exposure: f32,
     exp_mul: f32,
     /// `(black, white - black)` in working-space linear units, when Levels is active.
@@ -1096,8 +1051,6 @@ struct BasicPre {
 impl BasicPre {
     fn new(p: &Params, working: prism_core::WorkingSpace) -> Self {
         let get = |k: &str, d: f32| p.get_at_as::<f32>(k).unwrap_or(d);
-        let temp = get("white_balance.temperature", 6500.0);
-        let tint = get("white_balance.tint", 0.0);
         let exposure = get("tone.exposure", 0.0);
         let black_point = get("levels.black_point", 0.0);
         let white_point = get("levels.white_point", 100.0);
@@ -1110,13 +1063,6 @@ impl BasicPre {
         ];
         let to_xyz = working.to_xyz();
         Self {
-            wb: (temp != 6500.0 || tint != 0.0).then(|| {
-                WbAdapt::new(
-                    cct_to_xy(temp as f64, tint as f64),
-                    cct_to_xy(6500.0, 0.0),
-                    to_xyz,
-                )
-            }),
             exposure,
             exp_mul: if exposure != 0.0 {
                 exposure.exp2()
@@ -1134,10 +1080,7 @@ impl BasicPre {
     }
 
     fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
-        let mut c = match &self.wb {
-            Some(wb) => wb.apply(rgb),
-            None => rgb,
-        };
+        let mut c = rgb;
         if self.exposure != 0.0 {
             c = c.map(|v| v * self.exp_mul);
         }
@@ -1163,9 +1106,9 @@ impl BasicPre {
 
 /// Tile-consistent atmospheric light (airlight) estimate for `builtin.basic`'s Dehaze stage
 /// (He et al. / darktable dark-channel prior):
-/// 1. Applies Basic's pre-dehaze pixel stages (WB -> Exposure -> Levels -> Tone) to the
-///    low-res whole-frame working-space probe image so airlight matches the pixels entering
-///    Dehaze.
+/// 1. Applies Basic's pre-dehaze pixel stages (Exposure -> Levels -> Tone) to the low-res
+///    whole-frame working-space probe image (the stack below Basic, so a White Balance
+///    instance there is already applied) so airlight matches the pixels entering Dehaze.
 /// 2. Computes the dark channel `min_{patch} min(r, g, b)` via a separable 2D min filter.
 /// 3. Averages the RGB values of the brightest 0.1% dark-channel pixels (clamped >= 0.02 per
 ///    channel to avoid division by zero on near-black frames).
@@ -1398,7 +1341,7 @@ mod tests {
     };
 
     /// The CPU port of Basic's pre-Dehaze stages must agree with the GPU `pre`/fused pixel
-    /// stages: if `shared/{white_balance,exposure,tone}.wgsl` changes, the airlight would
+    /// stages: if `shared/{exposure,levels,tone}.wgsl` changes, the airlight would
     /// otherwise silently come from different pixels than the ones Dehaze receives.
     #[test]
     fn cpu_airlight_pre_transform_matches_the_gpu_pre_stages() {
@@ -1434,9 +1377,7 @@ mod tests {
         let id = inst.id;
         rec.stack.push(StackEntry::Tool(inst));
         for (path, v) in [
-            ("white_balance.temperature", 4300.0f32),
-            ("white_balance.tint", 22.0),
-            ("tone.exposure", 0.7),
+            ("tone.exposure", 0.7f32),
             ("levels.black_point", 3.0),
             ("levels.white_point", 92.0),
             ("tone.contrast", 25.0),

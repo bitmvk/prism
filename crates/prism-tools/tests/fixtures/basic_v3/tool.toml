@@ -1,0 +1,255 @@
+# Test fixture: `builtin.basic` v3 exactly as shipped before White Balance moved to its own
+# tool (only the id and name differ). `tests/basic.rs` renders it against White Balance +
+# Basic v4 to prove the split keeps the pixels.
+id = "test.basic_v3"
+# v3: reorganises the Light / Color / Effects sections into Lightroom's White Balance, Tone
+# and Presence groups, plus a final Levels section for the clipping points.
+version = 3
+name = "Basic v3 (test fixture)"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "early"
+
+identity_at_default = true
+
+# Panel order follows Lightroom's Basic panel: White Balance -> Tone -> Presence, with
+# Levels (Black/White Point clipping points, which Lightroom has no equivalent for) as a
+# final section. Processing order is unchanged: White Balance -> Exposure -> Levels ->
+# Tone -> Dehaze -> Texture -> Clarity -> Vibrance & Saturation.
+# When Texture, Clarity and Dehaze are all 0, `pixel_wgsl` runs as a single fusable pixel pass
+# (fusing with adjacent Pixel tools in the stack). Otherwise only the non-default stages dispatch.
+[kind]
+type = "filter"
+pixel_wgsl = "pixel.wgsl"
+pixel_when_default = ["presence.texture", "presence.clarity", "presence.dehaze"]
+
+[[kind.passes]]
+name = "pre"
+wgsl = "pre.wgsl"
+reads = ["input"]
+writes = { name = "s0", format = "rgba32f" }
+when = [
+    "white_balance.temperature",
+    "white_balance.tint",
+    "tone.exposure",
+    "levels.black_point",
+    "levels.white_point",
+    "tone.contrast",
+    "tone.highlights",
+    "tone.shadows",
+    "tone.whites",
+    "tone.blacks",
+]
+fallback = "input"
+
+[[kind.passes]]
+name = "dehaze_down"
+wgsl = "dehaze_down.wgsl"
+reads = ["s0"]
+writes = { name = "dz_down", scale = 0.25, format = "rgba32f" }
+when = ["presence.dehaze"]
+
+[[kind.passes]]
+name = "dehaze_min_h"
+wgsl = "dehaze_min_h.wgsl"
+reads = ["dz_down"]
+writes = { name = "dz_min_h", scale = 0.25, format = "rgba32f" }
+when = ["presence.dehaze"]
+
+[[kind.passes]]
+name = "dehaze_min_v"
+wgsl = "dehaze_min_v.wgsl"
+reads = ["dz_min_h"]
+writes = { name = "dz_gf_in", scale = 0.25, format = "rgba32f" }
+when = ["presence.dehaze"]
+
+[[kind.passes]]
+name = "dehaze_gf1_h"
+wgsl = "dehaze_gf1_h.wgsl"
+reads = ["dz_gf_in"]
+writes = { name = "dz_gf1_h", scale = 0.25, format = "rgba32f" }
+when = ["presence.dehaze"]
+
+[[kind.passes]]
+name = "dehaze_gf1_v"
+wgsl = "dehaze_gf1_v.wgsl"
+reads = ["dz_gf1_h"]
+writes = { name = "dz_ab", scale = 0.25, format = "rgba32f" }
+when = ["presence.dehaze"]
+
+[[kind.passes]]
+name = "dehaze_gf2_h"
+wgsl = "dehaze_gf2_h.wgsl"
+reads = ["dz_ab"]
+writes = { name = "dz_ab_h", scale = 0.25, format = "rgba32f" }
+when = ["presence.dehaze"]
+
+[[kind.passes]]
+name = "dehaze_gf2_v"
+wgsl = "dehaze_gf2_v.wgsl"
+reads = ["dz_ab_h"]
+writes = { name = "dz_ab_blur", scale = 0.25, format = "rgba32f" }
+when = ["presence.dehaze"]
+
+[[kind.passes]]
+name = "dehaze_apply"
+wgsl = "dehaze_apply.wgsl"
+reads = ["s0", "dz_ab_blur"]
+writes = { name = "s1", format = "rgba32f" }
+when = ["presence.dehaze"]
+fallback = "s0"
+
+[[kind.passes]]
+name = "texture_h"
+wgsl = "texture_h.wgsl"
+reads = ["s1"]
+writes = { name = "tex_h", format = "rgba32f" }
+when = ["presence.texture"]
+
+[[kind.passes]]
+name = "texture_v"
+wgsl = "texture_v.wgsl"
+reads = ["tex_h"]
+writes = { name = "tex_blur", format = "rgba32f" }
+when = ["presence.texture"]
+
+[[kind.passes]]
+name = "texture_combine"
+wgsl = "texture_combine.wgsl"
+reads = ["s1", "tex_blur"]
+writes = { name = "s2", format = "rgba32f" }
+when = ["presence.texture"]
+fallback = "s1"
+
+[[kind.passes]]
+name = "clarity_down"
+wgsl = "clarity_down.wgsl"
+reads = ["s2"]
+writes = { name = "cl_small", scale = 0.25, format = "rgba16f" }
+when = ["presence.clarity"]
+
+[[kind.passes]]
+name = "clarity_blur_h"
+wgsl = "clarity_blur_h.wgsl"
+reads = ["cl_small"]
+writes = { name = "cl_h", scale = 0.25, format = "rgba16f" }
+when = ["presence.clarity"]
+
+[[kind.passes]]
+name = "clarity_blur_v"
+wgsl = "clarity_blur_v.wgsl"
+reads = ["cl_h"]
+writes = { name = "cl_blur", scale = 0.25, format = "rgba16f" }
+when = ["presence.clarity"]
+
+[[kind.passes]]
+name = "clarity_combine"
+wgsl = "clarity_combine.wgsl"
+reads = ["s2", "cl_blur"]
+writes = { name = "s3", format = "rgba32f" }
+when = ["presence.clarity"]
+fallback = "s2"
+
+[[kind.passes]]
+name = "post"
+wgsl = "post.wgsl"
+reads = ["s3"]
+writes = { name = "out", format = "rgba32f" }
+when = ["presence.vibrance", "presence.saturation"]
+fallback = "s3"
+
+[[params]]
+key = "white_balance"
+label = "White Balance"
+[params.kind.struct]
+[[params.kind.struct.fields]]
+key = "temperature"
+label = "Temperature"
+kind = { float = { default = 6500.0, min = 2000.0, max = 12000.0, unit = "kelvin" } }
+
+[[params.kind.struct.fields]]
+key = "tint"
+label = "Tint"
+kind = { float = { default = 0.0, min = -150.0, max = 150.0 } }
+
+[[params]]
+key = "tone"
+label = "Tone"
+[params.kind.struct]
+[[params.kind.struct.fields]]
+key = "exposure"
+label = "Exposure"
+kind = { float = { default = 0.0, min = -5.0, max = 5.0, unit = "stops" } }
+
+[[params.kind.struct.fields]]
+key = "contrast"
+label = "Contrast"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "highlights"
+label = "Highlights"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "shadows"
+label = "Shadows"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "whites"
+label = "Whites"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "blacks"
+label = "Blacks"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params]]
+key = "presence"
+label = "Presence"
+[params.kind.struct]
+[[params.kind.struct.fields]]
+key = "texture"
+label = "Texture"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "clarity"
+label = "Clarity"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "dehaze"
+label = "Dehaze"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "vibrance"
+label = "Vibrance"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "saturation"
+label = "Saturation"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+# Levels-style input clipping points (percent of the scene-referred linear 0..1 range),
+# separate from Whites/Blacks (tonal sliders). Black point maps to 0, white point maps to
+# 1, linearly before Tone. 0 / 100 is an exact no-op; a closed gap is widened so it stays
+# finite. Values above the white point are not clipped, so highlight recovery still works.
+[[params]]
+key = "levels"
+label = "Levels"
+[params.kind.struct]
+[[params.kind.struct.fields]]
+key = "black_point"
+label = "Black Point"
+kind = { float = { default = 0.0, min = 0.0, max = 100.0, unit = "percent" } }
+
+[[params.kind.struct.fields]]
+key = "white_point"
+label = "White Point"
+kind = { float = { default = 100.0, min = 0.0, max = 100.0, unit = "percent" } }

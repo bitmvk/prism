@@ -6,7 +6,10 @@
 //! These widgets are stateless: every handler reads the current value from the edit record and
 //! writes it back through [`crate::set_param`] / [`crate::set_param_value`], so the view stays a
 //! pure function of `State`. Double-tapping any control writes the tool schema's default back.
+//! Tapping a slider's value label, or a matrix cell, opens the value dialog
+//! ([`crate::value_entry`]) to type the number instead.
 
+use crate::value_entry::{self, Units, ValueField};
 use crate::{
     CanvasDrag, DOUBLE_TAP_WINDOW_SECS, Quality, Seg, State, ZoomView, current_bool,
     current_scalar, current_value, param_key, set_param, set_param_value, slider_text,
@@ -144,21 +147,19 @@ pub(crate) fn slider(
         range,
         step,
         slider_text(value, unit, range, step),
+        Units::of_slider(unit, range, step),
         width,
         SliderTrack::Standard,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn slider_with_text(
+/// A 0..1 slider whose label shows a whole percent (a wheel's Saturation).
+pub(crate) fn percent_slider(
     id: InstanceId,
     path: &[Seg],
     label: &str,
     value: f32,
     default: f32,
-    range: (f32, f32),
-    step: f32,
-    value_text: String,
     width: f32,
 ) -> El {
     slider_with_track(
@@ -167,9 +168,10 @@ pub(crate) fn slider_with_text(
         label,
         value,
         default,
-        range,
-        step,
-        value_text,
+        (0.0, 1.0),
+        0.0,
+        format!("{:.0}%", value * 100.0),
+        Units::PERCENT_OF_ONE,
         width,
         SliderTrack::Standard,
     )
@@ -185,6 +187,7 @@ pub(crate) fn slider_with_track(
     range: (f32, f32),
     step: f32,
     value_text: String,
+    units: Units,
     width: f32,
     track_style: SliderTrack,
 ) -> El {
@@ -422,13 +425,52 @@ pub(crate) fn slider_with_track(
                 .justify_between()
                 .center_y()
                 .child(text(label.to_string()).font(type_::BODY).color(t.text))
-                .child(
-                    text(value_text)
-                        .font(type_::LABEL)
-                        .color(if modified { accent } else { t.text_secondary }),
-                ),
+                .child(value_label(
+                    ValueField {
+                        id,
+                        path: path.to_vec(),
+                        label: label.to_string(),
+                        range: (lo, hi),
+                        units,
+                        whole: step >= 1.0 && step.fract() == 0.0,
+                    },
+                    &value_text,
+                    if modified { accent } else { t.text_secondary },
+                )),
         )
         .child(control)
+}
+
+/// A slider's value label, which opens the value dialog on tap. Its 48 dp hit area reaches
+/// past the 20 dp label row through negative margins (over the gap above and the slider's
+/// empty top edge below) so the row keeps its height, and paints above the slider there.
+fn value_label(field: ValueField, value_text: &str, color: Color) -> El {
+    let t = tok::theme(true);
+    el().key(format!("{}-value", param_key(field.id, &field.path)))
+        .min_w(48.0)
+        .h(48.0)
+        .mt(-16.0)
+        .mb(-12.0)
+        .mr(-6.0)
+        .px(6.0)
+        .center()
+        .radius(10.0)
+        .hover(t.hover)
+        .press(t.press)
+        .paint_order(1)
+        .role("button")
+        .label(format!("{} {value_text}, enter a value", field.label))
+        .child(
+            text(value_text.to_string())
+                .font(type_::LABEL)
+                .color(color)
+                .nowrap()
+                .a11y_hidden(),
+        )
+        .on_press_tx(move |s: &mut State, tx| {
+            let now = tx.clock().max(s.clock);
+            value_entry::open(s, field.clone(), now);
+        })
 }
 
 // ── themed boolean toggle ───────────────────────────────────────────
@@ -644,15 +686,12 @@ pub(crate) fn wheel(
                 .justify_center()
                 .child(wheel_disc(id, path, label, value, default, size, scale)),
         )
-        .child(slider_with_text(
+        .child(percent_slider(
             id,
             &sat_path,
             "Saturation",
             value.sat,
             default.sat,
-            (0.0, 1.0),
-            0.0,
-            format!("{:.0}%", value.sat * 100.0),
             width,
         ))
         .child(slider(
@@ -776,15 +815,12 @@ pub(crate) fn wheel_group(
                     .color(t.text_secondary),
                 ),
         )
-        .child(slider_with_text(
+        .child(percent_slider(
             id,
             &sat_path,
             "Saturation",
             entry.value.sat,
             entry.default.sat,
-            (0.0, 1.0),
-            0.0,
-            format!("{:.0}%", entry.value.sat * 100.0),
             width,
         ))
         .child(slider(
@@ -1509,6 +1545,7 @@ pub(crate) fn band_group(
                 (*min, *max),
                 0.0,
                 slider_text(*x, *unit, (*min, *max), 0.0),
+                Units::of_slider(*unit, (*min, *max), 0.0),
                 width,
                 track,
             ));
@@ -2692,6 +2729,9 @@ pub(crate) fn color(
 
 // ── matrix ──────────────────────────────────────────────────────────
 
+/// The coefficient range matrix cells drag (and type) within.
+const MATRIX_RANGE: (f32, f32) = (-2.0, 2.0);
+
 /// A 3×3 matrix of drag cells: drag horizontally to change a coefficient, double-tap a cell to
 /// reset that cell to its schema default. Each cell is labelled by its output and input channel.
 pub(crate) fn matrix3(
@@ -2737,7 +2777,7 @@ pub(crate) fn matrix3(
                 .press(t.press)
                 .touch_drag_axis(true)
                 .role("slider")
-                .label(name)
+                .label(name.clone())
                 .child(
                     text(format!("{v:+.2}"))
                         .font(type_::LABEL)
@@ -2755,7 +2795,7 @@ pub(crate) fn matrix3(
                         Phase::Down => {
                             s.drag_moved.remove(&cell_key);
                             let is_double = d.clicks >= 2
-                                || s.matrix_last_tap.as_ref().is_some_and(|(k, t0)| {
+                                || s.matrix_last_tap.as_ref().is_some_and(|(k, t0, _)| {
                                     k == &cell_key
                                         && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - *t0))
                                 });
@@ -2772,6 +2812,8 @@ pub(crate) fn matrix3(
                                 d.data = f32::NAN;
                                 return;
                             }
+                            // A press on another cell cancels the first cell's pending dialog.
+                            s.matrix_last_tap = None;
                             d.data = m.0[row_i][col_i] as f32;
                         }
                         Phase::Move => {
@@ -2788,7 +2830,7 @@ pub(crate) fn matrix3(
                                 s.drag_moved.insert(cell_key.clone());
                                 s.matrix_last_tap = None;
                             }
-                            let next = (d.data + d.dx * 0.01).clamp(-2.0, 2.0);
+                            let next = (d.data + d.dx * 0.01).clamp(MATRIX_RANGE.0, MATRIX_RANGE.1);
                             m.0[row_i][col_i] = next as f64;
                             tx.instant();
                             set_param_value(
@@ -2823,11 +2865,26 @@ pub(crate) fn matrix3(
                             }
                             if !dragged && !moved {
                                 // Clean single tap: arm per-cell double-tap without mutating.
-                                s.matrix_last_tap = Some((cell_key.clone(), now));
+                                // Unless a second tap resets the cell in time, `poll` then
+                                // opens the value dialog for it.
+                                let mut cell = cell_path.clone();
+                                cell.push(Seg::Comp(comp));
+                                let field = ValueField {
+                                    id,
+                                    path: cell,
+                                    label: name.clone(),
+                                    range: MATRIX_RANGE,
+                                    units: Units::of_slider(Unit::None, MATRIX_RANGE, 0.0),
+                                    whole: false,
+                                };
+                                s.matrix_last_tap = Some((cell_key.clone(), now, field));
+                                tx.wake_after(std::time::Duration::from_secs_f64(
+                                    DOUBLE_TAP_WINDOW_SECS + 0.02,
+                                ));
                                 return;
                             }
                             s.matrix_last_tap = None;
-                            let next = (d.data + d.dx * 0.01).clamp(-2.0, 2.0);
+                            let next = (d.data + d.dx * 0.01).clamp(MATRIX_RANGE.0, MATRIX_RANGE.1);
                             m.0[row_i][col_i] = next as f64;
                             set_param_value(
                                 s,
@@ -2854,7 +2911,7 @@ pub(crate) fn matrix3(
                     .color(t.text_secondary),
             )
             .child(
-                text("drag · double-tap cell resets")
+                text("drag · tap to type · double-tap resets")
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             ),

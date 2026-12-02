@@ -26,8 +26,9 @@ use prism_core::{Blend, DeviceLimits, Engine, GpuContext, Instance, Registry};
 use rune::tok::{self, TextStyle, type_};
 use rune::{
     Anim, App, AppSpec, Color, Curve as MotionCurve, Cx, Drag, Easing, El, FileDialogOptions,
-    FileHandle, GesturePhase, GrowthSpec, ImageFilter, Latest, Live, MagnifyEvent, Phase, Pixels,
-    ScrollSpec, Shadow, SurfaceFit, Transition, Tx, Waker, WheelEvent, col, el, row, text,
+    FileHandle, GesturePhase, GrowthSpec, HasPopup, ImageFilter, Latest, Live, MagnifyEvent, Phase,
+    Pixels, ScrollSpec, Shadow, SurfaceFit, TextEdit, Transition, Tx, Waker, WheelEvent, col, el,
+    row, text,
 };
 use rune_kit::{Kit, Loader};
 use std::any::Any;
@@ -114,6 +115,7 @@ const UI_ICONS: &[(&str, &str)] = &[
     ("add", include_str!("../assets/ui/plus.svg")),
     ("close", include_str!("../assets/ui/x.svg")),
     ("raw", include_str!("../assets/ui/sliders-horizontal.svg")),
+    ("chevron", include_str!("../assets/ui/chevron-down.svg")),
 ];
 
 /// How thoroughly a preview is rendered. Ordered from lowest to highest quality so a
@@ -740,9 +742,19 @@ pub struct State {
     /// A double-tap resets only when both taps do, so a step that moves the thumb under
     /// the pointer cannot turn the second tap into an unintended reset.
     pub(crate) slider_thumb_tap: HashSet<String>,
-    /// Last clean single tap on a matrix3 cell `(cell_key, clock_secs)` for touch-friendly
-    /// per-cell double-tap reset (tolerates natural finger offset inside the cell).
-    pub(crate) matrix_last_tap: Option<(String, f64)>,
+    /// Last clean single tap on a matrix3 cell `(cell_key, clock_secs, field)` for
+    /// touch-friendly per-cell double-tap reset (tolerates natural finger offset inside the
+    /// cell). When no second tap follows within [`DOUBLE_TAP_WINDOW_SECS`], `poll` opens the
+    /// value dialog for `field`.
+    pub(crate) matrix_last_tap: Option<(String, f64, value_entry::ValueField)>,
+    /// Clock time the value dialog opened.
+    pub(crate) value_entry_opened: f64,
+    /// The number the value dialog is editing, while it is open.
+    pub(crate) value_entry: Option<value_entry::ValueField>,
+    /// The value dialog's text field.
+    pub(crate) value_text: TextEdit,
+    /// The open tool's instance dropdown (in the panel header) is showing its list.
+    pub(crate) instance_menu: bool,
     /// Which wheel a multi-wheel group shows, per tool instance and group path (the path's
     /// dotted form; empty for a tool's top-level params). Missing entries mean the first wheel.
     wheel_selection: HashMap<(InstanceId, String), usize>,
@@ -878,6 +890,10 @@ impl State {
             drag_moved: HashSet::new(),
             slider_thumb_tap: HashSet::new(),
             matrix_last_tap: None,
+            value_entry_opened: 0.0,
+            value_entry: None,
+            value_text: TextEdit::default(),
+            instance_menu: false,
             wheel_selection: HashMap::new(),
             curve_selection: HashMap::new(),
             band_selection: HashMap::new(),
@@ -980,6 +996,8 @@ impl State {
     }
 
     fn reset_view_state(&mut self) {
+        value_entry::close(self);
+        self.instance_menu = false;
         self.set_selected(None);
         self.clear_pending();
         self.show_stack = false;
@@ -2054,6 +2072,8 @@ impl State {
 
     /// Applies an edit to the record and re-renders the preview.
     fn edit(&mut self, quality: Quality, f: impl FnOnce(&mut EditRecord)) {
+        // Any edit supersedes a matrix tap still waiting to open its value dialog.
+        self.matrix_last_tap = None;
         if let Some(rec) = &mut self.rec {
             f(rec);
             self.edit_rev += 1;
@@ -2813,6 +2833,15 @@ fn setup(s: &mut State, waker: Waker) {
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     s.clock = clock;
     let mut changed = false;
+    // A matrix cell tap that no second tap turned into a reset opens the value dialog.
+    if s.matrix_last_tap
+        .as_ref()
+        .is_some_and(|(_, t0, _)| clock - t0 > DOUBLE_TAP_WINDOW_SECS)
+        && let Some((_, _, field)) = s.matrix_last_tap.take()
+    {
+        value_entry::open(s, field, clock);
+        changed = true;
+    }
     // Step smooth double-tap / reset-zoom ease-out animation via GPU `Live` scale+offset
     // without rebuilding `view()` or issuing intermediate tile/fit renders per frame.
     if let Some(anim) = s.zoom_anim {
@@ -3624,6 +3653,9 @@ fn tap_tool(s: &mut State, tool: &ToolId) {
     s.raw_open = false;
 }
 
+/// Commits a new default instance of `tool` to the stack at [`Engine::insert_index`] and opens
+/// it (the "+" in a tool header). Opening a tool from the tool bar stays pending instead
+/// ([`tap_tool`]).
 fn add_tool(s: &mut State, tool: &ToolId) {
     let Some(eng) = s.engine.clone() else { return };
     let Some(def) = eng.registry().tool(tool).cloned() else {
@@ -3644,6 +3676,7 @@ fn add_tool(s: &mut State, tool: &ToolId) {
 
 /// Opens a new pending instance of `tool` (at schema defaults) without mutating `rec.stack` yet.
 /// On its first real edit, `write_param` promotes it into `rec.stack` at `Engine::insert_index`.
+/// The instance dropdown opens one when the open tool's last instance is deleted.
 fn add_pending_tool(s: &mut State, tool: &ToolId) {
     let Some(next_id) = s.rec.as_ref().map(|r| r.next_id) else {
         return;
@@ -3755,6 +3788,75 @@ fn reset_entry(s: &mut State, id: InstanceId) {
             i.params = d.default_params();
         }
     });
+}
+
+/// The top-level stack instances of `tool`, bottom (first-applied) to top, each with its
+/// 1-based position in the whole stack.
+fn tool_instances<'a>(rec: &'a EditRecord, tool: &ToolId) -> Vec<(usize, &'a Instance)> {
+    rec.stack
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| match e {
+            StackEntry::Tool(inst) if &inst.tool == tool => Some((i + 1, inst)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A stack instance's display name: the tool name, numbered "Basic · 2" (bottom to top) when
+/// the stack holds several instances of the tool.
+fn instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
+    let base = eng
+        .registry()
+        .tool(&inst.tool)
+        .map(|d| d.name.clone())
+        .unwrap_or_else(|| inst.tool.0.clone());
+    let siblings = tool_instances(rec, &inst.tool);
+    match siblings.iter().position(|(_, i)| i.id == inst.id) {
+        Some(n) if siblings.len() > 1 => format!("{base} · {}", n + 1),
+        _ => base,
+    }
+}
+
+/// Opens stack instance `id` in the tool panel (dropping an untouched pending instance).
+fn switch_instance(s: &mut State, id: InstanceId) {
+    s.clear_pending();
+    s.set_selected(Some(id));
+    s.show_stack = false;
+    s.raw_open = false;
+    s.instance_menu = false;
+}
+
+/// Deletes stack instance `id` from the instance dropdown. When it was the open instance, the
+/// panel moves to the nearest remaining instance of the same tool (by stack position, the
+/// one below on a tie), or to a fresh pending instance when none remain.
+fn delete_instance(s: &mut State, id: InstanceId) {
+    let Some(rec) = s.rec.as_ref() else { return };
+    let Some(from) = rec.stack.iter().position(|e| e.id() == id) else {
+        return;
+    };
+    let StackEntry::Tool(inst) = &rec.stack[from] else {
+        return;
+    };
+    let tool = inst.tool.clone();
+    let was_open = s.pending.is_none() && s.selected == Some(id);
+    let nearest = tool_instances(rec, &tool)
+        .into_iter()
+        .filter(|(_, i)| i.id != id)
+        .min_by_key(|&(pos, _)| ((pos - 1).abs_diff(from), pos - 1 > from))
+        .map(|(_, i)| i.id);
+    remove_entry(s, id);
+    if nearest.is_none() {
+        s.instance_menu = false;
+    }
+    if was_open {
+        match nearest {
+            Some(next) => {
+                s.set_selected(Some(next));
+            }
+            None => add_pending_tool(s, &tool),
+        }
+    }
 }
 
 // ── schema-driven controls ──────────────────────────────────────────
@@ -4413,9 +4515,8 @@ fn addable(def: &ToolDef) -> bool {
 }
 
 /// Tools with the geometry two-level struct structure (Crop & Rotate + Geometry) show one tab
-/// per struct. Other tools whose top-level parameters are structs (such as Basic's White
-/// Balance, Tone, Presence and Levels) render as a single scrolling list of sections separated
-/// by dividers.
+/// per struct. Other tools whose top-level parameters are structs (such as Basic's Tone,
+/// Presence and Levels) render as a single scrolling list of sections separated by dividers.
 fn tabbed(def: &ToolDef) -> bool {
     matches!(def.kind, ToolKind::Geometry(_))
         && def.params.len() == 2
@@ -4486,9 +4587,14 @@ fn crop_view(s: &State) -> Option<InstanceId> {
 
 fn tool_order(eng: &Engine) -> Vec<&ToolDef> {
     let mut defs: Vec<&ToolDef> = eng.registry().tools().filter(|d| addable(d)).collect();
-    // Basic sits first after RAW (Lightroom-style), followed by the remaining tools by
-    // placement and name.
-    defs.sort_by_key(|d| (d.id.0 != "builtin.basic", d.placement, d.name.clone()));
+    // Basic sits first after RAW (Lightroom-style), then White Balance (Basic's first section
+    // in Lightroom), followed by the remaining tools by placement and name.
+    let rank = |d: &ToolDef| match d.id.0.as_str() {
+        "builtin.basic" => 0,
+        "builtin.white_balance" => 1,
+        _ => 2,
+    };
+    defs.sort_by_key(|d| (rank(d), d.placement, d.name.clone()));
     defs
 }
 
@@ -4798,17 +4904,6 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
         );
     }
 
-    // Count instances per tool in bottom-to-top stack order so duplicates are clearly numbered.
-    let mut tool_totals: HashMap<&ToolId, usize> = HashMap::new();
-    let mut inst_ordinal: HashMap<InstanceId, usize> = HashMap::new();
-    for entry in &rec.stack {
-        if let StackEntry::Tool(inst) = entry {
-            let count = tool_totals.entry(&inst.tool).or_insert(0);
-            *count += 1;
-            inst_ordinal.insert(inst.id, *count);
-        }
-    }
-
     let n = visible.len();
     let drag = s.stack_drag;
     let drag_anim = MotionCurve::tween(STACK_DRAG_ANIM_SECS, Easing::EASE_OUT);
@@ -4821,30 +4916,10 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
 
     for (display_idx, &(_stack_idx, inst)) in visible.iter().enumerate() {
         let id = inst.id;
-        let base_name = eng
-            .registry()
-            .tool(&inst.tool)
-            .map(|d| d.name.clone())
-            .unwrap_or_else(|| inst.tool.0.clone());
-        let name = if tool_totals.get(&inst.tool).copied().unwrap_or(0) > 1 {
-            let ord = inst_ordinal.get(&id).copied().unwrap_or(1);
-            format!("{base_name} · {ord}")
-        } else {
-            base_name
-        };
+        let name = instance_name(eng, rec, inst);
         let is_dragged = drag.is_some_and(|d| d.id == id);
-        // Borderless 48 dp hit-area action buttons on flat rows.
         let row_btn = |key: &str, ic: &str, label: &str| {
-            el().key(format!("{key}-{}", id.0))
-                .size(48.0, 48.0)
-                .radius(12.0)
-                .center()
-                .hover(t.hover)
-                .press(t.press)
-                .press_scale(0.94)
-                .role("button")
-                .label(label.to_string())
-                .child(icon(s, ic, 19.0))
+            entry_button(s, format!("{key}-{}", id.0), ic, label)
         };
         let handle = el()
             .key(format!("drag-{}", id.0))
@@ -4943,48 +5018,27 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
             0.0
         };
 
-        let mut r = row()
-            .key(format!("entry-{}", id.0))
-            .w_full()
-            .h(STACK_ROW_H)
-            .px(4.0)
-            .gap(2.0)
-            .center_y()
-            .radius(12.0)
-            .fill(if is_dragged {
-                // Opaque elevated surface so a lifted row never bleeds sibling text through it.
-                Color {
-                    r: 0.052,
-                    g: 0.056,
-                    b: 0.068,
-                    a: 1.0,
-                }
-            } else if s.selected == Some(id) {
-                t.control_off
-            } else {
-                t.bg.alpha(0.55)
-            })
+        let mut r = entry_row(format!("entry-{}", id.0), s.selected == Some(id));
+        if is_dragged {
+            // Opaque elevated surface so a lifted row never bleeds sibling text through it.
+            r = r.fill(Color {
+                r: 0.052,
+                g: 0.056,
+                b: 0.068,
+                a: 1.0,
+            });
+        }
+        let mut r = r
             .child(handle)
             .child(icon(s, &inst.tool.0, 20.0))
             .child(
-                text(name)
-                    .font(type_::BODY)
-                    .color(if inst.enabled {
-                        t.text
-                    } else {
-                        t.text_secondary
-                    })
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .pl(4.0)
-                    .nowrap()
-                    .on_press(move |s: &mut State| {
-                        s.clear_pending();
-                        s.set_selected(Some(id));
-                        s.show_stack = false;
-                        s.stack_drag = None;
-                        s.raw_open = false;
-                    }),
+                entry_name(name, inst.enabled).on_press(move |s: &mut State| {
+                    s.clear_pending();
+                    s.set_selected(Some(id));
+                    s.show_stack = false;
+                    s.stack_drag = None;
+                    s.raw_open = false;
+                }),
             )
             .child(
                 row_btn("stack-edit", "ui:edit", "Edit tool").on_press(move |s: &mut State| {
@@ -5089,9 +5143,173 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     panel_content_transition(list)
 }
 
+/// The shared look of a tool-instance row (stack panel and instance dropdown): a rounded card,
+/// highlighted when it is the open instance.
+fn entry_row(key: String, current: bool) -> El {
+    let t = tok::theme(true);
+    row()
+        .key(key)
+        .w_full()
+        .h(STACK_ROW_H)
+        .px(4.0)
+        .gap(2.0)
+        .center_y()
+        .radius(12.0)
+        .fill(if current {
+            t.control_off
+        } else {
+            t.bg.alpha(0.55)
+        })
+}
+
+/// An instance row's name, dimmed when the instance is disabled.
+fn entry_name(name: String, enabled: bool) -> El {
+    let t = tok::theme(true);
+    text(name)
+        .font(type_::BODY)
+        .color(if enabled { t.text } else { t.text_secondary })
+        .grow(1.0)
+        .min_w(0.0)
+        .pl(4.0)
+        .nowrap()
+}
+
+/// A borderless 48 dp action button on an instance row.
+fn entry_button(s: &State, key: String, ic: &str, label: &str) -> El {
+    let t = tok::theme(true);
+    el().key(key)
+        .size(48.0, 48.0)
+        .radius(12.0)
+        .center()
+        .hover(t.hover)
+        .press(t.press)
+        .press_scale(0.94)
+        .role("button")
+        .label(label.to_string())
+        .child(icon(s, ic, 19.0))
+}
+
+/// The open tool's instance dropdown list, when open: every stack instance of the tool in
+/// stack order (top of the list runs last, as in the stack panel), in stack-row style. A row
+/// switches to its instance; its trash button deletes it.
+fn instance_menu(s: &State) -> Option<[El; 2]> {
+    let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
+        return None;
+    };
+    let PanelView::Tool(open) = panel_view(s) else {
+        return None;
+    };
+    if !s.instance_menu {
+        return None;
+    }
+    let tool = s.find_instance(open)?.tool.clone();
+    let def = eng.registry().tool(&tool)?;
+    let instances = tool_instances(rec, &tool);
+    if instances.is_empty() {
+        return None;
+    }
+    let t = tok::theme(true);
+    let current = (s.pending.is_none()).then_some(open);
+    let mut list = col()
+        .key("instance-list")
+        .w_full()
+        .gap(STACK_ROW_GAP)
+        .role("radiogroup")
+        .label(format!("{} instances", def.name));
+    for &(pos, inst) in instances.iter().rev() {
+        let id = inst.id;
+        let name = instance_name(eng, rec, inst);
+        let is_current = current == Some(id);
+        let option = row()
+            .key(format!("instance-option-{}", id.0))
+            .grow(1.0)
+            .min_w(0.0)
+            .h(STACK_ROW_H)
+            .pl(8.0)
+            .gap(2.0)
+            .center_y()
+            .radius(12.0)
+            .hover(t.hover)
+            .press(t.press)
+            .role("radio")
+            .checked(is_current)
+            .label(format!(
+                "{name}, position {pos} in the stack{}",
+                if inst.enabled { "" } else { ", disabled" }
+            ))
+            .child(icon(s, &inst.tool.0, 20.0).a11y_hidden())
+            .child(entry_name(name.clone(), inst.enabled).a11y_hidden())
+            .child(
+                text(format!("#{pos}"))
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .pr(4.0)
+                    .a11y_hidden(),
+            )
+            .on_press(move |s: &mut State| switch_instance(s, id));
+        list = list.child(
+            entry_row(format!("instance-row-{}", id.0), is_current)
+                .child(option)
+                .child(
+                    entry_button(
+                        s,
+                        format!("instance-delete-{}", id.0),
+                        "ui:remove",
+                        &format!("Delete {name}"),
+                    )
+                    .on_press(move |s: &mut State| delete_instance(s, id)),
+                ),
+        );
+    }
+    let card = col()
+        .key("instance-menu")
+        .role("dialog")
+        .label(format!("{} instances", def.name))
+        .w_full()
+        .max_w(420.0)
+        .max_h(480.0)
+        .padding(12.0)
+        .gap(8.0)
+        .radius(20.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .modal(true, |s: &mut State| s.instance_menu = false)
+        .child(
+            text(format!("{} · runs bottom to top", def.name))
+                .font(type_::SECTION)
+                .color(t.text_secondary)
+                .px(4.0),
+        )
+        .child(
+            col()
+                .w_full()
+                .shrink()
+                .min_h(0.0)
+                .child(list)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                }),
+        );
+    let scrim = el()
+        .key("instance-menu-scrim")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(Color::BLACK.alpha(0.45))
+        .a11y_hidden();
+    let layer = col()
+        .key("instance-menu-layer")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .padding(16.0)
+        .center()
+        .child(card);
+    Some([scrim, layer])
+}
+
 fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scale: f32) -> El {
     let t = tok::theme(true);
-    let accent = tok::accent(0, true);
     let Some(inst) = s.find_instance(id) else {
         return col();
     };
@@ -5119,6 +5337,54 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
             .label(label.to_string())
             .child(icon(s, ic, 20.0))
     };
+    // The title is the instance dropdown once the stack holds an instance of this tool (even
+    // one, so Delete stays reachable): the open instance's name and a chevron.
+    let committed = s
+        .rec
+        .as_ref()
+        .map_or(0, |rec| tool_instances(rec, &inst.tool).len());
+    let title_text = match &s.rec {
+        Some(rec) if !is_pending => instance_name(eng, rec, inst),
+        _ if committed > 0 => format!("{} · New", def.name),
+        _ => def.name.clone(),
+    };
+    let title = text(title_text.clone())
+        .key(format!("tool-header-title-{}", id.0))
+        .font(type_::TITLE)
+        .color(t.text)
+        .min_w(0.0)
+        .shrink()
+        .nowrap();
+    let title = if committed > 0 {
+        row()
+            .key(format!("instance-dropdown-{}", inst.tool.0))
+            .h(48.0)
+            .min_w(0.0)
+            .shrink()
+            .pl(6.0)
+            .pr(4.0)
+            .gap(2.0)
+            .center_y()
+            .radius(12.0)
+            .hover(t.hover)
+            .press(t.press)
+            .role("button")
+            .has_popup(HasPopup::Dialog)
+            .expanded(s.instance_menu)
+            .label(format!(
+                "{title_text}, {committed} {} in the stack",
+                if committed == 1 {
+                    "instance"
+                } else {
+                    "instances"
+                }
+            ))
+            .child(title.a11y_hidden())
+            .child(icon(s, "ui:chevron", 18.0).a11y_hidden())
+            .on_press(|s: &mut State| s.instance_menu = !s.instance_menu)
+    } else {
+        title.pl(6.0)
+    };
     let header = row()
         .key(format!("tool-header-{}", id.0))
         .w_full()
@@ -5129,24 +5395,17 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
                 .key(format!("tool-header-icon-{}", id.0))
                 .transition(Transition::none()),
         )
-        .child(
-            text(def.name.clone())
-                .key(format!("tool-header-title-{}", id.0))
-                .font(type_::TITLE)
-                .color(t.text)
-                .pl(6.0)
-                .grow(1.0)
-                .min_w(0.0)
-                .nowrap(),
-        )
+        .child(row().grow(1.0).min_w(0.0).center_y().child(title))
         .child(
             header_btn(
                 format!("add-instance-{}", id.0),
                 "ui:add",
                 &format!("Add another {}", def.name),
             )
-            .opacity(if is_pending { 0.38 } else { 1.0 })
-            .on_press(move |s: &mut State| add_pending_tool(s, &tool_id)),
+            .on_press(move |s: &mut State| {
+                s.instance_menu = false;
+                add_tool(s, &tool_id);
+            }),
         )
         .child(
             header_btn(format!("reset-{}", id.0), "ui:reset", "Reset")
@@ -5165,6 +5424,7 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         .child(
             header_btn("panel-close".into(), "ui:close", "Close panel").on_press(|s: &mut State| {
                 s.set_selected(None);
+                s.instance_menu = false;
                 s.clear_pending();
             }),
         );
@@ -5173,112 +5433,6 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         .w_full()
         .gap(10.0)
         .child(header);
-
-    // Compact instance switcher when the stack holds >1 instance of this tool (or when adding a
-    // new pending instance alongside ≥1 committed instance). Chips are ordered in stack order.
-    if let Some(rec) = &s.rec {
-        let committed: Vec<InstanceId> = rec
-            .stack
-            .iter()
-            .filter_map(|e| match e {
-                StackEntry::Tool(i) if i.tool == inst.tool => Some(i.id),
-                _ => None,
-            })
-            .collect();
-        let total = committed.len() + usize::from(is_pending);
-        if total > 1 {
-            // One open instance at a time: a radio group, so a screen reader hears which.
-            let mut switcher = row()
-                .key(format!("instance-switcher-{}", inst.tool.0))
-                .w_full()
-                .gap(4.0)
-                .center_y()
-                .role("radiogroup")
-                .label(format!("{} instance", def.name))
-                .child(
-                    text("Instance")
-                        .font(type_::LABEL)
-                        .color(t.text_secondary)
-                        .pr(4.0)
-                        .nowrap()
-                        .a11y_hidden(),
-                );
-            for (idx, inst_id) in committed.iter().copied().enumerate() {
-                let active = inst_id == id;
-                let num = format!("{}", idx + 1);
-                let chip_visual = el()
-                    .min_w(32.0)
-                    .h(30.0)
-                    .px(10.0)
-                    .radius(15.0)
-                    .center()
-                    .fill(if active { accent } else { t.bg })
-                    .border(1.0, if active { accent } else { t.card_border })
-                    .a11y_hidden()
-                    .child(
-                        text(num.clone())
-                            .font(if active {
-                                TextStyle::new(12.0, 600.0)
-                            } else {
-                                type_::LABEL
-                            })
-                            .color(if active { Color::WHITE } else { t.text_secondary })
-                            .nowrap(),
-                    );
-                switcher = switcher.child(
-                    el().key(format!("instance-chip-{}", inst_id.0))
-                        .min_w(44.0)
-                        .h(44.0)
-                        .py(7.0)
-                        .center()
-                        .hover(if active { Color::TRANSPARENT } else { t.hover })
-                        .press(t.press)
-                        .press_scale(0.95)
-                        .role("radio")
-                        .checked(active)
-                        .label(format!("{} instance {}", def.name, idx + 1))
-                        .child(chip_visual)
-                        .on_press(move |s: &mut State| {
-                            s.clear_pending();
-                            s.set_selected(Some(inst_id));
-                            s.show_stack = false;
-                            s.raw_open = false;
-                        }),
-                );
-            }
-            if is_pending {
-                let num = format!("{}", committed.len() + 1);
-                let chip_visual = el()
-                    .min_w(32.0)
-                    .h(30.0)
-                    .px(10.0)
-                    .radius(15.0)
-                    .center()
-                    .fill(accent.alpha(0.75))
-                    .border(1.0, accent)
-                    .a11y_hidden()
-                    .child(
-                        text(num)
-                            .font(TextStyle::new(12.0, 600.0))
-                            .color(Color::WHITE)
-                            .nowrap(),
-                    );
-                switcher = switcher.child(
-                    el().key(format!("instance-chip-{}", id.0))
-                        .min_w(44.0)
-                        .h(44.0)
-                        .py(7.0)
-                        .center()
-                        // The open instance whenever it exists: selected, nothing to press.
-                        .role("radio")
-                        .checked(true)
-                        .label(format!("New {} instance {}", def.name, committed.len() + 1))
-                        .child(chip_visual),
-                );
-            }
-            c = c.child(switcher.scroll_x());
-        }
-    }
 
     if tabbed(def) {
         let open = active_tab(s, id, def).map(|t| t.key.clone());
@@ -6642,6 +6796,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     body = body.child(shell);
+    for layer in instance_menu(s).into_iter().chain(value_entry::dialog(s)) {
+        body = body.children(layer);
+    }
     body
 }
 
@@ -6655,8 +6812,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// - `PRISM_SNAP_GEOMETRY=crop|tilt|geometry`: open the geometry tool on Crop & Rotate with a
 ///   crop box over the straightened photo, a Constrain-off tilt (white corners), or the
 ///   Geometry tab.
-/// - `PRISM_SNAP_BASIC=1`: open the Basic tool (divided White Balance / Tone / Presence /
-///   Levels sections).
+/// - `PRISM_SNAP_BASIC=1`: add a White Balance instance and open the Basic tool (divided
+///   Tone / Presence / Levels sections).
 pub fn scene_photo(s: &mut State) {
     let Ok(path) = std::env::var("PRISM_SNAP_FILE") else {
         return;
@@ -6693,12 +6850,13 @@ pub fn scene_photo(s: &mut State) {
         }
     };
     if std::env::var("PRISM_SNAP_BASIC").is_ok() {
+        add_tool(s, &ToolId::new("builtin.white_balance"));
+        set(s, "temperature", ParamValue::Float(6850.0));
         add_tool(s, &ToolId::new("builtin.basic"));
         set(s, "tone.exposure", ParamValue::Float(0.35));
         set(s, "tone.contrast", ParamValue::Float(22.0));
         set(s, "tone.highlights", ParamValue::Float(-30.0));
         set(s, "tone.shadows", ParamValue::Float(25.0));
-        set(s, "white_balance.temperature", ParamValue::Float(6850.0));
         set(s, "presence.vibrance", ParamValue::Float(20.0));
         set(s, "presence.texture", ParamValue::Float(25.0));
         set(s, "presence.clarity", ParamValue::Float(15.0));
@@ -6951,6 +7109,7 @@ pub fn start() {
 rune::android_main!(start);
 
 mod tiles;
+mod value_entry;
 mod widgets;
 
 #[cfg(test)]

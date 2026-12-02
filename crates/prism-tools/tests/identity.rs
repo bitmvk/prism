@@ -41,6 +41,9 @@ const FLAGGED: &[FlaggedTool] = &[
         })
     }),
     ("builtin.vignette", "amount", || ParamValue::Float(-30.0)),
+    ("builtin.white_balance", "temperature", || {
+        ParamValue::Float(5200.0)
+    }),
 ];
 
 /// The `tone` struct of `builtin.basic` with only exposure off its default.

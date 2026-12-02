@@ -1,0 +1,28 @@
+id = "builtin.white_balance"
+version = 1
+name = "White Balance"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "early"
+# Basic v3 ran White Balance as its first stage. A new instance goes below Basic so the split
+# pair renders like the old single tool.
+advisories = [{ before = "builtin.basic" }]
+
+identity_at_default = true
+
+# Same math, ranges and defaults as Basic v3's White Balance section: the scene light
+# (Temp, Tint) is adapted to the neutral 6500 K default, so 6500 K / 0 is an exact no-op.
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "temperature"
+label = "Temp"
+kind = { float = { default = 6500.0, min = 2000.0, max = 12000.0, unit = "kelvin" } }
+
+[[params]]
+key = "tint"
+label = "Tint"
+kind = { float = { default = 0.0, min = -150.0, max = 150.0 } }

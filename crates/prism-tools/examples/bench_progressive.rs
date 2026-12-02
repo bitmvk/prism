@@ -43,7 +43,7 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
     id
 }
 
-/// Sets one field of a Basic struct param (`white_balance`, `tone`, `presence`, `levels`).
+/// Sets one field of a Basic struct param (`tone`, `presence`, `levels`).
 fn set_basic(rec: &mut EditRecord, id: InstanceId, group: &str, key: &str, v: f32) {
     let Some(prism_core::ParamValue::Struct(m)) =
         rec.find_mut(id).unwrap().params.0.get_mut(group)

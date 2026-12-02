@@ -1,6 +1,7 @@
-//! End-to-end tests for `builtin.basic`: the White Balance/Tone/Presence/Levels stages
-//! (Basic is now their only home), pixel fusion, conditional filter execution, tiling
-//! invariance, Dehaze physics and Texture frequency selectivity.
+//! End-to-end tests for `builtin.basic`: the Tone/Presence/Levels stages (Basic is their
+//! only home), `builtin.white_balance` (Basic's first stage up to v3), pixel fusion,
+//! conditional filter execution, tiling invariance, Dehaze physics and Texture frequency
+//! selectivity.
 
 mod common;
 use common::*;
@@ -98,10 +99,10 @@ fn raw_scene(eng: &Engine, name: &str) -> EditRecord {
     rec
 }
 
-/// Basic is the only home of the White Balance/Tone/Presence/Levels stages now, so these
-/// check the stage math against its documented definition: exposure in stops, the
-/// log-luminance tone response, neutral white balance at 6500 K, OKLCH presence, and clarity
-/// as local contrast.
+/// Basic is the only home of the Tone/Presence/Levels stages, so these check the stage math
+/// against its documented definition: exposure in stops, the log-luminance tone response,
+/// neutral white balance at 6500 K (the White Balance tool), OKLCH presence, and clarity as
+/// local contrast.
 #[test]
 fn basic_stages_match_their_known_math() {
     let eng = engine();
@@ -135,20 +136,8 @@ fn basic_stages_match_their_known_math() {
         }
     };
     // Contrast +100 doubles the distance from middle gray (+2 EV → +1 stop, -2 EV → -1).
-    tone(
-        "basic-contrast-hi",
-        0.18 * 4.0,
-        "tone.contrast",
-        100.0,
-        2.0,
-    );
-    tone(
-        "basic-contrast-lo",
-        0.18 / 4.0,
-        "tone.contrast",
-        100.0,
-        0.5,
-    );
+    tone("basic-contrast-hi", 0.18 * 4.0, "tone.contrast", 100.0, 2.0);
+    tone("basic-contrast-lo", 0.18 / 4.0, "tone.contrast", 100.0, 0.5);
     // Highlights -100 pulls a +4 EV pixel down one stop; shadows +100 lifts -4 EV.
     tone(
         "basic-highlights",
@@ -166,7 +155,7 @@ fn basic_stages_match_their_known_math() {
     // (a lower scene temperature cools the corrected image, positive tint goes green).
     {
         let mut rec = flat_record(&eng, "basic-wb-neutral", 0.3);
-        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        let id = push(&eng, &mut rec, "builtin.white_balance", |_| {});
         let before = eng
             .probe(&rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
             .unwrap()
@@ -179,38 +168,38 @@ fn basic_stages_match_their_known_math() {
     }
     {
         let mut cool = flat_record(&eng, "basic-wb-cool", 0.3);
-        let id = push(&eng, &mut cool, "builtin.basic", |_| {});
-        set_basic(&eng, &mut cool, id, "white_balance.temperature", 4000.0);
+        let id = push(&eng, &mut cool, "builtin.white_balance", |_| {});
+        set_basic(&eng, &mut cool, id, "temperature", 4000.0);
         assert!(
             ratio(&eng, &cool, id, 2) > ratio(&eng, &cool, id, 0),
             "a lower scene temperature must make the corrected image bluer"
         );
 
         let mut warm = flat_record(&eng, "basic-wb-warm", 0.3);
-        let id = push(&eng, &mut warm, "builtin.basic", |_| {});
-        set_basic(&eng, &mut warm, id, "white_balance.temperature", 9000.0);
+        let id = push(&eng, &mut warm, "builtin.white_balance", |_| {});
+        set_basic(&eng, &mut warm, id, "temperature", 9000.0);
         assert!(
             ratio(&eng, &warm, id, 2) < ratio(&eng, &warm, id, 0),
             "a higher scene temperature must make the corrected image warmer"
         );
 
         let mut green = flat_record(&eng, "basic-wb-tint", 0.3);
-        let id = push(&eng, &mut green, "builtin.basic", |_| {});
-        set_basic(&eng, &mut green, id, "white_balance.tint", 60.0);
+        let id = push(&eng, &mut green, "builtin.white_balance", |_| {});
+        set_basic(&eng, &mut green, id, "tint", 60.0);
         assert!(
             ratio(&eng, &green, id, 1) > ratio(&eng, &green, id, 0),
             "positive tint corrects a magenta cast toward green"
         );
     }
-    // The same stages on a raw mosaic (the raw block develops first, then Basic runs).
+    // The same stage on a raw mosaic (the raw block develops first, then the tool runs).
     {
         let base = raw_scene(&eng, "basic-wb-raw");
         let mut rec = raw_scene(&eng, "basic-wb-raw");
-        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
-        set_basic(&eng, &mut rec, id, "white_balance.temperature", 4200.0);
-        set_basic(&eng, &mut rec, id, "white_balance.tint", 30.0);
+        let id = push(&eng, &mut rec, "builtin.white_balance", |_| {});
+        set_basic(&eng, &mut rec, id, "temperature", 4200.0);
+        set_basic(&eng, &mut rec, id, "tint", 30.0);
         let d = max_diff(&render(&eng, &base), &render(&eng, &rec));
-        assert!(d > 0.01, "raw Basic WB changed nothing: {d}");
+        assert!(d > 0.01, "raw White Balance changed nothing: {d}");
     }
 
     // 4. Presence: saturation -100 is grey; vibrance lifts low chroma more than high chroma.
@@ -295,15 +284,12 @@ fn basic_stages_match_their_known_math() {
     }
 }
 
-/// Basic's stage order is WB → Exposure → Levels → Tone → Dehaze → Texture → Clarity →
-/// Presence. With a spatial effect active the pre stages move from the fused pixel pass into
+/// Basic's stage order is Exposure → Levels → Tone → Dehaze → Texture → Clarity → Presence. With a spatial effect active the pre stages move from the fused pixel pass into
 /// `pre.wgsl` and Vibrance/Saturation into `post.wgsl`. Running one Basic instance per stage
 /// must produce the identical image, so both paths hold the same math.
 #[test]
 fn basic_pre_and_post_paths_match_one_instance_per_stage() {
-    const PRE: [(&str, f32); 10] = [
-        ("white_balance.temperature", 4800.0),
-        ("white_balance.tint", 25.0),
+    const PRE: [(&str, f32); 8] = [
         ("tone.exposure", 0.6),
         ("levels.black_point", 2.0),
         ("levels.white_point", 95.0),
@@ -458,9 +444,12 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
     // A 512 px long edge has a 0.25 probe scale, so a 0.5 fit proxy is fine enough for the
     // old probe path to have reused it.
     let mut rec = rich_scene(&eng, "dehaze-airlight", 512, 384);
+    // White Balance below Basic is part of the probe input, as it was inside Basic v3.
+    push(&eng, &mut rec, "builtin.white_balance", |p| {
+        p.set("temperature", 7000.0f32)
+    });
     let id = push(&eng, &mut rec, "builtin.basic", |_| {});
     for (k, v) in [
-        ("white_balance.temperature", 7000.0),
         ("tone.exposure", 0.4),
         ("tone.contrast", 20.0),
         ("presence.dehaze", 65.0),
@@ -550,12 +539,15 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
 fn basic_fuses_pixel_parts_and_skips_inactive_effects() {
     let eng = engine();
 
-    // Pixel-only Basic fuses with an adjacent Pixel tool into a single fused pixel unit.
+    // Pixel-only Basic fuses with adjacent Pixel tools (White Balance below, Vignette above)
+    // into a single fused pixel unit.
     let mut rec = rich_scene(&eng, "basic-fuse", 96, 64);
+    push(&eng, &mut rec, "builtin.white_balance", |p| {
+        p.set("temperature", 5500.0f32)
+    });
     let id = push(&eng, &mut rec, "builtin.basic", |_| {});
     set_basic(&eng, &mut rec, id, "tone.exposure", 0.5);
     set_basic(&eng, &mut rec, id, "tone.contrast", 20.0);
-    set_basic(&eng, &mut rec, id, "white_balance.temperature", 5500.0);
     set_basic(&eng, &mut rec, id, "presence.vibrance", 25.0);
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
@@ -563,7 +555,7 @@ fn basic_fuses_pixel_parts_and_skips_inactive_effects() {
     let (_, stats) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!(
         stats.pixel_units, 1,
-        "pixel-only Basic + Vignette must fuse into 1 pixel unit: {stats:?}"
+        "White Balance + pixel-only Basic + Vignette must fuse into 1 pixel unit: {stats:?}"
     );
 
     // Filter passes only run when non-zero: compare dispatch counts for Texture alone vs
@@ -609,7 +601,6 @@ fn basic_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
             &[
                 ("tone.exposure", 0.3),
                 ("tone.contrast", 18.0),
-                ("white_balance.temperature", 7200.0),
                 ("presence.vibrance", 25.0),
                 ("presence.dehaze", 45.0),
                 ("presence.texture", 50.0),
@@ -1080,7 +1071,7 @@ fn v1_records_get_the_levels_points_on_upgrade() {
         .unwrap()
         .clone();
     let mut inst = rec.instance(&def);
-    // v1 had no Levels points; the chained v1 → v2 → v3 migration must still supply them.
+    // v1 had no Levels points; the chained v1 → … → v4 migration must still supply them.
     inst.params = prism_core::Params::default()
         .with(
             "light",
@@ -1107,13 +1098,13 @@ fn v1_records_get_the_levels_points_on_upgrade() {
 
     eng.upgrade(&mut rec);
     let inst = rec.find(id).unwrap();
-    assert_eq!(inst.tool_version, 3);
+    assert_eq!(inst.tool_version, 4);
     let p = &inst.params;
     assert_eq!(p.get_at_as::<f32>("tone.exposure"), Some(0.8));
     assert_eq!(p.get_at_as::<f32>("tone.blacks"), Some(-8.0));
-    assert_eq!(
-        p.get_at_as::<f32>("white_balance.temperature"),
-        Some(5100.0)
+    assert!(
+        p.value("white_balance").is_none(),
+        "v4 Basic has no White Balance section"
     );
     assert_eq!(p.get_at_as::<f32>("presence.texture"), Some(20.0));
     assert_eq!(p.get_at_as::<f32>("levels.black_point"), Some(0.0));
@@ -1123,7 +1114,7 @@ fn v1_records_get_the_levels_points_on_upgrade() {
         def.params
             .iter()
             .all(|s| s.kind.accepts(p.value(&s.key).unwrap())),
-        "migrated params match the v3 schema"
+        "migrated params match the v4 schema"
     );
 }
 
@@ -1133,11 +1124,8 @@ fn basic_schema_matches_lightroom_section_order() {
     use prism_core::params::ParamKind;
     use prism_core::tool::ToolId;
     let eng = engine();
-    let def = eng
-        .registry()
-        .tool(&ToolId::new("builtin.basic"))
-        .unwrap();
-    assert_eq!(def.version, 3);
+    let def = eng.registry().tool(&ToolId::new("builtin.basic")).unwrap();
+    assert_eq!(def.version, 4);
     let sections: Vec<(&str, &str)> = def
         .params
         .iter()
@@ -1146,7 +1134,6 @@ fn basic_schema_matches_lightroom_section_order() {
     assert_eq!(
         sections,
         [
-            ("white_balance", "White Balance"),
             ("tone", "Tone"),
             ("presence", "Presence"),
             ("levels", "Levels"),
@@ -1158,20 +1145,27 @@ fn basic_schema_matches_lightroom_section_order() {
         };
         fields.iter().map(|f| f.key.as_str()).collect()
     };
-    assert_eq!(fields(0), vec!["temperature", "tint"]);
+    assert_eq!(
+        fields(0),
+        vec![
+            "exposure",
+            "contrast",
+            "highlights",
+            "shadows",
+            "whites",
+            "blacks"
+        ]
+    );
     assert_eq!(
         fields(1),
-        vec!["exposure", "contrast", "highlights", "shadows", "whites", "blacks"]
-    );
-    assert_eq!(
-        fields(2),
         vec!["texture", "clarity", "dehaze", "vibrance", "saturation"]
     );
-    assert_eq!(fields(3), vec!["black_point", "white_point"]);
+    assert_eq!(fields(2), vec!["black_point", "white_point"]);
 }
 
-/// Every v2 value moves to its v3 key, the old sections disappear, and the migrated record
-/// renders exactly like the same values written through the v3 schema.
+/// Every v2 value moves to its v3 key (then on through v4), the old sections disappear, and
+/// the migrated record renders exactly like the same values written through the v4 schema.
+/// White Balance is the exception: v4 moved it out of Basic (see `migrate_basic`).
 #[test]
 fn v2_records_migrate_every_value_into_the_v3_sections() {
     use prism_core::edit::StackEntry;
@@ -1217,11 +1211,9 @@ fn v2_records_migrate_every_value_into_the_v3_sections() {
 
     eng.upgrade(&mut rec);
     let inst = rec.find(id).unwrap();
-    assert_eq!(inst.tool_version, 3);
+    assert_eq!(inst.tool_version, 4);
     let p = &inst.params;
     let moved = [
-        ("white_balance.temperature", 4800.0),
-        ("white_balance.tint", 27.0),
         ("tone.exposure", 0.55),
         ("tone.contrast", 18.0),
         ("tone.highlights", -22.0),
@@ -1239,11 +1231,11 @@ fn v2_records_migrate_every_value_into_the_v3_sections() {
     for (path, want) in moved {
         assert_eq!(p.get_at_as::<f32>(path), Some(want), "{path}");
     }
-    for old in ["light", "color", "effects"] {
+    for old in ["light", "color", "effects", "white_balance"] {
         assert!(p.value(old).is_none(), "old section `{old}` must be gone");
     }
 
-    // Same values through the v3 schema must render identically: the migration is a move.
+    // Same values through the v4 schema must render identically: the migration is a move.
     let mut rewritten = rich_scene(&eng, "basic-v2-migrate", 96, 64);
     let rid = push(&eng, &mut rewritten, "builtin.basic", |_| {});
     for (path, want) in moved {
@@ -1252,4 +1244,81 @@ fn v2_records_migrate_every_value_into_the_v3_sections() {
     let migrated = render(&eng, &rec);
     let native = render(&eng, &rewritten);
     assert_eq!(migrated.data, native.data, "migrated record changed pixels");
+}
+
+/// Basic v3 ran White Balance as its first stage. A White Balance instance directly below
+/// Basic v4 must reproduce it: the v3 package (kept as a test fixture) with WB set renders
+/// like `builtin.white_balance` followed by `builtin.basic` v4 with the same values, on both
+/// the fused pixel path and the spatial filter path.
+///
+/// Dehaze is left out: the fixture has no airlight probe of its own, and v4's probe already
+/// reads the White Balance tool's output as its input (see `dehaze_airlight_is_identical_...`).
+#[test]
+fn white_balance_below_basic_v4_matches_basic_v3() {
+    use prism_core::ToolDef;
+    use prism_core::tool::ToolId;
+    let fixture = |name: &str| -> Option<Vec<u8>> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/");
+        [
+            format!("{dir}tests/fixtures/basic_v3/{name}"),
+            format!("{dir}tools/basic/{name}"),
+            format!("{dir}tools/{name}"),
+        ]
+        .iter()
+        .find_map(|p| std::fs::read(p).ok())
+    };
+    // The fixture's manifest and pre-dehaze shaders, everything else from today's packages.
+    let mut v3 = ToolDef::from_files(&fixture).expect("Basic v3 fixture");
+    // Texture and Clarity need Basic's halo to tile; the v4 callback reads the same keys.
+    let v4 = registry()
+        .tool(&ToolId::new("builtin.basic"))
+        .unwrap()
+        .clone();
+    v3.callbacks.halo = v4.callbacks.halo.clone();
+    let mut reg = registry();
+    reg.add_tool(v3).unwrap();
+    let eng = Engine::new(gpu(), reg);
+
+    const WB: [(&str, f32); 2] = [("temperature", 4600.0), ("tint", 24.0)];
+    let fused: &[(&str, f32)] = &[
+        ("tone.exposure", 0.45),
+        ("tone.contrast", 22.0),
+        ("tone.shadows", 30.0),
+        ("levels.black_point", 2.0),
+        ("presence.vibrance", 20.0),
+    ];
+    let spatial: &[(&str, f32)] = &[
+        ("tone.exposure", -0.3),
+        ("tone.highlights", -40.0),
+        ("presence.texture", 35.0),
+        ("presence.clarity", 25.0),
+        ("presence.saturation", 15.0),
+    ];
+    for (label, edits) in [("fused", fused), ("spatial", spatial)] {
+        let name = format!("wb-split-{label}");
+        let mut old = rich_scene(&eng, &name, 128, 96);
+        let id = push(&eng, &mut old, "test.basic_v3", |_| {});
+        for (k, v) in WB {
+            set_basic(&eng, &mut old, id, &format!("white_balance.{k}"), v);
+        }
+        for &(k, v) in edits {
+            set_basic(&eng, &mut old, id, k, v);
+        }
+
+        let mut new = rich_scene(&eng, &name, 128, 96);
+        let wb = push(&eng, &mut new, "builtin.white_balance", |_| {});
+        for (k, v) in WB {
+            set_basic(&eng, &mut new, wb, k, v);
+        }
+        let id = push(&eng, &mut new, "builtin.basic", |_| {});
+        for &(k, v) in edits {
+            set_basic(&eng, &mut new, id, k, v);
+        }
+
+        let d = max_diff(&render(&eng, &old), &render(&eng, &new));
+        assert!(
+            d < 1e-4,
+            "{label}: v3 Basic vs White Balance + v4 Basic differ by {d}"
+        );
+    }
 }

@@ -197,9 +197,10 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
     let tools: Vec<ToolId> = tool_order(&eng).iter().map(|d| d.id.clone()).collect();
-    // The standalone exposure / white balance / tone / presence / clarity tools were folded
-    // into Basic, leaving 11 offered image tools.
-    assert!(tools.len() >= 11, "{tools:?}");
+    // The standalone exposure / tone / presence / clarity tools were folded into Basic, and
+    // White Balance was split back out of it, leaving 12 offered image tools.
+    assert!(tools.len() >= 12, "{tools:?}");
+    assert!(tools.contains(&ToolId::new("builtin.white_balance")));
     for t in &tools {
         assert!(
             rt.state.icons.contains_key(&t.0),
@@ -1238,15 +1239,8 @@ fn every_kind_tool() -> ToolDef {
     let mut def = test_tool("test.every_kind", vec![]);
     let temperature = prism_tools::tools()
         .into_iter()
-        .find(|d| d.id.0 == "builtin.basic")
-        .and_then(|d| {
-            d.params.into_iter().find_map(|p| match p.kind {
-                ParamKind::Struct { fields } if p.key == "white_balance" => {
-                    fields.into_iter().find(|f| f.key == "temperature")
-                }
-                _ => None,
-            })
-        })
+        .find(|d| d.id.0 == "builtin.white_balance")
+        .and_then(|d| d.params.into_iter().find(|p| p.key == "temperature"))
         .unwrap();
     let spec = |key: &str, kind: ParamKind| ParamSpec {
         key: key.into(),
@@ -3614,6 +3608,8 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     rt.frame(0.0);
     rt.frame(1.0);
     rt.frame(0.0);
+    // The crop handles mount once the uncropped base render lands.
+    settle(&mut rt, "uncropped base", idle);
     let id = rt.state.pending.as_ref().expect("pending geometry").id;
     let rect_path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
     let aspect_path = [Seg::Key("crop".into()), Seg::Key("aspect".into())];
@@ -5960,13 +5956,15 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
 }
 
 #[test]
-fn basic_tool_is_first_after_raw_shows_four_sections_and_edits_via_set_param() {
+fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
 
-    // Basic is the first tool in the toolbar order.
+    // Basic is the first tool in the toolbar order, White Balance (split out of Basic in v4)
+    // right after it.
     let order = tool_order(&eng);
     assert_eq!(order[0].id.0, "builtin.basic", "Basic must come first");
+    assert_eq!(order[1].id.0, "builtin.white_balance");
 
     // Tapping Basic opens it pending as one scrolling list with divided sections (NO tabs).
     tap(&mut rt, "tool-builtin.basic");
@@ -5974,24 +5972,27 @@ fn basic_tool_is_first_after_raw_shows_four_sections_and_edits_via_set_param() {
     let id = rt.state.pending.as_ref().expect("basic opens pending").id;
     assert!(instances(&rt.state).is_empty());
 
-    for section in ["white_balance", "tone", "presence", "levels"] {
+    for section in ["tone", "presence", "levels"] {
         assert!(
             rt.find(&format!("tab-{}-{section}", id.0)).is_none(),
             "no {section} tab"
         );
     }
-    for section in ["tone", "presence", "levels"] {
+    assert!(rt.find(&format!("divider-{}-tone", id.0)).is_none());
+    for section in ["presence", "levels"] {
         assert!(
             rt.find(&format!("divider-{}-{section}", id.0)).is_some(),
             "thin divider before {section} section"
         );
     }
 
-    // White Balance, Tone, Presence and Levels are mounted together in the single scrolling
-    // list without switching tabs.
+    // Tone, Presence and Levels are mounted together in the single scrolling list without
+    // switching tabs; White Balance is its own tool now.
+    assert!(
+        rt.find(&format!("p{}-white_balance.temperature", id.0))
+            .is_none()
+    );
     for k in [
-        "white_balance.temperature",
-        "white_balance.tint",
         "tone.exposure",
         "tone.contrast",
         "tone.highlights",
@@ -6030,21 +6031,6 @@ fn basic_tool_is_first_after_raw_shows_four_sections_and_edits_via_set_param() {
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_ne!(after, before, "Basic exposure changed preview");
 
-    // White Balance edit + reset via set_param / thumb double-tap.
-    let temp_path = [Seg::Key("white_balance".into()), Seg::Key("temperature".into())];
-    rt.update(|s, _| set_param(s, id, &temp_path, 4800.0, Quality::Final));
-    settle(&mut rt, "basic white balance edit", idle);
-    assert_eq!(
-        rt.state
-            .rec
-            .as_ref()
-            .unwrap()
-            .find(id)
-            .unwrap()
-            .params
-            .get_at_as::<f32>("white_balance.temperature"),
-        Some(4800.0)
-    );
     // Double-tap on Exposure thumb resets Exposure back to 0.0 (visible at top of Basic).
     let exp_key = format!("p{}-tone.exposure", id.0);
     let exp_rect = rt
@@ -8992,72 +8978,83 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
     );
 }
 
+/// The ids of the stack's top-level `tool` instances, bottom to top.
+fn tool_ids(s: &State, tool: &str) -> Vec<InstanceId> {
+    tool_instances(s.rec.as_ref().unwrap(), &ToolId::new(tool))
+        .into_iter()
+        .map(|(_, i)| i.id)
+        .collect()
+}
+
 #[test]
-fn multiple_tool_instances_add_pending_switch_edit_and_toolbar() {
+fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     let mut rt = opened();
     let basic = ToolId::new("builtin.basic");
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
 
-    // Add Basic #1 and edit it.
+    // Add Basic #1 and edit it. Even a single instance shows the dropdown (for Delete).
     rt.update(|s, _| add_tool(s, &basic));
     settle(&mut rt, "basic 1 added", idle);
     let id1 = rt.state.selected.expect("basic 1 selected");
     rt.update(|s, _| set_param(s, id1, &exp_path, 1.0, Quality::Final));
     settle(&mut rt, "basic 1 edited", idle);
     rt.frame(0.0);
-    assert!(
-        rt.find("instance-switcher-builtin.basic").is_none(),
-        "single instance shows no switcher"
-    );
+    assert!(rt.find("instance-dropdown-builtin.basic").is_some());
 
-    // Tap '+' in header: creates a PENDING Basic #2 (stack still has 1 instance) and shows switcher.
+    // '+' commits a default Basic #2 right away (above #1, per `insert_index`) and opens it.
     tap(&mut rt, &format!("add-instance-{}", id1.0));
-    rt.frame(0.5);
+    settle(&mut rt, "basic 2 added", idle);
+    assert!(
+        rt.state.pending.is_none(),
+        "'+' does not leave a pending instance"
+    );
+    let ids = tool_ids(&rt.state, "builtin.basic");
+    assert_eq!(ids.len(), 2, "'+' commits the new instance to the stack");
+    assert_eq!(ids[0], id1);
+    let id2 = ids[1];
     assert_eq!(
-        instances(&rt.state).len(),
-        1,
-        "tapping '+' creates a pending instance without mutating stack yet"
+        rt.state.selected,
+        Some(id2),
+        "the new instance is the one being edited"
     );
-    let pending_id = rt.state.pending.as_ref().expect("pending basic #2").id;
-    assert_ne!(pending_id, id1);
+    assert_eq!(current_scalar(&rt.state, id2, &exp_path), Some(0.0));
+
+    // The dropdown lists both, top of the stack first, and switches on tap.
+    tap(&mut rt, "instance-dropdown-builtin.basic");
+    assert!(rt.state.instance_menu);
+    let y = |rt: &Runtime<State>, id: InstanceId| {
+        rt.find(&format!("instance-option-{}", id.0))
+            .expect("option")
+            .1
+    };
     assert!(
-        rt.find("instance-switcher-builtin.basic").is_some(),
-        "switcher appears with pending 2nd instance"
+        y(&rt, id2) < y(&rt, id1),
+        "list runs bottom to top like the stack"
     );
-
-    // Tapping chip 1 switches back to Basic #1 and discards the untouched pending Basic #2.
-    tap(&mut rt, &format!("instance-chip-{}", id1.0));
-    rt.frame(0.5);
-    assert!(rt.state.pending.is_none());
-    assert_eq!(rt.state.selected, Some(id1));
-    assert_eq!(instances(&rt.state).len(), 1);
-
-    // Tap '+' again and make a real edit: Basic #2 commits into the stack at insert_index.
-    tap(&mut rt, &format!("add-instance-{}", id1.0));
-    rt.frame(0.5);
-    let id2 = rt.state.pending.as_ref().expect("pending basic #2 again").id;
-    rt.update(|s, _| set_param(s, id2, &exp_path, -0.8, Quality::Final));
-    settle(&mut rt, "basic 2 committed", idle);
-    assert!(rt.state.pending.is_none());
-    assert_eq!(rt.state.selected, Some(id2));
-    assert_eq!(instances(&rt.state).len(), 2);
-    assert!(rt.find("instance-switcher-builtin.basic").is_some());
-
-    // Switch between instances via chips.
-    tap(&mut rt, &format!("instance-chip-{}", id1.0));
-    rt.frame(0.1);
+    tap(&mut rt, &format!("instance-option-{}", id1.0));
+    assert!(
+        !rt.state.instance_menu,
+        "picking an instance closes the list"
+    );
     assert_eq!(rt.state.selected, Some(id1));
     assert_eq!(current_scalar(&rt.state, id1, &exp_path), Some(1.0));
 
-    tap(&mut rt, &format!("instance-chip-{}", id2.0));
-    rt.frame(0.1);
-    assert_eq!(rt.state.selected, Some(id2));
-    assert_eq!(current_scalar(&rt.state, id2, &exp_path), Some(-0.8));
-
-    // Toolbar tap closes active Basic #2, tapping again opens the topmost existing instance (id2).
-    tap(&mut rt, "tool-builtin.basic");
+    // Opening a tool from the tool bar keeps the pending-until-first-change behaviour.
+    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.vignette")));
     rt.frame(0.5);
-    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
+    assert!(
+        rt.state.pending.is_some(),
+        "tool bar opens a pending instance"
+    );
+    assert!(tool_ids(&rt.state, "builtin.vignette").is_empty());
+    // '+' on that pending tool commits a fresh instance instead.
+    let pending = rt.state.pending.as_ref().unwrap().id;
+    tap(&mut rt, &format!("add-instance-{}", pending.0));
+    settle(&mut rt, "vignette added", idle);
+    assert!(rt.state.pending.is_none());
+    assert_eq!(tool_ids(&rt.state, "builtin.vignette").len(), 1);
+
+    // Toolbar tap opens the topmost existing Basic; the stack's Edit opens the exact one.
     tap(&mut rt, "tool-builtin.basic");
     rt.frame(0.5);
     assert_eq!(
@@ -9065,11 +9062,8 @@ fn multiple_tool_instances_add_pending_switch_edit_and_toolbar() {
         Some(id2),
         "toolbar opens topmost existing instance"
     );
-
-    // Stack panel EDIT button opens that exact instance (Basic #1, not topmost Basic #2).
     tap(&mut rt, "stack");
     rt.frame(0.5);
-    assert!(rt.find(&format!("stack-reset-{}", id1.0)).is_none());
     tap(&mut rt, &format!("stack-edit-{}", id1.0));
     rt.frame(0.5);
     assert!(!rt.state.show_stack);
@@ -9077,6 +9071,53 @@ fn multiple_tool_instances_add_pending_switch_edit_and_toolbar() {
         rt.state.selected,
         Some(id1),
         "stack Edit button opens the exact instance"
+    );
+}
+
+#[test]
+fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
+    let mut rt = opened();
+    let basic = ToolId::new("builtin.basic");
+    for _ in 0..3 {
+        rt.update(|s, _| add_tool(s, &basic));
+        settle(&mut rt, "basic added", idle);
+    }
+    let [a, b, c] = tool_ids(&rt.state, "builtin.basic")[..] else {
+        panic!("three Basic instances");
+    };
+    rt.update(|s, _| switch_instance(s, b));
+    rt.frame(0.5);
+
+    // Deleting the open middle instance moves to the nearest one (a tie: the one below).
+    tap(&mut rt, "instance-dropdown-builtin.basic");
+    tap(&mut rt, &format!("instance-delete-{}", b.0));
+    settle(&mut rt, "b deleted", idle);
+    assert_eq!(tool_ids(&rt.state, "builtin.basic"), [a, c]);
+    assert_eq!(rt.state.selected, Some(a));
+    assert!(
+        rt.state.instance_menu,
+        "the list stays open while instances remain"
+    );
+
+    // Deleting another instance keeps the open one.
+    tap(&mut rt, &format!("instance-delete-{}", c.0));
+    settle(&mut rt, "c deleted", idle);
+    assert_eq!(tool_ids(&rt.state, "builtin.basic"), [a]);
+    assert_eq!(rt.state.selected, Some(a));
+
+    // Deleting the last one leaves the tool open on a fresh pending instance.
+    assert!(rt.find("instance-dropdown-builtin.basic").is_some());
+    tap(&mut rt, &format!("instance-delete-{}", a.0));
+    settle(&mut rt, "a deleted", idle);
+    assert!(tool_ids(&rt.state, "builtin.basic").is_empty());
+    let pending = rt.state.pending.as_ref().expect("a fresh pending Basic");
+    assert_eq!(pending.tool, basic);
+    assert!(!rt.state.instance_menu);
+    assert_eq!(panel_view(&rt.state), PanelView::Tool(pending.id));
+    rt.frame(0.0);
+    assert!(
+        rt.find("instance-dropdown-builtin.basic").is_none(),
+        "no stack instances left: the title is plain text again"
     );
 }
 
@@ -9590,7 +9631,7 @@ fn toasts_are_live_regions_alert_for_errors_status_for_info() {
 }
 
 #[test]
-fn instance_chips_announce_which_instance_is_open() {
+fn instance_dropdown_announces_its_state_and_the_open_instance() {
     fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
         if v["key"] == key {
             return Some(v);
@@ -9600,35 +9641,226 @@ fn instance_chips_announce_which_instance_is_open() {
     let states = |rt: &Runtime<State>, key: &str| -> (String, Vec<String>) {
         let json = rt.accessibility_json();
         let node = find(&json, key).unwrap_or_else(|| panic!("no a11y node `{key}`"));
-        let states = node["states"]
-            .as_array()
-            .map_or(Vec::new(), |s| s.iter().filter_map(|v| v.as_str().map(String::from)).collect());
+        let states = node["states"].as_array().map_or(Vec::new(), |s| {
+            s.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        });
         (node["role"].as_str().unwrap_or("").to_string(), states)
     };
     let mut rt = opened();
     let basic = ToolId::new("builtin.basic");
-    let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
     rt.update(|s, _| add_tool(s, &basic));
     settle(&mut rt, "basic 1 added", idle);
     let id1 = rt.state.selected.expect("basic 1");
-
-    // A pending second instance: selected, with nothing to press.
     tap(&mut rt, &format!("add-instance-{}", id1.0));
-    rt.frame(0.5);
-    let pending = rt.state.pending.as_ref().expect("pending basic 2").id;
-    let (role, st) = states(&rt, &format!("instance-chip-{}", pending.0));
-    assert_ne!(role, "button", "the pending chip has no action, so it is not a button");
-    assert!(st.contains(&"checked".to_string()), "{role} {st:?}");
-    let (_, st) = states(&rt, &format!("instance-chip-{}", id1.0));
-    assert!(st.contains(&"unchecked".to_string()), "{st:?}");
+    settle(&mut rt, "basic 2 added", idle);
+    let id2 = rt.state.selected.expect("basic 2");
 
-    // Commit it, then switch back to the first: the checked state follows.
-    rt.update(|s, _| set_param(s, pending, &exp_path, -0.8, Quality::Final));
-    settle(&mut rt, "basic 2 committed", idle);
-    tap(&mut rt, &format!("instance-chip-{}", id1.0));
+    let (role, st) = states(&rt, "instance-dropdown-builtin.basic");
+    assert_eq!(role, "button");
+    assert!(st.contains(&"collapsed".to_string()), "{st:?}");
+    // Opening the list makes the panel inert (a modal), so the list is what remains.
+    tap(&mut rt, "instance-dropdown-builtin.basic");
+    let (role, _) = states(&rt, "instance-list");
+    assert_eq!(role, "radio-group");
+
+    let (role, st2) = states(&rt, &format!("instance-option-{}", id2.0));
+    let (_, st1) = states(&rt, &format!("instance-option-{}", id1.0));
+    assert_eq!(role, "radio-button");
+    assert!(st2.contains(&"checked".to_string()), "{st2:?}");
+    assert!(st1.contains(&"unchecked".to_string()), "{st1:?}");
+    let (role, _) = states(&rt, &format!("instance-delete-{}", id1.0));
+    assert_eq!(role, "button");
+
+    // 48 dp targets for the dropdown, its rows and their delete buttons.
+    for key in [
+        "instance-dropdown-builtin.basic".to_string(),
+        format!("instance-option-{}", id1.0),
+        format!("instance-delete-{}", id1.0),
+    ] {
+        let rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key.as_str()))
+            .unwrap()
+            .rect;
+        assert!(rect[2] >= 48.0 && rect[3] >= 48.0, "{key}: {rect:?}");
+    }
+}
+
+/// Types `input` into the open value dialog's field and lays the frame out.
+fn type_value(rt: &mut Runtime<State>, input: &str) {
+    let input = input.to_string();
+    rt.update(move |s, _| s.value_text = TextEdit::new(input));
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
+    let mut rt = opened();
+    let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+
+    // Basic opens pending; its Exposure label opens the dialog prefilled with the label value.
+    tap(&mut rt, "tool-builtin.basic");
     rt.frame(0.5);
-    let (_, st1) = states(&rt, &format!("instance-chip-{}", id1.0));
-    let (_, st2) = states(&rt, &format!("instance-chip-{}", pending.0));
-    assert!(st1.contains(&"checked".to_string()), "{st1:?}");
-    assert!(st2.contains(&"unchecked".to_string()), "{st2:?}");
+    let id = rt.state.pending.as_ref().expect("pending Basic").id;
+    tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
+    let field = rt.state.value_entry.clone().expect("dialog open");
+    assert_eq!(field.label, "Exposure");
+    assert_eq!(rt.state.value_text.text, "0");
+    assert!(rt.find("value-entry-dialog").is_some());
+    assert!(rt.find("value-entry-field").is_some());
+    let range = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("value-entry-range"))
+        .expect("range text");
+    assert_eq!(range.text.as_deref(), Some("-5 to 5 EV"));
+
+    // Invalid text: an inline error, OK does nothing, the dialog stays open.
+    let error = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("value-entry-error"))
+            .and_then(|e| e.text)
+    };
+    type_value(&mut rt, "abc");
+    assert_eq!(error(&rt).as_deref(), Some("Enter a number"));
+    tap(&mut rt, "value-entry-ok");
+    assert!(
+        rt.state.value_entry.is_some(),
+        "an invalid value keeps the dialog open"
+    );
+    type_value(&mut rt, "9");
+    assert_eq!(error(&rt).as_deref(), Some("Must be between -5 and 5 EV"));
+    tap(&mut rt, "value-entry-ok");
+    assert!(rt.state.value_entry.is_some());
+    assert!(rt.state.pending.is_some(), "nothing was written");
+
+    // A valid value applies through set_param: the pending Basic commits to the stack.
+    type_value(&mut rt, "+1.5 EV");
+    assert_eq!(error(&rt), None);
+    tap(&mut rt, "value-entry-ok");
+    settle(&mut rt, "typed exposure", idle);
+    assert!(rt.state.value_entry.is_none(), "OK closes the dialog");
+    assert!(
+        rt.state.pending.is_none(),
+        "the first change commits the instance"
+    );
+    assert_eq!(instances(&rt.state), [("builtin.basic".to_string(), true)]);
+    assert_eq!(current_scalar(&rt.state, id, &exp_path), Some(1.5));
+
+    // OK on the untouched, rounded prefill keeps the exact stored value.
+    rt.update(|s, _| set_param(s, id, &exp_path, 1.504, Quality::Final));
+    settle(&mut rt, "fine exposure", idle);
+    tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
+    assert_eq!(rt.state.value_text.text, "1.5");
+    // A foreign unit or a thousands comma is not a number.
+    let field = rt.state.value_entry.clone().unwrap();
+    assert!(value_entry::check(&rt.state, &field, "1.5 abc").is_err());
+    assert_eq!(value_entry::check(&rt.state, &field, "1,5"), Ok(1.5));
+    let whole = value_entry::ValueField {
+        units: value_entry::Units {
+            decimals: 0,
+            ..field.units
+        },
+        ..field
+    };
+    assert!(value_entry::check(&rt.state, &whole, "6,500").is_err());
+    tap(&mut rt, "value-entry-ok");
+    assert_eq!(current_scalar(&rt.state, id, &exp_path), Some(1.504));
+    rt.update(|s, _| set_param(s, id, &exp_path, 1.5, Quality::Final));
+    settle(&mut rt, "exposure restored", idle);
+
+    // Cancel closes without writing.
+    tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
+    assert_eq!(rt.state.value_text.text, "1.5");
+    type_value(&mut rt, "-2");
+    tap(&mut rt, "value-entry-cancel");
+    assert!(rt.state.value_entry.is_none());
+    assert_eq!(current_scalar(&rt.state, id, &exp_path), Some(1.5));
+
+    // Return (the field's submit) applies too, in Kelvin on White Balance.
+    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.white_balance")));
+    rt.frame(0.5);
+    let wb = rt.state.pending.as_ref().expect("pending White Balance").id;
+    let temp = [Seg::Key("temperature".into())];
+    tap(&mut rt, &format!("{}-value", param_key(wb, &temp)));
+    assert_eq!(rt.state.value_text.text, "6500");
+    type_value(&mut rt, "13000");
+    assert_eq!(
+        error(&rt).as_deref(),
+        Some("Must be between 2000 and 12000 K")
+    );
+    type_value(&mut rt, "4800 K");
+    rt.update(|s, _| value_entry::apply(s));
+    settle(&mut rt, "typed temperature", idle);
+    assert!(rt.state.value_entry.is_none());
+    assert_eq!(current_scalar(&rt.state, wb, &temp), Some(4800.0));
+}
+
+#[test]
+fn value_dialog_converts_display_units_and_handles_matrix_cells() {
+    let mut rt = opened();
+
+    // A wheel's Saturation shows a percent of a 0..1 value: typed percent converts back.
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
+    settle(&mut rt, "color grading", idle);
+    let cg = rt.state.selected.expect("color grading");
+    let sat = [Seg::Key("shadows".into()), Seg::Comp(1)];
+    tap(&mut rt, &format!("{}-value", param_key(cg, &sat)));
+    assert_eq!(rt.state.value_text.text, "0");
+    type_value(&mut rt, "140");
+    assert!(
+        value_entry::check(&rt.state, rt.state.value_entry.as_ref().unwrap(), "140")
+            .is_err_and(|e| e == "Must be between 0 and 100%")
+    );
+    type_value(&mut rt, "40%");
+    tap(&mut rt, "value-entry-ok");
+    settle(&mut rt, "typed saturation", idle);
+    let got = current_scalar(&rt.state, cg, &sat).unwrap();
+    assert!((got - 0.4).abs() < 1e-6, "40% is 0.4, got {got}");
+
+    // Int controls take whole numbers only.
+    let whole = value_entry::ValueField {
+        id: cg,
+        path: sat.to_vec(),
+        label: "Saturation".into(),
+        range: (0.0, 1.0),
+        units: value_entry::Units::PERCENT_OF_ONE,
+        whole: true,
+    };
+    assert_eq!(
+        value_entry::check(&rt.state, &whole, "12.5").unwrap_err(),
+        "Enter a whole number"
+    );
+
+    // A matrix cell: a single tap (no second tap within the double-tap window) opens the
+    // dialog for that coefficient; the double-tap reset still works as before.
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
+    settle(&mut rt, "channel mixer", idle);
+    let cm = rt.state.selected.expect("channel mixer");
+    let mat = [Seg::Key("matrix".into())];
+    let cell = format!("{}-1", param_key(cm, &mat));
+    tap(&mut rt, &cell);
+    assert!(
+        rt.state.value_entry.is_none(),
+        "the dialog waits out the double-tap window"
+    );
+    rt.frame(0.5);
+    rt.frame(1.0 / 60.0);
+    let field = rt.state.value_entry.clone().expect("matrix cell dialog");
+    assert_eq!(field.label, "Red from green");
+    assert_eq!(rt.state.value_text.text, "0");
+    type_value(&mut rt, "-0.35");
+    tap(&mut rt, "value-entry-ok");
+    settle(&mut rt, "typed matrix cell", idle);
+    match current_value(&rt.state, cm, &mat) {
+        Some(ParamValue::Matrix3(m)) => {
+            assert!((m.0[0][1] + 0.35).abs() < 1e-6, "{m:?}");
+            assert_eq!(m.0[0][0], 1.0, "other cells untouched");
+        }
+        other => panic!("expected Matrix3, got {other:?}"),
+    }
 }
