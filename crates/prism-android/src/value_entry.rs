@@ -174,6 +174,9 @@ pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, Strin
         return Err(between(f.range.0, f.range.1));
     }
     let v = v.clamp(f.range.0, f.range.1);
+    if matches!(f.path[..], [Seg::Density]) {
+        return Ok(v);
+    }
     // The core's check on the whole value the write would produce.
     let (schema, comps) = split_path(&f.path);
     let def = s
@@ -192,12 +195,52 @@ pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, Strin
     }
 }
 
+/// A text button at the bottom of a dialog.
+pub(crate) fn dialog_button(key: &str, label: &str, primary: bool) -> El {
+    let t = tok::theme(true);
+    el().key(key.to_string())
+        .min_w(88.0)
+        .h(48.0)
+        .px(16.0)
+        .radius(24.0)
+        .center()
+        .role("button")
+        .label(label.to_string())
+        .fill(if primary {
+            tok::accent(0, true)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(t.hover)
+        .press(t.press)
+        .press_scale(0.96)
+        .child(
+            text(label.to_string())
+                .font(TextStyle::new(15.0, 600.0))
+                .color(if primary { Color::WHITE } else { t.text })
+                .a11y_hidden(),
+        )
+}
+
+/// A dialog's single-line text field box around `input`.
+pub(crate) fn dialog_field(input: El, valid: bool) -> El {
+    let t = tok::theme(true);
+    row()
+        .w_full()
+        .h(48.0)
+        .px(12.0)
+        .center_y()
+        .radius(10.0)
+        .fill(t.bg)
+        .border(1.0, if valid { t.card_border } else { DANGER })
+        .child(input)
+}
+
 /// The modal dialog over the whole window, when one is open: a scrim and a centred card with
 /// the parameter name, its range, the field, an inline error, and Cancel / OK.
 pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
     let f = s.value_entry.as_ref()?;
     let t = tok::theme(true);
-    let accent = tok::accent(0, true);
     let result = check(s, f, &s.value_text.text);
     let valid = result.is_ok();
     let range = format!(
@@ -224,15 +267,7 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
         .invalid(!valid)
         .on_edit(|s: &mut State| &mut s.value_text)
         .on_submit(|s: &mut State, _| apply(s));
-    let field = row()
-        .w_full()
-        .h(48.0)
-        .px(12.0)
-        .center_y()
-        .radius(10.0)
-        .fill(t.bg)
-        .border(1.0, if valid { t.card_border } else { DANGER })
-        .child(input);
+    let field = dialog_field(input, valid);
     let error = match &result {
         Err(msg) => text(msg.clone())
             .key("value-entry-error")
@@ -242,28 +277,8 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
             .wrap(),
         Ok(_) => el().key("value-entry-error-space").h(16.0).a11y_hidden(),
     };
-    let button = |key: &str, label: &str, primary: bool| {
-        el().key(key.to_string())
-            .min_w(88.0)
-            .h(48.0)
-            .px(16.0)
-            .radius(24.0)
-            .center()
-            .role("button")
-            .label(label.to_string())
-            .fill(if primary { accent } else { Color::TRANSPARENT })
-            .hover(t.hover)
-            .press(t.press)
-            .press_scale(0.96)
-            .child(
-                text(label.to_string())
-                    .font(TextStyle::new(15.0, 600.0))
-                    .color(if primary { Color::WHITE } else { t.text })
-                    .a11y_hidden(),
-            )
-    };
-    let cancel = button("value-entry-cancel", "Cancel", false).on_press(close);
-    let ok = button("value-entry-ok", "OK", true).default_button();
+    let cancel = dialog_button("value-entry-cancel", "Cancel", false).on_press(close);
+    let ok = dialog_button("value-entry-ok", "OK", true).default_button();
     let ok = if valid {
         ok.on_press(apply)
     } else {
@@ -308,22 +323,7 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
                 .child(cancel)
                 .child(ok),
         );
-    let scrim = el()
-        .key("value-entry-scrim")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(Color::BLACK.alpha(0.55))
-        .a11y_hidden();
-    let layer = col()
-        .key("value-entry-layer")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .padding(16.0)
-        .center()
-        .child(card);
-    Some([scrim, layer])
+    Some(crate::modal_layers("value-entry", 0.55, card))
 }
 
 #[cfg(test)]

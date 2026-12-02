@@ -37,7 +37,7 @@ fn photo_png() -> Vec<u8> {
 }
 
 /// A second, different photo (240×160): the same file name, other content.
-fn photo_png2() -> Vec<u8> {
+pub(super) fn photo_png2() -> Vec<u8> {
     let img = image::RgbImage::from_fn(240, 160, |x, y| {
         image::Rgb([(x * 255 / 239) as u8, (y * 255 / 159) as u8, 60])
     });
@@ -50,12 +50,12 @@ fn runtime() -> Runtime<State> {
     App::new(app()).headless_runtime((390.0, 844.0), Env::new(true, 3.0))
 }
 
-fn toast_text(s: &State) -> &str {
+pub(super) fn toast_text(s: &State) -> &str {
     s.toast.as_ref().map_or("", |t| t.message.as_str())
 }
 
 /// Steps frames until `done` holds (background work lands through `poll`).
-fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
+pub(super) fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
     for _ in 0..3000 {
         rt.frame(1.0 / 60.0);
         if done(&rt.state) {
@@ -67,7 +67,7 @@ fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
 }
 
 /// No work in flight and every landed answer consumed by `poll`.
-fn idle(s: &State) -> bool {
+pub(super) fn idle(s: &State) -> bool {
     !s.rendered.is_pending()
         && s.render_in_flight.is_none()
         && !s.proxy_upgrade.is_pending()
@@ -111,7 +111,7 @@ fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<tiles::Tile
 }
 
 /// The drawn box `[x, y, w, h]` of a mounted element.
-fn element_rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+pub(super) fn element_rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
     rt.elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
@@ -119,7 +119,7 @@ fn element_rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
         .rect
 }
 
-fn tap(rt: &mut Runtime<State>, key: &str) {
+pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.frame(0.0);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
     rt.pointer_down(x, y);
@@ -128,12 +128,12 @@ fn tap(rt: &mut Runtime<State>, key: &str) {
 }
 
 /// Opens `name` with `bytes` through the app's real open path.
-fn open_via(rt: &mut Runtime<State>, name: &str, bytes: Vec<u8>) {
+pub(super) fn open_via(rt: &mut Runtime<State>, name: &str, bytes: Vec<u8>) {
     rt.update(|s, _| s.open(FileHandle::from_bytes(name, bytes)));
 }
 
 /// Starts the app, waits for the GPU, opens the test photo through the real open path.
-fn opened() -> Runtime<State> {
+pub(super) fn opened() -> Runtime<State> {
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
@@ -8997,7 +8997,7 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
 
 /// The ids of the stack's top-level `tool` instances, bottom to top.
 fn tool_ids(s: &State, tool: &str) -> Vec<InstanceId> {
-    tool_instances(s.rec.as_ref().unwrap(), &ToolId::new(tool))
+    tool_instances(&s.rec.as_ref().unwrap().stack, &ToolId::new(tool))
         .into_iter()
         .map(|(_, i)| i.id)
         .collect()

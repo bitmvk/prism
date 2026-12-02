@@ -28,8 +28,8 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::sync::{Mutex, OnceLock};
 
-const HANDLE_R: f32 = 9.0;
-const HIT_R: f32 = 24.0;
+pub(crate) const HANDLE_R: f32 = 9.0;
+pub(crate) const HIT_R: f32 = 24.0;
 /// Room between the disc rim and the puck's outer edge at full saturation.
 const WHEEL_RING: f32 = 13.0;
 /// Minimum pointer travel (points) before a drag starts changing a value, so a slightly
@@ -1201,7 +1201,7 @@ fn dither(x: u32, y: u32) -> f32 {
     (BAYER[(y & 7) as usize][(x & 7) as usize] as f32 + 0.5) / 64.0 - 0.5
 }
 
-fn circle(center: [f32; 2], radius: f32) -> Vec<[f32; 2]> {
+pub(crate) fn circle(center: [f32; 2], radius: f32) -> Vec<[f32; 2]> {
     (0..96)
         .map(|i| {
             let a = i as f32 / 96.0 * TAU;
@@ -1633,7 +1633,7 @@ pub(crate) fn curve_hist_kind(key: &str, label: &str, periodic: bool) -> CurveHi
     }
 }
 
-fn encode_srgb_channel(v: f32) -> f32 {
+pub(crate) fn encode_srgb_channel(v: f32) -> f32 {
     let v = v.clamp(0.0, 1.0);
     if v <= 0.003_130_8 {
         v * 12.92
@@ -3405,13 +3405,17 @@ fn targets_shape(
         }
         for (_, p) in target.handles(frame, img) {
             let at = image_to_local(p, frame, img);
-            s = s
-                .fill(disc(at, HANDLE_R + 1.0), Color::BLACK.alpha(0.5))
-                .fill(disc(at, HANDLE_R), Color::WHITE)
-                .fill(disc(at, HANDLE_R - 3.0), tok::accent(0, true));
+            s = handle_dot(s, at);
         }
     }
     s
+}
+
+/// Draws one round on-canvas handle.
+pub(crate) fn handle_dot(s: Shape, at: [f32; 2]) -> Shape {
+    s.fill(disc(at, HANDLE_R + 1.0), Color::BLACK.alpha(0.5))
+        .fill(disc(at, HANDLE_R), Color::WHITE)
+        .fill(disc(at, HANDLE_R - 3.0), tok::accent(0, true))
 }
 
 fn clamp_point(p: Pt, frame: Rect) -> Pt {
