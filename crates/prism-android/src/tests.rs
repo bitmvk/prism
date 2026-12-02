@@ -425,6 +425,7 @@ fn stale_render_answers_never_reach_the_preview() {
                 frame_px: (320, 200),
                 crop_view: None,
                 edit_rev: 0,
+                open_gen: 0,
                 w: 4,
                 h: 4,
                 rgba: [255u8, 0, 0, 255].repeat(16),
@@ -519,6 +520,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
                 frame_px: (1800, 900),
                 crop_view: None,
                 edit_rev: 0,
+                open_gen: 0,
                 w: 4,
                 h: 4,
                 rgba: [255u8, 0, 0, 255].repeat(16),
@@ -4377,12 +4379,24 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.holding_original);
 
-    // Opening a new photo invalidates `original_fit`.
+    // Opening a new photo invalidates the previous photo's `original_fit` and pre-renders
+    // the new photo's original fit in the background.
+    let old_open_gen = rt.state.open_gen.load(Ordering::SeqCst);
     open_via(&mut rt, "other.png", photo_png());
     settle(&mut rt, "new photo opens", |s| s.has_preview && idle(s));
-    assert!(
-        rt.state.original_fit.is_none(),
-        "opening a new photo invalidates the cached original fit"
+    let new_orig_fit = rt
+        .state
+        .original_fit
+        .as_ref()
+        .expect("new photo pre-renders its own original fit in the background");
+    assert_ne!(
+        new_orig_fit.open_gen, old_open_gen,
+        "cached original fit belongs to the newly opened photo"
+    );
+    assert_eq!(
+        new_orig_fit.frame_px,
+        (320, 200),
+        "cached original fit reflects the new 320x200 photo, not the previous 120x80 RAW"
     );
 }
 
@@ -5259,54 +5273,125 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     assert!((pyramid.level_scale(level) - 1.0).abs() < 1e-6);
 
     let visible = pyramid.prioritized_tiles(level, visible_uv, 0);
+    let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, visible_uv);
     let scale = pyramid.level_scale(level);
     let proxy_scale = pyramid.proxy_scale_for(level);
-    let rec_arc = Arc::new(rec);
 
-    let t_tiles = Instant::now();
-    let mut total_px = 0usize;
-    for &(tx, ty, _) in &visible {
-        let px_rect = pyramid.tile_px_rect(level, tx, ty).unwrap();
-        let uv = pyramid.tile_uv(level, tx, ty).unwrap();
-        let job = tiles::TileJob {
+    let run_per_tile = |rec_arc: &Arc<EditRecord>, edit_rev: u64| -> (f64, Vec<tiles::TileResult>) {
+        let t = Instant::now();
+        let mut results = Vec::with_capacity(visible.len());
+        for &(tx, ty, _) in &visible {
+            let px_rect = pyramid.tile_px_rect(level, tx, ty).unwrap();
+            let uv = pyramid.tile_uv(level, tx, ty).unwrap();
+            let job = tiles::TileJob {
+                eng: eng.clone(),
+                key: tiles::TileKey {
+                    ns: tiles::TileNamespace::Edited,
+                    edit_rev,
+                    crop_view: None,
+                    level,
+                    tx,
+                    ty,
+                },
+                frame_px: (w, h),
+                scale,
+                proxy_scale,
+                px_rect,
+                uv,
+                rec: rec_arc.clone(),
+                open_gen: 0,
+                is_visible: true,
+                quality: Quality::Final,
+            };
+            let res = tiles::render_tile(&eng, &job).unwrap();
+            assert_eq!((res.w, res.h), (px_rect[2], px_rect[3]));
+            results.push(res);
+        }
+        (t.elapsed().as_secs_f64() * 1000.0, results)
+    };
+
+    let run_batched = |rec_arc: &Arc<EditRecord>, edit_rev: u64| -> (f64, tiles::TileBatchResult) {
+        let t = Instant::now();
+        let batch_job = tiles::TileBatchJob {
             eng: eng.clone(),
-            key: tiles::TileKey {
-                ns: tiles::TileNamespace::Edited,
-                edit_rev: 1,
-                crop_view: None,
-                level,
-                tx,
-                ty,
-            },
+            ns: tiles::TileNamespace::Edited,
+            edit_rev,
+            crop_view: None,
             frame_px: (w, h),
+            level,
+            tx0,
+            tx1,
+            ty0,
+            ty1,
             scale,
             proxy_scale,
-            px_rect,
-            uv,
             rec: rec_arc.clone(),
             open_gen: 0,
             is_visible: true,
             quality: Quality::Final,
         };
-        let res = tiles::render_tile(&eng, &job).unwrap();
-        assert_eq!((res.w, res.h), (px_rect[2], px_rect[3]));
-        total_px += (res.w as usize) * (res.h as usize);
+        let batch = tiles::render_tile_batch(&eng, &batch_job).unwrap();
+        (t.elapsed().as_secs_f64() * 1000.0, batch)
+    };
+
+    // 2a. Initial 1:1 screen fill: per-tile (before) vs single-ROI batched (after).
+    let rec_arc = Arc::new(rec.clone());
+    let (per_tile_ms, per_tile_res) = run_per_tile(&rec_arc, 1);
+    let (batched_ms, batched_res) = run_batched(&rec_arc, 1);
+    assert_eq!(batched_res.tiles.len(), visible.len());
+    let mut total_px = 0usize;
+    let mut max_diff = 0u8;
+    for bt in &batched_res.tiles {
+        let pt = per_tile_res
+            .iter()
+            .find(|r| r.key.tx == bt.key.tx && r.key.ty == bt.key.ty)
+            .expect("matching tile");
+        assert_eq!((bt.w, bt.h), (pt.w, pt.h));
+        total_px += (bt.w as usize) * (bt.h as usize);
+        for (&a, &b) in bt.rgba.iter().zip(&pt.rgba) {
+            max_diff = max_diff.max(a.abs_diff(b));
+        }
     }
-    let fill_ms = t_tiles.elapsed().as_secs_f64() * 1000.0;
+    assert!(
+        max_diff <= 1,
+        "batched ROI slices must match per-tile renders seamlessly (max_diff={max_diff})"
+    );
+
+    // 2b. After a slider edit (+0.85 EV exposure): per-tile (before) vs batched (after).
+    let mut edited_rec = rec;
+    let exp_tid = ToolId::new("builtin.exposure");
+    let exp_def = eng.registry().tool(&exp_tid).unwrap().clone();
+    let idx = eng.insert_index(&edited_rec, &exp_tid);
+    let exp_inst = edited_rec.instance(&exp_def);
+    let exp_id = exp_inst.id;
+    edited_rec.stack.insert(idx, StackEntry::Tool(exp_inst));
+    eng.set_param(
+        &mut edited_rec,
+        exp_id,
+        &ParamPath::parse("exposure"),
+        ParamValue::Float(0.85),
+    )
+    .unwrap();
+    let edited_arc = Arc::new(edited_rec);
+    let (edit_per_tile_ms, _) = run_per_tile(&edited_arc, 2);
+    let (edit_batched_ms, edit_batch) = run_batched(&edited_arc, 2);
+    assert_eq!(edit_batch.tiles.len(), visible.len());
+
     assert_eq!(
         eng.debug_stats().proxy_builds,
         proxies_after_fit,
         "1:1 tiles must never rebuild the fit proxy"
     );
     eprintln!(
-        "PYRAMID_50MP_BENCH {}x{} ({:.2} MP): TILE_PX={} | fit={fit_ms:.1}ms | 1:1 screen fill: {} tiles ({:.2} MP) in {fill_ms:.1}ms ({:.1}ms/tile)",
+        "PYRAMID_50MP_BENCH {}x{} ({:.2} MP): TILE_PX={} | fit={fit_ms:.1}ms | 1:1 initial ({} tiles, {:.2} MP): per_tile={per_tile_ms:.1}ms batched={batched_ms:.1}ms ({:.2}x) | after slider edit: per_tile={edit_per_tile_ms:.1}ms batched={edit_batched_ms:.1}ms ({:.2}x) | max_diff={max_diff}",
         w,
         h,
         (w as f64 * h as f64) / 1e6,
         tiles::TILE_PX,
         visible.len(),
         total_px as f64 / 1e6,
-        fill_ms / visible.len().max(1) as f64,
+        per_tile_ms / batched_ms.max(0.001),
+        edit_per_tile_ms / edit_batched_ms.max(0.001),
     );
 }
 
@@ -5946,4 +6031,752 @@ fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() 
     assert_eq!(params.get_at_as::<f32>("effects.texture"), Some(35.0));
     assert_eq!(params.get_at_as::<f32>("effects.clarity"), Some(20.0));
     assert_eq!(params.get_at_as::<f32>("effects.dehaze"), Some(40.0));
+}
+
+#[test]
+fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
+    let mut rt = big_opened(); // 1800×900
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle(&mut rt, "exposure added", idle);
+    let exp_id = rt.state.selected.expect("exposure selected");
+    let exp_path = [Seg::Key("exposure".into())];
+    tap(&mut rt, "panel-close");
+    rt.frame(1.0 / 60.0);
+
+    // Zoom to 100% and settle so multiple visible tiles exist at `old_rev`.
+    let (px, py) = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "initial 100% tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    let vis_slots = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    assert!(
+        vis_slots.len() >= 2,
+        "test needs >= 2 visible tiles to detect mixed revs (got {})",
+        vis_slots.len()
+    );
+    let old_rev = rt.state.edit_rev;
+
+    // 1. Direct double-buffer test: stage only HALF of the visible tiles for `old_rev + 1`
+    //    and verify the front buffer and rendered frame stay uniformly at `old_rev` until
+    //    every visible tile is ready, then swap atomically in one frame.
+    let staged_rev = old_rev + 1;
+    let half = vis_slots.len() / 2;
+    let level = vis_slots[0].level;
+    let frame_px = rt.state.base_frame_px;
+    let crop_v = rt.state.base_crop_view;
+    for slot in &vis_slots[..half] {
+        let cur = rt.state.tile_cache.get(slot).unwrap();
+        let (tw, th) = cur.pixels.size();
+        rt.state.tile_cache.stage(
+            *slot,
+            tiles::StagedTile {
+                edit_rev: staged_rev,
+                w: tw,
+                h: th,
+                rgba: vec![240u8; (tw * th * 4) as usize],
+                uv: cur.uv,
+                px_rect: cur.px_rect,
+            },
+        );
+    }
+    assert!(
+        !rt.state.tile_cache.visible_set_ready(&vis_slots, staged_rev),
+        "partial staged set must not be marked ready"
+    );
+    rt.frame(1.0 / 60.0);
+    assert_photo_visible_this_frame(&rt, "partial staged rev must keep old rev uniformly");
+    for slot in &vis_slots {
+        assert_eq!(
+            rt.state.tile_cache.get(slot).unwrap().edit_rev,
+            old_rev,
+            "visible slot {slot:?} must remain at old_rev while new rev is incomplete"
+        );
+    }
+
+    // Stage the remaining visible tiles: now the set is complete and commits atomically.
+    for slot in &vis_slots[half..] {
+        let cur = rt.state.tile_cache.get(slot).unwrap();
+        let (tw, th) = cur.pixels.size();
+        rt.state.tile_cache.stage(
+            *slot,
+            tiles::StagedTile {
+                edit_rev: staged_rev,
+                w: tw,
+                h: th,
+                rgba: vec![240u8; (tw * th * 4) as usize],
+                uv: cur.uv,
+                px_rect: cur.px_rect,
+            },
+        );
+    }
+    assert!(rt.state.tile_cache.visible_set_ready(&vis_slots, staged_rev));
+    let protected = rt.state.visible_tile_slots(tiles::TileNamespace::Edited);
+    let committed = rt.state.tile_cache.commit_level_rev(
+        tiles::TileNamespace::Edited,
+        crop_v,
+        frame_px,
+        level,
+        staged_rev,
+        &protected,
+        crop_v,
+        frame_px,
+        staged_rev,
+    );
+    assert_eq!(committed, vis_slots.len());
+    rt.frame(1.0 / 60.0);
+    assert_photo_visible_this_frame(&rt, "after atomic commit of staged rev");
+    for slot in &vis_slots {
+        assert_eq!(
+            rt.state.tile_cache.get(slot).unwrap().edit_rev,
+            staged_rev,
+            "all visible slots swapped together in one frame"
+        );
+    }
+
+    // 2. End-to-end interactive slider drag + release while zoomed: check EVERY frame
+    //    that visible committed tiles share ONE single uniform `edit_rev` (never a mix).
+    let check_uniform = |rt: &Runtime<State>, ctx: &str| {
+        assert_photo_visible_this_frame(rt, ctx);
+        let slots = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+        let revs: HashSet<u64> = slots
+            .iter()
+            .filter_map(|slot| rt.state.tile_cache.get(slot).map(|t| t.edit_rev))
+            .collect();
+        assert!(
+            revs.len() <= 1,
+            "{ctx}: visible tiles showed a mix of edit revs {revs:?}!"
+        );
+    };
+
+    for (step, ev) in [(0, 0.4f32), (1, 0.9), (2, 1.5)] {
+        rt.update(|s, _| set_param(s, exp_id, &exp_path, ev, Quality::Interactive));
+        settle_checking(
+            &mut rt,
+            &format!("interactive slider step {step}"),
+            |s| s.visible_tiles_fresh(tiles::TileNamespace::Edited),
+            |rt, f| check_uniform(rt, &format!("interactive step {step} frame {f}")),
+        );
+    }
+    rt.update(|s, _| set_param(s, exp_id, &exp_path, 2.0, Quality::Final));
+    settle_checking(
+        &mut rt,
+        "final slider release",
+        |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
+        |rt, f| check_uniform(rt, &format!("final release frame {f}")),
+    );
+    let final_rev = rt.state.edit_rev;
+    for slot in &vis_slots {
+        assert_eq!(rt.state.tile_cache.get(slot).unwrap().edit_rev, final_rev);
+    }
+}
+
+#[test]
+fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
+    let mut rt = big_opened(); // 1800×900: level 0 = 0.889, level 1 = 1.0
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle(&mut rt, "exposure added", idle);
+    let exp_id = rt.state.selected.expect("exposure selected");
+    let exp_path = [Seg::Key("exposure".into())];
+    tap(&mut rt, "panel-close");
+    rt.frame(1.0 / 60.0);
+
+    let aspect = rt.state.preview_aspect();
+    let stage = rt.state.zoom.stage_size();
+    let centre = [stage[0] * 0.5, stage[1] * 0.5];
+
+    // 1. Zoom to level 0 (modest zoom) -> exactly 1 visible engine call.
+    let calls0 = rt.state.tile_worker.visible_engine_calls();
+    rt.update(|s, _| {
+        s.zoom.zoom_at(1.2, centre, aspect, s.frame_px);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "level 0 initial", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    let vis_l0 = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    assert!(vis_l0.len() >= 2, "level 0 covers multiple tiles");
+    assert_eq!(
+        rt.state.tile_worker.visible_engine_calls() - calls0,
+        1,
+        "level 0 visible set ({} tiles) must render in exactly 1 engine call",
+        vis_l0.len()
+    );
+
+    // 2. Zoom to level 1 (100%) -> exactly 1 visible engine call.
+    let calls1 = rt.state.tile_worker.visible_engine_calls();
+    rt.update(|s, _| {
+        let z100 = s.zoom.one_to_one_zoom(s.frame_px);
+        s.zoom.zoom_at(z100, centre, aspect, s.frame_px);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "level 1 initial", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    let vis_l1 = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    assert!(vis_l1.len() >= 2, "level 1 covers multiple tiles");
+    assert_eq!(
+        rt.state.tile_worker.visible_engine_calls() - calls1,
+        1,
+        "level 1 visible set ({} tiles) must render in exactly 1 engine call",
+        vis_l1.len()
+    );
+
+    // 3. Interactive edit at level 1 -> exactly 1 visible engine call for the new rev.
+    let calls2 = rt.state.tile_worker.visible_engine_calls();
+    rt.update(|s, _| set_param(s, exp_id, &exp_path, 0.75, Quality::Interactive));
+    settle(&mut rt, "interactive edit", |s| {
+        !s.tile_worker.is_busy() && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    assert_eq!(
+        rt.state.tile_worker.visible_engine_calls() - calls2,
+        1,
+        "interactive edit visible set must render in exactly 1 engine call"
+    );
+
+    // 4. Final edit at level 1 -> exactly 1 visible engine call for the new rev.
+    let calls3 = rt.state.tile_worker.visible_engine_calls();
+    rt.update(|s, _| set_param(s, exp_id, &exp_path, 1.5, Quality::Final));
+    settle(&mut rt, "final edit", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    assert_eq!(
+        rt.state.tile_worker.visible_engine_calls() - calls3,
+        1,
+        "final edit visible set must render in exactly 1 engine call"
+    );
+    assert!(rt.state.tile_worker.engine_calls() >= rt.state.tile_worker.visible_engine_calls());
+}
+
+#[test]
+fn fit_layer_and_tiles_stay_consistent() {
+    let mut rt = big_opened(); // 1800×900
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle(&mut rt, "exposure added", idle);
+    let exp_id = rt.state.selected.expect("exposure selected");
+    let exp_path = [Seg::Key("exposure".into())];
+    tap(&mut rt, "panel-close");
+    rt.frame(1.0 / 60.0);
+
+    let (px, py) = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "100% tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    let old_rev = rt.state.edit_rev;
+    assert_eq!(rt.state.fit_preview_rev, old_rev);
+    let old_fit_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
+
+    // 1. Even if a newer fit preview lands while zoomed tiles are still displaying `old_rev`,
+    //    the fit layer underneath must NEVER advance ahead of the tiles above it.
+    let fake_gen = rt.state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let frame_px = rt.state.base_frame_px;
+    let crop_v = rt.state.base_crop_view;
+    rt.update(|s, _| {
+        s.render_in_flight = Some(fake_gen);
+        s.rendered.request((), move |_| {
+            Ok(PreviewOut {
+                generation: fake_gen,
+                quality: Quality::Final,
+                original: frame_px,
+                editing: None,
+                frame_px,
+                crop_view: crop_v,
+                edit_rev: old_rev + 10,
+                open_gen: 0,
+                w: 8,
+                h: 4,
+                rgba: [255u8, 0, 255, 255].repeat(32),
+            })
+        });
+    });
+    settle(&mut rt, "ahead-of-tiles fit drained", |s| {
+        !s.rendered.is_pending()
+    });
+    assert_eq!(
+        rt.state.fit_preview_rev, old_rev,
+        "fit layer must never advance to a newer rev than the tiles above it"
+    );
+    assert_eq!(
+        rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap(),
+        old_fit_pixels,
+        "fit pixels must stay unchanged while tiles are still at old_rev"
+    );
+
+    // 2. Apply a real zoomed Final edit: on every frame until settled, `fit_preview_rev`
+    //    never exceeds the displayed tile rev, and once settled BOTH match `new_rev` so
+    //    panning or unzooming never exposes an older fit rev.
+    rt.update(|s, _| set_param(s, exp_id, &exp_path, 2.0, Quality::Final));
+    let new_rev = rt.state.edit_rev;
+    settle_checking(
+        &mut rt,
+        "zoomed final edit + background fit sync",
+        |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
+        |rt, step| {
+            assert_photo_visible_this_frame(rt, &format!("fit consistency frame {step}"));
+            if let Some(tile_rev) = rt.state.displayed_edited_tile_rev() {
+                assert!(
+                    rt.state.fit_preview_rev <= tile_rev,
+                    "frame {step}: fit_preview_rev ({}) exceeded displayed tile rev ({tile_rev})",
+                    rt.state.fit_preview_rev
+                );
+            }
+        },
+    );
+    assert_eq!(
+        rt.state.fit_preview_rev, new_rev,
+        "after zoomed Final edit settles, fit layer catches up to match tiles"
+    );
+    assert_eq!(rt.state.displayed_edited_tile_rev(), Some(new_rev));
+    // No stale `old_rev` tiles remain in `Edited` cache after `new_rev` committed.
+    assert!(
+        rt.state
+            .tile_cache
+            .iter()
+            .filter(|(slot, _)| slot.ns == tiles::TileNamespace::Edited)
+            .all(|(_, tile)| tile.edit_rev == new_rev),
+        "older-rev Edited tiles are purged once new rev commits"
+    );
+}
+
+#[test]
+fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() {
+    use rune::TouchPhase;
+
+    let mut rt = big_opened(); // 1800×900
+    // Also open Vignette (has on-canvas Point handle at centre) so handle-free areas are tested.
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
+    settle(&mut rt, "vignette added", idle);
+    rt.frame(1.0 / 60.0);
+
+    let (pcx, pcy) = rt.find("preview").expect("preview");
+    let stage = rt.state.zoom.stage_size();
+    let mut touch_id: u64 = 100;
+    let mut touch_t: f64 = 1.0;
+
+    // Varied intervals between 100 ms and 350 ms, varied positions & thumb drift between taps.
+    let intervals_ms = [100u64, 140, 185, 230, 275, 315, 350, 120, 250, 340];
+    let offsets: &[(f32, f32)] = &[
+        (-80.0, -50.0),
+        (75.0, -40.0),
+        (-70.0, 55.0),
+        (85.0, 45.0),
+        (-90.0, 10.0),
+        (60.0, -60.0),
+        (-45.0, 70.0),
+        (95.0, -25.0),
+        (-65.0, -65.0),
+        (55.0, 65.0),
+    ];
+    // Realistic phone finger drift (12–34 pt) between tap 1 and tap 2 — far larger than 4 pt!
+    let drifts: &[(f32, f32)] = &[
+        (14.0, -10.0),
+        (-22.0, 16.0),
+        (28.0, 12.0),
+        (-18.0, -24.0),
+        (30.0, -15.0),
+    ];
+
+    let mut expect_zoomed = false;
+    assert!(!rt.state.zoom.is_zoomed());
+
+    for round in 0..20usize {
+        let interval = intervals_ms[round % intervals_ms.len()] as f64 / 1000.0;
+        let (ox, oy) = offsets[round % offsets.len()];
+        let (dx2, dy2) = drifts[round % drifts.len()];
+        let x1 = (pcx + ox).clamp(pcx - stage[0] * 0.4, pcx + stage[0] * 0.4);
+        let y1 = (pcy + oy).clamp(pcy - stage[1] * 0.35, pcy + stage[1] * 0.35);
+        let x2 = x1 + dx2;
+        let y2 = y1 + dy2;
+
+        // Exercise transitions right before selected rounds:
+        if round == 4 {
+            // Prior pan while zoomed? Round 4 starts at fit; close panel so preview is bare too.
+            tap(&mut rt, "panel-close");
+            rt.frame(1.0 / 60.0);
+        }
+        if round == 5 {
+            // Round 5 starts zoomed: pan first, then double-tap MUST still return to fit.
+            assert!(rt.state.zoom.is_zoomed());
+            rt.pointer_down(pcx, pcy);
+            rt.pointer_move(pcx + 45.0, pcy - 25.0);
+            rt.pointer_up(pcx + 45.0, pcy - 25.0);
+            rt.frame(1.0 / 60.0);
+        }
+        if round == 8 {
+            // Round 8 starts at fit: pinch-out leaving tiny 0.5% residual (`zoom = 1.005 <= 1.01`).
+            // Under the 1% rule, double-tap MUST zoom to 100% (not silently stay at fit!).
+            let aspect = rt.state.preview_aspect();
+            rt.update(|s, _| s.zoom.zoom_at(1.005, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px));
+            rt.frame(1.0 / 60.0);
+        }
+        if round == 11 {
+            // Round 11 starts zoomed: two-finger pinch to intermediate zoom (1.35x, > 1% from fit).
+            // Double-tap after pinch MUST return to fit cleanly.
+            touch_id += 2;
+            let (f1, f2) = (touch_id, touch_id + 1);
+            rt.touch(f1, TouchPhase::Started, pcx - 40.0, pcy, touch_t);
+            rt.touch(f2, TouchPhase::Started, pcx + 40.0, pcy, touch_t + 0.01);
+            rt.touch(f1, TouchPhase::Moved, pcx - 55.0, pcy, touch_t + 0.02);
+            rt.touch(f2, TouchPhase::Moved, pcx + 55.0, pcy, touch_t + 0.03);
+            rt.touch(f2, TouchPhase::Ended, pcx + 55.0, pcy, touch_t + 0.04);
+            rt.touch(f1, TouchPhase::Ended, pcx - 55.0, pcy, touch_t + 0.05);
+            touch_t += 0.2;
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.zoom.zoom > 1.01);
+        }
+
+        // Pause cleanly between separate double-taps except on rounds 14-15 (back-to-back test!).
+        if round != 15 {
+            rt.frame(0.6);
+        }
+
+        let pan_before = rt.state.zoom.pan;
+
+        // Alternate between touch double-taps (with slight finger jitter on tap 1) and pointer taps.
+        if round % 2 == 0 {
+            touch_id += 2;
+            let (t1, t2) = (touch_id, touch_id + 1);
+            rt.touch(t1, TouchPhase::Started, x1, y1, touch_t);
+            // Tiny 4 pt finger roll during tap 1 (within 8 pt touch slop) must NOT start a pan!
+            rt.touch(t1, TouchPhase::Moved, x1 + 3.0, y1 - 2.5, touch_t + 0.01);
+            rt.touch(t1, TouchPhase::Ended, x1 + 3.0, y1 - 2.5, touch_t + 0.02);
+            rt.frame(1.0 / 60.0);
+            if expect_zoomed {
+                assert_eq!(
+                    rt.state.zoom.pan, pan_before,
+                    "round {round}: tiny finger jitter during tap 1 must not pan"
+                );
+            }
+            rt.frame(interval);
+            touch_t += interval + 0.03;
+            rt.touch(t2, TouchPhase::Started, x2, y2, touch_t);
+            rt.frame(1.0 / 60.0);
+            rt.touch(t2, TouchPhase::Ended, x2, y2, touch_t + 0.02);
+            touch_t += 0.05;
+            rt.frame(1.0 / 60.0);
+        } else {
+            rt.pointer_down(x1, y1);
+            rt.pointer_up(x1, y1);
+            rt.frame(1.0 / 60.0);
+            rt.frame(interval);
+            rt.pointer_down(x2, y2);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_up(x2, y2);
+            rt.frame(1.0 / 60.0);
+        }
+
+        expect_zoomed = !expect_zoomed;
+        assert_eq!(
+            rt.state.zoom.is_zoomed(),
+            expect_zoomed,
+            "round {round} (interval={}ms, drift=({dx2},{dy2})): expected zoomed={expect_zoomed}, got zoom={}",
+            (interval * 1000.0) as u64,
+            rt.state.zoom.zoom
+        );
+        assert!(
+            !rt.state.holding_original,
+            "round {round}: double-tap must never trigger press-and-hold Original"
+        );
+        assert!(
+            rt.find("original-badge").is_none(),
+            "round {round}: original-badge must not appear on double-tap"
+        );
+        if expect_zoomed {
+            let expected_100 = rt.state.zoom.one_to_one_zoom(rt.state.frame_px);
+            assert!(
+                (rt.state.zoom.zoom - expected_100).abs() < 1e-3,
+                "round {round}: double-tap from fit targets 100% ({expected_100}), got {}",
+                rt.state.zoom.zoom
+            );
+        } else {
+            assert!(
+                (rt.state.zoom.zoom - 1.0).abs() < 1e-4,
+                "round {round}: double-tap from zoomed returns cleanly to fit, got {}",
+                rt.state.zoom.zoom
+            );
+        }
+    }
+}
+
+#[test]
+fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
+    let mut rt = opened(); // 320×200
+    rt.update(|s, _| {
+        add_tool(s, &ToolId::new("builtin.exposure"));
+        let id = s.selected.unwrap();
+        set_param(s, id, &[Seg::Key("exposure".into())], 3.0, Quality::Final);
+    });
+    settle(&mut rt, "edited photo + background original fit", idle);
+    rt.frame(1.0 / 60.0);
+
+    // Original fit is ALREADY pre-rendered before the user ever touches the photo.
+    assert!(
+        rt.state.original_fit.is_some(),
+        "original fit must be pre-rendered right after opening a photo"
+    );
+    let orig_gen_before = rt.state.original_gen.load(Ordering::SeqCst);
+    let (px, py) = rt.find("preview").expect("preview");
+
+    rt.frame(1.0);
+    rt.pointer_down(px, py);
+    let mut activated_frame = None;
+    for step in 0..30 {
+        rt.frame(1.0 / 60.0);
+        assert_photo_visible_this_frame(&rt, &format!("fit hold step {step}"));
+        if rt.state.holding_original {
+            activated_frame = Some(step);
+            // On the EXACT frame the hold threshold fires:
+            // - the crisp Original pill is visible (no loading state),
+            // - original_fit is already cached (zero new original render started),
+            // - original pixels are immediately on screen.
+            assert!(
+                rt.find("original-badge").is_some(),
+                "Original pill appears on the activation frame"
+            );
+            assert!(
+                rt.find("original-badge-loading").is_none(),
+                "Original pill must NOT be in loading state when pre-rendered fit is ready"
+            );
+            assert_eq!(
+                rt.state.original_gen.load(Ordering::SeqCst),
+                orig_gen_before,
+                "holding at fit uses the pre-rendered cache with zero new render"
+            );
+            assert!(rt.state.original_in_flight.is_none());
+            break;
+        }
+    }
+    assert!(
+        activated_frame.is_some(),
+        "hold threshold must fire within 30 frames (500ms)"
+    );
+
+    // Release swaps back instantaneously with no re-render.
+    rt.pointer_up(px, py);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.holding_original);
+    assert!(rt.find("original-badge").is_none());
+}
+
+#[test]
+fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold() {
+    let mut rt = big_opened(); // 1800×900
+    rt.update(|s, _| {
+        add_tool(s, &ToolId::new("builtin.exposure"));
+        let id = s.selected.unwrap();
+        set_param(s, id, &[Seg::Key("exposure".into())], 3.0, Quality::Final);
+    });
+    settle(&mut rt, "exposure applied", idle);
+    tap(&mut rt, "panel-close");
+    rt.frame(1.0 / 60.0);
+
+    // Double-tap to 100% and settle.
+    let (px, py) = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "100% edited tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+
+    // 1. Press down: speculative Original batch starts IMMEDIATELY on press-down (before 300ms)
+    //    and uses ONE batched ROI engine call.
+    let jobs_before = rt.state.tile_worker.jobs_submitted();
+    let vis_calls_before = rt.state.tile_worker.visible_engine_calls();
+    rt.frame(1.0);
+    rt.pointer_down(px, py);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state.holding_original,
+        "Original is not displayed yet at 16 ms after press-down"
+    );
+    assert!(rt.find("original-badge").is_none());
+    assert_eq!(
+        rt.state.tile_worker.jobs_submitted() - jobs_before,
+        1,
+        "press-down while zoomed must immediately queue 1 batched speculative Original ROI job"
+    );
+
+    // Step frames toward the 300 ms hold threshold (real-time pacing so the background worker
+    // completes during the 300 ms hold window, just like on the device).
+    let mut ready_on_threshold_frame = false;
+    for step in 1..30 {
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        rt.frame(1.0 / 60.0);
+        assert_photo_visible_this_frame(&rt, &format!("zoomed speculative hold step {step}"));
+        if rt.state.holding_original {
+            assert!(
+                rt.state.visible_tiles_fresh(tiles::TileNamespace::Original),
+                "speculative Original visible tiles must already be ready on the hold-threshold frame"
+            );
+            assert!(rt.find("original-badge").is_some());
+            assert!(
+                rt.find("original-badge-loading").is_none(),
+                "pill must be in ready state (not loading) when speculative tiles landed in time"
+            );
+            assert_eq!(
+                rt.state.tile_worker.visible_engine_calls() - vis_calls_before,
+                1,
+                "zoomed Original visible set renders in 1 batched engine call"
+            );
+            ready_on_threshold_frame = true;
+            break;
+        }
+    }
+    assert!(
+        ready_on_threshold_frame,
+        "hold threshold must fire with speculative Original ready"
+    );
+
+    // Release swaps back immediately.
+    rt.pointer_up(px, py);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.holding_original);
+    assert!(rt.find("original-badge").is_none());
+
+    // 2. If the GPU is busy past 300 ms so Original pixels are NOT ready yet at the hold
+    //    threshold, the pill shows its subtle loading state until they swap in atomically.
+    let lock = rt.state.render_lock.clone();
+    let held = lock.lock().unwrap();
+    rt.frame(1.0);
+    rt.pointer_down(px, py);
+    for _ in 0..22 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.holding_original);
+    assert!(
+        !rt.state.visible_tiles_fresh(tiles::TileNamespace::Original),
+        "Original tiles are still blocked on render_lock"
+    );
+    assert!(rt.find("original-badge").is_some());
+    assert!(
+        rt.find("original-badge-loading").is_some(),
+        "pill shows subtle loading state while Original tiles are still rendering"
+    );
+
+    drop(held);
+    settle_checking(
+        &mut rt,
+        "blocked zoomed Original lands",
+        |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Original),
+        |rt, f| assert_photo_visible_this_frame(rt, &format!("blocked original settle {f}")),
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("original-badge").is_some());
+    assert!(
+        rt.find("original-badge-loading").is_none(),
+        "loading state clears on the frame Original tiles swap in"
+    );
+    rt.pointer_up(px, py);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.holding_original);
+}
+
+#[test]
+fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
+    use rune::TouchPhase;
+
+    let mut rt = big_opened(); // 1800×900
+    rt.update(|s, _| {
+        add_tool(s, &ToolId::new("builtin.exposure"));
+        let id = s.selected.unwrap();
+        set_param(s, id, &[Seg::Key("exposure".into())], 2.5, Quality::Final);
+    });
+    settle(&mut rt, "exposure applied", idle);
+    tap(&mut rt, "panel-close");
+    rt.frame(1.0 / 60.0);
+
+    // Zoom to 100% and settle.
+    let (px, py) = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "100% tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+
+    // 1. Pan: press-down starts speculative Original, then moving past slop cancels it
+    //    without ever showing Original.
+    let jobs_before_pan = rt.state.tile_worker.jobs_submitted();
+    let pan_before = rt.state.zoom.pan;
+    rt.frame(1.0);
+    rt.pointer_down(px, py);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.tile_worker.jobs_submitted() > jobs_before_pan);
+    assert!(!rt.state.holding_original);
+    rt.pointer_move(px + 50.0, py + 20.0);
+    for _ in 0..25 {
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.state.holding_original,
+            "panning must never activate Original"
+        );
+        assert!(rt.find("original-badge").is_none());
+    }
+    rt.pointer_up(px + 50.0, py + 20.0);
+    settle(&mut rt, "pan settled", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    assert!((rt.state.zoom.pan[0] - pan_before[0]).abs() > 10.0);
+    assert!(
+        !rt.state
+            .tile_cache
+            .iter()
+            .any(|(slot, _)| slot.ns == tiles::TileNamespace::Original),
+        "speculative Original tiles cleared when gesture turned into a pan"
+    );
+
+    // 2. Pinch: finger 1 press-down starts speculative Original, finger 2 turns it into a
+    //    pinch and cancels Original without ever showing it.
+    let jobs_before_pinch = rt.state.tile_worker.jobs_submitted();
+    let zoom_before_pinch = rt.state.zoom.zoom;
+    rt.frame(1.0);
+    rt.touch(10, TouchPhase::Started, px - 30.0, py, 10.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.tile_worker.jobs_submitted() > jobs_before_pinch);
+    assert!(!rt.state.holding_original);
+    rt.touch(11, TouchPhase::Started, px + 30.0, py, 10.02);
+    rt.touch(10, TouchPhase::Moved, px - 60.0, py, 10.04);
+    rt.touch(11, TouchPhase::Moved, px + 60.0, py, 10.05);
+    for _ in 0..25 {
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.state.holding_original,
+            "pinching must never activate Original"
+        );
+        assert!(rt.find("original-badge").is_none());
+    }
+    rt.touch(11, TouchPhase::Ended, px + 60.0, py, 10.5);
+    rt.touch(10, TouchPhase::Ended, px - 60.0, py, 10.52);
+    settle(&mut rt, "pinch settled", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    assert!(
+        rt.state.zoom.zoom > zoom_before_pinch,
+        "pinch zoomed in cleanly"
+    );
+    assert!(
+        !rt.state
+            .tile_cache
+            .iter()
+            .any(|(slot, _)| slot.ns == tiles::TileNamespace::Original),
+        "speculative Original tiles cleared when gesture turned into a pinch"
+    );
 }

@@ -1820,6 +1820,9 @@ pub(crate) fn on_canvas(
                             crate::handle_photo_drag(s, d, aspect, tx);
                             return;
                         };
+                        // Pressing a handle breaks any pending photo double-tap / Original hold.
+                        s.clear_photo_tap();
+                        s.cancel_original_speculation();
                         let hit = &hits[hit_idx];
                         let Some(target) = drag_targets.get(hit.target) else {
                             d.data = 0.0;

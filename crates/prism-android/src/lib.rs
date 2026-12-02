@@ -50,8 +50,17 @@ const SETTLE_MS: u64 = 250;
 const SLOW_RENDER_MS: u64 = 400;
 /// Press-and-hold duration (milliseconds) on the photo before showing the original image.
 const HOLD_ORIGINAL_MS: u64 = 300;
-/// Maximum pointer movement (points) allowed during a press-and-hold on the photo.
-const HOLD_SLOP: f32 = 4.0;
+/// Maximum pointer movement (points) allowed during a photo tap or press-and-hold before it
+/// becomes a pan (matches Android touchSlop / Rune TOUCH_SLOP = 8 pt).
+const PHOTO_TOUCH_SLOP: f32 = 8.0;
+/// Maximum interval (seconds) between two photo taps to count as a double-tap.
+const DOUBLE_TAP_WINDOW_SECS: f64 = 0.42;
+/// Maximum distance (points) between two photo taps to count as a double-tap (wide enough
+/// for natural thumb/finger taps on phones, unlike desktop 4 pt click slop).
+const DOUBLE_TAP_SLOP: f32 = 64.0;
+/// Relative difference from fit zoom (1.0) above which double-tap returns to fit instead of
+/// zooming to 100% (1%).
+const DOUBLE_TAP_FIT_TOLERANCE: f32 = 0.01;
 /// Maximum magnification in physical display pixels per image pixel (3200%).
 const MAX_ZOOM_PIXEL_SCALE: f32 = 32.0;
 /// Magnification threshold in physical display pixels per image pixel (600%) at which the
@@ -122,6 +131,12 @@ impl Default for ZoomView {
 impl ZoomView {
     pub(crate) fn is_zoomed(&self) -> bool {
         self.zoom > 1.001
+    }
+
+    /// Clear double-tap toggle rule: if current zoom differs from fit (`1.0`) by more than 1%,
+    /// double-tap returns to fit; otherwise it zooms to 100%.
+    pub(crate) fn double_tap_returns_to_fit(&self) -> bool {
+        (self.zoom - 1.0).abs() > DOUBLE_TAP_FIT_TOLERANCE
     }
 
     pub(crate) fn reset(&mut self) {
@@ -308,6 +323,7 @@ impl ZoomView {
 /// Cached fit-resolution unedited photo (empty stack, default RAW), invalidated only on open.
 struct CachedOriginalFit {
     pixels: Pixels,
+    open_gen: u64,
     #[cfg(test)]
     frame_px: (u32, u32),
 }
@@ -433,6 +449,14 @@ pub struct State {
     hold_armed: bool,
     /// True while the user is holding the photo to view the original.
     holding_original: bool,
+    /// Latest runtime clock (seconds) observed in `poll`, used by our photo double-tap detector.
+    clock: f64,
+    /// Last clean single tap on the photo `(clock_secs, [stage_x, stage_y])` eligible to pair
+    /// with a second tap into a double-tap. Cleared on double-tap, pan, pinch, hold, or handle hit.
+    photo_last_tap: Option<(f64, [f32; 2])>,
+    /// True while the second press of a recognized photo double-tap is still down so its `Move`
+    /// and `Up` events never trigger a pan, press-and-hold Original, or start a new tap pair.
+    photo_tap_consumed: bool,
     /// Export render: produces the JPEG bytes, before any output file is touched.
     exported: Latest<Result<ExportOut, String>>,
     /// Export write: the save dialog answered with a handle.
@@ -539,6 +563,9 @@ impl State {
             original_fit: None,
             hold_armed: false,
             holding_original: false,
+            clock: 0.0,
+            photo_last_tap: None,
+            photo_tap_consumed: false,
             exported: Latest::default(),
             saved: Latest::default(),
             rec: None,
@@ -617,6 +644,11 @@ impl State {
         }
     }
 
+    pub(crate) fn clear_photo_tap(&mut self) {
+        self.photo_last_tap = None;
+        self.photo_tap_consumed = false;
+    }
+
     fn reset_view_state(&mut self) {
         self.set_selected(None);
         self.clear_pending();
@@ -624,6 +656,7 @@ impl State {
         self.stack_drag = None;
         self.raw_open = false;
         self.clear_drags();
+        self.clear_photo_tap();
         self.zoom.reset();
         self.tile_cache.clear();
         self.tile_worker.cancel();
@@ -678,8 +711,45 @@ impl State {
 
     fn any_render_in_flight(&self) -> bool {
         self.render_in_flight.is_some()
-            || self.original_in_flight.is_some()
-            || self.tile_worker.has_visible_pending()
+            || (self.holding_original && self.original_in_flight.is_some())
+            || self
+                .tile_worker
+                .has_visible_pending_for(tiles::TileNamespace::Edited)
+            || (self.holding_original
+                && self
+                    .tile_worker
+                    .has_visible_pending_for(tiles::TileNamespace::Original))
+    }
+
+    /// Visible pyramid tile slots at `level` for `(ns, crop_view, frame_px)` under the current zoom.
+    fn visible_tile_list(
+        &self,
+        ns: tiles::TileNamespace,
+        crop_view: Option<InstanceId>,
+        frame_px: (u32, u32),
+        level: u8,
+    ) -> Vec<tiles::TileSlot> {
+        if !self.zoom.is_zoomed() || frame_px.0 == 0 || frame_px.1 == 0 {
+            return Vec::new();
+        }
+        let pyramid = tiles::Pyramid::new(frame_px);
+        let aspect = frame_px.0 as f32 / frame_px.1.max(1) as f32;
+        let uv = self.zoom.visible_uv(aspect);
+        let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
+        let mut out = Vec::with_capacity(((tx1 - tx0 + 1) * (ty1 - ty0 + 1)) as usize);
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                out.push(tiles::TileSlot {
+                    ns,
+                    crop_view,
+                    frame_px,
+                    level,
+                    tx,
+                    ty,
+                });
+            }
+        }
+        out
     }
 
     /// Currently visible pyramid tile slots at the active zoom level (used to protect
@@ -720,7 +790,7 @@ impl State {
         out
     }
 
-    /// True when every visible tile at the current zoom level is already cached for `edit_rev`.
+    /// True when every visible tile at the current zoom level is already committed for `edit_rev`.
     fn visible_tiles_fresh(&self, ns: tiles::TileNamespace) -> bool {
         if !self.zoom.is_zoomed() || self.base_frame_px.0 == 0 || self.base_frame_px.1 == 0 {
             return true;
@@ -748,9 +818,47 @@ impl State {
         true
     }
 
-    /// Queues missing pyramid tiles for the current zoomed viewport: visible tiles first
-    /// (centre-out), then a 1-tile margin ring on `Edited + Final` so panning reveals ready
-    /// tiles. Already-fresh tiles are touched in LRU and skipped.
+    /// If every currently visible tile at the active zoom level in `Edited` is committed and
+    /// shares one uniform `edit_rev >= fit_preview_rev`, returns that revision.
+    fn displayed_edited_tile_rev(&self) -> Option<u64> {
+        if !self.zoom.is_zoomed() || self.base_frame_px.0 == 0 || self.base_frame_px.1 == 0 {
+            return None;
+        }
+        let pyramid = tiles::Pyramid::new(self.base_frame_px);
+        let aspect = self.base_frame_px.0 as f32 / self.base_frame_px.1.max(1) as f32;
+        let uv = self.zoom.visible_uv(aspect);
+        let level = pyramid.target_level(self.zoom.displayed_width_px(aspect));
+        let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
+        let mut common: Option<u64> = None;
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                let slot = tiles::TileSlot {
+                    ns: tiles::TileNamespace::Edited,
+                    crop_view: self.base_crop_view,
+                    frame_px: self.base_frame_px,
+                    level,
+                    tx,
+                    ty,
+                };
+                let tile = self.tile_cache.get(&slot)?;
+                if tile.edit_rev < self.fit_preview_rev || tile.pixels.size() == (0, 0) {
+                    return None;
+                }
+                match common {
+                    None => common = Some(tile.edit_rev),
+                    Some(r) if r == tile.edit_rev => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+        common
+    }
+
+    /// Queues missing pyramid tiles for the current zoomed viewport:
+    /// - The entire missing visible tile-aligned region renders in ONE single-ROI engine call
+    ///   and slices into 256 px tiles on the CPU so the visible set arrives together in one go.
+    /// - On `Edited + Final`, the 1-tile margin ring around the viewport is batched into at
+    ///   most 4 side strips (top, bottom, left, right) so panning reveals ready tiles.
     fn schedule_tiles(&mut self, ns: tiles::TileNamespace, quality: Quality) {
         let (Some(eng), Some(base_rec)) = (self.engine.clone(), self.preview_record()) else {
             return;
@@ -770,62 +878,135 @@ impl State {
         let level = pyramid.target_level(self.zoom.displayed_width_px(aspect));
         let scale = pyramid.level_scale(level);
         let proxy_scale = pyramid.proxy_scale_for(level);
-        let margin = if ns == tiles::TileNamespace::Edited && quality == Quality::Final {
-            1
-        } else {
-            0
-        };
-        let plan = pyramid.prioritized_tiles(level, visible_uv, margin);
+        let (gx, gy) = pyramid.grid_dims(level);
+        let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, visible_uv);
         let open_gen = self.open_gen.load(Ordering::SeqCst);
-        let mut jobs = Vec::new();
-        for (tx, ty, is_visible) in plan {
-            let slot = tiles::TileSlot {
+        let edit_rev = self.edit_rev;
+
+        let make_batch = |bx0: u32, bx1: u32, by0: u32, by1: u32, is_visible: bool| {
+            tiles::TileBatchJob {
+                eng: eng.clone(),
                 ns,
+                edit_rev,
                 crop_view,
                 frame_px,
                 level,
-                tx,
-                ty,
-            };
-            if self.tile_cache.has_fresh(&slot, self.edit_rev) {
-                self.tile_cache.touch(&slot);
-                continue;
-            }
-            let (Some(px_rect), Some(uv)) = (
-                pyramid.tile_px_rect(level, tx, ty),
-                pyramid.tile_uv(level, tx, ty),
-            ) else {
-                continue;
-            };
-            jobs.push(tiles::TileJob {
-                eng: eng.clone(),
-                key: tiles::TileKey {
-                    ns,
-                    edit_rev: self.edit_rev,
-                    crop_view,
-                    level,
-                    tx,
-                    ty,
-                },
-                frame_px,
+                tx0: bx0,
+                tx1: bx1,
+                ty0: by0,
+                ty1: by1,
                 scale,
                 proxy_scale,
-                px_rect,
-                uv,
                 rec: rec.clone(),
                 open_gen,
                 is_visible,
                 quality,
-            });
+            }
+        };
+
+        let mut jobs = Vec::new();
+
+        // 1. Visible region: find tight tile-aligned bounding box of missing visible tiles -> 1 ROI.
+        let mut missing_bounds = |rx0: u32, rx1: u32, ry0: u32, ry1: u32| -> Option<(u32, u32, u32, u32)> {
+            let mut bx0 = u32::MAX;
+            let mut bx1 = 0u32;
+            let mut by0 = u32::MAX;
+            let mut by1 = 0u32;
+            for ty in ry0..=ry1 {
+                for tx in rx0..=rx1 {
+                    let slot = tiles::TileSlot {
+                        ns,
+                        crop_view,
+                        frame_px,
+                        level,
+                        tx,
+                        ty,
+                    };
+                    if self.tile_cache.has_fresh(&slot, edit_rev) {
+                        self.tile_cache.touch(&slot);
+                        continue;
+                    }
+                    if self.tile_cache.has_staged_or_committed(&slot, edit_rev) {
+                        continue;
+                    }
+                    bx0 = bx0.min(tx);
+                    bx1 = bx1.max(tx);
+                    by0 = by0.min(ty);
+                    by1 = by1.max(ty);
+                }
+            }
+            (bx0 <= bx1 && by0 <= by1).then_some((bx0, bx1, by0, by1))
+        };
+
+        if let Some((vx0, vx1, vy0, vy1)) = missing_bounds(tx0, tx1, ty0, ty1) {
+            jobs.push(make_batch(vx0, vx1, vy0, vy1, true));
         }
+
+        // 2. Margin ring (1 tile around visible) on `Edited + Final`: batched per ring side.
+        if ns == tiles::TileNamespace::Edited && quality == Quality::Final {
+            let mx0 = tx0.saturating_sub(1);
+            let mx1 = tx1.saturating_add(1).min(gx - 1);
+            if ty0 > 0
+                && let Some((bx0, bx1, by0, by1)) = missing_bounds(mx0, mx1, ty0 - 1, ty0 - 1)
+            {
+                jobs.push(make_batch(bx0, bx1, by0, by1, false));
+            }
+            if ty1 + 1 < gy
+                && let Some((bx0, bx1, by0, by1)) = missing_bounds(mx0, mx1, ty1 + 1, ty1 + 1)
+            {
+                jobs.push(make_batch(bx0, bx1, by0, by1, false));
+            }
+            if tx0 > 0
+                && let Some((bx0, bx1, by0, by1)) = missing_bounds(tx0 - 1, tx0 - 1, ty0, ty1)
+            {
+                jobs.push(make_batch(bx0, bx1, by0, by1, false));
+            }
+            if tx1 + 1 < gx
+                && let Some((bx0, bx1, by0, by1)) = missing_bounds(tx1 + 1, tx1 + 1, ty0, ty1)
+            {
+                jobs.push(make_batch(bx0, bx1, by0, by1, false));
+            }
+        }
+
         self.tile_worker
             .set_jobs(jobs, self.render_lock.clone(), self.open_gen.clone());
-        if self.tile_worker.has_visible_pending() {
+        if (ns == tiles::TileNamespace::Edited || self.holding_original)
+            && self.tile_worker.has_visible_pending_for(ns)
+        {
             let tag = self.generation.load(Ordering::SeqCst);
             self.note_render_started(tag);
         } else {
             self.sync_render_indicator();
         }
+    }
+
+    /// Quietly refreshes the fit preview in the background after a zoomed `Final` edit's visible
+    /// tiles have committed, so the fit layer underneath stays at the same `edit_rev` as the tiles
+    /// (preventing stale-rev exposure on far pans or unzooms) without cancelling margin tiles.
+    fn refresh_fit_in_background(&mut self) {
+        let (Some(eng), Some(rec)) = (self.engine.clone(), self.preview_record()) else {
+            return;
+        };
+        let next_crop_view = self.base_crop_view;
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let edit_rev = self.edit_rev;
+        let (lock, gens) = (self.render_lock.clone(), self.generation.clone());
+        self.render_in_flight = Some(generation);
+        self.rendered.request((), move |_| {
+            guard(
+                move || {
+                    if gens.load(Ordering::SeqCst) != generation {
+                        return Ok(PreviewOut::skip(generation, Quality::Final));
+                    }
+                    let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
+                    if gens.load(Ordering::SeqCst) != generation {
+                        return Ok(PreviewOut::skip(generation, Quality::Final));
+                    }
+                    render_preview(&eng, &rec, generation, Quality::Final, next_crop_view, edit_rev)
+                },
+                |e| e,
+            )
+        });
     }
 
     fn note_render_started(&mut self, tag: u64) {
@@ -919,18 +1100,13 @@ impl State {
         });
     }
 
-    /// Starts press-and-hold "show original". Keeps the edited image visible until the
-    /// original pixels are ready (or swaps immediately from cache). Never mutates `rec`.
-    fn start_original_hold(&mut self) {
-        if !self.has_preview || self.rec.is_none() {
-            return;
-        }
-        self.holding_original = true;
-        if self.zoom.is_zoomed() {
-            self.schedule_tiles(tiles::TileNamespace::Original, Quality::Final);
-            return;
-        }
-        if self.original_fit.is_some() {
+    /// Pre-renders the fit-resolution unedited photo in the background (once per open photo,
+    /// after the edited fit preview lands) so press-and-hold Original at fit is instant.
+    fn schedule_original_fit(&mut self) {
+        if self.original_fit.is_some()
+            || self.original_in_flight.is_some()
+            || self.original_rendered.is_pending()
+        {
             return;
         }
         let (Some(eng), Some(rec)) = (self.engine.clone(), self.rec.as_ref()) else {
@@ -938,42 +1114,123 @@ impl State {
         };
         let orig_rec = original_fit_record(&eng, rec);
         let generation = self.original_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let (lock, gens) = (self.render_lock.clone(), self.original_gen.clone());
+        let open_gen = self.open_gen.load(Ordering::SeqCst);
+        let (lock, gens, open_gens) = (
+            self.render_lock.clone(),
+            self.original_gen.clone(),
+            self.open_gen.clone(),
+        );
         let edit_rev = self.edit_rev;
         self.original_in_flight = Some(generation);
-        self.note_render_started(generation);
+        if self.holding_original {
+            self.note_render_started(generation);
+        }
         self.original_rendered.request((), move |_| {
             guard(
                 move || {
-                    if gens.load(Ordering::SeqCst) != generation {
+                    if gens.load(Ordering::SeqCst) != generation
+                        || open_gens.load(Ordering::SeqCst) != open_gen
+                    {
                         return Ok(PreviewOut::skip(generation, Quality::Final));
                     }
                     let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
-                    if gens.load(Ordering::SeqCst) != generation {
+                    if gens.load(Ordering::SeqCst) != generation
+                        || open_gens.load(Ordering::SeqCst) != open_gen
+                    {
                         return Ok(PreviewOut::skip(generation, Quality::Final));
                     }
-                    render_preview(&eng, &orig_rec, generation, Quality::Final, None, edit_rev)
+                    let mut out = render_preview(
+                        &eng,
+                        &orig_rec,
+                        generation,
+                        Quality::Final,
+                        None,
+                        edit_rev,
+                    )?;
+                    out.open_gen = open_gen;
+                    Ok(out)
                 },
                 |e| e,
             )
         });
     }
 
+    /// Speculatively renders the visible Original tile set in ONE ROI batch as soon as a
+    /// single-finger press starts on a zoomed photo, so Original pixels are already ready by
+    /// the 300 ms hold threshold.
+    fn speculate_original_tiles(&mut self) {
+        if !self.has_preview
+            || self.rec.is_none()
+            || !self.zoom.is_zoomed()
+            || self.holding_original
+            || !self.base_is_current(crop_view(self))
+            || !self.visible_tiles_fresh(tiles::TileNamespace::Edited)
+            || self.visible_tiles_fresh(tiles::TileNamespace::Original)
+        {
+            return;
+        }
+        self.schedule_tiles(tiles::TileNamespace::Original, Quality::Final);
+    }
+
+    /// Cancels an unactivated speculative Original tile render (when a press turns into a pan,
+    /// pinch, double-tap, handle drag, or quick tap release). Keeps `original_fit` untouched.
+    pub(crate) fn cancel_original_speculation(&mut self) {
+        self.hold_armed = false;
+        if !self.holding_original {
+            self.tile_worker
+                .cancel_namespace(tiles::TileNamespace::Original);
+            self.tile_cache
+                .clear_namespace(tiles::TileNamespace::Original);
+            self.sync_render_indicator();
+        }
+    }
+
+    /// Starts press-and-hold "show original". Keeps the edited image visible until the
+    /// original pixels are ready (or swaps immediately from pre-rendered/speculative cache).
+    /// Never mutates `rec`.
+    fn start_original_hold(&mut self) {
+        if !self.has_preview || self.rec.is_none() {
+            return;
+        }
+        self.holding_original = true;
+        if self.zoom.is_zoomed() {
+            if !self.visible_tiles_fresh(tiles::TileNamespace::Original)
+                && !self
+                    .tile_worker
+                    .has_visible_pending_for(tiles::TileNamespace::Original)
+            {
+                self.schedule_tiles(tiles::TileNamespace::Original, Quality::Final);
+            } else if self
+                .tile_worker
+                .has_visible_pending_for(tiles::TileNamespace::Original)
+            {
+                let tag = self.generation.load(Ordering::SeqCst);
+                self.note_render_started(tag);
+            }
+            return;
+        }
+        if self.original_fit.is_some() {
+            return;
+        }
+        self.schedule_original_fit();
+        if let Some(orig_gen) = self.original_in_flight {
+            self.note_render_started(orig_gen);
+        }
+    }
+
     /// Ends press-and-hold "show original", swapping straight back to the cached edited
-    /// pixels with no re-render. Keeps `original_fit` cached until the next photo open.
+    /// pixels with no re-render. Keeps `original_fit` (and any in-flight background fit
+    /// pre-render for the current photo) intact until the next photo open.
     fn end_original_hold(&mut self) {
         self.hold_armed = false;
-        if self.holding_original || self.original_in_flight.is_some() {
-            self.holding_original = false;
-            self.tile_cache.clear_namespace(tiles::TileNamespace::Original);
-            self.tile_worker.cancel_namespace(tiles::TileNamespace::Original);
-            if self.original_in_flight.is_some() || self.original_rendered.is_pending() {
-                self.original_gen.fetch_add(1, Ordering::SeqCst);
-                self.original_rendered.cancel();
-                self.clear_original_busy();
-            } else {
-                self.sync_render_indicator();
-            }
+        let was_holding = self.holding_original;
+        self.holding_original = false;
+        self.tile_cache
+            .clear_namespace(tiles::TileNamespace::Original);
+        self.tile_worker
+            .cancel_namespace(tiles::TileNamespace::Original);
+        if was_holding {
+            self.sync_render_indicator();
         }
     }
 
@@ -994,6 +1251,7 @@ impl State {
     /// Resets zoom to fit and refreshes the full-frame preview only if edits landed while
     /// zoomed in; otherwise the existing fit preview is already up to date.
     fn reset_zoom(&mut self) {
+        self.clear_photo_tap();
         self.end_original_hold();
         self.zoom.reset();
         self.finish_unzoom();
@@ -1045,6 +1303,9 @@ impl State {
         self.settle.cancel();
         self.clear_render_busy();
         self.end_original_hold();
+        self.original_gen.fetch_add(1, Ordering::SeqCst);
+        self.original_rendered.cancel();
+        self.clear_original_busy();
         let open_gen = self.open_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.status = format!("Opening {}…", handle.name());
         let (gens, lock) = (self.open_gen.clone(), self.render_lock.clone());
@@ -1315,6 +1576,8 @@ struct PreviewOut {
     crop_view: Option<InstanceId>,
     /// Edit revision of the record that produced these pixels.
     edit_rev: u64,
+    /// Open generation (checked for background `original_fit` renders).
+    open_gen: u64,
     w: u32,
     h: u32,
     rgba: Vec<u8>,
@@ -1331,6 +1594,7 @@ impl PreviewOut {
             frame_px: (0, 0),
             crop_view: None,
             edit_rev: 0,
+            open_gen: 0,
             w: 0,
             h: 0,
             rgba: Vec::new(),
@@ -1381,6 +1645,7 @@ fn render_preview(
         frame_px: (frame.w, frame.h),
         crop_view,
         edit_rev,
+        open_gen: 0,
         w: size.w,
         h: size.h,
         rgba,
@@ -1538,7 +1803,8 @@ fn setup(s: &mut State, waker: Waker) {
     }
 }
 
-fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
+fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    s.clock = clock;
     let mut changed = false;
     // Opening or leaving a crop (tab switch, panel close, another tool) changes what the
     // preview shows without editing the record. While zoomed the fit base is stale too, so
@@ -1560,6 +1826,7 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
         let aspect = s.preview_aspect();
         s.zoom.reclamp(aspect);
         if !s.holding_original
+            && !s.hold_armed
             && !s.rendered.is_pending()
             && !s.tile_worker.is_busy()
             && s.base_is_current(crop_view(s))
@@ -1592,45 +1859,86 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
         let current_open = s.open_gen.load(Ordering::SeqCst);
         let mut saw_interactive = false;
         let mut saw_tile_dims = false;
+        let mut need_bg_fit_refresh = false;
         for res in tile_results {
             match res {
-                Ok(tile) => {
-                    if tile.open_gen != current_open || s.rec.is_none() {
+                Ok(batch) => {
+                    if batch.open_gen != current_open || s.rec.is_none() {
                         continue;
                     }
-                    if tile.key.ns == tiles::TileNamespace::Original && !s.holding_original {
+                    if batch.ns == tiles::TileNamespace::Original
+                        && !s.holding_original
+                        && !s.hold_armed
+                    {
                         continue;
                     }
-                    if tile.original.0 > 0 {
-                        s.last_original = tile.original;
-                        s.last_editing = tile.editing;
+                    if batch.original.0 > 0 {
+                        s.last_original = batch.original;
+                        s.last_editing = batch.editing;
                         saw_tile_dims = true;
                     }
-                    if tile.quality == Quality::Interactive {
+                    if batch.quality == Quality::Interactive && batch.is_visible {
                         saw_interactive = true;
                     }
-                    let slot = tiles::TileSlot {
-                        ns: tile.key.ns,
-                        crop_view: tile.key.crop_view,
-                        frame_px: tile.frame_px,
-                        level: tile.key.level,
-                        tx: tile.key.tx,
-                        ty: tile.key.ty,
-                    };
-                    let protected = s.visible_tile_slots(tile.key.ns);
-                    s.tile_cache.insert(
-                        slot,
-                        tile.key.edit_rev,
-                        tile.w,
-                        tile.h,
-                        tile.rgba,
-                        tile.uv,
-                        tile.px_rect,
-                        &protected,
-                        s.base_crop_view,
-                        s.base_frame_px,
-                        s.edit_rev,
+                    for tile in batch.tiles {
+                        let slot = tiles::TileSlot {
+                            ns: tile.key.ns,
+                            crop_view: tile.key.crop_view,
+                            frame_px: tile.frame_px,
+                            level: tile.key.level,
+                            tx: tile.key.tx,
+                            ty: tile.key.ty,
+                        };
+                        s.tile_cache.stage(
+                            slot,
+                            tiles::StagedTile {
+                                edit_rev: tile.key.edit_rev,
+                                w: tile.w,
+                                h: tile.h,
+                                rgba: tile.rgba,
+                                uv: tile.uv,
+                                px_rect: tile.px_rect,
+                            },
+                        );
+                    }
+                    // Double-buffer swap: only promote staged tiles to the front buffer once
+                    // EVERY visible tile for `(ns, crop_view, frame_px, level, edit_rev)` is
+                    // ready, so an edit swaps the entire visible area in one atomic frame.
+                    let vis_slots = s.visible_tile_list(
+                        batch.ns,
+                        batch.crop_view,
+                        batch.frame_px,
+                        batch.level,
                     );
+                    if s.tile_cache.visible_set_ready(&vis_slots, batch.edit_rev) {
+                        let protected = s.visible_tile_slots(batch.ns);
+                        let committed = s.tile_cache.commit_level_rev(
+                            batch.ns,
+                            batch.crop_view,
+                            batch.frame_px,
+                            batch.level,
+                            batch.edit_rev,
+                            &protected,
+                            s.base_crop_view,
+                            s.base_frame_px,
+                            s.edit_rev,
+                        );
+                        if committed > 0 && batch.ns == tiles::TileNamespace::Edited {
+                            s.tile_cache.purge_older_edited_revs(
+                                batch.crop_view,
+                                batch.frame_px,
+                                batch.edit_rev,
+                            );
+                            if batch.quality == Quality::Final
+                                && batch.edit_rev == s.edit_rev
+                                && s.fit_preview_rev < batch.edit_rev
+                                && s.base_crop_view == batch.crop_view
+                                && s.base_frame_px == batch.frame_px
+                            {
+                                need_bg_fit_refresh = true;
+                            }
+                        }
+                    }
                 }
                 Err(e) => {
                     if s.gpu_lost() {
@@ -1650,6 +1958,13 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
             && s.pending_jpeg.is_none()
         {
             s.status = photo_status(&s.name, s.last_original, s.last_editing);
+        }
+        if need_bg_fit_refresh
+            && s.zoom.is_zoomed()
+            && !s.holding_original
+            && !s.rendered.is_pending()
+        {
+            s.refresh_fit_in_background();
         }
         if saw_interactive
             && s.zoom.is_zoomed()
@@ -1677,22 +1992,33 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
                     && p.h > 0
                     && !p.rgba.is_empty()
                 {
-                    if p.frame_px.0 > 0 && p.frame_px.1 > 0 {
-                        s.frame_px = p.frame_px;
-                        s.base_frame_px = p.frame_px;
+                    let same_geometry = s.has_preview
+                        && p.frame_px == s.base_frame_px
+                        && p.crop_view == s.base_crop_view;
+                    // Fit-layer consistency guard: never advance the fit layer underneath to a
+                    // newer `edit_rev` than tiles currently displayed above it for the same frame.
+                    let fit_ahead_of_tiles = s.zoom.is_zoomed()
+                        && same_geometry
+                        && s.displayed_edited_tile_rev()
+                            .is_some_and(|disp_rev| p.edit_rev > disp_rev);
+                    if !fit_ahead_of_tiles {
+                        if p.frame_px.0 > 0 && p.frame_px.1 > 0 {
+                            s.frame_px = p.frame_px;
+                            s.base_frame_px = p.frame_px;
+                        }
+                        if p.original.0 > 0 {
+                            s.last_original = p.original;
+                            s.last_editing = p.editing;
+                        }
+                        s.preview.set(p.w, p.h, p.rgba);
+                        s.has_preview = true;
+                        if p.quality == Quality::Final {
+                            s.fit_preview_rev = p.edit_rev;
+                        }
+                        // The answer names what it actually rendered uncropped; never infer
+                        // that from the newest request, which this answer may have superseded.
+                        s.base_crop_view = p.crop_view;
                     }
-                    if p.original.0 > 0 {
-                        s.last_original = p.original;
-                        s.last_editing = p.editing;
-                    }
-                    s.preview.set(p.w, p.h, p.rgba);
-                    s.has_preview = true;
-                    if p.quality == Quality::Final {
-                        s.fit_preview_rev = p.edit_rev;
-                    }
-                    // The answer names what it actually rendered uncropped; never infer
-                    // that from the newest request, which this answer may have superseded.
-                    s.base_crop_view = p.crop_view;
                     // Update the photo name/size status when a final frame lands, without
                     // clobbering active open or export progress.
                     if !s.rendered.is_pending()
@@ -1708,12 +2034,26 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
                     if !s.rendered.is_pending() {
                         s.render_in_flight = None;
                     }
+                    // Pre-render the unedited fit image in the background once per opened photo
+                    // (low priority, right after the edited fit preview lands) so press-and-hold
+                    // Original at fit is instant.
+                    if p.quality == Quality::Final
+                        && s.has_preview
+                        && !s.rendered.is_pending()
+                        && s.original_fit.is_none()
+                        && s.original_in_flight.is_none()
+                    {
+                        s.schedule_original_fit();
+                    }
                     // Keep pan valid whenever the frame, the stage (panel open/close) or
                     // the aspect changed, then schedule pyramid tiles against the new base.
                     if s.zoom.is_zoomed() {
                         let aspect = s.preview_aspect();
                         s.zoom.reclamp(aspect);
-                        if !s.holding_original {
+                        if !s.holding_original
+                            && !s.hold_armed
+                            && (!same_geometry || !s.visible_tiles_fresh(tiles::TileNamespace::Edited))
+                        {
                             s.schedule_tiles(tiles::TileNamespace::Edited, p.quality);
                             zoom_refresh = false;
                         }
@@ -1747,7 +2087,9 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
         changed = true;
         match r {
             Ok(p) => {
+                let current_open = s.open_gen.load(Ordering::SeqCst);
                 if p.generation == s.original_gen.load(Ordering::SeqCst)
+                    && p.open_gen == current_open
                     && s.rec.is_some()
                     && p.w > 0
                     && p.h > 0
@@ -1761,6 +2103,7 @@ fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
                     px.set(p.w, p.h, p.rgba);
                     s.original_fit = Some(CachedOriginalFit {
                         pixels: px,
+                        open_gen: p.open_gen,
                         #[cfg(test)]
                         frame_px: p.frame_px,
                     });
@@ -3317,11 +3660,20 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
     }
     match d.phase {
         Phase::Down => {
-            if d.clicks >= 2 {
+            let now = s.clock;
+            let is_double_tap = s.photo_last_tap.is_some_and(|(t0, p0)| {
+                let dt = now - t0;
+                (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&dt)
+                    && (d.x - p0[0]).hypot(d.y - p0[1]) <= DOUBLE_TAP_SLOP
+            });
+            if is_double_tap {
+                s.photo_last_tap = None;
+                s.photo_tap_consumed = true;
+                s.cancel_original_speculation();
                 s.end_original_hold();
                 s.zoom.drag_start_pan = None;
                 s.zoom.drag_moved = false;
-                if s.zoom.is_zoomed() {
+                if s.zoom.double_tap_returns_to_fit() {
                     s.reset_zoom();
                 } else {
                     let target = s.zoom.one_to_one_zoom(s.frame_px);
@@ -3331,25 +3683,33 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 tx.instant();
                 return;
             }
+            s.photo_tap_consumed = false;
             s.hold_armed = true;
             tx.drag_repeat_after(Duration::from_millis(HOLD_ORIGINAL_MS));
             if s.zoom.is_zoomed() {
                 s.zoom.reclamp(aspect);
                 s.zoom.drag_start_pan = Some(s.zoom.pan);
                 s.zoom.drag_moved = false;
+                // Speculatively render Original for the visible tile set in ONE ROI batch as
+                // soon as a single-finger press begins so it is ready by the 300 ms hold mark.
+                s.speculate_original_tiles();
             } else {
                 s.zoom.drag_start_pan = None;
                 s.zoom.drag_moved = false;
             }
         }
         Phase::Move => {
+            if s.photo_tap_consumed {
+                return;
+            }
             if tx.drag_repeat() {
                 if s.hold_armed
                     && !s.holding_original
                     && !s.zoom.drag_moved
-                    && d.dx.hypot(d.dy) < HOLD_SLOP
+                    && d.dx.hypot(d.dy) < PHOTO_TOUCH_SLOP
                 {
                     s.hold_armed = false;
+                    s.photo_last_tap = None;
                     s.zoom.drag_start_pan = None;
                     s.start_original_hold();
                     tx.instant();
@@ -3359,36 +3719,49 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             if s.holding_original {
                 return;
             }
-            if d.dx.hypot(d.dy) >= HOLD_SLOP {
-                s.hold_armed = false;
+            if d.dx.hypot(d.dy) >= PHOTO_TOUCH_SLOP {
+                if s.hold_armed {
+                    s.cancel_original_speculation();
+                }
+                s.photo_last_tap = None;
             }
             let Some(start) = s.zoom.drag_start_pan else {
                 return;
             };
-            if !s.zoom.drag_moved && d.dx.hypot(d.dy) < 2.0 {
+            if !s.zoom.drag_moved && d.dx.hypot(d.dy) < PHOTO_TOUCH_SLOP {
                 return;
             }
-            s.hold_armed = false;
+            s.cancel_original_speculation();
+            s.photo_last_tap = None;
             s.zoom.drag_moved = true;
             s.zoom.set_pan([start[0] + d.dx, start[1] + d.dy], aspect);
             tx.instant();
             s.render(Quality::Interactive);
         }
         Phase::Up => {
+            if s.photo_tap_consumed {
+                s.photo_tap_consumed = false;
+                return;
+            }
+            let was_holding = s.holding_original;
+            let was_armed = s.hold_armed;
             s.hold_armed = false;
-            if s.holding_original {
+            if was_holding {
+                s.photo_last_tap = None;
                 s.end_original_hold();
                 s.zoom.drag_start_pan = None;
                 s.zoom.drag_moved = false;
                 tx.instant();
                 return;
             }
-            let Some(start) = s.zoom.drag_start_pan.take() else {
-                return;
-            };
+            if was_armed {
+                s.cancel_original_speculation();
+            }
+            let start = s.zoom.drag_start_pan.take();
             let moved = std::mem::take(&mut s.zoom.drag_moved);
             if d.cancelled() {
-                if moved {
+                s.photo_last_tap = None;
+                if moved && let Some(start) = start {
                     s.zoom.set_pan(start, aspect);
                     tx.instant();
                     s.render(Quality::Final);
@@ -3396,9 +3769,19 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 return;
             }
             if moved {
-                s.zoom.set_pan([start[0] + d.dx, start[1] + d.dy], aspect);
-                tx.instant();
-                s.render(Quality::Final);
+                s.photo_last_tap = None;
+                if let Some(start) = start {
+                    s.zoom.set_pan([start[0] + d.dx, start[1] + d.dy], aspect);
+                    tx.instant();
+                    s.render(Quality::Final);
+                }
+                return;
+            }
+            // Clean single tap (no hold, no pan, within touch slop): arm for double-tap.
+            if d.dx.hypot(d.dy) < PHOTO_TOUCH_SLOP {
+                s.photo_last_tap = Some((s.clock, [d.start_x, d.start_y]));
+            } else {
+                s.photo_last_tap = None;
             }
         }
     }
@@ -3409,6 +3792,8 @@ fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32) -> bool {
     if !s.has_preview {
         return false;
     }
+    s.clear_photo_tap();
+    s.cancel_original_speculation();
     s.end_original_hold();
     let factor = (1.0 + e.delta).clamp(0.1, 10.0);
     let was_zoomed = s.zoom.is_zoomed();
@@ -3441,6 +3826,8 @@ fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32) -> bool {
         return false;
     }
     if e.touch {
+        s.clear_photo_tap();
+        s.cancel_original_speculation();
         s.end_original_hold();
         if s.zoom.is_zoomed() {
             if e.dx != 0.0 || e.dy != 0.0 {
@@ -3458,6 +3845,8 @@ fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32) -> bool {
     if !s.zoom.is_zoomed() {
         return false;
     }
+    s.clear_photo_tap();
+    s.cancel_original_speculation();
     s.end_original_hold();
     if e.dx != 0.0 || e.dy != 0.0 {
         s.zoom.pan_by(e.dx, e.dy, aspect);
@@ -3496,7 +3885,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.zoom.sync_layout(stage_size, scale);
     let pv = panel_view(s);
     let aspect = s.preview_aspect();
-    let mut preview = if s.has_preview {
+    let preview = if s.has_preview {
         let mut p = el()
             .key("preview")
             .w_full()
@@ -3531,6 +3920,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .instant_changes()
             .transition(Transition::none())
             .a11y_hidden();
+        let mut original_pixels_ready = false;
         if s.zoom.is_zoomed() {
             let [ix, iy, iw, ih] = s.zoom.image_rect(stage_size[0], stage_size[1], aspect);
             clipped = clipped.child(
@@ -3565,14 +3955,22 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                             s.tile_cache.has_fresh(&slot, s.edit_rev)
                         })
                     });
+                original_pixels_ready = all_orig_ready;
                 let display_ns = if all_orig_ready {
                     tiles::TileNamespace::Original
                 } else {
                     tiles::TileNamespace::Edited
                 };
-                let all_target_ready = all_orig_ready
-                    || (ty0..=ty1).all(|ty| {
-                        (tx0..=tx1).all(|tx| {
+                // Enforce uniform `edit_rev` across the entire visible tile set: target level
+                // replaces coarser levels only when every visible tile is present and shares
+                // ONE consistent revision.
+                let target_uniform_rev: Option<u64> = if all_orig_ready {
+                    Some(s.edit_rev)
+                } else {
+                    let mut common: Option<u64> = None;
+                    let mut uniform = true;
+                    'check: for ty in ty0..=ty1 {
+                        for tx in tx0..=tx1 {
                             let slot = tiles::TileSlot {
                                 ns: tiles::TileNamespace::Edited,
                                 crop_view: display_crop,
@@ -3581,66 +3979,91 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 tx,
                                 ty,
                             };
-                            s.tile_cache.get(&slot).is_some_and(|t| {
-                                t.edit_rev >= s.fit_preview_rev && t.pixels.size() != (0, 0)
-                            })
-                        })
-                    });
-
-                let push_level = |parent: El, lvl: u8, ns: tiles::TileNamespace| -> El {
-                    let mut p = parent;
-                    let (lx0, lx1, ly0, ly1) = pyramid.visible_tile_range(lvl, visible_uv);
-                    let filter = if pyramid.display_scale(lvl, displayed_w) >= 1.0 - 1e-3 {
-                        ImageFilter::Nearest
-                    } else {
-                        ImageFilter::Linear
-                    };
-                    for ty in ly0..=ly1 {
-                        for tx in lx0..=lx1 {
-                            let slot = tiles::TileSlot {
-                                ns,
-                                crop_view: display_crop,
-                                frame_px: display_frame,
-                                level: lvl,
-                                tx,
-                                ty,
-                            };
                             let Some(tile) = s.tile_cache.get(&slot) else {
-                                continue;
+                                uniform = false;
+                                break 'check;
                             };
-                            let rev_ok = match ns {
-                                tiles::TileNamespace::Edited => tile.edit_rev >= s.fit_preview_rev,
-                                tiles::TileNamespace::Original => tile.edit_rev == s.edit_rev,
-                            };
-                            if !rev_ok || tile.pixels.size() == (0, 0) {
-                                continue;
+                            if tile.edit_rev < s.fit_preview_rev || tile.pixels.size() == (0, 0) {
+                                uniform = false;
+                                break 'check;
                             }
-                            let x0 = ix + tile.uv[0] * iw;
-                            let y0 = iy + tile.uv[1] * ih;
-                            let x1 = ix + tile.uv[2] * iw;
-                            let y1 = iy + tile.uv[3] * ih;
-                            p = p.child(
-                                el().key(format!("tile-{lvl}-{tx}-{ty}"))
-                                    .absolute(x0, y0)
-                                    .size((x1 - x0).max(0.0), (y1 - y0).max(0.0))
-                                    .pixels(&tile.pixels)
-                                    .image_filter(filter)
-                                    .transition(Transition::none())
-                                    .a11y_hidden(),
-                            );
+                            match common {
+                                None => common = Some(tile.edit_rev),
+                                Some(r) if r == tile.edit_rev => {}
+                                Some(_) => {
+                                    uniform = false;
+                                    break 'check;
+                                }
+                            }
                         }
                     }
-                    p
+                    if uniform { common } else { None }
                 };
 
-                // While target-level tiles are still landing, show coarser cached levels
-                // (coarsest -> nearest) underneath instead of falling all the way back to fit.
-                if !all_target_ready && display_ns == tiles::TileNamespace::Edited {
+                let push_level =
+                    |parent: El, lvl: u8, ns: tiles::TileNamespace, only_rev: u64| -> El {
+                        let mut p = parent;
+                        let (lx0, lx1, ly0, ly1) = pyramid.visible_tile_range(lvl, visible_uv);
+                        let filter = if pyramid.display_scale(lvl, displayed_w) >= 1.0 - 1e-3 {
+                            ImageFilter::Nearest
+                        } else {
+                            ImageFilter::Linear
+                        };
+                        for ty in ly0..=ly1 {
+                            for tx in lx0..=lx1 {
+                                let slot = tiles::TileSlot {
+                                    ns,
+                                    crop_view: display_crop,
+                                    frame_px: display_frame,
+                                    level: lvl,
+                                    tx,
+                                    ty,
+                                };
+                                let Some(tile) = s.tile_cache.get(&slot) else {
+                                    continue;
+                                };
+                                if tile.edit_rev != only_rev || tile.pixels.size() == (0, 0) {
+                                    continue;
+                                }
+                                let x0 = ix + tile.uv[0] * iw;
+                                let y0 = iy + tile.uv[1] * ih;
+                                let x1 = ix + tile.uv[2] * iw;
+                                let y1 = iy + tile.uv[3] * ih;
+                                p = p.child(
+                                    el().key(format!("tile-{lvl}-{tx}-{ty}"))
+                                        .absolute(x0, y0)
+                                        .size((x1 - x0).max(0.0), (y1 - y0).max(0.0))
+                                        .pixels(&tile.pixels)
+                                        .image_filter(filter)
+                                        .transition(Transition::none())
+                                        .a11y_hidden(),
+                                );
+                            }
+                        }
+                        p
+                    };
+
+                if let Some(rev) = target_uniform_rev {
+                    clipped = push_level(clipped, target_level, display_ns, rev);
+                } else {
+                    // While target-level tiles are still landing, show only tiles matching the
+                    // fit layer's revision (`fit_preview_rev`) across coarser levels and any
+                    // partial target tiles so the visible area never mixes two edit revisions.
                     for lvl in 0..target_level {
-                        clipped = push_level(clipped, lvl, tiles::TileNamespace::Edited);
+                        clipped = push_level(
+                            clipped,
+                            lvl,
+                            tiles::TileNamespace::Edited,
+                            s.fit_preview_rev,
+                        );
                     }
+                    clipped = push_level(
+                        clipped,
+                        target_level,
+                        tiles::TileNamespace::Edited,
+                        s.fit_preview_rev,
+                    );
                 }
-                clipped = push_level(clipped, target_level, display_ns);
                 // Photoshop-style pixel-boundary grid at >= 600% magnification (one Shape with
                 // only the visible 1-physical-px lines).
                 if s.zoom.shows_pixel_grid(display_frame) {
@@ -3661,9 +4084,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
             }
         } else {
-            let fit_pixels = if s.holding_original
+            let current_open = s.open_gen.load(Ordering::SeqCst);
+            let orig_ready = s.original_fit.as_ref().is_some_and(|orig| {
+                orig.open_gen == current_open && orig.pixels.size() != (0, 0)
+            });
+            original_pixels_ready = s.holding_original && orig_ready;
+            let fit_pixels = if original_pixels_ready
                 && let Some(orig) = &s.original_fit
-                && orig.pixels.size() != (0, 0)
             {
                 &orig.pixels
             } else {
@@ -3680,7 +4107,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             );
         }
         p = p.child(clipped);
-        p
+        (p, original_pixels_ready)
     } else {
         let (msg, hint) = if s.rec.is_some() {
             ("Opening…", "")
@@ -3702,8 +4129,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .opacity(0.7),
             );
         }
-        c
+        (c, false)
     };
+    let (mut preview, original_pixels_ready) = preview;
     // On-canvas handles for the open tool's Point/Rect params (committed or pending).
     if s.has_preview
         && let PanelView::Tool(id) = pv
@@ -3722,24 +4150,53 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             ctx.frame,
             aspect,
             s.zoom.clone(),
-            s.holding_original,
+            s.holding_original && original_pixels_ready,
         )
     {
         preview = preview.child(overlay);
     }
-    // Small "Original" pill while press-and-holding the photo.
+    // Small "Original" pill while press-and-holding the photo: crisp once Original pixels are
+    // actually on screen, or subtle loading state if the hold threshold was reached before
+    // pixels finished rendering.
     if s.has_preview && s.holding_original {
-        let badge = el()
-            .key("original-badge")
-            .pin(Some(10.0), Some(10.0), None, None)
-            .h(28.0)
-            .px(10.0)
-            .radius(14.0)
-            .center()
-            .fill(t.card.alpha(0.88))
-            .border(1.0, t.card_border)
-            .transition(Transition::none())
-            .child(text("Original").font(type_::LABEL).color(t.text).nowrap());
+        let badge = if original_pixels_ready {
+            el().key("original-badge")
+                .pin(Some(10.0), Some(10.0), None, None)
+                .h(28.0)
+                .px(10.0)
+                .radius(14.0)
+                .center()
+                .fill(t.card.alpha(0.88))
+                .border(1.0, t.card_border)
+                .transition(Transition::none())
+                .child(text("Original").font(type_::LABEL).color(t.text).nowrap())
+        } else {
+            el().key("original-badge")
+                .pin(Some(10.0), Some(10.0), None, None)
+                .h(28.0)
+                .px(10.0)
+                .radius(14.0)
+                .center()
+                .fill(t.card.alpha(0.72))
+                .border(1.0, t.card_border.alpha(0.65))
+                .transition(Transition::none())
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(
+                            el().key("original-badge-loading")
+                                .center()
+                                .child(Loader::new().size(12.0).color(t.text_secondary).build(&k)),
+                        )
+                        .child(
+                            text("Original")
+                                .font(type_::LABEL)
+                                .color(t.text_secondary)
+                                .nowrap(),
+                        ),
+                )
+        };
         preview = preview.child(badge);
     }
     // Subtle corner activity indicator shown only when a render takes longer than SLOW_RENDER_MS.
@@ -4013,43 +4470,36 @@ pub fn scene_photo(s: &mut State) {
         let scale = pyramid.level_scale(level);
         let proxy_scale = pyramid.proxy_scale_for(level);
         let visible_uv = s.zoom.visible_uv(aspect);
+        let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, visible_uv);
         let rec = Arc::new(s.preview_record().unwrap());
         let protected = s.visible_tile_slots(tiles::TileNamespace::Edited);
-        for (tx, ty, _) in pyramid.prioritized_tiles(level, visible_uv, 0) {
-            let (Some(px_rect), Some(uv)) = (
-                pyramid.tile_px_rect(level, tx, ty),
-                pyramid.tile_uv(level, tx, ty),
-            ) else {
-                continue;
-            };
-            let job = tiles::TileJob {
-                eng: eng.clone(),
-                key: tiles::TileKey {
-                    ns: tiles::TileNamespace::Edited,
-                    edit_rev: s.edit_rev,
-                    crop_view: s.shown_crop_view,
-                    level,
-                    tx,
-                    ty,
-                },
-                frame_px: s.frame_px,
-                scale,
-                proxy_scale,
-                px_rect,
-                uv,
-                rec: rec.clone(),
-                open_gen,
-                is_visible: true,
-                quality: Quality::Final,
-            };
-            if let Ok(tp) = tiles::render_tile(&eng, &job) {
+        let job = tiles::TileBatchJob {
+            eng: eng.clone(),
+            ns: tiles::TileNamespace::Edited,
+            edit_rev: s.edit_rev,
+            crop_view: s.shown_crop_view,
+            frame_px: s.frame_px,
+            level,
+            tx0,
+            tx1,
+            ty0,
+            ty1,
+            scale,
+            proxy_scale,
+            rec,
+            open_gen,
+            is_visible: true,
+            quality: Quality::Final,
+        };
+        if let Ok(batch) = tiles::render_tile_batch(&eng, &job) {
+            for tp in batch.tiles {
                 let slot = tiles::TileSlot {
                     ns: tiles::TileNamespace::Edited,
                     crop_view: s.shown_crop_view,
                     frame_px: tp.frame_px,
                     level,
-                    tx,
-                    ty,
+                    tx: tp.key.tx,
+                    ty: tp.key.ty,
                 };
                 s.tile_cache.insert(
                     slot,

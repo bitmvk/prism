@@ -160,6 +160,17 @@ pub(crate) struct CachedTile {
     pub last_used: u64,
 }
 
+/// One newly rendered tile waiting in [`TileCache`]'s staging buffer until the entire visible
+/// tile set for its `(ns, crop_view, frame_px, level, edit_rev)` is ready to swap atomically.
+pub(crate) struct StagedTile {
+    pub edit_rev: u64,
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+    pub uv: [f32; 4],
+    pub px_rect: [u32; 4],
+}
+
 /// Discrete power-of-two zoom pyramid for a photo of full output size `frame_px`.
 ///
 /// Level 0 has `scale = fit_scale` (`PREVIEW_LONG_EDGE / long_edge`, capped at `1.0`).
@@ -301,6 +312,7 @@ impl Pyramid {
 
     /// Tiles to render for `visible_uv`: all visible tiles first (sorted centre-out), followed
     /// by a `margin_ring`-tile ring around them (also centre-out).
+    #[cfg(test)]
     pub(crate) fn prioritized_tiles(
         &self,
         level: u8,
@@ -355,9 +367,11 @@ impl Pyramid {
     }
 }
 
-/// LRU byte-budgeted cache of rendered pyramid tiles.
+/// LRU byte-budgeted cache of rendered pyramid tiles, with a per-slot staging buffer so a new
+/// `edit_rev` swaps into the front buffer atomically only when the entire visible set is ready.
 pub(crate) struct TileCache {
     entries: HashMap<TileSlot, CachedTile>,
+    staged: HashMap<TileSlot, StagedTile>,
     total_bytes: usize,
     budget_bytes: usize,
     clock: u64,
@@ -373,6 +387,7 @@ impl TileCache {
     pub(crate) fn with_budget(budget_bytes: usize) -> Self {
         Self {
             entries: HashMap::new(),
+            staged: HashMap::new(),
             total_bytes: 0,
             budget_bytes: budget_bytes.max(TILE_PX as usize * TILE_PX as usize * 4),
             clock: 0,
@@ -407,10 +422,11 @@ impl TileCache {
 
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+        self.staged.clear();
         self.total_bytes = 0;
     }
 
-    /// Drops every cached tile in `ns` (used to clear zoomed original tiles on hold release).
+    /// Drops every cached and staged tile in `ns` (used to clear zoomed original tiles on hold release).
     pub(crate) fn clear_namespace(&mut self, ns: TileNamespace) {
         self.entries.retain(|slot, tile| {
             if slot.ns == ns {
@@ -420,17 +436,139 @@ impl TileCache {
                 true
             }
         });
+        self.staged.retain(|slot, _| slot.ns != ns);
     }
 
     pub(crate) fn get(&self, slot: &TileSlot) -> Option<&CachedTile> {
         self.entries.get(slot)
     }
 
-    /// Whether `slot` already holds a fresh tile for `edit_rev`.
+    /// Whether `slot` already holds a fresh committed tile for `edit_rev`.
     pub(crate) fn has_fresh(&self, slot: &TileSlot, edit_rev: u64) -> bool {
         self.entries
             .get(slot)
             .is_some_and(|t| t.edit_rev == edit_rev && t.pixels.size() != (0, 0))
+    }
+
+    /// Whether `slot` already holds a tile for `edit_rev` in either the front buffer or staging.
+    pub(crate) fn has_staged_or_committed(&self, slot: &TileSlot, edit_rev: u64) -> bool {
+        self.has_fresh(slot, edit_rev)
+            || self
+                .staged
+                .get(slot)
+                .is_some_and(|t| t.edit_rev == edit_rev && t.w > 0 && t.h > 0)
+    }
+
+    /// True when every visible slot has pixels for `edit_rev` ready in committed or staged storage.
+    pub(crate) fn visible_set_ready(&self, visible: &[TileSlot], edit_rev: u64) -> bool {
+        !visible.is_empty()
+            && visible
+                .iter()
+                .all(|slot| self.has_staged_or_committed(slot, edit_rev))
+    }
+
+    /// Places a newly rendered tile into the staging back-buffer without disturbing the currently
+    /// displayed front-buffer tile. Newer revs supersede older staged revs for the same slot.
+    pub(crate) fn stage(&mut self, slot: TileSlot, tile: StagedTile) {
+        if tile.w == 0 || tile.h == 0 || tile.rgba.len() != (tile.w as usize) * (tile.h as usize) * 4
+        {
+            return;
+        }
+        if self
+            .entries
+            .get(&slot)
+            .is_some_and(|e| e.edit_rev >= tile.edit_rev && e.pixels.size() != (0, 0))
+        {
+            return;
+        }
+        if self
+            .staged
+            .get(&slot)
+            .is_some_and(|s| s.edit_rev > tile.edit_rev)
+        {
+            return;
+        }
+        self.staged.insert(slot, tile);
+    }
+
+    /// Atomically promotes every staged tile matching `(ns, crop_view, frame_px, level, edit_rev)`
+    /// into the front buffer in one shot, discards older staged tiles for that level, and evicts
+    /// least-recently-used entries to stay within `budget_bytes`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_level_rev(
+        &mut self,
+        ns: TileNamespace,
+        crop_view: Option<InstanceId>,
+        frame_px: (u32, u32),
+        level: u8,
+        edit_rev: u64,
+        protected: &HashSet<TileSlot>,
+        active_crop_view: Option<InstanceId>,
+        active_frame_px: (u32, u32),
+        active_edit_rev: u64,
+    ) -> usize {
+        let ready_slots: Vec<TileSlot> = self
+            .staged
+            .iter()
+            .filter_map(|(slot, tile)| {
+                (slot.ns == ns
+                    && slot.crop_view == crop_view
+                    && slot.frame_px == frame_px
+                    && slot.level == level
+                    && tile.edit_rev == edit_rev)
+                    .then_some(*slot)
+            })
+            .collect();
+        let mut committed = 0usize;
+        for slot in ready_slots {
+            if let Some(tile) = self.staged.remove(&slot) {
+                self.insert_entry(
+                    slot,
+                    tile.edit_rev,
+                    tile.w,
+                    tile.h,
+                    tile.rgba,
+                    tile.uv,
+                    tile.px_rect,
+                );
+                committed += 1;
+            }
+        }
+        // Drop obsolete staged tiles from earlier revs at this level.
+        self.staged.retain(|slot, tile| {
+            !(slot.ns == ns
+                && slot.crop_view == crop_view
+                && slot.frame_px == frame_px
+                && slot.level == level
+                && tile.edit_rev < edit_rev)
+        });
+        if committed > 0 {
+            self.evict_to_budget(protected, active_crop_view, active_frame_px, active_edit_rev);
+        }
+        committed
+    }
+
+    /// Drops committed `Edited` tiles matching `(crop_view, frame_px)` whose `edit_rev` is
+    /// strictly older than `min_rev`, so panning or zooming out after a rev swap can never
+    /// expose stale tiles from an earlier edit next to the newly committed rev.
+    pub(crate) fn purge_older_edited_revs(
+        &mut self,
+        crop_view: Option<InstanceId>,
+        frame_px: (u32, u32),
+        min_rev: u64,
+    ) {
+        self.entries.retain(|slot, tile| {
+            if slot.ns == TileNamespace::Edited
+                && slot.crop_view == crop_view
+                && slot.frame_px == frame_px
+                && tile.edit_rev < min_rev
+            {
+                self.total_bytes = self.total_bytes.saturating_sub(tile.bytes);
+                false
+            } else {
+                true
+            }
+        });
     }
 
     /// Marks `slot` as recently used so LRU eviction keeps currently visible tiles resident.
@@ -442,10 +580,8 @@ impl TileCache {
         }
     }
 
-    /// Inserts or updates a tile in `slot`, reusing its `Pixels` handle in place when the slot
-    /// already exists, then evicts least-recently-used tiles to stay within `budget_bytes`.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn insert(
+    fn insert_entry(
         &mut self,
         slot: TileSlot,
         edit_rev: u64,
@@ -454,10 +590,6 @@ impl TileCache {
         rgba: Vec<u8>,
         uv: [f32; 4],
         px_rect: [u32; 4],
-        protected: &HashSet<TileSlot>,
-        active_crop_view: Option<InstanceId>,
-        active_frame_px: (u32, u32),
-        active_edit_rev: u64,
     ) {
         if w == 0 || h == 0 || rgba.len() != (w as usize) * (h as usize) * 4 {
             return;
@@ -498,6 +630,26 @@ impl TileCache {
                 },
             );
         }
+    }
+
+    /// Inserts or updates a tile in `slot`, reusing its `Pixels` handle in place when the slot
+    /// already exists, then evicts least-recently-used tiles to stay within `budget_bytes`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn insert(
+        &mut self,
+        slot: TileSlot,
+        edit_rev: u64,
+        w: u32,
+        h: u32,
+        rgba: Vec<u8>,
+        uv: [f32; 4],
+        px_rect: [u32; 4],
+        protected: &HashSet<TileSlot>,
+        active_crop_view: Option<InstanceId>,
+        active_frame_px: (u32, u32),
+        active_edit_rev: u64,
+    ) {
+        self.insert_entry(slot, edit_rev, w, h, rgba, uv, px_rect);
         self.evict_to_budget(protected, active_crop_view, active_frame_px, active_edit_rev);
     }
 
@@ -539,7 +691,9 @@ impl TileCache {
     }
 }
 
-/// One queued tile render job for [`TileWorker`].
+/// One single-tile render job (used by seamlessness & per-tile comparison tests).
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) struct TileJob {
     pub eng: Arc<Engine>,
     pub key: TileKey,
@@ -554,37 +708,97 @@ pub(crate) struct TileJob {
     pub quality: Quality,
 }
 
-/// Completed tile output returned by [`TileWorker`] and consumed in `poll`.
+/// One batched tile-aligned ROI render job for [`TileWorker`]: renders the entire union of
+/// `(tx0..=tx1, ty0..=ty1)` at `level` in ONE engine call and slices the pixels into individual
+/// `TILE_PX` tiles on the CPU.
+pub(crate) struct TileBatchJob {
+    pub eng: Arc<Engine>,
+    pub ns: TileNamespace,
+    pub edit_rev: u64,
+    pub crop_view: Option<InstanceId>,
+    pub frame_px: (u32, u32),
+    pub level: u8,
+    pub tx0: u32,
+    pub tx1: u32,
+    pub ty0: u32,
+    pub ty1: u32,
+    pub scale: f32,
+    pub proxy_scale: f32,
+    pub rec: Arc<EditRecord>,
+    pub open_gen: u64,
+    pub is_visible: bool,
+    pub quality: Quality,
+}
+
+/// One sliced pyramid tile produced by [`render_tile`] or [`render_tile_batch`].
 pub(crate) struct TileResult {
     pub key: TileKey,
     pub frame_px: (u32, u32),
     pub px_rect: [u32; 4],
     pub uv: [f32; 4],
-    pub open_gen: u64,
-    pub original: (u32, u32),
-    pub editing: Option<(u32, u32)>,
     pub w: u32,
     pub h: u32,
     pub rgba: Vec<u8>,
+}
+
+/// Completed batch of sliced tiles returned by [`TileWorker`] and consumed in `poll`.
+pub(crate) struct TileBatchResult {
+    pub ns: TileNamespace,
+    pub edit_rev: u64,
+    pub crop_view: Option<InstanceId>,
+    pub frame_px: (u32, u32),
+    pub level: u8,
+    pub open_gen: u64,
+    pub original: (u32, u32),
+    pub editing: Option<(u32, u32)>,
     pub quality: Quality,
+    pub is_visible: bool,
+    pub tiles: Vec<TileResult>,
 }
 
 struct TileQueueInner {
-    epoch: u64,
-    pending: VecDeque<TileJob>,
-    completed: Vec<Result<TileResult, String>>,
+    epochs: [u64; 2],
+    pending: VecDeque<TileBatchJob>,
+    completed: Vec<Result<TileBatchResult, String>>,
     running: bool,
-    running_visible: bool,
+    running_visible_ns: Option<TileNamespace>,
     waker: Option<Waker>,
     closed: bool,
     #[cfg(test)]
     jobs_submitted: u64,
     #[cfg(test)]
+    engine_calls: u64,
+    #[cfg(test)]
+    visible_engine_calls: u64,
+    #[cfg(test)]
     max_level_submitted: Option<u8>,
 }
 
-/// Prioritized background worker that renders pyramid tiles back-to-back without vsync pauses
-/// between tiles, sharing `render_lock` with fit previews, opens, and exports.
+impl TileQueueInner {
+    fn ns_idx(ns: TileNamespace) -> usize {
+        match ns {
+            TileNamespace::Edited => 0,
+            TileNamespace::Original => 1,
+        }
+    }
+
+    fn epoch_for(&self, ns: TileNamespace) -> u64 {
+        self.epochs[Self::ns_idx(ns)]
+    }
+
+    fn bump_epoch(&mut self, ns: TileNamespace) {
+        let i = Self::ns_idx(ns);
+        self.epochs[i] = self.epochs[i].wrapping_add(1);
+    }
+
+    fn bump_all_epochs(&mut self) {
+        self.epochs[0] = self.epochs[0].wrapping_add(1);
+        self.epochs[1] = self.epochs[1].wrapping_add(1);
+    }
+}
+
+/// Prioritized background worker that renders tile-aligned ROI batches back-to-back without
+/// vsync pauses, sharing `render_lock` with fit previews, opens, and exports.
 pub(crate) struct TileWorker {
     inner: Arc<Mutex<TileQueueInner>>,
 }
@@ -593,15 +807,19 @@ impl Default for TileWorker {
     fn default() -> Self {
         Self {
             inner: Arc::new(Mutex::new(TileQueueInner {
-                epoch: 0,
+                epochs: [0, 0],
                 pending: VecDeque::new(),
                 completed: Vec::new(),
                 running: false,
-                running_visible: false,
+                running_visible_ns: None,
                 waker: None,
                 closed: false,
                 #[cfg(test)]
                 jobs_submitted: 0,
+                #[cfg(test)]
+                engine_calls: 0,
+                #[cfg(test)]
+                visible_engine_calls: 0,
                 #[cfg(test)]
                 max_level_submitted: None,
             })),
@@ -613,7 +831,7 @@ impl Drop for TileWorker {
     fn drop(&mut self) {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         g.closed = true;
-        g.epoch = g.epoch.wrapping_add(1);
+        g.bump_all_epochs();
         g.pending.clear();
         g.completed.clear();
     }
@@ -625,17 +843,17 @@ impl TileWorker {
         g.waker = Some(waker);
     }
 
-    /// Replaces the pending queue with `jobs` (already sorted visible-centre-out then margin),
-    /// skipping any previously queued tiles that fell out of view.
+    /// Replaces the pending queue with `jobs` (visible ROI batch first, then margin ring sides),
+    /// skipping any previously queued work that fell out of view.
     pub(crate) fn set_jobs(
         &self,
-        jobs: Vec<TileJob>,
+        jobs: Vec<TileBatchJob>,
         render_lock: Arc<Mutex<()>>,
         open_gens: Arc<AtomicU64>,
     ) {
         let spawn = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            g.epoch = g.epoch.wrapping_add(1);
+            g.bump_all_epochs();
             g.pending.clear();
             #[cfg(test)]
             {
@@ -643,7 +861,7 @@ impl TileWorker {
                 for j in &jobs {
                     g.max_level_submitted = Some(
                         g.max_level_submitted
-                            .map_or(j.key.level, |m| m.max(j.key.level)),
+                            .map_or(j.level, |m| m.max(j.level)),
                     );
                 }
             }
@@ -663,46 +881,57 @@ impl TileWorker {
         }
     }
 
-    /// Cancels all queued tiles and drops unconsumed completed tiles.
+    /// Cancels all queued batches and drops unconsumed completed batches.
     pub(crate) fn cancel(&self) {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.epoch = g.epoch.wrapping_add(1);
+        g.bump_all_epochs();
         g.pending.clear();
         g.completed.clear();
     }
 
-    /// Cancels only queued tiles in `ns`.
+    /// Cancels only queued and in-flight batches in `ns`, leaving the other namespace intact.
     pub(crate) fn cancel_namespace(&self, ns: TileNamespace) {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.epoch = g.epoch.wrapping_add(1);
-        g.pending.retain(|j| j.key.ns != ns);
+        g.bump_epoch(ns);
+        g.pending.retain(|j| j.ns != ns);
         g.completed
-            .retain(|r| !matches!(r, Ok(res) if res.key.ns == ns));
+            .retain(|r| !matches!(r, Ok(res) if res.ns == ns));
     }
 
-    /// Drains all completed tile results produced since the last `poll`.
-    pub(crate) fn drain_completed(&self) -> Vec<Result<TileResult, String>> {
+    /// Drains all completed tile batches produced since the last `poll`.
+    pub(crate) fn drain_completed(&self) -> Vec<Result<TileBatchResult, String>> {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         std::mem::take(&mut g.completed)
     }
 
-    /// True while any tile is actively rendering, queued, or waiting to be drained.
+    /// True while any batch is actively rendering, queued, or waiting to be drained.
     pub(crate) fn is_busy(&self) -> bool {
         let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         g.running || !g.pending.is_empty() || !g.completed.is_empty()
     }
 
-    /// True while any *visible* tile is rendering or queued (used for the slow-render indicator
-    /// so background margin prefetches never show a spinner).
-    pub(crate) fn has_visible_pending(&self) -> bool {
+    /// True while any *visible* batch for `ns` is actively rendering or queued.
+    pub(crate) fn has_visible_pending_for(&self, ns: TileNamespace) -> bool {
         let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.running_visible || g.pending.iter().any(|j| j.is_visible)
+        g.running_visible_ns == Some(ns) || g.pending.iter().any(|j| j.is_visible && j.ns == ns)
     }
 
     #[cfg(test)]
     pub(crate) fn jobs_submitted(&self) -> u64 {
         let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         g.jobs_submitted
+    }
+
+    #[cfg(test)]
+    pub(crate) fn engine_calls(&self) -> u64 {
+        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        g.engine_calls
+    }
+
+    #[cfg(test)]
+    pub(crate) fn visible_engine_calls(&self) -> u64 {
+        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        g.visible_engine_calls
     }
 
     #[cfg(test)]
@@ -722,16 +951,17 @@ fn run_tile_worker(
             let mut g = inner.lock().unwrap_or_else(|p| p.into_inner());
             if g.closed {
                 g.running = false;
-                g.running_visible = false;
+                g.running_visible_ns = None;
                 return;
             }
             let Some(job) = g.pending.pop_front() else {
                 g.running = false;
-                g.running_visible = false;
+                g.running_visible_ns = None;
                 return;
             };
-            g.running_visible = job.is_visible;
-            (job, g.epoch)
+            g.running_visible_ns = job.is_visible.then_some(job.ns);
+            let epoch = g.epoch_for(job.ns);
+            (job, epoch)
         };
 
         // Skip immediately if a newer photo open superseded this job.
@@ -739,6 +969,8 @@ fn run_tile_worker(
             continue;
         }
 
+        let job_ns = job.ns;
+        let job_is_visible = job.is_visible;
         let res = guard(
             || {
                 let _held = render_lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -746,21 +978,31 @@ fn run_tile_worker(
                     return Ok(None);
                 }
                 // Check if the queue was replaced, cancelled, or closed while waiting for
-                // `render_lock`: `set_jobs` already re-queued every tile still needed.
+                // `render_lock`: `set_jobs` already re-queued everything still needed.
                 {
                     let g = inner.lock().unwrap_or_else(|p| p.into_inner());
-                    if g.closed || g.epoch != epoch {
+                    if g.closed || g.epoch_for(job_ns) != epoch {
                         return Ok(None);
                     }
                 }
-                render_tile(&job.eng, &job).map(Some)
+                let out = render_tile_batch(&job.eng, &job)?;
+                #[cfg(test)]
+                {
+                    let mut g = inner.lock().unwrap_or_else(|p| p.into_inner());
+                    g.engine_calls = g.engine_calls.saturating_add(1);
+                    if job_is_visible {
+                        g.visible_engine_calls = g.visible_engine_calls.saturating_add(1);
+                    }
+                }
+                let _ = job_is_visible;
+                Ok(Some(out))
             },
             |panic| panic,
         );
 
         let (wake, done) = {
             let mut g = inner.lock().unwrap_or_else(|p| p.into_inner());
-            g.running_visible = false;
+            g.running_visible_ns = None;
             if g.closed {
                 g.running = false;
                 return;
@@ -769,16 +1011,18 @@ fn run_tile_worker(
             if done {
                 g.running = false;
             }
+            let stale = g.epoch_for(job_ns) != epoch;
             let w = match res {
-                Ok(Some(tile)) => {
-                    g.completed.push(Ok(tile));
+                Ok(Some(batch)) if !stale => {
+                    g.completed.push(Ok(batch));
                     g.waker.clone()
                 }
-                Ok(None) => done.then(|| g.waker.clone()).flatten(),
-                Err(e) => {
+                Ok(_) => done.then(|| g.waker.clone()).flatten(),
+                Err(e) if !stale => {
                     g.completed.push(Err(e));
                     g.waker.clone()
                 }
+                Err(_) => done.then(|| g.waker.clone()).flatten(),
             };
             (w, done)
         };
@@ -791,13 +1035,144 @@ fn run_tile_worker(
     }
 }
 
-/// Renders one pyramid tile at its exact integer grid coordinates using the level's uniform
-/// develop path (`scale`, `proxy_scale`).
-pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, String> {
+/// Renders a tile-aligned rectangular region `(tx0..=tx1, ty0..=ty1)` at `job.level` in ONE
+/// `Engine::render_pixels_native` call, then slices the returned RGBA8 buffer into individual
+/// `TILE_PX` tiles on the CPU.
+pub(crate) fn render_tile_batch(
+    eng: &Engine,
+    job: &TileBatchJob,
+) -> Result<TileBatchResult, String> {
+    let pyramid = Pyramid::new(job.frame_px);
+    let r0 = pyramid
+        .tile_px_rect(job.level, job.tx0, job.ty0)
+        .ok_or_else(|| "tile batch: start tile out of bounds".to_string())?;
+    let r1 = pyramid
+        .tile_px_rect(job.level, job.tx1, job.ty1)
+        .ok_or_else(|| "tile batch: end tile out of bounds".to_string())?;
+    let ux0 = r0[0];
+    let uy0 = r0[1];
+    let ux1 = r1[0] + r1[2];
+    let uy1 = r1[1] + r1[3];
+
     let source = eng.source_size(&job.rec).map_err(|e| e.to_string())?;
     let orig = eng
         .source_original_size(&job.rec)
         .map_err(|e| e.to_string())?;
+    let long = source.long_edge().max(1) as f32;
+    let inv = 1.0 / (long * job.scale);
+    let roi = Rect::new(
+        Pt::new(ux0 as f32 * inv, uy0 as f32 * inv),
+        Pt::new(ux1 as f32 * inv, uy1 as f32 * inv),
+    );
+    let req = RenderRequest {
+        roi: Some(roi),
+        scale: job.scale,
+        proxy_scale: Some(job.proxy_scale),
+    };
+    let (size, out, _) = eng
+        .render_pixels_native(&job.rec, req)
+        .map_err(|e| e.to_string())?;
+    let rgba = match out {
+        RenderedPixels::Rgba8(bytes) => bytes,
+        _ => return Err("tile batch: non-8-bit output".into()),
+    };
+    let expected_w = ux1 - ux0;
+    let expected_h = uy1 - uy0;
+    if size.w != expected_w || size.h != expected_h {
+        return Err(format!(
+            "tile batch: size mismatch (got {}x{}, expected {}x{})",
+            size.w, size.h, expected_w, expected_h
+        ));
+    }
+
+    let original = (orig.w, orig.h);
+    let editing = (source != orig).then_some((source.w, source.h));
+    let stride = (size.w as usize) * 4;
+    let cols = (job.tx1 - job.tx0 + 1) as usize;
+    let rows = (job.ty1 - job.ty0 + 1) as usize;
+    let mut tiles = Vec::with_capacity(cols * rows);
+
+    // Fast path: 1×1 batch reuses the output buffer directly with zero copy.
+    if cols == 1 && rows == 1 {
+        let uv = pyramid
+            .tile_uv(job.level, job.tx0, job.ty0)
+            .ok_or_else(|| "tile batch: uv out of bounds".to_string())?;
+        tiles.push(TileResult {
+            key: TileKey {
+                ns: job.ns,
+                edit_rev: job.edit_rev,
+                crop_view: job.crop_view,
+                level: job.level,
+                tx: job.tx0,
+                ty: job.ty0,
+            },
+            frame_px: job.frame_px,
+            px_rect: r0,
+            uv,
+            w: size.w,
+            h: size.h,
+            rgba,
+        });
+    } else {
+        for ty in job.ty0..=job.ty1 {
+            for tx in job.tx0..=job.tx1 {
+                let Some(px_rect) = pyramid.tile_px_rect(job.level, tx, ty) else {
+                    continue;
+                };
+                let Some(uv) = pyramid.tile_uv(job.level, tx, ty) else {
+                    continue;
+                };
+                let [px_x, px_y, tw, th] = px_rect;
+                let ox = (px_x - ux0) as usize;
+                let oy = (px_y - uy0) as usize;
+                let row_bytes = (tw as usize) * 4;
+                let mut tile_rgba = vec![0u8; row_bytes * (th as usize)];
+                for y in 0..(th as usize) {
+                    let src_off = (oy + y) * stride + ox * 4;
+                    let dst_off = y * row_bytes;
+                    tile_rgba[dst_off..dst_off + row_bytes]
+                        .copy_from_slice(&rgba[src_off..src_off + row_bytes]);
+                }
+                tiles.push(TileResult {
+                    key: TileKey {
+                        ns: job.ns,
+                        edit_rev: job.edit_rev,
+                        crop_view: job.crop_view,
+                        level: job.level,
+                        tx,
+                        ty,
+                    },
+                    frame_px: job.frame_px,
+                    px_rect,
+                    uv,
+                    w: tw,
+                    h: th,
+                    rgba: tile_rgba,
+                });
+            }
+        }
+    }
+
+    Ok(TileBatchResult {
+        ns: job.ns,
+        edit_rev: job.edit_rev,
+        crop_view: job.crop_view,
+        frame_px: job.frame_px,
+        level: job.level,
+        open_gen: job.open_gen,
+        original,
+        editing,
+        quality: job.quality,
+        is_visible: job.is_visible,
+        tiles,
+    })
+}
+
+/// Renders one pyramid tile at its exact integer grid coordinates using the level's uniform
+/// develop path (`scale`, `proxy_scale`).
+#[cfg(test)]
+pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, String> {
+    let source = eng.source_size(&job.rec).map_err(|e| e.to_string())?;
     let long = source.long_edge().max(1) as f32;
     let [x0, y0, w, h] = job.px_rect;
     let inv = 1.0 / (long * job.scale);
@@ -822,12 +1197,8 @@ pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, Str
         frame_px: job.frame_px,
         px_rect: job.px_rect,
         uv: job.uv,
-        open_gen: job.open_gen,
-        original: (orig.w, orig.h),
-        editing: (source != orig).then_some((source.w, source.h)),
         w: size.w,
         h: size.h,
         rgba,
-        quality: job.quality,
     })
 }
