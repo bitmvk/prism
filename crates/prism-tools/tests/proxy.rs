@@ -488,3 +488,81 @@ fn proxy_matches_direct_with_geometry() {
     assert_eq!(with_proxy.size, direct.size);
     assert!(max_diff(&with_proxy, &direct) < 6.0 / 255.0);
 }
+
+/// `RenderRequest::binned` develops from an internal CFA-aware binned source variant for
+/// large sensors, keeping output dimensions and `Unit::SourcePixels` detail sizes/halos
+/// aligned with the full-resolution path, and keeping its proxy cache separate from the
+/// full-quality proxy.
+#[test]
+fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
+    const W: u32 = 4096;
+    const H: u32 = 3072;
+    let eng = engine();
+    eng.set_max_tile(2048);
+    let data = (0..H)
+        .flat_map(|y| (0..W).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let fx = x as f32 / W as f32;
+            let fy = y as f32 / H as f32;
+            (0.2 + 0.6 * fx) * (0.85 + 0.15 * (fy * 12.0).sin())
+        })
+        .collect();
+    let mut rec = eng
+        .add_source(SourceImage::new(
+            SourceId("binned-4k".into()),
+            prism_core::util::hash_bytes(b"binned-4k"),
+            Size::new(W, H),
+            Primaries::REC709,
+            SourcePixels::Mosaic(Mosaic {
+                cfa: Cfa::bayer("RGGB"),
+                data,
+                wb: [1.0; 3],
+                cam_to_xyz: Primaries::REC709.to_xyz(),
+            }),
+        ))
+        .unwrap();
+    push(&eng, &mut rec, "builtin.exposure", |p| {
+        p.set("exposure", 0.35f32)
+    });
+    push(&eng, &mut rec, "builtin.sharpen", |p| {
+        p.set("amount", 80.0f32);
+        p.set("radius", 2.0f32);
+    });
+    push(&eng, &mut rec, "builtin.clarity", |p| {
+        p.set("amount", 35.0f32);
+        p.set("radius", 16.0f32);
+    });
+
+    let scale = 1600.0 / W as f32;
+    let req_binned = RenderRequest::full(scale).develop_at(scale).binned();
+    let req_full = RenderRequest::full(scale).develop_at(scale);
+
+    // Stage 2: binned quick develop builds one binned proxy and reuses it on edits.
+    let (binned_px, _) = eng.render_pixels(&rec, req_binned).unwrap();
+    assert_eq!(binned_px.size, Size::new(1600, 1200));
+    let after_binned = eng.debug_stats().proxy_builds;
+    assert_eq!(after_binned, 1);
+
+    // Re-render binned with a new exposure -> reuses cached binned proxy (no rebuild).
+    let exp_id = match &rec.stack[0] {
+        StackEntry::Tool(i) => i.id,
+        StackEntry::Masked(_) => unreachable!(),
+    };
+    rec.find_mut(exp_id)
+        .unwrap()
+        .params
+        .set("exposure", 0.6f32);
+    let (binned_edited, _) = eng.render_pixels(&rec, req_binned).unwrap();
+    assert_eq!(eng.debug_stats().proxy_builds, after_binned);
+
+    // Stage 3: full-quality develop matches output size and visual result closely,
+    // building the full proxy cleanly without colliding with binned cache entries.
+    let (full_edited, _) = eng.render_pixels(&rec, req_full).unwrap();
+    assert_eq!(binned_edited.size, full_edited.size);
+    assert_eq!(eng.debug_stats().proxy_builds, after_binned + 1);
+    let worst = max_diff(&binned_edited, &full_edited);
+    assert!(
+        worst < 0.08,
+        "binned quick develop with SourcePixels sharpen/clarity differs from full by {worst}"
+    );
+}

@@ -42,11 +42,14 @@ use rawler::rawsource::RawSource;
 use std::ops::Range;
 use std::sync::Arc;
 
-/// What an over-cap raw's `SourceImage` carries besides its public fields.
+/// What an over-cap or quick-preview raw's `SourceImage` carries besides its public fields.
 #[derive(Clone, Debug)]
 pub(crate) enum Original {
     /// `pixels` is a binned proxy for editing; the file is kept for full-res export.
     Proxy(OriginalRaw),
+    /// `pixels` is a smaller CFA-aware binned copy of an already-opened source, used only
+    /// for quick Stage-2 previews. `bin` is the total bin factor relative to full-res.
+    QuickProxy { bin: u32 },
     /// The export's re-decode: the full-resolution sensor samples. The source's `pixels`
     /// holds no data (a mosaic still carries the CFA, white balance and matrix).
     FullRes(Box<FullRes>),
@@ -124,6 +127,224 @@ impl Orient {
             Orient::Rotate270 => (w - 1 - y, x),
         }
     }
+}
+
+/// Extracts the largest embedded preview/thumbnail image from `bytes` (if it is a camera
+/// raw file `rawler` knows), applies the RAW's EXIF orientation, and returns RGBA8 pixels.
+/// Returns `Ok(None)` when `bytes` is not a raw file or has no embedded preview.
+pub(crate) fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Option<(Size, Vec<u8>)>, IoError> {
+    let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let src = RawSource::new_from_shared_vec(bytes);
+        let Ok(decoder) = rawler::get_decoder(&src) else {
+            return Ok(None);
+        };
+        let params = RawDecodeParams::default();
+        let mut best: Option<image::DynamicImage> = None;
+        let consider = |best: &mut Option<image::DynamicImage>, img: image::DynamicImage| {
+            let area = img.width() as u64 * img.height() as u64;
+            if area == 0 {
+                return;
+            }
+            let replace = best
+                .as_ref()
+                .is_none_or(|b| area > b.width() as u64 * b.height() as u64);
+            if replace {
+                *best = Some(img);
+            }
+        };
+        if let Ok(Some(img)) = decoder.full_image(&src, &params) {
+            consider(&mut best, img);
+        }
+        if let Ok(Some(img)) = decoder.preview_image(&src, &params) {
+            consider(&mut best, img);
+        }
+        // Only inspect the thumbnail if we don't already have a large preview.
+        if best
+            .as_ref()
+            .is_none_or(|b| b.width().max(b.height()) < 1600)
+            && let Ok(Some(img)) = decoder.thumbnail_image(&src, &params)
+        {
+            consider(&mut best, img);
+        }
+        let Some(mut img) = best else {
+            return Ok(None);
+        };
+        let orient_code = decoder
+            .raw_metadata(&src, &params)
+            .ok()
+            .and_then(|m| m.exif.orientation)
+            .or_else(|| {
+                decoder
+                    .raw_image(&src, &params, true)
+                    .ok()
+                    .map(|r| r.orientation.to_u16())
+            });
+        if let Some(code) = orient_code
+            && let Some(ori) = image::metadata::Orientation::from_exif(code as u8)
+        {
+            img.apply_orientation(ori);
+        }
+        let rgba = img.to_rgba8();
+        let size = Size::new(rgba.width(), rgba.height());
+        Ok(Some((size, rgba.into_raw())))
+    }));
+    match extracted {
+        Ok(res) => res,
+        Err(_) => Err(IoError::Decode(
+            "raw embedded preview decoder panicked on this file".into(),
+        )),
+    }
+}
+
+/// Target long edge (px) for the Stage-2 quick-develop binned source (~2× the 1600 px
+/// preview), so a 50 MP RAW bins 4× to ~2048 px (16× fewer pixels) and a 24 MP RAW bins
+/// 2× to ~3000 px (4× fewer pixels).
+pub(crate) const QUICK_BIN_TARGET_LONG: u32 = 3200;
+
+/// Chooses the CFA-valid bin factor (`>= 2`, multiple of `period`) for a quick Stage-2
+/// develop of a `size` source, or `None` when the source is already small enough that
+/// binning is not worthwhile.
+pub(crate) fn quick_bin_factor(size: Size, period: u32) -> Option<u32> {
+    const MIN_LONG: u32 = 1600;
+    let period = period.max(1);
+    let long = size.long_edge();
+    if long < QUICK_BIN_TARGET_LONG {
+        return None;
+    }
+    let mut n = period.max(2);
+    if !n.is_multiple_of(period) {
+        n = n.div_ceil(period) * period;
+    }
+    while long.div_ceil(n + period) >= MIN_LONG && long.div_ceil(n) > QUICK_BIN_TARGET_LONG {
+        n += period;
+    }
+    // Larger CFA periods (X-Trans = 6) may land below 1600 px on 24–50 MP sensors; still
+    // allow them down to 800 px so X-Trans RAWs get a fast Stage-2 preview.
+    let min_ok = if period > 2 { 800 } else { MIN_LONG };
+    if long.div_ceil(n) < min_ok {
+        return None;
+    }
+    Some(n)
+}
+
+/// Builds a smaller CFA-aware binned copy of `src` for fast Stage-2 previews, preserving
+/// CFA pattern alignment and scaling `SourceImage::bin()` by `bin` so `Unit::SourcePixels`
+/// detail sizes and halos stay accurate in full-resolution coordinates.
+pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
+    let bin_u = bin.max(1) as usize;
+    let sw = src.size.w as usize;
+    let sh = src.size.h as usize;
+    let bw = sw.div_ceil(bin_u);
+    let bh = sh.div_ceil(bin_u);
+    let pixels = match &src.pixels {
+        SourcePixels::Mosaic(m) => {
+            let cfa = &m.cfa;
+            let pw = cfa.width as usize;
+            let ph = cfa.height as usize;
+            let data = &m.data;
+            let mut out = vec![0.0f32; bw * bh];
+            // Precompute per-color (dx, dy) offsets inside one CFA period for the fast
+            // interior path (where `bin` is an exact multiple of `pw` and `ph`).
+            let mut offsets: [Vec<(usize, usize)>; 3] = Default::default();
+            for dy in 0..ph {
+                for dx in 0..pw {
+                    let c = cfa.color_at(dx as u32, dy as u32).min(2) as usize;
+                    offsets[c].push((dx, dy));
+                }
+            }
+            let cells_x = bin_u / pw;
+            let cells_y = bin_u / ph;
+            let fast_aligned = bin_u.is_multiple_of(pw) && bin_u.is_multiple_of(ph);
+            for by in 0..bh {
+                let y_in_bounds = fast_aligned && (by + 1) * bin_u <= sh;
+                let ys = cfa_window(by, bin_u, sh);
+                let row_off = by * bw;
+                for bx in 0..bw {
+                    let target = cfa.color_at(bx as u32, by as u32).min(2);
+                    if y_in_bounds && (bx + 1) * bin_u <= sw {
+                        let x0 = bx * bin_u;
+                        let y0 = by * bin_u;
+                        let pts = &offsets[target as usize];
+                        let mut sum = 0.0f32;
+                        let cnt = (cells_y * cells_x * pts.len()) as f32;
+                        for cy in 0..cells_y {
+                            let base_y = y0 + cy * ph;
+                            for &(dx, dy) in pts {
+                                let row = (base_y + dy) * sw + x0 + dx;
+                                for cx in 0..cells_x {
+                                    sum += data[row + cx * pw];
+                                }
+                            }
+                        }
+                        out[row_off + bx] = if cnt > 0.0 { sum / cnt } else { 0.0 };
+                    } else {
+                        let xs = cfa_window(bx, bin_u, sw);
+                        let mut sum = 0.0f32;
+                        let mut cnt = 0u32;
+                        for y in ys.clone() {
+                            let row = y * sw;
+                            for x in xs.clone() {
+                                if cfa.color_at(x as u32, y as u32) == target {
+                                    sum += data[row + x];
+                                    cnt += 1;
+                                }
+                            }
+                        }
+                        out[row_off + bx] = if cnt > 0 { sum / cnt as f32 } else { 0.0 };
+                    }
+                }
+            }
+            SourcePixels::Mosaic(Mosaic {
+                cfa: m.cfa.clone(),
+                data: out,
+                wb: m.wb,
+                cam_to_xyz: m.cam_to_xyz,
+            })
+        }
+        SourcePixels::Rgb(d) => {
+            let mut out = vec![[0.0f32; 4]; bw * bh];
+            for by in 0..bh {
+                let y0 = by * bin_u;
+                let y1 = (y0 + bin_u).min(sh);
+                for bx in 0..bw {
+                    let x0 = bx * bin_u;
+                    let x1 = (x0 + bin_u).min(sw);
+                    let mut acc = [0.0f32; 4];
+                    let mut cnt = 0u32;
+                    for y in y0..y1 {
+                        let row = y * sw;
+                        for x in x0..x1 {
+                            let p = d[row + x];
+                            acc[0] += p[0];
+                            acc[1] += p[1];
+                            acc[2] += p[2];
+                            acc[3] += p[3];
+                            cnt += 1;
+                        }
+                    }
+                    let inv = if cnt > 0 { 1.0 / cnt as f32 } else { 0.0 };
+                    out[by * bw + bx] = [
+                        acc[0] * inv,
+                        acc[1] * inv,
+                        acc[2] * inv,
+                        acc[3] * inv,
+                    ];
+                }
+            }
+            SourcePixels::Rgb(out)
+        }
+    };
+    let mut img = SourceImage::new(
+        src.id.clone(),
+        src.content_hash,
+        Size::new(bw as u32, bh as u32),
+        src.primaries,
+        pixels,
+    );
+    img.original = Some(Original::QuickProxy {
+        bin: src.bin().saturating_mul(bin.max(1)),
+    });
+    img
 }
 
 /// Decodes `bytes` as a camera raw file. `Ok(None)` means "not a raw file rawler knows".
@@ -234,7 +455,7 @@ fn bin_factor(w: u32, h: u32, period: u32, max_megapixels: u32) -> u32 {
     n
 }
 
-fn lcm(a: u32, b: u32) -> u32 {
+pub(crate) fn lcm(a: u32, b: u32) -> u32 {
     a / gcd(a, b) * b
 }
 fn gcd(a: u32, b: u32) -> u32 {
@@ -911,5 +1132,227 @@ mod tests {
         assert!(!over_cap(8000, 8000, 64));
         assert!(over_cap(8001, 8000, 64));
         assert!(!over_cap(u32::MAX, u32::MAX, 0));
+    }
+
+    #[test]
+    fn quick_bin_factor_picks_valid_cfa_multiples() {
+        // 50 MP Bayer (period 2) -> bin 4 (2048×1536, 16× fewer pixels).
+        assert_eq!(quick_bin_factor(Size::new(8192, 6144), 2), Some(4));
+        // 24 MP Bayer -> bin 2 (3000×2000).
+        assert_eq!(quick_bin_factor(Size::new(6000, 4000), 2), Some(2));
+        // 12 MP Bayer -> bin 2 (2000×1500).
+        assert_eq!(quick_bin_factor(Size::new(4000, 3000), 2), Some(2));
+        // Small photo -> skipped.
+        assert_eq!(quick_bin_factor(Size::new(1800, 900), 2), None);
+        // 50 MP X-Trans (period 6) -> bin 6 (1366×1024).
+        assert_eq!(quick_bin_factor(Size::new(8192, 6144), 6), Some(6));
+    }
+
+    #[test]
+    fn bin_source_image_matches_develop_binned_on_cfa_and_rgb() {
+        for (n, flat) in patterns() {
+            // Non-multiple dimensions to exercise both the fast interior path and the
+            // sliding border `cfa_window`.
+            let (w, h) = (n * 5 + 1, n * 4 + 1);
+            let dev = develop(DevKind::Cfa, Some((n, &flat)), w, (0, 0, w, h), Orient::Normal);
+            let raw: Vec<u16> = (0..w * h).map(|i| ((i * 257 + 100) % 65535) as u16).collect();
+            let bin = (n as u32) * 2;
+            let (want_px, _, want_sz) = dev.binned(DevData::U16(&raw), bin).unwrap();
+            let full = dev.source(DevData::U16(&raw), SourceId("s".into()), 1).unwrap();
+            let got = bin_source_image(&full, bin);
+            assert_eq!(got.size, want_sz);
+            assert_eq!(got.bin(), bin);
+            let (SourcePixels::Mosaic(gm), SourcePixels::Mosaic(wm)) = (&got.pixels, &want_px)
+            else {
+                panic!("expected mosaic");
+            };
+            assert_eq!(gm.data.len(), wm.data.len());
+            for (i, (a, b)) in gm.data.iter().zip(&wm.data).enumerate() {
+                assert!((a - b).abs() < 1e-5, "{n}×{n} idx {i}: {a} vs {b}");
+            }
+        }
+        // RGB source: box-averaged and bin factor preserved.
+        let rgb: Vec<[f32; 4]> = (0..12 * 8)
+            .map(|i| [i as f32 / 96.0, 0.5, 0.25, 1.0])
+            .collect();
+        let src = SourceImage::new(
+            SourceId("rgb".into()),
+            42,
+            Size::new(12, 8),
+            Primaries::REC709,
+            SourcePixels::Rgb(rgb),
+        );
+        let binned = bin_source_image(&src, 2);
+        assert_eq!(binned.size, Size::new(6, 4));
+        assert_eq!(binned.bin(), 2);
+    }
+
+    /// Builds a minimal DNG with an optional embedded JPEG preview SubIFD (NewSubFileType=1).
+    fn synthetic_dng(
+        w: u32,
+        h: u32,
+        orientation: u16,
+        preview: Option<(u32, u32, &[u8])>,
+    ) -> Vec<u8> {
+        let short = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+        let long = |v: u32| v.to_le_bytes().to_vec();
+        let raw_pixels = vec![30000u16; (w * h) as usize];
+
+        let mut root_tags: Vec<(u16, u16, u32, Vec<u8>)> = vec![
+            (254, 4, 1, long(0)), // NewSubFileType: full-res raw
+            (256, 4, 1, long(w)),
+            (257, 4, 1, long(h)),
+            (258, 3, 1, short(&[16])),
+            (259, 3, 1, short(&[1])),     // Compression: none
+            (262, 3, 1, short(&[32803])), // CFA
+            (273, 4, 1, long(0)),         // StripOffsets (patched)
+            (274, 3, 1, short(&[orientation])),
+            (277, 3, 1, short(&[1])),
+            (278, 4, 1, long(h)),
+            (279, 4, 1, long(w * h * 2)),
+            (284, 3, 1, short(&[1])),
+            (33421, 3, 2, short(&[2, 2])),
+            (33422, 1, 4, vec![0, 1, 1, 2]),
+            (50706, 1, 4, vec![1, 4, 0, 0]),
+            (50714, 3, 1, short(&[64])),
+            (50717, 4, 1, long(65535)),
+        ];
+        if preview.is_some() {
+            root_tags.push((330, 4, 1, long(0))); // SubIFDs (patched)
+        }
+        root_tags.sort_by_key(|t| t.0);
+
+        let root_ifd_len = 2 + root_tags.len() * 12 + 4;
+        let root_extra_at = 8 + root_ifd_len;
+        let root_extra_len: usize = root_tags
+            .iter()
+            .map(|t| t.3.len())
+            .filter(|&n| n > 4)
+            .sum();
+        let raw_data_at = root_extra_at + root_extra_len;
+        let after_raw = raw_data_at + raw_pixels.len() * 2;
+        root_tags.iter_mut().find(|t| t.0 == 273).unwrap().3 = long(raw_data_at as u32);
+        if preview.is_some() {
+            root_tags.iter_mut().find(|t| t.0 == 330).unwrap().3 = long(after_raw as u32);
+        }
+
+        let mut out = Vec::new();
+        out.extend_from_slice(b"II");
+        out.extend_from_slice(&42u16.to_le_bytes());
+        out.extend_from_slice(&8u32.to_le_bytes());
+        let write_ifd = |out: &mut Vec<u8>,
+                         tags: Vec<(u16, u16, u32, Vec<u8>)>,
+                         extra_base: usize| {
+            let mut extra = Vec::new();
+            out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+            for (tag, ty, count, mut val) in tags {
+                out.extend_from_slice(&tag.to_le_bytes());
+                out.extend_from_slice(&ty.to_le_bytes());
+                out.extend_from_slice(&count.to_le_bytes());
+                if val.len() > 4 {
+                    out.extend_from_slice(&((extra_base + extra.len()) as u32).to_le_bytes());
+                    extra.append(&mut val);
+                } else {
+                    val.resize(4, 0);
+                    out.extend_from_slice(&val);
+                }
+            }
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.append(&mut extra);
+        };
+        write_ifd(&mut out, root_tags, root_extra_at);
+        assert_eq!(out.len(), raw_data_at);
+        for p in raw_pixels {
+            out.extend_from_slice(&p.to_le_bytes());
+        }
+        if let Some((pw, ph, jpeg)) = preview {
+            let mut sub_tags: Vec<(u16, u16, u32, Vec<u8>)> = vec![
+                (254, 4, 1, long(1)), // NewSubFileType: reduced-res preview
+                (256, 4, 1, long(pw)),
+                (257, 4, 1, long(ph)),
+                (258, 3, 3, short(&[8, 8, 8])),
+                (259, 3, 1, short(&[7])), // Compression: JPEG
+                (262, 3, 1, short(&[6])), // YCbCr
+                (273, 4, 1, long(0)),     // StripOffsets (patched)
+                (277, 3, 1, short(&[3])),
+                (278, 4, 1, long(ph)),
+                (279, 4, 1, long(jpeg.len() as u32)),
+                (284, 3, 1, short(&[1])),
+            ];
+            sub_tags.sort_by_key(|t| t.0);
+            let sub_ifd_len = 2 + sub_tags.len() * 12 + 4;
+            let sub_extra_at = after_raw + sub_ifd_len;
+            let sub_extra_len: usize = sub_tags
+                .iter()
+                .map(|t| t.3.len())
+                .filter(|&n| n > 4)
+                .sum();
+            let jpeg_at = sub_extra_at + sub_extra_len;
+            sub_tags.iter_mut().find(|t| t.0 == 273).unwrap().3 = long(jpeg_at as u32);
+            write_ifd(&mut out, sub_tags, sub_extra_at);
+            assert_eq!(out.len(), jpeg_at);
+            out.extend_from_slice(jpeg);
+        }
+        out
+    }
+
+    #[test]
+    fn embedded_preview_extracts_with_orientation_and_handles_missing() {
+        // Build a 64×32 JPEG whose top-left quadrant is bright red and bottom-right is blue,
+        // embedded in a DNG with Orientation = 6 (Rotate90 CW -> 32×64, red moves to top-right).
+        let img = image::RgbImage::from_fn(64, 32, |x, y| {
+            if x < 32 && y < 16 {
+                image::Rgb([240, 20, 20])
+            } else {
+                image::Rgb([20, 40, 220])
+            }
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .encode_image(&img)
+            .unwrap();
+
+        let dng_with_prev = Arc::new(synthetic_dng(64, 32, 6, Some((64, 32, &jpeg))));
+        let (size, rgba) = embedded_preview(dng_with_prev)
+            .unwrap()
+            .expect("embedded preview extracted");
+        // Orientation 6 swaps 64×32 -> 32×64.
+        assert_eq!(size, Size::new(32, 64));
+        assert_eq!(rgba.len(), (32 * 64 * 4) as usize);
+        // After 90° CW rotation, top-left (x=4, y=4) of source moves to top-right (x=27, y=4).
+        let tr = ((4 * 32 + 27) * 4) as usize;
+        assert!(
+            rgba[tr] > 180 && rgba[tr + 2] < 80,
+            "top-right should be red after Rotate90: {:?}",
+            &rgba[tr..tr + 4]
+        );
+        // Bottom-left was unrotated bottom-left -> now top-left (x=4, y=4), which should be blue.
+        let tl = ((4 * 32 + 4) * 4) as usize;
+        assert!(
+            rgba[tl + 2] > 150 && rgba[tl] < 80,
+            "top-left should be blue after Rotate90: {:?}",
+            &rgba[tl..tl + 4]
+        );
+
+        // DNG without embedded preview -> clean Ok(None).
+        let dng_no_prev = Arc::new(synthetic_dng(64, 32, 1, None));
+        assert!(embedded_preview(dng_no_prev).unwrap().is_none());
+
+        // Non-RAW bytes -> clean Ok(None).
+        assert!(embedded_preview(Arc::new(b"not a raw".to_vec())).unwrap().is_none());
+
+        // Optional real RAW sample check when PRISM_RAW_SAMPLES is set.
+        if let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") {
+            let mut found = 0usize;
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                let bytes = Arc::new(std::fs::read(&path).unwrap());
+                if let Ok(Some((sz, px))) = embedded_preview(bytes) {
+                    assert!(sz.w > 0 && sz.h > 0 && px.len() == (sz.w * sz.h * 4) as usize);
+                    found += 1;
+                }
+            }
+            assert!(found > 0, "expected at least one embedded preview in {dir}");
+        }
     }
 }

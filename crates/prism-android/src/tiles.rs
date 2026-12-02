@@ -715,6 +715,7 @@ pub(crate) struct TileBatchJob {
     pub eng: Arc<Engine>,
     pub ns: TileNamespace,
     pub edit_rev: u64,
+    pub generation: u64,
     pub crop_view: Option<InstanceId>,
     pub frame_px: (u32, u32),
     pub level: u8,
@@ -724,9 +725,11 @@ pub(crate) struct TileBatchJob {
     pub ty1: u32,
     pub scale: f32,
     pub proxy_scale: f32,
+    pub binned: bool,
     pub rec: Arc<EditRecord>,
     pub open_gen: u64,
     pub is_visible: bool,
+    pub is_coarse_pass: bool,
     pub quality: Quality,
 }
 
@@ -745,6 +748,7 @@ pub(crate) struct TileResult {
 pub(crate) struct TileBatchResult {
     pub ns: TileNamespace,
     pub edit_rev: u64,
+    pub generation: u64,
     pub crop_view: Option<InstanceId>,
     pub frame_px: (u32, u32),
     pub level: u8,
@@ -753,6 +757,8 @@ pub(crate) struct TileBatchResult {
     pub editing: Option<(u32, u32)>,
     pub quality: Quality,
     pub is_visible: bool,
+    pub is_coarse_pass: bool,
+    pub elapsed_ms: u64,
     pub tiles: Vec<TileResult>,
 }
 
@@ -1068,10 +1074,13 @@ pub(crate) fn render_tile_batch(
         roi: Some(roi),
         scale: job.scale,
         proxy_scale: Some(job.proxy_scale),
+        binned: job.binned,
     };
+    let t0 = std::time::Instant::now();
     let (size, out, _) = eng
         .render_pixels_native(&job.rec, req)
         .map_err(|e| e.to_string())?;
+    let elapsed_ms = t0.elapsed().as_millis() as u64;
     let rgba = match out {
         RenderedPixels::Rgba8(bytes) => bytes,
         _ => return Err("tile batch: non-8-bit output".into()),
@@ -1156,6 +1165,7 @@ pub(crate) fn render_tile_batch(
     Ok(TileBatchResult {
         ns: job.ns,
         edit_rev: job.edit_rev,
+        generation: job.generation,
         crop_view: job.crop_view,
         frame_px: job.frame_px,
         level: job.level,
@@ -1164,6 +1174,8 @@ pub(crate) fn render_tile_batch(
         editing,
         quality: job.quality,
         is_visible: job.is_visible,
+        is_coarse_pass: job.is_coarse_pass,
+        elapsed_ms,
         tiles,
     })
 }
@@ -1184,6 +1196,7 @@ pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, Str
         roi: Some(roi),
         scale: job.scale,
         proxy_scale: Some(job.proxy_scale),
+        binned: false,
     };
     let (size, out, _) = eng
         .render_pixels_native(&job.rec, req)

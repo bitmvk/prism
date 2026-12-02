@@ -90,6 +90,11 @@ pub struct RenderRequest {
     /// `scale`. Otherwise, and in `Engine::render_rgb8`, the source is developed tile by
     /// tile at `scale` without the proxy.
     pub proxy_scale: Option<f32>,
+    /// When true, develops from an internal CFA-aware binned variant of the source (cached
+    /// per `SourceId`) when the source is large enough to benefit, instead of the full
+    /// source. Output dimensions and `Unit::SourcePixels` detail sizes/halos remain in
+    /// full-resolution coordinates.
+    pub binned: bool,
 }
 
 impl RenderRequest {
@@ -99,12 +104,20 @@ impl RenderRequest {
             roi: None,
             scale,
             proxy_scale: None,
+            binned: false,
         }
     }
 
     /// Builds the preview proxy at `proxy_scale`; see [`Self::proxy_scale`].
     pub fn develop_at(mut self, proxy_scale: f32) -> Self {
         self.proxy_scale = Some(proxy_scale);
+        self
+    }
+
+    /// Develops from a smaller CFA-aware binned variant of the source when available;
+    /// see [`Self::binned`].
+    pub fn binned(mut self) -> Self {
+        self.binned = true;
         self
     }
 
@@ -267,6 +280,9 @@ pub struct Engine {
     pub(crate) pipelines: PipelineCache,
     units: Mutex<HashMap<String, Arc<Unit>>>,
     sources: Mutex<HashMap<String, Arc<SourceImage>>>,
+    /// Smaller CFA-aware binned source variants cached per source id for `RenderRequest::binned`.
+    /// `None` means the source is already small enough that binning is skipped.
+    binned_sources: Mutex<HashMap<String, Option<Arc<SourceImage>>>>,
     /// Source pixels uploaded per (source id, region) for tiled renders.
     pub(crate) uploads: Mutex<Lru<(String, u64), Img>>,
     blob_tex: Mutex<HashMap<BlobRef, Img>>,
@@ -277,8 +293,10 @@ pub struct Engine {
     /// Computed `FrameProbe` results, keyed by the probe input and the tool's params, so
     /// every tile of a render (and every render of an unchanged record) skips the CPU work.
     probe_stats: Mutex<Lru<u64, [f32; 4]>>,
-    /// Developed, downscaled preview bases (scale < 1), keyed by source id. See `ProxyEntry`.
-    pub(crate) proxy: Mutex<HashMap<String, ProxyEntry>>,
+    /// Developed, downscaled preview bases (scale < 1), keyed by `(source id, is_binned)`.
+    /// Keeping binned Stage-2 proxies separate from full Stage-3 proxies avoids evicting
+    /// one with the other; building the full proxy drops the binned entry. See `ProxyEntry`.
+    pub(crate) proxy: Mutex<HashMap<(String, bool), ProxyEntry>>,
     /// How many preview proxies were developed (a diagnostic counter).
     pub(crate) proxy_builds: AtomicU64,
     /// When false, scale < 1 renders develop per tile as before (used by tests to compare
@@ -388,6 +406,7 @@ impl Engine {
             pipelines: PipelineCache::default(),
             units: Mutex::default(),
             sources: Mutex::default(),
+            binned_sources: Mutex::default(),
             uploads: Mutex::new(Lru::new(DEFAULT_UPLOAD_BUDGET)),
             blob_tex: Mutex::default(),
             cache: Mutex::new(Lru::new(DEFAULT_CACHE_BUDGET)),
@@ -412,6 +431,21 @@ impl Engine {
     }
 
     // ── sources & records ───────────────────────────────────────────
+
+    /// Extracts the largest embedded preview/thumbnail image from a camera raw source,
+    /// with the RAW's EXIF orientation applied, as RGBA8 sRGB bytes. Returns `Ok(None)`
+    /// for non-raw files or raw files without an embedded preview.
+    pub fn embedded_preview(src: &dyn SourceIo) -> Result<Option<(Size, Vec<u8>)>> {
+        let bytes: Arc<Vec<u8>> = match src.bytes() {
+            Some(b) => b,
+            None => {
+                let mut v = Vec::new();
+                src.read()?.read_to_end(&mut v).map_err(IoError::from)?;
+                Arc::new(v)
+            }
+        };
+        Ok(crate::raw::embedded_preview(bytes)?)
+    }
 
     /// Decodes `src`, loads its edit record from `store` (or starts a new one) and
     /// upgrades old tool versions.
@@ -461,6 +495,7 @@ impl Engine {
             .is_some();
         if replaced {
             // Old pixels and stack prefixes are unreachable now: free them promptly.
+            self.binned_sources.lock().unwrap().remove(&id);
             self.uploads
                 .lock()
                 .unwrap()
@@ -469,7 +504,9 @@ impl Engine {
             self.probe_cache.lock().unwrap().clear();
             self.probe_stats.lock().unwrap().clear();
             self.blob_tex.lock().unwrap().clear();
-            self.proxy.lock().unwrap().remove(&id);
+            let mut proxy = self.proxy.lock().unwrap();
+            proxy.remove(&(id.clone(), false));
+            proxy.remove(&(id, true));
         }
     }
 
@@ -478,6 +515,7 @@ impl Engine {
         if self.sources.lock().unwrap().remove(id).is_none() {
             return;
         }
+        self.binned_sources.lock().unwrap().remove(id);
         self.uploads
             .lock()
             .unwrap()
@@ -488,12 +526,15 @@ impl Engine {
         self.probe_cache.lock().unwrap().clear();
         self.probe_stats.lock().unwrap().clear();
         self.blob_tex.lock().unwrap().clear();
-        self.proxy.lock().unwrap().remove(id);
+        let mut proxy = self.proxy.lock().unwrap();
+        proxy.remove(&(id.to_string(), false));
+        proxy.remove(&(id.to_string(), true));
     }
 
     /// Releases every opened source and all cached uploads/results.
     pub fn clear_sources(&self) {
         self.sources.lock().unwrap().clear();
+        self.binned_sources.lock().unwrap().clear();
         self.uploads.lock().unwrap().clear();
         self.cache.lock().unwrap().clear();
         self.probe_cache.lock().unwrap().clear();
@@ -815,6 +856,54 @@ impl Engine {
             .get(&rec.source.id.0)
             .cloned()
             .ok_or_else(|| EngineError::UnknownSource(rec.source.id.0.clone()))
+    }
+
+    /// Lazily builds and caches the smaller CFA-aware binned variant of `full`, or `None`
+    /// when `full` is already small enough that binning is skipped.
+    fn binned_source(&self, full: &SourceImage) -> Option<Arc<SourceImage>> {
+        let id = &full.id.0;
+        if let Some(entry) = self.binned_sources.lock().unwrap().get(id) {
+            return entry.clone();
+        }
+        let built = crate::raw::quick_bin_factor(full.size, full.cfa_period())
+            .map(|bin| Arc::new(crate::raw::bin_source_image(full, bin)));
+        // Re-check that `id` is still the same source before caching.
+        let still_present = self
+            .sources
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|s| s.content_hash == full.content_hash && s.size == full.size);
+        if still_present {
+            self.binned_sources
+                .lock()
+                .unwrap()
+                .insert(id.clone(), built.clone());
+        }
+        built
+    }
+
+    /// Resolves the source and adjusted `RenderRequest` for a render: when `req.binned` is
+    /// set and a binned variant exists, switches to it and rescales `scale` / `proxy_scale`
+    /// so the output dimensions and `Unit::SourcePixels` quantities stay in full-resolution
+    /// coordinates.
+    fn resolve_render_source(
+        &self,
+        rec: &EditRecord,
+        mut req: RenderRequest,
+    ) -> Result<(Arc<SourceImage>, RenderRequest)> {
+        let full = self.source(rec)?;
+        if !req.binned {
+            return Ok((full, req));
+        }
+        let Some(binned) = self.binned_source(&full) else {
+            req.binned = false;
+            return Ok((full, req));
+        };
+        let ratio = full.size.long_edge() as f32 / binned.size.long_edge().max(1) as f32;
+        req.scale *= ratio;
+        req.proxy_scale = req.proxy_scale.map(|p| p * ratio);
+        Ok((binned, req))
     }
 
     fn check_valid_src(&self, rec: &EditRecord, src: Option<&SourceImage>) -> Result<()> {
@@ -1474,7 +1563,7 @@ impl Engine {
 
     /// Size in px of a render of `req` (the whole frame or the roi).
     pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
-        let src = self.source(rec)?;
+        let (src, req) = self.resolve_render_source(rec, req)?;
         let plan = self.plan_for(rec, &src, req.scale)?;
         let long = src.size.long_edge() as f32;
         Ok(self.out_region(&plan, long, req).size())
@@ -1506,7 +1595,7 @@ impl Engine {
         caching: bool,
         sink: impl FnMut(&Frm, Region, Region, &CoreRes) -> Result<()>,
     ) -> Result<RenderStats> {
-        let src = self.source(rec)?;
+        let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
             let mut ex = self.executor_with(rec, src, req, None, caching)?;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
@@ -1596,7 +1685,7 @@ impl Engine {
         req: RenderRequest,
         caching: bool,
     ) -> Result<(Pixels, RenderStats)> {
-        let src = self.source(rec)?;
+        let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
             let mut ex = self.executor_with(rec, src, req, None, caching)?;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
@@ -1645,7 +1734,7 @@ impl Engine {
     ) -> Result<(Size, RenderedPixels, RenderStats)> {
         let depth = rec.output.bit_depth;
         let format = encode_format(depth);
-        let src = self.source(rec)?;
+        let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
             let mut ex = self.executor_with(rec, src, req, None, true)?;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
@@ -1709,7 +1798,7 @@ impl Engine {
         caching: bool,
         convert: impl Fn([f32; 4]) -> [u8; N],
     ) -> Result<(Size, Vec<u8>, RenderStats)> {
-        let src = self.source(rec)?;
+        let (src, req) = self.resolve_render_source(rec, req)?;
         self.render_cpu_bytes_from(rec, src, req, caching, convert)
     }
 

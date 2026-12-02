@@ -66,6 +66,8 @@ fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
 fn idle(s: &State) -> bool {
     !s.rendered.is_pending()
         && s.render_in_flight.is_none()
+        && !s.proxy_upgrade.is_pending()
+        && !s.needs_full_proxy
         && !s.tile_worker.is_busy()
         && !s.original_rendered.is_pending()
         && s.original_in_flight.is_none()
@@ -426,6 +428,9 @@ fn stale_render_answers_never_reach_the_preview() {
                 crop_view: None,
                 edit_rev: 0,
                 open_gen: 0,
+                binned: false,
+                elapsed_ms: 0,
+                stack_ms: 0,
                 w: 4,
                 h: 4,
                 rgba: [255u8, 0, 0, 255].repeat(16),
@@ -521,6 +526,9 @@ fn a_late_interactive_frame_never_replaces_the_final() {
                 crop_view: None,
                 edit_rev: 0,
                 open_gen: 0,
+                binned: false,
+                elapsed_ms: 0,
+                stack_ms: 0,
                 w: 4,
                 h: 4,
                 rgba: [255u8, 0, 0, 255].repeat(16),
@@ -842,6 +850,7 @@ fn a_superseded_open_result_is_ignored() {
             rec: stale_rec.clone(),
             name: "stale.png".into(),
             open_gen: stale_gen,
+            use_binned_stage: false,
         }))
     });
     rt.update(|s, _| s.open_result(Err(OpenErr::cleared("stale", stale_gen))));
@@ -873,6 +882,7 @@ fn a_superseded_open_result_is_ignored() {
             rec,
             name: "fresh.png".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
+            use_binned_stage: false,
         }))
     });
     settle(&mut rt, "fresh open lands", idle);
@@ -958,6 +968,7 @@ fn raw_mosaic_offers_demosaic_choice() {
             rec,
             name: "raw".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
+            use_binned_stage: false,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -2606,6 +2617,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
             rec,
             name: "raw.dng".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
+            use_binned_stage: false,
         }))
     });
     settle(&mut rt, "raw preview", |s| s.has_preview && idle(s));
@@ -3517,6 +3529,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
                     roi: Some(roi),
                     scale,
                     proxy_scale: Some(scale),
+                    binned: false,
                 },
             )
             .unwrap();
@@ -4260,6 +4273,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
             rec: initial_rec,
             name: "raw.dng".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
+            use_binned_stage: false,
         }));
     });
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
@@ -4883,6 +4897,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
                         roi: Some(roi),
                         scale,
                         proxy_scale: Some(proxy_scale),
+                        binned: false,
                     },
                 )
                 .unwrap();
@@ -5316,6 +5331,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
             eng: eng.clone(),
             ns: tiles::TileNamespace::Edited,
             edit_rev,
+            generation: 0,
             crop_view: None,
             frame_px: (w, h),
             level,
@@ -5325,9 +5341,11 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
             ty1,
             scale,
             proxy_scale,
+            binned: false,
             rec: rec_arc.clone(),
             open_gen: 0,
             is_visible: true,
+            is_coarse_pass: false,
             quality: Quality::Final,
         };
         let batch = tiles::render_tile_batch(&eng, &batch_job).unwrap();
@@ -6227,7 +6245,14 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
         vis_l1.len()
     );
 
-    // 3. Interactive edit at level 1 -> exactly 1 visible engine call for the new rev.
+    // 3. Interactive edit at level 1 -> 1 visible engine call per rendered level (1 when
+    //    fast, or 2 when GPU contention pushed the prior render past PROGRESSIVE_THRESHOLD_MS
+    //    and triggered the coarser level 0 pass ahead of level 1).
+    let expected2 = if rt.state.last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS {
+        2
+    } else {
+        1
+    };
     let calls2 = rt.state.tile_worker.visible_engine_calls();
     rt.update(|s, _| set_param(s, exp_id, &exp_path, 0.75, Quality::Interactive));
     settle(&mut rt, "interactive edit", |s| {
@@ -6235,11 +6260,16 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     });
     assert_eq!(
         rt.state.tile_worker.visible_engine_calls() - calls2,
-        1,
-        "interactive edit visible set must render in exactly 1 engine call"
+        expected2,
+        "interactive edit visible set must render in exactly 1 engine call per level"
     );
 
-    // 4. Final edit at level 1 -> exactly 1 visible engine call for the new rev.
+    // 4. Final edit at level 1 -> 1 visible engine call per rendered level.
+    let expected3 = if rt.state.last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS {
+        2
+    } else {
+        1
+    };
     let calls3 = rt.state.tile_worker.visible_engine_calls();
     rt.update(|s, _| set_param(s, exp_id, &exp_path, 1.5, Quality::Final));
     settle(&mut rt, "final edit", |s| {
@@ -6247,8 +6277,8 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     });
     assert_eq!(
         rt.state.tile_worker.visible_engine_calls() - calls3,
-        1,
-        "final edit visible set must render in exactly 1 engine call"
+        expected3,
+        "final edit visible set must render in exactly 1 engine call per level"
     );
     assert!(rt.state.tile_worker.engine_calls() >= rt.state.tile_worker.visible_engine_calls());
 }
@@ -6294,6 +6324,9 @@ fn fit_layer_and_tiles_stay_consistent() {
                 crop_view: crop_v,
                 edit_rev: old_rev + 10,
                 open_gen: 0,
+                binned: false,
+                elapsed_ms: 0,
+                stack_ms: 0,
                 w: 8,
                 h: 4,
                 rgba: [255u8, 0, 255, 255].repeat(32),
@@ -6778,5 +6811,652 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
             .iter()
             .any(|(slot, _)| slot.ns == tiles::TileNamespace::Original),
         "speculative Original tiles cleared when gesture turned into a pinch"
+    );
+}
+
+// ── progressive rendering (Part 1 & Part 2) ─────────────────────────
+
+/// Builds a synthetic Bayer RGGB DNG with optional embedded JPEG preview SubIFD (for
+/// testing 3-stage open with and without embedded previews, and with EXIF orientation).
+fn synthetic_dng_with_preview(
+    w: u32,
+    h: u32,
+    orientation: u16,
+    embed_preview: bool,
+) -> Vec<u8> {
+    let short = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    let long = |v: u32| v.to_le_bytes().to_vec();
+    let mut raw_pixels = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        let fy = y as f32 / h.max(1) as f32;
+        for x in 0..w {
+            let fx = x as f32 / w.max(1) as f32;
+            let v = 0.15 + 0.55 * fx * (0.7 + 0.3 * fy);
+            raw_pixels.push(64 + (v * (65535.0 - 64.0)).round() as u16);
+        }
+    }
+    let preview: Option<(u32, u32, Vec<u8>)> = embed_preview.then(|| {
+        let pw = (w / 4).max(64);
+        let ph = (h / 4).max(64);
+        let img = image::RgbImage::from_fn(pw, ph, |x, y| {
+            let fx = x as f32 / pw as f32;
+            let fy = y as f32 / ph as f32;
+            let v = ((0.15 + 0.55 * fx * (0.7 + 0.3 * fy)).powf(1.0 / 2.2) * 255.0) as u8;
+            image::Rgb([v, v, v])
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
+            .encode_image(&img)
+            .unwrap();
+        (pw, ph, jpeg)
+    });
+
+    let mut root_tags: Vec<(u16, u16, u32, Vec<u8>)> = vec![
+        (254, 4, 1, long(0)),
+        (256, 4, 1, long(w)),
+        (257, 4, 1, long(h)),
+        (258, 3, 1, short(&[16])),
+        (259, 3, 1, short(&[1])),
+        (262, 3, 1, short(&[32803])),
+        (273, 4, 1, long(0)),
+        (274, 3, 1, short(&[orientation])),
+        (277, 3, 1, short(&[1])),
+        (278, 4, 1, long(h)),
+        (279, 4, 1, long(w * h * 2)),
+        (284, 3, 1, short(&[1])),
+        (33421, 3, 2, short(&[2, 2])),
+        (33422, 1, 4, vec![0, 1, 1, 2]),
+        (50706, 1, 4, vec![1, 4, 0, 0]),
+        (50714, 3, 1, short(&[64])),
+        (50717, 4, 1, long(65535)),
+    ];
+    if preview.is_some() {
+        root_tags.push((330, 4, 1, long(0)));
+    }
+    root_tags.sort_by_key(|t| t.0);
+    let root_ifd_len = 2 + root_tags.len() * 12 + 4;
+    let root_extra_at = 8 + root_ifd_len;
+    let root_extra_len: usize = root_tags
+        .iter()
+        .map(|t| t.3.len())
+        .filter(|&n| n > 4)
+        .sum();
+    let raw_data_at = root_extra_at + root_extra_len;
+    let after_raw = raw_data_at + raw_pixels.len() * 2;
+    root_tags.iter_mut().find(|t| t.0 == 273).unwrap().3 = long(raw_data_at as u32);
+    if preview.is_some() {
+        root_tags.iter_mut().find(|t| t.0 == 330).unwrap().3 = long(after_raw as u32);
+    }
+
+    let write_ifd =
+        |out: &mut Vec<u8>, tags: Vec<(u16, u16, u32, Vec<u8>)>, extra_base: usize| {
+            let mut extra = Vec::new();
+            out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+            for (tag, ty, count, mut val) in tags {
+                out.extend_from_slice(&tag.to_le_bytes());
+                out.extend_from_slice(&ty.to_le_bytes());
+                out.extend_from_slice(&count.to_le_bytes());
+                if val.len() > 4 {
+                    out.extend_from_slice(&((extra_base + extra.len()) as u32).to_le_bytes());
+                    extra.append(&mut val);
+                } else {
+                    val.resize(4, 0);
+                    out.extend_from_slice(&val);
+                }
+            }
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.append(&mut extra);
+        };
+
+    let mut out = Vec::with_capacity(after_raw + preview.as_ref().map_or(0, |p| p.2.len() + 256));
+    out.extend_from_slice(b"II");
+    out.extend_from_slice(&42u16.to_le_bytes());
+    out.extend_from_slice(&8u32.to_le_bytes());
+    write_ifd(&mut out, root_tags, root_extra_at);
+    for p in raw_pixels {
+        out.extend_from_slice(&p.to_le_bytes());
+    }
+    if let Some((pw, ph, jpeg)) = preview {
+        let mut sub_tags: Vec<(u16, u16, u32, Vec<u8>)> = vec![
+            (254, 4, 1, long(1)),
+            (256, 4, 1, long(pw)),
+            (257, 4, 1, long(ph)),
+            (258, 3, 3, short(&[8, 8, 8])),
+            (259, 3, 1, short(&[7])),
+            (262, 3, 1, short(&[6])),
+            (273, 4, 1, long(0)),
+            (277, 3, 1, short(&[3])),
+            (278, 4, 1, long(ph)),
+            (279, 4, 1, long(jpeg.len() as u32)),
+            (284, 3, 1, short(&[1])),
+        ];
+        sub_tags.sort_by_key(|t| t.0);
+        let sub_ifd_len = 2 + sub_tags.len() * 12 + 4;
+        let sub_extra_at = after_raw + sub_ifd_len;
+        let sub_extra_len: usize = sub_tags
+            .iter()
+            .map(|t| t.3.len())
+            .filter(|&n| n > 4)
+            .sum();
+        let jpeg_at = sub_extra_at + sub_extra_len;
+        sub_tags.iter_mut().find(|t| t.0 == 273).unwrap().3 = long(jpeg_at as u32);
+        write_ifd(&mut out, sub_tags, sub_extra_at);
+        out.extend_from_slice(&jpeg);
+    }
+    out
+}
+
+#[test]
+fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
+    let mut rt = big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle(&mut rt, "exposure added", idle);
+    let exp_id = rt.state.selected.expect("exposure selected");
+    let eng = rt.state.engine.clone().unwrap();
+    let proxy_builds_before = eng.debug_stats().proxy_builds;
+
+    // Simulate a slow-rendering photo (> 100 ms last fit full render).
+    rt.update(|s, _| {
+        s.last_fit_final_ms = PROGRESSIVE_THRESHOLD_MS + 120;
+        s.applied_fit_log.clear();
+        set_param(
+            s,
+            exp_id,
+            &[Seg::Key("exposure".into())],
+            1.6,
+            Quality::Final,
+        );
+    });
+    let expected_gen = rt.state.generation.load(Ordering::SeqCst);
+
+    // Step through until Final lands, checking no black/empty frames on any frame.
+    let mut saw_quick_on_screen = false;
+    settle_checking(
+        &mut rt,
+        "quick then final",
+        idle,
+        |rt, frame| {
+            assert_photo_visible_this_frame(rt, &format!("slow fit edit frame {frame}"));
+            if preview_long_edge(&rt.state) == QUICK_LONG_EDGE as u32 {
+                saw_quick_on_screen = true;
+            }
+        },
+    );
+    assert!(saw_quick_on_screen, "400 px quick frame must be shown before Final");
+    assert_eq!(
+        rt.state.applied_fit_log,
+        vec![
+            (expected_gen, Quality::Quick, QUICK_LONG_EDGE as u32),
+            (expected_gen, Quality::Final, PREVIEW_LONG_EDGE as u32),
+        ],
+        "slow fit edit must apply Quick (~400 px) then Final (1600 px) in order"
+    );
+    assert_eq!(preview_long_edge(&rt.state), PREVIEW_LONG_EDGE as u32);
+    assert_eq!(
+        eng.debug_stats().proxy_builds,
+        proxy_builds_before,
+        "quick + final must both reuse the existing proxy"
+    );
+}
+
+#[test]
+fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
+    let mut rt = big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle(&mut rt, "exposure added", idle);
+    let exp_id = rt.state.selected.expect("exposure selected");
+
+    // 1. Fit: last render well below 100 ms -> skips Quick pass entirely.
+    rt.update(|s, _| {
+        s.last_fit_final_ms = 20;
+        s.applied_fit_log.clear();
+        set_param(
+            s,
+            exp_id,
+            &[Seg::Key("exposure".into())],
+            1.1,
+            Quality::Final,
+        );
+    });
+    let expected_gen = rt.state.generation.load(Ordering::SeqCst);
+    settle(&mut rt, "fast fit edit", idle);
+    assert_eq!(
+        rt.state.applied_fit_log,
+        vec![(expected_gen, Quality::Final, PREVIEW_LONG_EDGE as u32)],
+        "fast fit photo must skip the 400 px quick pass"
+    );
+
+    // 2. Zoomed at level 1: last zoomed render <= 100 ms -> skips coarser level 0 pass.
+    tap(&mut rt, "panel-close");
+    rt.frame(1.0 / 60.0);
+    let aspect = rt.state.preview_aspect();
+    let stage = rt.state.zoom.stage_size();
+    rt.update(|s, _| {
+        let z100 = s.zoom.one_to_one_zoom(s.frame_px);
+        s.zoom.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed settled", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    rt.update(|s, _| {
+        s.last_zoom_final_ms = 20;
+        s.applied_tile_log.clear();
+        set_param(
+            s,
+            exp_id,
+            &[Seg::Key("exposure".into())],
+            1.8,
+            Quality::Final,
+        );
+    });
+    settle(&mut rt, "fast zoomed edit", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    assert!(
+        !rt.state.applied_tile_log.iter().any(|&(_, _, _, coarse)| coarse),
+        "fast zoomed photo must skip the coarser-level quick pass: {:?}",
+        rt.state.applied_tile_log
+    );
+}
+
+#[test]
+fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
+    let mut rt = big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle(&mut rt, "exposure", idle);
+    let exp_id = rt.state.selected.expect("exposure selected");
+
+    // 1. Fit: Final lands; inject a late Quality::Quick for the SAME generation and for an
+    //    older generation -> neither may overwrite Final.
+    rt.update(|s, _| {
+        s.last_fit_final_ms = 15;
+        set_param(
+            s,
+            exp_id,
+            &[Seg::Key("exposure".into())],
+            0.9,
+            Quality::Final,
+        );
+    });
+    settle(&mut rt, "final landed", idle);
+    let current_gen = rt.state.generation.load(Ordering::SeqCst);
+    let final_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
+    assert_eq!(preview_long_edge(&rt.state), PREVIEW_LONG_EDGE as u32);
+
+    for stale_gen in [current_gen, current_gen.saturating_sub(1)] {
+        rt.update(|s, _| {
+            let rev = s.edit_rev;
+            s.rendered.request((), move |_| {
+                Ok(PreviewOut {
+                    generation: stale_gen,
+                    quality: Quality::Quick,
+                    original: (1800, 900),
+                    editing: None,
+                    frame_px: (1800, 900),
+                    crop_view: None,
+                    edit_rev: rev,
+                    open_gen: 0,
+                    binned: false,
+                    elapsed_ms: 5,
+                    stack_ms: 5,
+                    w: 400,
+                    h: 200,
+                    rgba: [255u8, 0, 0, 255].repeat(400 * 200),
+                })
+            });
+        });
+        settle(&mut rt, "late quick drained", |s| !s.rendered.is_pending());
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            preview_long_edge(&rt.state),
+            PREVIEW_LONG_EDGE as u32,
+            "late Quick (gen={stale_gen}) must not replace Final (gen={current_gen})"
+        );
+        assert_eq!(
+            rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap(),
+            final_pixels
+        );
+    }
+
+    // 2. Zoomed: level 1 commits for edit_rev; a late coarse level 0 pass for the same or
+    //    older (edit_rev, generation) must never downgrade the displayed target level.
+    tap(&mut rt, "panel-close");
+    rt.frame(1.0 / 60.0);
+    let aspect = rt.state.preview_aspect();
+    let stage = rt.state.zoom.stage_size();
+    rt.update(|s, _| {
+        let z100 = s.zoom.one_to_one_zoom(s.frame_px);
+        s.zoom.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed level 1", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    let pyramid = tiles::Pyramid::new(rt.state.base_frame_px);
+    let visible_uv = rt.state.zoom.visible_uv(aspect);
+    let target_lvl = pyramid.target_level(rt.state.zoom.displayed_width_px(aspect));
+    assert!(target_lvl >= 1);
+    assert_eq!(
+        rt.state
+            .best_uniform_edited_level(&pyramid, visible_uv, target_lvl),
+        Some((target_lvl, rt.state.edit_rev)),
+        "target level stays displayed over any coarser level of the same rev"
+    );
+}
+
+#[test]
+fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
+    let mut rt = big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.exposure")));
+    settle(&mut rt, "exposure", idle);
+    let exp_id = rt.state.selected.expect("exposure selected");
+    tap(&mut rt, "panel-close");
+    rt.frame(1.0 / 60.0);
+
+    // Zoom to 100% (level 1 on 1800×900, where level 0 is 1600×800 and level 1 is 1800×900).
+    let aspect = rt.state.preview_aspect();
+    let stage = rt.state.zoom.stage_size();
+    rt.update(|s, _| {
+        let z100 = s.zoom.one_to_one_zoom(s.frame_px);
+        s.zoom.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed settled", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    let pyramid = tiles::Pyramid::new(rt.state.base_frame_px);
+    let target_lvl = pyramid.target_level(rt.state.zoom.displayed_width_px(aspect));
+    assert!(target_lvl >= 1, "must be above level 0 to have a coarser level");
+
+    // 1. Discrete Final edit when last zoomed render was slow (> 100 ms):
+    //    must commit coarser level (target_lvl - 1) first, then target_lvl, each atomically.
+    rt.update(|s, _| {
+        s.last_zoom_final_ms = PROGRESSIVE_THRESHOLD_MS + 150;
+        s.applied_tile_log.clear();
+        set_param(
+            s,
+            exp_id,
+            &[Seg::Key("exposure".into())],
+            1.4,
+            Quality::Final,
+        );
+    });
+    let edit_rev_final = rt.state.edit_rev;
+    settle_checking(
+        &mut rt,
+        "slow zoomed final edit",
+        |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
+        |rt, frame| {
+            assert_photo_visible_this_frame(rt, &format!("slow zoomed final frame {frame}"));
+        },
+    );
+    let visible_commits: Vec<(u64, u8, Quality, bool)> = rt
+        .state
+        .applied_tile_log
+        .iter()
+        .copied()
+        .filter(|&(rev, _, _, _)| rev == edit_rev_final)
+        .collect();
+    assert!(
+        visible_commits.len() >= 2,
+        "expected coarse pass then target pass: {visible_commits:?}"
+    );
+    assert_eq!(
+        visible_commits[0],
+        (edit_rev_final, target_lvl - 1, Quality::Quick, true),
+        "first atomic swap must be the next-coarser pyramid level"
+    );
+    assert_eq!(
+        visible_commits[1],
+        (edit_rev_final, target_lvl, Quality::Final, false),
+        "second atomic swap must be the target pyramid level"
+    );
+
+    // 2. Interactive drag edit while zoomed when slow (> 100 ms) also runs coarser first.
+    rt.update(|s, _| {
+        s.last_zoom_final_ms = PROGRESSIVE_THRESHOLD_MS + 150;
+        s.applied_tile_log.clear();
+        set_param(
+            s,
+            exp_id,
+            &[Seg::Key("exposure".into())],
+            2.1,
+            Quality::Interactive,
+        );
+    });
+    let edit_rev_inter = rt.state.edit_rev;
+    settle_checking(
+        &mut rt,
+        "slow zoomed interactive edit",
+        |s| !s.tile_worker.is_busy() && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
+        |rt, frame| {
+            assert_photo_visible_this_frame(rt, &format!("slow zoomed inter frame {frame}"));
+        },
+    );
+    let inter_commits: Vec<(u64, u8, Quality, bool)> = rt
+        .state
+        .applied_tile_log
+        .iter()
+        .copied()
+        .filter(|&(rev, _, _, _)| rev == edit_rev_inter)
+        .collect();
+    assert_eq!(
+        inter_commits[0],
+        (edit_rev_inter, target_lvl - 1, Quality::Quick, true),
+        "interactive zoomed edit when slow must also swap coarser level first"
+    );
+    assert_eq!(
+        inter_commits[1],
+        (edit_rev_inter, target_lvl, Quality::Interactive, false),
+        "then target level"
+    );
+}
+
+#[test]
+fn three_stage_open_order_no_black_frames_and_clean_status() {
+    // 3600×2400 Bayer DNG with embedded JPEG preview and Orientation = 6 (Rotate90 -> 2400×3600).
+    let bytes = synthetic_dng_with_preview(3600, 2400, 6, true);
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    open_via(&mut rt, "portrait.dng", bytes);
+
+    let mut ever_visible = false;
+    settle_checking(
+        &mut rt,
+        "3-stage open",
+        |s| s.open_stage == OpenStage::Full && idle(s),
+        |rt, frame| {
+            // Status line must NEVER expose internal stage names.
+            let st = rt.state.status.to_lowercase();
+            for forbidden in ["stage", "embedded", "binned", "quick"] {
+                assert!(
+                    !st.contains(forbidden),
+                    "status must not mention `{forbidden}`: {}",
+                    rt.state.status
+                );
+            }
+            if rt.state.has_preview {
+                ever_visible = true;
+            }
+            if ever_visible {
+                assert_photo_visible_this_frame(rt, &format!("3-stage open frame {frame}"));
+                // Orientation 6 must hold at every stage (portrait: h > w).
+                let (pw, ph) = rt.state.preview.size();
+                assert!(
+                    ph > pw,
+                    "frame {frame} ({:?}): orientation 6 must be portrait, got {pw}x{ph}",
+                    rt.state.open_stage
+                );
+            }
+        },
+    );
+    assert!(ever_visible);
+    assert_eq!(
+        rt.state.open_stage_log,
+        vec![OpenStage::Embedded, OpenStage::Binned, OpenStage::Full],
+        "open must progress Embedded -> Binned -> Full in order"
+    );
+    assert_eq!(rt.state.frame_px, (2400, 3600));
+    assert_eq!(preview_long_edge(&rt.state), PREVIEW_LONG_EDGE as u32);
+    assert!(rt.state.status.contains("2400×3600"), "{}", rt.state.status);
+}
+
+#[test]
+fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
+    let bytes = synthetic_dng_with_preview(3600, 2400, 1, true);
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    // Hold Stage 3 deterministically once Stage 2 lands so we can apply edits during Stage 2.
+    rt.update(|s, _| s.hold_stage3 = true);
+    open_via(&mut rt, "stage2_edit.dng", bytes);
+    settle(&mut rt, "stage 2 landed", |s| {
+        s.open_stage == OpenStage::Binned
+            && !s.rendered.is_pending()
+            && s.render_in_flight.is_none()
+    });
+    let mean_luma = |s: &State| -> f64 {
+        s.preview
+            .with_rgba(|_, _, b| {
+                let sum: u64 = b
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64)
+                    .sum();
+                sum as f64 / (b.len() as f64 / 4.0 * 3.0)
+            })
+            .unwrap()
+    };
+    let stage2_unedited = mean_luma(&rt.state);
+
+    // Edit exposure during Stage 2 (while full proxy has not been built yet).
+    rt.update(|s, _| {
+        add_tool(s, &ToolId::new("builtin.exposure"));
+        let id = s.selected.unwrap();
+        set_param(s, id, &[Seg::Key("exposure".into())], 2.0, Quality::Final);
+    });
+    settle(&mut rt, "stage 2 edit rendered", |s| {
+        !s.rendered.is_pending() && s.render_in_flight.is_none()
+    });
+    assert_eq!(rt.state.open_stage, OpenStage::Binned);
+    let stage2_edited = mean_luma(&rt.state);
+    assert!(
+        stage2_edited > stage2_unedited + 30.0,
+        "edit during Stage 2 must apply immediately ({stage2_unedited:.1} -> {stage2_edited:.1})"
+    );
+
+    // Now release Stage 3 and verify it swaps in WITH the exposure edit intact.
+    rt.update(|s, _| {
+        s.hold_stage3 = false;
+        s.schedule_full_proxy_upgrade();
+    });
+    settle_checking(
+        &mut rt,
+        "stage 3 swap with edit",
+        |s| s.open_stage == OpenStage::Full && idle(s),
+        |rt, frame| {
+            assert_photo_visible_this_frame(rt, &format!("stage 3 swap frame {frame}"));
+        },
+    );
+    let stage3_edited = mean_luma(&rt.state);
+    assert!(
+        (stage3_edited - stage2_edited).abs() < 15.0 && stage3_edited > stage2_unedited + 30.0,
+        "Stage-2 edit must survive Stage-3 swap: unedited={stage2_unedited:.1}, stage2={stage2_edited:.1}, stage3={stage3_edited:.1}"
+    );
+    let exp_id = rt.state.selected.unwrap();
+    assert_eq!(
+        rt.state
+            .rec
+            .as_ref()
+            .unwrap()
+            .find(exp_id)
+            .unwrap()
+            .params
+            .get::<f32>("exposure"),
+        Some(2.0)
+    );
+}
+
+#[test]
+fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
+    // 1. DNG with NO embedded preview -> skips Stage 1 cleanly, runs Binned -> Full.
+    let bytes_no_prev = synthetic_dng_with_preview(3600, 2400, 1, false);
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    open_via(&mut rt, "no_preview.dng", bytes_no_prev);
+    let mut ever_visible = false;
+    settle_checking(
+        &mut rt,
+        "open without embedded preview",
+        |s| s.open_stage == OpenStage::Full && idle(s),
+        |rt, frame| {
+            if rt.state.has_preview {
+                ever_visible = true;
+            }
+            if ever_visible {
+                assert_photo_visible_this_frame(rt, &format!("no-preview frame {frame}"));
+            }
+        },
+    );
+    assert_eq!(
+        rt.state.open_stage_log,
+        vec![OpenStage::Binned, OpenStage::Full],
+        "RAW without embedded preview must skip Stage 1 cleanly"
+    );
+
+    // 2. DNG WITH an embedded preview, opened with a saved EditRecord that has edits ->
+    //    must also skip Stage 1 so unedited JPEG is not flashed over saved edits.
+    struct SavedStore(EditRecord);
+    impl EditStore for SavedStore {
+        fn load(&self, _: &SourceId) -> Result<Option<EditRecord>, IoError> {
+            Ok(Some(self.0.clone()))
+        }
+        fn save(&self, _: &SourceId, _: &EditRecord) -> Result<(), IoError> {
+            Ok(())
+        }
+    }
+    let bytes_with_prev = synthetic_dng_with_preview(3600, 2400, 1, true);
+    let hash = hash_bytes(&bytes_with_prev);
+    let src_id = SourceId(format!("photo-{hash:016x}-{}", bytes_with_prev.len()));
+    let eng = rt.state.engine.clone().unwrap();
+    let mut saved_rec = EditRecord::new(SourceRef {
+        id: src_id,
+        content_hash: hash,
+    });
+    // Include default raw block + one exposure edit.
+    let cfa = prism_core::io::Cfa::bayer("RGGB");
+    let dm_def = eng.demosaic_tools(&cfa)[0].clone();
+    let dm = saved_rec.instance(&dm_def);
+    saved_rec.raw = Some(RawBlock {
+        demosaic: dm,
+        tools: Vec::new(),
+    });
+    let exp_def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.exposure"))
+        .unwrap()
+        .clone();
+    let mut exp_inst = saved_rec.instance(&exp_def);
+    exp_inst.params.set("exposure", 1.5f32);
+    saved_rec.stack.push(StackEntry::Tool(exp_inst));
+
+    rt.update(|s, _| {
+        s.open_stage_log.clear();
+        s.open_with_store(
+            FileHandle::from_bytes("saved_edits.dng", bytes_with_prev),
+            Arc::new(SavedStore(saved_rec)),
+        );
+    });
+    settle(&mut rt, "open with saved edits", |s| {
+        s.open_stage == OpenStage::Full && idle(s)
+    });
+    assert_eq!(
+        rt.state.open_stage_log,
+        vec![OpenStage::Binned, OpenStage::Full],
+        "photo with saved edits must skip unedited Stage-1 embedded JPEG"
     );
 }

@@ -259,7 +259,16 @@ impl SourceImage {
     pub(crate) fn bin(&self) -> u32 {
         match &self.original {
             Some(Original::Proxy(o)) => o.bin.max(1),
+            Some(Original::QuickProxy { bin }) => (*bin).max(1),
             _ => 1,
+        }
+    }
+
+    /// The CFA period that must divide any valid bin factor (`1` for non-mosaic sources).
+    pub(crate) fn cfa_period(&self) -> u32 {
+        match &self.pixels {
+            SourcePixels::Mosaic(m) => crate::raw::lcm(m.cfa.width, m.cfa.height),
+            SourcePixels::Rgb(_) => 1,
         }
     }
 

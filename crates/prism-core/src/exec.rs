@@ -281,6 +281,9 @@ pub(crate) struct Exec<'a> {
     /// render for which a proxy at least as fine as `scale` fits. Decided once, so tiling
     /// and execution agree even if the cached proxy changes meanwhile.
     use_proxy: bool,
+    /// True when `src` is a Stage-2 quick-develop binned source variant (`Original::QuickProxy`),
+    /// kept in a separate proxy slot from the full-quality source.
+    is_binned: bool,
     pub plan: Plan,
     pub core: CoreRes,
     pub stop: Option<Stop>,
@@ -321,7 +324,10 @@ fn largest_proxy_scale(size: Size, want: f32, max_side: u32) -> f32 {
 /// Hash of what a developed proxy shows, apart from its scale.
 pub(crate) fn proxy_content_key(src: &SourceImage, rec: &EditRecord) -> u64 {
     let raw = rec.raw.as_ref().map(hash_of).unwrap_or(0);
-    mix(src.content_hash, mix(hash_of(&rec.working), raw))
+    mix(
+        mix(src.content_hash, hash_of(&(src.size, src.bin()))),
+        mix(hash_of(&rec.working), raw),
+    )
 }
 
 /// Whether `inst` executes as a fusable per-pixel op right now: either a `Pixel` tool or a
@@ -350,6 +356,7 @@ impl<'a> Exec<'a> {
         core: CoreRes,
         stop: Option<Stop>,
     ) -> Self {
+        let is_binned = matches!(src.original, Some(Original::QuickProxy { .. }));
         let mut use_proxy = false;
         if proxy_scale < 1.0 && stop.is_none() && eng.proxy_enabled() {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
@@ -363,7 +370,7 @@ impl<'a> Exec<'a> {
                     eng.proxy
                         .lock()
                         .unwrap()
-                        .get(&src.id.0)
+                        .get(&(src.id.0.clone(), is_binned))
                         .filter(|e| e.content_key == content && e.scale >= scale)
                         .map(|e| e.scale)
                 })
@@ -383,6 +390,7 @@ impl<'a> Exec<'a> {
             scale,
             proxy_scale,
             use_proxy,
+            is_binned,
             plan,
             core,
             stop,
@@ -1280,7 +1288,13 @@ impl<'a> Exec<'a> {
 
     fn base_key(&self, reqs: &Reqs) -> u64 {
         let raw = self.rec.raw.as_ref().map(hash_of).unwrap_or(0);
-        let a = mix(self.src.content_hash, self.scale.to_bits() as u64);
+        let a = mix(
+            mix(
+                self.src.content_hash,
+                hash_of(&(self.src.size, self.src.bin())),
+            ),
+            self.scale.to_bits() as u64,
+        );
         // A base sampled from the proxy (f16, at the proxy's density) differs from one
         // developed directly, so the develop path is part of its content (0 = direct).
         let proxy = if self.proxy_mode() {
@@ -1343,8 +1357,9 @@ impl<'a> Exec<'a> {
     /// key changed). The proxy is a full-frame `Rgba16Float` texture at `proxy_scale`.
     fn get_or_build_proxy(&mut self) -> Result<Img> {
         let id = self.src.id.0.clone();
+        let slot = (id.clone(), self.is_binned);
         let key = self.proxy_key();
-        if let Some(e) = self.eng.proxy.lock().unwrap().get(&id)
+        if let Some(e) = self.eng.proxy.lock().unwrap().get(&slot)
             && e.key == key
         {
             return Ok(e.img.clone());
@@ -1363,8 +1378,9 @@ impl<'a> Exec<'a> {
             self.stamp_to_proxy(&b, &proxy, tile.origin())?;
         }
         let content_key = proxy_content_key(&self.src, self.rec);
-        self.eng.proxy.lock().unwrap().insert(
-            id,
+        let mut map = self.eng.proxy.lock().unwrap();
+        map.insert(
+            slot,
             crate::engine::ProxyEntry {
                 key,
                 content_key,
@@ -1372,6 +1388,11 @@ impl<'a> Exec<'a> {
                 img: proxy.clone(),
             },
         );
+        // Once the full-quality proxy lands, free the Stage-2 binned proxy texture.
+        if !self.is_binned {
+            map.remove(&(id, true));
+        }
+        drop(map);
         self.eng
             .proxy_builds
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
