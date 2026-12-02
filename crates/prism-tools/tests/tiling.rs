@@ -70,14 +70,14 @@ fn mosaiced(eng: &Engine, name: &str, cfa: Cfa) -> EditRecord {
 /// quarter-res pyramid), geometry, a feathered ministack with a nested local edit.
 fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
     push(eng, rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 0.4f32)
+        set_field(p, "tone", "exposure", 0.4f32)
     });
     push(eng, rec, "builtin.sharpen", |p| {
         p.set("amount", 150.0f32);
         p.set("radius", 2.0f32);
     });
     push(eng, rec, "builtin.basic", |p| {
-        set_field(p, "effects", "clarity", 60.0f32)
+        set_field(p, "presence", "clarity", 60.0f32)
     });
     push(eng, rec, "builtin.geometry", |p| {
         set_field(p, "geometry", "rotate", 7.0f32);

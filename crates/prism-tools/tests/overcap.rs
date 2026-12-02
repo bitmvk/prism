@@ -382,7 +382,7 @@ fn halos_scale_with_the_proxy_bin() {
     let (proxy_eng, mut proxy) = open_capped("oc-halo-proxy", 1, &sensor);
     for (eng, rec) in [(&full_eng, &mut full), (&proxy_eng, &mut proxy)] {
         push(eng, rec, "builtin.basic", |p| {
-            set_field(p, "effects", "clarity", 60.0f32)
+            set_field(p, "presence", "clarity", 60.0f32)
         });
     }
     // Float output: the tiling comparison below must not be quantized, or float noise on a

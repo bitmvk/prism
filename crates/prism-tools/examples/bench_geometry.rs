@@ -119,10 +119,10 @@ fn main() {
     // geometry (late) like the app.
     let basic = add_tool(&eng, &mut rec, "builtin.basic");
     for (path, v) in [
-        ("light.exposure", 0.35f32),
-        ("light.contrast", 22.0),
-        ("effects.texture", 30.0),
-        ("color.vibrance", 20.0),
+        ("tone.exposure", 0.35f32),
+        ("tone.contrast", 22.0),
+        ("presence.texture", 30.0),
+        ("presence.vibrance", 20.0),
     ] {
         set(&eng, &mut rec, basic, path, ParamValue::Float(v));
     }

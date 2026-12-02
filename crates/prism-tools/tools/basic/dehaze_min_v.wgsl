@@ -13,7 +13,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         dark = min(dark, core_load(tex_dz_min_h, px + vec2i(0, i)).x);
     }
     let g = core_load(tex_dz_min_h, px).y;
-    let s = params.effects.dehaze / 100.0;
+    let s = params.presence.dehaze / 100.0;
     let omega = select(0.85, 0.92 * s, s > 0.0);
     let t_raw = clamp(1.0 - omega * dark, 0.05, 1.0);
     textureStore(core_out, px, vec4f(g, t_raw, g * g, g * t_raw));

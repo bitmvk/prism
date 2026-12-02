@@ -13,8 +13,9 @@ use prism_core::{ParamPath, Params};
 use std::sync::Arc;
 
 /// Shared WGSL snippets included by multiple built-in tools (`#include "shared/..."`).
-/// Basic is the only place the Light/Color/Effects stages live now; the shared files keep
-/// its spatial (filter-pass) and fused (pixel-pass) paths on the exact same math.
+/// Basic is the only place the White Balance/Tone/Presence/Levels stages live now; the
+/// shared files keep its spatial (filter-pass) and fused (pixel-pass) paths on the exact
+/// same math.
 const SHARED_WGSL: &[(&str, &[u8])] = &[
     (
         "shared/exposure.wgsl",
@@ -93,7 +94,6 @@ fn packages() -> Vec<ToolDef> {
         package!("gradient_map", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("vignette", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("grain", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("tonemap", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!(
             "sharpen",
             [
@@ -142,8 +142,12 @@ fn migrate_tone_curve(from: u32, mut p: Params) -> Params {
 
 // ── basic migration ────────────────────────────────────────────────
 
-/// Basic v1 → v2: fills Light › Black Point / White Point at their defaults (0 / 100 %).
-/// Both are exact no-ops, so a v1 record renders exactly as before.
+/// Basic v1 → v3, applied in order:
+/// - v1 → v2: fills Light › Black Point / White Point at their defaults (0 / 100 %). Both
+///   are exact no-ops, so a v1 record renders exactly as before.
+/// - v2 → v3: splits the Light / Color / Effects groups into White Balance, Tone, Presence
+///   and Levels. This is a schema reorganisation only; every value moves to its new key
+///   and the shader stage order is unchanged, so the record renders exactly as before.
 fn migrate_basic(from: u32, mut p: Params) -> Params {
     if from < 2
         && let Some(ParamValue::Struct(light)) = p.0.get_mut("light")
@@ -154,6 +158,59 @@ fn migrate_basic(from: u32, mut p: Params) -> Params {
         light
             .entry("white_point".to_string())
             .or_insert(ParamValue::Float(100.0));
+    }
+    if from < 3 {
+        // Removes one old field; a missing or non-float value falls back to its new default.
+        fn take(p: &mut Params, section: &str, key: &str, default: f32) -> f32 {
+            p.0.get_mut(section)
+                .and_then(|v| match v {
+                    ParamValue::Struct(m) => m.remove(key),
+                    _ => None,
+                })
+                .and_then(|v| match v {
+                    ParamValue::Float(x) => Some(x),
+                    _ => None,
+                })
+                .unwrap_or(default)
+        }
+        fn group(fields: &[(&str, f32)]) -> ParamValue {
+            ParamValue::Struct(
+                fields
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), ParamValue::Float(*v)))
+                    .collect(),
+            )
+        }
+        let white_balance = [
+            ("temperature", take(&mut p, "color", "temperature", 6500.0)),
+            ("tint", take(&mut p, "color", "tint", 0.0)),
+        ];
+        let tone = [
+            ("exposure", take(&mut p, "light", "exposure", 0.0)),
+            ("contrast", take(&mut p, "light", "contrast", 0.0)),
+            ("highlights", take(&mut p, "light", "highlights", 0.0)),
+            ("shadows", take(&mut p, "light", "shadows", 0.0)),
+            ("whites", take(&mut p, "light", "whites", 0.0)),
+            ("blacks", take(&mut p, "light", "blacks", 0.0)),
+        ];
+        let presence = [
+            ("texture", take(&mut p, "effects", "texture", 0.0)),
+            ("clarity", take(&mut p, "effects", "clarity", 0.0)),
+            ("dehaze", take(&mut p, "effects", "dehaze", 0.0)),
+            ("vibrance", take(&mut p, "color", "vibrance", 0.0)),
+            ("saturation", take(&mut p, "color", "saturation", 0.0)),
+        ];
+        let levels = [
+            ("black_point", take(&mut p, "light", "black_point", 0.0)),
+            ("white_point", take(&mut p, "light", "white_point", 100.0)),
+        ];
+        p.set("white_balance", group(&white_balance));
+        p.set("tone", group(&tone));
+        p.set("presence", group(&presence));
+        p.set("levels", group(&levels));
+        p.0.remove("light");
+        p.0.remove("color");
+        p.0.remove("effects");
     }
     p
 }
@@ -959,17 +1016,17 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 fn basic_halo(p: &Params, ctx: &Ctx) -> u32 {
     let f = |k: &str| p.get_at_as::<f32>(k).unwrap_or(0.0);
     let mut halo = 0u32;
-    if f("effects.dehaze") != 0.0 {
+    if f("presence.dehaze") != 0.0 {
         let r_min = (8.0 * ctx.scale * 0.25).round().clamp(1.0, 12.0);
         let r_g = (20.0 * ctx.scale * 0.25).round().clamp(2.0, 20.0);
         halo += (4.0 * (r_min + 2.0 * r_g) + 16.0).ceil() as u32;
     }
-    if f("effects.texture") != 0.0 {
+    if f("presence.texture") != 0.0 {
         let sigma_hi = (6.0 * ctx.scale).max(0.4);
         let r_hi = (sigma_hi * 3.0).ceil().min(32.0);
         halo += (r_hi + 4.0).ceil() as u32;
     }
-    if f("effects.clarity") != 0.0 {
+    if f("presence.clarity") != 0.0 {
         halo += (40.0 * ctx.scale * 1.5 + 16.0).ceil() as u32;
     }
     halo
@@ -1039,17 +1096,17 @@ struct BasicPre {
 impl BasicPre {
     fn new(p: &Params, working: prism_core::WorkingSpace) -> Self {
         let get = |k: &str, d: f32| p.get_at_as::<f32>(k).unwrap_or(d);
-        let temp = get("color.temperature", 6500.0);
-        let tint = get("color.tint", 0.0);
-        let exposure = get("light.exposure", 0.0);
-        let black_point = get("light.black_point", 0.0);
-        let white_point = get("light.white_point", 100.0);
+        let temp = get("white_balance.temperature", 6500.0);
+        let tint = get("white_balance.tint", 0.0);
+        let exposure = get("tone.exposure", 0.0);
+        let black_point = get("levels.black_point", 0.0);
+        let white_point = get("levels.white_point", 100.0);
         let tone = [
-            get("light.contrast", 0.0),
-            get("light.highlights", 0.0),
-            get("light.shadows", 0.0),
-            get("light.whites", 0.0),
-            get("light.blacks", 0.0),
+            get("tone.contrast", 0.0),
+            get("tone.highlights", 0.0),
+            get("tone.shadows", 0.0),
+            get("tone.whites", 0.0),
+            get("tone.blacks", 0.0),
         ];
         let to_xyz = working.to_xyz();
         Self {
@@ -1181,7 +1238,9 @@ fn attach_callbacks(def: &mut ToolDef) {
         "builtin.basic" => {
             cb.halo = Some(Arc::new(basic_halo));
             cb.frame_probe = Some(FrameProbe {
-                needed: Arc::new(|p| p.get_at_as::<f32>("effects.dehaze").unwrap_or(0.0) != 0.0),
+                needed: Arc::new(|p| {
+                    p.get_at_as::<f32>("presence.dehaze").unwrap_or(0.0) != 0.0
+                }),
                 compute: Arc::new(basic_airlight_probe),
             });
             cb.migrate = Some(Arc::new(migrate_basic));
@@ -1375,16 +1434,16 @@ mod tests {
         let id = inst.id;
         rec.stack.push(StackEntry::Tool(inst));
         for (path, v) in [
-            ("color.temperature", 4300.0f32),
-            ("color.tint", 22.0),
-            ("light.exposure", 0.7),
-            ("light.black_point", 3.0),
-            ("light.white_point", 92.0),
-            ("light.contrast", 25.0),
-            ("light.highlights", -30.0),
-            ("light.shadows", 40.0),
-            ("light.whites", 12.0),
-            ("light.blacks", -18.0),
+            ("white_balance.temperature", 4300.0f32),
+            ("white_balance.tint", 22.0),
+            ("tone.exposure", 0.7),
+            ("levels.black_point", 3.0),
+            ("levels.white_point", 92.0),
+            ("tone.contrast", 25.0),
+            ("tone.highlights", -30.0),
+            ("tone.shadows", 40.0),
+            ("tone.whites", 12.0),
+            ("tone.blacks", -18.0),
         ] {
             eng.set_param(&mut rec, id, &ParamPath::parse(path), ParamValue::Float(v))
                 .unwrap();

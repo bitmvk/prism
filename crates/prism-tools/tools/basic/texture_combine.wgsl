@@ -6,7 +6,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= dims.x || id.y >= dims.y) { return; }
     let px = vec2i(id.xy);
     let c = textureLoad(tex_s1, px, 0);
-    let amt = params.effects.texture / 100.0;
+    let amt = params.presence.texture / 100.0;
     if (amt == 0.0) {
         textureStore(core_out, px, c);
         return;

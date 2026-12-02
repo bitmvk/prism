@@ -8,17 +8,17 @@
 //! pure function of `State`. Double-tapping any control writes the tool schema's default back.
 
 use crate::{
-    CanvasDrag, Quality, Seg, State, ZoomView, current_scalar, current_value, param_key, set_param,
-    set_param_value, slider_text,
+    CanvasDrag, DOUBLE_TAP_WINDOW_SECS, Quality, Seg, State, ZoomView, current_bool,
+    current_scalar, current_value, param_key, set_param, set_param_value, slider_text,
 };
-use prism_core::Params;
 use prism_core::edit::{Instance, InstanceId};
 use prism_core::geom::{Mat3, Pt, Rect, Size};
 use prism_core::params::{Curve, ParamKind, ParamSpec, ParamValue, RangeVal, Unit, WheelVal};
 use prism_core::tool::{Ctx, DragFn, HandleShape, ToolDef};
+use prism_core::{Params, WorkingSpace};
 use rune::{
-    Color, Direction, Drag, El, LineCap, Phase, Pixels, Shadow, Shape, canvas_with, col, el, row,
-    text, tok, tok::type_,
+    Color, Curve as MotionCurve, Direction, Drag, Easing, El, LineCap, Phase, Pixels, Shadow,
+    Shape, Spring, canvas_with, col, el, row, text, tok, tok::type_,
 };
 use rune_kit::{ColorPicker, Hsv, Kit};
 use std::collections::HashMap;
@@ -431,6 +431,117 @@ pub(crate) fn slider_with_track(
         .child(control)
 }
 
+// ── themed boolean toggle ───────────────────────────────────────────
+
+/// Custom mobile-friendly boolean toggle switch matching Prism's dark theme:
+/// ≥ 48 dp interactive hit row, clear accent on/off state, and smooth knob slide animation.
+pub(crate) fn toggle(
+    id: InstanceId,
+    path: &[Seg],
+    label: &str,
+    checked: bool,
+    disabled: bool,
+    description: Option<&str>,
+) -> El {
+    let t = tok::theme(true);
+    let accent = tok::accent(0, true);
+    let key = param_key(id, path);
+    let track_w = 50.0f32;
+    let track_h = 28.0f32;
+    let knob_d = 22.0f32;
+    let inset = 3.0f32;
+    let knob_x = if checked {
+        track_w - inset - knob_d
+    } else {
+        inset
+    };
+    let knob = el()
+        .key(format!("{key}-knob"))
+        .size(knob_d, knob_d)
+        .absolute(knob_x, inset)
+        .radius(knob_d * 0.5)
+        .fill(if checked {
+            Color::WHITE
+        } else {
+            Color::WHITE.alpha(0.84)
+        })
+        .box_shadow(Shadow {
+            blur: 4.0,
+            y: 1.5,
+            color: Color::BLACK.alpha(0.42),
+            ..Shadow::default()
+        })
+        .frame_motion(MotionCurve::tween(0.18, Easing::EASE_OUT))
+        .a11y_hidden();
+    let track = el()
+        .key(format!("{key}-track"))
+        .size(track_w, track_h)
+        .radius(track_h * 0.5)
+        .fill(if checked { accent } else { t.control_off })
+        .border(
+            1.0,
+            if checked {
+                accent
+            } else {
+                t.card_border
+            },
+        )
+        .motion(Spring::new(0.18, 0.0))
+        .child(knob)
+        .a11y_hidden();
+
+    let mut label_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
+        text(label.to_string())
+            .font(type_::BODY)
+            .color(if disabled { t.text_secondary } else { t.text }),
+    );
+    if let Some(desc) = description {
+        label_col = label_col.child(
+            text(desc.to_string())
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .wrap(),
+        );
+    }
+
+    let mut r = row()
+        .key(key)
+        .w_full()
+        .min_h(48.0)
+        .px(2.0)
+        .py(6.0)
+        .gap(12.0)
+        .radius(10.0)
+        .center_y()
+        .justify_between()
+        .role("switch")
+        .label(label.to_string())
+        .checked(checked)
+        .disabled(disabled)
+        .focusable(!disabled)
+        .opacity(if disabled { 0.48 } else { 1.0 })
+        .child(label_col)
+        .child(track);
+    if let Some(desc) = description {
+        r = r.description(desc.to_string());
+    }
+    if !disabled {
+        let toggle_path = path.to_vec();
+        r = r
+            .hover(t.hover)
+            .press(t.press)
+            .on_press(move |s: &mut State| {
+                let next = if current_bool(s, id, &toggle_path) {
+                    0.0
+                } else {
+                    1.0
+                };
+                set_param(s, id, &toggle_path, next, Quality::Final);
+            });
+    }
+    r
+}
+
 // ── colour wheel ────────────────────────────────────────────────────
 
 /// Largest wheel disc in points. Sized so a 4-swatch selector, the disc, the readout,
@@ -579,8 +690,8 @@ pub(crate) fn wheel_group(
         let group_key = group.clone();
         let swatch = wheel_color(entry.value.hue, entry.value.sat);
         let mut disc_el = el()
-            .size(30.0, 30.0)
-            .radius(15.0)
+            .size(26.0, 26.0)
+            .radius(13.0)
             .center()
             .fill(swatch)
             .border(
@@ -600,16 +711,16 @@ pub(crate) fn wheel_group(
             } else {
                 Color::WHITE.alpha(0.9)
             };
-            disc_el = disc_el.child(el().size(7.0, 7.0).radius(3.5).fill(dot));
+            disc_el = disc_el.child(el().size(6.0, 6.0).radius(3.0).fill(dot));
         }
         let tab = col()
             .key(el_key)
             .grow(1.0)
             .min_w(0.0)
-            .min_h(48.0)
-            .py(4.0)
-            .gap(4.0)
-            .radius(12.0)
+            .min_h(46.0)
+            .py(3.0)
+            .gap(3.0)
+            .radius(10.0)
             .items_center()
             .justify_center()
             .hover(t.hover)
@@ -1408,6 +1519,150 @@ pub(crate) fn band_group(
 
 // ── curve editor ────────────────────────────────────────────────────
 
+/// Number of horizontal bins in a curve background histogram.
+pub(crate) const CURVE_HIST_BINS: usize = 128;
+
+/// Precomputed normalized histograms (`0..=1`) of the image entering a curve tool instance.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CurveHistogram {
+    pub r: Vec<f32>,
+    pub g: Vec<f32>,
+    pub b: Vec<f32>,
+    pub luma: Vec<f32>,
+    pub oklab_l: Vec<f32>,
+    /// Chroma-weighted OKLCH hue histogram over 0°..360°.
+    pub hue: Vec<f32>,
+}
+
+/// Which histogram projection matches a curve parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CurveHistKind {
+    /// RGB master curve: combined luminance with faint R/G/B overlays.
+    Rgb,
+    Red,
+    Green,
+    Blue,
+    /// OKLab L (Luminance and Lum vs Sat curves).
+    OklabL,
+    /// Chroma-weighted OKLCH hue over 0°..360° (Hue vs Hue/Sat/Lum).
+    OklchHue,
+}
+
+/// Picks the histogram for a curve param from its key and label (tone_curve's names). Known
+/// limitation: the schema has no histogram hint, so a renamed param or a new curve tool with
+/// other names silently gets the RGB histogram.
+pub(crate) fn curve_hist_kind(key: &str, label: &str, periodic: bool) -> CurveHistKind {
+    if periodic {
+        return CurveHistKind::OklchHue;
+    }
+    let k = key.to_ascii_lowercase();
+    let l = label.to_ascii_lowercase();
+    match (k.as_str(), l.as_str()) {
+        ("red", _) | (_, "red") => CurveHistKind::Red,
+        ("green", _) | (_, "green") => CurveHistKind::Green,
+        ("blue", _) | (_, "blue") => CurveHistKind::Blue,
+        ("luminance", _)
+        | ("lum", _)
+        | ("lum_sat", _)
+        | ("lum_vs_sat", _)
+        | (_, "luminance")
+        | (_, "lum vs sat") => CurveHistKind::OklabL,
+        _ => CurveHistKind::Rgb,
+    }
+}
+
+fn encode_srgb_channel(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// Computes all curve histograms in one pass over linear working-space RGBA pixels.
+/// Matches `tone_curve/shader.wgsl` and `prelude.wgsl` (`core_encode_srgb` and `core_to_oklch`).
+pub(crate) fn compute_curve_histogram(
+    pixels: &[[f32; 4]],
+    working: &WorkingSpace,
+) -> CurveHistogram {
+    let mut r_bins = vec![0.0f32; CURVE_HIST_BINS];
+    let mut g_bins = vec![0.0f32; CURVE_HIST_BINS];
+    let mut b_bins = vec![0.0f32; CURVE_HIST_BINS];
+    let mut luma_bins = vec![0.0f32; CURVE_HIST_BINS];
+    let mut oklab_l_bins = vec![0.0f32; CURVE_HIST_BINS];
+    let mut hue_bins = vec![0.0f32; CURVE_HIST_BINS];
+
+    let m = working.to_xyz().0;
+    let last = (CURVE_HIST_BINS - 1) as f32;
+    let bin01 = |v: f32| (v.clamp(0.0, 1.0) * last).round() as usize;
+
+    for px in pixels {
+        let r = px[0];
+        let g = px[1];
+        let b = px[2];
+        if !(r.is_finite() && g.is_finite() && b.is_finite()) {
+            continue;
+        }
+        r_bins[bin01(encode_srgb_channel(r))] += 1.0;
+        g_bins[bin01(encode_srgb_channel(g))] += 1.0;
+        b_bins[bin01(encode_srgb_channel(b))] += 1.0;
+
+        let rd = r as f64;
+        let gd = g as f64;
+        let bd = b as f64;
+        let x = m[0][0] * rd + m[0][1] * gd + m[0][2] * bd;
+        let y = m[1][0] * rd + m[1][1] * gd + m[1][2] * bd;
+        let z = m[2][0] * rd + m[2][1] * gd + m[2][2] * bd;
+
+        luma_bins[bin01(encode_srgb_channel(y as f32))] += 1.0;
+
+        let lms_x = 0.818_933_010_1 * x + 0.361_866_742_4 * y - 0.128_859_713_7 * z;
+        let lms_y = 0.032_984_543_6 * x + 0.929_311_871_5 * y + 0.036_145_638_7 * z;
+        let lms_z = 0.048_200_301_8 * x + 0.264_366_269_1 * y + 0.633_851_707_0 * z;
+        let lx = lms_x.cbrt();
+        let ly = lms_y.cbrt();
+        let lz = lms_z.cbrt();
+        let ok_l = (0.210_454_255_3 * lx + 0.793_617_785_0 * ly - 0.004_072_046_8 * lz) as f32;
+        let ok_a = 1.977_998_495_1 * lx - 2.428_592_205_0 * ly + 0.450_593_709_9 * lz;
+        let ok_b = 0.025_904_037_1 * lx + 0.782_771_766_2 * ly - 0.808_675_766_0 * lz;
+        oklab_l_bins[bin01(ok_l)] += 1.0;
+
+        let ok_c = (ok_a * ok_a + ok_b * ok_b).sqrt();
+        if ok_c > 1e-4 {
+            let h_deg = ok_b.atan2(ok_a).to_degrees().rem_euclid(360.0) as f32;
+            let h_bin = ((h_deg / 360.0) * CURVE_HIST_BINS as f32)
+                .floor()
+                .rem_euclid(CURVE_HIST_BINS as f32) as usize;
+            hue_bins[h_bin] += ok_c as f32;
+        }
+    }
+
+    let normalize = |bins: &mut [f32]| {
+        let max = bins.iter().copied().fold(0.0f32, f32::max);
+        if max > 0.0 {
+            for v in bins.iter_mut() {
+                *v /= max;
+            }
+        }
+    };
+    normalize(&mut r_bins);
+    normalize(&mut g_bins);
+    normalize(&mut b_bins);
+    normalize(&mut luma_bins);
+    normalize(&mut oklab_l_bins);
+    normalize(&mut hue_bins);
+
+    CurveHistogram {
+        r: r_bins,
+        g: g_bins,
+        b: b_bins,
+        luma: luma_bins,
+        oklab_l: oklab_l_bins,
+        hue: hue_bins,
+    }
+}
+
 /// One curve in a multi-curve group.
 #[derive(Clone)]
 pub(crate) struct CurveEntry {
@@ -1527,26 +1782,17 @@ pub(crate) fn curve_group(
                 .a11y_hidden(),
         };
 
-        let mut tab = col()
-            .key(curve_tab_key(id, parent, i))
-            .min_w(48.0)
-            .h(48.0)
+        let visual = row()
+            .h(34.0)
             .px(10.0)
-            .gap(3.0)
-            .radius(12.0)
-            .items_center()
-            .justify_center()
+            .gap(5.0)
+            .radius(10.0)
+            .center_y()
             .fill(if selected { t.control_off } else { t.bg })
             .border(
-                if selected { 2.0 } else { 1.0 },
+                if selected { 1.5 } else { 1.0 },
                 if selected { accent } else { t.card_border },
             )
-            .hover(t.hover)
-            .press(t.press)
-            .press_scale(0.95)
-            .role("button")
-            .label(format!("Select {} curve", entry.label))
-            .on_press(move |s: &mut State| s.select_curve(id, &group_key, i))
             .child(badge)
             .child(
                 text(short)
@@ -1555,6 +1801,19 @@ pub(crate) fn curve_group(
                     .nowrap()
                     .a11y_hidden(),
             );
+        let mut tab = el()
+            .key(curve_tab_key(id, parent, i))
+            .min_w(44.0)
+            .h(46.0)
+            .py(6.0)
+            .center()
+            .hover(t.hover)
+            .press(t.press)
+            .press_scale(0.95)
+            .role("button")
+            .label(format!("Select {} curve", entry.label))
+            .on_press(move |s: &mut State| s.select_curve(id, &group_key, i))
+            .child(visual);
         if modified {
             tab = tab.child(
                 el().key(curve_modified_key(id, parent, i))
@@ -1573,9 +1832,11 @@ pub(crate) fn curve_group(
         CurveStyle::Channel(c) => c,
         _ => t.text,
     };
+    let hist_kind = curve_hist_kind(&entry.key, &entry.label, entry.periodic);
+    let hist = state.curve_histogram_for(id);
     col()
         .w_full()
-        .gap(8.0)
+        .gap(6.0)
         .child(selector.scroll_x())
         .child(curve_with_style(
             id,
@@ -1587,6 +1848,8 @@ pub(crate) fn curve_group(
             width,
             scale,
             stroke,
+            hist,
+            hist_kind,
         ))
 }
 
@@ -1639,6 +1902,7 @@ pub(crate) fn is_curve_endpoint(c: &Curve, idx: usize, periodic: bool) -> bool {
 /// - A single tap without dragging never mutates the curve.
 #[allow(clippy::too_many_arguments)] // private widget plumbing: schema, value, geometry, scale
 pub(crate) fn curve(
+    state: &State,
     id: InstanceId,
     path: &[Seg],
     label: &str,
@@ -1649,8 +1913,14 @@ pub(crate) fn curve(
     scale: f32,
 ) -> El {
     let t = tok::theme(true);
+    let key_name = match path.last() {
+        Some(Seg::Key(k)) => k.as_str(),
+        _ => label,
+    };
+    let hist_kind = curve_hist_kind(key_name, label, periodic);
+    let hist = state.curve_histogram_for(id);
     curve_with_style(
-        id, path, label, value, default, periodic, width, scale, t.text,
+        id, path, label, value, default, periodic, width, scale, t.text, hist, hist_kind,
     )
 }
 
@@ -1665,6 +1935,8 @@ fn curve_with_style(
     width: f32,
     scale: f32,
     stroke: Color,
+    histogram: Option<&CurveHistogram>,
+    hist_kind: CurveHistKind,
 ) -> El {
     let t = tok::theme(true);
     let height = (width * 0.62).clamp(165.0, 225.0);
@@ -1673,8 +1945,17 @@ fn curve_with_style(
     let neutral_y = flat_neutral_y(&default);
     let key = param_key(id, &path);
     let draw_curve = value.clone();
+    let draw_hist = histogram.cloned();
     let canvas = canvas_with(move |[w, h], _| {
-        curve_shape(&draw_curve, periodic, neutral_y, stroke, [w, h])
+        curve_shape(
+            &draw_curve,
+            periodic,
+            neutral_y,
+            stroke,
+            draw_hist.as_ref(),
+            hist_kind,
+            [w, h],
+        )
     })
     .key(format!("{key}-graph"))
     .size(width, height)
@@ -1923,16 +2204,128 @@ pub(crate) fn nearest_curve_point(
         .map(|(i, _)| i)
 }
 
+fn draw_histogram_area(
+    s: Shape,
+    bins: &[f32],
+    rect: [f32; 4],
+    height_scale: f32,
+    fill: Color,
+    outline: Color,
+) -> Shape {
+    let n = bins.len();
+    if n < 2 {
+        return s;
+    }
+    let inset_x = 2.0f32.min(rect[2] * 0.05);
+    let x0 = rect[0] + inset_x;
+    let w = (rect[2] - inset_x * 2.0).max(1.0);
+    let bottom = rect[1] + rect[3] - 1.0;
+    let max_h = (rect[3] - 4.0).max(1.0) * height_scale;
+
+    let mut top = Vec::with_capacity(n);
+    for (i, &v) in bins.iter().enumerate() {
+        let fx = i as f32 / (n - 1) as f32;
+        let px = x0 + fx * w;
+        let py = bottom - v.clamp(0.0, 1.0) * max_h;
+        top.push([px, py]);
+    }
+    let mut poly = Vec::with_capacity(n + 2);
+    poly.push([x0, bottom]);
+    poly.extend_from_slice(&top);
+    poly.push([x0 + w, bottom]);
+    let s = s.fill(poly, fill);
+    if outline.a > 0.0 {
+        s.stroke(top, 1.0, outline)
+    } else {
+        s
+    }
+}
+
+fn draw_hue_histogram(s: Shape, bins: &[f32], rect: [f32; 4], outline: Color) -> Shape {
+    let n = bins.len();
+    if n < 2 {
+        return s;
+    }
+    let inset_x = 2.0f32.min(rect[2] * 0.05);
+    let x0 = rect[0] + inset_x;
+    let w = (rect[2] - inset_x * 2.0).max(1.0);
+    let bottom = rect[1] + rect[3] - 1.0;
+    let max_h = (rect[3] - 4.0).max(1.0) * 0.82;
+    let bar_w = w / n as f32;
+
+    let mut s = s;
+    let mut top = Vec::with_capacity(n);
+    for (i, &v) in bins.iter().enumerate() {
+        let clamped = v.clamp(0.0, 1.0);
+        let h = clamped * max_h;
+        let bx = x0 + i as f32 * bar_w;
+        top.push([bx + bar_w * 0.5, bottom - h]);
+        if h > 0.5 {
+            let hue_deg = (i as f32 + 0.5) / n as f32 * 360.0;
+            let c = oklch_vivid(hue_deg).alpha(0.32);
+            s = s.rect([bx, bottom - h, (bar_w + 0.35).min(x0 + w - bx), h], c);
+        }
+    }
+    if outline.a > 0.0 {
+        s = s.stroke(top, 1.0, outline);
+    }
+    s
+}
+
 fn curve_shape(
     c: &Curve,
     periodic: bool,
     neutral_y: Option<f32>,
     stroke: Color,
+    histogram: Option<&CurveHistogram>,
+    hist_kind: CurveHistKind,
     [w, h]: [f32; 2],
 ) -> Shape {
     let t = tok::theme(true);
     let rect = curve_graph_rect(w, h);
     let mut s = Shape::new().rounded_rect(rect, 10.0, t.bg);
+    if let Some(hist) = histogram {
+        let r_col = oklch_vivid(25.0);
+        let g_col = oklch_vivid(142.0);
+        let b_col = oklch_vivid(255.0);
+        match hist_kind {
+            CurveHistKind::Rgb => {
+                s = draw_histogram_area(s, &hist.r, rect, 0.78, r_col.alpha(0.09), r_col.alpha(0.24));
+                s = draw_histogram_area(s, &hist.g, rect, 0.78, g_col.alpha(0.09), g_col.alpha(0.24));
+                s = draw_histogram_area(s, &hist.b, rect, 0.78, b_col.alpha(0.09), b_col.alpha(0.24));
+                s = draw_histogram_area(
+                    s,
+                    &hist.luma,
+                    rect,
+                    0.84,
+                    t.text.alpha(0.15),
+                    t.text_secondary.alpha(0.45),
+                );
+            }
+            CurveHistKind::Red => {
+                s = draw_histogram_area(s, &hist.r, rect, 0.84, r_col.alpha(0.20), r_col.alpha(0.50));
+            }
+            CurveHistKind::Green => {
+                s = draw_histogram_area(s, &hist.g, rect, 0.84, g_col.alpha(0.20), g_col.alpha(0.50));
+            }
+            CurveHistKind::Blue => {
+                s = draw_histogram_area(s, &hist.b, rect, 0.84, b_col.alpha(0.20), b_col.alpha(0.50));
+            }
+            CurveHistKind::OklabL => {
+                s = draw_histogram_area(
+                    s,
+                    &hist.oklab_l,
+                    rect,
+                    0.84,
+                    t.text.alpha(0.16),
+                    t.text_secondary.alpha(0.45),
+                );
+            }
+            CurveHistKind::OklchHue => {
+                s = draw_hue_histogram(s, &hist.hue, rect, t.text_secondary.alpha(0.35));
+            }
+        }
+    }
     for k in 1..4 {
         let f = k as f32 / 4.0;
         let gx = rect[0] + f * rect[2];
@@ -2299,8 +2692,8 @@ pub(crate) fn color(
 
 // ── matrix ──────────────────────────────────────────────────────────
 
-/// A 3×3 matrix of drag cells: drag horizontally to change a coefficient, double-tap to reset
-/// the whole matrix. Each cell is labelled by its output and input channel.
+/// A 3×3 matrix of drag cells: drag horizontally to change a coefficient, double-tap a cell to
+/// reset that cell to its schema default. Each cell is labelled by its output and input channel.
 pub(crate) fn matrix3(
     id: InstanceId,
     path: &[Seg],
@@ -2310,6 +2703,7 @@ pub(crate) fn matrix3(
     width: f32,
 ) -> El {
     let t = tok::theme(true);
+    let accent = tok::accent(0, true);
     let gap = 6.0;
     let cell_w = ((width - gap * 3.0) / 3.0).max(40.0);
     let mut grid = col().gap(gap);
@@ -2322,15 +2716,18 @@ pub(crate) fn matrix3(
         );
         for col_i in 0..3 {
             let v = value.0[row_i][col_i] as f32;
+            let def_v = default.0[row_i][col_i];
+            let modified = (value.0[row_i][col_i] - def_v).abs() > 1e-4;
             let comp = row_i * 3 + col_i;
             let cell_path = path.to_vec();
+            let cell_key = format!("{}-{comp}", param_key(id, path));
             let name = format!(
                 "{} from {}",
                 ["Red", "Green", "Blue"][row_i],
                 ["red", "green", "blue"][col_i]
             );
             let cell = el()
-                .key(format!("{}-{comp}", param_key(id, path)))
+                .key(cell_key.clone())
                 .size(cell_w, 48.0)
                 .radius(10.0)
                 .center()
@@ -2338,23 +2735,38 @@ pub(crate) fn matrix3(
                 .border(1.0, t.card_border)
                 .hover(t.hover)
                 .press(t.press)
+                .touch_drag_axis(true)
                 .role("slider")
                 .label(name)
-                .child(text(format!("{v:+.2}")).font(type_::LABEL).color(t.text))
+                .child(
+                    text(format!("{v:+.2}"))
+                        .font(type_::LABEL)
+                        .color(if modified { accent } else { t.text })
+                        .a11y_hidden(),
+                )
                 .on_drag(move |s: &mut State, d: &mut Drag, tx| {
                     let Some(ParamValue::Matrix3(mut m)) =
                         current_value(s, id, &cell_path).cloned()
                     else {
                         return;
                     };
+                    let now = tx.clock().max(s.clock);
                     match d.phase {
                         Phase::Down => {
-                            if d.clicks >= 2 {
+                            s.drag_moved.remove(&cell_key);
+                            let is_double = d.clicks >= 2
+                                || s.matrix_last_tap.as_ref().is_some_and(|(k, t0)| {
+                                    k == &cell_key
+                                        && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - *t0))
+                                });
+                            if is_double {
+                                s.matrix_last_tap = None;
+                                m.0[row_i][col_i] = def_v;
                                 set_param_value(
                                     s,
                                     id,
                                     &cell_path,
-                                    ParamValue::Matrix3(default),
+                                    ParamValue::Matrix3(m),
                                     Quality::Final,
                                 );
                                 d.data = f32::NAN;
@@ -2367,9 +2779,14 @@ pub(crate) fn matrix3(
                                 return;
                             }
                             let cur = m.0[row_i][col_i] as f32;
-                            let moved = (cur - d.data).abs() > 1e-6;
+                            let moved =
+                                s.drag_moved.contains(&cell_key) || (cur - d.data).abs() > 1e-6;
                             if d.dx.abs() < DRAG_SLOP && !moved {
                                 return;
+                            }
+                            if d.dx.abs() >= DRAG_SLOP {
+                                s.drag_moved.insert(cell_key.clone());
+                                s.matrix_last_tap = None;
                             }
                             let next = (d.data + d.dx * 0.01).clamp(-2.0, 2.0);
                             m.0[row_i][col_i] = next as f64;
@@ -2387,8 +2804,11 @@ pub(crate) fn matrix3(
                                 return;
                             }
                             let cur = m.0[row_i][col_i] as f32;
+                            let dragged =
+                                s.drag_moved.remove(&cell_key) || d.dx.abs() >= DRAG_SLOP;
                             let moved = (cur - d.data).abs() > 1e-6;
                             if d.cancelled() {
+                                s.matrix_last_tap = None;
                                 if moved {
                                     m.0[row_i][col_i] = d.data as f64;
                                     set_param_value(
@@ -2401,10 +2821,12 @@ pub(crate) fn matrix3(
                                 }
                                 return;
                             }
-                            if d.dx.abs() < DRAG_SLOP && !moved {
-                                // Single tap leaves the matrix untouched.
+                            if !dragged && !moved {
+                                // Clean single tap: arm per-cell double-tap without mutating.
+                                s.matrix_last_tap = Some((cell_key.clone(), now));
                                 return;
                             }
+                            s.matrix_last_tap = None;
                             let next = (d.data + d.dx * 0.01).clamp(-2.0, 2.0);
                             m.0[row_i][col_i] = next as f64;
                             set_param_value(
@@ -2432,7 +2854,7 @@ pub(crate) fn matrix3(
                     .color(t.text_secondary),
             )
             .child(
-                text("drag · double-tap resets")
+                text("drag · double-tap cell resets")
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             ),

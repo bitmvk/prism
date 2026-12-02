@@ -145,10 +145,10 @@ fn main() {
     let mut fin = Vec::new();
     for i in 0..n {
         let v = -2.0 + 4.0 * (i as f32 / (n.max(2) - 1) as f32);
-        if let Some(prism_core::ParamValue::Struct(light)) =
-            rec.find_mut(exposure).unwrap().params.0.get_mut("light")
+        if let Some(prism_core::ParamValue::Struct(tone)) =
+            rec.find_mut(exposure).unwrap().params.0.get_mut("tone")
         {
-            light.insert("exposure".into(), prism_core::ParamValue::Float(v));
+            tone.insert("exposure".into(), prism_core::ParamValue::Float(v));
         }
         inter.push(preview(&eng, &rec, INTERACTIVE_LONG_EDGE));
         // Release: same parameters, full preview, from the same cached proxy.

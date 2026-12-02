@@ -52,10 +52,12 @@ fn validation_rules() {
     assert_eq!(errors(&eng.validate(&rec)), 1);
     assert!(eng.render_pixels(&rec, RenderRequest::full(1.0)).is_err());
 
-    // Advisory only: Basic (early) after the tone map.
+    // Advisory only: Vignette after Geometry is warned about but never blocks.
     let mut rec = pattern_record(&eng, "val");
-    push(&eng, &mut rec, "builtin.tonemap", |_| {});
-    push(&eng, &mut rec, "builtin.basic", |_| {});
+    push(&eng, &mut rec, "builtin.vignette", |p| {
+        p.set("amount", -20.0f32)
+    });
+    push(&eng, &mut rec, "builtin.geometry", |_| {});
     let issues = eng.validate(&rec);
     assert_eq!(errors(&issues), 0);
     assert!(
@@ -227,7 +229,7 @@ fn export_matches_screen_and_embeds_icc() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "export");
     push(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 0.3f32)
+        set_field(p, "tone", "exposure", 0.3f32)
     });
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -40.0f32)
@@ -296,7 +298,7 @@ fn cache_resumes_from_the_deepest_unchanged_entry() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "cache");
     push(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 0.5f32)
+        set_field(p, "tone", "exposure", 0.5f32)
     });
     push(&eng, &mut rec, "builtin.sharpen", |p| {
         p.set("amount", 50.0f32)
@@ -469,7 +471,7 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
     let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
     let src_id = src.id;
     let exp = inst(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", -2.0f32)
+        set_field(p, "tone", "exposure", -2.0f32)
     });
     let ms = masked(
         &mut rec,
@@ -722,7 +724,7 @@ fn open_from_path_and_stores_roundtrip() {
     let out = render(&eng, &rec);
     assert_eq!((px(&out, 63, 47)[0] * 255.0).round() as u8, 255);
     push(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 1.0f32)
+        set_field(p, "tone", "exposure", 1.0f32)
     });
     SidecarStore.save(&img.id, &rec).unwrap();
     let (_, reopened) = eng.open(&src, &SidecarStore).unwrap();

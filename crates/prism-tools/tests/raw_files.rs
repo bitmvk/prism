@@ -26,7 +26,7 @@ fn decodes_and_renders_real_raw_files() {
     for path in files {
         let eng = engine();
         let t = std::time::Instant::now();
-        let (img, mut rec) = eng
+        let (img, rec) = eng
             .open(&PathSource(path.clone()), &store)
             .unwrap_or_else(|e| panic!("{path:?}: {e}"));
         let decode = t.elapsed();
@@ -97,9 +97,6 @@ fn decodes_and_renders_real_raw_files() {
         if let Some(out) = &out_dir {
             std::fs::create_dir_all(out).unwrap();
             let name = path.file_stem().unwrap().to_string_lossy().to_string();
-            push(&eng, &mut rec, "builtin.tonemap", |p| {
-                p.set("white", 2.0f32)
-            });
             eng.export(
                 &rec,
                 &std::path::Path::new(out).join(format!("{name}.jpg")),

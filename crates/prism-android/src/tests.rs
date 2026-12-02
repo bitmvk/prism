@@ -50,6 +50,10 @@ fn runtime() -> Runtime<State> {
     App::new(app()).headless_runtime((390.0, 844.0), Env::new(true, 3.0))
 }
 
+fn toast_text(s: &State) -> &str {
+    s.toast.as_ref().map_or("", |t| t.message.as_str())
+}
+
 /// Steps frames until `done` holds (background work lands through `poll`).
 fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
     for _ in 0..3000 {
@@ -59,10 +63,10 @@ fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    panic!("timed out waiting for {what}; status: {}", rt.state.status);
+    panic!("timed out waiting for {what}; toast: {:?}", rt.state.toast);
 }
 
-/// No work in flight and every landed answer consumed by `poll` (status updated).
+/// No work in flight and every landed answer consumed by `poll`.
 fn idle(s: &State) -> bool {
     !s.rendered.is_pending()
         && s.render_in_flight.is_none()
@@ -72,11 +76,12 @@ fn idle(s: &State) -> bool {
         && !s.original_rendered.is_pending()
         && s.original_in_flight.is_none()
         && !s.opened.is_pending()
+        && !s.open_in_flight
         && !s.exported.is_pending()
         && !s.saved.is_pending()
         && !s.settle.is_pending()
         && s.zoom_anim.is_none()
-        && !s.status.ends_with('…')
+        && s.stage_anim.is_none()
 }
 
 /// Returns the visible pyramid tile slots at the current zoom level for `ns`.
@@ -193,8 +198,8 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
     let eng = rt.state.engine.clone().unwrap();
     let tools: Vec<ToolId> = tool_order(&eng).iter().map(|d| d.id.clone()).collect();
     // The standalone exposure / white balance / tone / presence / clarity tools were folded
-    // into Basic, leaving 12 offered image tools.
-    assert!(tools.len() >= 12, "{tools:?}");
+    // into Basic, leaving 11 offered image tools.
+    assert!(tools.len() >= 11, "{tools:?}");
     for t in &tools {
         assert!(
             rt.state.icons.contains_key(&t.0),
@@ -214,7 +219,12 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
     for t in &tools {
         rt.update(|s, _| add_tool(s, t));
         settle(&mut rt, "render after adding a tool", idle);
-        assert!(rt.state.status.contains('×'), "{t}: {}", rt.state.status);
+        assert!(
+            rt.state.toast.is_none(),
+            "{t}: unexpected error toast {:?}",
+            rt.state.toast
+        );
+        assert!(rt.state.has_preview);
         rt.frame(0.0);
     }
     assert_eq!(instances(&rt.state).len(), tools.len());
@@ -237,7 +247,7 @@ fn tapping_icons_adds_selects_and_edits() {
     tap(&mut rt, "tool-builtin.basic");
     let id = rt.state.pending.as_ref().expect("pending again").id;
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
-    rt.update(|s, _| set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 1.5, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 1.5, Quality::Final));
     settle(&mut rt, "render after edit", idle);
     assert_eq!(
         instances(&rt.state),
@@ -274,7 +284,7 @@ fn tapping_icons_adds_selects_and_edits() {
             .find(id)
             .unwrap()
             .params
-            .get_at_as::<f32>("light.exposure"),
+            .get_at_as::<f32>("tone.exposure"),
         Some(0.0)
     );
     tap(&mut rt, &format!("toggle-tool-{}", id.0));
@@ -317,9 +327,10 @@ fn stack_panel_reorders_hides_and_removes() {
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx, hy + STACK_ROW_PITCH);
     rt.frame(1.0 / 60.0);
-    assert!(
-        rt.find("stack-drop-indicator").is_some(),
-        "shows insertion indicator mid-drag"
+    assert_eq!(
+        rt.state.stack_drag.map(|d| d.to_display),
+        Some(1),
+        "tracks target drop slot mid-drag"
     );
     rt.pointer_up(hx, hy + STACK_ROW_PITCH);
     rt.frame(1.0 / 60.0);
@@ -328,59 +339,43 @@ fn stack_panel_reorders_hides_and_removes() {
         "builtin.vignette",
         "moved earlier by drag-and-drop"
     );
+    // Let drop-glide animation settle before tapping row buttons.
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
     tap(&mut rt, &format!("toggle-{}", vignette.0));
     assert!(!instances(&rt.state)[0].1, "hidden");
     tap(&mut rt, &format!("remove-{}", vignette.0));
     assert_eq!(instances(&rt.state).len(), 1, "removed");
     settle(&mut rt, "render", idle);
-    assert!(!rt.state.status.contains("failed"), "{}", rt.state.status);
+    assert!(
+        !toast_text(&rt.state).contains("failed"),
+        "{:?}",
+        rt.state.toast
+    );
     tap(&mut rt, "stack-close");
     assert!(!rt.state.show_stack);
 }
 
 #[test]
-fn reorder_advisories_warn_but_do_not_block() {
+fn reorder_advisories_are_allowed_without_warning_ui() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tonemap")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
     settle(&mut rt, "tools added", idle);
-    let exposure = rt.state.rec.as_ref().unwrap().stack[0].id();
-    let tonemap = rt.state.rec.as_ref().unwrap().stack[1].id();
-    assert_eq!(instances(&rt.state)[0].0, "builtin.basic");
+    let vignette = rt.state.rec.as_ref().unwrap().stack[1].id();
+    assert_eq!(instances(&rt.state)[0].0, "builtin.geometry");
 
-    // Moving tonemap before exposure violates exposure's "before tonemap" advisory. The
-    // move still happens (the stack is free) but the warning must persist.
+    // Moving vignette before geometry violates vignette's "after geometry" advisory. The
+    // move stays allowed and no advisory warning or toast is shown.
     rt.update(|s, _| {
-        assert!(reorder_entry(s, tonemap, 0), "the move is allowed");
+        assert!(reorder_entry(s, vignette, 0), "the move is allowed");
     });
-    settle(&mut rt, "warning render", idle);
-    assert_eq!(instances(&rt.state)[0].0, "builtin.tonemap");
-    let warning = rt.state.warning.clone().expect("advisory warning");
-    assert!(
-        warning.contains("usually goes before"),
-        "warning shows the advisory: {warning}"
-    );
+    settle(&mut rt, "reorder render", idle);
+    assert_eq!(instances(&rt.state)[0].0, "builtin.vignette");
     rt.frame(0.0);
-    assert!(rt.find("warning").is_some(), "warning note is on screen");
-    assert!(
-        !rt.state.status.contains("usually goes"),
-        "the warning is kept apart from the render status"
-    );
-
-    // The next edit clears it.
-    rt.update(|s, _| {
-        set_param(
-            s,
-            exposure,
-            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
-            0.5,
-            Quality::Final,
-        )
-    });
-    settle(&mut rt, "edit after warning", idle);
-    assert!(rt.state.warning.is_none(), "an edit clears the warning");
-    rt.frame(0.0);
-    assert!(rt.find("warning").is_none());
+    assert!(rt.find("warning").is_none(), "no advisory warning note on screen");
+    assert!(rt.state.toast.is_none(), "advisory does not raise a toast");
 }
 
 #[test]
@@ -407,7 +402,8 @@ fn same_named_photos_get_distinct_ids_and_release_the_previous_source() {
     assert_ne!(first, second, "identity follows content, not the name");
     assert_eq!(eng.source_count(), 1, "the first photo was released");
     assert_eq!(rt.state.name, "IMG_0001.JPG", "the display name is kept");
-    assert!(rt.state.status.contains("240×160"), "{}", rt.state.status);
+    assert_eq!(rt.state.frame_px, (240, 160));
+    assert!(rt.find("status").is_none(), "status bar removed");
 }
 
 #[test]
@@ -425,8 +421,6 @@ fn stale_render_answers_never_reach_the_preview() {
             Ok(PreviewOut {
                 generation: stale,
                 quality: Quality::Final,
-                original: (0, 0),
-                editing: None,
                 frame_px: (320, 200),
                 crop_view: None,
                 edit_rev: 0,
@@ -523,8 +517,6 @@ fn a_late_interactive_frame_never_replaces_the_final() {
             Ok(PreviewOut {
                 generation: interactive_gen,
                 quality: Quality::Interactive,
-                original: (1800, 900),
-                editing: None,
                 frame_px: (1800, 900),
                 crop_view: None,
                 edit_rev: 0,
@@ -607,12 +599,12 @@ fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
             set_param(
                 s,
                 id,
-                &[Seg::Key("light".into()), Seg::Key("exposure".into())],
+                &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
                 v,
                 Quality::Interactive,
             );
         }
-        set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 1.5, Quality::Final);
+        set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 1.5, Quality::Final);
     });
     settle(&mut rt, "final after burst", idle);
     assert_eq!(preview_long_edge(&rt.state), 1600, "final frame landed");
@@ -631,7 +623,7 @@ fn a_slider_drag_renders_coarse_and_its_release_renders_final() {
     let id = rt.state.selected.expect("exposure selected");
     rt.frame(0.0);
     let (x, y) = rt
-        .find(&param_key(id, &[Seg::Key("light".into()), Seg::Key("exposure".into())]))
+        .find(&param_key(id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())]))
         .expect("exposure slider");
     // Press, move (the slider's live changes), then release: `done` is true only on Up.
     rt.pointer_down(x, y);
@@ -657,12 +649,12 @@ fn a_panicking_worker_surfaces_an_error_instead_of_hanging() {
         });
     });
     settle(&mut rt, "panic surfaces as an error", |s| {
-        s.status.contains("worker exploded")
+        toast_text(s).contains("worker exploded")
     });
     assert!(
-        rt.state.status.starts_with("Render failed"),
-        "{}",
-        rt.state.status
+        toast_text(&rt.state).starts_with("Render failed"),
+        "{:?}",
+        rt.state.toast
     );
     assert!(!rt.state.rendered.is_pending(), "the slot settled");
 }
@@ -691,8 +683,8 @@ fn export_renders_jpeg_bytes_before_touching_any_file() {
     assert!(rt.file_dialog().is_some(), "the save dialog is pending");
     let target = FileHandle::from_bytes("out.jpg", Vec::new());
     rt.resolve_file_dialog_handle(Some(target.clone())).unwrap();
-    settle(&mut rt, "written", |s| s.status.starts_with("Exported"));
-    assert_eq!(rt.state.status, "Exported out.jpg");
+    settle(&mut rt, "written", |s| toast_text(s).starts_with("Exported"));
+    assert_eq!(toast_text(&rt.state), "Exported out.jpg");
     assert!(rt.state.pending_jpeg.is_none());
     let saved = image::load_from_memory(&target.read_bytes().unwrap()).unwrap();
     assert_eq!((saved.width(), saved.height()), (320, 200));
@@ -707,7 +699,7 @@ fn a_failed_export_never_creates_the_output_file() {
     rt.state.engine.as_ref().unwrap().clear_sources();
     tap(&mut rt, "export");
     settle(&mut rt, "export failure", |s| {
-        s.status.starts_with("Export failed")
+        toast_text(s).starts_with("Export failed")
     });
     assert!(rt.state.pending_jpeg.is_none(), "no JPEG was produced");
     assert!(!rt.state.saved.is_pending());
@@ -725,18 +717,22 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "render", idle);
     let id = rt.state.selected.expect("exposure selected");
-    rt.update(|s, _| set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 1.5, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 1.5, Quality::Final));
     settle(&mut rt, "render after edit", idle);
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     let edits = instances(&rt.state);
 
     // An empty file fails before the engine is ever touched: the photo, its edits and
-    // its preview stay exactly as they were, and only the status bar reports it.
+    // its preview stay exactly as they were, and only a transient toast reports it.
     open_via(&mut rt, "empty.png", Vec::new());
     settle(&mut rt, "early open failure", |s| {
-        s.status.starts_with("Could not open") && idle(s)
+        toast_text(s).starts_with("Could not open") && idle(s)
     });
-    assert!(rt.state.status.contains("empty"), "{}", rt.state.status);
+    assert!(
+        toast_text(&rt.state).contains("empty"),
+        "{:?}",
+        rt.state.toast
+    );
     assert!(rt.state.rec.is_some(), "the open photo is kept");
     assert_eq!(rt.state.name, "test.png");
     assert_eq!(instances(&rt.state), edits, "the edit stack is kept");
@@ -748,7 +744,7 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
             .find(id)
             .unwrap()
             .params
-            .get_at_as::<f32>("light.exposure"),
+            .get_at_as::<f32>("tone.exposure"),
         Some(1.5),
         "the edit value is kept"
     );
@@ -765,11 +761,15 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
     );
 
     // The kept photo still edits and renders after the failure.
-    rt.update(|s, _| set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], -0.5, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], -0.5, Quality::Final));
     settle(&mut rt, "edit after failure", idle);
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_ne!(before, after, "the kept photo still renders edits");
-    assert!(!rt.state.status.contains("failed"), "{}", rt.state.status);
+    assert!(
+        !toast_text(&rt.state).contains("failed"),
+        "{:?}",
+        rt.state.toast
+    );
 }
 
 #[test]
@@ -777,7 +777,7 @@ fn a_decode_failure_after_the_release_clears_the_released_photo() {
     let mut rt = opened();
     open_via(&mut rt, "notes.txt", b"not a photo".to_vec());
     settle(&mut rt, "failed open", |s| {
-        s.status.starts_with("Could not open") && idle(s)
+        toast_text(s).starts_with("Could not open") && idle(s)
     });
     // The open released the previous photo's pixels before decoding, so the app shows
     // the empty state rather than a photo that can no longer render.
@@ -791,7 +791,7 @@ fn a_decode_failure_after_the_release_clears_the_released_photo() {
         1,
         "only the new photo's source is held"
     );
-    assert!(rt.state.status.contains("320×200"), "{}", rt.state.status);
+    assert_eq!(rt.state.frame_px, (320, 200));
 }
 
 #[test]
@@ -876,7 +876,7 @@ fn a_superseded_open_result_is_ignored() {
         before,
         "the preview is unchanged"
     );
-    assert!(rt.state.status.contains("320×200"), "{}", rt.state.status);
+    assert_eq!(rt.state.frame_px, (320, 200));
 
     // A current-generation answer still lands.
     rt.update(|s, _| {
@@ -890,7 +890,7 @@ fn a_superseded_open_result_is_ignored() {
     });
     settle(&mut rt, "fresh open lands", idle);
     assert_eq!(rt.state.name, "fresh.png");
-    assert!(rt.state.status.contains("320×200"), "{}", rt.state.status);
+    assert_eq!(rt.state.frame_px, (320, 200));
 }
 
 #[test]
@@ -995,7 +995,11 @@ fn raw_mosaic_offers_demosaic_choice() {
             .tool,
         bilinear
     );
-    assert!(!rt.state.status.contains("failed"), "{}", rt.state.status);
+    assert!(
+        !toast_text(&rt.state).contains("failed"),
+        "{:?}",
+        rt.state.toast
+    );
 
     // RAW settings have their own tool-bar entry, and closing them hides the panel.
     rt.frame(0.0);
@@ -1237,7 +1241,7 @@ fn every_kind_tool() -> ToolDef {
         .find(|d| d.id.0 == "builtin.basic")
         .and_then(|d| {
             d.params.into_iter().find_map(|p| match p.kind {
-                ParamKind::Struct { fields } if p.key == "color" => {
+                ParamKind::Struct { fields } if p.key == "white_balance" => {
                     fields.into_iter().find(|f| f.key == "temperature")
                 }
                 _ => None,
@@ -1607,13 +1611,15 @@ fn double_tap_defaults_come_from_each_param_kind() {
     let path = [key("matrix")];
     let mat_k = format!("{}-4", at(&path));
     let (mx, my) = rt.find(&mat_k).unwrap();
+    // Double-tapping cell 4 ([1][1]) resets ONLY that cell to its schema default (1.0),
+    // leaving the other modified cells (0.5) intact.
     resets_at(
         &mut rt,
         &mat_k,
         mx,
         my,
         &path,
-        V::Matrix3(Mat3([[1.0, 0.25, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])),
+        V::Matrix3(Mat3([[0.5, 0.5, 0.5], [0.5, 1.0, 0.5], [0.5, 0.5, 0.5]])),
     );
     let mut resets = |element: String, offset: [f32; 2], path: &[Seg], want: ParamValue| {
         let (x, y) = rt
@@ -1964,19 +1970,19 @@ fn wheel_disc_has_no_colour_seams() {
 }
 
 #[test]
-fn a_late_startup_engine_does_not_reset_an_open_photos_status() {
+fn a_late_startup_engine_does_not_reset_an_open_photo() {
     let mut rt = opened();
-    assert!(rt.state.status.contains("320×200"), "{}", rt.state.status);
-    let before = rt.state.status.clone();
+    assert_eq!(rt.state.frame_px, (320, 200));
     // The desktop scene used to race setup this way: a startup answer landed after the
-    // scene's photo was open and told the user to open one.
+    // scene's photo was open.
     let eng = rt.state.engine.clone().unwrap();
     rt.update(|s, _| {
         s.startup.request((), move |_| Ok(eng));
     });
     settle(&mut rt, "late startup", idle);
-    assert_eq!(rt.state.status, before, "the open photo keeps its status");
+    assert!(rt.state.toast.is_none(), "no unexpected toast on late startup");
     assert!(rt.state.rec.is_some());
+    assert!(rt.state.has_preview);
 }
 
 #[test]
@@ -2210,24 +2216,7 @@ fn max_pan(s: &State) -> [f32; 2] {
 }
 
 #[test]
-fn the_status_line_keeps_the_source_size_after_a_crop() {
-    let mut rt = opened();
-    crop_to_half(&mut rt);
-    assert_eq!(rt.state.status, "test.png · 320×200");
-}
-
-#[test]
-fn proxied_overcap_raw_shows_reduced_resolution_status_and_exports_full_res() {
-    // Unit-check the status helper directly for both paths.
-    assert_eq!(
-        photo_status("photo.jpg", (4000, 3000), None),
-        "photo.jpg · 4000×3000"
-    );
-    assert_eq!(
-        photo_status("huge.dng", (16000, 12500), Some((8000, 6250))),
-        "huge.dng · 8000×6250 of 16000×12500 (reduced resolution)"
-    );
-
+fn proxied_overcap_raw_opens_cleanly_and_exports_full_res() {
     // End-to-end through the real app: cap at 1 MP, open a 1.2 MP (1200×1000) Bayer DNG.
     let mut rt = runtime();
     rt.frame(0.0);
@@ -2236,17 +2225,10 @@ fn proxied_overcap_raw_shows_reduced_resolution_status_and_exports_full_res() {
 
     open_via(&mut rt, "huge.dng", synthetic_dng(1200, 1000));
     settle(&mut rt, "proxied raw open", |s| s.has_preview && idle(s));
-
-    assert_eq!(
-        rt.state.status, "huge.dng · 600×500 of 1200×1000 (reduced resolution)",
-        "proxied open status must explain reduced resolution and show both sizes"
-    );
+    assert!(rt.find("status").is_none(), "status bar removed");
+    assert!(rt.state.toast.is_none(), "no error toast on proxied open");
 
     let crop = crop_to_half(&mut rt);
-    assert_eq!(
-        rt.state.status, "huge.dng · 600×500 of 1200×1000 (reduced resolution)",
-        "both sizes stay source sizes after a crop"
-    );
     rt.update(|s, _| remove_entry(s, crop));
     settle(&mut rt, "crop removed", idle);
 
@@ -2264,7 +2246,7 @@ fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
-    let path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
+    let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
     rt.update(|s, _| set_param(s, id, &path, 1.5, Quality::Final));
     settle(&mut rt, "exposure set", idle);
     rt.frame(0.0);
@@ -2356,7 +2338,7 @@ fn slider_tap_on_the_thumb_does_nothing() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
-    let path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
+    let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
     // The default 0 EV puts the thumb at the centre of the track.
     rt.frame(0.0);
     let (cx, cy) = rt.find(&param_key(id, &path)).expect("exposure slider");
@@ -2444,7 +2426,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     tap(&mut rt, "tool-builtin.basic");
     assert!(instances(&rt.state).is_empty());
     let pending_id = rt.state.pending.as_ref().expect("pending exposure").id;
-    let exp_path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
+    let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
     rt.frame(0.0);
 
     // Tapping the thumb (the value is at its default, so the thumb sits at the centre)
@@ -2474,9 +2456,8 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     // Reopen and drag the slider: first real change inserts at Engine::insert_index.
     tap(&mut rt, "tool-builtin.basic");
     let id = rt.state.pending.as_ref().expect("pending exposure").id;
-    rt.frame(0.0);
-    let (sx, sy) = rt.find(&param_key(id, &exp_path)).expect("slider");
     rt.frame(1.0);
+    let (sx, sy) = rt.find(&param_key(id, &exp_path)).expect("slider");
     rt.pointer_down(sx, sy);
     rt.pointer_move(sx + 40.0, sy);
     rt.pointer_up(sx + 40.0, sy);
@@ -2498,7 +2479,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
 
     // Double-tapping ON the thumb back to default does NOT remove an already-added instance.
     tap(&mut rt, "tool-builtin.basic");
-    rt.frame(0.0);
+    rt.frame(1.0);
     let exp_k = param_key(id, &exp_path);
     let r = rt
         .elements()
@@ -2509,7 +2490,6 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     let cur = current_scalar(&rt.state, id, &exp_path).unwrap();
     let thumb_x = r[0] + ((cur - (-5.0)) / 10.0) * r[2];
     let sy = r[1] + r[3] * 0.5;
-    rt.frame(1.0);
     for _ in 0..2 {
         rt.pointer_down(thumb_x, sy);
         rt.pointer_up(thumb_x, sy);
@@ -2575,7 +2555,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
             1.2,
             Quality::Final,
         )
@@ -2590,14 +2570,18 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     let (_, y_exp) = rt.find(&format!("entry-{}", exp_id.0)).expect("exp");
     assert!(y_vig < y_cg && y_cg < y_exp, "{y_vig} < {y_cg} < {y_exp}");
 
-    // Row reset button resets the tool's params while keeping it in the stack.
-    tap(&mut rt, &format!("stack-reset-{}", exp_id.0));
-    settle(&mut rt, "row reset", idle);
-    assert_eq!(
-        current_scalar(&rt.state, exp_id, &[Seg::Key("light".into()), Seg::Key("exposure".into())]),
-        Some(0.0)
+    // Row edit button opens that exact instance in its tool panel (replacing stack-reset).
+    assert!(
+        rt.find(&format!("stack-reset-{}", exp_id.0)).is_none(),
+        "stack rows no longer have reset buttons"
     );
+    tap(&mut rt, &format!("stack-edit-{}", exp_id.0));
+    assert!(!rt.state.show_stack);
+    assert_eq!(rt.state.selected, Some(exp_id));
     assert_eq!(instances(&rt.state).len(), 3);
+    tap(&mut rt, "stack");
+    rt.frame(0.0);
+    settle(&mut rt, "stack reopened", idle);
 
     // Drag exposure (bottom) up by 2 rows to top: exactly ONE Final render follows drop.
     let gen_before = rt.state.generation.load(Ordering::SeqCst);
@@ -2648,9 +2632,9 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     assert!(!moved, "invalid input-kind move must be refused");
     assert_eq!(rt.state.rec.as_ref().unwrap().stack, before_stack);
     assert!(
-        rt.state.status.starts_with("Cannot move:"),
-        "status explains refusal: {}",
-        rt.state.status
+        toast_text(&rt.state).starts_with("Cannot move:"),
+        "toast explains refusal: {:?}",
+        rt.state.toast
     );
 }
 
@@ -2694,12 +2678,12 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
     rt.update(|s, _| moved = reorder_entry(s, raw_demosaic_id, 0));
     assert!(!moved, "RAW demosaic cannot move");
     assert!(
-        rt.state.status.contains("RAW"),
-        "short refusal message mentions RAW: {}",
-        rt.state.status
+        toast_text(&rt.state).contains("RAW"),
+        "short refusal toast mentions RAW: {:?}",
+        rt.state.toast
     );
 
-    // Dragging a tool downward past the bottom onto the fixed RAW row refuses with status.
+    // Dragging a tool downward past the bottom onto the fixed RAW row refuses with a toast.
     tap(&mut rt, "stack");
     rt.frame(0.0);
     assert!(rt.find("entry-raw").is_some(), "RAW block shown at bottom");
@@ -2710,9 +2694,9 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
     rt.pointer_up(hx, hy + STACK_ROW_PITCH * 2.0);
     rt.frame(1.0 / 60.0);
     assert!(
-        rt.state.status.contains("RAW"),
-        "dropping below RAW sets refusal status: {}",
-        rt.state.status
+        toast_text(&rt.state).contains("RAW"),
+        "dropping below RAW shows refusal toast: {:?}",
+        rt.state.toast
     );
 }
 
@@ -3311,7 +3295,7 @@ fn slider_drag_back_to_its_start_does_not_step_on_release() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
-    let path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
+    let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
     rt.update(|s, _| set_param(s, id, &path, 1.5, Quality::Final));
     settle(&mut rt, "exposure set", idle);
     rt.frame(0.0);
@@ -3628,6 +3612,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     // Open Geometry through the normal toolbar tap flow (starts pending at default 0..100 rect).
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
     rt.frame(0.0);
+    rt.frame(1.0);
     rt.frame(0.0);
     let id = rt.state.pending.as_ref().expect("pending geometry").id;
     let rect_path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
@@ -4024,7 +4009,7 @@ fn settle_checking(
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    panic!("timed out waiting for {what}; status: {}", rt.state.status);
+    panic!("timed out waiting for {what}; toast: {:?}", rt.state.toast);
 }
 
 #[test]
@@ -4167,80 +4152,80 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
 }
 
 #[test]
-fn status_line_never_shows_rendering_during_edits_or_zoom() {
+fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
     use rune::TouchPhase;
     let mut rt = big_opened();
-    let expected = "big.png · 1800×900";
-    assert_eq!(rt.state.status, expected);
+    assert!(rt.find("status").is_none(), "status bar removed");
+    assert!(rt.state.toast.is_none());
 
-    let check_status = |rt: &Runtime<State>, ctx: &str| {
+    let check_clean = |rt: &Runtime<State>, ctx: &str| {
+        assert!(rt.find("status").is_none(), "{ctx}: status bar must stay absent");
         assert!(
-            !rt.state.status.contains("Rendering"),
-            "{ctx}: status showed Rendering: {:?}",
-            rt.state.status
+            rt.state.toast.is_none(),
+            "{ctx}: unexpected toast {:?}",
+            rt.state.toast
         );
-        assert_eq!(rt.state.status, expected, "{ctx}: status changed unexpectedly");
     };
 
-    // Edits (interactive + final) never overwrite status with "Rendering…".
+    // Edits (interactive + final) never raise a toast or status line.
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
-    check_status(&rt, "immediately after add_tool");
+    check_clean(&rt, "immediately after add_tool");
     settle_checking(&mut rt, "exposure added", idle, |rt, i| {
-        check_status(rt, &format!("add_tool frame {i}"));
+        check_clean(rt, &format!("add_tool frame {i}"));
     });
     let id = rt.state.selected.expect("exposure selected");
     rt.update(|s, _| {
         set_param(
             s,
             id,
-            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
             0.8,
             Quality::Interactive,
         );
     });
-    check_status(&rt, "interactive edit requested");
+    check_clean(&rt, "interactive edit requested");
     settle_checking(
         &mut rt,
         "interactive edit",
         |s| preview_long_edge(s) == 800,
-        |rt, i| check_status(rt, &format!("interactive frame {i}")),
+        |rt, i| check_clean(rt, &format!("interactive frame {i}")),
     );
     rt.update(|s, _| {
-        set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 1.1, Quality::Final);
+        set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 1.1, Quality::Final);
     });
-    check_status(&rt, "final edit requested");
+    check_clean(&rt, "final edit requested");
     settle_checking(&mut rt, "final edit", idle, |rt, i| {
-        check_status(rt, &format!("final frame {i}"));
+        check_clean(rt, &format!("final frame {i}"));
     });
 
-    // Zoom (pinch, pan, double-tap, reset) never overwrites status with "Rendering…".
+    // Zoom (pinch, pan, double-tap, reset) never shows a status bar or toast.
     let (px, py) = rt.find("preview").expect("preview");
     rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
     rt.touch(2, TouchPhase::Started, px + 30.0, py, 0.01);
     rt.touch(1, TouchPhase::Moved, px - 80.0, py, 0.02);
     rt.touch(2, TouchPhase::Moved, px + 80.0, py, 0.03);
     rt.frame(1.0 / 60.0);
-    check_status(&rt, "during pinch");
+    check_clean(&rt, "during pinch");
     rt.touch(2, TouchPhase::Ended, px + 80.0, py, 0.04);
     rt.touch(1, TouchPhase::Ended, px - 80.0, py, 0.05);
     settle_checking(&mut rt, "pinch final", idle, |rt, i| {
-        check_status(rt, &format!("pinch frame {i}"));
+        check_clean(rt, &format!("pinch frame {i}"));
     });
 
     rt.frame(1.0);
     rt.pointer_down(px, py);
     rt.pointer_move(px + 40.0, py);
     rt.frame(1.0 / 60.0);
-    check_status(&rt, "during pan");
+    check_clean(&rt, "during pan");
     rt.pointer_up(px + 40.0, py);
     settle_checking(&mut rt, "pan final", idle, |rt, i| {
-        check_status(rt, &format!("pan frame {i}"));
+        check_clean(rt, &format!("pan frame {i}"));
     });
 
     tap(&mut rt, "reset-zoom");
-    check_status(&rt, "after reset-zoom");
+    check_clean(&rt, "after reset-zoom");
     settle_checking(&mut rt, "reset-zoom final", idle, |rt, i| {
-        check_status(rt, &format!("reset-zoom frame {i}"));
+        check_clean(rt, &format!("reset-zoom frame {i}"));
     });
 }
 
@@ -4279,7 +4264,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
 
     let id = rt.state.selected.expect("exposure selected");
     rt.update(|s, _| {
-        set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 1.2, Quality::Final);
+        set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 1.2, Quality::Final);
     });
     rt.frame(1.0 / 60.0);
     assert!(
@@ -4287,7 +4272,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
         "indicator stays hidden before SLOW_RENDER_MS"
     );
     assert!(rt.find("render-indicator").is_none());
-    assert!(!rt.state.status.contains("Rendering"));
+    assert!(rt.state.toast.is_none());
 
     // Wait past SLOW_RENDER_MS while the render is still blocked.
     settle(&mut rt, "slow render indicator appears", |s| {
@@ -4298,11 +4283,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
         rt.find("render-indicator").is_some(),
         "corner indicator appears for slow renders"
     );
-    assert!(
-        !rt.state.status.contains("Rendering"),
-        "status line stays free of Rendering text: {}",
-        rt.state.status
-    );
+    assert!(rt.state.toast.is_none(), "no spurious toast during slow render");
 
     // Release the lock: the render finishes and the indicator disappears.
     let _ = release_tx.send(());
@@ -4311,7 +4292,6 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.show_render_indicator);
     assert!(rt.find("render-indicator").is_none());
-    assert_eq!(rt.state.status, "test.png · 320×200");
 }
 
 #[test]
@@ -4370,7 +4350,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         );
         add_tool(s, &ToolId::new("builtin.basic"));
         let exp_id = s.selected.unwrap();
-        set_param(s, exp_id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
+        set_param(s, exp_id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
     });
     settle(&mut rt, "edited raw", idle);
     rt.frame(1.0 / 60.0);
@@ -4390,7 +4370,6 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
 
     let rec_before = rt.state.rec.clone();
     let edited_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
-    let status_before = rt.state.status.clone();
     let gen_before = rt.state.generation.load(Ordering::SeqCst);
     assert_eq!(rt.state.frame_px, (80, 120), "edited view is rotated 90°");
 
@@ -4404,7 +4383,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     }
     assert!(rt.state.holding_original, "300ms hold activated original view");
     assert!(rt.find("original-badge").is_some(), "Original label is visible");
-    assert_eq!(rt.state.status, status_before, "status line untouched");
+    assert!(rt.state.toast.is_none());
     assert_eq!(rt.state.rec, rec_before, "edit record not modified");
 
     // Wait for the original fit render to land.
@@ -4552,7 +4531,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
         );
         add_tool(s, &ToolId::new("builtin.basic"));
         let exp_id = s.selected.unwrap();
-        set_param(s, exp_id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
+        set_param(s, exp_id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
     });
     settle(&mut rt, "geometry + exposure", idle);
     tap(&mut rt, "panel-close");
@@ -4585,7 +4564,6 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
 
     let rec_before = rt.state.rec.clone();
     let gen_before = rt.state.generation.load(Ordering::SeqCst);
-    let status_before = rt.state.status.clone();
     let edited_slots = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
     assert!(!edited_slots.is_empty());
     let edited_tile_bytes: Vec<Vec<u8>> = edited_slots
@@ -4610,7 +4588,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     }
     assert!(rt.state.holding_original);
     assert!(rt.find("original-badge").is_some());
-    assert_eq!(rt.state.status, status_before);
+    assert!(rt.state.toast.is_none());
 
     settle_checking(
         &mut rt,
@@ -4884,8 +4862,8 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         (
             "builtin.basic",
             vec![
-                ("light.exposure", ParamValue::Float(0.4)),
-                ("effects.clarity", ParamValue::Float(45.0)),
+                ("tone.exposure", ParamValue::Float(0.4)),
+                ("presence.clarity", ParamValue::Float(45.0)),
             ],
         ),
         (
@@ -5165,7 +5143,7 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
-    let exp_path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
+    let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
     tap(&mut rt, "panel-close");
     rt.frame(1.0 / 60.0);
 
@@ -5459,7 +5437,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     eng.set_param(
         &mut edited_rec,
         exp_id,
-        &ParamPath::parse("light.exposure"),
+        &ParamPath::parse("tone.exposure"),
         ParamValue::Float(0.85),
     )
     .unwrap();
@@ -5598,7 +5576,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
             1.2,
             Quality::Final,
         );
@@ -5982,7 +5960,7 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
 }
 
 #[test]
-fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() {
+fn basic_tool_is_first_after_raw_shows_four_sections_and_edits_via_set_param() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
 
@@ -5996,36 +5974,37 @@ fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() 
     let id = rt.state.pending.as_ref().expect("basic opens pending").id;
     assert!(instances(&rt.state).is_empty());
 
-    assert!(rt.find(&format!("tab-{}-light", id.0)).is_none(), "no Light tab");
-    assert!(rt.find(&format!("tab-{}-color", id.0)).is_none(), "no Color tab");
-    assert!(rt.find(&format!("tab-{}-effects", id.0)).is_none(), "no Effects tab");
-    assert!(
-        rt.find(&format!("divider-{}-color", id.0)).is_some(),
-        "thin divider before Color section"
-    );
-    assert!(
-        rt.find(&format!("divider-{}-effects", id.0)).is_some(),
-        "thin divider before Effects section"
-    );
+    for section in ["white_balance", "tone", "presence", "levels"] {
+        assert!(
+            rt.find(&format!("tab-{}-{section}", id.0)).is_none(),
+            "no {section} tab"
+        );
+    }
+    for section in ["tone", "presence", "levels"] {
+        assert!(
+            rt.find(&format!("divider-{}-{section}", id.0)).is_some(),
+            "thin divider before {section} section"
+        );
+    }
 
-    // All three sections (Light including Black Point & White Point, Color, Effects) are mounted
-    // together in the single scrolling list without switching tabs.
+    // White Balance, Tone, Presence and Levels are mounted together in the single scrolling
+    // list without switching tabs.
     for k in [
-        "light.exposure",
-        "light.contrast",
-        "light.highlights",
-        "light.shadows",
-        "light.whites",
-        "light.blacks",
-        "light.black_point",
-        "light.white_point",
-        "color.temperature",
-        "color.tint",
-        "color.vibrance",
-        "color.saturation",
-        "effects.texture",
-        "effects.clarity",
-        "effects.dehaze",
+        "white_balance.temperature",
+        "white_balance.tint",
+        "tone.exposure",
+        "tone.contrast",
+        "tone.highlights",
+        "tone.shadows",
+        "tone.whites",
+        "tone.blacks",
+        "presence.texture",
+        "presence.clarity",
+        "presence.dehaze",
+        "presence.vibrance",
+        "presence.saturation",
+        "levels.black_point",
+        "levels.white_point",
     ] {
         assert!(
             rt.find(&format!("p{}-{k}", id.0)).is_some(),
@@ -6039,22 +6018,22 @@ fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() 
         set_param(
             s,
             id,
-            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
             1.2,
             Quality::Final,
         )
     });
-    settle(&mut rt, "basic light edit", idle);
+    settle(&mut rt, "basic tone edit", idle);
     assert_eq!(instances(&rt.state), [("builtin.basic".to_string(), true)]);
     assert_eq!(rt.state.selected, Some(id));
     assert!(rt.state.pending.is_none());
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_ne!(after, before, "Basic exposure changed preview");
 
-    // Color edit + reset via set_param / thumb double-tap.
-    let temp_path = [Seg::Key("color".into()), Seg::Key("temperature".into())];
+    // White Balance edit + reset via set_param / thumb double-tap.
+    let temp_path = [Seg::Key("white_balance".into()), Seg::Key("temperature".into())];
     rt.update(|s, _| set_param(s, id, &temp_path, 4800.0, Quality::Final));
-    settle(&mut rt, "basic color edit", idle);
+    settle(&mut rt, "basic white balance edit", idle);
     assert_eq!(
         rt.state
             .rec
@@ -6063,11 +6042,11 @@ fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() 
             .find(id)
             .unwrap()
             .params
-            .get_at_as::<f32>("color.temperature"),
+            .get_at_as::<f32>("white_balance.temperature"),
         Some(4800.0)
     );
     // Double-tap on Exposure thumb resets Exposure back to 0.0 (visible at top of Basic).
-    let exp_key = format!("p{}-light.exposure", id.0);
+    let exp_key = format!("p{}-tone.exposure", id.0);
     let exp_rect = rt
         .elements()
         .into_iter()
@@ -6091,39 +6070,39 @@ fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() 
             .find(id)
             .unwrap()
             .params
-            .get_at_as::<f32>("light.exposure"),
+            .get_at_as::<f32>("tone.exposure"),
         Some(0.0)
     );
 
-    // Effects edits work directly from the same scrolling list.
+    // Presence edits work directly from the same scrolling list.
     rt.update(|s, _| {
         set_param(
             s,
             id,
-            &[Seg::Key("effects".into()), Seg::Key("texture".into())],
+            &[Seg::Key("presence".into()), Seg::Key("texture".into())],
             35.0,
             Quality::Final,
         );
         set_param(
             s,
             id,
-            &[Seg::Key("effects".into()), Seg::Key("clarity".into())],
+            &[Seg::Key("presence".into()), Seg::Key("clarity".into())],
             20.0,
             Quality::Final,
         );
         set_param(
             s,
             id,
-            &[Seg::Key("effects".into()), Seg::Key("dehaze".into())],
+            &[Seg::Key("presence".into()), Seg::Key("dehaze".into())],
             40.0,
             Quality::Final,
         );
     });
-    settle(&mut rt, "basic effects edit", idle);
+    settle(&mut rt, "basic presence edit", idle);
     let params = &rt.state.rec.as_ref().unwrap().find(id).unwrap().params;
-    assert_eq!(params.get_at_as::<f32>("effects.texture"), Some(35.0));
-    assert_eq!(params.get_at_as::<f32>("effects.clarity"), Some(20.0));
-    assert_eq!(params.get_at_as::<f32>("effects.dehaze"), Some(40.0));
+    assert_eq!(params.get_at_as::<f32>("presence.texture"), Some(35.0));
+    assert_eq!(params.get_at_as::<f32>("presence.clarity"), Some(20.0));
+    assert_eq!(params.get_at_as::<f32>("presence.dehaze"), Some(40.0));
 }
 
 #[test]
@@ -6132,7 +6111,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
-    let exp_path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
+    let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
     tap(&mut rt, "panel-close");
     rt.frame(1.0 / 60.0);
 
@@ -6275,7 +6254,7 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
-    let exp_path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
+    let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
     tap(&mut rt, "panel-close");
     rt.frame(1.0 / 60.0);
 
@@ -6364,7 +6343,7 @@ fn fit_layer_and_tiles_stay_consistent() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
-    let exp_path = [Seg::Key("light".into()), Seg::Key("exposure".into())];
+    let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
     tap(&mut rt, "panel-close");
     rt.frame(1.0 / 60.0);
 
@@ -6393,8 +6372,6 @@ fn fit_layer_and_tiles_stay_consistent() {
             Ok(PreviewOut {
                 generation: fake_gen,
                 quality: Quality::Final,
-                original: frame_px,
-                editing: None,
                 frame_px,
                 crop_view: crop_v,
                 edit_rev: old_rev + 10,
@@ -6634,7 +6611,7 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.basic"));
         let id = s.selected.unwrap();
-        set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
+        set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
     });
     settle(&mut rt, "edited photo + background original fit", idle);
     rt.frame(1.0 / 60.0);
@@ -6694,7 +6671,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.basic"));
         let id = s.selected.unwrap();
-        set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
+        set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
     });
     settle(&mut rt, "exposure applied", idle);
     tap(&mut rt, "panel-close");
@@ -6813,7 +6790,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.basic"));
         let id = s.selected.unwrap();
-        set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 2.5, Quality::Final);
+        set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 2.5, Quality::Final);
     });
     settle(&mut rt, "exposure applied", idle);
     tap(&mut rt, "panel-close");
@@ -7048,7 +7025,7 @@ fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
             1.6,
             Quality::Final,
         );
@@ -7156,7 +7133,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
             1.1,
             Quality::Final,
         );
@@ -7188,7 +7165,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
             1.8,
             Quality::Final,
         );
@@ -7217,7 +7194,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
             0.9,
             Quality::Final,
         );
@@ -7234,8 +7211,6 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
                 Ok(PreviewOut {
                     generation: stale_gen,
                     quality: Quality::Quick,
-                    original: (1800, 900),
-                    editing: None,
                     frame_px: (1800, 900),
                     crop_view: None,
                     edit_rev: rev,
@@ -7320,7 +7295,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
             1.4,
             Quality::Final,
         );
@@ -7363,7 +7338,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("light".into()), Seg::Key("exposure".into())],
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
             2.1,
             Quality::Interactive,
         );
@@ -7411,15 +7386,9 @@ fn three_stage_open_order_no_black_frames_and_clean_status() {
         "3-stage open",
         |s| s.open_stage == OpenStage::Full && idle(s),
         |rt, frame| {
-            // Status line must NEVER expose internal stage names.
-            let st = rt.state.status.to_lowercase();
-            for forbidden in ["stage", "embedded", "binned", "quick"] {
-                assert!(
-                    !st.contains(forbidden),
-                    "status must not mention `{forbidden}`: {}",
-                    rt.state.status
-                );
-            }
+            // No status bar and no spurious toasts during normal 3-stage open.
+            assert!(rt.find("status").is_none());
+            assert!(rt.state.toast.is_none());
             if rt.state.has_preview {
                 ever_visible = true;
             }
@@ -7443,7 +7412,6 @@ fn three_stage_open_order_no_black_frames_and_clean_status() {
     );
     assert_eq!(rt.state.frame_px, (2400, 3600));
     assert_eq!(preview_long_edge(&rt.state), PREVIEW_LONG_EDGE as u32);
-    assert!(rt.state.status.contains("2400×3600"), "{}", rt.state.status);
 }
 
 #[test]
@@ -7479,7 +7447,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.basic"));
         let id = s.selected.unwrap();
-        set_param(s, id, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 2.0, Quality::Final);
+        set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 2.0, Quality::Final);
     });
     settle(&mut rt, "stage 2 edit rendered", |s| {
         !s.rendered.is_pending() && s.render_in_flight.is_none()
@@ -7518,7 +7486,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
             .find(exp_id)
             .unwrap()
             .params
-            .get_at_as::<f32>("light.exposure"),
+            .get_at_as::<f32>("tone.exposure"),
         Some(2.0)
     );
 }
@@ -7589,7 +7557,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     eng.set_param(
         &mut saved_rec,
         exp_id,
-        &ParamPath::parse("light.exposure"),
+        &ParamPath::parse("tone.exposure"),
         ParamValue::Float(1.5),
     )
     .unwrap();
@@ -7757,8 +7725,8 @@ fn measure_zoom_and_geometry_latency() {
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.basic"));
         let bid = s.selected.unwrap();
-        set_param(s, bid, &[Seg::Key("light".into()), Seg::Key("exposure".into())], 0.35, Quality::Final);
-        set_param(s, bid, &[Seg::Key("effects".into()), Seg::Key("clarity".into())], 20.0, Quality::Final);
+        set_param(s, bid, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 0.35, Quality::Final);
+        set_param(s, bid, &[Seg::Key("presence".into()), Seg::Key("clarity".into())], 20.0, Quality::Final);
         add_tool(s, &ToolId::new("builtin.geometry"));
     });
     settle(&mut rt, "geometry added", idle);
@@ -8947,4 +8915,720 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
             );
         }
     }
+}
+
+#[test]
+fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
+    use prism_core::geom::Mat3;
+
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
+    settle(&mut rt, "channel mixer added", idle);
+    let id = rt.state.selected.expect("channel mixer selected");
+    let mat_path = [Seg::Key("matrix".into())];
+    let modified = Mat3([[1.4, 0.2, 0.0], [0.0, 0.6, 0.0], [0.0, 0.0, 1.0]]);
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &mat_path,
+            ParamValue::Matrix3(modified),
+            Quality::Final,
+        );
+    });
+    settle(&mut rt, "matrix edited", idle);
+    rt.frame(1.0);
+
+    // Double-tap cell [1][1] (comp 4) with 18 pt finger offset (> 4 pt CLICK_SLOP):
+    // must reset ONLY [1][1] to 1.0 while keeping [0][0] == 1.4 and [0][1] == 0.2.
+    let cell4_key = format!("{}-4", param_key(id, &mat_path));
+    let (cx, cy) = rt.find(&cell4_key).expect("matrix cell 4");
+    rt.pointer_down(cx - 9.0, cy - 4.0);
+    rt.pointer_up(cx - 9.0, cy - 4.0);
+    rt.frame(0.12);
+    rt.pointer_down(cx + 9.0, cy + 4.0);
+    rt.pointer_up(cx + 9.0, cy + 4.0);
+    settle(&mut rt, "cell 4 double-tap reset", idle);
+
+    let after = match current_value(&rt.state, id, &mat_path) {
+        Some(ParamValue::Matrix3(m)) => *m,
+        other => panic!("expected Matrix3, got {other:?}"),
+    };
+    assert!(
+        (after.0[1][1] - 1.0).abs() < 1e-4,
+        "double-tapped cell [1][1] must reset to schema default 1.0, got {}",
+        after.0[1][1]
+    );
+    assert!(
+        (after.0[0][0] - 1.4).abs() < 1e-4 && (after.0[0][1] - 0.2).abs() < 1e-4,
+        "other cells must stay untouched: {after:?}"
+    );
+
+    // Dragging cell [0][0] followed immediately by a single tap must NOT reset it.
+    let cell0_key = format!("{}-0", param_key(id, &mat_path));
+    let (c0x, c0y) = rt.find(&cell0_key).expect("matrix cell 0");
+    rt.frame(1.0);
+    rt.pointer_down(c0x, c0y);
+    rt.pointer_move(c0x + 25.0, c0y);
+    rt.pointer_up(c0x + 25.0, c0y);
+    settle(&mut rt, "cell 0 dragged", idle);
+    let dragged_val = match current_value(&rt.state, id, &mat_path) {
+        Some(ParamValue::Matrix3(m)) => m.0[0][0],
+        _ => panic!("expected Matrix3"),
+    };
+    assert!((dragged_val - 1.65).abs() < 0.05, "dragged cell 0: {dragged_val}");
+
+    rt.frame(0.1);
+    rt.pointer_down(c0x, c0y);
+    rt.pointer_up(c0x, c0y);
+    settle(&mut rt, "single tap after drag", idle);
+    let after_tap = match current_value(&rt.state, id, &mat_path) {
+        Some(ParamValue::Matrix3(m)) => m.0[0][0],
+        _ => panic!("expected Matrix3"),
+    };
+    assert!(
+        (after_tap - dragged_val).abs() < 1e-4,
+        "single tap after a drag must not reset the cell"
+    );
+}
+
+#[test]
+fn multiple_tool_instances_add_pending_switch_edit_and_toolbar() {
+    let mut rt = opened();
+    let basic = ToolId::new("builtin.basic");
+    let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+
+    // Add Basic #1 and edit it.
+    rt.update(|s, _| add_tool(s, &basic));
+    settle(&mut rt, "basic 1 added", idle);
+    let id1 = rt.state.selected.expect("basic 1 selected");
+    rt.update(|s, _| set_param(s, id1, &exp_path, 1.0, Quality::Final));
+    settle(&mut rt, "basic 1 edited", idle);
+    rt.frame(0.0);
+    assert!(
+        rt.find("instance-switcher-builtin.basic").is_none(),
+        "single instance shows no switcher"
+    );
+
+    // Tap '+' in header: creates a PENDING Basic #2 (stack still has 1 instance) and shows switcher.
+    tap(&mut rt, &format!("add-instance-{}", id1.0));
+    rt.frame(0.5);
+    assert_eq!(
+        instances(&rt.state).len(),
+        1,
+        "tapping '+' creates a pending instance without mutating stack yet"
+    );
+    let pending_id = rt.state.pending.as_ref().expect("pending basic #2").id;
+    assert_ne!(pending_id, id1);
+    assert!(
+        rt.find("instance-switcher-builtin.basic").is_some(),
+        "switcher appears with pending 2nd instance"
+    );
+
+    // Tapping chip 1 switches back to Basic #1 and discards the untouched pending Basic #2.
+    tap(&mut rt, &format!("instance-chip-{}", id1.0));
+    rt.frame(0.5);
+    assert!(rt.state.pending.is_none());
+    assert_eq!(rt.state.selected, Some(id1));
+    assert_eq!(instances(&rt.state).len(), 1);
+
+    // Tap '+' again and make a real edit: Basic #2 commits into the stack at insert_index.
+    tap(&mut rt, &format!("add-instance-{}", id1.0));
+    rt.frame(0.5);
+    let id2 = rt.state.pending.as_ref().expect("pending basic #2 again").id;
+    rt.update(|s, _| set_param(s, id2, &exp_path, -0.8, Quality::Final));
+    settle(&mut rt, "basic 2 committed", idle);
+    assert!(rt.state.pending.is_none());
+    assert_eq!(rt.state.selected, Some(id2));
+    assert_eq!(instances(&rt.state).len(), 2);
+    assert!(rt.find("instance-switcher-builtin.basic").is_some());
+
+    // Switch between instances via chips.
+    tap(&mut rt, &format!("instance-chip-{}", id1.0));
+    rt.frame(0.1);
+    assert_eq!(rt.state.selected, Some(id1));
+    assert_eq!(current_scalar(&rt.state, id1, &exp_path), Some(1.0));
+
+    tap(&mut rt, &format!("instance-chip-{}", id2.0));
+    rt.frame(0.1);
+    assert_eq!(rt.state.selected, Some(id2));
+    assert_eq!(current_scalar(&rt.state, id2, &exp_path), Some(-0.8));
+
+    // Toolbar tap closes active Basic #2, tapping again opens the topmost existing instance (id2).
+    tap(&mut rt, "tool-builtin.basic");
+    rt.frame(0.5);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
+    tap(&mut rt, "tool-builtin.basic");
+    rt.frame(0.5);
+    assert_eq!(
+        rt.state.selected,
+        Some(id2),
+        "toolbar opens topmost existing instance"
+    );
+
+    // Stack panel EDIT button opens that exact instance (Basic #1, not topmost Basic #2).
+    tap(&mut rt, "stack");
+    rt.frame(0.5);
+    assert!(rt.find(&format!("stack-reset-{}", id1.0)).is_none());
+    tap(&mut rt, &format!("stack-edit-{}", id1.0));
+    rt.frame(0.5);
+    assert!(!rt.state.show_stack);
+    assert_eq!(
+        rt.state.selected,
+        Some(id1),
+        "stack Edit button opens the exact instance"
+    );
+}
+
+#[test]
+fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits() {
+    use prism_core::WorkingSpace;
+
+    // 1. Synthetic unit check: pure linear sRGB red [0.5, 0, 0] -> peak in R bin at sRGB(0.5) ≈ 0.735,
+    //    G/B at bin 0, OKLCH hue peak around ~29.2° (bin ~10 of 128).
+    let working = WorkingSpace {
+        primaries: prism_core::color::Primaries::REC709,
+    };
+    let red_px = vec![[0.5f32, 0.0, 0.0, 1.0]; 64];
+    let h_red = widgets::compute_curve_histogram(&red_px, &working);
+    let peak_idx = |bins: &[f32]| {
+        bins.iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(i, _)| i)
+            .unwrap()
+    };
+    let expected_r_bin = ((1.055 * 0.5f32.powf(1.0 / 2.4) - 0.055) * (widgets::CURVE_HIST_BINS - 1) as f32).round() as usize;
+    assert_eq!(peak_idx(&h_red.r), expected_r_bin, "red channel bin");
+    assert_eq!(peak_idx(&h_red.g), 0, "green channel bin is 0 for pure red");
+    assert_eq!(peak_idx(&h_red.b), 0, "blue channel bin is 0 for pure red");
+    let hue_bin = peak_idx(&h_red.hue);
+    let hue_deg = (hue_bin as f32 + 0.5) / widgets::CURVE_HIST_BINS as f32 * 360.0;
+    assert!(
+        (hue_deg - 29.2).abs() < 4.5,
+        "sRGB red OKLCH hue sits near ~29°, got {hue_deg}° (bin {hue_bin})"
+    );
+    let oklab_peak = peak_idx(&h_red.oklab_l);
+    assert!(oklab_peak > 30 && oklab_peak < 90, "OKLab L peak for red: {oklab_peak}");
+
+    // Pure neutral grey [0.25, 0.25, 0.25] -> zero chroma-weighted hue histogram.
+    let grey_px = vec![[0.25f32, 0.25, 0.25, 1.0]; 64];
+    let h_grey = widgets::compute_curve_histogram(&grey_px, &working);
+    assert!(
+        h_grey.hue.iter().all(|&v| v == 0.0),
+        "neutral image has zero chroma-weighted hue histogram"
+    );
+    let expected_ok_l = (0.25f32.cbrt() * (widgets::CURVE_HIST_BINS - 1) as f32).round() as usize;
+    assert!(
+        (peak_idx(&h_grey.oklab_l) as isize - expected_ok_l as isize).abs() <= 1,
+        "neutral OKLab L matches L = Y^(1/3)"
+    );
+
+    // 2. End-to-end caching & upstream-only refresh in the app:
+    //    Stack: Basic (early) -> Tone Curve (middle) -> Vignette (late).
+    let mut rt = opened();
+    rt.update(|s, _| {
+        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.vignette"));
+        add_tool(s, &ToolId::new("builtin.tone_curve"));
+    });
+    settle(&mut rt, "curve histogram computed", |s| {
+        idle(s) && s.curve_hist_renders == 1
+    });
+    let curve_id = rt.state.selected.expect("tone curve selected");
+    let basic_id = rt
+        .state
+        .rec
+        .as_ref()
+        .unwrap()
+        .stack
+        .iter()
+        .find_map(|e| match e {
+            StackEntry::Tool(i) if i.tool.0 == "builtin.basic" => Some(i.id),
+            _ => None,
+        })
+        .expect("basic id");
+    let vig_id = rt
+        .state
+        .rec
+        .as_ref()
+        .unwrap()
+        .stack
+        .iter()
+        .find_map(|e| match e {
+            StackEntry::Tool(i) if i.tool.0 == "builtin.vignette" => Some(i.id),
+            _ => None,
+        })
+        .expect("vignette id");
+    let hist_before = rt
+        .state
+        .curve_histogram_for(curve_id)
+        .expect("histogram cached")
+        .clone();
+    let luma_centroid = |h: &widgets::CurveHistogram| -> f32 {
+        let mut sum = 0.0f32;
+        let mut wsum = 0.0f32;
+        for (i, &w) in h.luma.iter().enumerate() {
+            sum += i as f32 * w;
+            wsum += w;
+        }
+        if wsum > 0.0 { sum / wsum } else { 0.0 }
+    };
+    let c_before = luma_centroid(&hist_before);
+
+    // Editing the curve tool itself must NOT recompute the upstream histogram.
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            curve_id,
+            &[Seg::Key("master".into())],
+            ParamValue::Curve(Curve {
+                points: vec![Pt::new(0.0, 0.0), Pt::new(0.5, 0.75), Pt::new(1.0, 1.0)],
+            }),
+            Quality::Final,
+        );
+    });
+    settle(&mut rt, "curve self edit", idle);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        rt.state.curve_hist_renders, 1,
+        "editing the curve itself must not re-render its upstream histogram"
+    );
+
+    // Editing Vignette (above Tone Curve) must NOT recompute the histogram either.
+    rt.update(|s, _| {
+        set_param(s, vig_id, &[Seg::Key("amount".into())], -50.0, Quality::Final);
+    });
+    settle(&mut rt, "downstream vignette edit", idle);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        rt.state.curve_hist_renders, 1,
+        "editing a tool above Tone Curve must not re-render its histogram"
+    );
+
+    // Editing Basic (BELOW Tone Curve, +2.0 EV) MUST refresh the histogram and shift luma brighter.
+    rt.update(|s, _| {
+        set_param(
+            s,
+            basic_id,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            2.0,
+            Quality::Final,
+        );
+    });
+    settle(&mut rt, "upstream basic edit refreshes histogram", |s| {
+        idle(s) && s.curve_hist_renders == 2
+    });
+    let hist_after = rt
+        .state
+        .curve_histogram_for(curve_id)
+        .expect("refreshed histogram");
+    let c_after = luma_centroid(hist_after);
+    assert!(
+        c_after > c_before + 10.0,
+        "brightening Basic below Tone Curve shifts histogram brighter: {c_before:.1} -> {c_after:.1}"
+    );
+}
+
+#[test]
+fn stack_drag_animates_siblings_and_glides_on_drop() {
+    let mut rt = opened();
+    rt.update(|s, _| {
+        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.color_grading"));
+        add_tool(s, &ToolId::new("builtin.vignette"));
+    });
+    settle(&mut rt, "three tools", idle);
+    tap(&mut rt, "stack");
+    settle(&mut rt, "stack settled", idle);
+
+    let cg_id = rt.state.rec.as_ref().unwrap().stack[1].id();
+    let vig_id = rt.state.rec.as_ref().unwrap().stack[2].id();
+    let row_y = |rt: &Runtime<State>, id: InstanceId| -> f32 {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(format!("entry-{}", id.0).as_str()) && !e.exiting)
+            .expect("stack row")
+            .rect[1]
+    };
+    let cg_y0 = row_y(&rt, cg_id);
+    let vig_y0 = row_y(&rt, vig_id);
+
+    // Drag vignette down past color_grading; color_grading must animate smoothly UP (not snap).
+    let (hx, hy) = rt.find(&format!("drag-{}", vig_id.0)).expect("drag handle");
+    rt.pointer_down(hx, hy);
+    rt.pointer_move(hx, hy + STACK_ROW_PITCH * 1.35);
+    rt.frame(1.0 / 60.0);
+    let cg_y_mid = row_y(&rt, cg_id);
+    assert!(
+        cg_y_mid < cg_y0 && cg_y_mid > vig_y0 + 1.0,
+        "sibling row animates smoothly mid-drag instead of snapping: start={cg_y0}, mid={cg_y_mid}, target={vig_y0}"
+    );
+    // Let sibling settle into slot 0 while drag is still held.
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    let cg_y_open = row_y(&rt, cg_id);
+    assert!(
+        (cg_y_open - vig_y0).abs() < 1.5,
+        "sibling settles into vacated slot 0: {cg_y_open} vs {vig_y0}"
+    );
+
+    // Drop vignette while 0.35*PITCH past slot 1: it must glide smoothly into slot 1, not snap.
+    rt.pointer_up(hx, hy + STACK_ROW_PITCH * 1.35);
+    rt.frame(1.0 / 60.0);
+    let vig_y_after_drop = row_y(&rt, vig_id);
+    assert!(
+        vig_y_after_drop > cg_y0 + 2.0,
+        "dropped row starts gliding from finger position instead of snapping: {vig_y_after_drop} vs final {cg_y0}"
+    );
+    for _ in 0..25 {
+        rt.frame(1.0 / 60.0);
+    }
+    let vig_y_final = row_y(&rt, vig_id);
+    assert!(
+        (vig_y_final - cg_y0).abs() < 1.5,
+        "dropped row glides cleanly to its final slot: {vig_y_final} vs {cg_y0}"
+    );
+}
+
+#[test]
+fn photo_stage_resize_animates_smoothly_without_per_frame_renders() {
+    let mut rt = opened();
+    rt.frame(0.5);
+    let gen_before = rt.state.generation.load(Ordering::SeqCst);
+
+    // Open Basic (0 -> 360 pt panel): stage animates smoothly over ~220ms with zero renders.
+    tap(&mut rt, "tool-builtin.basic");
+    assert!(
+        rt.state.stage_anim.is_some(),
+        "opening panel starts stage resize animation"
+    );
+    let mut saw_live_transform = false;
+    for step in 0..25 {
+        rt.frame(1.0 / 60.0);
+        assert_photo_visible_this_frame(&rt, &format!("open panel frame {step}"));
+        if rt.state.stage_anim.is_some()
+            && ((rt.state.zoom_live_scale.get() - 1.0).abs() > 0.01
+                || rt.state.zoom_live_offset.get()[1].abs() > 1.0)
+        {
+            saw_live_transform = true;
+        }
+    }
+    assert!(
+        saw_live_transform,
+        "photo layers animate via GPU live_scale/live_offset during panel resize"
+    );
+    assert!(rt.state.stage_anim.is_none(), "stage resize animation settled");
+    assert_eq!(
+        rt.state.generation.load(Ordering::SeqCst),
+        gen_before,
+        "opening a non-crop panel triggers zero per-frame preview re-renders"
+    );
+}
+
+#[test]
+fn panel_header_icon_does_not_morph_when_switching_from_stack_to_basic() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    settle(&mut rt, "basic added", idle);
+    let basic_id = rt.state.selected.expect("basic id");
+
+    // Open Stack panel (no header icon, wide title text), settle, then switch to Basic.
+    tap(&mut rt, "stack");
+    settle(&mut rt, "stack open", idle);
+    tap(&mut rt, &format!("stack-edit-{}", basic_id.0));
+
+    let icon_key = format!("tool-header-icon-{}", basic_id.0);
+    for frame in 0..20 {
+        rt.frame(1.0 / 60.0);
+        if let Some(el) = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(icon_key.as_str()) && !e.exiting)
+        {
+            assert!(
+                (el.rect[2] - 24.0).abs() < 1.0 && (el.rect[3] - 24.0).abs() < 1.0,
+                "frame {frame}: header icon must stay 24×24 (never stretch from Stack title): {:?}",
+                el.rect
+            );
+        }
+    }
+}
+
+#[test]
+fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
+    let mut rt = opened();
+    assert!(rt.find("status").is_none(), "status bar is removed");
+
+    // Trigger a transient toast and verify it renders and auto-dismisses after ~3 s.
+    rt.update(|s, _| s.show_toast("Exported test.jpg", ToastKind::Info));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("toast").is_some(), "toast appears over photo");
+    rt.frame(1.5);
+    assert!(rt.state.toast.is_some(), "toast still visible at 1.5 s");
+    rt.frame(2.0);
+    assert!(rt.state.toast.is_none(), "toast auto-dismisses after ~3 s");
+
+    // Zoom in and verify Fit pill is compact visually while keeping a >= 44 dp hit area.
+    let aspect = rt.state.preview_aspect();
+    let stage = rt.state.zoom.stage_size();
+    rt.update(|s, _| {
+        s.zoom
+            .zoom_at(2.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+    });
+    rt.frame(1.0 / 60.0);
+    let fit_hit = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("reset-zoom") && !e.exiting)
+        .expect("reset-zoom hit element");
+    let fit_pill = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("reset-zoom-pill") && !e.exiting)
+        .expect("reset-zoom visual pill");
+    assert!(
+        fit_hit.rect[3] >= 44.0 && fit_hit.rect[2] >= 44.0,
+        "Fit pill hit area must be >= 44 dp: {:?}",
+        fit_hit.rect
+    );
+    assert!(
+        fit_pill.rect[3] <= 30.0,
+        "Fit pill visual height must be compact: {:?}",
+        fit_pill.rect
+    );
+
+    // Geometry segmented tabs and custom toggle switch keep >= 44-48 dp touch targets.
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let geom_id = rt.state.selected.expect("geometry id");
+    let tab_el = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(format!("tab-{}-crop", geom_id.0).as_str()))
+        .expect("geometry crop tab");
+    assert!(
+        tab_el.rect[3] >= 44.0,
+        "segmented tab keeps >= 44 dp touch target: {:?}",
+        tab_el.rect
+    );
+    let toggle_key = param_key(geom_id, &[Seg::Key("crop".into()), Seg::Key("constrain".into())]);
+    let toggle_el = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(toggle_key.as_str()))
+        .expect("constrain toggle");
+    assert!(
+        toggle_el.rect[3] >= 48.0,
+        "custom toggle row keeps >= 48 dp hit height: {:?}",
+        toggle_el.rect
+    );
+}
+
+/// Opens a portrait (200×320) photo: on a phone it is height-limited, so a panel opening
+/// below it shrinks it.
+fn portrait_opened() -> Runtime<State> {
+    let img = image::RgbImage::from_fn(200, 320, |x, y| {
+        image::Rgb([(x * 255 / 199) as u8, (y * 255 / 319) as u8, 90])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    open_via(&mut rt, "portrait.png", png.into_inner());
+    settle(&mut rt, "portrait photo", |s| s.has_preview && idle(s));
+    rt
+}
+
+#[test]
+fn opening_a_panel_never_clips_the_shrinking_photo() {
+    use rune::render::KIND_IMAGE;
+    let mut rt = portrait_opened();
+    rt.frame(0.5);
+    let scale = rt.window_scale();
+    // The photo is the largest image drawn this frame.
+    let photo = |rt: &Runtime<State>| {
+        rt.instances
+            .iter()
+            .filter(|i| i.params[1] == KIND_IMAGE && i.rect[2] >= 40.0 * scale)
+            .max_by(|a, b| (a.rect[2] * a.rect[3]).total_cmp(&(b.rect[2] * b.rect[3])))
+            .copied()
+    };
+    // Tap by hand so the tap's own frame is checked too.
+    rt.frame(0.0);
+    let mut prev_h = photo(&rt).expect("photo drawn before the tap").rect[3];
+    let (x, y) = rt.find("tool-builtin.basic").expect("basic tool button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    let mut checked = 0;
+    let mut animated = false;
+    for step in 0..30 {
+        rt.frame(1.0 / 60.0);
+        animated |= rt.state.stage_anim.is_some();
+        let Some(photo) = photo(&rt) else {
+            continue;
+        };
+        let [_, y, _, h] = photo.rect;
+        // It shrinks smoothly: no frame jumps it to another size and back.
+        assert!(
+            h <= prev_h + 1.0 && h >= prev_h * 0.8,
+            "frame {step}: photo height jumped {prev_h} -> {h}"
+        );
+        prev_h = h;
+        let [_, cy0, _, cy1] = photo.clip;
+        assert!(
+            cy0 <= y + 1.0 && cy1 >= y + h - 1.0,
+            "frame {step}: clip {cy0}..{cy1} cuts into the photo {y}..{} (stage anim {:?})",
+            y + h,
+            rt.state.stage_anim
+        );
+        checked += 1;
+    }
+    assert!(animated, "the panel opening animated the stage");
+    assert!(checked > 10, "the photo was drawn while the panel opened");
+    assert!(rt.state.stage_anim.is_none(), "the animation settled");
+}
+
+#[test]
+fn a_failing_curve_histogram_render_is_requested_once() {
+    let mut rt = opened();
+    // Take the photo's pixels away from the engine: every prefix render now fails.
+    rt.state.engine.as_ref().unwrap().clear_sources();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
+    settle(&mut rt, "first histogram request", |s| s.curve_hist_requests == 1);
+    settle(&mut rt, "first histogram answer", |s| {
+        !s.curve_hist_req.is_pending() && s.curve_hist_in_flight.is_none()
+    });
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(
+        rt.state.curve_hist_requests, 1,
+        "a failed prefix render is not retried while nothing below the curve changed"
+    );
+    assert_eq!(rt.state.curve_hist_renders, 0, "no histogram landed");
+}
+
+fn texts(rt: &Runtime<State>) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.text)
+        .collect()
+}
+
+#[test]
+fn the_first_open_shows_opening_instead_of_the_empty_state() {
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    assert!(texts(&rt).iter().any(|t| t == "No photo yet"));
+    // Holding the render lock keeps the open worker from finishing.
+    let lock = rt.state.render_lock.clone();
+    let held = lock.lock().unwrap();
+    open_via(&mut rt, "photo.png", photo_png());
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.open_in_flight && rt.state.rec.is_none(), "the open is still running");
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|t| t == "Opening…"), "{shown:?}");
+    assert!(!shown.iter().any(|t| t == "No photo yet"), "{shown:?}");
+    assert!(rt.find("opening-loader").is_some());
+    drop(held);
+    settle(&mut rt, "open", |s| s.has_preview && idle(s));
+    assert!(!texts(&rt).iter().any(|t| t == "Opening…"));
+}
+
+#[test]
+fn an_export_shows_progress_until_its_bytes_land() {
+    let mut rt = opened();
+    rt.frame(0.0);
+    assert!(rt.find("render-indicator").is_none(), "idle: no indicator");
+    // Holding the render lock keeps the export worker from finishing.
+    let lock = rt.state.render_lock.clone();
+    let held = lock.lock().unwrap();
+    tap(&mut rt, "export");
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.exported.is_pending());
+    assert!(rt.find("render-indicator").is_some(), "the export shows the corner loader");
+    assert_eq!(toast_text(&rt.state), "Exporting…");
+    drop(held);
+    settle(&mut rt, "jpeg rendered", |s| s.pending_jpeg.is_some());
+    rt.frame(0.0);
+    assert!(
+        rt.find("render-indicator").is_none(),
+        "the loader goes once the save dialog takes over"
+    );
+}
+
+#[test]
+fn toasts_are_live_regions_alert_for_errors_status_for_info() {
+    let mut rt = opened();
+    let role = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("toast") && !e.exiting)
+            .expect("toast shown")
+            .role
+    };
+    rt.update(|s, _| s.show_toast("Export failed: disk full", ToastKind::Error));
+    rt.frame(0.0);
+    assert_eq!(role(&rt), "alert");
+    rt.update(|s, _| s.show_toast("Exported out.jpg", ToastKind::Info));
+    rt.frame(0.0);
+    assert_eq!(role(&rt), "status");
+}
+
+#[test]
+fn instance_chips_announce_which_instance_is_open() {
+    fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if v["key"] == key {
+            return Some(v);
+        }
+        v["children"].as_array()?.iter().find_map(|c| find(c, key))
+    }
+    let states = |rt: &Runtime<State>, key: &str| -> (String, Vec<String>) {
+        let json = rt.accessibility_json();
+        let node = find(&json, key).unwrap_or_else(|| panic!("no a11y node `{key}`"));
+        let states = node["states"]
+            .as_array()
+            .map_or(Vec::new(), |s| s.iter().filter_map(|v| v.as_str().map(String::from)).collect());
+        (node["role"].as_str().unwrap_or("").to_string(), states)
+    };
+    let mut rt = opened();
+    let basic = ToolId::new("builtin.basic");
+    let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+    rt.update(|s, _| add_tool(s, &basic));
+    settle(&mut rt, "basic 1 added", idle);
+    let id1 = rt.state.selected.expect("basic 1");
+
+    // A pending second instance: selected, with nothing to press.
+    tap(&mut rt, &format!("add-instance-{}", id1.0));
+    rt.frame(0.5);
+    let pending = rt.state.pending.as_ref().expect("pending basic 2").id;
+    let (role, st) = states(&rt, &format!("instance-chip-{}", pending.0));
+    assert_ne!(role, "button", "the pending chip has no action, so it is not a button");
+    assert!(st.contains(&"checked".to_string()), "{role} {st:?}");
+    let (_, st) = states(&rt, &format!("instance-chip-{}", id1.0));
+    assert!(st.contains(&"unchecked".to_string()), "{st:?}");
+
+    // Commit it, then switch back to the first: the checked state follows.
+    rt.update(|s, _| set_param(s, pending, &exp_path, -0.8, Quality::Final));
+    settle(&mut rt, "basic 2 committed", idle);
+    tap(&mut rt, &format!("instance-chip-{}", id1.0));
+    rt.frame(0.5);
+    let (_, st1) = states(&rt, &format!("instance-chip-{}", id1.0));
+    let (_, st2) = states(&rt, &format!("instance-chip-{}", pending.0));
+    assert!(st1.contains(&"checked".to_string()), "{st1:?}");
+    assert!(st2.contains(&"unchecked".to_string()), "{st2:?}");
 }

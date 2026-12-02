@@ -12,6 +12,7 @@
 //! (`rune::Latest`) through the Prism core on its own wgpu device; the preview shows exactly
 //! the sRGB pixels the export encodes.
 
+use prism_core::color::{BitDepth, OutputTarget};
 use prism_core::edit::{EditRecord, InstanceId, RawBlock, SourceId, StackEntry};
 use prism_core::engine::{Issue, RenderRequest, RenderedPixels};
 use prism_core::geom::{Pt, Rect};
@@ -22,15 +23,15 @@ use prism_core::params::{
 use prism_core::tool::{Ctx, Icon, InputKind, ToolDef, ToolId, ToolKind, ToolOutput};
 use prism_core::util::hash_bytes;
 use prism_core::{Blend, DeviceLimits, Engine, GpuContext, Instance, Registry};
-use rune::tok::{self, type_};
+use rune::tok::{self, TextStyle, type_};
 use rune::{
-    App, AppSpec, Color, Cx, Drag, El, FileDialogOptions, FileHandle, GesturePhase, ImageFilter,
-    Latest, Live, MagnifyEvent, Phase, Pixels, ScrollSpec, Shadow, SurfaceFit, Transition, Tx,
-    Waker, WheelEvent, col, el, row, text,
+    Anim, App, AppSpec, Color, Curve as MotionCurve, Cx, Drag, Easing, El, FileDialogOptions,
+    FileHandle, GesturePhase, GrowthSpec, ImageFilter, Latest, Live, MagnifyEvent, Phase, Pixels,
+    ScrollSpec, Shadow, SurfaceFit, Transition, Tx, Waker, WheelEvent, col, el, row, text,
 };
-use rune_kit::{Kit, Loader, Switch};
+use rune_kit::{Kit, Loader};
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -62,8 +63,8 @@ const HOLD_ORIGINAL_MS: u64 = 300;
 /// Maximum pointer movement (points) allowed during a photo tap or press-and-hold before it
 /// becomes a pan (matches Android touchSlop / Rune TOUCH_SLOP = 8 pt).
 const PHOTO_TOUCH_SLOP: f32 = 8.0;
-/// Maximum interval (seconds) between two photo taps to count as a double-tap.
-const DOUBLE_TAP_WINDOW_SECS: f64 = 0.42;
+/// Maximum interval (seconds) between two taps to count as a double-tap.
+pub(crate) const DOUBLE_TAP_WINDOW_SECS: f64 = 0.42;
 /// Maximum distance (points) between two photo taps to count as a double-tap (wide enough
 /// for natural thumb/finger taps on phones, unlike desktop 4 pt click slop).
 const DOUBLE_TAP_SLOP: f32 = 64.0;
@@ -72,6 +73,14 @@ const DOUBLE_TAP_SLOP: f32 = 64.0;
 const DOUBLE_TAP_FIT_TOLERANCE: f32 = 0.01;
 /// Duration of smooth double-tap and reset-zoom ease-out animations (seconds).
 const ZOOM_ANIM_SECS: f64 = 0.22;
+/// Duration of smooth photo stage / panel height ease-out animation (seconds).
+const PANEL_ANIM_SECS: f64 = 0.22;
+/// Duration of stack drag-and-drop sibling shift and drop-glide ease-out animation (seconds).
+const STACK_DRAG_ANIM_SECS: f32 = 0.18;
+/// Auto-dismiss duration for transient toast notifications over the photo (seconds).
+const TOAST_DURATION_SECS: f64 = 3.0;
+/// Long edge of the small upstream render used to compute curve histograms (pixels).
+const HISTOGRAM_LONG_EDGE: f32 = 256.0;
 /// Vertical drag distance (points) that doubles magnification during double-tap-and-drag zoom
 /// (dragging down zooms in, dragging up zooms out, matching Google Photos).
 const DOUBLE_TAP_ZOOM_PTS_PER_DOUBLING: f32 = 140.0;
@@ -101,6 +110,7 @@ const UI_ICONS: &[(&str, &str)] = &[
     ("off", include_str!("../assets/ui/eye-off.svg")),
     ("remove", include_str!("../assets/ui/trash-2.svg")),
     ("reset", include_str!("../assets/ui/rotate-ccw.svg")),
+    ("edit", include_str!("../assets/ui/pencil.svg")),
     ("add", include_str!("../assets/ui/plus.svg")),
     ("close", include_str!("../assets/ui/x.svg")),
     ("raw", include_str!("../assets/ui/sliders-horizontal.svg")),
@@ -394,6 +404,50 @@ struct ZoomAnim {
     to_fit: bool,
 }
 
+/// Smooth ease-out photo stage & panel resize animation: transforms the photo layers via GPU
+/// `live_scale` / `live_offset` in lockstep with the panel height tween with zero per-frame
+/// re-renders, then settles sharp output once if the displayed size changed.
+#[derive(Clone, Copy, Debug)]
+struct StageAnim {
+    start_clock: f64,
+    duration: f64,
+    from_panel_h: f32,
+    to_panel_h: f32,
+    from_stage_h: f32,
+    to_stage_h: f32,
+    stage_w: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToastKind {
+    Info,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Toast {
+    message: String,
+    kind: ToastKind,
+    expires_at: Option<f64>,
+    seq: u64,
+}
+
+/// Cached upstream histogram for one curve tool instance.
+#[derive(Clone, Debug)]
+struct CachedCurveHist {
+    open_gen: u64,
+    prefix_sig: u64,
+    hist: widgets::CurveHistogram,
+}
+
+struct CurveHistOut {
+    open_gen: u64,
+    id: InstanceId,
+    is_pending: bool,
+    prefix_sig: u64,
+    hist: widgets::CurveHistogram,
+}
+
 /// Second tap of a photo double-tap held down: releasing without dragging toggles fit ↔ 100%
 /// with animation; dragging vertically continuously zooms in (down) or out (up) anchored at
 /// `anchor` (Google Photos style).
@@ -526,6 +580,10 @@ struct ExportOut {
 /// Cached input [`Ctx`] entry for the currently open tool on the UI thread.
 type CachedToolCtx = (u64, InstanceId, bool, u64, Ctx);
 
+/// [`State::prefix_sig`] cache entry: `(open_gen, edit_rev, id, is_pending, tool)` and the
+/// signature computed for it.
+type CachedPrefixSig = ((u64, u64, InstanceId, bool, ToolId), u64);
+
 /// Last full-frame fit preview render `(generation, record, crop view, binned, quality)`,
 /// for skipping redundant GPU renders. The generation makes an entry obsolete as soon as
 /// another request supersedes it, so it is never deduped against a cancelled render.
@@ -573,6 +631,8 @@ pub struct State {
     /// Delayed wake for the corner activity indicator: only fires when a render stays in
     /// flight past [`SLOW_RENDER_MS`].
     slow_render: Latest<u64>,
+    /// True while an open request is in flight until `open_result` consumes it.
+    open_in_flight: bool,
     /// Generation of the active preview render currently in flight (cleared when consumed in
     /// `poll` or superseded/cancelled without a replacement).
     render_in_flight: Option<u64>,
@@ -600,6 +660,25 @@ pub struct State {
     double_tap_drag: Option<DoubleTapDrag>,
     /// Active smooth ease-out zoom/pan animation (double-tap toggle or reset-zoom pill).
     zoom_anim: Option<ZoomAnim>,
+    /// Current layout target height of the bottom panel (0.0 when hidden).
+    panel_h_target: f32,
+    /// Snap-only flag: start the bottom panel scrolled to the bottom for `--snap`.
+    snap_panel_bottom: bool,
+    /// Active smooth ease-out stage / panel resize animation.
+    stage_anim: Option<StageAnim>,
+    /// Background upstream histogram render for the active curve tool instance.
+    curve_hist_req: Latest<Result<CurveHistOut, String>>,
+    /// In-flight curve histogram request key `(open_gen, id, is_pending, prefix_sig)`.
+    curve_hist_in_flight: Option<(u64, InstanceId, bool, u64)>,
+    /// Key of the last curve histogram request that failed: not retried until the key
+    /// changes (another photo, instance, or an edit below the curve).
+    curve_hist_failed: Option<(u64, InstanceId, bool, u64)>,
+    #[cfg(test)]
+    curve_hist_requests: usize,
+    /// Cached upstream histograms keyed by `(id, is_pending)`.
+    curve_histograms: HashMap<(InstanceId, bool), CachedCurveHist>,
+    #[cfg(test)]
+    curve_hist_renders: usize,
     /// Export render: produces the JPEG bytes, before any output file is touched.
     exported: Latest<Result<ExportOut, String>>,
     /// Export write: the save dialog answered with a handle.
@@ -635,10 +714,9 @@ pub struct State {
     /// so returning from zoom to fit skips re-rendering when `preview` is already fresh.
     edit_rev: u64,
     fit_preview_rev: u64,
-    /// Last reported photo dimensions for restoring the status bar on instant unzoom.
-    last_original: (u32, u32),
-    last_editing: Option<(u32, u32)>,
-    status: String,
+    /// Transient toast notification shown over the photo for real errors and export results.
+    toast: Option<Toast>,
+    toast_seq: u64,
     selected: Option<InstanceId>,
     /// A tool opened from the tool bar that is still at schema defaults and not yet in
     /// `rec.stack`. Promoted into `rec.stack` (at `Engine::insert_index`) on the first real
@@ -662,6 +740,9 @@ pub struct State {
     /// A double-tap resets only when both taps do, so a step that moves the thumb under
     /// the pointer cannot turn the second tap into an unintended reset.
     pub(crate) slider_thumb_tap: HashSet<String>,
+    /// Last clean single tap on a matrix3 cell `(cell_key, clock_secs)` for touch-friendly
+    /// per-cell double-tap reset (tolerates natural finger offset inside the cell).
+    pub(crate) matrix_last_tap: Option<(String, f64)>,
     /// Which wheel a multi-wheel group shows, per tool instance and group path (the path's
     /// dotted form; empty for a tool's top-level params). Missing entries mean the first wheel.
     wheel_selection: HashMap<(InstanceId, String), usize>,
@@ -675,9 +756,6 @@ pub struct State {
     /// updated when a full-frame answer lands. On-canvas handles are hidden until it matches
     /// the open panel, so they never draw over a preview of the other shape.
     base_crop_view: Option<InstanceId>,
-    /// Advisory warning from the last successful reorder. Kept apart from `status` so renders
-    /// cannot overwrite it; cleared by the next edit or successful reorder.
-    warning: Option<String>,
     /// Last full-frame fit preview request `(preview_record, crop_view, binned, quality)` dispatched,
     /// used to skip redundant GPU renders when an edit (e.g. crop box drag while uncropped)
     /// produces the exact same `preview_record()`.
@@ -686,6 +764,9 @@ pub struct State {
     /// where `prefix_sig` covers `source`, `raw`, and every stack entry strictly before `id`.
     /// Eliminates redundant `Engine::plan_for` calls on the UI thread during geometry drags.
     cached_tool_ctx: Cell<Option<CachedToolCtx>>,
+    /// Last [`tool_prefix_sig`], reused while the record is unchanged (`edit_rev`): `poll`
+    /// and `view` ask for it on every frame a curve or canvas tool is open.
+    prefix_sig_cache: RefCell<Option<CachedPrefixSig>>,
     /// The instance the last preview request showed uncropped (see [`crop_view`]); `poll`
     /// re-renders when the panel's crop view changes.
     shown_crop_view: Option<InstanceId>,
@@ -743,6 +824,7 @@ impl State {
             open_stage_log: Vec::new(),
             settle: Latest::default().debounce(Duration::from_millis(SETTLE_MS)),
             slow_render: Latest::default().debounce(Duration::from_millis(SLOW_RENDER_MS)),
+            open_in_flight: false,
             render_in_flight: None,
             show_render_indicator: false,
             original_rendered: Latest::default(),
@@ -755,6 +837,17 @@ impl State {
             photo_last_tap: None,
             double_tap_drag: None,
             zoom_anim: None,
+            panel_h_target: 0.0,
+            snap_panel_bottom: false,
+            stage_anim: None,
+            curve_hist_req: Latest::default(),
+            curve_hist_in_flight: None,
+            curve_hist_failed: None,
+            #[cfg(test)]
+            curve_hist_requests: 0,
+            curve_histograms: HashMap::new(),
+            #[cfg(test)]
+            curve_hist_renders: 0,
             exported: Latest::default(),
             saved: Latest::default(),
             rec: None,
@@ -772,9 +865,8 @@ impl State {
             base_frame_px: (0, 0),
             edit_rev: 0,
             fit_preview_rev: 0,
-            last_original: (0, 0),
-            last_editing: None,
-            status: "Starting GPU…".into(),
+            toast: None,
+            toast_seq: 0,
             selected: None,
             pending: None,
             show_stack: false,
@@ -785,14 +877,15 @@ impl State {
             canvas_drag: None,
             drag_moved: HashSet::new(),
             slider_thumb_tap: HashSet::new(),
+            matrix_last_tap: None,
             wheel_selection: HashMap::new(),
             curve_selection: HashMap::new(),
             band_selection: HashMap::new(),
             tabs: HashMap::new(),
             base_crop_view: None,
-            warning: None,
             last_preview_render: None,
             cached_tool_ctx: Cell::new(None),
+            prefix_sig_cache: RefCell::new(None),
             shown_crop_view: None,
             pending_jpeg: None,
             generation: Arc::new(AtomicU64::new(0)),
@@ -809,6 +902,27 @@ impl State {
         self.canvas_drag = None;
         self.drag_moved.clear();
         self.slider_thumb_tap.clear();
+        self.matrix_last_tap = None;
+    }
+
+    fn show_toast(&mut self, msg: impl Into<String>, kind: ToastKind) {
+        self.toast_seq += 1;
+        self.toast = Some(Toast {
+            message: msg.into(),
+            kind,
+            expires_at: None,
+            seq: self.toast_seq,
+        });
+    }
+
+    /// Cached upstream histogram for curve tool instance `id`, if available for the active photo.
+    pub(crate) fn curve_histogram_for(&self, id: InstanceId) -> Option<&widgets::CurveHistogram> {
+        let is_pending = self.pending.as_ref().is_some_and(|p| p.id == id);
+        let open_gen = self.open_gen.load(Ordering::SeqCst);
+        self.curve_histograms
+            .get(&(id, is_pending))
+            .filter(|c| c.open_gen == open_gen)
+            .map(|c| &c.hist)
     }
 
     /// Changes the open tool, ending any drag whose handler would otherwise write the
@@ -833,6 +947,9 @@ impl State {
     fn promote_pending(&mut self, id: InstanceId) {
         self.pending = None;
         self.selected = Some(id);
+        if let Some(entry) = self.curve_histograms.remove(&(id, true)) {
+            self.curve_histograms.insert((id, false), entry);
+        }
     }
 
     fn clear_pending(&mut self) {
@@ -840,6 +957,7 @@ impl State {
             self.wheel_selection.retain(|(id, _), _| *id != inst.id);
             self.curve_selection.retain(|(id, _), _| *id != inst.id);
             self.band_selection.retain(|(id, _), _| *id != inst.id);
+            self.curve_histograms.remove(&(inst.id, true));
             self.tabs.remove(&inst.id);
             self.clear_drags();
         }
@@ -896,8 +1014,12 @@ impl State {
         self.frame_px = (0, 0);
         self.base_frame_px = (0, 0);
         self.fit_preview_rev = 0;
-        self.last_original = (0, 0);
-        self.last_editing = None;
+        self.panel_h_target = 0.0;
+        self.stage_anim = None;
+        self.curve_hist_req.cancel();
+        self.curve_hist_in_flight = None;
+        self.curve_hist_failed = None;
+        self.curve_histograms.clear();
         self.tabs.clear();
         self.wheel_selection.clear();
         self.curve_selection.clear();
@@ -906,7 +1028,6 @@ impl State {
         self.last_preview_render = None;
         self.cached_tool_ctx.set(None);
         self.shown_crop_view = None;
-        self.warning = None;
     }
 
     /// Finds an instance by id in either `rec.stack` or the uncommitted `pending` slot.
@@ -935,6 +1056,11 @@ impl State {
                 .with_rgba(|w, h, _| w as f32 / h.max(1) as f32)
                 .unwrap_or(1.0)
         }
+    }
+
+    /// Work the user waits on without a render behind it: an open or an export.
+    fn waiting_on_open_or_export(&self) -> bool {
+        self.open_in_flight || self.exported.is_pending() || self.saved.is_pending()
     }
 
     fn any_render_in_flight(&self) -> bool {
@@ -1712,19 +1838,72 @@ impl State {
         Some(rec)
     }
 
+    /// Live GPU `(scale, dy)` compensating for an active photo-stage resize animation so the
+    /// photo layers shrink/grow smoothly in lockstep with the panel height tween.
+    fn stage_anim_transform(&self) -> (f32, f32) {
+        let Some(anim) = self.stage_anim else {
+            return (1.0, 0.0);
+        };
+        let u = if anim.duration > 0.0 {
+            ((self.clock - anim.start_clock) / anim.duration).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let ease = Easing::EASE_OUT.eval(u as f32);
+        let cur_h = (anim.from_stage_h + (anim.to_stage_h - anim.from_stage_h) * ease).max(1.0);
+        let to_h = anim.to_stage_h.max(1.0);
+        let aspect = self.preview_aspect();
+        let fit_cur = widgets::image_fit_rect(anim.stage_w, cur_h, aspect);
+        let fit_to = widgets::image_fit_rect(anim.stage_w, to_h, aspect);
+        let s = if fit_to[2] > 0.0 {
+            fit_cur[2] / fit_to[2]
+        } else {
+            1.0
+        };
+        let dy = (cur_h - to_h) * 0.5;
+        (s, dy)
+    }
+
+    /// True from the handler that changes the panel height until `poll` starts the stage
+    /// animation for it.
+    fn stage_resize_pending(&self) -> bool {
+        self.has_preview && (desired_panel_height(self) - self.panel_h_target).abs() > 0.5
+    }
+
+    /// Height of the photo clip while the stage resizes, given the stage height `stage_h` the
+    /// photo layers are laid out at; `None` fills the stage. The clip lands at once
+    /// (`instant_changes`), but while a panel opens `zoom_live_scale` still draws the photo at
+    /// the larger current stage size, so the clip keeps the larger of the start and target
+    /// heights until the animation ends. (A clip on the stage tween would run about a frame
+    /// apart from the live transform and cut into the photo.)
+    fn photo_clip_h(&self, stage_h: f32) -> Option<f32> {
+        if let Some(anim) = self.stage_anim {
+            Some(anim.from_stage_h.max(anim.to_stage_h))
+        } else if self.stage_resize_pending() && desired_panel_height(self) > self.panel_h_target
+        {
+            // The stage is about to shrink: hold its current height for this frame.
+            Some(stage_h)
+        } else {
+            None
+        }
+    }
+
     /// Updates the live GPU scale and offset on the photo layer group so the baked layout
-    /// `(bz, bp)` renders at the current live `(s.zoom.zoom, clamped_pan)` with zero `view()`
-    /// rebuild or re-layout.
+    /// `(bz, bp)` renders at the current live `(s.zoom.zoom, clamped_pan)` composed with any
+    /// active stage-resize animation, with zero `view()` rebuild or re-layout.
     fn sync_zoom_live(&self) {
         let aspect = self.preview_aspect();
         let (bz, bp) = self.zoom_baked.get();
         let bz = bz.max(1e-4);
         let lz = self.zoom.zoom.max(1.0);
         let lp = self.zoom.clamped_pan(aspect);
-        let k = lz / bz;
-        self.zoom_live_scale.set(k);
+        let k_zoom = lz / bz;
+        let ox = lp[0] - bp[0] * k_zoom;
+        let oy = lp[1] - bp[1] * k_zoom;
+        let (stage_s, stage_dy) = self.stage_anim_transform();
+        self.zoom_live_scale.set(k_zoom * stage_s);
         self.zoom_live_offset
-            .set([lp[0] - bp[0] * k, lp[1] - bp[1] * k]);
+            .set([ox * stage_s, oy * stage_s + stage_dy]);
     }
 
     /// Marks the start of a live GPU zoom/pan gesture and cancels obsolete in-flight tile work
@@ -1866,20 +2045,16 @@ impl State {
         if self.fit_preview_rev != self.edit_rev || !self.has_preview {
             self.render(Quality::Final);
         } else {
-            // Cancel any superseded zoomed render without disturbing the status line.
+            // Cancel any superseded zoomed render cleanly.
             self.generation.fetch_add(1, Ordering::SeqCst);
             self.settle.cancel();
             self.clear_render_busy();
-            if self.last_original.0 > 0 && self.status.starts_with("Render failed") {
-                self.status = photo_status(&self.name, self.last_original, self.last_editing);
-            }
         }
     }
 
     /// Applies an edit to the record and re-renders the preview.
     fn edit(&mut self, quality: Quality, f: impl FnOnce(&mut EditRecord)) {
         if let Some(rec) = &mut self.rec {
-            self.warning = None;
             f(rec);
             self.edit_rev += 1;
             self.render(quality);
@@ -1916,7 +2091,7 @@ impl State {
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = None;
         let open_gen = self.open_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        self.status = format!("Opening {}…", handle.name());
+        self.open_in_flight = true;
         let (gens, lock, embedded_slot, waker) = (
             self.open_gen.clone(),
             self.render_lock.clone(),
@@ -1963,7 +2138,7 @@ impl State {
             self.engine_epoch,
         );
         let source_id = rec.source.id.clone();
-        self.status = "Exporting full resolution…".into();
+        self.show_toast("Exporting…", ToastKind::Info);
         self.exported.request((), move |_| {
             guard(
                 move || {
@@ -1995,6 +2170,7 @@ impl State {
             Ok(o) if o.open_gen != current => {}
             Err(e) if e.open_gen != current => {}
             Ok(o) => {
+                self.open_in_flight = false;
                 // Any render still in flight was for the previous photo (or a mid-open
                 // edit of it): supersede it before swapping the record.
                 self.generation.fetch_add(1, Ordering::SeqCst);
@@ -2021,6 +2197,7 @@ impl State {
                 self.render(Quality::Final);
             }
             Err(e) => {
+                self.open_in_flight = false;
                 if self.gpu_lost() {
                     self.engine_lost();
                     return;
@@ -2035,9 +2212,9 @@ impl State {
                     self.has_preview = false;
                 }
                 // An early failure (unreadable or empty file) never touched the engine:
-                // the current photo, its edits and its preview are kept, and only the
-                // status bar reports the error.
-                self.status = format!("Could not open: {}", e.msg);
+                // the current photo, its edits and its preview are kept, and only a
+                // transient toast reports the error.
+                self.show_toast(format!("Could not open: {}", e.msg), ToastKind::Error);
             }
         }
     }
@@ -2055,10 +2232,12 @@ impl State {
         // lands, and bump the open generation and engine epoch so an answer that
         // already landed is dropped by the tags in `poll` and `open_result`.
         self.opened.cancel();
+        self.open_in_flight = false;
         self.proxy_upgrade.cancel();
         self.settle.cancel();
         self.slow_render.cancel();
         self.original_rendered.cancel();
+        self.curve_hist_req.cancel();
         self.exported.cancel();
         *self
             .embedded_slot
@@ -2072,7 +2251,7 @@ impl State {
         self.reset_view_state();
         self.has_preview = false;
         self.pending_jpeg = None;
-        self.status = "GPU reset — reopen the photo".into();
+        self.show_toast("GPU reset — reopen the photo", ToastKind::Error);
         self.startup.request((), |_| guard(make_engine, |e| e));
     }
 
@@ -2233,15 +2412,8 @@ fn make_engine() -> Result<Arc<Engine>, String> {
 /// `poll` applies the pixels only when the generation still matches the app's.
 struct PreviewOut {
     generation: u64,
-    /// Which gesture state produced this frame: a Final frame concludes the status line,
-    /// an Interactive one arms the settle fallback.
+    /// Which gesture state produced this frame: an Interactive one arms the settle fallback.
     quality: Quality,
-    /// The photo's original full-resolution size, before any crop or rotate (for the
-    /// status bar).
-    original: (u32, u32),
-    /// The size of the source being edited, when it differs from `original` (an over-cap
-    /// raw opened as a downscaled proxy).
-    editing: Option<(u32, u32)>,
     /// Output frame size at scale 1.0 (after crop/rotate).
     frame_px: (u32, u32),
     /// Which instance this request showed uncropped ([`crop_view`]), captured with the
@@ -2270,8 +2442,6 @@ impl PreviewOut {
         Self {
             generation,
             quality,
-            original: (0, 0),
-            editing: None,
             frame_px: (0, 0),
             crop_view: None,
             edit_rev: 0,
@@ -2309,13 +2479,10 @@ fn render_preview_with(
     edit_rev: u64,
     binned: bool,
 ) -> Result<PreviewOut, String> {
-    // The frame at scale 1 sets the preview density. The status line reports source sizes
-    // instead: a crop or a rotate changes the frame, never the source.
+    // The frame at scale 1 sets the preview density.
     let frame = eng
         .render_size(rec, RenderRequest::full(1.0))
         .map_err(|e| e.to_string())?;
-    let source = eng.source_size(rec).map_err(|e| e.to_string())?;
-    let orig = eng.source_original_size(rec).map_err(|e| e.to_string())?;
     let fit_proxy_scale = (PREVIEW_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0);
     let scale = match quality {
         Quality::Final => fit_proxy_scale,
@@ -2343,8 +2510,6 @@ fn render_preview_with(
     Ok(PreviewOut {
         generation,
         quality,
-        original: (orig.w, orig.h),
-        editing: (source != orig).then_some((source.w, source.h)),
         frame_px: (frame.w, frame.h),
         crop_view,
         edit_rev,
@@ -2358,15 +2523,57 @@ fn render_preview_with(
     })
 }
 
-/// The status line of a landed photo, in source sizes (crop and rotate don't change it).
-/// For a proxied over-cap raw it says the photo is edited at reduced resolution and gives
-/// both sizes; otherwise only the photo's size.
-fn photo_status(name: &str, original: (u32, u32), editing: Option<(u32, u32)>) -> String {
-    let (w, h) = original;
-    match editing {
-        Some((ew, eh)) => format!("{name} · {ew}×{eh} of {w}×{h} (reduced resolution)"),
-        None => format!("{name} · {w}×{h}"),
+/// Renders the stack strictly BEFORE `inst` at low resolution (~256 px) into linear working-space
+/// pixels using `Engine::render_pixels` and bins the curve histograms in one pass.
+fn render_curve_histogram(
+    eng: &Engine,
+    rec: &EditRecord,
+    inst: &Instance,
+    is_pending: bool,
+    binned: bool,
+) -> Result<widgets::CurveHistogram, String> {
+    let prefix_len = if is_pending {
+        eng.insert_index(rec, &inst.tool)
+    } else {
+        rec.stack
+            .iter()
+            .position(|e| e.id() == inst.id)
+            .unwrap_or(rec.stack.len())
+    };
+    let mut prefix = rec.clone();
+    prefix.stack.truncate(prefix_len);
+    prefix.output = OutputTarget {
+        space: prefix.working.as_color_space(),
+        bit_depth: BitDepth::F16,
+        dither: false,
+        peak_nits: None,
+    };
+    let frame = eng
+        .render_size(&prefix, RenderRequest::full(1.0))
+        .map_err(|e| e.to_string())?;
+    let long = frame.long_edge().max(1) as f32;
+    let fit_proxy_scale = (PREVIEW_LONG_EDGE / long).min(1.0);
+    let hist_scale = (HISTOGRAM_LONG_EDGE / long).min(1.0);
+    let mut req = RenderRequest::full(hist_scale).develop_at(fit_proxy_scale);
+    if binned {
+        req = req.binned();
     }
+    let (px, _) = eng
+        .render_pixels(&prefix, req)
+        .map_err(|e| e.to_string())?;
+    Ok(widgets::compute_curve_histogram(&px.data, &prefix.working))
+}
+
+fn tool_has_curves(def: &ToolDef) -> bool {
+    fn kind_has_curve(kind: &ParamKind) -> bool {
+        match kind {
+            ParamKind::Curve { .. } => true,
+            ParamKind::Struct { fields } => fields.iter().any(|f| kind_has_curve(&f.kind)),
+            ParamKind::List { item, .. } => kind_has_curve(item),
+            _ => false,
+        }
+    }
+    def.params.iter().any(|p| kind_has_curve(&p.kind))
 }
 
 fn lcm_u32(a: u32, b: u32) -> u32 {
@@ -2593,6 +2800,7 @@ fn setup(s: &mut State, waker: Waker) {
     s.settle.set_waker(waker.clone());
     s.slow_render.set_waker(waker.clone());
     s.original_rendered.set_waker(waker.clone());
+    s.curve_hist_req.set_waker(waker.clone());
     s.exported.set_waker(waker.clone());
     s.saved.set_waker(waker);
     // A desktop scene may already have opened a photo on its own engine before setup runs;
@@ -2651,6 +2859,85 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             tx.wake_after(Duration::ZERO);
         }
     }
+    // Smooth ease-out photo stage & panel resize animation: when a panel opens, closes, or
+    // switches height, animate the photo layers via GPU `live_scale`/`live_offset` in lockstep
+    // with the panel tween with zero per-frame re-renders; settle sharp tiles once done.
+    let desired_panel_h = desired_panel_height(s);
+    if (desired_panel_h - s.panel_h_target).abs() > 0.5 {
+        let cur_panel_h = if let Some(prev) = s.stage_anim {
+            let u = if prev.duration > 0.0 {
+                ((clock - prev.start_clock) / prev.duration).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let e = Easing::EASE_OUT.eval(u as f32);
+            prev.from_panel_h + (prev.to_panel_h - prev.from_panel_h) * e
+        } else {
+            s.panel_h_target
+        };
+        let stage = s.zoom.stage_size();
+        let cur_stage_h = if let Some(prev) = s.stage_anim {
+            let u = if prev.duration > 0.0 {
+                ((clock - prev.start_clock) / prev.duration).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let e = Easing::EASE_OUT.eval(u as f32);
+            prev.from_stage_h + (prev.to_stage_h - prev.from_stage_h) * e
+        } else {
+            stage[1]
+        };
+        let to_stage_h = (cur_stage_h + (cur_panel_h - desired_panel_h)).max(1.0);
+        s.panel_h_target = desired_panel_h;
+        if s.has_preview && stage[0] > 0.0 && cur_stage_h > 0.0 {
+            s.stage_anim = Some(StageAnim {
+                start_clock: clock,
+                duration: PANEL_ANIM_SECS,
+                from_panel_h: cur_panel_h,
+                to_panel_h: desired_panel_h,
+                from_stage_h: cur_stage_h,
+                to_stage_h,
+                stage_w: stage[0],
+            });
+            s.sync_zoom_live();
+            tx.wake_after(Duration::ZERO);
+        } else {
+            s.stage_anim = None;
+        }
+        changed = true;
+    } else if let Some(anim) = s.stage_anim {
+        let u = if anim.duration > 0.0 {
+            ((clock - anim.start_clock) / anim.duration).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if u >= 1.0 {
+            s.stage_anim = None;
+            s.zoom.stage.set([anim.stage_w, anim.to_stage_h]);
+            s.zoom.reclamp(s.preview_aspect());
+            s.sync_zoom_live();
+            changed = true;
+        } else {
+            s.sync_zoom_live();
+            tx.wake_after(Duration::ZERO);
+        }
+    }
+    // Auto-dismiss transient toast notifications after TOAST_DURATION_SECS.
+    if let Some(toast) = &mut s.toast {
+        match toast.expires_at {
+            None => {
+                toast.expires_at = Some(clock + TOAST_DURATION_SECS);
+                tx.wake_after(Duration::from_secs_f64(TOAST_DURATION_SECS));
+            }
+            Some(exp) if clock >= exp => {
+                s.toast = None;
+                changed = true;
+            }
+            Some(exp) => {
+                tx.wake_after(Duration::from_secs_f64((exp - clock).max(0.0)));
+            }
+        }
+    }
     // Opening or leaving a crop (tab switch, panel close, another tool) changes what the
     // preview shows without editing the record. While zoomed the fit base is stale too, so
     // refresh it first; pyramid tiles are scheduled once that full frame lands.
@@ -2666,9 +2953,15 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // A zoomed view keeps its pan and visible tiles valid through stage changes (the panel
     // opening or closing) and frame changes. Re-clamp every frame; if any visible tile at
     // the current level is missing (and nothing is already rendering), schedule tiles.
-    // While a zoom/pan gesture or animation is active, defer all tile scheduling until it ends.
+    // While a zoom/pan gesture or animation (or stage resize animation) is active, defer all
+    // tile scheduling until it ends.
     let mut zoom_refresh = false;
-    if s.has_preview && s.zoom.is_zoomed() && !s.zoom_gesture_active && s.zoom_anim.is_none() {
+    if s.has_preview
+        && s.zoom.is_zoomed()
+        && !s.zoom_gesture_active
+        && s.zoom_anim.is_none()
+        && s.stage_anim.is_none()
+    {
         let aspect = s.preview_aspect();
         s.zoom.reclamp(aspect);
         if !s.holding_original
@@ -2684,15 +2977,8 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if let Some(r) = s.startup.take() {
         changed = true;
         match r {
-            Ok(eng) => {
-                s.set_engine(eng);
-                // A scene may already have opened a photo on its own engine before this
-                // async startup answer lands; never tell the user to open one over it.
-                if s.rec.is_none() && !s.status.starts_with("GPU reset") {
-                    s.status = "Open a photo to start.".into();
-                }
-            }
-            Err(e) => s.status = format!("GPU unavailable: {e}"),
+            Ok(eng) => s.set_engine(eng),
+            Err(e) => s.show_toast(format!("GPU unavailable: {e}"), ToastKind::Error),
         }
     }
     // Drain Stage-1 embedded JPEG preview before `opened.take()` so Stage 1 always lands
@@ -2728,7 +3014,6 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
         let current_open = s.open_gen.load(Ordering::SeqCst);
         let mut saw_interactive = false;
-        let mut saw_tile_dims = false;
         let mut need_bg_fit_refresh = false;
         for res in tile_results {
             match res {
@@ -2755,11 +3040,6 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         {
                             continue;
                         }
-                    }
-                    if batch.original.0 > 0 {
-                        s.last_original = batch.original;
-                        s.last_editing = batch.editing;
-                        saw_tile_dims = true;
                     }
                     if batch.quality == Quality::Interactive
                         && batch.is_visible
@@ -2849,19 +3129,10 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         s.engine_lost();
                         break;
                     } else if s.engine.is_some() {
-                        s.status = format!("Render failed: {e}");
+                        s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
                     }
                 }
             }
-        }
-        if saw_tile_dims
-            && s.status.starts_with("Render failed")
-            && !s.opened.is_pending()
-            && !s.exported.is_pending()
-            && !s.saved.is_pending()
-            && s.pending_jpeg.is_none()
-        {
-            s.status = photo_status(&s.name, s.last_original, s.last_editing);
         }
         if need_bg_fit_refresh
             && s.zoom.is_zoomed()
@@ -2913,10 +3184,6 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             s.frame_px = p.frame_px;
                             s.base_frame_px = p.frame_px;
                         }
-                        if p.original.0 > 0 {
-                            s.last_original = p.original;
-                            s.last_editing = p.editing;
-                        }
                         s.preview.set(p.w, p.h, p.rgba);
                         s.has_preview = true;
                         s.applied_preview_tag = (p.generation, p.quality);
@@ -2959,18 +3226,6 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             s.needs_full_proxy,
                             false,
                         );
-                    }
-                    // Update the photo name/size status when a final frame lands, without
-                    // clobbering active open or export progress (and never showing stage names).
-                    if !s.rendered.is_pending()
-                        && p.quality == Quality::Final
-                        && p.original.0 > 0
-                        && !s.opened.is_pending()
-                        && !s.exported.is_pending()
-                        && !s.saved.is_pending()
-                        && s.pending_jpeg.is_none()
-                    {
-                        s.status = photo_status(&s.name, p.original, p.editing);
                     }
                     if !s.rendered.is_pending() {
                         s.render_in_flight = None;
@@ -3025,7 +3280,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 if s.gpu_lost() {
                     s.engine_lost();
                 } else if s.engine.is_some() {
-                    s.status = format!("Render failed: {e}");
+                    s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
                 }
                 // No engine: it was already lost and dropped; this error is stale.
             }
@@ -3058,10 +3313,6 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                                 s.frame_px = p.frame_px;
                                 s.base_frame_px = p.frame_px;
                             }
-                            if p.original.0 > 0 {
-                                s.last_original = p.original;
-                                s.last_editing = p.editing;
-                            }
                             s.preview.set(p.w, p.h, p.rgba);
                             s.has_preview = true;
                             s.fit_preview_rev = s.fit_preview_rev.max(p.edit_rev);
@@ -3091,7 +3342,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 } else {
                     s.needs_full_proxy = false;
                     if s.engine.is_some() {
-                        s.status = format!("Render failed: {e}");
+                        s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
                     }
                 }
             }
@@ -3133,9 +3384,105 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 if s.gpu_lost() {
                     s.engine_lost();
                 } else if s.engine.is_some() {
-                    s.status = format!("Render failed: {e}");
+                    s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
                 }
             }
+        }
+    }
+    // Drain completed off-UI-thread curve histogram render.
+    if let Some(r) = s.curve_hist_req.take() {
+        // With a newer request still running, this answer is not the in-flight key's.
+        let key = if s.curve_hist_req.is_pending() {
+            None
+        } else {
+            s.curve_hist_in_flight.take()
+        };
+        match r {
+            Ok(out) => {
+                let current_open = s.open_gen.load(Ordering::SeqCst);
+                if out.open_gen == current_open && s.rec.is_some() {
+                    s.curve_histograms.insert(
+                        (out.id, out.is_pending),
+                        CachedCurveHist {
+                            open_gen: out.open_gen,
+                            prefix_sig: out.prefix_sig,
+                            hist: out.hist,
+                        },
+                    );
+                    #[cfg(test)]
+                    {
+                        s.curve_hist_renders += 1;
+                    }
+                    changed = true;
+                }
+            }
+            Err(_) if s.gpu_lost() => {
+                s.engine_lost();
+                changed = true;
+            }
+            // The histogram is an aid, not an error to report: the curve draws without one,
+            // and the same prefix is not retried until something below the curve changes.
+            Err(_) => {
+                if key.is_some() {
+                    s.curve_hist_failed = key;
+                }
+            }
+        }
+    }
+    // Request an upstream curve histogram off the UI thread when a curve tool panel is open
+    // and its cached histogram is missing or stale (an edit landed below the curve instance).
+    // Not while a photo opens: `open_gen` is already the new photo's, but `rec` is still the
+    // old one, whose source the open worker is releasing.
+    if let PanelView::Tool(id) = panel_view(s)
+        && !s.open_in_flight
+        && let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref())
+        && let Some(inst) = s.find_instance(id).cloned()
+        && let Some(def) = eng.registry().tool(&inst.tool)
+        && tool_has_curves(def)
+    {
+        let is_pending = s.pending.as_ref().is_some_and(|p| p.id == id);
+        let open_gen = s.open_gen.load(Ordering::SeqCst);
+        let sig = s.prefix_sig(&eng, rec, &inst, is_pending);
+        let fresh = s
+            .curve_histograms
+            .get(&(id, is_pending))
+            .is_some_and(|c| c.open_gen == open_gen && c.prefix_sig == sig);
+        let key = Some((open_gen, id, is_pending, sig));
+        let in_flight = s.curve_hist_in_flight == key;
+        let failed = s.curve_hist_failed == key;
+        if !fresh && !in_flight && !failed {
+            #[cfg(test)]
+            {
+                s.curve_hist_requests += 1;
+            }
+            let rec_clone = rec.clone();
+            let lock = s.render_lock.clone();
+            let open_gens = s.open_gen.clone();
+            let binned = s.needs_full_proxy;
+            s.curve_hist_in_flight = Some((open_gen, id, is_pending, sig));
+            s.curve_hist_req.request((), move |_| {
+                guard(
+                    move || {
+                        if open_gens.load(Ordering::SeqCst) != open_gen {
+                            return Err("superseded".into());
+                        }
+                        let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
+                        if open_gens.load(Ordering::SeqCst) != open_gen {
+                            return Err("superseded".into());
+                        }
+                        let hist =
+                            render_curve_histogram(&eng, &rec_clone, &inst, is_pending, binned)?;
+                        Ok(CurveHistOut {
+                            open_gen,
+                            id,
+                            is_pending,
+                            prefix_sig: sig,
+                            hist,
+                        })
+                    },
+                    |e| e,
+                )
+            });
         }
     }
     if s.slow_render.take().is_some() && s.has_preview && s.any_render_in_flight() {
@@ -3164,7 +3511,6 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     .is_some_and(|rec| rec.source.id == out.source_id);
                 if still_active && s.engine_epoch == out.engine_epoch {
                     s.pending_jpeg = Some(out.jpeg);
-                    s.status = "Saving…".into();
                     // The name from export time, not the (possibly changed) current
                     // one: these bytes were rendered for that file.
                     let stem = out
@@ -3184,28 +3530,27 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             let Some(jpeg) = s.pending_jpeg.take() else {
                                 return;
                             };
-                            s.status = "Writing JPEG…".into();
                             s.saved.request((handle, jpeg), move |(h, b)| {
                                 guard(move || write_jpeg(&h, &b), |e| e)
                             });
                         }
                         Ok(None) => {
                             s.pending_jpeg = None;
-                            s.status = "Export cancelled".into();
+                            s.show_toast("Export cancelled", ToastKind::Info);
                         }
                         Err(e) => {
                             s.pending_jpeg = None;
-                            s.status = format!("Picker failed: {e}");
+                            s.show_toast(format!("Picker failed: {e}"), ToastKind::Error);
                         }
                     });
                 }
-                // Stale export: dropped silently; whatever superseded it owns the status.
+                // Stale export: dropped silently.
             }
             Err(e) => {
                 if s.gpu_lost() {
                     s.engine_lost();
                 } else if s.engine.is_some() {
-                    s.status = format!("Export failed: {e}");
+                    s.show_toast(format!("Export failed: {e}"), ToastKind::Error);
                 }
                 // No engine: it was already lost and dropped; this error is stale.
             }
@@ -3213,10 +3558,10 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     if let Some(r) = s.saved.take() {
         changed = true;
-        s.status = match r {
-            Ok(name) => format!("Exported {name}"),
-            Err(e) => format!("Export failed: {e}"),
-        };
+        match r {
+            Ok(name) => s.show_toast(format!("Exported {name}"), ToastKind::Info),
+            Err(e) => s.show_toast(format!("Export failed: {e}"), ToastKind::Error),
+        }
     }
     if zoom_refresh && !s.rendered.is_pending() && !s.tile_worker.is_busy() {
         s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
@@ -3297,10 +3642,40 @@ fn add_tool(s: &mut State, tool: &ToolId) {
     s.raw_open = false;
 }
 
+/// Opens a new pending instance of `tool` (at schema defaults) without mutating `rec.stack` yet.
+/// On its first real edit, `write_param` promotes it into `rec.stack` at `Engine::insert_index`.
+fn add_pending_tool(s: &mut State, tool: &ToolId) {
+    let Some(next_id) = s.rec.as_ref().map(|r| r.next_id) else {
+        return;
+    };
+    // Already editing an uncommitted pending instance of this tool: wait for its first edit.
+    if s.pending.as_ref().is_some_and(|p| &p.tool == tool) {
+        return;
+    }
+    let Some(eng) = s.engine.clone() else { return };
+    let Some(def) = eng.registry().tool(tool).cloned() else {
+        return;
+    };
+    s.clear_pending();
+    let id = InstanceId(next_id);
+    s.set_pending(Some(Instance {
+        id,
+        tool: def.id.clone(),
+        tool_version: def.version,
+        enabled: true,
+        params: def.default_params(),
+        opacity: 1.0,
+        blend: Blend::default(),
+    }));
+    s.set_selected(None);
+    s.show_stack = false;
+    s.raw_open = false;
+}
+
 /// Moves stack entry `id` to `target_stack_idx` (0 = first-applied / bottom, `len - 1` =
 /// last-applied / top). Validates the proposed stack against [`Engine::validate`] and refuses
 /// invalid moves (raw block entries, input-kind violations, or any `Issue::Error`) with a
-/// short status message. Valid moves trigger exactly one [`Quality::Final`] render.
+/// transient toast. Valid moves trigger exactly one [`Quality::Final`] render.
 fn reorder_entry(s: &mut State, id: InstanceId, target_stack_idx: usize) -> bool {
     let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
         return false;
@@ -3309,7 +3684,7 @@ fn reorder_entry(s: &mut State, id: InstanceId, target_stack_idx: usize) -> bool
     if let Some(raw) = &rec.raw
         && (raw.demosaic.id == id || raw.tools.iter().any(|t| t.id == id))
     {
-        s.status = "RAW entries stay at the bottom".into();
+        s.show_toast("RAW entries stay at the bottom", ToastKind::Error);
         return false;
     }
     let Some(from) = rec.stack.iter().position(|e| e.id() == id) else {
@@ -3330,22 +3705,12 @@ fn reorder_entry(s: &mut State, id: InstanceId, target_stack_idx: usize) -> bool
         Issue::Error { msg, .. } => Some(msg.clone()),
         Issue::Advisory { .. } => None,
     }) {
-        s.status = format!("Cannot move: {msg}");
+        s.show_toast(format!("Cannot move: {msg}"), ToastKind::Error);
         return false;
     }
-    let warnings: Vec<String> = issues
-        .iter()
-        .filter_map(|i| match i {
-            Issue::Advisory { msg, .. } => Some(msg.clone()),
-            Issue::Error { .. } => None,
-        })
-        .collect();
     s.edit(Quality::Final, |rec| {
         rec.stack = candidate.stack;
     });
-    // Advisories never block a move (the stack is free), but they must stay visible after
-    // the render status is replaced by the next frame.
-    s.warning = (!warnings.is_empty()).then(|| warnings.join(" · "));
     true
 }
 
@@ -3371,6 +3736,8 @@ fn remove_entry(s: &mut State, id: InstanceId) {
     s.wheel_selection.retain(|(instance, _), _| *instance != id);
     s.curve_selection.retain(|(instance, _), _| *instance != id);
     s.band_selection.retain(|(instance, _), _| *instance != id);
+    s.curve_histograms
+        .retain(|(instance, _), _| *instance != id);
     s.tabs.remove(&id);
     s.edit(Quality::Final, |rec| rec.stack.retain(|e| e.id() != id));
 }
@@ -3891,33 +4258,30 @@ impl Ctl<'_> {
                             ))
                         })
                         .unwrap_or(false);
-                let key = param_key(id, &path);
-                let mut switch = Switch::new(*b).label(label);
-                if cannot_cover {
-                    switch = switch
-                        .disabled(true)
-                        .description("Can't fill the crop at these settings");
-                }
-                switch
-                    .on_toggle(move |s: &mut State| {
-                        let next = if current_bool(s, id, &path) { 0.0 } else { 1.0 };
-                        set_param(s, id, &path, next, Quality::Final);
-                    })
-                    .build(self.k)
-                    .key(key)
+                widgets::toggle(
+                    id,
+                    &path,
+                    label,
+                    *b,
+                    cannot_cover,
+                    cannot_cover.then_some("Can't fill the crop at these settings"),
+                )
             }
             (K::Enum { options, .. }, V::Enum(i)) => {
                 let compact_bar = options.len() <= 4 && options.iter().all(|o| o.len() <= 12);
                 let control = if compact_bar {
-                    let mut bar = segmented_trough();
-                    for (n, o) in options.iter().enumerate() {
-                        let (id, p) = (self.id, path.clone());
-                        let key = format!("{}-{n}", param_key(self.id, &path));
-                        bar = bar.child(segment_button(key, o, n == *i).on_press(
-                            move |s: &mut State| set_param(s, id, &p, n as f32, Quality::Final),
-                        ));
-                    }
-                    bar
+                    let buttons = options
+                        .iter()
+                        .enumerate()
+                        .map(|(n, o)| {
+                            let (id, p) = (self.id, path.clone());
+                            let key = format!("{}-{n}", param_key(self.id, &path));
+                            segment_button(key, o, n == *i).on_press(move |s: &mut State| {
+                                set_param(s, id, &p, n as f32, Quality::Final)
+                            })
+                        })
+                        .collect();
+                    segmented_control(buttons)
                 } else {
                     let mut r = row().gap(8.0);
                     for (n, o) in options.iter().enumerate() {
@@ -3938,6 +4302,7 @@ impl Ctl<'_> {
                 widgets::wheel(id, &path, label, *w, *default, self.width, self.scale)
             }
             (K::Curve { default, periodic }, V::Curve(c)) => widgets::curve(
+                self.state,
                 id,
                 &path,
                 label,
@@ -4048,8 +4413,9 @@ fn addable(def: &ToolDef) -> bool {
 }
 
 /// Tools with the geometry two-level struct structure (Crop & Rotate + Geometry) show one tab
-/// per struct. Other tools whose top-level parameters are structs (such as Basic's Light,
-/// Color and Effects) render as a single scrolling list of sections separated by dividers.
+/// per struct. Other tools whose top-level parameters are structs (such as Basic's White
+/// Balance, Tone, Presence and Levels) render as a single scrolling list of sections separated
+/// by dividers.
 fn tabbed(def: &ToolDef) -> bool {
     matches!(def.kind, ToolKind::Geometry(_))
         && def.params.len() == 2
@@ -4154,96 +4520,107 @@ fn icon_button(s: &State, key: String, icon_id: &str, label: &str, active: bool)
         .child(icon(s, icon_id, 22.0))
 }
 
-/// Round 48 dp icon button sitting inside a `t.card` panel header (elevated dark surface).
-fn panel_icon_button(s: &State, key: String, icon_id: &str, label: &str, active: bool) -> El {
+/// Compact 2–4 option segmented control: ~36 dp visual dark trough with ≥ 48 dp touch targets
+/// achieved via transparent vertical hit padding.
+fn segmented_control(buttons: Vec<El>) -> El {
     let t = tok::theme(true);
-    let accent = tok::accent(0, true);
-    el().key(key)
-        .size(48.0, 48.0)
-        .radius(24.0)
-        .center()
-        .fill(if active { accent } else { t.control_off })
-        .border(1.0, if active { accent } else { t.card_border })
-        .hover(t.hover)
-        .press(t.press)
-        .press_scale(0.94)
-        .role("button")
-        .label(label.to_string())
-        .child(icon(s, icon_id, 20.0))
-}
-
-/// Outer dark trough for compact 2–4 option segmented bars and tab selectors.
-fn segmented_trough() -> El {
-    let t = tok::theme(true);
-    row()
+    let trough = el()
+        .absolute(0.0, 6.0)
         .w_full()
-        .padding(3.0)
-        .gap(4.0)
-        .radius(16.0)
+        .h(36.0)
+        .radius(11.0)
         .fill(t.bg)
         .border(1.0, t.card_border)
+        .a11y_hidden();
+    let mut r = row().w_full().h(48.0).px(3.0).gap(3.0);
+    for b in buttons {
+        r = r.child(b);
+    }
+    el().w_full().h(48.0).child(trough).child(r)
 }
 
-/// One 48 dp segment inside [`segmented_trough`].
+/// One segment inside [`segmented_control`]: 48 dp touch target wrapping a 30 dp visual pill.
 fn segment_button(key: String, label: &str, selected: bool) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
-    el().key(key)
-        .grow(1.0)
-        .min_w(48.0)
-        .h(48.0)
-        .px(12.0)
-        .radius(13.0)
+    let visual = el()
+        .w_full()
+        .h_full()
+        .px(10.0)
+        .radius(8.0)
         .center()
         .fill(if selected {
             accent
         } else {
             Color::TRANSPARENT
         })
+        .a11y_hidden()
+        .child(
+            text(label.to_string())
+                .font(if selected {
+                    TextStyle::new(12.0, 600.0)
+                } else {
+                    type_::LABEL
+                })
+                .color(if selected {
+                    Color::WHITE
+                } else {
+                    t.text_secondary
+                })
+                .nowrap(),
+        );
+    el().key(key)
+        .grow(1.0)
+        .min_w(44.0)
+        .h(48.0)
+        .py(9.0)
+        .center()
         .hover(if selected { Color::TRANSPARENT } else { t.hover })
         .press(t.press)
         .press_scale(0.97)
         .role("button")
         .label(label.to_string())
+        .child(visual)
+}
+
+/// A standalone pill button for wrapping/scrolling option groups (Aspect presets, RAW demosaic):
+/// 34 dp visual pill inside a 48 dp vertical touch target.
+fn pill_button(key: String, label: &str, selected: bool) -> El {
+    let t = tok::theme(true);
+    let accent = tok::accent(0, true);
+    let visual = el()
+        .h(34.0)
+        .px(14.0)
+        .radius(17.0)
+        .center()
+        .fill(if selected { accent } else { t.bg })
+        .border(1.0, if selected { accent } else { t.card_border })
+        .a11y_hidden()
         .child(
             text(label.to_string())
-                .font(if selected { type_::TITLE } else { type_::BODY })
+                .font(if selected {
+                    TextStyle::new(12.0, 600.0)
+                } else {
+                    type_::LABEL
+                })
                 .color(if selected {
                     Color::WHITE
                 } else {
                     t.text_secondary
                 })
                 .nowrap(),
-        )
-}
-
-/// A standalone 48 dp pill button for wrapping enum / option groups (Aspect presets, RAW demosaic).
-fn pill_button(key: String, label: &str, selected: bool) -> El {
-    let t = tok::theme(true);
-    let accent = tok::accent(0, true);
+        );
     el().key(key)
-        .min_w(52.0)
+        .min_w(48.0)
         .h(48.0)
-        .px(16.0)
-        .radius(24.0)
+        .py(7.0)
         .center()
-        .fill(if selected { accent } else { t.bg })
-        .border(1.0, if selected { accent } else { t.card_border })
         .hover(if selected { Color::TRANSPARENT } else { t.hover })
         .press(t.press)
         .press_scale(0.96)
         .role("button")
         .label(label.to_string())
-        .child(
-            text(label.to_string())
-                .font(if selected { type_::TITLE } else { type_::BODY })
-                .color(if selected {
-                    Color::WHITE
-                } else {
-                    t.text_secondary
-                })
-                .nowrap(),
-        )
+        .child(visual)
 }
 
 fn header(s: &State) -> El {
@@ -4261,7 +4638,7 @@ fn header(s: &State) -> El {
             tx.pick_file(options, |s: &mut State, res, _tx: &mut Tx| match res {
                 Ok(Some(handle)) => s.open(handle),
                 Ok(None) => {}
-                Err(e) => s.status = format!("Picker failed: {e}"),
+                Err(e) => s.show_toast(format!("Picker failed: {e}"), ToastKind::Error),
             });
         },
     );
@@ -4351,31 +4728,54 @@ fn tap_raw(s: &mut State) {
     s.stack_drag = None;
 }
 
+fn panel_content_transition(e: El) -> El {
+    e.transition(Transition::asymmetric(
+        Transition::opacity(),
+        Transition::none(),
+    ))
+    .transition_motion(MotionCurve::tween(0.14, Easing::EASE_OUT), Anim::INSTANT)
+}
+
 /// Bottom-to-top layer stack: last-applied at the top, first-applied at the bottom (with any
-/// RAW demosaic block fixed below it). Drag handles reorder entries; dropping validates via
-/// [`Engine::validate`] and runs one Final render.
+/// RAW demosaic block fixed below it). Flat, borderless rows animate smoothly into their new
+/// slots during drag, and a dropped row glides from the finger into its final slot.
 fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
-    let mut list = col().w_full().gap(STACK_ROW_GAP).child(
-        row()
-            .w_full()
-            .h(STACK_HEADER_H)
-            .center_y()
-            .child(
-                text("Stack · runs bottom to top")
-                    .font(type_::SECTION)
-                    .color(t.text_secondary)
-                    .grow(1.0),
-            )
-            .child(
-                panel_icon_button(s, "stack-close".into(), "ui:close", "Close stack", false)
-                    .on_press(|s: &mut State| {
-                        s.show_stack = false;
-                        s.stack_drag = None;
-                    }),
-            ),
-    );
+    let mut list = col()
+        .key("panel-stack")
+        .w_full()
+        .gap(STACK_ROW_GAP)
+        .child(
+            row()
+                .key("stack-header")
+                .w_full()
+                .h(STACK_HEADER_H)
+                .center_y()
+                .child(
+                    text("Stack · runs bottom to top")
+                        .key("stack-header-title")
+                        .font(type_::SECTION)
+                        .color(t.text_secondary)
+                        .grow(1.0),
+                )
+                .child(
+                    el().key("stack-close")
+                        .size(48.0, 48.0)
+                        .radius(24.0)
+                        .center()
+                        .hover(t.hover)
+                        .press(t.press)
+                        .press_scale(0.94)
+                        .role("button")
+                        .label("Close stack")
+                        .child(icon(s, "ui:close", 20.0))
+                        .on_press(|s: &mut State| {
+                            s.show_stack = false;
+                            s.stack_drag = None;
+                        }),
+                ),
+        );
     // Display top-to-bottom as last-applied to first-applied (reverse of `rec.stack`).
     let visible: Vec<(usize, &Instance)> = rec
         .stack
@@ -4389,61 +4789,56 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
         .collect();
     let has_raw = rec.raw.is_some();
     if visible.is_empty() && !has_raw {
-        return list.child(
-            text("No tools yet. Tap a tool icon below.")
-                .font(type_::BODY)
-                .color(t.text_secondary),
+        return panel_content_transition(
+            list.child(
+                text("No tools yet. Tap a tool icon below.")
+                    .font(type_::BODY)
+                    .color(t.text_secondary),
+            ),
         );
     }
+
+    // Count instances per tool in bottom-to-top stack order so duplicates are clearly numbered.
+    let mut tool_totals: HashMap<&ToolId, usize> = HashMap::new();
+    let mut inst_ordinal: HashMap<InstanceId, usize> = HashMap::new();
+    for entry in &rec.stack {
+        if let StackEntry::Tool(inst) = entry {
+            let count = tool_totals.entry(&inst.tool).or_insert(0);
+            *count += 1;
+            inst_ordinal.insert(inst.id, *count);
+        }
+    }
+
     let n = visible.len();
     let drag = s.stack_drag;
-    let drop_line = |invalid: bool, y: f32| {
-        el().key("stack-drop-indicator")
-            .absolute(0.0, y)
-            .w_full()
-            .h(3.0)
-            .radius(1.5)
-            .paint_order(20)
-            .fill(if invalid {
-                Color {
-                    r: 0.82,
-                    g: 0.10,
-                    b: 0.10,
-                    a: 1.0,
-                }
-            } else {
-                accent
-            })
-            .a11y_hidden()
-    };
-    // Absolute y of the insertion line before row `display_idx` (the flexible list used to
-    // insert a 3 pt row plus a gap, shifting the dragged row by 9 pt mid-gesture).
-    let drop_y =
-        |display_idx: usize| STACK_HEADER_H + STACK_ROW_GAP + display_idx as f32 * STACK_ROW_PITCH;
+    let drag_anim = MotionCurve::tween(STACK_DRAG_ANIM_SECS, Easing::EASE_OUT);
+
+    let mut rows = col()
+        .key("stack-rows")
+        .w_full()
+        .gap(STACK_ROW_GAP)
+        .growth(GrowthSpec::default());
 
     for (display_idx, &(_stack_idx, inst)) in visible.iter().enumerate() {
-        // Insertion line before this row when dragging upward to `display_idx`.
-        if let Some(d) = drag
-            && d.to_display < d.from_display
-            && d.to_display == display_idx
-        {
-            list = list.child(drop_line(false, drop_y(display_idx)));
-        }
-
         let id = inst.id;
-        let name = eng
+        let base_name = eng
             .registry()
             .tool(&inst.tool)
             .map(|d| d.name.clone())
             .unwrap_or_else(|| inst.tool.0.clone());
+        let name = if tool_totals.get(&inst.tool).copied().unwrap_or(0) > 1 {
+            let ord = inst_ordinal.get(&id).copied().unwrap_or(1);
+            format!("{base_name} · {ord}")
+        } else {
+            base_name
+        };
         let is_dragged = drag.is_some_and(|d| d.id == id);
+        // Borderless 48 dp hit-area action buttons on flat rows.
         let row_btn = |key: &str, ic: &str, label: &str| {
             el().key(format!("{key}-{}", id.0))
                 .size(48.0, 48.0)
                 .radius(12.0)
                 .center()
-                .fill(t.control_off)
-                .border(1.0, t.card_border.alpha(0.65))
                 .hover(t.hover)
                 .press(t.press)
                 .press_scale(0.94)
@@ -4485,22 +4880,29 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                         let to_display = (display_idx as isize + delta_rows)
                             .clamp(0, max_drag as isize)
                             as usize;
+                        // Rune snaps drag-move commits by default; request animated commits so
+                        // sibling rows tween smoothly (`STACK_DRAG_ANIM_SECS`) to open the gap
+                        // while the dragged row tracks the finger via `offset_motion(Anim::INSTANT)`.
+                        tx.animated();
                         s.stack_drag = Some(StackDrag {
                             id,
                             from_display: display_idx,
                             to_display,
                             dy: d.dy,
                         });
-                        tx.instant();
                     }
                     Phase::Up => {
+                        tx.animated();
                         let active = s.stack_drag.take();
                         if d.cancelled() {
                             return;
                         }
                         let Some(active) = active else { return };
                         if has_raw && active.to_display >= n {
-                            s.status = "Tools cannot move below RAW demosaic".into();
+                            s.show_toast(
+                                "Tools cannot move below RAW demosaic",
+                                ToastKind::Error,
+                            );
                             return;
                         }
                         if active.to_display == active.from_display {
@@ -4522,34 +4924,45 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                 }
             });
 
+        // Shift non-dragged siblings smoothly to open a gap at the active drop slot.
+        let sibling_shift = if let Some(d) = drag
+            && !is_dragged
+        {
+            let eff_to = d.to_display.min(n.saturating_sub(1));
+            if d.from_display < eff_to && display_idx > d.from_display && display_idx <= eff_to {
+                -STACK_ROW_PITCH
+            } else if eff_to < d.from_display
+                && display_idx >= eff_to
+                && display_idx < d.from_display
+            {
+                STACK_ROW_PITCH
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+
         let mut r = row()
             .key(format!("entry-{}", id.0))
             .w_full()
             .h(STACK_ROW_H)
             .px(4.0)
-            .gap(4.0)
+            .gap(2.0)
             .center_y()
-            .radius(14.0)
-            .border(
-                1.0,
-                if s.selected == Some(id) && !is_dragged {
-                    accent.alpha(0.45)
-                } else {
-                    t.card_border.alpha(0.65)
-                },
-            )
+            .radius(12.0)
             .fill(if is_dragged {
                 // Opaque elevated surface so a lifted row never bleeds sibling text through it.
                 Color {
-                    r: 0.042,
-                    g: 0.046,
-                    b: 0.055,
+                    r: 0.052,
+                    g: 0.056,
+                    b: 0.068,
                     a: 1.0,
                 }
             } else if s.selected == Some(id) {
                 t.control_off
             } else {
-                t.bg
+                t.bg.alpha(0.55)
             })
             .child(handle)
             .child(icon(s, &inst.tool.0, 20.0))
@@ -4563,6 +4976,7 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                     })
                     .grow(1.0)
                     .min_w(0.0)
+                    .pl(4.0)
                     .nowrap()
                     .on_press(move |s: &mut State| {
                         s.clear_pending();
@@ -4573,8 +4987,13 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                     }),
             )
             .child(
-                row_btn("stack-reset", "ui:reset", "Reset tool")
-                    .on_press(move |s: &mut State| reset_entry(s, id)),
+                row_btn("stack-edit", "ui:edit", "Edit tool").on_press(move |s: &mut State| {
+                    s.clear_pending();
+                    s.set_selected(Some(id));
+                    s.show_stack = false;
+                    s.stack_drag = None;
+                    s.raw_open = false;
+                }),
             )
             .child(
                 row_btn(
@@ -4591,34 +5010,42 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
         if is_dragged {
             let dy = drag.map_or(0.0, |d| d.dy);
             r = r
-                .border(1.5, accent)
                 .offset(0.0, dy)
+                .offset_motion(Anim::INSTANT)
                 .paint_order(10)
                 .box_shadow(Shadow {
-                    blur: 10.0,
-                    y: 4.0,
-                    color: Color::BLACK.alpha(0.45),
+                    blur: 14.0,
+                    y: 6.0,
+                    color: Color::BLACK.alpha(0.55),
                     ..Shadow::default()
                 });
+        } else {
+            r = r.offset(0.0, sibling_shift).offset_motion(drag_anim);
         }
-        list = list.child(r);
-
-        // Insertion line after this row when dragging downward to `display_idx`.
-        if let Some(d) = drag
-            && d.to_display > d.from_display
-            && d.to_display == display_idx
-            && d.to_display < n
-        {
-            list = list.child(drop_line(false, drop_y(display_idx + 1)));
-        }
+        rows = rows.child(r);
     }
+
+    list = list.child(rows);
 
     // Fixed RAW demosaic block at the bottom of the stack when editing a RAW photo.
     if let Some(raw) = &rec.raw {
         if let Some(d) = drag
             && d.to_display >= n
         {
-            list = list.child(drop_line(true, drop_y(n)));
+            list = list.child(
+                el().key("stack-drop-indicator")
+                    .w_full()
+                    .h(3.0)
+                    .radius(1.5)
+                    .paint_order(20)
+                    .fill(Color {
+                        r: 0.82,
+                        g: 0.10,
+                        b: 0.10,
+                        a: 1.0,
+                    })
+                    .a11y_hidden(),
+            );
         }
         let demosaic_name = eng
             .registry()
@@ -4632,9 +5059,8 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
             .px(12.0)
             .gap(8.0)
             .center_y()
-            .radius(14.0)
-            .fill(t.bg)
-            .border(1.0, t.card_border.alpha(0.65))
+            .radius(12.0)
+            .fill(t.bg.alpha(0.45))
             .hover(t.hover)
             .press(t.press)
             .opacity(0.85)
@@ -4660,11 +5086,12 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
             });
         list = list.child(raw_row);
     }
-    list
+    panel_content_transition(list)
 }
 
 fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scale: f32) -> El {
     let t = tok::theme(true);
+    let accent = tok::accent(0, true);
     let Some(inst) = s.find_instance(id) else {
         return col();
     };
@@ -4672,6 +5099,7 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         return col();
     };
     let is_pending = s.pending.as_ref().is_some_and(|p| p.id == id);
+    let tool_id = inst.tool.clone();
     let ctl = Ctl {
         k,
         id,
@@ -4679,60 +5107,199 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         scale,
         state: s,
     };
+    let header_btn = |key: String, ic: &str, label: &str| {
+        el().key(key)
+            .size(48.0, 48.0)
+            .radius(24.0)
+            .center()
+            .hover(t.hover)
+            .press(t.press)
+            .press_scale(0.94)
+            .role("button")
+            .label(label.to_string())
+            .child(icon(s, ic, 20.0))
+    };
     let header = row()
+        .key(format!("tool-header-{}", id.0))
         .w_full()
-        .gap(8.0)
+        .gap(2.0)
         .center_y()
-        .child(icon(s, &inst.tool.0, 24.0))
         .child(
-            text(def.name.clone())
-                .font(type_::TITLE)
-                .color(t.text)
-                .grow(1.0),
+            icon(s, &inst.tool.0, 24.0)
+                .key(format!("tool-header-icon-{}", id.0))
+                .transition(Transition::none()),
         )
         .child(
-            panel_icon_button(s, format!("reset-{}", id.0), "ui:reset", "Reset", false)
-                .opacity(if is_pending { 0.4 } else { 1.0 })
+            text(def.name.clone())
+                .key(format!("tool-header-title-{}", id.0))
+                .font(type_::TITLE)
+                .color(t.text)
+                .pl(6.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .nowrap(),
+        )
+        .child(
+            header_btn(
+                format!("add-instance-{}", id.0),
+                "ui:add",
+                &format!("Add another {}", def.name),
+            )
+            .opacity(if is_pending { 0.38 } else { 1.0 })
+            .on_press(move |s: &mut State| add_pending_tool(s, &tool_id)),
+        )
+        .child(
+            header_btn(format!("reset-{}", id.0), "ui:reset", "Reset")
+                .opacity(if is_pending { 0.38 } else { 1.0 })
                 .on_press(move |s: &mut State| reset_entry(s, id)),
         )
         .child(
-            panel_icon_button(
-                s,
+            header_btn(
                 format!("toggle-tool-{}", id.0),
                 if inst.enabled { "ui:on" } else { "ui:off" },
                 "Enable or disable",
-                false,
             )
-            .opacity(if is_pending { 0.4 } else { 1.0 })
+            .opacity(if is_pending { 0.38 } else { 1.0 })
             .on_press(move |s: &mut State| toggle_entry(s, id)),
         )
         .child(
-            panel_icon_button(s, "panel-close".into(), "ui:close", "Close panel", false).on_press(
-                |s: &mut State| {
-                    s.set_selected(None);
-                    s.clear_pending();
-                },
-            ),
+            header_btn("panel-close".into(), "ui:close", "Close panel").on_press(|s: &mut State| {
+                s.set_selected(None);
+                s.clear_pending();
+            }),
         );
-    let mut c = col().w_full().gap(10.0).child(header);
+    let mut c = col()
+        .key(format!("panel-tool-{}", id.0))
+        .w_full()
+        .gap(10.0)
+        .child(header);
+
+    // Compact instance switcher when the stack holds >1 instance of this tool (or when adding a
+    // new pending instance alongside ≥1 committed instance). Chips are ordered in stack order.
+    if let Some(rec) = &s.rec {
+        let committed: Vec<InstanceId> = rec
+            .stack
+            .iter()
+            .filter_map(|e| match e {
+                StackEntry::Tool(i) if i.tool == inst.tool => Some(i.id),
+                _ => None,
+            })
+            .collect();
+        let total = committed.len() + usize::from(is_pending);
+        if total > 1 {
+            // One open instance at a time: a radio group, so a screen reader hears which.
+            let mut switcher = row()
+                .key(format!("instance-switcher-{}", inst.tool.0))
+                .w_full()
+                .gap(4.0)
+                .center_y()
+                .role("radiogroup")
+                .label(format!("{} instance", def.name))
+                .child(
+                    text("Instance")
+                        .font(type_::LABEL)
+                        .color(t.text_secondary)
+                        .pr(4.0)
+                        .nowrap()
+                        .a11y_hidden(),
+                );
+            for (idx, inst_id) in committed.iter().copied().enumerate() {
+                let active = inst_id == id;
+                let num = format!("{}", idx + 1);
+                let chip_visual = el()
+                    .min_w(32.0)
+                    .h(30.0)
+                    .px(10.0)
+                    .radius(15.0)
+                    .center()
+                    .fill(if active { accent } else { t.bg })
+                    .border(1.0, if active { accent } else { t.card_border })
+                    .a11y_hidden()
+                    .child(
+                        text(num.clone())
+                            .font(if active {
+                                TextStyle::new(12.0, 600.0)
+                            } else {
+                                type_::LABEL
+                            })
+                            .color(if active { Color::WHITE } else { t.text_secondary })
+                            .nowrap(),
+                    );
+                switcher = switcher.child(
+                    el().key(format!("instance-chip-{}", inst_id.0))
+                        .min_w(44.0)
+                        .h(44.0)
+                        .py(7.0)
+                        .center()
+                        .hover(if active { Color::TRANSPARENT } else { t.hover })
+                        .press(t.press)
+                        .press_scale(0.95)
+                        .role("radio")
+                        .checked(active)
+                        .label(format!("{} instance {}", def.name, idx + 1))
+                        .child(chip_visual)
+                        .on_press(move |s: &mut State| {
+                            s.clear_pending();
+                            s.set_selected(Some(inst_id));
+                            s.show_stack = false;
+                            s.raw_open = false;
+                        }),
+                );
+            }
+            if is_pending {
+                let num = format!("{}", committed.len() + 1);
+                let chip_visual = el()
+                    .min_w(32.0)
+                    .h(30.0)
+                    .px(10.0)
+                    .radius(15.0)
+                    .center()
+                    .fill(accent.alpha(0.75))
+                    .border(1.0, accent)
+                    .a11y_hidden()
+                    .child(
+                        text(num)
+                            .font(TextStyle::new(12.0, 600.0))
+                            .color(Color::WHITE)
+                            .nowrap(),
+                    );
+                switcher = switcher.child(
+                    el().key(format!("instance-chip-{}", id.0))
+                        .min_w(44.0)
+                        .h(44.0)
+                        .py(7.0)
+                        .center()
+                        // The open instance whenever it exists: selected, nothing to press.
+                        .role("radio")
+                        .checked(true)
+                        .label(format!("New {} instance {}", def.name, committed.len() + 1))
+                        .child(chip_visual),
+                );
+            }
+            c = c.child(switcher.scroll_x());
+        }
+    }
+
     if tabbed(def) {
         let open = active_tab(s, id, def).map(|t| t.key.clone());
-        let mut tabs = segmented_trough();
-        for (n, spec) in def.params.iter().enumerate() {
-            let selected = open.as_deref() == Some(spec.key.as_str());
-            tabs = tabs.child(
+        let buttons = def
+            .params
+            .iter()
+            .enumerate()
+            .map(|(n, spec)| {
+                let selected = open.as_deref() == Some(spec.key.as_str());
                 segment_button(format!("tab-{}-{}", id.0, spec.key), &spec.label, selected)
                     .on_press(move |s: &mut State| {
                         s.tabs.insert(id, n);
-                    }),
-            );
-        }
-        c = c.child(tabs);
+                    })
+            })
+            .collect();
+        c = c.child(segmented_control(buttons));
     }
     for child in ctl.tool_params(def, inst) {
         c = c.child(child);
     }
-    c
+    panel_content_transition(c)
 }
 
 fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
@@ -4754,22 +5321,34 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
             ),
         );
     }
-    Some(
+    Some(panel_content_transition(
         col()
+            .key("panel-raw")
             .w_full()
             .gap(12.0)
             .child(
                 row()
+                    .key("raw-header")
                     .w_full()
                     .center_y()
                     .child(
                         text("RAW · demosaic")
+                            .key("raw-header-title")
                             .font(type_::TITLE)
                             .color(t.text)
                             .grow(1.0),
                     )
                     .child(
-                        panel_icon_button(s, "raw-close".into(), "ui:close", "Close panel", false)
+                        el().key("raw-close")
+                            .size(48.0, 48.0)
+                            .radius(24.0)
+                            .center()
+                            .hover(t.hover)
+                            .press(t.press)
+                            .press_scale(0.94)
+                            .role("button")
+                            .label("Close panel")
+                            .child(icon(s, "ui:close", 20.0))
                             .on_press(|s: &mut State| s.raw_open = false),
                     ),
             )
@@ -4779,7 +5358,7 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
                     .color(t.text_secondary),
             )
             .child(r),
-    )
+    ))
 }
 
 /// The open panel's content. Which panel is open is decided by [`panel_view`]; nothing but the
@@ -4879,6 +5458,15 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
         }
     }
     360.0
+}
+
+fn desired_panel_height(s: &State) -> f32 {
+    let pv = panel_view(s);
+    if pv == PanelView::Hidden {
+        0.0
+    } else {
+        panel_height(s, pv)
+    }
 }
 
 /// Which panel the bottom area shows. Precedence: stack, then the open tool (committed or
@@ -5310,7 +5898,8 @@ fn tool_ctx_for(eng: &Engine, rec: &EditRecord, inst: &Instance, is_pending: boo
 
 /// Deterministic 64-bit signature of the stack prefix strictly before `inst`: `source.id`,
 /// `raw` settings, and every stack entry before `inst`'s position. Changing `inst`'s own
-/// parameters (e.g. during a geometry slider drag) leaves this signature unchanged.
+/// parameters (e.g. during a geometry slider drag) leaves this signature unchanged. Values
+/// are hashed field by field, without allocating; [`State::prefix_sig`] caches the result.
 fn tool_prefix_sig(eng: &Engine, rec: &EditRecord, inst: &Instance, is_pending: bool) -> u64 {
     use std::hash::{Hash, Hasher};
 
@@ -5369,7 +5958,46 @@ fn tool_prefix_sig(eng: &Engine, rec: &EditRecord, inst: &Instance, is_pending: 
                     hash_val(h, val);
                 }
             }
-            _ => format!("{v:?}").hash(h),
+            ParamValue::Gradient(ramp) => {
+                ramp.stops.len().hash(h);
+                for stop in &ramp.stops {
+                    hash_f32(h, stop.pos);
+                    for &x in &stop.color {
+                        hash_f32(h, x);
+                    }
+                }
+            }
+            ParamValue::Matrix3(m) => {
+                for x in m.0.iter().flatten() {
+                    (if *x == 0.0 { 0.0f64 } else { *x }).to_bits().hash(h);
+                }
+            }
+            ParamValue::Path(path) => {
+                path.closed.hash(h);
+                path.points.len().hash(h);
+                for p in &path.points {
+                    for pt in [p.at, p.handle_in, p.handle_out] {
+                        hash_f32(h, pt.x);
+                        hash_f32(h, pt.y);
+                    }
+                }
+            }
+            ParamValue::Strokes(strokes) => {
+                strokes.len().hash(h);
+                for st in strokes {
+                    hash_f32(h, st.radius);
+                    hash_f32(h, st.hardness);
+                    hash_f32(h, st.flow);
+                    st.erase.hash(h);
+                    st.points.len().hash(h);
+                    for p in &st.points {
+                        hash_f32(h, p.at.x);
+                        hash_f32(h, p.at.y);
+                        hash_f32(h, p.pressure);
+                    }
+                }
+            }
+            ParamValue::Lut3d(blob) | ParamValue::Blob(blob) => blob.hash(h),
         }
     }
     fn hash_inst(h: &mut impl Hasher, inst: &Instance) {
@@ -5426,6 +6054,27 @@ fn tool_prefix_sig(eng: &Engine, rec: &EditRecord, inst: &Instance, is_pending: 
 }
 
 impl State {
+    /// [`tool_prefix_sig`] of `inst` in `rec`, cached until the record changes. `rec` must be
+    /// `self.rec`: every write to it goes through [`State::edit`] or an open, which bump
+    /// `edit_rev` or `open_gen`.
+    fn prefix_sig(&self, eng: &Engine, rec: &EditRecord, inst: &Instance, is_pending: bool) -> u64 {
+        let key = (
+            self.open_gen.load(Ordering::SeqCst),
+            self.edit_rev,
+            inst.id,
+            is_pending,
+            inst.tool.clone(),
+        );
+        if let Some((k, sig)) = &*self.prefix_sig_cache.borrow()
+            && *k == key
+        {
+            return *sig;
+        }
+        let sig = tool_prefix_sig(eng, rec, inst, is_pending);
+        *self.prefix_sig_cache.borrow_mut() = Some((key, sig));
+        sig
+    }
+
     /// Returns the input [`Ctx`] of `inst`, hitting a single-entry UI-thread cache when
     /// `open_gen`, `inst.id`, `is_pending`, and the upstream stack prefix are unchanged.
     fn tool_ctx_cached(
@@ -5436,7 +6085,7 @@ impl State {
         is_pending: bool,
     ) -> Option<Ctx> {
         let open_gen = self.open_gen.load(Ordering::SeqCst);
-        let sig = tool_prefix_sig(eng, rec, inst, is_pending);
+        let sig = self.prefix_sig(eng, rec, inst, is_pending);
         if let Some((cg, cid, cp, csig, ctx)) = self.cached_tool_ctx.get()
             && cg == open_gen
             && cid == inst.id
@@ -5463,20 +6112,24 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .map(|s| s[0] - 24.0)
         .unwrap_or(330.0)
         .max(200.0);
-    let stage_size = rune::memo::layout_size("preview").unwrap_or_else(|| s.zoom.stage.get());
+    let stage_size = if let Some(anim) = s.stage_anim {
+        [anim.stage_w, anim.to_stage_h]
+    } else {
+        rune::memo::layout_size("preview").unwrap_or_else(|| s.zoom.stage.get())
+    };
     s.zoom.sync_layout(stage_size, scale);
     let pv = panel_view(s);
     let aspect = s.preview_aspect();
+    let stage_motion = MotionCurve::tween(PANEL_ANIM_SECS as f32, Easing::EASE_OUT);
     // Auto-bake `(zoom, clamped_pan)` into the normal layout whenever no zoom/pan gesture or
-    // animation is running. During active gestures and animations `view()` renders from the last
-    // baked layout while `zoom_live_scale` / `zoom_live_offset` transform the entire photo layer
-    // group on the GPU without rebuilding `view()` or re-laying out tiles.
+    // zoom animation is running. During active gestures, zoom animations, and stage-resize
+    // animations `zoom_live_scale` / `zoom_live_offset` transform the entire photo layer group on
+    // the GPU without rebuilding `view()` or re-laying out tiles.
     let live_transform = s.zoom_gesture_active || s.zoom_anim.is_some();
     if !live_transform {
         let lp = s.zoom.clamped_pan(aspect);
         s.zoom_baked.set((s.zoom.zoom, lp));
-        s.zoom_live_scale.set(1.0);
-        s.zoom_live_offset.set([0.0, 0.0]);
+        s.sync_zoom_live();
     }
     let (bz, bp) = s.zoom_baked.get();
     let baked_zoom = s.zoom.with_zoom_pan(bz, bp);
@@ -5486,6 +6139,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
+            .frame_motion(stage_motion)
             .on_drag(move |s: &mut State, d: &mut Drag, tx| handle_photo_drag(s, d, aspect, tx))
             .on_magnify(move |s: &mut State, e, tx| handle_photo_magnify(s, e, aspect, tx))
             .on_wheel(move |s: &mut State, e, tx| handle_photo_wheel(s, e, aspect, tx));
@@ -5696,7 +6350,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             scale_layer = scale_layer.child(visuals);
             canvas_input = Some(input);
         }
-        let pan_layer = el()
+        let mut pan_layer = el()
             .key("preview-pan")
             .absolute(0.0, 0.0)
             .w_full()
@@ -5705,23 +6359,33 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .transition(Transition::none())
             .a11y_hidden()
             .child(scale_layer);
-        let clipped = el()
+        // While the stage resizes, the photo layers keep the stage height the zoom and
+        // `stage_anim_transform` math used, not the clip's or the stage's landed height.
+        if s.stage_anim.is_some() || s.stage_resize_pending() {
+            pan_layer = pan_layer.h(stage_size[1]);
+        }
+        let mut clipped = el()
             .key("preview-clip")
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
             .clip_soft(0.0)
+            .frame_motion(stage_motion)
             .instant_changes()
             .transition(Transition::none())
             .a11y_hidden()
             .child(pan_layer);
+        if let Some(h) = s.photo_clip_h(stage_size[1]) {
+            clipped = clipped.h(h);
+        }
         p = p.child(clipped);
         if let Some(input) = canvas_input {
             p = p.child(input);
         }
         (p, original_pixels_ready)
     } else {
-        let (msg, hint) = if s.rec.is_some() {
+        let opening = s.open_in_flight || s.rec.is_some();
+        let (msg, hint) = if opening {
             ("Opening…", "")
         } else {
             ("No photo yet", "Tap the folder button to open one.")
@@ -5731,8 +6395,18 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .center()
-            .child(text(msg).font(type_::BODY).color(t.text_secondary));
+            .gap(10.0)
+            .frame_motion(stage_motion)
+            .center();
+        if opening {
+            c = c.child(
+                el().key("opening-loader")
+                    .center()
+                    .a11y_hidden()
+                    .child(Loader::new().size(20.0).color(t.text_secondary).build(&k)),
+            );
+        }
+        c = c.child(text(msg).font(type_::BODY).color(t.text_secondary));
         if !hint.is_empty() {
             c = c.child(
                 text(hint)
@@ -5788,8 +6462,73 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         };
         preview = preview.child(badge);
     }
-    // Subtle corner activity indicator shown only when a render takes longer than SLOW_RENDER_MS.
-    if s.has_preview && s.show_render_indicator {
+    // Transient themed toast over the photo for real errors and export results (~3 s auto-dismiss).
+    if let Some(toast) = &s.toast {
+        let accent = tok::accent(0, true);
+        let dot_color = match toast.kind {
+            ToastKind::Info => accent,
+            ToastKind::Error => Color {
+                r: 0.90,
+                g: 0.30,
+                b: 0.28,
+                a: 1.0,
+            },
+        };
+        let border_color = match toast.kind {
+            ToastKind::Info => t.card_border,
+            ToastKind::Error => dot_color.alpha(0.55),
+        };
+        // Errors interrupt a screen reader (assertive); info waits its turn (polite).
+        let role = match toast.kind {
+            ToastKind::Info => "status",
+            ToastKind::Error => "alert",
+        };
+        let pill = row()
+            .key("toast")
+            .role(role)
+            .max_w(330.0)
+            .px(14.0)
+            .py(8.0)
+            .gap(8.0)
+            .radius(16.0)
+            .center_y()
+            .fill(t.card.alpha(0.94))
+            .border(1.0, border_color)
+            .box_shadow(Shadow {
+                blur: 10.0,
+                y: 3.0,
+                color: Color::BLACK.alpha(0.42),
+                ..Shadow::default()
+            })
+            .transition(Transition::opacity())
+            .transition_motion(
+                MotionCurve::tween(0.16, Easing::EASE_OUT),
+                MotionCurve::tween(0.18, Easing::EASE_IN),
+            )
+            .child(
+                el().size(7.0, 7.0)
+                    .radius(3.5)
+                    .fill(dot_color)
+                    .a11y_hidden(),
+            )
+            .child(
+                text(toast.message.clone())
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .wrap(),
+            );
+        preview = preview.child(
+            row()
+                .key("toast-host")
+                .pin(Some(12.0), Some(10.0), Some(12.0), None)
+                .justify_center()
+                .paint_order(25)
+                .child(pill),
+        );
+    }
+    // Subtle corner activity indicator: a render running longer than SLOW_RENDER_MS, or an
+    // open or export the user is waiting on.
+    if s.has_preview && (s.show_render_indicator || s.waiting_on_open_or_export()) {
         let indicator = el()
             .key("render-indicator")
             .pin(None, Some(10.0), Some(10.0), None)
@@ -5802,8 +6541,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .a11y_hidden();
         preview = preview.child(indicator);
     }
-    // Reset-zoom pill button over the photo, visible while zoomed or animating in (hides once
-    // animating back to fit). Label reads `baked_zoom` so `view()` stays invariant under `live_only`.
+    // Compact reset-zoom pill over the photo: 28 dp visual height & smaller text inside a ≥ 44 dp
+    // touch target via transparent padding. Label reads `baked_zoom` so `view()` stays invariant.
     if s.has_preview
         && (s.zoom.is_zoomed() || s.zoom_anim.is_some_and(|a| !a.to_fit))
         && !s.zoom_anim.is_some_and(|a| a.to_fit)
@@ -5813,36 +6552,46 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             "Fit".into()
         };
-        let reset_btn = el()
-            .key("reset-zoom")
-            .pin(None, None, Some(10.0), Some(10.0))
-            .h(48.0)
-            .px(16.0)
-            .radius(24.0)
-            .fill(t.card.alpha(0.92))
+        let pill = row()
+            .key("reset-zoom-pill")
+            .h(28.0)
+            .px(10.0)
+            .gap(5.0)
+            .radius(14.0)
+            .center_y()
+            .fill(t.card.alpha(0.90))
             .border(1.0, t.card_border)
-            .hover(t.hover)
-            .press(t.press)
-            .press_scale(0.96)
             .box_shadow(Shadow {
                 blur: 6.0,
                 y: 2.0,
                 color: Color::BLACK.alpha(0.35),
                 ..Shadow::default()
             })
+            .a11y_hidden()
+            .child(icon(s, "ui:reset", 13.0))
+            .child(
+                text(reset_label)
+                    .font(TextStyle::new(11.0, 500.0))
+                    .color(t.text)
+                    .nowrap(),
+            );
+        let reset_btn = el()
+            .key("reset-zoom")
+            .pin(None, None, Some(2.0), Some(4.0))
+            .min_w(44.0)
+            .min_h(44.0)
+            .py(8.0)
+            .px(6.0)
+            .center()
+            .hover(t.hover)
+            .press(t.press)
+            .press_scale(0.96)
             .role("button")
             .label("Reset zoom")
             .on_press_tx(|s: &mut State, tx: &mut Tx| {
                 s.animate_reset_zoom(tx);
             })
-            .child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .h_full()
-                    .child(icon(s, "ui:reset", 16.0))
-                    .child(text(reset_label).font(type_::LABEL).color(t.text).nowrap()),
-            );
+            .child(pill);
         preview = preview.child(reset_btn);
     }
     if s.has_preview {
@@ -5853,29 +6602,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .grow(1.0)
             .min_h(0.0)
             .px(10.0)
+            .frame_motion(stage_motion)
             .child(preview);
     }
-    let status = text(s.status.clone())
-        .key("status")
-        .font(type_::LABEL)
-        .color(t.text_secondary)
-        .px(12.0)
-        .py(4.0)
-        .nowrap();
-    let warning = s.warning.as_ref().map(|w| {
-        text(w.clone())
-            .key("warning")
-            .font(type_::LABEL)
-            .color(Color {
-                r: 0.95,
-                g: 0.66,
-                b: 0.22,
-                a: 1.0,
-            })
-            .px(12.0)
-            .py(2.0)
-            .wrap()
-    });
     let mut body = col()
         .w_full()
         .h_full()
@@ -5885,28 +6614,34 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .pl(left)
         .fill(t.bg)
         .child(header(s))
-        .child(preview)
-        .child(status);
-    if let Some(warning) = warning {
-        body = body.child(warning);
-    }
+        .child(preview);
     if let (Some(eng), Some(rec)) = (&s.engine, &s.rec) {
-        body = body.child(tool_bar(s, eng, rec));
+        body = body.child(tool_bar(s, eng, rec).frame_motion(stage_motion));
     }
-    // The panel only takes its height (340, or taller for a wheel group) when there is
-    // something to put there; otherwise the preview gets the whole window.
+    // Always-mounted panel shell animates height smoothly (0 ↔ panel_height, or between panel
+    // heights) in lockstep with `preview-stage` over `PANEL_ANIM_SECS`.
+    let panel_h = desired_panel_height(s);
+    let mut shell = col()
+        .key("panel-shell")
+        .w_full()
+        .h(panel_h)
+        .clip_soft(0.0)
+        .fill(t.card)
+        .frame_motion(stage_motion);
     if pv != PanelView::Hidden {
-        body = body.child(
+        shell = shell.child(
             col()
                 .key("panel")
                 .w_full()
-                .h(panel_height(s, pv))
+                .h(panel_h)
                 .padding(12.0)
-                .fill(t.card)
                 .child(panel(s, &k, width, scale))
-                .scroll(ScrollSpec::default()),
+                .scroll(ScrollSpec {
+                    stick_bottom: s.snap_panel_bottom,
+                }),
         );
     }
+    body = body.child(shell);
     body
 }
 
@@ -5920,7 +6655,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// - `PRISM_SNAP_GEOMETRY=crop|tilt|geometry`: open the geometry tool on Crop & Rotate with a
 ///   crop box over the straightened photo, a Constrain-off tilt (white corners), or the
 ///   Geometry tab.
-/// - `PRISM_SNAP_BASIC=1`: open the Basic tool (divided Light / Color / Effects sections).
+/// - `PRISM_SNAP_BASIC=1`: open the Basic tool (divided White Balance / Tone / Presence /
+///   Levels sections).
 pub fn scene_photo(s: &mut State) {
     let Ok(path) = std::env::var("PRISM_SNAP_FILE") else {
         return;
@@ -5953,23 +6689,24 @@ pub fn scene_photo(s: &mut State) {
         if let (Some(rec), Some(id)) = (&mut s.rec, s.selected) {
             eng.set_param(rec, id, &ParamPath::parse(path), v)
                 .expect("scene value");
+            s.edit_rev += 1;
         }
     };
     if std::env::var("PRISM_SNAP_BASIC").is_ok() {
         add_tool(s, &ToolId::new("builtin.basic"));
-        set(s, "light.exposure", ParamValue::Float(0.35));
-        set(s, "light.contrast", ParamValue::Float(22.0));
-        set(s, "light.highlights", ParamValue::Float(-30.0));
-        set(s, "light.shadows", ParamValue::Float(25.0));
-        set(s, "color.temperature", ParamValue::Float(6850.0));
-        set(s, "color.vibrance", ParamValue::Float(20.0));
-        set(s, "effects.texture", ParamValue::Float(25.0));
-        set(s, "effects.clarity", ParamValue::Float(15.0));
-        set(s, "effects.dehaze", ParamValue::Float(30.0));
+        set(s, "tone.exposure", ParamValue::Float(0.35));
+        set(s, "tone.contrast", ParamValue::Float(22.0));
+        set(s, "tone.highlights", ParamValue::Float(-30.0));
+        set(s, "tone.shadows", ParamValue::Float(25.0));
+        set(s, "white_balance.temperature", ParamValue::Float(6850.0));
+        set(s, "presence.vibrance", ParamValue::Float(20.0));
+        set(s, "presence.texture", ParamValue::Float(25.0));
+        set(s, "presence.clarity", ParamValue::Float(15.0));
+        set(s, "presence.dehaze", ParamValue::Float(30.0));
     } else {
         add_tool(s, &ToolId::new("builtin.vignette"));
         add_tool(s, &ToolId::new("builtin.basic"));
-        set(s, "light.exposure", ParamValue::Float(0.45));
+        set(s, "tone.exposure", ParamValue::Float(0.45));
     }
     if std::env::var("PRISM_SNAP_COLOR_GRADING").is_ok() {
         add_tool(s, &ToolId::new("builtin.color_grading"));
@@ -6072,12 +6809,35 @@ pub fn scene_photo(s: &mut State) {
     s.preview.set(p.w, p.h, p.rgba);
     s.frame_px = p.frame_px;
     s.base_frame_px = p.frame_px;
-    s.last_original = p.original;
-    s.last_editing = p.editing;
     s.fit_preview_rev = s.edit_rev;
     s.base_crop_view = s.shown_crop_view;
     s.has_preview = true;
-    s.status = photo_status(&s.name, p.original, p.editing);
+    // Populate curve histogram synchronously for `--snap` when a curve tool is selected.
+    if let PanelView::Tool(id) = panel_view(s)
+        && let Some(rec) = &s.rec
+        && let Some(inst) = s.find_instance(id).cloned()
+        && let Some(def) = eng.registry().tool(&inst.tool)
+        && tool_has_curves(def)
+    {
+        let is_pending = s.pending.as_ref().is_some_and(|p| p.id == id);
+        let sig = tool_prefix_sig(&eng, rec, &inst, is_pending);
+        if let Ok(hist) = render_curve_histogram(&eng, rec, &inst, is_pending, false) {
+            s.curve_histograms.insert(
+                (id, is_pending),
+                CachedCurveHist {
+                    open_gen,
+                    prefix_sig: sig,
+                    hist,
+                },
+            );
+        }
+    }
+    if std::env::var("PRISM_SNAP_INSTANCES").is_ok() {
+        add_tool(s, &ToolId::new("builtin.basic"));
+        set(s, "tone.contrast", ParamValue::Float(18.0));
+        add_tool(s, &ToolId::new("builtin.basic"));
+        set(s, "presence.vibrance", ParamValue::Float(24.0));
+    }
     if std::env::var("PRISM_SNAP_STACK").is_ok() {
         if std::env::var("PRISM_SNAP_COLOR_GRADING").is_err() {
             add_tool(s, &ToolId::new("builtin.color_grading"));
@@ -6159,6 +6919,20 @@ pub fn scene_photo(s: &mut State) {
             }
         }
     }
+    if let Ok(msg) = std::env::var("PRISM_SNAP_TOAST") {
+        let kind = if msg.to_ascii_lowercase().contains("fail")
+            || msg.to_ascii_lowercase().contains("error")
+        {
+            ToastKind::Error
+        } else {
+            ToastKind::Info
+        };
+        s.show_toast(msg, kind);
+    }
+    if std::env::var("PRISM_SNAP_PANEL_BOTTOM").is_ok() {
+        s.snap_panel_bottom = true;
+    }
+    s.panel_h_target = desired_panel_height(s);
 }
 
 /// The app definition (shared by the Android entry point and desktop development runs).

@@ -13,7 +13,7 @@ type FlaggedTool = (&'static str, &'static str, fn() -> ParamValue);
 
 /// Every built-in flagged `identity_at_default`, in registry (id) order.
 const FLAGGED: &[FlaggedTool] = &[
-    ("builtin.basic", "light", basic_exposure),
+    ("builtin.basic", "tone", basic_exposure),
     ("builtin.channel_mixer", "matrix", || {
         ParamValue::Matrix3(Mat3::diag([1.2, 1.0, 1.0]))
     }),
@@ -43,7 +43,7 @@ const FLAGGED: &[FlaggedTool] = &[
     ("builtin.vignette", "amount", || ParamValue::Float(-30.0)),
 ];
 
-/// The `light` struct of `builtin.basic` with only exposure off its default.
+/// The `tone` struct of `builtin.basic` with only exposure off its default.
 fn basic_exposure() -> ParamValue {
     ParamValue::Struct(
         [
@@ -53,8 +53,6 @@ fn basic_exposure() -> ParamValue {
             ("shadows", 0.0),
             ("whites", 0.0),
             ("blacks", 0.0),
-            ("black_point", 0.0),
-            ("white_point", 100.0),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
@@ -123,7 +121,6 @@ fn builtins_mark_their_noop_defaults() {
 
     // Defaults that visibly change the image, and tools the raw path always needs.
     for t in [
-        "builtin.tonemap",
         "builtin.gradient_map",
         "builtin.mask.linear",
         "builtin.mask.radial",
@@ -187,7 +184,7 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "reset");
     push(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 0.5f32)
+        set_field(p, "tone", "exposure", 0.5f32)
     });
     let sharpen = push(&eng, &mut rec, "builtin.sharpen", |p| {
         p.set("amount", 50.0f32)
@@ -215,7 +212,7 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
     // Same pixels as a stack that never had the tool.
     let mut plain = pattern_record(&eng, "reset-plain");
     push(&eng, &mut plain, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 0.5f32)
+        set_field(p, "tone", "exposure", 0.5f32)
     });
     let (plain_out, _) = eng.render_pixels(&plain, RenderRequest::full(1.0)).unwrap();
     assert_eq!(
@@ -236,7 +233,7 @@ fn unchanged_entries_are_not_cached_twice() {
     let eng = engine();
     let mut plain = pattern_record(&eng, "once");
     push(&eng, &mut plain, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 0.5f32)
+        set_field(p, "tone", "exposure", 0.5f32)
     });
     let (plain_out, _) = eng.render_pixels(&plain, RenderRequest::full(1.0)).unwrap();
     let plain_bytes = eng.cache_bytes();
@@ -245,11 +242,11 @@ fn unchanged_entries_are_not_cached_twice() {
     let mut rec = pattern_record(&eng, "once");
     push(&eng, &mut rec, "builtin.sharpen", |_| {});
     push(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 0.5f32)
+        set_field(p, "tone", "exposure", 0.5f32)
     });
     push(&eng, &mut rec, "builtin.sharpen", |_| {});
     let disabled = push(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 1.0f32)
+        set_field(p, "tone", "exposure", 1.0f32)
     });
     rec.find_mut(disabled).unwrap().enabled = false;
     let untouched = inst(&eng, &mut rec, "builtin.basic", |_| {});
@@ -333,7 +330,7 @@ fn noop_ministack_skips_the_mask_and_mix() {
     // Editing the inner tool brings the whole ministack back.
     set_field(
         &mut rec.find_mut(exposure_id).unwrap().params,
-        "light",
+        "tone",
         "exposure",
         1.0f32,
     );
@@ -410,7 +407,7 @@ fn skipped_tools_do_not_break_fusion() {
 
     let mut rec = pattern_record(&eng, "fuse-pixel");
     push(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 0.5f32)
+        set_field(p, "tone", "exposure", 0.5f32)
     });
     push(&eng, &mut rec, "builtin.tone_curve", |_| {}); // skipped
     push(&eng, &mut rec, "builtin.vignette", |p| {
@@ -444,7 +441,7 @@ fn skipped_tool_inside_a_ministack_runs_nothing() {
             &eng,
             &mut rec,
             "builtin.basic",
-            |p| set_field(p, "light", "contrast", 20.0f32),
+            |p| set_field(p, "tone", "contrast", 20.0f32),
         )));
         let ms = masked(&mut rec, "m", vec![layer(src, Combine::Add)], entries);
         rec.stack.push(StackEntry::Masked(ms));

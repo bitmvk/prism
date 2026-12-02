@@ -28,7 +28,7 @@ fn exposure_plus_one_doubles_linear_light() {
     let eng = engine();
     let mut rec = flat_record(&eng, "exp", 0.18);
     let id = push(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 1.0f32)
+        set_field(p, "tone", "exposure", 1.0f32)
     });
     let before = eng
         .probe(&rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
@@ -50,7 +50,7 @@ fn exposure_plus_one_doubles_linear_light() {
 fn default_params_are_identity() {
     let eng = engine();
     let base = render(&eng, &pattern_record(&eng, "id-base"));
-    let not_identity = ["builtin.tonemap", "builtin.gradient_map"];
+    let not_identity = ["builtin.gradient_map"];
     let tools: Vec<String> = eng
         .registry()
         .tools()
@@ -78,7 +78,7 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "fuse");
     push(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 0.5f32)
+        set_field(p, "tone", "exposure", 0.5f32)
     });
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -20.0f32)
@@ -89,7 +89,7 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
     // The fused result equals running the tools one by one (probe after each).
     let mut split = pattern_record(&eng, "fuse");
     push(&eng, &mut split, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 0.5f32)
+        set_field(p, "tone", "exposure", 0.5f32)
     });
     // Sharpen at amount 0 is identity but not skipped (its radius is changed), so it
     // breaks fusion without changing pixels.
@@ -130,7 +130,7 @@ fn consecutive_geometry_resamples_once() {
         set_field(p, "geometry", "rotate", 5.0f32);
     });
     push(&eng, &mut split, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 0.5f32)
+        set_field(p, "tone", "exposure", 0.5f32)
     });
     push(&eng, &mut split, "builtin.geometry", |p| {
         set_field(p, "crop", "aspect", 1usize);
@@ -188,7 +188,7 @@ fn radial_ministack_only_changes_inside_the_mask() {
         p.set("feather", 10.0f32);
     });
     let exp = inst(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 2.0f32)
+        set_field(p, "tone", "exposure", 2.0f32)
     });
     let ms = masked(
         &mut rec,
@@ -223,7 +223,7 @@ fn nested_ministacks_intersect() {
         p.set("feather", 1.0f32);
     });
     let exp = inst(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 2.0f32)
+        set_field(p, "tone", "exposure", 2.0f32)
     });
     let inner = masked(
         &mut rec,
@@ -270,7 +270,7 @@ fn mask_combine_is_photoshop_style() {
     let run = |rec: &mut prism_core::EditRecord, combine: Combine, invert: bool| {
         let (a, b) = (disc(&eng, rec), disc(&eng, rec));
         let exp = inst(&eng, rec, "builtin.basic", |p| {
-            set_field(p, "light", "exposure", 2.0f32)
+            set_field(p, "tone", "exposure", 2.0f32)
         });
         let mut ms = masked(
             rec,
@@ -330,7 +330,7 @@ fn luminance_range_mask_follows_the_image_below_it() {
         )
     });
     let sat = inst(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 1.0f32)
+        set_field(p, "tone", "exposure", 1.0f32)
     });
     let ms = masked(
         &mut rec,
@@ -358,7 +358,7 @@ fn luminance_range_mask_follows_the_image_below_it() {
     // Brighten the image below the mask: now it is midtone, so the mask selects it.
     set_field(
         &mut rec.find_mut(exp_below).unwrap().params,
-        "light",
+        "tone",
         "exposure",
         2.0f32,
     );
@@ -396,7 +396,7 @@ fn brush_strokes_from_the_stroke_callback() {
         stroke(&mut src.params, &ctx, ev);
     }
     let exp = inst(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 2.0f32)
+        set_field(p, "tone", "exposure", 2.0f32)
     });
     let ms = masked(
         &mut rec,

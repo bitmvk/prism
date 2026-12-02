@@ -753,8 +753,6 @@ pub(crate) struct TileBatchResult {
     pub frame_px: (u32, u32),
     pub level: u8,
     pub open_gen: u64,
-    pub original: (u32, u32),
-    pub editing: Option<(u32, u32)>,
     pub quality: Quality,
     pub is_visible: bool,
     pub is_coarse_pass: bool,
@@ -1061,9 +1059,6 @@ pub(crate) fn render_tile_batch(
     let uy1 = r1[1] + r1[3];
 
     let source = eng.source_size(&job.rec).map_err(|e| e.to_string())?;
-    let orig = eng
-        .source_original_size(&job.rec)
-        .map_err(|e| e.to_string())?;
     let long = source.long_edge().max(1) as f32;
     let inv = 1.0 / (long * job.scale);
     let roi = Rect::new(
@@ -1094,8 +1089,6 @@ pub(crate) fn render_tile_batch(
         ));
     }
 
-    let original = (orig.w, orig.h);
-    let editing = (source != orig).then_some((source.w, source.h));
     let stride = (size.w as usize) * 4;
     let cols = (job.tx1 - job.tx0 + 1) as usize;
     let rows = (job.ty1 - job.ty0 + 1) as usize;
@@ -1170,8 +1163,6 @@ pub(crate) fn render_tile_batch(
         frame_px: job.frame_px,
         level: job.level,
         open_gen: job.open_gen,
-        original,
-        editing,
         quality: job.quality,
         is_visible: job.is_visible,
         is_coarse_pass: job.is_coarse_pass,

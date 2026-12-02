@@ -705,7 +705,7 @@ fn radial_mask_after_geometry_uses_post_geometry_frame() {
         p.set("feather", 20.0f32);
     });
     let exp = inst(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 2.0f32)
+        set_field(p, "tone", "exposure", 2.0f32)
     });
     let ms = masked(
         &mut rec,
@@ -1244,7 +1244,7 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
         ))
         .unwrap();
     push(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 0.3f32)
+        set_field(p, "tone", "exposure", 0.3f32)
     });
     let geom = push(&eng, &mut rec, "builtin.geometry", |p| {
         // A 40 % crop: the inverse-mapped input region inside geometry moves with the
@@ -1323,7 +1323,7 @@ fn exporting_a_tight_crop_does_not_upload_the_whole_input_frame() {
         ))
         .unwrap();
     push(&eng, &mut rec, "builtin.basic", |p| {
-        set_field(p, "light", "exposure", 0.3f32)
+        set_field(p, "tone", "exposure", 0.3f32)
     });
     push(&eng, &mut rec, "builtin.geometry", |p| {
         set_field(

@@ -7,5 +7,5 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= dims.x || id.y >= dims.y) { return; }
     let px = vec2i(id.xy);
     let c = textureLoad(tex_s3, px, 0);
-    textureStore(core_out, px, apply_presence(c, params.color.vibrance, params.color.saturation));
+    textureStore(core_out, px, apply_presence(c, params.presence.vibrance, params.presence.saturation));
 }
