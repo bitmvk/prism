@@ -630,15 +630,30 @@ struct ProxyUpgradeOut {
 #[derive(Debug)]
 struct OpenErr {
     msg: String,
+    kind: OpenFailure,
     cleared: bool,
     open_gen: u64,
 }
 
+/// What made an open fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenFailure {
+    /// The file couldn't be read (it may be gone).
+    Unreadable,
+    /// The file is empty.
+    Empty,
+    /// A newer open (or a GPU reset) took its place.
+    Superseded,
+    /// The engine couldn't open it (not a photo it can decode, or a panic).
+    Engine,
+}
+
 impl OpenErr {
     /// Failure before the engine was touched: the current photo is unaffected.
-    fn early(msg: impl Into<String>, open_gen: u64) -> Self {
+    fn early(kind: OpenFailure, msg: impl Into<String>, open_gen: u64) -> Self {
         Self {
             msg: msg.into(),
+            kind,
             cleared: false,
             open_gen,
         }
@@ -648,6 +663,7 @@ impl OpenErr {
     fn cleared(msg: impl Into<String>, open_gen: u64) -> Self {
         Self {
             msg: msg.into(),
+            kind: OpenFailure::Engine,
             cleared: true,
             open_gen,
         }
@@ -943,7 +959,8 @@ impl State {
         } else {
             media::platform()
         };
-        Self {
+        let no_storage = !cfg!(test) && app_data.dir().is_none();
+        let mut s = Self {
             settings: app_data.settings(),
             lib: library_ui::LibraryUi::new(app_data.dir(), media),
             engine: None,
@@ -1055,7 +1072,16 @@ impl State {
             engine_epoch: 0,
             render_lock: Arc::new(Mutex::new(())),
             icons,
+        };
+        if no_storage {
+            s.show_toast(
+                "Can't find the app's storage: photos, edits and settings won't be kept",
+                ToastKind::Error,
+            );
+        } else if let Some(w) = s.lib.library.take_warning() {
+            s.show_toast(w, ToastKind::Error);
         }
+        s
     }
 
     fn clear_drags(&mut self) {
@@ -2323,9 +2349,11 @@ impl State {
         };
         // The library photo being edited keeps its edits; the next one opens in the editor.
         library_ui::save_now(self);
-        self.lib.editing = None;
         self.lib.screen = library_ui::Screen::Editor;
-        let raw_defaults = self.settings.raw_vignette_correction;
+        let raw_tools: Vec<&'static str> = DEFAULT_RAW_TOOLS
+            .into_iter()
+            .filter(|&t| t != VIGNETTE_CORRECTION || self.settings.raw_vignette_correction)
+            .collect();
         // Both bumps happen on the UI thread, the moment the picker answered: every
         // in-flight preview is stale from now on (its source is about to be freed), and
         // this open owns the generation the worker must still see to be allowed to
@@ -2361,7 +2389,7 @@ impl State {
                         &embedded_slot,
                         waker.as_ref(),
                         store.as_ref(),
-                        raw_defaults,
+                        &raw_tools,
                         h,
                     )
                 },
@@ -2468,8 +2496,51 @@ impl State {
                 // the current photo, its edits and its preview are kept, and only a
                 // transient toast reports the error.
                 self.show_toast(format!("Could not open: {}", e.msg), ToastKind::Error);
-                library_ui::open_failed(self, &e.msg);
+                library_ui::open_failed(self, e.kind);
             }
+        }
+    }
+
+    /// Closes the photo in the editor (leaving it for the Library): cancels its open and
+    /// renders, drops everything derived from it, and frees its decoded pixels in the engine on
+    /// a worker (under the render lock, and only if no newer open took over meanwhile). An
+    /// export still rendering is cancelled.
+    fn close_photo(&mut self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.opened.cancel();
+        self.open_in_flight = false;
+        self.proxy_upgrade.cancel();
+        self.settle.cancel();
+        self.slow_render.cancel();
+        self.original_rendered.cancel();
+        self.curve_hist_req.cancel();
+        if self.exported.is_pending() {
+            self.show_toast("Export cancelled", ToastKind::Info);
+        }
+        self.exported.cancel();
+        self.clear_render_busy();
+        self.clear_original_busy();
+        *self.embedded_slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        let open_gen = self.open_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.lib.editing = None;
+        self.rec = None;
+        self.name.clear();
+        self.reset_view_state();
+        self.has_preview = false;
+        let Some(eng) = self.engine.clone() else {
+            return;
+        };
+        let (lock, gens) = (self.render_lock.clone(), self.open_gen.clone());
+        let spawned = std::thread::Builder::new()
+            .name("prism-close".into())
+            .spawn(move || {
+                let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
+                if gens.load(Ordering::SeqCst) == open_gen {
+                    eng.clear_sources();
+                }
+            });
+        if let Err(e) = spawned {
+            eprintln!("prism: can't free the closed photo: {e}");
         }
     }
 
@@ -2481,6 +2552,9 @@ impl State {
     /// A lost GPU device: drop the engine, clear everything derived from it and start a
     /// fresh one. The photo must be reopened on the new engine.
     fn engine_lost(&mut self) {
+        // The photo is dropped below: keep its edits first.
+        library_ui::save_now(self);
+        self.lib.editing = None;
         self.generation.fetch_add(1, Ordering::SeqCst);
         // Everything in flight belongs to the dead engine: cancel it so no answer
         // lands, and bump the open generation and engine epoch so an answer that
@@ -3004,7 +3078,7 @@ fn open_photo(
         &slot,
         None,
         &SessionStore,
-        true,
+        &DEFAULT_RAW_TOOLS,
         handle,
     )
 }
@@ -3018,19 +3092,25 @@ fn open_photo_with(
     embedded_slot: &Mutex<Option<EmbeddedOut>>,
     waker: Option<&Waker>,
     store: &dyn EditStore,
-    raw_defaults: bool,
+    raw_tools: &[&str],
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
     // One read into memory, moved once into the shared buffer `MemorySource` hands the
     // decoder through `SourceIo::bytes`, so decoding reuses it without re-reading.
     // This stays outside `lock`: file I/O must not block rendering.
-    let bytes: Arc<Vec<u8>> = Arc::new(
-        handle
-            .read_bytes()
-            .map_err(|e| OpenErr::early(format!("read failed: {e}"), open_gen))?,
-    );
+    let bytes: Arc<Vec<u8>> = Arc::new(handle.read_bytes().map_err(|e| {
+        OpenErr::early(
+            OpenFailure::Unreadable,
+            format!("read failed: {e}"),
+            open_gen,
+        )
+    })?);
     if bytes.is_empty() {
-        return Err(OpenErr::early("the file is empty", open_gen));
+        return Err(OpenErr::early(
+            OpenFailure::Empty,
+            "the file is empty",
+            open_gen,
+        ));
     }
     let name = handle.name().to_string();
     // Identity from the bytes, not the display name: two photos with the same file name
@@ -3043,7 +3123,11 @@ fn open_photo_with(
     // Stale while queued: a newer open (or a GPU reset) superseded this one; touching
     // the engine now could wipe the newer photo's source.
     if gens.load(Ordering::SeqCst) != open_gen {
-        return Err(OpenErr::early("superseded", open_gen));
+        return Err(OpenErr::early(
+            OpenFailure::Superseded,
+            "superseded",
+            open_gen,
+        ));
     }
     // Stage 1: extract the largest embedded JPEG preview before full RAW decode (outside
     // `lock`, pure CPU). Skip when the photo has saved edits so we don't flash an unedited
@@ -3071,7 +3155,11 @@ fn open_photo_with(
     let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
     // Stale after waiting behind a render: skip the engine work entirely.
     if gens.load(Ordering::SeqCst) != open_gen {
-        return Err(OpenErr::early("superseded", open_gen));
+        return Err(OpenErr::early(
+            OpenFailure::Superseded,
+            "superseded",
+            open_gen,
+        ));
     }
     // Release the previous photo before decoding this one, so two full photos are
     // never in RAM at once. From here on a failed open leaves the app without a photo
@@ -3080,8 +3168,8 @@ fn open_photo_with(
     let (img, mut rec) = eng
         .open(&src, store)
         .map_err(|e| OpenErr::cleared(e.to_string(), open_gen))?;
-    if saved.is_none() && raw_defaults {
-        add_default_raw_tools(eng, &mut rec);
+    if saved.is_none() {
+        add_default_raw_tools(eng, &mut rec, raw_tools);
     }
     let use_binned_stage = should_use_binned_stage(eng, &rec, img.size);
     Ok(Opened {
@@ -3096,9 +3184,10 @@ fn open_photo_with(
 /// RAW panel's switches still take them off.
 const DEFAULT_RAW_TOOLS: [&str; 1] = [VIGNETTE_CORRECTION];
 
-/// Adds [`DEFAULT_RAW_TOOLS`] to a new record's raw block (non-raw photos have none).
-fn add_default_raw_tools(eng: &Engine, rec: &mut EditRecord) {
-    for tool in DEFAULT_RAW_TOOLS {
+/// Adds `tools` (some of [`DEFAULT_RAW_TOOLS`]: the Settings screen can leave Vignette
+/// Correction out) to a new record's raw block (non-raw photos have none).
+fn add_default_raw_tools(eng: &Engine, rec: &mut EditRecord, tools: &[&str]) {
+    for &tool in tools {
         let Some(def) = eng.registry().tool(&ToolId::new(tool)) else {
             continue;
         };
@@ -8187,7 +8276,7 @@ fn photo_stage(
         let (msg, hint) = if opening {
             ("Opening…", "")
         } else {
-            ("No photo yet", "Tap the folder button to open one.")
+            ("No photo yet", "Go back to the Library to pick one.")
         };
         let mut c = col()
             .key("preview")
@@ -8756,6 +8845,7 @@ rune::android_main!(start);
 mod app_data;
 mod eyedropper;
 mod history;
+mod jobs;
 mod library;
 mod library_ui;
 mod masks;

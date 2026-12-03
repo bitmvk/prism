@@ -1,18 +1,24 @@
-//! Android's MediaStore as the picker's [`Media`], through `android/app/prism/editor/PrismMedia.kt`
-//! (Prism's activity attaches it at start, handing over the JavaVM). Rune exposes no JNI of its
-//! own to apps, so this bridge is Prism's.
+//! Android's MediaStore as the library's [`Media`], through `android/app/prism/editor/PrismMedia.kt`.
+//! Prism's activity attaches it before Rune builds the app's state, handing over the JavaVM.
+//! Rune exposes no JNI of its own to apps, so this bridge is Prism's.
 
 #![allow(unsafe_code)]
 
-use crate::media::{Access, Media, MediaItem, MediaKind, Thumb};
-use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
+use crate::media::{Access, Exists, Media, MediaItem, Thumb, media_store_id, parse_media_store};
+use jni::objects::{GlobalRef, JByteArray, JClass, JLongArray, JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 use rune::{FileHandle, FileHandleProvider};
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The JavaVM and `PrismMedia`'s class: looked up once on the UI thread, since a native worker
 /// thread's class loader cannot find app classes.
 static BRIDGE: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
+
+/// How many times the activity resumed.
+static RESUMES: AtomicU64 = AtomicU64::new(0);
 
 /// `PrismMedia.nativeAttach()`: keeps the VM and the class for later calls from any thread.
 #[unsafe(no_mangle)]
@@ -30,15 +36,27 @@ pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeAttach<'local>(
     let _ = BRIDGE.set((vm, class));
 }
 
-/// Runs `f` with a JNIEnv for this thread and `PrismMedia`'s class. A Java exception becomes
-/// an error (and is cleared).
+/// `PrismMedia.nativeResumed()`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeResumed<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    RESUMES.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Runs `f` with a JNIEnv for this thread and `PrismMedia`'s class. A native thread is
+/// attached to the VM once and stays attached (detached when it ends). A Java exception
+/// becomes an error (and is cleared). Every local reference `f` makes is freed on return.
 fn with_bridge<R>(
     f: impl FnOnce(&mut JNIEnv, &JClass) -> jni::errors::Result<R>,
 ) -> Result<R, String> {
     let (vm, class) = BRIDGE.get().ok_or("the media bridge is not attached")?;
-    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let mut env = vm
+        .attach_current_thread_permanently()
+        .map_err(|e| e.to_string())?;
     let class: &JClass = class.as_obj().into();
-    let r = f(&mut env, class);
+    let r = env.with_local_frame(16, |env| f(env, class));
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_describe();
         let _ = env.exception_clear();
@@ -46,16 +64,30 @@ fn with_bridge<R>(
     r.map_err(|e| e.to_string())
 }
 
-/// Fields per image in `PrismMedia.query()`'s flat array.
-const FIELDS: usize = 6;
+/// `Context.getFilesDir()`, or `None` when the bridge isn't attached or has none.
+pub(crate) fn files_dir() -> Option<PathBuf> {
+    with_bridge(|env, c| {
+        let obj = env
+            .call_static_method(c, "filesDir", "()Ljava/lang/String;", &[])?
+            .l()?;
+        if obj.is_null() {
+            return Ok(None);
+        }
+        let s: String = env.get_string(&JString::from(obj))?.into();
+        Ok(Some(PathBuf::from(s)))
+    })
+    .ok()
+    .flatten()
+}
 
 pub(crate) struct MediaStore;
 
 impl Media for MediaStore {
     fn access(&self) -> Access {
         match with_bridge(|env, c| env.call_static_method(c, "access", "()I", &[])?.i()) {
-            Ok(1) => Access::Granted,
-            _ => Access::NotGranted,
+            Ok(2) => Access::Full,
+            Ok(1) => Access::Partial,
+            _ => Access::None,
         }
     }
 
@@ -74,36 +106,22 @@ impl Media for MediaStore {
         .unwrap_or(false)
     }
 
+    fn resumes(&self) -> u64 {
+        RESUMES.load(Ordering::SeqCst)
+    }
+
     fn items(&self) -> Result<Vec<MediaItem>, String> {
-        with_bridge(|env, c| {
-            let arr: JObjectArray = env
-                .call_static_method(c, "query", "()[Ljava/lang/String;", &[])?
-                .l()?
-                .into();
-            let n = env.get_array_length(&arr)? as usize;
-            let mut fields = Vec::with_capacity(FIELDS);
-            let mut out = Vec::with_capacity(n / FIELDS);
-            for i in 0..n {
-                let obj = env.get_object_array_element(&arr, i as i32)?;
-                let s: String = env.get_string(&JString::from(obj))?.into();
-                fields.push(s);
-                if fields.len() == FIELDS {
-                    let [uri, name, album_id, album, mime, date]: [String; FIELDS] =
-                        std::mem::take(&mut fields)
-                            .try_into()
-                            .expect("FIELDS strings");
-                    out.push(MediaItem {
-                        kind: MediaKind::of(&mime, &name),
-                        uri,
-                        name,
-                        album_id,
-                        album,
-                        date: date.parse().unwrap_or(0),
-                    });
-                }
+        let bytes = with_bridge(|env, c| {
+            let obj = env.call_static_method(c, "query", "()[B", &[])?.l()?;
+            if obj.is_null() {
+                return Ok(None);
             }
-            Ok(out)
-        })
+            env.convert_byte_array(JByteArray::from(obj)).map(Some)
+        })?
+        .ok_or("the photos can't be listed")?;
+        let mut items = parse_media_store(&String::from_utf8_lossy(&bytes));
+        crate::media::sort_newest_first(&mut items);
+        Ok(items)
     }
 
     fn open(&self, uri: &str, name: &str) -> Result<FileHandle, String> {
@@ -116,7 +134,7 @@ impl Media for MediaStore {
         ))
     }
 
-    fn thumbnail(&self, uri: &str, long_edge: u32) -> Result<Thumb, String> {
+    fn thumbnail(&self, uri: &str, long_edge: u32) -> Result<Option<Thumb>, String> {
         let bytes = with_bridge(|env, c| {
             let juri = env.new_string(uri)?;
             let obj = env
@@ -135,32 +153,74 @@ impl Media for MediaStore {
             }
             env.convert_byte_array(JByteArray::from(obj)).map(Some)
         })?;
-        match bytes {
-            Some(b) if b.len() >= 8 => {
-                let width = u32::from_be_bytes(b[0..4].try_into().expect("4 bytes"));
-                let height = u32::from_be_bytes(b[4..8].try_into().expect("4 bytes"));
-                let rgba = b[8..].to_vec();
-                if rgba.len() as u64 != width as u64 * height as u64 * 4 {
-                    return Err("bad thumbnail".into());
-                }
-                Ok(Thumb {
-                    width,
-                    height,
-                    rgba,
-                })
-            }
-            // No system thumbnail (some raw formats): decode the file itself.
-            _ => crate::media::decode_thumbnail(&self.open(uri, "")?, long_edge),
+        let Some(b) = bytes.filter(|b| b.len() >= 8) else {
+            return Ok(None);
+        };
+        let width = u32::from_be_bytes(b[0..4].try_into().expect("4 bytes"));
+        let height = u32::from_be_bytes(b[4..8].try_into().expect("4 bytes"));
+        let rgba = b[8..].to_vec();
+        if rgba.len() as u64 != width as u64 * height as u64 * 4 {
+            return Err("bad thumbnail".into());
         }
+        Ok(Some(Thumb {
+            width,
+            height,
+            rgba,
+        }))
     }
 
-    fn exists(&self, uri: &str) -> bool {
-        open_fd(uri).is_ok()
+    /// One query of every image's `_ID`. Only with full access: with none, or only the
+    /// selected photos, a photo missing from the list may just be one the app can't see.
+    fn exists(&self, uris: &[String]) -> Vec<Exists> {
+        if self.access() != Access::Full {
+            return vec![Exists::Unknown; uris.len()];
+        }
+        let ids = with_bridge(|env, c| {
+            let obj = env.call_static_method(c, "existingIds", "()[J", &[])?.l()?;
+            if obj.is_null() {
+                return Ok(None);
+            }
+            let arr = JLongArray::from(obj);
+            let mut ids = vec![0i64; env.get_array_length(&arr)? as usize];
+            env.get_long_array_region(&arr, 0, &mut ids)?;
+            Ok(Some(ids.into_iter().collect::<HashSet<i64>>()))
+        });
+        let Ok(Some(ids)) = ids else {
+            return vec![Exists::Unknown; uris.len()];
+        };
+        uris.iter()
+            .map(|uri| match media_store_id(uri) {
+                Some(id) if ids.contains(&id) => Exists::Present,
+                Some(_) => Exists::Gone,
+                // Not a MediaStore image URI: open it to see.
+                None => match open_fd(uri) {
+                    Ok(_) => Exists::Present,
+                    Err(OpenFdError::Gone) => Exists::Gone,
+                    Err(OpenFdError::Other(_)) => Exists::Unknown,
+                },
+            })
+            .collect()
+    }
+}
+
+enum OpenFdError {
+    /// The photo is no longer there.
+    Gone,
+    /// It can't be opened now (no bridge, no permission, I/O).
+    Other(String),
+}
+
+impl From<OpenFdError> for String {
+    fn from(e: OpenFdError) -> String {
+        match e {
+            OpenFdError::Gone => "the photo is no longer there".into(),
+            OpenFdError::Other(e) => e,
+        }
     }
 }
 
 /// Opens `uri` for reading through the content resolver.
-fn open_fd(uri: &str) -> Result<std::fs::File, String> {
+fn open_fd(uri: &str) -> Result<std::fs::File, OpenFdError> {
     let fd = with_bridge(|env, c| {
         let juri = env.new_string(uri)?;
         env.call_static_method(
@@ -170,13 +230,17 @@ fn open_fd(uri: &str) -> Result<std::fs::File, String> {
             &[JValue::Object(&JObject::from(juri))],
         )?
         .i()
-    })?;
-    if fd < 0 {
-        return Err("the photo is no longer there".into());
+    })
+    .map_err(OpenFdError::Other)?;
+    match fd {
+        -1 => Err(OpenFdError::Gone),
+        fd if fd < 0 => Err(OpenFdError::Other("the photo can't be opened now".into())),
+        fd => {
+            use std::os::fd::FromRawFd;
+            // SAFETY: `detachFd()` handed this process sole ownership of the open descriptor.
+            Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+        }
     }
-    use std::os::fd::FromRawFd;
-    // SAFETY: `detachFd()` handed this process sole ownership of the open descriptor.
-    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
 /// A photo read by its content URI, opened afresh for every read.
@@ -184,8 +248,13 @@ struct ContentUri(String);
 
 impl FileHandleProvider for ContentUri {
     fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
-        open_fd(&self.0)
-            .map(|f| Box::new(f) as Box<dyn std::io::Read + Send>)
-            .map_err(std::io::Error::other)
+        match open_fd(&self.0) {
+            Ok(f) => Ok(Box::new(f)),
+            Err(OpenFdError::Gone) => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the photo is no longer there",
+            )),
+            Err(OpenFdError::Other(e)) => Err(std::io::Error::other(e)),
+        }
     }
 }

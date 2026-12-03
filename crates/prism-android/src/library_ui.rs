@@ -4,13 +4,17 @@
 //!
 //! Flow: Library → Add → picker → select → Done → "Import N photos?" → OK imports them without
 //! edits and returns to the Library; a single photo opens straight in the editor instead.
-//! Tapping a Library photo opens it in the editor; its edits are saved to the library as they
-//! are made ([`poll`]), and leaving the editor refreshes its thumbnail.
+//! Tapping a Library photo opens it in the editor. Its edits are saved to the library as each
+//! undo step is made (a drag still under way is saved once it rests, see [`poll`]); leaving
+//! the editor refreshes its thumbnail and lets go of the photo.
 
-use crate::library::{self, Library, Photo, THUMB_LONG_EDGE};
-use crate::media::{self, Access, Album, Media, MediaItem, MediaKind, Thumb};
+use crate::jobs::{Job, Jobs};
+use crate::library::{self, Library, Photo, THUMB_LONG_EDGE, Written};
+use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::settings::{ExportQuality, PhotoDrag};
-use crate::{State, ToastKind, header_button, icon, modal_layers, pill_button, value_entry};
+use crate::{
+    OpenFailure, State, ToastKind, header_button, icon, modal_layers, pill_button, value_entry,
+};
 use rune::tok::{self, TextStyle, type_};
 use rune::{
     Color, El, FileDialogOptions, FileHandle, FileHandleProvider, GrowthSpec, Latest, Pixels,
@@ -18,10 +22,10 @@ use rune::{
 };
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 /// Which screen is showing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,14 +40,34 @@ pub(crate) enum Screen {
 const LIBRARY_COLS: usize = 3;
 const PICKER_COLS: usize = 4;
 const GRID_GAP: f32 = 2.0;
+/// Room under the Library grid's last row, so the Add button doesn't cover it.
+const LIBRARY_GRID_BOTTOM: f32 = 96.0;
 /// Long edge of a picker thumbnail, in pixels.
 const PICK_THUMB: u32 = 256;
-/// Thumbnails kept in memory at once (the rest are loaded again when scrolled back to).
-const THUMB_CACHE: usize = 360;
-/// How long edits must rest before they are saved.
+/// Memory the loaded thumbnails may take; the least recently shown go first.
+const THUMB_BYTES: usize = 40 << 20;
+/// Thumbnails remembered at all (loaded or asked for), for the same order.
+const THUMB_KEYS: usize = 4000;
+/// Thumbnail jobs waiting at most; the longest-waiting (rows long scrolled past) are dropped.
+const THUMB_QUEUE: usize = 240;
+/// Threads loading thumbnails.
+const THUMB_THREADS: usize = 3;
+/// A failed thumbnail is tried again after this, doubling up to [`THUMB_RETRY_MAX`].
+const THUMB_RETRY: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(1)
+};
+const THUMB_RETRY_MAX: Duration = Duration::from_secs(60);
+/// How long a drag's edits must rest before they are saved (a finished undo step is saved
+/// at once).
 const SAVE_DELAY: f64 = 0.8;
 /// How often the picker checks whether access was granted while it waits for it.
 const ACCESS_RECHECK: Duration = Duration::from_millis(600);
+/// Originals that couldn't be checked are checked again after this (seconds), doubling up
+/// to [`RECHECK_MAX`].
+const RECHECK: f64 = 5.0;
+const RECHECK_MAX: f64 = 120.0;
 const DAY_SECS: i64 = 24 * 60 * 60;
 
 /// The picker's date filter.
@@ -94,8 +118,10 @@ impl Filter {
 /// The import picker's state.
 #[derive(Default)]
 pub(crate) struct Picker {
-    /// Every photo on the phone, newest first; `None` until loaded.
+    /// Every photo on the phone the app may read, newest first; `None` until loaded.
     pub(crate) items: Option<Vec<MediaItem>>,
+    /// Index into `items` by URI.
+    by_uri: HashMap<String, usize>,
     pub(crate) albums: Vec<Album>,
     loading: Latest<Result<Vec<MediaItem>, String>>,
     pub(crate) error: Option<String>,
@@ -110,54 +136,44 @@ pub(crate) struct Picker {
     pub(crate) visible: Vec<usize>,
     /// Selected photos' URIs, in the order they were tapped.
     pub(crate) selected: Vec<String>,
+    /// Files picked with the system's file picker, already copied into the library's
+    /// originals: `(copy URI, name)`, imported along with `selected`.
+    pub(crate) copied: Vec<(String, String)>,
     /// The "Import N photos?" dialog is open.
     pub(crate) confirm: bool,
-    /// Files picked with the system's file picker, waiting for the import dialog.
-    pub(crate) files: Vec<FileHandle>,
 }
 
-/// Background thumbnail loading (library and picker): views ask for thumbnails as their rows
-/// are built ([`Thumbs::get`]); `poll` queues what was asked for and lands what is done.
+/// Background thumbnail loading (library and picker) on a few threads: views ask for
+/// thumbnails as their rows are built ([`Thumbs::get`]); `poll` queues what was asked for
+/// and lands what is done. Loaded ones stay within [`THUMB_BYTES`]; a failed one is tried
+/// again, later each time.
 pub(crate) struct Thumbs {
-    shared: Arc<ThumbShared>,
+    jobs: Jobs<Thumb>,
     pixels: RefCell<HashMap<String, Pixels>>,
     wanted: RefCell<Vec<String>>,
-    /// Keys queued, loaded or failed (never retried until evicted).
-    known: HashSet<String>,
-    /// Least recently asked for first, for eviction.
+    /// Keys queued or loading.
+    queued: HashSet<String>,
+    /// Bytes of each loaded key, and their sum.
+    sizes: HashMap<String, usize>,
+    bytes: usize,
+    /// Least recently asked for first.
     order: VecDeque<String>,
-}
-
-type ThumbJob = Box<dyn FnOnce() -> Result<Thumb, String> + Send>;
-
-#[derive(Default)]
-struct ThumbShared {
-    queue: Mutex<VecDeque<(String, ThumbJob)>>,
-    work: Condvar,
-    done: Mutex<Vec<(String, Result<Thumb, String>)>>,
-    waker: Mutex<Option<Waker>>,
-    started: AtomicBool,
-    closed: AtomicBool,
-    /// A job is running on the worker.
-    running: AtomicBool,
+    /// Failed keys: failures so far and when to try again.
+    failed: HashMap<String, (u32, Instant)>,
 }
 
 impl Default for Thumbs {
     fn default() -> Self {
         Self {
-            shared: Arc::new(ThumbShared::default()),
+            jobs: Jobs::new("prism-thumbs", THUMB_THREADS),
             pixels: RefCell::new(HashMap::new()),
             wanted: RefCell::new(Vec::new()),
-            known: HashSet::new(),
+            queued: HashSet::new(),
+            sizes: HashMap::new(),
+            bytes: 0,
             order: VecDeque::new(),
+            failed: HashMap::new(),
         }
-    }
-}
-
-impl Drop for Thumbs {
-    fn drop(&mut self) {
-        self.shared.closed.store(true, Ordering::SeqCst);
-        self.shared.work.notify_all();
     }
 }
 
@@ -173,149 +189,151 @@ impl Thumbs {
             .clone()
     }
 
-    /// Queues `job` for `key` ahead of everything else, replacing any older result.
-    fn push_front(&mut self, key: String, job: ThumbJob) {
-        self.known.insert(key.clone());
-        let mut q = self.shared.queue.lock().unwrap_or_else(|p| p.into_inner());
-        q.retain(|(k, _)| *k != key);
-        q.push_front((key, job));
-        drop(q);
-        self.start();
+    /// Queues `job` for `key` ahead of everything else, replacing any queued one.
+    fn push_front(&mut self, key: String, job: Job<Thumb>) {
+        self.queued.insert(key.clone());
+        self.failed.remove(&key);
+        self.jobs.with_queue(|q| {
+            q.retain(|(k, _)| *k != key);
+            q.push_front((key, job));
+        });
     }
 
     /// Queues the thumbnails asked for since the last call, building each new one's job with
-    /// `job`. The newest asks go first (rows just scrolled into view); the queue keeps at most
-    /// [`THUMB_CACHE`] jobs, dropping the longest-waiting ones (rows long scrolled past).
-    fn queue_wanted(&mut self, job: impl Fn(&str) -> Option<ThumbJob>) {
+    /// `job`. The newest asks go first (rows just scrolled into view). Returns how soon a
+    /// failed one asked for may be tried again.
+    fn queue_wanted(&mut self, job: impl Fn(&str) -> Option<Job<Thumb>>) -> Option<Duration> {
         let wanted = std::mem::take(&mut *self.wanted.borrow_mut());
         if wanted.is_empty() {
-            return;
+            return None;
         }
-        let mut q = self.shared.queue.lock().unwrap_or_else(|p| p.into_inner());
-        let mut front = Vec::new();
-        for key in &wanted {
-            self.order.retain(|k| k != key);
+        let now = Instant::now();
+        let mut retry: Option<Duration> = None;
+        let mut front: Vec<String> = Vec::new();
+        let mut new: Vec<(String, Job<Thumb>)> = Vec::new();
+        let mut seen = HashSet::new();
+        for key in wanted {
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            self.order.retain(|k| *k != key);
             self.order.push_back(key.clone());
-            if let Some(at) = q.iter().position(|(k, _)| k == key) {
-                front.extend(q.remove(at));
-            } else if self.known.insert(key.clone())
-                && let Some(j) = job(key)
+            if self.sizes.contains_key(&key) {
+                continue;
+            }
+            if self.queued.contains(&key) {
+                front.push(key);
+                continue;
+            }
+            if let Some((_, at)) = self.failed.get(&key)
+                && *at > now
             {
-                front.push((key.clone(), j));
+                let wait = *at - now;
+                retry = Some(retry.map_or(wait, |r| r.min(wait)));
+                continue;
+            }
+            if let Some(j) = job(&key) {
+                self.queued.insert(key.clone());
+                new.push((key, j));
             }
         }
-        for j in front.into_iter().rev() {
-            q.push_front(j);
-        }
-        while q.len() > THUMB_CACHE {
-            if let Some((k, _)) = q.pop_back() {
-                self.known.remove(&k);
+        let dropped = self.jobs.with_queue(|q| {
+            let mut moved = Vec::new();
+            for key in &front {
+                if let Some(at) = q.iter().position(|(k, _)| k == key) {
+                    moved.extend(q.remove(at));
+                }
             }
-        }
-        drop(q);
-        self.start();
-        // Evict the least recently asked for beyond the cache size.
-        while self.order.len() > THUMB_CACHE {
-            if let Some(k) = self.order.pop_front() {
-                self.known.remove(&k);
-                self.pixels.borrow_mut().remove(&k);
+            for j in new.into_iter().rev().chain(moved.into_iter().rev()) {
+                q.push_front(j);
             }
+            let mut dropped = Vec::new();
+            while q.len() > THUMB_QUEUE {
+                dropped.extend(q.pop_back().map(|(k, _)| k));
+            }
+            dropped
+        });
+        for k in dropped {
+            self.queued.remove(&k);
         }
+        self.evict();
+        retry
     }
 
     /// Lands finished thumbnails. True when any landed.
     fn land(&mut self) -> bool {
-        let done = std::mem::take(&mut *self.shared.done.lock().unwrap_or_else(|p| p.into_inner()));
+        let done = self.jobs.take_done();
         let any = !done.is_empty();
         for (key, r) in done {
+            self.queued.remove(&key);
             match r {
                 Ok(t) => {
-                    if let Some(px) = self.pixels.borrow().get(&key) {
-                        px.set(t.width, t.height, t.rgba);
-                    } else if self.known.contains(&key) {
-                        let px = Pixels::new();
-                        px.set(t.width, t.height, t.rgba);
-                        self.pixels.borrow_mut().insert(key, px);
+                    self.failed.remove(&key);
+                    let size = t.rgba.len();
+                    let mut pixels = self.pixels.borrow_mut();
+                    pixels
+                        .entry(key.clone())
+                        .or_default()
+                        .set(t.width, t.height, t.rgba);
+                    drop(pixels);
+                    self.bytes += size;
+                    if let Some(old) = self.sizes.insert(key.clone(), size) {
+                        self.bytes -= old;
+                    }
+                    if !self.order.contains(&key) {
+                        self.order.push_back(key);
                     }
                 }
-                Err(e) => eprintln!("prism: no thumbnail for {key}: {e}"),
+                Err(e) => {
+                    let tries = self.failed.get(&key).map_or(0, |f| f.0) + 1;
+                    let wait = THUMB_RETRY
+                        .saturating_mul(1 << (tries - 1).min(16))
+                        .min(THUMB_RETRY_MAX);
+                    if tries == 1 {
+                        eprintln!("prism: no thumbnail for {key} yet: {e}");
+                    }
+                    self.failed.insert(key, (tries, Instant::now() + wait));
+                }
             }
         }
+        self.evict();
         any
+    }
+
+    /// Drops the least recently asked for beyond the memory and key limits.
+    fn evict(&mut self) {
+        while self.bytes > THUMB_BYTES || self.order.len() > THUMB_KEYS {
+            let Some(k) = self.order.pop_front() else {
+                break;
+            };
+            self.pixels.borrow_mut().remove(&k);
+            if let Some(size) = self.sizes.remove(&k) {
+                self.bytes -= size;
+            }
+        }
     }
 
     /// Forgets `key` so it is loaded again when next asked for.
     fn forget(&mut self, key: &str) {
-        self.known.remove(key);
+        if let Some(size) = self.sizes.remove(key) {
+            self.bytes -= size;
+        }
+        self.failed.remove(key);
     }
 
-    /// Jobs queued, running or not landed yet.
-    #[cfg(test)]
-    fn pending(&self) -> bool {
-        let queued = !self
-            .shared
-            .queue
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_empty();
-        let done = !self
-            .shared
-            .done
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_empty();
-        queued || done || self.shared.running.load(Ordering::SeqCst)
+    /// Lets go of every thumbnail and drops the queued jobs (the editor needs the memory).
+    fn clear(&mut self) {
+        self.jobs.clear();
+        self.pixels.borrow_mut().clear();
+        self.wanted.borrow_mut().clear();
+        self.queued.clear();
+        self.sizes.clear();
+        self.bytes = 0;
+        self.order.clear();
     }
 
     fn set_waker(&self, waker: Waker) {
-        *self.shared.waker.lock().unwrap_or_else(|p| p.into_inner()) = Some(waker);
-    }
-
-    /// Starts the worker thread on first use.
-    fn start(&self) {
-        if self.shared.started.swap(true, Ordering::SeqCst) {
-            self.shared.work.notify_one();
-            return;
-        }
-        let shared = self.shared.clone();
-        let spawned = std::thread::Builder::new()
-            .name("prism-thumbs".into())
-            .spawn(move || {
-                loop {
-                    let job = {
-                        let mut q = shared.queue.lock().unwrap_or_else(|p| p.into_inner());
-                        loop {
-                            if shared.closed.load(Ordering::SeqCst) {
-                                return;
-                            }
-                            if let Some(j) = q.pop_front() {
-                                shared.running.store(true, Ordering::SeqCst);
-                                break j;
-                            }
-                            q = shared.work.wait(q).unwrap_or_else(|p| p.into_inner());
-                        }
-                    };
-                    let (key, work) = job;
-                    let r = crate::guard(work, |p| p);
-                    shared
-                        .done
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .push((key, r));
-                    shared.running.store(false, Ordering::SeqCst);
-                    if let Some(w) = shared
-                        .waker
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .as_ref()
-                    {
-                        w();
-                    }
-                }
-            });
-        if spawned.is_err() {
-            self.shared.started.store(false, Ordering::SeqCst);
-        }
+        self.jobs.set_waker(waker);
     }
 }
 
@@ -324,87 +342,119 @@ pub(crate) struct LibraryUi {
     pub(crate) screen: Screen,
     pub(crate) library: Library,
     pub(crate) media: Arc<dyn Media>,
-    /// The library photo open in the editor.
+    /// The library photo in the editor: always the one in `State::rec`, `None` when that is
+    /// no library photo (or there is none).
     pub(crate) editing: Option<u64>,
-    /// `State::edit_rev` last saved (or loaded) for `editing`.
+    /// The library photo being opened, and the open generation opening it.
+    opening: Option<(u64, u64)>,
+    /// `State::edit_rev` of `editing` known to be on disk, and last queued for saving.
     saved_rev: u64,
-    /// The newest `edit_rev` seen, and when (clock seconds), to save once edits rest.
+    queued_rev: u64,
+    /// The newest `edit_rev` seen while a gesture is under way, and when (clock seconds), to
+    /// save it once it rests.
     seen_rev: (u64, f64),
-    saver: Latest<Result<(), String>>,
-    /// Library photos whose original can no longer be read.
+    /// Library photos whose original is gone.
     pub(crate) missing: HashSet<u64>,
-    missing_check: Latest<HashSet<u64>>,
+    /// Library photos whose original couldn't be checked; checked again at `recheck`.
+    unknown: HashSet<u64>,
+    missing_check: Latest<Vec<(u64, Exists)>>,
+    /// When (clock seconds) to check `unknown` again, and the wait after that.
+    recheck: Option<f64>,
+    recheck_wait: f64,
+    /// [`Media::access`] and [`Media::resumes`] as of the last check of the originals.
+    checked: (Access, u64),
     /// Library multi-select (for delete): on, and the photos selected.
     pub(crate) selecting: bool,
     pub(crate) selection: Vec<u64>,
     pub(crate) confirm_delete: bool,
-    /// Copying picked files into the library.
-    copying: Latest<Result<Vec<(String, String)>, String>>,
+    /// The Library's "Allow photo access" was tapped.
+    access_asked: bool,
+    /// Files picked with the system's file picker being copied into the library, one job per
+    /// pick (numbered by `copy_batches`), one after another.
+    copying: Jobs<Vec<(String, String)>>,
+    copy_batches: u64,
     pub(crate) picker: Picker,
     thumbs: Thumbs,
 }
 
 impl LibraryUi {
     pub(crate) fn new(app_dir: Option<&Path>, media: Arc<dyn Media>) -> Self {
+        let checked = (media.access(), media.resumes());
         let mut ui = Self {
             screen: Screen::Library,
             library: Library::load(app_dir),
             media,
             editing: None,
+            opening: None,
             saved_rev: 0,
+            queued_rev: 0,
             seen_rev: (0, 0.0),
-            saver: Latest::default(),
             missing: HashSet::new(),
+            unknown: HashSet::new(),
             missing_check: Latest::default(),
+            recheck: None,
+            recheck_wait: RECHECK,
+            checked,
             selecting: false,
             selection: Vec::new(),
             confirm_delete: false,
-            copying: Latest::default(),
+            access_asked: false,
+            copying: Jobs::new("prism-copy", 1),
+            copy_batches: 0,
             picker: Picker::default(),
             thumbs: Thumbs::default(),
         };
-        ui.check_missing();
+        ui.check_originals();
         ui
     }
 
     pub(crate) fn set_waker(&self, waker: Waker) {
-        self.saver.set_waker(waker.clone());
+        self.library.set_waker(waker.clone());
         self.missing_check.set_waker(waker.clone());
         self.copying.set_waker(waker.clone());
         self.picker.loading.set_waker(waker.clone());
         self.thumbs.set_waker(waker);
     }
 
-    /// Looks for library photos whose original is gone, in the background.
-    fn check_missing(&mut self) {
+    /// Checks, in the background, which library photos' originals are still there (one
+    /// query for them all). A newer check replaces one still running.
+    fn check_originals(&mut self) {
         let photos: Vec<(u64, String)> = self
             .library
             .photos()
             .iter()
             .map(|p| (p.id, p.uri.clone()))
             .collect();
+        self.recheck = None;
         if photos.is_empty() {
             return;
         }
         let media = self.media.clone();
         let originals = self.library.originals_dir();
         self.missing_check.request(photos, move |photos| {
-            photos
-                .into_iter()
-                .filter(|(_, uri)| !original_exists(media.as_ref(), originals.as_deref(), uri))
-                .map(|(id, _)| id)
-                .collect()
+            crate::guard(
+                move || {
+                    Ok::<_, String>(originals_exist(
+                        media.as_ref(),
+                        originals.as_deref(),
+                        &photos,
+                    ))
+                },
+                |p| p,
+            )
+            // A panicked check knows nothing.
+            .unwrap_or_default()
         });
     }
 
     /// Work in flight that tests wait on.
     #[cfg(test)]
     pub(crate) fn busy(&self) -> bool {
-        self.saver.is_pending()
+        self.library.writing()
             || self.missing_check.is_pending()
-            || self.copying.is_pending()
+            || self.copying.busy()
             || self.picker.loading.is_pending()
-            || self.thumbs.pending()
+            || self.thumbs.jobs.busy()
     }
 
     /// Re-applies the picker's album and filters.
@@ -426,23 +476,50 @@ impl LibraryUi {
             .map(|(i, _)| i)
             .collect();
     }
+
+    /// Some library photo is read from the phone's photos (not a copy).
+    fn uses_media(&self) -> bool {
+        self.library
+            .photos()
+            .iter()
+            .any(|p| Library::copy_name(&p.uri).is_none())
+    }
 }
 
-/// The original `uri` can still be read: a copy in the library's `originals` folder, or a
-/// media item.
-fn original_exists(media: &dyn Media, originals: Option<&Path>, uri: &str) -> bool {
-    match (Library::copy_name(uri), originals) {
-        (Some(name), Some(dir)) => dir.join(name).is_file(),
-        (Some(_), None) => false,
-        (None, _) => media.exists(uri),
+/// Whether each photo's original is there: a copy in the library's `originals` folder, or a
+/// media item (asked all at once).
+fn originals_exist(
+    media: &dyn Media,
+    originals: Option<&Path>,
+    photos: &[(u64, String)],
+) -> Vec<(u64, Exists)> {
+    let mut out = Vec::with_capacity(photos.len());
+    let mut asked: Vec<(u64, String)> = Vec::new();
+    for (id, uri) in photos {
+        match (Library::copy_name(uri), originals) {
+            (Some(name), Some(dir)) => out.push((*id, media::file_exists(&dir.join(name)))),
+            (Some(_), None) => out.push((*id, Exists::Gone)),
+            (None, _) => asked.push((*id, uri.clone())),
+        }
     }
+    if !asked.is_empty() {
+        let uris: Vec<String> = asked.iter().map(|(_, u)| u.clone()).collect();
+        let found = media.exists(&uris);
+        out.extend(
+            asked
+                .iter()
+                .enumerate()
+                .map(|(i, (id, _))| (*id, found.get(i).copied().unwrap_or(Exists::Unknown))),
+        );
+    }
+    out
 }
 
 /// A library photo's original, opened when it is read (on the open worker, never the UI
 /// thread).
 struct Original {
     media: Arc<dyn Media>,
-    originals: Option<std::path::PathBuf>,
+    originals: Option<PathBuf>,
     uri: String,
 }
 
@@ -466,18 +543,66 @@ fn now_secs() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-fn thumb_from(px: &(u32, u32, Vec<u8>)) -> Thumb {
-    Thumb {
-        width: px.0,
-        height: px.1,
-        rgba: px.2.clone(),
-    }
+/// The job loading picker thumbnail `uri` (dated `date`): the system's thumbnail, else one
+/// decoded earlier (kept in `cache`), else decoded now and kept.
+fn pick_thumb_job(media: Arc<dyn Media>, uri: String, cache: Option<PathBuf>) -> Job<Thumb> {
+    Box::new(move || {
+        if let Some(t) = media.thumbnail(&uri, PICK_THUMB)? {
+            return Ok(t);
+        }
+        if let Some((width, height, rgba)) = cache.as_deref().and_then(library::read_thumb) {
+            return Ok(Thumb {
+                width,
+                height,
+                rgba,
+            });
+        }
+        let t = media::decode_thumbnail(&media.open(&uri, "")?, PICK_THUMB)?;
+        if let Some(path) = &cache
+            && let Err(e) = library::write_thumb(path, t.width, t.height, &t.rgba)
+        {
+            eprintln!("prism: can't keep a picker thumbnail: {e}");
+        }
+        Ok(t)
+    })
+}
+
+/// The job loading library photo `p`'s thumbnail: the one kept on disk, else (the first
+/// time, before any edit) the original's, then kept.
+fn library_thumb_job(
+    media: Arc<dyn Media>,
+    originals: Option<PathBuf>,
+    p: &Photo,
+    lib: &Library,
+) -> Job<Thumb> {
+    let (uri, path, writer) = (p.uri.clone(), lib.thumb_path(p.id), lib.thumb_writer(p.id));
+    Box::new(move || {
+        if let Some((width, height, rgba)) = path.as_deref().and_then(library::read_thumb) {
+            return Ok(Thumb {
+                width,
+                height,
+                rgba,
+            });
+        }
+        let t = match (Library::copy_name(&uri), &originals) {
+            (Some(name), Some(dir)) => {
+                media::decode_thumbnail(&FileHandle::from_path(dir.join(name)), THUMB_LONG_EDGE)?
+            }
+            (Some(_), None) => return Err("no copy".into()),
+            (None, _) => match media.thumbnail(&uri, THUMB_LONG_EDGE)? {
+                Some(t) => t,
+                None => media::decode_thumbnail(&media.open(&uri, "")?, THUMB_LONG_EDGE)?,
+            },
+        };
+        writer.write(&t)?;
+        Ok(t)
+    })
 }
 
 // ── actions ─────────────────────────────────────────────────────────
 
 /// Shows the Library (from the editor, the picker or Settings). Leaving the editor saves the
-/// photo's edits and refreshes its thumbnail; missing originals are looked for again.
+/// photo's edits, refreshes its thumbnail and lets go of the photo.
 pub(crate) fn show_library(s: &mut State) {
     if s.lib.screen == Screen::Editor {
         leave_editor(s);
@@ -486,60 +611,53 @@ pub(crate) fn show_library(s: &mut State) {
     s.lib.picker.albums_open = false;
     s.lib.picker.filter_open = false;
     s.lib.picker.confirm = false;
-    // Originals may have been deleted on the phone meanwhile.
-    s.lib.check_missing();
+    // Copies never imported are swept at the next launch.
+    s.lib.picker.copied.clear();
 }
 
-/// Saves the open library photo and refreshes its thumbnail from the current preview.
+/// Saves the open library photo, refreshes its thumbnail from the current preview and
+/// closes it ([`State::close_photo`]).
 fn leave_editor(s: &mut State) {
     save_now(s);
-    let Some(id) = s.lib.editing else { return };
-    // Still opening: the editor shows the previous photo, not this one.
-    if s.open_in_flight {
-        return;
-    }
-    if let Some(rec) = &s.rec {
+    if let (Some(id), Some(rec), false) = (s.lib.editing, &s.rec, s.open_in_flight) {
         let edited = !rec.stack.is_empty();
-        if let Err(e) = s.lib.library.note_opened(id, &rec.source.id, edited) {
-            s.show_toast(e, ToastKind::Error);
+        s.lib.library.note_opened(id, &rec.source.id, edited);
+        // The fit preview is the current edit, unless a crop tool shows the photo uncropped.
+        if s.has_preview
+            && s.base_crop_view.is_none()
+            && let Some(px) = s.preview.to_rgba()
+        {
+            let writer = s.lib.library.thumb_writer(id);
+            s.lib.thumbs.push_front(
+                format!("l:{id}"),
+                Box::new(move || {
+                    let img = image::RgbaImage::from_raw(px.0, px.1, px.2).ok_or("bad preview")?;
+                    let t = media::fit_thumb(image::DynamicImage::ImageRgba8(img), THUMB_LONG_EDGE);
+                    writer.write(&t)?;
+                    Ok(t)
+                }),
+            );
         }
     }
-    // The fit preview is the current edit, unless a crop tool shows the photo uncropped.
-    if s.has_preview
-        && s.base_crop_view.is_none()
-        && let Some(px) = s.preview.to_rgba()
-    {
-        let path = s.lib.library.thumb_path(id);
-        s.lib.thumbs.push_front(
-            format!("l:{id}"),
-            Box::new(move || {
-                let img = image::RgbaImage::from_raw(px.0, px.1, px.2).ok_or("bad preview")?;
-                let t = media::fit_thumb(image::DynamicImage::ImageRgba8(img), THUMB_LONG_EDGE);
-                if let Some(path) = path {
-                    library::write_thumb(&path, t.width, t.height, &t.rgba)?;
-                }
-                Ok(t)
-            }),
-        );
-    }
+    s.close_photo();
 }
 
-/// Saves the open library photo's record now if it changed since the last save.
+/// Queues a save of the open library photo's record if it changed since the last save.
 pub(crate) fn save_now(s: &mut State) {
-    let (Some(_), Some(rec)) = (s.lib.editing, &s.rec) else {
+    queue_save(s, true);
+}
+
+/// Queues a save of the open library photo's record when `edit_rev` is not on disk yet;
+/// unless `again`, not when that revision is already queued.
+fn queue_save(s: &mut State, again: bool) {
+    let (Some(id), Some(rec)) = (s.lib.editing, &s.rec) else {
         return;
     };
-    if s.lib.saved_rev == s.edit_rev {
+    if s.edit_rev == s.lib.saved_rev || (!again && s.edit_rev == s.lib.queued_rev) {
         return;
     }
-    s.lib.saved_rev = s.edit_rev;
-    let (store, rec) = (s.lib.library.store(), rec.clone());
-    s.lib.saver.request((), move |_| {
-        crate::guard(
-            move || store.save(&rec.source.id, &rec).map_err(|e| e.to_string()),
-            |p| p,
-        )
-    });
+    s.lib.queued_rev = s.edit_rev;
+    s.lib.library.save_record(id, rec, s.edit_rev);
 }
 
 /// Opens library photo `id` in the editor.
@@ -555,6 +673,14 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
         return;
     }
     if s.engine.is_none() {
+        s.show_toast(
+            "Prism is still starting, try again in a moment",
+            ToastKind::Info,
+        );
+        return;
+    }
+    if Library::copy_name(&photo.uri).is_none() && !s.lib.media.access().any() {
+        s.show_toast("Allow photo access to open it", ToastKind::Error);
         return;
     }
     let handle = FileHandle::from_provider(
@@ -567,32 +693,41 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
     );
     let store = s.lib.library.store();
     s.open_with_store(handle, store);
-    s.lib.editing = Some(id);
+    s.lib.opening = Some((id, s.open_gen.load(Ordering::SeqCst)));
+    // The editor needs the memory.
+    s.lib.thumbs.clear();
 }
 
-/// A photo opened in the editor ([`State::open_result`]): notes its record in the library.
+/// A photo opened in the editor ([`State::open_result`]): it is the library photo being
+/// opened, if that open is this one; notes its record in the library.
 pub(crate) fn opened(s: &mut State) {
+    let current = s.open_gen.load(Ordering::SeqCst);
+    s.lib.editing = match s.lib.opening.take() {
+        Some((id, open_gen)) if open_gen == current => Some(id),
+        _ => None,
+    };
     s.lib.saved_rev = s.edit_rev;
+    s.lib.queued_rev = s.edit_rev;
     s.lib.seen_rev = (s.edit_rev, s.clock);
     if let (Some(id), Some(rec)) = (s.lib.editing, &s.rec) {
         let edited = !rec.stack.is_empty();
-        if let Err(e) = s.lib.library.note_opened(id, &rec.source.id, edited) {
-            s.show_toast(e, ToastKind::Error);
-        }
+        s.lib.library.note_opened(id, &rec.source.id, edited);
     }
 }
 
-/// An open failed ([`State::open_result`]): a library photo that could not be read is shown
-/// as missing, and with no photo left to edit the Library comes back.
-pub(crate) fn open_failed(s: &mut State, msg: &str) {
-    if let Some(id) = s.lib.editing
-        && msg.starts_with("read failed")
-    {
-        s.lib.missing.insert(id);
+/// An open failed ([`State::open_result`]). An original that couldn't be read may be gone, so
+/// the originals are checked again; with no photo left to edit the Library comes back.
+pub(crate) fn open_failed(s: &mut State, kind: OpenFailure) {
+    let current = s.open_gen.load(Ordering::SeqCst);
+    let ours = s.lib.opening.take().is_some_and(|(_, g)| g == current);
+    if ours && kind == OpenFailure::Unreadable {
+        s.lib.check_originals();
     }
-    if s.rec.is_none() && s.lib.screen == Screen::Editor && s.lib.editing.is_some() {
+    if s.rec.is_none() {
         s.lib.editing = None;
-        s.lib.screen = Screen::Library;
+        if s.lib.screen == Screen::Editor && ours {
+            s.lib.screen = Screen::Library;
+        }
     }
 }
 
@@ -601,7 +736,7 @@ pub(crate) fn open_picker(s: &mut State) {
     s.lib.screen = Screen::Picker;
     let p = &mut s.lib.picker;
     p.selected.clear();
-    p.files.clear();
+    p.copied.clear();
     p.confirm = false;
     p.albums_open = false;
     p.filter_open = false;
@@ -610,7 +745,7 @@ pub(crate) fn open_picker(s: &mut State) {
 }
 
 fn load_items(s: &mut State) {
-    if s.lib.media.access() != Access::Granted {
+    if !s.lib.media.access().any() {
         return;
     }
     s.lib.picker.error = None;
@@ -633,66 +768,40 @@ fn toggle_pick(s: &mut State, uri: &str) {
 
 /// How many photos the import dialog imports.
 fn import_count(p: &Picker) -> usize {
-    if p.files.is_empty() {
-        p.selected.len()
-    } else {
-        p.files.len()
-    }
+    p.selected.len() + p.copied.len()
 }
 
-/// OK in the import dialog: imports the selection (or the picked files, copied) without
-/// edits. One photo opens in the editor; more return to the Library.
+/// OK in the import dialog: imports the selection and the copied files without edits. One
+/// photo opens in the editor; more return to the Library.
 fn confirm_import(s: &mut State) {
     s.lib.picker.confirm = false;
-    if !s.lib.picker.files.is_empty() {
-        let files = std::mem::take(&mut s.lib.picker.files);
-        let Some(dir) = s.lib.library.originals_dir() else {
-            s.show_toast("No app storage to copy the files into", ToastKind::Error);
-            return;
-        };
-        s.show_toast("Copying…", ToastKind::Info);
-        s.lib.copying.request(files, move |files| {
-            crate::guard(move || library::copy_originals(&dir, &files), |p| p)
-        });
-        return;
-    }
-    let Some(items) = &s.lib.picker.items else {
-        return;
-    };
-    let picked: Vec<(String, String)> = s
-        .lib
-        .picker
+    let p = &mut s.lib.picker;
+    let mut picked: Vec<(String, String)> = p
         .selected
         .iter()
-        .filter_map(|uri| items.iter().find(|it| it.uri == *uri))
+        .filter_map(|uri| {
+            let items = p.items.as_ref()?;
+            items.get(*p.by_uri.get(uri)?)
+        })
         .map(|it| (it.uri.clone(), it.name.clone()))
         .collect();
-    finish_import(s, &picked);
+    picked.append(&mut p.copied);
+    p.selected.clear();
+    import(s, &picked, true);
 }
 
-/// Adds `picked` (URI, name) to the library and leaves the picker.
-fn finish_import(s: &mut State, picked: &[(String, String)]) {
-    let ids = match s.lib.library.import(picked, now_secs()) {
-        Ok(ids) => ids,
-        Err(e) => {
-            s.show_toast(e, ToastKind::Error);
-            return;
-        }
-    };
-    s.lib.picker.selected.clear();
+/// Adds `picked` (URI, name) to the library and shows it; with `open_one`, a single photo
+/// opens in the editor instead.
+fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
+    if picked.is_empty() {
+        return;
+    }
+    let ids = s.lib.library.import(picked, now_secs());
     let skipped = picked.len() - ids.len();
     s.lib.screen = Screen::Library;
-    if picked.len() == 1 {
+    if open_one && picked.len() == 1 {
         // A single photo goes straight to the editor, even when it was imported before.
-        let id = ids.first().copied().or_else(|| {
-            s.lib
-                .library
-                .photos()
-                .iter()
-                .find(|p| p.uri == picked[0].0)
-                .map(|p| p.id)
-        });
-        if let Some(id) = id {
+        if let Some(id) = s.lib.library.id_of(&picked[0].0) {
             s.lib.missing.remove(&id);
             open_photo(s, id);
         }
@@ -700,6 +809,9 @@ fn finish_import(s: &mut State, picked: &[(String, String)]) {
     }
     if skipped > 0 {
         s.show_toast(format!("{skipped} already in the library"), ToastKind::Info);
+    } else if !open_one {
+        let n = ids.len();
+        s.show_toast(format!("Imported {n} photo{}", plural(n)), ToastKind::Info);
     }
 }
 
@@ -707,14 +819,10 @@ fn finish_import(s: &mut State, picked: &[(String, String)]) {
 fn delete_selected(s: &mut State) {
     s.lib.confirm_delete = false;
     for id in std::mem::take(&mut s.lib.selection) {
-        if let Err(e) = s.lib.library.remove(id) {
-            s.show_toast(e, ToastKind::Error);
-        }
+        s.lib.library.remove(id);
         s.lib.missing.remove(&id);
+        s.lib.unknown.remove(&id);
         s.lib.thumbs.forget(&format!("l:{id}"));
-        if s.lib.editing == Some(id) {
-            s.lib.editing = None;
-        }
     }
     s.lib.selecting = false;
 }
@@ -738,7 +846,6 @@ pub(crate) fn on_back(s: &mut State) -> bool {
             let p = &mut s.lib.picker;
             if p.confirm {
                 p.confirm = false;
-                p.files.clear();
             } else if p.albums_open || p.filter_open {
                 p.albums_open = false;
                 p.filter_open = false;
@@ -758,46 +865,49 @@ pub(crate) fn on_back(s: &mut State) -> bool {
     true
 }
 
-/// Background answers and autosave. True when the view changed.
+/// Background answers, autosave and rechecks. True when the view changed.
 pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if let Some(r) = s.lib.picker.loading.take() {
+        let p = &mut s.lib.picker;
         match r {
             Ok(items) => {
-                s.lib.picker.albums = media::albums(&items);
-                if s.lib
-                    .picker
-                    .album
+                p.albums = media::albums(&items);
+                if p.album
                     .as_ref()
-                    .is_some_and(|a| !s.lib.picker.albums.iter().any(|x| x.id == *a))
+                    .is_some_and(|a| !p.albums.iter().any(|x| x.id == *a))
                 {
-                    s.lib.picker.album = None;
+                    p.album = None;
                 }
-                s.lib.picker.items = Some(items);
+                p.by_uri = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, it)| (it.uri.clone(), i))
+                    .collect();
+                p.items = Some(items);
             }
-            Err(e) => s.lib.picker.error = Some(e),
+            Err(e) => p.error = Some(e),
         }
         s.lib.refilter();
         changed = true;
     }
-    if let Some(missing) = s.lib.missing_check.take() {
-        s.lib.missing = missing;
-        changed = true;
-    }
-    if let Some(Err(e)) = s.lib.saver.take() {
-        s.show_toast(format!("Edits not saved: {e}"), ToastKind::Error);
-        changed = true;
-    }
-    if let Some(r) = s.lib.copying.take() {
+    changed |= land_checks(s, clock, tx);
+    changed |= land_writes(s);
+    for (_, r) in s.lib.copying.take_done() {
         match r {
-            Ok(picked) => finish_import(s, &picked),
+            Ok(picked) if s.lib.screen == Screen::Picker => {
+                s.lib.picker.copied.extend(picked);
+                s.lib.picker.confirm = true;
+            }
+            // The picker was left meanwhile: the user still asked for these.
+            Ok(picked) => import(s, &picked, false),
             Err(e) => s.show_toast(format!("Import failed: {e}"), ToastKind::Error),
         }
         changed = true;
     }
     // Waiting for access: look again shortly (the system dialog or settings answer it).
     if s.lib.screen == Screen::Picker && s.lib.picker.items.is_none() {
-        if s.lib.media.access() == Access::Granted {
+        if s.lib.media.access().any() {
             if !s.lib.picker.loading.is_pending() && s.lib.picker.error.is_none() {
                 load_items(s);
                 changed = true;
@@ -806,63 +916,123 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             tx.wake_after(ACCESS_RECHECK);
         }
     }
-    // Autosave once edits rest for SAVE_DELAY.
-    if s.lib.editing.is_some() && s.rec.is_some() && s.edit_rev != s.lib.saved_rev {
-        if s.lib.seen_rev.0 != s.edit_rev {
-            s.lib.seen_rev = (s.edit_rev, clock);
-            tx.wake_after(Duration::from_secs_f64(SAVE_DELAY));
-        } else if clock - s.lib.seen_rev.1 >= SAVE_DELAY {
-            save_now(s);
-        } else {
-            tx.wake_after(Duration::from_secs_f64(
-                SAVE_DELAY - (clock - s.lib.seen_rev.1),
-            ));
-        }
-    }
+    autosave(s, clock, tx);
     // Thumbnails asked for by the views.
     let media = s.lib.media.clone();
     let originals = s.lib.library.originals_dir();
-    let lib_photos: HashMap<String, (String, Option<std::path::PathBuf>)> = s
-        .lib
-        .library
-        .photos()
-        .iter()
-        .map(|p| {
-            (
-                format!("l:{}", p.id),
-                (p.uri.clone(), s.lib.library.thumb_path(p.id)),
-            )
-        })
-        .collect();
-    s.lib.thumbs.queue_wanted(|key| {
-        let media = media.clone();
+    let (lib, picker) = (&s.lib.library, &s.lib.picker);
+    let retry = s.lib.thumbs.queue_wanted(|key| {
         if let Some(uri) = key.strip_prefix("m:") {
-            let uri = uri.to_string();
-            return Some(Box::new(move || media.thumbnail(&uri, PICK_THUMB)));
+            let date = picker
+                .by_uri
+                .get(uri)
+                .and_then(|&i| picker.items.as_ref()?.get(i))
+                .map_or(0, |it| it.date);
+            let cache = lib.pick_thumb_path(uri, date);
+            return Some(pick_thumb_job(media.clone(), uri.to_string(), cache));
         }
-        let (uri, path) = lib_photos.get(key)?.clone();
-        let originals = originals.clone();
-        Some(Box::new(move || {
-            if let Some(t) = path.as_deref().and_then(library::read_thumb) {
-                return Ok(thumb_from(&t));
-            }
-            // First time: the original's thumbnail (the photo has no edits yet).
-            let t = match (Library::copy_name(&uri), &originals) {
-                (Some(name), Some(dir)) => media::decode_thumbnail(
-                    &FileHandle::from_path(dir.join(name)),
-                    THUMB_LONG_EDGE,
-                )?,
-                (Some(_), None) => return Err("no copy".into()),
-                (None, _) => media.thumbnail(&uri, THUMB_LONG_EDGE)?,
-            };
-            if let Some(path) = path {
-                let _ = library::write_thumb(&path, t.width, t.height, &t.rgba);
-            }
-            Ok(t)
-        }))
+        let id: u64 = key.strip_prefix("l:")?.parse().ok()?;
+        let p = lib.get(id)?;
+        Some(library_thumb_job(media.clone(), originals.clone(), p, lib))
     });
+    if let Some(wait) = retry {
+        tx.wake_after(wait);
+    }
     changed |= s.lib.thumbs.land();
     changed
+}
+
+/// Lands a check of the originals, and starts the next one when it is due: after launch,
+/// whenever the app comes back to the foreground or access changes, and later again for
+/// originals that couldn't be checked.
+fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    if let Some(found) = s.lib.missing_check.take() {
+        let lib = &mut s.lib;
+        for (id, e) in found {
+            match e {
+                Exists::Present => {
+                    lib.missing.remove(&id);
+                    lib.unknown.remove(&id);
+                }
+                Exists::Gone => {
+                    lib.missing.insert(id);
+                    lib.unknown.remove(&id);
+                }
+                // What was known stays as it was.
+                Exists::Unknown => {
+                    lib.unknown.insert(id);
+                }
+            }
+        }
+        if lib.unknown.is_empty() {
+            lib.recheck_wait = RECHECK;
+        } else {
+            lib.recheck = Some(clock + lib.recheck_wait);
+            lib.recheck_wait = (lib.recheck_wait * 2.0).min(RECHECK_MAX);
+        }
+        changed = true;
+    }
+    let now = (s.lib.media.access(), s.lib.media.resumes());
+    if now != s.lib.checked {
+        s.lib.checked = now;
+        s.lib.recheck_wait = RECHECK;
+        s.lib.check_originals();
+        changed = true;
+    } else if let Some(at) = s.lib.recheck {
+        if clock >= at {
+            s.lib.check_originals();
+        } else {
+            tx.wake_after(Duration::from_secs_f64(at - clock));
+        }
+    }
+    changed
+}
+
+/// Lands finished library writes: a saved record moves `saved_rev`; a failure is shown.
+fn land_writes(s: &mut State) -> bool {
+    let mut changed = false;
+    for (key, r) in s.lib.library.take_written() {
+        match r {
+            Ok(Written::Record { photo, rev }) => {
+                if s.lib.editing == Some(photo) {
+                    s.lib.saved_rev = s.lib.saved_rev.max(rev);
+                }
+            }
+            Ok(_) => {}
+            Err(e) if key.starts_with("rec:") => {
+                s.show_toast(format!("Edits not saved: {e}"), ToastKind::Error);
+                changed = true;
+            }
+            Err(e) => {
+                s.show_toast(e, ToastKind::Error);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Saves the open library photo's edits: each finished undo step at once, a gesture still
+/// under way once its edits rest for [`SAVE_DELAY`].
+fn autosave(s: &mut State, clock: f64, tx: &mut Tx) {
+    if s.lib.editing.is_none() || s.rec.is_none() || s.edit_rev == s.lib.queued_rev {
+        return;
+    }
+    if !s.history.in_gesture() {
+        queue_save(s, false);
+        return;
+    }
+    if s.lib.seen_rev.0 != s.edit_rev {
+        s.lib.seen_rev = (s.edit_rev, clock);
+        tx.wake_after(Duration::from_secs_f64(SAVE_DELAY));
+    } else if clock - s.lib.seen_rev.1 >= SAVE_DELAY {
+        queue_save(s, false);
+    } else {
+        tx.wake_after(Duration::from_secs_f64(
+            SAVE_DELAY - (clock - s.lib.seen_rev.1),
+        ));
+    }
 }
 
 // ── views ───────────────────────────────────────────────────────────
@@ -922,11 +1092,13 @@ fn cell(key: String, cols: usize, px: &Pixels) -> El {
         )
 }
 
-/// Rows of `cols` cells over `count` items, built only near the viewport.
+/// Rows of `cols` cells over `count` items, built only near the viewport, with `bottom` room
+/// under the last row.
 fn grid<S: 'static>(
     key: &str,
     count: usize,
     cols: usize,
+    bottom: f32,
     row_key: impl Fn(&S, usize) -> String + 'static,
     build_cell: impl Fn(&S, usize) -> El + 'static,
 ) -> El {
@@ -943,6 +1115,7 @@ fn grid<S: 'static>(
             col()
                 .key(key.to_string())
                 .w_full()
+                .pb(bottom)
                 .growth(GrowthSpec::default())
                 .virtual_rows(
                     rows,
@@ -1038,6 +1211,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
             "library-grid",
             photos.len(),
             LIBRARY_COLS,
+            LIBRARY_GRID_BOTTOM,
             |s: &State, i| {
                 let ps = s.lib.library.photos();
                 let ids: Vec<String> = ps
@@ -1078,9 +1252,14 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
     if !lib.selecting {
         stack = stack.child(add);
     }
+    let mut out_body = col().w_full().grow(1.0).min_h(0.0);
+    if !lib.media.access().any() && lib.uses_media() {
+        out_body = out_body.child(no_access_banner(s));
+    }
     if let Some(toast) = crate::toast_host(s) {
         stack = stack.child(toast);
     }
+    let stack = out_body.child(stack);
     let mut out = page(area, top_bar(bar), stack);
     if lib.confirm_delete {
         let n = lib.selection.len();
@@ -1139,8 +1318,9 @@ fn library_cell(s: &State, p: &Photo) -> El {
                 .child(text("Missing").font(type_::LABEL).color(t.text)),
         );
     } else if p.edited {
+        // Bottom right: the selection mark takes the top right.
         c = c.child(
-            el().pin(None, Some(6.0), Some(6.0), None)
+            el().pin(None, None, Some(8.0), Some(8.0))
                 .size(8.0, 8.0)
                 .radius(4.0)
                 .fill(tok::accent(0, true))
@@ -1287,10 +1467,15 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
         }),
     ]);
     let access = s.lib.media.access();
-    let body = if access != Access::Granted {
+    let body = if !access.any() {
         access_card(s)
     } else if let Some(e) = &p.error {
-        message_card("picker-error", "Can't read your photos", e)
+        message_card("picker-error", "Can't read your photos", e).child(
+            accent_button("picker-retry", "Try again").on_press(|s: &mut State| {
+                s.lib.picker.error = None;
+                load_items(s);
+            }),
+        )
     } else if p.items.is_none() {
         message_card("picker-loading", "Loading photos…", "")
     } else if p.visible.is_empty() {
@@ -1308,6 +1493,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
             "picker-grid",
             p.visible.len(),
             PICKER_COLS,
+            GRID_GAP,
             |s: &State, i| {
                 let p = &s.lib.picker;
                 let first = p.visible[i * PICKER_COLS];
@@ -1321,7 +1507,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
         )
     };
     // The selection bar.
-    let n = p.selected.len();
+    let n = import_count(p);
     let done = row()
         .w_full()
         .h(64.0)
@@ -1341,14 +1527,16 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
             .grow(1.0),
         )
         .children((n > 0).then(|| {
-            value_entry::dialog_button("picker-clear", "Clear", false)
-                .on_press(|s: &mut State| s.lib.picker.selected.clear())
+            value_entry::dialog_button("picker-clear", "Clear", false).on_press(|s: &mut State| {
+                s.lib.picker.selected.clear();
+                s.lib.picker.copied.clear();
+            })
         }))
         .child(
             accent_button("picker-done", "Done")
                 .opacity(if n == 0 { 0.4 } else { 1.0 })
                 .on_press(|s: &mut State| {
-                    if !s.lib.picker.selected.is_empty() {
+                    if import_count(&s.lib.picker) > 0 {
                         s.lib.picker.confirm = true;
                     }
                 }),
@@ -1357,11 +1545,11 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
     if let Some(toast) = crate::toast_host(s) {
         stack = stack.child(toast);
     }
-    let mut out = page(
-        area,
-        bar,
-        col().w_full().grow(1.0).min_h(0.0).child(stack).child(done),
-    );
+    let mut content = col().w_full().grow(1.0).min_h(0.0);
+    if access == Access::Partial {
+        content = content.child(partial_access_banner());
+    }
+    let mut out = page(area, bar, content.child(stack).child(done));
     if p.albums_open {
         out = out.children(sheet("albums", albums_sheet(s), area[2]));
     } else if p.filter_open {
@@ -1380,10 +1568,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
             "import-cancel",
             "import-ok",
             "OK",
-            |s: &mut State| {
-                s.lib.picker.confirm = false;
-                s.lib.picker.files.clear();
-            },
+            |s: &mut State| s.lib.picker.confirm = false,
             confirm_import,
         );
         out = out.children(modal_layers("import", 0.55, card));
@@ -1487,6 +1672,66 @@ fn access_card(s: &State) -> El {
                 },
             )
         }))
+}
+
+/// The Library's notice that the app can no longer read the phone's photos (so their
+/// originals show neither as there nor as missing), with the way to allow it.
+fn no_access_banner(s: &State) -> El {
+    let t = tok::theme(true);
+    row()
+        .key("library-no-access")
+        .w_full()
+        .px(16.0)
+        .py(10.0)
+        .gap(12.0)
+        .center_y()
+        .fill(t.card)
+        .child(icon(s, "ui:alert", 18.0).a11y_hidden())
+        .child(
+            text("Prism can't see your photos, so it can't open them.")
+                .font(type_::LABEL)
+                .color(t.text)
+                .wrap()
+                .grow(1.0),
+        )
+        .child(if s.lib.access_asked {
+            // Asked already: once refused for good, only the system settings can allow it.
+            accent_button("library-allow", "Open settings").on_press(|s: &mut State| {
+                if !s.lib.media.open_app_settings() {
+                    s.show_toast("Can't open the settings", ToastKind::Error);
+                }
+            })
+        } else {
+            accent_button("library-allow", "Allow photo access").on_press(|s: &mut State| {
+                s.lib.access_asked = true;
+                s.lib.media.request_access();
+            })
+        })
+}
+
+/// The picker's notice that it shows only the photos the user allowed (Android 14+), with
+/// the way to allow more.
+fn partial_access_banner() -> El {
+    let t = tok::theme(true);
+    row()
+        .key("picker-partial")
+        .w_full()
+        .px(16.0)
+        .py(8.0)
+        .gap(12.0)
+        .center_y()
+        .fill(t.card)
+        .child(
+            text("Showing only the photos you allowed.")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .wrap()
+                .grow(1.0),
+        )
+        .child(
+            value_entry::dialog_button("picker-allow-more", "Allow more", false)
+                .on_press(|s: &mut State| s.lib.media.request_access()),
+        )
 }
 
 /// A bottom sheet over the screen: a scrim (tap closes) and `content` at the bottom, above
@@ -1610,6 +1855,22 @@ fn albums_sheet(s: &State) -> El {
         )
 }
 
+/// Starts copying files picked with the system's file picker into the library at once (the
+/// picker's access to them may not last). They join the selection when copied.
+pub(crate) fn copy_picked(s: &mut State, handles: Vec<FileHandle>) {
+    let Some(dir) = s.lib.library.originals_dir() else {
+        s.show_toast("No app storage to copy the files into", ToastKind::Error);
+        return;
+    };
+    let n = handles.len();
+    s.lib.copy_batches += 1;
+    s.lib.copying.push_back(
+        format!("copy-{}", s.lib.copy_batches),
+        Box::new(move || library::copy_originals(&dir, &handles)),
+    );
+    s.show_toast(format!("Copying {n} file{}…", plural(n)), ToastKind::Info);
+}
+
 /// The system's file picker, for photos the albums don't list (copied into the library, since
 /// the app can't keep access to a picked file across launches).
 fn pick_files(s: &mut State, tx: &mut Tx) {
@@ -1619,10 +1880,7 @@ fn pick_files(s: &mut State, tx: &mut Tx) {
         ..Default::default()
     };
     tx.pick_files(options, |s: &mut State, res, _tx: &mut Tx| match res {
-        Ok(Some(handles)) if !handles.is_empty() => {
-            s.lib.picker.files = handles;
-            s.lib.picker.confirm = true;
-        }
+        Ok(Some(handles)) if !handles.is_empty() => copy_picked(s, handles),
         Ok(_) => {}
         Err(e) => s.show_toast(format!("Picker failed: {e}"), ToastKind::Error),
     });

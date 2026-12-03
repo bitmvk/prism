@@ -12,12 +12,12 @@ import android.os.Build
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Size
-import java.nio.ByteBuffer
 
 /**
- * The phone's photos for Prism's import picker, called from Rust (`media_android.rs`) on any
- * thread: the read-photos permission, a MediaStore query of every image, thumbnails and file
- * descriptors for reading a photo by its content URI.
+ * The phone's photos for Prism's photo library, called from Rust (`media_android.rs`) on any
+ * thread: the app's files folder, the read-photos permission, a MediaStore query of every
+ * image, which images still exist, thumbnails, and file descriptors for reading a photo by its
+ * content URI.
  */
 object PrismMedia {
     @Volatile
@@ -27,31 +27,63 @@ object PrismMedia {
     @JvmStatic
     private external fun nativeAttach()
 
+    /** Tells the native side the app came back to the foreground. */
+    @JvmStatic
+    private external fun nativeResumed()
+
     fun attach(a: Activity) {
         activity = a
         nativeAttach()
+    }
+
+    fun resumed() {
+        nativeResumed()
     }
 
     fun detach(a: Activity) {
         if (activity === a) activity = null
     }
 
-    private fun permission(): String =
-        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES
-        else Manifest.permission.READ_EXTERNAL_STORAGE
+    /** The app's private files folder (`Context.getFilesDir()`), or null. */
+    @JvmStatic
+    fun filesDir(): String? = try {
+        activity?.filesDir?.absolutePath
+    } catch (e: Exception) {
+        null
+    }
 
-    /** 1 when the photos may be read, else 0. */
+    private fun granted(a: Activity, p: String) =
+        a.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+    /** 2 when every photo may be read, 1 for only the photos the user selected, else 0. */
     @JvmStatic
     fun access(): Int {
         val a = activity ?: return 0
-        return if (a.checkSelfPermission(permission()) == PackageManager.PERMISSION_GRANTED) 1 else 0
+        return when {
+            Build.VERSION.SDK_INT >= 33 && granted(a, Manifest.permission.READ_MEDIA_IMAGES) -> 2
+            Build.VERSION.SDK_INT >= 34 &&
+                granted(a, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) -> 1
+            Build.VERSION.SDK_INT < 33 && granted(a, Manifest.permission.READ_EXTERNAL_STORAGE) -> 2
+            else -> 0
+        }
     }
 
-    /** Shows the system's permission dialog (nothing once the user refused for good). */
+    /**
+     * Shows the system's permission dialog (nothing once the user refused for good). On
+     * Android 14+ it offers "Select photos" too, and asking again picks more.
+     */
     @JvmStatic
     fun requestAccess() {
         val a = activity ?: return
-        a.runOnUiThread { a.requestPermissions(arrayOf(permission()), REQUEST_CODE) }
+        val wanted = when {
+            Build.VERSION.SDK_INT >= 34 -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            )
+            Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        a.runOnUiThread { a.requestPermissions(wanted, REQUEST_CODE) }
     }
 
     /** Opens the app's page in the system settings. */
@@ -68,13 +100,23 @@ object PrismMedia {
         }
     }
 
+    /** Separates the fields of one image in [query]'s answer. */
+    private const val FIELD = '\u001f'
+    /** Ends each image in [query]'s answer. */
+    private const val RECORD = '\u001e'
+
+    private fun clean(s: String?): String =
+        (s ?: "").replace(FIELD, ' ').replace(RECORD, ' ')
+
     /**
-     * Every image, newest first, as a flat array of [FIELDS] strings per image: content URI, file
-     * name, album id, album name, MIME type, date (seconds since 1970).
+     * Every image the app may read, as UTF-8 text: per image, the fields content URI, file
+     * name, album id, album name, MIME type and date (seconds since 1970: when it was taken,
+     * else when it was last modified), each ended by [FIELD], then [RECORD]. Null when the
+     * query fails. Rust sorts them.
      */
     @JvmStatic
-    fun query(): Array<String> {
-        val a = activity ?: return emptyArray()
+    fun query(): ByteArray? {
+        val a = activity ?: return null
         val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val projection = arrayOf(
             MediaStore.Images.Media._ID,
@@ -85,30 +127,51 @@ object PrismMedia {
             MediaStore.Images.Media.DATE_TAKEN,
             MediaStore.Images.Media.DATE_MODIFIED,
         )
-        val out = ArrayList<String>()
-        a.contentResolver.query(
-            collection, projection, null, null,
-            "${MediaStore.Images.Media.DATE_MODIFIED} DESC",
-        )?.use { c ->
-            while (c.moveToNext()) {
-                val id = c.getLong(0)
-                // DATE_TAKEN is milliseconds and often missing; DATE_MODIFIED is seconds.
-                val taken = if (c.isNull(5)) 0L else c.getLong(5) / 1000
-                val date = if (taken > 0) taken else c.getLong(6)
-                out.add(ContentUris.withAppendedId(collection, id).toString())
-                out.add(c.getString(1) ?: "")
-                out.add(c.getString(2) ?: "")
-                out.add(c.getString(3) ?: "")
-                out.add(c.getString(4) ?: "")
-                out.add(date.toString())
-            }
+        return try {
+            val out = StringBuilder()
+            a.contentResolver.query(collection, projection, null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    // DATE_TAKEN is milliseconds and often missing; DATE_MODIFIED is seconds.
+                    val taken = if (c.isNull(5)) 0L else c.getLong(5) / 1000
+                    val date = if (taken > 0) taken else c.getLong(6)
+                    out.append(ContentUris.withAppendedId(collection, id).toString()).append(FIELD)
+                    out.append(clean(c.getString(1))).append(FIELD)
+                    out.append(clean(c.getString(2))).append(FIELD)
+                    out.append(clean(c.getString(3))).append(FIELD)
+                    out.append(clean(c.getString(4))).append(FIELD)
+                    out.append(date).append(FIELD)
+                    out.append(RECORD)
+                }
+            } ?: return null
+            out.toString().toByteArray(Charsets.UTF_8)
+        } catch (e: Exception) {
+            null
         }
-        return out.toTypedArray()
+    }
+
+    /** The `_ID` of every image in MediaStore, or null when they can't be listed. */
+    @JvmStatic
+    fun existingIds(): LongArray? {
+        val a = activity ?: return null
+        return try {
+            val ids = ArrayList<Long>()
+            a.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Images.Media._ID), null, null, null,
+            )?.use { c ->
+                while (c.moveToNext()) ids.add(c.getLong(0))
+            } ?: return null
+            ids.toLongArray()
+        } catch (e: Exception) {
+            null
+        }
     }
 
     /**
-     * A thumbnail of [uri] about [size] pixels on its long edge: 8 bytes of width and height
-     * (big-endian ints) followed by RGBA pixels, or null when there is none.
+     * The system's thumbnail of [uri], about [size] pixels on its long edge: 8 bytes of width
+     * and height (big-endian ints) followed by straight (not premultiplied) RGBA pixels, or null
+     * when there is none.
      */
     @JvmStatic
     fun thumbnail(uri: String, size: Int): ByteArray? {
@@ -124,29 +187,53 @@ object PrismMedia {
                     MediaStore.Images.Thumbnails.MINI_KIND, BitmapFactory.Options(),
                 )
             }
-            bmp?.let { rgba(it) }
+            bmp?.let {
+                try {
+                    rgba(it)
+                } finally {
+                    it.recycle()
+                }
+            }
         } catch (e: Exception) {
             null
         }
     }
 
-    private fun rgba(src: Bitmap): ByteArray {
-        val bmp = if (src.config == Bitmap.Config.ARGB_8888) src else src.copy(Bitmap.Config.ARGB_8888, false)
-        val buf = ByteBuffer.allocate(8 + bmp.width * bmp.height * 4)
-        buf.putInt(bmp.width)
-        buf.putInt(bmp.height)
-        bmp.copyPixelsToBuffer(buf)
-        return buf.array()
+    /** `getPixels` gives unpremultiplied 0xAARRGGBB for any bitmap config, without row padding. */
+    private fun rgba(bmp: Bitmap): ByteArray {
+        val w = bmp.width
+        val h = bmp.height
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        val out = ByteArray(8 + px.size * 4)
+        for (i in 0 until 4) {
+            out[i] = (w ushr (24 - 8 * i)).toByte()
+            out[4 + i] = (h ushr (24 - 8 * i)).toByte()
+        }
+        var o = 8
+        for (c in px) {
+            out[o] = (c ushr 16).toByte()
+            out[o + 1] = (c ushr 8).toByte()
+            out[o + 2] = c.toByte()
+            out[o + 3] = (c ushr 24).toByte()
+            o += 4
+        }
+        return out
     }
 
-    /** A file descriptor for reading [uri] (the caller owns and closes it), or -1. */
+    /**
+     * A file descriptor for reading [uri] (the caller owns and closes it); -1 when the photo is
+     * gone, -2 for any other failure (no permission, I/O).
+     */
     @JvmStatic
     fun openFd(uri: String): Int {
-        val a = activity ?: return -1
+        val a = activity ?: return -2
         return try {
-            a.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.detachFd() ?: -1
-        } catch (e: Exception) {
+            a.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.detachFd() ?: -2
+        } catch (e: java.io.FileNotFoundException) {
             -1
+        } catch (e: Exception) {
+            -2
         }
     }
 

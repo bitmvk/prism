@@ -2,9 +2,10 @@
 
 use super::*;
 use crate::library_ui::{LibraryUi, Screen};
-use crate::media::{Access, Media, MediaItem, MediaKind};
+use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::tests::{idle, settle, tap, toast_text};
 use rune::{Env, Runtime};
+use std::sync::atomic::AtomicBool;
 
 type Rt = Runtime<State>;
 
@@ -17,12 +18,18 @@ struct FakeMedia {
     asked: AtomicU64,
     settings_opened: AtomicU64,
     items: Mutex<Vec<(MediaItem, Vec<u8>)>>,
+    /// Times the app came back to the foreground.
+    resumes: AtomicU64,
+    /// Thumbnails fail this many more times (a busy media source).
+    thumb_failures: AtomicU64,
+    /// Existence checks can't tell (an I/O error).
+    exists_unknown: AtomicBool,
 }
 
 impl FakeMedia {
     fn with(items: Vec<(MediaItem, Vec<u8>)>) -> Arc<Self> {
         Arc::new(Self {
-            access: Mutex::new(Some(Access::Granted)),
+            access: Mutex::new(Some(Access::Full)),
             grants: true,
             items: Mutex::new(items),
             ..Default::default()
@@ -40,13 +47,38 @@ impl FakeMedia {
 
 impl Media for FakeMedia {
     fn access(&self) -> Access {
-        self.access.lock().unwrap().unwrap_or(Access::Granted)
+        self.access.lock().unwrap().unwrap_or(Access::Full)
     }
     fn request_access(&self) {
         self.asked.fetch_add(1, Ordering::SeqCst);
         if self.grants {
-            self.set_access(Access::Granted);
+            self.set_access(Access::Full);
         }
+    }
+    fn resumes(&self) -> u64 {
+        self.resumes.load(Ordering::SeqCst)
+    }
+    fn thumbnail(&self, _uri: &str, _long_edge: u32) -> Result<Option<Thumb>, String> {
+        let left = self.thumb_failures.load(Ordering::SeqCst);
+        if left > 0 {
+            self.thumb_failures.store(left - 1, Ordering::SeqCst);
+            return Err("busy".into());
+        }
+        Ok(None)
+    }
+    fn exists(&self, uris: &[String]) -> Vec<Exists> {
+        let items = self.items.lock().unwrap();
+        uris.iter()
+            .map(|u| {
+                if self.access() != Access::Full || self.exists_unknown.load(Ordering::SeqCst) {
+                    Exists::Unknown
+                } else if items.iter().any(|(i, _)| i.uri == *u) {
+                    Exists::Present
+                } else {
+                    Exists::Gone
+                }
+            })
+            .collect()
     }
     fn open_app_settings(&self) -> bool {
         self.settings_opened.fetch_add(1, Ordering::SeqCst);
@@ -385,10 +417,11 @@ fn a_missing_original_is_shown_and_never_opened() {
     import(&mut rt, &["fake:a", "fake:c"]);
     settle(&mut rt, "imported", quiet);
     media.remove("fake:a");
-    // Returning to the Library looks again.
-    tap(&mut rt, "library-settings");
-    tap(&mut rt, "settings-back");
-    settle(&mut rt, "missing check", quiet);
+    // Coming back to the app looks again.
+    media.resumes.fetch_add(1, Ordering::SeqCst);
+    settle(&mut rt, "missing check", |s| {
+        quiet(s) && !s.lib.missing.is_empty()
+    });
     let id = photo_id(&rt.state, "fake:a");
     assert!(rt.state.lib.missing.contains(&id));
     tap(&mut rt, &format!("lib-photo-{id}"));
@@ -420,7 +453,7 @@ fn an_original_gone_since_the_last_check_fails_back_to_the_library() {
 #[test]
 fn access_is_asked_for_and_a_refusal_offers_the_settings() {
     let media = Arc::new(FakeMedia {
-        access: Mutex::new(Some(Access::NotGranted)),
+        access: Mutex::new(Some(Access::None)),
         grants: false,
         items: Mutex::new(vec![(item("fake:a", "a.png", "Camera", 0), png(10, 10, 0))]),
         ..Default::default()
@@ -435,7 +468,7 @@ fn access_is_asked_for_and_a_refusal_offers_the_settings() {
     tap(&mut rt, "picker-settings");
     assert_eq!(media.settings_opened.load(Ordering::SeqCst), 1);
     // Granted in the settings: the picker notices and lists the photos.
-    media.set_access(Access::Granted);
+    media.set_access(Access::Full);
     settle(&mut rt, "photos listed", |s| s.lib.picker.items.is_some());
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "pick-fake:a"));
@@ -485,5 +518,156 @@ fn settings_change_and_are_kept() {
     );
     escape(&mut rt);
     assert_eq!(rt.state.lib.screen, Screen::Library);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_open_after_another_photo_leaves_both_untouched() {
+    let dir = temp_dir("second-open");
+    let media = phone();
+    let mut rt = app_on(media.clone(), Some(&dir));
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", quiet);
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt, "thumbnails", quiet);
+    let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
+    let c_thumb = rt.state.lib.library.thumb_path(c).unwrap();
+    let c_before = std::fs::read(&c_thumb).expect("c's thumbnail kept");
+
+    tap(&mut rt, &format!("lib-photo-{a}"));
+    settle(&mut rt, "open a", |s| s.has_preview && quiet(s));
+    assert_eq!(rt.state.lib.editing, Some(a));
+    let a_source = crate::library_ui::source_of(&rt.state, a).unwrap();
+    escape(&mut rt);
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert!(
+        rt.state.rec.is_none(),
+        "leaving the editor lets go of the photo"
+    );
+    assert_eq!(rt.state.lib.editing, None);
+
+    // c can't be read any more: its open fails before touching anything.
+    media.remove("fake:c");
+    tap(&mut rt, &format!("lib-photo-{c}"));
+    settle(&mut rt, "open fails", |s| {
+        quiet(s) && s.lib.screen == Screen::Library
+    });
+    escape(&mut rt);
+    settle(&mut rt, "writes", quiet);
+    let photo = rt.state.lib.library.get(c).unwrap();
+    assert_eq!((photo.source.as_ref(), photo.edited), (None, false));
+    assert_eq!(std::fs::read(&c_thumb).unwrap(), c_before);
+    assert_eq!(rt.state.lib.editing, None);
+    assert_eq!(crate::library_ui::source_of(&rt.state, a), Some(a_source));
+    assert!(rt.state.lib.missing.contains(&c));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_finished_edit_is_saved_at_once_and_a_drag_once_it_rests() {
+    let media = phone();
+    let mut rt = app_on(media, None);
+    import(&mut rt, &["fake:a"]);
+    settle(&mut rt, "open", |s| s.has_preview && quiet(s));
+    let source = rt.state.rec.as_ref().unwrap().source.id.clone();
+    // The record a reopen would load is the one in the editor.
+    let saved = |s: &State| s.lib.library.store().load(&source).ok().flatten() == s.rec;
+    tap(&mut rt, "tool-builtin.basic");
+    let tool = rt.state.pending.as_ref().unwrap().id;
+    let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+
+    // A drag under way: not saved at once…
+    rt.update(|s, _| set_param(s, tool, &path, 0.7, Quality::Interactive));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.history.in_gesture());
+    assert!(!saved(&rt.state));
+    // …but once it rests.
+    rt.frame(1.0);
+    rt.frame(1.0 / 60.0);
+    assert!(saved(&rt.state));
+
+    // A finished step: saved on the next poll.
+    rt.update(|s, _| set_param(s, tool, &path, 0.9, Quality::Final));
+    assert!(!saved(&rt.state));
+    rt.frame(1.0 / 60.0);
+    assert!(saved(&rt.state));
+}
+
+#[test]
+fn a_thumbnail_that_fails_for_now_is_tried_again() {
+    let media = phone();
+    media.thumb_failures.store(2, Ordering::SeqCst);
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    let id = photo_id(&rt.state, "fake:a");
+    settle(&mut rt, "thumbnail after retries", |s| {
+        s.lib_thumb(id)
+            .and_then(|px| px.with_rgba(|w, h, _| (w, h)))
+            .is_some_and(|(w, _)| w > 0)
+    });
+    assert_eq!(media.thumb_failures.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn originals_that_cant_be_checked_are_never_shown_missing() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", quiet);
+    let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
+
+    // Access taken away: nothing can be told, and the Library offers to allow it again.
+    media.set_access(Access::None);
+    media.remove("fake:a");
+    settle(&mut rt, "check without access", |s| {
+        quiet(s) && s.lib.missing.is_empty()
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "library-no-access"));
+    tap(&mut rt, &format!("lib-photo-{c}"));
+    assert!(rt.state.rec.is_none(), "no access: not opened");
+
+    // An I/O error can't tell either.
+    media.exists_unknown.store(true, Ordering::SeqCst);
+    media.set_access(Access::Full);
+    media.resumes.fetch_add(1, Ordering::SeqCst);
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt, "check with errors", quiet);
+    assert!(rt.state.lib.missing.is_empty());
+    assert!(!has(&rt, "library-no-access"));
+
+    // Checked again later: now a is known gone, c there.
+    media.exists_unknown.store(false, Ordering::SeqCst);
+    for _ in 0..400 {
+        rt.frame(1.0 / 30.0);
+        if rt.state.lib.missing.contains(&a) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(rt.state.lib.missing.contains(&a));
+    assert!(!rt.state.lib.missing.contains(&c));
+}
+
+#[test]
+fn files_picked_while_photos_are_selected_join_the_import() {
+    let dir = temp_dir("files");
+    let mut rt = app_on(phone(), Some(&dir));
+    open_picker(&mut rt);
+    tap(&mut rt, "pick-fake:a");
+    rt.update(|s, _| {
+        crate::library_ui::copy_picked(
+            s,
+            vec![FileHandle::from_bytes("x.png".to_string(), png(20, 20, 3))],
+        )
+    });
+    settle(&mut rt, "copied", |s| s.lib.picker.confirm && quiet(s));
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "import-dialog"));
+    tap(&mut rt, "import-ok");
+    let uris = library_uris(&rt.state);
+    assert_eq!(uris.len(), 2, "{uris:?}");
+    assert!(uris.contains(&"fake:a".to_string()));
+    assert!(uris.iter().any(|u| u.starts_with("copy:")));
     let _ = std::fs::remove_dir_all(&dir);
 }

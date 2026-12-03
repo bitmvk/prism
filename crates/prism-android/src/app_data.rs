@@ -16,38 +16,32 @@ pub(crate) const MAX_PROFILE_BYTES: usize = 16 << 20;
 
 /// Setting: the "becomes the first visible layer" warning was dismissed for good.
 const HIDE_FIRST_LAYER_WARNING: &str = "hide_first_layer_warning";
-/// The app preferences ([`Settings`]), as one value.
+/// The app preferences ([`Settings`]), as one versioned value ([`StoredSettings`]).
 const APP_SETTINGS: &str = "app";
+/// Version of the stored [`Settings`]; bump it when a field changes meaning.
+const SETTINGS_VERSION: u32 = 1;
 
-/// The app's private files folder: Android's internal files dir (`Context.getFilesDir()`),
-/// elsewhere the per-user data folder. `None` when there is none to be found.
+/// How [`Settings`] are stored: `{"version": 1, "settings": {…}}`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredSettings {
+    version: u32,
+    #[serde(default)]
+    settings: Settings,
+}
+
+/// Just the version of [`StoredSettings`], readable whatever the rest holds.
+#[derive(serde::Deserialize)]
+struct SettingsVersion {
+    version: u32,
+}
+
+/// The app's private files folder: Android's internal files dir (`Context.getFilesDir()`,
+/// through Prism's media bridge), elsewhere the per-user data folder. `None` when there is none
+/// to be found; the caller warns that nothing will be kept.
 pub(crate) fn default_dir() -> Option<PathBuf> {
     #[cfg(target_os = "android")]
     {
-        use std::os::unix::fs::MetadataExt;
-        // `/data/user/<user>/<package>/files`: the process name is the package, and an app's
-        // uid is `user * 100000 + app id`. Known gap: apps moved to adoptable storage
-        // (`/mnt/expand/...`) are not found here because Rune does not expose
-        // `Context.getFilesDir()`.
-        let cmdline = std::fs::read("/proc/self/cmdline").ok()?;
-        let name = cmdline.split(|&b| b == 0).next()?;
-        let package = std::str::from_utf8(name).ok()?.split(':').next()?;
-        if package.is_empty() || package.contains('/') {
-            eprintln!(
-                "prism: unexpected Android package name {package:?}; app data will stay in memory"
-            );
-            return None;
-        }
-        let user = std::fs::metadata("/proc/self").ok()?.uid() / 100_000;
-        let data_dir = PathBuf::from(format!("/data/user/{user}/{package}"));
-        if !data_dir.is_dir() {
-            eprintln!(
-                "prism: Android data dir {} not found; settings stay in memory and lens profiles won't persist",
-                data_dir.display()
-            );
-            return None;
-        }
-        Some(data_dir.join("files"))
+        crate::media_android::files_dir()
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -114,16 +108,36 @@ impl AppData {
         self.dir.as_deref()
     }
 
-    /// The stored app preferences; defaults for anything missing or unreadable.
+    /// The stored app preferences; defaults for anything missing or unreadable, and for
+    /// preferences a newer app stored.
     pub(crate) fn settings(&self) -> Settings {
-        self.settings.get(APP_SETTINGS).unwrap_or_default()
+        if self.settings_newer() {
+            return Settings::default();
+        }
+        self.settings
+            .get::<StoredSettings>(APP_SETTINGS)
+            .map(|s| s.settings)
+            .unwrap_or_default()
     }
 
-    /// Stores the app preferences.
+    /// Stores the app preferences, unless a newer app stored them (they are left as they are).
     pub(crate) fn save_settings(&mut self, settings: &Settings) -> Result<(), String> {
+        if self.settings_newer() {
+            return Err("they were saved by a newer Prism".into());
+        }
+        let stored = StoredSettings {
+            version: SETTINGS_VERSION,
+            settings: settings.clone(),
+        };
         self.settings
-            .set(APP_SETTINGS, settings)
+            .set(APP_SETTINGS, &stored)
             .map_err(|e| e.to_string())
+    }
+
+    fn settings_newer(&self) -> bool {
+        self.settings
+            .get::<SettingsVersion>(APP_SETTINGS)
+            .is_some_and(|v| v.version > SETTINGS_VERSION)
     }
 
     pub(crate) fn hide_first_layer_warning(&self) -> bool {
@@ -321,6 +335,44 @@ mod tests {
         assert_eq!(capped.len(), MAX_PROFILE_BYTES + 1);
         assert!(parse(&capped).is_err());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_are_stored_versioned_and_a_newer_version_is_left_alone() {
+        use crate::settings::ExportQuality;
+        let dir = std::env::temp_dir().join(format!(
+            "prism-appdata-settings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut data = AppData::load(Some(&dir));
+        let mut s = data.settings();
+        s.export_quality = ExportQuality::Maximum;
+        data.save_settings(&s).unwrap();
+        assert_eq!(AppData::load(Some(&dir)).settings(), s);
+        let text = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+        assert!(text.contains("\"version\""), "{text}");
+
+        let mut newer = AppData::load(Some(&dir));
+        newer
+            .settings
+            .set(
+                APP_SETTINGS,
+                &serde_json::json!({"version": 99, "settings": {"export_quality": "smaller"}}),
+            )
+            .unwrap();
+        let mut newer = AppData::load(Some(&dir));
+        assert_eq!(newer.settings(), Settings::default());
+        assert!(newer.save_settings(&s).is_err());
+        assert!(
+            std::fs::read_to_string(dir.join(SETTINGS_FILE))
+                .unwrap()
+                .contains("99")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

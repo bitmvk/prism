@@ -10796,7 +10796,7 @@ fn testmaker_raw(eng: &Engine, id: &str) -> EditRecord {
         crop_factor: None,
     }));
     let mut rec = eng.add_source(img).unwrap();
-    add_default_raw_tools(eng, &mut rec);
+    add_default_raw_tools(eng, &mut rec, &DEFAULT_RAW_TOOLS);
     rec
 }
 

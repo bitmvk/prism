@@ -10,11 +10,34 @@ use std::path::{Path, PathBuf};
 /// Whether the app may read the phone's photos.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Access {
-    Granted,
+    /// Every photo.
+    Full,
+    /// Only the photos the user picked in the system dialog (Android 14+'s "Select photos").
+    /// Asking again lets the user pick more.
     #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
-    /// Not granted yet: asking may show the system dialog (or, once the user chose "Don't
-    /// allow" for good, nothing; then only the app's system settings can grant it).
-    NotGranted,
+    Partial,
+    /// None: asking may show the system dialog (or, once the user chose "Don't allow" for
+    /// good, nothing; then only the app's system settings can grant it).
+    #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
+    None,
+}
+
+impl Access {
+    /// Some photos can be read.
+    pub(crate) fn any(self) -> bool {
+        self != Self::None
+    }
+}
+
+/// Whether a photo's original is still there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Exists {
+    Present,
+    /// Deleted (or moved): it can't be opened again.
+    Gone,
+    /// Can't tell now (no access, the media source not ready yet, an I/O error): asked again
+    /// later, never shown as missing.
+    Unknown,
 }
 
 /// A photo's file type, for the picker's type filter.
@@ -97,18 +120,19 @@ pub(crate) struct Album {
 /// Every album in `items` (newest first), each with its count and its newest photo as cover,
 /// ordered by name.
 pub(crate) fn albums(items: &[MediaItem]) -> Vec<Album> {
-    let mut out: Vec<Album> = Vec::new();
+    let mut by_id: std::collections::HashMap<&str, Album> = std::collections::HashMap::new();
     for it in items {
-        match out.iter_mut().find(|a| a.id == it.album_id) {
-            Some(a) => a.count += 1,
-            None => out.push(Album {
+        by_id
+            .entry(&it.album_id)
+            .and_modify(|a| a.count += 1)
+            .or_insert_with(|| Album {
                 id: it.album_id.clone(),
                 name: it.album.clone(),
                 count: 1,
                 cover: it.uri.clone(),
-            }),
-        }
+            });
     }
+    let mut out: Vec<Album> = by_id.into_values().collect();
     out.sort_by(|a, b| {
         a.name
             .to_lowercase()
@@ -118,6 +142,53 @@ pub(crate) fn albums(items: &[MediaItem]) -> Vec<Album> {
     out
 }
 
+/// Ends each field in Android's `PrismMedia.query()` answer.
+const FIELD: char = '\u{1f}';
+/// Ends each image in Android's `PrismMedia.query()` answer.
+const RECORD: char = '\u{1e}';
+
+/// Parses Android's `PrismMedia.query()` answer: per image the fields URI, file name, album
+/// id, album name, MIME type and date, each ended by [`FIELD`], then [`RECORD`].
+#[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
+pub(crate) fn parse_media_store(text: &str) -> Vec<MediaItem> {
+    text.split(RECORD)
+        .filter_map(|rec| {
+            let mut f = rec.split(FIELD);
+            let (uri, name, album_id, album, mime, date) = (
+                f.next()?,
+                f.next()?,
+                f.next()?,
+                f.next()?,
+                f.next()?,
+                f.next()?,
+            );
+            Some(MediaItem {
+                kind: MediaKind::of(mime, name),
+                uri: uri.to_string(),
+                name: name.to_string(),
+                album_id: album_id.to_string(),
+                // MediaStore leaves the bucket empty for files at the storage root.
+                album: if album.is_empty() {
+                    "Other".into()
+                } else {
+                    album.to_string()
+                },
+                date: date.parse().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// MediaStore's `_ID` in a content URI (`content://media/<volume>/images/media/<id>`).
+#[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
+pub(crate) fn media_store_id(uri: &str) -> Option<i64> {
+    uri.strip_prefix("content://media/")?
+        .rsplit('/')
+        .next()?
+        .parse()
+        .ok()
+}
+
 /// A thumbnail: `width × height` RGBA.
 pub(crate) struct Thumb {
     pub(crate) width: u32,
@@ -125,8 +196,10 @@ pub(crate) struct Thumb {
     pub(crate) rgba: Vec<u8>,
 }
 
-/// Where the import picker finds photos. Every call may block (disk, MediaStore): call them
-/// from worker threads, except [`Media::access`] and [`Media::request_access`].
+/// Where the library finds photos: the import picker's list, reading originals, thumbnails and
+/// whether originals still exist. Every call may block (disk, MediaStore): call them from
+/// worker threads, except [`Media::access`], [`Media::request_access`],
+/// [`Media::open_app_settings`] and [`Media::resumes`].
 pub(crate) trait Media: Send + Sync {
     fn access(&self) -> Access;
     /// Asks for access (the system dialog on Android); the answer shows in a later
@@ -137,17 +210,36 @@ pub(crate) trait Media: Send + Sync {
     fn open_app_settings(&self) -> bool {
         false
     }
-    /// Every photo, newest first.
+    /// How many times the app came back to the foreground (photos may have been deleted
+    /// meanwhile, or access changed).
+    fn resumes(&self) -> u64 {
+        0
+    }
+    /// Every photo the app may read, newest first ([`sort_newest_first`]).
     fn items(&self) -> Result<Vec<MediaItem>, String>;
     /// The photo `uri` for reading.
     fn open(&self, uri: &str, name: &str) -> Result<FileHandle, String>;
-    /// A thumbnail of `uri` about `long_edge` pixels on its long edge.
-    fn thumbnail(&self, uri: &str, long_edge: u32) -> Result<Thumb, String> {
-        decode_thumbnail(&self.open(uri, "")?, long_edge)
+    /// The system's thumbnail of `uri`, about `long_edge` pixels on its long edge; `None` when
+    /// it has none (the caller then decodes the photo itself, see [`decode_thumbnail`]).
+    fn thumbnail(&self, _uri: &str, _long_edge: u32) -> Result<Option<Thumb>, String> {
+        Ok(None)
     }
-    /// The photo `uri` still exists and can be read.
-    fn exists(&self, uri: &str) -> bool {
-        self.open(uri, "").is_ok_and(|h| h.reader().is_ok())
+    /// Whether each of `uris` is still there, in order.
+    fn exists(&self, uris: &[String]) -> Vec<Exists>;
+}
+
+/// Sorts `items` newest first (by [`MediaItem::date`]), ties by URI so the order is stable.
+pub(crate) fn sort_newest_first(items: &mut [MediaItem]) {
+    items.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.uri.cmp(&b.uri)));
+}
+
+/// Whether the file at `path` is there: an I/O error other than "not found" can't tell.
+pub(crate) fn file_exists(path: &std::path::Path) -> Exists {
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_file() => Exists::Present,
+        Ok(_) => Exists::Gone,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Exists::Gone,
+        Err(_) => Exists::Unknown,
     }
 }
 
@@ -256,13 +348,13 @@ impl FolderMedia {
 #[cfg(not(target_os = "android"))]
 impl Media for FolderMedia {
     fn access(&self) -> Access {
-        Access::Granted
+        Access::Full
     }
 
     fn items(&self) -> Result<Vec<MediaItem>, String> {
         let mut out = Vec::new();
         self.scan(&self.root, 0, &mut out);
-        out.sort_by(|a, b| b.date.cmp(&a.date).then(a.uri.cmp(&b.uri)));
+        sort_newest_first(&mut out);
         Ok(out)
     }
 
@@ -274,8 +366,8 @@ impl Media for FolderMedia {
         Ok(FileHandle::from_path(path))
     }
 
-    fn exists(&self, uri: &str) -> bool {
-        Path::new(uri).is_file()
+    fn exists(&self, uris: &[String]) -> Vec<Exists> {
+        uris.iter().map(|u| file_exists(Path::new(u))).collect()
     }
 }
 
@@ -284,13 +376,16 @@ pub(crate) struct NoMedia;
 
 impl Media for NoMedia {
     fn access(&self) -> Access {
-        Access::Granted
+        Access::Full
     }
     fn items(&self) -> Result<Vec<MediaItem>, String> {
         Ok(Vec::new())
     }
     fn open(&self, _: &str, _: &str) -> Result<FileHandle, String> {
         Err("the photo is no longer there".into())
+    }
+    fn exists(&self, uris: &[String]) -> Vec<Exists> {
+        vec![Exists::Unknown; uris.len()]
     }
 }
 
@@ -323,6 +418,18 @@ mod tests {
         assert_eq!(MediaKind::of("", "a.NEF"), MediaKind::Raw);
         assert_eq!(MediaKind::of("image/dng", "a"), MediaKind::Raw);
         assert_eq!(MediaKind::of("image/webp", "a.webp"), MediaKind::Other);
+    }
+
+    #[test]
+    fn media_store_answers_parse_with_empty_buckets_named_other() {
+        let text = "content://media/external/images/media/7\u{1f}a.jpg\u{1f}1\u{1f}\u{1f}image/jpeg\u{1f}50\u{1f}\u{1e}";
+        let items = parse_media_store(text);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].album, "Other");
+        assert_eq!(items[0].date, 50);
+        assert_eq!(items[0].kind, MediaKind::Jpeg);
+        assert_eq!(media_store_id(&items[0].uri), Some(7));
+        assert_eq!(media_store_id("content://com.android.providers/x"), None);
     }
 
     #[test]
