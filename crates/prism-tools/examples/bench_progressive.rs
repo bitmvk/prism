@@ -45,8 +45,7 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
 
 /// Sets one field of a Basic struct param (`tone`, `presence`, `levels`).
 fn set_basic(rec: &mut EditRecord, id: InstanceId, group: &str, key: &str, v: f32) {
-    let Some(prism_core::ParamValue::Struct(m)) =
-        rec.find_mut(id).unwrap().params.0.get_mut(group)
+    let Some(prism_core::ParamValue::Struct(m)) = rec.find_mut(id).unwrap().params.0.get_mut(group)
     else {
         panic!("missing struct `{group}`");
     };
@@ -96,35 +95,30 @@ fn synthetic_50mp_dng_with_jpeg(w: u32, h: u32) -> Vec<u8> {
     root_tags.sort_by_key(|t| t.0);
     let root_ifd_len = 2 + root_tags.len() * 12 + 4;
     let root_extra_at = 8 + root_ifd_len;
-    let root_extra_len: usize = root_tags
-        .iter()
-        .map(|t| t.3.len())
-        .filter(|&n| n > 4)
-        .sum();
+    let root_extra_len: usize = root_tags.iter().map(|t| t.3.len()).filter(|&n| n > 4).sum();
     let raw_data_at = root_extra_at + root_extra_len;
     let after_raw = raw_data_at + raw_bytes_len;
     root_tags.iter_mut().find(|t| t.0 == 273).unwrap().3 = long(raw_data_at as u32);
     root_tags.iter_mut().find(|t| t.0 == 330).unwrap().3 = long(after_raw as u32);
 
-    let write_ifd =
-        |out: &mut Vec<u8>, tags: Vec<(u16, u16, u32, Vec<u8>)>, extra_base: usize| {
-            let mut extra = Vec::new();
-            out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
-            for (tag, ty, count, mut val) in tags {
-                out.extend_from_slice(&tag.to_le_bytes());
-                out.extend_from_slice(&ty.to_le_bytes());
-                out.extend_from_slice(&count.to_le_bytes());
-                if val.len() > 4 {
-                    out.extend_from_slice(&((extra_base + extra.len()) as u32).to_le_bytes());
-                    extra.append(&mut val);
-                } else {
-                    val.resize(4, 0);
-                    out.extend_from_slice(&val);
-                }
+    let write_ifd = |out: &mut Vec<u8>, tags: Vec<(u16, u16, u32, Vec<u8>)>, extra_base: usize| {
+        let mut extra = Vec::new();
+        out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+        for (tag, ty, count, mut val) in tags {
+            out.extend_from_slice(&tag.to_le_bytes());
+            out.extend_from_slice(&ty.to_le_bytes());
+            out.extend_from_slice(&count.to_le_bytes());
+            if val.len() > 4 {
+                out.extend_from_slice(&((extra_base + extra.len()) as u32).to_le_bytes());
+                extra.append(&mut val);
+            } else {
+                val.resize(4, 0);
+                out.extend_from_slice(&val);
             }
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.append(&mut extra);
-        };
+        }
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.append(&mut extra);
+    };
 
     let mut out = Vec::with_capacity(after_raw + jpeg.len() + 256);
     out.extend_from_slice(b"II");
@@ -157,11 +151,7 @@ fn synthetic_50mp_dng_with_jpeg(w: u32, h: u32) -> Vec<u8> {
     sub_tags.sort_by_key(|t| t.0);
     let sub_ifd_len = 2 + sub_tags.len() * 12 + 4;
     let sub_extra_at = after_raw + sub_ifd_len;
-    let sub_extra_len: usize = sub_tags
-        .iter()
-        .map(|t| t.3.len())
-        .filter(|&n| n > 4)
-        .sum();
+    let sub_extra_len: usize = sub_tags.iter().map(|t| t.3.len()).filter(|&n| n > 4).sum();
     let jpeg_at = sub_extra_at + sub_extra_len;
     sub_tags.iter_mut().find(|t| t.0 == 273).unwrap().3 = long(jpeg_at as u32);
     write_ifd(&mut out, sub_tags, sub_extra_at);
@@ -185,7 +175,10 @@ fn main() {
 
     eprintln!("Building synthetic 50 MP ({W}×{H}) DNG with embedded 2048×1536 JPEG...");
     let dng_bytes = Arc::new(synthetic_50mp_dng_with_jpeg(W, H));
-    eprintln!("DNG size: {:.1} MB", dng_bytes.len() as f64 / (1 << 20) as f64);
+    eprintln!(
+        "DNG size: {:.1} MB",
+        dng_bytes.len() as f64 / (1 << 20) as f64
+    );
 
     let src = MemorySource {
         id: SourceId("bench-50mp-dng".into()),
@@ -195,7 +188,9 @@ fn main() {
     // ── Open stages benchmark ───────────────────────────────────────
     // Stage 1: Embedded JPEG extraction
     let t_open = Instant::now();
-    let emb = Engine::embedded_preview(&src).unwrap().expect("embedded preview");
+    let emb = Engine::embedded_preview(&src)
+        .unwrap()
+        .expect("embedded preview");
     let stage1_ms = t_open.elapsed().as_secs_f64() * 1000.0;
 
     // Decode & register RAW in Engine
@@ -208,7 +203,12 @@ fn main() {
     // Stage 2: Binned quick develop (cold pipelines: first photo after launch)
     let t_s2 = Instant::now();
     let (s2_sz, _, _) = eng
-        .render_pixels_native(&rec, RenderRequest::full(fit_scale).develop_at(fit_scale).binned())
+        .render_pixels_native(
+            &rec,
+            RenderRequest::full(fit_scale)
+                .develop_at(fit_scale)
+                .binned(),
+        )
         .unwrap();
     let stage2_cold_ms = t_s2.elapsed().as_secs_f64() * 1000.0;
 
@@ -226,7 +226,12 @@ fn main() {
     let decode_warm_ms = t_dec2.elapsed().as_secs_f64() * 1000.0;
     let t_s2_warm = Instant::now();
     let _ = eng
-        .render_pixels_native(&rec2, RenderRequest::full(fit_scale).develop_at(fit_scale).binned())
+        .render_pixels_native(
+            &rec2,
+            RenderRequest::full(fit_scale)
+                .develop_at(fit_scale)
+                .binned(),
+        )
         .unwrap();
     let stage2_warm_ms = t_s2_warm.elapsed().as_secs_f64() * 1000.0;
     let t_s3_warm = Instant::now();
@@ -237,8 +242,13 @@ fn main() {
     let mut rec = rec2;
 
     println!("=== 50 MP Synthetic RAW Open (Time to First Pixels) ===");
-    println!("Stage 1 (Embedded JPEG {}×{}):        {stage1_ms:.1} ms", emb.0.w, emb.0.h);
-    println!("RAW decode (rawler + normalize):      {decode_ms:.1} ms (warm: {decode_warm_ms:.1} ms)");
+    println!(
+        "Stage 1 (Embedded JPEG {}×{}):        {stage1_ms:.1} ms",
+        emb.0.w, emb.0.h
+    );
+    println!(
+        "RAW decode (rawler + normalize):      {decode_ms:.1} ms (warm: {decode_warm_ms:.1} ms)"
+    );
     println!(
         "Stage 2 (Binned develop {}×{}):       {stage2_warm_ms:.1} ms develop / {:.1} ms TTFP (cold shaders: {stage2_cold_ms:.1} ms / {:.1} ms TTFP)",
         s2_sz.w,
@@ -261,8 +271,14 @@ fn main() {
     set_basic(&mut rec, exp_id, "presence", "clarity", 45.0);
     set_basic(&mut rec, exp_id, "presence", "dehaze", 20.0);
     let sharpen_id = add_tool(&eng, &mut rec, "builtin.sharpen");
-    rec.find_mut(sharpen_id).unwrap().params.set("amount", 90.0f32);
-    rec.find_mut(sharpen_id).unwrap().params.set("radius", 2.0f32);
+    rec.find_mut(sharpen_id)
+        .unwrap()
+        .params
+        .set("amount", 90.0f32);
+    rec.find_mut(sharpen_id)
+        .unwrap()
+        .params
+        .set("radius", 2.0f32);
 
     // Warm shaders once.
     let quick_scale = (QUICK_LONG / img.size.long_edge() as f32).min(1.0);
@@ -330,7 +346,13 @@ fn main() {
     let zt = median(zoom_target_ms);
     println!("\n=== Edit Latencies (50 MP RAW, exposure+tone+clarity+sharpen, median of 10) ===");
     println!("Fit quick pass (400 px):         {fq:.1} ms  (time to first edited pixels)");
-    println!("Fit Final (1600 px):             {ff:.1} ms  (without quick pass: {ff:.1} ms, total w/ quick: {:.1} ms)", fq + ff);
+    println!(
+        "Fit Final (1600 px):             {ff:.1} ms  (without quick pass: {ff:.1} ms, total w/ quick: {:.1} ms)",
+        fq + ff
+    );
     println!("Zoomed coarse (L-1, ~512×512):   {zc:.1} ms  (time to first edited pixels)");
-    println!("Zoomed target (1:1, ~1024×1024): {zt:.1} ms  (without quick pass: {zt:.1} ms, total w/ quick: {:.1} ms)", zc + zt);
+    println!(
+        "Zoomed target (1:1, ~1024×1024): {zt:.1} ms  (without quick pass: {zt:.1} ms, total w/ quick: {:.1} ms)",
+        zc + zt
+    );
 }

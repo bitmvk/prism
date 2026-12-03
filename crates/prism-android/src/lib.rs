@@ -21,22 +21,23 @@ use prism_core::engine::{Issue, RenderRequest, RenderedPixels};
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::{EditStore, IoError, MemorySource};
 use prism_core::params::{
-    Curve, ParamKind, ParamPath, ParamSpec, ParamValue, PathSeg, Unit, WheelVal,
+    Curve, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathSeg, Unit, WheelVal,
 };
-use prism_core::tool::{Ctx, Icon, InputKind, ToolDef, ToolId, ToolKind, ToolOutput};
+use prism_core::tool::{Ctx, Icon, InputKind, MapFn, ToolDef, ToolId, ToolKind, ToolOutput};
 use prism_core::util::hash_bytes;
 use prism_core::{Blend, DeviceLimits, Engine, GpuContext, Instance, Registry};
+use prism_tools::GUIDE_MAX;
 use rune::tok::{self, TextStyle, type_};
 use rune::{
     Anim, App, AppSpec, Color, Curve as MotionCurve, Cx, Drag, Easing, El, FileDialogOptions,
     FileHandle, GesturePhase, GrowthSpec, HasPopup, ImageFilter, Key, KeyEvent, Latest, Live,
-    MagnifyEvent, Phase, Pixels, ScrollSpec, Shadow, SurfaceFit, TextEdit, Transition, Tx, Waker,
-    WheelEvent, col, el, row, text,
+    MagnifyEvent, Phase, Pixels, ScrollSpec, Shadow, Shape, SurfaceFit, TextEdit, Transition, Tx,
+    Waker, WheelEvent, col, el, row, text,
 };
 use rune_kit::{Kit, Loader};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -523,6 +524,42 @@ struct StackDrag {
     pitch: f32,
 }
 
+/// A Guided Upright guide in the geometry tool's input frame (pre-transform).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Guide {
+    start: Pt,
+    end: Pt,
+}
+
+/// What a Guided Upright drag edits.
+#[derive(Clone, Copy, Debug)]
+enum GuideTarget {
+    /// A new guide, created in the local list once the drag crosses the touch slop.
+    New,
+    /// An existing guide's endpoint (0 = start, 1 = end).
+    Endpoint(usize, usize),
+}
+
+/// Active Guided Upright drag. The guide list is edited locally and mapped through the
+/// params snapshot taken at Down; nothing is written to the tool until Up, so the solve
+/// cannot move the transform under the finger.
+#[derive(Clone, Debug)]
+struct GuideDrag {
+    instance: InstanceId,
+    target: GuideTarget,
+    /// The guide list as it looks during the drag (committed list plus the local edit).
+    guides: Vec<Guide>,
+    /// The instance params at Down: mapping and drawing stay in this transform.
+    params: Params,
+    /// Where a new guide started, in input-frame coordinates.
+    anchor: Pt,
+    /// Whether the new guide has been added to `guides` (slop crossed).
+    created: bool,
+    /// The displayed image rect `[x, y, w, h]` and output frame the drag maps through.
+    img: [f32; 4],
+    out_frame: Rect,
+}
+
 /// Active on-canvas Point/Rect handle drag state, kept for relative movement & cancel restore.
 #[derive(Clone, Debug)]
 pub(crate) struct CanvasDrag {
@@ -793,6 +830,12 @@ pub struct State {
     pub(crate) wheel_drag: Option<WheelVal>,
     pub(crate) curve_drag: Option<Curve>,
     pub(crate) canvas_drag: Option<CanvasDrag>,
+    /// Guided Upright drawing is armed for this instance (Geometry tab).
+    guide_armed: Option<InstanceId>,
+    /// Active Guided Upright guide drawing / endpoint drag.
+    guide_drag: Option<GuideDrag>,
+    /// The current one-finger gesture was delegated to the photo (pan/hold/double-tap).
+    guide_photo_drag: Option<InstanceId>,
     /// Widget keys whose current pointer gesture ever crossed the drag slop. A slider or
     /// range bar then stays a drag even if the pointer returns to where it started, so the
     /// release is not mistaken for a tap.
@@ -953,17 +996,22 @@ impl State {
             raw_open: false,
             lens_profiles_open: false,
             // Tests keep everything in memory; they load a temporary folder when they need one.
-            app_data: app_data::AppData::load(if cfg!(test) {
-                None
-            } else {
-                app_data::default_dir()
-            }
-            .as_deref()),
+            app_data: app_data::AppData::load(
+                if cfg!(test) {
+                    None
+                } else {
+                    app_data::default_dir()
+                }
+                .as_deref(),
+            ),
             history: history::History::default(),
             eyedropper: eyedropper::Eyedropper::default(),
             wheel_drag: None,
             curve_drag: None,
             canvas_drag: None,
+            guide_armed: None,
+            guide_drag: None,
+            guide_photo_drag: None,
             drag_moved: HashSet::new(),
             slider_thumb_tap: HashSet::new(),
             matrix_last_tap: None,
@@ -994,6 +1042,9 @@ impl State {
         self.wheel_drag = None;
         self.curve_drag = None;
         self.canvas_drag = None;
+        self.guide_armed = None;
+        self.guide_drag = None;
+        self.guide_photo_drag = None;
         self.drag_moved.clear();
         self.slider_thumb_tap.clear();
         self.matrix_last_tap = None;
@@ -1024,7 +1075,9 @@ impl State {
     /// Hands the imported lens profiles to the engine and shows the photo with them: the
     /// same record now renders differently, like an edit that takes no undo step.
     fn lens_profiles_changed(&mut self) {
-        let Some(eng) = self.engine.clone() else { return };
+        let Some(eng) = self.engine.clone() else {
+            return;
+        };
         self.app_data.apply_lens_profiles(&eng);
         self.vignette_source.replace(None);
         self.original_gen.fetch_add(1, Ordering::SeqCst);
@@ -1559,9 +1612,7 @@ impl State {
 
         // 1. Visible region at target level.
         if let Some((vx0, vx1, vy0, vy1)) = target_missing {
-            jobs.push(make_batch(
-                level, vx0, vx1, vy0, vy1, true, false, quality,
-            ));
+            jobs.push(make_batch(level, vx0, vx1, vy0, vy1, true, false, quality));
         }
 
         // 2. Margin ring (1 tile around visible) on `Edited + Final`: batched per ring side.
@@ -1569,32 +1620,28 @@ impl State {
             let mx0 = tx0.saturating_sub(1);
             let mx1 = tx1.saturating_add(1).min(gx - 1);
             if ty0 > 0
-                && let Some((bx0, bx1, by0, by1)) = missing_bounds(level, mx0, mx1, ty0 - 1, ty0 - 1)
+                && let Some((bx0, bx1, by0, by1)) =
+                    missing_bounds(level, mx0, mx1, ty0 - 1, ty0 - 1)
             {
-                jobs.push(make_batch(
-                    level, bx0, bx1, by0, by1, false, false, quality,
-                ));
+                jobs.push(make_batch(level, bx0, bx1, by0, by1, false, false, quality));
             }
             if ty1 + 1 < gy
-                && let Some((bx0, bx1, by0, by1)) = missing_bounds(level, mx0, mx1, ty1 + 1, ty1 + 1)
+                && let Some((bx0, bx1, by0, by1)) =
+                    missing_bounds(level, mx0, mx1, ty1 + 1, ty1 + 1)
             {
-                jobs.push(make_batch(
-                    level, bx0, bx1, by0, by1, false, false, quality,
-                ));
+                jobs.push(make_batch(level, bx0, bx1, by0, by1, false, false, quality));
             }
             if tx0 > 0
-                && let Some((bx0, bx1, by0, by1)) = missing_bounds(level, tx0 - 1, tx0 - 1, ty0, ty1)
+                && let Some((bx0, bx1, by0, by1)) =
+                    missing_bounds(level, tx0 - 1, tx0 - 1, ty0, ty1)
             {
-                jobs.push(make_batch(
-                    level, bx0, bx1, by0, by1, false, false, quality,
-                ));
+                jobs.push(make_batch(level, bx0, bx1, by0, by1, false, false, quality));
             }
             if tx1 + 1 < gx
-                && let Some((bx0, bx1, by0, by1)) = missing_bounds(level, tx1 + 1, tx1 + 1, ty0, ty1)
+                && let Some((bx0, bx1, by0, by1)) =
+                    missing_bounds(level, tx1 + 1, tx1 + 1, ty0, ty1)
             {
-                jobs.push(make_batch(
-                    level, bx0, bx1, by0, by1, false, false, quality,
-                ));
+                jobs.push(make_batch(level, bx0, bx1, by0, by1, false, false, quality));
             }
         }
 
@@ -1618,7 +1665,14 @@ impl State {
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let edit_rev = self.edit_rev;
         let binned = self.needs_full_proxy;
-        self.request_fit_render(generation, Quality::Final, next_crop_view, edit_rev, binned, false);
+        self.request_fit_render(
+            generation,
+            Quality::Final,
+            next_crop_view,
+            edit_rev,
+            binned,
+            false,
+        );
     }
 
     /// Submits one fit preview render on `self.rendered` for `(generation, quality)`.
@@ -1778,16 +1832,15 @@ impl State {
             && !self.effective_tile_zoom().is_zoomed()
             && self.has_preview
             && self.base_crop_view == next_crop_view
-            && self
-                .last_preview_render
-                .as_ref()
-                .is_some_and(|(prev_gen, prev_rec, prev_cv, prev_binned, prev_q)| {
+            && self.last_preview_render.as_ref().is_some_and(
+                |(prev_gen, prev_rec, prev_cv, prev_binned, prev_q)| {
                     *prev_gen == current_gen
                         && prev_rec == &rec
                         && *prev_cv == next_crop_view
                         && *prev_binned == binned
                         && *prev_q >= quality
-                })
+                },
+            )
         {
             // The frame already requested (or landed) reflects this edit's preview content:
             // mark the fit layer current so a later zoom-out does not re-render spuriously.
@@ -1863,7 +1916,9 @@ impl State {
         if self.original_fit_fresh() || (in_flight && self.original_raw == rec.raw) {
             return;
         }
-        let Some(eng) = self.engine.clone() else { return };
+        let Some(eng) = self.engine.clone() else {
+            return;
+        };
         let orig_rec = original_fit_record(rec);
         self.original_raw = orig_rec.raw.clone();
         let generation = self.original_gen.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2044,8 +2099,7 @@ impl State {
     fn photo_clip_h(&self, stage_h: f32) -> Option<f32> {
         if let Some(anim) = self.stage_anim {
             Some(anim.from_stage_h.max(anim.to_stage_h))
-        } else if self.stage_resize_pending() && desired_panel_height(self) > self.panel_h_target
-        {
+        } else if self.stage_resize_pending() && desired_panel_height(self) > self.panel_h_target {
             // The stage is about to shrink: hold its current height for this frame.
             Some(stage_h)
         } else {
@@ -2204,7 +2258,8 @@ impl State {
 
     fn finish_unzoom(&mut self) {
         self.tile_worker.cancel();
-        self.tile_cache.clear_namespace(tiles::TileNamespace::Original);
+        self.tile_cache
+            .clear_namespace(tiles::TileNamespace::Original);
         if self.rec.is_none() {
             return;
         }
@@ -2257,10 +2312,7 @@ impl State {
         self.original_gen.fetch_add(1, Ordering::SeqCst);
         self.original_rendered.cancel();
         self.clear_original_busy();
-        *self
-            .embedded_slot
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = None;
+        *self.embedded_slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
         let open_gen = self.open_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.open_in_flight = true;
         let (gens, lock, embedded_slot, waker) = (
@@ -2410,10 +2462,7 @@ impl State {
         self.original_rendered.cancel();
         self.curve_hist_req.cancel();
         self.exported.cancel();
-        *self
-            .embedded_slot
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = None;
+        *self.embedded_slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.open_gen.fetch_add(1, Ordering::SeqCst);
         self.engine_epoch += 1;
         self.engine = None;
@@ -2832,9 +2881,7 @@ fn render_curve_histogram(
     if binned {
         req = req.binned();
     }
-    let (px, _) = eng
-        .render_pixels(&prefix, req)
-        .map_err(|e| e.to_string())?;
+    let (px, _) = eng.render_pixels(&prefix, req).map_err(|e| e.to_string())?;
     Ok(widgets::compute_curve_histogram(&px.data, &prefix.working))
 }
 
@@ -2842,12 +2889,16 @@ fn tool_has_curves(def: &ToolDef) -> bool {
     fn kind_has_curve(kind: &ParamKind) -> bool {
         match kind {
             ParamKind::Curve { .. } => true,
-            ParamKind::Struct { fields } => fields.iter().any(|f| kind_has_curve(&f.kind)),
+            ParamKind::Struct { fields } => {
+                fields.iter().any(|f| !f.hidden && kind_has_curve(&f.kind))
+            }
             ParamKind::List { item, .. } => kind_has_curve(item),
             _ => false,
         }
     }
-    def.params.iter().any(|p| kind_has_curve(&p.kind))
+    def.params
+        .iter()
+        .any(|p| !p.hidden && kind_has_curve(&p.kind))
 }
 
 fn lcm_u32(a: u32, b: u32) -> u32 {
@@ -2914,7 +2965,16 @@ fn open_photo(
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
     let slot = Mutex::new(None);
-    open_photo_with(eng, gens, open_gen, lock, &slot, None, &SessionStore, handle)
+    open_photo_with(
+        eng,
+        gens,
+        open_gen,
+        lock,
+        &slot,
+        None,
+        &SessionStore,
+        handle,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3009,7 +3069,10 @@ fn add_default_raw_tools(eng: &Engine, rec: &mut EditRecord) {
         let Some(def) = eng.registry().tool(&ToolId::new(tool)) else {
             continue;
         };
-        let missing = rec.raw.as_ref().is_some_and(|r| r.tools.iter().all(|t| t.tool != def.id));
+        let missing = rec
+            .raw
+            .as_ref()
+            .is_some_and(|r| r.tools.iter().all(|t| t.tool != def.id));
         if missing {
             let inst = rec.instance(def);
             if let Some(raw) = rec.raw.as_mut() {
@@ -3123,10 +3186,8 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         let (bz, bp) = s.zoom_baked.get();
         let stage = s.zoom.stage_size();
         let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
-        s.zoom_baked.set((
-            bz,
-            ZoomView::clamp_pan(stage, fit[2] * bz, fit[3] * bz, bp),
-        ));
+        s.zoom_baked
+            .set((bz, ZoomView::clamp_pan(stage, fit[2] * bz, fit[3] * bz, bp)));
         let u = if anim.duration > 0.0 {
             ((clock - anim.start_clock) / anim.duration).clamp(0.0, 1.0)
         } else {
@@ -3370,12 +3431,8 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     // Double-buffer swap: only promote staged tiles to the front buffer once
                     // EVERY visible tile for `(ns, crop_view, frame_px, level, edit_rev)` is
                     // ready, so an edit swaps the entire visible area in one atomic frame.
-                    let vis_slots = s.visible_tile_list(
-                        batch.ns,
-                        batch.crop_view,
-                        batch.frame_px,
-                        batch.level,
-                    );
+                    let vis_slots =
+                        s.visible_tile_list(batch.ns, batch.crop_view, batch.frame_px, batch.level);
                     if s.tile_cache.visible_set_ready(&vis_slots, batch.edit_rev) {
                         let protected = s.visible_tile_slots(batch.ns);
                         let committed = s.tile_cache.commit_level_rev(
@@ -3996,7 +4053,10 @@ fn toggle_entry(s: &mut State, id: InstanceId) {
     if s.pending.as_ref().is_some_and(|p| p.id == id) {
         return;
     }
-    if s.rec.as_ref().is_some_and(|r| masks::layer(r, id).is_some()) {
+    if s.rec
+        .as_ref()
+        .is_some_and(|r| masks::layer(r, id).is_some())
+    {
         return masks::toggle_layer(s, id);
     }
     s.edit(Quality::Final, |rec| {
@@ -4108,7 +4168,10 @@ fn instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
 /// layer it is the source of.
 fn switch_instance(s: &mut State, id: InstanceId) {
     s.instance_menu = false;
-    if s.rec.as_ref().is_some_and(|r| masks::layer(r, id).is_some()) {
+    if s.rec
+        .as_ref()
+        .is_some_and(|r| masks::layer(r, id).is_some())
+    {
         return masks::open_layer(s, id);
     }
     s.clear_pending();
@@ -4249,6 +4312,46 @@ fn split_path(path: &[Seg]) -> (ParamPath, &[Seg]) {
     (ParamPath(schema), &path[n..])
 }
 
+/// Geometry edits whose linked values the tool's `on_change` cannot write, applied to the
+/// same params so they land in the same edit (one undo step):
+/// - A Scale reset to 100 (double-tap; a drag through 100 is not a reset) must refit at
+///   once, but `on_change` cannot rewrite the changed value. Re-running the unchanged
+///   crop-rect path lets effective Constrain write the fit.
+/// - The first guide (list empty → non-empty) zeroes manual Vertical, Horizontal and Rotate
+///   (Straighten follows Rotate), Lightroom-style. `on_change` cannot see the previous list.
+///   Clearing guides does not restore them; Undo does.
+fn geometry_follow_ups(
+    def: &ToolDef,
+    before: &Params,
+    params: &mut Params,
+    ctx: &Ctx,
+    schema: &ParamPath,
+    quality: Quality,
+) {
+    if def.id.0 != "builtin.geometry" {
+        return;
+    }
+    let apply = |params: &mut Params, path: &str, v: ParamValue| {
+        let _ = def.apply_param(params, ctx, &ParamPath::parse(path), v);
+    };
+    let has_guides = |p: &Params| matches!(p.get_at("geometry.guides"), Some(ParamValue::List(l)) if !l.is_empty());
+    if quality != Quality::Interactive
+        && schema.is("geometry.scale")
+        && params.get_at_as::<f32>("geometry.scale") == Some(100.0)
+        && let Some(rect) = params.get_at("crop.rect").cloned()
+    {
+        apply(params, "crop.rect", rect);
+    } else if schema.is("geometry.guides") && !has_guides(before) && has_guides(params) {
+        for key in [
+            "geometry.vertical",
+            "geometry.horizontal",
+            "geometry.rotate",
+        ] {
+            apply(params, key, ParamValue::Float(0.0));
+        }
+    }
+}
+
 /// The one way the app changes a tool value: `edit` gets a copy of the value at `path`'s
 /// schema address, and the result is written through the core, which validates it and runs
 /// the tool's `on_change` once (so linked values, like Straighten and Geometry › Rotate,
@@ -4287,9 +4390,19 @@ fn write_param(
         if def
             .apply_param(&mut inst.params, &ctx, &schema, value)
             .is_err()
-            || inst.params == pending.params
         {
-            // Refused, or not a real change (double-tapping a default control): stay pending.
+            return;
+        }
+        geometry_follow_ups(
+            def,
+            &pending.params,
+            &mut inst.params,
+            &ctx,
+            &schema,
+            quality,
+        );
+        if inst.params == pending.params {
+            // Not a real change (double-tapping a default control): stay pending.
             return;
         }
         s.promote_pending(id);
@@ -4316,6 +4429,7 @@ fn write_param(
         if def.apply_param(&mut params, &ctx, &schema, value).is_err() {
             return;
         }
+        geometry_follow_ups(def, &inst.params, &mut params, &ctx, &schema, quality);
     } else {
         let mut next = rec.clone();
         if eng.set_param(&mut next, id, &schema, value).is_err() {
@@ -4469,6 +4583,64 @@ impl Ctl<'_> {
         c
     }
 
+    /// Guided Upright's controls, at the top of the Geometry tab: arm drawing, clear the
+    /// guides and a short hint. The guide values themselves are hidden schema fields.
+    fn guides_controls(&self, inst: &Instance) -> El {
+        let id = self.id;
+        let t = tok::theme(true);
+        let guides = instance_guides(inst);
+        let armed = self.state.guide_armed == Some(id);
+        let mut buttons = row().w_full().gap(6.0).flex_wrap().child(
+            pill_button(format!("guides-armed-{}", id.0), "Guided", armed)
+                .role("switch")
+                .checked(armed)
+                .label("Guided Upright: draw guides on the photo")
+                .on_press(move |s: &mut State| {
+                    s.guide_armed = if s.guide_armed == Some(id) {
+                        None
+                    } else {
+                        Some(id)
+                    };
+                    s.guide_drag = None;
+                    s.clear_photo_tap();
+                }),
+        );
+        if !guides.is_empty() {
+            buttons = buttons.child(
+                pill_button(format!("guides-clear-{}", id.0), "Clear guides", false)
+                    .label("Clear all Guided Upright guides")
+                    .on_press(move |s: &mut State| {
+                        write_guides(s, id, &[], Quality::Final);
+                    }),
+            );
+        }
+        let hint = if armed {
+            format!(
+                "Drag along a line that should be vertical or horizontal. {}/{} guides.",
+                guides.len(),
+                GUIDE_MAX
+            )
+        } else if guides.is_empty() {
+            "Tap Guided, then drag along edges that should be straight.".to_string()
+        } else {
+            format!(
+                "{} guides. Drag an endpoint to adjust; double-tap a guide to delete.",
+                guides.len()
+            )
+        };
+        self.group(
+            "Guided Upright",
+            vec![
+                buttons,
+                text(hint)
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .pb(6.0)
+                    .wrap(),
+            ],
+        )
+    }
+
     /// The controls of every parameter of one tool instance, as its panel shows them; for a
     /// tabbed tool, the fields of the open tab's struct.
     fn tool_params(&self, def: &ToolDef, inst: &Instance) -> Vec<El> {
@@ -4481,6 +4653,7 @@ impl Ctl<'_> {
             };
             let items = fields
                 .iter()
+                .filter(|f| !f.hidden)
                 .map(|f| {
                     let v = map
                         .get(&f.key)
@@ -4490,11 +4663,16 @@ impl Ctl<'_> {
                     (f.label.clone(), f.kind.clone(), v, path)
                 })
                 .collect();
-            return self.children(&[Seg::Key(tab.key.clone())], items);
+            let mut out = self.children(&[Seg::Key(tab.key.clone())], items);
+            if tab.key == "geometry" {
+                out.insert(0, self.guides_controls(inst));
+            }
+            return out;
         }
         let items = def
             .params
             .iter()
+            .filter(|spec| !spec.hidden)
             .map(|spec| {
                 let v = inst
                     .params
@@ -4697,10 +4875,7 @@ impl Ctl<'_> {
                             let inst = self.state.find_instance(id)?;
                             let pending = self.state.pending_place(id);
                             let ctx = self.state.tool_ctx_cached(eng, rec, inst, pending)?;
-                            Some(!prism_tools::geometry_can_constrain(
-                                &inst.params,
-                                ctx.frame,
-                            ))
+                            Some(!prism_tools::geometry_can_constrain(&inst.params, &ctx))
                         })
                         .unwrap_or(false);
                 widgets::toggle(
@@ -4757,15 +4932,7 @@ impl Ctl<'_> {
                 widgets::wheel(id, &path, label, *w, *default, self.width, self.scale)
             }
             (K::Curve { default, periodic }, V::Curve(c)) => widgets::curve(
-                self.state,
-                id,
-                &path,
-                label,
-                c,
-                default,
-                *periodic,
-                self.width,
-                self.scale,
+                self.state, id, &path, label, c, default, *periodic, self.width, self.scale,
             ),
             (K::Color { default, .. }, V::Color(c)) => {
                 let pick = self.eyedropper(label, kind, &path);
@@ -4787,6 +4954,7 @@ impl Ctl<'_> {
             (K::Struct { fields }, V::Struct(map)) => {
                 let items = fields
                     .iter()
+                    .filter(|f| !f.hidden)
                     .filter_map(|f| {
                         let fv = map.get(&f.key)?.clone();
                         let mut p = path.clone();
@@ -4803,14 +4971,7 @@ impl Ctl<'_> {
                     && band_fields(fields)
                 {
                     widgets::band_group(
-                        self.state,
-                        id,
-                        &path,
-                        &names,
-                        fields,
-                        items,
-                        self.width,
-                        self.scale,
+                        self.state, id, &path, &names, fields, items, self.width, self.scale,
                     )
                 } else {
                     let items = items
@@ -4852,7 +5013,7 @@ fn editable(kind: &ParamKind) -> bool {
     use ParamKind as K;
     match kind {
         K::Gradient { .. } | K::Path | K::Strokes | K::Lut3d | K::Blob => false,
-        K::Struct { fields } => fields.iter().any(|f| editable(&f.kind)),
+        K::Struct { fields } => fields.iter().any(|f| !f.hidden && editable(&f.kind)),
         K::List { item, .. } => editable(item),
         _ => true,
     }
@@ -4866,19 +5027,22 @@ fn addable(def: &ToolDef) -> bool {
             def.kind,
             ToolKind::Pixel { .. } | ToolKind::Filter(_) | ToolKind::Geometry(_)
         )
-        && def.params.iter().any(|p| editable(&p.kind))
+        && def.params.iter().any(|p| !p.hidden && editable(&p.kind))
 }
 
 /// Tools with the geometry two-level struct structure (Crop & Rotate + Geometry) show one tab
 /// per struct. Other tools whose top-level parameters are structs (such as Basic's Tone,
 /// Presence and Levels) render as a single scrolling list of sections separated by dividers.
 fn tabbed(def: &ToolDef) -> bool {
-    matches!(def.kind, ToolKind::Geometry(_))
-        && def.params.len() == 2
-        && def
-            .params
-            .iter()
-            .all(|p| matches!(p.kind, ParamKind::Struct { .. }))
+    if !matches!(def.kind, ToolKind::Geometry(_)) {
+        return false;
+    }
+    let mut visible = def.params.iter().filter(|p| !p.hidden);
+    let (Some(first), Some(second), None) = (visible.next(), visible.next(), visible.next()) else {
+        return false;
+    };
+    matches!(first.kind, ParamKind::Struct { .. })
+        && matches!(second.kind, ParamKind::Struct { .. })
 }
 
 /// The open tab of a tabbed tool's panel.
@@ -4886,8 +5050,11 @@ fn active_tab<'a>(s: &State, id: InstanceId, def: &'a ToolDef) -> Option<&'a Par
     if !tabbed(def) {
         return None;
     }
-    let i = s.tabs.get(&id).copied().unwrap_or(0);
-    def.params.get(i.min(def.params.len() - 1))
+    let default = def.params.iter().position(|p| !p.hidden).unwrap_or(0);
+    let i = s.tabs.get(&id).copied().unwrap_or(default);
+    def.params
+        .get(i.min(def.params.len() - 1))
+        .filter(|p| !p.hidden)
 }
 
 /// The parameters an instance's panel shows right now: the open tab, or all of them.
@@ -4901,7 +5068,7 @@ fn visible_specs<'a>(s: &State, id: InstanceId, def: &'a ToolDef) -> &'a [ParamS
 fn kind_has_rect(kind: &ParamKind) -> bool {
     match kind {
         ParamKind::Rect { .. } => true,
-        ParamKind::Struct { fields } => fields.iter().any(|f| kind_has_rect(&f.kind)),
+        ParamKind::Struct { fields } => fields.iter().any(|f| !f.hidden && kind_has_rect(&f.kind)),
         ParamKind::List { item, .. } => kind_has_rect(item),
         _ => false,
     }
@@ -4913,12 +5080,12 @@ fn has_canvas_targets(specs: &[ParamSpec]) -> bool {
     fn kind_has(kind: &ParamKind) -> bool {
         match kind {
             ParamKind::Point { .. } | ParamKind::Rect { .. } => true,
-            ParamKind::Struct { fields } => fields.iter().any(|f| kind_has(&f.kind)),
+            ParamKind::Struct { fields } => fields.iter().any(|f| !f.hidden && kind_has(&f.kind)),
             ParamKind::List { item, .. } => kind_has(item),
             _ => false,
         }
     }
-    specs.iter().any(|p| kind_has(&p.kind))
+    specs.iter().any(|p| !p.hidden && kind_has(&p.kind))
 }
 
 /// The frame-changing tool whose crop is being edited: its panel is open on parameters that
@@ -4935,7 +5102,7 @@ fn crop_view(s: &State) -> Option<InstanceId> {
     let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
     let shows_rect = visible_specs(s, id, def)
         .iter()
-        .any(|p| kind_has_rect(&p.kind));
+        .any(|p| !p.hidden && kind_has_rect(&p.kind));
     (def.changes_frame() && shows_rect && prism_tools::geometry_uncropped(&inst.params).is_some())
         .then_some(id)
 }
@@ -4961,7 +5128,10 @@ const MASKS_CELL: &str = "masks";
 
 /// Where `id` sits in [`TOOL_ROW`]; unlisted ids sort after it.
 fn row_rank(id: &str) -> usize {
-    TOOL_ROW.iter().position(|t| *t == id).unwrap_or(TOOL_ROW.len())
+    TOOL_ROW
+        .iter()
+        .position(|t| *t == id)
+        .unwrap_or(TOOL_ROW.len())
 }
 
 /// The tools the tool row offers, in its order.
@@ -5020,14 +5190,7 @@ fn header_button(s: &State, key: &str, icon_id: &str, label: &str, active: bool)
 
 /// One tool-row cell: an icon over a short label; the open tool has a quiet rounded highlight.
 /// `name` is the accessibility label.
-fn tool_cell(
-    s: &State,
-    key: String,
-    icon_id: &str,
-    label: &str,
-    name: &str,
-    active: bool,
-) -> El {
+fn tool_cell(s: &State, key: String, icon_id: &str, label: &str, name: &str, active: bool) -> El {
     let t = tok::theme(true);
     col()
         .key(key)
@@ -5107,11 +5270,7 @@ fn segment_button(key: String, label: &str, selected: bool) -> El {
         .px(10.0)
         .radius(8.0)
         .center()
-        .fill(if selected {
-            accent
-        } else {
-            Color::TRANSPARENT
-        })
+        .fill(if selected { accent } else { Color::TRANSPARENT })
         .a11y_hidden()
         .child(
             text(label.to_string())
@@ -5133,7 +5292,11 @@ fn segment_button(key: String, label: &str, selected: bool) -> El {
         .h(48.0)
         .py(9.0)
         .center()
-        .hover(if selected { Color::TRANSPARENT } else { t.hover })
+        .hover(if selected {
+            Color::TRANSPARENT
+        } else {
+            t.hover
+        })
         .press(t.press)
         .press_scale(0.97)
         .role("button")
@@ -5173,7 +5336,11 @@ fn pill_button(key: String, label: &str, selected: bool) -> El {
         .h(48.0)
         .py(7.0)
         .center()
-        .hover(if selected { Color::TRANSPARENT } else { t.hover })
+        .hover(if selected {
+            Color::TRANSPARENT
+        } else {
+            t.hover
+        })
         .press(t.press)
         .press_scale(0.96)
         .role("button")
@@ -5282,8 +5449,15 @@ fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -> El {
         let active = selected_tool == Some(&def.id);
         let id = def.id.clone();
         let label = tool_label(def);
-        let b = tool_cell(s, format!("tool-{}", def.id), &def.id.0, label, &def.name, active)
-            .on_press(move |s: &mut State| tap_tool(s, &id));
+        let b = tool_cell(
+            s,
+            format!("tool-{}", def.id),
+            &def.id.0,
+            label,
+            &def.name,
+            active,
+        )
+        .on_press(move |s: &mut State| tap_tool(s, &id));
         bar = bar.child(if in_place && !active {
             b.child(in_use_dot(&def.id))
         } else {
@@ -5367,41 +5541,33 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
         Place::Stack => ("Stack", "No tools yet. Tap a tool icon below."),
         Place::Mask(_) => ("Adjustments", "No adjustments yet. Tap a tool icon below."),
     };
-    let mut list = col()
-        .key("panel-stack")
-        .w_full()
-        .gap(STACK_ROW_GAP)
-        .child(
-            row()
-                .key("stack-header")
-                .w_full()
-                .h(PANEL_HEADER_H)
-                .center_y()
-                .child(
-                    text(format!("{title} · runs bottom to top"))
-                        .key("stack-header-title")
-                        .font(type_::SECTION)
-                        .color(t.text_secondary)
-                        .grow(1.0),
-                )
-                .child(panel_close(s, "stack-close", "Close stack").on_press(
-                    |s: &mut State| {
-                        s.show_stack = false;
-                        s.stack_drag = None;
-                    },
-                )),
-        );
+    let mut list = col().key("panel-stack").w_full().gap(STACK_ROW_GAP).child(
+        row()
+            .key("stack-header")
+            .w_full()
+            .h(PANEL_HEADER_H)
+            .center_y()
+            .child(
+                text(format!("{title} · runs bottom to top"))
+                    .key("stack-header-title")
+                    .font(type_::SECTION)
+                    .color(t.text_secondary)
+                    .grow(1.0),
+            )
+            .child(
+                panel_close(s, "stack-close", "Close stack").on_press(|s: &mut State| {
+                    s.show_stack = false;
+                    s.stack_drag = None;
+                }),
+            ),
+    );
     // Display top-to-bottom as last-applied to first-applied.
     let visible: Vec<&StackEntry> = place.entries(rec).iter().rev().collect();
     let raw = rec.raw.as_ref().filter(|_| place == Place::Stack);
     let has_raw = raw.is_some();
     if visible.is_empty() && !has_raw {
         return panel_content_transition(
-            list.child(
-                text(empty)
-                    .font(type_::BODY)
-                    .color(t.text_secondary),
-            ),
+            list.child(text(empty).font(type_::BODY).color(t.text_secondary)),
         );
     }
 
@@ -5579,7 +5745,8 @@ fn stack_row(
         Place::Mask(mask) if s.masks.adjusted() != Some(mask) => Some(mask),
         _ => None,
     };
-    let row_btn = |key: &str, ic: &str, label: &str| entry_button(s, format!("{key}-{}", id.0), ic, label);
+    let row_btn =
+        |key: &str, ic: &str, label: &str| entry_button(s, format!("{key}-{}", id.0), ic, label);
     let edit = move |s: &mut State| {
         s.stack_drag = None;
         if is_mask {
@@ -6051,6 +6218,7 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
             .params
             .iter()
             .enumerate()
+            .filter(|(_, spec)| !spec.hidden)
             .map(|(n, spec)| {
                 let selected = open.as_deref() == Some(spec.key.as_str());
                 segment_button(format!("tab-{}-{}", id.0, spec.key), &spec.label, selected)
@@ -6205,8 +6373,13 @@ fn lens_profiles_view(s: &State) -> El {
         .h(PANEL_HEADER_H)
         .center_y()
         .child(
-            panel_button(s, "lens-profiles-back".into(), "ui:back", "Back to RAW settings")
-                .on_press(|s: &mut State| s.lens_profiles_open = false),
+            panel_button(
+                s,
+                "lens-profiles-back".into(),
+                "ui:back",
+                "Back to RAW settings",
+            )
+            .on_press(|s: &mut State| s.lens_profiles_open = false),
         )
         .child(
             text("Lens profiles")
@@ -6220,10 +6393,12 @@ fn lens_profiles_view(s: &State) -> El {
                 .role("heading"),
         )
         .child(add)
-        .child(panel_close(s, "lens-profiles-close", "Close panel").on_press(|s: &mut State| {
-            s.raw_open = false;
-            s.lens_profiles_open = false;
-        }));
+        .child(
+            panel_close(s, "lens-profiles-close", "Close panel").on_press(|s: &mut State| {
+                s.raw_open = false;
+                s.lens_profiles_open = false;
+            }),
+        );
     let mut list = col()
         .key("panel-lens-profiles")
         .w_full()
@@ -6320,30 +6495,29 @@ fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
         }
     };
     Some(
-        widgets::switch_row(
-            "raw-vignette".into(),
-            &def.name,
-            on,
-            false,
-            Some(&source),
-        )
-        .on_press(|s: &mut State| {
-            let Some(eng) = s.engine.clone() else { return };
-            let Some(def) = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION)).cloned() else {
-                return;
-            };
-            s.edit(Quality::Final, |rec| {
-                let on = rec
-                    .raw
-                    .as_ref()
-                    .is_some_and(|r| r.tools.iter().any(|t| t.tool == def.id));
-                let inst = (!on).then(|| rec.instance(&def));
-                if let Some(raw) = rec.raw.as_mut() {
-                    raw.tools.retain(|t| t.tool != def.id);
-                    raw.tools.extend(inst);
-                }
-            });
-        }),
+        widgets::switch_row("raw-vignette".into(), &def.name, on, false, Some(&source)).on_press(
+            |s: &mut State| {
+                let Some(eng) = s.engine.clone() else { return };
+                let Some(def) = eng
+                    .registry()
+                    .tool(&ToolId::new(VIGNETTE_CORRECTION))
+                    .cloned()
+                else {
+                    return;
+                };
+                s.edit(Quality::Final, |rec| {
+                    let on = rec
+                        .raw
+                        .as_ref()
+                        .is_some_and(|r| r.tools.iter().any(|t| t.tool == def.id));
+                    let inst = (!on).then(|| rec.instance(&def));
+                    if let Some(raw) = rec.raw.as_mut() {
+                        raw.tools.retain(|t| t.tool != def.id);
+                        raw.tools.extend(inst);
+                    }
+                });
+            },
+        ),
     )
 }
 
@@ -6376,9 +6550,13 @@ fn wheel_group(kinds: &[&ParamKind]) -> bool {
 
 fn kind_has_wheel_group(kind: &ParamKind) -> bool {
     match kind {
-        ParamKind::Struct { fields } => {
-            wheel_group(&fields.iter().map(|f| &f.kind).collect::<Vec<_>>())
-        }
+        ParamKind::Struct { fields } => wheel_group(
+            &fields
+                .iter()
+                .filter(|f| !f.hidden)
+                .map(|f| &f.kind)
+                .collect::<Vec<_>>(),
+        ),
         ParamKind::List { item, .. } => kind_has_wheel_group(item),
         _ => false,
     }
@@ -6395,9 +6573,13 @@ fn has_curve_group(kinds: &[&ParamKind]) -> bool {
 
 fn kind_has_curve_group(kind: &ParamKind) -> bool {
     match kind {
-        ParamKind::Struct { fields } => {
-            has_curve_group(&fields.iter().map(|f| &f.kind).collect::<Vec<_>>())
-        }
+        ParamKind::Struct { fields } => has_curve_group(
+            &fields
+                .iter()
+                .filter(|f| !f.hidden)
+                .map(|f| &f.kind)
+                .collect::<Vec<_>>(),
+        ),
         ParamKind::List { item, .. } => kind_has_curve_group(item),
         _ => false,
     }
@@ -6412,7 +6594,11 @@ fn has_band_group(kinds: &[&ParamKind]) -> bool {
 /// a float. Anything else (bools, enums, colours, …) falls back to the generic list editor
 /// so no field is silently dropped.
 fn band_fields(fields: &[ParamSpec]) -> bool {
-    !fields.is_empty() && fields.iter().all(|f| matches!(f.kind, ParamKind::Float { .. }))
+    fields.iter().any(|f| !f.hidden)
+        && fields
+            .iter()
+            .filter(|f| !f.hidden)
+            .all(|f| matches!(f.kind, ParamKind::Float { .. }))
 }
 
 fn kind_has_band_group(kind: &ParamKind) -> bool {
@@ -6421,7 +6607,9 @@ fn kind_has_band_group(kind: &ParamKind) -> bool {
             *default_len >= 2
                 && matches!(item.as_ref(), ParamKind::Struct { fields } if band_fields(fields))
         }
-        ParamKind::Struct { fields } => fields.iter().any(|f| kind_has_band_group(&f.kind)),
+        ParamKind::Struct { fields } => fields
+            .iter()
+            .any(|f| !f.hidden && kind_has_band_group(&f.kind)),
         _ => false,
     }
 }
@@ -6448,9 +6636,17 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
     }
     if let PanelView::Tool(id) = view
         && let Some(inst) = s.find_instance(id)
-        && let Some(def) = s.engine.as_ref().and_then(|e| e.registry().tool(&inst.tool))
+        && let Some(def) = s
+            .engine
+            .as_ref()
+            .and_then(|e| e.registry().tool(&inst.tool))
     {
-        let kinds: Vec<&ParamKind> = def.params.iter().map(|p| &p.kind).collect();
+        let kinds: Vec<&ParamKind> = def
+            .params
+            .iter()
+            .filter(|p| !p.hidden)
+            .map(|p| &p.kind)
+            .collect();
         if wheel_group(&kinds) {
             return WHEEL_PANEL_H;
         }
@@ -6543,9 +6739,12 @@ fn can_single_tap_fit(s: &State) -> bool {
         && let (Some(eng), Some(inst)) = (s.engine.as_ref(), s.find_instance(id))
         && let Some(def) = eng.registry().tool(&inst.tool)
         && inst.enabled
-        && has_canvas_targets(visible_specs(s, id, def))
     {
-        return false;
+        // Armed Guided Upright owns one-finger drags and taps. Unarmed, a tap off the guides
+        // goes to the photo, so tap-to-fit still works there.
+        if has_canvas_targets(visible_specs(s, id, def)) || s.guide_armed == Some(id) {
+            return false;
+        }
     }
     true
 }
@@ -6962,12 +7161,7 @@ fn tool_ctx_for(
 /// `raw` settings, and every entry of [`entries_before`]. Changing `inst`'s own
 /// parameters (e.g. during a geometry slider drag) leaves this signature unchanged. Values
 /// are hashed field by field, without allocating; [`State::prefix_sig`] caches the result.
-fn tool_prefix_sig(
-    eng: &Engine,
-    rec: &EditRecord,
-    inst: &Instance,
-    pending: Option<Place>,
-) -> u64 {
+fn tool_prefix_sig(eng: &Engine, rec: &EditRecord, inst: &Instance, pending: Option<Place>) -> u64 {
     use std::hash::{Hash, Hasher};
 
     fn hash_f32(h: &mut impl Hasher, x: f32) {
@@ -7124,10 +7318,7 @@ fn tool_prefix_sig(
     } else {
         0u8.hash(&mut h);
     }
-    hash_entries(
-        &mut h,
-        entries_before(eng, rec, inst, pending).into_iter(),
-    );
+    hash_entries(&mut h, entries_before(eng, rec, inst, pending).into_iter());
     h.finish()
 }
 
@@ -7252,10 +7443,7 @@ fn panel_shell(s: &State, content: Option<El>) -> El {
         .h(panel_h)
         .clip_soft(0.0)
         .fill(tok::theme(true).card)
-        .frame_motion(MotionCurve::tween(
-            PANEL_ANIM_SECS as f32,
-            Easing::EASE_OUT,
-        ));
+        .frame_motion(MotionCurve::tween(PANEL_ANIM_SECS as f32, Easing::EASE_OUT));
     if let Some(content) = content {
         shell = shell.child(
             col()
@@ -7311,6 +7499,379 @@ fn stage_layout(s: &State, scale: f32) -> StageLayout {
     }
 }
 
+/// The guide list stored in a geometry instance's `geometry.guides`.
+fn instance_guides(inst: &Instance) -> Vec<Guide> {
+    let Some(ParamValue::List(items)) = inst.params.get_at("geometry.guides") else {
+        return Vec::new();
+    };
+    let point = |v: &ParamValue, key: &str| match v {
+        ParamValue::Struct(m) => match m.get(key) {
+            Some(ParamValue::Point(p)) => Some(*p),
+            _ => None,
+        },
+        _ => None,
+    };
+    items
+        .iter()
+        .filter_map(|v| {
+            Some(Guide {
+                start: point(v, "start")?,
+                end: point(v, "end")?,
+            })
+        })
+        .take(GUIDE_MAX)
+        .collect()
+}
+
+fn guides_value(guides: &[Guide]) -> ParamValue {
+    ParamValue::List(
+        guides
+            .iter()
+            .map(|guide| {
+                ParamValue::Struct(BTreeMap::from([
+                    ("start".to_string(), ParamValue::Point(guide.start)),
+                    ("end".to_string(), ParamValue::Point(guide.end)),
+                ]))
+            })
+            .collect(),
+    )
+}
+
+/// Writes the whole guide list through the core, so the tool's `on_change` re-solves the
+/// hidden Guided Upright offsets.
+fn write_guides(s: &mut State, id: InstanceId, guides: &[Guide], quality: Quality) {
+    set_param_value(
+        s,
+        id,
+        &[Seg::Key("geometry".into()), Seg::Key("guides".into())],
+        guides_value(guides),
+        quality,
+    );
+}
+
+fn guide_screen_segments(
+    guides: &[Guide],
+    params: &Params,
+    ctx: &Ctx,
+    out_frame: Rect,
+    img: [f32; 4],
+    forward: &MapFn,
+) -> Vec<([f32; 2], [f32; 2])> {
+    guides
+        .iter()
+        .map(|guide| {
+            (
+                widgets::image_to_local(forward(params, ctx, guide.start), out_frame, img),
+                widgets::image_to_local(forward(params, ctx, guide.end), out_frame, img),
+            )
+        })
+        .collect()
+}
+
+fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len2 = dx * dx + dy * dy;
+    if len2 <= 1e-6 {
+        return ((p[0] - a[0]).powi(2) + (p[1] - a[1]).powi(2)).sqrt();
+    }
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
+    ((p[0] - (a[0] + t * dx)).powi(2) + (p[1] - (a[1] + t * dy)).powi(2)).sqrt()
+}
+
+fn nearest_guide(segments: &[([f32; 2], [f32; 2])], x: f32, y: f32) -> Option<usize> {
+    segments
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (a, b))| {
+            let d = segment_distance([x, y], *a, *b);
+            (d <= widgets::HIT_R).then_some((i, d))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
+/// The nearest guide endpoint within the standard canvas hit radius.
+fn nearest_guide_endpoint(
+    segments: &[([f32; 2], [f32; 2])],
+    x: f32,
+    y: f32,
+) -> Option<(usize, usize)> {
+    segments
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (a, b))| [(i, 0, *a), (i, 1, *b)])
+        .filter_map(|(i, endpoint, at)| {
+            let d = ((at[0] - x).powi(2) + (at[1] - y).powi(2)).sqrt();
+            (d <= widgets::HIT_R).then_some((i, endpoint, d))
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(i, endpoint, _)| (i, endpoint))
+}
+
+/// The final-output position under a stage point (`img` is the displayed image rect).
+fn screen_to_output(x: f32, y: f32, img: [f32; 4], out_frame: Rect) -> Option<Pt> {
+    if img[2] <= 0.0 || img[3] <= 0.0 {
+        return None;
+    }
+    Some(Pt::new(
+        out_frame.min.x + (x - img[0]) / img[2] * out_frame.width(),
+        out_frame.min.y + (y - img[1]) / img[3] * out_frame.height(),
+    ))
+}
+
+fn clamp_to_frame(p: Pt, frame: Rect) -> Pt {
+    Pt::new(
+        p.x.clamp(frame.min.x, frame.max.x),
+        p.y.clamp(frame.min.y, frame.max.y),
+    )
+}
+
+/// Guided Upright over the final (cropped) output: guide lines and endpoint handles, plus
+/// the input layer that draws new guides and drags endpoints.
+fn guide_canvas(
+    s: &State,
+    id: InstanceId,
+    def: &ToolDef,
+    inst: &Instance,
+    ctx: Ctx,
+    lay: &StageLayout,
+    hide_visuals: bool,
+) -> Option<(El, El)> {
+    let aspect = lay.aspect;
+    let zoom = lay.baked.clone();
+    let guides = instance_guides(inst);
+    let armed = s.guide_armed == Some(id);
+    if guides.is_empty() && !armed {
+        return None;
+    }
+    let forward = def.callbacks.forward.clone()?;
+    let inverse = def.callbacks.inverse.clone()?;
+    // While dragging, draw the local guide list through the params snapshot taken at Down.
+    // Reading the live params here would make the solve chase the finger.
+    let drag = s.guide_drag.as_ref().filter(|cd| cd.instance == id);
+    let (draw_guides, draw_params) = match drag {
+        Some(cd) => (cd.guides.clone(), cd.params.clone()),
+        None => (guides.clone(), inst.params.clone()),
+    };
+    // `forward` returns coordinates in the final output (crop undone and re-origined), so
+    // the display frame is the effective crop's size, not its position in the pre-crop frame.
+    let out_frame = def
+        .callbacks
+        .bounds
+        .as_ref()
+        .map(|b| {
+            let r = b(&draw_params, &ctx, ctx.frame);
+            Rect::from_size(r.width().max(1e-4), r.height().max(1e-4))
+        })
+        .unwrap_or(ctx.frame);
+    let draw_forward = forward.clone();
+    let draw_ctx = ctx.clone();
+    let draw_zoom = zoom.clone();
+    let visuals = el()
+        .key(format!("guide-canvas-vis-{}", id.0))
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .shape_with(move |[w, h], _| {
+            if hide_visuals || w <= 0.0 || h <= 0.0 {
+                return Shape::new();
+            }
+            let img = draw_zoom.image_rect(w, h, aspect);
+            let mut shape = Shape::new();
+            for guide in &draw_guides {
+                let a = draw_forward(&draw_params, &draw_ctx, guide.start);
+                let b = draw_forward(&draw_params, &draw_ctx, guide.end);
+                if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite()) {
+                    continue;
+                }
+                let a = widgets::image_to_local(a, out_frame, img);
+                let b = widgets::image_to_local(b, out_frame, img);
+                shape = shape
+                    .stroke(vec![a, b], 4.0, Color::BLACK.alpha(0.55))
+                    .stroke(vec![a, b], 2.0, Color::WHITE);
+                shape = widgets::handle_dot(shape, a);
+                shape = widgets::handle_dot(shape, b);
+            }
+            shape
+        })
+        .transition(Transition::none())
+        .a11y_hidden();
+    let drag_inverse = inverse.clone();
+    let drag_ctx = ctx.clone();
+    let input = el()
+        .key(format!("guide-canvas-{}", id.0))
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .on_drag(move |s: &mut State, d: &mut Drag, tx| {
+            let img = s.zoom.image_rect(d.w, d.h, aspect);
+            match d.phase {
+                Phase::Down => {
+                    s.guide_drag = None;
+                    s.guide_photo_drag = None;
+                    let Some(inst) = s.find_instance(id) else {
+                        return;
+                    };
+                    let params = inst.params.clone();
+                    let committed = instance_guides(inst);
+                    let segments = guide_screen_segments(
+                        &committed, &params, &drag_ctx, out_frame, img, &forward,
+                    );
+                    // Double-tapping a guide (including one of its endpoint handles)
+                    // removes it.
+                    if d.clicks >= 2
+                        && let Some(i) = nearest_guide(&segments, d.x, d.y)
+                    {
+                        s.clear_photo_tap();
+                        s.cancel_original_speculation();
+                        if i < committed.len() {
+                            let mut guides = committed;
+                            guides.remove(i);
+                            write_guides(s, id, &guides, Quality::Final);
+                        }
+                        return;
+                    }
+                    if let Some((index, endpoint)) = nearest_guide_endpoint(&segments, d.x, d.y) {
+                        s.clear_photo_tap();
+                        s.cancel_original_speculation();
+                        s.guide_drag = Some(GuideDrag {
+                            instance: id,
+                            target: GuideTarget::Endpoint(index, endpoint),
+                            guides: committed,
+                            params,
+                            anchor: Pt::default(),
+                            created: true,
+                            img,
+                            out_frame,
+                        });
+                        return;
+                    }
+                    let Some(out) = screen_to_output(d.x, d.y, img, out_frame) else {
+                        s.guide_photo_drag = Some(id);
+                        crate::handle_photo_drag(s, d, aspect, tx);
+                        return;
+                    };
+                    let at = clamp_to_frame(drag_inverse(&params, &drag_ctx, out), drag_ctx.frame);
+                    // When four guides exist a new drag pans instead of replacing one.
+                    if s.guide_armed == Some(id) && committed.len() < GUIDE_MAX {
+                        s.clear_photo_tap();
+                        s.cancel_original_speculation();
+                        // The guide is added on the first Move, so a tap does not write.
+                        s.guide_drag = Some(GuideDrag {
+                            instance: id,
+                            target: GuideTarget::New,
+                            guides: committed,
+                            params,
+                            anchor: at,
+                            created: false,
+                            img,
+                            out_frame,
+                        });
+                        return;
+                    }
+                    s.guide_photo_drag = Some(id);
+                    crate::handle_photo_drag(s, d, aspect, tx);
+                }
+                Phase::Move => {
+                    if s.guide_photo_drag == Some(id) {
+                        crate::handle_photo_drag(s, d, aspect, tx);
+                        return;
+                    }
+                    let Some(mut cd) = s.guide_drag.clone() else {
+                        return;
+                    };
+                    if cd.instance != id {
+                        s.guide_drag = None;
+                        return;
+                    }
+                    let Some(out) = screen_to_output(d.x, d.y, cd.img, cd.out_frame) else {
+                        return;
+                    };
+                    let at =
+                        clamp_to_frame(drag_inverse(&cd.params, &drag_ctx, out), drag_ctx.frame);
+                    match cd.target {
+                        GuideTarget::Endpoint(index, endpoint) => {
+                            if let Some(guide) = cd.guides.get_mut(index) {
+                                if endpoint == 0 {
+                                    guide.start = at;
+                                } else {
+                                    guide.end = at;
+                                }
+                            }
+                        }
+                        GuideTarget::New => {
+                            if !cd.created {
+                                if d.dx.hypot(d.dy) < widgets::DRAG_SLOP {
+                                    return;
+                                }
+                                if cd.guides.len() >= GUIDE_MAX {
+                                    s.guide_drag = None;
+                                    return;
+                                }
+                                cd.guides.push(Guide {
+                                    start: cd.anchor,
+                                    end: at,
+                                });
+                                cd.created = true;
+                            } else if let Some(guide) = cd.guides.last_mut() {
+                                guide.end = at;
+                            }
+                        }
+                    }
+                    s.guide_drag = Some(cd);
+                }
+                Phase::Up => {
+                    if s.guide_photo_drag == Some(id) {
+                        crate::handle_photo_drag(s, d, aspect, tx);
+                        s.guide_photo_drag = None;
+                        return;
+                    }
+                    let Some(mut cd) = s.guide_drag.take() else {
+                        return;
+                    };
+                    if cd.instance != id || d.cancelled() {
+                        return;
+                    }
+                    if let Some(out) = screen_to_output(d.x, d.y, cd.img, cd.out_frame) {
+                        let at = clamp_to_frame(
+                            drag_inverse(&cd.params, &drag_ctx, out),
+                            drag_ctx.frame,
+                        );
+                        match cd.target {
+                            GuideTarget::Endpoint(index, endpoint) => {
+                                if let Some(guide) = cd.guides.get_mut(index) {
+                                    if endpoint == 0 {
+                                        guide.start = at;
+                                    } else {
+                                        guide.end = at;
+                                    }
+                                }
+                            }
+                            GuideTarget::New if cd.created => {
+                                if let Some(guide) = cd.guides.last_mut() {
+                                    guide.end = at;
+                                }
+                            }
+                            GuideTarget::New => {}
+                        }
+                    }
+                    let write = match cd.target {
+                        GuideTarget::Endpoint(..) => true,
+                        GuideTarget::New => cd.created,
+                    };
+                    if write
+                        && s.find_instance(id)
+                            .is_some_and(|inst| instance_guides(inst) != cd.guides)
+                    {
+                        write_guides(s, id, &cd.guides, Quality::Final);
+                    }
+                }
+            }
+        })
+        .a11y_hidden();
+    Some((visuals, input))
+}
+
 /// On-canvas handles for the open tool's Point/Rect params (committed or pending): the visuals,
 /// which mount inside `preview-scale` so they follow the GPU parent transform during gestures
 /// with zero Shape rebuilds, and the hit-test layer, which stays unscaled on `preview`.
@@ -7322,10 +7883,20 @@ fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> Option<(El, 
     let inst = s.find_instance(id)?;
     let def = eng.registry().tool(&inst.tool)?;
     let specs = visible_specs(s, id, def);
-    if !inst.enabled || s.base_crop_view != crop_view(s) || !has_canvas_targets(specs) {
+    if !inst.enabled || s.base_crop_view != crop_view(s) {
         return None;
     }
     let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
+    // Guided Upright lives on the Geometry tab and has its own interaction: crop handles
+    // belong to the Crop & Rotate tab, where the preview is uncropped.
+    if active_tab(s, id, def).is_some_and(|t| t.key == "geometry")
+        && (s.guide_armed == Some(id) || !instance_guides(inst).is_empty())
+    {
+        return guide_canvas(s, id, def, inst, ctx, lay, hide_visuals);
+    }
+    if !has_canvas_targets(specs) {
+        return None;
+    }
     widgets::on_canvas(
         inst,
         def,
@@ -7422,61 +7993,60 @@ fn photo_stage(
                         .map(|(lvl, rev)| (lvl, tiles::TileNamespace::Edited, rev))
                 };
 
-                let push_level =
-                    |parent: El,
-                     lvl: u8,
-                     ns: tiles::TileNamespace,
-                     only_rev: u64,
-                     include_margin: bool|
-                     -> El {
-                        let mut p = parent;
-                        let (mut lx0, mut lx1, mut ly0, mut ly1) =
-                            pyramid.visible_tile_range(lvl, visible_uv);
-                        if include_margin {
-                            let (gx, gy) = pyramid.grid_dims(lvl);
-                            lx0 = lx0.saturating_sub(1);
-                            ly0 = ly0.saturating_sub(1);
-                            lx1 = lx1.saturating_add(1).min(gx - 1);
-                            ly1 = ly1.saturating_add(1).min(gy - 1);
-                        }
-                        let filter = if pyramid.display_scale(lvl, displayed_w) >= 1.0 - 1e-3 {
-                            ImageFilter::Nearest
-                        } else {
-                            ImageFilter::Linear
-                        };
-                        for ty in ly0..=ly1 {
-                            for tx in lx0..=lx1 {
-                                let slot = tiles::TileSlot {
-                                    ns,
-                                    crop_view: display_crop,
-                                    frame_px: display_frame,
-                                    level: lvl,
-                                    tx,
-                                    ty,
-                                };
-                                let Some(tile) = s.tile_cache.get(&slot) else {
-                                    continue;
-                                };
-                                if tile.edit_rev != only_rev || tile.pixels.size() == (0, 0) {
-                                    continue;
-                                }
-                                let x0 = ix + tile.uv[0] * iw;
-                                let y0 = iy + tile.uv[1] * ih;
-                                let x1 = ix + tile.uv[2] * iw;
-                                let y1 = iy + tile.uv[3] * ih;
-                                p = p.child(
-                                    el().key(format!("tile-{lvl}-{tx}-{ty}"))
-                                        .absolute(x0, y0)
-                                        .size((x1 - x0).max(0.0), (y1 - y0).max(0.0))
-                                        .pixels(&tile.pixels)
-                                        .image_filter(filter)
-                                        .transition(Transition::none())
-                                        .a11y_hidden(),
-                                );
-                            }
-                        }
-                        p
+                let push_level = |parent: El,
+                                  lvl: u8,
+                                  ns: tiles::TileNamespace,
+                                  only_rev: u64,
+                                  include_margin: bool|
+                 -> El {
+                    let mut p = parent;
+                    let (mut lx0, mut lx1, mut ly0, mut ly1) =
+                        pyramid.visible_tile_range(lvl, visible_uv);
+                    if include_margin {
+                        let (gx, gy) = pyramid.grid_dims(lvl);
+                        lx0 = lx0.saturating_sub(1);
+                        ly0 = ly0.saturating_sub(1);
+                        lx1 = lx1.saturating_add(1).min(gx - 1);
+                        ly1 = ly1.saturating_add(1).min(gy - 1);
+                    }
+                    let filter = if pyramid.display_scale(lvl, displayed_w) >= 1.0 - 1e-3 {
+                        ImageFilter::Nearest
+                    } else {
+                        ImageFilter::Linear
                     };
+                    for ty in ly0..=ly1 {
+                        for tx in lx0..=lx1 {
+                            let slot = tiles::TileSlot {
+                                ns,
+                                crop_view: display_crop,
+                                frame_px: display_frame,
+                                level: lvl,
+                                tx,
+                                ty,
+                            };
+                            let Some(tile) = s.tile_cache.get(&slot) else {
+                                continue;
+                            };
+                            if tile.edit_rev != only_rev || tile.pixels.size() == (0, 0) {
+                                continue;
+                            }
+                            let x0 = ix + tile.uv[0] * iw;
+                            let y0 = iy + tile.uv[1] * ih;
+                            let x1 = ix + tile.uv[2] * iw;
+                            let y1 = iy + tile.uv[3] * ih;
+                            p = p.child(
+                                el().key(format!("tile-{lvl}-{tx}-{ty}"))
+                                    .absolute(x0, y0)
+                                    .size((x1 - x0).max(0.0), (y1 - y0).max(0.0))
+                                    .pixels(&tile.pixels)
+                                    .image_filter(filter)
+                                    .transition(Transition::none())
+                                    .a11y_hidden(),
+                            );
+                        }
+                    }
+                    p
+                };
 
                 if let Some((lvl, ns, rev)) = best_uniform {
                     // Also mount any already-cached 1-tile margin ring at the same revision so
@@ -7525,11 +8095,11 @@ fn photo_stage(
             }
         } else {
             let orig_ready = s.original_fit_fresh()
-                && s.original_fit.as_ref().is_some_and(|o| o.pixels.size() != (0, 0));
+                && s.original_fit
+                    .as_ref()
+                    .is_some_and(|o| o.pixels.size() != (0, 0));
             original_pixels_ready = s.holding_original && orig_ready;
-            let fit_pixels = if original_pixels_ready
-                && let Some(orig) = &s.original_fit
-            {
+            let fit_pixels = if original_pixels_ready && let Some(orig) = &s.original_fit {
                 &orig.pixels
             } else {
                 &s.preview

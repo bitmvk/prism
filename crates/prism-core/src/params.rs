@@ -28,6 +28,10 @@ pub struct ParamSpec {
     pub kind: ParamKind,
     #[serde(default)]
     pub group: Option<String>,
+    /// Hidden from generic UI controls; still saved, validated, migrated and available to
+    /// `on_change` and shaders like any other parameter.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

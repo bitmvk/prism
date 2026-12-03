@@ -1097,10 +1097,10 @@ fn constrain_is_only_available_when_400_percent_covers() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-can");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    let frame = eng.tool_ctx(&rec, id).unwrap().frame;
+    let ctx = eng.tool_ctx(&rec, id).unwrap();
     let can = |rec: &prism_core::EditRecord| {
         let p = &rec.find(id).unwrap().params;
-        prism_tools::geometry_can_constrain(p, frame)
+        prism_tools::geometry_can_constrain(p, &ctx)
     };
     assert!(can(&rec), "an untransformed photo can always fill the crop");
     // Turn Constrain on first so we verify on_change turns it back off once settings
@@ -1215,7 +1215,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
     }
     eng.upgrade(&mut rec);
     let i = rec.find(id).unwrap();
-    assert_eq!(i.tool_version, 3);
+    assert_eq!(i.tool_version, 4);
     let def = eng
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -1224,7 +1224,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
         def.params
             .iter()
             .all(|s| s.kind.accepts(i.params.value(&s.key).unwrap())),
-        "migrated params match the v3 schema: {:?}",
+        "migrated params match the current schema: {:?}",
         i.params
     );
     let p = &i.params;
@@ -1277,12 +1277,12 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
         }
         eng.upgrade(&mut rec);
         let i = rec.find(id).unwrap();
-        assert_eq!(i.tool_version, 3);
+        assert_eq!(i.tool_version, 4);
         assert!(
             def.params
                 .iter()
                 .all(|s| s.kind.accepts(i.params.value(&s.key).unwrap())),
-            "v2 -> v3 matches schema for {old_constrain:?}: {:?}",
+            "v2 -> current matches schema for {old_constrain:?}: {:?}",
             i.params
         );
         assert!(i.params.get_at("crop.constrain").is_none());
@@ -1290,6 +1290,20 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
             i.params.get_at_as::<bool>("geometry.constrain"),
             Some(old_constrain.unwrap_or(false))
         );
+        assert_eq!(
+            i.params.get_at_as::<bool>("geometry.scale_manual"),
+            Some(false)
+        );
+        assert_eq!(
+            i.params.get_at_as::<Vec<ParamValue>>("geometry.guides"),
+            Some(Vec::new())
+        );
+        for key in ["guide_vertical", "guide_horizontal", "guide_rotate"] {
+            assert_eq!(
+                i.params.get_at_as::<f32>(&format!("geometry.{key}")),
+                Some(0.0)
+            );
+        }
     }
 }
 
@@ -1304,7 +1318,10 @@ fn effective_constrain_rule_untouched_touched_on_and_reset() {
     let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
 
     // 1. Untouched Geometry: geometry.constrain is false, yet effective constrain is true.
-    assert_eq!(params(&rec).get_at_as::<bool>("geometry.constrain"), Some(false));
+    assert_eq!(
+        params(&rec).get_at_as::<bool>("geometry.constrain"),
+        Some(false)
+    );
     assert!(prism_tools::geometry_is_untouched(&params(&rec)));
     assert!(prism_tools::geometry_effective_constrain(&params(&rec)));
 
@@ -1314,7 +1331,10 @@ fn effective_constrain_rule_untouched_touched_on_and_reset() {
     assert!(fit10 > 100.0, "untouched straighten zooms: {fit10}");
     set(&mut rec, "crop.straighten", ParamValue::Float(15.0));
     let fit15 = geom_f(&rec, id, "geometry.scale");
-    assert!(fit15 > fit10, "second tick keeps constraining: {fit15} > {fit10}");
+    assert!(
+        fit15 > fit10,
+        "second tick keeps constraining: {fit15} > {fit10}"
+    );
     set(&mut rec, "crop.straighten", ParamValue::Float(0.0));
     assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
 
@@ -1334,7 +1354,10 @@ fn effective_constrain_rule_untouched_touched_on_and_reset() {
     set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
     assert!(prism_tools::geometry_effective_constrain(&params(&rec)));
     let fit_both = geom_f(&rec, id, "geometry.scale");
-    assert!(fit_both > fit15, "switch on fits vertical + straighten: {fit_both}");
+    assert!(
+        fit_both > fit15,
+        "switch on fits vertical + straighten: {fit_both}"
+    );
     set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
     assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
 
@@ -1347,6 +1370,350 @@ fn effective_constrain_rule_untouched_touched_on_and_reset() {
     assert!(
         (refit - fit15).abs() <= 0.011,
         "resetting Geometry to default re-constrains existing straighten: {refit} vs {fit15}"
+    );
+}
+
+#[test]
+fn hand_set_scale_while_straightened_survives_crop_change_and_reset_reenables_autofit() {
+    let eng = engine();
+    let mut rec = flat_record(&eng, "geom-scale-manual", 0.5);
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
+        eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
+    };
+    let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
+
+    // Straighten while Geometry is untouched -> auto-fit raises Scale above 100, scale_manual stays false.
+    set(&mut rec, "crop.straighten", ParamValue::Float(10.0));
+    let fit10 = geom_f(&rec, id, "geometry.scale");
+    assert!(fit10 > 100.0);
+    assert_eq!(
+        params(&rec).get_at_as::<bool>("geometry.scale_manual"),
+        Some(false)
+    );
+    assert!(prism_tools::geometry_is_untouched(&params(&rec)));
+
+    // User sets Scale by hand (above 100) while straightened -> marks scale_manual = true.
+    let manual = fit10 + 40.0;
+    set(&mut rec, "geometry.scale", ParamValue::Float(manual));
+    assert_eq!(
+        params(&rec).get_at_as::<bool>("geometry.scale_manual"),
+        Some(true)
+    );
+    assert!(!prism_tools::geometry_is_untouched(&params(&rec)));
+    assert!(!prism_tools::geometry_effective_constrain(&params(&rec)));
+
+    // A later crop rect change and straighten change must NOT overwrite the hand-set Scale.
+    set(
+        &mut rec,
+        "crop.rect",
+        ParamValue::Rect(Rect::new(Pt::new(0.1, 0.1), Pt::new(0.9, 0.7))),
+    );
+    assert_eq!(
+        geom_f(&rec, id, "geometry.scale"),
+        manual,
+        "hand-set Scale must survive a crop rect change"
+    );
+    set(&mut rec, "crop.straighten", ParamValue::Float(15.0));
+    assert_eq!(
+        geom_f(&rec, id, "geometry.scale"),
+        manual,
+        "hand-set Scale must survive a straighten change"
+    );
+
+    // Resetting Scale back to 100 clears scale_manual and re-enables auto-fit immediately.
+    set(&mut rec, "geometry.scale", ParamValue::Float(100.0));
+    assert_eq!(
+        params(&rec).get_at_as::<bool>("geometry.scale_manual"),
+        Some(false)
+    );
+    assert!(prism_tools::geometry_is_untouched(&params(&rec)));
+    assert!(prism_tools::geometry_effective_constrain(&params(&rec)));
+    // The app re-runs the unchanged crop-rect path after a Scale reset because the core
+    // restores the changed scale; that lets Constrain write the fit in the same app edit.
+    let rect = params(&rec).get_at("crop.rect").cloned().unwrap();
+    set(&mut rec, "crop.rect", rect);
+    assert!(
+        geom_f(&rec, id, "geometry.scale") > 100.0,
+        "resetting Scale re-fits for the current straighten at once"
+    );
+
+    // Next crop/straighten change auto-fits again.
+    set(&mut rec, "crop.straighten", ParamValue::Float(12.0));
+    assert!(
+        geom_f(&rec, id, "geometry.scale") > 100.0,
+        "resetting Scale re-enables auto-fit on next straighten"
+    );
+}
+
+/// `geometry.guides` as a `List<Struct { start, end }>` of input-frame points.
+fn guides_value(guides: &[(Pt, Pt)]) -> ParamValue {
+    use std::collections::BTreeMap;
+    ParamValue::List(
+        guides
+            .iter()
+            .map(|(start, end)| {
+                ParamValue::Struct(BTreeMap::from([
+                    ("start".to_string(), ParamValue::Point(*start)),
+                    ("end".to_string(), ParamValue::Point(*end)),
+                ]))
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn guided_upright_solves_hidden_offsets_and_respects_constrain() {
+    let eng = engine();
+    let mut rec = flat_record(&eng, "geom-guided", 0.5);
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
+        eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
+    };
+    let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
+
+    // One tilted near-vertical guide: Guided Upright solves rotation only. The visible
+    // sliders stay at the manual values (0), the hidden solved value does the work.
+    set(
+        &mut rec,
+        "geometry.guides",
+        guides_value(&[(Pt::new(0.20, 0.15), Pt::new(0.24, 0.60))]),
+    );
+    let p = params(&rec);
+    assert_eq!(p.get_at_as::<f32>("geometry.rotate"), Some(0.0));
+    assert_eq!(p.get_at_as::<f32>("crop.straighten"), Some(0.0));
+    assert_eq!(p.get_at_as::<f32>("geometry.guide_vertical"), Some(0.0));
+    assert_eq!(p.get_at_as::<f32>("geometry.guide_horizontal"), Some(0.0));
+    let solved = p.get_at_as::<f32>("geometry.guide_rotate").unwrap();
+    assert!(
+        (2.0..7.0).contains(&solved),
+        "a tilted guide solves rotation: {solved}"
+    );
+    assert!(!prism_tools::geometry_is_untouched(&p));
+    assert!(
+        !prism_tools::geometry_effective_constrain(&p),
+        "guides count as a Geometry edit; Constrain follows its switch"
+    );
+    // Non-empty guides also exercise the hidden list/uniform serialization and the shader's
+    // manual + solved sums.
+    assert_eq!(
+        render(&eng, &rec).size,
+        Size::new(W, H),
+        "a guided render keeps the source frame"
+    );
+
+    // Constrain on fits Scale for the solved transform, without touching the sliders.
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
+    let p = params(&rec);
+    assert!(geom_f(&rec, id, "geometry.scale") > 100.0);
+    assert_eq!(p.get_at_as::<f32>("geometry.rotate"), Some(0.0));
+    assert_eq!(p.get_at_as::<bool>("geometry.scale_manual"), Some(false));
+
+    // Clearing the guides removes the solved transform; untouched Geometry returns.
+    set(&mut rec, "geometry.guides", guides_value(&[]));
+    let p = params(&rec);
+    assert_eq!(p.get_at_as::<f32>("geometry.guide_rotate"), Some(0.0));
+    assert_eq!(p.get_at_as::<f32>("geometry.guide_vertical"), Some(0.0));
+    assert_eq!(p.get_at_as::<f32>("geometry.guide_horizontal"), Some(0.0));
+    assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
+    assert!(prism_tools::geometry_is_untouched(&p));
+}
+
+#[test]
+fn guided_upright_four_guides_solve_keystone_and_re_solve_on_move() {
+    let eng = engine();
+    let mut rec = flat_record(&eng, "geom-guided4", 0.5);
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
+        eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
+    };
+    let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
+
+    let guides = [
+        (Pt::new(0.22, 0.15), Pt::new(0.25, 0.62)),
+        (Pt::new(0.72, 0.15), Pt::new(0.75, 0.62)),
+        (Pt::new(0.15, 0.32), Pt::new(0.85, 0.28)),
+        (Pt::new(0.15, 0.68), Pt::new(0.85, 0.64)),
+    ];
+    set(&mut rec, "geometry.guides", guides_value(&guides));
+    let p = params(&rec);
+    assert_eq!(p.get_at_as::<f32>("geometry.vertical"), Some(0.0));
+    assert_eq!(p.get_at_as::<f32>("geometry.horizontal"), Some(0.0));
+    assert_eq!(p.get_at_as::<f32>("geometry.rotate"), Some(0.0));
+    assert_ne!(p.get_at_as::<f32>("geometry.guide_vertical"), Some(0.0));
+    assert_ne!(p.get_at_as::<f32>("geometry.guide_horizontal"), Some(0.0));
+
+    // Moving a guide re-solves from the new geometry.
+    let mut moved = guides;
+    moved[0].1.x = 0.30;
+    set(&mut rec, "geometry.guides", guides_value(&moved));
+    let moved_solution = params(&rec)
+        .get_at_as::<f32>("geometry.guide_vertical")
+        .unwrap();
+    assert_ne!(
+        moved_solution,
+        p.get_at_as::<f32>("geometry.guide_vertical").unwrap()
+    );
+}
+
+fn full_frame_50mm() -> prism_core::io::LensInfo {
+    prism_core::io::LensInfo {
+        focal_length: Some(50.0),
+        crop_factor: Some(1.0),
+        ..Default::default()
+    }
+}
+
+/// The keystone uses the photo's lens focal (read at render time, never saved): the same
+/// Vertical renders differently with and without lens metadata, and the params stay equal.
+#[test]
+fn keystone_uses_the_lens_focal_without_saving_it() {
+    let eng = engine();
+    let mut with_lens = pattern_record_with_lens(&eng, "geom-focal-a", Some(full_frame_50mm()));
+    let mut without = pattern_record(&eng, "geom-focal-b");
+    let a = push(&eng, &mut with_lens, "builtin.geometry", |_| {});
+    let b = push(&eng, &mut without, "builtin.geometry", |_| {});
+    for (rec, id) in [(&mut with_lens, a), (&mut without, b)] {
+        for (path, v) in [
+            ("geometry.constrain", ParamValue::Bool(false)),
+            ("geometry.vertical", ParamValue::Float(30.0)),
+        ] {
+            eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
+        }
+    }
+    assert_eq!(
+        with_lens.find(a).unwrap().params,
+        without.find(b).unwrap().params,
+        "nothing photo-derived is saved"
+    );
+    let (ra, rb) = (render(&eng, &with_lens), render(&eng, &without));
+    assert!(
+        max_diff(&ra, &rb) > 0.05,
+        "the lens focal changes the keystone"
+    );
+
+    // The CPU maps use the same focal as the shader: a point mapped forward then sampled
+    // lands where the render put it (checked through the inverse callback round trip).
+    let ctx = eng.tool_ctx(&with_lens, a).unwrap();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap();
+    let p = &with_lens.find(a).unwrap().params;
+    let (fwd, inv) = (
+        def.callbacks.forward.clone().unwrap(),
+        def.callbacks.inverse.clone().unwrap(),
+    );
+    let q = Pt::new(0.3, 0.2);
+    let back = inv(p, &ctx, fwd(p, &ctx, q));
+    assert!((back.x - q.x).abs() < 1e-4 && (back.y - q.y).abs() < 1e-4);
+}
+
+/// Solved keystone offsets render exactly like the same manual values on a photo with a
+/// known lens focal.
+#[test]
+fn guided_keystone_renders_like_manual_keystone_with_a_lens_focal() {
+    let eng = engine();
+    let record = |name: &str, fields: [(&str, f32); 2]| {
+        let mut rec = pattern_record_with_lens(&eng, name, Some(full_frame_50mm()));
+        push(&eng, &mut rec, "builtin.geometry", |p| {
+            for (k, v) in fields {
+                set_field(p, "geometry", k, v);
+            }
+            set_field(p, "geometry", "scale_manual", true);
+        });
+        rec
+    };
+    let manual = record("geom-gk-a", [("vertical", 24.0), ("horizontal", -18.0)]);
+    let guided = record(
+        "geom-gk-b",
+        [("guide_vertical", 24.0), ("guide_horizontal", -18.0)],
+    );
+    let (a, b) = (render(&eng, &manual), render(&eng, &guided));
+    assert_eq!(a.size, b.size);
+    assert_eq!(max_diff(&a, &b), 0.0);
+}
+
+/// Clearing the guides and zeroing the sliders returns the instance to exact defaults, so
+/// the engine skips it again.
+#[test]
+fn clearing_guides_and_zeroing_sliders_returns_to_identity() {
+    let eng = engine();
+    let mut rec = pattern_record_with_lens(&eng, "geom-guided-identity", Some(full_frame_50mm()));
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .clone();
+    let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
+        eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
+    };
+    set(&mut rec, "geometry.vertical", ParamValue::Float(12.0));
+    set(
+        &mut rec,
+        "geometry.guides",
+        guides_value(&[
+            (Pt::new(0.22, 0.15), Pt::new(0.25, 0.62)),
+            (Pt::new(0.72, 0.15), Pt::new(0.75, 0.62)),
+        ]),
+    );
+    assert!(!rec.find(id).unwrap().is_identity(&def));
+    set(&mut rec, "geometry.guides", guides_value(&[]));
+    set(&mut rec, "geometry.vertical", ParamValue::Float(0.0));
+    let inst = rec.find(id).unwrap();
+    assert!(inst.is_identity(&def), "{:?}", inst.params);
+}
+
+/// Crop rotate 90° and flips turn the corrected image after the transform: they never
+/// re-solve or change the guide offsets.
+#[test]
+fn crop_orientation_keeps_the_guided_solution() {
+    let eng = engine();
+    let mut rec = flat_record(&eng, "geom-guided-orient", 0.5);
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
+        eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
+    };
+    let offsets = |rec: &prism_core::EditRecord| {
+        let p = &rec.find(id).unwrap().params;
+        ["guide_vertical", "guide_horizontal", "guide_rotate"]
+            .map(|k| p.get_at_as::<f32>(&format!("geometry.{k}")).unwrap())
+    };
+    set(
+        &mut rec,
+        "geometry.guides",
+        guides_value(&[
+            (Pt::new(0.22, 0.15), Pt::new(0.25, 0.62)),
+            (Pt::new(0.15, 0.32), Pt::new(0.85, 0.28)),
+        ]),
+    );
+    let before = offsets(&rec);
+    set(&mut rec, "crop.rotate90", ParamValue::Enum(1));
+    set(&mut rec, "crop.flip_h", ParamValue::Bool(true));
+    assert_eq!(offsets(&rec), before);
+}
+
+#[test]
+fn guided_offsets_add_to_the_manual_values_for_rendering() {
+    let eng = engine();
+    let mut manual = pattern_record(&eng, "geom-guided-render-a");
+    push(&eng, &mut manual, "builtin.geometry", |p| {
+        set_field(p, "geometry", "rotate", 10.0f32);
+        set_field(p, "geometry", "scale_manual", true);
+    });
+    let mut guided = pattern_record(&eng, "geom-guided-render-b");
+    push(&eng, &mut guided, "builtin.geometry", |p| {
+        set_field(p, "geometry", "guide_rotate", 10.0f32);
+        set_field(p, "geometry", "scale_manual", true);
+    });
+    let a = render(&eng, &manual);
+    let b = render(&eng, &guided);
+    assert_eq!(a.size, b.size);
+    assert_eq!(
+        max_diff(&a, &b),
+        0.0,
+        "a solved offset renders exactly like the same manual value"
     );
 }
 

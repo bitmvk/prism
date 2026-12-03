@@ -20,6 +20,8 @@ struct CoreGlobals {
     probe_len: u32,       // floats of the active tool's probe data (`core_probe_data`)
     cfa: array<vec4u, 16>, // raw CFA colors (0 R, 1 G, 2 B), row-major, 4 per vec4
     probe: vec4f,         // tile-consistent whole-frame probe statistic for the active tool
+    // Lens focal length as a fraction of the sensor diagonal; 0 = unknown (tools fall back).
+    lens_focal: f32,
 }
 
 @group(0) @binding(0) var<uniform> core_globals: CoreGlobals;

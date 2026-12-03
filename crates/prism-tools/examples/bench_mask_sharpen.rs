@@ -27,7 +27,10 @@ fn main() {
     let (w, h) = (env("BENCH_W", 6000), env("BENCH_H", 4000));
     let gpu = GpuContext::headless().expect("a GPU adapter");
     let info = gpu.device.adapter_info();
-    println!("adapter: {} ({:?}), source {w}×{h}", info.name, info.device_type);
+    println!(
+        "adapter: {} ({:?}), source {w}×{h}",
+        info.name, info.device_type
+    );
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     let eng = Engine::new(gpu, reg);
@@ -65,7 +68,8 @@ fn main() {
         .unwrap();
     if env("BENCH_RAW_EDIT", 0) == 1 {
         // Re-pick the same demosaic: same pixels, but a new instance id in the raw block.
-        eng.set_demosaic(&mut rec, &ToolId::new("builtin.demosaic.mhc")).unwrap();
+        eng.set_demosaic(&mut rec, &ToolId::new("builtin.demosaic.mhc"))
+            .unwrap();
     }
     let tool = |rec: &mut EditRecord, id: &str| {
         let def = eng.registry().tool(&ToolId::new(id)).unwrap().clone();
@@ -100,8 +104,13 @@ fn main() {
     let sharpen_id: InstanceId = sharpen.id;
     rec.stack.push(StackEntry::Tool(sharpen));
     let set_amount = |rec: &mut EditRecord, v: f32| {
-        eng.set_param(rec, sharpen_id, &ParamPath::parse("amount"), ParamValue::Float(v))
-            .unwrap();
+        eng.set_param(
+            rec,
+            sharpen_id,
+            &ParamPath::parse("amount"),
+            ParamValue::Float(v),
+        )
+        .unwrap();
     };
 
     let long = w.max(h) as f32;
@@ -129,9 +138,17 @@ fn main() {
     };
 
     // Stage 2 (binned quick develop), as the app opens a big raw, then Stage 3.
-    time("open stage 2: binned fit final", &rec, fit_req(1600.0).binned());
+    time(
+        "open stage 2: binned fit final",
+        &rec,
+        fit_req(1600.0).binned(),
+    );
     set_amount(&mut rec, 150.0);
-    time("stage 2: sharpen 150 binned final", &rec, fit_req(1600.0).binned());
+    time(
+        "stage 2: sharpen 150 binned final",
+        &rec,
+        fit_req(1600.0).binned(),
+    );
     set_amount(&mut rec, 0.0);
     // Open: Final fit with the mask but Sharpen at its identity default.
     time("open: fit final (sharpen=0)", &rec, fit_req(1600.0));
@@ -162,12 +179,25 @@ fn main() {
     orig.working = rec.working;
     orig.output = rec.output.clone();
     orig.raw = rec.raw.clone();
-    let builds = |what: &str| println!("  proxy builds after {what}: {}", eng.debug_stats().proxy_builds);
+    let builds = |what: &str| {
+        println!(
+            "  proxy builds after {what}: {}",
+            eng.debug_stats().proxy_builds
+        )
+    };
     builds("edits");
-    time("original fit (press-and-hold prerender)", &orig, fit_req(1600.0));
+    time(
+        "original fit (press-and-hold prerender)",
+        &orig,
+        fit_req(1600.0),
+    );
     builds("original");
     set_amount(&mut rec, 60.0);
-    time("sharpen 60: fit final after original", &rec, fit_req(1600.0));
+    time(
+        "sharpen 60: fit final after original",
+        &rec,
+        fit_req(1600.0),
+    );
     builds("edit");
 
     // Zoomed 1:1: one ~1024² tile batch from the centre, as tiles.rs requests it.
@@ -184,5 +214,9 @@ fn main() {
     time("zoom 1:1 batch (sharpen 150)", &rec, zoom);
     eng.clear_caches();
     time("zoom 1:1 batch, caches cleared", &rec, zoom);
-    time("full-res render (export-like)", &rec, RenderRequest::full(1.0));
+    time(
+        "full-res render (export-like)",
+        &rec,
+        RenderRequest::full(1.0),
+    );
 }

@@ -387,7 +387,7 @@ fn bitmap_mask_tool() -> ToolDef {
         output: ToolOutput::Mask,
         placement: Placement::Middle,
         advisories: vec![],
-        params: vec![ParamSpec { key: "bitmap".into(), label: "Bitmap".into(), kind: ParamKind::Blob, group: None }],
+        params: vec![ParamSpec { key: "bitmap".into(), label: "Bitmap".into(), kind: ParamKind::Blob, group: None, hidden: false }],
         identity_at_default: false,
         kind: ToolKind::Pixel {
             wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\

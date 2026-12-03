@@ -500,4 +500,67 @@ writes = { name = "out", format = "rgba32f" }
         ToolDef::from_dir(&pkg).unwrap();
         let _ = std::fs::remove_dir_all(base);
     }
+
+    #[test]
+    fn param_hidden_parses_and_defaults_false() {
+        let toml = r#"
+id = "test.hidden"
+version = 1
+name = "Hidden"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "middle"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "visible"
+label = "Visible"
+kind = { float = { default = 0.0, min = -1.0, max = 1.0 } }
+
+[[params]]
+key = "secret"
+label = "Secret"
+hidden = true
+kind = { bool = { default = false } }
+
+[[params]]
+key = "group"
+label = "Group"
+[params.kind.struct]
+[[params.kind.struct.fields]]
+key = "shown"
+label = "Shown"
+kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
+[[params.kind.struct.fields]]
+key = "internal"
+label = "Internal"
+hidden = true
+kind = { float = { default = 0.0, min = -10.0, max = 10.0 } }
+"#;
+        let files = [
+            ("tool.toml", toml),
+            ("icon.svg", "<svg/>"),
+            (
+                "shader.wgsl",
+                "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }\n",
+            ),
+        ];
+        let def = build(&files).unwrap();
+        assert!(!def.params[0].hidden);
+        assert!(def.params[1].hidden);
+        assert!(!def.params[2].hidden);
+        let ParamKind::Struct { fields } = &def.params[2].kind else {
+            panic!("expected struct");
+        };
+        assert!(!fields[0].hidden);
+        assert!(fields[1].hidden);
+        // Defaults still include hidden params and struct fields.
+        let defaults = def.default_params();
+        assert_eq!(defaults.get::<bool>("secret"), Some(false));
+        assert_eq!(defaults.get_at_as::<f32>("group.internal"), Some(0.0));
+    }
 }

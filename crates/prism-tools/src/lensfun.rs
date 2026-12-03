@@ -51,7 +51,11 @@ pub struct Lens {
 impl Lens {
     /// The display name: the model, prefixed with the maker unless it already starts with it.
     pub fn name(&self) -> String {
-        if self.model.to_lowercase().starts_with(&self.maker.to_lowercase()) {
+        if self
+            .model
+            .to_lowercase()
+            .starts_with(&self.maker.to_lowercase())
+        {
             self.model.clone()
         } else {
             format!("{} {}", self.maker, self.model)
@@ -109,7 +113,10 @@ impl Db {
     pub fn parse(zlib: &[u8]) -> Result<Db, String> {
         let raw = miniz_oxide::inflate::decompress_to_vec_zlib(zlib)
             .map_err(|e| format!("inflate: {e:?}"))?;
-        let split = raw.iter().position(|&b| b == 0).ok_or("no column section")?;
+        let split = raw
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or("no column section")?;
         let head = std::str::from_utf8(&raw[..split]).map_err(|e| e.to_string())?;
         let mut lines = head.lines();
         if lines.next() != Some("PRISMLF1") {
@@ -196,7 +203,9 @@ impl Db {
             .filter(|c| same_words(&c.words, &drop, &want));
         let first = found.next()?;
         // Two different cameras with the same name: no guess.
-        found.all(|c| c.crop == first.crop && c.mount == first.mount).then_some(first)
+        found
+            .all(|c| c.crop == first.crop && c.mount == first.mount)
+            .then_some(first)
     }
 
     /// The calibration sets of the lens `info` names, or of a fixed-lens `camera`'s lens.
@@ -284,7 +293,8 @@ pub fn profile(info: &LensInfo, user: Option<&Db>) -> Option<Profile> {
             imported,
         })
     };
-    user.and_then(|u| from(u, true)).or_else(|| from(db(), false))
+    user.and_then(|u| from(u, true))
+        .or_else(|| from(db(), false))
 }
 
 /// The user lens profiles an engine holds ([`set_lens_profiles`]), merged into one database.
@@ -338,8 +348,10 @@ impl Db {
         // A camera whose mount is not an interchangeable one (declared here, or used by an
         // interchangeable-lens camera of the embedded database) has a fixed lens.
         let declared: Vec<String> = elements("mount").filter_map(|m| text(m, "name")).collect();
-        let interchangeable =
-            |mount: &str| declared.iter().any(|d| d == mount) || db().cameras.iter().any(|c| !c.fixed && c.mount == mount);
+        let interchangeable = |mount: &str| {
+            declared.iter().any(|d| d == mount)
+                || db().cameras.iter().any(|c| !c.fixed && c.mount == mount)
+        };
         let mut out = Db::default();
         for cam in elements("camera") {
             let (Some(maker), Some(model), Some(mount), Some(crop)) = (
@@ -350,7 +362,8 @@ impl Db {
             ) else {
                 continue;
             };
-            let crop = positive(&crop).ok_or(format!("camera {maker} {model}: bad crop factor `{crop}`"))?;
+            let crop = positive(&crop)
+                .ok_or(format!("camera {maker} {model}: bad crop factor `{crop}`"))?;
             out.cameras.push(Camera {
                 words: tokens(&format!("{maker} {model}"), &[&maker]),
                 fixed: !interchangeable(&mount),
@@ -361,9 +374,11 @@ impl Db {
             });
         }
         for lens in elements("lens") {
-            let (Some(maker), Some(model), Some(crop)) =
-                (text(lens, "maker"), text(lens, "model"), text(lens, "cropfactor"))
-            else {
+            let (Some(maker), Some(model), Some(crop)) = (
+                text(lens, "maker"),
+                text(lens, "model"),
+                text(lens, "cropfactor"),
+            ) else {
                 continue;
             };
             let mounts: Vec<String> = lens
@@ -385,7 +400,9 @@ impl Db {
                         continue;
                     }
                     let attr = |a: &str| -> Result<f32, String> {
-                        let s = v.attribute(a).ok_or(format!("lens {name}: a vignetting entry has no {a}"))?;
+                        let s = v
+                            .attribute(a)
+                            .ok_or(format!("lens {name}: a vignetting entry has no {a}"))?;
                         positive(s).ok_or(format!("lens {name}: bad vignetting {a} `{s}`"))
                     };
                     let k = |a: &str| -> Result<f32, String> {
@@ -408,7 +425,8 @@ impl Db {
                     continue;
                 }
                 let set_crop = match cal.attribute("cropfactor") {
-                    Some(c) => positive(c).ok_or(format!("lens {name}: bad calibration crop factor `{c}`"))?,
+                    Some(c) => positive(c)
+                        .ok_or(format!("lens {name}: bad calibration crop factor `{c}`"))?,
                     None => crop,
                 };
                 out.lenses.push(Lens {
@@ -445,7 +463,10 @@ fn normalize(s: &str) -> String {
 
 /// A finite number > 0.
 fn positive(s: &str) -> Option<f32> {
-    s.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0)
+    s.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
 }
 
 /// C `atof`: the longest leading number, 0 when there is none.
@@ -485,7 +506,14 @@ fn focal_range(lens: roxmltree::Node, model: &str) -> (f32, f32) {
             extender: full(r".*?[0-9](\.[0.9]+)?x.*"),
         }
     });
-    const NOT_A_LENS: [&str; 6] = ["adapter", "reducer", "booster", "extender", "converter", "magnifier"];
+    const NOT_A_LENS: [&str; 6] = [
+        "adapter",
+        "reducer",
+        "booster",
+        "extender",
+        "converter",
+        "magnifier",
+    ];
     const CALIBRATED: [&str; 5] = ["distortion", "tca", "vignetting", "crop", "field_of_view"];
     let child = |tag: &str| lens.children().find(|c| c.has_tag_name(tag));
     let (mut min_f, mut max_f, mut min_a) = (0.0f32, 0.0f32, 0.0f32);
@@ -493,7 +521,11 @@ fn focal_range(lens: roxmltree::Node, model: &str) -> (f32, f32) {
         if let Some(v) = focal.attribute("value") {
             (min_f, max_f) = (atof(v), atof(v));
         }
-        let or = |a: &str, prev: f32| Some(atof(focal.attribute(a).unwrap_or(""))).filter(|v| *v != 0.0).unwrap_or(prev);
+        let or = |a: &str, prev: f32| {
+            Some(atof(focal.attribute(a).unwrap_or("")))
+                .filter(|v| *v != 0.0)
+                .unwrap_or(prev)
+        };
         min_f = or("min", min_f);
         max_f = or("max", max_f);
     }
@@ -517,8 +549,14 @@ fn focal_range(lens: roxmltree::Node, model: &str) -> (f32, f32) {
     }
     if guess {
         for cal in lens.children().filter(|c| c.has_tag_name("calibration")) {
-            for c in cal.children().filter(|c| CALIBRATED.iter().any(|t| c.has_tag_name(*t))) {
-                if let Some(f) = c.attribute("focal").and_then(|f| f.trim().parse::<f32>().ok()) {
+            for c in cal
+                .children()
+                .filter(|c| CALIBRATED.iter().any(|t| c.has_tag_name(*t)))
+            {
+                if let Some(f) = c
+                    .attribute("focal")
+                    .and_then(|f| f.trim().parse::<f32>().ok())
+                {
                     (lo, hi) = (lo.min(f), hi.max(f));
                 }
             }
@@ -669,7 +707,11 @@ mod tests {
 
     #[test]
     fn exact_calibration_points_are_returned_as_is() {
-        let l = db().lenses.iter().find(|l| l.model == "E 16mm f/2.8").unwrap();
+        let l = db()
+            .lenses
+            .iter()
+            .find(|l| l.model == "E 16mm f/2.8")
+            .unwrap();
         assert_eq!(
             l.interpolate(16.0, 2.8, 1000.0),
             Some([-1.9875, 1.9757, -0.8192])
@@ -808,8 +850,16 @@ mod tests {
 
     #[test]
     fn fixed_lens_cameras_use_their_lens() {
-        let cam = db().cameras.iter().find(|c| c.fixed && db().lenses.iter().any(|l| l.mounts.contains(&c.mount))).unwrap();
-        let lens = db().lenses.iter().find(|l| l.mounts.contains(&cam.mount)).unwrap();
+        let cam = db()
+            .cameras
+            .iter()
+            .find(|c| c.fixed && db().lenses.iter().any(|l| l.mounts.contains(&c.mount)))
+            .unwrap();
+        let lens = db()
+            .lenses
+            .iter()
+            .find(|l| l.mounts.contains(&cam.mount))
+            .unwrap();
         let e = lens.entries[0];
         let p = builtin(&info(
             (&cam.maker, &cam.model),
@@ -866,15 +916,26 @@ mod tests {
         let db = Db::from_xml(USER_XML).unwrap();
         assert_eq!(db.cameras.len(), 2);
         let tc1 = db.camera("Testmaker", "TC-1").unwrap();
-        assert_eq!((tc1.mount.as_str(), tc1.crop, tc1.fixed), ("Test Mount", 1.5, false));
+        assert_eq!(
+            (tc1.mount.as_str(), tc1.crop, tc1.fixed),
+            ("Test Mount", 1.5, false)
+        );
         // An undeclared mount is a fixed lens.
         assert!(db.camera("Testmaker", "Compact 1").unwrap().fixed);
-        let zoom = db.lenses.iter().find(|l| l.model == "TM 10-100mm f/4").unwrap();
+        let zoom = db
+            .lenses
+            .iter()
+            .find(|l| l.model == "TM 10-100mm f/4")
+            .unwrap();
         // GuessParameters: the name's range, not just the calibrated 10–20 mm.
         assert_eq!((zoom.min_focal, zoom.max_focal), (10.0, 100.0));
         assert_eq!(zoom.entries.len(), 2);
         assert_eq!(zoom.entries[1].k, [-0.3, 0.0, 0.0], "missing terms are 0");
-        let prime = db.lenses.iter().find(|l| l.model == "E 16mm f/2.8").unwrap();
+        let prime = db
+            .lenses
+            .iter()
+            .find(|l| l.model == "E 16mm f/2.8")
+            .unwrap();
         assert_eq!(prime.crop, 1.534, "the calibration's crop factor wins");
         assert_eq!((prime.min_focal, prime.max_focal), (16.0, 16.0));
 
@@ -913,7 +974,12 @@ mod tests {
         assert!(!p.imported);
         // A lens only the user file has, on a camera only the user file has.
         let p = profile(
-            &info(("Testmaker", "TC-1"), ("Testmaker", "TM 10-100mm f/4"), 10.0, 4.0),
+            &info(
+                ("Testmaker", "TC-1"),
+                ("Testmaker", "TM 10-100mm f/4"),
+                10.0,
+                4.0,
+            ),
             Some(&user),
         )
         .unwrap();
@@ -921,9 +987,13 @@ mod tests {
         // Lenses the user file does not have still use the embedded database.
         let p = profile(
             &info(("Sony", "NEX-7"), ("Sony", "E 16mm F2.8"), 16.0, 2.8),
-            Some(&Db::from_xml(r#"<lensdatabase><camera><maker>A</maker><model>B</model>
-                <mount>Sony E</mount><cropfactor>1.5</cropfactor></camera></lensdatabase>"#)
-                .unwrap()),
+            Some(
+                &Db::from_xml(
+                    r#"<lensdatabase><camera><maker>A</maker><model>B</model>
+                <mount>Sony E</mount><cropfactor>1.5</cropfactor></camera></lensdatabase>"#,
+                )
+                .unwrap(),
+            ),
         )
         .unwrap();
         assert!(!p.imported);

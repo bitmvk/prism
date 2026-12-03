@@ -259,7 +259,8 @@ mod tests {
         let sentinel = dir.join("settings.json");
         std::fs::write(&sentinel, b"{}").unwrap();
         let mut data = AppData::load(Some(&dir));
-        data.add_lens_profile("ok.xml", SAMPLE_XML.as_bytes()).unwrap();
+        data.add_lens_profile("ok.xml", SAMPLE_XML.as_bytes())
+            .unwrap();
         // Unlisted / traversal name must not delete files outside lens-profiles.
         assert!(data.remove_lens_profile("../settings.json").is_ok());
         assert!(sentinel.exists());
@@ -288,7 +289,11 @@ mod tests {
         std::os::unix::fs::symlink(&regular, lens_dir.join("link.xml")).unwrap();
 
         let data = AppData::load(Some(&dir));
-        let names: Vec<&str> = data.lens_profiles().iter().map(|f| f.name.as_str()).collect();
+        let names: Vec<&str> = data
+            .lens_profiles()
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
         assert_eq!(names, ["real.xml"]);
 
         // read_capped stops at MAX_PROFILE_BYTES + 1.

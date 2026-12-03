@@ -34,7 +34,7 @@ pub(crate) const HIT_R: f32 = 24.0;
 const WHEEL_RING: f32 = 13.0;
 /// Minimum pointer travel (points) before a drag starts changing a value, so a slightly
 /// wobbly tap or the first tap of a double-tap never writes an intermediate value.
-const DRAG_SLOP: f32 = 2.0;
+pub(crate) const DRAG_SLOP: f32 = 2.0;
 
 /// A compact slider row in points: the name and value on a [`CONTROL_LABEL_H`] line, then a
 /// [`SLIDER_TRACK_H`] track zone with a [`SLIDER_KNOB_D`] thumb. The control itself is
@@ -580,14 +580,7 @@ pub(crate) fn switch_row(
         .size(track_w, track_h)
         .radius(track_h * 0.5)
         .fill(if checked { accent } else { t.control_off })
-        .border(
-            1.0,
-            if checked {
-                accent
-            } else {
-                t.card_border
-            },
-        )
+        .border(1.0, if checked { accent } else { t.card_border })
         .motion(Spring::new(0.18, 0.0))
         .child(knob)
         .a11y_hidden();
@@ -1264,9 +1257,7 @@ fn color_to_srgb_bytes(c: Color, x: u32, y: u32) -> [u8; 4] {
 fn bake_horizontal_gradient(w: u32, h: u32, sample: impl Fn(f32) -> Color) -> Pixels {
     let w = w.max(2);
     let h = h.max(2);
-    let cols: Vec<Color> = (0..w)
-        .map(|x| sample(x as f32 / (w - 1) as f32))
-        .collect();
+    let cols: Vec<Color> = (0..w).map(|x| sample(x as f32 / (w - 1) as f32)).collect();
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         for (x, &col) in cols.iter().enumerate() {
@@ -1445,7 +1436,7 @@ pub(crate) fn band_group(
             .unwrap_or_else(|| format!("Band {}", i + 1));
         let swatch = oklch_vivid(hues[i]);
         let modified = match item {
-            ParamValue::Struct(map) => fields.iter().any(|f| {
+            ParamValue::Struct(map) => fields.iter().filter(|f| !f.hidden).any(|f| {
                 map.get(&f.key)
                     .is_some_and(|v| v != &f.kind.default_value())
             }),
@@ -1494,12 +1485,7 @@ pub(crate) fn band_group(
             cell.w(48.0)
         };
         if modified && !selected {
-            cell = cell.child(
-                el().size(4.0, 4.0)
-                    .radius(2.0)
-                    .fill(accent)
-                    .a11y_hidden(),
-            );
+            cell = cell.child(el().size(4.0, 4.0).radius(2.0).fill(accent).a11y_hidden());
         }
         selector = selector.child(cell);
     }
@@ -1516,34 +1502,31 @@ pub(crate) fn band_group(
     let track_w_px = (width * scale.clamp(0.5, 4.0)).round() as u32;
     let track_h_px = (GRADIENT_BAR_H * scale.clamp(0.5, 4.0)).round() as u32;
 
-    let mut body = col()
-        .w_full()
-        .child(selector)
-        .child(
-            row()
-                .w_full()
-                .h(CONTROL_LABEL_H)
-                .gap(8.0)
-                .center_y()
-                .child(
-                    el().size(10.0, 10.0)
-                        .radius(5.0)
-                        .fill(band_swatch)
-                        .a11y_hidden(),
-                )
-                .child(
-                    text(cur_name)
-                        .key(format!("band-name-{}-{group}", id.0))
-                        .font(type_::TITLE)
-                        .color(t.text),
-                ),
-        );
+    let mut body = col().w_full().child(selector).child(
+        row()
+            .w_full()
+            .h(CONTROL_LABEL_H)
+            .gap(8.0)
+            .center_y()
+            .child(
+                el().size(10.0, 10.0)
+                    .radius(5.0)
+                    .fill(band_swatch)
+                    .a11y_hidden(),
+            )
+            .child(
+                text(cur_name)
+                    .key(format!("band-name-{}-{group}", id.0))
+                    .font(type_::TITLE)
+                    .color(t.text),
+            ),
+    );
 
     let map = match items.get(pick) {
         Some(ParamValue::Struct(m)) => Some(m),
         _ => None,
     };
-    for f in fields {
+    for f in fields.iter().filter(|f| !f.hidden) {
         let mut field_path = parent.to_vec();
         field_path.push(Seg::Index(pick));
         field_path.push(Seg::Key(f.key.clone()));
@@ -1929,11 +1912,7 @@ pub(crate) fn curve_group(
 /// If `default` is a flat horizontal curve (e.g. "vs" curves flat at 0.5), returns its neutral Y.
 pub(crate) fn flat_neutral_y(default: &Curve) -> Option<f32> {
     let first = default.points.first()?;
-    if default
-        .points
-        .iter()
-        .all(|p| (p.y - first.y).abs() < 1e-4)
-    {
+    if default.points.iter().all(|p| (p.y - first.y).abs() < 1e-4) {
         Some(first.y)
     } else {
         None
@@ -2221,12 +2200,7 @@ pub(crate) fn curve_local_value(x: f32, y: f32, rect: [f32; 4]) -> (f32, f32) {
 
 /// Local pointer position to curve space; wraps X in `0..1` for periodic hue curves while
 /// clamping Y to `0..1`.
-pub(crate) fn curve_local_value_for(
-    x: f32,
-    y: f32,
-    rect: [f32; 4],
-    periodic: bool,
-) -> (f32, f32) {
+pub(crate) fn curve_local_value_for(x: f32, y: f32, rect: [f32; 4], periodic: bool) -> (f32, f32) {
     let raw_x = (x - rect[0]) / rect[2];
     let vx = if periodic {
         // Keep a right-seam handle at x = 1.0 instead of folding it onto its left twin at
@@ -2354,9 +2328,30 @@ fn curve_shape(
         let b_col = oklch_vivid(255.0);
         match hist_kind {
             CurveHistKind::Rgb => {
-                s = draw_histogram_area(s, &hist.r, rect, 0.78, r_col.alpha(0.09), r_col.alpha(0.24));
-                s = draw_histogram_area(s, &hist.g, rect, 0.78, g_col.alpha(0.09), g_col.alpha(0.24));
-                s = draw_histogram_area(s, &hist.b, rect, 0.78, b_col.alpha(0.09), b_col.alpha(0.24));
+                s = draw_histogram_area(
+                    s,
+                    &hist.r,
+                    rect,
+                    0.78,
+                    r_col.alpha(0.09),
+                    r_col.alpha(0.24),
+                );
+                s = draw_histogram_area(
+                    s,
+                    &hist.g,
+                    rect,
+                    0.78,
+                    g_col.alpha(0.09),
+                    g_col.alpha(0.24),
+                );
+                s = draw_histogram_area(
+                    s,
+                    &hist.b,
+                    rect,
+                    0.78,
+                    b_col.alpha(0.09),
+                    b_col.alpha(0.24),
+                );
                 s = draw_histogram_area(
                     s,
                     &hist.luma,
@@ -2367,13 +2362,34 @@ fn curve_shape(
                 );
             }
             CurveHistKind::Red => {
-                s = draw_histogram_area(s, &hist.r, rect, 0.84, r_col.alpha(0.20), r_col.alpha(0.50));
+                s = draw_histogram_area(
+                    s,
+                    &hist.r,
+                    rect,
+                    0.84,
+                    r_col.alpha(0.20),
+                    r_col.alpha(0.50),
+                );
             }
             CurveHistKind::Green => {
-                s = draw_histogram_area(s, &hist.g, rect, 0.84, g_col.alpha(0.20), g_col.alpha(0.50));
+                s = draw_histogram_area(
+                    s,
+                    &hist.g,
+                    rect,
+                    0.84,
+                    g_col.alpha(0.20),
+                    g_col.alpha(0.50),
+                );
             }
             CurveHistKind::Blue => {
-                s = draw_histogram_area(s, &hist.b, rect, 0.84, b_col.alpha(0.20), b_col.alpha(0.50));
+                s = draw_histogram_area(
+                    s,
+                    &hist.b,
+                    rect,
+                    0.84,
+                    b_col.alpha(0.20),
+                    b_col.alpha(0.50),
+                );
             }
             CurveHistKind::OklabL => {
                 s = draw_histogram_area(
@@ -2606,7 +2622,10 @@ pub(crate) fn range(
 
 /// The handles' travel inside a range bar of width `w`, inset like a slider's thumb.
 pub(crate) fn range_track(w: f32) -> (f32, f32) {
-    (RANGE_HANDLE_R, (w - RANGE_HANDLE_R).max(RANGE_HANDLE_R + 1.0))
+    (
+        RANGE_HANDLE_R,
+        (w - RANGE_HANDLE_R).max(RANGE_HANDLE_R + 1.0),
+    )
 }
 
 #[cfg(test)]
@@ -2655,7 +2674,10 @@ fn range_shape(v: RangeVal, [w, h]: [f32; 2]) -> Shape {
     }
     for at in [lo, hi] {
         s = s
-            .fill(disc([at, mid], RANGE_HANDLE_R + 1.5), Color::BLACK.alpha(0.45))
+            .fill(
+                disc([at, mid], RANGE_HANDLE_R + 1.5),
+                Color::BLACK.alpha(0.45),
+            )
             .fill(disc([at, mid], RANGE_HANDLE_R), Color::WHITE);
     }
     s
@@ -2881,8 +2903,7 @@ pub(crate) fn matrix3(
                                 return;
                             }
                             let cur = m.0[row_i][col_i] as f32;
-                            let dragged =
-                                s.drag_moved.remove(&cell_key) || d.dx.abs() >= DRAG_SLOP;
+                            let dragged = s.drag_moved.remove(&cell_key) || d.dx.abs() >= DRAG_SLOP;
                             let moved = (cur - d.data).abs() > 1e-6;
                             if d.cancelled() {
                                 s.matrix_last_tap = None;
@@ -2997,6 +3018,9 @@ impl Target {
 
 fn collect_targets(specs: &[ParamSpec], params: &Params, base: &[Seg], out: &mut Vec<Target>) {
     for spec in specs {
+        if spec.hidden {
+            continue;
+        }
         let Some(v) = params.value(&spec.key) else {
             continue;
         };
@@ -3022,6 +3046,9 @@ fn collect_kind(kind: &ParamKind, value: &ParamValue, path: &[Seg], out: &mut Ve
         }),
         (ParamKind::Struct { fields }, ParamValue::Struct(map)) => {
             for field in fields {
+                if field.hidden {
+                    continue;
+                }
                 if let Some(fv) = map.get(&field.key) {
                     let mut p = path.to_vec();
                     p.push(Seg::Key(field.key.clone()));
@@ -3121,142 +3148,140 @@ pub(crate) fn on_canvas(
         .w_full()
         .h_full()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
-                let img = s.zoom.image_rect(d.w, d.h, aspect);
-                match d.phase {
-                    Phase::Down => {
-                        let hits = handle_hits(&drag_targets, display_frame, img);
-                        let Some(hit_idx) = nearest_hit(&hits, d.x, d.y) else {
-                            // Missed all handles: delegate to photo pan / double-tap / hold.
-                            d.data = -1.0;
-                            crate::handle_photo_drag(s, d, aspect, tx);
-                            return;
-                        };
-                        // Pressing a handle breaks any pending photo double-tap / Original hold.
-                        s.clear_photo_tap();
-                        s.cancel_original_speculation();
-                        let hit = &hits[hit_idx];
-                        let Some(target) = drag_targets.get(hit.target) else {
-                            d.data = 0.0;
-                            return;
-                        };
-                        if d.clicks >= 2 {
-                            s.canvas_drag = None;
-                            set_param_value(
-                                s,
-                                id,
-                                &target.path,
-                                target.default.clone(),
-                                Quality::Final,
-                            );
-                            d.data = -2.0;
-                            return;
-                        }
-                        // Save start value and start handle coordinate without jumping.
-                        let Some(start_val) = current_value(s, id, &target.path).cloned() else {
-                            d.data = 0.0;
-                            return;
-                        };
-                        s.canvas_drag = Some(CanvasDrag {
-                            instance: id,
-                            target: hit.target,
-                            comp: hit.comp,
-                            start_val,
-                            start_pt: hit.pt,
-                            img,
-                        });
-                        d.data = (hit_idx + 1) as f32;
-                    }
-                    Phase::Move => {
-                        if d.data == -2.0 {
-                            return;
-                        }
-                        if d.data == -1.0 {
-                            crate::handle_photo_drag(s, d, aspect, tx);
-                            return;
-                        }
-                        if d.data <= 0.0 {
-                            return;
-                        }
-                        let Some(cd) = s.canvas_drag.clone() else {
-                            return;
-                        };
-                        if cd.instance != id {
-                            s.canvas_drag = None;
-                            return;
-                        }
-                        let Some(target) = drag_targets.get(cd.target) else {
-                            s.canvas_drag = None;
-                            return;
-                        };
-                        let moved = current_value(s, id, &target.path) != Some(&cd.start_val);
-                        if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
-                            return;
-                        }
-                        let new = if matches!(target.kind, TargetKind::Rect)
-                            && let Some(cb) = &drag_cb
-                        {
-                            drag_point(&cd, d.dx, d.dy, display_frame, cd.img).and_then(|p| {
-                                apply_geometry_crop_drag(s, id, &cd, p, cb, &tool_ctx)
-                            })
-                        } else {
-                            apply_handle_drag(target.kind, &cd, d.dx, d.dy, display_frame, cd.img)
-                        };
-                        if let Some(new) = new {
-                            tx.instant();
-                            set_param_value(s, id, &target.path, new, Quality::Interactive);
-                        }
-                    }
-                    Phase::Up => {
-                        if d.data == -2.0 {
-                            d.data = 0.0;
-                            return;
-                        }
-                        if d.data == -1.0 {
-                            crate::handle_photo_drag(s, d, aspect, tx);
-                            d.data = 0.0;
-                            return;
-                        }
-                        if d.data <= 0.0 {
-                            d.data = 0.0;
-                            return;
-                        }
+            let img = s.zoom.image_rect(d.w, d.h, aspect);
+            match d.phase {
+                Phase::Down => {
+                    let hits = handle_hits(&drag_targets, display_frame, img);
+                    let Some(hit_idx) = nearest_hit(&hits, d.x, d.y) else {
+                        // Missed all handles: delegate to photo pan / double-tap / hold.
+                        d.data = -1.0;
+                        crate::handle_photo_drag(s, d, aspect, tx);
+                        return;
+                    };
+                    // Pressing a handle breaks any pending photo double-tap / Original hold.
+                    s.clear_photo_tap();
+                    s.cancel_original_speculation();
+                    let hit = &hits[hit_idx];
+                    let Some(target) = drag_targets.get(hit.target) else {
                         d.data = 0.0;
-                        let Some(cd) = s.canvas_drag.take() else {
-                            return;
-                        };
-                        if cd.instance != id {
-                            return;
-                        }
-                        let Some(target) = drag_targets.get(cd.target) else {
-                            return;
-                        };
-                        let moved = current_value(s, id, &target.path) != Some(&cd.start_val);
-                        if d.cancelled() {
-                            if moved {
-                                set_param_value(s, id, &target.path, cd.start_val, Quality::Final);
-                            }
-                            return;
-                        }
-                        if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
-                            // Single tap on a handle leaves it untouched.
-                            return;
-                        }
-                        let new = if matches!(target.kind, TargetKind::Rect)
-                            && let Some(cb) = &drag_cb
-                        {
-                            drag_point(&cd, d.dx, d.dy, display_frame, cd.img).and_then(|p| {
-                                apply_geometry_crop_drag(s, id, &cd, p, cb, &tool_ctx)
-                            })
-                        } else {
-                            apply_handle_drag(target.kind, &cd, d.dx, d.dy, display_frame, cd.img)
-                        };
-                        if let Some(new) = new {
-                            set_param_value(s, id, &target.path, new, Quality::Final);
-                        }
+                        return;
+                    };
+                    if d.clicks >= 2 {
+                        s.canvas_drag = None;
+                        set_param_value(
+                            s,
+                            id,
+                            &target.path,
+                            target.default.clone(),
+                            Quality::Final,
+                        );
+                        d.data = -2.0;
+                        return;
+                    }
+                    // Save start value and start handle coordinate without jumping.
+                    let Some(start_val) = current_value(s, id, &target.path).cloned() else {
+                        d.data = 0.0;
+                        return;
+                    };
+                    s.canvas_drag = Some(CanvasDrag {
+                        instance: id,
+                        target: hit.target,
+                        comp: hit.comp,
+                        start_val,
+                        start_pt: hit.pt,
+                        img,
+                    });
+                    d.data = (hit_idx + 1) as f32;
+                }
+                Phase::Move => {
+                    if d.data == -2.0 {
+                        return;
+                    }
+                    if d.data == -1.0 {
+                        crate::handle_photo_drag(s, d, aspect, tx);
+                        return;
+                    }
+                    if d.data <= 0.0 {
+                        return;
+                    }
+                    let Some(cd) = s.canvas_drag.clone() else {
+                        return;
+                    };
+                    if cd.instance != id {
+                        s.canvas_drag = None;
+                        return;
+                    }
+                    let Some(target) = drag_targets.get(cd.target) else {
+                        s.canvas_drag = None;
+                        return;
+                    };
+                    let moved = current_value(s, id, &target.path) != Some(&cd.start_val);
+                    if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
+                        return;
+                    }
+                    let new = if matches!(target.kind, TargetKind::Rect)
+                        && let Some(cb) = &drag_cb
+                    {
+                        drag_point(&cd, d.dx, d.dy, display_frame, cd.img)
+                            .and_then(|p| apply_geometry_crop_drag(s, id, &cd, p, cb, &tool_ctx))
+                    } else {
+                        apply_handle_drag(target.kind, &cd, d.dx, d.dy, display_frame, cd.img)
+                    };
+                    if let Some(new) = new {
+                        tx.instant();
+                        set_param_value(s, id, &target.path, new, Quality::Interactive);
                     }
                 }
-            })
-            .a11y_hidden();
+                Phase::Up => {
+                    if d.data == -2.0 {
+                        d.data = 0.0;
+                        return;
+                    }
+                    if d.data == -1.0 {
+                        crate::handle_photo_drag(s, d, aspect, tx);
+                        d.data = 0.0;
+                        return;
+                    }
+                    if d.data <= 0.0 {
+                        d.data = 0.0;
+                        return;
+                    }
+                    d.data = 0.0;
+                    let Some(cd) = s.canvas_drag.take() else {
+                        return;
+                    };
+                    if cd.instance != id {
+                        return;
+                    }
+                    let Some(target) = drag_targets.get(cd.target) else {
+                        return;
+                    };
+                    let moved = current_value(s, id, &target.path) != Some(&cd.start_val);
+                    if d.cancelled() {
+                        if moved {
+                            set_param_value(s, id, &target.path, cd.start_val, Quality::Final);
+                        }
+                        return;
+                    }
+                    if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
+                        // Single tap on a handle leaves it untouched.
+                        return;
+                    }
+                    let new = if matches!(target.kind, TargetKind::Rect)
+                        && let Some(cb) = &drag_cb
+                    {
+                        drag_point(&cd, d.dx, d.dy, display_frame, cd.img)
+                            .and_then(|p| apply_geometry_crop_drag(s, id, &cd, p, cb, &tool_ctx))
+                    } else {
+                        apply_handle_drag(target.kind, &cd, d.dx, d.dy, display_frame, cd.img)
+                    };
+                    if let Some(new) = new {
+                        set_param_value(s, id, &target.path, new, Quality::Final);
+                    }
+                }
+            }
+        })
+        .a11y_hidden();
     Some((visuals, input))
 }
 
@@ -3575,7 +3600,10 @@ pub(crate) fn aspect_picker(
             let inst = state.find_instance(id)?;
             let pending = state.pending_place(id);
             let ctx = state.tool_ctx_cached(eng, rec, inst, pending)?;
-            Some(prism_tools::geometry_pre_crop_frame(&inst.params, ctx.frame))
+            Some(prism_tools::geometry_pre_crop_frame(
+                &inst.params,
+                ctx.frame,
+            ))
         })
         .unwrap_or_else(|| {
             let (w, h) = state.frame_px;
@@ -3641,11 +3669,10 @@ pub(crate) fn aspect_picker(
             } else {
                 t.text_secondary
             };
-            let icon = canvas_with(move |size, _| {
-                aspect_box_shape(size, ar, landscape_free, stroke)
-            })
-            .size(24.0, 24.0)
-            .a11y_hidden();
+            let icon =
+                canvas_with(move |size, _| aspect_box_shape(size, ar, landscape_free, stroke))
+                    .size(24.0, 24.0)
+                    .a11y_hidden();
 
             let label_el = text(opt.clone())
                 .font(if selected {
@@ -3678,7 +3705,11 @@ pub(crate) fn aspect_picker(
                     if selected { 1.5 } else { 1.0 },
                     if selected { accent } else { t.card_border },
                 )
-                .hover(if selected { Color::TRANSPARENT } else { t.hover })
+                .hover(if selected {
+                    Color::TRANSPARENT
+                } else {
+                    t.hover
+                })
                 .press(t.press)
                 .press_scale(0.97)
                 .role("radio")

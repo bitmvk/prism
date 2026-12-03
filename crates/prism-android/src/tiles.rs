@@ -1,10 +1,10 @@
 //! Tiled zoom pyramid: discrete power-of-two levels, fixed integer tile grid per level,
 //! uniform develop path per level, LRU byte-budget cache, and prioritized background tile worker.
 
+use prism_core::Engine;
 use prism_core::edit::{EditRecord, InstanceId};
 use prism_core::engine::{RenderRequest, RenderedPixels};
 use prism_core::geom::{Pt, Rect};
-use prism_core::Engine;
 use rune::{Color, Pixels, Shape, Waker};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,11 +33,7 @@ pub(crate) struct PixelGrid {
 
 /// Computes only the visible integer image-pixel boundary lines inside `stage` for an image of
 /// full pixel size `frame_px` drawn at `img = [ix, iy, iw, ih]` (in stage points).
-pub(crate) fn pixel_grid_lines(
-    stage: [f32; 2],
-    img: [f32; 4],
-    frame_px: (u32, u32),
-) -> PixelGrid {
+pub(crate) fn pixel_grid_lines(stage: [f32; 2], img: [f32; 4], frame_px: (u32, u32)) -> PixelGrid {
     let [sw, sh] = stage;
     let [ix, iy, iw, ih] = img;
     let (fw, fh) = frame_px;
@@ -470,7 +466,9 @@ impl TileCache {
     /// Places a newly rendered tile into the staging back-buffer without disturbing the currently
     /// displayed front-buffer tile. Newer revs supersede older staged revs for the same slot.
     pub(crate) fn stage(&mut self, slot: TileSlot, tile: StagedTile) {
-        if tile.w == 0 || tile.h == 0 || tile.rgba.len() != (tile.w as usize) * (tile.h as usize) * 4
+        if tile.w == 0
+            || tile.h == 0
+            || tile.rgba.len() != (tile.w as usize) * (tile.h as usize) * 4
         {
             return;
         }
@@ -543,7 +541,12 @@ impl TileCache {
                 && tile.edit_rev < edit_rev)
         });
         if committed > 0 {
-            self.evict_to_budget(protected, active_crop_view, active_frame_px, active_edit_rev);
+            self.evict_to_budget(
+                protected,
+                active_crop_view,
+                active_frame_px,
+                active_edit_rev,
+            );
         }
         committed
     }
@@ -650,7 +653,12 @@ impl TileCache {
         active_edit_rev: u64,
     ) {
         self.insert_entry(slot, edit_rev, w, h, rgba, uv, px_rect);
-        self.evict_to_budget(protected, active_crop_view, active_frame_px, active_edit_rev);
+        self.evict_to_budget(
+            protected,
+            active_crop_view,
+            active_frame_px,
+            active_edit_rev,
+        );
     }
 
     fn evict_to_budget(
@@ -863,10 +871,8 @@ impl TileWorker {
             {
                 g.jobs_submitted = g.jobs_submitted.saturating_add(jobs.len() as u64);
                 for j in &jobs {
-                    g.max_level_submitted = Some(
-                        g.max_level_submitted
-                            .map_or(j.level, |m| m.max(j.level)),
-                    );
+                    g.max_level_submitted =
+                        Some(g.max_level_submitted.map_or(j.level, |m| m.max(j.level)));
                 }
             }
             g.pending.extend(jobs);

@@ -17,9 +17,7 @@ use crate::gpu::{GpuContext, Img, Res, bind_group, storage, uniform};
 use crate::io::{SourceImage, SourcePixels};
 use crate::params::{BlobRef, Params};
 use crate::raw::Original;
-use crate::tool::{
-    Ctx, GeometryMap, MapFn, ProbeValue, TexFormat, TexRef, ToolDef, ToolKind,
-};
+use crate::tool::{Ctx, GeometryMap, MapFn, ProbeValue, TexFormat, TexRef, ToolDef, ToolKind};
 use crate::util::{hash_of, mix};
 use crate::wgsl::assemble::{Unit, dab_unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::{DAB_LEN, Resources, param_offset};
@@ -445,7 +443,14 @@ pub(crate) fn proxy_content_key(src: &SourceImage, rec: &EditRecord, data_gen: u
     // Instance ids are left out: a raw block rebuilt with the same tools and values (the
     // press-and-hold original, a demosaic picked again) develops the same pixels.
     let content = |i: &Instance| {
-        hash_of(&(&i.tool, i.tool_version, i.enabled, &i.params, i.opacity, i.blend))
+        hash_of(&(
+            &i.tool,
+            i.tool_version,
+            i.enabled,
+            &i.params,
+            i.opacity,
+            i.blend,
+        ))
     };
     let raw = rec.raw.as_ref().map_or(0, |r| {
         r.tools
@@ -810,7 +815,19 @@ impl<'a> Exec<'a> {
     fn globals(&self, site: Site, input_origin: [i32; 2], grid: Size) -> wgpu::Buffer {
         let to = self.rec.working.to_xyz();
         let from = to.inverse().unwrap();
-        let mut b = vec![0u8; 432];
+        // 35 mm film diagonal / crop factor is the sensor diagonal; the shader turns this
+        // fraction into the transform's long-edge units with its own frame aspect.
+        let lens_focal = self
+            .src
+            .lens
+            .as_ref()
+            .and_then(|l| {
+                let (f, crop) = (l.focal_length?, l.crop_factor?);
+                (f > 0.0 && crop > 0.0).then_some(f / (43.266_615 / crop))
+            })
+            .unwrap_or(0.0)
+            .clamp(0.0, 1000.0);
+        let mut b = vec![0u8; 448];
         b[0..48].copy_from_slice(bytemuck::cast_slice(&to.to_wgsl()));
         b[48..96].copy_from_slice(bytemuck::cast_slice(&from.to_wgsl()));
         b[96..104].copy_from_slice(bytemuck::cast_slice(&site.frame.pt));
@@ -834,6 +851,7 @@ impl<'a> Exec<'a> {
         let (stat, len) = probe.map_or(([0.0; 4], 0), |p| (p.value.stat, p.value.data.len()));
         b[156..160].copy_from_slice(&(len as u32).to_le_bytes());
         b[416..432].copy_from_slice(bytemuck::cast_slice(&stat));
+        b[432..436].copy_from_slice(&lens_focal.to_le_bytes());
         uniform(self.gpu(), &b)
     }
 

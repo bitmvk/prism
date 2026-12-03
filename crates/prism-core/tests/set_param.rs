@@ -18,6 +18,7 @@ fn spec(key: &str, kind: ParamKind) -> ParamSpec {
         label: key.into(),
         kind,
         group: None,
+        hidden: false,
     }
 }
 

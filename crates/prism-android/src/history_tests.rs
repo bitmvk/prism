@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::masks::tests::{
-    Rt, add, add_layer_of, adjust, drag, layer_ids, masks_panel, new_mask, on_photo,
-    rotate_photo, settled,
+    Rt, add, add_layer_of, adjust, drag, layer_ids, masks_panel, new_mask, on_photo, rotate_photo,
+    settled,
 };
 use crate::tests::{element_rect, idle, open_via, opened, photo_png2, settle, tap};
 use crate::{PanelView, Seg, panel_view, set_param};
@@ -30,7 +30,10 @@ fn redo(rt: &mut Rt) {
 }
 
 fn counts(rt: &Rt) -> (usize, usize) {
-    (rt.state.history.len(Dir::Undo), rt.state.history.len(Dir::Redo))
+    (
+        rt.state.history.len(Dir::Undo),
+        rt.state.history.len(Dir::Redo),
+    )
 }
 
 fn pixels(rt: &Rt) -> Vec<u8> {
@@ -42,7 +45,12 @@ fn basic(rt: &mut Rt, ev: f32) -> InstanceId {
     if rt.state.pending.is_none() && rt.state.selected.is_none() {
         tap(rt, "tool-builtin.basic");
     }
-    let open = rt.state.pending.as_ref().map(|p| p.id).or(rt.state.selected);
+    let open = rt
+        .state
+        .pending
+        .as_ref()
+        .map(|p| p.id)
+        .or(rt.state.selected);
     let id = open.expect("Basic is open");
     rt.update(|s, _| set_param(s, id, &exposure(), ev, Quality::Final));
     settled(rt);
@@ -146,7 +154,9 @@ fn a_gesture_is_one_step_and_changing_nothing_is_none() {
     assert_eq!(counts(&rt), (2, 0));
     // Live changes of a control that reports no end are a step of their own.
     rt.update(|s, _| set_param(s, id, &exposure(), 2.5, Quality::Interactive));
-    settle(&mut rt, "the settle", |s| !s.history.in_gesture() && idle(s));
+    settle(&mut rt, "the settle", |s| {
+        !s.history.in_gesture() && idle(s)
+    });
     assert_eq!(counts(&rt), (3, 0));
     rt.update(|s, _| set_param(s, id, &exposure(), 2.8, Quality::Interactive));
     rt.update(|s, tx| step(s, Dir::Undo, tx));
@@ -238,11 +248,19 @@ fn undo_during_a_live_drag_cancels_it_first() {
     rt.frame(1.0 / 60.0);
     rt.pointer_up(b.0, b.1);
     settled(&mut rt);
-    assert!(rt.state.rec.as_ref().unwrap().find(layer).is_none(), "the layer went");
+    assert!(
+        rt.state.rec.as_ref().unwrap().find(layer).is_none(),
+        "the layer went"
+    );
     assert!(layer_ids(&rt.state).is_empty(), "its mask stays");
     redo(&mut rt);
-    let strokes: Vec<prism_core::params::Stroke> =
-        rt.state.find_instance(layer).unwrap().params.get("strokes").unwrap();
+    let strokes: Vec<prism_core::params::Stroke> = rt
+        .state
+        .find_instance(layer)
+        .unwrap()
+        .params
+        .get("strokes")
+        .unwrap();
     assert!(strokes.is_empty(), "the stroke is nowhere");
 }
 
@@ -334,19 +352,28 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
     settled(&mut rt);
     undo(&mut rt);
     assert!(rt.state.zoom.is_zoomed());
-    assert!(rt.state.visible_tiles_fresh(crate::tiles::TileNamespace::Edited));
+    assert!(
+        rt.state
+            .visible_tiles_fresh(crate::tiles::TileNamespace::Edited)
+    );
     redo(&mut rt);
 
     // The histogram of a curve above the undone edit is the restored input's.
     rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone_curve")));
     let curve = rt.state.selected.unwrap();
-    settle(&mut rt, "histogram", |s| s.curve_histogram_for(curve).is_some() && idle(s));
+    settle(&mut rt, "histogram", |s| {
+        s.curve_histogram_for(curve).is_some() && idle(s)
+    });
     rt.update(|s, _| set_param(s, id, &exposure(), 3.0, Quality::Final));
     let renders = rt.state.curve_hist_renders;
-    settle(&mut rt, "newer", |s| s.curve_hist_renders > renders && idle(s));
+    settle(&mut rt, "newer", |s| {
+        s.curve_hist_renders > renders && idle(s)
+    });
     let renders = rt.state.curve_hist_renders;
     rt.update(|s, tx| step(s, Dir::Undo, tx));
-    settle(&mut rt, "restored", |s| s.curve_hist_renders > renders && idle(s));
+    settle(&mut rt, "restored", |s| {
+        s.curve_hist_renders > renders && idle(s)
+    });
 }
 
 #[test]
@@ -358,7 +385,9 @@ fn another_photo_has_a_history_of_its_own() {
     undo(&mut rt);
     assert_eq!(counts(&rt), (0, 1));
     open_via(&mut rt, "other.png", photo_png2());
-    settle(&mut rt, "second photo", |s| s.has_preview && idle(s) && s.name == "other.png");
+    settle(&mut rt, "second photo", |s| {
+        s.has_preview && idle(s) && s.name == "other.png"
+    });
     assert_eq!(counts(&rt), (0, 0));
     redo(&mut rt);
     assert!(stack(&rt).is_empty());
@@ -376,9 +405,21 @@ fn the_headers_fit_a_phone() {
     };
     fits(&rt, &["open", "undo", "redo", "export", "stack"]);
     add(&mut rt, "builtin.mask.radial");
-    fits(&rt, &["mask-back", "undo", "redo", "mask-overlay-toggle", "mask-more"]);
+    fits(
+        &rt,
+        &[
+            "mask-back",
+            "undo",
+            "redo",
+            "mask-overlay-toggle",
+            "mask-more",
+        ],
+    );
     adjust(&mut rt);
-    fits(&rt, &["mask-back", "undo", "redo", "mask-overlay-toggle", "stack"]);
+    fits(
+        &rt,
+        &["mask-back", "undo", "redo", "mask-overlay-toggle", "stack"],
+    );
 }
 
 /// The color picker reports no end: its edits are one step until a pause, even while no frame

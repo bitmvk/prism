@@ -21,7 +21,9 @@ use prism_core::edit::{Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskSta
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
 use prism_core::params::{ParamKind, ParamPath, ParamValue, Stroke, Unit};
-use prism_core::tool::{Ctx, DragFn, PointerKind, StrokeEvent, StrokeFn, ToolDef, ToolId, ToolKind};
+use prism_core::tool::{
+    Ctx, DragFn, PointerKind, StrokeEvent, StrokeFn, ToolDef, ToolId, ToolKind,
+};
 use prism_core::{Engine, Instance, Params};
 use rune::tok::{self, TextStyle, type_};
 use rune::{
@@ -80,7 +82,10 @@ enum LayerChange {
     /// Shows or hides the layer whose source is this instance.
     Toggle(InstanceId),
     Delete(InstanceId),
-    Move { from: usize, to: usize },
+    Move {
+        from: usize,
+        to: usize,
+    },
 }
 
 impl LayerChange {
@@ -302,7 +307,9 @@ fn current_layer(s: &State) -> Option<(&MaskStack, &MaskLayer, &ToolDef)> {
 /// The one way Edit Mask changes its mask. The first enabled layer always adds: anything
 /// else would leave the mask empty.
 fn edit_mask(s: &mut State, quality: Quality, f: impl FnOnce(&mut MaskStack)) {
-    let Some(id) = s.masks.open_mask() else { return };
+    let Some(id) = s.masks.open_mask() else {
+        return;
+    };
     s.edit(quality, |rec| {
         if let Some(m) = rec.find_mask_stack_mut(id) {
             f(m);
@@ -472,7 +479,9 @@ fn toggle_feather(s: &mut State) {
     let Some(def) = eng.registry().tool(&tool).cloned() else {
         return;
     };
-    let Some(mask) = s.masks.open_mask() else { return };
+    let Some(mask) = s.masks.open_mask() else {
+        return;
+    };
     s.edit(Quality::Final, |rec| {
         let inst = rec.instance(&def);
         if let Some(m) = rec.find_mask_stack_mut(mask) {
@@ -487,7 +496,9 @@ fn toggle_feather(s: &mut State) {
 
 /// Deletes the open mask, back to the Masks panel.
 fn delete_mask(s: &mut State) {
-    let Some(id) = s.masks.open_mask() else { return };
+    let Some(id) = s.masks.open_mask() else {
+        return;
+    };
     crate::remove_entry(s, id);
     leave(s);
 }
@@ -511,7 +522,9 @@ fn fresh_ids(rec: &mut EditRecord, m: &mut MaskStack) {
 
 /// Copies the open mask right above itself and opens the copy.
 fn duplicate_mask(s: &mut State) {
-    let Some(id) = s.masks.open_mask() else { return };
+    let Some(id) = s.masks.open_mask() else {
+        return;
+    };
     let mut copied = None;
     s.edit(Quality::Final, |rec| {
         let Some(at) = rec.stack.iter().position(|e| e.id() == id) else {
@@ -579,7 +592,9 @@ pub(crate) fn cancel_first_layer_dialog(s: &mut State) -> bool {
 /// Answers the first-layer warning with OK: makes the change, and when "Don't show again"
 /// is checked, never warns again.
 fn confirm_first_layer(s: &mut State) {
-    let Some(c) = s.masks.confirm.take() else { return };
+    let Some(c) = s.masks.confirm.take() else {
+        return;
+    };
     if c.dont_show
         && let Err(e) = s.app_data.set_hide_first_layer_warning()
     {
@@ -722,7 +737,10 @@ fn adjusting(s: &State) -> bool {
 fn overlay_mask(s: &State) -> Option<InstanceId> {
     let id = match &s.masks.view {
         Some(v) => v.overlay.then_some(v.mask)?,
-        None => s.masks.peek.filter(|_| crate::panel_view(s) == PanelView::Masks)?,
+        None => s
+            .masks
+            .peek
+            .filter(|_| crate::panel_view(s) == PanelView::Masks)?,
     };
     find_stack(&s.rec.as_ref()?.stack, id).map(|m| m.id)
 }
@@ -1026,7 +1044,13 @@ fn brush_radius(params: &Params, stage: [f32; 2], aspect: f32) -> f32 {
 }
 
 /// `radius` points around `at` on screen, as a length in the layer's frame.
-fn tool_length(map: &Mapping, eng: &Engine, at: [f32; 2], radius: f32, img: [f32; 4]) -> Option<f32> {
+fn tool_length(
+    map: &Mapping,
+    eng: &Engine,
+    at: [f32; 2],
+    radius: f32,
+    img: [f32; 4],
+) -> Option<f32> {
     let p = map.to_tool(eng, at, img)?;
     let x = map.to_tool(eng, [at[0] + radius, at[1]], img)?;
     let y = map.to_tool(eng, [at[0], at[1] + radius], img)?;
@@ -1305,10 +1329,8 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: f32) -> bool {
     let Some((_, l, def)) = current_layer(s) else {
         return false;
     };
-    let (Some(callback), Ok(ctx)) = (
-        def.callbacks.drag.clone(),
-        eng.tool_ctx(&map.rec, map.id),
-    ) else {
+    let (Some(callback), Ok(ctx)) = (def.callbacks.drag.clone(), eng.tool_ctx(&map.rec, map.id))
+    else {
         return false;
     };
     let start = l.source.params.clone();
@@ -1363,7 +1385,11 @@ fn move_handle(s: &mut State, by: [f32; 2], quality: Quality) {
     let Some(h) = s.masks.view.as_mut().and_then(|v| v.handle.as_mut()) else {
         return;
     };
-    let slop = if h.id.is_some() { 2.0 } else { PHOTO_TOUCH_SLOP };
+    let slop = if h.id.is_some() {
+        2.0
+    } else {
+        PHOTO_TOUCH_SLOP
+    };
     if !h.moved && by[0].hypot(by[1]) < slop {
         return;
     }
@@ -1495,14 +1521,20 @@ pub(crate) fn header(s: &State, screen: Screen) -> El {
         .children(history::buttons(s))
         .child(switch_screen_button(s, screen))
         .child(
-            header_button(s, "mask-overlay-toggle", "ui:overlay", "Mask overlay", overlay)
-                .role("switch")
-                .checked(overlay)
-                .on_press(|s: &mut State| {
-                    if let Some(v) = &mut s.masks.view {
-                        v.overlay = !v.overlay;
-                    }
-                }),
+            header_button(
+                s,
+                "mask-overlay-toggle",
+                "ui:overlay",
+                "Mask overlay",
+                overlay,
+            )
+            .role("switch")
+            .checked(overlay)
+            .on_press(|s: &mut State| {
+                if let Some(v) = &mut s.masks.view {
+                    v.overlay = !v.overlay;
+                }
+            }),
         );
     if screen == Screen::Adjust {
         return r.child(crate::stack_button(s, "Adjustments"));
@@ -1517,7 +1549,12 @@ pub(crate) fn header(s: &State, screen: Screen) -> El {
 /// The header button to the mask's other screen, opened as from the Masks list.
 fn switch_screen_button(s: &State, screen: Screen) -> El {
     let (key, icon_id, label, other) = match screen {
-        Screen::Mask => ("mask-switch-adjust", "ui:raw", "Edit adjustments", Screen::Adjust),
+        Screen::Mask => (
+            "mask-switch-adjust",
+            "ui:raw",
+            "Edit adjustments",
+            Screen::Adjust,
+        ),
         Screen::Adjust => ("mask-switch-mask", "ui:mask", "Edit mask", Screen::Mask),
     };
     header_button(s, key, icon_id, label, false).on_press(move |s: &mut State| {
@@ -1546,9 +1583,15 @@ pub(crate) fn layer_row(s: &State, eng: &Engine, bottom: f32) -> El {
         .center_y()
         .justify_between()
         .child(
-            tool_cell(s, "mask-layers".into(), "ui:stack", "Layers", "Layers", list).on_press(
-                move |s: &mut State| set_over(s, (!list).then_some(Over::Layers)),
-            ),
+            tool_cell(
+                s,
+                "mask-layers".into(),
+                "ui:stack",
+                "Layers",
+                "Layers",
+                list,
+            )
+            .on_press(move |s: &mut State| set_over(s, (!list).then_some(Over::Layers))),
         );
     for tool in LAYER_TOOLS {
         let Some(def) = eng.registry().tool(&ToolId::new(tool)) else {
@@ -1671,7 +1714,9 @@ fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
     let sizing = s
         .drag_moved
         .contains(&crate::param_key(l.source.id, &[Seg::Key("size".into())]));
-    let host = full(el().key("brush-circle-host")).clip_soft(0.0).a11y_hidden();
+    let host = full(el().key("brush-circle-host"))
+        .clip_soft(0.0)
+        .a11y_hidden();
     if v.stroke.is_none() && !sizing {
         return host;
     }
@@ -1725,7 +1770,14 @@ fn note(msg: &str) -> El {
 }
 
 /// A row's main part: icon, name and a small second line, pressable when it is a `button`.
-fn row_main(s: &State, icon_id: &str, name: String, detail: &str, enabled: bool, button: bool) -> El {
+fn row_main(
+    s: &State,
+    icon_id: &str,
+    name: String,
+    detail: &str,
+    enabled: bool,
+    button: bool,
+) -> El {
     let t = tok::theme(true);
     let mut names = col()
         .grow(1.0)
@@ -1811,8 +1863,13 @@ pub(crate) fn list_panel(s: &State, rec: &EditRecord) -> El {
             n => format!("{n} layers"),
         };
         let button = |key: &str, ic, label: &str, screen| {
-            entry_button(s, format!("{key}-{}", id.0), ic, &format!("{label} of {}", m.name))
-                .on_press(move |s: &mut State| open(s, screen, id))
+            entry_button(
+                s,
+                format!("{key}-{}", id.0),
+                ic,
+                &format!("{label} of {}", m.name),
+            )
+            .on_press(move |s: &mut State| open(s, screen, id))
         };
         list = list.child(
             entry_row(format!("mask-{}", id.0), false)
@@ -1821,7 +1878,12 @@ pub(crate) fn list_panel(s: &State, rec: &EditRecord) -> El {
                     row_main(s, "ui:mask", m.name.clone(), &detail, m.enabled, false)
                         .key(format!("mask-info-{}", id.0)),
                 )
-                .child(toggle_button(s, id, m.enabled, &format!("Show or hide {}", m.name)))
+                .child(toggle_button(
+                    s,
+                    id,
+                    m.enabled,
+                    &format!("Show or hide {}", m.name),
+                ))
                 .child(
                     switch_button(
                         s,
@@ -1832,8 +1894,18 @@ pub(crate) fn list_panel(s: &State, rec: &EditRecord) -> El {
                     )
                     .on_press(move |s: &mut State| toggle_peek(s, id)),
                 )
-                .child(button("mask-edit", "ui:edit", "Edit the mask", Screen::Mask))
-                .child(button("mask-adjust", "ui:raw", "Edit the adjustments", Screen::Adjust)),
+                .child(button(
+                    "mask-edit",
+                    "ui:edit",
+                    "Edit the mask",
+                    Screen::Mask,
+                ))
+                .child(button(
+                    "mask-adjust",
+                    "ui:raw",
+                    "Edit the adjustments",
+                    Screen::Adjust,
+                )),
         );
     }
     if !any {
@@ -1881,10 +1953,16 @@ fn combine_control(
 fn invert_button(s: &State, l: &MaskLayer, name: &str) -> El {
     let id = l.source.id;
     let label = format!("Invert {name}");
-    switch_button(s, format!("layer-invert-{}", id.0), "ui:invert", &label, l.invert)
-        .on_press(move |s: &mut State| {
-            edit_layer(s, id, Quality::Final, |l| l.invert = !l.invert);
-        })
+    switch_button(
+        s,
+        format!("layer-invert-{}", id.0),
+        "ui:invert",
+        &label,
+        l.invert,
+    )
+    .on_press(move |s: &mut State| {
+        edit_layer(s, id, Quality::Final, |l| l.invert = !l.invert);
+    })
 }
 
 /// The open mask's layers in the order they apply, and the settings of the mask as a whole.
@@ -1902,9 +1980,13 @@ pub(crate) fn layers_panel(
         .key("panel-layers")
         .w_full()
         .gap(STACK_ROW_GAP)
-        .child(list_header(s, "layers", "Layers · apply top to bottom", None, |s| {
-            set_over(s, None)
-        }));
+        .child(list_header(
+            s,
+            "layers",
+            "Layers · apply top to bottom",
+            None,
+            |s| set_over(s, None),
+        ));
     let n = m.mask.layers.len();
     if n == 0 {
         list = list.child(note("This mask has no layers, so it selects nothing."));
@@ -1921,9 +2003,16 @@ pub(crate) fn layers_panel(
         let r = entry_row(format!("layer-{}", id.0), open == Some(id))
             .child(handle)
             .child(
-                row_main(s, &l.source.tool.0, name.clone(), detail, l.source.enabled, true)
-                    .key(format!("layer-open-{}", id.0))
-                    .on_press(move |s: &mut State| open_layer(s, id)),
+                row_main(
+                    s,
+                    &l.source.tool.0,
+                    name.clone(),
+                    detail,
+                    l.source.enabled,
+                    true,
+                )
+                .key(format!("layer-open-{}", id.0))
+                .on_press(move |s: &mut State| open_layer(s, id)),
             )
             .child(invert_button(s, l, &name))
             .child(toggle_button(
@@ -1970,16 +2059,14 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
             row()
                 .w_full()
                 .gap(4.0)
-                .child(
-                    el().grow(1.0).min_w(0.0).child(combine_control(
-                        &format!("combine-{}", id.0),
-                        l.combine,
-                        first,
-                        move |s, combine| {
-                            edit_layer(s, id, Quality::Final, |l| l.combine = combine);
-                        },
-                    )),
-                )
+                .child(el().grow(1.0).min_w(0.0).child(combine_control(
+                    &format!("combine-{}", id.0),
+                    l.combine,
+                    first,
+                    move |s, combine| {
+                        edit_layer(s, id, Quality::Final, |l| l.combine = combine);
+                    },
+                )))
                 .child(invert_button(s, l, &def.name)),
         );
     if first {
@@ -1990,7 +2077,7 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
         );
     }
     // Erase is switched while painting, so it comes first; the color picker is tall, so last.
-    let mut specs: Vec<_> = def.params.iter().collect();
+    let mut specs: Vec<_> = def.params.iter().filter(|p| !p.hidden).collect();
     specs.sort_by_key(|p| match p.kind {
         ParamKind::Bool { .. } => 0,
         ParamKind::Color { .. } => 2,
@@ -2006,9 +2093,12 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
         let value = value.unwrap_or_else(|| spec.kind.default_value());
         c = c.child(match (&spec.kind, &value) {
             // A share of the photo's long edge: percent, with a decimal for small brushes.
-            (ParamKind::Float { default, min, max, .. }, ParamValue::Float(x))
-                if def.callbacks.stroke.is_some() && spec.key == "size" =>
-            {
+            (
+                ParamKind::Float {
+                    default, min, max, ..
+                },
+                ParamValue::Float(x),
+            ) if def.callbacks.stroke.is_some() && spec.key == "size" => {
                 widgets::slider_with_track(
                     id,
                     &path,
@@ -2046,8 +2136,13 @@ pub(crate) fn type_panel(s: &State, eng: &Engine, rec: &EditRecord, tool: &'stat
     let (Some(m), Some(def)) = (current(s), eng.registry().tool(&ToolId::new(tool))) else {
         return col();
     };
-    let add = panel_button(s, "layer-type-add".into(), "ui:add", &format!("Add {}", def.name))
-        .on_press(move |s: &mut State| add_layer(s, &ToolId::new(tool)));
+    let add = panel_button(
+        s,
+        "layer-type-add".into(),
+        "ui:add",
+        &format!("Add {}", def.name),
+    )
+    .on_press(move |s: &mut State| add_layer(s, &ToolId::new(tool)));
     let mut list = col()
         .key("panel-layer-type")
         .w_full()
@@ -2070,7 +2165,12 @@ pub(crate) fn type_panel(s: &State, eng: &Engine, rec: &EditRecord, tool: &'stat
                         .key(format!("type-open-{}", id.0))
                         .on_press(move |s: &mut State| open_layer(s, id)),
                 )
-                .child(toggle_button(s, id, l.source.enabled, &format!("Show or hide {name}")))
+                .child(toggle_button(
+                    s,
+                    id,
+                    l.source.enabled,
+                    &format!("Show or hide {name}"),
+                ))
                 .child(
                     entry_button(
                         s,
@@ -2101,7 +2201,10 @@ fn whole_mask(s: &State, m: &MaskStack, k: &Kit, width: f32, scale: f32) -> El {
             .h(SECTION_H),
     );
     if let Some(inst) = feather
-        && let Some(def) = s.engine.as_ref().and_then(|e| e.registry().tool(&inst.tool))
+        && let Some(def) = s
+            .engine
+            .as_ref()
+            .and_then(|e| e.registry().tool(&inst.tool))
     {
         let ctl = Ctl {
             k,
@@ -2113,15 +2216,19 @@ fn whole_mask(s: &State, m: &MaskStack, k: &Kit, width: f32, scale: f32) -> El {
         c = c.children(ctl.tool_params(def, inst));
     }
     let pill = |key: &str, label, on: bool| {
-        pill_button(key.into(), label, on).role("switch").checked(on)
+        pill_button(key.into(), label, on)
+            .role("switch")
+            .checked(on)
     };
     c.child(
         row()
             .w_full()
             .gap(8.0)
-            .child(pill("mask-invert", "Invert", m.mask.invert).on_press(|s: &mut State| {
-                edit_mask(s, Quality::Final, |m| m.mask.invert = !m.mask.invert);
-            }))
+            .child(
+                pill("mask-invert", "Invert", m.mask.invert).on_press(|s: &mut State| {
+                    edit_mask(s, Quality::Final, |m| m.mask.invert = !m.mask.invert);
+                }),
+            )
             .child(
                 pill("mask-feather-toggle", "Feather", feather.is_some()).on_press(toggle_feather),
             ),
@@ -2263,8 +2370,19 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
         .size(22.0, 22.0)
         .radius(6.0)
         .center()
-        .fill(if c.dont_show { accent } else { Color::TRANSPARENT })
-        .border(2.0, if c.dont_show { accent } else { t.text_secondary })
+        .fill(if c.dont_show {
+            accent
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(
+            2.0,
+            if c.dont_show {
+                accent
+            } else {
+                t.text_secondary
+            },
+        )
         .children(c.dont_show.then(|| icon(s, "ui:check", 16.0)))
         .a11y_hidden();
     let checkbox = row()

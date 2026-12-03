@@ -257,7 +257,12 @@ impl PartialEq for ToolData {
 
 impl std::fmt::Debug for ToolData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ToolData({} values, generation {})", self.values.len(), self.generation)
+        write!(
+            f,
+            "ToolData({} values, generation {})",
+            self.values.len(),
+            self.generation
+        )
     }
 }
 

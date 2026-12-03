@@ -2,7 +2,10 @@ id = "builtin.geometry"
 # v3: `constrain` moved from `crop` to `geometry` (default false). While Geometry is
 # untouched, Crop & Rotate is always constrained; once any Geometry transform is edited,
 # `geometry.constrain` controls whether `geometry.scale` auto-fits to cover the crop.
-version = 3
+# v4: hidden `scale_manual` replaces the Scale heuristic; Guided Upright adds hidden
+# `guides` (input-frame point pairs) and the solved `guide_*` offsets. The lens focal is
+# read at render time from the source metadata, not saved in params.
+version = 4
 name = "Geometry"
 icon = "icon.svg"
 input = "rgb"
@@ -110,3 +113,38 @@ kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
 key = "constrain"
 label = "Constrain crop"
 kind = { bool = { default = false } }
+
+[[params.kind.struct.fields]]
+key = "scale_manual"
+label = "Manual scale"
+hidden = true
+kind = { bool = { default = false } }
+
+# Guided Upright. Guides are two points in the tool's input frame (pre-transform); the
+# solved offsets below are added to the matching visible sliders for rendering only.
+[[params.kind.struct.fields]]
+key = "guides"
+label = "Guides"
+hidden = true
+kind = { list = { default_len = 0, item = { struct = { fields = [
+    { key = "start", label = "Start", kind = { point = { default = { x = 0.0, y = 0.0 } } } },
+    { key = "end", label = "End", kind = { point = { default = { x = 0.0, y = 0.0 } } } },
+] } } } }
+
+[[params.kind.struct.fields]]
+key = "guide_vertical"
+label = "Guided vertical"
+hidden = true
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "guide_horizontal"
+label = "Guided horizontal"
+hidden = true
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "guide_rotate"
+label = "Guided rotate"
+hidden = true
+kind = { float = { default = 0.0, min = -45.0, max = 45.0, unit = "degrees" } }
