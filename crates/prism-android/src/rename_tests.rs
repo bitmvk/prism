@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::history::{self, Dir};
-use crate::masks::tests::{add, adjust, masks_panel, new_mask, settled, tap_off_name};
+use crate::masks::tests::{add, adjust, done, new_mask, settled, tap_off_name};
 use crate::masks::{find_stack, mask_title};
 use crate::tests::{element_rect, idle, opened, opened_at, settle, tap};
 use crate::{PanelView, Seg, add_tool, value_entry};
@@ -226,13 +226,17 @@ fn a_saved_record_without_names_reads_and_upgrades() {
 fn a_mask_layer_renames_from_its_name_and_the_rest_of_the_row_opens_it() {
     let mut rt = opened();
     let first = add(&mut rt, "builtin.mask.radial");
-    rt.update(|s, _| crate::masks::add_layer(s, &ToolId::new("builtin.mask.radial")));
+    rt.update(|s, _| {
+        crate::masks::add_layer(
+            s,
+            &ToolId::new("builtin.mask.radial"),
+            prism_core::edit::Combine::Add,
+        )
+    });
     settled(&mut rt);
     let second = *crate::masks::tests::layer_ids(&rt.state).last().unwrap();
     assert_ne!(first, second);
-    tap(&mut rt, "mask-layers");
-    settled(&mut rt);
-    assert!(rt.find(&format!("layer-open-{}", first.0)).is_some());
+    assert!(rt.find(&format!("mask-layer-open-{}", first.0)).is_some());
 
     // The name, inside the row's open button, renames.
     open_rename(&mut rt, first);
@@ -244,7 +248,7 @@ fn a_mask_layer_renames_from_its_name_and_the_rest_of_the_row_opens_it() {
     assert!(other.starts_with("Radial Gradient"), "{other}");
 
     // Off the name (its second line), the row still opens the layer.
-    tap_off_name(&mut rt, &format!("layer-open-{}", second.0));
+    tap_off_name(&mut rt, &format!("mask-layer-open-{}", second.0));
     settled(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(second));
     assert_eq!(
@@ -269,7 +273,7 @@ fn an_adjustment_inside_a_mask_renames_from_the_stack() {
     });
     settled(&mut rt);
     let inner = find_stack(&rec(&rt).stack, mask).unwrap().entries[0].id();
-    masks_panel(&mut rt);
+    done(&mut rt);
     tap(&mut rt, "stack");
     settled(&mut rt);
     open_rename(&mut rt, inner);
@@ -283,10 +287,13 @@ fn an_adjustment_inside_a_mask_renames_from_the_stack() {
 }
 
 #[test]
-fn a_mask_renames_from_the_masks_panel_and_shows_its_default_when_unnamed() {
+fn a_mask_renames_from_the_stack_and_shows_its_default_when_unnamed() {
     let mut rt = opened();
     let a = new_mask(&mut rt);
     let b = new_mask(&mut rt);
+    done(&mut rt);
+    tap(&mut rt, "stack");
+    settled(&mut rt);
     assert_eq!((mask_name(&rt, a), mask_name(&rt, b)), (None, None));
     assert_eq!(mask_title(rec(&rt), a), "Mask 1");
     assert_eq!(mask_title(rec(&rt), b), "Mask 2");
@@ -318,15 +325,15 @@ fn a_mask_renames_from_the_masks_panel_and_shows_its_default_when_unnamed() {
     assert_eq!(mask_name(&rt, a), None, "its default typed out");
     assert_eq!(steps(&rt), before);
 
-    // The mask screen's More menu opens the same dialog.
-    tap(&mut rt, &format!("mask-edit-{}", b.0));
+    // Mask mode's actions open the same dialog.
+    tap(&mut rt, &format!("stack-edit-{}", b.0));
     settled(&mut rt);
-    tap(&mut rt, "mask-more");
+    tap(&mut rt, "mask-actions");
     tap(&mut rt, "mask-rename");
     assert_eq!(renaming(&rt), Some(b));
     rename_to(&mut rt, "Ground");
     assert_eq!(mask_name(&rt, b).as_deref(), Some("Ground"));
-    masks_panel(&mut rt);
+    done(&mut rt);
 }
 
 #[test]

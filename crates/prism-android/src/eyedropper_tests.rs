@@ -481,13 +481,14 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
 }
 
 #[test]
-fn the_pick_preview_shows_with_the_overlay_off() {
+fn the_pick_preview_shows_in_place_of_the_overlay() {
     let mut rt = opened();
     let id = add(&mut rt, "builtin.mask.luminance");
-    tap(&mut rt, "mask-overlay-toggle");
     settled(&mut rt);
     assert!(armed(&rt.state).is_some());
-    assert_eq!(masks::overlay_rgba(&rt.state), None, "the overlay is off");
+    // A selected layer always shows its mask's overlay (the overlay toggle cannot turn it off).
+    let own = masks::overlay_rgba(&rt.state);
+    assert!(own.is_some(), "the overlay is on");
     let history = steps(&rt);
     let at = on_photo(&rt, [0.9, 0.85]);
     rt.pointer_down(at.0, at.1);
@@ -507,7 +508,11 @@ fn the_pick_preview_shows_with_the_overlay_off() {
         None,
         "put away after the lift"
     );
-    assert_eq!(masks::overlay_rgba(&rt.state), None);
+    assert!(
+        masks::overlay_rgba(&rt.state).is_some(),
+        "the mask's own again"
+    );
+    assert_ne!(masks::overlay_rgba(&rt.state), own, "of the picked layer");
     assert!(rt.state.find_instance(id).is_some());
 }
 
@@ -707,12 +712,12 @@ fn answers_for_what_is_gone_are_dropped() {
         )
     });
     assert!(gone(&rt));
-    // The empty mask goes with the next step.
-    rt.update(|s, tx| crate::history::step(s, Dir::Undo, tx));
-    settled(&mut rt);
+    // Its mask went with it: they were made as one step.
     assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
 
     // Another photo.
+    tap(&mut rt, "mask-done");
+    settled(&mut rt);
     tap(&mut rt, "tool-builtin.white_balance");
     let id = rt.state.pending.as_ref().unwrap().id;
     tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));

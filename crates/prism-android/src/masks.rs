@@ -1,21 +1,22 @@
-//! Masks: the editor's Masks panel, and the two screens it opens on one mask over the same
-//! photo, each built like the editor. The panel adds empty masks to the stack and can show one
-//! mask in red over the photo. Edit Mask's bottom row has a Layers cell listing the layers and a
-//! cell per layer type listing that type's layers; the panel shows the open layer's settings,
-//! and the mask is in red over the photo. Edit Adjustments is the editor itself on the mask's
-//! tools ([`crate::Place`]). Each screen's header has a button to the other one.
+//! Mask mode, Lightroom's model: one mode over the photo in which what is selected decides what
+//! the bottom shows. A floating strip lists the masks; the selected one expands into its layers.
+//! With a mask selected, the bottom is the editor's own tool row and panels writing to that
+//! mask's adjustments ([`crate::Place::Mask`]); with a layer selected, it is that layer's panel
+//! and the layer takes the photo's one-finger input. A new mask is always made with its first
+//! layer, from the type picker. The mask shows in red over the photo: briefly after it is
+//! selected or adjusted, always while a layer is selected or the overlay is pinned on. A pin
+//! on the photo marks each mask.
 //!
-//! The open layer takes the photo's one-finger input: a brush paints and a gradient's handles
-//! are dragged; two fingers always zoom and pan. Positions go through [`Mapping`] so they hold
-//! under crop, rotation and zoom.
+//! The selected layer takes the photo's one-finger input: a brush paints and a gradient's
+//! handles are dragged; two fingers always zoom and pan. Positions go through [`Mapping`] so
+//! they hold under crop, rotation and zoom.
 
 use crate::{
     Ctl, HEADER_H, INTERACTIVE_LONG_EDGE, PANEL_HEADER_H, PHOTO_TOUCH_SLOP, PREVIEW_LONG_EDGE,
-    PanelView, Place, QUICK_LONG_EDGE, Quality, SECTION_H, STACK_ROW_GAP, STACK_ROW_H, Seg,
-    StageLayout, State, ToastKind, ZoomView, close_panels, entry_button, entry_row, eyedropper,
-    guard, header_button, history, icon, instance_header, instance_name, modal_layers,
-    panel_button, pill_button, reorder_handle, reorder_row, segment_button, segmented_control,
-    tool_cell, tool_label, value_entry, widgets,
+    PanelView, Place, QUICK_LONG_EDGE, Quality, STACK_ROW_GAP, STACK_ROW_H, Seg, StageLayout,
+    State, ToastKind, ZoomView, close_panels, entry_button, entry_row, eyedropper, guard,
+    header_button, history, icon, instance_header, instance_name, modal_layers, reorder_handle,
+    reorder_row, segment_button, segmented_control, tool_cell, tool_label, value_entry, widgets,
 };
 use prism_core::edit::{Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, StackEntry};
 use prism_core::engine::RenderRequest;
@@ -31,11 +32,12 @@ use rune::{
     Waker, col, el, row, text,
 };
 use rune_kit::Kit;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// The layer types a mask offers, in the order of Edit Mask's bottom row.
+/// The layer types a mask offers, in the type picker's order.
 const LAYER_TOOLS: [&str; 5] = [
     "builtin.mask.brush",
     "builtin.mask.linear",
@@ -47,18 +49,20 @@ const FEATHER_TOOL: &str = "builtin.mask.feather";
 /// Opacity of the red overlay where the mask is full.
 const OVERLAY_ALPHA: f32 = 0.5;
 const OVERLAY_RGB: [u8; 3] = [235, 40, 40];
+/// How long (seconds) the overlay shows after a mask is selected or adjusted.
+pub(crate) const FLASH_SECS: f64 = 0.8;
 /// Screen points a finger moves before its stroke gets another point.
 const STROKE_POINT_GAP: f32 = 1.0;
 /// A second finger landing this soon (seconds) after the first drops the stroke it began.
 const STROKE_CANCEL_SECS: f64 = 0.3;
 /// Travel (points) before a stroke shows, so that the first finger of a pinch paints nothing.
 const STROKE_SLOP: f32 = 4.0;
+/// Long edge (px) of the renders that find a mask's pin.
+const PIN_LONG_EDGE: f32 = QUICK_LONG_EDGE;
 
-/// The mask screens' state, inside [`State`].
+/// Mask mode's state, inside [`State`].
 pub(crate) struct Masks {
     view: Option<View>,
-    /// The mask the editor shows in red while its Masks panel is open.
-    peek: Option<InstanceId>,
     overlay_req: Latest<Result<OverlayOut, String>>,
     /// Raised whenever answers still in flight stop being wanted: another photo or mask, an
     /// undo, or leaving.
@@ -78,6 +82,9 @@ pub(crate) struct Masks {
     cursor: Live<[f32; 2]>,
     /// A layer change waiting for the first-layer warning's answer.
     confirm: Option<Confirm>,
+    /// Where each mask's pin is ([`pin_of`]), by mask.
+    pins: HashMap<InstanceId, Pin>,
+    pin_req: Latest<Result<(PinKey, Option<[f32; 2]>), String>>,
 }
 
 /// A change to a mask's layers that can make another layer the first visible one, which
@@ -124,7 +131,6 @@ impl Default for Masks {
     fn default() -> Self {
         Self {
             view: None,
-            peek: None,
             overlay_req: Latest::default(),
             epoch: Arc::new(AtomicU64::new(0)),
             overlay_px: Pixels::new(),
@@ -135,39 +141,49 @@ impl Default for Masks {
             preview_px: Pixels::new(),
             cursor: Live::new([0.0, 0.0]),
             confirm: None,
+            pins: HashMap::new(),
+            pin_req: Latest::default(),
         }
     }
 }
 
-/// The two screens of a mask.
+/// What Mask mode edits: the mask's adjustments, or one of its layers (by its source).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Screen {
+pub(crate) enum Selected {
     Mask,
-    Adjust,
+    Layer(InstanceId),
 }
 
-/// The header's "more" menu.
+/// What the type picker's choice makes: a new mask holding that layer, or a layer joining
+/// the selected mask in this way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Menu {
-    More,
+pub(crate) enum Picker {
+    Create,
+    Join(Combine),
 }
 
-/// A list Edit Mask shows over the open layer's panel: all the layers, or those of one type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Over {
-    Layers,
-    Type(&'static str),
+/// The overlay's brief showing after a mask is selected or adjusted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Flash {
+    Off,
+    /// Starts at the next poll, which knows the time.
+    Pending,
+    Until(f64),
 }
 
-/// The open mask screen.
+/// Mask mode.
 struct View {
-    screen: Screen,
-    mask: InstanceId,
-    /// The layer whose panel is open, by its source instance.
-    layer: Option<InstanceId>,
-    over: Option<Over>,
+    /// The selected mask; `None` only while there is no mask (the picker makes one).
+    mask: Option<InstanceId>,
+    selected: Selected,
+    picker: Option<Picker>,
+    /// The overlay is pinned on.
     overlay: bool,
-    menu: Option<Menu>,
+    flash: Flash,
+    /// The `edit_rev` the last flash answered: a later edit of the mask flashes again.
+    seen_rev: u64,
+    /// The mask whose actions menu is open.
+    menu: Option<InstanceId>,
     stroke: Option<LiveStroke>,
     handle: Option<HandleDrag>,
     /// A gradient just added: a drag on the photo places it.
@@ -196,6 +212,22 @@ pub(crate) struct OverlayImage {
     w: u32,
     h: u32,
     rgba: Vec<u8>,
+}
+
+/// Which record a mask's pin was found in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PinKey {
+    mask: InstanceId,
+    edit_rev: u64,
+    open_gen: u64,
+}
+
+/// A mask's pin: where it sits on the photo (0..1 of the shown frame), when the mask selects
+/// anything, as of `key`.
+#[derive(Clone, Copy, Debug)]
+struct Pin {
+    key: PinKey,
+    at: Option<[f32; 2]>,
 }
 
 /// What [`Masks::preview`] shows: a pick's preview of `mask`, rendered from the record at
@@ -239,32 +271,48 @@ struct HandleDrag {
 }
 
 impl Masks {
-    /// The open screen.
-    pub(crate) fn screen(&self) -> Option<Screen> {
-        Some(self.view.as_ref()?.screen)
+    /// Mask mode is open.
+    pub(crate) fn open(&self) -> bool {
+        self.view.is_some()
     }
 
-    /// The mask of the open screen.
-    fn open_mask(&self) -> Option<InstanceId> {
-        Some(self.view.as_ref()?.mask)
+    /// The selected mask.
+    pub(crate) fn open_mask(&self) -> Option<InstanceId> {
+        self.view.as_ref()?.mask
     }
 
-    /// The mask whose adjustments are being edited.
+    /// The selected layer, by its source.
+    pub(crate) fn open_layer(&self) -> Option<InstanceId> {
+        match self.view.as_ref()?.selected {
+            Selected::Layer(id) => Some(id),
+            Selected::Mask => None,
+        }
+    }
+
+    /// The mask whose adjustments the editor's tool row and panels edit: the selected mask,
+    /// while no layer is.
     pub(crate) fn adjusted(&self) -> Option<InstanceId> {
         let v = self.view.as_ref()?;
-        (v.screen == Screen::Adjust).then_some(v.mask)
+        v.mask.filter(|_| v.selected == Selected::Mask)
+    }
+
+    /// A layer is selected: it owns the photo's one-finger input, so tapping the photo neither
+    /// hides the controls nor adjusts a tool.
+    pub(crate) fn layer_selected(&self) -> bool {
+        self.open_layer().is_some()
     }
 
     pub(crate) fn set_waker(&mut self, waker: Waker) {
-        self.overlay_req.set_waker(waker);
+        self.overlay_req.set_waker(waker.clone());
+        self.pin_req.set_waker(waker);
     }
 
-    /// Leaves without opening the editor's Masks panel, and hides the editor's overlay (the
-    /// photo is going away).
+    /// Leaves Mask mode (the photo is going away).
     pub(crate) fn reset(&mut self) {
         self.view = None;
-        self.peek = None;
         self.confirm = None;
+        self.pins.clear();
+        self.pin_req.cancel();
         self.drop_answers();
     }
 
@@ -315,20 +363,24 @@ fn current(s: &State) -> Option<&MaskStack> {
     find_stack(&s.rec.as_ref()?.stack, s.masks.open_mask()?)
 }
 
-/// The open layer, its tool and its mask.
+/// The selected layer, its tool and its mask.
 fn current_layer(s: &State) -> Option<(&MaskStack, &MaskLayer, &ToolDef)> {
-    let id = s.masks.view.as_ref()?.layer?;
+    let id = s.masks.open_layer()?;
     let (m, l) = layer(s.rec.as_ref()?, id)?;
     let def = s.engine.as_ref()?.registry().tool(&l.source.tool)?;
     Some((m, l, def))
 }
 
-/// The one way Edit Mask changes its mask. The first enabled layer always adds: anything
-/// else would leave the mask empty.
+/// The one way the selected mask's layers change. The first enabled layer always adds:
+/// anything else would leave the mask empty.
 fn edit_mask(s: &mut State, quality: Quality, f: impl FnOnce(&mut MaskStack)) {
-    let Some(id) = s.masks.open_mask() else {
-        return;
-    };
+    if let Some(id) = s.masks.open_mask() {
+        edit_mask_of(s, id, quality, f);
+    }
+}
+
+/// [`edit_mask`] on mask `id`.
+fn edit_mask_of(s: &mut State, id: InstanceId, quality: Quality, f: impl FnOnce(&mut MaskStack)) {
     s.edit(quality, |rec| {
         if let Some(m) = rec.find_mask_stack_mut(id) {
             f(m);
@@ -393,24 +445,22 @@ fn converted_layer(s: &State, change: LayerChange) -> Option<String> {
         .then(|| instance_name(eng, rec, &after.source))
 }
 
-/// Makes `change` as one step.
+/// Makes `change` as one step. Deleting the mask's last layer deletes the mask: no mask is
+/// left empty. A deleted layer that was selected leaves its mask selected.
 fn apply_change(s: &mut State, change: LayerChange) {
     let LayerChange::Delete(id) = change else {
         return edit_mask(s, Quality::Final, |m| change.apply(&mut m.mask.layers));
     };
-    // The panel of a deleted layer moves to the nearest other one of its type, or closes.
-    let Some(rec) = &s.rec else { return };
-    let Some((_, l)) = layer(rec, id) else { return };
-    let siblings = crate::siblings(rec, Place::Stack, &l.source);
-    let at = siblings.iter().position(|(_, i)| i.id == id).unwrap_or(0);
-    let next = at.checked_sub(1).unwrap_or(at + 1);
-    let next = siblings.get(next).map(|(_, i)| i.id);
-    edit_mask(s, Quality::Final, |m| change.apply(&mut m.mask.layers));
-    if next.is_none() {
-        s.instance_menu = false;
+    s.instance_menu = false;
+    if s.masks.open_layer() == Some(id) {
+        let mask = s.masks.open_mask();
+        select_mask(s, mask);
     }
-    if s.masks.view.as_ref().is_some_and(|v| v.layer == Some(id)) {
-        set_layer(s, next);
+    match current(s) {
+        Some(m) if m.mask.layers.iter().all(|l| l.source.id == id) => {
+            delete_mask(s, m.id);
+        }
+        _ => edit_mask(s, Quality::Final, |m| change.apply(&mut m.mask.layers)),
     }
 }
 
@@ -493,25 +543,40 @@ fn mask_name(rec: &EditRecord, base: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Adds an empty, unnamed mask (it shows as "Mask N") to the stack as one step, where its
-/// layers' tools go: below late ones such as Geometry.
-fn add_mask(s: &mut State) -> Option<InstanceId> {
+/// A new layer of `def` joining a mask in the way `combine` says.
+fn new_layer(rec: &mut EditRecord, def: &ToolDef, combine: Combine) -> MaskLayer {
+    MaskLayer {
+        source: rec.instance(def),
+        combine,
+        density: 1.0,
+        invert: false,
+    }
+}
+
+/// Adds an unnamed mask (it shows as "Mask N") holding one layer of `tool` to the stack as one
+/// step, where its layers' tools go: below late ones such as Geometry. Returns the mask and
+/// the layer.
+fn create_mask(s: &mut State, tool: &ToolId) -> Option<(InstanceId, InstanceId)> {
     let eng = s.engine.clone()?;
+    let def = eng.registry().tool(tool).cloned()?;
     if s.open_in_flight || s.rec.is_none() {
         return None;
     }
     let mut added = None;
     s.edit(Quality::Final, |rec| {
-        let idx = eng.insert_index(rec, &ToolId::new(LAYER_TOOLS[0]));
-        let m = rec.mask_stack("", Mask::default());
-        added = Some(m.id);
+        let idx = eng.insert_index(rec, tool);
+        let mut m = rec.mask_stack("", Mask::default());
+        let l = new_layer(rec, &def, Combine::Add);
+        added = Some((m.id, l.source.id));
+        m.mask.layers.push(l);
         rec.stack.insert(idx, StackEntry::Masked(m));
     });
     added
 }
 
-/// Adds a layer of `tool` to the open mask, adding to it, and opens its panel.
-pub(crate) fn add_layer(s: &mut State, tool: &ToolId) {
+/// Adds a layer of `tool` to the selected mask, joining it as `combine` says (the first
+/// visible layer always adds), and selects it.
+pub(crate) fn add_layer(s: &mut State, tool: &ToolId, combine: Combine) {
     let Some(eng) = s.engine.clone() else { return };
     let Some(def) = eng.registry().tool(tool).cloned() else {
         return;
@@ -521,25 +586,26 @@ pub(crate) fn add_layer(s: &mut State, tool: &ToolId) {
     };
     let mut added = None;
     s.edit(Quality::Final, |rec| {
-        let layer = MaskLayer {
-            source: rec.instance(&def),
-            combine: Combine::Add,
-            density: 1.0,
-            invert: false,
-        };
+        let layer = new_layer(rec, &def, combine);
         added = Some(layer.source.id);
         if let Some(m) = rec.find_mask_stack_mut(mask) {
             m.mask.layers.push(layer);
             first_adds(m);
         }
     });
-    let Some(id) = added else { return };
-    open_layer(s, id);
-    // A new gradient may be placed by dragging on the photo, and a new range picks from it.
+    if let Some(id) = added {
+        layer_added(s, id, &def);
+    }
+}
+
+/// Selects layer `id` just added: a new gradient may be placed by dragging on the photo, and
+/// a new range picks from it.
+fn layer_added(s: &mut State, id: InstanceId, def: &ToolDef) {
+    select_layer(s, id);
     if let Some(v) = &mut s.masks.view {
         v.place = def.callbacks.drag.is_some().then_some(id);
     }
-    if let Some(pick) = eyedropper::first_pick(&def) {
+    if let Some(pick) = eyedropper::first_pick(def) {
         eyedropper::arm(s, id, pick);
     }
 }
@@ -548,20 +614,16 @@ fn move_layer(s: &mut State, from: usize, to: usize) {
     change_layers(s, LayerChange::Move { from, to });
 }
 
-/// Deletes layer `id`. The panel of a deleted layer moves to the nearest other one of its
-/// type, or closes.
+/// Deletes layer `id` ([`apply_change`]).
 pub(crate) fn delete_layer(s: &mut State, id: InstanceId) {
     change_layers(s, LayerChange::Delete(id));
 }
 
-/// Adds the whole mask's feather, or takes it off again.
-fn toggle_feather(s: &mut State) {
+/// Adds mask `mask`'s whole feather, or takes it off again.
+fn toggle_feather(s: &mut State, mask: InstanceId) {
     let Some(eng) = s.engine.clone() else { return };
     let tool = ToolId::new(FEATHER_TOOL);
     let Some(def) = eng.registry().tool(&tool).cloned() else {
-        return;
-    };
-    let Some(mask) = s.masks.open_mask() else {
         return;
     };
     s.edit(Quality::Final, |rec| {
@@ -576,13 +638,16 @@ fn toggle_feather(s: &mut State) {
     });
 }
 
-/// Deletes the open mask, back to the Masks panel.
-fn delete_mask(s: &mut State) {
-    let Some(id) = s.masks.open_mask() else {
-        return;
-    };
+/// Deletes mask `id`. When it was selected, the next mask is, or the picker opens to make one.
+fn delete_mask(s: &mut State, id: InstanceId) {
     crate::remove_entry(s, id);
-    leave(s);
+    if s.masks.open_mask() == Some(id) {
+        let next = s
+            .rec
+            .as_ref()
+            .and_then(|r| mask_list(r).next().map(|m| m.id));
+        select_mask(s, next);
+    }
 }
 
 /// Gives `m` and everything in it new ids.
@@ -602,11 +667,8 @@ fn fresh_ids(rec: &mut EditRecord, m: &mut MaskStack) {
     }
 }
 
-/// Copies the open mask right above itself and opens the copy.
-fn duplicate_mask(s: &mut State) {
-    let Some(id) = s.masks.open_mask() else {
-        return;
-    };
+/// Copies mask `id` right above itself and selects the copy.
+fn duplicate_mask(s: &mut State, id: InstanceId) {
     let mut copied = None;
     s.edit(Quality::Final, |rec| {
         let Some(at) = rec.stack.iter().position(|e| e.id() == id) else {
@@ -624,38 +686,141 @@ fn duplicate_mask(s: &mut State) {
         copied = Some(m.id);
         rec.stack.insert(at + 1, StackEntry::Masked(m));
     });
-    if let Some(copied) = copied {
-        set_layer(s, None);
-        if let Some(v) = &mut s.masks.view {
-            v.mask = copied;
-        }
-        s.masks.drop_answers();
+    if copied.is_some() {
+        select_mask(s, copied);
     }
 }
 
-// ── opening, leaving ────────────────────────────────────────────────
+// ── entering, selecting, leaving ────────────────────────────────────
 
-/// Opens a screen on `mask`.
-pub(crate) fn open(s: &mut State, screen: Screen, mask: InstanceId) {
+/// Enters Mask mode with `mask` selected, or the newest mask; with no mask, the picker opens to
+/// make one. In the mode already, selects `mask`.
+pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
     // The record is about to be replaced.
     if s.open_in_flight || s.rec.is_none() {
         return;
     }
-    switch(s);
-    s.masks.view = Some(View {
-        screen,
-        mask,
-        layer: None,
-        over: None,
-        overlay: screen == Screen::Mask,
-        menu: None,
-        stroke: None,
-        handle: None,
-        place: None,
-        live_rev: 0,
+    if !s.masks.open() {
+        switch(s);
+        s.masks.view = Some(View {
+            mask: None,
+            selected: Selected::Mask,
+            picker: None,
+            overlay: false,
+            flash: Flash::Off,
+            seen_rev: s.edit_rev,
+            menu: None,
+            stroke: None,
+            handle: None,
+            place: None,
+            live_rev: 0,
+        });
+    }
+    let mask = mask.or_else(|| {
+        s.rec
+            .as_ref()
+            .and_then(|r| mask_list(r).next().map(|m| m.id))
     });
-    s.masks.peek = None;
-    s.masks.drop_answers();
+    select_mask(s, mask);
+}
+
+/// Selects mask `mask`, so the tool row edits its adjustments, and shows it in red for a
+/// moment. `None` (no mask left) opens the picker to make one.
+pub(crate) fn select_mask(s: &mut State, mask: Option<InstanceId>) {
+    let Some(v) = &s.masks.view else { return };
+    let other = v.mask != mask;
+    if other || v.selected != Selected::Mask {
+        end_gesture(s);
+    }
+    // The open tool belongs to the mask that was selected.
+    if other {
+        close_panels(s);
+        s.masks.drop_answers();
+    }
+    let rev = s.edit_rev;
+    if let Some(v) = &mut s.masks.view {
+        v.mask = mask;
+        v.selected = Selected::Mask;
+        v.place = None;
+        v.picker = mask.is_none().then_some(Picker::Create);
+        v.flash = if mask.is_some() {
+            Flash::Pending
+        } else {
+            Flash::Off
+        };
+        v.seen_rev = rev;
+    }
+}
+
+/// Selects layer `id` of the selected mask: its panel opens, the overlay shows and the layer
+/// takes the photo.
+pub(crate) fn select_layer(s: &mut State, id: InstanceId) {
+    end_gesture(s);
+    if let Some(v) = &mut s.masks.view {
+        v.selected = Selected::Layer(id);
+        v.picker = None;
+        v.place = None;
+        // The overlay is on while a layer is selected: no flash is left to end.
+        v.flash = Flash::Off;
+    }
+}
+
+/// Ends what the photo's finger was doing for the selection being left.
+fn end_gesture(s: &mut State) {
+    end_stroke(s);
+    cancel_handle(s);
+    s.clear_drags();
+    s.instance_menu = false;
+    s.stack_drag = None;
+    value_entry::close(s);
+    eyedropper::disarm(s);
+}
+
+/// Opens the type picker for `picker`, or closes it when it is open for that already.
+fn toggle_picker(s: &mut State, picker: Picker) {
+    let Some(v) = &s.masks.view else { return };
+    if v.picker == Some(picker) {
+        return close_picker(s);
+    }
+    if picker != Picker::Create && v.mask.is_none() {
+        return;
+    }
+    end_gesture(s);
+    close_panels(s);
+    if let Some(v) = &mut s.masks.view {
+        v.picker = Some(picker);
+    }
+}
+
+/// Puts the type picker away.
+pub(crate) fn close_picker(s: &mut State) {
+    if let Some(v) = &mut s.masks.view {
+        v.picker = None;
+    }
+}
+
+/// The picker's choice: a new mask of `tool`, or a layer of it joining the selected mask.
+fn pick(s: &mut State, tool: &ToolId) {
+    let Some(picker) = s.masks.view.as_ref().and_then(|v| v.picker) else {
+        return;
+    };
+    close_picker(s);
+    match picker {
+        Picker::Create => {
+            let Some((mask, id)) = create_mask(s, tool) else {
+                return;
+            };
+            select_mask(s, Some(mask));
+            if let Some(def) = s
+                .engine
+                .clone()
+                .and_then(|e| e.registry().tool(tool).cloned())
+            {
+                layer_added(s, id, &def);
+            }
+        }
+        Picker::Join(combine) => add_layer(s, tool, combine),
+    }
 }
 
 /// Answers the first-layer warning with Cancel, when it is open.
@@ -677,20 +842,19 @@ fn confirm_first_layer(s: &mut State) {
     apply_change(s, c.change);
 }
 
-/// Back to the editor with its Masks panel open; whether a screen was open.
+/// Back to the photo's editor; whether Mask mode was open.
 pub(crate) fn leave(s: &mut State) -> bool {
-    if s.masks.view.is_none() {
+    if !s.masks.open() {
         return false;
     }
     end_stroke(s);
     cancel_handle(s);
     switch(s);
     s.masks.reset();
-    s.masks_open = true;
     true
 }
 
-/// Puts away whatever the screen being left had open.
+/// Puts away whatever was open when Mask mode is entered or left.
 fn switch(s: &mut State) {
     s.masks.confirm = None;
     value_entry::close(s);
@@ -701,24 +865,20 @@ fn switch(s: &mut State) {
     s.clear_drags();
 }
 
-/// The record was stepped through the history: the open mask or layer may be gone.
+/// The record was stepped through the history: the selected mask or layer may be gone. A
+/// gone mask leaves the next one selected, or the picker open when none is left.
 pub(crate) fn restored(s: &mut State) {
-    // The editor's red overlay may show a mask the step changed.
-    if s.masks.peek.is_some() {
-        s.masks.drop_answers();
-    }
     let Some(v) = &mut s.masks.view else { return };
     v.stroke = None;
     v.handle = None;
     v.place = None;
-    let (mask, open) = (v.mask, v.layer);
+    let (mask, open) = (v.mask, s.masks.open_layer());
     let Some(rec) = &s.rec else { return };
-    if find_stack(&rec.stack, mask).is_none() {
-        leave(s);
-        return;
-    }
-    if open.is_some_and(|id| layer(rec, id).is_none()) {
-        set_layer(s, None);
+    if mask.is_none_or(|m| find_stack(&rec.stack, m).is_none()) {
+        let next = mask_list(rec).next().map(|m| m.id);
+        select_mask(s, next);
+    } else if open.is_some_and(|id| layer(rec, id).is_none()) {
+        select_mask(s, mask);
     }
     s.masks.drop_answers();
 }
@@ -735,87 +895,39 @@ pub(crate) fn cancel_gesture(s: &mut State) {
     cancel_handle(s);
 }
 
-/// The panel of Edit Mask, when that is open.
+/// Mask mode's own panel, when it shows one: the type picker, or the selected layer's. With a
+/// mask selected the editor's panels show (`None`).
 pub(crate) fn panel_view(s: &State) -> Option<PanelView> {
-    let v = s.masks.view.as_ref().filter(|v| v.screen == Screen::Mask)?;
-    Some(match (v.over, v.layer) {
-        (Some(Over::Layers), _) => PanelView::Layers,
-        (Some(Over::Type(tool)), _) => PanelView::LayerType(tool),
-        (None, Some(id)) if s.find_instance(id).is_some() => PanelView::Layer(id),
-        _ => PanelView::Hidden,
-    })
-}
-
-fn set_layer(s: &mut State, id: Option<InstanceId>) {
-    end_stroke(s);
-    cancel_handle(s);
-    s.clear_drags();
-    if let Some(v) = &mut s.masks.view {
-        v.layer = id;
-        v.place = None;
+    let v = s.masks.view.as_ref()?;
+    if v.picker.is_some() {
+        return Some(PanelView::MaskTypes);
+    }
+    match v.selected {
+        Selected::Layer(id) if s.find_instance(id).is_some() => Some(PanelView::Layer(id)),
+        Selected::Layer(_) => Some(PanelView::Hidden),
+        Selected::Mask if v.mask.is_none() => Some(PanelView::Hidden),
+        Selected::Mask => None,
     }
 }
 
-/// Opens the panel of layer `id`, with the overlay on to show what it does.
+/// Selects layer `id` (from its instance list).
 pub(crate) fn open_layer(s: &mut State, id: InstanceId) {
-    set_layer(s, Some(id));
-    if let Some(v) = &mut s.masks.view {
-        v.over = None;
-        v.overlay = true;
-    }
-}
-
-/// Opens or closes a list over the open layer's panel.
-fn set_over(s: &mut State, over: Option<Over>) {
-    s.stack_drag = None;
-    if let Some(v) = &mut s.masks.view {
-        v.over = over;
-    }
-}
-
-/// Closes the open layer's panel.
-pub(crate) fn close_layer(s: &mut State) {
-    set_layer(s, None);
-}
-
-/// Whether the panel shows the list of `tool`'s layers or one of them.
-fn type_open(s: &State, tool: &str) -> bool {
-    match crate::panel_view(s) {
-        PanelView::LayerType(t) => t == tool,
-        PanelView::Layer(id) => s.find_instance(id).is_some_and(|i| i.tool.0 == tool),
-        _ => false,
-    }
-}
-
-/// A layer type's cell of Edit Mask's bottom row: closes its list (back to the panel under it)
-/// or its open layer, or lists the mask's layers of its type.
-fn tap_layer_tool(s: &mut State, tool: &'static str) {
-    if crate::panel_view(s) == PanelView::LayerType(tool) {
-        set_over(s, None);
-    } else if type_open(s, tool) {
-        close_layer(s);
-    } else {
-        set_over(s, Some(Over::Type(tool)));
-    }
+    select_layer(s, id);
 }
 
 // ── overlay ─────────────────────────────────────────────────────────
 
 /// An adjustment is being dragged: the overlay would hide what it does.
 fn adjusting(s: &State) -> bool {
-    s.masks.screen() == Some(Screen::Adjust) && s.history.in_gesture()
+    s.masks.adjusted().is_some() && s.history.in_gesture()
 }
 
-/// The mask whose overlay belongs on the photo: the open screen's while its overlay is on, or
-/// the editor's while its Masks panel is open.
+/// The selected mask, while its overlay belongs on the photo: a layer is selected, the overlay
+/// is pinned on, or it is flashing after the mask was selected or adjusted.
 fn overlay_mask(s: &State) -> Option<InstanceId> {
-    let id = match &s.masks.view {
-        Some(v) => v.overlay.then_some(v.mask)?,
-        None => s
-            .masks
-            .peek
-            .filter(|_| crate::panel_view(s) == PanelView::Masks)?,
-    };
+    let v = s.masks.view.as_ref()?;
+    let on = v.overlay || v.selected != Selected::Mask || v.flash != Flash::Off;
+    let id = v.mask.filter(|_| on)?;
     find_stack(&s.rec.as_ref()?.stack, id).map(|m| m.id)
 }
 
@@ -823,10 +935,41 @@ fn overlay_on(s: &State) -> bool {
     overlay_mask(s).is_some() && !adjusting(s) && !s.holding_original
 }
 
-/// Shows mask `id` in red over the editor's photo, or stops; one mask at a time.
-fn toggle_peek(s: &mut State, id: InstanceId) {
-    s.masks.peek = (s.masks.peek != Some(id)).then_some(id);
-    s.masks.drop_answers();
+/// Flashes the overlay after an edit of the selected mask's adjustments has landed (a drag's
+/// end, a typed value), and ends a flash whose time is up; true when that changed the view. A
+/// flash's time starts once its overlay is on screen.
+fn flash(s: &mut State, tx: &mut Tx) -> bool {
+    let (rev, gesture, clock) = (s.edit_rev, s.history.in_gesture(), s.clock);
+    let adjusted = s.masks.adjusted().is_some();
+    let Some(v) = &mut s.masks.view else {
+        return false;
+    };
+    let mut changed = false;
+    if adjusted && !gesture && v.seen_rev != rev {
+        v.flash = Flash::Pending;
+        changed = true;
+    }
+    if !gesture {
+        v.seen_rev = rev;
+    }
+    let wanted = wanted_overlay(s);
+    let ready = wanted.is_none() || s.masks.shown == wanted || s.masks.failed == wanted;
+    let Some(v) = &mut s.masks.view else {
+        return changed;
+    };
+    match v.flash {
+        Flash::Pending if ready => {
+            v.flash = Flash::Until(clock + FLASH_SECS);
+            tx.wake_after(Duration::from_secs_f64(FLASH_SECS));
+        }
+        Flash::Until(t) if clock >= t => {
+            v.flash = Flash::Off;
+            changed = true;
+        }
+        Flash::Until(t) => tx.wake_after(Duration::from_secs_f64(t - clock)),
+        Flash::Pending | Flash::Off => {}
+    }
+    changed
 }
 
 /// The overlay image that belongs on screen now.
@@ -988,18 +1131,12 @@ pub(crate) fn clear_preview(s: &mut State) {
     s.masks.preview = None;
 }
 
-/// The masks' share of `poll`; true when the view must be rebuilt.
-pub(crate) fn poll(s: &mut State) -> bool {
+/// Mask mode's share of `poll`; true when the view must be rebuilt.
+pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    if s.masks.view.is_none() {
+        return false;
+    }
     let mut changed = false;
-    // The editor's overlay goes when its panel closes or its mask is gone.
-    if s.masks.peek.is_some() && overlay_mask(s).is_none() {
-        s.masks.peek = None;
-        s.masks.drop_answers();
-        changed = true;
-    }
-    if s.masks.view.is_none() && s.masks.peek.is_none() {
-        return changed;
-    }
     if s.masks
         .preview
         .is_some_and(|p| s.masks.open_mask() != Some(p.mask))
@@ -1032,9 +1169,144 @@ pub(crate) fn poll(s: &mut State) -> bool {
             }
         }
     }
+    changed |= poll_pins(s);
     flush_stroke(s);
+    changed |= flash(s, tx);
     request_overlay(s);
     changed
+}
+
+// ── pins ────────────────────────────────────────────────────────────
+
+/// What a mask's pin is found from: the handles of its first visible layer when that is a
+/// gradient, else its overlay's centroid; `None` when it has no visible layer.
+enum PinSource<'a> {
+    Handles(&'a Instance),
+    Centroid,
+}
+
+fn pin_source<'a>(eng: &Engine, m: &'a MaskStack) -> Option<PinSource<'a>> {
+    let first = m.mask.layers.iter().find(|l| l.source.enabled)?;
+    let def = eng.registry().tool(&first.source.tool)?;
+    Some(if def.callbacks.drag.is_some() {
+        PinSource::Handles(&first.source)
+    } else {
+        PinSource::Centroid
+    })
+}
+
+/// The centre of gradient `inst`'s handles (0..1 of the shown frame): its centre handle, or
+/// the middle of its two ends.
+fn handles_centre(eng: &Engine, rec: &EditRecord, inst: &Instance) -> Option<[f32; 2]> {
+    let map = Mapping::new(eng, rec, inst, None)?;
+    let handles = map.handles(eng, [0.0, 0.0, 1.0, 1.0]);
+    let at = |id: &str| handles.iter().find(|(h, _)| h == id).map(|(_, p)| *p);
+    match (at("center"), at("start"), at("end")) {
+        (Some(c), _, _) => Some(c),
+        (None, Some(a), Some(b)) => Some([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]),
+        _ => None,
+    }
+}
+
+/// The overlay's centre of mass (0..1 of the frame), when it shows anything.
+fn centroid(img: &OverlayImage) -> Option<[f32; 2]> {
+    let (mut sum, mut x, mut y) = (0.0f64, 0.0f64, 0.0f64);
+    for (i, px) in img.rgba.chunks_exact(4).enumerate() {
+        let a = px[3] as f64;
+        if a > 0.0 {
+            let (px_x, px_y) = ((i as u32 % img.w) as f64, (i as u32 / img.w) as f64);
+            sum += a;
+            x += a * (px_x + 0.5);
+            y += a * (px_y + 0.5);
+        }
+    }
+    (sum > 0.0).then(|| {
+        [
+            (x / sum / img.w as f64) as f32,
+            (y / sum / img.h as f64) as f32,
+        ]
+    })
+}
+
+fn pin_key(s: &State, mask: InstanceId) -> PinKey {
+    PinKey {
+        mask,
+        edit_rev: s.edit_rev,
+        open_gen: s.open_gen.load(Ordering::SeqCst),
+    }
+}
+
+/// Keeps the pins up to date with the record: a gradient's from its handles on the spot, one
+/// mask's centroid at a time in the background. They wait while a finger edits (they are
+/// hidden while it paints). True when a pin moved.
+fn poll_pins(s: &mut State) -> bool {
+    let mut changed = false;
+    if let Some(Ok((key, at))) = s.masks.pin_req.take() {
+        s.masks.pins.insert(key.mask, Pin { key, at });
+        changed = true;
+    }
+    if s.history.in_gesture() || gesture_live(s) {
+        return changed;
+    }
+    let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
+        return changed;
+    };
+    let masks = all_masks(rec);
+    let mut found = Vec::new();
+    let mut render = None;
+    for m in &masks {
+        let key = pin_key(s, m.id);
+        if s.masks.pins.get(&m.id).is_some_and(|p| p.key == key) {
+            continue;
+        }
+        match pin_source(&eng, m) {
+            None => found.push(Pin { key, at: None }),
+            Some(PinSource::Handles(inst)) => found.push(Pin {
+                key,
+                at: handles_centre(&eng, rec, inst),
+            }),
+            Some(PinSource::Centroid) if render.is_none() => render = Some(key),
+            Some(PinSource::Centroid) => {}
+        }
+    }
+    let live: Vec<InstanceId> = masks.iter().map(|m| m.id).collect();
+    s.masks.pins.retain(|id, _| live.contains(id));
+    for pin in found {
+        s.masks.pins.insert(pin.key.mask, pin);
+        changed = true;
+    }
+    if let Some(key) = render
+        && !s.masks.pin_req.is_pending()
+    {
+        request_pin(s, key, eng);
+    }
+    changed
+}
+
+/// Renders mask `key.mask` roughly to find its centroid.
+fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
+    let Some(rec) = s.rec.clone() else { return };
+    let (lock, open_gens) = (s.render_lock.clone(), s.open_gen.clone());
+    let binned = s.needs_full_proxy;
+    s.masks.pin_req.request((), move |_| {
+        guard(
+            move || {
+                if open_gens.load(Ordering::SeqCst) != key.open_gen {
+                    return Err("superseded".into());
+                }
+                let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
+                // A mask that cannot render has no pin, rather than asking again and again.
+                let img = render_overlay(&eng, &rec, key.mask, PIN_LONG_EDGE, binned);
+                Ok((key, img.ok().as_ref().and_then(centroid)))
+            },
+            |e| e,
+        )
+    });
+}
+
+/// Where mask `id`'s pin is on the photo (0..1 of the shown frame), when it has one.
+fn pin_at(s: &State, id: InstanceId) -> Option<[f32; 2]> {
+    s.masks.pins.get(&id)?.at
 }
 
 // ── positions ───────────────────────────────────────────────────────
@@ -1632,48 +1904,47 @@ fn gradient_shape(handles: &[(String, [f32; 2])], reach: f32) -> Shape {
 
 // ── view ────────────────────────────────────────────────────────────
 
-/// A screen's header: back, the mask's name, undo and redo, the overlay, and the adjustments
-/// or Edit Mask's "more" menu.
-pub(crate) fn header(s: &State, screen: Screen) -> El {
+/// The accents masks take, by id: a mask keeps its colour whatever else changes.
+const MASK_ACCENTS: [usize; 5] = [1, 2, 3, 4, 0];
+
+/// Mask `id`'s colour: its strip dot and its pin.
+fn mask_colour(id: InstanceId) -> Color {
+    tok::accent(
+        MASK_ACCENTS[(id.0 % MASK_ACCENTS.len() as u64) as usize],
+        true,
+    )
+}
+
+/// Mask mode's header, in place of the editor's and never like it: an accent fill, "Masks",
+/// undo and redo, the overlay toggle, the selected mask's adjustments, and ✓ to leave.
+pub(crate) fn header(s: &State) -> El {
     let t = tok::theme(true);
-    let m = current(s);
     let overlay = s.masks.view.as_ref().is_some_and(|v| v.overlay);
-    let r = row()
+    let mut r = row()
         .key("mask-header")
         .w_full()
         .px(4.0)
         .h(HEADER_H)
         .center_y()
+        .fill(tok::accent(0, true).alpha(0.32))
         .child(
-            header_button(s, "mask-back", "ui:back", "Back to the editor", false).on_press(
-                |s: &mut State| {
-                    leave(s);
-                },
-            ),
-        )
-        .child(
-            text(
-                m.zip(s.rec.as_ref())
-                    .map(|(m, rec)| mask_title(rec, m.id))
-                    .unwrap_or_default(),
-            )
-            .key("mask-title")
-            .font(type_::TITLE)
-            .color(t.text)
-            .grow(1.0)
-            .min_w(0.0)
-            .px(4.0)
-            .truncate()
-            .role("heading"),
+            text("Masks")
+                .key("mask-title")
+                .font(type_::TITLE)
+                .color(t.text)
+                .grow(1.0)
+                .min_w(0.0)
+                .px(4.0)
+                .truncate()
+                .role("heading"),
         )
         .children(history::buttons(s))
-        .child(switch_screen_button(s, screen))
         .child(
             header_button(
                 s,
                 "mask-overlay-toggle",
                 "ui:overlay",
-                "Mask overlay",
+                "Always show the mask overlay",
                 overlay,
             )
             .role("switch")
@@ -1684,101 +1955,367 @@ pub(crate) fn header(s: &State, screen: Screen) -> El {
                 }
             }),
         );
-    if screen == Screen::Adjust {
-        return r.child(crate::stack_button(s, "Adjustments"));
+    if s.masks.adjusted().is_some() {
+        r = r.child(crate::stack_button(s, "Adjustments"));
     }
     r.child(
-        header_button(s, "mask-more", "ui:more", "More", false)
-            .has_popup(HasPopup::Menu)
-            .on_press(|s: &mut State| set_menu(s, Some(Menu::More))),
+        header_button(s, "mask-done", "ui:check", "Done", false).on_press(|s: &mut State| {
+            leave(s);
+        }),
     )
 }
 
-/// The header button to the mask's other screen, opened as from the Masks list.
-fn switch_screen_button(s: &State, screen: Screen) -> El {
-    let (key, icon_id, label, other) = match screen {
-        Screen::Mask => (
-            "mask-switch-adjust",
-            "ui:raw",
-            "Edit adjustments",
-            Screen::Adjust,
-        ),
-        Screen::Adjust => ("mask-switch-mask", "ui:mask", "Edit mask", Screen::Mask),
-    };
-    header_button(s, key, icon_id, label, false).on_press(move |s: &mut State| {
-        if let Some(mask) = s.masks.open_mask() {
-            open(s, other, mask);
-        }
-    })
-}
-
-fn set_menu(s: &mut State, menu: Option<Menu>) {
-    if let Some(v) = &mut s.masks.view {
-        v.menu = menu;
+/// The mask strip floating over the photo, a `stage` points large: a thumbnail per mask and
+/// one making a new mask; the selected mask expands into its layers, with Add / Subtract and
+/// its actions.
+pub(crate) fn strip(s: &State, stage: [f32; 2]) -> Option<El> {
+    let v = s.masks.view.as_ref()?;
+    let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
+    let t = tok::theme(true);
+    let names = shown_names(rec, None);
+    let mut thumbs = row().gap(4.0).center_y();
+    for m in all_masks(rec) {
+        let name = names
+            .iter()
+            .find_map(|(id, n)| (*id == m.id).then_some(n.as_str()))
+            .unwrap_or_default();
+        thumbs = thumbs.child(thumb(s, m, name, v.mask == Some(m.id)));
     }
+    let new = col()
+        .key("mask-new")
+        .size(THUMB, THUMB)
+        .radius(10.0)
+        .center()
+        .border(1.0, t.card_border)
+        .hover(t.hover)
+        .press(t.press)
+        .role("button")
+        .label("New mask")
+        .child(icon(s, "ui:add", 22.0).a11y_hidden())
+        .on_press(|s: &mut State| toggle_picker(s, Picker::Create));
+    let mut card = col()
+        .key("mask-strip")
+        .absolute(12.0, 8.0)
+        .max_w(STRIP_MAX_W.min(stage[0] - 4.0))
+        .max_h((stage[1] - 16.0).max(THUMB + 12.0))
+        .clip_soft(16.0)
+        .padding(6.0)
+        .gap(6.0)
+        .radius(16.0)
+        .fill(t.card.alpha(0.92))
+        .border(1.0, t.card_border)
+        .child(row().w_full().child(thumbs.child(new)).scroll_x());
+    if let Some(m) = current(s) {
+        card = card.child(layers_card(s, eng, rec, m));
+    }
+    Some(card)
 }
 
-/// Edit Mask's bottom row: the Layers cell, then a cell per layer type, as the editor has one
-/// per tool.
-pub(crate) fn layer_row(s: &State, eng: &Engine, bottom: f32) -> El {
-    let layers = current(s).map_or(&[][..], |m| &m.mask.layers);
-    let over = s.masks.view.as_ref().and_then(|v| v.over);
-    let list = over == Some(Over::Layers);
-    let mut cells = row()
+/// A thumbnail's size in points.
+const THUMB: f32 = 56.0;
+const STRIP_MAX_W: f32 = 340.0;
+
+/// Mask `m`'s thumbnail: its icon with its colour, and its name. Tapping it selects the mask
+/// (and its adjustments again when a layer of it is selected); a long press opens its actions.
+fn thumb(s: &State, m: &MaskStack, name: &str, selected: bool) -> El {
+    let t = tok::theme(true);
+    let id = m.id;
+    let dot = el()
+        .key(format!("mask-dot-{}", id.0))
+        .absolute(18.0, 0.0)
+        .size(9.0, 9.0)
+        .radius(4.5)
+        .fill(mask_colour(id))
+        .a11y_hidden();
+    let hidden = if m.enabled { "" } else { ", hidden" };
+    col()
+        .key(format!("mask-thumb-{}", id.0))
+        .size(THUMB, THUMB)
+        .radius(10.0)
+        .gap(2.0)
+        .items_center()
+        .justify_center()
+        .fill(if selected {
+            t.control_off
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(
+            2.0,
+            if selected {
+                tok::accent(0, true)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .hover(t.hover)
+        .press(t.press)
+        .role("button")
+        .label(format!("{name}{hidden}"))
+        .opacity(if m.enabled { 1.0 } else { 0.5 })
+        .child(
+            el().size(24.0, 24.0)
+                .a11y_hidden()
+                .child(icon(s, "ui:mask", 22.0))
+                .child(dot),
+        )
+        .child(
+            text(name.to_string())
+                .font(type_::LABEL)
+                .color(t.text)
+                .max_w(THUMB - 4.0)
+                .truncate()
+                .a11y_hidden(),
+        )
+        .on_press(move |s: &mut State| select_mask(s, Some(id)))
+        .on_secondary_press(move |s: &mut State, _, _| set_menu(s, Some(id)))
+}
+
+/// Mask mode's bottom row while the tool row has no mask to edit: with a layer selected, the
+/// way back to its mask's adjustments; with no mask, a hint. `None` while a mask is selected
+/// (the editor's tool row edits it) or outside Mask mode.
+pub(crate) fn bottom_row(s: &State, bottom: f32) -> Option<El> {
+    let v = s.masks.view.as_ref()?;
+    let t = tok::theme(true);
+    let content = match (v.mask, v.selected) {
+        (Some(_), Selected::Mask) => return None,
+        (Some(mask), Selected::Layer(_)) => {
+            let name = mask_title(s.rec.as_ref()?, mask);
+            let label = format!("{name} adjustments");
+            row()
+                .key("mask-row-adjust")
+                .h(44.0)
+                .px(12.0)
+                .gap(8.0)
+                .center_y()
+                .radius(12.0)
+                .hover(t.hover)
+                .press(t.press)
+                .role("button")
+                .label(label.clone())
+                .child(icon(s, "ui:back", 20.0).a11y_hidden())
+                .child(
+                    text(label)
+                        .font(type_::BODY)
+                        .color(t.text)
+                        .truncate()
+                        .a11y_hidden(),
+                )
+                .on_press(move |s: &mut State| select_mask(s, Some(mask)))
+        }
+        (None, _) => text("Pick a type to make a mask")
+            .key("mask-row-hint")
+            .font(type_::BODY)
+            .color(t.text_secondary),
+    };
+    let cells = row()
         .w_full()
         .h(crate::TOOL_ROW_H)
-        .px(4.0)
+        .px(8.0)
         .center_y()
-        .justify_between()
-        .child(
-            tool_cell(
-                s,
-                "mask-layers".into(),
-                "ui:stack",
-                "Layers",
-                "Layers",
-                list,
-            )
-            .on_press(move |s: &mut State| set_over(s, (!list).then_some(Over::Layers))),
-        );
-    for tool in LAYER_TOOLS {
-        let Some(def) = eng.registry().tool(&ToolId::new(tool)) else {
-            continue;
-        };
-        let active = type_open(s, tool);
-        let key = format!("layer-tool-{}", def.id);
-        let cell = tool_cell(s, key, &def.id.0, tool_label(def), &def.name, active)
-            .on_press(move |s: &mut State| tap_layer_tool(s, tool));
-        let in_mask = layers.iter().any(|l| l.source.tool == def.id);
-        cells = cells.child(if in_mask && !active {
-            cell.child(crate::in_use_dot(&def.id))
-        } else {
-            cell
-        });
-    }
-    crate::bottom_row("mask-row", cells, bottom)
+        .child(content);
+    Some(crate::bottom_row("mask-row", cells, bottom))
 }
 
-/// A screen's layers over the photo: the overlay, then the open layer's drawing and its input,
-/// or the open adjustment's.
+/// Height of the chip over a panel naming the mask it edits.
+pub(crate) const CHIP_H: f32 = 28.0;
+
+/// What the chip over panel `view` reads while it edits the selected mask's adjustments:
+/// `Mask 1 ▸ Exposure`.
+fn chip_text(s: &State, view: PanelView) -> Option<String> {
+    let mask = s.masks.adjusted()?;
+    let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
+    let target = match view {
+        PanelView::Tool(id) => instance_name(eng, rec, s.find_instance(id)?),
+        PanelView::Tools => "Tools".to_string(),
+        PanelView::Stack => "Adjustments".to_string(),
+        _ => return None,
+    };
+    Some(format!("{} \u{25b8} {target}", mask_title(rec, mask)))
+}
+
+/// Whether panel `view` has the chip ([`chip`]).
+pub(crate) fn has_chip(s: &State, view: PanelView) -> bool {
+    chip_text(s, view).is_some()
+}
+
+/// The chip over panel `view` naming the mask it edits, so even an open tool says where its
+/// edits land.
+pub(crate) fn chip(s: &State, view: PanelView) -> Option<El> {
+    let label = chip_text(s, view)?;
+    let t = tok::theme(true);
+    let mask = s.masks.adjusted()?;
+    Some(
+        row()
+            .key("mask-chip")
+            .h(CHIP_H)
+            .px(10.0)
+            .gap(6.0)
+            .center_y()
+            .radius(CHIP_H * 0.5)
+            .fill(tok::accent(0, true).alpha(0.22))
+            .role("status")
+            .label(label.clone())
+            .child(
+                el().size(8.0, 8.0)
+                    .radius(4.0)
+                    .fill(mask_colour(mask))
+                    .a11y_hidden(),
+            )
+            .child(
+                text(label)
+                    .key("mask-chip-text")
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .truncate()
+                    .a11y_hidden(),
+            ),
+    )
+}
+
+/// The selected mask's layers in the order they apply, each selecting it, then Add, Subtract
+/// and the mask's actions.
+fn layers_card(s: &State, eng: &Engine, rec: &EditRecord, m: &MaskStack) -> El {
+    let open = s.masks.open_layer();
+    let drag = s.stack_drag;
+    let n = m.mask.layers.len();
+    let mut list = col().w_full().gap(STACK_ROW_GAP);
+    for (i, l) in m.mask.layers.iter().enumerate() {
+        let id = l.source.id;
+        let name = instance_name(eng, rec, &l.source);
+        let handle = reorder_handle(
+            drag,
+            id,
+            i,
+            n - 1,
+            crate::uniform_pitches(n),
+            &name,
+            move |s, to| move_layer(s, i, to),
+        );
+        let r = entry_row(format!("mask-layer-{}", id.0), open == Some(id))
+            .child(handle)
+            .child(
+                row_main(
+                    s,
+                    &l.source.tool.0,
+                    name.clone(),
+                    combine_name(l.combine),
+                    l.source.enabled,
+                    id,
+                )
+                .key(format!("mask-layer-open-{}", id.0))
+                .on_press(move |s: &mut State| select_layer(s, id)),
+            )
+            .child(toggle_button(
+                s,
+                id,
+                l.source.enabled,
+                &format!("Show or hide {name}"),
+            ));
+        list = list.child(reorder_row(drag, id, i, n, r));
+    }
+    let mask = m.id;
+    let join = |key: &str, ic: &str, label: &str, combine: Combine| {
+        let picking = s
+            .masks
+            .view
+            .as_ref()
+            .is_some_and(|v| v.picker == Some(Picker::Join(combine)));
+        row()
+            .key(key.to_string())
+            .h(40.0)
+            .px(10.0)
+            .gap(4.0)
+            .center_y()
+            .radius(10.0)
+            .fill(if picking {
+                tok::theme(true).control_off
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(tok::theme(true).hover)
+            .press(tok::theme(true).press)
+            .role("button")
+            .label(label.to_string())
+            .child(icon(s, ic, 18.0).a11y_hidden())
+            .child(
+                text(label.to_string())
+                    .font(type_::LABEL)
+                    .color(tok::theme(true).text)
+                    .a11y_hidden(),
+            )
+            .on_press(move |s: &mut State| toggle_picker(s, Picker::Join(combine)))
+    };
+    // A tall list scrolls; the buttons stay.
+    let list = col()
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .child(list)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    let buttons = row()
+        .w_full()
+        .gap(4.0)
+        .center_y()
+        .child(join("mask-join-add", "ui:add", "Add", Combine::Add))
+        .child(join(
+            "mask-join-subtract",
+            "ui:remove",
+            "Subtract",
+            Combine::Subtract,
+        ))
+        .child(el().grow(1.0))
+        .child(
+            entry_button(s, "mask-actions".into(), "ui:more", "Mask actions")
+                .has_popup(HasPopup::Menu)
+                .on_press(move |s: &mut State| set_menu(s, Some(mask))),
+        );
+    col()
+        .key("mask-card")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .gap(STACK_ROW_GAP)
+        .child(list)
+        .child(buttons)
+}
+
+/// Mask mode's layers over the photo: the overlay and the pins, then the selected layer's
+/// drawing and input, or with the mask selected its open adjustment's.
 pub(crate) fn canvas(s: &State, lay: &StageLayout, showing_original: bool) -> Option<(El, El)> {
     let v = s.masks.view.as_ref()?;
     // Until the photo shows the final crop, nothing on it maps right.
     if s.base_crop_view != crate::crop_view(s) {
         return Some((full(el()), full(el())));
     }
-    let mut visuals = full(el().key("mask-visuals")).child(overlay_layer(s, lay));
-    // An open adjustment's own handles take the photo, as in the editor.
-    if v.screen == Screen::Adjust {
-        let (drawn, input) = crate::tool_canvas(s, lay, showing_original)
-            .unwrap_or_else(|| (full(el()), full(el())));
-        return Some((visuals.child(drawn), input));
-    }
+    let visuals = full(el().key("mask-visuals")).child(overlay_layer(s, lay));
+    let (visuals, input) = match v.selected {
+        // An open adjustment's own handles take the photo, as in the editor.
+        Selected::Mask => {
+            let (drawn, input) = crate::tool_canvas(s, lay, showing_original)
+                .unwrap_or_else(|| (full(el()), full(el())));
+            (visuals.child(drawn), input)
+        }
+        Selected::Layer(_) => layer_canvas(s, v, visuals, lay, showing_original),
+    };
+    Some((visuals, input.child(pins(s, lay))))
+}
+
+/// The selected layer's drawing over the photo and its input: a brush paints, a gradient's
+/// handles drag.
+fn layer_canvas(
+    s: &State,
+    v: &View,
+    mut visuals: El,
+    lay: &StageLayout,
+    showing_original: bool,
+) -> (El, El) {
     let aspect = lay.aspect;
     let input = full(el().key("mask-input")).a11y_hidden();
-    let open = matches!(crate::panel_view(s), PanelView::Layer(_));
-    let Some((_, l, def)) = current_layer(s).filter(|_| open) else {
-        return Some((visuals, full(el())));
+    let Some((_, l, def)) = current_layer(s) else {
+        return (visuals, full(el()));
     };
     let input = if def.callbacks.stroke.is_some() {
         input
@@ -1797,20 +2334,53 @@ pub(crate) fn canvas(s: &State, lay: &StageLayout, showing_original: bool) -> Op
     } else {
         full(el())
     };
-    Some((visuals, input))
+    (visuals, input)
 }
 
-/// The editor's layers over the photo while its Masks panel shows a mask in red.
-pub(crate) fn editor_canvas(s: &State, lay: &StageLayout) -> Option<(El, El)> {
-    if s.masks.view.is_some() || overlay_mask(s).is_none() {
-        return None;
+/// A pin's touch target and dot, in points.
+const PIN_HIT: f32 = 32.0;
+const PIN_DOT: f32 = 14.0;
+
+/// The masks' pins on the photo while a mask is selected: one at each mask's centre, tapping it
+/// selects the mask. A selected layer owns the photo (a brush paints where its pin would be), so
+/// they hide then, and so while painting.
+fn pins(s: &State, lay: &StageLayout) -> El {
+    let mut host = full(el().key("mask-pins"));
+    let Some(rec) = s.rec.as_ref() else {
+        return host;
+    };
+    if s.masks.layer_selected() || gesture_live(s) || s.holding_original {
+        return host;
     }
-    // Until the photo shows the final crop, the overlay would not line up with it.
-    if s.base_crop_view != crate::crop_view(s) {
-        return None;
+    let img = lay.baked.image_rect(lay.size[0], lay.size[1], lay.aspect);
+    let selected = s.masks.open_mask();
+    for (id, name) in shown_names(rec, None) {
+        let Some(at) = pin_at(s, id) else { continue };
+        let (x, y) = (img[0] + at[0] * img[2], img[1] + at[1] * img[3]);
+        let on = selected == Some(id);
+        let dot = el()
+            .size(PIN_DOT, PIN_DOT)
+            .radius(PIN_DOT * 0.5)
+            .fill(if on {
+                mask_colour(id)
+            } else {
+                Color::BLACK.alpha(0.35)
+            })
+            .border(2.0, if on { Color::WHITE } else { mask_colour(id) })
+            .a11y_hidden();
+        host = host.child(
+            el().key(format!("mask-pin-{}", id.0))
+                .absolute(x - PIN_HIT * 0.5, y - PIN_HIT * 0.5)
+                .size(PIN_HIT, PIN_HIT)
+                .center()
+                .role("button")
+                .label(format!("Select {name}"))
+                .transition(Transition::none())
+                .child(dot)
+                .on_press(move |s: &mut State| select_mask(s, Some(id))),
+        );
     }
-    let visuals = full(el().key("mask-visuals")).child(overlay_layer(s, lay));
-    Some((visuals, full(el())))
+    host
 }
 
 /// Fills the stage.
@@ -1910,31 +2480,7 @@ fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
 
 // ── panels ──────────────────────────────────────────────────────────
 
-/// A list panel's header: its title and an add button.
-fn list_header(key: &str, title: &str, add: Option<El>) -> El {
-    let title = text(title.to_string())
-        .font(type_::SECTION)
-        .color(tok::theme(true).text_secondary)
-        .grow(1.0)
-        .min_w(0.0)
-        .truncate();
-    row()
-        .key(format!("{key}-header"))
-        .w_full()
-        .h(PANEL_HEADER_H)
-        .center_y()
-        .child(title)
-        .children(add)
-}
-
-fn note(msg: &str) -> El {
-    text(msg.to_string())
-        .font(type_::BODY)
-        .color(tok::theme(true).text_secondary)
-        .wrap()
-}
-
-/// A row's main part: icon, name and a small second line, pressable when it is a `button`.
+/// A row's main part: icon, name and a small second line, pressable.
 /// The name of `renames` is a [`crate::rename::name_button`]: tapping it renames `renames`
 /// rather than pressing the row.
 fn row_main(
@@ -1943,7 +2489,6 @@ fn row_main(
     name: String,
     detail: &str,
     enabled: bool,
-    button: bool,
     renames: InstanceId,
 ) -> El {
     let t = tok::theme(true);
@@ -1968,9 +2513,6 @@ fn row_main(
         .gap(2.0)
         .center_y()
         .child(icon(s, icon_id, 20.0));
-    if !button {
-        return r.child(names);
-    }
     // The name stays reachable for accessibility: it is its own (rename) button.
     r.radius(12.0)
         .hover(t.hover)
@@ -2007,89 +2549,6 @@ fn toggle_button(s: &State, id: InstanceId, enabled: bool, label: &str) -> El {
         label,
     )
     .on_press(move |s: &mut State| crate::toggle_entry(s, id))
-}
-
-/// The editor's Masks panel: the masks of the stack, last applied first, and adding one.
-pub(crate) fn list_panel(s: &State, rec: &EditRecord) -> El {
-    let add = |s: &mut State| {
-        add_mask(s);
-    };
-    let mut list = col()
-        .key("panel-masks")
-        .w_full()
-        .gap(STACK_ROW_GAP)
-        .child(list_header(
-            "masks",
-            "Masks",
-            Some(panel_button(s, "mask-add".into(), "ui:add", "Add mask").on_press(add)),
-        ));
-    let mut any = false;
-    let names = shown_names(rec, None);
-    for m in mask_list(rec) {
-        any = true;
-        let id = m.id;
-        let name = names
-            .iter()
-            .find_map(|(i, n)| (*i == id).then(|| n.clone()))
-            .unwrap_or_default();
-        let detail = match m.mask.layers.len() {
-            0 => "Empty".to_string(),
-            1 => "1 layer".to_string(),
-            n => format!("{n} layers"),
-        };
-        let button = |key: &str, ic, label: &str, screen| {
-            entry_button(
-                s,
-                format!("{key}-{}", id.0),
-                ic,
-                &format!("{label} of {name}"),
-            )
-            .on_press(move |s: &mut State| open(s, screen, id))
-        };
-        list = list.child(
-            entry_row(format!("mask-{}", id.0), false)
-                .pl(8.0)
-                .child(
-                    row_main(s, "ui:mask", name.clone(), &detail, m.enabled, false, id)
-                        .key(format!("mask-info-{}", id.0)),
-                )
-                .child(toggle_button(
-                    s,
-                    id,
-                    m.enabled,
-                    &format!("Show or hide {name}"),
-                ))
-                .child(
-                    switch_button(
-                        s,
-                        format!("mask-overlay-{}", id.0),
-                        "ui:overlay",
-                        &format!("Show {name} in red"),
-                        s.masks.peek == Some(id),
-                    )
-                    .on_press(move |s: &mut State| toggle_peek(s, id)),
-                )
-                // The pencil means rename; the edit buttons show the screens they open.
-                .child(button(
-                    "mask-edit",
-                    "ui:mask",
-                    "Edit the mask",
-                    Screen::Mask,
-                ))
-                .child(button(
-                    "mask-adjust",
-                    "ui:raw",
-                    "Edit the adjustments",
-                    Screen::Adjust,
-                )),
-        );
-    }
-    if !any {
-        list = list.child(note(
-            "No masks yet. Add one to adjust only part of the photo.",
-        ));
-    }
-    crate::panel_content_transition(list)
 }
 
 fn combine_name(c: Combine) -> &'static str {
@@ -2139,71 +2598,6 @@ fn invert_button(s: &State, l: &MaskLayer, name: &str) -> El {
     .on_press(move |s: &mut State| {
         edit_layer(s, id, Quality::Final, |l| l.invert = !l.invert);
     })
-}
-
-/// The open mask's layers in the order they apply, and the settings of the mask as a whole.
-pub(crate) fn layers_panel(
-    s: &State,
-    eng: &Engine,
-    rec: &EditRecord,
-    k: &Kit,
-    width: f32,
-    scale: f32,
-) -> El {
-    let Some(m) = current(s) else { return col() };
-    let open = s.masks.view.as_ref().and_then(|v| v.layer);
-    let mut list = col()
-        .key("panel-layers")
-        .w_full()
-        .gap(STACK_ROW_GAP)
-        .child(list_header("layers", "Layers · apply top to bottom", None));
-    let n = m.mask.layers.len();
-    if n == 0 {
-        list = list.child(note("This mask has no layers, so it selects nothing."));
-    }
-    let drag = s.stack_drag;
-    for (i, l) in m.mask.layers.iter().enumerate() {
-        let id = l.source.id;
-        let name = instance_name(eng, rec, &l.source);
-        let pitches = crate::uniform_pitches(n);
-        let handle = reorder_handle(drag, id, i, n - 1, pitches, &name, move |s, to| {
-            move_layer(s, i, to)
-        });
-        let detail = combine_name(l.combine);
-        let r = entry_row(format!("layer-{}", id.0), open == Some(id))
-            .child(handle)
-            .child(
-                row_main(
-                    s,
-                    &l.source.tool.0,
-                    name.clone(),
-                    detail,
-                    l.source.enabled,
-                    true,
-                    id,
-                )
-                .key(format!("layer-open-{}", id.0))
-                .on_press(move |s: &mut State| open_layer(s, id)),
-            )
-            .child(invert_button(s, l, &name))
-            .child(toggle_button(
-                s,
-                id,
-                l.source.enabled,
-                &format!("Enable or disable {name}"),
-            ))
-            .child(
-                entry_button(
-                    s,
-                    format!("layer-delete-{}", id.0),
-                    "ui:remove",
-                    &format!("Delete {name}"),
-                )
-                .on_press(move |s: &mut State| delete_layer(s, id)),
-            );
-        list = list.child(reorder_row(drag, id, i, n, r));
-    }
-    crate::panel_content_transition(list.child(whole_mask(s, m, k, width, scale)))
 }
 
 /// The panel of the open layer: the editor's tool panel on its source, with how the layer
@@ -2303,73 +2697,117 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
     crate::panel_content_transition(c)
 }
 
-/// The open mask's layers of one type, and adding one.
-pub(crate) fn type_panel(s: &State, eng: &Engine, rec: &EditRecord, tool: &'static str) -> El {
-    let (Some(m), Some(def)) = (current(s), eng.registry().tool(&ToolId::new(tool))) else {
+/// The type picker: a cell per layer type. The choice makes a new mask holding it, or adds a
+/// layer of it to the selected mask in the way the picker was opened for. As every panel, it
+/// has no close button: the button that opened it closes it.
+pub(crate) fn picker_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
+    let Some(picker) = s.masks.view.as_ref().and_then(|v| v.picker) else {
         return col();
     };
-    let add = panel_button(
-        s,
-        "layer-type-add".into(),
-        "ui:add",
-        &format!("Add {}", def.name),
-    )
-    .on_press(move |s: &mut State| add_layer(s, &ToolId::new(tool)));
-    let mut list = col()
-        .key("panel-layer-type")
-        .w_full()
-        .gap(STACK_ROW_GAP)
-        .child(list_header("layer-type", &def.name, Some(add)));
-    let open = s.masks.view.as_ref().and_then(|v| v.layer);
-    let mut any = false;
-    for l in m.mask.layers.iter().filter(|l| l.source.tool.0 == tool) {
-        any = true;
-        let id = l.source.id;
-        let name = instance_name(eng, rec, &l.source);
-        let detail = combine_name(l.combine);
-        list = list.child(
-            entry_row(format!("type-layer-{}", id.0), open == Some(id))
-                .pl(8.0)
-                .child(
-                    row_main(s, tool, name.clone(), detail, l.source.enabled, true, id)
-                        .key(format!("type-open-{}", id.0))
-                        .on_press(move |s: &mut State| open_layer(s, id)),
-                )
-                .child(toggle_button(
-                    s,
-                    id,
-                    l.source.enabled,
-                    &format!("Show or hide {name}"),
-                ))
-                .child(
-                    entry_button(
-                        s,
-                        format!("type-delete-{}", id.0),
-                        "ui:remove",
-                        &format!("Delete {name}"),
-                    )
-                    .on_press(move |s: &mut State| delete_layer(s, id)),
-                ),
+    let t = tok::theme(true);
+    let mask = current(s)
+        .map(|m| mask_title(rec, m.id))
+        .unwrap_or_default();
+    let title = match picker {
+        Picker::Create => "New mask".to_string(),
+        Picker::Join(Combine::Add) => format!("Add to {mask}"),
+        Picker::Join(Combine::Subtract) => format!("Subtract from {mask}"),
+        Picker::Join(Combine::Intersect) => format!("Intersect with {mask}"),
+    };
+    let header = row().w_full().h(PANEL_HEADER_H).center_y().child(
+        text(title)
+            .key("mask-picker-title")
+            .font(type_::SECTION)
+            .color(t.text_secondary)
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
+    );
+    let mut grid = row().key("mask-types").w_full().gap(4.0).flex_wrap();
+    for tool in LAYER_TOOLS {
+        let Some(def) = eng.registry().tool(&ToolId::new(tool)) else {
+            continue;
+        };
+        grid = grid.child(
+            tool_cell(
+                s,
+                format!("mask-type-{}", def.id),
+                &def.id.0,
+                tool_label(def),
+                &def.name,
+                false,
+            )
+            .on_press(move |s: &mut State| pick(s, &ToolId::new(tool))),
         );
     }
-    if !any {
-        list = list.child(note(&format!(
-            "This mask has no {} layers yet. Tap + to add one.",
-            def.name
-        )));
-    }
-    crate::panel_content_transition(list)
+    crate::panel_content_transition(
+        col()
+            .key("panel-mask-types")
+            .w_full()
+            .gap(STACK_ROW_GAP)
+            .child(header)
+            .child(grid),
+    )
 }
 
-/// What applies to the mask as a whole: inverting it, and its feather.
-fn whole_mask(s: &State, m: &MaskStack, k: &Kit, width: f32, scale: f32) -> El {
+/// The type picker's height: its header and one row of types.
+pub(crate) const PICKER_PANEL_H: f32 = PANEL_HEADER_H + crate::TOOL_CELL_H + 24.0;
+
+// ── menus ───────────────────────────────────────────────────────────
+
+fn set_menu(s: &mut State, menu: Option<InstanceId>) {
+    if let Some(v) = &mut s.masks.view {
+        v.menu = menu;
+    }
+}
+
+/// The actions of a mask (a long press on its thumbnail, or ⋯ under its layers), while open:
+/// rename, duplicate, invert, hide, feather (with its radius) and delete.
+pub(crate) fn menu(s: &State, k: &Kit, scale: f32) -> Option<[El; 2]> {
+    let id = s.masks.view.as_ref()?.menu?;
+    let rec = s.rec.as_ref()?;
+    let m = find_stack(&rec.stack, id)?;
+    let t = tok::theme(true);
+    let title = mask_title(rec, id);
+    let close = move |s: &mut State| set_menu(s, None);
+    let switch = |key: &str, icon_id: &str, label: &str, on: bool| {
+        menu_item(s, key, icon_id, label)
+            .role("switch")
+            .checked(on)
+            .child(el().grow(1.0))
+            .child(
+                text(if on { "On" } else { "Off" })
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .a11y_hidden(),
+            )
+    };
     let feather = m.mask.modifiers.iter().find(|i| i.tool.0 == FEATHER_TOOL);
-    let mut c = col().key("whole-mask").w_full().pt(6.0).child(
-        text("Whole mask")
-            .font(type_::SECTION)
-            .color(tok::theme(true).text_secondary)
-            .h(SECTION_H),
-    );
+    let mut items = vec![
+        menu_item(s, "mask-rename", "ui:edit", "Rename").on_press_tx(move |s: &mut State, tx| {
+            close(s);
+            let now = tx.clock().max(s.clock);
+            crate::rename::open(s, id, now);
+        }),
+        menu_item(s, "mask-duplicate", "ui:add", "Duplicate").on_press(move |s: &mut State| {
+            close(s);
+            duplicate_mask(s, id);
+        }),
+        switch("mask-invert", "ui:invert", "Invert", m.mask.invert).on_press(
+            move |s: &mut State| {
+                edit_mask_of(s, id, Quality::Final, |m| m.mask.invert = !m.mask.invert);
+            },
+        ),
+        switch("mask-hide", "ui:off", "Hide", !m.enabled)
+            .on_press(move |s: &mut State| crate::toggle_entry(s, id)),
+        switch(
+            "mask-feather-toggle",
+            "ui:mask",
+            "Feather",
+            feather.is_some(),
+        )
+        .on_press(move |s: &mut State| toggle_feather(s, id)),
+    ];
     if let Some(inst) = feather
         && let Some(def) = s
             .engine
@@ -2379,73 +2817,32 @@ fn whole_mask(s: &State, m: &MaskStack, k: &Kit, width: f32, scale: f32) -> El {
         let ctl = Ctl {
             k,
             id: inst.id,
-            width,
+            width: MENU_W - 40.0,
             scale,
             state: s,
         };
-        c = c.children(ctl.tool_params(def, inst));
+        items.extend(ctl.tool_params(def, inst));
     }
-    let pill = |key: &str, label, on: bool| {
-        pill_button(key.into(), label, on)
-            .role("switch")
-            .checked(on)
-    };
-    c.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .child(
-                pill("mask-invert", "Invert", m.mask.invert).on_press(|s: &mut State| {
-                    edit_mask(s, Quality::Final, |m| m.mask.invert = !m.mask.invert);
-                }),
-            )
-            .child(
-                pill("mask-feather-toggle", "Feather", feather.is_some()).on_press(toggle_feather),
-            ),
-    )
-}
-
-// ── menus ───────────────────────────────────────────────────────────
-
-/// The header's "more" menu, while it is open.
-pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
-    let v = s.masks.view.as_ref()?;
-    let t = tok::theme(true);
-    let (title, mut items) = match v.menu? {
-        Menu::More => (
-            "Mask",
-            vec![
-                menu_item(s, "mask-duplicate", "ui:add", "Duplicate").on_press(|s: &mut State| {
-                    set_menu(s, None);
-                    duplicate_mask(s);
-                }),
-                menu_item(s, "mask-rename", "ui:edit", "Rename").on_press_tx(
-                    |s: &mut State, tx| {
-                        set_menu(s, None);
-                        if let Some(mask) = s.masks.open_mask() {
-                            let now = tx.clock().max(s.clock);
-                            crate::rename::open(s, mask, now);
-                        }
-                    },
-                ),
-                menu_item(s, "mask-delete", "ui:remove", "Delete").on_press(delete_mask),
-            ],
-        ),
-    };
-    let body = col().w_full().gap(2.0).children(items.drain(..));
+    items.push(menu_item(s, "mask-delete", "ui:remove", "Delete").on_press(
+        move |s: &mut State| {
+            close(s);
+            delete_mask(s, id);
+        },
+    ));
+    let body = col().w_full().gap(2.0).children(items);
     let card = col()
         .key("mask-menu")
         .role("dialog")
-        .label(title)
+        .label(title.clone())
         .w_full()
-        .max_w(360.0)
+        .max_w(MENU_W)
         .max_h(560.0)
         .padding(12.0)
         .gap(8.0)
         .radius(20.0)
         .fill(t.card)
         .border(1.0, t.card_border)
-        .modal(true, |s: &mut State| set_menu(s, None))
+        .modal(true, close)
         .child(
             text(title)
                 .font(type_::SECTION)
@@ -2464,6 +2861,9 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
         );
     Some(modal_layers("mask-menu", 0.45, card, [0.0; 2]))
 }
+
+/// The actions menu's width.
+const MENU_W: f32 = 360.0;
 
 fn menu_item(s: &State, key: &str, icon_id: &str, label: &str) -> El {
     let t = tok::theme(true);
@@ -2588,77 +2988,112 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
 
 // ── development scene ───────────────────────────────────────────────
 
-/// [`crate::scene_photo`]'s mask states (`PRISM_SNAP_MASKS`): the Masks panel (`list`, `empty`),
-/// Edit Mask on two layers (`brush`, `layers` with their list open, `menu`) or one (`radial`,
-/// `linear`, `color`), or Edit Adjustments (`adjust`), on masks built for it. The caller renders
-/// the preview, then [`scene_overlay`] the overlay.
+/// [`crate::scene_photo`]'s Mask mode states (`PRISM_SNAP_MASKS`): the type picker of a photo
+/// without masks (`empty`); a layer selected, of two (`brush`) or one (`radial`, `linear`,
+/// `color`); the mask of two layers selected (`layers`), with its actions (`menu`), beside a
+/// second mask (`list`), or adjusting it with Basic (`adjust`). The caller renders the preview,
+/// then [`scene_overlay`] the overlay.
 pub(crate) fn scene(s: &mut State, mode: &str) {
+    enter(s, None);
     if mode == "empty" {
-        return crate::tap_masks(s);
+        return;
     }
     let set = |s: &mut State, key: &str, v: ParamValue| {
-        if let Some(id) = s.masks.view.as_ref().and_then(|v| v.layer) {
+        if let Some(id) = s.masks.open_layer() {
             let path = [Seg::Key(key.into())];
             crate::set_param_value(s, id, &path, v, Quality::Final);
         }
     };
     let tool = |name: &str| ToolId::new(&format!("builtin.mask.{name}"));
-    let Some(mask) = add_mask(s) else { return };
-    open(s, Screen::Mask, mask);
-    match mode {
-        "radial" | "linear" | "color" => add_layer(s, &tool(mode)),
-        _ => {
-            add_layer(s, &tool("radial"));
-            add_layer(s, &tool("brush"));
-            let points = (0..=24)
-                .map(|i| {
-                    let t = i as f32 / 24.0;
-                    prism_core::params::StrokePoint {
-                        at: Pt::new(0.2 + 0.6 * t, 0.5 + 0.2 * (t * 6.0).sin()),
-                        pressure: 1.0,
-                    }
-                })
-                .collect();
-            let stroke = Stroke {
-                points,
-                radius: 0.08,
-                hardness: 0.5,
-                flow: 1.0,
-                erase: false,
-            };
-            set(s, "strokes", ParamValue::Strokes(vec![stroke]));
-        }
+    let first = if matches!(mode, "radial" | "linear" | "color") {
+        mode
+    } else {
+        "radial"
+    };
+    let Some((mask, _)) = create_mask(s, &tool(first)) else {
+        return;
+    };
+    select_mask(s, Some(mask));
+    if let Some(id) = current(s)
+        .and_then(|m| m.mask.layers.first())
+        .map(|l| l.source.id)
+    {
+        select_layer(s, id);
     }
+    if first == "radial" {
+        set(s, "angle", ParamValue::Float(25.0));
+        set(s, "radius_x", ParamValue::Float(0.32));
+        set(s, "center", ParamValue::Point(Pt::new(0.5, 0.5)));
+    }
+    if mode == "color" {
+        set(s, "color", ParamValue::Color([0.2, 0.08, 0.95]));
+    }
+    if !matches!(mode, "radial" | "linear" | "color") {
+        add_layer(s, &tool("brush"), Combine::Add);
+        eyedropper::disarm(s);
+        let points = (0..=24)
+            .map(|i| {
+                let t = i as f32 / 24.0;
+                prism_core::params::StrokePoint {
+                    at: Pt::new(0.2 + 0.6 * t, 0.5 + 0.2 * (t * 6.0).sin()),
+                    pressure: 1.0,
+                }
+            })
+            .collect();
+        let stroke = Stroke {
+            points,
+            radius: 0.08,
+            hardness: 0.5,
+            flow: 1.0,
+            erase: false,
+        };
+        set(s, "strokes", ParamValue::Strokes(vec![stroke]));
+    }
+    eyedropper::disarm(s);
     match mode {
-        "radial" => {
-            set(s, "angle", ParamValue::Float(25.0));
-            set(s, "radius_x", ParamValue::Float(0.32));
-            set(s, "center", ParamValue::Point(Pt::new(0.5, 0.5)));
+        "layers" => select_mask(s, Some(mask)),
+        "menu" => {
+            select_mask(s, Some(mask));
+            set_menu(s, Some(mask));
         }
-        "color" => set(s, "color", ParamValue::Color([0.2, 0.08, 0.95])),
-        "layers" => set_over(s, Some(Over::Layers)),
-        "menu" => set_menu(s, Some(Menu::More)),
         "list" => {
-            if let Some(second) = add_mask(s) {
-                open(s, Screen::Mask, second);
-                add_layer(s, &tool("linear"));
+            if let Some((second, _)) = create_mask(s, &tool("linear")) {
+                select_mask(s, Some(second));
             }
-            leave(s);
         }
         "adjust" => {
-            open(s, Screen::Adjust, mask);
+            select_mask(s, Some(mask));
             crate::add_tool(s, &ToolId::new("builtin.basic"));
         }
         _ => {}
     }
+    // The overlay shows as if it had just flashed.
+    if let Some(v) = &mut s.masks.view {
+        v.overlay = true;
+    }
 }
 
-/// The scene's overlay, rendered on the spot.
+/// The scene's overlay and pins, rendered on the spot.
 pub(crate) fn scene_overlay(s: &mut State) {
-    if let (Some(key), Some(eng), Some(rec)) = (wanted_overlay(s), s.engine.clone(), s.rec.clone())
+    let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.clone()) else {
+        return;
+    };
+    if let Some(key) = wanted_overlay(s)
         && let Ok(img) = render_overlay(&eng, &rec, key.mask, key.long_edge as f32, false)
     {
         apply_overlay(s, OverlayOut { key, img });
+    }
+    for m in all_masks(&rec) {
+        let at = match pin_source(&eng, m) {
+            None => None,
+            Some(PinSource::Handles(inst)) => handles_centre(&eng, &rec, inst),
+            Some(PinSource::Centroid) => render_overlay(&eng, &rec, m.id, PIN_LONG_EDGE, false)
+                .ok()
+                .as_ref()
+                .and_then(centroid),
+        };
+        let key = pin_key(s, m.id);
+        s.masks.pins.insert(m.id, Pin { key, at });
     }
 }
 

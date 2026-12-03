@@ -146,11 +146,15 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
         PanelView::Tool(id) => format!("tool-{}", tool_of(id)),
         PanelView::Stack => "stack".into(),
         PanelView::Raw => "tool-raw".into(),
-        PanelView::Masks => "tool-masks".into(),
         PanelView::Tools => "tool-more".into(),
-        PanelView::Layers => "mask-layers".into(),
-        PanelView::LayerType(tool) => format!("layer-tool-{tool}"),
-        PanelView::Layer(id) => format!("layer-tool-{}", tool_of(id)),
+        // Mask mode's picker closes from the button that opened it; a layer's panel goes back
+        // to its mask's adjustments.
+        PanelView::MaskTypes => {
+            rt.update(|s, _| masks::close_picker(s));
+            rt.frame(1.0 / 60.0);
+            return;
+        }
+        PanelView::Layer(_) => "mask-row-adjust".into(),
     };
     if rt.find(&key).is_none() {
         // A test tool that is not pinned: what its cell would do.
@@ -11482,7 +11486,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
     });
     crate::masks::tests::add(&mut rt, "builtin.mask.brush");
     zoom_in(&mut rt);
-    assert!(rt.state.masks.screen().is_some(), "brush screen active");
+    assert!(rt.state.masks.layer_selected(), "brush layer selected");
     let (cx, cy) = preview_center(&rt);
     rt.frame(1.0);
     rt.pointer_down(cx, cy);

@@ -14,7 +14,7 @@
 use crate::settings::PhotoDrag;
 use crate::{
     PanelView, Quality, Seg, State, active_tab, crop_view, current_scalar, eyedropper,
-    has_canvas_targets, instance_guides, masks, panel_view, seg_path, set_param, slider_text,
+    has_canvas_targets, instance_guides, panel_view, seg_path, set_param, slider_text,
     visible_specs,
 };
 use prism_core::edit::InstanceId;
@@ -111,7 +111,7 @@ fn collect(specs: &[ParamSpec], base: &[Seg], out: &mut Vec<Slider>) {
 /// The open tool and its sliders when a one-finger drag on the photo adjusts it now.
 fn target(s: &State) -> Option<(InstanceId, Vec<Slider>)> {
     if s.chrome_hidden
-        || s.masks.screen() == Some(masks::Screen::Mask)
+        || s.masks.layer_selected()
         || eyedropper::any_armed(s)
         || crop_view(s).is_some()
         || (s.settings.photo_drag == PhotoDrag::AdjustWhenNotZoomed && s.zoom.is_zoomed())
