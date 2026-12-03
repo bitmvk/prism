@@ -343,15 +343,24 @@ fn overlay_diff(a: &(u32, u32, Vec<u8>), b: &(u32, u32, Vec<u8>)) -> f32 {
     sum / (n * n) as f32
 }
 
+/// Whether the last preview asked for is that of the newest sample's color.
+fn preview_is_newest(s: &State) -> bool {
+    let Some(a) = armed(s) else { return false };
+    let (Some(x), Pick::Param(path)) = (&a.sample, &a.pick) else {
+        return false;
+    };
+    let (Some(rgb), Some(current)) = (x.rgb, current_value(s, a.id, path)) else {
+        return false;
+    };
+    let working = s.rec.as_ref().unwrap().working;
+    !x.dirty && x.previewed == picked(current, &working, rgb).and_then(|v| preview_key(&v))
+}
+
 /// Settles with the finger still down: every sample and the preview of the newest have landed.
 fn previewed(rt: &mut Rt) {
     for _ in 0..3 {
         settle(rt, "the preview", |s| {
-            !is_busy(s)
-                && masks::preview_rev(s).is_some()
-                && armed(s)
-                    .and_then(|a| a.sample.as_ref())
-                    .is_some_and(|x| !x.dirty && x.rgb.is_some())
+            !is_busy(s) && masks::preview_rev(s).is_some() && preview_is_newest(s)
         });
         rt.frame(1.0 / 60.0);
     }
@@ -437,6 +446,20 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
         rt.pointer_down(back.0, back.1);
         rt.frame(1.0 / 60.0);
         previewed(&mut rt);
+        let shown = masks::overlay_rgba(&rt.state).unwrap();
+        // Off the photo the preview goes; back over the same color it comes again.
+        rt.pointer_move(outside.0, outside.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(masks::preview_rev(&rt.state), None, "{tool}: off the photo");
+        assert_eq!(masks::overlay_rgba(&rt.state).unwrap(), committed);
+        rt.pointer_move(back.0, back.1);
+        rt.frame(1.0 / 60.0);
+        previewed(&mut rt);
+        assert_eq!(
+            masks::overlay_rgba(&rt.state).unwrap(),
+            shown,
+            "{tool}: back on it"
+        );
         rt.pointer_move(outside.0, outside.1);
         rt.frame(1.0 / 60.0);
         rt.pointer_up(outside.0, outside.1);
@@ -447,6 +470,59 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
         let now = masks::overlay_rgba(&rt.state).unwrap();
         assert_eq!(now, committed, "back to the mask as it is");
     }
+}
+
+#[test]
+fn the_pick_preview_shows_with_the_overlay_off() {
+    let mut rt = opened();
+    let id = add(&mut rt, "builtin.mask.luminance");
+    tap(&mut rt, "mask-overlay-toggle");
+    settled(&mut rt);
+    assert!(armed(&rt.state).is_some());
+    assert_eq!(masks::overlay_rgba(&rt.state), None, "the overlay is off");
+    let history = steps(&rt);
+    let at = on_photo(&rt, [0.9, 0.85]);
+    rt.pointer_down(at.0, at.1);
+    rt.frame(1.0 / 60.0);
+    previewed(&mut rt);
+    assert!(
+        masks::overlay_rgba(&rt.state).is_some(),
+        "the preview shows anyway"
+    );
+    assert!(has_key(&rt, "mask-overlay"));
+    rt.pointer_up(at.0, at.1);
+    rt.frame(1.0 / 60.0);
+    settled(&mut rt);
+    assert_eq!(steps(&rt), history + 1, "picked");
+    assert_eq!(
+        masks::preview_rev(&rt.state),
+        None,
+        "put away after the lift"
+    );
+    assert_eq!(masks::overlay_rgba(&rt.state), None);
+    assert!(rt.state.find_instance(id).is_some());
+}
+
+#[test]
+fn a_jittery_finger_starts_few_previews() {
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.luminance");
+    let at = on_photo(&rt, [0.7, 0.6]);
+    rt.pointer_down(at.0, at.1);
+    rt.frame(1.0 / 60.0);
+    // A second of a finger trembling by a point either way.
+    for i in 0..60 {
+        let dx = if i % 2 == 0 { 1.0 } else { -1.0 };
+        rt.pointer_move(at.0 + dx, at.1);
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(16));
+    }
+    previewed(&mut rt);
+    let n = rt.state.eyedropper.previews;
+    assert!((1..=12).contains(&n), "{n} previews");
+    rt.pointer_up(at.0, at.1);
+    rt.frame(1.0 / 60.0);
+    settled(&mut rt);
 }
 
 #[test]

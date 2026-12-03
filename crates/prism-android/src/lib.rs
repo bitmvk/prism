@@ -2867,55 +2867,84 @@ fn with_stack(rec: &EditRecord, stack: Vec<StackEntry>) -> EditRecord {
     }
 }
 
-/// The mask stacks `inst` is an adjustment of (or, pending, will be), outermost first, and a
-/// record holding only them: each with just the entries before the next, the innermost with
-/// none. Their masks, rendered from it, lie in the frame `inst` sees. Empty outside masks.
-fn enclosing_masks(
-    rec: &EditRecord,
+/// Where the mask stacks around `inst` (an adjustment inside them, or pending in one) are:
+/// per level, outermost first, the entries holding that level's stack and its index there.
+/// Empty outside masks.
+fn mask_path<'a>(
+    rec: &'a EditRecord,
     inst: &Instance,
     pending: Option<Place>,
-) -> (Vec<InstanceId>, EditRecord) {
-    // Entries up to and including the stack that holds the target, or `None` without it.
-    fn walk(
-        entries: &[StackEntry],
+) -> Vec<(&'a [StackEntry], usize)> {
+    fn walk<'a>(
+        entries: &'a [StackEntry],
         holds: &dyn Fn(&MaskStack) -> bool,
-        ids: &mut Vec<InstanceId>,
-    ) -> Option<Vec<StackEntry>> {
-        entries.iter().enumerate().find_map(|(i, e)| {
-            let StackEntry::Masked(m) = e else {
-                return None;
-            };
-            let inner = if holds(m) {
-                Vec::new()
-            } else {
-                walk(&m.entries, holds, ids)?
-            };
-            ids.insert(0, m.id);
-            let mut out = entries[..i].to_vec();
-            out.push(StackEntry::Masked(MaskStack {
-                id: m.id,
-                name: m.name.clone(),
-                enabled: m.enabled,
-                mask: m.mask.clone(),
-                opacity: m.opacity,
-                entries: inner,
-            }));
-            Some(out)
-        })
+        path: &mut Vec<(&'a [StackEntry], usize)>,
+    ) -> bool {
+        for (i, e) in entries.iter().enumerate() {
+            let StackEntry::Masked(m) = e else { continue };
+            path.push((entries, i));
+            if holds(m) || walk(&m.entries, holds, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
     }
     let holds = |m: &MaskStack| match pending {
         Some(Place::Mask(id)) => m.id == id,
         Some(Place::Stack) => false,
         None => m.entries.iter().any(|e| e.id() == inst.id),
     };
-    let mut ids = Vec::new();
-    let stack = walk(&rec.stack, &holds, &mut ids).unwrap_or_default();
-    (ids, with_stack(rec, stack))
+    let mut path = Vec::new();
+    walk(&rec.stack, &holds, &mut path);
+    path
 }
 
+/// The mask stack at one level of a [`mask_path`].
+fn stack_at(level: (&[StackEntry], usize)) -> &MaskStack {
+    match &level.0[level.1] {
+        StackEntry::Masked(m) => m,
+        StackEntry::Tool(_) => unreachable!("a mask path only holds mask stacks"),
+    }
+}
+
+/// The mask stacks around `inst` ([`mask_path`]), outermost first, and a record of only what
+/// their masks need: each stack keeps just the entries before the next one in, and the
+/// innermost keeps none (its mask is evaluated on its input, before its entries run). Their
+/// masks rendered from this record lie in the frame `inst` sees, as long as geometry runs
+/// outside masks. A disabled stack is kept as it is: its mask still says where `inst` acts, as
+/// its overlay does.
+fn enclosing_masks(
+    rec: &EditRecord,
+    inst: &Instance,
+    pending: Option<Place>,
+) -> (Vec<InstanceId>, EditRecord) {
+    let path = mask_path(rec, inst, pending);
+    let ids = path.iter().map(|&l| stack_at(l).id).collect();
+    let mut inner = Vec::new();
+    for &(entries, i) in path.iter().rev() {
+        let m = stack_at((entries, i));
+        let mut out = entries[..i].to_vec();
+        out.push(StackEntry::Masked(MaskStack {
+            id: m.id,
+            name: m.name.clone(),
+            enabled: m.enabled,
+            mask: m.mask.clone(),
+            opacity: m.opacity,
+            entries: inner,
+        }));
+        inner = out;
+    }
+    (ids, with_stack(rec, inner))
+}
+
+/// [`render_curve_histogram`]'s error when the masks and the image came out in different
+/// sizes: a miss to retry, not a failure to remember.
+const HIST_SIZE_MISMATCH: &str = "histogram: the masks and the image differ in size";
+
 /// Renders the stack strictly BEFORE `inst` at low resolution (~256 px) into linear working-space
-/// pixels using `Engine::render_pixels` and bins the curve histograms in one pass. Inside a
-/// mask, each pixel counts as much as the masks around `inst` let it act there.
+/// pixels using `Engine::render_pixels` and bins the curve histograms in one pass. Inside
+/// masks, each pixel counts as much as the product of the [`enclosing_masks`] there.
 fn render_curve_histogram(
     eng: &Engine,
     rec: &EditRecord,
@@ -2942,7 +2971,7 @@ fn render_curve_histogram(
             .render_mask(&masks_rec, id, req)
             .map_err(|e| e.to_string())?;
         if (size.w, size.h) != (px.size.w, px.size.h) {
-            return Err("histogram: the mask and the image differ in size".into());
+            return Err(HIST_SIZE_MISMATCH.into());
         }
         match &mut weights {
             Some(w) => w.iter_mut().zip(&mask).for_each(|(w, m)| *w *= m),
@@ -3845,9 +3874,10 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 changed = true;
             }
             // The histogram is an aid, not an error to report: the curve draws without one,
-            // and the same prefix is not retried until something below the curve changes.
-            Err(_) => {
-                if key.is_some() {
+            // and the same prefix is not retried until something below the curve changes. A
+            // size mismatch is only a miss: the next poll asks again.
+            Err(e) => {
+                if key.is_some() && e != HIST_SIZE_MISMATCH {
                     s.curve_hist_failed = key;
                 }
             }
@@ -3993,7 +4023,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
         changed = true;
     }
-    changed |= eyedropper::poll(s);
+    changed |= eyedropper::poll(s, tx);
     changed | masks::poll(s)
 }
 
@@ -7228,8 +7258,10 @@ fn tool_ctx_for(
     eng.tool_ctx(&tmp, inst.id).ok()
 }
 
-/// Deterministic 64-bit signature of the stack prefix strictly before `inst`: `source.id`,
-/// `raw` settings, and every entry of [`entries_before`]. Changing `inst`'s own
+/// Deterministic 64-bit signature of what `inst`'s histogram reads: `source.id`, `raw`
+/// settings, every entry of [`entries_before`], and the masks of the stacks around it
+/// ([`mask_path`]: id, enabled, opacity, layers, modifiers and invert, not their entries,
+/// which `entries_before` already covers up to `inst`). Changing `inst`'s own
 /// parameters (e.g. during a geometry slider drag) leaves this signature unchanged. Values
 /// are hashed field by field, without allocating; [`State::prefix_sig`] caches the result.
 fn tool_prefix_sig(eng: &Engine, rec: &EditRecord, inst: &Instance, pending: Option<Place>) -> u64 {
@@ -7343,6 +7375,24 @@ fn tool_prefix_sig(eng: &Engine, rec: &EditRecord, inst: &Instance, pending: Opt
         }
     }
 
+    fn hash_stack_mask(h: &mut impl Hasher, m: &MaskStack) {
+        m.id.0.hash(h);
+        m.enabled.hash(h);
+        hash_f32(h, m.opacity);
+        m.mask.invert.hash(h);
+        m.mask.layers.len().hash(h);
+        for l in &m.mask.layers {
+            hash_inst(h, &l.source);
+            std::mem::discriminant(&l.combine).hash(h);
+            hash_f32(h, l.density);
+            l.invert.hash(h);
+        }
+        m.mask.modifiers.len().hash(h);
+        for i in &m.mask.modifiers {
+            hash_inst(h, i);
+        }
+    }
+
     fn hash_entries<'a>(
         h: &mut impl Hasher,
         entries: impl ExactSizeIterator<Item = &'a StackEntry>,
@@ -7356,21 +7406,7 @@ fn tool_prefix_sig(eng: &Engine, rec: &EditRecord, inst: &Instance, pending: Opt
                 }
                 StackEntry::Masked(m) => {
                     2u8.hash(h);
-                    m.id.0.hash(h);
-                    m.enabled.hash(h);
-                    hash_f32(h, m.opacity);
-                    m.mask.invert.hash(h);
-                    m.mask.layers.len().hash(h);
-                    for l in &m.mask.layers {
-                        hash_inst(h, &l.source);
-                        std::mem::discriminant(&l.combine).hash(h);
-                        hash_f32(h, l.density);
-                        l.invert.hash(h);
-                    }
-                    m.mask.modifiers.len().hash(h);
-                    for i in &m.mask.modifiers {
-                        hash_inst(h, i);
-                    }
+                    hash_stack_mask(h, m);
                     hash_entries(h, m.entries.iter());
                 }
             }
@@ -7391,7 +7427,11 @@ fn tool_prefix_sig(eng: &Engine, rec: &EditRecord, inst: &Instance, pending: Opt
     }
     hash_entries(&mut h, entries_before(eng, rec, inst, pending).into_iter());
     // The masks around `inst` weight its histogram.
-    hash_entries(&mut h, enclosing_masks(rec, inst, pending).1.stack.iter());
+    let path = mask_path(rec, inst, pending);
+    path.len().hash(&mut h);
+    for level in path {
+        hash_stack_mask(&mut h, stack_at(level));
+    }
     h.finish()
 }
 

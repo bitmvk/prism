@@ -1656,13 +1656,15 @@ pub(crate) fn compute_curve_histogram(
     let bin01 = |v: f32| (v.clamp(0.0, 1.0) * last).round() as usize;
 
     for (i, px) in pixels.iter().enumerate() {
-        let w = weights.map_or(1.0, |ws| ws.get(i).map_or(0.0, |w| w.clamp(0.0, 1.0)));
+        let w = weights.map_or(1.0, |ws| ws.get(i).copied().unwrap_or(0.0));
         let r = px[0];
         let g = px[1];
         let b = px[2];
-        if w <= 0.0 || !(r.is_finite() && g.is_finite() && b.is_finite()) {
+        // `!(w > 0.0)` also drops a NaN weight.
+        if !(w > 0.0 && w.is_finite()) || !(r.is_finite() && g.is_finite() && b.is_finite()) {
             continue;
         }
+        let w = w.min(1.0);
         r_bins[bin01(encode_srgb_channel(r))] += w;
         g_bins[bin01(encode_srgb_channel(g))] += w;
         b_bins[bin01(encode_srgb_channel(b))] += w;

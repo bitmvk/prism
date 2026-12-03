@@ -70,7 +70,8 @@ pub(crate) struct Masks {
     requested: Option<OverlayKey>,
     failed: Option<OverlayKey>,
     /// A rough overlay of what an eyedropper pick under the finger would make of the mask
-    /// (see [`show_preview`]); while set it is shown instead of `overlay_px`.
+    /// (see [`show_preview`]); while set it is shown instead of `overlay_px`, even with the
+    /// overlay turned off.
     preview: Option<PreviewShown>,
     preview_px: Pixels,
     /// Where the brush circle is, moved without rebuilding the view.
@@ -889,11 +890,16 @@ fn apply_overlay(s: &mut State, out: OverlayOut) -> bool {
 /// finger.
 const PICK_PREVIEW_LONG_EDGE: f32 = QUICK_LONG_EDGE;
 
-/// The mask whose overlay previews a pick into mask layer `id`: its own, while that overlay is
-/// on screen and the layer is on.
+/// The mask whose overlay previews a pick into mask layer `id`: its own, while Edit Mask is
+/// open on it and the layer is on. The preview shows whether or not the overlay is turned on.
 pub(crate) fn preview_mask(s: &State, id: InstanceId) -> Option<InstanceId> {
     let (m, l) = layer(s.rec.as_ref()?, id)?;
-    (l.source.enabled && overlay_on(s) && overlay_mask(s) == Some(m.id)).then_some(m.id)
+    (l.source.enabled && s.masks.open_mask() == Some(m.id)).then_some(m.id)
+}
+
+/// Whether the mask's own overlay is on screen, to replace a pick's preview once the pick lands.
+pub(crate) fn overlay_follows(s: &State) -> bool {
+    overlay_on(s)
 }
 
 /// Renders `rec`'s mask `mask` as a rough overlay, for [`show_preview`].
@@ -909,7 +915,7 @@ pub(crate) fn render_preview(
 /// Shows `img`, what a pick would make of `mask`, in place of the overlay until the next
 /// overlay of an edited record lands, or [`clear_preview`].
 pub(crate) fn show_preview(s: &mut State, mask: InstanceId, img: OverlayImage) {
-    if overlay_mask(s) != Some(mask) {
+    if s.masks.open_mask() != Some(mask) {
         return;
     }
     s.masks.preview_px.set(img.w, img.h, img.rgba);
@@ -943,7 +949,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
     }
     if s.masks
         .preview
-        .is_some_and(|p| !overlay_on(s) || overlay_mask(s) != Some(p.mask))
+        .is_some_and(|p| s.masks.open_mask() != Some(p.mask))
     {
         s.masks.preview = None;
         changed = true;
@@ -957,6 +963,13 @@ pub(crate) fn poll(s: &mut State) -> bool {
                 return true;
             }
             Err(e) => {
+                // The overlay of the record a pick wrote will not come: put its preview away.
+                if let (Some(k), Some(p)) = (requested, s.masks.preview)
+                    && k.edit_rev > p.edit_rev
+                {
+                    s.masks.preview = None;
+                    changed = true;
+                }
                 let current = wanted_overlay(s).map(|k| k.epoch);
                 if requested.is_some_and(|k| Some(k.epoch) == current) {
                     s.masks.failed = requested;
@@ -1751,13 +1764,16 @@ pub(crate) fn full(e: El) -> El {
         .transition(Transition::none())
 }
 
-/// The overlay image to show now: a pick's preview, or the mask's own.
+/// The overlay image to show now: a pick's preview (overlay on or off), or the mask's own.
 fn overlay_shown(s: &State) -> Option<&Pixels> {
-    let mask = overlay_mask(s).filter(|_| overlay_on(s))?;
-    match s.masks.preview {
-        Some(p) if p.mask == mask => Some(&s.masks.preview_px),
-        _ => (s.masks.shown?.mask == mask).then_some(&s.masks.overlay_px),
+    if let Some(p) = s.masks.preview
+        && s.masks.open_mask() == Some(p.mask)
+        && !s.holding_original
+    {
+        return Some(&s.masks.preview_px);
     }
+    let mask = overlay_mask(s).filter(|_| overlay_on(s))?;
+    (s.masks.shown?.mask == mask).then_some(&s.masks.overlay_px)
 }
 
 /// [`overlay_shown`] as RGBA.
