@@ -72,6 +72,7 @@ fn tool(on_change: Option<OnChangeFn>) -> ToolDef {
         ],
         kind: ToolKind::Pixel {
             wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }".into(),
+            reads_image: false,
         },
         callbacks: Callbacks {
             on_change,

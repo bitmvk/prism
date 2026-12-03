@@ -10,6 +10,8 @@
 //!   BENCH_UPLOAD_MB       source-upload budget (default 48)
 //!   BENCH_EXPORT          1 = also time a full-resolution mask export (default 1)
 //!   BENCH_RGB             1 = RGB source instead of a raw mosaic (default 0)
+//!   BENCH_ZOOM_LONG       zoomed-in preview long edge, above the 2048 analysis (default 2200)
+//!   BENCH_BELOW_N         edit-below slider ticks (default 10)
 
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
@@ -68,6 +70,24 @@ fn set_exposure_params(p: &mut prism_core::Params, v: f32) {
     tone.insert("exposure".into(), prism_core::ParamValue::Float(v));
 }
 
+fn below_drag(
+    eng: &Engine,
+    rec: &mut EditRecord,
+    below: InstanceId,
+    req: RenderRequest,
+    n: u32,
+) -> f64 {
+    let mut total = 0.0;
+    for i in 0..n {
+        let v = 0.2 + i as f32 * 0.03;
+        set_exposure(rec, below, v);
+        let t = Instant::now();
+        eng.render_pixels(rec, req).unwrap();
+        total += t.elapsed().as_secs_f64() * 1000.0;
+    }
+    total / n as f64
+}
+
 fn timed<T>(label: &str, f: impl FnOnce() -> T) -> T {
     let t = Instant::now();
     let r = f();
@@ -84,6 +104,8 @@ fn main() {
     let upload_mb = env_u64("BENCH_UPLOAD_MB", 48);
     let export = env_bool("BENCH_EXPORT", true);
     let rgb = env_bool("BENCH_RGB", false);
+    let zoom_long = env_u32("BENCH_ZOOM_LONG", 2200) as f32;
+    let below_n = env_u32("BENCH_BELOW_N", 10).max(1);
 
     let gpu = GpuContext::headless().expect("a GPU adapter");
     let eng = Engine::new(gpu, registry());
@@ -193,8 +215,8 @@ fn main() {
     let stats = |what: &str| {
         let d = eng.debug_stats();
         eprintln!(
-            "  {what}: range_inputs {} range_masks {} proxy_builds {}",
-            d.range_inputs, d.range_masks, d.proxy_builds
+            "  {what}: range_inputs {} range_masks {} range_guided {} proxy_builds {}",
+            d.range_inputs, d.range_masks, d.range_guided, d.proxy_builds
         );
     };
 
@@ -231,6 +253,36 @@ fn main() {
         eng.render_pixels(&rec, preview).unwrap()
     });
     stats("after below");
+
+    // Zoomed-in preview: render scale is above the analysis grid, so this is the guided
+    // path (the normal 1600 preview samples the analysis mask directly).
+    let zoom_scale = (zoom_long / full.long_edge().max(1) as f32).min(1.0);
+    let zoom = RenderRequest::full(zoom_scale).develop_at(zoom_scale);
+    timed("zoomed preview, cold (develop + guided)", || {
+        eng.render_pixels(&rec, zoom).unwrap()
+    });
+    stats("after zoom cold");
+    timed("zoomed preview, unchanged", || {
+        eng.render_pixels(&rec, zoom).unwrap()
+    });
+    rec.find_mut(source_id).unwrap().params.set(
+        "range",
+        RangeVal {
+            lo: 0.25,
+            hi: 0.72,
+            feather: 0.05,
+        },
+    );
+    timed("zoomed preview, range params changed", || {
+        eng.render_pixels(&rec, zoom).unwrap()
+    });
+    stats("after zoom range");
+
+    // Edit-below drag: each tick reruns the prefix over the cached analysis base (compare
+    // against the parent commit for the old redevelop-per-tick cost).
+    let drag = below_drag(&eng, &mut rec, below, preview, below_n);
+    eprintln!("edit-below drag ({below_n} ticks): {drag:.1} ms/tick");
+    stats("after below drags");
 
     if export {
         timed("full-res mask export (cold tiles)", || {

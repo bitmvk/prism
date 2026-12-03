@@ -1394,6 +1394,7 @@ fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
     def.id = ToolId::new(id);
     def.kind = ToolKind::Pixel {
         wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }".into(),
+        reads_image: false,
     };
     def.callbacks = Default::default();
     def.params = params;

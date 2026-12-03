@@ -358,11 +358,11 @@ In Prism, the answer follows directly from the stack position:
   change dramatically. This is the behavior ART/RawTherapee share, but users coming from
   Lightroom may not expect it.
 
-`freeze_mask` is the escape hatch: it bakes the current mask at full resolution and replaces
-the layer list with a bitmap ([engine.rs:2107-2150](../../crates/prism-core/src/engine.rs)).
-That is useful for a stable AI/range mask but destroys re-editability. For a range mask, a
-better long-term option is a cached analysis buffer keyed by the input content hash, so the
-mask is stable during a drag but still re-computes when the pixels below change.
+`freeze_mask` trades re-editability for stability: it bakes the current mask at full
+resolution and replaces the layer list with a bitmap, so later edits below no longer change
+it ([engine.rs](../../crates/prism-core/src/engine.rs)). Preview/export consistency does not
+need it: range masks already read a cached analysis buffer keyed by the stack-below content
+(see 6.2), stable during a drag above and recomputed when the pixels below change.
 
 ---
 
@@ -595,14 +595,18 @@ or aspect ratio" ([Combine Masks](https://support.captureone.com/hc/en-us/articl
   This is the correct model: do not upscale a preview mask for export.
 - **Range masks** were originally read at the render scale: preview saw the proxy and export
   saw full resolution, so a hard luminance/color threshold could select different pixels near
-  edges and noise could flip pixels across it. They are now evaluated **once** from the
-  stack-below image at a fixed 2048 px long edge (capped at the source size), cached by the
-  stack-below content and the layer's params. A smaller or equal render samples that mask
-  directly; a larger one lifts it with a guided filter guided by the render-scale stack-below
-  luminance (radius 6 source px, eps 1e-4, halo `2r`), so the selection matches the preview
-  while edges follow the full-resolution photo. `freeze_mask` uses the same full-resolution
-  result. The analysis resolution is fixed because the preview proxy's scale is chosen per
-  request and does not exist for exports.
+  edges and noise could flip pixels across it. Mask tools that declare `reads_image = true`
+  in their `tool.toml` (color and luminance range) are now evaluated **once** from the
+  stack-below image at a fixed 2048 px long edge of the stored source (capped at its size;
+  the over-cap proxy for a proxied raw, never a binned quick develop), cached by the
+  stack-below content and the layer's params. Every render (preview, binned preview, mask
+  overlay, export) reads that one analysis. A render at or below the analysis scale samples
+  it directly; a larger one lifts it with a guided filter whose guide is the layer's own
+  continuous response at render scale (radius `max(6 source px, 2 analysis texels)`,
+  eps 1e-3, halo `2r`), so the selection matches the preview while edges follow the
+  full-resolution photo, including equal-luminance color edges. `freeze_mask` renders the
+  same mask tiled at scale 1.0. The analysis resolution is fixed because the preview
+  proxy's scale is chosen per request and does not exist for exports.
 - **Feather** is a separable Gaussian in `blur_h/blur_v`, but the kernel caps at 64 samples:
   `r = min(ceil(sigma * 3), 64)` ([feather/blur_h.wgsl:1-15](../../crates/prism-tools/tools/mask/feather/blur_h.wgsl)).
   With `sigma = radius * 0.5`, any radius above ~43 px at the current render scale is
@@ -616,9 +620,11 @@ The external editors handle this by keeping the mask geometry resolution-indepen
 re-rasterizing at the pipe's scale (darktable, ART), or by storing the mask at image
 resolution (GIMP/Krita). None of them upsample a screen-resolution mask for export.
 
-`freeze_mask` bakes at `run_full(..., 1.0)`, so a frozen mask is full-resolution and stable
-across preview/export; the trade is that it no longer follows edits below it
-([engine.rs:2107-2150](../../crates/prism-core/src/engine.rs)).
+`freeze_mask` renders through the tiled `render_mask` path at scale 1.0 (without the
+geometry above the stack), so a frozen mask is full-resolution and stable across
+preview/export without needing a full-frame texture; the trade is that it no longer follows
+edits below it
+([engine.rs](../../crates/prism-core/src/engine.rs)).
 
 ---
 
@@ -739,4 +745,4 @@ routing are app work.
   separable pass) so preview and export use the same kernel; test 200 source px at two render
   scales.
 - Range masks now evaluate at a fixed analysis resolution (implemented, see 6.2);
-  `freeze_mask` remains the stable full-resolution escape hatch.
+  `freeze_mask` is only needed to stop a mask following edits below it.

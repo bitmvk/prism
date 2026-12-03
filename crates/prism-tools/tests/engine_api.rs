@@ -435,6 +435,7 @@ fn bake_tool() -> ToolDef {
                    if (p.bits == 0u) { return 0.0; }\n\
                    return core_sample_frame(blob_bits, ctx.pos, ctx.frame).r;\n}"
                 .into(),
+            reads_image: false,
         },
         callbacks: Callbacks {
             // Pretend ML: select pixels whose red channel is above 0.5 (linear).

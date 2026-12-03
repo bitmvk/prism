@@ -218,6 +218,7 @@ pub fn range_sample() -> Unit {
 struct P { ratio: f32 }
 @group(1) @binding(0) var<uniform> p: P;
 @group(2) @binding(0) var core_out: texture_storage_2d<r32float, write>;
+fn range_safe(v: f32) -> f32 { return select(0.0, clamp(v, 0.0, 1.0), v == v); }
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
@@ -231,7 +232,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         let wy = min(f32(y + 1), x1.y) - max(f32(y), x0.y);
         for (var x = i32(floor(x0.x)); x < i32(ceil(x1.x)); x++) {
             let wx = min(f32(x + 1), x1.x) - max(f32(x), x0.x);
-            acc += core_load(core_input, vec2i(x, y)).r * (wx * wy);
+            acc += range_safe(core_load(core_input, vec2i(x, y)).r) * (wx * wy);
             wsum += wx * wy;
         }
     }
@@ -243,11 +244,12 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// Guided filter pass 0: packs `(I, p, I*I, I*p)` per render pixel, where `I` is the
-/// perceptual (sRGB-encoded) luminance of the render-scale stack-below image (`core_input`)
-/// and `p` is the analysis mask (`tex_mask`) sampled nearest: the mask's selection is a
-/// hard decision on the analysis grid, and the filter (not a blur) moves its edge onto the
-/// guide's full-resolution edge.
+/// Guided filter pass 0: packs `(I, p, I*I, I*p)` per render pixel. `I` is the range
+/// tool's continuous response at render scale (`core_input`, the same `apply` evaluated
+/// on the render-scale stack-below image), so colour edges are visible to the filter even
+/// when luminance is flat. `p` is the analysis mask (`tex_mask`) sampled nearest: the
+/// selection is a hard decision on the analysis grid, and the filter (not a blur) moves
+/// its edge onto the full-resolution response edge.
 pub fn guided_init() -> Unit {
     unit(
         r#"
@@ -255,16 +257,16 @@ struct P { ratio: f32 }
 @group(1) @binding(0) var<uniform> p: P;
 @group(2) @binding(0) var tex_mask: texture_2d<f32>;
 @group(2) @binding(1) var core_out: texture_storage_2d<rgba32float, write>;
+fn range_safe(v: f32) -> f32 { return select(0.0, clamp(v, 0.0, 1.0), v == v); }
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
     if (id.x >= dims.x || id.y >= dims.y) { return; }
     let px = vec2i(id.xy);
-    let rgb = textureLoad(core_input, px, 0).rgb;
-    let guide = core_encode_srgb(vec3f(clamp(core_luminance(rgb), 0.0, 1.0))).x;
+    let guide = range_safe(textureLoad(core_input, px, 0).r);
     let gpos = (vec2f(px + core_globals.origin) + 0.5) * p.ratio;
     let i0 = vec2i(floor(gpos));
-    let m = core_load(tex_mask, i0).r;
+    let m = range_safe(core_load(tex_mask, i0).r);
     textureStore(core_out, px, vec4f(guide, m, guide * guide, guide * m));
 }
 "#,
@@ -273,9 +275,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// Guided filter, horizontal box mean of the packed moments `(I, p, I*I, I*p)` over
-/// radius `p.radius`.
-pub fn guided_moments_h() -> Unit {
+/// Guided filter, horizontal box mean of a packed `rgba32float` (moments, then `(a, b)`),
+/// over radius `p.radius`.
+pub fn guided_box_h() -> Unit {
     unit(
         r#"
 struct P { radius: i32 }
@@ -328,33 +330,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// Guided filter, horizontal box mean of the linear coefficients `(a, b)` over radius
-/// `p.radius`.
-pub fn guided_ab_h() -> Unit {
-    unit(
-        r#"
-struct P { radius: i32 }
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var core_out: texture_storage_2d<rgba32float, write>;
-@compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) id: vec3u) {
-    let dims = textureDimensions(core_out);
-    if (id.x >= dims.x || id.y >= dims.y) { return; }
-    let px = vec2i(id.xy);
-    var acc = vec4f(0.0);
-    for (var dx = -p.radius; dx <= p.radius; dx++) {
-        acc += core_load(core_input, px + vec2i(dx, 0));
-    }
-    textureStore(core_out, px, acc / f32(2 * p.radius + 1));
-}
-"#,
-        vec![Bind::Uniform],
-        vec![WORK_OUT],
-    )
-}
-
 /// Guided filter final pass: vertical box mean of the H-blurred `(a, b)`, applied to the
-/// render-scale perceptual luminance guide (`tex_guide`) and clamped to `[0, 1]`.
+/// render-scale response guide (`tex_guide`, same tool evaluated at render scale).
 pub fn guided_ab_v() -> Unit {
     unit(
         r#"
@@ -362,6 +339,7 @@ struct P { radius: i32 }
 @group(1) @binding(0) var<uniform> p: P;
 @group(2) @binding(0) var tex_guide: texture_2d<f32>;
 @group(2) @binding(1) var core_out: texture_storage_2d<r32float, write>;
+fn range_safe(v: f32) -> f32 { return select(0.0, clamp(v, 0.0, 1.0), v == v); }
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
@@ -372,9 +350,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         acc += core_load(core_input, px + vec2i(0, dy)).xy;
     }
     let mean_ab = acc / f32(2 * p.radius + 1);
-    let rgb = textureLoad(tex_guide, px, 0).rgb;
-    let guide = core_encode_srgb(vec3f(clamp(core_luminance(rgb), 0.0, 1.0))).x;
-    let q = clamp(mean_ab.x * guide + mean_ab.y, 0.0, 1.0);
+    let guide = range_safe(textureLoad(tex_guide, px, 0).r);
+    let q = range_safe(mean_ab.x * guide + mean_ab.y);
     textureStore(core_out, px, vec4f(q, 0.0, 0.0, 1.0));
 }
 "#,

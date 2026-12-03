@@ -70,6 +70,11 @@ enum HaloManifest {
 enum KindManifest {
     Pixel {
         wgsl: String,
+        /// Mask sources only: the response reads the image (`px`), not just geometry.
+        /// The core evaluates these once at a fixed analysis resolution (see
+        /// [`crate::tool::ToolKind::Pixel`]); `true` is rejected on image tools.
+        #[serde(default)]
+        reads_image: bool,
     },
     Filter {
         passes: Vec<PassManifest>,
@@ -269,7 +274,13 @@ impl ToolDef {
             })
         };
         let kind = match m.kind {
-            KindManifest::Pixel { wgsl: w } => ToolKind::Pixel { wgsl: wgsl(&w)? },
+            KindManifest::Pixel {
+                wgsl: w,
+                reads_image,
+            } => ToolKind::Pixel {
+                wgsl: wgsl(&w)?,
+                reads_image,
+            },
             KindManifest::Filter {
                 passes,
                 pixel_wgsl,

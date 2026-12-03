@@ -73,6 +73,10 @@ pub enum ToolKind {
     /// (or `-> f32` when the tool outputs a mask). Consecutive Pixel tools are fused.
     Pixel {
         wgsl: String,
+        /// Mask-only: the response depends on the image (`px`), not just geometry. Such a
+        /// range source is evaluated once at a fixed analysis resolution and lifted at
+        /// larger render scales, so preview and export select the same regions.
+        reads_image: bool,
     },
     /// One or more compute passes with intermediates; the pass writing `out` is the result.
     Filter(FilterGraph),
@@ -499,7 +503,7 @@ impl ToolDef {
     /// Key of the Strokes param whose dabs the core may rasterize in parts: the only one of
     /// a Pixel mask tool whose shader folds them from `core_internal_dab_base()` (see the prelude).
     pub(crate) fn dab_param(&self) -> Option<&str> {
-        let ToolKind::Pixel { wgsl } = &self.kind else {
+        let ToolKind::Pixel { wgsl, .. } = &self.kind else {
             return None;
         };
         if self.output != ToolOutput::Mask || !wgsl.contains("core_internal_dab_base()") {
@@ -514,17 +518,17 @@ impl ToolDef {
     }
 
     /// True if this is an image-dependent Pixel mask source (e.g. color range, luminance
-    /// range): a `ToolOutput::Mask` `Pixel` tool (not a brush) whose `apply` body reads `px`.
+    /// range): a `ToolOutput::Mask` `Pixel` tool whose manifest sets `reads_image = true`.
     /// Range masks are evaluated once at a fixed analysis resolution and guided-upsampled
     /// when rendering larger, so preview and export select the same regions.
     pub(crate) fn is_range_mask(&self) -> bool {
-        let ToolKind::Pixel { wgsl } = &self.kind else {
-            return false;
-        };
-        if self.output != ToolOutput::Mask || self.dab_param().is_some() {
-            return false;
-        }
-        wgsl_body_reads_px(wgsl)
+        matches!(
+            self.kind,
+            ToolKind::Pixel {
+                reads_image: true,
+                ..
+            }
+        )
     }
 
     /// True if `pass` should execute for `params` (empty `when` always runs; otherwise at
@@ -609,60 +613,5 @@ impl ToolDef {
         }
         *params = next;
         Ok(())
-    }
-}
-
-/// True when the body of a WGSL `apply(px, ctx, p)` shader references the `px` parameter
-/// (ignoring comments and member accesses like `ctx.px`).
-fn wgsl_body_reads_px(wgsl: &str) -> bool {
-    let Some(start) = wgsl.find('{') else {
-        return false;
-    };
-    let b = &wgsl.as_bytes()[start + 1..];
-    let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let mut i = 0;
-    while i < b.len() {
-        if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'/' {
-            i += 2;
-            while i < b.len() && b[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
-                i += 1;
-            }
-            i = (i + 2).min(b.len());
-            continue;
-        }
-        if i + 2 <= b.len() && b[i] == b'p' && b[i + 1] == b'x' {
-            let prev_ok = i == 0 || (!is_ident(b[i - 1]) && b[i - 1] != b'.');
-            let next_ok = i + 2 == b.len() || !is_ident(b[i + 2]);
-            if prev_ok && next_ok {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::wgsl_body_reads_px;
-
-    #[test]
-    fn wgsl_px_detection_distinguishes_range_and_geometric_masks() {
-        assert!(wgsl_body_reads_px(
-            "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return core_luminance(px.rgb); }"
-        ));
-        assert!(!wgsl_body_reads_px(
-            "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { // px.rgb\n return f32(ctx.px.x); }"
-        ));
-        assert!(!wgsl_body_reads_px(
-            "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return /* px */ p.x; }"
-        ));
     }
 }
