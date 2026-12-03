@@ -554,9 +554,11 @@ fn the_overlay_toggles_hides_while_adjusting_and_drops_stale_answers() {
     let shown = rt.state.masks.shown;
     let out = OverlayOut {
         key: old,
-        w: 1,
-        h: 1,
-        rgba: vec![255; 4],
+        img: OverlayImage {
+            w: 1,
+            h: 1,
+            rgba: vec![255; 4],
+        },
     };
     rt.update(|s, _| assert!(!apply_overlay(s, out)));
     assert_eq!(rt.state.masks.shown, shown);
@@ -1131,6 +1133,78 @@ fn a_masked_curves_histogram_reads_what_the_mask_sees() {
     assert!(before.is_empty(), "neither its own mask nor anything above");
 }
 
+/// The luma histogram of `px`, each pixel counting `w`, binned by hand.
+fn weighted_luma(px: &[[f32; 4]], w: &[f32], working: &prism_core::WorkingSpace) -> Vec<f32> {
+    let n = widgets::CURVE_HIST_BINS;
+    let y = working.to_xyz().0[1];
+    let mut bins = vec![0.0f32; n];
+    for (p, w) in px.iter().zip(w) {
+        let luma = (0..3).map(|c| y[c] as f32 * p[c]).sum::<f32>();
+        let v = widgets::encode_srgb_channel(luma);
+        bins[(v.clamp(0.0, 1.0) * (n - 1) as f32).round() as usize] += w;
+    }
+    let max = bins.iter().copied().fold(0.0, f32::max);
+    bins.iter().map(|b| b / max).collect()
+}
+
+fn distance(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum()
+}
+
+#[test]
+fn a_masked_curves_histogram_counts_only_the_masked_region() {
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.radial");
+    let mask = adjust(&mut rt);
+    rt.update(|s, _| crate::tap_tool(s, &ToolId::new("builtin.tone_curve")));
+    let id = rt.state.pending.as_ref().unwrap().id;
+    settle(&mut rt, "histogram", |s| {
+        s.curve_histogram_for(id).is_some()
+    });
+    // What the curve sees, and its mask, at the histogram's resolution.
+    let reference = |rt: &Rt| {
+        let s = &rt.state;
+        let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
+        let input =
+            crate::input_record(eng, rec, s.find_instance(id).unwrap(), s.pending_place(id));
+        let long = eng
+            .render_size(&input, RenderRequest::full(1.0))
+            .unwrap()
+            .long_edge() as f32;
+        let req = RenderRequest::full((crate::HISTOGRAM_LONG_EDGE / long).min(1.0))
+            .develop_at((PREVIEW_LONG_EDGE / long).min(1.0));
+        let (px, _) = eng.render_pixels(&input, req).unwrap();
+        let (_, m, _) = eng.render_mask(rec, mask, req).unwrap();
+        assert_eq!(m.len(), px.data.len());
+        let whole = vec![1.0; m.len()];
+        (
+            weighted_luma(&px.data, &m, &rec.working),
+            weighted_luma(&px.data, &whole, &rec.working),
+        )
+    };
+    let hist = rt.state.curve_histogram_for(id).unwrap().luma.clone();
+    let (masked, whole) = reference(&rt);
+    assert!(
+        distance(&hist, &masked) < 1e-3,
+        "the mask-weighted histogram"
+    );
+    assert!(distance(&hist, &whole) > 1.0, "not the whole image's");
+
+    // A change of the mask alone brings a new one.
+    rt.update(|s, _| {
+        s.edit(Quality::Final, |rec| {
+            rec.find_mask_stack_mut(mask).unwrap().mask.invert = true;
+        })
+    });
+    settle(&mut rt, "the inverted mask's histogram", |s| {
+        idle(s) && s.curve_histogram_for(id).is_some_and(|h| h.luma != hist)
+    });
+    let inverted = rt.state.curve_histogram_for(id).unwrap().luma.clone();
+    let (masked, _) = reference(&rt);
+    assert!(distance(&inverted, &masked) < 1e-3);
+    assert!(distance(&inverted, &hist) > 1.0);
+}
+
 #[test]
 fn another_photo_leaves_the_mask_screens() {
     let mut rt = opened();
@@ -1146,9 +1220,11 @@ fn another_photo_leaves_the_mask_screens() {
     add(&mut rt, "builtin.mask.radial");
     let out = OverlayOut {
         key: old,
-        w: 1,
-        h: 1,
-        rgba: vec![255; 4],
+        img: OverlayImage {
+            w: 1,
+            h: 1,
+            rgba: vec![255; 4],
+        },
     };
     rt.update(|s, _| assert!(!apply_overlay(s, out)));
 }

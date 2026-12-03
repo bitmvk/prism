@@ -16,7 +16,7 @@
 //! exactly the sRGB pixels the export encodes.
 
 use prism_core::color::{BitDepth, OutputTarget};
-use prism_core::edit::{EditRecord, InstanceId, RawBlock, SourceId, StackEntry};
+use prism_core::edit::{EditRecord, InstanceId, MaskStack, RawBlock, SourceId, StackEntry};
 use prism_core::engine::{Issue, RenderRequest, RenderedPixels};
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::{EditStore, IoError, MemorySource};
@@ -2841,15 +2841,21 @@ fn input_record(
     inst: &Instance,
     pending: Option<Place>,
 ) -> EditRecord {
+    let stack = entries_before(eng, rec, inst, pending)
+        .into_iter()
+        .cloned()
+        .collect();
+    with_stack(rec, stack)
+}
+
+/// `rec` with `stack` in place of its own, output in the linear working space.
+fn with_stack(rec: &EditRecord, stack: Vec<StackEntry>) -> EditRecord {
     EditRecord {
         format_version: rec.format_version,
         source: rec.source.clone(),
         working: rec.working,
         raw: rec.raw.clone(),
-        stack: entries_before(eng, rec, inst, pending)
-            .into_iter()
-            .cloned()
-            .collect(),
+        stack,
         output: OutputTarget {
             space: rec.working.as_color_space(),
             bit_depth: BitDepth::F16,
@@ -2861,8 +2867,55 @@ fn input_record(
     }
 }
 
+/// The mask stacks `inst` is an adjustment of (or, pending, will be), outermost first, and a
+/// record holding only them: each with just the entries before the next, the innermost with
+/// none. Their masks, rendered from it, lie in the frame `inst` sees. Empty outside masks.
+fn enclosing_masks(
+    rec: &EditRecord,
+    inst: &Instance,
+    pending: Option<Place>,
+) -> (Vec<InstanceId>, EditRecord) {
+    // Entries up to and including the stack that holds the target, or `None` without it.
+    fn walk(
+        entries: &[StackEntry],
+        holds: &dyn Fn(&MaskStack) -> bool,
+        ids: &mut Vec<InstanceId>,
+    ) -> Option<Vec<StackEntry>> {
+        entries.iter().enumerate().find_map(|(i, e)| {
+            let StackEntry::Masked(m) = e else {
+                return None;
+            };
+            let inner = if holds(m) {
+                Vec::new()
+            } else {
+                walk(&m.entries, holds, ids)?
+            };
+            ids.insert(0, m.id);
+            let mut out = entries[..i].to_vec();
+            out.push(StackEntry::Masked(MaskStack {
+                id: m.id,
+                name: m.name.clone(),
+                enabled: m.enabled,
+                mask: m.mask.clone(),
+                opacity: m.opacity,
+                entries: inner,
+            }));
+            Some(out)
+        })
+    }
+    let holds = |m: &MaskStack| match pending {
+        Some(Place::Mask(id)) => m.id == id,
+        Some(Place::Stack) => false,
+        None => m.entries.iter().any(|e| e.id() == inst.id),
+    };
+    let mut ids = Vec::new();
+    let stack = walk(&rec.stack, &holds, &mut ids).unwrap_or_default();
+    (ids, with_stack(rec, stack))
+}
+
 /// Renders the stack strictly BEFORE `inst` at low resolution (~256 px) into linear working-space
-/// pixels using `Engine::render_pixels` and bins the curve histograms in one pass.
+/// pixels using `Engine::render_pixels` and bins the curve histograms in one pass. Inside a
+/// mask, each pixel counts as much as the masks around `inst` let it act there.
 fn render_curve_histogram(
     eng: &Engine,
     rec: &EditRecord,
@@ -2882,7 +2935,25 @@ fn render_curve_histogram(
         req = req.binned();
     }
     let (px, _) = eng.render_pixels(&prefix, req).map_err(|e| e.to_string())?;
-    Ok(widgets::compute_curve_histogram(&px.data, &prefix.working))
+    let (masks, masks_rec) = enclosing_masks(rec, inst, pending);
+    let mut weights: Option<Vec<f32>> = None;
+    for id in masks {
+        let (size, mask, _) = eng
+            .render_mask(&masks_rec, id, req)
+            .map_err(|e| e.to_string())?;
+        if (size.w, size.h) != (px.size.w, px.size.h) {
+            return Err("histogram: the mask and the image differ in size".into());
+        }
+        match &mut weights {
+            Some(w) => w.iter_mut().zip(&mask).for_each(|(w, m)| *w *= m),
+            None => weights = Some(mask),
+        }
+    }
+    Ok(widgets::compute_curve_histogram(
+        &px.data,
+        weights.as_deref(),
+        &prefix.working,
+    ))
 }
 
 fn tool_has_curves(def: &ToolDef) -> bool {
@@ -7319,6 +7390,8 @@ fn tool_prefix_sig(eng: &Engine, rec: &EditRecord, inst: &Instance, pending: Opt
         0u8.hash(&mut h);
     }
     hash_entries(&mut h, entries_before(eng, rec, inst, pending).into_iter());
+    // The masks around `inst` weight its histogram.
+    hash_entries(&mut h, enclosing_masks(rec, inst, pending).1.stack.iter());
     h.finish()
 }
 

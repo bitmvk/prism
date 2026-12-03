@@ -322,6 +322,133 @@ fn assert_neutral(rgb: [f32; 3], what: &str) {
     assert!(min > 0.0 && max / min < 1.02, "{what}: {rgb:?}");
 }
 
+/// The overlay's alpha at `uv` of the photo.
+fn alpha_at(img: &(u32, u32, Vec<u8>), uv: [f32; 2]) -> f32 {
+    let (w, h, px) = img;
+    let x = ((uv[0] * *w as f32) as usize).min(*w as usize - 1);
+    let y = ((uv[1] * *h as f32) as usize).min(*h as usize - 1);
+    f32::from(px[(y * *w as usize + x) * 4 + 3])
+}
+
+/// Mean difference of two overlays' alpha over a grid of the photo, 0..255.
+fn overlay_diff(a: &(u32, u32, Vec<u8>), b: &(u32, u32, Vec<u8>)) -> f32 {
+    let n = 40;
+    let mut sum = 0.0;
+    for i in 0..n {
+        for j in 0..n {
+            let uv = [(i as f32 + 0.5) / n as f32, (j as f32 + 0.5) / n as f32];
+            sum += (alpha_at(a, uv) - alpha_at(b, uv)).abs();
+        }
+    }
+    sum / (n * n) as f32
+}
+
+/// Settles with the finger still down: every sample and the preview of the newest have landed.
+fn previewed(rt: &mut Rt) {
+    for _ in 0..3 {
+        settle(rt, "the preview", |s| {
+            !is_busy(s)
+                && masks::preview_rev(s).is_some()
+                && armed(s)
+                    .and_then(|a| a.sample.as_ref())
+                    .is_some_and(|x| !x.dirty && x.rgb.is_some())
+        });
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn a_mask_layer_previews_the_pick_under_the_finger() {
+    // Larger than the preview's resolution, so that the preview is the rough one.
+    let big = {
+        let img = image::RgbImage::from_fn(1280, 800, |x, y| {
+            image::Rgb([(x * 255 / 1279) as u8, (y * 255 / 799) as u8, 120])
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    for tool in ["builtin.mask.luminance", "builtin.mask.color"] {
+        let mut rt = opened();
+        open_via(&mut rt, "big.png", big.clone());
+        settle(&mut rt, "the big photo", |s| {
+            s.has_preview && idle(s) && s.name == "big.png"
+        });
+        let id = add(&mut rt, tool);
+        assert!(armed(&rt.state).is_some());
+        settled(&mut rt);
+        let params = rt.state.find_instance(id).unwrap().params.clone();
+        let (before, history) = (masks::overlay_rgba(&rt.state).unwrap(), steps(&rt));
+
+        // While the finger is down the overlay shows the pick it would make; nothing is written.
+        let (from, to) = (on_photo(&rt, [0.2, 0.2]), on_photo(&rt, [0.9, 0.85]));
+        rt.pointer_down(from.0, from.1);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_move(to.0, to.1);
+        rt.frame(1.0 / 60.0);
+        previewed(&mut rt);
+        let preview = masks::overlay_rgba(&rt.state).unwrap();
+        assert!(has_key(&rt, "mask-overlay"));
+        assert!(
+            overlay_diff(&preview, &before) > 10.0,
+            "{tool}: the preview shows the pick"
+        );
+        assert_eq!(rt.state.find_instance(id).unwrap().params, params);
+        assert_eq!(
+            steps(&rt),
+            history,
+            "nothing committed while the finger is down"
+        );
+
+        // Lifting picks there: one step, and the precise overlay agrees with the rough one.
+        rt.pointer_up(to.0, to.1);
+        rt.frame(1.0 / 60.0);
+        settled(&mut rt);
+        assert_eq!(
+            masks::preview_rev(&rt.state),
+            None,
+            "the real overlay replaced it"
+        );
+        assert_eq!(steps(&rt), history + 1);
+        let committed = masks::overlay_rgba(&rt.state).unwrap();
+        assert!(committed.0 > preview.0, "the committed overlay is finer");
+        let d = overlay_diff(&preview, &committed);
+        assert!(d < 6.0, "{tool}: preview and pick differ by {d}");
+
+        // Lifting off the photo picks nothing and puts the preview away.
+        tap(
+            &mut rt,
+            &format!(
+                "eyedropper-{}-{}",
+                id.0,
+                if tool.ends_with("color") {
+                    "color"
+                } else {
+                    "range"
+                }
+            ),
+        );
+        let params = rt.state.find_instance(id).unwrap().params.clone();
+        let outside = {
+            let p = element_rect(&rt, "preview");
+            (p[0] + 2.0, p[1] + 2.0)
+        };
+        let back = on_photo(&rt, [0.2, 0.2]);
+        rt.pointer_down(back.0, back.1);
+        rt.frame(1.0 / 60.0);
+        previewed(&mut rt);
+        rt.pointer_move(outside.0, outside.1);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(outside.0, outside.1);
+        rt.frame(1.0 / 60.0);
+        settled(&mut rt);
+        assert_eq!(masks::preview_rev(&rt.state), None);
+        assert_eq!(rt.state.find_instance(id).unwrap().params, params);
+        let now = masks::overlay_rgba(&rt.state).unwrap();
+        assert_eq!(now, committed, "back to the mask as it is");
+    }
+}
+
 #[test]
 fn white_balance_makes_the_picked_pixel_neutral() {
     let mut rt = opened();
