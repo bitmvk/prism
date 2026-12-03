@@ -34,7 +34,7 @@ use crate::color::Primaries;
 use crate::dng::{Layout, Stage};
 use crate::edit::SourceId;
 use crate::geom::{Mat3, Size};
-use crate::io::{Cfa, GainMap, IoError, LensInfo, Mosaic, SourceImage, SourcePixels};
+use crate::io::{Cfa, GainMap, IoError, LensInfo, LensWarp, Mosaic, SourceImage, SourcePixels};
 use rawler::RawImage;
 use rawler::decoders::{Orientation, RawDecodeParams, WellKnownIFD};
 use rawler::formats::tiff::Value;
@@ -521,6 +521,7 @@ fn attach_metadata(
                     _ => None,
                 })
         });
+        let warp = dng_lens_warp(raw, dev, lists[1].as_deref());
         let shading = shading(raw, dev, &lists)
             .or_else(|| {
                 // Maker-note tables describe native raws; DNGs carry their own opcodes and
@@ -539,15 +540,42 @@ fn attach_metadata(
                 crate::makernote::shading(bytes, &frame)
             })
             .filter(|g| !binned || binnable(g, dev.cfa()));
-        Some((lens, shading))
+        Some((lens, shading, warp))
     }))
     .ok()
     .flatten();
-    let Some((lens, shading)) = meta else {
+    let Some((lens, shading, warp)) = meta else {
         return;
     };
     img.lens = lens.map(Arc::new);
     img.shading = shading.map(Arc::new);
+    img.lens_warp = warp.map(Arc::new);
+}
+
+/// Where the decoded frame sits in the active area, which OpcodeList2 and 3 apply to.
+/// `None` when the crop is not inside it.
+fn stage_frame(raw: &RawImage, dev: &Develop) -> Option<crate::dng::StageFrame> {
+    let [sx, sy, sw, sh] = raw
+        .active_area
+        .map(|r| [r.p.x, r.p.y, r.d.w, r.d.h])
+        .unwrap_or([0, 0, raw.width, raw.height]);
+    let inside =
+        dev.x0 >= sx && dev.y0 >= sy && dev.x0 + dev.w <= sx + sw && dev.y0 + dev.h <= sy + sh;
+    inside.then(|| crate::dng::StageFrame {
+        stage: [sw as u32, sh as u32],
+        crop_origin: [(dev.x0 - sx) as u32, (dev.y0 - sy) as u32],
+        crop: [dev.w as u32, dev.h as u32],
+        orientation: dev.orientation,
+    })
+}
+
+/// The lens warp of a DNG's OpcodeList3 (`list3`) over its decoded frame.
+fn dng_lens_warp(raw: &RawImage, dev: &Develop, list3: Option<&[u8]>) -> Option<LensWarp> {
+    let warps = crate::dng::parse_warps(list3?);
+    if warps.is_empty() {
+        return None;
+    }
+    crate::dng::to_lens_warp(&warps, &stage_frame(raw, dev)?)
 }
 
 /// Whether a binned copy of a mosaic may keep `g`: a binned photosite averages full-res
@@ -592,7 +620,18 @@ fn shading(raw: &RawImage, dev: &Develop, lists: &[Option<Vec<u8>>; 2]) -> Optio
             })
         })
         .collect();
-    crate::dng::to_gain_map(&layouts)
+    let maps = crate::dng::to_gain_map(&layouts);
+    // FixVignetteRadial (lists 2 and 3) is one gain for every photosite.
+    let frame = stage_frame(raw, dev);
+    let vignettes: Vec<_> = lists
+        .iter()
+        .flat_map(|l| crate::dng::parse_vignettes(l.as_deref().unwrap_or_default()))
+        .filter_map(|v| Some((v, frame?)))
+        .collect();
+    match crate::dng::vignette_grid(&vignettes) {
+        Some(radial) => Some(crate::dng::with_radial(maps, radial)),
+        None => maps,
+    }
 }
 
 /// Whether a frame of `w × h` photosites is over the limit (`0` disables the limit).
@@ -1631,6 +1670,45 @@ mod tests {
         let binned = bin_source_image(&img, 2);
         assert_eq!(binned.lens, img.lens);
         assert_eq!(binned.shading, img.shading);
+    }
+
+    /// A DNG's OpcodeList3 warp becomes the source's lens warp over the oriented frame, and
+    /// its FixVignetteRadial joins the shading gains.
+    #[test]
+    fn dng_warp_and_radial_vignetting_are_decoded() {
+        let warp = crate::dng::tests::rectilinear_params(
+            &[
+                [0.97, 0.03, 0.0, 0.0, 0.0, 0.0],
+                [0.96, 0.03, 0.0, 0.0, 0.0, 0.0],
+                [0.95, 0.03, 0.0, 0.0, 0.0, 0.0],
+            ],
+            [0.5, 0.5],
+        );
+        let vignette: Vec<u8> = [0.5f64, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let list = crate::dng::tests::opcode_list(&[
+            (crate::dng::WARP_RECTILINEAR_ID, warp),
+            (crate::dng::FIX_VIGNETTE_RADIAL_ID, vignette),
+        ]);
+        let bytes = synthetic_dng_with(24, 16, 6, None, vec![(51022, 7, list.len() as u32, list)]);
+        let img = decode(SourceId("dng-warp".into()), 2, Arc::new(bytes))
+            .unwrap()
+            .unwrap();
+        let w = img.lens_warp.as_ref().expect("lens warp");
+        assert!((w.centre[0] - 0.5).abs() < 1e-6 && (w.centre[1] - 0.5).abs() < 1e-6);
+        // Our radius 1 is the frame corner (12, 8 from the centre), the spec's the corner
+        // pixel's centre (11.5, 7.5).
+        let r2 = (12f32.powi(2) + 8f32.powi(2)) / (11.5f32.powi(2) + 7.5f32.powi(2));
+        let want = 0.96 + 0.03 * r2;
+        assert!((w.ratio(1, 1.0) - want).abs() < 1e-4, "{}", w.ratio(1, 1.0));
+        assert!(w.ratio(0, 1.0) > w.ratio(2, 1.0));
+        let gm = img.shading.as_ref().expect("radial gains");
+        assert_eq!(gm.period, [1, 1]);
+        assert!(gm.gain_at(0, 0, img.size) > 1.3);
+        let binned = bin_source_image(&img, 2);
+        assert_eq!(binned.lens_warp, img.lens_warp);
     }
 
     /// A binned copy keeps file shading only when the map picks its grid by colour alone.
