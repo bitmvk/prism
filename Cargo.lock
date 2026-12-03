@@ -3042,11 +3042,13 @@ name = "prism-android"
 version = "0.10.115+guided-upright"
 dependencies = [
  "image",
+ "jni 0.21.1",
  "prism-core",
  "prism-tools",
  "resvg",
  "rune",
  "rune-kit",
+ "serde",
  "serde_json",
 ]
 
