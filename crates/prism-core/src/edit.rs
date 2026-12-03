@@ -6,6 +6,7 @@
 use crate::color::{OutputTarget, WorkingSpace};
 use crate::params::{BlobRef, Params};
 use crate::tool::{Blob, ToolDef, ToolId};
+use crate::util::{hash_of, mix};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -56,6 +57,10 @@ pub struct Instance {
     pub params: Params,
     pub opacity: f32,
     pub blend: Blend,
+    /// The user's name for this instance (a stack tool or a mask layer's source); `None` shows
+    /// the tool's name. Saved only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl Instance {
@@ -116,7 +121,11 @@ pub struct Mask {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MaskStack {
     pub id: InstanceId,
-    pub name: String,
+    /// The user's name for this mask; `None` (or empty) shows a default the app derives.
+    /// Saved only when set. Records from before format 2 stored a string here, which reads
+    /// as `Some`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub enabled: bool,
     pub mask: Mask,
     pub opacity: f32,
@@ -152,7 +161,12 @@ pub struct EditRecord {
     pub next_id: u64,
 }
 
-pub const FORMAT_VERSION: u32 = 1;
+/// The record format. 2 added [`Instance::name`] and made [`MaskStack::name`] optional. A
+/// version 1 record reads unchanged (names absent, a mask's string name as `Some`), and
+/// [`crate::Engine::upgrade`] raises its version. Older builds read a version 2 record too:
+/// without `deny_unknown_fields` they drop instance names silently, which is acceptable for
+/// display-only data. (A mask saved without a name does not read in a version 1 build.)
+pub const FORMAT_VERSION: u32 = 2;
 
 impl EditRecord {
     pub fn new(source: SourceRef) -> Self {
@@ -184,13 +198,15 @@ impl EditRecord {
             params: def.default_params(),
             opacity: 1.0,
             blend: Blend::Normal,
+            name: None,
         }
     }
 
+    /// A new mask stack (not yet inserted); an empty `name` leaves it unnamed.
     pub fn mask_stack(&mut self, name: &str, mask: Mask) -> MaskStack {
         MaskStack {
             id: self.alloc_id(),
-            name: name.to_string(),
+            name: (!name.is_empty()).then(|| name.to_string()),
             enabled: true,
             mask,
             opacity: 1.0,
@@ -274,4 +290,75 @@ impl EditRecord {
         }
         walk(&mut self.stack, id)
     }
+}
+
+// ── render keys ─────────────────────────────────────────────────────
+//
+// What a render depends on, for cache keys: every field but the display-only names, so
+// renaming an instance or a mask re-renders nothing.
+
+impl Instance {
+    pub(crate) fn render_key(&self) -> u64 {
+        hash_of(&(
+            self.id,
+            &self.tool,
+            self.tool_version,
+            self.enabled,
+            &self.params,
+            self.opacity,
+            self.blend,
+        ))
+    }
+}
+
+impl Mask {
+    fn render_key(&self) -> u64 {
+        let layers = self.layers.iter().fold(0, |h, l| {
+            mix(
+                h,
+                mix(
+                    l.source.render_key(),
+                    hash_of(&(l.combine, l.density, l.invert)),
+                ),
+            )
+        });
+        let modifiers = self.modifiers.iter().fold(1, |h, m| mix(h, m.render_key()));
+        mix(mix(layers, modifiers), self.invert as u64)
+    }
+}
+
+impl MaskStack {
+    pub(crate) fn render_key(&self) -> u64 {
+        mix(
+            mix(
+                hash_of(&(self.id, self.enabled, self.opacity)),
+                self.mask.render_key(),
+            ),
+            entries_render_key(&self.entries),
+        )
+    }
+}
+
+impl StackEntry {
+    pub(crate) fn render_key(&self) -> u64 {
+        match self {
+            StackEntry::Tool(i) => mix(0, i.render_key()),
+            StackEntry::Masked(m) => mix(1, m.render_key()),
+        }
+    }
+}
+
+impl RawBlock {
+    pub(crate) fn render_key(&self) -> u64 {
+        self.tools
+            .iter()
+            .fold(self.demosaic.render_key(), |h, t| mix(h, t.render_key()))
+    }
+}
+
+/// [`StackEntry::render_key`] of a list of entries, in order.
+pub(crate) fn entries_render_key(entries: &[StackEntry]) -> u64 {
+    entries
+        .iter()
+        .fold(entries.len() as u64, |h, e| mix(h, e.render_key()))
 }

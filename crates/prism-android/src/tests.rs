@@ -1273,6 +1273,7 @@ fn nested_bool_params_toggle_on_and_off() {
             .with("horizontal", ParamValue::Bool(false)),
         opacity: 1.0,
         blend: Blend::default(),
+        name: None,
     }));
     let spec = |key: &str, kind: ParamKind| ParamSpec {
         key: key.into(),
@@ -1354,6 +1355,7 @@ fn record_with(id: InstanceId, tool: &str) -> EditRecord {
         params: Params::default(),
         opacity: 1.0,
         blend: Blend::default(),
+        name: None,
     }));
     rec
 }
@@ -1406,6 +1408,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
             params: Params::default(),
             opacity: 1.0,
             blend: Blend::default(),
+            name: None,
         },
         tools: Vec::new(),
     });
@@ -1666,6 +1669,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
             params,
             opacity: 1.0,
             blend: Blend::default(),
+            name: None,
         }));
     };
     put(
@@ -2297,6 +2301,109 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
         1,
         "the first instance keeps its selection"
     );
+}
+
+#[test]
+fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
+    settle(&mut rt, "color grading", idle);
+    let id = rt.state.selected.expect("color grading selected");
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let shadows = [Seg::Key("shadows".into())];
+    let hue = [Seg::Key("shadows".into()), Seg::Comp(0)];
+    let wheel = |rt: &Runtime<State>| match current_value(&rt.state, id, &shadows) {
+        Some(ParamValue::Wheel(w)) => *w,
+        v => panic!("shadows wheel: {v:?}"),
+    };
+
+    // Hue, Saturation and Luminance all fit in the panel without scrolling.
+    let shell = element_rect(&rt, "panel-shell");
+    let lum = element_rect(
+        &rt,
+        &param_key(id, &[Seg::Key("shadows".into()), Seg::Comp(2)]),
+    );
+    // The slider's touch area reaches 8 dp past its row (`SLIDER_HIT_OVERHANG`).
+    assert!(
+        lum[1] + lum[3] - 8.0 <= shell[1] + shell[3],
+        "{lum:?} {shell:?}"
+    );
+    let h = element_rect(&rt, &param_key(id, &hue));
+    let disc = element_rect(&rt, &format!("p{}-shadows-disc", id.0));
+    assert!(h[1] > disc[1] + disc[3], "under the wheel: {h:?} {disc:?}");
+
+    // Its value, in degrees, can be typed exactly; the disc's saturation stays.
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("shadows".into()), Seg::Comp(1)],
+            0.4,
+            Quality::Final,
+        )
+    });
+    tap(&mut rt, &format!("{}-value", param_key(id, &hue)));
+    let field = rt.state.value_entry.clone().expect("dialog open");
+    assert_eq!(field.label, "Hue");
+    assert_eq!(field.range, (0.0, 360.0));
+    type_value(&mut rt, "200");
+    tap(&mut rt, "value-entry-ok");
+    settle(&mut rt, "hue typed", idle);
+    let w = wheel(&rt);
+    assert!(
+        (w.hue - 200.0).abs() < 1e-3 && (w.sat - 0.4).abs() < 1e-6,
+        "{w:?}"
+    );
+
+    // A tap right of the thumb steps the hue up.
+    rt.frame(1.0);
+    let h = element_rect(&rt, &param_key(id, &hue));
+    let (x, y) = (h[0] + h[2] - 4.0, h[1] + h[3] * 0.5);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(wheel(&rt).hue > 200.0, "{:?}", wheel(&rt));
+
+    // 360° is stored as 0°, the default: applied without an error toast.
+    rt.frame(1.0);
+    tap(&mut rt, &format!("{}-value", param_key(id, &hue)));
+    type_value(&mut rt, "360");
+    tap(&mut rt, "value-entry-ok");
+    settle(&mut rt, "hue 360", idle);
+    assert_eq!(wheel(&rt).hue, 0.0);
+    assert!(rt.state.toast.is_none(), "{:?}", rt.state.toast);
+    rt.update(|s, _| set_param(s, id, &hue, 360.0, Quality::Final));
+    assert_eq!(wheel(&rt).hue, 0.0, "a drag to the end too");
+
+    // Dimmed while saturation is 0, where the hue does nothing.
+    let opacity = |rt: &mut Runtime<State>| {
+        rt.frame(1.0 / 60.0);
+        let key = param_key(id, &hue);
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+            .unwrap()
+            .opacity
+    };
+    assert!((opacity(&mut rt) - 1.0).abs() < 1e-3);
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("shadows".into()), Seg::Comp(1)],
+            0.0,
+            Quality::Final,
+        )
+    });
+    assert!((opacity(&mut rt) - widgets::HUE_IDLE_OPACITY).abs() < 1e-3);
+
+    // Each wheel has its own.
+    tap(&mut rt, &widgets::wheel_swatch_key(id, &[], 1));
+    let mid_hue = [Seg::Key("midtones".into()), Seg::Comp(0)];
+    assert!(rt.find(&param_key(id, &mid_hue)).is_some());
+    assert!(rt.find(&param_key(id, &hue)).is_none());
 }
 
 #[test]
@@ -10586,7 +10693,8 @@ fn slider_values_share_the_right_edge_and_the_names_line() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
     rt.frame(0.5);
-    assert_eq!(check_slider_heads(&rt), 3);
+    // Hue, Saturation, Luminance, Balance.
+    assert_eq!(check_slider_heads(&rt), 4);
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.hsl")));
     settle(&mut rt, "hsl", idle);
     rt.frame(0.5);

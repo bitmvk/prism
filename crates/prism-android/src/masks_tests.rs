@@ -32,6 +32,17 @@ pub(crate) fn settled(rt: &mut Rt) {
     }
 }
 
+/// Taps the row `key` near its bottom right corner, away from its name (which renames).
+pub(crate) fn tap_off_name(rt: &mut Rt, key: &str) {
+    rt.frame(0.0);
+    let row = element_rect(rt, key);
+    let (x, y) = (row[0] + row[2] - 8.0, row[1] + row[3] - 6.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.rename.is_none(), "{key}: the tap missed the name");
+}
+
 /// Back to the editor with the Masks panel open.
 pub(crate) fn masks_panel(rt: &mut Rt) {
     if rt.state.masks.view.is_some() {
@@ -169,7 +180,11 @@ fn every_type_creates_an_add_mask_with_an_overlay_below_geometry() {
         add(&mut rt, tool);
         let s = &rt.state;
         let m = mask_of(s);
-        assert_eq!(m.name, format!("Mask {}", i + 1));
+        assert_eq!(m.name, None, "a new mask is unnamed");
+        assert_eq!(
+            mask_title(s.rec.as_ref().unwrap(), m.id),
+            format!("Mask {}", i + 1)
+        );
         assert_eq!(m.mask.layers.len(), 1);
         assert_eq!(m.mask.layers[0].source.tool.0, *tool);
         assert_eq!(m.mask.layers[0].combine, Combine::Add);
@@ -278,11 +293,9 @@ fn rename_duplicate_and_delete_from_the_more_menu() {
     add(&mut rt, "builtin.mask.radial");
     tap(&mut rt, "mask-more");
     tap(&mut rt, "mask-rename");
-    rt.update(|s, _| {
-        s.masks.view.as_mut().unwrap().name_text = rune::TextEdit::new("Face");
-    });
-    tap(&mut rt, "mask-rename-ok");
-    assert_eq!(mask_of(&rt.state).name, "Face");
+    rt.update(|s, _| s.rename_text = rune::TextEdit::new("Face"));
+    tap(&mut rt, "rename-ok");
+    assert_eq!(mask_of(&rt.state).name.as_deref(), Some("Face"));
 
     let original = adjust(&mut rt);
     rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.basic")));
@@ -293,7 +306,7 @@ fn rename_duplicate_and_delete_from_the_more_menu() {
     settled(&mut rt);
     let rec = rt.state.rec.as_ref().unwrap();
     assert_ne!(mask_of(&rt.state).id, original);
-    assert_eq!(mask_of(&rt.state).name, "Face copy 1");
+    assert_eq!(mask_of(&rt.state).name.as_deref(), Some("Face copy 1"));
     let mut ids: Vec<u64> = rec.instances().iter().map(|i| i.id.0).collect();
     ids.extend(mask_list(rec).map(|m| m.id.0));
     let n = ids.len();
@@ -604,10 +617,16 @@ fn the_panel_lists_shows_and_hides_the_masks() {
     assert!(!find_stack(&rec.stack, first).unwrap().enabled);
     assert_eq!(pixels(&rt), shown, "a hidden mask has no effect");
 
-    // Only the edit button opens a screen, not the row itself; the cell and the close button
-    // close the panel.
+    // Only the edit button opens a screen, not the row itself (its name renames the mask); the
+    // cell and the close button close the panel.
     tap(&mut rt, &format!("mask-info-{}", first.0));
     assert_eq!(rt.state.masks.screen(), None);
+    assert_eq!(
+        rt.state.rename.as_ref().map(|r| r.id),
+        Some(first),
+        "the name renames"
+    );
+    tap(&mut rt, "rename-cancel");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Masks);
     tap(&mut rt, "tool-masks");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
@@ -682,13 +701,14 @@ fn adding_a_mask_puts_an_empty_one_in_the_stack_and_stays_on_the_list() {
     let m = find_stack(&rt.state.rec.as_ref().unwrap().stack, first)
         .unwrap()
         .clone();
-    assert_eq!(m.name, "Mask 1");
+    assert_eq!(m.name, None);
+    assert_eq!(mask_title(rt.state.rec.as_ref().unwrap(), first), "Mask 1");
     assert!(m.mask.layers.is_empty() && m.entries.is_empty());
     assert_eq!(steps(&rt.state), 1, "one step");
     element_rect(&rt, &format!("mask-{}", first.0));
     let second = new_mask(&mut rt);
     let rec = rt.state.rec.as_ref().unwrap();
-    assert_eq!(find_stack(&rec.stack, second).unwrap().name, "Mask 2");
+    assert_eq!(mask_title(rec, second), "Mask 2");
     tap(&mut rt, "undo");
     tap(&mut rt, "undo");
     assert_eq!(rt.state.rec.as_ref().unwrap().stack, before.unwrap().stack);
@@ -806,7 +826,7 @@ fn a_layer_cell_lists_its_types_layers_and_adds_from_there() {
     );
     assert_eq!(layer_ids(&rt.state), [first]);
     element_rect(&rt, &format!("type-layer-{}", first.0));
-    tap(&mut rt, &format!("type-open-{}", first.0));
+    tap_off_name(&mut rt, &format!("type-open-{}", first.0));
     settled(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(first));
 
@@ -854,7 +874,7 @@ fn a_layer_cell_lists_its_types_layers_and_adds_from_there() {
     // The header's + adds another; the dropdown switches and deletes.
     tap(&mut rt, cell);
     settled(&mut rt);
-    tap(&mut rt, &format!("type-open-{}", first.0));
+    tap_off_name(&mut rt, &format!("type-open-{}", first.0));
     settled(&mut rt);
     tap(&mut rt, &format!("add-instance-{}", first.0));
     settled(&mut rt);
