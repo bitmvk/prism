@@ -446,7 +446,8 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
     let mut rec = rich_scene(&eng, "dehaze-airlight", 512, 384);
     // White Balance below Basic is part of the probe input, as it was inside Basic v3.
     push(&eng, &mut rec, "builtin.white_balance", |p| {
-        p.set("temperature", 7000.0f32)
+        p.set("mode", ParamValue::Enum(1));
+        p.set("temperature", 7000.0f32);
     });
     let id = push(&eng, &mut rec, "builtin.basic", |_| {});
     for (k, v) in [
@@ -543,7 +544,8 @@ fn basic_fuses_pixel_parts_and_skips_inactive_effects() {
     // into a single fused pixel unit.
     let mut rec = rich_scene(&eng, "basic-fuse", 96, 64);
     push(&eng, &mut rec, "builtin.white_balance", |p| {
-        p.set("temperature", 5500.0f32)
+        p.set("mode", ParamValue::Enum(1));
+        p.set("temperature", 5500.0f32);
     });
     let id = push(&eng, &mut rec, "builtin.basic", |_| {});
     set_basic(&eng, &mut rec, id, "tone.exposure", 0.5);
@@ -1267,7 +1269,8 @@ fn white_balance_below_basic_v4_matches_basic_v3() {
         .iter()
         .find_map(|p| std::fs::read(p).ok())
     };
-    // The fixture's manifest and pre-dehaze shaders, everything else from today's packages.
+    // The fixture's manifest, pre-dehaze shaders and v1 (relative) White Balance math,
+    // everything else from today's packages.
     let mut v3 = ToolDef::from_files(&fixture).expect("Basic v3 fixture");
     // Texture and Clarity need Basic's halo to tile; the v4 callback reads the same keys.
     let v4 = registry()

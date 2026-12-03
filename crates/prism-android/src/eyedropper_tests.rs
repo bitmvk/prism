@@ -68,6 +68,7 @@ fn the_light_is_found_again_wherever_it_lies() {
     // What a neutral surface looks like under (temp, tint), by the tool's own math.
     let working = WorkingSpace::default();
     let (temps, tints) = ((2000.0, 12000.0), (-150.0, 150.0));
+    let neutral = cct_to_xy(6500.0, 0.0);
     for (temp, tint) in [
         (3200.0, 0.0),
         (9500.0, 0.0),
@@ -81,14 +82,14 @@ fn the_light_is_found_again_wherever_it_lies() {
             .mul(&bradford(cct_to_xy(6500.0, 0.0), cct_to_xy(temp, tint)))
             .mul(&working.to_xyz());
         let rgb = m.apply([0.3; 3]).map(|v| v as f32);
-        let (t, n) = neutral_light(&working, rgb, temps, tints).unwrap();
+        let (t, n) = neutral_light(&working, rgb, neutral, temps, tints).unwrap();
         assert!((f64::from(t) / temp - 1.0).abs() < 0.01, "{t} for {temp}");
         assert!((f64::from(n) - tint).abs() < 1.5, "{n} for {tint}");
     }
     // Past what the sliders reach, the ends of their ranges.
-    let (t, _) = neutral_light(&working, [0.6, 0.2, 0.01], temps, tints).unwrap();
+    let (t, _) = neutral_light(&working, [0.6, 0.2, 0.01], neutral, temps, tints).unwrap();
     assert!((t - 2000.0).abs() < 1.0, "{t}");
-    let (_, n) = neutral_light(&working, [0.5, 0.05, 0.5], temps, tints).unwrap();
+    let (_, n) = neutral_light(&working, [0.5, 0.05, 0.5], neutral, temps, tints).unwrap();
     assert_eq!(n, 150.0);
 }
 
@@ -427,7 +428,9 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
         c.iter().copied().fold(0.0, f32::max) / c.iter().copied().fold(f32::MAX, f32::min)
     };
     let working = rt.state.rec.as_ref().unwrap().working;
-    let (t, n) = neutral_light(&working, input, (2000.0, 12000.0), (-150.0, 150.0)).unwrap();
+    let neutral = cct_to_xy(6500.0, 0.0);
+    let (t, n) =
+        neutral_light(&working, input, neutral, (2000.0, 12000.0), (-150.0, 150.0)).unwrap();
     let get = |key: &str| crate::current_scalar(&rt.state, id, &[Seg::Key(key.into())]).unwrap();
     assert!(
         (get("temperature") / t - 1.0).abs() < 0.12,
@@ -525,4 +528,105 @@ fn a_clipped_channel_shows_in_rec709() {
         .map(|v| v as f32);
     assert!(rgb[0] < NEUTRAL_MAX);
     assert!(max_709(&working, rgb) > NEUTRAL_MAX_709);
+}
+
+/// Gives the open photo an as-shot white, as a camera raw file has (same id, so the record
+/// keeps pointing at it).
+fn with_as_shot(rt: &mut Rt, as_shot: Cct) {
+    rt.update(|s, _| {
+        let eng = s.engine.clone().unwrap();
+        let rec = s.rec.as_ref().unwrap();
+        let size = eng.source_size(rec).unwrap();
+        let mut img = prism_core::io::SourceImage::new(
+            rec.source.id.clone(),
+            rec.source.content_hash,
+            size,
+            Primaries::REC709,
+            prism_core::io::SourcePixels::Rgb(vec![
+                [0.3, 0.25, 0.2, 1.0];
+                (size.w * size.h) as usize
+            ]),
+        );
+        img.as_shot = Some(as_shot);
+        eng.add_source(img).unwrap();
+    });
+    settled(rt);
+}
+
+fn wb_params(rt: &Rt, id: InstanceId) -> prism_core::Params {
+    rt.state.find_instance(id).unwrap().params.clone()
+}
+
+/// On a photo with an as-shot white, As Shot shows its Temp and Tint without storing them;
+/// moving one switches to Custom from what was shown, and the mode row switches back and forth.
+#[test]
+fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
+    let mut rt = opened();
+    with_as_shot(
+        &mut rt,
+        Cct {
+            kelvin: 5210.0,
+            tint: 12.0,
+        },
+    );
+    tap(&mut rt, "tool-builtin.white_balance");
+    settled(&mut rt);
+    let id = rt.state.pending.as_ref().unwrap().id;
+    let defaults = wb_params(&rt, id);
+    let shown = |rt: &Rt, key: &str| crate::current_scalar(&rt.state, id, &[Seg::Key(key.into())]);
+    assert_eq!(shown(&rt, "temperature"), Some(5210.0));
+    assert_eq!(shown(&rt, "tint"), Some(12.0));
+    assert!(!has_key(&rt, &format!("wb-relative-{}", id.0)));
+
+    // A slider write, as a drag from the shown value makes.
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("temperature".into())],
+            4800.0,
+            Quality::Final,
+        )
+    });
+    settled(&mut rt);
+    let p = wb_params(&rt, id);
+    assert_eq!(p.get::<usize>("mode"), Some(1));
+    assert_eq!(p.get::<f32>("temperature"), Some(4800.0));
+    assert_eq!(p.get::<f32>("tint"), Some(12.0));
+
+    tap(&mut rt, &format!("wb-mode-{}-0", id.0));
+    settled(&mut rt);
+    assert_eq!(wb_params(&rt, id), defaults, "As Shot stores nothing");
+    assert_eq!(shown(&rt, "temperature"), Some(5210.0));
+
+    tap(&mut rt, &format!("wb-mode-{}-1", id.0));
+    settled(&mut rt);
+    let p = wb_params(&rt, id);
+    assert_eq!(p.get::<usize>("mode"), Some(1));
+    assert_eq!(p.get::<f32>("temperature"), Some(5210.0));
+    assert_eq!(p.get::<f32>("tint"), Some(12.0));
+    // Tapping the chosen option again keeps the values.
+    rt.update(|s, _| set_param(s, id, &[Seg::Key("tint".into())], 30.0, Quality::Final));
+    tap(&mut rt, &format!("wb-mode-{}-1", id.0));
+    settled(&mut rt);
+    assert_eq!(wb_params(&rt, id).get::<f32>("tint"), Some(30.0));
+}
+
+/// A file without an as-shot white keeps the relative values (6500 K / 0 = unchanged) and
+/// says so.
+#[test]
+fn white_balance_notes_a_file_without_an_as_shot_white() {
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.white_balance");
+    settled(&mut rt);
+    let id = rt.state.pending.as_ref().unwrap().id;
+    assert!(has_key(&rt, &format!("wb-relative-{}", id.0)));
+    let temp = [Seg::Key("temperature".into())];
+    assert_eq!(crate::current_scalar(&rt.state, id, &temp), Some(6500.0));
+    tap(&mut rt, &format!("wb-mode-{}-1", id.0));
+    settled(&mut rt);
+    let p = wb_params(&rt, id);
+    assert_eq!(p.get::<usize>("mode"), Some(1));
+    assert_eq!(p.get::<f32>("temperature"), Some(6500.0));
+    assert_eq!(p.get::<f32>("tint"), Some(0.0));
 }

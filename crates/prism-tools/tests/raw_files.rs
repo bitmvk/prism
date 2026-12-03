@@ -106,3 +106,42 @@ fn decodes_and_renders_real_raw_files() {
         }
     }
 }
+
+/// White Balance's As Shot values for each real file: a plausible (daylight-ish) temperature,
+/// not the 6500 K / 0 fallback of files without one. Tint is printed, not checked: it is
+/// measured from the Planckian locus, so daylight reads green of 0 (D65 ≈ -32), and some
+/// camera matrices put it further out.
+#[test]
+fn real_raw_files_have_a_plausible_as_shot_white() {
+    let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") else {
+        eprintln!("PRISM_RAW_SAMPLES not set; skipping");
+        return;
+    };
+    let store = CatalogStore {
+        dir: std::env::temp_dir().join(format!("prism-raw-wb-{}", std::process::id())),
+    };
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    let mut bad = Vec::new();
+    for path in files {
+        let (img, _) = engine()
+            .open(&PathSource(path.clone()), &store)
+            .unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        let as_shot = img
+            .as_shot
+            .unwrap_or_else(|| panic!("{path:?}: no as-shot white"));
+        eprintln!(
+            "{:?}: as shot {:.0} K, tint {:+.1}",
+            path.file_name().unwrap(),
+            as_shot.kelvin,
+            as_shot.tint
+        );
+        if !(3500.0..8000.0).contains(&as_shot.kelvin) || !as_shot.tint.is_finite() {
+            bad.push(format!("{path:?}: implausible as-shot white {as_shot:?}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}

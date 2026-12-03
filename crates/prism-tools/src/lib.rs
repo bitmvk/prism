@@ -3,6 +3,7 @@
 //! callbacks that need code: geometry maps, on-canvas handles, brush strokes, linked values
 //! (`on_change`) and upgrades of params saved by older tool versions.
 
+use prism_core::color::Cct;
 use prism_core::geom::{Pt, Rect, rotate};
 use prism_core::params::{Curve, ParamValue, Stroke, StrokePoint, WheelVal};
 use prism_core::registry::{Extension, RegisterError, Registry};
@@ -229,6 +230,83 @@ fn migrate_basic(from: u32, mut p: Params) -> Params {
         // The section moved to `builtin.white_balance`. A params-only migration cannot add
         // that instance to the stack, so Temp/Tint is dropped (no saved edits had it).
         p.0.remove("white_balance");
+    }
+    p
+}
+
+// ── white balance ──────────────────────────────────────────────────
+
+/// White Balance's `mode` options.
+const WB_AS_SHOT: usize = 0;
+const WB_CUSTOM: usize = 1;
+
+/// White Balance's Temp and Tint ranges (`tools/white_balance/tool.toml`).
+const WB_KELVIN: (f32, f32) = (2000.0, 12000.0);
+const WB_TINT: (f32, f32) = (-150.0, 150.0);
+
+/// The white White Balance adapts from (the shader's `core_as_shot()`): the source's as-shot
+/// white, else the neutral 6500 K / 0 of a file whose pixels are already balanced. Clamped
+/// to the sliders' ranges, so it can be written as a Custom value; only a file whose as-shot
+/// white lies outside them then changes slightly on switching to Custom.
+pub fn white_balance_as_shot(ctx: &Ctx) -> (f32, f32) {
+    let c = ctx.as_shot.unwrap_or(Cct::NEUTRAL);
+    (
+        (c.kelvin as f32).clamp(WB_KELVIN.0, WB_KELVIN.1),
+        (c.tint as f32).clamp(WB_TINT.0, WB_TINT.1),
+    )
+}
+
+/// White Balance's params as its panel shows them: Custom shows the stored scene light, As
+/// Shot the photo's as-shot Temp and Tint ([`white_balance_as_shot`]), which it never stores.
+pub fn white_balance_shown(p: &Params, ctx: &Ctx) -> Params {
+    if p.get::<usize>("mode") == Some(WB_CUSTOM) {
+        return p.clone();
+    }
+    let (temperature, tint) = white_balance_as_shot(ctx);
+    p.clone()
+        .with("temperature", temperature)
+        .with("tint", tint)
+}
+
+/// Keeps White Balance's mode and values consistent (its `on_change`):
+/// - Choosing As Shot resets Temp and Tint to their defaults, so an As Shot instance is at
+///   its (identity) defaults and nothing photo-specific is saved or copied.
+/// - Choosing Custom starts from the as-shot values, so the photo does not change. (Every
+///   write of the mode runs this: the app writes Custom only when it is not already chosen.)
+/// - Moving Temp or Tint in As Shot switches to Custom; the other value takes its as-shot
+///   value, so both continue from what the panel showed.
+fn white_balance_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
+    let (temperature, tint) = white_balance_as_shot(ctx);
+    let custom = p.get::<usize>("mode") == Some(WB_CUSTOM);
+    if changed.is("mode") {
+        let (t, n) = if custom {
+            (temperature, tint)
+        } else {
+            (6500.0, 0.0)
+        };
+        p.set("temperature", t);
+        p.set("tint", n);
+    } else if !custom && (changed.is("temperature") || changed.is("tint")) {
+        // The changed value itself is kept by the core; only the other one is linked.
+        p.set("mode", ParamValue::Enum(WB_CUSTOM));
+        p.set("temperature", temperature);
+        p.set("tint", tint);
+    }
+}
+
+/// White Balance v1 → v2: v1's Temp and Tint were relative to the photo's colors (6500 K / 0
+/// = no change). A v1 instance with other values becomes Custom with the same values, which
+/// renders the same on a file without an as-shot white (JPEG, PNG…), where Custom adapts
+/// from 6500 K / 0. Other instances become As Shot, the same no-op as before.
+fn migrate_white_balance(from: u32, mut p: Params) -> Params {
+    if from < 2 {
+        let temperature = p.get::<f32>("temperature").unwrap_or(6500.0);
+        let tint = p.get::<f32>("tint").unwrap_or(0.0);
+        let custom = temperature != 6500.0 || tint != 0.0;
+        p.set(
+            "mode",
+            ParamValue::Enum(if custom { WB_CUSTOM } else { WB_AS_SHOT }),
+        );
     }
     p
 }
@@ -1800,6 +1878,10 @@ fn attach_callbacks(def: &mut ToolDef) {
                 compute: Arc::new(|p, probe| basic_airlight_probe(p, probe).into()),
             });
             cb.migrate = Some(Arc::new(migrate_basic));
+        }
+        "builtin.white_balance" => {
+            cb.on_change = Some(Arc::new(white_balance_on_change));
+            cb.migrate = Some(Arc::new(migrate_white_balance));
         }
         "builtin.color_grading" => cb.migrate = Some(Arc::new(migrate_color_grading)),
         "builtin.tone_curve" => cb.migrate = Some(Arc::new(migrate_tone_curve)),

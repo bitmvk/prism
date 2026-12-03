@@ -364,6 +364,66 @@ pub fn cct_to_xy(kelvin: f64, tint: f64) -> Chromaticity {
     Chromaticity::new(3.0 * u / d, 2.0 * v / d)
 }
 
+/// A white named the way White Balance names it: correlated color temperature in kelvin
+/// and tint in [`cct_to_xy`]'s units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cct {
+    pub kelvin: f64,
+    pub tint: f64,
+}
+
+impl Cct {
+    /// White Balance's neutral default, 6500 K and no tint.
+    pub const NEUTRAL: Cct = Cct {
+        kelvin: 6500.0,
+        tint: 0.0,
+    };
+
+    pub fn xy(self) -> Chromaticity {
+        cct_to_xy(self.kelvin, self.tint)
+    }
+
+    /// The inverse of [`cct_to_xy`] (CCT and Δuv in CIE 1960 uv, measured from the same
+    /// locus): the temperature whose locus normal passes through `xy`, found by bisection
+    /// over the locus formula's 1667–25000 K, and the offset along that normal. `None` for
+    /// a chromaticity that is not finite.
+    pub fn from_xy(xy: Chromaticity) -> Option<Cct> {
+        let uv = |c: Chromaticity| {
+            let d = -2.0 * c.x + 12.0 * c.y + 3.0;
+            [4.0 * c.x / d, 6.0 * c.y / d]
+        };
+        let target = uv(xy);
+        if !target.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        // Where `xy` lies from the locus at `t`: along it, and to its magenta side in tint units.
+        let offset = |t: f64| {
+            let (a, b) = (uv(cct_to_xy(t, 0.0)), uv(cct_to_xy(t, 1.0)));
+            // One unit of tint is 1e-4 along the normal.
+            let n = [(b[0] - a[0]) / 1e-4, (b[1] - a[1]) / 1e-4];
+            let d = [target[0] - a[0], target[1] - a[1]];
+            (
+                d[0] * n[1] - d[1] * n[0],
+                (d[0] * n[0] + d[1] * n[1]) / 1e-4,
+            )
+        };
+        let (mut lo, mut hi) = (1667.0, 25000.0);
+        for _ in 0..60 {
+            let mid = (lo + hi) * 0.5;
+            if offset(mid).0 > 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let kelvin = (lo + hi) * 0.5;
+        Some(Cct {
+            kelvin,
+            tint: offset(kelvin).1,
+        })
+    }
+}
+
 /// The space all tools operate in. Always linear.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkingSpace {

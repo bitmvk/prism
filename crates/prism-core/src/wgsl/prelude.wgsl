@@ -22,6 +22,8 @@ struct CoreGlobals {
     probe: vec4f,         // tile-consistent whole-frame probe statistic for the active tool
     // Lens focal length as a fraction of the sensor diagonal; 0 = unknown (tools fall back).
     lens_focal: f32,
+    // The source's as-shot white as (kelvin, tint); (6500, 0) when it has none.
+    as_shot: vec2f,
 }
 
 @group(0) @binding(0) var<uniform> core_globals: CoreGlobals;
@@ -53,6 +55,9 @@ fn core_pos_to_px(pos: vec2f) -> vec2f { return pos * core_globals.scale * core_
 fn core_source_px(v: f32) -> f32 { return v * core_globals.source_scale; }
 fn core_frame_size() -> vec2f { return core_globals.frame; }
 fn core_probe() -> vec4f { return core_globals.probe; }
+// The source's as-shot white (kelvin, tint): the scene light its develop made neutral.
+// (6500, 0), White Balance's neutral, for sources without one (already balanced pixels).
+fn core_as_shot() -> vec2f { return core_globals.as_shot; }
 // The active tool's `ProbeValue::data`: `core_probe_len()` floats (0 without data).
 fn core_probe_len() -> u32 { return core_globals.probe_len; }
 fn core_probe_data(i: u32) -> f32 {

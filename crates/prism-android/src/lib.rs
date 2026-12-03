@@ -36,6 +36,7 @@ use rune::{
 };
 use rune_kit::{Kit, Loader};
 use std::any::Any;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1248,6 +1249,27 @@ impl State {
             return Some(p);
         }
         self.rec.as_ref()?.find(id)
+    }
+
+    /// The input [`Ctx`] of instance `id` (committed or pending), from the UI-thread cache.
+    pub(crate) fn instance_ctx(&self, id: InstanceId) -> Option<Ctx> {
+        let (eng, rec) = (self.engine.as_ref()?, self.rec.as_ref()?);
+        let inst = self.find_instance(id)?;
+        self.tool_ctx_cached(eng, rec, inst, self.pending_place(id))
+    }
+
+    /// Instance `id`'s params as its panel shows them. White Balance in As Shot shows the
+    /// photo's as-shot Temp and Tint, which it does not store
+    /// ([`prism_tools::white_balance_shown`]); everything else shows its stored values.
+    pub(crate) fn shown_params(&self, id: InstanceId) -> Option<Cow<'_, Params>> {
+        let inst = self.find_instance(id)?;
+        if !eyedropper::is_white_balance(&inst.tool) {
+            return Some(Cow::Borrowed(&inst.params));
+        }
+        Some(match self.instance_ctx(id) {
+            Some(ctx) => Cow::Owned(prism_tools::white_balance_shown(&inst.params, &ctx)),
+            None => Cow::Borrowed(&inst.params),
+        })
     }
 
     /// Whether `preview` is the fit base for the current output frame and crop view. While
@@ -4287,8 +4309,7 @@ pub(crate) fn current_scalar(s: &State, id: InstanceId, path: &[Seg]) -> Option<
     let [Seg::Key(key), rest @ ..] = path else {
         return None;
     };
-    s.find_instance(id)?
-        .params
+    s.shown_params(id)?
         .0
         .get(key)
         .and_then(|v| scalar_at(v, rest))
@@ -4669,19 +4690,35 @@ impl Ctl<'_> {
             }
             return out;
         }
+        let shown = self.state.shown_params(self.id);
+        let params = shown.as_deref().unwrap_or(&inst.params);
+        // White Balance's sliders are centred on the photo's as-shot values.
+        let as_shot = eyedropper::is_white_balance(&inst.tool)
+            .then(|| self.state.instance_ctx(self.id))
+            .flatten()
+            .map(|ctx| prism_tools::white_balance_as_shot(&ctx));
         let items = def
             .params
             .iter()
             .filter(|spec| !spec.hidden)
             .map(|spec| {
-                let v = inst
-                    .params
+                let v = params
                     .value(&spec.key)
                     .cloned()
                     .unwrap_or_else(|| spec.kind.default_value());
+                let mut kind = spec.kind.clone();
+                if let (Some((temperature, tint)), ParamKind::Float { default, .. }) =
+                    (as_shot, &mut kind)
+                {
+                    match spec.key.as_str() {
+                        "temperature" => *default = temperature,
+                        "tint" => *default = tint,
+                        _ => {}
+                    }
+                }
                 (
                     spec.label.clone(),
-                    spec.kind.clone(),
+                    kind,
                     v,
                     vec![Seg::Key(spec.key.clone())],
                 )
@@ -6208,8 +6245,8 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         .key(format!("panel-tool-{}", id.0))
         .w_full()
         .child(instance_header(s, def, inst));
-    if eyedropper::picks_neutral(&inst.tool) {
-        c = c.child(eyedropper::neutral_row(s, id));
+    if eyedropper::is_white_balance(&inst.tool) {
+        c = c.child(eyedropper::white_balance_rows(s, id, width));
     }
 
     if tabbed(def) {
@@ -6660,8 +6697,8 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
             return TABBED_PANEL_H;
         }
         if let Some(h) = controls_height(&kinds) {
-            let neutral = if eyedropper::picks_neutral(&def.id) {
-                eyedropper::NEUTRAL_ROW_H
+            let neutral = if eyedropper::is_white_balance(&def.id) {
+                eyedropper::white_balance_rows_height(s, id)
             } else {
                 0.0
             };

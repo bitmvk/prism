@@ -1,7 +1,8 @@
 //! CPU-only tests: color math, ICC, curves, params, WGSL codegen.
 
 use prism_core::color::{
-    ColorSpace, IccParametric, Primaries, TransferFn, bradford, cct_to_xy, rgb_matrix,
+    Cct, Chromaticity, ColorSpace, IccParametric, Primaries, TransferFn, bradford, cct_to_xy,
+    rgb_matrix,
 };
 use prism_core::geom::{Mat3, Pt, homography, solve_inverse};
 use prism_core::params::{Curve, ParamKind, ParamValue, Params};
@@ -125,6 +126,26 @@ fn planckian_locus() {
     assert!(warm.x > d.x, "lower temperature is redder");
     let magenta = cct_to_xy(6504.0, 50.0);
     assert!(magenta.y < d.y, "positive tint is magenta");
+}
+
+/// `Cct::from_xy` inverts `cct_to_xy` over the White Balance ranges (to 0.2 %: the locus
+/// formula's pieces meet at 4000 K with a small kink in its normal); D65 is about 6504 K,
+/// a little green of the locus (Δuv ≈ +0.003, tint ≈ -32).
+#[test]
+fn cct_round_trips() {
+    for kelvin in [2000.0, 2900.0, 4000.0, 5003.0, 6500.0, 9000.0, 12000.0] {
+        for tint in [-150.0, -20.0, 0.0, 37.0, 150.0] {
+            let c = Cct::from_xy(cct_to_xy(kelvin, tint)).unwrap();
+            assert!(
+                close(c.kelvin, kelvin, 2e-3 * kelvin) && close(c.tint, tint, 0.05),
+                "{kelvin} K / {tint}: {c:?}"
+            );
+        }
+    }
+    let d65 = Cct::from_xy(Chromaticity::D65).unwrap();
+    assert!(close(d65.kelvin, 6504.0, 30.0), "{d65:?}");
+    assert!(d65.tint < -20.0 && d65.tint > -45.0, "{d65:?}");
+    assert_eq!(Cct::NEUTRAL.xy(), cct_to_xy(6500.0, 0.0));
 }
 
 #[test]
