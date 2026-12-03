@@ -570,3 +570,22 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
         "binned quick develop with SourcePixels sharpen/clarity differs from full by {worst}"
     );
 }
+
+/// The proxy key ignores instance ids: a raw block rebuilt with the same demosaic (the
+/// press-and-hold original, a demosaic picked again) reuses the proxy instead of
+/// developing the RAW again and evicting the edit's proxy.
+#[test]
+fn rebuilt_raw_block_with_the_same_values_reuses_the_proxy() {
+    let eng = engine();
+    let mut rec = mosaiced(&eng, "proxy-raw-ids");
+    let demosaic = rec.raw.as_ref().unwrap().demosaic.tool.clone();
+    let req = RenderRequest::full(0.5);
+    eng.render_pixels(&rec, req).unwrap();
+    let builds = eng.debug_stats().proxy_builds;
+
+    let before = rec.raw.as_ref().unwrap().demosaic.id;
+    eng.set_demosaic(&mut rec, &demosaic).unwrap();
+    assert_ne!(rec.raw.as_ref().unwrap().demosaic.id, before, "a fresh instance");
+    eng.render_pixels(&rec, req).unwrap();
+    assert_eq!(eng.debug_stats().proxy_builds, builds, "no second develop");
+}

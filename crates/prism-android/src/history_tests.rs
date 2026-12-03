@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::masks::tests::{
-    Rt, add, adjust, drag, layer_ids, masks_panel, on_photo, rotate_photo, settled,
+    Rt, add, add_layer_of, adjust, drag, layer_ids, masks_panel, new_mask, on_photo,
+    rotate_photo, settled,
 };
 use crate::tests::{element_rect, idle, open_via, opened, photo_png2, settle, tap};
 use crate::{PanelView, Seg, panel_view, set_param};
@@ -69,18 +70,21 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
     tap(&mut rt, &format!("reset-{}", second.0));
     note(&mut rt, &mut states);
     rt.update(|s, _| {
-        crate::reorder_entry(s, second, 0);
+        crate::reorder_entry(s, crate::Place::Stack, second, 0);
     });
     note(&mut rt, &mut states);
     rt.update(|s, _| crate::remove_entry(s, second));
     note(&mut rt, &mut states);
-    // A mask, a layer, a stroke and an adjustment, on other screens.
-    add(&mut rt, "builtin.mask.brush");
+    // A mask, layers, a stroke and an adjustment, on other screens.
+    let mask = new_mask(&mut rt);
+    note(&mut rt, &mut states);
+    tap(&mut rt, &format!("mask-edit-{}", mask.0));
+    add_layer_of(&mut rt, "builtin.mask.brush");
     note(&mut rt, &mut states);
     let (a, b) = (on_photo(&rt, [0.3, 0.5]), on_photo(&rt, [0.6, 0.5]));
     drag(&mut rt, a, b);
     note(&mut rt, &mut states);
-    tap(&mut rt, "layer-tool-builtin.mask.linear");
+    add_layer_of(&mut rt, "builtin.mask.linear");
     note(&mut rt, &mut states);
     adjust(&mut rt);
     tap(&mut rt, "tool-builtin.basic");
@@ -234,8 +238,8 @@ fn undo_during_a_live_drag_cancels_it_first() {
     rt.frame(1.0 / 60.0);
     rt.pointer_up(b.0, b.1);
     settled(&mut rt);
-    assert!(rt.state.rec.as_ref().unwrap().find(layer).is_none(), "its mask went too");
-    assert!(rt.state.masks.screen().is_none());
+    assert!(rt.state.rec.as_ref().unwrap().find(layer).is_none(), "the layer went");
+    assert!(layer_ids(&rt.state).is_empty(), "its mask stays");
     redo(&mut rt);
     let strokes: Vec<prism_core::params::Stroke> =
         rt.state.find_instance(layer).unwrap().params.get("strokes").unwrap();
@@ -279,15 +283,16 @@ fn what_is_open_follows_what_is_there() {
     // A layer's panel closes with it, the mask stays; then the mask goes.
     tap(&mut rt, "panel-close");
     add(&mut rt, "builtin.mask.radial");
-    tap(&mut rt, "layer-tool-builtin.mask.linear");
-    settled(&mut rt);
-    let added = layer_ids(&rt.state)[1];
+    let added = add_layer_of(&mut rt, "builtin.mask.linear");
     assert_eq!(panel_view(&rt.state), PanelView::Layer(added));
     undo(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     assert!(rt.state.masks.screen().is_some());
     undo(&mut rt);
+    assert!(rt.state.masks.screen().is_some(), "the empty mask stays");
+    undo(&mut rt);
     assert!(rt.state.masks.screen().is_none());
+    redo(&mut rt);
     redo(&mut rt);
     redo(&mut rt);
     assert_eq!(stack(&rt).len(), 2);
@@ -371,7 +376,7 @@ fn the_headers_fit_a_phone() {
     };
     fits(&rt, &["open", "undo", "redo", "export", "stack"]);
     add(&mut rt, "builtin.mask.radial");
-    fits(&rt, &["mask-back", "undo", "redo", "mask-overlay-toggle", "mask-layers", "mask-more"]);
+    fits(&rt, &["mask-back", "undo", "redo", "mask-overlay-toggle", "mask-more"]);
     adjust(&mut rt);
     fits(&rt, &["mask-back", "undo", "redo", "mask-overlay-toggle", "stack"]);
 }

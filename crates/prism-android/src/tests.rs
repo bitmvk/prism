@@ -121,10 +121,26 @@ pub(super) fn element_rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 
 pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.frame(0.0);
+    reveal_tool_cell(rt, key);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
+}
+
+/// Scrolls the tool row, as a finger would, until its cell `key` is on screen.
+fn reveal_tool_cell(rt: &mut Runtime<State>, key: &str) {
+    if !key.starts_with("tool-") || rt.find("tools").is_none() || rt.find(key).is_none() {
+        return;
+    }
+    let row = element_rect(rt, "tools");
+    let cell = element_rect(rt, key);
+    if cell[0] >= row[0] && cell[0] + cell[2] <= row[0] + row[2] {
+        return;
+    }
+    let (x, y) = (row[0] + row[2] * 0.5, row[1] + row[3] * 0.5);
+    rt.wheel_xy(x, y, x - (cell[0] + cell[2] * 0.5), 0.0);
+    rt.frame(1.0);
 }
 
 /// Opens `name` with `bytes` through the app's real open path.
@@ -379,7 +395,7 @@ fn reorder_advisories_are_allowed_without_warning_ui() {
     // Moving vignette before geometry violates vignette's "after geometry" advisory. The
     // move stays allowed and no advisory warning or toast is shown.
     rt.update(|s, _| {
-        assert!(reorder_entry(s, vignette, 0), "the move is allowed");
+        assert!(reorder_entry(s, Place::Stack, vignette, 0), "the move is allowed");
     });
     settle(&mut rt, "reorder render", idle);
     assert_eq!(instances(&rt.state)[0].0, "builtin.vignette");
@@ -2641,7 +2657,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     };
     let before_stack = rt.state.rec.as_ref().unwrap().stack.clone();
     let mut moved = true;
-    rt.update(|s, _| moved = reorder_entry(s, mosaic_id, 0));
+    rt.update(|s, _| moved = reorder_entry(s, Place::Stack, mosaic_id, 0));
     assert!(!moved, "invalid input-kind move must be refused");
     assert_eq!(rt.state.rec.as_ref().unwrap().stack, before_stack);
     assert!(
@@ -2688,7 +2704,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
 
     // Direct refusal when trying to move the RAW demosaic entry itself.
     let mut moved = true;
-    rt.update(|s, _| moved = reorder_entry(s, raw_demosaic_id, 0));
+    rt.update(|s, _| moved = reorder_entry(s, Place::Stack, raw_demosaic_id, 0));
     assert!(!moved, "RAW demosaic cannot move");
     assert!(
         toast_text(&rt.state).contains("RAW"),
@@ -5978,16 +5994,56 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     );
 }
 
-#[test]
-fn basic_tool_is_first_after_raw_shows_three_sections_and_edits_via_set_param() {
-    let mut rt = opened();
-    let eng = rt.state.engine.clone().unwrap();
+/// The tool row's cells by their key after `tool-`, left to right.
+fn tool_row_keys(rt: &Runtime<State>) -> Vec<String> {
+    let mut cells: Vec<(f32, String)> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| {
+            let key = e.key.as_deref()?.strip_prefix("tool-")?;
+            let cell = key.starts_with("builtin.") || key == "masks" || key == "raw";
+            cell.then(|| (e.rect[0], key.trim_start_matches("builtin.").to_string()))
+        })
+        .collect();
+    cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cells.into_iter().map(|(_, k)| k).collect()
+}
 
-    // Basic is the first tool in the toolbar order, White Balance (split out of Basic in v4)
-    // right after it.
-    let order = tool_order(&eng);
-    assert_eq!(order[0].id.0, "builtin.basic", "Basic must come first");
-    assert_eq!(order[1].id.0, "builtin.white_balance");
+#[test]
+fn the_tool_row_follows_its_list() {
+    let mut rt = opened();
+    let row = [
+        "geometry",
+        "white_balance",
+        "basic",
+        "tone_curve",
+        "hsl",
+        "color_grading",
+        "channel_mixer",
+        "masks",
+        "sharpen",
+        "grain",
+        "vignette",
+        "gradient_map",
+        "lut",
+    ];
+    assert_eq!(tool_row_keys(&rt), row);
+    let eng = rt.state.engine.clone().unwrap();
+    let order: Vec<&str> = tool_order(&eng).iter().map(|d| d.id.0.as_str()).collect();
+    let tools: Vec<&str> = TOOL_ROW.into_iter().filter(|id| *id != MASKS_CELL).collect();
+    assert_eq!(order[..tools.len()], tools[..]);
+
+    // A mask's Edit Adjustments: the same, without the tools that change the frame or Masks.
+    crate::masks::tests::add(&mut rt, "builtin.mask.radial");
+    crate::masks::tests::adjust(&mut rt);
+    let inner: Vec<&str> = row.into_iter().filter(|k| !["geometry", "masks"].contains(k)).collect();
+    assert_eq!(tool_row_keys(&rt), inner);
+}
+
+#[test]
+fn basic_shows_three_sections_and_edits_via_set_param() {
+    let mut rt = opened();
 
     // Tapping Basic opens it pending as one scrolling list with divided sections (NO tabs).
     tap(&mut rt, "tool-builtin.basic");

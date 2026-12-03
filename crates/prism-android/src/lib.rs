@@ -516,6 +516,8 @@ struct StackDrag {
     to_display: usize,
     /// Vertical pointer offset from drag start, in points.
     dy: f32,
+    /// Height of the dragged row with the gap after it: how far the others move aside.
+    pitch: f32,
 }
 
 /// Active on-canvas Point/Rect handle drag state, kept for relative movement & cancel restore.
@@ -3856,11 +3858,11 @@ fn add_tool(s: &mut State, tool: &ToolId) {
     s.close_other_panels();
 }
 
-/// Moves entry `id` of the place being edited to `target_idx` (0 = first-applied / bottom,
+/// Moves entry `id` among the entries of `place` to `target_idx` (0 = first-applied / bottom,
 /// `len - 1` = last-applied / top). Validates the proposed stack against [`Engine::validate`]
 /// and refuses invalid moves (raw block entries, input-kind violations, or any
 /// `Issue::Error`) with a transient toast. Valid moves trigger exactly one [`Quality::Final`] render.
-fn reorder_entry(s: &mut State, id: InstanceId, target_idx: usize) -> bool {
+fn reorder_entry(s: &mut State, place: Place, id: InstanceId, target_idx: usize) -> bool {
     let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
         return false;
     };
@@ -3872,7 +3874,7 @@ fn reorder_entry(s: &mut State, id: InstanceId, target_idx: usize) -> bool {
         return false;
     }
     let mut candidate = rec.clone();
-    let Some(entries) = place(s).entries_mut(&mut candidate) else {
+    let Some(entries) = place.entries_mut(&mut candidate) else {
         return false;
     };
     let Some(from) = entries.iter().position(|e| e.id() == id) else {
@@ -4811,16 +4813,34 @@ fn crop_view(s: &State) -> Option<InstanceId> {
         .then_some(id)
 }
 
+/// The tool row after RAW, by tool id; [`MASKS_CELL`] stands for the Masks cell. Tools not
+/// listed (extensions) follow, by placement then name.
+const TOOL_ROW: [&str; 13] = [
+    "builtin.geometry",
+    "builtin.white_balance",
+    "builtin.basic",
+    "builtin.tone_curve",
+    "builtin.hsl",
+    "builtin.color_grading",
+    "builtin.channel_mixer",
+    MASKS_CELL,
+    "builtin.sharpen",
+    "builtin.grain",
+    "builtin.vignette",
+    "builtin.gradient_map",
+    "builtin.lut",
+];
+const MASKS_CELL: &str = "masks";
+
+/// Where `id` sits in [`TOOL_ROW`]; unlisted ids sort after it.
+fn row_rank(id: &str) -> usize {
+    TOOL_ROW.iter().position(|t| *t == id).unwrap_or(TOOL_ROW.len())
+}
+
+/// The tools the tool row offers, in its order.
 fn tool_order(eng: &Engine) -> Vec<&ToolDef> {
     let mut defs: Vec<&ToolDef> = eng.registry().tools().filter(|d| addable(d)).collect();
-    // Basic sits first after RAW (Lightroom-style), then White Balance (Basic's first section
-    // in Lightroom), followed by the remaining tools by placement and name.
-    let rank = |d: &ToolDef| match d.id.0.as_str() {
-        "builtin.basic" => 0,
-        "builtin.white_balance" => 1,
-        _ => 2,
-    };
-    defs.sort_by_key(|d| (rank(d), d.placement, d.name.clone()));
+    defs.sort_by_key(|d| (row_rank(&d.id.0), d.placement, d.name.clone()));
     defs
 }
 
@@ -5119,15 +5139,17 @@ fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -> El {
                 .on_press(tap_raw),
             );
         }
-        let active = open == PanelView::Masks;
-        bar = bar.child(
-            tool_cell(s, "tool-masks".into(), "ui:mask", "Masks", "Masks", active)
-                .on_press(tap_masks),
-        );
     }
+    let mut masks = (place == Place::Stack).then(|| {
+        let active = open == PanelView::Masks;
+        tool_cell(s, "tool-masks".into(), "ui:mask", "Masks", "Masks", active).on_press(tap_masks)
+    });
     for def in tool_order(eng) {
         if place != Place::Stack && def.changes_frame() {
             continue;
+        }
+        if row_rank(&def.id.0) > row_rank(MASKS_CELL) {
+            bar = bar.children(masks.take());
         }
         let in_place = !tool_instances(place.entries(rec), &def.id).is_empty();
         let active = selected_tool == Some(&def.id);
@@ -5141,7 +5163,7 @@ fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -> El {
             b
         });
     }
-    bottom_row("tool-row", bar.scroll_x(), bottom)
+    bottom_row("tool-row", bar.children(masks).scroll_x(), bottom)
 }
 
 /// The dot of a tool-row cell whose tool is in use but not open.
@@ -5257,6 +5279,21 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
 
     let n = visible.len();
     let drag = s.stack_drag;
+    // A drag moves rows within one list: the stack, or one mask's adjustments.
+    let drag_in = |entries: &[&StackEntry]| drag.filter(|d| entries.iter().any(|e| e.id() == d.id));
+    let top_drag = drag_in(&visible);
+    // Each row's adjustments are listed under it, so rows differ in height.
+    let subs: Vec<Vec<&StackEntry>> = visible
+        .iter()
+        .map(|e| match e {
+            StackEntry::Masked(m) => m.entries.iter().rev().collect(),
+            StackEntry::Tool(_) => Vec::new(),
+        })
+        .collect();
+    let pitches: Pitches = subs
+        .iter()
+        .map(|sub| (1 + sub.len()) as f32 * STACK_ROW_PITCH)
+        .collect();
 
     let mut rows = col()
         .key("stack-rows")
@@ -5264,56 +5301,57 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
         .gap(STACK_ROW_GAP)
         .growth(GrowthSpec::default());
 
-    for (display_idx, entry) in visible.into_iter().enumerate() {
+    for (display_idx, (entry, sub)) in visible.iter().zip(&subs).enumerate() {
         let id = entry.id();
-        let (name, icon_id, enabled, edit_label) = match entry {
-            StackEntry::Tool(inst) => (
-                instance_name(eng, rec, inst),
-                inst.tool.0.as_str(),
-                inst.enabled,
-                "Edit tool",
-            ),
-            StackEntry::Masked(m) => (m.name.clone(), "ui:mask", m.enabled, "Edit mask"),
-        };
-        let is_mask = matches!(entry, StackEntry::Masked(_));
-        let row_btn = |key: &str, ic: &str, label: &str| {
-            entry_button(s, format!("{key}-{}", id.0), ic, label)
-        };
         let max_drag = if has_raw { n } else { n.saturating_sub(1) };
-        let handle = reorder_handle(drag, id, display_idx, max_drag, &name, move |s, to| {
-            if has_raw && to >= n {
-                s.show_toast("Tools cannot move below RAW demosaic", ToastKind::Error);
-                return;
-            }
-            // Map the visual index back to an entry index (reversed).
-            reorder_entry(s, id, n.saturating_sub(1 + to));
-        });
-        let edit = move |s: &mut State| {
-            s.stack_drag = None;
-            if is_mask {
-                masks::open(s, masks::Screen::Mask, Some(id));
-            } else {
-                switch_instance(s, id);
-            }
-        };
-        let r = entry_row(format!("entry-{}", id.0), s.selected == Some(id))
-            .child(handle)
-            .child(icon(s, icon_id, 20.0))
-            .child(entry_name(name, enabled).on_press(edit))
-            .child(row_btn("stack-edit", "ui:edit", edit_label).on_press(edit))
-            .child(
-                row_btn(
-                    "toggle",
-                    if enabled { "ui:on" } else { "ui:off" },
-                    "Enable or disable",
-                )
-                .on_press(move |s: &mut State| toggle_entry(s, id)),
-            )
-            .child(
-                row_btn("remove", "ui:remove", "Remove")
-                    .on_press(move |s: &mut State| remove_entry(s, id)),
+        let handle = reorder_handle(
+            drag,
+            id,
+            display_idx,
+            max_drag,
+            pitches.clone(),
+            &entry_label(eng, rec, entry),
+            move |s, to| {
+                if has_raw && to >= n {
+                    s.show_toast("Tools cannot move below RAW demosaic", ToastKind::Error);
+                    return;
+                }
+                // Map the visual index back to an entry index (reversed).
+                reorder_entry(s, place, id, n.saturating_sub(1 + to));
+            },
+        );
+        let r = stack_row(s, eng, rec, entry, place, handle);
+        if sub.is_empty() {
+            rows = rows.child(reorder_row(top_drag, id, display_idx, n, r));
+            continue;
+        }
+        // A mask's adjustments, indented under it: their own list, run bottom to top.
+        let inner = Place::Mask(id);
+        let sub_drag = drag_in(sub);
+        let m = sub.len();
+        let mut group = col()
+            .key(format!("entry-group-{}", id.0))
+            .w_full()
+            .gap(STACK_ROW_GAP)
+            .child(r);
+        for (i, e) in sub.iter().enumerate() {
+            let sub_id = e.id();
+            let handle = reorder_handle(
+                drag,
+                sub_id,
+                i,
+                m - 1,
+                uniform_pitches(m),
+                &entry_label(eng, rec, e),
+                move |s, to| {
+                    reorder_entry(s, inner, sub_id, m - 1 - to);
+                },
             );
-        rows = rows.child(reorder_row(drag, id, display_idx, n, r));
+            let r = stack_row(s, eng, rec, e, inner, handle);
+            let r = row().w_full().pl(SUB_STACK_INDENT).child(r);
+            group = group.child(reorder_row(sub_drag, sub_id, i, m, r));
+        }
+        rows = rows.child(reorder_row(top_drag, id, display_idx, n, group));
     }
 
     list = list.child(rows);
@@ -5377,14 +5415,109 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     panel_content_transition(list)
 }
 
-/// The drag handle of row `index` in a reorderable list (the stack, a mask's layers). `drag` is
-/// the list's active drag, `max` the last index a row may be dragged to, and `drop` moves the
-/// row to where it was released when that is another index.
+/// How far the stack panel indents a mask's adjustments under it.
+const SUB_STACK_INDENT: f32 = 28.0;
+
+/// A stack entry's name.
+fn entry_label(eng: &Engine, rec: &EditRecord, entry: &StackEntry) -> String {
+    match entry {
+        StackEntry::Tool(inst) => instance_name(eng, rec, inst),
+        StackEntry::Masked(m) => m.name.clone(),
+    }
+}
+
+/// A stack panel row of `entry`, in the list of `place`: its handle, icon and name, and the
+/// buttons editing, showing or hiding, and removing it. A mask's edit opens Edit Mask; an
+/// adjustment in a mask opens Edit Adjustments on it.
+fn stack_row(
+    s: &State,
+    eng: &Engine,
+    rec: &EditRecord,
+    entry: &StackEntry,
+    place: Place,
+    handle: El,
+) -> El {
+    let id = entry.id();
+    let name = entry_label(eng, rec, entry);
+    let (icon_id, enabled, edit_label) = match entry {
+        StackEntry::Tool(inst) => (inst.tool.0.as_str(), inst.enabled, "Edit tool"),
+        StackEntry::Masked(m) => ("ui:mask", m.enabled, "Edit mask"),
+    };
+    let is_mask = matches!(entry, StackEntry::Masked(_));
+    // Within the place being edited an adjustment opens in place; under a mask of the photo's
+    // stack it opens on that mask's Edit Adjustments.
+    let mask = match place {
+        Place::Mask(mask) if s.masks.adjusted() != Some(mask) => Some(mask),
+        _ => None,
+    };
+    let row_btn = |key: &str, ic: &str, label: &str| entry_button(s, format!("{key}-{}", id.0), ic, label);
+    let edit = move |s: &mut State| {
+        s.stack_drag = None;
+        if is_mask {
+            masks::open(s, masks::Screen::Mask, id);
+        } else if let Some(mask) = mask {
+            masks::open(s, masks::Screen::Adjust, mask);
+            s.set_selected(Some(id));
+        } else {
+            switch_instance(s, id);
+        }
+    };
+    entry_row(format!("entry-{}", id.0), s.selected == Some(id))
+        .child(handle)
+        .child(icon(s, icon_id, 20.0))
+        .child(entry_name(name, enabled).on_press(edit))
+        .child(row_btn("stack-edit", "ui:edit", edit_label).on_press(edit))
+        .child(
+            row_btn(
+                "toggle",
+                if enabled { "ui:on" } else { "ui:off" },
+                "Enable or disable",
+            )
+            .on_press(move |s: &mut State| toggle_entry(s, id)),
+        )
+        .child(
+            row_btn("remove", "ui:remove", "Remove")
+                .on_press(move |s: &mut State| remove_entry(s, id)),
+        )
+}
+
+/// Each row's height with the gap after it, top to bottom, in a reorderable list.
+type Pitches = std::rc::Rc<[f32]>;
+
+/// [`Pitches`] of `n` plain rows.
+fn uniform_pitches(n: usize) -> Pitches {
+    vec![STACK_ROW_PITCH; n].into()
+}
+
+/// The slot that row `from`, dragged `dy` points, lands in: past every row whose middle it
+/// crossed, up to `max`. Slots past the last row (the RAW block) are one plain row high.
+fn drop_slot(pitches: &[f32], from: usize, dy: f32, max: usize) -> usize {
+    let pitch = |i: usize| pitches.get(i).copied().unwrap_or(STACK_ROW_PITCH);
+    let (mut to, mut travel) = (from, 0.0);
+    if dy > 0.0 {
+        while to < max && dy > travel + pitch(to + 1) * 0.5 {
+            travel += pitch(to + 1);
+            to += 1;
+        }
+    } else {
+        while to > 0 && -dy > travel + pitch(to - 1) * 0.5 {
+            travel += pitch(to - 1);
+            to -= 1;
+        }
+    }
+    to.min(max)
+}
+
+/// The drag handle of row `index` in a reorderable list (the stack, a mask's adjustments or
+/// layers). `drag` is the active drag, `max` the last index a row may be dragged to, `pitches`
+/// the rows' heights, and `drop` moves the row to where it was released when that is another
+/// index.
 fn reorder_handle(
     drag: Option<StackDrag>,
     id: InstanceId,
     index: usize,
     max: usize,
+    pitches: Pitches,
     name: &str,
     drop: impl Fn(&mut State, usize) + 'static,
 ) -> El {
@@ -5413,10 +5546,10 @@ fn reorder_handle(
                     from_display: index,
                     to_display: index,
                     dy: 0.0,
+                    pitch: pitches.get(index).copied().unwrap_or(STACK_ROW_PITCH),
                 });
             }
             Phase::Move => {
-                let delta_rows = (d.dy / STACK_ROW_PITCH).round() as isize;
                 // Rune snaps drag-move commits by default; request animated commits so
                 // sibling rows tween smoothly (`STACK_DRAG_ANIM_SECS`) to open the gap
                 // while the dragged row tracks the finger via `offset_motion(Anim::INSTANT)`.
@@ -5424,8 +5557,9 @@ fn reorder_handle(
                 s.stack_drag = Some(StackDrag {
                     id,
                     from_display: index,
-                    to_display: (index as isize + delta_rows).clamp(0, max as isize) as usize,
+                    to_display: drop_slot(&pitches, index, d.dy, max),
                     dy: d.dy,
+                    pitch: pitches.get(index).copied().unwrap_or(STACK_ROW_PITCH),
                 });
             }
             Phase::Up => {
@@ -5440,16 +5574,17 @@ fn reorder_handle(
         })
 }
 
-/// Positions row `index` of `n` in a reorderable list during `drag`: the dragged row is lifted
-/// and follows the finger, the others shift to open a gap at the drop slot.
+/// Positions row `index` of `n` in a reorderable list during `drag`, a drag in that list: the
+/// dragged row is lifted and follows the finger, the others shift to open a gap at the drop
+/// slot.
 fn reorder_row(drag: Option<StackDrag>, id: InstanceId, index: usize, n: usize, r: El) -> El {
     let Some(d) = drag.filter(|d| d.id == id) else {
         let shift = drag.map_or(0.0, |d| {
             let to = d.to_display.min(n.saturating_sub(1));
             if d.from_display < to && index > d.from_display && index <= to {
-                -STACK_ROW_PITCH
+                -d.pitch
             } else if to < d.from_display && index >= to && index < d.from_display {
-                STACK_ROW_PITCH
+                d.pitch
             } else {
                 0.0
             }
@@ -5867,6 +6002,7 @@ fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> El {
         PanelView::Masks => masks::list_panel(s, rec),
         PanelView::Layer(id) => masks::layer_panel(s, id, k, width, scale),
         PanelView::Layers => masks::layers_panel(s, eng, rec, k, width, scale),
+        PanelView::LayerType(tool) => masks::type_panel(s, eng, rec, tool),
         PanelView::Hidden => col(),
     }
 }
@@ -5988,7 +6124,7 @@ fn desired_panel_height(s: &State) -> f32 {
 /// Which panel the bottom area shows. Precedence: stack, then the open tool (committed or
 /// pending), then RAW or the masks. The stack and a tool are independent (closing the stack
 /// returns to the tool); selecting a tool, RAW or the masks clears the others. Edit Mask shows
-/// its own: the list of layers over the open layer.
+/// its own: a list of layers (all, or one type's) over the open layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PanelView {
     Hidden,
@@ -5998,6 +6134,8 @@ enum PanelView {
     Masks,
     Layer(InstanceId),
     Layers,
+    /// Edit Mask's list of the layers of one tool.
+    LayerType(&'static str),
 }
 
 fn panel_view(s: &State) -> PanelView {
@@ -6664,7 +6802,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let screen = s.masks.screen();
     let photo = photo_stage(s, &k, &lay, |showing_original| match screen {
         Some(_) => masks::canvas(s, &lay, showing_original),
-        None => tool_canvas(s, &lay, showing_original),
+        None => tool_canvas(s, &lay, showing_original).or_else(|| masks::editor_canvas(s, &lay)),
     });
     let open = panel_view(s) != PanelView::Hidden;
     let content = open.then(|| panel(s, &k, panel_width(), scale));
@@ -7501,6 +7639,7 @@ pub fn scene_photo(s: &mut State) {
                 from_display: 0,
                 to_display: 1,
                 dy: STACK_ROW_PITCH * 0.55,
+                pitch: STACK_ROW_PITCH,
             });
         }
     }

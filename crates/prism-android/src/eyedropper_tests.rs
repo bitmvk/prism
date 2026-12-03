@@ -233,9 +233,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     });
     settled(&mut rt);
 
-    tap(&mut rt, "layer-tool-builtin.mask.luminance");
-    settled(&mut rt);
-    let id = crate::masks::tests::layer_ids(&rt.state)[1];
+    let id = crate::masks::tests::add_layer_of(&mut rt, "builtin.mask.luminance");
     let range = |rt: &Rt| -> RangeVal {
         rt.state.find_instance(id).unwrap().params.get("range").unwrap()
     };
@@ -421,8 +419,13 @@ fn answers_for_what_is_gone_are_dropped() {
     rt.update(|s, tx| crate::history::step(s, Dir::Undo, tx));
     settled(&mut rt);
     assert!(stale(&rt) > epoch);
-    assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
+    let gone = |rt: &Rt| rt.state.rec.as_ref().unwrap().find(id).is_none();
+    assert!(gone(&rt));
     rt.update(|s, _| apply(s, id, &tool, &Pick::Param(vec![Seg::Key("color".into())]), [0.1; 3]));
+    assert!(gone(&rt));
+    // The empty mask goes with the next step.
+    rt.update(|s, tx| crate::history::step(s, Dir::Undo, tx));
+    settled(&mut rt);
     assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
 
     // Another photo.

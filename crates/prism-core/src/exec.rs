@@ -386,7 +386,16 @@ fn largest_proxy_scale(size: Size, want: f32, max_side: u32) -> f32 {
 
 /// Hash of what a developed proxy shows, apart from its scale.
 pub(crate) fn proxy_content_key(src: &SourceImage, rec: &EditRecord) -> u64 {
-    let raw = rec.raw.as_ref().map(hash_of).unwrap_or(0);
+    // Instance ids are left out: a raw block rebuilt with the same tools and values (the
+    // press-and-hold original, a demosaic picked again) develops the same pixels.
+    let content = |i: &Instance| {
+        hash_of(&(&i.tool, i.tool_version, i.enabled, &i.params, i.opacity, i.blend))
+    };
+    let raw = rec.raw.as_ref().map_or(0, |r| {
+        r.tools
+            .iter()
+            .fold(content(&r.demosaic), |h, t| mix(h, content(t)))
+    });
     mix(
         mix(src.content_hash, hash_of(&(src.size, src.bin()))),
         mix(hash_of(&rec.working), raw),
