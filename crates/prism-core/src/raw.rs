@@ -412,7 +412,7 @@ pub(crate) fn decode_full(
         DevKind::LinearRgb | DevKind::Mono => SourcePixels::Rgb(Vec::new()),
     };
     let mut img = SourceImage::new(id, content_hash, dev.size(), dev.primaries(), pixels);
-    attach_metadata(&mut img, &src, &raw, &dev, false);
+    attach_metadata(&mut img, &src, bytes.as_slice(), &raw, &dev, false);
     img.original = Some(Original::FullRes(Box::new(FullRes {
         dev,
         data: raw.data,
@@ -435,13 +435,13 @@ fn decode_source(
     // The decoded, cropped frame decides: it is what would be developed to full `f32`.
     if !over_cap(full_size.w, full_size.h, max_megapixels) {
         let mut img = dev.source((&raw.data).into(), id, content_hash)?;
-        attach_metadata(&mut img, &src, &raw, &dev, false);
+        attach_metadata(&mut img, &src, bytes.as_slice(), &raw, &dev, false);
         return Ok(Some(img));
     }
     let bin = bin_factor(full_size.w, full_size.h, dev.period(), max_megapixels);
     let (pixels, primaries, size) = dev.binned((&raw.data).into(), bin)?;
     let mut img = SourceImage::new(id, content_hash, size, primaries, pixels);
-    attach_metadata(&mut img, &src, &raw, &dev, true);
+    attach_metadata(&mut img, &src, bytes.as_slice(), &raw, &dev, true);
     img.original = Some(Original::Proxy(OriginalRaw {
         size: full_size,
         bin,
@@ -456,6 +456,7 @@ fn decode_source(
 fn attach_metadata(
     img: &mut SourceImage,
     src: &RawSource,
+    bytes: &[u8],
     raw: &RawImage,
     dev: &Develop,
     binned: bool,
@@ -518,7 +519,26 @@ fn attach_metadata(
                     _ => None,
                 })
         });
-        let shading = shading(raw, dev, &lists).filter(|g| !binned || binnable(g, dev.cfa()));
+        let shading = shading(raw, dev, &lists)
+            .or_else(|| {
+                // Maker-note tables describe native raws; DNGs carry their own opcodes and
+                // may still hold a copied maker note that is not in its original place.
+                if dng_ifd.is_some()
+                    || decoder.format_hint() == rawler::decoders::FormatHint::DNG
+                {
+                    return None;
+                }
+                // Vendor tables are radial over the decoded frame; only mosaic raws use them.
+                dev.cfa.as_ref()?;
+                let frame = crate::makernote::Frame {
+                    sensor: [raw.width as u32, raw.height as u32],
+                    crop_origin: [dev.x0 as u32, dev.y0 as u32],
+                    crop: [dev.w as u32, dev.h as u32],
+                    orientation: dev.orientation,
+                };
+                crate::makernote::shading(bytes, &frame)
+            })
+            .filter(|g| !binned || binnable(g, dev.cfa()));
         Some((lens, shading))
     }))
     .ok()
