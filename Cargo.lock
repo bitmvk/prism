@@ -3039,7 +3039,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
 name = "prism-android"
-version = "0.10.113+vignette"
+version = "0.10.114+lens-profiles"
 dependencies = [
  "image",
  "prism-core",
@@ -3052,7 +3052,7 @@ dependencies = [
 
 [[package]]
 name = "prism-core"
-version = "0.10.113+vignette"
+version = "0.10.114+lens-profiles"
 dependencies = [
  "bytemuck",
  "half",
@@ -3070,7 +3070,7 @@ dependencies = [
 
 [[package]]
 name = "prism-tools"
-version = "0.10.113+vignette"
+version = "0.10.114+lens-profiles"
 dependencies = [
  "half",
  "image",
