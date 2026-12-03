@@ -813,7 +813,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
         "the accent while armed"
     );
     tap(&mut rt, &key);
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     settled(&mut rt);
 
     // Luminance Range: compact, in the range's label line, over the bar's right end.

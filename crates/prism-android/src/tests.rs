@@ -2372,17 +2372,9 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
         v => panic!("shadows wheel: {v:?}"),
     };
 
-    // Hue, Saturation and Luminance all fit in the panel without scrolling.
-    let shell = element_rect(&rt, "panel-shell");
-    let lum = element_rect(
-        &rt,
-        &param_key(id, &[Seg::Key("shadows".into()), Seg::Comp(2)]),
-    );
-    // The slider's touch area reaches 8 dp past its row (`SLIDER_HIT_OVERHANG`).
-    assert!(
-        lum[1] + lum[3] - 8.0 <= shell[1] + shell[3],
-        "{lum:?} {shell:?}"
-    );
+    // The Hue slider sits under the wheel. Panels are capped at a third of the window, so it
+    // may need scrolling into view.
+    reveal_in_panel(&mut rt, &param_key(id, &hue));
     let h = element_rect(&rt, &param_key(id, &hue));
     let disc = element_rect(&rt, &format!("p{}-shadows-disc", id.0));
     assert!(h[1] > disc[1] + disc[3], "under the wheel: {h:?} {disc:?}");
@@ -2412,6 +2404,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
 
     // A tap right of the thumb steps the hue up.
     rt.frame(1.0);
+    reveal_in_panel(&mut rt, &param_key(id, &hue));
     let h = element_rect(&rt, &param_key(id, &hue));
     let (x, y) = (h[0] + h[2] - 4.0, h[1] + h[3] * 0.5);
     rt.pointer_down(x, y);
