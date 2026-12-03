@@ -231,6 +231,7 @@ fn take_step(s: &mut State, dir: Dir) {
 fn restore(s: &mut State, step: Step) {
     let open = s.pending.as_ref().map(|p| p.id).or(s.selected);
     let tool = open.and_then(|id| Some(s.find_instance(id)?.tool.clone()));
+    let guided = (s.guided_open, s.guide_selected);
     let Some(rec) = &mut s.rec else { return };
     step.restore(rec);
     value_entry::close(s);
@@ -246,6 +247,15 @@ fn restore(s: &mut State, step: Step) {
         && (s.pending.is_some() || s.selected.is_some_and(|id| s.find_instance(id).is_none()))
     {
         open_tool(s, &tool);
+    }
+    // The Guided panel stays open with its tool panel. Its selection stays too, unless the
+    // step changed the guide list (`poll` clears it then).
+    if let (Some(id), selected) = guided
+        && s.pending.as_ref().map(|p| p.id).or(s.selected) == Some(id)
+        && s.find_instance(id).is_some()
+    {
+        s.guided_open = Some(id);
+        s.guide_selected = selected;
     }
     s.edit_rev += 1;
     s.render(Quality::Final);

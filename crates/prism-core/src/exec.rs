@@ -12,8 +12,7 @@
 use crate::color::{Chromaticity, bradford, rgb_matrix};
 use crate::edit::{Combine, EditRecord, Instance, InstanceId, Mask, MaskStack, StackEntry};
 use crate::engine::{
-    Engine, PROXY_BYTE_CAP, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS,
-    RenderStats, Result,
+    Engine, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, RenderStats, Result,
 };
 use crate::geom::{Pt, PxRect, Rect, Size};
 use crate::gpu::{GpuContext, Img, Res, bind_group, storage, uniform};
@@ -440,13 +439,16 @@ pub(crate) struct Exec<'a> {
     pub src: Arc<SourceImage>,
     /// Render px per source px of the output (the stack runs at this scale).
     pub scale: f32,
-    /// Render px per source px the preview proxy is developed at, at least `scale`: larger
-    /// when an interactive frame samples a finer proxy. May be below the requested develop
-    /// scale, to fit (`largest_proxy_scale`). Ignored unless `use_proxy`.
+    /// Render px per source px of the preview proxy the stack samples its base from: the
+    /// cached proxy's density when that serves the render (`proxy_reusable`), else the
+    /// density step one is built at (`proxy_step`), lowered to fit (`largest_proxy_scale`).
+    /// Usually at least `scale` (sampled down); an interactive frame may sample up a proxy
+    /// down to `PROXY_UPSAMPLE_MIN` of `scale`. Ignored unless `use_proxy`.
     pub proxy_scale: f32,
     /// Whether the develop may go through the cached preview proxy: a plain (or mask)
-    /// `scale < 1` render for which a proxy at least as fine as `scale` fits. Decided once, so tiling
-    /// and execution agree even if the cached proxy changes meanwhile.
+    /// `scale < 1` render with a proxy at `proxy_scale` that serves it, cached or one that
+    /// fits. Decided once, so tiling and execution agree even if the cached proxy changes
+    /// meanwhile.
     use_proxy: bool,
     /// True when `src` is a Stage-2 quick-develop binned source variant (`Original::QuickProxy`),
     /// kept in a separate proxy slot from the full-quality source.
@@ -474,28 +476,29 @@ pub(crate) struct Exec<'a> {
 }
 
 /// Whether a full-frame proxy of a `size` source at `scale` stays within `max_side` (the
-/// device's texture limit) and, in bytes (`Rgba16Float`), `PROXY_BYTE_CAP`.
-fn proxy_fits(size: Size, scale: f32, max_side: u32) -> bool {
+/// device's texture limit) and, in bytes (`Rgba16Float`), `cap` (the engine's cache budget,
+/// [`Engine::cache_budget`]).
+fn proxy_fits(size: Size, scale: f32, max_side: u32, cap: u64) -> bool {
     let full = padded(source_frame(size).px(size.long_edge() as f32, scale));
-    full.w.max(full.h) as u32 <= max_side && full.w as u64 * full.h as u64 * 8 <= PROXY_BYTE_CAP
+    full.w.max(full.h) as u32 <= max_side && full.w as u64 * full.h as u64 * 8 <= cap
 }
 
 /// The scale to build a proxy of a `size` source at when `want` is asked for: `want` if it
 /// fits (`proxy_fits`), else the largest smaller scale, in whole px of the long edge, that
 /// does.
-fn largest_proxy_scale(size: Size, want: f32, max_side: u32) -> f32 {
-    if proxy_fits(size, want, max_side) {
+fn largest_proxy_scale(size: Size, want: f32, max_side: u32, cap: u64) -> f32 {
+    if proxy_fits(size, want, max_side, cap) {
         return want;
     }
     let long = size.long_edge() as f32;
     // Start just above what the byte cap allows an unpadded frame, then step down.
     let area = size.w as f32 * size.h as f32;
-    let by_bytes = ((PROXY_BYTE_CAP / 8) as f32 / area).sqrt() * long;
+    let by_bytes = ((cap / 8) as f32 / area).sqrt() * long;
     let top = (want * long).min(by_bytes + 1.0).min(max_side as f32) as u32;
     (1..=top)
         .rev()
         .map(|px| px as f32 / long)
-        .find(|&s| proxy_fits(size, s, max_side))
+        .find(|&s| proxy_fits(size, s, max_side, cap))
         // Nothing fits: a scale below every render's keeps the proxy unused.
         .unwrap_or(0.0)
 }
@@ -524,6 +527,14 @@ pub(crate) fn proxy_step(scale: f32) -> f32 {
 /// density; a final frame never is upsampled.
 fn proxy_reusable(cached: f32, scale: f32, develop: f32) -> bool {
     cached >= develop || (scale < develop && cached >= scale * PROXY_UPSAMPLE_MIN)
+}
+
+/// Whether a reusable cached proxy at density `cached` is more than one step denser than
+/// the step a render asking for `develop` would build (`proxy_step`). It is then replaced
+/// by that step, sampled down from it on the GPU (no develop), so one zoom-in or tight crop
+/// does not keep the largest proxy for the rest of the session.
+fn proxy_too_dense(cached: f32, develop: f32) -> bool {
+    cached > proxy_step(develop) * std::f32::consts::SQRT_2 * 1.001
 }
 
 /// Hash of what a developed proxy shows, apart from its scale. `data_gen` is the engine's
@@ -583,6 +594,7 @@ impl<'a> Exec<'a> {
         let previews = matches!(stop, None | Some(Stop::MaskOf(_)));
         if proxy_scale < 1.0 && previews && eng.proxy_enabled() {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
+            let cap = eng.cache_budget();
             // Reuse the cached proxy of the same developed content when it serves this
             // render (`proxy_reusable`), whatever density it was built at: a crop or rotate
             // changes the preview's density without changing what the proxy holds.
@@ -595,19 +607,20 @@ impl<'a> Exec<'a> {
                 .filter(|e| e.content_key == content)
                 .map(|e| e.scale)
                 .filter(|&c| proxy_reusable(c, scale, proxy_scale));
+            // Build on a fixed density step, so nearby densities share one proxy. A cached
+            // proxy more than a step denser is replaced by that step (`get_or_build_proxy`
+            // samples it down).
+            let built = largest_proxy_scale(src.size, proxy_step(proxy_scale), max_side, cap);
             match cached {
-                Some(c) => {
+                Some(c) if !(proxy_too_dense(c, proxy_scale) && built >= scale) => {
                     proxy_scale = c;
                     use_proxy = true;
                 }
-                None => {
-                    // Build on a fixed density step, so nearby densities share one proxy.
-                    let built = largest_proxy_scale(src.size, proxy_step(proxy_scale), max_side);
-                    if built >= scale {
-                        proxy_scale = built;
-                        use_proxy = true;
-                    }
+                _ if built >= scale => {
+                    proxy_scale = built;
+                    use_proxy = true;
                 }
+                _ => {}
             }
         }
         let long_edge = src.size.long_edge() as f32;
@@ -2192,16 +2205,22 @@ impl<'a> Exec<'a> {
     }
 
     /// Returns the cached developed preview proxy, building it on first use (or when its
-    /// key changed). The proxy is a full-frame `Rgba16Float` texture at `proxy_scale`.
+    /// key changed). The proxy is a full-frame `Rgba16Float` texture at `proxy_scale`. When
+    /// the cached one shows the same content at a higher density, the new one is sampled
+    /// down from it (`proxy_downsample`) instead of developing the source, and replaces it.
     fn get_or_build_proxy(&mut self) -> Result<Img> {
         let id = self.src.id.0.clone();
         let slot = (id.clone(), self.is_binned);
         let key = self.proxy_key();
-        if let Some(e) = self.eng.proxy.lock().unwrap().get(&slot)
-            && e.key == key
-        {
-            return Ok(e.img.clone());
-        }
+        let data_gen = self.plan.tool_data.generation();
+        let content_key = proxy_content_key(&self.src, self.rec, data_gen);
+        let denser = match self.eng.proxy.lock().unwrap().get(&slot) {
+            Some(e) if e.key == key => return Ok(e.img.clone()),
+            Some(e) if e.content_key == content_key && e.scale > self.proxy_scale => {
+                Some((e.img.clone(), e.scale))
+            }
+            _ => None,
+        };
         let frame = source_frame(self.src.size);
         let full = self.padded_px(frame, self.proxy_scale);
         let proxy = Img::new(
@@ -2210,13 +2229,16 @@ impl<'a> Exec<'a> {
             wgpu::TextureFormat::Rgba16Float,
             "proxy",
         );
-        for tile in self.develop_tiles(full, self.proxy_scale)? {
-            let sreg = self.source_region_at(tile, self.proxy_scale)?;
-            let b = self.base(tile, sreg, self.proxy_scale)?;
-            self.stamp_to_proxy(&b, &proxy, tile.origin())?;
+        let developed = denser.is_none();
+        if let Some((img, scale)) = denser {
+            self.downsample_proxy(&img, scale, &proxy, full)?;
+        } else {
+            for tile in self.develop_tiles(full, self.proxy_scale)? {
+                let sreg = self.source_region_at(tile, self.proxy_scale)?;
+                let b = self.base(tile, sreg, self.proxy_scale)?;
+                self.stamp_to_proxy(&b, &proxy, tile.origin())?;
+            }
         }
-        let data_gen = self.plan.tool_data.generation();
-        let content_key = proxy_content_key(&self.src, self.rec, data_gen);
         // Lock `tool_data` before `proxy` (same order as `Engine::set_tool_data`) so an
         // interleaving `set_tool_data` cannot clear `proxy` before we insert a stale one.
         let current = self.eng.tool_data.lock().unwrap();
@@ -2237,10 +2259,46 @@ impl<'a> Exec<'a> {
             }
         }
         drop(current);
-        self.eng
-            .proxy_builds
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if developed {
+            self.eng
+                .proxy_builds
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(proxy)
+    }
+
+    /// Fills `dst` (the whole proxy `full` at `proxy_scale`) by sampling down `src`, a
+    /// proxy of the same content at the higher density `src_scale`.
+    fn downsample_proxy(
+        &mut self,
+        src: &Img,
+        src_scale: f32,
+        dst: &Img,
+        full: Region,
+    ) -> Result<()> {
+        let frame = source_frame(self.src.size);
+        let site = Site {
+            frame,
+            scale: self.proxy_scale,
+            region: full,
+            probe: None,
+        };
+        let input = Frm {
+            img: src.clone(),
+            frame,
+            origin: [0, 0],
+        };
+        let mut u = [0u8; 16];
+        u[8..12].copy_from_slice(&(src_scale / self.proxy_scale).to_le_bytes());
+        self.internal(
+            "proxy_downsample",
+            crate::internal::proxy_downsample,
+            &input,
+            site,
+            &u,
+            &[Res::Tex(&dst.view)],
+            full.size(),
+        )
     }
 
     /// The developed source at this Exec's scale, cached like the preview proxy but keyed
@@ -2300,7 +2358,8 @@ impl<'a> Exec<'a> {
     /// Builds the stack's base tile for `base_region` by sampling that region out of a
     /// whole-frame image at `src_scale` (preview proxy, analysis base or analysis input)
     /// into a fresh `Rgba32Float` working tile. When the source is finer than the render,
-    /// the sample downsamples it.
+    /// the sample area-averages it down; when coarser (an interactive frame from a proxy
+    /// down to `PROXY_UPSAMPLE_MIN` of its density), it samples up bilinearly.
     fn base_from_whole(&mut self, src: &Img, src_scale: f32, base_region: Region) -> Result<Frm> {
         let frame = source_frame(self.src.size);
         let out = Img::new(self.gpu(), base_region.size(), crate::wgsl::WORKING, "base");
@@ -2710,14 +2769,18 @@ mod tests {
     #[test]
     fn proxy_scale_is_the_largest_within_both_limits() {
         let size = Size::new(8192, 6144);
-        assert_eq!(largest_proxy_scale(size, 0.5, 16384), 0.5);
+        const CAP: u64 = 128 << 20;
+        assert_eq!(largest_proxy_scale(size, 0.5, 16384, CAP), 0.5);
         // The texture limit, and then the byte cap, is the tighter one.
         for max_side in [4096, 16384] {
-            let s = largest_proxy_scale(size, 0.9, max_side);
-            assert!(s < 0.9 && proxy_fits(size, s, max_side));
-            assert!(!proxy_fits(size, s + 1.0 / 8192.0, max_side), "{s}");
+            let s = largest_proxy_scale(size, 0.9, max_side, CAP);
+            assert!(s < 0.9 && proxy_fits(size, s, max_side, CAP));
+            assert!(!proxy_fits(size, s + 1.0 / 8192.0, max_side, CAP), "{s}");
         }
-        assert_eq!(largest_proxy_scale(size, 0.9, 4096), 0.5);
+        assert_eq!(largest_proxy_scale(size, 0.9, 4096, CAP), 0.5);
+        // A smaller cap (Android's 64 MB cache budget) lowers it.
+        let s = largest_proxy_scale(size, 0.5, 16384, 64 << 20);
+        assert!(s < 0.5 && proxy_fits(size, s, 16384, 64 << 20), "{s}");
     }
 
     #[test]
@@ -2745,5 +2808,14 @@ mod tests {
         // Interactive frame: a proxy down to half the frame's own density.
         assert!(proxy_reusable(0.25, 0.4, 0.8));
         assert!(!proxy_reusable(0.19, 0.4, 0.8));
+    }
+
+    #[test]
+    fn a_proxy_more_than_a_step_denser_is_replaced() {
+        // One step (√2) above the 0.25 step is kept; two steps are not.
+        assert!(!proxy_too_dense(0.25, 0.2));
+        assert!(!proxy_too_dense(0.5f32.powf(1.5), 0.2));
+        assert!(proxy_too_dense(0.5, 0.2));
+        assert!(proxy_too_dense(1.0, 0.3));
     }
 }

@@ -259,10 +259,11 @@ const SCALE_RANGE: (f32, f32) = (50.0, 400.0);
 const VERTICAL_RANGE: (f32, f32) = (-100.0, 100.0);
 const HORIZONTAL_RANGE: (f32, f32) = (-100.0, 100.0);
 const ROTATE_RANGE: (f32, f32) = (-45.0, 45.0);
-/// The most guides Guided Upright accepts. `on_change` cannot shorten the list it was
-/// called for (the core restores the changed value), so the solver reads only the first
-/// `GUIDE_MAX` ([`guides_from`]) and the app (`instance_guides`, the guide canvas) uses this
-/// same constant, never showing or adding a guide the solver ignores.
+/// The most guides Guided Upright accepts, hidden ones included (the app's Add guide is
+/// disabled at this many, shown or not). `on_change` cannot shorten the list it was called
+/// for (the core restores the changed value), so the solver reads only the first
+/// `GUIDE_MAX` ([`stored_guides`]) and the app (`instance_guides`, the guide canvas) uses
+/// this same constant, never showing or adding a guide the solver ignores.
 pub const GUIDE_MAX: usize = 4;
 
 /// One Guided Upright guide, both endpoints in the tool's input frame.
@@ -379,9 +380,9 @@ impl GeomParams {
     }
 }
 
-/// The guides the solve uses: the first [`GUIDE_MAX`] stored in `geometry.guides`, minus
-/// hidden ones (`enabled` false). Malformed entries are skipped.
-fn guides_from(p: &Params) -> Vec<Guide> {
+/// The well-formed guides stored in `geometry.guides`, at most [`GUIDE_MAX`], each with
+/// whether it is shown (`enabled`). Malformed entries are skipped.
+fn stored_guides(p: &Params) -> Vec<(Guide, bool)> {
     let Some(ParamValue::List(items)) = p.get_at("geometry.guides") else {
         return Vec::new();
     };
@@ -406,13 +407,20 @@ fn guides_from(p: &Params) -> Vec<Guide> {
             ))
         })
         .take(GUIDE_MAX)
+        .collect()
+}
+
+/// The guides the solve uses: the shown ones of [`stored_guides`].
+fn guides_from(p: &Params) -> Vec<Guide> {
+    stored_guides(p)
+        .into_iter()
         .filter_map(|(g, enabled)| enabled.then_some(g))
         .collect()
 }
 
-/// Whether `geometry.guides` holds any guide, shown or hidden.
+/// Whether there is any guide, shown or hidden ([`stored_guides`]).
 fn has_guides(p: &Params) -> bool {
-    matches!(p.get_at("geometry.guides"), Some(ParamValue::List(l)) if !l.is_empty())
+    !stored_guides(p).is_empty()
 }
 
 /// The keystone focal length in frame-long-edge units, from the source's lens metadata, or
@@ -1092,7 +1100,7 @@ fn fit_scale(p: &Params, ctx: &Ctx) -> (f32, bool) {
 }
 
 /// Whether every Geometry-section field except `constrain` is untouched (all warp fields at
-/// default, no guides, and `scale` was not set by hand). `geometry.rotate` is linked to Crop
+/// default, no guides, shown or hidden, and `scale` was not set by hand). `geometry.rotate` is linked to Crop
 /// & Rotate's Straighten and does not count as a Geometry edit. While true, cropping is
 /// always constrained regardless of `geometry.constrain`.
 pub fn geometry_is_untouched(p: &Params) -> bool {
@@ -1265,6 +1273,12 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
             set(p, "geometry.constrain", ParamValue::Bool(false));
         }
     } else if constrain && uncovers {
+        // Editing the crop box never zooms the photo out: while the current Scale still
+        // covers the new box (a move, which the drag clamps to what this Scale covers, or a
+        // shrink) Scale stays; past that it refits up to the smallest Scale that covers.
+        if changed.is("crop.rect") && covers_crop(&GeomParams::new(p, ctx), in_frame) {
+            return;
+        }
         let (scale, covered) = fit_scale(p, ctx);
         set(p, "geometry.scale", ParamValue::Float(scale));
         set(p, "geometry.scale_manual", ParamValue::Bool(false));
@@ -1294,19 +1308,25 @@ pub fn geometry_uncropped(p: &Params) -> Option<Params> {
     Some(out)
 }
 
+/// `p` as the Guided Upright panel shows it: no crop (like [`geometry_uncropped`]) and
+/// Scale at 100 %, so every guide endpoint lies on the photo even when Constrain crop zooms
+/// in. `None` if `p` is not a geometry instance.
+pub fn geometry_guided_view(p: &Params) -> Option<Params> {
+    let mut out = geometry_uncropped(p)?;
+    set_struct_field(&mut out, "geometry", "scale", ParamValue::Float(100.0)).then_some(out)
+}
+
 /// Drags a crop handle to `pos` (pre-crop frame): a corner (`tl`, `tr`, `br`, `bl`) resizes
-/// against the opposite corner, keeping the aspect preset; `rect` moves the whole box so its
-/// centre is at `pos`, keeping its size, clamped inside the frame. Constrain crop then
-/// refits Scale through `on_change`, as for any crop change.
-fn geometry_drag(p: &mut Params, frame: Rect, id: &str, pos: Pt) {
+/// against the opposite corner, keeping the aspect preset, and Constrain crop then refits
+/// Scale through `on_change`; `rect` moves the whole box so its centre is at `pos`, keeping
+/// its size ([`crop_move`]).
+fn geometry_drag(p: &mut Params, ctx: &Ctx, id: &str, pos: Pt) {
+    let frame = ctx.frame;
     let g = GeomParams::from_params(p);
     let pre = g.pre_crop_frame([frame.width(), frame.height()]);
     let r = effective_crop(&g, pre);
     if id == "rect" {
-        let (w, h) = (r.width().min(pre[0]), r.height().min(pre[1]));
-        let x0 = (pos.x - w * 0.5).clamp(0.0, pre[0] - w);
-        let y0 = (pos.y - h * 0.5).clamp(0.0, pre[1] - h);
-        let next = Rect::new(Pt::new(x0, y0), Pt::new(x0 + w, y0 + h));
+        let next = crop_move(p, ctx, r, pos);
         set_struct_field(p, "crop", "rect", ParamValue::Rect(next));
         return;
     }
@@ -1345,6 +1365,57 @@ fn geometry_drag(p: &mut Params, frame: Rect, id: &str, pos: Pt) {
         Pt::new(anchor.x.max(other.x), anchor.y.max(other.y)),
     );
     set_struct_field(p, "crop", "rect", ParamValue::Rect(next));
+}
+
+/// The crop box `r` (effective, pre-crop frame) moved so its centre heads for `pos`, kept
+/// inside the frame. Under Constrain crop it also stays inside the transformed image at the
+/// current Scale (the [`covers_crop`] test [`fit_scale`] uses), so a move never changes
+/// Scale: the box goes as far along the drag as stays covered, then slides along x or y
+/// alone. A box the current Scale does not cover to begin with moves inside the frame only.
+fn crop_move(p: &Params, ctx: &Ctx, r: Rect, pos: Pt) -> Rect {
+    let in_frame = [ctx.frame.width(), ctx.frame.height()];
+    let mut g = GeomParams::new(p, ctx);
+    let pre = g.pre_crop_frame(in_frame);
+    let (w, h) = (r.width().min(pre[0]), r.height().min(pre[1]));
+    let at = |x: f32, y: f32| {
+        let (x, y) = (x.clamp(0.0, pre[0] - w), y.clamp(0.0, pre[1] - h));
+        Rect::new(Pt::new(x, y), Pt::new(x + w, y + h))
+    };
+    let target = at(pos.x - w * 0.5, pos.y - h * 0.5);
+    let start = at(r.min.x, r.min.y);
+    let mut covers = |b: Rect| {
+        g.crop_rect = b;
+        covers_crop(&g, in_frame)
+    };
+    if !geometry_effective_constrain(p) || covers(target) || !covers(start) {
+        return target;
+    }
+    // Furthest covered point from `from` toward `to`. Covered positions of a box inside the
+    // (convex) transformed image form a convex set, so they are an interval along the line.
+    let mut reach = |from: Rect, to: Rect| {
+        let lerp = |t: f32| {
+            at(
+                from.min.x + t * (to.min.x - from.min.x),
+                from.min.y + t * (to.min.y - from.min.y),
+            )
+        };
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        if covers(lerp(hi)) {
+            return lerp(hi);
+        }
+        for _ in 0..20 {
+            let mid = (lo + hi) * 0.5;
+            if covers(lerp(mid)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lerp(lo)
+    };
+    let mut b = reach(start, target);
+    b = reach(b, at(target.min.x, b.min.y));
+    reach(b, at(b.min.x, target.min.y))
 }
 
 /// Geometry v1 → v2 → v3 → v4 → v5.
@@ -1880,7 +1951,7 @@ fn attach_callbacks(def: &mut ToolDef) {
                 ]
             }));
             cb.drag = Some(Arc::new(|p, ctx, id, pos| {
-                geometry_drag(p, ctx.frame, id, pos);
+                geometry_drag(p, ctx, id, pos);
             }));
             cb.on_change = Some(Arc::new(geometry_on_change));
             cb.migrate = Some(Arc::new(migrate_geometry));

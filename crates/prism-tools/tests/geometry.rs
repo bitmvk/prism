@@ -1595,6 +1595,127 @@ fn crop_rect_drag_moves_the_box_inside_the_frame() {
     assert!((r.width() - start.width()).abs() < 1e-5);
 }
 
+/// Under Constrain crop with a rotated image, dragging the crop box toward a corner moves it
+/// only as far as the image at the current Scale still covers it: Scale never changes during
+/// the move and no white shows. `setup` is applied (through `set_param`, so linking and
+/// Constrain run) before the box is shrunk to a centred square (any aspect preset keeps it).
+fn constrained_move_keeps_scale(name: &str, setup: &[(&str, ParamValue)]) {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, name);
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
+        eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
+    };
+    for (path, v) in setup {
+        set(&mut rec, path, v.clone());
+    }
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
+    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
+    let pre = prism_tools::geometry_pre_crop_frame(&params(&rec), ctx.frame);
+    let half = 0.2 * pre[0].min(pre[1]);
+    let c = Pt::new(pre[0] * 0.5, pre[1] * 0.5);
+    set(
+        &mut rec,
+        "crop.rect",
+        ParamValue::Rect(Rect::new(
+            Pt::new(c.x - half, c.y - half),
+            Pt::new(c.x + half, c.y + half),
+        )),
+    );
+    let scale = geom_f(&rec, id, "geometry.scale");
+    assert!(
+        scale > 100.0,
+        "{name}: Constrain zoomed in for the rotation"
+    );
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .clone();
+    let cb = &def.callbacks;
+    let covered = |p: &prism_core::Params| {
+        let out = cb.bounds.as_ref().unwrap()(p, &ctx, ctx.frame);
+        let (w, h) = (out.width(), out.height());
+        let tol = 1e-3 * ctx.frame.width().max(ctx.frame.height());
+        [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
+            .iter()
+            .all(|&(x, y)| {
+                let q = cb.inverse.as_ref().unwrap()(p, &ctx, Pt::new(x, y));
+                q.x >= ctx.frame.min.x - tol
+                    && q.y >= ctx.frame.min.y - tol
+                    && q.x <= ctx.frame.max.x + tol
+                    && q.y <= ctx.frame.max.y + tol
+            })
+    };
+    assert!(covered(&params(&rec)), "{name}: covered before the move");
+    for target in [Pt::new(0.0, 0.0), Pt::new(pre[0], pre[1] * 0.5)] {
+        let before = rec
+            .find(id)
+            .unwrap()
+            .params
+            .get_at_as::<Rect>("crop.rect")
+            .unwrap();
+        let mut p = params(&rec);
+        cb.drag.as_ref().unwrap()(&mut p, &ctx, "rect", target);
+        let moved = p.get_at_as::<Rect>("crop.rect").unwrap();
+        set(&mut rec, "crop.rect", ParamValue::Rect(moved));
+        assert_eq!(
+            geom_f(&rec, id, "geometry.scale"),
+            scale,
+            "{name}: a move keeps Scale"
+        );
+        assert!(
+            covered(&params(&rec)),
+            "{name}: no white after moving to {target:?}"
+        );
+        assert!(
+            (moved.width() - before.width()).abs() < 1e-4
+                && (moved.height() - before.height()).abs() < 1e-4,
+            "{name}: a move keeps the size"
+        );
+        let travel =
+            (moved.center().x - before.center().x).hypot(moved.center().y - before.center().y);
+        assert!(
+            travel > 0.02 * pre[0].max(pre[1]),
+            "{name}: the box moved toward {target:?}: {before:?} -> {moved:?}"
+        );
+        // The box went as far as coverage allows: a second drag there goes no further.
+        let mut far = params(&rec);
+        cb.drag.as_ref().unwrap()(&mut far, &ctx, "rect", target);
+        let again = far.get_at_as::<Rect>("crop.rect").unwrap();
+        let tol = 1e-4 * pre[0].max(pre[1]);
+        assert!(
+            (again.min.x - moved.min.x).abs() < tol && (again.min.y - moved.min.y).abs() < tol,
+            "{name}: a second drag to {target:?} goes no further: {moved:?} -> {again:?}"
+        );
+    }
+}
+
+#[test]
+fn crop_move_under_constrain_with_straighten_keeps_scale() {
+    constrained_move_keeps_scale(
+        "geom-move-straighten",
+        &[
+            ("crop.aspect", ParamValue::Enum(1)),
+            ("crop.straighten", ParamValue::Float(10.0)),
+        ],
+    );
+}
+
+#[test]
+fn crop_move_under_constrain_with_aspect_and_rotate90_keeps_scale() {
+    // 1:1 on the turned frame, plus a tilt so Constrain has to zoom.
+    constrained_move_keeps_scale(
+        "geom-move-rot90",
+        &[
+            ("crop.aspect", ParamValue::Enum(2)),
+            ("crop.rotate90", ParamValue::Enum(1)),
+            ("crop.straighten", ParamValue::Float(-8.0)),
+        ],
+    );
+}
+
 #[test]
 fn guided_upright_solves_hidden_offsets_and_respects_constrain() {
     let eng = engine();

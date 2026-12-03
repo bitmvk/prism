@@ -103,9 +103,10 @@ const ICON_COLOR: &str = "#E6E7EB";
 const STACK_ROW_H: f32 = 48.0;
 const STACK_ROW_GAP: f32 = 4.0;
 const STACK_ROW_PITCH: f32 = STACK_ROW_H + STACK_ROW_GAP;
-/// Margin kept around the photo while a crop is edited, so the crop box's edges and corner
-/// handles stay inside the photo stage.
-const CROP_FIT_INSET: f32 = 20.0;
+/// Margin kept around the photo while a crop or guides are edited, so the crop box's edges
+/// and corner handles, with their whole touch area ([`widgets::HIT_R`]), stay inside the
+/// photo stage.
+const CROP_FIT_INSET: f32 = widgets::HIT_R;
 /// How long a guide picked in the Guided panel's list flashes on the photo.
 const GUIDE_FLASH_SECS: f64 = 0.6;
 /// Dash and gap lengths, in points, of a guide's dotted continuation to the photo's edges.
@@ -643,7 +644,7 @@ struct EmbeddedOut {
 struct ProxyUpgradeOut {
     open_gen: u64,
     edit_rev: u64,
-    crop_view: Option<InstanceId>,
+    crop_view: Option<CropView>,
     preview: PreviewOut,
 }
 
@@ -700,7 +701,7 @@ type CachedPrefixSig = ((u64, u64, InstanceId, Option<Place>, ToolId), u64);
 /// Last full-frame fit preview render `(generation, record, crop view, binned, quality)`,
 /// for skipping redundant GPU renders. The generation makes an entry obsolete as soon as
 /// another request supersedes it, so it is never deduped against a cancelled render.
-type LastPreviewRender = (u64, EditRecord, Option<InstanceId>, bool, Quality);
+type LastPreviewRender = (u64, EditRecord, Option<CropView>, bool, Quality);
 
 pub struct State {
     engine: Option<Arc<Engine>>,
@@ -870,6 +871,9 @@ pub struct State {
     guide_selected: Option<usize>,
     /// Clock until which the selected guide flashes after being picked in the list.
     guide_flash_until: f64,
+    /// The length of the guide list when `guide_selected` was set: an undo or redo that
+    /// changes the list's length clears the selection, which may name another guide now.
+    guide_selected_len: usize,
     /// Active Guided Upright guide drawing / endpoint drag.
     guide_drag: Option<GuideDrag>,
     /// The current one-finger gesture was delegated to the photo (pan/hold/double-tap).
@@ -907,7 +911,7 @@ pub struct State {
     /// Which instance's overlay the current base preview shows uncropped (see [`crop_view`]);
     /// updated when a full-frame answer lands. On-canvas handles are hidden until it matches
     /// the open panel, so they never draw over a preview of the other shape.
-    base_crop_view: Option<InstanceId>,
+    base_crop_view: Option<CropView>,
     /// Last full-frame fit preview request `(preview_record, crop_view, binned, quality)` dispatched,
     /// used to skip redundant GPU renders when an edit (e.g. crop box drag while uncropped)
     /// produces the exact same `preview_record()`.
@@ -925,7 +929,7 @@ pub struct State {
     prefix_sig_cache: RefCell<Option<CachedPrefixSig>>,
     /// The instance the last preview request showed uncropped (see [`crop_view`]); `poll`
     /// re-renders when the panel's crop view changes.
-    shown_crop_view: Option<InstanceId>,
+    shown_crop_view: Option<CropView>,
     /// JPEG bytes rendered but not yet written: the output file is only ever created
     /// after these exist, so a failed export never leaves a 0-byte file behind.
     pending_jpeg: Option<Vec<u8>>,
@@ -1050,6 +1054,7 @@ impl State {
             guided_open: None,
             guide_selected: None,
             guide_flash_until: 0.0,
+            guide_selected_len: 0,
             guide_drag: None,
             guide_photo_drag: None,
             drag_moved: HashSet::new(),
@@ -1084,6 +1089,7 @@ impl State {
         self.canvas_drag = None;
         self.guided_open = None;
         self.guide_selected = None;
+        self.guide_flash_until = 0.0;
         self.guide_drag = None;
         self.guide_photo_drag = None;
         self.drag_moved.clear();
@@ -1294,7 +1300,7 @@ impl State {
     /// Whether `preview` is the fit base for the current output frame and crop view. While
     /// this is false, a zoomed ROI would be derived from the wrong shape or content, so
     /// `render_inner` renders the full fit first.
-    fn base_is_current(&self, next_crop_view: Option<InstanceId>) -> bool {
+    fn base_is_current(&self, next_crop_view: Option<CropView>) -> bool {
         self.base_crop_view == next_crop_view && self.base_frame_px == self.frame_px
     }
 
@@ -1344,7 +1350,7 @@ impl State {
     fn visible_tile_list(
         &self,
         ns: tiles::TileNamespace,
-        crop_view: Option<InstanceId>,
+        crop_view: Option<CropView>,
         frame_px: (u32, u32),
         level: u8,
     ) -> Vec<tiles::TileSlot> {
@@ -1721,7 +1727,7 @@ impl State {
         &mut self,
         generation: u64,
         quality: Quality,
-        next_crop_view: Option<InstanceId>,
+        next_crop_view: Option<CropView>,
         edit_rev: u64,
         binned: bool,
         track_slow: bool,
@@ -1857,16 +1863,40 @@ impl State {
 
     /// Shows a committed crop at once: when the preview shows instance `id` uncropped (its
     /// crop view, at fit), replaces it with the part inside `id`'s crop box, scaled to fit,
-    /// until the real render lands. The crop is the last frame change when the cropped
-    /// frame's size matches the box's share of the uncropped one; otherwise (another tool
-    /// above changes the frame) nothing is shown early. Returns whether it did.
+    /// until the real render lands. Only when that is what the render will show: `id` is in
+    /// the photo's own stack and nothing enabled above it is a mask or depends on the frame
+    /// ([`frame_sensitive`]), and the cropped frame's size is the box's share of the
+    /// uncropped one. Returns whether it did.
     fn show_rough_crop(&mut self, id: InstanceId) -> bool {
-        if self.base_crop_view != Some(id) || self.zoom.is_zoomed() || !self.has_preview {
+        if self.base_crop_view != Some(CropView::Crop(id))
+            || self.zoom.is_zoomed()
+            || !self.has_preview
+        {
             return false;
         }
         let (Some(eng), Some(rec)) = (self.engine.clone(), self.rec.as_ref()) else {
             return false;
         };
+        let Some(at) = rec
+            .stack
+            .iter()
+            .position(|e| matches!(e, StackEntry::Tool(i) if i.id == id))
+        else {
+            return false;
+        };
+        let above_changes_crop = rec.stack[at + 1..].iter().any(|e| match e {
+            StackEntry::Masked(m) => m.enabled,
+            StackEntry::Tool(i) => {
+                i.enabled
+                    && eng
+                        .registry()
+                        .tool(&i.tool)
+                        .is_none_or(|d| frame_sensitive(d))
+            }
+        });
+        if above_changes_crop {
+            return false;
+        }
         let Some(inst) = rec.find(id) else {
             return false;
         };
@@ -2152,14 +2182,15 @@ impl State {
         }
     }
 
-    /// What the preview renders: the record, except that while a crop is being edited
-    /// ([`crop_view`]) that instance shows every transform but no crop, so the crop box can
-    /// be drawn over everything it could keep.
+    /// What the preview renders: the record, except that while a crop is being edited or the
+    /// Guided panel is open ([`crop_view`]) that instance renders as [`CropView::params`]
+    /// says: without its crop (and, for guides, at 100 % Scale), so the crop box or guides
+    /// can be drawn over the whole photo.
     fn preview_record(&self) -> Option<EditRecord> {
         let mut rec = self.rec.clone()?;
-        if let Some(id) = crop_view(self)
-            && let Some(inst) = rec.find_mut(id)
-            && let Some(p) = prism_tools::geometry_uncropped(&inst.params)
+        if let Some(view) = crop_view(self)
+            && let Some(inst) = rec.find_mut(view.id())
+            && let Some(p) = view.params(&inst.params)
         {
             inst.params = p;
         }
@@ -2747,7 +2778,7 @@ struct PreviewOut {
     frame_px: (u32, u32),
     /// Which instance this request showed uncropped ([`crop_view`]), captured with the
     /// request so a full-frame answer can record exactly what its base pixels show.
-    crop_view: Option<InstanceId>,
+    crop_view: Option<CropView>,
     /// Edit revision of the record that produced these pixels.
     edit_rev: u64,
     /// Open generation (checked for background `original_fit` renders).
@@ -2793,7 +2824,7 @@ fn render_preview(
     rec: &EditRecord,
     generation: u64,
     quality: Quality,
-    crop_view: Option<InstanceId>,
+    crop_view: Option<CropView>,
     edit_rev: u64,
 ) -> Result<PreviewOut, String> {
     render_preview_with(eng, rec, generation, quality, crop_view, edit_rev, false)
@@ -2804,7 +2835,7 @@ fn render_preview_with(
     rec: &EditRecord,
     generation: u64,
     quality: Quality,
-    crop_view: Option<InstanceId>,
+    crop_view: Option<CropView>,
     edit_rev: u64,
     binned: bool,
 ) -> Result<PreviewOut, String> {
@@ -3506,6 +3537,17 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    // An undo or redo that changed the guide list's length leaves the selection pointing at
+    // another guide (or none): clear it.
+    if s.guide_selected.is_some()
+        && s.guided_open
+            .and_then(|id| s.find_instance(id))
+            .is_none_or(|i| instance_guides(i).len() != s.guide_selected_len)
+    {
+        s.guide_selected = None;
+        s.guide_flash_until = 0.0;
+        changed = true;
+    }
     // A guide picked in the Guided panel flashes: redraw every frame until it ends.
     if s.guide_flash_until > 0.0 {
         if clock >= s.guide_flash_until {
@@ -3523,10 +3565,15 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         if s.zoom.is_zoomed() {
             s.render_fit(Quality::Final);
         } else {
-            // Leaving a crop: show the crop from the pixels on screen while the cropped
-            // frame renders (it may develop a finer proxy, which takes a moment).
-            let rough =
-                crop_view(s).is_none() && s.shown_crop_view.is_some_and(|id| s.show_rough_crop(id));
+            // Leaving a crop (closing the tool or opening another): show the crop from the
+            // pixels on screen while the cropped frame renders (it may develop a finer
+            // proxy, which takes a moment). A tab switch within the tool renders normally.
+            let rough = match (crop_view(s), s.shown_crop_view) {
+                (None, Some(CropView::Crop(id))) if panel_view(s) != PanelView::Tool(id) => {
+                    s.show_rough_crop(id)
+                }
+                _ => false,
+            };
             s.render_inner(Quality::Final, true, !rough);
         }
         changed = true;
@@ -5301,10 +5348,35 @@ fn has_canvas_targets(specs: &[ParamSpec]) -> bool {
     specs.iter().any(|p| !p.hidden && kind_has(&p.kind))
 }
 
-/// The frame-changing tool whose crop is being edited: its panel is open on parameters that
-/// hold its crop rect (the Crop & Rotate tab). The preview then shows it uncropped, with
-/// every transform kept, under the crop box.
-fn crop_view(s: &State) -> Option<InstanceId> {
+/// Whether a tool's output depends on where a pixel is in the frame or on the whole frame
+/// (so a crop below it changes more than which pixels are kept): it changes the frame,
+/// reads a frame probe, or its shaders read the position, frame size or tile origin.
+fn frame_sensitive(def: &ToolDef) -> bool {
+    const READS: [&str; 5] = [
+        "ctx.pos",
+        "ctx.frame",
+        "core_globals.frame",
+        "core_globals.origin",
+        "core_globals.probe",
+    ];
+    let reads = |wgsl: &str| READS.iter().any(|r| wgsl.contains(r));
+    def.changes_frame()
+        || def.callbacks.frame_probe.is_some()
+        || match &def.kind {
+            ToolKind::Pixel { wgsl, .. } => reads(wgsl),
+            ToolKind::Filter(g) | ToolKind::MaskModifier(g) => {
+                g.passes.iter().any(|p| reads(&p.wgsl))
+                    || g.pixel_wgsl.as_deref().is_some_and(reads)
+            }
+            _ => true,
+        }
+}
+
+/// The geometry instance the preview shows differently from the edit, and how: its crop
+/// is being edited (its panel is open on parameters that hold its crop rect, the Crop &
+/// Rotate tab), so it shows uncropped with every transform kept, under the crop box; or its
+/// Guided panel is open, so it shows uncropped at 100 % Scale, under the guides.
+fn crop_view(s: &State) -> Option<CropView> {
     let PanelView::Tool(id) = panel_view(s) else {
         return None;
     };
@@ -5313,11 +5385,44 @@ fn crop_view(s: &State) -> Option<InstanceId> {
         return None;
     }
     let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
+    if s.guided_open == Some(id)
+        && active_tab(s, id, def).is_some_and(|t| t.key == "geometry")
+        && prism_tools::geometry_guided_view(&inst.params).is_some()
+    {
+        return Some(CropView::Guided(id));
+    }
     let shows_rect = visible_specs(s, id, def)
         .iter()
         .any(|p| !p.hidden && kind_has_rect(&p.kind));
     (def.changes_frame() && shows_rect && prism_tools::geometry_uncropped(&inst.params).is_some())
-        .then_some(id)
+        .then_some(CropView::Crop(id))
+}
+
+/// A view in which the preview shows one geometry instance differently from the edit, so
+/// it can be edited over the whole photo ([`crop_view`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CropView {
+    /// Crop & Rotate: every transform, no crop, so the crop box can be drawn over it.
+    Crop(InstanceId),
+    /// The Guided panel: no crop and Scale at 100 %, so every guide endpoint is on the
+    /// photo even when Constrain crop zooms in.
+    Guided(InstanceId),
+}
+
+impl CropView {
+    /// The params the preview renders instance `p` with in this view.
+    fn params(self, p: &Params) -> Option<Params> {
+        match self {
+            CropView::Crop(_) => prism_tools::geometry_uncropped(p),
+            CropView::Guided(_) => prism_tools::geometry_guided_view(p),
+        }
+    }
+
+    fn id(self) -> InstanceId {
+        match self {
+            CropView::Crop(id) | CropView::Guided(id) => id,
+        }
+    }
 }
 
 /// The tool row after RAW, by tool id; [`MASKS_CELL`] stands for the Masks cell. Tools not
@@ -6440,6 +6545,7 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
                 segment_button(format!("tab-{}-{}", id.0, spec.key), &spec.label, selected)
                     .on_press(move |s: &mut State| {
                         s.tabs.insert(id, n);
+                        leave_guided(s);
                     })
             })
             .collect();
@@ -6452,12 +6558,54 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
 }
 
 /// Opens the Guided panel on geometry instance `id`: the photo then takes guide drawing.
+/// A record that has guides with Constrain crop off (saved before the first guide turned
+/// it on) gets Constrain turned on, as one undoable edit, like a first guide.
 fn open_guided(s: &mut State, id: InstanceId) {
     s.guided_open = Some(id);
     s.guide_selected = None;
+    s.guide_flash_until = 0.0;
     s.guide_drag = None;
     s.instance_menu = false;
     s.clear_photo_tap();
+    let ctx = match (s.engine.clone(), s.rec.as_ref(), s.find_instance(id)) {
+        (Some(eng), Some(rec), Some(inst)) => {
+            s.tool_ctx_cached(&eng, rec, inst, s.pending_place(id))
+        }
+        _ => None,
+    };
+    if let (Some(ctx), Some(inst)) = (ctx, s.find_instance(id))
+        && !instance_guides(inst).is_empty()
+        && inst.params.get_at_as::<bool>("geometry.constrain") != Some(true)
+        && prism_tools::geometry_can_constrain(&inst.params, &ctx)
+    {
+        set_param_value(
+            s,
+            id,
+            &[Seg::Key("geometry".into()), Seg::Key("constrain".into())],
+            ParamValue::Bool(true),
+            Quality::Final,
+        );
+    }
+}
+
+/// Closes the Guided panel (Back, or the system back key), returning to the Geometry tab.
+/// Returns whether it was open.
+fn leave_guided(s: &mut State) -> bool {
+    if s.guided_open.is_none() {
+        return false;
+    }
+    s.guided_open = None;
+    s.guide_selected = None;
+    s.guide_flash_until = 0.0;
+    s.guide_drag = None;
+    true
+}
+
+/// Selects guide `index` of instance `id` (or none), remembering the list's length so an
+/// undo or redo that changes it clears the selection (`State::guide_selected_len`).
+fn select_guide(s: &mut State, id: InstanceId, index: Option<usize>) {
+    s.guide_selected = index;
+    s.guide_selected_len = s.find_instance(id).map_or(0, |i| instance_guides(i).len());
 }
 
 /// Guided Upright's own panel, opened from the Geometry tab: Back to Geometry, a full-width
@@ -6481,9 +6629,7 @@ fn guided_panel(s: &State, inst: &Instance) -> El {
                 "Back to Geometry",
             )
             .on_press(|s: &mut State| {
-                s.guided_open = None;
-                s.guide_selected = None;
-                s.guide_drag = None;
+                leave_guided(s);
             }),
         )
         .child(
@@ -6544,16 +6690,34 @@ fn guided_panel(s: &State, inst: &Instance) -> El {
         .gap(STACK_ROW_GAP)
         .child(header)
         .child(add);
+    // Labels follow how a guide looks on the photo (after rotate 90°, flips and the
+    // transform), not its input-frame direction.
+    let map = s
+        .engine
+        .as_ref()
+        .zip(s.rec.as_ref())
+        .and_then(|(eng, rec)| {
+            let forward = eng.registry().tool(&inst.tool)?.callbacks.forward.clone()?;
+            let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
+            Some((forward, ctx, guide_map_params(s, inst)))
+        });
     for (i, guide) in guides.iter().enumerate() {
-        let dx = (guide.end.x - guide.start.x).abs();
-        let dy = (guide.end.y - guide.start.y).abs();
+        let (a, b) = match &map {
+            Some((forward, ctx, params)) => (
+                forward(params, ctx, guide.start),
+                forward(params, ctx, guide.end),
+            ),
+            None => (guide.start, guide.end),
+        };
+        let dx = (b.x - a.x).abs();
+        let dy = (b.y - a.y).abs();
         let name = format!(
             "Guide {} · {}",
             i + 1,
             if dy >= dx { "vertical" } else { "horizontal" }
         );
         let select = move |s: &mut State| {
-            s.guide_selected = Some(i);
+            select_guide(s, id, Some(i));
             s.guide_flash_until = s.clock + GUIDE_FLASH_SECS;
         };
         list = list.child(
@@ -6594,12 +6758,13 @@ fn guided_panel(s: &State, inst: &Instance) -> El {
                             };
                             if i < guides.len() {
                                 guides.remove(i);
-                                s.guide_selected = match s.guide_selected {
+                                let selected = match s.guide_selected {
                                     Some(sel) if sel == i => None,
                                     Some(sel) if sel > i => Some(sel - 1),
                                     other => other,
                                 };
                                 write_guides(s, id, &guides, Quality::Final);
+                                select_guide(s, id, selected);
                             }
                         }),
                 ),
@@ -6633,17 +6798,19 @@ fn add_guide(s: &mut State, id: InstanceId) {
     };
     // The guide is placed in the final output (what the photo shows) and mapped back to
     // the input frame the guides live in, like a drawn one.
-    let out = bounds(&inst.params, &ctx, ctx.frame);
+    let params = guide_map_params(s, inst);
+    let out = bounds(&params, &ctx, ctx.frame);
     let (w, h) = (out.width(), out.height());
-    let at = |y: f32| clamp_to_frame(inverse(&inst.params, &ctx, Pt::new(w * 0.5, y)), ctx.frame);
+    let at = |y: f32| clamp_to_frame(inverse(&params, &ctx, Pt::new(w * 0.5, y)), ctx.frame);
     guides.push(Guide {
         start: at(h * 0.25),
         end: at(h * 0.75),
         enabled: true,
     });
-    s.guide_selected = Some(guides.len() - 1);
-    s.guide_flash_until = s.clock + GUIDE_FLASH_SECS;
+    let index = guides.len() - 1;
     write_guides(s, id, &guides, Quality::Final);
+    select_guide(s, id, Some(index));
+    s.guide_flash_until = s.clock + GUIDE_FLASH_SECS;
 }
 
 fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
@@ -8005,9 +8172,18 @@ fn guide_screen_segments(
         .collect()
 }
 
-/// The parts of the infinite line through `a` and `b` that lie inside the image rect
-/// `img` (`[x, y, w, h]`) beyond each end: `(edge, a)` and `(b, edge)`. Empty when the
-/// line misses the image or the ends coincide.
+/// The intersection of two `[x, y, w, h]` rects (zero-sized when they do not overlap).
+fn clip_rect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let x0 = a[0].max(b[0]);
+    let y0 = a[1].max(b[1]);
+    let x1 = (a[0] + a[2]).min(b[0] + b[2]);
+    let y1 = (a[1] + a[3]).min(b[1] + b[3]);
+    [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
+}
+
+/// The parts of the infinite line through `a` and `b` that lie inside the rect `img`
+/// (`[x, y, w, h]`) beyond each end: `(edge, a)` and `(b, edge)`, each only as far as it
+/// stays inside. Empty when the line misses the rect or the ends coincide.
 fn guide_extensions(a: [f32; 2], b: [f32; 2], img: [f32; 4]) -> Vec<GuideSegment> {
     let d = [b[0] - a[0], b[1] - a[1]];
     if d[0].hypot(d[1]) < 1e-3 || img[2] <= 0.0 || img[3] <= 0.0 {
@@ -8031,6 +8207,9 @@ fn guide_extensions(a: [f32; 2], b: [f32; 2], img: [f32; 4]) -> Vec<GuideSegment
             t1 = t1.min(q / p);
         }
     }
+    if t0 > t1 {
+        return Vec::new();
+    }
     let at = |t: f32| [a[0] + d[0] * t, a[1] + d[1] * t];
     let mut out = Vec::new();
     if t0 < 0.0 {
@@ -8042,13 +8221,19 @@ fn guide_extensions(a: [f32; 2], b: [f32; 2], img: [f32; 4]) -> Vec<GuideSegment
     out
 }
 
-/// `from → to` cut into dashes of `dash` points with `gap` points between them.
+/// The most dashes one extension draws; a longer one gets longer dashes and gaps.
+const MAX_DASHES: f32 = 200.0;
+
+/// `from → to` cut into dashes of `dash` points with `gap` points between them, stretched
+/// so there are at most [`MAX_DASHES`].
 fn dashes(from: [f32; 2], to: [f32; 2], dash: f32, gap: f32) -> Vec<[[f32; 2]; 2]> {
     let len = (to[0] - from[0]).hypot(to[1] - from[1]);
     if len <= 0.0 {
         return Vec::new();
     }
     let dir = [(to[0] - from[0]) / len, (to[1] - from[1]) / len];
+    let stretch = (len / ((dash + gap) * MAX_DASHES)).max(1.0);
+    let (dash, gap) = (dash * stretch, gap * stretch);
     let at = |t: f32| [from[0] + dir[0] * t, from[1] + dir[1] * t];
     let mut out = Vec::new();
     let mut t = 0.0;
@@ -8119,7 +8304,17 @@ fn clamp_to_frame(p: Pt, frame: Rect) -> Pt {
     )
 }
 
-/// Guided Upright over the final (cropped) output: guide lines and endpoint handles, plus
+/// The params guides are drawn and dragged through for `inst`: those the preview renders it
+/// with ([`CropView::Guided`] while the Guided panel shows it, else its own).
+fn guide_map_params(s: &State, inst: &Instance) -> Params {
+    match s.base_crop_view {
+        Some(view @ CropView::Guided(id)) if id == inst.id => view.params(&inst.params),
+        _ => None,
+    }
+    .unwrap_or_else(|| inst.params.clone())
+}
+
+/// Guided Upright over the previewed output: guide lines and endpoint handles, plus
 /// the input layer that draws new guides and drags endpoints.
 fn guide_canvas(
     s: &State,
@@ -8148,7 +8343,7 @@ fn guide_canvas(
     let drag = s.guide_drag.as_ref().filter(|cd| cd.instance == id);
     let (draw_guides, draw_params) = match drag {
         Some(cd) => (cd.guides.clone(), cd.params.clone()),
-        None => (guides.clone(), inst.params.clone()),
+        None => (guides.clone(), guide_map_params(s, inst)),
     };
     // `forward` returns coordinates in the final output (crop undone and re-origined), so
     // the display frame is the effective crop's size, not its position in the pre-crop frame.
@@ -8184,25 +8379,33 @@ fn guide_canvas(
                 }
                 let a = widgets::image_to_local(a, out_frame, img);
                 let b = widgets::image_to_local(b, out_frame, img);
+                let is_selected = selected == Some(i);
+                if is_selected && flash > 0.0 {
+                    // Two quick pulses of a wide accent glow (dimmer for a hidden guide).
+                    let pulse = (flash * std::f32::consts::PI * 4.0).sin().abs() * flash;
+                    let strength = if guide.enabled { 0.6 } else { 0.35 };
+                    shape = shape.stroke(vec![a, b], 14.0, accent.alpha(strength * pulse));
+                }
                 if !guide.enabled {
-                    // Hidden: a faint line, no handles; it is not in the solve.
-                    shape = shape.stroke(vec![a, b], 1.5, Color::WHITE.alpha(0.35));
+                    // Hidden: a faint line (faint accent when selected), no handles; it is
+                    // not in the solve.
+                    let line = if is_selected {
+                        accent.alpha(0.6)
+                    } else {
+                        Color::WHITE.alpha(0.35)
+                    };
+                    shape = shape.stroke(vec![a, b], 1.5, line);
                     continue;
                 }
-                let is_selected = selected == Some(i);
                 // Dotted continuation past both ends to the photo's edges, so the guide can
-                // be laid along a whole wall or horizon.
-                for (from, to) in guide_extensions(a, b, img) {
+                // be laid along a whole wall or horizon. Clipped to what is on screen.
+                let visible = clip_rect(img, [0.0, 0.0, w, h]);
+                for (from, to) in guide_extensions(a, b, visible) {
                     for dash in dashes(from, to, GUIDE_DASH, GUIDE_GAP) {
                         shape = shape
                             .stroke(dash.to_vec(), 3.0, Color::BLACK.alpha(0.45))
                             .stroke(dash.to_vec(), 1.5, Color::WHITE.alpha(0.85));
                     }
-                }
-                if is_selected && flash > 0.0 {
-                    // Two quick pulses of a wide accent glow.
-                    let pulse = (flash * std::f32::consts::PI * 4.0).sin().abs() * flash;
-                    shape = shape.stroke(vec![a, b], 14.0, accent.alpha(0.6 * pulse));
                 }
                 let line = if is_selected { accent } else { Color::WHITE };
                 shape = shape
@@ -8231,7 +8434,7 @@ fn guide_canvas(
                     let Some(inst) = s.find_instance(id) else {
                         return;
                     };
-                    let params = inst.params.clone();
+                    let params = guide_map_params(s, inst);
                     let committed = instance_guides(inst);
                     let segments = guide_screen_segments(
                         &committed, &params, &drag_ctx, out_frame, img, &forward,
@@ -8246,15 +8449,15 @@ fn guide_canvas(
                         if i < committed.len() {
                             let mut guides = committed;
                             guides.remove(i);
-                            s.guide_selected = None;
                             write_guides(s, id, &guides, Quality::Final);
+                            select_guide(s, id, None);
                         }
                         return;
                     }
                     if let Some((index, endpoint)) = nearest_guide_endpoint(&segments, d.x, d.y) {
                         s.clear_photo_tap();
                         s.cancel_original_speculation();
-                        s.guide_selected = Some(index);
+                        select_guide(s, id, Some(index));
                         s.guide_drag = Some(GuideDrag {
                             instance: id,
                             target: GuideTarget::Endpoint(index, endpoint),
@@ -8381,14 +8584,14 @@ fn guide_canvas(
                         GuideTarget::Endpoint(..) => true,
                         GuideTarget::New => cd.created,
                     };
-                    if matches!(cd.target, GuideTarget::New) && cd.created {
-                        s.guide_selected = cd.guides.len().checked_sub(1);
-                    }
                     if write
                         && s.find_instance(id)
                             .is_some_and(|inst| instance_guides(inst) != cd.guides)
                     {
                         write_guides(s, id, &cd.guides, Quality::Final);
+                    }
+                    if matches!(cd.target, GuideTarget::New) && cd.created {
+                        select_guide(s, id, cd.guides.len().checked_sub(1));
                     }
                 }
             }
@@ -9066,7 +9269,7 @@ pub fn scene_photo(s: &mut State) {
                 ];
                 write_guides(s, id, &guides, Quality::Final);
                 open_guided(s, id);
-                s.guide_selected = Some(0);
+                select_guide(s, id, Some(0));
             }
             // The Geometry tab: Straighten and Constrain show up as Rotate and Scale.
             "geometry" => {
@@ -9250,7 +9453,10 @@ pub fn scene_photo(s: &mut State) {
 /// open dialog has already taken the key.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     ev.key == Key::Escape
-        && (masks::cancel_first_layer_dialog(s) || eyedropper::disarm(s) || masks::leave(s))
+        && (masks::cancel_first_layer_dialog(s)
+            || eyedropper::disarm(s)
+            || leave_guided(s)
+            || masks::leave(s))
 }
 
 /// The app definition (shared by the Android entry point and desktop development runs).

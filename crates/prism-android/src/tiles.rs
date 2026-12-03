@@ -2,7 +2,7 @@
 //! uniform develop path per level, LRU byte-budget cache, and prioritized background tile worker.
 
 use prism_core::Engine;
-use prism_core::edit::{EditRecord, InstanceId};
+use prism_core::edit::EditRecord;
 use prism_core::engine::{RenderRequest, RenderedPixels};
 use prism_core::geom::{Pt, Rect};
 use rune::{Color, Pixels, Shape, Waker};
@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::{PREVIEW_LONG_EDGE, Quality, guard};
+use crate::{CropView, PREVIEW_LONG_EDGE, Quality, guard};
 
 /// Subtle neutral pixel-grid line colour (visible over both dark and bright pixels).
 const PIXEL_GRID_COLOR: Color = Color {
@@ -126,7 +126,7 @@ pub(crate) enum TileNamespace {
 pub(crate) struct TileKey {
     pub ns: TileNamespace,
     pub edit_rev: u64,
-    pub crop_view: Option<InstanceId>,
+    pub crop_view: Option<CropView>,
     pub level: u8,
     pub tx: u32,
     pub ty: u32,
@@ -138,7 +138,7 @@ pub(crate) struct TileKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TileSlot {
     pub ns: TileNamespace,
-    pub crop_view: Option<InstanceId>,
+    pub crop_view: Option<CropView>,
     pub frame_px: (u32, u32),
     pub level: u8,
     pub tx: u32,
@@ -496,12 +496,12 @@ impl TileCache {
     pub(crate) fn commit_level_rev(
         &mut self,
         ns: TileNamespace,
-        crop_view: Option<InstanceId>,
+        crop_view: Option<CropView>,
         frame_px: (u32, u32),
         level: u8,
         edit_rev: u64,
         protected: &HashSet<TileSlot>,
-        active_crop_view: Option<InstanceId>,
+        active_crop_view: Option<CropView>,
         active_frame_px: (u32, u32),
         active_edit_rev: u64,
     ) -> usize {
@@ -556,7 +556,7 @@ impl TileCache {
     /// expose stale tiles from an earlier edit next to the newly committed rev.
     pub(crate) fn purge_older_edited_revs(
         &mut self,
-        crop_view: Option<InstanceId>,
+        crop_view: Option<CropView>,
         frame_px: (u32, u32),
         min_rev: u64,
     ) {
@@ -648,7 +648,7 @@ impl TileCache {
         uv: [f32; 4],
         px_rect: [u32; 4],
         protected: &HashSet<TileSlot>,
-        active_crop_view: Option<InstanceId>,
+        active_crop_view: Option<CropView>,
         active_frame_px: (u32, u32),
         active_edit_rev: u64,
     ) {
@@ -664,7 +664,7 @@ impl TileCache {
     fn evict_to_budget(
         &mut self,
         protected: &HashSet<TileSlot>,
-        active_crop_view: Option<InstanceId>,
+        active_crop_view: Option<CropView>,
         active_frame_px: (u32, u32),
         active_edit_rev: u64,
     ) {
@@ -724,7 +724,7 @@ pub(crate) struct TileBatchJob {
     pub ns: TileNamespace,
     pub edit_rev: u64,
     pub generation: u64,
-    pub crop_view: Option<InstanceId>,
+    pub crop_view: Option<CropView>,
     pub frame_px: (u32, u32),
     pub level: u8,
     pub tx0: u32,
@@ -757,7 +757,7 @@ pub(crate) struct TileBatchResult {
     pub ns: TileNamespace,
     pub edit_rev: u64,
     pub generation: u64,
-    pub crop_view: Option<InstanceId>,
+    pub crop_view: Option<CropView>,
     pub frame_px: (u32, u32),
     pub level: u8,
     pub open_gen: u64,
