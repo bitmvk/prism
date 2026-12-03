@@ -159,7 +159,7 @@ fn core_from_hsv(c: vec3f) -> vec3f {
 
 // Planckian locus (Kim et al.) + tint (±150 ≈ ±0.015 Δuv, positive = magenta).
 fn core_planck_xy(t_in: f32) -> vec2f {
-    let t = clamp(t_in, 1667.0, 50000.0); // `cct_to_xy`'s domain, extrapolated past 25000 K
+    let t = t_in; // inside `cct_to_xy`'s domain (or one tangent step past its top)
     let t1 = 1.0 / t;
     var x: f32;
     if (t <= 4000.0) {
@@ -184,8 +184,9 @@ fn core_uv_to_xy(p: vec2f) -> vec2f { let d = 2.0 * p.x - 8.0 * p.y + 4.0; retur
 // `cct_to_xy`: `tint` in 1e-4 Δuv toward magenta. White Balance's (Lightroom) tint `t` is
 // `-t / 0.3` here.
 fn core_cct_to_xy(kelvin: f32, tint: f32) -> vec2f {
-    let uv = core_xy_to_uv(core_planck_xy(kelvin));
-    let uv2 = core_xy_to_uv(core_planck_xy(kelvin * 1.002)); // relative: f32 at 50000 K
+    let k = clamp(kelvin, 1667.0, 50000.0); // `cct_to_xy`'s domain, extrapolated past 25000 K
+    let uv = core_xy_to_uv(core_planck_xy(k));
+    let uv2 = core_xy_to_uv(core_planck_xy(k * 1.002)); // relative: f32 at 50000 K
     let tangent = normalize(uv2 - uv);
     let normal = vec2f(-tangent.y, tangent.x);
     return core_uv_to_xy(uv + normal * (tint * 1e-4)); // normal points to the magenta side

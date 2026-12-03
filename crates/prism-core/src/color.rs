@@ -339,8 +339,8 @@ const LOCUS_KELVIN: (f64, f64) = (1667.0, 50000.0);
 /// units instead, which convert in [`Cct::xy`] (and in WGSL where the shader calls
 /// `core_cct_to_xy`).
 pub fn cct_to_xy(kelvin: f64, tint: f64) -> Chromaticity {
+    // `t` is inside the domain, or one tangent step past its top.
     let planck = |t: f64| {
-        let t = t.clamp(LOCUS_KELVIN.0, LOCUS_KELVIN.1);
         let x = if t <= 4000.0 {
             -0.266_123_9e9 / t.powi(3) - 0.234_358_9e6 / t.powi(2) + 0.877_695_6e3 / t + 0.179_910
         } else {
@@ -359,6 +359,7 @@ pub fn cct_to_xy(kelvin: f64, tint: f64) -> Chromaticity {
         let d = -2.0 * x + 12.0 * y + 3.0;
         (4.0 * x / d, 6.0 * y / d)
     };
+    let kelvin = kelvin.clamp(LOCUS_KELVIN.0, LOCUS_KELVIN.1);
     let (u, v) = to_uv(planck(kelvin));
     // A relative step: at tens of thousands of kelvin a fixed one is lost in f32 (WGSL).
     let (u2, v2) = to_uv(planck(kelvin * 1.002));
