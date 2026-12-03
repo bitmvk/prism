@@ -1259,15 +1259,16 @@ impl State {
     }
 
     /// Instance `id`'s params as its panel shows them. White Balance in As Shot shows the
-    /// photo's as-shot Temp and Tint, which it does not store
-    /// ([`prism_tools::white_balance_shown`]); everything else shows its stored values.
+    /// photo's as-shot Temp and Tint, which it does not store ([`white_balance::shown`]);
+    /// everything else shows its stored values.
     pub(crate) fn shown_params(&self, id: InstanceId) -> Option<Cow<'_, Params>> {
         let inst = self.find_instance(id)?;
-        if !eyedropper::is_white_balance(&inst.tool) {
+        if !white_balance::is_white_balance(&inst.tool) {
             return Some(Cow::Borrowed(&inst.params));
         }
+        let def = self.engine.as_ref()?.registry().tool(&inst.tool)?;
         Some(match self.instance_ctx(id) {
-            Some(ctx) => Cow::Owned(prism_tools::white_balance_shown(&inst.params, &ctx)),
+            Some(ctx) => Cow::Owned(white_balance::shown(def, &inst.params, &ctx)),
             None => Cow::Borrowed(&inst.params),
         })
     }
@@ -4523,6 +4524,7 @@ fn write_param(
             &schema,
             quality,
         );
+        white_balance::settle(def, &ctx, &schema, &mut inst.params);
         if inst.params == pending.params {
             // Not a real change (double-tapping a default control): stay pending.
             return;
@@ -4552,6 +4554,7 @@ fn write_param(
             return;
         }
         geometry_follow_ups(def, &inst.params, &mut params, &ctx, &schema, quality);
+        white_balance::settle(def, &ctx, &schema, &mut params);
     } else {
         let mut next = rec.clone();
         if eng.set_param(&mut next, id, &schema, value).is_err() {
@@ -4794,10 +4797,9 @@ impl Ctl<'_> {
         let shown = self.state.shown_params(self.id);
         let params = shown.as_deref().unwrap_or(&inst.params);
         // White Balance's sliders are centred on the photo's as-shot values.
-        let as_shot = eyedropper::is_white_balance(&inst.tool)
+        let wb_ctx = white_balance::is_white_balance(&inst.tool)
             .then(|| self.state.instance_ctx(self.id))
-            .flatten()
-            .map(|ctx| prism_tools::white_balance_as_shot(&ctx));
+            .flatten();
         let items = def
             .params
             .iter()
@@ -4808,14 +4810,10 @@ impl Ctl<'_> {
                     .cloned()
                     .unwrap_or_else(|| spec.kind.default_value());
                 let mut kind = spec.kind.clone();
-                if let (Some((temperature, tint)), ParamKind::Float { default, .. }) =
-                    (as_shot, &mut kind)
+                if let (Some(ctx), ParamKind::Float { default, .. }) = (&wb_ctx, &mut kind)
+                    && let Some(d) = white_balance::slider_default(def, ctx, &spec.key)
                 {
-                    match spec.key.as_str() {
-                        "temperature" => *default = temperature,
-                        "tint" => *default = tint,
-                        _ => {}
-                    }
+                    *default = d;
                 }
                 (
                     spec.label.clone(),
@@ -6346,8 +6344,8 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         .key(format!("panel-tool-{}", id.0))
         .w_full()
         .child(instance_header(s, def, inst));
-    if eyedropper::is_white_balance(&inst.tool) {
-        c = c.child(eyedropper::white_balance_rows(s, id, width));
+    if white_balance::is_white_balance(&inst.tool) {
+        c = c.child(white_balance::rows(s, def, id, width));
     }
 
     if tabbed(def) {
@@ -6798,8 +6796,8 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
             return TABBED_PANEL_H;
         }
         if let Some(h) = controls_height(&kinds) {
-            let neutral = if eyedropper::is_white_balance(&def.id) {
-                eyedropper::white_balance_rows_height(s, id)
+            let neutral = if white_balance::is_white_balance(&def.id) {
+                white_balance::rows_height(s, id)
             } else {
                 0.0
             };
@@ -8870,6 +8868,7 @@ mod history;
 mod masks;
 mod tiles;
 mod value_entry;
+mod white_balance;
 mod widgets;
 
 #[cfg(test)]

@@ -22,7 +22,8 @@ struct CoreGlobals {
     probe: vec4f,         // tile-consistent whole-frame probe statistic for the active tool
     // Lens focal length as a fraction of the sensor diagonal; 0 = unknown (tools fall back).
     lens_focal: f32,
-    // The source's as-shot white as (kelvin, tint); (6500, 0) when it has none.
+    // The source's as-shot white as (kelvin, Lightroom tint), inside White Balance's ranges;
+    // (6500, 0) when it has none.
     as_shot: vec2f,
 }
 
@@ -55,7 +56,8 @@ fn core_pos_to_px(pos: vec2f) -> vec2f { return pos * core_globals.scale * core_
 fn core_source_px(v: f32) -> f32 { return v * core_globals.source_scale; }
 fn core_frame_size() -> vec2f { return core_globals.frame; }
 fn core_probe() -> vec4f { return core_globals.probe; }
-// The source's as-shot white (kelvin, tint): the scene light its develop made neutral.
+// The source's as-shot white (kelvin, Lightroom tint, clamped to White Balance's ranges):
+// the scene light its develop made neutral.
 // (6500, 0), White Balance's neutral, for sources without one (already balanced pixels).
 fn core_as_shot() -> vec2f { return core_globals.as_shot; }
 // The active tool's `ProbeValue::data`: `core_probe_len()` floats (0 without data).
@@ -157,7 +159,7 @@ fn core_from_hsv(c: vec3f) -> vec3f {
 
 // Planckian locus (Kim et al.) + tint (±150 ≈ ±0.015 Δuv, positive = magenta).
 fn core_planck_xy(t_in: f32) -> vec2f {
-    let t = clamp(t_in, 1667.0, 25000.0);
+    let t = clamp(t_in, 1667.0, 50000.0); // `cct_to_xy`'s domain, extrapolated past 25000 K
     let t1 = 1.0 / t;
     var x: f32;
     if (t <= 4000.0) {
@@ -179,9 +181,11 @@ fn core_planck_xy(t_in: f32) -> vec2f {
 fn core_xy_to_uv(p: vec2f) -> vec2f { let d = -2.0 * p.x + 12.0 * p.y + 3.0; return vec2f(4.0 * p.x, 6.0 * p.y) / d; }
 fn core_uv_to_xy(p: vec2f) -> vec2f { let d = 2.0 * p.x - 8.0 * p.y + 4.0; return vec2f(3.0 * p.x, 2.0 * p.y) / d; }
 
+// `cct_to_xy`: `tint` in 1e-4 Δuv toward magenta. White Balance's (Lightroom) tint `t` is
+// `-t / 0.3` here.
 fn core_cct_to_xy(kelvin: f32, tint: f32) -> vec2f {
     let uv = core_xy_to_uv(core_planck_xy(kelvin));
-    let uv2 = core_xy_to_uv(core_planck_xy(kelvin + 10.0));
+    let uv2 = core_xy_to_uv(core_planck_xy(kelvin * 1.002)); // relative: f32 at 50000 K
     let tangent = normalize(uv2 - uv);
     let normal = vec2f(-tangent.y, tangent.x);
     return core_uv_to_xy(uv + normal * (tint * 1e-4)); // normal points to the magenta side

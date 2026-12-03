@@ -328,11 +328,19 @@ impl ColorSpace {
     }
 }
 
+/// The locus formula's temperature domain (kelvin). Kim et al.'s cubic fits hold to 25000 K;
+/// past that the high-temperature fit is extrapolated in 1/T, which stays smooth and heads
+/// for the locus' end (x ≈ 0.24 at infinite temperature), so 50000 K is still a sound white.
+const LOCUS_KELVIN: (f64, f64) = (1667.0, 50000.0);
+
 /// Correlated color temperature (+ tint) → CIE xy chromaticity on/near the Planckian locus.
-/// Tint is in Lightroom-like units: ±150 ≈ ±0.015 Δuv, positive = magenta.
+/// `tint` here is the offset from the locus along its normal in units of 1e-4 Δuv (CIE 1960),
+/// positive = below the locus (magenta). White Balance names whites in [`Cct`]'s Lightroom
+/// units instead, which convert in [`Cct::xy`] (and in WGSL where the shader calls
+/// `core_cct_to_xy`).
 pub fn cct_to_xy(kelvin: f64, tint: f64) -> Chromaticity {
     let planck = |t: f64| {
-        let t = t.clamp(1667.0, 25000.0);
+        let t = t.clamp(LOCUS_KELVIN.0, LOCUS_KELVIN.1);
         let x = if t <= 4000.0 {
             -0.266_123_9e9 / t.powi(3) - 0.234_358_9e6 / t.powi(2) + 0.877_695_6e3 / t + 0.179_910
         } else {
@@ -352,7 +360,8 @@ pub fn cct_to_xy(kelvin: f64, tint: f64) -> Chromaticity {
         (4.0 * x / d, 6.0 * y / d)
     };
     let (u, v) = to_uv(planck(kelvin));
-    let (u2, v2) = to_uv(planck(kelvin + 10.0));
+    // A relative step: at tens of thousands of kelvin a fixed one is lost in f32 (WGSL).
+    let (u2, v2) = to_uv(planck(kelvin * 1.002));
     let (du, dv) = (u2 - u, v2 - v);
     let len = (du * du + dv * dv).sqrt().max(1e-12);
     // The tangent points toward higher temperatures (decreasing u, v), so this normal
@@ -364,13 +373,17 @@ pub fn cct_to_xy(kelvin: f64, tint: f64) -> Chromaticity {
     Chromaticity::new(3.0 * u / d, 2.0 * v / d)
 }
 
-/// A white named the way White Balance names it: correlated color temperature in kelvin
-/// and tint in [`cct_to_xy`]'s units.
+/// A white named the way White Balance (and Lightroom, and DNG's temperature/tint) names it:
+/// correlated color temperature in kelvin, and tint = 3000 × Δuv (CIE 1960) from the
+/// Planckian locus, positive on the green side. D65 is about 6504 K, tint +10.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cct {
     pub kelvin: f64,
     pub tint: f64,
 }
+
+/// [`cct_to_xy`]'s tint units (1e-4 Δuv toward magenta) per [`Cct`] tint unit.
+const TINT_TO_LOCUS: f64 = -1.0 / 0.3;
 
 impl Cct {
     /// White Balance's neutral default, 6500 K and no tint.
@@ -378,16 +391,35 @@ impl Cct {
         kelvin: 6500.0,
         tint: 0.0,
     };
+    /// White Balance's Temp and Tint ranges (`builtin.white_balance`'s manifest must match):
+    /// Lightroom's.
+    pub const KELVIN_RANGE: (f64, f64) = (2000.0, 50000.0);
+    pub const TINT_RANGE: (f64, f64) = (-150.0, 150.0);
 
     pub fn xy(self) -> Chromaticity {
-        cct_to_xy(self.kelvin, self.tint)
+        cct_to_xy(self.kelvin, self.tint * TINT_TO_LOCUS)
     }
 
-    /// The inverse of [`cct_to_xy`] (CCT and Δuv in CIE 1960 uv, measured from the same
-    /// locus): the temperature whose locus normal passes through `xy`, found by bisection
-    /// over the locus formula's 1667–25000 K, and the offset along that normal. `None` for
-    /// a chromaticity that is not finite.
+    /// This white inside White Balance's ranges ([`Cct::KELVIN_RANGE`], [`Cct::TINT_RANGE`]).
+    pub fn clamped(self) -> Cct {
+        Cct {
+            kelvin: self
+                .kelvin
+                .clamp(Self::KELVIN_RANGE.0, Self::KELVIN_RANGE.1),
+            tint: self.tint.clamp(Self::TINT_RANGE.0, Self::TINT_RANGE.1),
+        }
+    }
+
+    /// The inverse of [`Cct::xy`] over the locus formula's whole domain.
     pub fn from_xy(xy: Chromaticity) -> Option<Cct> {
+        Self::from_xy_within(xy, LOCUS_KELVIN)
+    }
+
+    /// The inverse of [`Cct::xy`] with the temperature searched within `kelvin`: the
+    /// temperature whose locus normal passes through `xy` (by bisection), and the offset
+    /// along that normal. Past either end of `kelvin` the temperature stops there and the
+    /// tint is measured at it. `None` for a chromaticity that is not finite.
+    pub fn from_xy_within(xy: Chromaticity, kelvin: (f64, f64)) -> Option<Cct> {
         let uv = |c: Chromaticity| {
             let d = -2.0 * c.x + 12.0 * c.y + 3.0;
             [4.0 * c.x / d, 6.0 * c.y / d]
@@ -396,7 +428,8 @@ impl Cct {
         if !target.iter().all(|v| v.is_finite()) {
             return None;
         }
-        // Where `xy` lies from the locus at `t`: along it, and to its magenta side in tint units.
+        // Where `xy` lies from the locus at `t`: along it, and to its magenta side in
+        // `cct_to_xy` tint units.
         let offset = |t: f64| {
             let (a, b) = (uv(cct_to_xy(t, 0.0)), uv(cct_to_xy(t, 1.0)));
             // One unit of tint is 1e-4 along the normal.
@@ -407,7 +440,7 @@ impl Cct {
                 (d[0] * n[0] + d[1] * n[1]) / 1e-4,
             )
         };
-        let (mut lo, mut hi) = (1667.0, 25000.0);
+        let (mut lo, mut hi) = kelvin;
         for _ in 0..60 {
             let mid = (lo + hi) * 0.5;
             if offset(mid).0 > 0.0 {
@@ -419,7 +452,7 @@ impl Cct {
         let kelvin = (lo + hi) * 0.5;
         Some(Cct {
             kelvin,
-            tint: offset(kelvin).1,
+            tint: offset(kelvin).1 / TINT_TO_LOCUS,
         })
     }
 }

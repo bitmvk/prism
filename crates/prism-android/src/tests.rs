@@ -1792,7 +1792,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         (
             vec![key("temperature")],
             4000.0f32,
-            (2000.0f32, 12000.0f32),
+            (2000.0f32, 50000.0f32),
             V::Float(6500.0),
         ),
         (vec![key("float")], -4.0, (-10.0, 10.0), V::Float(2.5)),
@@ -10341,10 +10341,10 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     let temp = [Seg::Key("temperature".into())];
     tap(&mut rt, &format!("{}-value", param_key(wb, &temp)));
     assert_eq!(rt.state.value_text.text, "6500");
-    type_value(&mut rt, "13000");
+    type_value(&mut rt, "60000");
     assert_eq!(
         error(&rt).as_deref(),
-        Some("Must be between 2000 and 12000 K")
+        Some("Must be between 2000 and 50000 K")
     );
     type_value(&mut rt, "4800 K");
     rt.update(|s, _| value_entry::apply(s));

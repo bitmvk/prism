@@ -152,7 +152,7 @@ fn basic_stages_match_their_known_math() {
     tone("basic-blacks", 0.18 / 64.0, "tone.blacks", -100.0, 0.5);
 
     // 3. White balance: neutral at 6500 K, and the slider direction is the physical one
-    // (a lower scene temperature cools the corrected image, positive tint goes green).
+    // (a lower scene temperature cools the corrected image, positive tint goes magenta).
     {
         let mut rec = flat_record(&eng, "basic-wb-neutral", 0.3);
         let id = push(&eng, &mut rec, "builtin.white_balance", |_| {});
@@ -185,10 +185,10 @@ fn basic_stages_match_their_known_math() {
 
         let mut green = flat_record(&eng, "basic-wb-tint", 0.3);
         let id = push(&eng, &mut green, "builtin.white_balance", |_| {});
-        set_basic(&eng, &mut green, id, "tint", 60.0);
+        set_basic(&eng, &mut green, id, "tint", 18.0);
         assert!(
-            ratio(&eng, &green, id, 1) > ratio(&eng, &green, id, 0),
-            "positive tint corrects a magenta cast toward green"
+            ratio(&eng, &green, id, 1) < ratio(&eng, &green, id, 0),
+            "positive (Lightroom) tint names a green light: the image turns magenta"
         );
     }
     // The same stage on a raw mosaic (the raw block develops first, then the tool runs).
@@ -1282,7 +1282,10 @@ fn white_balance_below_basic_v4_matches_basic_v3() {
     reg.add_tool(v3).unwrap();
     let eng = Engine::new(gpu(), reg);
 
-    const WB: [(&str, f32); 2] = [("temperature", 4600.0), ("tint", 24.0)];
+    // Basic v3's Tint counted 1e-4 Δuv toward magenta; White Balance v2's is Lightroom's
+    // (3000 × Δuv toward green): the same light is -0.3 times the v3 value.
+    const WB_V3: [(&str, f32); 2] = [("temperature", 4600.0), ("tint", 24.0)];
+    const WB: [(&str, f32); 2] = [("temperature", 4600.0), ("tint", 24.0 * -0.3)];
     let fused: &[(&str, f32)] = &[
         ("tone.exposure", 0.45),
         ("tone.contrast", 22.0),
@@ -1301,7 +1304,7 @@ fn white_balance_below_basic_v4_matches_basic_v3() {
         let name = format!("wb-split-{label}");
         let mut old = rich_scene(&eng, &name, 128, 96);
         let id = push(&eng, &mut old, "test.basic_v3", |_| {});
-        for (k, v) in WB {
+        for (k, v) in WB_V3 {
             set_basic(&eng, &mut old, id, &format!("white_balance.{k}"), v);
         }
         for &(k, v) in edits {

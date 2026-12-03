@@ -128,24 +128,45 @@ fn planckian_locus() {
     assert!(magenta.y < d.y, "positive tint is magenta");
 }
 
-/// `Cct::from_xy` inverts `cct_to_xy` over the White Balance ranges (to 0.2 %: the locus
-/// formula's pieces meet at 4000 K with a small kink in its normal); D65 is about 6504 K,
-/// a little green of the locus (Δuv ≈ +0.003, tint ≈ -32).
+/// `Cct::from_xy` inverts `Cct::xy` over White Balance's ranges: to 0.5 % in temperature at
+/// worst, at 4000 K and the far ends of Tint, where the locus formula's two pieces meet with
+/// a small kink in its normal (and so the normals of neighbouring temperatures cross). Tint is Lightroom's:
+/// 3000 × Δuv, positive = green, so D65 (Δuv ≈ +0.0032) is about 6504 K, tint +10, and the
+/// conversion to `cct_to_xy`'s units (1e-4 Δuv toward magenta) is × -1/0.3.
 #[test]
 fn cct_round_trips() {
-    for kelvin in [2000.0, 2900.0, 4000.0, 5003.0, 6500.0, 9000.0, 12000.0] {
-        for tint in [-150.0, -20.0, 0.0, 37.0, 150.0] {
-            let c = Cct::from_xy(cct_to_xy(kelvin, tint)).unwrap();
+    for kelvin in [
+        2000.0, 2900.0, 4000.0, 5003.0, 6500.0, 9000.0, 12000.0, 25000.0, 50000.0,
+    ] {
+        for tint in [-150.0, -20.0, 0.0, 11.0, 150.0] {
+            let c = Cct::from_xy(Cct { kelvin, tint }.xy()).unwrap();
             assert!(
-                close(c.kelvin, kelvin, 2e-3 * kelvin) && close(c.tint, tint, 0.05),
+                close(c.kelvin, kelvin, 5e-3 * kelvin) && close(c.tint, tint, 0.02),
                 "{kelvin} K / {tint}: {c:?}"
             );
         }
     }
     let d65 = Cct::from_xy(Chromaticity::D65).unwrap();
     assert!(close(d65.kelvin, 6504.0, 30.0), "{d65:?}");
-    assert!(d65.tint < -20.0 && d65.tint > -45.0, "{d65:?}");
+    assert!(close(d65.tint, 10.0, 2.0), "{d65:?}");
+    let t = Cct {
+        kelvin: 5000.0,
+        tint: 30.0,
+    };
+    let lr = t.xy();
+    let locus = cct_to_xy(5000.0, -100.0);
+    assert!(close(lr.x, locus.x, 1e-9) && close(lr.y, locus.y, 1e-9));
+    assert!(
+        lr.y > cct_to_xy(5000.0, 0.0).y,
+        "positive tint is a greener white"
+    );
     assert_eq!(Cct::NEUTRAL.xy(), cct_to_xy(6500.0, 0.0));
+    // Past 25000 K the locus keeps going smoothly toward its end (x ≈ 0.24).
+    let hot = [25000.0, 35000.0, 50000.0].map(|k| cct_to_xy(k, 0.0));
+    assert!(
+        hot[0].x > hot[1].x && hot[1].x > hot[2].x && hot[2].x > 0.239,
+        "{hot:?}"
+    );
 }
 
 #[test]

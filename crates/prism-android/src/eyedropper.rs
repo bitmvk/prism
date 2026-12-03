@@ -15,20 +15,17 @@ use crate::{
     entry_button, guard, history, input_record, panel_view, set_param, set_param_value, widgets,
 };
 use prism_core::Engine;
-use prism_core::color::{
-    Cct, Chromaticity, Primaries, WorkingSpace, bradford, cct_to_xy, rgb_matrix,
-};
+use prism_core::color::{Cct, Chromaticity, Primaries, WorkingSpace, bradford, rgb_matrix};
 use prism_core::edit::{EditRecord, InstanceId};
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{ParamKind, ParamValue, RangeVal};
 use prism_core::tool::{ToolDef, ToolId};
-use rune::tok::{self, type_};
-use rune::{Color, Drag, El, Latest, Phase, Shape, Transition, Tx, Waker, col, el, row, text};
+use rune::tok;
+use rune::{Color, Drag, El, Latest, Phase, Shape, Transition, Tx, Waker, el};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const WHITE_BALANCE: &str = "builtin.white_balance";
 const LUMINANCE_RANGE: &str = "builtin.mask.luminance";
 /// Side of the square a pick averages, in preview pixels.
 const PICK_PX: f32 = 3.0;
@@ -590,11 +587,16 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
                 s.show_toast(msg, ToastKind::Info);
                 return;
             }
-            let Some(ctx) = s.instance_ctx(id) else {
+            let (Some(ctx), Some(def)) = (s.instance_ctx(id), eng.registry().tool(tool)) else {
                 return;
             };
-            let (kelvin, tint) = prism_tools::white_balance_as_shot(&ctx);
-            let as_shot = cct_to_xy(kelvin.into(), tint.into());
+            // The same (decode-clamped) as-shot white the shader adapts to.
+            let (kelvin, tint) = crate::white_balance::as_shot(def, &ctx);
+            let as_shot = Cct {
+                kelvin: kelvin.into(),
+                tint: tint.into(),
+            }
+            .xy();
             let Some((temp, tint)) = neutral_light(&working, rgb, as_shot, temps, tints) else {
                 s.show_toast("That color can't be made neutral", ToastKind::Info);
                 return;
@@ -632,10 +634,11 @@ fn centred(r: RangeVal, mid: f32) -> RangeVal {
 }
 
 /// The scene light `(temperature, tint)` that White Balance must adapt from to make `rgb`
-/// neutral, clamped to the parameter ranges. The tool scales the Bradford cone responses by
+/// neutral, within the parameter ranges. The tool scales the Bradford cone responses by
 /// `as_shot / light` (`shared/white_balance.wgsl`; `as_shot` is the white the input was
 /// balanced for), so the light it needs has the responses of `rgb` scaled by what `as_shot`
-/// has over the output white; [`Cct::from_xy`] then names its chromaticity.
+/// has over the output white; [`Cct::from_xy_within`] then names its chromaticity, searching
+/// only the Temp range so an extreme pick's Tint is measured at the Temp it gets.
 fn neutral_light(
     working: &WorkingSpace,
     rgb: [f32; 3],
@@ -650,11 +653,9 @@ fn neutral_light(
     if light.iter().any(|v| !v.is_finite() || *v <= 0.0) {
         return None;
     }
-    let c = Cct::from_xy(Chromaticity::new(light[0] / sum, light[1] / sum))?;
-    Some((
-        (c.kelvin as f32).clamp(temps.0, temps.1),
-        (c.tint as f32).clamp(tints.0, tints.1),
-    ))
+    let xy = Chromaticity::new(light[0] / sum, light[1] / sum);
+    let c = Cct::from_xy_within(xy, (temps.0.into(), temps.1.into()))?;
+    Some((c.kelvin as f32, (c.tint as f32).clamp(tints.0, tints.1)))
 }
 
 // ── view ────────────────────────────────────────────────────────────
@@ -690,80 +691,6 @@ impl Ctl<'_> {
             button(s, self.id, &crate::seg_path(path), &label, pick)
         })
     }
-}
-
-/// White Balance's own rows, above its sliders: the neutral eyedropper beside the As Shot /
-/// Custom choice, and for a file without an as-shot white a note on what its values mean.
-pub(crate) fn white_balance_rows(s: &State, id: InstanceId, width: f32) -> El {
-    let mode = s
-        .find_instance(id)
-        .and_then(|i| i.params.get::<usize>("mode"))
-        .unwrap_or(0);
-    let options = ["As Shot", "Custom"].into_iter().enumerate().map(|(n, o)| {
-        let mut b = crate::segment_button(format!("wb-mode-{}-{n}", id.0), o, n == mode);
-        // Choosing Custom again would restart it from the as-shot values (the tool's
-        // `on_change`), so only the other option acts.
-        if n != mode {
-            b = b.on_press(move |s: &mut State| {
-                set_param(s, id, &[Seg::Key("mode".into())], n as f32, Quality::Final)
-            });
-        }
-        b
-    });
-    let pick = button(
-        s,
-        id,
-        "neutral",
-        "Pick a neutral from the photo",
-        Pick::Neutral,
-    );
-    let mut rows = col().w_full().child(
-        row()
-            .key(format!("neutral-{}", id.0))
-            .w_full()
-            .h(NEUTRAL_ROW_H)
-            .gap(4.0)
-            .center_y()
-            .child(pick)
-            .child(
-                el().w((width - 52.0).max(0.0))
-                    .child(crate::segmented_control(options.collect())),
-            ),
-    );
-    if !has_as_shot(s, id) {
-        rows = rows.child(
-            text("No as-shot white in this file: 6500 K and 0 keep its colors")
-                .key(format!("wb-relative-{}", id.0))
-                .font(type_::LABEL)
-                .color(tok::theme(true).text_secondary)
-                .h(RELATIVE_NOTE_H),
-        );
-    }
-    rows
-}
-
-const NEUTRAL_ROW_H: f32 = 48.0;
-const RELATIVE_NOTE_H: f32 = 20.0;
-
-/// Height of [`white_balance_rows`].
-pub(crate) fn white_balance_rows_height(s: &State, id: InstanceId) -> f32 {
-    NEUTRAL_ROW_H
-        + if has_as_shot(s, id) {
-            0.0
-        } else {
-            RELATIVE_NOTE_H
-        }
-}
-
-/// Whether White Balance `id`'s source has an as-shot white (camera raw files).
-fn has_as_shot(s: &State, id: InstanceId) -> bool {
-    s.instance_ctx(id).is_some_and(|c| c.as_shot.is_some())
-}
-
-/// Whether the tool is White Balance, which has [`white_balance_rows`] and shows the
-/// as-shot values ([`State::shown_params`]).
-pub(crate) fn is_white_balance(tool: &ToolId) -> bool {
-    tool.0 == WHITE_BALANCE
 }
 
 /// While armed: the layer taking the photo's one-finger input, and the loupe over it.

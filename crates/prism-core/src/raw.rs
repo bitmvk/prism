@@ -673,22 +673,77 @@ fn xyz_to_cam(raw: &RawImage) -> Option<Mat3> {
     ))
 }
 
-/// The as-shot white: the light whose camera response the as-shot multipliers make neutral
-/// (DNG's `AsShotNeutral`, `1 / multiplier`), taken to XYZ through the camera matrix
-/// ([`xyz_to_cam`], the one [`cam_to_xyz`] develops with) and named by CCT and tint.
-/// `None` without valid multipliers or a camera matrix.
-fn as_shot(raw: &RawImage) -> Option<Cct> {
-    let wb = raw.wb_coeffs;
-    if wb[..3].iter().any(|v| !v.is_finite() || *v <= 0.0) {
-        return None;
-    }
+/// The as-shot white: the light whose camera response the develop's multipliers `wb` make
+/// neutral (DNG's `AsShotNeutral`, `1 / multiplier`), taken to XYZ through the camera's
+/// calibration matrices and named by CCT and tint, clamped to White Balance's ranges
+/// ([`Cct::clamped`]) so shaders, tools and the app all see the same value. With two
+/// calibrations (a DNG's own `ColorMatrix1/2`, or rawler's camera data) the matrix is
+/// interpolated for the white's own temperature as the DNG specification describes:
+/// weighted by inverse temperature between the two illuminants, iterated until the
+/// temperature settles. `None` without a camera matrix.
+fn as_shot(raw: &RawImage, wb: [f32; 3]) -> Option<Cct> {
+    let mut cals: Vec<(f64, Mat3)> = raw
+        .color_matrix
+        .iter()
+        .filter(|(_, m)| m.len() >= 9)
+        .filter_map(|(i, m)| {
+            let m = Mat3([0, 1, 2].map(|r| [0, 1, 2].map(|c| m[r * 3 + c] as f64)));
+            Some((illuminant_kelvin(*i)?, m))
+        })
+        .collect();
+    cals.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let ((t1, m1), (t2, m2)) = match cals.as_slice() {
+        [] => return None,
+        [only] => (*only, *only),
+        [lo, .., hi] => (*lo, *hi),
+    };
     let neutral = [0, 1, 2].map(|c| f64::from(wb[1] / wb[c]));
-    let xyz = xyz_to_cam(raw)?.inverse()?.apply(neutral);
-    let sum: f64 = xyz.iter().sum();
-    if !(sum.is_finite() && sum > 0.0) || xyz.iter().any(|v| *v <= 0.0) {
-        return None;
+    let white = |kelvin: f64| -> Option<Chromaticity> {
+        let g = if t2 > t1 {
+            ((1.0 / kelvin - 1.0 / t2) / (1.0 / t1 - 1.0 / t2)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let m = Mat3(std::array::from_fn(|r| {
+            std::array::from_fn(|c| g * m1.0[r][c] + (1.0 - g) * m2.0[r][c])
+        }));
+        let xyz = m.inverse()?.apply(neutral);
+        let sum: f64 = xyz.iter().sum();
+        (sum.is_finite() && sum > 0.0 && xyz.iter().all(|v| *v > 0.0))
+            .then(|| Chromaticity::new(xyz[0] / sum, xyz[1] / sum))
+    };
+    let mut kelvin = 5000.0;
+    let mut xy = white(kelvin)?;
+    for _ in 0..30 {
+        let next = Cct::from_xy(xy)?.kelvin;
+        let settled = (next - kelvin).abs() < 0.5;
+        kelvin = next;
+        xy = white(kelvin)?;
+        if settled {
+            break;
+        }
     }
-    Cct::from_xy(Chromaticity::new(xyz[0] / sum, xyz[1] / sum))
+    Some(Cct::from_xy(xy)?.clamped())
+}
+
+/// A calibration illuminant's nominal correlated color temperature (CIE illuminants, and
+/// the EXIF light sources' usual values); `None` for an unknown one.
+fn illuminant_kelvin(i: Illuminant) -> Option<f64> {
+    use Illuminant as I;
+    Some(match i {
+        I::A | I::Tungsten => 2856.0,
+        I::IsoStudioTungsten => 3200.0,
+        I::WhiteFluorescent => 3450.0,
+        I::Fluorescent | I::CoolWhiteFluorescent => 4150.0,
+        I::B => 4874.0,
+        I::D50 | I::DaylightWhiteFluorescent => 5003.0,
+        I::D55 | I::Daylight | I::FineWeather | I::Flash => 5503.0,
+        I::DaylightFluorescent => 6430.0,
+        I::D65 | I::CloudyWeather => 6504.0,
+        I::C => 6774.0,
+        I::D75 | I::Shade => 7504.0,
+        I::Unknown => return None,
+    })
 }
 
 /// As-shot white balance, normalized to green = 1. Falls back to neutral.
@@ -875,7 +930,7 @@ impl Develop {
             wb,
             cam,
             as_shot: (!matches!(kind, DevKind::Mono))
-                .then(|| as_shot(raw))
+                .then(|| as_shot(raw, wb))
                 .flatten(),
             cfa,
             cpp,

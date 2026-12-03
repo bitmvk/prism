@@ -3,6 +3,7 @@
 
 mod common;
 use common::*;
+use prism_core::color::Cct;
 use prism_core::engine::{ExportFormat, ProbePoint};
 use prism_core::io::{CatalogStore, PathSource, SourcePixels};
 use prism_core::{Pt, RenderRequest};
@@ -107,10 +108,9 @@ fn decodes_and_renders_real_raw_files() {
     }
 }
 
-/// White Balance's As Shot values for each real file: a plausible (daylight-ish) temperature,
-/// not the 6500 K / 0 fallback of files without one. Tint is printed, not checked: it is
-/// measured from the Planckian locus, so daylight reads green of 0 (D65 ≈ -32), and some
-/// camera matrices put it further out.
+/// White Balance's As Shot values for each real file (the sample set is daylight-ish
+/// shots): a plausible temperature and tint in Lightroom units (D65 ≈ 6504 K / +10), inside
+/// the sliders' ranges, and Custom at those values renders exactly like As Shot.
 #[test]
 fn real_raw_files_have_a_plausible_as_shot_white() {
     let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") else {
@@ -123,24 +123,51 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
     let mut files: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file())
         .collect();
     files.sort();
+    let in_range = |v: f64, (lo, hi): (f64, f64)| (lo..=hi).contains(&v);
     let mut bad = Vec::new();
+    eprintln!("{:<32} {:>8} {:>7}", "file", "temp", "tint");
     for path in files {
-        let (img, _) = engine()
+        let eng = engine();
+        let (img, mut rec) = eng
             .open(&PathSource(path.clone()), &store)
             .unwrap_or_else(|e| panic!("{path:?}: {e}"));
-        let as_shot = img
-            .as_shot
-            .unwrap_or_else(|| panic!("{path:?}: no as-shot white"));
-        eprintln!(
-            "{:?}: as shot {:.0} K, tint {:+.1}",
-            path.file_name().unwrap(),
-            as_shot.kelvin,
-            as_shot.tint
-        );
-        if !(3500.0..8000.0).contains(&as_shot.kelvin) || !as_shot.tint.is_finite() {
-            bad.push(format!("{path:?}: implausible as-shot white {as_shot:?}"));
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let Some(c) = img.as_shot else {
+            bad.push(format!("{name}: no as-shot white"));
+            continue;
+        };
+        eprintln!("{name:<32} {:>6.0} K {:>+7.1}", c.kelvin, c.tint);
+        if !in_range(c.kelvin, Cct::KELVIN_RANGE) || !in_range(c.tint, Cct::TINT_RANGE) {
+            bad.push(format!("{name}: outside the sliders {c:?}"));
+        }
+        if !(3500.0..8000.0).contains(&c.kelvin) || !(-30.0..60.0).contains(&c.tint) {
+            bad.push(format!("{name}: implausible for daylight {c:?}"));
+        }
+        let req = RenderRequest::full(0.125);
+        let (base, _) = eng.render_pixels(&rec, req).unwrap();
+        let def = eng
+            .registry()
+            .tool(&prism_core::ToolId::new("builtin.white_balance"))
+            .unwrap()
+            .clone();
+        let inst = rec.instance(&def);
+        let id = inst.id;
+        rec.stack.push(prism_core::edit::StackEntry::Tool(inst));
+        eng.set_param(
+            &mut rec,
+            id,
+            &prism_core::ParamPath::parse("mode"),
+            prism_core::params::ParamValue::Enum(1),
+        )
+        .unwrap();
+        let (custom, _) = eng.render_pixels(&rec, req).unwrap();
+        if custom.data != base.data {
+            bad.push(format!(
+                "{name}: Custom at the as-shot white changed pixels"
+            ));
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");

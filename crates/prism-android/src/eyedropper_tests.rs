@@ -67,30 +67,38 @@ fn expose(rt: &mut Rt, ev: f32) {
 fn the_light_is_found_again_wherever_it_lies() {
     // What a neutral surface looks like under (temp, tint), by the tool's own math.
     let working = WorkingSpace::default();
-    let (temps, tints) = ((2000.0, 12000.0), (-150.0, 150.0));
-    let neutral = cct_to_xy(6500.0, 0.0);
-    for (temp, tint) in [
+    let (temps, tints) = ((2000.0, 50000.0), (-150.0, 150.0));
+    let neutral = Cct::NEUTRAL.xy();
+    for (kelvin, tint) in [
         (3200.0, 0.0),
         (9500.0, 0.0),
-        (5000.0, 60.0),
-        (7000.0, -80.0),
+        (5000.0, -18.0),
+        (7000.0, 24.0),
+        (30000.0, 5.0),
     ] {
         let m = working
             .to_xyz()
             .inverse()
             .unwrap()
-            .mul(&bradford(cct_to_xy(6500.0, 0.0), cct_to_xy(temp, tint)))
+            .mul(&bradford(neutral, Cct { kelvin, tint }.xy()))
             .mul(&working.to_xyz());
         let rgb = m.apply([0.3; 3]).map(|v| v as f32);
         let (t, n) = neutral_light(&working, rgb, neutral, temps, tints).unwrap();
-        assert!((f64::from(t) / temp - 1.0).abs() < 0.01, "{t} for {temp}");
-        assert!((f64::from(n) - tint).abs() < 1.5, "{n} for {tint}");
+        assert!(
+            (f64::from(t) / kelvin - 1.0).abs() < 0.01,
+            "{t} for {kelvin}"
+        );
+        assert!((f64::from(n) - tint).abs() < 0.5, "{n} for {tint}");
     }
-    // Past what the sliders reach, the ends of their ranges.
-    let (t, _) = neutral_light(&working, [0.6, 0.2, 0.01], neutral, temps, tints).unwrap();
+    // Past what the sliders reach: the end of the Temp range, Tint measured there.
+    let red = [0.6, 0.2, 0.01];
+    let (t, n) = neutral_light(&working, red, neutral, temps, tints).unwrap();
     assert!((t - 2000.0).abs() < 1.0, "{t}");
+    let (_, at_2000) = neutral_light(&working, red, neutral, (2000.0, 2000.0), tints).unwrap();
+    assert!((n - at_2000).abs() < 1e-3, "{n} vs {at_2000}");
+    // A magenta cast is a magenta light: Lightroom's negative tint.
     let (_, n) = neutral_light(&working, [0.5, 0.05, 0.5], neutral, temps, tints).unwrap();
-    assert_eq!(n, 150.0);
+    assert_eq!(n, -150.0);
 }
 
 #[test]
@@ -558,8 +566,9 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         settled(&mut rt);
         assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
     }
-    // A cast past the sliders' ends goes as far as they do.
-    open_flat(&mut rt, "very green", [120, 150, 118]);
+    // A cast past the sliders' ends goes as far as they do: a green light, Lightroom's
+    // positive Tint.
+    open_flat(&mut rt, "very green", [30, 200, 30]);
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
     let id = rt.state.pending.as_ref().unwrap().id;
@@ -567,7 +576,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
     tap_photo(&mut rt, [0.5, 0.5]);
     settled(&mut rt);
     let tint = crate::current_scalar(&rt.state, id, &[Seg::Key("tint".into())]);
-    assert_eq!(tint, Some(-150.0));
+    assert_eq!(tint, Some(150.0));
     for (name, rgb) in [("dark", [1, 1, 2]), ("clipped", [255, 250, 240])] {
         open_flat(&mut rt, name, rgb);
         tap(&mut rt, "tool-builtin.white_balance");
@@ -631,16 +640,16 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
         c.iter().copied().fold(0.0, f32::max) / c.iter().copied().fold(f32::MAX, f32::min)
     };
     let working = rt.state.rec.as_ref().unwrap().working;
-    let neutral = cct_to_xy(6500.0, 0.0);
+    let neutral = Cct::NEUTRAL.xy();
     let (t, n) =
-        neutral_light(&working, input, neutral, (2000.0, 12000.0), (-150.0, 150.0)).unwrap();
+        neutral_light(&working, input, neutral, (2000.0, 50000.0), (-150.0, 150.0)).unwrap();
     let get = |key: &str| crate::current_scalar(&rt.state, id, &[Seg::Key(key.into())]).unwrap();
     assert!(
         (get("temperature") / t - 1.0).abs() < 0.12,
         "{} {t}",
         get("temperature")
     );
-    assert!((get("tint") - n).abs() < 20.0, "{} {n}", get("tint"));
+    assert!((get("tint") - n).abs() < 6.0, "{} {n}", get("tint"));
     assert!(spread(out) < spread(input), "{out:?} {input:?}");
     rt.update(|s, _| {
         s.zoom.reset();
@@ -797,6 +806,35 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     assert_eq!(p.get::<f32>("temperature"), Some(4800.0));
     assert_eq!(p.get::<f32>("tint"), Some(12.0));
 
+    // Back at the as-shot pair (a drag or a double-tap to the slider's as-shot default):
+    // As Shot again, storing nothing.
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("temperature".into())],
+            5210.0,
+            Quality::Final,
+        )
+    });
+    settled(&mut rt);
+    assert_eq!(wb_params(&rt, id), defaults, "Custom at the as-shot pair");
+    // In As Shot that reset changes nothing and is no undo step.
+    let before = steps(&rt);
+    rt.update(|s, _| set_param(s, id, &[Seg::Key("tint".into())], 12.0, Quality::Final));
+    settled(&mut rt);
+    assert_eq!(wb_params(&rt, id), defaults, "no flip to Custom");
+    assert_eq!(steps(&rt), before, "no edit recorded");
+
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("temperature".into())],
+            4800.0,
+            Quality::Final,
+        )
+    });
     tap(&mut rt, &format!("wb-mode-{}-0", id.0));
     settled(&mut rt);
     assert_eq!(wb_params(&rt, id), defaults, "As Shot stores nothing");
