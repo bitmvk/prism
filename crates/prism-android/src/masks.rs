@@ -12,10 +12,10 @@
 use crate::{
     Ctl, HEADER_H, INTERACTIVE_LONG_EDGE, PANEL_HEADER_H, PHOTO_TOUCH_SLOP, PREVIEW_LONG_EDGE,
     PanelView, Place, Quality, SECTION_H, STACK_ROW_GAP, STACK_ROW_H, Seg, StageLayout, State,
-    ToastKind, ZoomView, close_panels, entry_button, entry_name, entry_row, eyedropper, guard,
-    header_button, history, icon, instance_header, instance_name, modal_layers, panel_button,
-    panel_close, pill_button, reorder_handle, reorder_row, segment_button, segmented_control,
-    tool_cell, tool_label, value_entry, widgets,
+    ToastKind, ZoomView, close_panels, entry_button, entry_row, eyedropper, guard, header_button,
+    history, icon, instance_header, instance_name, modal_layers, panel_button, panel_close,
+    pill_button, reorder_handle, reorder_row, segment_button, segmented_control, tool_cell,
+    tool_label, value_entry, widgets,
 };
 use prism_core::edit::{Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, StackEntry};
 use prism_core::engine::RenderRequest;
@@ -25,10 +25,10 @@ use prism_core::tool::{
     Ctx, DragFn, PointerKind, StrokeEvent, StrokeFn, ToolDef, ToolId, ToolKind,
 };
 use prism_core::{Engine, Instance, Params};
-use rune::tok::{self, TextStyle, type_};
+use rune::tok::{self, type_};
 use rune::{
     Color, Drag, El, HasPopup, Latest, Live, Phase, Pixels, ScrollSpec, Shape, Transition, Tx,
-    Waker, col, el, row, text, text_input,
+    Waker, col, el, row, text,
 };
 use rune_kit::Kit;
 use std::sync::Arc;
@@ -139,11 +139,10 @@ pub(crate) enum Screen {
     Adjust,
 }
 
-/// The "more" menu and the dialog it opens.
+/// The header's "more" menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
     More,
-    Rename,
 }
 
 /// A list Edit Mask shows over the open layer's panel: all the layers, or those of one type.
@@ -162,7 +161,6 @@ struct View {
     over: Option<Over>,
     overlay: bool,
     menu: Option<Menu>,
-    name_text: rune::TextEdit,
     stroke: Option<LiveStroke>,
     handle: Option<HandleDrag>,
     /// A gradient just added: a drag on the photo places it.
@@ -548,14 +546,12 @@ fn duplicate_mask(s: &mut State) {
     }
 }
 
-fn rename_mask(s: &mut State) {
-    let Some(v) = &mut s.masks.view else { return };
-    let name = v.name_text.text.trim().to_string();
-    if name.is_empty() {
-        return;
-    }
-    v.menu = None;
-    edit_mask(s, Quality::Final, |m| m.name = name);
+/// The name an unnamed mask `id` gets back: the first free "Mask N", not counting its own.
+pub(crate) fn fresh_mask_name(rec: &EditRecord, id: InstanceId) -> String {
+    (1..)
+        .map(|n| format!("Mask {n}"))
+        .find(|name| mask_list(rec).all(|m| m.id == id || m.name != *name))
+        .unwrap_or_default()
 }
 
 // ── opening, leaving ────────────────────────────────────────────────
@@ -574,7 +570,6 @@ pub(crate) fn open(s: &mut State, screen: Screen, mask: InstanceId) {
         over: None,
         overlay: screen == Screen::Mask,
         menu: None,
-        name_text: rune::TextEdit::default(),
         stroke: None,
         handle: None,
         place: None,
@@ -1770,6 +1765,8 @@ fn note(msg: &str) -> El {
 }
 
 /// A row's main part: icon, name and a small second line, pressable when it is a `button`.
+/// The name of `renames` is a [`crate::rename::name_button`]: tapping it renames `renames`
+/// rather than pressing the row.
 fn row_main(
     s: &State,
     icon_id: &str,
@@ -1777,13 +1774,14 @@ fn row_main(
     detail: &str,
     enabled: bool,
     button: bool,
+    renames: InstanceId,
 ) -> El {
     let t = tok::theme(true);
-    let mut names = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .justify_center()
-        .child(entry_name(name.clone(), enabled));
+    let mut names = col().grow(1.0).min_w(0.0).justify_center().child(
+        row()
+            .w_full()
+            .child(crate::rename::name_button(s, renames, name.clone(), enabled).h(NAME_LINE_H)),
+    );
     if !detail.is_empty() {
         names = names.child(
             text(detail.to_string())
@@ -1803,6 +1801,7 @@ fn row_main(
     if !button {
         return r.child(names);
     }
+    // The name stays reachable for accessibility: it is its own (rename) button.
     r.radius(12.0)
         .hover(t.hover)
         .press(t.press)
@@ -1812,8 +1811,11 @@ fn row_main(
         } else {
             format!("{name}, {detail}")
         })
-        .child(names.a11y_hidden())
+        .child(names)
 }
+
+/// The name line of a two-line row, its rename button's height.
+const NAME_LINE_H: f32 = 26.0;
 
 /// An icon button that is on or off, filled while on.
 fn switch_button(s: &State, key: String, icon_id: &str, label: &str, on: bool) -> El {
@@ -1875,7 +1877,7 @@ pub(crate) fn list_panel(s: &State, rec: &EditRecord) -> El {
             entry_row(format!("mask-{}", id.0), false)
                 .pl(8.0)
                 .child(
-                    row_main(s, "ui:mask", m.name.clone(), &detail, m.enabled, false)
+                    row_main(s, "ui:mask", m.name.clone(), &detail, m.enabled, false, id)
                         .key(format!("mask-info-{}", id.0)),
                 )
                 .child(toggle_button(
@@ -1894,9 +1896,10 @@ pub(crate) fn list_panel(s: &State, rec: &EditRecord) -> El {
                     )
                     .on_press(move |s: &mut State| toggle_peek(s, id)),
                 )
+                // The pencil means rename; the edit buttons show the screens they open.
                 .child(button(
                     "mask-edit",
-                    "ui:edit",
+                    "ui:mask",
                     "Edit the mask",
                     Screen::Mask,
                 ))
@@ -2010,6 +2013,7 @@ pub(crate) fn layers_panel(
                     detail,
                     l.source.enabled,
                     true,
+                    id,
                 )
                 .key(format!("layer-open-{}", id.0))
                 .on_press(move |s: &mut State| open_layer(s, id)),
@@ -2115,6 +2119,7 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
                     },
                     width,
                     widgets::SliderTrack::Standard,
+                    None,
                 )
             }
             _ => ctl.value(&spec.label, &spec.kind, &value, path),
@@ -2161,7 +2166,7 @@ pub(crate) fn type_panel(s: &State, eng: &Engine, rec: &EditRecord, tool: &'stat
             entry_row(format!("type-layer-{}", id.0), open == Some(id))
                 .pl(8.0)
                 .child(
-                    row_main(s, tool, name.clone(), detail, l.source.enabled, true)
+                    row_main(s, tool, name.clone(), detail, l.source.enabled, true, id)
                         .key(format!("type-open-{}", id.0))
                         .on_press(move |s: &mut State| open_layer(s, id)),
                 )
@@ -2250,18 +2255,14 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
                     duplicate_mask(s);
                 }),
                 menu_item(s, "mask-rename", "ui:edit", "Rename").on_press(|s: &mut State| {
-                    let name = current(s).map(|m| m.name.clone()).unwrap_or_default();
-                    if let Some(v) = &mut s.masks.view {
-                        v.name_text = rune::TextEdit::new(name);
-                        v.name_text.anchor = 0;
-                        v.name_text.focus = v.name_text.text.len();
-                        v.menu = Some(Menu::Rename);
+                    set_menu(s, None);
+                    if let Some(mask) = s.masks.open_mask() {
+                        crate::rename::open(s, mask);
                     }
                 }),
                 menu_item(s, "mask-delete", "ui:remove", "Delete").on_press(delete_mask),
             ],
         ),
-        Menu::Rename => ("Rename mask", rename_items(v)),
     };
     let body = col().w_full().gap(2.0).children(items.drain(..));
     let card = col()
@@ -2293,7 +2294,7 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
                     stick_bottom: false,
                 }),
         );
-    Some(modal_layers("mask-menu", 0.45, card))
+    Some(modal_layers("mask-menu", 0.45, card, 0.0))
 }
 
 fn menu_item(s: &State, key: &str, icon_id: &str, label: &str) -> El {
@@ -2317,42 +2318,6 @@ fn menu_item(s: &State, key: &str, icon_id: &str, label: &str) -> El {
                 .color(t.text)
                 .a11y_hidden(),
         )
-}
-
-fn rename_items(v: &View) -> Vec<El> {
-    let t = tok::theme(true);
-    let valid = !v.name_text.text.trim().is_empty();
-    let input = text_input(&v.name_text, TextStyle::new(17.0, 500.0))
-        .key("mask-name-field")
-        .single_line()
-        .label("Mask name")
-        .color(t.text)
-        .w_full()
-        .invalid(!valid)
-        .on_edit(|s: &mut State| match &mut s.masks.view {
-            Some(v) => &mut v.name_text,
-            // The field only exists while the view is open; any text will do.
-            None => &mut s.value_text,
-        })
-        .on_submit(|s: &mut State, _| rename_mask(s));
-    let ok = value_entry::dialog_button("mask-rename-ok", "OK", true).default_button();
-    vec![
-        value_entry::dialog_field(input, valid),
-        row()
-            .w_full()
-            .gap(8.0)
-            .pt(8.0)
-            .justify_end()
-            .child(
-                value_entry::dialog_button("mask-rename-cancel", "Cancel", false)
-                    .on_press(|s: &mut State| set_menu(s, None)),
-            )
-            .child(if valid {
-                ok.on_press(rename_mask)
-            } else {
-                ok.disabled(true).opacity(0.38)
-            }),
-    ]
 }
 
 /// The first-layer warning ([`Confirm`]), when a layer change waits for it: a modal card
@@ -2450,7 +2415,7 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
                         .on_press(confirm_first_layer),
                 ),
         );
-    Some(crate::modal_layers("first-layer", 0.55, card))
+    Some(crate::modal_layers("first-layer", 0.55, card, 0.0))
 }
 
 // ── development scene ───────────────────────────────────────────────

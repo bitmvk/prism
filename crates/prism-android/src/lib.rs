@@ -126,7 +126,7 @@ const SECTION_H: f32 = 16.0;
 /// sliders); panels whose content is shorter shrink to it ([`panel_height`]).
 const PANEL_H: f32 = 260.0;
 const RAW_PANEL_H: f32 = 250.0;
-const WHEEL_PANEL_H: f32 = 380.0;
+const WHEEL_PANEL_H: f32 = 412.0;
 const CURVE_PANEL_H: f32 = 320.0;
 const BAND_PANEL_H: f32 = 272.0;
 const TABBED_PANEL_H: f32 = 300.0;
@@ -855,6 +855,10 @@ pub struct State {
     pub(crate) value_entry: Option<value_entry::ValueField>,
     /// The value dialog's text field.
     pub(crate) value_text: TextEdit,
+    /// The mask or instance the rename dialog is renaming, while it is open ([`rename`]).
+    pub(crate) rename: Option<InstanceId>,
+    /// The rename dialog's text field.
+    pub(crate) rename_text: TextEdit,
     /// The open tool's instance dropdown (in the panel header) is showing its list.
     pub(crate) instance_menu: bool,
     /// Which wheel a multi-wheel group shows, per tool instance and group path (the path's
@@ -1018,6 +1022,8 @@ impl State {
             value_entry_opened: 0.0,
             value_entry: None,
             value_text: TextEdit::default(),
+            rename: None,
+            rename_text: TextEdit::default(),
             instance_menu: false,
             wheel_selection: HashMap::new(),
             curve_selection: HashMap::new(),
@@ -1186,6 +1192,7 @@ impl State {
 
     fn reset_view_state(&mut self) {
         value_entry::close(self);
+        rename::close(self);
         self.masks.reset();
         self.history = history::History::default();
         eyedropper::disarm(self);
@@ -3983,6 +3990,7 @@ fn open_tool(s: &mut State, tool: &ToolId) {
         params: def.default_params(),
         opacity: 1.0,
         blend: Blend::default(),
+        name: None,
     }));
     s.set_selected(None);
 }
@@ -4149,9 +4157,13 @@ fn siblings<'a>(rec: &'a EditRecord, place: Place, inst: &Instance) -> Vec<(usiz
     tool_instances(entries_with(rec, place, inst.id), &inst.tool)
 }
 
-/// An instance's display name: the tool name, numbered "Basic · 2" (in the order they apply)
-/// when the stack (or the mask it is in) holds several instances of the tool.
+/// An instance's display name: the user's own name when set ([`Instance::name`]), else the tool
+/// name, numbered "Basic · 2" (in the order they apply) when the stack (or the mask it is in)
+/// holds several instances of the tool.
 fn instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
+    if let Some(name) = inst.name.as_deref().filter(|n| !n.trim().is_empty()) {
+        return name.to_string();
+    }
     let base = eng
         .registry()
         .tool(&inst.tool)
@@ -4823,7 +4835,7 @@ impl Ctl<'_> {
                     ..
                 },
                 V::Float(x),
-            ) => widgets::slider(
+            ) => widgets::slider_picking(
                 id,
                 &path,
                 label,
@@ -4833,6 +4845,7 @@ impl Ctl<'_> {
                 0.0,
                 *unit,
                 self.width,
+                self.neutral_eyedropper(&path),
             ),
             (K::Angle { default }, V::Float(x)) => widgets::slider(
                 id,
@@ -4916,17 +4929,8 @@ impl Ctl<'_> {
                 self.group(label, vec![control])
             }
             (K::Range { default }, V::Range(r)) => {
-                let pick = self.eyedropper(label, kind, &path);
-                let width = self.width - if pick.is_some() { 52.0 } else { 0.0 };
-                let range = widgets::range(id, &path, label, *r, *default, width);
-                match pick {
-                    Some(pick) => row()
-                        .w_full()
-                        .gap(4.0)
-                        .child(el().w(width).child(range))
-                        .child(pick),
-                    None => range,
-                }
+                let pick = self.eyedropper(label, kind, &path, eyedropper::Size::Label);
+                widgets::range(id, &path, label, *r, *default, self.width, pick)
             }
             (K::Wheel { default }, V::Wheel(w)) => {
                 widgets::wheel(id, &path, label, *w, *default, self.width, self.scale)
@@ -4935,7 +4939,7 @@ impl Ctl<'_> {
                 self.state, id, &path, label, c, default, *periodic, self.width, self.scale,
             ),
             (K::Color { default, .. }, V::Color(c)) => {
-                let pick = self.eyedropper(label, kind, &path);
+                let pick = self.eyedropper(label, kind, &path, eyedropper::Size::Row);
                 widgets::color(self.k, id, &path, label, *c, *default, self.width, pick)
             }
             (K::Point { .. }, V::Point(_)) | (K::Rect { .. }, V::Rect(_)) => self.group(
@@ -5721,9 +5725,9 @@ fn entry_label(eng: &Engine, rec: &EditRecord, entry: &StackEntry) -> String {
     }
 }
 
-/// A stack panel row of `entry`, in the list of `place`: its handle, icon and name, and the
-/// buttons editing, showing or hiding, and removing it. A mask's edit opens Edit Mask; an
-/// adjustment in a mask opens Edit Adjustments on it.
+/// A stack panel row of `entry`, in the list of `place`: its handle, icon and name (tapping the
+/// name renames it), and the buttons editing, showing or hiding, and removing it. A mask's edit
+/// opens Edit Mask; an adjustment in a mask opens Edit Adjustments on it.
 fn stack_row(
     s: &State,
     eng: &Engine,
@@ -5734,9 +5738,11 @@ fn stack_row(
 ) -> El {
     let id = entry.id();
     let name = entry_label(eng, rec, entry);
-    let (icon_id, enabled, edit_label) = match entry {
-        StackEntry::Tool(inst) => (inst.tool.0.as_str(), inst.enabled, "Edit tool"),
-        StackEntry::Masked(m) => ("ui:mask", m.enabled, "Edit mask"),
+    // The pencil means rename (beside the name), so the edit buttons use the icons of the
+    // screens they open, as the mask header's switch does.
+    let (icon_id, enabled, edit_icon, edit_label) = match entry {
+        StackEntry::Tool(inst) => (inst.tool.0.as_str(), inst.enabled, "ui:raw", "Edit tool"),
+        StackEntry::Masked(m) => ("ui:mask", m.enabled, "ui:mask", "Edit mask"),
     };
     let is_mask = matches!(entry, StackEntry::Masked(_));
     // Within the place being edited an adjustment opens in place; under a mask of the photo's
@@ -5761,8 +5767,8 @@ fn stack_row(
     entry_row(format!("entry-{}", id.0), s.selected == Some(id))
         .child(handle)
         .child(icon(s, icon_id, 20.0))
-        .child(entry_name(name, enabled).on_press(edit))
-        .child(row_btn("stack-edit", "ui:edit", edit_label).on_press(edit))
+        .child(rename::name_button(s, id, name, enabled).grow(1.0).h(48.0))
+        .child(row_btn("stack-edit", edit_icon, edit_label).on_press(edit))
         .child(
             row_btn(
                 "toggle",
@@ -6060,11 +6066,14 @@ fn instance_menu(s: &State) -> Option<[El; 2]> {
                     stick_bottom: false,
                 }),
         );
-    Some(modal_layers("instance-menu", 0.45, card))
+    Some(modal_layers("instance-menu", 0.45, card, 0.0))
 }
 
 /// A modal `card` centred over the whole window, above a scrim.
-fn modal_layers(key: &str, scrim_alpha: f32, card: El) -> [El; 2] {
+/// A modal's scrim and the layer centring `card` over the window. `keyboard` is the on-screen
+/// keyboard's height ([`Cx::keyboard_inset`]): the card centres in the space above it, so a
+/// dialog with a text field keeps its field and buttons in view.
+fn modal_layers(key: &str, scrim_alpha: f32, card: El, keyboard: f32) -> [El; 2] {
     let scrim = el()
         .key(format!("{key}-scrim"))
         .absolute(0.0, 0.0)
@@ -6078,6 +6087,7 @@ fn modal_layers(key: &str, scrim_alpha: f32, card: El) -> [El; 2] {
         .w_full()
         .h_full()
         .padding(16.0)
+        .pb(16.0 + keyboard)
         .center()
         .child(card);
     [scrim, layer]
@@ -6208,9 +6218,6 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         .key(format!("panel-tool-{}", id.0))
         .w_full()
         .child(instance_header(s, def, inst));
-    if eyedropper::picks_neutral(&inst.tool) {
-        c = c.child(eyedropper::neutral_row(s, id));
-    }
 
     if tabbed(def) {
         let open = active_tab(s, id, def).map(|t| t.key.clone());
@@ -6660,12 +6667,7 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
             return TABBED_PANEL_H;
         }
         if let Some(h) = controls_height(&kinds) {
-            let neutral = if eyedropper::picks_neutral(&def.id) {
-                eyedropper::NEUTRAL_ROW_H
-            } else {
-                0.0
-            };
-            return (PANEL_HEADER_H + neutral + h + PANEL_PAD_B).min(PANEL_H);
+            return (PANEL_HEADER_H + h + PANEL_PAD_B).min(PANEL_H);
         }
     }
     PANEL_H
@@ -7411,10 +7413,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Some(eng), Some(rec)) => body.child(tool_bar(s, eng, rec, bottom)),
         _ => body.pb(bottom),
     };
+    // Dialogs with a text field stay above the on-screen keyboard.
+    let keyboard = cx.keyboard_inset();
     let layers = [
         masks::menu(s),
         instance_menu(s),
-        value_entry::dialog(s),
+        value_entry::dialog(s, keyboard),
+        rename::dialog(s, keyboard),
         masks::first_layer_dialog(s),
     ];
     for layer in layers.into_iter().flatten() {
@@ -8718,6 +8723,7 @@ mod app_data;
 mod eyedropper;
 mod history;
 mod masks;
+mod rename;
 mod tiles;
 mod value_entry;
 mod widgets;

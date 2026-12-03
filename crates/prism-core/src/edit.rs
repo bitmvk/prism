@@ -56,6 +56,10 @@ pub struct Instance {
     pub params: Params,
     pub opacity: f32,
     pub blend: Blend,
+    /// The user's name for this instance (a stack tool or a mask layer's source); `None` shows
+    /// the tool's name. Saved only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl Instance {
@@ -152,7 +156,9 @@ pub struct EditRecord {
     pub next_id: u64,
 }
 
-pub const FORMAT_VERSION: u32 = 1;
+/// The record format. 2 added [`Instance::name`]; a version 1 record reads unchanged (the name
+/// is absent), so no migration step is needed.
+pub const FORMAT_VERSION: u32 = 2;
 
 impl EditRecord {
     pub fn new(source: SourceRef) -> Self {
@@ -184,6 +190,7 @@ impl EditRecord {
             params: def.default_params(),
             opacity: 1.0,
             blend: Blend::Normal,
+            name: None,
         }
     }
 

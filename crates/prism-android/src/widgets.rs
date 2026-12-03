@@ -157,6 +157,25 @@ pub(crate) fn slider(
     unit: Unit,
     width: f32,
 ) -> El {
+    slider_picking(
+        id, path, label, value, default, range, step, unit, width, None,
+    )
+}
+
+/// A [`slider`] with `pick` (an eyedropper button) beside its value.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn slider_picking(
+    id: InstanceId,
+    path: &[Seg],
+    label: &str,
+    value: f32,
+    default: f32,
+    range: (f32, f32),
+    step: f32,
+    unit: Unit,
+    width: f32,
+    pick: Option<El>,
+) -> El {
     slider_with_track(
         id,
         path,
@@ -169,6 +188,7 @@ pub(crate) fn slider(
         Units::of_slider(unit, range, step),
         width,
         SliderTrack::Standard,
+        pick,
     )
 }
 
@@ -193,6 +213,7 @@ pub(crate) fn percent_slider(
         Units::PERCENT_OF_ONE,
         width,
         SliderTrack::Standard,
+        None,
     )
 }
 
@@ -209,6 +230,7 @@ pub(crate) fn slider_with_track(
     units: Units,
     width: f32,
     track_style: SliderTrack,
+    pick: Option<El>,
 ) -> El {
     let (lo, hi) = if range.1 > range.0 {
         range
@@ -447,22 +469,33 @@ pub(crate) fn slider_with_track(
         .child(
             control_head(
                 text(label.to_string()).font(type_::BODY).color(t.text),
-                value_label(
-                    ValueField {
-                        id,
-                        path: path.to_vec(),
-                        label: label.to_string(),
-                        range: (lo, hi),
-                        units,
-                        whole: step >= 1.0 && step.fract() == 0.0,
-                    },
-                    &value_text,
-                    if modified { accent } else { t.text_secondary },
+                beside_value(
+                    value_label(
+                        ValueField {
+                            id,
+                            path: path.to_vec(),
+                            label: label.to_string(),
+                            range: (lo, hi),
+                            units,
+                            whole: step >= 1.0 && step.fract() == 0.0,
+                        },
+                        &value_text,
+                        if modified { accent } else { t.text_secondary },
+                    ),
+                    pick,
                 ),
             )
             .paint_order(1),
         )
         .child(control)
+}
+
+/// A control's value with `pick` (an eyedropper button) after it, for [`control_head`].
+fn beside_value(value: El, pick: Option<El>) -> El {
+    match pick {
+        Some(pick) => row().gap(8.0).center_y().child(value).child(pick),
+        None => value,
+    }
 }
 
 /// The line above a control: its name flush with the track's left end and its value flush with
@@ -627,8 +660,8 @@ pub(crate) fn switch_row(
 
 // ── colour wheel ────────────────────────────────────────────────────
 
-/// Largest wheel disc in points. Sized so a 4-swatch selector, the disc, the readout,
-/// Saturation slider and Luminance slider all fit in [`crate::WHEEL_PANEL_H`].
+/// Largest wheel disc in points. Sized so a 4-swatch selector, the disc, and the Hue,
+/// Saturation and Luminance sliders all fit in [`crate::WHEEL_PANEL_H`].
 const WHEEL_MAX: f32 = 156.0;
 
 // The reference wheel is HSV-like: the hue is the angle, the value is near 1 at the primaries
@@ -680,7 +713,7 @@ pub(crate) fn order_wheels(wheels: &mut [WheelEntry]) {
     }
 }
 
-/// A hue/saturation wheel with Saturation and Luminance sliders under it. Hue is the angle
+/// A hue/saturation wheel with Hue, Saturation and Luminance sliders under it. Hue is the angle
 /// (0° right, growing counter-clockwise) and saturation the distance from the centre, matching
 /// the disc drawn by [`wheel_pixels`]. Dragging moves the puck relatively; double-tapping the
 /// disc restores the schema default.
@@ -699,6 +732,8 @@ pub(crate) fn wheel(
 ) -> El {
     let t = tok::theme(true);
     let size = wheel_size(width);
+    let mut hue_path = path.to_vec();
+    hue_path.push(Seg::Comp(0));
     let mut sat_path = path.to_vec();
     sat_path.push(Seg::Comp(1));
     let mut lum_path = path.to_vec();
@@ -720,6 +755,14 @@ pub(crate) fn wheel(
                 .justify_center()
                 .child(wheel_disc(id, path, label, value, default, size, scale)),
         )
+        .child(hue_slider(
+            id,
+            &hue_path,
+            value.hue,
+            default.hue,
+            width,
+            scale,
+        ))
         .child(percent_slider(
             id,
             &sat_path,
@@ -743,8 +786,8 @@ pub(crate) fn wheel(
 
 /// Several wheels in one group, shown one at a time. A row of labelled round swatches picks
 /// the wheel (each tinted with that wheel's current colour, laid out cleanly for 3 or 4 wheels
-/// with Global last as in Lightroom); the selected wheel, its readout, Saturation slider and
-/// Luminance slider follow. Kept in [`State`] per tool instance and group path.
+/// with Global last as in Lightroom); the selected wheel and its Hue, Saturation and Luminance
+/// sliders follow. Kept in [`State`] per tool instance and group path.
 pub(crate) fn wheel_group(
     state: &State,
     id: InstanceId,
@@ -813,6 +856,8 @@ pub(crate) fn wheel_group(
         selector = selector.child(tab);
     }
     let entry = &wheels[pick];
+    let mut hue_path = entry.path.clone();
+    hue_path.push(Seg::Comp(0));
     let mut sat_path = entry.path.clone();
     sat_path.push(Seg::Comp(1));
     let mut lum_path = entry.path.clone();
@@ -829,17 +874,13 @@ pub(crate) fn wheel_group(
             wheel_size(width),
             scale,
         )))
-        .child(control_head(
-            text(entry.label.clone())
-                .font(type_::SECTION)
-                .color(t.text_secondary),
-            text(format!(
-                "Hue {:.0}° · Sat {:.0}%",
-                entry.value.hue,
-                entry.value.sat * 100.0
-            ))
-            .font(type_::LABEL)
-            .color(t.text_secondary),
+        .child(hue_slider(
+            id,
+            &hue_path,
+            entry.value.hue,
+            entry.default.hue,
+            width,
+            scale,
         ))
         .child(percent_slider(
             id,
@@ -860,6 +901,50 @@ pub(crate) fn wheel_group(
             Unit::None,
             width,
         ))
+}
+
+/// A wheel's Hue slider, in degrees over a track of the wheel's rim colours, so the hue can be
+/// set exactly. It writes the same wheel value the disc does.
+fn hue_slider(
+    id: InstanceId,
+    path: &[Seg],
+    value: f32,
+    default: f32,
+    width: f32,
+    scale: f32,
+) -> El {
+    let range = (0.0, 360.0);
+    slider_with_track(
+        id,
+        path,
+        "Hue",
+        value,
+        default,
+        range,
+        0.0,
+        slider_text(value, Unit::Degrees, range, 0.0),
+        Units::of_slider(Unit::Degrees, range, 0.0),
+        width,
+        SliderTrack::Gradient(wheel_hue_track(width, scale)),
+        None,
+    )
+}
+
+/// The Hue slider's track: the wheel's rim colour from 0° to 360°, baked at the track's
+/// physical size and cached per size.
+fn wheel_hue_track(width: f32, scale: f32) -> Pixels {
+    static CACHE: OnceLock<Mutex<HashMap<(u32, u32), Pixels>>> = OnceLock::new();
+    let scale = scale.clamp(0.5, 4.0);
+    let key = (
+        ((width * scale).round() as u32).clamp(32, 2048),
+        ((GRADIENT_BAR_H * scale).round() as u32).clamp(4, 48),
+    );
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
+    cache
+        .entry(key)
+        .or_insert_with(|| bake_horizontal_gradient(key.0, key.1, |t| wheel_color(t * 360.0, 1.0)))
+        .clone()
 }
 
 /// The element key of one wheel's swatch in a group, also used by tests.
@@ -1563,6 +1648,7 @@ pub(crate) fn band_group(
                 Units::of_slider(*unit, (*min, *max), 0.0),
                 width,
                 track,
+                None,
             ));
         }
     }
@@ -2478,6 +2564,7 @@ pub(crate) fn range(
     value: RangeVal,
     default: RangeVal,
     width: f32,
+    pick: Option<El>,
 ) -> El {
     let t = tok::theme(true);
     let key = param_key(id, path);
@@ -2598,14 +2685,21 @@ pub(crate) fn range(
     feather_path.push(Seg::Comp(2));
     col()
         .w_full()
-        .child(control_head(
-            text(label.to_string())
-                .font(type_::SECTION)
-                .color(t.text_secondary),
-            text(format!("{:.2} – {:.2}", value.lo, value.hi))
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        ))
+        .child(
+            control_head(
+                text(label.to_string())
+                    .font(type_::SECTION)
+                    .color(t.text_secondary),
+                beside_value(
+                    text(format!("{:.2} – {:.2}", value.lo, value.hi))
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                    pick,
+                ),
+            )
+            // Over the bar's touch overhang, as a slider's label line is: its eyedropper wins.
+            .paint_order(1),
+        )
         .child(bar)
         .child(slider(
             id,

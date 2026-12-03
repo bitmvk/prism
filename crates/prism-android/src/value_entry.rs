@@ -237,8 +237,9 @@ pub(crate) fn dialog_field(input: El, valid: bool) -> El {
 }
 
 /// The modal dialog over the whole window, when one is open: a scrim and a centred card with
-/// the parameter name, its range, the field, an inline error, and Cancel / OK.
-pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
+/// the parameter name, its range, the field, an inline error, and Cancel / OK. `keyboard` is
+/// the on-screen keyboard's height, which the card stays above.
+pub(crate) fn dialog(s: &State, keyboard: f32) -> Option<[El; 2]> {
     let f = s.value_entry.as_ref()?;
     let t = tok::theme(true);
     let result = check(s, f, &s.value_text.text);
@@ -323,7 +324,7 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
                 .child(cancel)
                 .child(ok),
         );
-    Some(crate::modal_layers("value-entry", 0.55, card))
+    Some(crate::modal_layers("value-entry", 0.55, card, keyboard))
 }
 
 #[cfg(test)]

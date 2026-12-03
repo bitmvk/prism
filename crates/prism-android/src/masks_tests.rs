@@ -32,6 +32,17 @@ pub(crate) fn settled(rt: &mut Rt) {
     }
 }
 
+/// Taps the row `key` near its bottom right corner, away from its name (which renames).
+pub(crate) fn tap_off_name(rt: &mut Rt, key: &str) {
+    rt.frame(0.0);
+    let row = element_rect(rt, key);
+    let (x, y) = (row[0] + row[2] - 8.0, row[1] + row[3] - 6.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.rename, None, "{key}: the tap missed the name");
+}
+
 /// Back to the editor with the Masks panel open.
 pub(crate) fn masks_panel(rt: &mut Rt) {
     if rt.state.masks.view.is_some() {
@@ -278,10 +289,8 @@ fn rename_duplicate_and_delete_from_the_more_menu() {
     add(&mut rt, "builtin.mask.radial");
     tap(&mut rt, "mask-more");
     tap(&mut rt, "mask-rename");
-    rt.update(|s, _| {
-        s.masks.view.as_mut().unwrap().name_text = rune::TextEdit::new("Face");
-    });
-    tap(&mut rt, "mask-rename-ok");
+    rt.update(|s, _| s.rename_text = rune::TextEdit::new("Face"));
+    tap(&mut rt, "rename-ok");
     assert_eq!(mask_of(&rt.state).name, "Face");
 
     let original = adjust(&mut rt);
@@ -602,10 +611,12 @@ fn the_panel_lists_shows_and_hides_the_masks() {
     assert!(!find_stack(&rec.stack, first).unwrap().enabled);
     assert_eq!(pixels(&rt), shown, "a hidden mask has no effect");
 
-    // Only the edit button opens a screen, not the row itself; the cell and the close button
-    // close the panel.
+    // Only the edit button opens a screen, not the row itself (its name renames the mask); the
+    // cell and the close button close the panel.
     tap(&mut rt, &format!("mask-info-{}", first.0));
     assert_eq!(rt.state.masks.screen(), None);
+    assert_eq!(rt.state.rename, Some(first), "the name renames");
+    tap(&mut rt, "rename-cancel");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Masks);
     tap(&mut rt, "tool-masks");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
@@ -804,7 +815,7 @@ fn a_layer_cell_lists_its_types_layers_and_adds_from_there() {
     );
     assert_eq!(layer_ids(&rt.state), [first]);
     element_rect(&rt, &format!("type-layer-{}", first.0));
-    tap(&mut rt, &format!("type-open-{}", first.0));
+    tap_off_name(&mut rt, &format!("type-open-{}", first.0));
     settled(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(first));
 
@@ -852,7 +863,7 @@ fn a_layer_cell_lists_its_types_layers_and_adds_from_there() {
     // The header's + adds another; the dropdown switches and deletes.
     tap(&mut rt, cell);
     settled(&mut rt);
-    tap(&mut rt, &format!("type-open-{}", first.0));
+    tap_off_name(&mut rt, &format!("type-open-{}", first.0));
     settled(&mut rt);
     tap(&mut rt, &format!("add-instance-{}", first.0));
     settled(&mut rt);
