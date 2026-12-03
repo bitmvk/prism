@@ -593,11 +593,16 @@ or aspect ratio" ([Combine Masks](https://support.captureone.com/hc/en-us/articl
 - **Vector masks** (brush, gradients) re-rasterize at the render scale. Export at scale 1.0
   gives the full-resolution shape; preview at 1600 px gives the same shape sampled coarsely.
   This is the correct model: do not upscale a preview mask for export.
-- **Range masks** read pixels at the render scale. At preview the input is the proxy
-  (downsampled); at export it is full resolution. A hard luminance/color threshold can
-  therefore select slightly different pixels near edges, and noise/grain can flip pixels
-  across the threshold. The difference is small for smooth areas and visible on high-frequency
-  edges. This is a real preview/export consistency gap in the current design.
+- **Range masks** were originally read at the render scale: preview saw the proxy and export
+  saw full resolution, so a hard luminance/color threshold could select different pixels near
+  edges and noise could flip pixels across it. They are now evaluated **once** from the
+  stack-below image at a fixed 2048 px long edge (capped at the source size), cached by the
+  stack-below content and the layer's params. A smaller or equal render samples that mask
+  directly; a larger one lifts it with a guided filter guided by the render-scale stack-below
+  luminance (radius 6 source px, eps 1e-4, halo `2r`), so the selection matches the preview
+  while edges follow the full-resolution photo. `freeze_mask` uses the same full-resolution
+  result. The analysis resolution is fixed because the preview proxy's scale is chosen per
+  request and does not exist for exports.
 - **Feather** is a separable Gaussian in `blur_h/blur_v`, but the kernel caps at 64 samples:
   `r = min(ceil(sigma * 3), 64)` ([feather/blur_h.wgsl:1-15](../../crates/prism-tools/tools/mask/feather/blur_h.wgsl)).
   With `sigma = radius * 0.5`, any radius above ~43 px at the current render scale is
@@ -733,5 +738,5 @@ routing are app work.
 - Remove the 64-sample cap in the feather blur (or downsample large-radius blurs before the
   separable pass) so preview and export use the same kernel; test 200 source px at two render
   scales.
-- Evaluate range masks at a fixed analysis resolution, or state that they are scale-dependent;
+- Range masks now evaluate at a fixed analysis resolution (implemented, see 6.2);
   `freeze_mask` remains the stable full-resolution escape hatch.

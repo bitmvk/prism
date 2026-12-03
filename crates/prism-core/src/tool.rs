@@ -513,6 +513,20 @@ impl ToolDef {
         strokes.next().is_none().then_some(only.key.as_str())
     }
 
+    /// True if this is an image-dependent Pixel mask source (e.g. color range, luminance
+    /// range): a `ToolOutput::Mask` `Pixel` tool (not a brush) whose `apply` body reads `px`.
+    /// Range masks are evaluated once at a fixed analysis resolution and guided-upsampled
+    /// when rendering larger, so preview and export select the same regions.
+    pub(crate) fn is_range_mask(&self) -> bool {
+        let ToolKind::Pixel { wgsl } = &self.kind else {
+            return false;
+        };
+        if self.output != ToolOutput::Mask || self.dab_param().is_some() {
+            return false;
+        }
+        wgsl_body_reads_px(wgsl)
+    }
+
     /// True if `pass` should execute for `params` (empty `when` always runs; otherwise at
     /// least one listed parameter path must differ from its schema default).
     pub(crate) fn pass_enabled(&self, pass: &Pass, params: &Params) -> bool {
@@ -595,5 +609,60 @@ impl ToolDef {
         }
         *params = next;
         Ok(())
+    }
+}
+
+/// True when the body of a WGSL `apply(px, ctx, p)` shader references the `px` parameter
+/// (ignoring comments and member accesses like `ctx.px`).
+fn wgsl_body_reads_px(wgsl: &str) -> bool {
+    let Some(start) = wgsl.find('{') else {
+        return false;
+    };
+    let b = &wgsl.as_bytes()[start + 1..];
+    let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut i = 0;
+    while i < b.len() {
+        if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'/' {
+            i += 2;
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(b.len());
+            continue;
+        }
+        if i + 2 <= b.len() && b[i] == b'p' && b[i + 1] == b'x' {
+            let prev_ok = i == 0 || (!is_ident(b[i - 1]) && b[i - 1] != b'.');
+            let next_ok = i + 2 == b.len() || !is_ident(b[i + 2]);
+            if prev_ok && next_ok {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wgsl_body_reads_px;
+
+    #[test]
+    fn wgsl_px_detection_distinguishes_range_and_geometric_masks() {
+        assert!(wgsl_body_reads_px(
+            "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return core_luminance(px.rgb); }"
+        ));
+        assert!(!wgsl_body_reads_px(
+            "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { // px.rgb\n return f32(ctx.px.x); }"
+        ));
+        assert!(!wgsl_body_reads_px(
+            "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return /* px */ p.x; }"
+        ));
     }
 }

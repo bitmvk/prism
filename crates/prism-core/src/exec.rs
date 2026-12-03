@@ -11,7 +11,10 @@
 
 use crate::color::{Chromaticity, bradford, rgb_matrix};
 use crate::edit::{Combine, EditRecord, Instance, InstanceId, Mask, MaskStack, StackEntry};
-use crate::engine::{Engine, PROXY_BYTE_CAP, RenderStats, Result};
+use crate::engine::{
+    Engine, PROXY_BYTE_CAP, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS,
+    RenderStats, Result,
+};
 use crate::geom::{Pt, PxRect, Rect, Size};
 use crate::gpu::{GpuContext, Img, Res, bind_group, storage, uniform};
 use crate::io::{SourceImage, SourcePixels};
@@ -24,6 +27,7 @@ use crate::util::{hash_of, mix};
 use crate::wgsl::assemble::{Unit, dab_unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::{DAB_LEN, Resources, param_offset};
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 /// Tile origins and sizes are multiples of this (render px).
@@ -250,6 +254,62 @@ pub(crate) struct LayerRaster {
     dabs: Arc<[[f32; DAB_LEN]]>,
 }
 
+/// The stack-below image of a mask stack at the fixed range-analysis resolution, and the
+/// key it is cached under (the key plus a layer's hash is the layer mask's key).
+#[derive(Clone)]
+pub(crate) struct RangeInput {
+    pub img: Img,
+    /// Input frame of the mask stack at `scale` (Pt units).
+    pub frame: Frame,
+    /// Analysis scale (render px per held-source px), not the render's scale.
+    pub scale: f32,
+    pub key: u64,
+}
+
+/// One cached range-analysis image (`Engine::range_analysis`).
+#[derive(Clone)]
+pub(crate) enum RangeEntry {
+    Input(RangeInput),
+    /// One layer's whole-frame mask at the analysis resolution (`r32float`).
+    Mask(Img),
+}
+
+/// Entries strictly before mask stack `id`, in execution order, as a stack of their own:
+/// top-level entries before its container, then the container's entries before it. The
+/// containers' own masks do not run before `id`, so they are not part of its input.
+fn prefix_before(entries: &[StackEntry], id: InstanceId) -> Option<Vec<StackEntry>> {
+    for (i, e) in entries.iter().enumerate() {
+        match e {
+            StackEntry::Masked(ms) => {
+                if ms.id == id {
+                    return Some(entries[..i].to_vec());
+                }
+                if let Some(mut inner) = prefix_before(&ms.entries, id) {
+                    let mut out = entries[..i].to_vec();
+                    out.append(&mut inner);
+                    return Some(out);
+                }
+            }
+            StackEntry::Tool(t) if t.id == id => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A copy of `rec` with `stack` in place of its own (same source, raw block, output and
+/// blobs). Used to render a stack prefix as a record.
+fn record_with_stack(rec: &EditRecord, stack: Vec<StackEntry>) -> EditRecord {
+    let mut r = EditRecord::new(rec.source.clone());
+    r.working = rec.working;
+    r.raw = rec.raw.clone();
+    r.stack = stack;
+    r.output = rec.output.clone();
+    r.blobs = rec.blobs.clone();
+    r.next_id = rec.next_id;
+    r
+}
+
 pub(crate) enum Flow {
     Done(Frm),
     Stopped(Frm),
@@ -410,6 +470,10 @@ pub(crate) struct Exec<'a> {
     /// Off for one-off renders (exports) so they don't evict the interactive cache.
     pub caching: bool,
     reqs: Option<Reqs>,
+    /// Analysis inputs of mask stacks, memoized across this render's tiles.
+    range_inputs: HashMap<InstanceId, RangeInput>,
+    /// Analysis masks of range layers, memoized across this render's tiles.
+    range_masks: HashMap<InstanceId, Img>,
 }
 
 /// Whether a full-frame proxy of a `size` source at `scale` stays within `max_side` (the
@@ -527,6 +591,8 @@ impl<'a> Exec<'a> {
             long_edge,
             caching: true,
             reqs: None,
+            range_inputs: HashMap::new(),
+            range_masks: HashMap::new(),
         }
     }
 
@@ -612,10 +678,39 @@ impl<'a> Exec<'a> {
         .expand(GEOMETRY_MARGIN))
     }
 
+    /// Scale (render px per held-source px) of the fixed-resolution image range masks are
+    /// evaluated on, relative to the full-resolution photo so a binned preview analyzes the
+    /// same photo resolution as its export.
+    fn range_analysis_scale(&self) -> f32 {
+        let bin = self.src.bin() as f32;
+        let full_long = (self.long_edge * bin).max(1.0);
+        ((RANGE_ANALYSIS_LONG_EDGE / full_long).min(1.0) * bin).min(1.0)
+    }
+
+    /// Whether a range layer is lifted from the analysis mask by the guided filter at this
+    /// render scale (as opposed to sampled directly).
+    fn range_guided(&self) -> bool {
+        self.scale > self.range_analysis_scale()
+    }
+
+    /// Guided-filter radius in render px, from the source-relative radius.
+    fn range_radius(&self) -> i32 {
+        let render = self.scale / self.src.bin() as f32;
+        (RANGE_GUIDE_RADIUS * render).round().max(1.0) as i32
+    }
+
     fn mask_back(&self, mask: &Mask, frame: Frame, r: Region) -> Result<Region> {
         let mut need = r;
+        let guided = self.range_guided();
         for l in mask.layers.iter().filter(|l| l.source.enabled) {
-            need = need.union(self.halo(&l.source, frame, self.scale, r)?);
+            let def = self.eng.def(&l.source)?;
+            if guided && def.is_range_mask() {
+                // q(x) averages a and b over 2r, and each was a 2r box mean: 2r is the
+                // exact support of the guided filter.
+                need = need.union(r.expand(2 * self.range_radius()));
+            } else {
+                need = need.union(self.halo(&l.source, frame, self.scale, r)?);
+            }
         }
         let mut m = need;
         for md in mask.modifiers.iter().filter(|m| m.enabled) {
@@ -1375,7 +1470,305 @@ impl<'a> Exec<'a> {
         self.gpu().queue.submit([enc.finish()]);
     }
 
-    fn eval_mask(&mut self, mask: &Mask, input: &Frm, input_key: Option<u64>) -> Result<Img> {
+    /// Converts a whole-frame working tile to `rgba16float`, the format range analysis
+    /// inputs are cached in (half the bytes of `rgba32float`, like the preview proxy).
+    fn range_input_image(&mut self, frm: &Frm, scale: f32) -> Result<Img> {
+        let out = Img::new(
+            self.gpu(),
+            frm.img.size,
+            wgpu::TextureFormat::Rgba16Float,
+            "range input",
+        );
+        let site = Site {
+            frame: frm.frame,
+            scale,
+            region: frm.region(),
+            probe: None,
+        };
+        let u = [0u8; 16];
+        self.internal(
+            "stamp_to_proxy",
+            crate::internal::stamp_to_proxy,
+            frm,
+            site,
+            &u,
+            &[Res::Tex(&out.view)],
+            out.size,
+        )?;
+        Ok(out)
+    }
+
+    /// The stack-below image of `ms` at the fixed analysis resolution, from the engine
+    /// cache or by rendering the stack prefix there. Memoized for this render's tiles.
+    fn range_input(&mut self, ms: &MaskStack) -> Result<RangeInput> {
+        if let Some(i) = self.range_inputs.get(&ms.id) {
+            return Ok(i.clone());
+        }
+        let prefix = prefix_before(&self.rec.stack, ms.id)
+            .ok_or(crate::engine::EngineError::UnknownInstance(ms.id))?;
+        let scale = self.range_analysis_scale();
+        let key = mix(
+            Engine::probe_input_key(
+                &self.src,
+                self.rec,
+                &prefix,
+                self.plan.tool_data.generation(),
+            ),
+            hash_of(&(scale.to_bits(), self.src.size)),
+        );
+        let cached = { self.eng.range_analysis.lock().unwrap().get(&key) };
+        let input = match cached {
+            Some(RangeEntry::Input(i)) => i,
+            Some(RangeEntry::Mask(_)) | None => {
+                self.eng.range_inputs.fetch_add(1, Ordering::Relaxed);
+                let rec = record_with_stack(self.rec, prefix);
+                let frm = {
+                    let mut ex = self.eng.executor_with_data(
+                        &rec,
+                        self.src.clone(),
+                        crate::engine::RenderRequest::full(scale),
+                        None,
+                        false,
+                        self.plan.tool_data.clone(),
+                    )?;
+                    // The analysis image must not depend on whether (or at which scale) an
+                    // interactive preview proxy happens to exist.
+                    ex.use_proxy = false;
+                    match ex.run(Region::new(0, 0, 0, 0), true)? {
+                        Flow::Done(f) => f,
+                        Flow::Stopped(_) => {
+                            return Err(crate::engine::EngineError::Other(
+                                "range-mask analysis prefix stopped early".into(),
+                            ));
+                        }
+                    }
+                };
+                let img = self.range_input_image(&frm, scale)?;
+                let input = RangeInput {
+                    img,
+                    frame: frm.frame,
+                    scale,
+                    key,
+                };
+                let bytes = img_bytes(&input.img);
+                self.eng.range_analysis.lock().unwrap().put(
+                    key,
+                    RangeEntry::Input(input.clone()),
+                    bytes,
+                );
+                input
+            }
+        };
+        self.range_inputs.insert(ms.id, input.clone());
+        Ok(input)
+    }
+
+    /// One range layer's mask at the analysis resolution: the layer's pixel shader run
+    /// over the analysis input. Cached by that input plus the layer's params, so an edit
+    /// above the mask or to another layer does not recompute it.
+    fn range_layer_mask(
+        &mut self,
+        ms: &MaskStack,
+        inst: &Instance,
+        input: &RangeInput,
+    ) -> Result<Img> {
+        if let Some(m) = self.range_masks.get(&inst.id) {
+            return Ok(m.clone());
+        }
+        let key = mix(input.key, hash_of(inst));
+        let cached = { self.eng.range_analysis.lock().unwrap().get(&key) };
+        let mask = match cached {
+            Some(RangeEntry::Mask(m)) => m,
+            Some(RangeEntry::Input(_)) | None => {
+                let prefix = prefix_before(&self.rec.stack, ms.id)
+                    .ok_or(crate::engine::EngineError::UnknownInstance(ms.id))?;
+                let mut rec = record_with_stack(self.rec, prefix);
+                // Mask sources are only valid inside a mask; this dummy stack exists just
+                // to plan the layer's uniforms at the analysis scale.
+                let mut layer = crate::edit::Mask::default();
+                layer.layers.push(crate::edit::MaskLayer {
+                    source: inst.clone(),
+                    combine: Combine::Add,
+                    density: 1.0,
+                    invert: false,
+                });
+                let dummy = rec.mask_stack("range analysis", layer);
+                rec.stack.push(StackEntry::Masked(dummy));
+                let frm = Frm {
+                    img: input.img.clone(),
+                    frame: input.frame,
+                    origin: [0, 0],
+                };
+                let mut ex = self.eng.executor_with_data(
+                    &rec,
+                    self.src.clone(),
+                    crate::engine::RenderRequest::full(input.scale),
+                    None,
+                    false,
+                    self.plan.tool_data.clone(),
+                )?;
+                ex.caching = false;
+                let mask = ex.run_pixel(&[inst], &frm, false, true, input.scale)?;
+                self.eng.range_masks.fetch_add(1, Ordering::Relaxed);
+                self.eng.range_analysis.lock().unwrap().put(
+                    key,
+                    RangeEntry::Mask(mask.clone()),
+                    img_bytes(&mask),
+                );
+                mask
+            }
+        };
+        self.range_masks.insert(inst.id, mask.clone());
+        Ok(mask)
+    }
+
+    /// The range layer's mask over this render's input tile (a smaller or equal scale
+    /// samples the analysis mask directly; a larger one lifts it with a guided filter).
+    fn range_mask(&mut self, ms: &MaskStack, inst: &Instance, guide: &Frm) -> Result<Img> {
+        let input = self.range_input(ms)?;
+        let mask = self.range_layer_mask(ms, inst, &input)?;
+        if self.scale > input.scale {
+            self.guided_range_mask(guide, &mask, input.scale)
+        } else {
+            self.sample_range_mask(guide, &mask, input.scale)
+        }
+    }
+
+    /// Box-samples the whole-frame analysis mask into `guide`'s tile:
+    /// `ratio = analysis_scale / render_scale` (>= 1 here; exact at 1).
+    fn sample_range_mask(&mut self, guide: &Frm, mask: &Img, scale: f32) -> Result<Img> {
+        let out = Img::new(
+            self.gpu(),
+            guide.img.size,
+            wgpu::TextureFormat::R32Float,
+            "range mask",
+        );
+        let mut u = [0u8; 16];
+        u[0..4].copy_from_slice(&(scale / self.scale).to_le_bytes());
+        let input = Frm {
+            img: mask.clone(),
+            frame: guide.frame,
+            origin: [0, 0],
+        };
+        self.internal(
+            "range_sample",
+            crate::internal::range_sample,
+            &input,
+            self.site_of(guide, self.scale),
+            &u,
+            &[Res::Tex(&out.view)],
+            out.size,
+        )?;
+        Ok(out)
+    }
+
+    /// Guided-filter upsample of the analysis mask, using this tile's stack-below image as
+    /// the guide so edges follow the full-resolution photo instead of the analysis grid.
+    /// Two moments textures are reused by the separable passes; the `2r` halo declared in
+    /// `mask_back` makes every output pixel in the tile interior equal to an untiled run.
+    fn guided_range_mask(&mut self, guide: &Frm, mask: &Img, scale: f32) -> Result<Img> {
+        let site = self.site_of(guide, self.scale);
+        let r = self.range_radius();
+        let mut p = [0u8; 16];
+        p[0..4].copy_from_slice(&(scale / self.scale).to_le_bytes());
+        let moments = Img::new(
+            self.gpu(),
+            guide.img.size,
+            crate::wgsl::WORKING,
+            "range moments",
+        );
+        self.internal(
+            "guided_init",
+            crate::internal::guided_init,
+            guide,
+            site,
+            &p,
+            &[Res::Tex(&mask.view), Res::Tex(&moments.view)],
+            moments.size,
+        )?;
+        let mut q = [0u8; 16];
+        q[0..4].copy_from_slice(&r.to_le_bytes());
+        let blurred = Img::new(
+            self.gpu(),
+            guide.img.size,
+            crate::wgsl::WORKING,
+            "range moments h",
+        );
+        let a = Frm {
+            img: moments.clone(),
+            frame: guide.frame,
+            origin: guide.origin,
+        };
+        self.internal(
+            "guided_moments_h",
+            crate::internal::guided_moments_h,
+            &a,
+            site,
+            &q,
+            &[Res::Tex(&blurred.view)],
+            blurred.size,
+        )?;
+        let mut ab = [0u8; 16];
+        ab[0..4].copy_from_slice(&r.to_le_bytes());
+        ab[4..8].copy_from_slice(&RANGE_GUIDE_EPS.to_le_bytes());
+        let b = Frm {
+            img: blurred.clone(),
+            frame: guide.frame,
+            origin: guide.origin,
+        };
+        self.internal(
+            "guided_moments_v",
+            crate::internal::guided_moments_v,
+            &b,
+            site,
+            &ab,
+            &[Res::Tex(&moments.view)],
+            moments.size,
+        )?;
+        let c = Frm {
+            img: moments.clone(),
+            frame: guide.frame,
+            origin: guide.origin,
+        };
+        self.internal(
+            "guided_ab_h",
+            crate::internal::guided_ab_h,
+            &c,
+            site,
+            &q,
+            &[Res::Tex(&blurred.view)],
+            blurred.size,
+        )?;
+        let out = Img::new(
+            self.gpu(),
+            guide.img.size,
+            wgpu::TextureFormat::R32Float,
+            "range mask",
+        );
+        let d = Frm {
+            img: blurred.clone(),
+            frame: guide.frame,
+            origin: guide.origin,
+        };
+        self.internal(
+            "guided_ab_v",
+            crate::internal::guided_ab_v,
+            &d,
+            site,
+            &q,
+            &[Res::Tex(&guide.img.view), Res::Tex(&out.view)],
+            out.size,
+        )?;
+        Ok(out)
+    }
+
+    fn eval_mask(
+        &mut self,
+        ms: &MaskStack,
+        mask: &Mask,
+        input: &Frm,
+        input_key: Option<u64>,
+    ) -> Result<Img> {
         let mut acc: Option<Img> = None;
         let site = self.site_of(input, self.scale);
         for layer in mask.layers.iter().filter(|l| l.source.enabled) {
@@ -1384,7 +1777,14 @@ impl<'a> Exec<'a> {
             if layer.source.is_identity(&def) {
                 continue;
             }
-            let m = self.mask_source(&layer.source, &def, input, input_key)?;
+            // Image-dependent range masks are evaluated once at the analysis resolution,
+            // then sampled (or guided-upsampled) here; everything else rasterizes directly
+            // at the render scale.
+            let m = if def.is_range_mask() {
+                self.range_mask(ms, &layer.source, input)?
+            } else {
+                self.mask_source(&layer.source, &def, input, input_key)?
+            };
             let out = Img::new(
                 self.gpu(),
                 input.img.size,
@@ -1452,7 +1852,7 @@ impl<'a> Exec<'a> {
             // The mask is in a nested stack, whose input does not depend on this mask.
             return self.stack(&ms.entries, input.clone(), input_key);
         }
-        let mask = self.eval_mask(&ms.mask, input, input_key)?;
+        let mask = self.eval_mask(ms, &ms.mask, input, input_key)?;
         if asked {
             return Ok(Flow::Stopped(Frm {
                 img: mask,

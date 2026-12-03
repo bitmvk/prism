@@ -13,8 +13,8 @@ use crate::edit::{
     Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, RawBlock, SourceRef, StackEntry,
 };
 use crate::exec::{
-    CoreRes, Exec, Flow, Frame, Frm, LayerRaster, Plan, PlannedProbe, Region, Stop, asks_mask_in,
-    mask_index, source_frame,
+    CoreRes, Exec, Flow, Frame, Frm, LayerRaster, Plan, PlannedProbe, RangeEntry, Region, Stop,
+    asks_mask_in, mask_index, source_frame,
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
@@ -162,6 +162,10 @@ pub struct DebugStats {
     pub proxy_builds: u64,
     /// Frame probe inputs developed so far (cache misses of the probe input).
     pub probe_inputs: u64,
+    /// Range-mask analysis inputs developed (cache misses of the stack-below image).
+    pub range_inputs: u64,
+    /// Range-mask layers evaluated at analysis resolution (cache misses).
+    pub range_masks: u64,
     pub units: usize,
     pub pipelines: usize,
     pub uploaded_bytes: u64,
@@ -251,6 +255,22 @@ const DEFAULT_PROBE_BUDGET: u64 = 8 << 20;
 const DEFAULT_PROBE_STAT_BUDGET: u64 = 8 << 20;
 /// Long edge in px of the low-resolution whole-frame probe image handed to `FrameProbe`.
 const PROBE_LONG_EDGE: f32 = 128.0;
+/// Long edge in full-resolution px at which an image-dependent range mask (color,
+/// luminance) is evaluated once. The preview proxy's scale is chosen per render request
+/// (and absent for exports), so it is not a stable analysis grid; a fixed source-relative
+/// resolution makes preview and export select the same regions regardless of device or
+/// zoom. 2048 matches the Android tile bound and leaves a 1600 px preview comfortably
+/// below it, so previews sample the analysis mask directly.
+pub(crate) const RANGE_ANALYSIS_LONG_EDGE: f32 = 2048.0;
+/// Guided-filter radius (full-resolution source px) used to lift the analysis mask to a
+/// larger render. Source-relative so the refinement covers the same photo detail at every
+/// zoom; the render-px radius and halo scale with `scale`.
+pub(crate) const RANGE_GUIDE_RADIUS: f32 = 6.0;
+/// Guided-filter regularizer on the guide's variance (perceptual luminance in 0..1).
+pub(crate) const RANGE_GUIDE_EPS: f32 = 1e-4;
+/// GPU memory cached range analysis inputs and masks may use (one input plus a few
+/// 2048 px layers).
+const RANGE_ANALYSIS_BUDGET: u64 = 64 << 20;
 
 /// Cached result: image, frame size (Pt) and tile origin.
 type CachedFrame = (Img, [f32; 2], [i32; 2]);
@@ -318,6 +338,10 @@ pub struct Engine {
     /// Rasterized mask layer sources, so one edited layer does not rerun the others and a
     /// brush only adds its new dabs (see `Exec::mask_source`).
     pub(crate) mask_layers: Mutex<Lru<u64, LayerRaster>>,
+    /// Range-mask analysis images at `RANGE_ANALYSIS_LONG_EDGE`: the stack-below image and
+    /// one mask per layer, keyed by the stack prefix (and layer params), so neither a
+    /// render scale nor an edit above the mask recomputes them.
+    pub(crate) range_analysis: Mutex<Lru<u64, RangeEntry>>,
     /// Low-resolution whole-frame working images for `FrameProbe` callbacks (CPU memory).
     probe_cache: Mutex<Lru<u64, Arc<CpuImage>>>,
     /// Computed `FrameProbe` results, keyed by the probe input and the tool's params, so
@@ -331,6 +355,10 @@ pub struct Engine {
     pub(crate) proxy_builds: AtomicU64,
     /// Frame probe inputs developed (see `DebugStats::probe_inputs`).
     probe_inputs: AtomicU64,
+    /// Range-mask analysis inputs developed (see `DebugStats::range_inputs`).
+    pub(crate) range_inputs: AtomicU64,
+    /// Range-mask layers evaluated at analysis resolution (`DebugStats::range_masks`).
+    pub(crate) range_masks: AtomicU64,
     /// When false, scale < 1 renders develop per tile as before (used by tests to compare
     /// the proxy path against the reference).
     proxy_enabled: AtomicBool,
@@ -445,11 +473,14 @@ impl Engine {
             blob_tex: Mutex::default(),
             cache: Mutex::new(Lru::new(DEFAULT_CACHE_BUDGET)),
             mask_layers: Mutex::new(Lru::new(MASK_LAYER_BUDGET)),
+            range_analysis: Mutex::new(Lru::new(RANGE_ANALYSIS_BUDGET)),
             probe_cache: Mutex::new(Lru::new(DEFAULT_PROBE_BUDGET)),
             probe_stats: Mutex::new(Lru::new(DEFAULT_PROBE_STAT_BUDGET)),
             proxy: Mutex::default(),
             proxy_builds: AtomicU64::new(0),
             probe_inputs: AtomicU64::new(0),
+            range_inputs: AtomicU64::new(0),
+            range_masks: AtomicU64::new(0),
             proxy_enabled: AtomicBool::new(true),
             encoders: Mutex::default(),
             max_tile: AtomicU32::new(max_tile),
@@ -539,6 +570,7 @@ impl Engine {
                 .retain(|(source, _)| source != &id);
             self.cache.lock().unwrap().clear();
             self.mask_layers.lock().unwrap().clear();
+            self.range_analysis.lock().unwrap().clear();
             self.probe_cache.lock().unwrap().clear();
             self.probe_stats.lock().unwrap().clear();
             self.blob_tex.lock().unwrap().clear();
@@ -562,6 +594,7 @@ impl Engine {
         // way to guarantee this source's textures are gone.
         self.cache.lock().unwrap().clear();
         self.mask_layers.lock().unwrap().clear();
+        self.range_analysis.lock().unwrap().clear();
         self.probe_cache.lock().unwrap().clear();
         self.probe_stats.lock().unwrap().clear();
         self.blob_tex.lock().unwrap().clear();
@@ -577,6 +610,7 @@ impl Engine {
         self.uploads.lock().unwrap().clear();
         self.cache.lock().unwrap().clear();
         self.mask_layers.lock().unwrap().clear();
+        self.range_analysis.lock().unwrap().clear();
         self.probe_cache.lock().unwrap().clear();
         self.probe_stats.lock().unwrap().clear();
         self.blob_tex.lock().unwrap().clear();
@@ -1224,7 +1258,7 @@ impl Engine {
         self.executor_with_data(rec, src, req, stop, caching, self.tool_data())
     }
 
-    fn executor_with_data<'a>(
+    pub(crate) fn executor_with_data<'a>(
         &'a self,
         rec: &'a EditRecord,
         src: Arc<SourceImage>,
@@ -1464,7 +1498,7 @@ impl Engine {
     /// the stack prefix before the probe. It excludes the preview proxy and render scale by
     /// design: a probe is always developed directly at `PROBE_LONG_EDGE`.
     /// Includes the tool data generation: probes and the tools before them may read it.
-    fn probe_input_key(
+    pub(crate) fn probe_input_key(
         src: &SourceImage,
         rec: &EditRecord,
         prefix: &[StackEntry],
@@ -1597,9 +1631,14 @@ impl Engine {
     /// GPU byte budget for cached rendered stack prefixes (evicts least-recently-used).
     pub fn set_cache_budget(&self, bytes: u64) {
         self.cache.lock().unwrap().set_budget(bytes);
-        // The mask layers follow, up to half of it.
+        // The mask layers follow, up to half of it; range analysis (whole-frame images)
+        // follows the budget itself, capped at its own default.
         let layers = (bytes / 2).min(MASK_LAYER_BUDGET);
         self.mask_layers.lock().unwrap().set_budget(layers);
+        self.range_analysis
+            .lock()
+            .unwrap()
+            .set_budget(bytes.min(RANGE_ANALYSIS_BUDGET));
     }
 
     pub fn cache_budget(&self) -> u64 {
@@ -1655,6 +1694,8 @@ impl Engine {
             proxy_bytes,
             proxy_builds: self.proxy_builds.load(Ordering::Relaxed),
             probe_inputs: self.probe_inputs.load(Ordering::Relaxed),
+            range_inputs: self.range_inputs.load(Ordering::Relaxed),
+            range_masks: self.range_masks.load(Ordering::Relaxed),
             units: self.units.lock().unwrap().len(),
             pipelines: self.pipelines.len(),
             uploaded_bytes: crate::gpu::uploaded_bytes(),
@@ -1665,6 +1706,7 @@ impl Engine {
     pub fn clear_caches(&self) {
         self.cache.lock().unwrap().clear();
         self.mask_layers.lock().unwrap().clear();
+        self.range_analysis.lock().unwrap().clear();
         self.probe_cache.lock().unwrap().clear();
         self.probe_stats.lock().unwrap().clear();
     }
