@@ -41,6 +41,7 @@ use rune::{
 };
 use rune_kit::{Kit, Loader};
 use std::any::Any;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1315,6 +1316,28 @@ impl State {
             return Some(p);
         }
         self.rec.as_ref()?.find(id)
+    }
+
+    /// The input [`Ctx`] of instance `id` (committed or pending), from the UI-thread cache.
+    pub(crate) fn instance_ctx(&self, id: InstanceId) -> Option<Ctx> {
+        let (eng, rec) = (self.engine.as_ref()?, self.rec.as_ref()?);
+        let inst = self.find_instance(id)?;
+        self.tool_ctx_cached(eng, rec, inst, self.pending_place(id))
+    }
+
+    /// Instance `id`'s params as its panel shows them. White Balance in As Shot shows the
+    /// photo's as-shot Temp and Tint, which it does not store ([`white_balance::shown`]);
+    /// everything else shows its stored values.
+    pub(crate) fn shown_params(&self, id: InstanceId) -> Option<Cow<'_, Params>> {
+        let inst = self.find_instance(id)?;
+        if !white_balance::is_white_balance(&inst.tool) {
+            return Some(Cow::Borrowed(&inst.params));
+        }
+        let def = self.engine.as_ref()?.registry().tool(&inst.tool)?;
+        Some(match self.instance_ctx(id) {
+            Some(ctx) => Cow::Owned(white_balance::shown(def, &inst.params, &ctx)),
+            None => Cow::Borrowed(&inst.params),
+        })
     }
 
     /// Whether `preview` is the fit base for the current output frame and crop view. While
@@ -4474,8 +4497,7 @@ pub(crate) fn current_scalar(s: &State, id: InstanceId, path: &[Seg]) -> Option<
     let [Seg::Key(key), rest @ ..] = path else {
         return None;
     };
-    s.find_instance(id)?
-        .params
+    s.shown_params(id)?
         .0
         .get(key)
         .and_then(|v| scalar_at(v, rest))
@@ -4588,6 +4610,7 @@ fn write_param(
             &schema,
             quality,
         );
+        white_balance::settle(def, &ctx, &schema, &mut inst.params);
         if inst.params == pending.params {
             // Not a real change (double-tapping a default control): stay pending.
             return;
@@ -4617,6 +4640,7 @@ fn write_param(
             return;
         }
         geometry_follow_ups(def, &inst.params, &mut params, &ctx, &schema, quality);
+        white_balance::settle(def, &ctx, &schema, &mut params);
     } else {
         let mut next = rec.clone();
         if eng.set_param(&mut next, id, &schema, value).is_err() {
@@ -4856,19 +4880,30 @@ impl Ctl<'_> {
             }
             return out;
         }
+        let shown = self.state.shown_params(self.id);
+        let params = shown.as_deref().unwrap_or(&inst.params);
+        // White Balance's sliders are centred on the photo's as-shot values.
+        let wb_ctx = white_balance::is_white_balance(&inst.tool)
+            .then(|| self.state.instance_ctx(self.id))
+            .flatten();
         let items = def
             .params
             .iter()
             .filter(|spec| !spec.hidden)
             .map(|spec| {
-                let v = inst
-                    .params
+                let v = params
                     .value(&spec.key)
                     .cloned()
                     .unwrap_or_else(|| spec.kind.default_value());
+                let mut kind = spec.kind.clone();
+                if let (Some(ctx), ParamKind::Float { default, .. }) = (&wb_ctx, &mut kind)
+                    && let Some(d) = white_balance::slider_default(def, ctx, &spec.key)
+                {
+                    *default = d;
+                }
                 (
                     spec.label.clone(),
-                    spec.kind.clone(),
+                    kind,
                     v,
                     vec![Seg::Key(spec.key.clone())],
                 )
@@ -6272,6 +6307,9 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         .key(format!("panel-tool-{}", id.0))
         .w_full()
         .child(instance_header(s, def, inst));
+    if white_balance::is_white_balance(&inst.tool) {
+        c = c.child(white_balance::rows(s, def, id, width));
+    }
 
     if tabbed(def) {
         let open = active_tab(s, id, def).map(|t| t.key.clone());
@@ -6722,7 +6760,12 @@ fn content_height(s: &State, view: PanelView) -> f32 {
             return TABBED_PANEL_H;
         }
         if let Some(h) = controls_height(&kinds) {
-            return (PANEL_HEADER_H + h + PANEL_PAD_B).min(PANEL_H);
+            let wb_rows = if white_balance::is_white_balance(&def.id) {
+                white_balance::rows_height(s, id)
+            } else {
+                0.0
+            };
+            return (PANEL_HEADER_H + wb_rows + h + PANEL_PAD_B).min(PANEL_H);
         }
     }
     PANEL_H
@@ -8883,6 +8926,7 @@ mod settings;
 mod tiles;
 mod tool_row;
 mod value_entry;
+mod white_balance;
 mod widgets;
 
 #[cfg(test)]

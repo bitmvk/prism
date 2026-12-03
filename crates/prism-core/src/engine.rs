@@ -1029,6 +1029,7 @@ impl Engine {
             frame: frame.rect(),
             lens: src.lens.clone(),
             shading: src.shading.clone(),
+            as_shot: src.as_shot,
             data,
         }
     }

@@ -9,7 +9,7 @@
 //! required region. Regions are aligned to `ALIGN` px, so scaled intermediates line up
 //! with a global grid and tiled renders equal untiled ones.
 
-use crate::color::{Chromaticity, bradford, rgb_matrix};
+use crate::color::{Cct, Chromaticity, bradford, rgb_matrix};
 use crate::edit::{Combine, EditRecord, Instance, InstanceId, Mask, MaskStack, StackEntry};
 use crate::engine::{
     Engine, PROXY_BYTE_CAP, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS,
@@ -630,6 +630,7 @@ impl<'a> Exec<'a> {
             frame: frame.rect(),
             lens: self.src.lens.clone(),
             shading: self.src.shading.clone(),
+            as_shot: self.src.as_shot,
             data: self.plan.tool_data.clone(),
         }
     }
@@ -989,6 +990,12 @@ impl<'a> Exec<'a> {
         b[156..160].copy_from_slice(&(len as u32).to_le_bytes());
         b[416..432].copy_from_slice(bytemuck::cast_slice(&stat));
         b[432..436].copy_from_slice(&lens_focal.to_le_bytes());
+        // Without an as-shot white the source is already balanced: White Balance's neutral.
+        let as_shot = self.src.as_shot.unwrap_or(Cct::NEUTRAL);
+        b[440..448].copy_from_slice(bytemuck::cast_slice(&[
+            as_shot.kelvin as f32,
+            as_shot.tint as f32,
+        ]));
         uniform(self.gpu(), &b)
     }
 
