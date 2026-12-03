@@ -286,16 +286,16 @@ fn android_50mp(name: &str, keep: f32) -> (Engine, EditRecord, f32) {
     (eng, rec, 1600.0 / frame.long_edge() as f32)
 }
 
-/// A 40% crop previewed at 1600 px needs a 4000 × 3000 proxy, wider than the app's tile
-/// bound and larger than its cache budget. It is built once and later renders develop
-/// nothing.
+/// A 40% crop previewed at 1600 px (density 0.488) needs a proxy on the next density
+/// step, 0.5: 4096 × 3072, wider than the app's tile bound and larger than its cache
+/// budget. It is built once and later renders develop nothing.
 #[test]
 fn cropped_50mp_preview_reuses_one_proxy() {
     let (eng, mut rec, scale) = android_50mp("proxy-50mp-40", 0.4);
     let req = RenderRequest::full(scale);
     eng.render_pixels(&rec, req).unwrap();
     let d = eng.debug_stats();
-    assert_eq!((d.proxy_builds, d.proxy_bytes), (1, 4000 * 3000 * 8));
+    assert_eq!((d.proxy_builds, d.proxy_bytes), (1, 4096 * 3072 * 8));
 
     let exposure = match &rec.stack[0] {
         StackEntry::Tool(i) => i.id,
@@ -350,10 +350,11 @@ fn proxy_over_the_byte_cap_is_built_as_large_as_fits() {
     assert!(d.upload_entries > 0, "the final frame develops the source");
 }
 
-/// A cached proxy coarser than an interactive frame is not upsampled into it: a new one is
-/// developed. A cached proxy at least as fine as the frame is reused.
+/// A cached proxy serves an interactive frame down to half the frame's density (sampled
+/// up), so the first frame after a crop shows at once; a coarser one, or any coarser one
+/// for a final frame, is developed again. A finer proxy serves any frame, sampled down.
 #[test]
-fn coarser_proxy_is_not_upsampled() {
+fn proxy_reuse_across_densities() {
     let eng = engine();
     let mut rec = mosaiced(&eng, "proxy-coarse");
     stack(&eng, &mut rec);
@@ -361,25 +362,50 @@ fn coarser_proxy_is_not_upsampled() {
     eng.render_pixels(&rec, RenderRequest::full(0.25)).unwrap();
     assert_eq!(eng.debug_stats().proxy_builds, 1);
 
+    // A 0.4 interactive frame samples up the 0.25 proxy instead of developing again.
     let frame = RenderRequest::full(0.4);
     let (interactive, _) = eng.render_pixels(&rec, frame.develop_at(0.5)).unwrap();
     assert_eq!(
         eng.debug_stats().proxy_builds,
-        2,
-        "the 0.25 proxy is too coarse for a 0.4 frame"
+        1,
+        "the 0.25 proxy is sampled up"
     );
     eng.set_proxy_enabled(false);
     let (direct, _) = eng.render_pixels(&rec, frame).unwrap();
     eng.set_proxy_enabled(true);
-    let worst = max_diff(&interactive, &direct);
-    assert!(
-        worst < 0.02,
-        "interactive frame differs from direct by {worst}"
-    );
+    assert_eq!(interactive.size, direct.size);
 
-    eng.render_pixels(&rec, RenderRequest::full(0.3).develop_at(0.8))
+    // A final 0.4 frame is never sampled up: it builds the 0.5 step.
+    let (fin, _) = eng.render_pixels(&rec, frame).unwrap();
+    assert_eq!(
+        eng.debug_stats().proxy_builds,
+        2,
+        "a final frame is not upsampled"
+    );
+    let worst = max_diff(&fin, &direct);
+    assert!(worst < 0.02, "final frame differs from direct by {worst}");
+
+    // Coarser frames, final or not, sample the 0.5 proxy down.
+    eng.render_pixels(&rec, RenderRequest::full(0.3)).unwrap();
+    eng.render_pixels(&rec, RenderRequest::full(0.2).develop_at(0.3))
         .unwrap();
     assert_eq!(eng.debug_stats().proxy_builds, 2, "the 0.5 proxy is reused");
+
+    // Back at the 0.25 proxy's density only: a 0.6 interactive frame is more than twice
+    // as fine as a fresh 0.25 proxy and develops again.
+    eng.clear_caches();
+    let mut other = mosaiced(&eng, "proxy-coarse-2");
+    stack(&eng, &mut other);
+    eng.render_pixels(&other, RenderRequest::full(0.25))
+        .unwrap();
+    let builds = eng.debug_stats().proxy_builds;
+    eng.render_pixels(&other, RenderRequest::full(0.6).develop_at(0.7))
+        .unwrap();
+    assert_eq!(
+        eng.debug_stats().proxy_builds,
+        builds + 1,
+        "too coarse to sample up"
+    );
 }
 
 /// The native readback matches the f32 path quantized to the target's depth, tiled or not,
@@ -592,4 +618,61 @@ fn rebuilt_raw_block_with_the_same_values_reuses_the_proxy() {
     );
     eng.render_pixels(&rec, req).unwrap();
     assert_eq!(eng.debug_stats().proxy_builds, builds, "no second develop");
+}
+
+/// Times "commit a crop" on a 50 MP raw the way the app previews it: the uncropped Crop &
+/// Rotate view at 1600 px, then the cropped frame at 1600 px (and the 800 px progressive
+/// pass before it). Run with `--ignored --nocapture`; prints timings and proxy builds.
+#[test]
+#[ignore]
+fn crop_commit_timing_50mp() {
+    for keep in [0.9f32, 0.7, 0.5, 0.3] {
+        let (eng, mut rec, _) = android_50mp(&format!("proxy-commit-{keep}"), 1.0);
+        let fit = |eng: &Engine, rec: &EditRecord, long: f32| {
+            let frame = eng.render_size(rec, RenderRequest::full(1.0)).unwrap();
+            let f = (1600.0 / frame.long_edge() as f32).min(1.0);
+            (
+                RenderRequest::full((long / frame.long_edge() as f32).min(1.0)).develop_at(f),
+                f,
+            )
+        };
+        // Crop view: the uncropped photo, rendered twice (open + a crop-box drag).
+        let (req, _) = fit(&eng, &rec, 1600.0);
+        let t = std::time::Instant::now();
+        eng.render_pixels_native(&rec, req).unwrap();
+        let open_ms = t.elapsed().as_secs_f64() * 1e3;
+        eng.render_pixels_native(&rec, req).unwrap();
+        let before = eng.debug_stats().proxy_builds;
+        let geom = match &rec.stack[1] {
+            StackEntry::Tool(i) => i.id,
+            StackEntry::Masked(_) => unreachable!(),
+        };
+        let (w, h) = (8192.0f32, 6144.0f32);
+        let side = [1.0, h / w];
+        let [x0, y0] = side.map(|v| v * (1.0 - keep) / 2.0);
+        let [x1, y1] = side.map(|v| v * (1.0 + keep) / 2.0);
+        set_field(
+            &mut rec.find_mut(geom).unwrap().params,
+            "crop",
+            "rect",
+            Rect::new(Pt::new(x0, y0), Pt::new(x1, y1)),
+        );
+        let (progressive, _) = fit(&eng, &rec, 800.0);
+        let t = std::time::Instant::now();
+        eng.render_pixels_native(&rec, progressive).unwrap();
+        let progressive_ms = t.elapsed().as_secs_f64() * 1e3;
+        let mid = eng.debug_stats().proxy_builds;
+        let (fin, f) = fit(&eng, &rec, 1600.0);
+        let t = std::time::Instant::now();
+        eng.render_pixels_native(&rec, fin).unwrap();
+        let final_ms = t.elapsed().as_secs_f64() * 1e3;
+        let d = eng.debug_stats();
+        println!(
+            "crop keep {keep}: uncropped view {open_ms:.0} ms; fit scale {f:.4}; 800 px pass {progressive_ms:.0} ms ({} proxy builds), \
+             1600 px final {final_ms:.0} ms ({} proxy builds), proxy {} MB",
+            mid - before,
+            d.proxy_builds - mid,
+            d.proxy_bytes >> 20
+        );
+    }
 }

@@ -379,28 +379,40 @@ impl GeomParams {
     }
 }
 
-/// The guides as stored in `geometry.guides`; malformed entries are skipped.
+/// The guides the solve uses: the first [`GUIDE_MAX`] stored in `geometry.guides`, minus
+/// hidden ones (`enabled` false). Malformed entries are skipped.
 fn guides_from(p: &Params) -> Vec<Guide> {
     let Some(ParamValue::List(items)) = p.get_at("geometry.guides") else {
         return Vec::new();
     };
-    let point = |v: &ParamValue, key: &str| match v {
-        ParamValue::Struct(m) => match m.get(key) {
-            Some(ParamValue::Point(p)) => Some(*p),
-            _ => None,
-        },
+    let field = |v: &ParamValue, key: &str| match v {
+        ParamValue::Struct(m) => m.get(key).cloned(),
+        _ => None,
+    };
+    let point = |v: &ParamValue, key: &str| match field(v, key) {
+        Some(ParamValue::Point(p)) => Some(p),
         _ => None,
     };
     items
         .iter()
         .filter_map(|v| {
-            Some(Guide {
-                start: point(v, "start")?,
-                end: point(v, "end")?,
-            })
+            let enabled = !matches!(field(v, "enabled"), Some(ParamValue::Bool(false)));
+            Some((
+                Guide {
+                    start: point(v, "start")?,
+                    end: point(v, "end")?,
+                },
+                enabled,
+            ))
         })
         .take(GUIDE_MAX)
+        .filter_map(|(g, enabled)| enabled.then_some(g))
         .collect()
+}
+
+/// Whether `geometry.guides` holds any guide, shown or hidden.
+fn has_guides(p: &Params) -> bool {
+    matches!(p.get_at("geometry.guides"), Some(ParamValue::List(l)) if !l.is_empty())
 }
 
 /// The keystone focal length in frame-long-edge units, from the source's lens metadata, or
@@ -1085,7 +1097,7 @@ fn fit_scale(p: &Params, ctx: &Ctx) -> (f32, bool) {
 /// always constrained regardless of `geometry.constrain`.
 pub fn geometry_is_untouched(p: &Params) -> bool {
     let g = GeomParams::from_params(p);
-    geometry_warps_default(&g) && guides_from(p).is_empty() && !g.scale_manual
+    geometry_warps_default(&g) && !has_guides(p) && !g.scale_manual
 }
 
 fn geometry_warps_default(g: &GeomParams) -> bool {
@@ -1282,10 +1294,22 @@ pub fn geometry_uncropped(p: &Params) -> Option<Params> {
     Some(out)
 }
 
+/// Drags a crop handle to `pos` (pre-crop frame): a corner (`tl`, `tr`, `br`, `bl`) resizes
+/// against the opposite corner, keeping the aspect preset; `rect` moves the whole box so its
+/// centre is at `pos`, keeping its size, clamped inside the frame. Constrain crop then
+/// refits Scale through `on_change`, as for any crop change.
 fn geometry_drag(p: &mut Params, frame: Rect, id: &str, pos: Pt) {
     let g = GeomParams::from_params(p);
     let pre = g.pre_crop_frame([frame.width(), frame.height()]);
     let r = effective_crop(&g, pre);
+    if id == "rect" {
+        let (w, h) = (r.width().min(pre[0]), r.height().min(pre[1]));
+        let x0 = (pos.x - w * 0.5).clamp(0.0, pre[0] - w);
+        let y0 = (pos.y - h * 0.5).clamp(0.0, pre[1] - h);
+        let next = Rect::new(Pt::new(x0, y0), Pt::new(x0 + w, y0 + h));
+        set_struct_field(p, "crop", "rect", ParamValue::Rect(next));
+        return;
+    }
     let (anchor, sx, sy) = match id {
         "tl" => (r.max, -1.0f32, -1.0f32),
         "tr" => (Pt::new(r.min.x, r.max.y), 1.0, -1.0),
@@ -1323,7 +1347,7 @@ fn geometry_drag(p: &mut Params, frame: Rect, id: &str, pos: Pt) {
     set_struct_field(p, "crop", "rect", ParamValue::Rect(next));
 }
 
-/// Geometry v1 → v2 → v3 → v4.
+/// Geometry v1 → v2 → v3 → v4 → v5.
 /// - v1 → v2: v1 had `crop.{rect, aspect, portrait}`, `rotate.{straighten, rotate90,
 ///   flip_h, flip_v}` and `perspective.{vertical, horizontal, rotate, aspect, scale, offset_*}`,
 ///   and straighten shrank the frame. v2 keeps the frame, so every migrated v1 record starts
@@ -1333,6 +1357,7 @@ fn geometry_drag(p: &mut Params, frame: Rect, id: &str, pos: Pt) {
 ///   `crop.constrain` value is moved to `geometry.constrain` and removed from `crop`.
 /// - v3 → v4: adds the hidden fields at their defaults: `scale_manual` false, no guides or
 ///   solved offsets (no saved user edits existed).
+/// - v4 → v5: each guide gets `enabled` true (all v4 guides were shown and solved).
 fn migrate_geometry(from: u32, mut p: Params) -> Params {
     if from < 2 {
         let f = |k: &str, d: f32| p.get_at_as::<f32>(k).unwrap_or(d);
@@ -1403,6 +1428,17 @@ fn migrate_geometry(from: u32, mut p: Params) -> Params {
         set_struct_field(&mut p, "geometry", "guides", ParamValue::List(Vec::new()));
         for key in ["guide_vertical", "guide_horizontal", "guide_rotate"] {
             set_struct_field(&mut p, "geometry", key, ParamValue::Float(0.0));
+        }
+    }
+    if from < 5
+        && let Some(ParamValue::Struct(geometry)) = p.0.get_mut("geometry")
+        && let Some(ParamValue::List(guides)) = geometry.get_mut("guides")
+    {
+        for guide in guides {
+            if let ParamValue::Struct(m) = guide {
+                m.entry("enabled".to_string())
+                    .or_insert(ParamValue::Bool(true));
+            }
         }
     }
     p

@@ -11464,7 +11464,7 @@ fn first_guide_segment(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f32; 
         img,
         forward,
     );
-    let (a, b) = segments[0];
+    let (a, b) = segments[0].expect("guide 0 is shown");
     (
         [preview[0] + a[0], preview[1] + a[1]],
         [preview[0] + b[0], preview[1] + b[1]],
@@ -11495,9 +11495,9 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         "the manual slider is shown"
     );
 
-    tap(&mut rt, &format!("guides-armed-{}", id.0));
+    tap(&mut rt, &format!("guides-open-{}", id.0));
     rt.frame(0.0);
-    assert_eq!(rt.state.guide_armed, Some(id), "Guided armed");
+    assert_eq!(rt.state.guided_open, Some(id), "Guided panel open");
     assert!(
         rt.find(&format!("guide-canvas-{}", id.0)).is_some(),
         "the guide input layer mounts while armed"
@@ -11535,7 +11535,18 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     assert_eq!(guide_count(&rt, id), GUIDE_MAX, "at most four guides");
 
     // Dragging an endpoint handle moves it under the pointer through the transform at Down,
-    // not through a mid-drag re-solve.
+    // not through a mid-drag re-solve. (Constrain crop, on since the first guide, is turned
+    // off so the endpoint is on screen rather than cropped away by the fitted Scale.)
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &[Seg::Key("geometry".into()), Seg::Key("constrain".into())],
+            ParamValue::Bool(false),
+            Quality::Final,
+        )
+    });
+    settle(&mut rt, "constrain off", idle);
     let before = rt.state.find_instance(id).map(instance_guides).unwrap();
     let (params_before, ctx, out_frame, img) = guide_mapping(&rt, id);
     let preview = element_rect(&rt, "preview");
@@ -11601,14 +11612,16 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     rt.frame(1.0 / 60.0);
     assert_eq!(guide_count(&rt, id), GUIDE_MAX - 1, "double-tap deletes");
 
-    tap(&mut rt, &format!("guides-clear-{}", id.0));
-    rt.frame(0.0);
-    assert_eq!(guide_count(&rt, id), 0, "Clear guides empties the list");
+    for n in (0..GUIDE_MAX - 1).rev() {
+        tap(&mut rt, "guide-delete-0");
+        rt.frame(0.0);
+        assert_eq!(guide_count(&rt, id), n, "the list's delete removes a guide");
+    }
     assert!(
         rt.state
             .find_instance(id)
             .is_some_and(|i| i.params.get_at_as::<f32>("geometry.guide_rotate") == Some(0.0)),
-        "clearing resets the solved offsets"
+        "deleting every guide resets the solved offsets"
     );
 }
 
@@ -11634,7 +11647,7 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
         Some(20.0)
     );
 
-    tap(&mut rt, &format!("guides-armed-{}", id.0));
+    tap(&mut rt, &format!("guides-open-{}", id.0));
     draw_guide(&mut rt, id, 0);
     assert_eq!(guide_count(&rt, id), 1);
     assert_eq!(
@@ -11647,7 +11660,17 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
         "the first guide takes over the manual correction"
     );
 
-    // One undo restores both the guide list and the manual correction.
+    assert_eq!(
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .params
+            .get_at_as::<bool>("geometry.constrain"),
+        Some(true),
+        "the first guide turns Constrain crop on"
+    );
+
+    // One undo restores the guide list, the manual correction and Constrain crop.
     tap(&mut rt, "undo");
     settle(&mut rt, "undo first guide", idle);
     assert_eq!(guide_count(&rt, id), 0);
@@ -11659,6 +11682,15 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
             .get_at_as::<f32>("geometry.vertical"),
         Some(20.0),
         "undo restores the manual correction zeroed by the first guide"
+    );
+    assert_eq!(
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .params
+            .get_at_as::<bool>("geometry.constrain"),
+        Some(false),
+        "undo restores Constrain crop"
     );
 }
 
@@ -11703,7 +11735,7 @@ fn guided_upright_armed_blocks_single_tap_fit() {
         "the Geometry tab alone allows tap-to-fit"
     );
 
-    tap(&mut rt, &format!("guides-armed-{}", id.0));
+    tap(&mut rt, &format!("guides-open-{}", id.0));
     rt.frame(0.0);
     assert!(
         !can_single_tap_fit(&rt.state),
@@ -11723,12 +11755,12 @@ fn guided_upright_armed_blocks_single_tap_fit() {
     );
     assert_eq!(guide_count(&rt, id), 0, "a tap leaves no guide behind");
 
-    // With guides drawn but drawing disarmed, a tap off the guides fits again.
+    // With guides drawn but the Guided panel closed (Back), a tap off the guides fits again.
     draw_guide(&mut rt, id, 0);
     assert_eq!(guide_count(&rt, id), 1);
-    tap(&mut rt, &format!("guides-armed-{}", id.0));
+    tap(&mut rt, &format!("guided-back-{}", id.0));
     rt.frame(0.0);
-    assert_eq!(rt.state.guide_armed, None);
+    assert_eq!(rt.state.guided_open, None);
     assert!(
         can_single_tap_fit(&rt.state),
         "existing guides alone do not block tap-to-fit"
@@ -11740,7 +11772,7 @@ fn guided_upright_armed_still_pinches_with_two_fingers() {
     use rune::TouchPhase;
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
-    tap(&mut rt, &format!("guides-armed-{}", id.0));
+    tap(&mut rt, &format!("guides-open-{}", id.0));
     rt.frame(0.0);
     let (px, py) = rt.find("preview").expect("preview");
 
@@ -11762,4 +11794,316 @@ fn guided_upright_armed_still_pinches_with_two_fingers() {
         0,
         "a pinch must not leave a guide behind"
     );
+}
+
+fn guides_of(rt: &Runtime<State>, id: InstanceId) -> Vec<Guide> {
+    rt.state.find_instance(id).map(instance_guides).unwrap()
+}
+
+fn solved_rotate(rt: &Runtime<State>, id: InstanceId) -> f32 {
+    rt.state
+        .find_instance(id)
+        .unwrap()
+        .params
+        .get_at_as::<f32>("geometry.guide_rotate")
+        .unwrap()
+}
+
+#[test]
+fn guided_panel_adds_selects_hides_and_deletes_guides() {
+    let mut rt = opened();
+    let id = open_geometry_tab(&mut rt);
+    rt.frame(0.0);
+    // The entry is a full-width row of the Geometry panel.
+    let entry = element_rect(&rt, &format!("guides-open-{}", id.0));
+    let panel = element_rect(&rt, &format!("panel-tool-{}", id.0));
+    assert!(
+        (entry[0] - panel[0]).abs() < 0.5 && (entry[2] - panel[2]).abs() < 0.5,
+        "Guided row {entry:?} spans the panel {panel:?}"
+    );
+
+    tap(&mut rt, &format!("guides-open-{}", id.0));
+    rt.frame(0.0);
+    assert_eq!(rt.state.guided_open, Some(id));
+    assert!(rt.find(&format!("guided-back-{}", id.0)).is_some());
+    assert!(
+        rt.find(&format!("guides-open-{}", id.0)).is_none(),
+        "the Guided panel replaces the Geometry controls"
+    );
+    let add = element_rect(&rt, &format!("guide-add-{}", id.0));
+    assert!((add[2] - panel[2]).abs() < 0.5, "Add guide is full width");
+
+    // Add guide: a selected, flashing guide; Constrain crop goes on with it.
+    tap(&mut rt, &format!("guide-add-{}", id.0));
+    rt.frame(0.0);
+    assert_eq!(guides_of(&rt, id).len(), 1);
+    assert_eq!(rt.state.guide_selected, Some(0));
+    assert!(
+        rt.state.guide_flash_until > rt.state.clock,
+        "the new guide flashes"
+    );
+    assert_eq!(
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .params
+            .get_at_as::<bool>("geometry.constrain"),
+        Some(true)
+    );
+    rt.frame(1.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.guide_flash_until, 0.0, "the flash ends");
+
+    // A drawn (tilted) guide is selected; picking a row in the list selects and flashes it.
+    draw_guide(&mut rt, id, 0);
+    assert_eq!(guides_of(&rt, id).len(), 2);
+    assert_eq!(rt.state.guide_selected, Some(1));
+    tap(&mut rt, "guide-name-0");
+    assert_eq!(rt.state.guide_selected, Some(0));
+    assert!(rt.state.guide_flash_until > rt.state.clock);
+    rt.frame(1.0);
+
+    // Hiding the tilted guide leaves it out of the solve; showing it brings it back.
+    let with_both = solved_rotate(&rt, id);
+    assert!(
+        with_both.abs() > 1e-3,
+        "the tilted guide levels: {with_both}"
+    );
+    tap(&mut rt, "guide-toggle-1");
+    rt.frame(0.0);
+    assert!(!guides_of(&rt, id)[1].enabled, "hidden");
+    assert!(
+        solved_rotate(&rt, id).abs() < with_both.abs(),
+        "a hidden guide is not in the solve"
+    );
+    tap(&mut rt, "guide-toggle-1");
+    rt.frame(0.0);
+    assert!(guides_of(&rt, id)[1].enabled, "shown again");
+    assert!((solved_rotate(&rt, id) - with_both).abs() < 1e-4);
+
+    // Delete keeps the selection on the same guide.
+    tap(&mut rt, "guide-name-1");
+    tap(&mut rt, "guide-delete-0");
+    rt.frame(0.0);
+    assert_eq!(guides_of(&rt, id).len(), 1);
+    assert_eq!(
+        rt.state.guide_selected,
+        Some(0),
+        "the selection follows its guide"
+    );
+
+    // Back returns to the Geometry controls.
+    tap(&mut rt, &format!("guided-back-{}", id.0));
+    rt.frame(0.0);
+    assert_eq!(rt.state.guided_open, None);
+    assert!(rt.find(&format!("guides-open-{}", id.0)).is_some());
+}
+
+#[test]
+fn guide_extensions_reach_the_image_edges() {
+    let img = [10.0, 20.0, 100.0, 50.0];
+    let ext = guide_extensions([60.0, 40.0], [60.0, 50.0], img);
+    assert_eq!(
+        ext,
+        vec![([60.0, 20.0], [60.0, 40.0]), ([60.0, 50.0], [60.0, 70.0])]
+    );
+    // A diagonal through the rect: both ends on its border.
+    let ext = guide_extensions([50.0, 40.0], [55.0, 45.0], img);
+    assert_eq!(ext.len(), 2);
+    assert_eq!(ext[0].0, [30.0, 20.0]);
+    assert_eq!(ext[1].1, [80.0, 70.0]);
+    // Off the image: nothing to draw.
+    assert!(guide_extensions([0.0, 0.0], [5.0, 0.0], img).is_empty());
+    assert_eq!(dashes([0.0, 0.0], [20.0, 0.0], 6.0, 5.0).len(), 2);
+}
+
+/// The crop box's corner handles (and so its edges) are drawn fully inside the photo stage:
+/// the fit leaves room around the photo while a crop is edited.
+#[test]
+fn crop_handles_are_fully_inside_the_photo_stage() {
+    for size in [(390.0, 844.0), (1200.0, 800.0)] {
+        let mut rt = opened_at(size);
+        rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+        settle(&mut rt, "geometry added", idle);
+        let id = rt.state.selected.expect("geometry selected");
+        rt.frame(0.0);
+        settle(&mut rt, "crop view", |s| {
+            idle(s) && s.base_crop_view == Some(id)
+        });
+        rt.frame(0.0);
+        assert!(rt.find(&format!("on-canvas-{}", id.0)).is_some());
+        let stage = element_rect(&rt, "preview");
+        let img = rt
+            .state
+            .zoom
+            .image_rect(stage[2], stage[3], rt.state.preview_aspect());
+        let r = widgets::HANDLE_R + 1.0;
+        for [x, y] in [
+            [img[0], img[1]],
+            [img[0] + img[2], img[1]],
+            [img[0], img[1] + img[3]],
+            [img[0] + img[2], img[1] + img[3]],
+        ] {
+            assert!(
+                x - r >= 0.0 && y - r >= 0.0 && x + r <= stage[2] && y + r <= stage[3],
+                "{size:?}: handle at {x},{y} must be inside the stage {stage:?}"
+            );
+        }
+        // The photo itself is drawn in that inset rect.
+        let fit = element_rect(&rt, "preview-fit");
+        assert!(
+            (fit[0] - (stage[0] + img[0])).abs() < 0.5 && (fit[2] - img[2]).abs() < 0.5,
+            "{size:?}: photo {fit:?} vs inset fit {img:?}"
+        );
+        // Leaving the crop view gives the photo the whole stage again.
+        tap(&mut rt, &format!("tab-{}-geometry", id.0));
+        rt.frame(0.0);
+        let stage = element_rect(&rt, "preview");
+        let img = rt
+            .state
+            .zoom
+            .image_rect(stage[2], stage[3], rt.state.preview_aspect());
+        assert!(
+            img[0].abs() < 0.5 || img[1].abs() < 0.5,
+            "{size:?}: no inset outside the crop view: {img:?}"
+        );
+    }
+}
+
+/// Opens Geometry on Crop & Rotate with a Free crop box `crop` (frame units) and returns
+/// the instance, the stage origin and the displayed image rect.
+fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], [f32; 4]) {
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    rt.update(|s, _| {
+        let path = |k: &str| [Seg::Key("crop".into()), Seg::Key(k.into())];
+        set_param_value(s, id, &path("aspect"), ParamValue::Enum(1), Quality::Final);
+        set_param_value(s, id, &path("rect"), ParamValue::Rect(crop), Quality::Final);
+    });
+    settle(rt, "cropped", idle);
+    rt.frame(0.0);
+    settle(rt, "crop view render", |s| {
+        idle(s) && s.base_crop_view == Some(id)
+    });
+    rt.frame(0.0);
+    let stage = element_rect(rt, "preview");
+    let img = rt
+        .state
+        .zoom
+        .image_rect(stage[2], stage[3], rt.state.preview_aspect());
+    (id, [stage[0], stage[1]], img)
+}
+
+fn crop_rect_of(rt: &Runtime<State>, id: InstanceId) -> Rect {
+    match current_value(
+        &rt.state,
+        id,
+        &[Seg::Key("crop".into()), Seg::Key("rect".into())],
+    ) {
+        Some(ParamValue::Rect(r)) => *r,
+        v => panic!("crop rect: {v:?}"),
+    }
+}
+
+/// Dragging inside the crop box (off its corners) moves the whole box with the finger,
+/// keeping its size, and stops at the photo's edges.
+#[test]
+fn dragging_inside_the_crop_box_moves_it() {
+    let mut rt = opened(); // 320×200: frame 1 × 0.625
+    let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
+    let (id, origin, img) = open_crop(&mut rt, crop);
+    let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
+    let c = widgets::image_to_local(crop.center(), frame, img);
+    let (x, y) = (origin[0] + c[0], origin[1] + c[1]);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 15.0, y + 5.0);
+    rt.pointer_move(x + 30.0, y + 10.0);
+    rt.pointer_up(x + 30.0, y + 10.0);
+    settle(&mut rt, "box moved", idle);
+    let r = crop_rect_of(&rt, id);
+    let (dx, dy) = (
+        30.0 / img[2] * frame.width(),
+        10.0 / img[3] * frame.height(),
+    );
+    assert!(
+        (r.min.x - (crop.min.x + dx)).abs() < 1e-3 && (r.min.y - (crop.min.y + dy)).abs() < 1e-3,
+        "the box followed the finger: {r:?}"
+    );
+    assert!((r.width() - crop.width()).abs() < 1e-4 && (r.height() - crop.height()).abs() < 1e-4);
+
+    // Far past the bottom-right: the box stops at the photo's edges.
+    let c = widgets::image_to_local(r.center(), frame, img);
+    let (x, y) = (origin[0] + c[0], origin[1] + c[1]);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 400.0, y + 400.0);
+    rt.pointer_up(x + 400.0, y + 400.0);
+    settle(&mut rt, "box clamped", idle);
+    let r = crop_rect_of(&rt, id);
+    assert!(
+        (r.max.x - frame.width()).abs() < 1e-4 && (r.max.y - frame.height()).abs() < 1e-4,
+        "clamped to the frame: {r:?}"
+    );
+    assert!((r.width() - crop.width()).abs() < 1e-4);
+
+    // A drag outside the box does not move it.
+    rt.frame(1.0);
+    let (ox, oy) = (origin[0] + img[0] + 4.0, origin[1] + img[1] + img[3] * 0.5);
+    rt.pointer_down(ox, oy);
+    rt.pointer_move(ox + 30.0, oy);
+    rt.pointer_up(ox + 30.0, oy);
+    settle(&mut rt, "outside drag", idle);
+    assert_eq!(crop_rect_of(&rt, id), r);
+}
+
+/// Leaving the crop view shows the crop at once from the uncropped preview on screen,
+/// before the cropped frame renders; the render then replaces it with matching pixels.
+#[test]
+fn committing_a_crop_shows_the_cropped_preview_at_once() {
+    let mut rt = opened(); // 320×200 at full resolution
+    let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.7, 0.5));
+    let (id, _, _) = open_crop(&mut rt, crop);
+    assert_eq!(rt.state.preview.size(), (320, 200), "crop view: uncropped");
+    let geometry_tab = rt
+        .state
+        .engine
+        .as_ref()
+        .unwrap()
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .params
+        .iter()
+        .position(|p| p.key == "geometry")
+        .unwrap();
+    rt.update(|s, _| {
+        s.tabs.insert(id, geometry_tab);
+        assert_eq!(crop_view(s), None);
+        assert!(s.show_rough_crop(id), "the rough crop applies");
+        assert_eq!(s.base_crop_view, None);
+        assert_eq!(s.frame_px, (160, 128));
+    });
+    let (w, h, rough) = rt.state.preview.to_rgba().unwrap();
+    assert_eq!((w, h), (160, 128), "the crop box's share of the preview");
+    // Committing for real (the next poll) renders the cropped frame.
+    rt.update(|s, _| s.shown_crop_view = Some(id));
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt, "cropped render", idle);
+    let (fw, fh, real) = rt.state.preview.to_rgba().unwrap();
+    assert_eq!((fw, fh), (160, 128));
+    let diff = rough
+        .iter()
+        .zip(&real)
+        .map(|(a, b)| a.abs_diff(*b) as u64)
+        .sum::<u64>() as f64
+        / rough.len() as f64;
+    assert!(
+        diff < 2.0,
+        "the rough crop shows what the render does: {diff}"
+    );
+
+    // A crop that is not the last frame change (here: not shown uncropped) is not guessed.
+    rt.update(|s, _| assert!(!s.show_rough_crop(id)));
 }

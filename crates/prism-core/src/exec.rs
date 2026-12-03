@@ -500,6 +500,32 @@ fn largest_proxy_scale(size: Size, want: f32, max_side: u32) -> f32 {
         .unwrap_or(0.0)
 }
 
+/// How far below an interactive frame's own density a cached proxy may be and still serve
+/// it (upsampled): half. The first frame after a crop or zoom-out can then show at once
+/// from the existing proxy while the final frame builds a finer one.
+const PROXY_UPSAMPLE_MIN: f32 = 0.5;
+
+/// The develop density a proxy asked for at `scale` is built at: the next power of √2 at
+/// or above it (at most 1), so crops and rotations that change the preview density a
+/// little keep using one proxy.
+pub(crate) fn proxy_step(scale: f32) -> f32 {
+    if !(scale > 0.0 && scale.is_finite()) {
+        return scale;
+    }
+    // The epsilon keeps an exact step (0.25) from rounding up to the next one.
+    let k = (2.0 * scale.log2() - 1e-4).ceil();
+    2f32.powf(k * 0.5).min(1.0)
+}
+
+/// Whether a cached proxy at density `cached` serves a render at `scale` that asks for a
+/// develop density of `develop` (`develop >= scale`). A proxy at least as fine as asked is
+/// always used, sampled down. A frame coarser than its develop density (an interactive or
+/// progressive pass) may also sample up a proxy down to [`PROXY_UPSAMPLE_MIN`] of its own
+/// density; a final frame never is upsampled.
+fn proxy_reusable(cached: f32, scale: f32, develop: f32) -> bool {
+    cached >= develop || (scale < develop && cached >= scale * PROXY_UPSAMPLE_MIN)
+}
+
 /// Hash of what a developed proxy shows, apart from its scale. `data_gen` is the engine's
 /// tool data generation ([`Engine::set_tool_data`]): raw tools may read that data.
 pub(crate) fn proxy_content_key(src: &SourceImage, rec: &EditRecord, data_gen: u64) -> u64 {
@@ -557,26 +583,31 @@ impl<'a> Exec<'a> {
         let previews = matches!(stop, None | Some(Stop::MaskOf(_)));
         if proxy_scale < 1.0 && previews && eng.proxy_enabled() {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
-            // An interactive frame (`scale < proxy_scale`) only needs a coarse base, so
-            // reuse any cached proxy for the same developed content that is at least as
-            // fine as the frame, even if a geometry drag (crop or rotate) shifted the
-            // final preview's scale since the proxy was built.
-            let cached = (scale < proxy_scale)
-                .then(|| {
-                    let content = proxy_content_key(&src, rec, plan.tool_data.generation());
-                    eng.proxy
-                        .lock()
-                        .unwrap()
-                        .get(&(src.id.0.clone(), is_binned))
-                        .filter(|e| e.content_key == content && e.scale >= scale)
-                        .map(|e| e.scale)
-                })
-                .flatten();
-            let built =
-                cached.unwrap_or_else(|| largest_proxy_scale(src.size, proxy_scale, max_side));
-            if built >= scale {
-                proxy_scale = built;
-                use_proxy = true;
+            // Reuse the cached proxy of the same developed content when it serves this
+            // render (`proxy_reusable`), whatever density it was built at: a crop or rotate
+            // changes the preview's density without changing what the proxy holds.
+            let content = proxy_content_key(&src, rec, plan.tool_data.generation());
+            let cached = eng
+                .proxy
+                .lock()
+                .unwrap()
+                .get(&(src.id.0.clone(), is_binned))
+                .filter(|e| e.content_key == content)
+                .map(|e| e.scale)
+                .filter(|&c| proxy_reusable(c, scale, proxy_scale));
+            match cached {
+                Some(c) => {
+                    proxy_scale = c;
+                    use_proxy = true;
+                }
+                None => {
+                    // Build on a fixed density step, so nearby densities share one proxy.
+                    let built = largest_proxy_scale(src.size, proxy_step(proxy_scale), max_side);
+                    if built >= scale {
+                        proxy_scale = built;
+                        use_proxy = true;
+                    }
+                }
             }
         }
         let long_edge = src.size.long_edge() as f32;
@@ -2687,5 +2718,32 @@ mod tests {
             assert!(!proxy_fits(size, s + 1.0 / 8192.0, max_side), "{s}");
         }
         assert_eq!(largest_proxy_scale(size, 0.9, 4096), 0.5);
+    }
+
+    #[test]
+    fn proxy_steps_are_powers_of_sqrt2() {
+        assert_eq!(proxy_step(0.25), 0.25);
+        assert_eq!(proxy_step(0.2), 0.25);
+        assert_eq!(proxy_step(0.26), 0.5f32.powf(1.5));
+        assert_eq!(proxy_step(0.4), 0.5);
+        assert_eq!(proxy_step(0.8), 1.0);
+        assert_eq!(proxy_step(1.5), 1.0);
+        for s in [0.01f32, 0.1, 0.3, 0.6, 0.99] {
+            let q = proxy_step(s);
+            assert!(
+                q >= s && q <= s * std::f32::consts::SQRT_2 * 1.0001,
+                "{s} -> {q}"
+            );
+        }
+    }
+
+    #[test]
+    fn proxy_reuse_samples_down_and_upsamples_only_interactive_frames() {
+        // Final frame (scale == develop): any proxy at least as fine.
+        assert!(proxy_reusable(0.5, 0.3, 0.3));
+        assert!(!proxy_reusable(0.25, 0.3, 0.3));
+        // Interactive frame: a proxy down to half the frame's own density.
+        assert!(proxy_reusable(0.25, 0.4, 0.8));
+        assert!(!proxy_reusable(0.19, 0.4, 0.8));
     }
 }

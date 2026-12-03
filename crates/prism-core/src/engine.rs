@@ -81,7 +81,8 @@ pub struct RenderRequest {
     /// (and demosaic) is reused, and only the base and the stack run at the smaller output
     /// size. A proxy already cached for the same developed source (same pixels, raw block
     /// and working space) is reused even if its density differs, as long as it is at least
-    /// `scale`.
+    /// this density, or, for a render whose `scale` is below it, at least half of `scale`
+    /// (sampled up). A new proxy is built at the next power of √2 at or above this.
     ///
     /// It only affects `scale < 1` renders and never the output size. It must be at least
     /// `scale` (smaller values are raised to `scale`), and 1.0 or more turns the proxy off,
@@ -309,9 +310,11 @@ type CheckFn<'a> = dyn Fn(&Instance, &mut Vec<Issue>) -> Option<Arc<ToolDef>> + 
 /// preview within `max_tile` is one tile) and repeated renders reuse the expensive develop.
 /// The proxy is developed in tiles within `max_tile`, but may itself be larger: it is
 /// bounded by the device's texture size and `PROXY_BYTE_CAP`, which can lower its scale
-/// (`exec::largest_proxy_scale`). The stack may run at a smaller scale than the proxy
-/// (`RenderRequest::proxy_scale`), which downsamples the base instead of rebuilding the
-/// proxy for every interactive frame.
+/// (`exec::largest_proxy_scale`). It is built on a fixed density step (`exec::proxy_step`,
+/// powers of √2), and any render the cached proxy is at least as fine for samples it down
+/// instead of rebuilding it; an interactive frame may also sample up one at least half its
+/// density (`exec::proxy_reusable`). A crop or rotation that changes the preview density
+/// therefore develops the source again only when it needs a finer proxy.
 ///
 /// Keyed by source content + raw block (demosaic choice and raw tool params) + working
 /// space + proxy scale — not the stack. Stored outside the evictable result LRU (one slot

@@ -3151,12 +3151,24 @@ pub(crate) fn on_canvas(
             let img = s.zoom.image_rect(d.w, d.h, aspect);
             match d.phase {
                 Phase::Down => {
-                    let hits = handle_hits(&drag_targets, display_frame, img);
-                    let Some(hit_idx) = nearest_hit(&hits, d.x, d.y) else {
-                        // Missed all handles: delegate to photo pan / double-tap / hold.
-                        d.data = -1.0;
-                        crate::handle_photo_drag(s, d, aspect, tx);
-                        return;
+                    let mut hits = handle_hits(&drag_targets, display_frame, img);
+                    // Inside a crop box but off its corners: the drag moves the whole box
+                    // (`CROP_MOVE`), grabbed at its centre. A double-tap still zooms.
+                    let crop_move = (is_geom_crop && d.clicks < 2)
+                        .then(|| crop_move_hit(&drag_targets, display_frame, img, d.x, d.y))
+                        .flatten();
+                    let hit_idx = match (nearest_hit(&hits, d.x, d.y), crop_move) {
+                        (Some(i), _) => i,
+                        (None, Some(hit)) => {
+                            hits.push(hit);
+                            hits.len() - 1
+                        }
+                        (None, None) => {
+                            // Missed all handles: delegate to photo pan / double-tap / hold.
+                            d.data = -1.0;
+                            crate::handle_photo_drag(s, d, aspect, tx);
+                            return;
+                        }
                     };
                     // Pressing a handle breaks any pending photo double-tap / Original hold.
                     s.clear_photo_tap();
@@ -3317,6 +3329,7 @@ fn apply_geometry_crop_drag(
         0 => "tl",
         1 => "tr",
         2 => "br",
+        CROP_MOVE => "rect",
         _ => "bl",
     };
     drag_cb(&mut params, tool_ctx, handle_id, p);
@@ -3371,6 +3384,34 @@ struct Hit {
     comp: usize,
     pt: Pt,
     at: [f32; 2],
+}
+
+/// The `comp` of a crop box drag that moves the whole box (corners are 0..=3).
+const CROP_MOVE: usize = 4;
+
+/// A press at `(x, y)` inside a Rect target's box: a move of that box, grabbed at its
+/// centre (the geometry tool's `rect` handle).
+fn crop_move_hit(targets: &[Target], frame: Rect, img: [f32; 4], x: f32, y: f32) -> Option<Hit> {
+    targets.iter().enumerate().find_map(|(i, t)| {
+        let (TargetKind::Rect, ParamValue::Rect(r)) = (&t.kind, &t.value) else {
+            return None;
+        };
+        let r = clamp_rect(*r, frame);
+        let [a, b] = [
+            image_to_local(r.min, frame, img),
+            image_to_local(r.max, frame, img),
+        ];
+        let inside = x >= a[0].min(b[0])
+            && x <= a[0].max(b[0])
+            && y >= a[1].min(b[1])
+            && y <= a[1].max(b[1]);
+        inside.then(|| Hit {
+            target: i,
+            comp: CROP_MOVE,
+            pt: r.center(),
+            at: [x, y],
+        })
+    })
 }
 
 fn handle_hits(targets: &[Target], frame: Rect, img: [f32; 4]) -> Vec<Hit> {
