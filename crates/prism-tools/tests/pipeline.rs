@@ -380,11 +380,11 @@ fn brush_strokes_from_the_stroke_callback() {
     });
     let def = eng.registry().tool(&src.tool).unwrap().clone();
     let stroke = def.callbacks.stroke.clone().unwrap();
-    let ctx = prism_core::tool::Ctx {
-        scale: 1.0,
-        source_size: prism_core::Size::new(W, H),
-        frame: Rect::from_size(1.0, 0.75),
-    };
+    let ctx = prism_core::tool::Ctx::new(
+        1.0,
+        prism_core::Size::new(W, H),
+        Rect::from_size(1.0, 0.75),
+    );
     for (phase, x) in [(Phase::Begin, 0.2), (Phase::Move, 0.5), (Phase::End, 0.5)] {
         let ev = StrokeEvent {
             phase,

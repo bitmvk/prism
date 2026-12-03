@@ -8,6 +8,7 @@ use crate::raw::Original;
 use crate::util::hash_bytes;
 use std::io::{Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum IoError {
@@ -209,6 +210,83 @@ pub struct Mosaic {
     pub cam_to_xyz: Mat3,
 }
 
+/// How the photo was taken, as far as the file says. Filled by the raw decoder; tools read
+/// it through [`crate::tool::Ctx::lens`] (e.g. to look up a lens correction profile).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LensInfo {
+    pub camera_make: String,
+    pub camera_model: String,
+    /// Empty when the file does not name the lens (e.g. most fixed-lens cameras).
+    pub lens_make: String,
+    pub lens_model: String,
+    /// Actual (not 35 mm equivalent) focal length in mm.
+    pub focal_length: Option<f32>,
+    pub f_number: Option<f32>,
+    /// Sensor diagonal crop factor relative to 35 mm film, when the file implies it
+    /// (from its 35 mm equivalent focal length).
+    pub crop_factor: Option<f32>,
+}
+
+/// Flat-field (lens shading) gains carried by the file, e.g. a DNG `GainMap` opcode.
+/// Every embedded format converts into this: smooth grids of multipliers over the source
+/// frame (after the decoder's crop and orientation). A photosite's corrected value is its
+/// value times the bilinearly interpolated gain of the grid for its position in the
+/// repeating `period` pattern (see [`GainMap::gain_at`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GainMap {
+    /// Width and height of the photosite pattern the grids repeat over: `[1, 1]` is one grid
+    /// for every photosite, `[2, 2]` one grid per Bayer site (R, G, G, B can differ).
+    pub period: [u32; 2],
+    /// One grid per pattern position, row-major (`y * period[0] + x`), where position
+    /// `(x % period[0], y % period[1])` of source pixel `(x, y)` picks the grid.
+    pub grids: Vec<GainGrid>,
+}
+
+/// One grid of gains. Positions are fractions of the source frame's width and height,
+/// measured at pixel centres: pixel `(x, y)` of a `w × h` frame is at
+/// `((x + 0.5) / w, (y + 0.5) / h)`. Gains outside the grid repeat its edge values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GainGrid {
+    /// Grid points per row and per column: `[columns, rows]`, each at least 1.
+    pub points: [u32; 2],
+    /// Position of the first (top-left) point.
+    pub origin: [f32; 2],
+    /// Distance between neighbouring points (positive).
+    pub spacing: [f32; 2],
+    /// `points[0] * points[1]` gains, row-major.
+    pub gains: Vec<f32>,
+}
+
+impl GainGrid {
+    /// The bilinearly interpolated gain at frame position `(u, v)` (fractions of the frame).
+    pub fn gain_at(&self, u: f32, v: f32) -> f32 {
+        let [nx, ny] = self.points.map(|n| n.max(1) as usize);
+        let axis = |p: f32, o: f32, s: f32, n: usize| {
+            let t = ((p - o) / s).clamp(0.0, (n - 1) as f32);
+            let i = (t.floor() as usize).min(n.saturating_sub(2));
+            (i, (i + 1).min(n - 1), t - i as f32)
+        };
+        let (x0, x1, fx) = axis(u, self.origin[0], self.spacing[0], nx);
+        let (y0, y1, fy) = axis(v, self.origin[1], self.spacing[1], ny);
+        let g = |x: usize, y: usize| self.gains[y * nx + x];
+        let top = g(x0, y0) + (g(x1, y0) - g(x0, y0)) * fx;
+        let bottom = g(x0, y1) + (g(x1, y1) - g(x0, y1)) * fx;
+        top + (bottom - top) * fy
+    }
+}
+
+impl GainMap {
+    /// The gain of source pixel `(x, y)` in a frame of `size` pixels.
+    pub fn gain_at(&self, x: u32, y: u32, size: Size) -> f32 {
+        let [pw, ph] = self.period.map(|p| p.max(1));
+        let grid = &self.grids[((y % ph) * pw + x % pw) as usize];
+        grid.gain_at(
+            (x as f32 + 0.5) / size.w.max(1) as f32,
+            (y as f32 + 0.5) / size.h.max(1) as f32,
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum SourcePixels {
     /// Linear RGBA in `SourceImage::primaries`.
@@ -223,6 +301,11 @@ pub struct SourceImage {
     pub size: Size,
     pub primaries: Primaries,
     pub pixels: SourcePixels,
+    /// Camera and lens, when the decoder knows them (camera raw files).
+    pub lens: Option<Arc<LensInfo>>,
+    /// Lens shading gains embedded in the file (e.g. DNG GainMap opcodes). Not applied by
+    /// the core: a correction tool reads them through [`crate::tool::Ctx::shading`].
+    pub shading: Option<Arc<GainMap>>,
     /// Set for the two sources of an over-cap raw (its editing proxy and its full-res
     /// export decode); `None` when `pixels` is the whole source.
     pub(crate) original: Option<Original>,
@@ -249,6 +332,8 @@ impl SourceImage {
             size,
             primaries,
             pixels,
+            lens: None,
+            shading: None,
             original: None,
         }
     }

@@ -523,9 +523,31 @@ pub(crate) fn toggle(
     disabled: bool,
     description: Option<&str>,
 ) -> El {
+    let r = switch_row(param_key(id, path), label, checked, disabled, description);
+    if disabled {
+        return r;
+    }
+    let toggle_path = path.to_vec();
+    r.on_press(move |s: &mut State| {
+        let next = if current_bool(s, id, &toggle_path) {
+            0.0
+        } else {
+            1.0
+        };
+        set_param(s, id, &toggle_path, next, Quality::Final);
+    })
+}
+
+/// The toggle switch row without an action: the caller adds `on_press` when enabled.
+pub(crate) fn switch_row(
+    key: String,
+    label: &str,
+    checked: bool,
+    disabled: bool,
+    description: Option<&str>,
+) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
-    let key = param_key(id, path);
     let track_w = 50.0f32;
     let track_h = 28.0f32;
     let knob_d = 22.0f32;
@@ -605,18 +627,7 @@ pub(crate) fn toggle(
         r = r.description(desc.to_string());
     }
     if !disabled {
-        let toggle_path = path.to_vec();
-        r = r
-            .hover(t.hover)
-            .press(t.press)
-            .on_press(move |s: &mut State| {
-                let next = if current_bool(s, id, &toggle_path) {
-                    0.0
-                } else {
-                    1.0
-                };
-                set_param(s, id, &toggle_path, next, Quality::Final);
-            });
+        r = r.hover(t.hover).press(t.press);
     }
     r
 }
@@ -3055,11 +3066,7 @@ pub(crate) fn on_canvas(
     } else {
         1.0
     };
-    let tool_ctx = Ctx {
-        scale: 1.0,
-        source_size: Size::new(1, 1),
-        frame,
-    };
+    let tool_ctx = Ctx::new(1.0, Size::new(1, 1), frame);
     // A frame-changing tool's crop is edited over its uncropped output (the preview shows
     // the same, see `crate::crop_view`): handles live in the pre-crop frame, the box is the
     // effective crop the tool's `handles` report (aspect applied), and outside it is dimmed.

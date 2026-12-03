@@ -13,8 +13,8 @@ use crate::edit::{
     Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, RawBlock, SourceRef, StackEntry,
 };
 use crate::exec::{
-    CoreRes, Exec, Flow, Frame, Frm, LayerRaster, Plan, Region, Stop, asks_mask_in, mask_index,
-    source_frame,
+    CoreRes, Exec, Flow, Frame, Frm, LayerRaster, Plan, PlannedProbe, Region, Stop, asks_mask_in,
+    mask_index, source_frame,
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
@@ -26,8 +26,8 @@ use crate::params::{BlobRef, ParamValue};
 use crate::raw::Original;
 use crate::registry::{BITMAP_MASK, Registry};
 use crate::tool::{
-    Advisory, BakeCtx, Blob, CpuImage, Ctx, HandleShape, InputKind, ProbeCtx, ToolDef, ToolId,
-    ToolKind, ToolOutput,
+    Advisory, BakeCtx, Blob, CpuImage, Ctx, FrameProbe, HandleShape, InputKind, ProbeCtx,
+    ProbeValue, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::util::{Lru, hash_of, mix};
 use crate::wgsl::assemble::Unit;
@@ -160,6 +160,8 @@ pub struct DebugStats {
     pub proxy_bytes: u64,
     /// Preview proxies developed so far (one per rebuild; the expensive path).
     pub proxy_builds: u64,
+    /// Frame probe inputs developed so far (cache misses of the probe input).
+    pub probe_inputs: u64,
     pub units: usize,
     pub pipelines: usize,
     pub uploaded_bytes: u64,
@@ -243,13 +245,32 @@ const MASK_LAYER_BUDGET: u64 = 64 << 20;
 pub(crate) const PROXY_BYTE_CAP: u64 = 128 << 20;
 /// CPU memory budget for cached low-res whole-frame probe images (at most 128 px long edge).
 const DEFAULT_PROBE_BUDGET: u64 = 8 << 20;
-/// CPU memory budget for cached `FrameProbe` results: a few hundred bytes each.
-const DEFAULT_PROBE_STAT_BUDGET: u64 = 1 << 20;
+/// CPU memory budget for cached `FrameProbe` results: a statistic plus its data, from tens
+/// of bytes up to 256 KB ([`ProbeValue::MAX_DATA`] floats). Room for 32 of the largest, and
+/// for a few hundred typical ones (a phone's gain grids are a few KB).
+const DEFAULT_PROBE_STAT_BUDGET: u64 = 8 << 20;
 /// Long edge in px of the low-resolution whole-frame probe image handed to `FrameProbe`.
 const PROBE_LONG_EDGE: f32 = 128.0;
 
 /// Cached result: image, frame size (Pt) and tile origin.
 type CachedFrame = (Img, [f32; 2], [i32; 2]);
+
+/// What a probe walk does at each instance with a `FrameProbe`.
+#[derive(Clone, Copy)]
+enum ProbeMode {
+    /// Compute (or reuse from `probe_stats`) every probe, as a render does.
+    Compute,
+    /// Only read this instance's probe from `probe_stats`; never develop or compute.
+    Lookup(InstanceId),
+}
+
+/// State of one probe walk over a record (`Engine::compute_probes`).
+struct ProbeWalk<'a> {
+    mode: ProbeMode,
+    frames: &'a HashMap<InstanceId, Frame>,
+    probes: &'a mut HashMap<InstanceId, PlannedProbe>,
+    probe_scale: f32,
+}
 /// Output-encode pipeline and its two bind group layouts.
 type Encoder = (wgpu::RenderPipeline, [wgpu::BindGroupLayout; 2]);
 type CheckFn<'a> = dyn Fn(&Instance, &mut Vec<Issue>) -> Option<Arc<ToolDef>> + 'a;
@@ -300,13 +321,15 @@ pub struct Engine {
     probe_cache: Mutex<Lru<u64, Arc<CpuImage>>>,
     /// Computed `FrameProbe` results, keyed by the probe input and the tool's params, so
     /// every tile of a render (and every render of an unchanged record) skips the CPU work.
-    probe_stats: Mutex<Lru<u64, [f32; 4]>>,
+    probe_stats: Mutex<Lru<u64, Arc<ProbeValue>>>,
     /// Developed, downscaled preview bases (scale < 1), keyed by `(source id, is_binned)`.
     /// Keeping binned Stage-2 proxies separate from full Stage-3 proxies avoids evicting
     /// one with the other; building the full proxy drops the binned entry. See `ProxyEntry`.
     pub(crate) proxy: Mutex<HashMap<(String, bool), ProxyEntry>>,
     /// How many preview proxies were developed (a diagnostic counter).
     pub(crate) proxy_builds: AtomicU64,
+    /// Frame probe inputs developed (see `DebugStats::probe_inputs`).
+    probe_inputs: AtomicU64,
     /// When false, scale < 1 renders develop per tile as before (used by tests to compare
     /// the proxy path against the reference).
     proxy_enabled: AtomicBool,
@@ -423,6 +446,7 @@ impl Engine {
             probe_stats: Mutex::new(Lru::new(DEFAULT_PROBE_STAT_BUDGET)),
             proxy: Mutex::default(),
             proxy_builds: AtomicU64::new(0),
+            probe_inputs: AtomicU64::new(0),
             proxy_enabled: AtomicBool::new(true),
             encoders: Mutex::default(),
             max_tile: AtomicU32::new(max_tile),
@@ -943,6 +967,8 @@ impl Engine {
             scale: scale / src.bin() as f32,
             source_size: src.size,
             frame: frame.rect(),
+            lens: src.lens.clone(),
+            shading: src.shading.clone(),
         }
     }
 
@@ -1098,6 +1124,13 @@ impl Engine {
             atlas,
             lut: lut_tex.create_view(&Default::default()),
             data: storage(&self.gpu, bytemuck::cast_slice(&data), false),
+            no_probe_data: Img::upload(
+                &self.gpu,
+                Size::new(1, 1),
+                wgpu::TextureFormat::R32Float,
+                &[[0.0; 4]],
+                "no probe data",
+            ),
         }
     }
 
@@ -1191,19 +1224,50 @@ impl Engine {
         plan: &mut Plan,
         stop: Option<Stop>,
     ) -> Result<()> {
-        let probe_scale = (PROBE_LONG_EDGE / src.size.long_edge().max(1) as f32).min(1.0);
+        let mut walk = ProbeWalk {
+            mode: ProbeMode::Compute,
+            frames: &plan.frames,
+            probes: &mut plan.probes,
+            probe_scale: (PROBE_LONG_EDGE / src.size.long_edge().max(1) as f32).min(1.0),
+        };
+        self.collect_raw_probes(rec, src, &mut walk)?;
         let mut prefix: Vec<StackEntry> = Vec::new();
-        self.collect_probes(
-            rec,
-            src,
-            &rec.stack,
-            &mut prefix,
-            probe_scale,
-            stop,
-            false,
-            plan,
-        )
-        .map(|_| ())
+        self.collect_probes(rec, src, &rec.stack, &mut prefix, stop, false, &mut walk)
+            .map(|_| ())
+    }
+
+    /// Probes of raw block (Mosaic) tools. A raw tool's probe input is the photo developed
+    /// with only the raw tools before it (white balance, demosaic and camera matrix applied,
+    /// an empty stack), so a correction never measures its own result.
+    fn collect_raw_probes(
+        &self,
+        rec: &EditRecord,
+        src: &Arc<SourceImage>,
+        walk: &mut ProbeWalk,
+    ) -> Result<()> {
+        let Some(raw) = &rec.raw else {
+            return Ok(());
+        };
+        for (i, inst) in raw.tools.iter().enumerate() {
+            let def = self.def(inst)?;
+            if !inst.enabled || inst.is_identity(&def) {
+                continue;
+            }
+            let Some(fp) = &def.callbacks.frame_probe else {
+                continue;
+            };
+            let mut before = EditRecord::new(rec.source.clone());
+            before.working = rec.working;
+            before.raw = Some(RawBlock {
+                demosaic: raw.demosaic.clone(),
+                tools: raw.tools[..i].to_vec(),
+            });
+            before.output = rec.output.clone();
+            before.blobs = rec.blobs.clone();
+            before.next_id = rec.next_id;
+            self.walk_probe(walk, fp, inst, &def, &before, src, &[], source_frame(src.size))?;
+        }
+        Ok(())
     }
 
     /// Walks `entries`, computing probes until `stop` is reached. Returns true when the
@@ -1216,10 +1280,9 @@ impl Engine {
         src: &Arc<SourceImage>,
         entries: &[StackEntry],
         prefix: &mut Vec<StackEntry>,
-        probe_scale: f32,
         stop: Option<Stop>,
         frozen: bool,
-        plan: &mut Plan,
+        walk: &mut ProbeWalk,
     ) -> Result<bool> {
         for e in entries {
             match e {
@@ -1232,35 +1295,13 @@ impl Engine {
                         let def = self.def(inst)?;
                         if !inst.is_identity(&def)
                             && let Some(fp) = &def.callbacks.frame_probe
-                            && (fp.needed)(&inst.params)
                         {
-                            let key = Self::probe_input_key(src, rec, prefix);
-                            let stat_key = mix(key, hash_of(&inst.params));
-                            let cached = self.probe_stats.lock().unwrap().get(&stat_key);
-                            let stat = match cached {
-                                Some(v) => v,
-                                None => {
-                                    let input =
-                                        self.probe_input(rec, src, prefix, probe_scale, key)?;
-                                    let frame = plan
-                                        .frames
-                                        .get(&inst.id)
-                                        .copied()
-                                        .unwrap_or_else(|| source_frame(src.size));
-                                    let ctx = self.ctx_for_src(src, probe_scale, frame);
-                                    let stat = (fp.compute)(
-                                        &inst.params,
-                                        &ProbeCtx {
-                                            input: (*input).clone(),
-                                            working: rec.working,
-                                            ctx,
-                                        },
-                                    );
-                                    self.probe_stats.lock().unwrap().put(stat_key, stat, 64);
-                                    stat
-                                }
-                            };
-                            plan.probes.insert(inst.id, stat);
+                            let frame = walk
+                                .frames
+                                .get(&inst.id)
+                                .copied()
+                                .unwrap_or_else(|| source_frame(src.size));
+                            self.walk_probe(walk, fp, inst, &def, rec, src, prefix, frame)?;
                         }
                         if stop == Some(Stop::After(inst.id)) {
                             return Ok(true);
@@ -1277,16 +1318,7 @@ impl Engine {
                         }
                         // `frozen` means the inner walk cannot push masked siblings into the
                         // prefix, so passing it through is enough to exclude them.
-                        if self.collect_probes(
-                            rec,
-                            src,
-                            &ms.entries,
-                            prefix,
-                            probe_scale,
-                            stop,
-                            true,
-                            plan,
-                        )? {
+                        if self.collect_probes(rec, src, &ms.entries, prefix, stop, true, walk)? {
                             return Ok(true);
                         }
                         if stop == Some(Stop::After(ms.id)) {
@@ -1300,6 +1332,91 @@ impl Engine {
             }
         }
         Ok(false)
+    }
+
+    /// One instance's step of a probe walk: computes its value (or, for a lookup, only reads
+    /// it from `probe_stats`, and only for the asked instance) into `walk.probes`.
+    #[allow(clippy::too_many_arguments)]
+    fn walk_probe(
+        &self,
+        walk: &mut ProbeWalk,
+        fp: &FrameProbe,
+        inst: &Instance,
+        def: &ToolDef,
+        input_rec: &EditRecord,
+        src: &Arc<SourceImage>,
+        prefix: &[StackEntry],
+        frame: Frame,
+    ) -> Result<()> {
+        let key = Self::probe_input_key(src, input_rec, prefix);
+        let stat_key = mix(key, hash_of(&inst.params));
+        let value = match walk.mode {
+            ProbeMode::Lookup(id) if id != inst.id => return Ok(()),
+            ProbeMode::Lookup(_) => match self.probe_stats.lock().unwrap().get(&stat_key) {
+                Some(v) => v,
+                None => return Ok(()),
+            },
+            ProbeMode::Compute => {
+                let ctx = self.ctx_for_src(src, walk.probe_scale, frame);
+                self.run_probe(fp, inst, def, input_rec, src, prefix, walk.probe_scale, ctx)?
+            }
+        };
+        walk.probes.insert(inst.id, PlannedProbe::new(value));
+        Ok(())
+    }
+
+    /// One instance's probe value (from `probe_stats` when its input and params are
+    /// unchanged): `fp` run on `input_rec` with `prefix` as its stack. The input is only
+    /// developed when `fp.needed` asks for it. Fails when the value's data exceeds
+    /// [`ProbeValue::MAX_DATA`].
+    #[allow(clippy::too_many_arguments)]
+    fn run_probe(
+        &self,
+        fp: &FrameProbe,
+        inst: &Instance,
+        def: &ToolDef,
+        input_rec: &EditRecord,
+        src: &Arc<SourceImage>,
+        prefix: &[StackEntry],
+        probe_scale: f32,
+        ctx: Ctx,
+    ) -> Result<Arc<ProbeValue>> {
+        let key = Self::probe_input_key(src, input_rec, prefix);
+        let stat_key = mix(key, hash_of(&inst.params));
+        if let Some(v) = self.probe_stats.lock().unwrap().get(&stat_key) {
+            return Ok(v);
+        }
+        let input = if (fp.needed)(&inst.params, &ctx) {
+            (*self.probe_input(input_rec, src, prefix, probe_scale, key)?).clone()
+        } else {
+            CpuImage {
+                size: Size::new(0, 0),
+                data: Vec::new(),
+            }
+        };
+        let value = (fp.compute)(
+            &inst.params,
+            &ProbeCtx {
+                input,
+                working: input_rec.working,
+                ctx,
+            },
+        );
+        if value.data.len() > ProbeValue::MAX_DATA {
+            return Err(EngineError::Other(format!(
+                "`{}` frame probe returned {} values; the limit is {}",
+                def.id,
+                value.data.len(),
+                ProbeValue::MAX_DATA
+            )));
+        }
+        let value = Arc::new(value);
+        let bytes = 64 + 4 * value.data.len() as u64;
+        self.probe_stats
+            .lock()
+            .unwrap()
+            .put(stat_key, value.clone(), bytes);
+        Ok(value)
     }
 
     /// Cache key of a probe's input image: the source pixels, working space, raw block and
@@ -1327,6 +1444,7 @@ impl Engine {
         if let Some(hit) = self.probe_cache.lock().unwrap().get(&key) {
             return Ok(hit);
         }
+        self.probe_inputs.fetch_add(1, Ordering::Relaxed);
         let mut prefix_rec = EditRecord::new(rec.source.clone());
         prefix_rec.working = rec.working;
         prefix_rec.raw = rec.raw.clone();
@@ -1487,6 +1605,7 @@ impl Engine {
             upload_bytes: uploads.bytes(),
             proxy_bytes,
             proxy_builds: self.proxy_builds.load(Ordering::Relaxed),
+            probe_inputs: self.probe_inputs.load(Ordering::Relaxed),
             units: self.units.lock().unwrap().len(),
             pipelines: self.pipelines.len(),
             uploaded_bytes: crate::gpu::uploaded_bytes(),
@@ -2270,6 +2389,51 @@ impl Engine {
             }
         }
         Ok(p)
+    }
+
+    /// The [`FrameProbe`] value instance `inst` got in the latest render of `rec` that
+    /// computed it, from the engine's probe cache: from the full source or its binned quick
+    /// copy. Never develops, plans or computes anything, so it is cheap on a UI thread;
+    /// `None` when no such value is cached (not rendered yet, evicted, or `inst` has no
+    /// probe).
+    pub fn frame_probe_value(
+        &self,
+        rec: &EditRecord,
+        inst: InstanceId,
+    ) -> Result<Option<Arc<ProbeValue>>> {
+        let full = self.source(rec)?;
+        let binned = self
+            .binned_sources
+            .lock()
+            .unwrap()
+            .get(&full.id.0)
+            .cloned()
+            .flatten();
+        let no_frames = HashMap::new();
+        for src in [Some(full), binned].into_iter().flatten() {
+            let mut probes = HashMap::new();
+            let mut walk = ProbeWalk {
+                mode: ProbeMode::Lookup(inst),
+                frames: &no_frames,
+                probes: &mut probes,
+                probe_scale: 1.0,
+            };
+            self.collect_raw_probes(rec, &src, &mut walk)?;
+            let mut prefix = Vec::new();
+            self.collect_probes(
+                rec,
+                &src,
+                &rec.stack,
+                &mut prefix,
+                Some(Stop::After(inst)),
+                false,
+                &mut walk,
+            )?;
+            if let Some(p) = probes.remove(&inst) {
+                return Ok(Some(p.value));
+            }
+        }
+        Ok(None)
     }
 
     /// The input context of `inst` (for calling its drag/stroke callbacks).

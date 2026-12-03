@@ -1048,6 +1048,126 @@ fn raw_mosaic_offers_demosaic_choice() {
 }
 
 #[test]
+fn raw_panel_toggles_vignette_correction_and_names_its_source() {
+    use prism_core::io::{Cfa, LensInfo, Mosaic, SourceImage, SourcePixels};
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    let eng = rt.state.engine.clone().unwrap();
+    let mut img = SourceImage::new(
+        SourceId("raw-lens".into()),
+        11,
+        prism_core::Size::new(96, 64),
+        prism_core::Primaries::REC709,
+        SourcePixels::Mosaic(Mosaic {
+            cfa: Cfa::bayer("RGGB"),
+            data: vec![0.2; 96 * 64],
+            wb: [2.0, 1.0, 1.5],
+            cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+        }),
+    );
+    img.lens = Some(Arc::new(LensInfo {
+        camera_make: "Sony".into(),
+        camera_model: "NEX-7".into(),
+        lens_make: "Sony".into(),
+        lens_model: "E 16mm F2.8".into(),
+        focal_length: Some(16.0),
+        f_number: Some(2.8),
+        crop_factor: None,
+    }));
+    let rec = eng.add_source(img).unwrap();
+    rt.update(|s, _| {
+        s.open_result(Ok(Opened {
+            rec,
+            name: "raw".into(),
+            open_gen: s.open_gen.load(Ordering::SeqCst),
+            use_binned_stage: false,
+        }))
+    });
+    settle(&mut rt, "render", |s| s.has_preview && idle(s));
+    tap(&mut rt, "tool-raw");
+    assert_eq!(panel_view(&rt.state), PanelView::Raw);
+    // Let the panel finish opening so the whole row is on screen.
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let [_, y, _, h] = element_rect(&rt, "raw-vignette");
+    assert!(y + h <= 844.0, "the switch fits on screen: {y} + {h}");
+    assert!(
+        texts(&rt).iter().any(|t| t == "Lens profile: Sony E 16mm f/2.8"),
+        "{:?}",
+        texts(&rt)
+    );
+    let vignette = ToolId::new("builtin.raw.vignette");
+    let on = |rt: &Runtime<State>| {
+        let raw = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap();
+        raw.tools.iter().filter(|t| t.tool == vignette).count()
+    };
+    assert_eq!(on(&rt), 0, "off by default");
+    tap(&mut rt, "raw-vignette");
+    settle(&mut rt, "corrected render", idle);
+    assert_eq!(on(&rt), 1);
+    assert!(
+        !toast_text(&rt.state).contains("failed"),
+        "{:?}",
+        rt.state.toast
+    );
+    tap(&mut rt, "raw-vignette");
+    settle(&mut rt, "uncorrected render", idle);
+    assert_eq!(on(&rt), 0);
+    // Each toggle is an undo step.
+    tap(&mut rt, "undo");
+    settle(&mut rt, "undone", idle);
+    assert_eq!(on(&rt), 1);
+}
+
+#[test]
+fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
+    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    let eng = rt.state.engine.clone().unwrap();
+    // A flat frame without camera or lens data: nothing to estimate.
+    let rec = eng
+        .add_source(SourceImage::new(
+            SourceId("raw-flat".into()),
+            12,
+            prism_core::Size::new(96, 64),
+            prism_core::Primaries::REC709,
+            SourcePixels::Mosaic(Mosaic {
+                cfa: Cfa::bayer("RGGB"),
+                data: vec![0.2; 96 * 64],
+                wb: [1.0, 1.0, 1.0],
+                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+            }),
+        ))
+        .unwrap();
+    rt.update(|s, _| {
+        s.open_result(Ok(Opened {
+            rec,
+            name: "raw".into(),
+            open_gen: s.open_gen.load(Ordering::SeqCst),
+            use_binned_stage: false,
+        }))
+    });
+    settle(&mut rt, "render", |s| s.has_preview && idle(s));
+    tap(&mut rt, "tool-raw");
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(texts(&rt).iter().any(|t| t == "Estimated"), "{:?}", texts(&rt));
+    tap(&mut rt, "raw-vignette");
+    settle(&mut rt, "corrected render", idle);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        texts(&rt).iter().any(|t| t == "Unavailable"),
+        "{:?}",
+        texts(&rt)
+    );
+}
+
+#[test]
 fn nested_bool_params_toggle_on_and_off() {
     let mut s = State::new();
     let id = InstanceId(1);

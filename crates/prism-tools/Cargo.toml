@@ -1,11 +1,14 @@
 [package]
 name = "prism-tools"
 edition.workspace = true
-license.workspace = true
+# Code is MIT; the embedded lensfun extract (data/lensfun) is CC BY-SA 3.0.
+license = "MIT AND CC-BY-SA-3.0"
 version.workspace = true
 
 [dependencies]
 prism-core = { path = "../prism-core" }
+# Inflates the embedded lensfun extract; already in the tree via `image`.
+miniz_oxide = "0.8"
 
 [dev-dependencies]
 half.workspace = true

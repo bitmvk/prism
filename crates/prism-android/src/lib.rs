@@ -124,7 +124,7 @@ const SECTION_H: f32 = 16.0;
 /// Panel heights. Content without its own height scrolls inside [`PANEL_H`] (Basic shows four
 /// sliders); panels whose content is shorter shrink to it ([`panel_height`]).
 const PANEL_H: f32 = 260.0;
-const RAW_PANEL_H: f32 = 180.0;
+const RAW_PANEL_H: f32 = 250.0;
 const WHEEL_PANEL_H: f32 = 380.0;
 const CURVE_PANEL_H: f32 = 320.0;
 const BAND_PANEL_H: f32 = 272.0;
@@ -821,7 +821,11 @@ pub struct State {
     /// Cached input [`Ctx`] for the open tool, keyed by `(open_gen, id, is_pending, prefix_sig)`
     /// where `prefix_sig` covers `source`, `raw`, and every stack entry strictly before `id`.
     /// Eliminates redundant `Engine::plan_for` calls on the UI thread during geometry drags.
-    cached_tool_ctx: Cell<Option<CachedToolCtx>>,
+    cached_tool_ctx: RefCell<Option<CachedToolCtx>>,
+    /// Vignette Correction's status line for the open photo, keyed by the source and the
+    /// edit revision it was worked out for, so the lens profile lookup does not run every
+    /// frame.
+    vignette_source: RefCell<Option<(prism_core::edit::SourceRef, u64, String)>>,
     /// Last [`tool_prefix_sig`], reused while the record is unchanged (`edit_rev`): `poll`
     /// and `view` ask for it on every frame a curve or canvas tool is open.
     prefix_sig_cache: RefCell<Option<CachedPrefixSig>>,
@@ -950,7 +954,8 @@ impl State {
             tabs: HashMap::new(),
             base_crop_view: None,
             last_preview_render: None,
-            cached_tool_ctx: Cell::new(None),
+            cached_tool_ctx: RefCell::new(None),
+            vignette_source: RefCell::new(None),
             prefix_sig_cache: RefCell::new(None),
             shown_crop_view: None,
             pending_jpeg: None,
@@ -1112,7 +1117,7 @@ impl State {
         self.band_selection.clear();
         self.base_crop_view = None;
         self.last_preview_render = None;
-        self.cached_tool_ctx.set(None);
+        self.cached_tool_ctx.replace(None);
         self.shown_crop_view = None;
     }
 
@@ -5957,6 +5962,7 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
             ),
         );
     }
+    let vignette = raw_vignette_row(s, eng, rec);
     Some(panel_content_transition(
         col()
             .key("panel-raw")
@@ -5985,8 +5991,74 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
                     .font(type_::SECTION)
                     .color(t.text_secondary),
             )
-            .child(r),
+            .child(r)
+            .children(vignette),
     ))
+}
+
+/// The raw block's automatic vignetting correction tool.
+const VIGNETTE_CORRECTION: &str = "builtin.raw.vignette";
+
+/// Vignette Correction's on/off switch; its description says where the correction comes
+/// from. On means the tool is in the raw block, off that it is not (the default).
+fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
+    let raw = rec.raw.as_ref()?;
+    let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
+    let inst = raw.tools.iter().find(|t| t.tool == def.id);
+    let on = inst.is_some();
+    let cached = s
+        .vignette_source
+        .borrow()
+        .as_ref()
+        .filter(|(src, _, _)| *src == rec.source)
+        .map(|(_, rev, text)| (*rev, text.clone()));
+    let source = match cached {
+        Some((rev, text)) if rev == s.edit_rev => text,
+        _ => {
+            use prism_tools::vignette_correction::{Source, source};
+            // Every raw instance sees the same source metadata; the demosaic always exists.
+            let ctx = eng.tool_ctx(rec, raw.demosaic.id).ok()?;
+            // Cache-only: `None` until a render of this edit has computed the probe.
+            let probe = inst.and_then(|i| eng.frame_probe_value(rec, i.id).ok().flatten());
+            let found = source(&ctx, true, probe.as_deref());
+            if on && probe.is_none() && found == Source::Estimated {
+                // Whether the estimate found anything is not known yet: show the last
+                // known status and ask again on the next frame.
+                cached.map_or_else(|| "…".to_string(), |(_, text)| text)
+            } else {
+                let text = found.to_string();
+                s.vignette_source
+                    .replace(Some((rec.source.clone(), s.edit_rev, text.clone())));
+                text
+            }
+        }
+    };
+    Some(
+        widgets::switch_row(
+            "raw-vignette".into(),
+            &def.name,
+            on,
+            false,
+            Some(&source),
+        )
+        .on_press(|s: &mut State| {
+            let Some(eng) = s.engine.clone() else { return };
+            let Some(def) = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION)).cloned() else {
+                return;
+            };
+            s.edit(Quality::Final, |rec| {
+                let on = rec
+                    .raw
+                    .as_ref()
+                    .is_some_and(|r| r.tools.iter().any(|t| t.tool == def.id));
+                let inst = (!on).then(|| rec.instance(&def));
+                if let Some(raw) = rec.raw.as_mut() {
+                    raw.tools.retain(|t| t.tool != def.id);
+                    raw.tools.extend(inst);
+                }
+            });
+        }),
+    )
 }
 
 /// The open panel's content. Which panel is open is decided by [`panel_view`]; nothing but the
@@ -6777,17 +6849,17 @@ impl State {
         let is_pending = pending.is_some();
         let open_gen = self.open_gen.load(Ordering::SeqCst);
         let sig = self.prefix_sig(eng, rec, inst, pending);
-        if let Some((cg, cid, cp, csig, ctx)) = self.cached_tool_ctx.get()
-            && cg == open_gen
-            && cid == inst.id
-            && cp == is_pending
-            && csig == sig
+        if let Some((cg, cid, cp, csig, ctx)) = &*self.cached_tool_ctx.borrow()
+            && *cg == open_gen
+            && *cid == inst.id
+            && *cp == is_pending
+            && *csig == sig
         {
-            return Some(ctx);
+            return Some(ctx.clone());
         }
         let ctx = tool_ctx_for(eng, rec, inst, pending)?;
         self.cached_tool_ctx
-            .set(Some((open_gen, inst.id, is_pending, sig, ctx)));
+            .replace(Some((open_gen, inst.id, is_pending, sig, ctx.clone())));
         Some(ctx)
     }
 }

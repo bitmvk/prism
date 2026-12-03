@@ -2,6 +2,7 @@
 //! The core has no tools of its own; every tool is an extension (`ToolDef`).
 
 pub mod color;
+mod dng;
 pub mod edit;
 pub mod engine;
 mod exec;

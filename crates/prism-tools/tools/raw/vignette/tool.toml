@@ -1,0 +1,14 @@
+id = "builtin.raw.vignette"
+version = 1
+name = "Vignette Correction"
+icon = "icon.svg"
+input = "mosaic"
+output = "image"
+placement = "early"
+
+# Automatic lens vignetting correction. No params: the falloff comes from the file's
+# shading data, a lensfun lens profile or an estimate (see prism-tools
+# `vignette_correction.rs`) and arrives as the frame probe.
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"

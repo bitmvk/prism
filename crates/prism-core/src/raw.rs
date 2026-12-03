@@ -33,9 +33,12 @@
 use crate::color::Primaries;
 use crate::edit::SourceId;
 use crate::geom::{Mat3, Size};
-use crate::io::{Cfa, IoError, Mosaic, SourceImage, SourcePixels};
+use crate::dng::{Layout, Stage};
+use crate::io::{Cfa, GainMap, IoError, LensInfo, Mosaic, SourceImage, SourcePixels};
 use rawler::RawImage;
-use rawler::decoders::{Orientation, RawDecodeParams};
+use rawler::decoders::{Orientation, RawDecodeParams, WellKnownIFD};
+use rawler::formats::tiff::Value;
+use rawler::tags::{DngTag, ExifTag};
 use rawler::imgop::xyz::Illuminant;
 use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
@@ -106,7 +109,7 @@ pub(crate) enum Orient {
 
 impl Orient {
     /// Whether this orientation swaps the two axes (the output size is `h × w`).
-    fn transposes(&self) -> bool {
+    pub(crate) fn transposes(&self) -> bool {
         matches!(
             self,
             Orient::Transpose | Orient::Rotate90 | Orient::Transverse | Orient::Rotate270
@@ -115,7 +118,7 @@ impl Orient {
 
     /// Maps an oriented output pixel `(x, y)` (of a `w × h` source) back to its source
     /// pixel. `w, h` are the source (cropped) dimensions.
-    fn map(&self, x: usize, y: usize, w: usize, h: usize) -> (usize, usize) {
+    pub(crate) fn map(&self, x: usize, y: usize, w: usize, h: usize) -> (usize, usize) {
         match self {
             Orient::Normal => (x, y),
             Orient::HorizontalFlip => (w - 1 - x, y),
@@ -125,6 +128,22 @@ impl Orient {
             Orient::Rotate90 => (y, h - 1 - x),
             Orient::Transverse => (w - 1 - y, h - 1 - x),
             Orient::Rotate270 => (w - 1 - y, x),
+        }
+    }
+
+    /// [`Orient::map`] on fractions of the frame: `(swap, flip_x, flip_y)` such that the
+    /// source fraction is `(p, q) = if swap { (v, u) } else { (u, v) }` of the oriented
+    /// fraction `(u, v)`, then `1 - p` when `flip_x` and `1 - q` when `flip_y`.
+    pub(crate) fn fractional(&self) -> (bool, bool, bool) {
+        match self {
+            Orient::Normal => (false, false, false),
+            Orient::HorizontalFlip => (false, true, false),
+            Orient::Rotate180 => (false, true, true),
+            Orient::VerticalFlip => (false, false, true),
+            Orient::Transpose => (true, false, false),
+            Orient::Rotate90 => (true, false, true),
+            Orient::Transverse => (true, true, true),
+            Orient::Rotate270 => (true, true, false),
         }
     }
 }
@@ -341,6 +360,11 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
         src.primaries,
         pixels,
     );
+    img.lens = src.lens.clone();
+    img.shading = match (&src.shading, &src.pixels) {
+        (Some(g), SourcePixels::Mosaic(m)) if binnable(g, &m.cfa) => Some(g.clone()),
+        _ => None,
+    };
     img.original = Some(Original::QuickProxy {
         bin: src.bin().saturating_mul(bin.max(1)),
     });
@@ -393,6 +417,7 @@ pub(crate) fn decode_full(
         DevKind::LinearRgb | DevKind::Mono => SourcePixels::Rgb(Vec::new()),
     };
     let mut img = SourceImage::new(id, content_hash, dev.size(), dev.primaries(), pixels);
+    attach_metadata(&mut img, &src, &raw, &dev, false);
     img.original = Some(Original::FullRes(Box::new(FullRes {
         dev,
         data: raw.data,
@@ -414,17 +439,141 @@ fn decode_source(
     let full_size = dev.size();
     // The decoded, cropped frame decides: it is what would be developed to full `f32`.
     if !over_cap(full_size.w, full_size.h, max_megapixels) {
-        return dev.source((&raw.data).into(), id, content_hash).map(Some);
+        let mut img = dev.source((&raw.data).into(), id, content_hash)?;
+        attach_metadata(&mut img, &src, &raw, &dev, false);
+        return Ok(Some(img));
     }
     let bin = bin_factor(full_size.w, full_size.h, dev.period(), max_megapixels);
     let (pixels, primaries, size) = dev.binned((&raw.data).into(), bin)?;
     let mut img = SourceImage::new(id, content_hash, size, primaries, pixels);
+    attach_metadata(&mut img, &src, &raw, &dev, true);
     img.original = Some(Original::Proxy(OriginalRaw {
         size: full_size,
         bin,
         bytes,
     }));
     Ok(Some(img))
+}
+
+/// Fills `img.lens` and `img.shading` from the file. Metadata is optional: a decoder
+/// error or panic leaves both unset instead of failing the decode.
+/// `binned` drops shading a binned proxy cannot use (see [`binnable`]).
+fn attach_metadata(
+    img: &mut SourceImage,
+    src: &RawSource,
+    raw: &RawImage,
+    dev: &Develop,
+    binned: bool,
+) {
+    let meta = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let decoder = rawler::get_decoder(src).ok()?;
+        let ifd = |wk| decoder.ifd(wk).ok().flatten();
+        let exif_ifd = ifd(WellKnownIFD::Exif);
+        let root_ifd = ifd(WellKnownIFD::Root);
+        let dng_ifd = ifd(WellKnownIFD::VirtualDngRawTags);
+        let meta = decoder.raw_metadata(src, &RawDecodeParams::default()).ok();
+        let lens = meta.map(|m| {
+            let exif = &m.exif;
+            // Prefer the file's EXIF lens name; without one, rawler's lens database name.
+            let (lens_make, lens_model) = match (&exif.lens_model, &m.lens) {
+                (Some(model), _) if !model.trim().is_empty() => {
+                    (exif.lens_make.clone().unwrap_or_default(), model.clone())
+                }
+                (_, Some(l)) => (l.lens_make.clone(), l.lens_model.clone()),
+                _ => (exif.lens_make.clone().unwrap_or_default(), String::new()),
+            };
+            let ratio = |r: &rawler::formats::tiff::Rational| {
+                (r.d != 0).then(|| r.n as f32 / r.d as f32).filter(|v| *v > 0.0)
+            };
+            let focal_length = exif.focal_length.as_ref().and_then(ratio);
+            let f_number = exif.fnumber.as_ref().and_then(ratio).or_else(|| {
+                // APEX aperture value: N = 2^(Av / 2).
+                exif.aperture_value
+                    .as_ref()
+                    .and_then(ratio)
+                    .map(|av| 2f32.powf(av / 2.0))
+            });
+            // EXIF tags live in the Exif IFD, but some DNGs keep them in the root IFD.
+            let f35 = [&exif_ifd, &root_ifd]
+                .into_iter()
+                .flatten()
+                .find_map(|i| i.get_entry(ExifTag::FocalLengthIn35mmFormat))
+                .map(|e| e.value.force_usize(0) as f32)
+                .filter(|v| *v > 0.0);
+            LensInfo {
+                camera_make: m.make,
+                camera_model: m.model,
+                lens_make,
+                lens_model,
+                focal_length,
+                f_number,
+                crop_factor: f35.zip(focal_length).map(|(e, f)| e / f),
+            }
+        });
+        // OpcodeList1 runs on raw values before linearization and black subtraction, so
+        // its gains do not mean the same on our normalized mosaic: only lists 2 and 3.
+        let lists = [DngTag::OpcodeList2, DngTag::OpcodeList3].map(|t| {
+            dng_ifd
+                .as_ref()
+                .and_then(|i| i.get_entry(t))
+                .and_then(|e| match &e.value {
+                    Value::Undefined(b) | Value::Byte(b) => Some(b.clone()),
+                    _ => None,
+                })
+        });
+        let shading = shading(raw, dev, &lists).filter(|g| !binned || binnable(g, dev.cfa()));
+        Some((lens, shading))
+    }))
+    .ok()
+    .flatten();
+    let Some((lens, shading)) = meta else {
+        return;
+    };
+    img.lens = lens.map(Arc::new);
+    img.shading = shading.map(Arc::new);
+}
+
+/// Whether a binned copy of a mosaic may keep `g`: a binned photosite averages full-res
+/// photosites of its colour, so `g` must pick its grid by colour alone, i.e. its period
+/// divides the CFA period. (Otherwise the binned preview gets no file shading and falls
+/// back like a file without any, while the full-resolution export applies it.)
+pub(crate) fn binnable(g: &GainMap, cfa: &Cfa) -> bool {
+    cfa.width.is_multiple_of(g.period[0].max(1)) && cfa.height.is_multiple_of(g.period[1].max(1))
+}
+
+/// The GainMaps of a CFA raw's opcode lists, in its decoded frame. Other layouts (linear
+/// DNGs) get none: the mosaic-stage correction tool cannot apply them.
+fn shading(raw: &RawImage, dev: &Develop, lists: &[Option<Vec<u8>>; 2]) -> Option<GainMap> {
+    let (_, flat, pw, ph) = dev.cfa.as_ref()?;
+    let color = |x: u32, y: u32| {
+        flat[((dev.y0 + y as usize) % ph) * pw + (dev.x0 + x as usize) % pw].min(2)
+    };
+    // Lists 2 and 3 apply to the active area.
+    let active = raw
+        .active_area
+        .map(|r| [r.p.x, r.p.y, r.d.w, r.d.h])
+        .unwrap_or([0, 0, raw.width, raw.height]);
+    let layouts: Vec<(Stage, Layout, Vec<crate::dng::OpcodeGainMap>)> = lists
+        .iter()
+        .zip([(Stage::Cfa, active), (Stage::Rgb, active)])
+        .filter_map(|(list, (stage, [sx, sy, sw, sh]))| {
+            let maps = crate::dng::parse_gain_maps(list.as_deref()?);
+            let inside = dev.x0 >= sx && dev.y0 >= sy && dev.x0 + dev.w <= sx + sw
+                && dev.y0 + dev.h <= sy + sh;
+            (!maps.is_empty() && inside).then(|| {
+                let layout = Layout {
+                    stage: [sw as u32, sh as u32],
+                    crop_origin: [(dev.x0 - sx) as u32, (dev.y0 - sy) as u32],
+                    crop: [dev.w as u32, dev.h as u32],
+                    orientation: dev.orientation,
+                    color: &color,
+                    cfa_period: [*pw as u32, *ph as u32],
+                };
+                (stage, layout, maps)
+            })
+        })
+        .collect();
+    crate::dng::to_gain_map(&layouts)
 }
 
 /// Whether a frame of `w × h` photosites is over the limit (`0` disables the limit).
@@ -1194,6 +1343,17 @@ mod tests {
         orientation: u16,
         preview: Option<(u32, u32, &[u8])>,
     ) -> Vec<u8> {
+        synthetic_dng_with(w, h, orientation, preview, Vec::new())
+    }
+
+    /// [`synthetic_dng`] with extra root IFD tags `(tag, type, count, little-endian value)`.
+    fn synthetic_dng_with(
+        w: u32,
+        h: u32,
+        orientation: u16,
+        preview: Option<(u32, u32, &[u8])>,
+        extra: Vec<(u16, u16, u32, Vec<u8>)>,
+    ) -> Vec<u8> {
         let short = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
         let long = |v: u32| v.to_le_bytes().to_vec();
         let raw_pixels = vec![30000u16; (w * h) as usize];
@@ -1220,6 +1380,7 @@ mod tests {
         if preview.is_some() {
             root_tags.push((330, 4, 1, long(0))); // SubIFDs (patched)
         }
+        root_tags.extend(extra);
         root_tags.sort_by_key(|t| t.0);
 
         let root_ifd_len = 2 + root_tags.len() * 12 + 4;
@@ -1353,6 +1514,130 @@ mod tests {
                 }
             }
             assert!(found > 0, "expected at least one embedded preview in {dir}");
+        }
+    }
+
+    /// A DNG's camera/lens tags and OpcodeList2 GainMaps reach the decoded source (with
+    /// the frame rotated by the file's orientation), and its quick binned copy keeps them.
+    #[test]
+    fn dng_lens_info_and_gain_maps_are_decoded() {
+        let ascii = |s: &str| {
+            let mut b = s.as_bytes().to_vec();
+            b.push(0);
+            (b.len() as u32, b)
+        };
+        let rational = |n: u32, d: u32| [n.to_le_bytes(), d.to_le_bytes()].concat();
+        // One map per Bayer site; site (x, y) has the constant gain 1 + site / 10, and the
+        // R site (0, 0) also ramps from 1 at the left edge to 2 at the right.
+        let mut ops = Vec::new();
+        for site in 0..4u32 {
+            let g = 1.0 + site as f32 / 10.0;
+            let gains = if site == 0 { [1.0f32, 2.0] } else { [g, g] };
+            ops.push((
+                crate::dng::GAIN_MAP_ID,
+                crate::dng::tests::gain_map_params(
+                    [site / 2, site % 2, 16, 24],
+                    [0, 1],
+                    [2, 2],
+                    [1, 2],
+                    [1.0, 1.0 - 1.0 / 24.0],
+                    [0.5, 0.5 / 24.0],
+                    1,
+                    &gains,
+                ),
+            ));
+        }
+        let list = crate::dng::tests::opcode_list(&ops);
+        let (make_n, make) = ascii("Google");
+        let (model_n, model) = ascii("Pixel 9");
+        let (lens_n, lens) = ascii("Pixel 9 back camera 6.9mm f/1.68");
+        let bytes = synthetic_dng_with(
+            24,
+            16,
+            6, // Rotate90: the frame is 16 × 24
+            None,
+            vec![
+                (271, 2, make_n, make),
+                (272, 2, model_n, model),
+                (33437, 5, 1, rational(168, 100)),
+                (37386, 5, 1, rational(690, 100)),
+                (41989, 3, 1, 24u16.to_le_bytes().to_vec()), // 35 mm equivalent focal
+                (42036, 2, lens_n, lens),
+                (51009, 7, list.len() as u32, list),
+            ],
+        );
+        let img = decode(SourceId("dng".into()), 1, Arc::new(bytes))
+            .unwrap()
+            .unwrap();
+        assert_eq!(img.size, Size::new(16, 24));
+        let lens = img.lens.as_ref().expect("lens info");
+        assert_eq!(lens.camera_make, "Google");
+        assert!(lens.camera_model.contains("Pixel 9"), "{}", lens.camera_model);
+        assert_eq!(lens.lens_model, "Pixel 9 back camera 6.9mm f/1.68");
+        assert!((lens.focal_length.unwrap() - 6.9).abs() < 1e-4);
+        assert!((lens.f_number.unwrap() - 1.68).abs() < 1e-4);
+        assert!((lens.crop_factor.unwrap() - 24.0 / 6.9).abs() < 1e-4);
+
+        let gm = img.shading.as_ref().expect("gain map");
+        assert_eq!(gm.period, [2, 2]);
+        let SourcePixels::Mosaic(m) = &img.pixels else {
+            panic!("CFA source")
+        };
+        // Rotate90 maps frame (x, y) to sensor (y, h - 1 - x): the sensor's left-to-right R
+        // ramp runs top to bottom in the frame, and every other site keeps its constant.
+        for y in 0..24 {
+            for x in 0..16 {
+                let (sx, sy) = Orient::Rotate90.map(x, y, 24, 16);
+                let site = (sy % 2) * 2 + sx % 2;
+                let want = if site == 0 {
+                    1.0 + (sx as f32 + 0.5 - 0.5) / 23.0
+                } else {
+                    1.0 + site as f32 / 10.0
+                };
+                let got = gm.gain_at(x as u32, y as u32, img.size);
+                assert!((got - want).abs() < 1e-4, "({x},{y}): {got} vs {want}");
+                // The R site of the frame's CFA is the one carrying the ramp.
+                assert_eq!(m.cfa.color_at(x as u32, y as u32) == 0, site == 0);
+            }
+        }
+        let binned = bin_source_image(&img, 2);
+        assert_eq!(binned.lens, img.lens);
+        assert_eq!(binned.shading, img.shading);
+    }
+
+    /// A binned copy keeps file shading only when the map picks its grid by colour alone.
+    #[test]
+    fn binned_sources_keep_only_shading_whose_period_divides_the_cfa() {
+        use crate::io::GainGrid;
+        let grid = GainGrid {
+            points: [1, 1],
+            origin: [0.5, 0.5],
+            spacing: [1.0, 1.0],
+            gains: vec![1.5],
+        };
+        let map = |period: [u32; 2]| GainMap {
+            period,
+            grids: vec![grid.clone(); (period[0] * period[1]) as usize],
+        };
+        let source = |g: GainMap| {
+            let mut img = SourceImage::new(
+                SourceId("bin".into()),
+                1,
+                Size::new(16, 16),
+                Primaries::REC709,
+                SourcePixels::Mosaic(Mosaic {
+                    cfa: Cfa::bayer("RGGB"),
+                    data: vec![0.5; 256],
+                    wb: [1.0; 3],
+                    cam_to_xyz: Primaries::REC709.to_xyz(),
+                }),
+            );
+            img.shading = Some(Arc::new(g));
+            img
+        };
+        for (period, kept) in [([1, 1], true), ([2, 2], true), ([3, 1], false), ([4, 4], false)] {
+            let binned = bin_source_image(&source(map(period)), 2);
+            assert_eq!(binned.shading.is_some(), kept, "period {period:?}");
         }
     }
 }

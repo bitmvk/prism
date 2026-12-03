@@ -3074,6 +3074,7 @@ version = "0.10.112"
 dependencies = [
  "half",
  "image",
+ "miniz_oxide 0.8.9",
  "pollster 0.4.0",
  "prism-core",
  "serde_json",

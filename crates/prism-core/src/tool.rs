@@ -113,7 +113,8 @@ pub struct FilterGraph {
     pub passes: Vec<Pass>,
     /// Optional per-pixel fast path (`fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f`).
     /// Used (and fused with adjacent `Pixel` tools) when every parameter path listed in
-    /// `pixel_when_default` equals its schema default and no `frame_probe` is needed.
+    /// `pixel_when_default` equals its schema default. The fast path cannot read the frame
+    /// probe: list every parameter that makes the graph use it.
     pub pixel_wgsl: Option<String>,
     /// Parameter paths that must all be at their schema defaults to take `pixel_wgsl`.
     pub pixel_when_default: Vec<String>,
@@ -181,13 +182,30 @@ pub enum GeometryMap {
 }
 
 /// Where a callback runs.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Ctx {
     /// Render px per source px (1.0 = full resolution).
     pub scale: f32,
     pub source_size: Size,
     /// The tool's input frame in Pt units (min is always 0,0).
     pub frame: Rect,
+    /// The source's camera and lens ([`crate::io::SourceImage::lens`]).
+    pub lens: Option<Arc<crate::io::LensInfo>>,
+    /// The source's embedded lens shading gains ([`crate::io::SourceImage::shading`]).
+    pub shading: Option<Arc<crate::io::GainMap>>,
+}
+
+impl Ctx {
+    /// A context without source metadata (tests, frontends placing handles).
+    pub fn new(scale: f32, source_size: Size, frame: Rect) -> Self {
+        Self {
+            scale,
+            source_size,
+            frame,
+            lens: None,
+            shading: None,
+        }
+    }
 }
 
 pub type HandleId = String;
@@ -254,14 +272,43 @@ pub struct ProbeCtx {
     pub ctx: Ctx,
 }
 
-pub type ProbeNeededFn = Arc<dyn Fn(&Params) -> bool + Send + Sync>;
-pub type ProbeComputeFn = Arc<dyn Fn(&Params, &ProbeCtx) -> [f32; 4] + Send + Sync>;
+pub type ProbeNeededFn = Arc<dyn Fn(&Params, &Ctx) -> bool + Send + Sync>;
+pub type ProbeComputeFn = Arc<dyn Fn(&Params, &ProbeCtx) -> ProbeValue + Send + Sync>;
+
+/// What a [`FrameProbe`] computes. `stat` reaches the tool's shaders as `core_probe()`;
+/// `data` (at most [`ProbeValue::MAX_DATA`] floats, e.g. a gain grid) as
+/// `core_probe_data(i)` with `core_probe_len()` values. A longer `data` fails the render.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProbeValue {
+    pub stat: [f32; 4],
+    pub data: Vec<f32>,
+}
+
+impl ProbeValue {
+    pub const MAX_DATA: usize = 65_536;
+}
+
+impl From<[f32; 4]> for ProbeValue {
+    fn from(stat: [f32; 4]) -> Self {
+        Self {
+            stat,
+            data: Vec::new(),
+        }
+    }
+}
 
 /// Tile-consistent whole-frame statistic computed once per render from a low-resolution
-/// whole-frame input (up to 128 px long edge) and delivered to shaders via `core_probe()`.
-/// Runs only when `needed(&params)` returns `true`.
+/// whole-frame input (up to 128 px long edge) and delivered to shaders via `core_probe()`
+/// and `core_probe_data(i)` (see [`ProbeValue`]).
+/// Runs for every enabled instance not at an identity default; results are cached by the
+/// probe input and the params. Filter tools and raw block (Mosaic) tools receive it; a
+/// Mosaic tool's input is the photo developed without it and the raw tools after it.
 #[derive(Clone)]
 pub struct FrameProbe {
+    /// Whether `compute` needs the developed probe input for these params and this source
+    /// ([`Ctx::lens`] and [`Ctx::shading`] are set). When `false` the input is not developed
+    /// and `compute` gets an empty (0×0) image, e.g. when a value comes from metadata alone
+    /// or the statistic is unused at these params.
     pub needed: ProbeNeededFn,
     pub compute: ProbeComputeFn,
 }
@@ -391,14 +438,6 @@ impl ToolDef {
         if g.pixel_wgsl.is_none() {
             return false;
         }
-        if self
-            .callbacks
-            .frame_probe
-            .as_ref()
-            .is_some_and(|fp| (fp.needed)(params))
-        {
-            return false;
-        }
         g.pixel_when_default
             .iter()
             .all(|path| self.param_is_default(params, path))
@@ -455,7 +494,7 @@ impl ToolDef {
         path: &ParamPath,
         value: ParamValue,
     ) -> Result<(), ParamError> {
-        self.apply_param_with(params, path, value, || Some(*ctx))
+        self.apply_param_with(params, path, value, || Some(ctx.clone()))
     }
 
     /// [`ToolDef::apply_param`] with a lazily computed `ctx`, so tools without `on_change`

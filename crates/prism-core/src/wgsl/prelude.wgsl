@@ -17,7 +17,7 @@ struct CoreGlobals {
     region_size: vec2u,   // size of this dispatch's full-scale tile in px
     cfa_size: vec2u,      // raw CFA pattern width, height (up to 8×8)
     source_scale: f32,    // render px per full-resolution source px (= scale / proxy bin)
-    pad: u32,
+    probe_len: u32,       // floats of the active tool's probe data (`core_probe_data`)
     cfa: array<vec4u, 16>, // raw CFA colors (0 R, 1 G, 2 B), row-major, 4 per vec4
     probe: vec4f,         // tile-consistent whole-frame probe statistic for the active tool
 }
@@ -27,6 +27,7 @@ struct CoreGlobals {
 @group(0) @binding(2) var core_atlas: texture_2d<f32>;      // 4096-wide rows: curves, gradients, tables
 @group(0) @binding(3) var core_luts: texture_3d<f32>;      // 33³ LUT slots stacked in z
 @group(0) @binding(4) var<storage, read> core_data: array<f32>;
+@group(0) @binding(5) var core_probe_tex: texture_2d<f32>;   // probe data, 4096 floats per row
 
 struct PixelCtx {
     pos: vec2f,    // Pt units (normalized to the original long edge), frame origin
@@ -50,6 +51,11 @@ fn core_pos_to_px(pos: vec2f) -> vec2f { return pos * core_globals.scale * core_
 fn core_source_px(v: f32) -> f32 { return v * core_globals.source_scale; }
 fn core_frame_size() -> vec2f { return core_globals.frame; }
 fn core_probe() -> vec4f { return core_globals.probe; }
+// The active tool's `ProbeValue::data`: `core_probe_len()` floats (0 without data).
+fn core_probe_len() -> u32 { return core_globals.probe_len; }
+fn core_probe_data(i: u32) -> f32 {
+    return textureLoad(core_probe_tex, vec2i(i32(i % 4096u), i32(i / 4096u)), 0).r;
+}
 
 fn core_ctx(px: vec2i, frame: vec2f) -> PixelCtx {
     return PixelCtx(core_px_to_pos(vec2f(px) + 0.5), px, core_globals.scale, frame);

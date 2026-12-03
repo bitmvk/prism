@@ -10,6 +10,9 @@ use prism_core::tool::{Ctx, FrameProbe, Handle, HandleShape, Phase, ProbeCtx, To
 use prism_core::{ParamPath, Params};
 use std::sync::Arc;
 
+pub mod lensfun;
+pub mod vignette_correction;
+
 /// Shared WGSL snippets included by multiple built-in tools (`#include "shared/..."`).
 /// Basic is the only place the Tone/Presence/Levels stages live, and White Balance (Basic's
 /// first stage up to v3) is its own tool; the shared files keep Basic's spatial (filter-pass)
@@ -126,6 +129,7 @@ fn packages() -> Vec<ToolDef> {
             "raw/highlight_clip",
             ["tool.toml", "shader.wgsl", "icon.svg"]
         ),
+        package!("raw/vignette", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("demosaic/bilinear", ["tool.toml", "main.wgsl", "icon.svg"]),
         package!("demosaic/mhc", ["tool.toml", "main.wgsl", "icon.svg"]),
     ]
@@ -1332,10 +1336,10 @@ fn attach_callbacks(def: &mut ToolDef) {
         "builtin.basic" => {
             cb.halo = Some(Arc::new(basic_halo));
             cb.frame_probe = Some(FrameProbe {
-                needed: Arc::new(|p| {
+                needed: Arc::new(|p, _| {
                     p.get_at_as::<f32>("presence.dehaze").unwrap_or(0.0) != 0.0
                 }),
-                compute: Arc::new(basic_airlight_probe),
+                compute: Arc::new(|p, probe| basic_airlight_probe(p, probe).into()),
             });
             cb.migrate = Some(Arc::new(migrate_basic));
         }
@@ -1387,6 +1391,7 @@ fn attach_callbacks(def: &mut ToolDef) {
             cb.on_change = Some(Arc::new(geometry_on_change));
             cb.migrate = Some(Arc::new(migrate_geometry));
         }
+        "builtin.raw.vignette" => cb.frame_probe = Some(vignette_correction::frame_probe()),
         "builtin.mask.feather" => cb.halo = Some(Arc::new(feather_halo)),
         "builtin.mask.linear" => {
             cb.handles = Some(Arc::new(linear_handles));

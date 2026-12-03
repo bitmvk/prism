@@ -174,7 +174,7 @@ fn raw_block_instances_have_a_source_frame_context() {
     let seen: Arc<std::sync::Mutex<Option<Ctx>>> = Arc::new(std::sync::Mutex::default());
     let seen_cb = seen.clone();
     def.callbacks.on_change = Some(Arc::new(move |_params, ctx, _path| {
-        *seen_cb.lock().unwrap() = Some(*ctx);
+        *seen_cb.lock().unwrap() = Some(ctx.clone());
     }));
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
@@ -211,6 +211,7 @@ fn raw_block_instances_have_a_source_frame_context() {
     let seen = seen
         .lock()
         .unwrap()
+        .clone()
         .expect("raw tool on_change saw its ctx");
     assert_eq!(seen.source_size, Size::new(W, H));
     assert_eq!(seen.frame, ctx.frame);
@@ -602,6 +603,83 @@ fn migrate_upgrades_old_params() {
         (2, Some(0.7))
     );
     assert_eq!(errors(&eng.validate(&rec)), 0);
+}
+
+/// A stack Filter tool reads its frame probe's data with `core_probe_data`, and the stat
+/// with `core_probe()`, as `Engine::frame_probe_value` reports them.
+#[test]
+fn filter_tools_read_frame_probe_data() {
+    let dir = tmp("probe-data");
+    std::fs::write(
+        dir.join("tool.toml"),
+        r#"
+id = "user.probe_data"
+version = 1
+name = "Probe data"
+icon = "icon.png"
+input = "rgb"
+output = "image"
+placement = "late"
+
+[kind]
+type = "filter"
+
+[[kind.passes]]
+name = "out"
+wgsl = "main.wgsl"
+reads = ["input"]
+writes = { name = "out", format = "rgba32f" }
+"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("icon.png"), [0x89, b'P', b'N', b'G']).unwrap();
+    // Out = input × (the last data value + the stat's x), and black unless there are 5000.
+    std::fs::write(
+        dir.join("main.wgsl"),
+        "@compute @workgroup_size(8, 8)\n\
+         fn main(@builtin(global_invocation_id) id: vec3u) {\n\
+             let p = vec2i(id.xy);\n\
+             let c = textureLoad(core_input, p, 0);\n\
+             let n = core_probe_len();\n\
+             let k = core_probe_data(n - 1u) + core_probe().x;\n\
+             let ok = select(0.0, 1.0, n == 5000u);\n\
+             textureStore(core_out, p, vec4f(c.rgb * k * ok, c.a));\n\
+         }",
+    )
+    .unwrap();
+    let mut reg = registry();
+    let id = reg.load_dir(&dir).unwrap();
+    // 5000 values span two rows of the probe data texture; the last one is 2.
+    let mut def = reg.tool(&id).unwrap().clone();
+    def.id = ToolId::new("user.probe_data_cb");
+    def.callbacks.frame_probe = Some(FrameProbe {
+        needed: Arc::new(|_, _| true),
+        compute: Arc::new(|_, _| {
+            let mut data = vec![0.0; 5000];
+            data[4999] = 1.5;
+            ProbeValue {
+                stat: [0.5, 0.0, 0.0, 0.0],
+                data,
+            }
+        }),
+    });
+    reg.add_tool(def).unwrap();
+    let eng = prism_core::Engine::new(gpu(), reg);
+    let mut rec = flat_record(&eng, "probe-data", 0.25);
+    push(&eng, &mut rec, "user.probe_data_cb", |_| {});
+    let s = eng
+        .probe(&rec, ProbePoint::Final, Pt::new(0.5, 0.3))
+        .unwrap()
+        .rgba;
+    for c in 0..3 {
+        assert!((srgb_decode(s[c]) - 0.5).abs() < 0.01, "{s:?}");
+    }
+    let inst = match rec.stack.last() {
+        Some(StackEntry::Tool(i)) => i.id,
+        _ => unreachable!(),
+    };
+    let v = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
+    assert_eq!((v.stat[0], v.data.len(), v.data[4999]), (0.5, 5000, 1.5));
 }
 
 #[test]

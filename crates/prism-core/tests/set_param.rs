@@ -155,11 +155,11 @@ fn compound_tool() -> ToolDef {
 }
 
 fn ctx() -> Ctx {
-    Ctx {
-        scale: 1.0,
-        source_size: Size::new(64, 48),
-        frame: Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 0.75)),
-    }
+    Ctx::new(
+        1.0,
+        Size::new(64, 48),
+        Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 0.75)),
+    )
 }
 
 fn path(s: &str) -> ParamPath {

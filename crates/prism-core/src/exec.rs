@@ -17,12 +17,14 @@ use crate::gpu::{GpuContext, Img, Res, bind_group, storage, uniform};
 use crate::io::{SourceImage, SourcePixels};
 use crate::params::{BlobRef, Params};
 use crate::raw::Original;
-use crate::tool::{Ctx, GeometryMap, MapFn, TexFormat, TexRef, ToolDef, ToolKind};
+use crate::tool::{
+    Ctx, GeometryMap, MapFn, ProbeValue, TexFormat, TexRef, ToolDef, ToolKind,
+};
 use crate::util::{hash_of, mix};
 use crate::wgsl::assemble::{Unit, dab_unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::{DAB_LEN, Resources, param_offset};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Tile origins and sizes are multiples of this (render px).
 pub(crate) const ALIGN: i32 = 8;
@@ -149,16 +151,67 @@ pub(crate) struct Plan {
     pub frames: HashMap<InstanceId, Frame>,
     /// Output frame of every stack instance (differs only for frame-changing geometry).
     pub frames_out: HashMap<InstanceId, Frame>,
-    /// Tile-consistent whole-frame probe values (delivered as `core_probe()`).
-    pub probes: HashMap<InstanceId, [f32; 4]>,
+    /// Tile-consistent whole-frame probe values (delivered as `core_probe()` and
+    /// `core_probe_data()`).
+    pub probes: HashMap<InstanceId, PlannedProbe>,
     pub final_frame: Frame,
     pub res: Resources,
+}
+
+/// One instance's frame probe result for a render: the value, its content hash (part of
+/// result cache keys) and its data texture, uploaded on first use.
+pub(crate) struct PlannedProbe {
+    pub value: Arc<ProbeValue>,
+    pub hash: u64,
+    tex: OnceLock<Img>,
+}
+
+/// Width of the `r32float` texture holding probe data (`core_probe_data` in the prelude).
+pub(crate) const PROBE_DATA_WIDTH: usize = 4096;
+
+impl PlannedProbe {
+    pub fn new(value: Arc<ProbeValue>) -> Self {
+        let hash = value
+            .stat
+            .iter()
+            .chain(&value.data)
+            .fold(value.data.len() as u64, |h, v| mix(h, v.to_bits() as u64));
+        Self {
+            value,
+            hash,
+            tex: OnceLock::new(),
+        }
+    }
+
+    fn texture(&self, gpu: &GpuContext) -> Option<&Img> {
+        let data = &self.value.data;
+        if data.is_empty() {
+            return None;
+        }
+        Some(self.tex.get_or_init(|| {
+            let w = data.len().min(PROBE_DATA_WIDTH);
+            let h = data.len().div_ceil(PROBE_DATA_WIDTH);
+            let mut texels = vec![[0.0f32; 4]; w * h];
+            for (t, v) in texels.iter_mut().zip(data) {
+                t[0] = *v;
+            }
+            Img::upload(
+                gpu,
+                Size::new(w as u32, h as u32),
+                wgpu::TextureFormat::R32Float,
+                &texels,
+                "probe data",
+            )
+        }))
+    }
 }
 
 pub(crate) struct CoreRes {
     pub atlas: Img,
     pub lut: wgpu::TextureView,
     pub data: wgpu::Buffer,
+    /// Bound as probe data when the dispatch has none.
+    pub no_probe_data: Img,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -256,13 +309,13 @@ fn dab_bounds(dabs: &[[f32; DAB_LEN]], k: f32) -> Region {
 }
 
 /// Where a dispatch runs: frame, scale, the full-scale tile it belongs to, and optional
-/// tile-consistent whole-frame probe value (`core_probe()`).
+/// tile-consistent whole-frame probe value (`core_probe()`), by the instance it belongs to.
 #[derive(Clone, Copy)]
 struct Site {
     frame: Frame,
     scale: f32,
     region: Region,
-    probe: [f32; 4],
+    probe: Option<InstanceId>,
 }
 
 /// Regions for one tile, from the backward pass.
@@ -488,6 +541,8 @@ impl<'a> Exec<'a> {
             scale: scale / self.src.bin() as f32,
             source_size: self.src.size,
             frame: frame.rect(),
+            lens: self.src.lens.clone(),
+            shading: self.src.shading.clone(),
         }
     }
 
@@ -771,7 +826,10 @@ impl<'a> Exec<'a> {
             let colors: Vec<u32> = m.cfa.colors.iter().map(|&c| c as u32).collect();
             b[160..160 + 4 * colors.len()].copy_from_slice(bytemuck::cast_slice(&colors));
         }
-        b[416..432].copy_from_slice(bytemuck::cast_slice(&site.probe));
+        let probe = site.probe.and_then(|id| self.plan.probes.get(&id));
+        let (stat, len) = probe.map_or(([0.0; 4], 0), |p| (p.value.stat, p.value.data.len()));
+        b[156..160].copy_from_slice(&(len as u32).to_le_bytes());
+        b[416..432].copy_from_slice(bytemuck::cast_slice(&stat));
         uniform(self.gpu(), &b)
     }
 
@@ -789,6 +847,11 @@ impl<'a> Exec<'a> {
     ) {
         let c = self.eng.pipelines.get(self.gpu(), unit);
         let globals = self.globals(site, input_origin, grid);
+        let probe_data = site
+            .probe
+            .and_then(|id| self.plan.probes.get(&id))
+            .and_then(|p| p.texture(self.eng.gpu()))
+            .unwrap_or(&self.core.no_probe_data);
         let g0 = bind_group(
             self.gpu(),
             &c.layouts[0],
@@ -798,6 +861,7 @@ impl<'a> Exec<'a> {
                 Res::Tex(&self.core.atlas.view),
                 Res::Tex(&self.core.lut),
                 Res::Buffer(&self.core.data),
+                Res::Tex(&probe_data.view),
             ],
         );
         let b1 = bind_group(self.gpu(), &c.layouts[1], g1);
@@ -858,7 +922,7 @@ impl<'a> Exec<'a> {
             frame: f.frame,
             scale,
             region: f.region(),
-            probe: [0.0; 4],
+            probe: None,
         }
     }
 
@@ -867,13 +931,10 @@ impl<'a> Exec<'a> {
     /// cached under a key without this could pair pixels computed with one airlight with a
     /// probe value from another.
     fn probe_hash(&self, e: &StackEntry) -> u64 {
-        fn value_hash(p: &[f32; 4]) -> u64 {
-            p.iter().fold(0, |h, v| mix(h, v.to_bits() as u64))
-        }
-        fn walk(probes: &HashMap<InstanceId, [f32; 4]>, e: &StackEntry, h: u64) -> u64 {
+        fn walk(probes: &HashMap<InstanceId, PlannedProbe>, e: &StackEntry, h: u64) -> u64 {
             match e {
                 StackEntry::Tool(i) => match probes.get(&i.id) {
-                    Some(p) => mix(h, value_hash(p)),
+                    Some(p) => mix(h, p.hash),
                     None => h,
                 },
                 StackEntry::Masked(m) => m.entries.iter().fold(h, |h, e| walk(probes, e, h)),
@@ -910,7 +971,11 @@ impl<'a> Exec<'a> {
         let out = Img::new(self.gpu(), input.img.size, fmt, "pixel");
         let (bufs, blobs) = self.tool_binds(&defs);
         let g1 = Self::g1(&defs, &bufs, &blobs);
-        let site = self.site_of(input, scale);
+        let mut site = self.site_of(input, scale);
+        // Raw block tools run one at a time, so each can read its own frame probe.
+        if mosaic && let [only] = tools {
+            site.probe = Some(only.id);
+        }
         self.dispatch(
             &unit,
             &input.img,
@@ -948,7 +1013,7 @@ impl<'a> Exec<'a> {
             frame: out_frame,
             scale: self.scale,
             region: out_region,
-            probe: [0.0; 4],
+            probe: None,
         };
         self.dispatch(
             &unit,
@@ -988,7 +1053,7 @@ impl<'a> Exec<'a> {
         }
         let mut inter: HashMap<String, Inter> = HashMap::new();
         let mut site = self.site_of(input, scale);
-        site.probe = self.plan.probes.get(&inst.id).copied().unwrap_or([0.0; 4]);
+        site.probe = Some(inst.id);
         for pass in &graph.passes {
             if !def.pass_enabled(pass, &inst.params) {
                 if let Some(fb) = &pass.fallback {
@@ -1474,7 +1539,7 @@ impl<'a> Exec<'a> {
             frame,
             scale: 1.0,
             region: sreg,
-            probe: [0.0; 4],
+            probe: None,
         };
         let mut linear = Frm {
             img: full,
@@ -1537,7 +1602,7 @@ impl<'a> Exec<'a> {
             frame,
             scale,
             region: reqs_base,
-            probe: [0.0; 4],
+            probe: None,
         };
         self.internal(
             "resample",
@@ -1696,7 +1761,7 @@ impl<'a> Exec<'a> {
             frame,
             scale: self.scale,
             region: base_region,
-            probe: [0.0; 4],
+            probe: None,
         };
         let input = Frm {
             img: proxy.clone(),
@@ -2065,11 +2130,7 @@ mod tests {
 
     #[test]
     fn geometry_bound_sampling_rejects_a_single_nan_sample() {
-        let ctx = Ctx {
-            scale: 1.0,
-            source_size: Size::new(100, 100),
-            frame: Rect::from_size(1.0, 1.0),
-        };
+        let ctx = Ctx::new(1.0, Size::new(100, 100), Rect::from_size(1.0, 1.0));
         let r = Region::new(0, 0, 100, 100);
         let fout = Frame { pt: [1.0, 1.0] };
         // One boundary sample (i = 1, on the top edge) maps to NaN; every other sample is

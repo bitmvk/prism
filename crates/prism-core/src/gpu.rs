@@ -463,6 +463,9 @@ fn core_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
         count: None,
     });
     e.push(entry(4, &Bind::StorageRead));
+    // Probe data (`core_probe_data`): a texture, since storage buffers per stage are scarce
+    // on mobile GPUs.
+    e.push(entry(5, &Bind::Texture));
     e
 }
 
