@@ -60,6 +60,99 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
+/// Samples in the lens-warp table of [`resample_warp`] (`crate::warp::table`).
+pub const WARP_TABLE: usize = crate::warp::SAMPLES;
+
+/// [`resample`] through a per-plane radial lens warp (`crate::io::LensWarp`): each output
+/// pixel reads red, green and blue where the lens put them. `centre` and `radius` are the
+/// warp's centre and radius normalisation in source px, `t[i].rgb` the planes' captured /
+/// corrected radius ratios at radius `i / (N - 1)`. Pixels whose green plane falls outside
+/// the source are opaque white (as Geometry leaves them); red and blue repeat the edge.
+/// Downscales average a box of `inv` source px around each plane's position; 1:1 and
+/// upscales use Catmull-Rom.
+pub fn resample_warp() -> Unit {
+    let n = WARP_TABLE;
+    unit(
+        &format!(
+            r#"
+const N: u32 = {n}u;
+struct P {{ m: mat3x3f, inv: vec2f, src_size: vec2f, centre: vec2f, radius: f32, t: array<vec4f, {n}> }}
+@group(1) @binding(0) var<uniform> p: P;
+@group(2) @binding(0) var core_out: texture_storage_2d<rgba32float, write>;
+
+fn ratios(r: f32) -> vec3f {{
+    let x = clamp(r, 0.0, 1.0) * f32(N - 1u);
+    let i = min(u32(floor(x)), N - 2u);
+    return mix(p.t[i].rgb, p.t[i + 1u].rgb, x - f32(i));
+}}
+
+// Source px (x, y), clamped to the source frame, from the input tile.
+fn texel(x: i32, y: i32) -> vec4f {{
+    let s = vec2i(clamp(x, 0, i32(p.src_size.x) - 1), clamp(y, 0, i32(p.src_size.y) - 1));
+    return core_load(core_input, s - core_globals.input_origin);
+}}
+
+// The source around continuous source position `q` (px).
+fn sample_at(q: vec2f) -> vec4f {{
+    if (max(p.inv.x, p.inv.y) <= 1.0) {{
+        let t = q - 0.5;
+        let i = vec2i(floor(t));
+        let f = t - floor(t);
+        let wx = core_cubic_w(f.x);
+        let wy = core_cubic_w(f.y);
+        var acc = vec4f(0.0);
+        for (var y = 0; y < 4; y++) {{
+            var row = vec4f(0.0);
+            for (var x = 0; x < 4; x++) {{
+                row += texel(i.x + x - 1, i.y + y - 1) * wx[x];
+            }}
+            acc += row * wy[y];
+        }}
+        return acc;
+    }}
+    let x0 = q - 0.5 * p.inv;
+    let x1 = q + 0.5 * p.inv;
+    var acc = vec4f(0.0);
+    var wsum = 0.0;
+    for (var y = i32(floor(x0.y)); y < i32(ceil(x1.y)); y++) {{
+        let wy = min(f32(y + 1), x1.y) - max(f32(y), x0.y);
+        for (var x = i32(floor(x0.x)); x < i32(ceil(x1.x)); x++) {{
+            let wx = min(f32(x + 1), x1.x) - max(f32(x), x0.x);
+            acc += texel(x, y) * (wx * wy);
+            wsum += wx * wy;
+        }}
+    }}
+    return acc / max(wsum, 1e-8);
+}}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {{
+    let dims = textureDimensions(core_out);
+    if (id.x >= dims.x || id.y >= dims.y) {{ return; }}
+    let o = vec2f(id.xy) + vec2f(core_globals.origin);
+    let q = (o + 0.5) * p.inv;
+    let d = q - p.centre;
+    let k = ratios(length(d) / p.radius);
+    let qg = p.centre + d * k.g;
+    if (any(qg < vec2f(0.0)) || any(qg > p.src_size)) {{
+        textureStore(core_out, vec2i(id.xy), vec4f(1.0));
+        return;
+    }}
+    let g = sample_at(qg);
+    var c = g;
+    if (k.r != k.g || k.b != k.g) {{
+        c.r = sample_at(p.centre + d * k.r).r;
+        c.b = sample_at(p.centre + d * k.b).b;
+    }}
+    textureStore(core_out, vec2i(id.xy), vec4f(p.m * c.rgb, c.a));
+}}
+"#
+        ),
+        vec![Bind::Uniform],
+        vec![WORK_OUT],
+    )
+}
+
 /// Multiplies each photosite by its color's as-shot white balance (before demosaic).
 pub fn wb_scale() -> Unit {
     unit(

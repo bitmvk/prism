@@ -287,6 +287,68 @@ impl GainMap {
     }
 }
 
+/// Radial lens distortion and lateral chromatic aberration carried by the file (a DNG warp
+/// opcode, or a manufacturer table: Sony ARW, Fujifilm RAF). Every embedded format converts
+/// into this: per colour plane, how far from the optical centre the captured image holds
+/// what belongs at each position of the corrected image. The core applies it while
+/// developing the photo (see [`crate::tool::Callbacks::lens_warp`]); positions in the
+/// developed (corrected) frame map to the captured frame with [`LensWarp::source`].
+///
+/// Radii are measured in pixels (the same scale on both axes) from `centre`, normalised so
+/// that 1 is the farthest frame corner.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LensWarp {
+    /// Optical centre, as fractions of the frame's width and height.
+    pub centre: [f32; 2],
+    /// Per plane (R, G, B): captured radius / corrected radius, at equally spaced corrected
+    /// radii from 0 to 1 (at least two samples each, linearly interpolated). Green carries
+    /// the distortion; red and blue also carry their lateral chromatic aberration.
+    pub ratios: [Vec<f32>; 3],
+}
+
+impl LensWarp {
+    /// Plane `plane`'s ratio at corrected radius `r` (clamped to 0..1).
+    pub fn ratio(&self, plane: usize, r: f32) -> f32 {
+        let t = &self.ratios[plane];
+        let n = t.len();
+        if n < 2 {
+            return t.first().copied().unwrap_or(1.0);
+        }
+        let x = r.clamp(0.0, 1.0) * (n - 1) as f32;
+        let i = (x.floor() as usize).min(n - 2);
+        t[i] + (t[i + 1] - t[i]) * (x - i as f32)
+    }
+
+    /// Distance from the centre to the farthest corner of a `size` frame (the radius
+    /// normalisation), in `size`'s units.
+    pub fn max_radius(&self, size: [f32; 2]) -> f32 {
+        let c = [self.centre[0] * size[0], self.centre[1] * size[1]];
+        let mx = c[0].max(size[0] - c[0]);
+        let my = c[1].max(size[1] - c[1]);
+        (mx * mx + my * my).sqrt()
+    }
+
+    /// Where plane `plane` of corrected position `p` was captured, in a frame of `size`
+    /// (any unit, the same for `p`, `size` and the result).
+    pub fn source(&self, plane: usize, size: [f32; 2], p: [f32; 2]) -> [f32; 2] {
+        let c = [self.centre[0] * size[0], self.centre[1] * size[1]];
+        let d = [p[0] - c[0], p[1] - c[1]];
+        let m = self.max_radius(size).max(f32::MIN_POSITIVE);
+        let k = self.ratio(plane, (d[0] * d[0] + d[1] * d[1]).sqrt() / m);
+        [c[0] + d[0] * k, c[1] + d[1] * k]
+    }
+
+    /// Whether corrected position `p` of a `size` frame shows captured image: its green
+    /// plane (the distortion) maps inside the frame. Positions that do not are left blank
+    /// by the develop (opaque white, like Geometry); red and blue only shift by their
+    /// chromatic aberration and repeat the frame edge instead.
+    pub fn covers(&self, size: [f32; 2], p: [f32; 2]) -> bool {
+        let q = self.source(1, size, p);
+        let tol = 1e-5 * size[0].max(size[1]);
+        q[0] >= -tol && q[1] >= -tol && q[0] <= size[0] + tol && q[1] <= size[1] + tol
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum SourcePixels {
     /// Linear RGBA in `SourceImage::primaries`.
@@ -307,6 +369,9 @@ pub struct SourceImage {
     /// from a manufacturer makernote (Sony ARW, Fujifilm RAF). Not applied by the core: a
     /// correction tool reads them through [`crate::tool::Ctx::shading`].
     pub shading: Option<Arc<GainMap>>,
+    /// Distortion and lateral chromatic aberration embedded in the file. Applied by the
+    /// core's develop when a raw block tool turns it on ([`crate::tool::Callbacks::lens_warp`]).
+    pub lens_warp: Option<Arc<LensWarp>>,
     /// Set for the two sources of an over-cap raw (its editing proxy and its full-res
     /// export decode); `None` when `pixels` is the whole source.
     pub(crate) original: Option<Original>,
@@ -335,6 +400,7 @@ impl SourceImage {
             pixels,
             lens: None,
             shading: None,
+            lens_warp: None,
             original: None,
         }
     }

@@ -199,6 +199,13 @@ pub struct Ctx {
     pub lens: Option<Arc<crate::io::LensInfo>>,
     /// The source's embedded lens shading gains ([`crate::io::SourceImage::shading`]).
     pub shading: Option<Arc<crate::io::GainMap>>,
+    /// The lens warp the develop applied for this record: the parts of the source's
+    /// [`crate::io::SourceImage::lens_warp`] its raw block turns on
+    /// ([`Callbacks::lens_warp`]). Frames from the develop on are the corrected image, so
+    /// this only matters where captured pixels end ([`crate::io::LensWarp::covers`]).
+    /// `None` when nothing is applied, and for contexts whose frame an earlier tool changed
+    /// (positions there are no longer the developed frame's).
+    pub lens_warp: Option<Arc<crate::io::LensWarp>>,
     /// Engine-wide data for tools ([`crate::Engine::set_tool_data`]).
     pub data: ToolData,
 }
@@ -212,6 +219,7 @@ impl Ctx {
             frame,
             lens: None,
             shading: None,
+            lens_warp: None,
             data: ToolData::default(),
         }
     }
@@ -375,6 +383,15 @@ pub struct FrameProbe {
     pub compute: ProbeComputeFn,
 }
 
+/// Parts of a lens warp ([`crate::io::LensWarp`]) to apply; see [`Callbacks::lens_warp`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LensWarpParts {
+    /// Geometric distortion (every plane follows green).
+    pub distortion: bool,
+    /// Lateral chromatic aberration (red and blue moved onto green).
+    pub chromatic_aberration: bool,
+}
+
 /// Single-channel or multi-channel float image stored in the edit record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Blob {
@@ -395,6 +412,8 @@ pub type BoundsFn = Arc<dyn Fn(&Params, &Ctx, Rect) -> Rect + Send + Sync>;
 pub type HandlesFn = Arc<dyn Fn(&Params, &Ctx) -> Vec<Handle> + Send + Sync>;
 pub type DragFn = Arc<dyn Fn(&mut Params, &Ctx, &str, Pt) + Send + Sync>;
 pub type StrokeFn = Arc<dyn Fn(&mut Params, &Ctx, StrokeEvent) + Send + Sync>;
+/// Which parts of the source's lens warp a raw block tool turns on for its params.
+pub type LensWarpFn = Arc<dyn Fn(&Params) -> LensWarpParts + Send + Sync>;
 pub type MigrateFn = Arc<dyn Fn(u32, Params) -> Params + Send + Sync>;
 /// Runs after one value at `changed` was written through [`ToolDef::apply_param`]; may
 /// update other, linked values (see [`Callbacks::on_change`]).
@@ -428,6 +447,12 @@ pub struct Callbacks {
     /// Optional whole-frame statistic computed from a low-res probe image before tiling,
     /// delivered to the tool's shaders as `core_probe()`.
     pub frame_probe: Option<FrameProbe>,
+    /// Raw block tools only: which parts of the source's embedded lens warp
+    /// ([`crate::io::SourceImage::lens_warp`]) the develop applies for these params. The
+    /// core resamples the demosaiced image through it before any other tool runs, so every
+    /// frame after the raw block is the corrected image. Only the first enabled raw tool
+    /// with this callback counts.
+    pub lens_warp: Option<LensWarpFn>,
 }
 
 impl std::fmt::Debug for Callbacks {
@@ -441,6 +466,7 @@ impl std::fmt::Debug for Callbacks {
             .field("bake", &set(self.bake.is_some()))
             .field("on_change", &set(self.on_change.is_some()))
             .field("frame_probe", &set(self.frame_probe.is_some()))
+            .field("lens_warp", &set(self.lens_warp.is_some()))
             .finish_non_exhaustive()
     }
 }

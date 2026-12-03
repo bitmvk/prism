@@ -160,6 +160,8 @@ pub(crate) struct Plan {
     pub res: Resources,
     /// Snapshot of `Engine::tool_data` taken once for this plan/render.
     pub tool_data: crate::tool::ToolData,
+    /// The lens warp the develop applies ([`Engine::lens_warp`]).
+    pub warp: Option<Arc<crate::io::LensWarp>>,
 }
 
 /// One instance's frame probe result for a render: the value, its content hash (part of
@@ -434,6 +436,38 @@ fn mapped_bounds(
     Some([x0, y0, x1, y1])
 }
 
+/// Bounds of the captured positions (every plane) of the corrected rectangle `r`
+/// (`[x0, y0, x1, y1]`) under lens warp `w`, in the same px as `size`, the frame size.
+/// The warp is radial and one-to-one, so the rectangle's border bounds its image: it is
+/// sampled densely, plus where it crosses the centre's axes (where an edge reaches
+/// farthest), with one px of slack for the curve between samples.
+fn warped_bounds(w: &crate::io::LensWarp, size: [f32; 2], r: [f32; 4]) -> [f32; 4] {
+    const N: usize = 64;
+    let c = [w.centre[0] * size[0], w.centre[1] * size[1]];
+    let mut pts = Vec::with_capacity(4 * (N + 1) + 4);
+    for i in 0..=N {
+        let t = i as f32 / N as f32;
+        let (x, y) = (r[0] + t * (r[2] - r[0]), r[1] + t * (r[3] - r[1]));
+        pts.extend([[x, r[1]], [x, r[3]], [r[0], y], [r[2], y]]);
+    }
+    let cx = c[0].clamp(r[0], r[2]);
+    let cy = c[1].clamp(r[1], r[3]);
+    pts.extend([[cx, r[1]], [cx, r[3]], [r[0], cy], [r[2], cy]]);
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for p in pts {
+        for plane in 0..3 {
+            let q = w.source(plane, size, p);
+            b = [
+                b[0].min(q[0]),
+                b[1].min(q[1]),
+                b[2].max(q[0]),
+                b[3].max(q[1]),
+            ];
+        }
+    }
+    [b[0] - 1.0, b[1] - 1.0, b[2] + 1.0, b[3] + 1.0]
+}
+
 pub(crate) struct Exec<'a> {
     pub eng: &'a Engine,
     pub rec: &'a EditRecord,
@@ -630,6 +664,11 @@ impl<'a> Exec<'a> {
             frame: frame.rect(),
             lens: self.src.lens.clone(),
             shading: self.src.shading.clone(),
+            lens_warp: self
+                .plan
+                .warp
+                .clone()
+                .filter(|_| frame == source_frame(self.src.size)),
             data: self.plan.tool_data.clone(),
         }
     }
@@ -932,11 +971,24 @@ impl<'a> Exec<'a> {
                 halo += self.halo(t, sf, 1.0, probe)?.x1();
             }
         }
+        let mut b = [
+            base.x as f32 * inv[0],
+            base.y as f32 * inv[1],
+            base.x1() as f32 * inv[0],
+            base.y1() as f32 * inv[1],
+        ];
+        if let Some(w) = &self.plan.warp {
+            // Every plane's captured positions, plus the resample's reach around them
+            // (a box of `inv` px, or Catmull-Rom's 2 px).
+            let size = [self.src.size.w as f32, self.src.size.h as f32];
+            b = warped_bounds(w, size, b);
+            halo += 2 + inv[0].max(inv[1]).ceil() as i32;
+        }
         Ok(Region::from_bounds(
-            (base.x as f32 * inv[0]).floor() as i32,
-            (base.y as f32 * inv[1]).floor() as i32,
-            (base.x1() as f32 * inv[0]).ceil() as i32,
-            (base.y1() as f32 * inv[1]).ceil() as i32,
+            b[0].floor() as i32,
+            b[1].floor() as i32,
+            b[2].ceil() as i32,
+            b[3].ceil() as i32,
         )
         .expand(halo)
         .intersect(Region::new(
@@ -2063,19 +2115,31 @@ impl<'a> Exec<'a> {
         let mut u = vec![0u8; 64];
         u[0..48].copy_from_slice(bytemuck::cast_slice(&matrix.to_wgsl()));
         u[48..56].copy_from_slice(bytemuck::cast_slice(&inv));
-        u[56..64].copy_from_slice(bytemuck::cast_slice(&[
-            src.size.w as f32,
-            src.size.h as f32,
-        ]));
+        let size = [src.size.w as f32, src.size.h as f32];
+        u[56..64].copy_from_slice(bytemuck::cast_slice(&size));
         let site = Site {
             frame,
             scale,
             region: reqs_base,
             probe: None,
         };
+        let (key, build): (&str, fn() -> crate::wgsl::assemble::Unit) = match &self.plan.warp {
+            // The lens warp rides on the same resample: one pass, one interpolation.
+            Some(w) => {
+                let c = [w.centre[0] * size[0], w.centre[1] * size[1]];
+                u.extend(bytemuck::cast_slice(&c));
+                u.extend(w.max_radius(size).to_le_bytes());
+                u.extend([0u8; 4]);
+                for k in crate::warp::table(w, crate::internal::WARP_TABLE) {
+                    u.extend(bytemuck::cast_slice(&[k[0], k[1], k[2], 0.0]));
+                }
+                ("resample_warp", crate::internal::resample_warp)
+            }
+            None => ("resample", crate::internal::resample),
+        };
         self.internal(
-            "resample",
-            crate::internal::resample,
+            key,
+            build,
             &linear,
             site,
             &u,

@@ -21,7 +21,7 @@ use crate::gpu::{
     GpuContext, GpuError, Img, PipelineCache, Res, bind_group, read_texture, read_texture_raw,
     storage, uniform,
 };
-use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
+use crate::io::{Cfa, EditStore, IoError, LensWarp, SourceImage, SourceIo, SourcePixels};
 use crate::params::{BlobRef, ParamValue};
 use crate::raw::Original;
 use crate::registry::{BITMAP_MASK, Registry};
@@ -1019,7 +1019,16 @@ impl Engine {
             .ok_or_else(|| EngineError::UnknownTool(inst.tool.0.clone()))
     }
 
-    fn ctx_for_src(src: &SourceImage, scale: f32, frame: Frame, data: ToolData) -> Ctx {
+    /// A tool context on `src`. `warp` is the record's applied lens warp
+    /// ([`Self::lens_warp`]); it is only passed on while `frame` is still the developed
+    /// source frame.
+    fn ctx_for_src(
+        src: &SourceImage,
+        scale: f32,
+        frame: Frame,
+        data: ToolData,
+        warp: Option<&Arc<LensWarp>>,
+    ) -> Ctx {
         Ctx {
             // Source-pixel quantities are in full-res pixels; scale to the proxy.
             scale: scale / src.bin() as f32,
@@ -1027,8 +1036,27 @@ impl Engine {
             frame: frame.rect(),
             lens: src.lens.clone(),
             shading: src.shading.clone(),
+            lens_warp: warp.filter(|_| frame == source_frame(src.size)).cloned(),
             data,
         }
+    }
+
+    /// The lens warp the develop applies for `rec` on `src`: the parts of the source's
+    /// [`SourceImage::lens_warp`] that the first enabled raw tool with a
+    /// [`crate::tool::Callbacks::lens_warp`] callback turns on.
+    pub(crate) fn lens_warp(&self, rec: &EditRecord, src: &SourceImage) -> Option<Arc<LensWarp>> {
+        let w = src.lens_warp.as_ref()?;
+        let parts = rec
+            .raw
+            .as_ref()?
+            .tools
+            .iter()
+            .filter(|t| t.enabled)
+            .find_map(|t| {
+                let def = self.registry.tool(&t.tool)?;
+                def.callbacks.lens_warp.as_ref().map(|f| f(&t.params))
+            })?;
+        crate::warp::select(w, parts)
     }
 
     /// Sets the engine's tool data of type `T`, which tool callbacks read with
@@ -1068,6 +1096,7 @@ impl Engine {
             final_frame: source_frame(src.size),
             res: Resources::default(),
             tool_data,
+            warp: self.lens_warp(rec, src),
         };
         let lookup = Lookup(rec);
         let start = source_frame(src.size);
@@ -1122,8 +1151,13 @@ impl Engine {
                                     def.id
                                 ))
                             })?;
-                            let ctx =
-                                Engine::ctx_for_src(src, scale, frame, plan.tool_data.clone());
+                            let ctx = Engine::ctx_for_src(
+                                src,
+                                scale,
+                                frame,
+                                plan.tool_data.clone(),
+                                plan.warp.as_ref(),
+                            );
                             let r = bounds(&inst.params, &ctx, frame.rect());
                             frame = Frame {
                                 pt: [r.width().max(1e-4), r.height().max(1e-4)],
@@ -1463,7 +1497,14 @@ impl Engine {
                 None => return Ok(()),
             },
             ProbeMode::Compute => {
-                let ctx = Self::ctx_for_src(src, walk.probe_scale, frame, walk.tool_data.clone());
+                let warp = self.lens_warp(input_rec, src);
+                let ctx = Self::ctx_for_src(
+                    src,
+                    walk.probe_scale,
+                    frame,
+                    walk.tool_data.clone(),
+                    warp.as_ref(),
+                );
                 self.run_probe(fp, inst, def, input_rec, src, prefix, walk.probe_scale, ctx)?
             }
         };
@@ -2429,7 +2470,13 @@ impl Engine {
         let (frm, ex, _) = self.run_full(rec, 1.0, Some(stop))?;
         let (size, data) = self.read_frame(&frm, ex.long_edge, 1.0)?;
         let input = CpuImage { size, data };
-        let ctx = Self::ctx_for_src(&ex.src, 1.0, frm.frame, ex.plan.tool_data.clone());
+        let ctx = Self::ctx_for_src(
+            &ex.src,
+            1.0,
+            frm.frame,
+            ex.plan.tool_data.clone(),
+            ex.plan.warp.as_ref(),
+        );
         drop(ex);
         let blobs = pollster::block_on(bake(BakeCtx {
             input,
@@ -2509,8 +2556,13 @@ impl Engine {
             {
                 let def = self.def(i)?;
                 if def.is_geometry() && !i.is_identity(&def) {
-                    let ctx =
-                        Self::ctx_for_src(src, 1.0, plan.frames[&i.id], plan.tool_data.clone());
+                    let ctx = Self::ctx_for_src(
+                        src,
+                        1.0,
+                        plan.frames[&i.id],
+                        plan.tool_data.clone(),
+                        plan.warp.as_ref(),
+                    );
                     out.push((i.clone(), ctx));
                 }
             }
@@ -2541,7 +2593,7 @@ impl Engine {
         let mut out = Vec::new();
         for h in hf(
             &i.params,
-            &Self::ctx_for_src(&src, 1.0, frame, plan.tool_data.clone()),
+            &Self::ctx_for_src(&src, 1.0, frame, plan.tool_data.clone(), plan.warp.as_ref()),
         ) {
             let mut at = h.at;
             for (g, ctx) in &after {
@@ -2629,7 +2681,8 @@ impl Engine {
         let frame = self
             .frame_at(rec, &src, inst, 1.0, &data)?
             .ok_or(EngineError::UnknownInstance(inst))?;
-        Ok(Self::ctx_for_src(&src, 1.0, frame, data))
+        let warp = self.lens_warp(rec, &src);
+        Ok(Self::ctx_for_src(&src, 1.0, frame, data, warp.as_ref()))
     }
 
     /// Input frame of one instance, walking only the frame-changing `bounds` callbacks.
@@ -2651,6 +2704,7 @@ impl Engine {
             mut frame: Frame,
             scale: f32,
             tool_data: &ToolData,
+            warp: Option<&Arc<LensWarp>>,
             inst: InstanceId,
             found: &mut Option<Frame>,
         ) -> Result<Frame> {
@@ -2668,7 +2722,8 @@ impl Engine {
                                     def.id
                                 ))
                             })?;
-                            let ctx = Engine::ctx_for_src(src, scale, frame, tool_data.clone());
+                            let ctx =
+                                Engine::ctx_for_src(src, scale, frame, tool_data.clone(), warp);
                             let r = bounds(&i.params, &ctx, frame.rect());
                             frame = Frame {
                                 pt: [r.width().max(1e-4), r.height().max(1e-4)],
@@ -2691,7 +2746,17 @@ impl Engine {
                         }
                         // Frames of a ministack's entries stay inside it, exactly as
                         // `plan_for` discards the frame `walk` returns for the group.
-                        walk(eng, src, &ms.entries, frame, scale, tool_data, inst, found)?;
+                        walk(
+                            eng,
+                            src,
+                            &ms.entries,
+                            frame,
+                            scale,
+                            tool_data,
+                            warp,
+                            inst,
+                            found,
+                        )?;
                     }
                 }
             }
@@ -2707,8 +2772,17 @@ impl Engine {
             return Ok(Some(start));
         }
         let mut found = None;
+        let warp = self.lens_warp(rec, src);
         walk(
-            self, src, &rec.stack, start, scale, tool_data, inst, &mut found,
+            self,
+            src,
+            &rec.stack,
+            start,
+            scale,
+            tool_data,
+            warp.as_ref(),
+            inst,
+            &mut found,
         )?;
         Ok(found)
     }

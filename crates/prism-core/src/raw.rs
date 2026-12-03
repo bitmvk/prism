@@ -360,6 +360,8 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
         (Some(g), SourcePixels::Mosaic(m)) if binnable(g, &m.cfa) => Some(g.clone()),
         _ => None,
     };
+    // Warps are in frame fractions, so a binned copy uses them unchanged.
+    img.lens_warp = src.lens_warp.clone();
     img.original = Some(Original::QuickProxy {
         bin: src.bin().saturating_mul(bin.max(1)),
     });

@@ -10718,7 +10718,9 @@ fn a_touch_pan_over_the_sliders_scrolls_the_panel() {
     }
 }
 
-/// Newly opened raw photos have Vignette Correction on; its switch still turns it off.
+/// Newly opened raw photos have Lens Corrections on (vignetting, distortion and chromatic
+/// aberration); the RAW panel's switches still turn each off, and the tool leaves the raw
+/// block with the last one.
 #[test]
 fn vignette_correction_is_on_for_newly_opened_raws() {
     let mut rt = runtime();
@@ -10743,9 +10745,42 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
+    let switch = |rt: &Runtime<State>, key: &str| {
+        let raw = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap();
+        let t = raw.tools.iter().find(|t| t.tool.0 == VIGNETTE_CORRECTION);
+        t.and_then(|t| t.params.get::<bool>(key))
+    };
+    for key in ["vignetting", "distortion", "chromatic_aberration"] {
+        assert_eq!(switch(&rt, key), Some(true), "{key} starts on");
+    }
+    // The synthetic DNG carries no warp opcode.
+    assert!(
+        texts(&rt).iter().any(|t| t == "Not in this file"),
+        "{:?}",
+        texts(&rt)
+    );
     tap(&mut rt, "raw-vignette");
     settle(&mut rt, "uncorrected", idle);
-    assert_eq!(vignette(&rt), 0, "the switch turns it off");
+    assert_eq!(
+        switch(&rt, "vignetting"),
+        Some(false),
+        "the switch turns it off"
+    );
+    tap(&mut rt, "raw-distortion");
+    settle(&mut rt, "no distortion", idle);
+    assert_eq!(vignette(&rt), 1, "chromatic aberration is still on");
+    tap(&mut rt, "raw-chromatic-aberration");
+    settle(&mut rt, "no corrections", idle);
+    assert_eq!(vignette(&rt), 0, "the last switch removes the tool");
+    tap(&mut rt, "raw-distortion");
+    settle(&mut rt, "distortion only", idle);
+    assert_eq!(vignette(&rt), 1);
+    assert_eq!(switch(&rt, "distortion"), Some(true));
+    assert_eq!(
+        switch(&rt, "vignetting"),
+        Some(false),
+        "only the tapped switch"
+    );
     // Non-raw photos have no raw block to add it to.
     open_via(&mut rt, "test.png", photo_png());
     settle(&mut rt, "png open", |s| s.has_preview && idle(s));
