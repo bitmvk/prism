@@ -248,6 +248,21 @@ fn reveal_tool_cell(rt: &mut Runtime<State>, key: &str) {
     rt.frame(1.0);
 }
 
+/// Scrolls the open panel, as a finger would, until its row `key` is fully inside it.
+pub(super) fn reveal_panel_row(rt: &mut Runtime<State>, key: &str) {
+    rt.frame(0.0);
+    let panel = element_rect(rt, "panel");
+    let row = element_rect(rt, key);
+    if row[1] >= panel[1] && row[1] + row[3] <= panel[1] + panel[3] {
+        return;
+    }
+    let (x, y) = (panel[0] + panel[2] * 0.5, panel[1] + panel[3] * 0.5);
+    rt.wheel_xy(x, y, 0.0, y - (row[1] + row[3] * 0.5));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
 /// Opens `name` with `bytes` through the app's real open path.
 pub(super) fn open_via(rt: &mut Runtime<State>, name: &str, bytes: Vec<u8>) {
     rt.update(|s, _| s.open(FileHandle::from_bytes(name, bytes)));
@@ -10943,7 +10958,9 @@ fn a_touch_pan_over_the_sliders_scrolls_the_panel() {
     }
 }
 
-/// Newly opened raw photos have Vignette Correction on; its switch still turns it off.
+/// Newly opened raw photos have Lens Corrections on (vignetting, distortion and chromatic
+/// aberration); the RAW panel's switches still turn each off, and the tool leaves the raw
+/// block with the last one.
 #[test]
 fn vignette_correction_is_on_for_newly_opened_raws() {
     let mut rt = runtime();
@@ -10968,13 +10985,172 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
+    let switch = |rt: &Runtime<State>, key: &str| {
+        let raw = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap();
+        let t = raw.tools.iter().find(|t| t.tool.0 == VIGNETTE_CORRECTION);
+        t.and_then(|t| t.params.get::<bool>(key))
+    };
+    for key in ["vignetting", "distortion", "chromatic_aberration"] {
+        assert_eq!(switch(&rt, key), Some(true), "{key} starts on");
+    }
+    // The synthetic DNG carries no warp opcode: those switches show off, as unavailable,
+    // and tapping them does nothing.
+    assert!(
+        texts(&rt).iter().any(|t| t == "Not in this file"),
+        "{:?}",
+        texts(&rt)
+    );
+    reveal_panel_row(&mut rt, "raw-distortion");
+    tap(&mut rt, "raw-distortion");
+    settle(&mut rt, "unavailable", idle);
+    assert_eq!(switch(&rt, "distortion"), Some(true), "nothing to press");
+    assert_eq!(rt.state.history.len(history::Dir::Undo), 0);
+    // Vignetting is the only switch doing anything, so turning it off removes the tool.
+    reveal_panel_row(&mut rt, "raw-vignette");
     tap(&mut rt, "raw-vignette");
     settle(&mut rt, "uncorrected", idle);
-    assert_eq!(vignette(&rt), 0, "the switch turns it off");
+    assert_eq!(vignette(&rt), 0, "the last switch removes the tool");
+    tap(&mut rt, "raw-vignette");
+    settle(&mut rt, "corrected", idle);
+    assert_eq!(vignette(&rt), 1);
+    assert_eq!(switch(&rt, "vignetting"), Some(true));
+    assert_eq!(
+        switch(&rt, "distortion"),
+        Some(false),
+        "only the tapped switch"
+    );
     // Non-raw photos have no raw block to add it to.
     open_via(&mut rt, "test.png", photo_png());
     settle(&mut rt, "png open", |s| s.has_preview && idle(s));
     assert!(rt.state.rec.as_ref().unwrap().raw.is_none());
+}
+
+/// A raw photo whose file carries a pincushion correction with lateral CA, with two
+/// Geometry instances: `manual` zoomed in by hand to 150 % with Constrain on, `auto`
+/// untouched (always constrained) at 100 %.
+fn warped_raw(eng: &Engine) -> (EditRecord, InstanceId, InstanceId) {
+    use prism_core::io::{Cfa, LensWarp, Mosaic, SourceImage, SourcePixels};
+    let mut img = SourceImage::new(
+        SourceId("raw-warped".into()),
+        hash_bytes(b"raw-warped"),
+        prism_core::Size::new(96, 64),
+        prism_core::Primaries::REC709,
+        SourcePixels::Mosaic(Mosaic {
+            cfa: Cfa::bayer("RGGB"),
+            data: vec![0.2; 96 * 64],
+            wb: [2.0, 1.0, 1.5],
+            cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+        }),
+    );
+    let g = |r: f32| 1.0 + 0.08 * r * r;
+    let table = |f: &dyn Fn(f32) -> f32| (0..33).map(|i| f(i as f32 / 32.0)).collect();
+    img.lens_warp = Some(Arc::new(LensWarp::for_tests(
+        [0.5, 0.5],
+        [
+            table(&|r| g(r) * (1.0 + 0.002 * r * r)),
+            table(&g),
+            table(&|r| g(r) * (1.0 - 0.002 * r * r)),
+        ],
+    )));
+    let mut rec = eng.add_source(img).unwrap();
+    add_default_raw_tools(eng, &mut rec);
+    let geometry = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .clone();
+    let mut manual = rec.instance(&geometry);
+    let set = |i: &mut prism_core::edit::Instance, k: &str, v: ParamValue| {
+        let Some(ParamValue::Struct(m)) = i.params.0.get_mut("geometry") else {
+            panic!("geometry struct");
+        };
+        m.insert(k.into(), v);
+    };
+    set(&mut manual, "scale", ParamValue::Float(150.0));
+    set(&mut manual, "scale_manual", ParamValue::Bool(true));
+    set(&mut manual, "constrain", ParamValue::Bool(true));
+    let auto = rec.instance(&geometry);
+    let ids = (manual.id, auto.id);
+    rec.stack.push(StackEntry::Tool(manual));
+    rec.stack.push(StackEntry::Tool(auto));
+    (rec, ids.0, ids.1)
+}
+
+/// With lens data in the file the Distortion and Chromatic aberration switches are live.
+/// Turning Distortion on fits a constrained Geometry again (only ever zooming in, never
+/// below a Scale set by hand); Chromatic aberration never refits.
+#[test]
+fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    let eng = rt.state.engine.clone().unwrap();
+    let (rec, manual, auto) = warped_raw(&eng);
+    rt.update(|s, _| {
+        s.open_result(Ok(Opened {
+            rec,
+            name: "warped".into(),
+            open_gen: s.open_gen.load(Ordering::SeqCst),
+            use_binned_stage: false,
+        }))
+    });
+    settle(&mut rt, "render", |s| s.has_preview && idle(s));
+    tap(&mut rt, "tool-raw");
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let camera = texts(&rt).iter().filter(|t| *t == "Camera data").count();
+    assert_eq!(camera, 2, "{:?}", texts(&rt));
+    let scale = |rt: &Runtime<State>, id| {
+        rt.state
+            .rec
+            .as_ref()
+            .unwrap()
+            .find(id)
+            .unwrap()
+            .params
+            .get_at_as::<f32>("geometry.scale")
+            .unwrap()
+    };
+    let press = |rt: &mut Runtime<State>, key: &str| {
+        reveal_panel_row(rt, key);
+        tap(rt, key);
+        settle(rt, key, idle);
+    };
+    assert_eq!(scale(&rt, auto), 100.0);
+    // Chromatic aberration does not refit (the untouched Geometry would zoom in).
+    press(&mut rt, "raw-chromatic-aberration");
+    assert_eq!(scale(&rt, auto), 100.0, "CA toggles never refit");
+    // Distortion off: the uncorrected frame is covered at the current Scales.
+    press(&mut rt, "raw-distortion");
+    assert_eq!(scale(&rt, auto), 100.0);
+    assert_eq!(scale(&rt, manual), 150.0);
+    // Distortion on: the corrected frame has blank corners; the untouched Geometry zooms
+    // in to crop them out, the hand-set 150 % already does and stays.
+    press(&mut rt, "raw-distortion");
+    let fitted = scale(&rt, auto);
+    assert!(fitted > 100.5, "refit to {fitted}");
+    assert_eq!(
+        scale(&rt, manual),
+        150.0,
+        "a hand-set Scale is never lowered"
+    );
+    // Off again: the fitted Scale still covers, so it stays (Constrain only zooms in).
+    press(&mut rt, "raw-distortion");
+    assert_eq!(scale(&rt, auto), fitted);
+    assert_eq!(scale(&rt, manual), 150.0);
+    // The switches still add and remove the tool: vignetting off leaves nothing on.
+    let count = |rt: &Runtime<State>| {
+        let raw = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap();
+        raw.tools
+            .iter()
+            .filter(|t| t.tool.0 == VIGNETTE_CORRECTION)
+            .count()
+    };
+    press(&mut rt, "raw-vignette");
+    assert_eq!(count(&rt), 0, "the last switch removes the tool");
+    press(&mut rt, "raw-chromatic-aberration");
+    assert_eq!(count(&rt), 1);
 }
 
 /// A lensfun XML file with one camera and one lens calibrated with `k1`.
@@ -11123,6 +11299,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         "{:?}",
         texts(&rt)
     );
+    reveal_panel_row(&mut rt, "raw-lens-profiles");
     tap(&mut rt, "raw-lens-profiles");
     assert!(rt.find("lens-profiles-empty").is_some());
 
@@ -11202,6 +11379,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     rt.update(|s, _| s.set_engine(eng.clone()));
 
     // Delete: gone from the list, the folder and the photo.
+    reveal_panel_row(&mut rt, "raw-lens-profiles");
     tap(&mut rt, "raw-lens-profiles");
     tap(&mut rt, "lens-profile-delete-0");
     assert!(rt.state.app_data.lens_profiles().is_empty());

@@ -1,6 +1,11 @@
-//! Automatic lens vignetting correction (`builtin.raw.vignette`), a raw block tool.
+//! Automatic lens corrections (`builtin.raw.vignette`), a raw block tool with three
+//! switches: `vignetting`, `distortion` and `chromatic_aberration`.
 //!
-//! The correction comes from, in order: the file's own shading gains ([`Ctx::shading`],
+//! Distortion and lateral chromatic aberration come from the file alone
+//! ([`prism_core::io::SourceImage::lens_warp`]): the tool only tells the core which parts to
+//! apply ([`lens_warp_parts`]), and the core resamples the developed photo through them.
+//!
+//! The vignetting correction comes from, in order: the file's own shading gains ([`Ctx::shading`],
 //! applied as they are: one grid per CFA position, so colour shading and an off-centre
 //! falloff are corrected too), the lensfun profile of its lens ([`crate::lensfun`]), or an
 //! estimate from the photo itself. Lens profiles and estimates are a radial falloff
@@ -11,9 +16,9 @@
 //! the mode: `0` no correction, `1` radial (`stat.xyz` = k1, k2, k3), `2` gain grids in
 //! `data` (layout in [`encode_gain_map`]).
 
-use prism_core::Params;
 use prism_core::io::GainMap;
-use prism_core::tool::{CpuImage, Ctx, FrameProbe, ProbeCtx, ProbeValue};
+use prism_core::tool::{CpuImage, Ctx, FrameProbe, LensWarpParts, ProbeCtx, ProbeValue};
+use prism_core::{ParamValue, Params};
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
@@ -96,16 +101,55 @@ fn lens_profile(ctx: &Ctx) -> Option<crate::lensfun::Profile> {
         .filter(|p| radial_in_range(p.k))
 }
 
+/// Whether the `key` switch (`vignetting`, `distortion`, `chromatic_aberration`) is on.
+fn switch(p: &Params, key: &str) -> bool {
+    p.get::<bool>(key).unwrap_or(true)
+}
+
 /// The tool's frame probe. The photo is only developed for an estimate: file shading and
-/// lens profiles come from metadata alone.
+/// lens profiles come from metadata alone. With `vignetting` off it corrects nothing.
 pub(crate) fn frame_probe() -> FrameProbe {
     FrameProbe {
-        needed: Arc::new(|_: &Params, ctx: &Ctx| {
-            ctx.shading.as_deref().and_then(encode_gain_map).is_none()
+        needed: Arc::new(|p: &Params, ctx: &Ctx| {
+            switch(p, "vignetting")
+                && ctx.shading.as_deref().and_then(encode_gain_map).is_none()
                 && lens_profile(ctx).is_none()
         }),
-        compute: Arc::new(|_: &Params, p: &ProbeCtx| correction(&p.ctx, &p.input)),
+        compute: Arc::new(|params: &Params, p: &ProbeCtx| {
+            if switch(params, "vignetting") {
+                correction(&p.ctx, &p.input)
+            } else {
+                ProbeValue::default()
+            }
+        }),
     }
+}
+
+/// The parts of the photo's lens warp the core applies for these params
+/// ([`prism_core::tool::Callbacks::lens_warp`]).
+pub fn lens_warp_parts(p: &Params) -> LensWarpParts {
+    LensWarpParts {
+        distortion: switch(p, "distortion"),
+        chromatic_aberration: switch(p, "chromatic_aberration"),
+    }
+}
+
+/// Whether the tool's pixel pass is an identity: with `vignetting` off it only drives the
+/// develop's lens warp ([`lens_warp_parts`]), so the engine skips its shader.
+pub fn pixels_unchanged(p: &Params) -> bool {
+    !switch(p, "vignetting")
+}
+
+/// v1 → v2: instances saved before distortion and chromatic aberration correction existed
+/// keep correcting vignetting only, so old edits (crops, masks) do not move. New instances
+/// get every correction (the schema defaults).
+pub(crate) fn migrate(from: u32, mut p: Params) -> Params {
+    if from < 2 {
+        p.0.insert("vignetting".into(), ParamValue::Bool(true));
+        p.0.insert("distortion".into(), ParamValue::Bool(false));
+        p.0.insert("chromatic_aberration".into(), ParamValue::Bool(false));
+    }
+    p
 }
 
 /// The gains a correction may apply, `[min, max]`. Sources whose gains leave this range

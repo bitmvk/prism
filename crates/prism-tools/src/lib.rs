@@ -5,6 +5,7 @@
 
 use prism_core::color::Cct;
 use prism_core::geom::{Pt, Rect, rotate};
+use prism_core::io::LensWarp;
 use prism_core::params::{Curve, ParamKind, ParamValue, Stroke, StrokePoint, WheelVal};
 use prism_core::registry::{Extension, RegisterError, Registry};
 use prism_core::tool::{
@@ -1115,16 +1116,23 @@ fn geometry_forward(p: &Params, ctx: &Ctx, in_pos: Pt) -> Pt {
 
 /// Whether every sampled border point of the cropped output maps back inside the input.
 /// Samples the effective crop (after aspect/orientation), not the whole frame: Constrain
-/// only has to keep the pixels the output actually shows free of white.
-fn covers_crop(g: &GeomParams, in_frame: [f32; 2]) -> bool {
+/// only has to keep the pixels the output actually shows free of white. With a lens warp
+/// (`lens`, the develop's correction) the input's blank edges, where the lens captured
+/// nothing, count as outside too.
+fn covers_crop(g: &GeomParams, in_frame: [f32; 2], lens: Option<&LensWarp>) -> bool {
     // 32 steps per edge plus the corners. Under positive distortion an edge can bulge past
     // the input mid-way between sparse samples; 8 steps missed a ~4 px white sliver at 4000 px.
     const N: usize = 32;
     let crop = effective_crop(g, g.pre_crop_frame(in_frame));
     let (w, h) = (crop.width(), crop.height());
     let tol = 1e-5 * in_frame[0].max(in_frame[1]);
-    let inside =
-        |q: Pt| q.x >= -tol && q.y >= -tol && q.x <= in_frame[0] + tol && q.y <= in_frame[1] + tol;
+    let inside = |q: Pt| {
+        q.x >= -tol
+            && q.y >= -tol
+            && q.x <= in_frame[0] + tol
+            && q.y <= in_frame[1] + tol
+            && lens.is_none_or(|w| w.covers(in_frame, [q.x, q.y]))
+    };
     let corners = [
         Pt::new(0.0, 0.0),
         Pt::new(w, 0.0),
@@ -1134,8 +1142,9 @@ fn covers_crop(g: &GeomParams, in_frame: [f32; 2]) -> bool {
     let mapped = |p: Pt| inside(inverse_geom(g, in_frame, p));
     // Without distortion the map is affine or a homography: straight edges stay straight, so
     // the four mapped corners bound the whole mapped crop. This is the common drag (rotate,
-    // keystone, scale) and 8x cheaper than the dense border walk.
-    if g.distortion == 0.0 {
+    // keystone, scale) and 8x cheaper than the dense border walk. A lens warp's blank
+    // edges are curved, so it always takes the walk.
+    if g.distortion == 0.0 && lens.is_none() {
         return corners.iter().all(|&p| mapped(p));
     }
     (0..4).all(|e| {
@@ -1184,13 +1193,14 @@ fn axis_crossings_inside(
 fn fit_scale(p: &Params, ctx: &Ctx) -> (f32, bool) {
     let in_frame = [ctx.frame.width(), ctx.frame.height()];
     let g = GeomParams::new(p, ctx);
-    if g.warp_is_identity() {
+    let lens = ctx.lens_warp.as_deref();
+    if g.warp_is_identity() && lens.is_none() {
         return (100.0, true);
     }
     let covers = |pct: f32| {
         let mut t = g;
         t.scale = pct;
-        covers_crop(&t, in_frame)
+        covers_crop(&t, in_frame, lens)
     };
     let (base, hi_pct) = (100.0f32, SCALE_RANGE.1);
     if covers(base) {
@@ -1253,7 +1263,7 @@ pub fn geometry_can_constrain(p: &Params, ctx: &Ctx) -> bool {
     let mut g = GeomParams::new(p, ctx);
     g.scale = SCALE_RANGE.1;
     let in_frame = [ctx.frame.width(), ctx.frame.height()];
-    covers_crop(&g, in_frame)
+    covers_crop(&g, in_frame, ctx.lens_warp.as_deref())
 }
 
 /// Sets one field of a top-level struct parameter. The geometry schema is two levels deep
@@ -1399,7 +1409,9 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
         // Editing the crop box never zooms the photo out: while the current Scale still
         // covers the new box (a move, which the drag clamps to what this Scale covers, or a
         // shrink) Scale stays; past that it refits up to the smallest Scale that covers.
-        if changed.is("crop.rect") && covers_crop(&GeomParams::new(p, ctx), in_frame) {
+        if changed.is("crop.rect")
+            && covers_crop(&GeomParams::new(p, ctx), in_frame, ctx.lens_warp.as_deref())
+        {
             return;
         }
         let (scale, covered) = fit_scale(p, ctx);
@@ -1508,7 +1520,7 @@ fn crop_move(p: &Params, ctx: &Ctx, r: Rect, pos: Pt) -> Rect {
     let start = at(r.min.x, r.min.y);
     let mut covers = |b: Rect| {
         g.crop_rect = b;
-        covers_crop(&g, in_frame)
+        covers_crop(&g, in_frame, ctx.lens_warp.as_deref())
     };
     if !geometry_effective_constrain(p) || covers(target) || !covers(start) {
         return target;
@@ -2086,7 +2098,12 @@ fn attach_callbacks(def: &mut ToolDef) {
             cb.on_change = Some(Arc::new(geometry_on_change));
             cb.migrate = Some(Arc::new(migrate_geometry));
         }
-        "builtin.raw.vignette" => cb.frame_probe = Some(vignette_correction::frame_probe()),
+        "builtin.raw.vignette" => {
+            cb.frame_probe = Some(vignette_correction::frame_probe());
+            cb.lens_warp = Some(Arc::new(vignette_correction::lens_warp_parts));
+            cb.identity = Some(Arc::new(vignette_correction::pixels_unchanged));
+            cb.migrate = Some(Arc::new(vignette_correction::migrate));
+        }
         "builtin.mask.feather" => cb.halo = Some(Arc::new(feather_halo)),
         "builtin.mask.linear" => {
             cb.handles = Some(Arc::new(linear_handles));
