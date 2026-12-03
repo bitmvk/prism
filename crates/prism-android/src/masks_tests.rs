@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::history::Dir;
-use crate::tests::{element_rect, idle, open_via, opened, photo_png2, settle, tap};
+use crate::tests::{close_panel, element_rect, idle, open_via, opened, photo_png2, settle, tap};
 use rune::{Key, KeyEvent, Runtime, TouchPhase};
 
 pub(crate) type Rt = Runtime<State>;
@@ -635,7 +635,7 @@ fn the_panel_lists_shows_and_hides_the_masks() {
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     tap(&mut rt, "tool-masks");
     settled(&mut rt);
-    tap(&mut rt, "masks-close");
+    close_panel(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
 }
 
@@ -756,7 +756,7 @@ fn the_panel_shows_one_mask_in_red_over_the_photo() {
 
     // Closing the panel turns it off, and it stays off when the panel opens again.
     toggle(&mut rt, first);
-    tap(&mut rt, "masks-close");
+    close_panel(&mut rt);
     settled(&mut rt);
     assert!(!has(&rt, "mask-overlay"));
     assert_eq!(rt.state.masks.peek, None);
@@ -868,7 +868,7 @@ fn a_layer_cell_lists_its_types_layers_and_adds_from_there() {
         crate::panel_view(&rt.state),
         PanelView::LayerType("builtin.mask.radial")
     );
-    tap(&mut rt, "layer-type-close");
+    close_panel(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
 
     // The header's + adds another; the dropdown switches and deletes.
@@ -909,10 +909,10 @@ fn a_layer_cell_lists_its_types_layers_and_adds_from_there() {
     assert!(!rt.state.find_instance(id).unwrap().enabled);
     tap(&mut rt, "mask-layers");
     settled(&mut rt);
-    tap(&mut rt, "layers-close");
+    close_panel(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(id));
     settled(&mut rt);
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
 }
 
@@ -998,7 +998,9 @@ fn adjustments_are_the_editor_on_the_masks_own_tools() {
     tap(&mut rt, &format!("stack-edit-{}", id.0));
     assert_eq!(crate::panel_view(&rt.state), PanelView::Tool(id));
 
-    // With an adjustment open the photo still pans.
+    // With an adjustment open, a one-finger drag adjusts it; set to adjust only when not
+    // zoomed, the zoomed photo pans.
+    rt.state.settings.photo_drag = crate::settings::PhotoDrag::AdjustWhenNotZoomed;
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         s.zoom.zoom_at(3.0, [180.0, 180.0], aspect, s.frame_px);

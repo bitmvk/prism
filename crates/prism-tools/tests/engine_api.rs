@@ -422,6 +422,8 @@ fn bake_tool() -> ToolDef {
         input: InputKind::Rgb,
         output: ToolOutput::Mask,
         placement: Placement::Middle,
+        category: None,
+        gesture: true,
         advisories: vec![],
         identity_at_default: false,
         params: vec![ParamSpec {
@@ -430,6 +432,7 @@ fn bake_tool() -> ToolDef {
             kind: ParamKind::Blob,
             group: None,
             hidden: false,
+            gesture: true,
         }],
         kind: ToolKind::Pixel {
             wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
@@ -573,6 +576,7 @@ fn migrate_upgrades_old_params() {
         },
         group: None,
         hidden: false,
+        gesture: true,
     });
     def.callbacks.migrate = Some(Arc::new(|from, mut p| {
         if from < 2
@@ -766,6 +770,8 @@ fn mobile_limits_reject_large_workgroups() {
         input: InputKind::Rgb,
         output: ToolOutput::Image,
         placement: Placement::Late,
+        category: None,
+        gesture: true,
         advisories: vec![],
         identity_at_default: false,
         params: vec![],
