@@ -554,9 +554,11 @@ fn the_overlay_toggles_hides_while_adjusting_and_drops_stale_answers() {
     let shown = rt.state.masks.shown;
     let out = OverlayOut {
         key: old,
-        w: 1,
-        h: 1,
-        rgba: vec![255; 4],
+        img: OverlayImage {
+            w: 1,
+            h: 1,
+            rgba: vec![255; 4],
+        },
     };
     rt.update(|s, _| assert!(!apply_overlay(s, out)));
     assert_eq!(rt.state.masks.shown, shown);
@@ -1133,6 +1135,237 @@ fn a_masked_curves_histogram_reads_what_the_mask_sees() {
     assert!(before.is_empty(), "neither its own mask nor anything above");
 }
 
+/// The luma histogram of `px`, each pixel counting `w`, binned by hand.
+fn weighted_luma(px: &[[f32; 4]], w: &[f32], working: &prism_core::WorkingSpace) -> Vec<f32> {
+    let n = widgets::CURVE_HIST_BINS;
+    let y = working.to_xyz().0[1];
+    let mut bins = vec![0.0f32; n];
+    for (p, w) in px.iter().zip(w) {
+        let luma = (0..3).map(|c| y[c] as f32 * p[c]).sum::<f32>();
+        let v = widgets::encode_srgb_channel(luma);
+        bins[(v.clamp(0.0, 1.0) * (n - 1) as f32).round() as usize] += w;
+    }
+    let max = bins.iter().copied().fold(0.0, f32::max);
+    bins.iter().map(|b| b / max).collect()
+}
+
+fn distance(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum()
+}
+
+#[test]
+fn a_masked_curves_histogram_counts_only_the_masked_region() {
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.radial");
+    let mask = adjust(&mut rt);
+    rt.update(|s, _| crate::tap_tool(s, &ToolId::new("builtin.tone_curve")));
+    let id = rt.state.pending.as_ref().unwrap().id;
+    settle(&mut rt, "histogram", |s| {
+        s.curve_histogram_for(id).is_some()
+    });
+    // What the curve sees, and its mask, at the histogram's resolution.
+    let reference = |rt: &Rt| {
+        let s = &rt.state;
+        let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
+        let input =
+            crate::input_record(eng, rec, s.find_instance(id).unwrap(), s.pending_place(id));
+        let long = eng
+            .render_size(&input, RenderRequest::full(1.0))
+            .unwrap()
+            .long_edge() as f32;
+        let req = RenderRequest::full((crate::HISTOGRAM_LONG_EDGE / long).min(1.0))
+            .develop_at((PREVIEW_LONG_EDGE / long).min(1.0));
+        let (px, _) = eng.render_pixels(&input, req).unwrap();
+        let (_, m, _) = eng.render_mask(rec, mask, req).unwrap();
+        assert_eq!(m.len(), px.data.len());
+        let whole = vec![1.0; m.len()];
+        (
+            weighted_luma(&px.data, &m, &rec.working),
+            weighted_luma(&px.data, &whole, &rec.working),
+        )
+    };
+    let hist = rt.state.curve_histogram_for(id).unwrap().luma.clone();
+    let (masked, whole) = reference(&rt);
+    assert!(
+        distance(&hist, &masked) < 1e-3,
+        "the mask-weighted histogram"
+    );
+    assert!(distance(&hist, &whole) > 1.0, "not the whole image's");
+
+    // A change of the mask alone brings a new one.
+    rt.update(|s, _| {
+        s.edit(Quality::Final, |rec| {
+            rec.find_mask_stack_mut(mask).unwrap().mask.invert = true;
+        })
+    });
+    settle(&mut rt, "the inverted mask's histogram", |s| {
+        idle(s) && s.curve_histogram_for(id).is_some_and(|h| h.luma != hist)
+    });
+    let inverted = rt.state.curve_histogram_for(id).unwrap().luma.clone();
+    let (masked, _) = reference(&rt);
+    assert!(distance(&inverted, &masked) < 1e-3);
+    assert!(distance(&inverted, &hist) > 1.0);
+}
+
+/// A radial layer around `center` (frame fractions) of radius `r`.
+fn radial(eng: &Engine, rec: &mut EditRecord, center: [f32; 2], r: f32) -> MaskLayer {
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.mask.radial"))
+        .unwrap()
+        .clone();
+    let mut source = rec.instance(&def);
+    let p = &mut source.params.0;
+    p.insert(
+        "center".into(),
+        ParamValue::Point(Pt::new(center[0], center[1])),
+    );
+    p.insert("radius_x".into(), ParamValue::Float(r));
+    p.insert("radius_y".into(), ParamValue::Float(r));
+    MaskLayer {
+        source,
+        combine: Combine::Add,
+        density: 1.0,
+        invert: false,
+    }
+}
+
+fn mask_of_layer(rec: &mut EditRecord, l: MaskLayer, entries: Vec<StackEntry>) -> MaskStack {
+    let mut m = rec.mask_stack(
+        "Mask",
+        Mask {
+            layers: vec![l],
+            ..Mask::default()
+        },
+    );
+    m.entries = entries;
+    m
+}
+
+/// `curve`'s luma histogram in `rec`, and references binned by hand: weighted by the product
+/// of the masks of `masks` rendered from `mask_rec`, and unweighted.
+fn masked_luma(
+    eng: &Engine,
+    rec: &EditRecord,
+    curve: &Instance,
+    mask_rec: &EditRecord,
+    masks: &[InstanceId],
+) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let hist = crate::render_curve_histogram(eng, rec, curve, None, false).unwrap();
+    let input = crate::input_record(eng, rec, curve, None);
+    let long = eng
+        .render_size(&input, RenderRequest::full(1.0))
+        .unwrap()
+        .long_edge() as f32;
+    let req = RenderRequest::full((crate::HISTOGRAM_LONG_EDGE / long).min(1.0))
+        .develop_at((PREVIEW_LONG_EDGE / long).min(1.0));
+    let (px, _) = eng.render_pixels(&input, req).unwrap();
+    let mut w = vec![1.0f32; px.data.len()];
+    for &id in masks {
+        let (_, m, _) = eng.render_mask(mask_rec, id, req).unwrap();
+        assert_eq!(m.len(), w.len());
+        w.iter_mut().zip(&m).for_each(|(w, m)| *w *= m);
+    }
+    let whole = vec![1.0; w.len()];
+    (
+        hist.luma,
+        weighted_luma(&px.data, &w, &rec.working),
+        weighted_luma(&px.data, &whole, &rec.working),
+    )
+}
+
+fn curve_instance(eng: &Engine, rec: &mut EditRecord) -> Instance {
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.tone_curve"))
+        .unwrap()
+        .clone();
+    rec.instance(&def)
+}
+
+#[test]
+fn nested_masks_weight_a_histogram_by_their_product() {
+    let rt = opened();
+    let eng = rt.state.engine.clone().unwrap();
+    let mut rec = rt.state.rec.clone().unwrap();
+    let curve = curve_instance(&eng, &mut rec);
+    let (a, b) = (
+        radial(&eng, &mut rec, [0.35, 0.5], 0.4),
+        radial(&eng, &mut rec, [0.65, 0.5], 0.4),
+    );
+    let inner = mask_of_layer(&mut rec, b, vec![StackEntry::Tool(curve.clone())]);
+    let outer = mask_of_layer(&mut rec, a, vec![StackEntry::Masked(inner.clone())]);
+    let (outer_id, inner_id) = (outer.id, inner.id);
+    rec.stack = vec![StackEntry::Masked(outer)];
+    let (hist, both, whole) = masked_luma(&eng, &rec, &curve, &rec, &[outer_id, inner_id]);
+    assert!(distance(&hist, &both) < 1e-3, "the product of both masks");
+    let (_, only_inner, _) = masked_luma(&eng, &rec, &curve, &rec, &[inner_id]);
+    let (_, only_outer, _) = masked_luma(&eng, &rec, &curve, &rec, &[outer_id]);
+    assert!(
+        distance(&hist, &only_inner) > 0.5,
+        "not the inner mask alone"
+    );
+    assert!(
+        distance(&hist, &only_outer) > 0.5,
+        "not the outer mask alone"
+    );
+    assert!(distance(&hist, &whole) > 1.0);
+}
+
+#[test]
+fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
+    let rt = opened();
+    let eng = rt.state.engine.clone().unwrap();
+    let mut rec = rt.state.rec.clone().unwrap();
+    let curve = curve_instance(&eng, &mut rec);
+    let l = radial(&eng, &mut rec, [0.4, 0.5], 0.3);
+    let m = mask_of_layer(&mut rec, l, vec![StackEntry::Tool(curve.clone())]);
+    let mask = m.id;
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .clone();
+    let geometry = rec.instance(&def);
+    let gid = geometry.id;
+    rec.stack = vec![StackEntry::Masked(m), StackEntry::Tool(geometry)];
+    eng.set_param(
+        &mut rec,
+        gid,
+        &ParamPath::parse("crop.rect"),
+        ParamValue::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(70.0, 80.0))),
+    )
+    .unwrap();
+    let (_, mask_rec) = crate::enclosing_masks(&rec, &curve, None);
+    let (hist, masked, whole) = masked_luma(&eng, &rec, &curve, &mask_rec, &[mask]);
+    assert!(
+        distance(&hist, &masked) < 1e-3,
+        "weighted in the frame the curve sees"
+    );
+    assert!(distance(&hist, &whole) > 1.0);
+    // The crop does change the frame the whole record's mask lies in.
+    let req = RenderRequest::full(0.5);
+    let cropped = eng.render_mask(&rec, mask, req).unwrap().0;
+    let uncropped = eng.render_mask(&mask_rec, mask, req).unwrap().0;
+    assert_ne!((cropped.w, cropped.h), (uncropped.w, uncropped.h));
+}
+
+#[test]
+fn a_disabled_mask_still_weights_its_histogram() {
+    let rt = opened();
+    let eng = rt.state.engine.clone().unwrap();
+    let mut rec = rt.state.rec.clone().unwrap();
+    let curve = curve_instance(&eng, &mut rec);
+    let l = radial(&eng, &mut rec, [0.4, 0.5], 0.3);
+    let mut m = mask_of_layer(&mut rec, l, vec![StackEntry::Tool(curve.clone())]);
+    m.enabled = false;
+    let mask = m.id;
+    rec.stack = vec![StackEntry::Masked(m)];
+    let (hist, masked, whole) = masked_luma(&eng, &rec, &curve, &rec, &[mask]);
+    assert!(distance(&hist, &masked) < 1e-3);
+    assert!(distance(&hist, &whole) > 1.0);
+}
+
 #[test]
 fn another_photo_leaves_the_mask_screens() {
     let mut rt = opened();
@@ -1148,9 +1381,11 @@ fn another_photo_leaves_the_mask_screens() {
     add(&mut rt, "builtin.mask.radial");
     let out = OverlayOut {
         key: old,
-        w: 1,
-        h: 1,
-        rgba: vec![255; 4],
+        img: OverlayImage {
+            w: 1,
+            h: 1,
+            rgba: vec![255; 4],
+        },
     };
     rt.update(|s, _| assert!(!apply_overlay(s, out)));
 }

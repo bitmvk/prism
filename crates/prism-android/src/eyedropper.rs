@@ -2,8 +2,14 @@
 //! it is armed, one finger on the photo moves a sample point and lifting it picks; two fingers
 //! still zoom and pan. A pick reads the input of its instance (what the stack below it, or the
 //! mask it is in, hands it), so it holds whatever the tool does with the picked value.
+//!
+//! On a mask layer, while the finger is down the mask's red overlay previews what a pick at
+//! the sample point would make of the mask, even with the overlay turned off: a rough render
+//! of the record with the candidate value, one at a time for the newest sample and at most one
+//! start per [`PREVIEW_INTERVAL`], skipping candidates that round to one already shown. The
+//! real overlay replaces it once the pick lands. Nothing is written until the finger lifts.
 
-use crate::masks::{Mapping, full};
+use crate::masks::{self, Mapping, OverlayImage, full};
 use crate::{
     Ctl, PREVIEW_LONG_EDGE, PanelView, Quality, Seg, StageLayout, State, ToastKind, current_value,
     entry_button, guard, history, input_record, panel_view, set_param, set_param_value, widgets,
@@ -31,6 +37,9 @@ const LOUPE_GAP: f32 = 64.0;
 /// tell its cast.
 const NEUTRAL_MIN: f32 = 0.004;
 const NEUTRAL_MAX: f32 = 0.95;
+/// Least time (seconds) between the starts of two pick previews: each renders a range layer's
+/// whole analysis mask.
+const PREVIEW_INTERVAL: f64 = 0.1;
 /// The same top in linear Rec.709, where a channel of a non-raw photo clips: in the wider
 /// working space a clipped channel can read well below 1.
 const NEUTRAL_MAX_709: f32 = 0.99;
@@ -49,6 +58,13 @@ pub(crate) enum Pick {
 pub(crate) struct Eyedropper {
     armed: Option<Armed>,
     req: Latest<(Job, Result<[f32; 3], String>)>,
+    /// The mask overlay a pick at the sample point would leave.
+    preview_req: Latest<(PreviewJob, Result<OverlayImage, String>)>,
+    /// The poll clock when the last preview started.
+    preview_at: Option<f64>,
+    /// Previews started, for tests.
+    #[cfg(test)]
+    pub(crate) previews: usize,
     /// Raised whenever answers still in flight stop being wanted.
     epoch: Arc<AtomicU64>,
 }
@@ -70,6 +86,9 @@ struct Sample {
     rgb: Option<[f32; 3]>,
     /// The point moved since the last request.
     dirty: bool,
+    /// The [`preview_key`] of the last preview requested, or of the current value when the
+    /// overlay shows it already.
+    previewed: Option<[i32; 3]>,
 }
 
 /// What a request was for.
@@ -80,6 +99,14 @@ struct Job {
     tool: ToolId,
     /// The value to set; `None` while the finger is still down.
     pick: Option<Pick>,
+}
+
+/// What a preview request was for.
+struct PreviewJob {
+    epoch: u64,
+    open_gen: u64,
+    edit_rev: u64,
+    mask: InstanceId,
 }
 
 /// Whether a parameter of `tool` takes a color or tone from the photo.
@@ -103,7 +130,8 @@ pub(crate) fn first_pick(def: &ToolDef) -> Option<Pick> {
 // ── arming ──────────────────────────────────────────────────────────
 
 pub(crate) fn set_waker(s: &mut State, waker: Waker) {
-    s.eyedropper.req.set_waker(waker);
+    s.eyedropper.req.set_waker(waker.clone());
+    s.eyedropper.preview_req.set_waker(waker);
 }
 
 /// The armed eyedropper, while the panel of its instance is open.
@@ -148,15 +176,17 @@ pub(crate) fn disarm(s: &mut State) -> bool {
 pub(crate) fn drop_answers(s: &mut State) {
     s.eyedropper.epoch.fetch_add(1, Ordering::SeqCst);
     s.eyedropper.req.cancel();
+    s.eyedropper.preview_req.cancel();
+    masks::clear_preview(s);
     if let Some(a) = &mut s.eyedropper.armed {
         a.sample = None;
     }
 }
 
-/// A pick's answer is still on its way.
+/// A pick's answer, or its preview, is still on its way.
 #[cfg(test)]
 pub(crate) fn is_busy(s: &State) -> bool {
-    s.eyedropper.req.is_pending()
+    s.eyedropper.req.is_pending() || s.eyedropper.preview_req.is_pending()
 }
 
 // ── the photo ───────────────────────────────────────────────────────
@@ -176,6 +206,7 @@ fn drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
                 pos: None,
                 rgb: None,
                 dirty: false,
+                previewed: None,
             });
         }
     }
@@ -190,6 +221,12 @@ fn drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     sample.pos = sample.map.to_tool(&eng, at, img).filter(|_| inside);
     sample.dirty = true;
     if d.phase != Phase::Up {
+        // Off the photo there is nothing to preview; back on it, the same color shows again.
+        if sample.pos.is_none() {
+            sample.previewed = None;
+            s.eyedropper.preview_req.cancel();
+            masks::clear_preview(s);
+        }
         tx.wake_after(std::time::Duration::ZERO);
         return;
     }
@@ -197,10 +234,19 @@ fn drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     // eyedropper stays armed.
     let pos = sample.pos.filter(|_| !d.cancelled());
     a.sample = None;
+    // A preview still on its way is for a point the finger has left.
+    s.eyedropper.preview_req.cancel();
     if let Some(pos) = pos
         && let Some(a) = s.eyedropper.armed.take()
     {
+        // The preview stays up until the pick's own overlay replaces it; with the overlay off
+        // none will come.
+        if !masks::overlay_follows(s) {
+            masks::clear_preview(s);
+        }
         request(s, a.id, pos, Some(a.pick));
+    } else {
+        masks::clear_preview(s);
     }
 }
 
@@ -287,7 +333,7 @@ fn sample_color(eng: &Engine, rec: &EditRecord, pos: Pt, binned: bool) -> Result
 }
 
 /// The eyedropper's share of `poll`; true when the view must be rebuilt.
-pub(crate) fn poll(s: &mut State) -> bool {
+pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
     if s.eyedropper.armed.is_some() && armed(s).is_none() {
         s.eyedropper.armed = None;
@@ -317,6 +363,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
             (Err(_), None) => {}
         }
     }
+    changed |= poll_preview(s, tx);
     // One sample at a time: each answer lands and the next request is for the newest point.
     if !s.eyedropper.req.is_pending()
         && let Some(a) = &mut s.eyedropper.armed
@@ -330,7 +377,160 @@ pub(crate) fn poll(s: &mut State) -> bool {
     changed
 }
 
+// ── previewing a pick on a mask ─────────────────────────────────────
+
+/// Lands a pick's mask preview and asks for the next; true when the view must be rebuilt.
+fn poll_preview(s: &mut State, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    let sampling = armed(s).is_some_and(|a| a.sample.is_some());
+    if let Some((job, img)) = s.eyedropper.preview_req.take() {
+        let current = sampling
+            && job.epoch == s.eyedropper.epoch.load(Ordering::SeqCst)
+            && job.open_gen == s.open_gen.load(Ordering::SeqCst)
+            && job.edit_rev == s.edit_rev;
+        match img {
+            Ok(img) if current => {
+                masks::show_preview(s, job.mask, img);
+                changed = true;
+            }
+            Err(_) if s.gpu_lost() => {
+                s.engine_lost();
+                return true;
+            }
+            // The preview is an aid: without it the overlay shows the mask as it is. What it
+            // was for may be asked again.
+            _ => {
+                if let Some(sample) = s.eyedropper.armed.as_mut().and_then(|a| a.sample.as_mut()) {
+                    sample.previewed = None;
+                }
+            }
+        }
+    }
+    // With no finger down and no pick on its way, a preview is only left behind when the pick
+    // changed nothing (otherwise the new overlay replaces it).
+    if !sampling && !s.eyedropper.req.is_pending() && masks::preview_rev(s) == Some(s.edit_rev) {
+        masks::clear_preview(s);
+        changed = true;
+    }
+    if !s.eyedropper.preview_req.is_pending() {
+        changed |= request_preview(s, tx);
+    }
+    changed
+}
+
+/// What a candidate rounds to for telling previews apart: a color as 8-bit sRGB, a range's
+/// ends and feather in hundredths.
+fn preview_key(v: &ParamValue) -> Option<[i32; 3]> {
+    let q = |x: f32, n: f32| (x * n).round() as i32;
+    match v {
+        ParamValue::Color(c) => Some(c.map(|x| q(widgets::encode_srgb_channel(x), 255.0))),
+        ParamValue::Range(r) => Some([q(r.lo, 100.0), q(r.hi, 100.0), q(r.feather, 100.0)]),
+        _ => None,
+    }
+}
+
+/// Renders the mask as a pick of the sample's color would leave it, when the armed instance is
+/// a layer of the open mask and that color is new; true when the view must be rebuilt.
+fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
+    let (Some(eng), Some(rec)) = (s.engine.clone(), &s.rec) else {
+        return false;
+    };
+    let Some(a) = armed(s) else { return false };
+    let (Pick::Param(path), Some(sample)) = (&a.pick, &a.sample) else {
+        return false;
+    };
+    let (Some(rgb), Some(_)) = (sample.rgb, sample.pos) else {
+        return false;
+    };
+    let Some(mask) = masks::preview_mask(s, a.id).filter(|_| !s.open_in_flight) else {
+        return false;
+    };
+    let Some(current) = current_value(s, a.id, path) else {
+        return false;
+    };
+    let Some(value) = picked(current, &rec.working, rgb) else {
+        return false;
+    };
+    let key = preview_key(&value);
+    if key.is_some() && sample.previewed == key {
+        return false;
+    }
+    // A pick that changes nothing: the mask's own overlay is the preview, when it is on.
+    if key == preview_key(current) && masks::overlay_follows(s) {
+        if let Some(sample) = s.eyedropper.armed.as_mut().and_then(|a| a.sample.as_mut()) {
+            sample.previewed = key;
+        }
+        let shown = masks::preview_rev(s).is_some();
+        masks::clear_preview(s);
+        return shown;
+    }
+    let since = s
+        .eyedropper
+        .preview_at
+        .map_or(f64::INFINITY, |t| s.clock - t);
+    if since < PREVIEW_INTERVAL {
+        tx.wake_after(std::time::Duration::from_secs_f64(PREVIEW_INTERVAL - since));
+        return false;
+    }
+    let (id, schema) = (a.id, crate::split_path(path).0);
+    let mut rec = rec.clone();
+    let (lock, epochs, open_gens) = (
+        s.render_lock.clone(),
+        s.eyedropper.epoch.clone(),
+        s.open_gen.clone(),
+    );
+    let job = PreviewJob {
+        epoch: epochs.load(Ordering::SeqCst),
+        open_gen: open_gens.load(Ordering::SeqCst),
+        edit_rev: s.edit_rev,
+        mask,
+    };
+    if let Some(sample) = s.eyedropper.armed.as_mut().and_then(|a| a.sample.as_mut()) {
+        sample.previewed = key;
+    }
+    s.eyedropper.preview_at = Some(s.clock);
+    #[cfg(test)]
+    {
+        s.eyedropper.previews += 1;
+    }
+    let binned = s.needs_full_proxy;
+    s.eyedropper.preview_req.request((), move |_| {
+        let (epoch, open_gen) = (job.epoch, job.open_gen);
+        let img = guard(
+            move || {
+                let stale = || {
+                    epochs.load(Ordering::SeqCst) != epoch
+                        || open_gens.load(Ordering::SeqCst) != open_gen
+                };
+                if stale() {
+                    return Err("superseded".into());
+                }
+                eng.set_param(&mut rec, id, &schema, value)
+                    .map_err(|e| e.to_string())?;
+                let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
+                if stale() {
+                    return Err("superseded".into());
+                }
+                masks::render_preview(&eng, &rec, mask, binned)
+            },
+            |e| e,
+        );
+        (job, img)
+    });
+    false
+}
+
 // ── applying a pick ─────────────────────────────────────────────────
+
+/// The value a pick of `rgb` writes over `current`: the color itself, or the range moved to
+/// its tone.
+fn picked(current: &ParamValue, working: &WorkingSpace, rgb: [f32; 3]) -> Option<ParamValue> {
+    match current {
+        ParamValue::Color(_) => Some(ParamValue::Color(rgb)),
+        ParamValue::Range(r) => Some(ParamValue::Range(centred(*r, tone(working, rgb)))),
+        _ => None,
+    }
+}
 
 /// Writes a pick, unless its instance is gone.
 fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3]) {
@@ -354,10 +554,9 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
     }
     match pick {
         Pick::Param(path) => {
-            let value = match current_value(s, id, path) {
-                Some(ParamValue::Color(_)) => ParamValue::Color(rgb),
-                Some(ParamValue::Range(r)) => ParamValue::Range(centred(*r, tone(&working, rgb))),
-                _ => return,
+            let Some(value) = current_value(s, id, path).and_then(|v| picked(v, &working, rgb))
+            else {
+                return;
             };
             set_param_value(s, id, path, value, Quality::Final);
         }
@@ -617,6 +816,7 @@ pub(crate) fn scene(s: &mut State) {
             pos: Some(pos),
             rgb,
             dirty: false,
+            previewed: None,
         });
     }
 }
