@@ -40,7 +40,7 @@ pub(crate) fn tap_off_name(rt: &mut Rt, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.rename, None, "{key}: the tap missed the name");
+    assert!(rt.state.rename.is_none(), "{key}: the tap missed the name");
 }
 
 /// Back to the editor with the Masks panel open.
@@ -180,7 +180,11 @@ fn every_type_creates_an_add_mask_with_an_overlay_below_geometry() {
         add(&mut rt, tool);
         let s = &rt.state;
         let m = mask_of(s);
-        assert_eq!(m.name, format!("Mask {}", i + 1));
+        assert_eq!(m.name, None, "a new mask is unnamed");
+        assert_eq!(
+            mask_title(s.rec.as_ref().unwrap(), m.id),
+            format!("Mask {}", i + 1)
+        );
         assert_eq!(m.mask.layers.len(), 1);
         assert_eq!(m.mask.layers[0].source.tool.0, *tool);
         assert_eq!(m.mask.layers[0].combine, Combine::Add);
@@ -291,7 +295,7 @@ fn rename_duplicate_and_delete_from_the_more_menu() {
     tap(&mut rt, "mask-rename");
     rt.update(|s, _| s.rename_text = rune::TextEdit::new("Face"));
     tap(&mut rt, "rename-ok");
-    assert_eq!(mask_of(&rt.state).name, "Face");
+    assert_eq!(mask_of(&rt.state).name.as_deref(), Some("Face"));
 
     let original = adjust(&mut rt);
     rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.basic")));
@@ -302,7 +306,7 @@ fn rename_duplicate_and_delete_from_the_more_menu() {
     settled(&mut rt);
     let rec = rt.state.rec.as_ref().unwrap();
     assert_ne!(mask_of(&rt.state).id, original);
-    assert_eq!(mask_of(&rt.state).name, "Face copy 1");
+    assert_eq!(mask_of(&rt.state).name.as_deref(), Some("Face copy 1"));
     let mut ids: Vec<u64> = rec.instances().iter().map(|i| i.id.0).collect();
     ids.extend(mask_list(rec).map(|m| m.id.0));
     let n = ids.len();
@@ -615,7 +619,11 @@ fn the_panel_lists_shows_and_hides_the_masks() {
     // cell and the close button close the panel.
     tap(&mut rt, &format!("mask-info-{}", first.0));
     assert_eq!(rt.state.masks.screen(), None);
-    assert_eq!(rt.state.rename, Some(first), "the name renames");
+    assert_eq!(
+        rt.state.rename.as_ref().map(|r| r.id),
+        Some(first),
+        "the name renames"
+    );
     tap(&mut rt, "rename-cancel");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Masks);
     tap(&mut rt, "tool-masks");
@@ -691,13 +699,14 @@ fn adding_a_mask_puts_an_empty_one_in_the_stack_and_stays_on_the_list() {
     let m = find_stack(&rt.state.rec.as_ref().unwrap().stack, first)
         .unwrap()
         .clone();
-    assert_eq!(m.name, "Mask 1");
+    assert_eq!(m.name, None);
+    assert_eq!(mask_title(rt.state.rec.as_ref().unwrap(), first), "Mask 1");
     assert!(m.mask.layers.is_empty() && m.entries.is_empty());
     assert_eq!(steps(&rt.state), 1, "one step");
     element_rect(&rt, &format!("mask-{}", first.0));
     let second = new_mask(&mut rt);
     let rec = rt.state.rec.as_ref().unwrap();
-    assert_eq!(find_stack(&rec.stack, second).unwrap().name, "Mask 2");
+    assert_eq!(mask_title(rec, second), "Mask 2");
     tap(&mut rt, "undo");
     tap(&mut rt, "undo");
     assert_eq!(rt.state.rec.as_ref().unwrap().stack, before.unwrap().stack);

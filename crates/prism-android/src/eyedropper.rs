@@ -480,8 +480,9 @@ fn neutral_light(
 pub(crate) enum Size {
     /// A full 48 dp button, on the row that shows the value it sets.
     Row,
-    /// A compact button beside the value in a control's label line, where the row below holds
-    /// a track that can't spare the width.
+    /// A compact button beside the value in a control's 20 dp label line, which a full one
+    /// would not fit (the track below it can't spare the width either). It keeps a 48 dp touch
+    /// area around it.
     Label,
 }
 
@@ -497,35 +498,34 @@ pub(crate) fn button(
 ) -> El {
     let t = tok::theme(true);
     let active = is_armed(s, id, &pick);
+    let key = format!("eyedropper-{}-{key}", id.0);
     let (w, h, radius, icon) = match size {
         Size::Row => (48.0, 48.0, 12.0, 19.0),
         Size::Label => (36.0, 26.0, 8.0, 15.0),
     };
-    let b = el()
-        .key(format!("eyedropper-{}-{key}", id.0))
+    let accent = tok::accent(0, true);
+    let face = el()
+        .key(format!("{key}-face"))
         .size(w, h)
         .radius(radius)
         .center()
-        .fill(if active {
-            tok::accent(0, true)
-        } else {
-            t.control_off
-        })
-        .border(
-            1.0,
-            if active {
-                tok::accent(0, true)
-            } else {
-                t.card_border
-            },
-        )
+        .fill(if active { accent } else { t.control_off })
+        .border(1.0, if active { accent } else { t.card_border })
+        .a11y_hidden()
+        .child(crate::icon(s, "ui:pipette", icon));
+    // The touch area: 48 dp square around the face, whatever its size.
+    let hit = el()
+        .key(key)
+        .size(48.0, 48.0)
+        .radius(12.0)
+        .center()
         .hover(t.hover)
         .press(t.press)
         .press_scale(0.94)
         .role("switch")
         .label(label.to_string())
         .checked(active)
-        .child(crate::icon(s, "ui:pipette", icon))
+        .child(face)
         .on_press(move |s: &mut State| {
             if is_armed(s, id, &pick) {
                 disarm(s);
@@ -534,9 +534,9 @@ pub(crate) fn button(
             }
         });
     match size {
-        Size::Row => b,
-        // Taller than the 20 dp label line: the margins keep the line's height.
-        Size::Label => b.mt(-3.0).mb(-3.0),
+        Size::Row => hit,
+        // Negative margins keep the label line 20 dp high and the face where it sits.
+        Size::Label => hit.mt(-14.0).mb(-14.0).ml(-6.0).mr(-6.0),
     }
 }
 

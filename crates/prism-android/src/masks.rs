@@ -400,16 +400,80 @@ pub(crate) fn set_density(s: &mut State, id: InstanceId, x: f32, quality: Qualit
     }
 }
 
-/// `base` followed by the first number that no mask is named with.
-fn mask_name(rec: &EditRecord, base: &str) -> String {
-    (1..)
-        .map(|n| format!("{base} {n}"))
-        .find(|name| mask_list(rec).all(|m| m.name != *name))
+/// Every mask in the record, nested ones included, in the order they apply.
+fn all_masks(rec: &EditRecord) -> Vec<&MaskStack> {
+    fn walk<'a>(entries: &'a [StackEntry], out: &mut Vec<&'a MaskStack>) {
+        for e in entries {
+            if let StackEntry::Masked(m) = e {
+                out.push(m);
+                walk(&m.entries, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&rec.stack, &mut out);
+    out
+}
+
+/// The names the masks show, in the order they apply: a mask's own name when it has one, else
+/// "Mask N" with N its place in that order, or the next number no mask shows yet, so every
+/// shown name is unique and renaming one mask leaves the others' alone. `plain` is counted as
+/// unnamed.
+fn shown_names(rec: &EditRecord, plain: Option<InstanceId>) -> Vec<(InstanceId, String)> {
+    let own = |m: &MaskStack| {
+        m.name
+            .as_deref()
+            .filter(|n| !n.trim().is_empty() && Some(m.id) != plain)
+            .map(str::to_string)
+    };
+    let masks = all_masks(rec);
+    let mut taken: std::collections::HashSet<String> =
+        masks.iter().filter_map(|m| own(m)).collect();
+    masks
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let name = own(m).unwrap_or_else(|| {
+                let n = (i + 1..)
+                    .map(|n| format!("Mask {n}"))
+                    .find(|n| !taken.contains(n))
+                    .unwrap_or_default();
+                taken.insert(n.clone());
+                n
+            });
+            (m.id, name)
+        })
+        .collect()
+}
+
+/// The name mask `id` shows ([`shown_names`]).
+pub(crate) fn mask_title(rec: &EditRecord, id: InstanceId) -> String {
+    let names = shown_names(rec, None);
+    names
+        .into_iter()
+        .find_map(|(m, n)| (m == id).then_some(n))
         .unwrap_or_default()
 }
 
-/// Adds an empty mask, "Mask N", to the stack as one step, where its layers' tools go: below
-/// late ones such as Geometry.
+/// The name mask `id` would show without its own: what clearing its name gives it.
+pub(crate) fn default_mask_name(rec: &EditRecord, id: InstanceId) -> String {
+    shown_names(rec, Some(id))
+        .into_iter()
+        .find_map(|(m, n)| (m == id).then_some(n))
+        .unwrap_or_default()
+}
+
+/// `base` followed by the first number that no mask shows.
+fn mask_name(rec: &EditRecord, base: &str) -> String {
+    let shown = shown_names(rec, None);
+    (1..)
+        .map(|n| format!("{base} {n}"))
+        .find(|name| shown.iter().all(|(_, n)| n != name))
+        .unwrap_or_default()
+}
+
+/// Adds an empty, unnamed mask (it shows as "Mask N") to the stack as one step, where its
+/// layers' tools go: below late ones such as Geometry.
 fn add_mask(s: &mut State) -> Option<InstanceId> {
     let eng = s.engine.clone()?;
     if s.open_in_flight || s.rec.is_none() {
@@ -418,8 +482,7 @@ fn add_mask(s: &mut State) -> Option<InstanceId> {
     let mut added = None;
     s.edit(Quality::Final, |rec| {
         let idx = eng.insert_index(rec, &ToolId::new(LAYER_TOOLS[0]));
-        let name = mask_name(rec, "Mask");
-        let m = rec.mask_stack(&name, Mask::default());
+        let m = rec.mask_stack("", Mask::default());
         added = Some(m.id);
         rec.stack.insert(idx, StackEntry::Masked(m));
     });
@@ -532,8 +595,11 @@ fn duplicate_mask(s: &mut State) {
             return;
         };
         fresh_ids(rec, &mut m);
-        let base = m.name.split(" copy").next().unwrap_or_default();
-        m.name = mask_name(rec, &format!("{base} copy"));
+        // A named mask's copy is "<name> copy N"; an unnamed one stays unnamed.
+        if let Some(name) = m.name.as_deref().filter(|n| !n.trim().is_empty()) {
+            let base = name.split(" copy").next().unwrap_or_default();
+            m.name = Some(mask_name(rec, &format!("{base} copy")));
+        }
         copied = Some(m.id);
         rec.stack.insert(at + 1, StackEntry::Masked(m));
     });
@@ -544,14 +610,6 @@ fn duplicate_mask(s: &mut State) {
         }
         s.masks.drop_answers();
     }
-}
-
-/// The name an unnamed mask `id` gets back: the first free "Mask N", not counting its own.
-pub(crate) fn fresh_mask_name(rec: &EditRecord, id: InstanceId) -> String {
-    (1..)
-        .map(|n| format!("Mask {n}"))
-        .find(|name| mask_list(rec).all(|m| m.id == id || m.name != *name))
-        .unwrap_or_default()
 }
 
 // ── opening, leaving ────────────────────────────────────────────────
@@ -932,7 +990,7 @@ impl Mapping {
         let stand_in = match layer(rec, inst.id) {
             Some((m, _)) => StackEntry::Masked(MaskStack {
                 id: m.id,
-                name: String::new(),
+                name: None,
                 enabled: true,
                 mask: Mask {
                     layers: vec![MaskLayer {
@@ -1503,15 +1561,19 @@ pub(crate) fn header(s: &State, screen: Screen) -> El {
             ),
         )
         .child(
-            text(m.map_or("", |m| &m.name).to_string())
-                .key("mask-title")
-                .font(type_::TITLE)
-                .color(t.text)
-                .grow(1.0)
-                .min_w(0.0)
-                .px(4.0)
-                .truncate()
-                .role("heading"),
+            text(
+                m.zip(s.rec.as_ref())
+                    .map(|(m, rec)| mask_title(rec, m.id))
+                    .unwrap_or_default(),
+            )
+            .key("mask-title")
+            .font(type_::TITLE)
+            .color(t.text)
+            .grow(1.0)
+            .min_w(0.0)
+            .px(4.0)
+            .truncate()
+            .role("heading"),
         )
         .children(history::buttons(s))
         .child(switch_screen_button(s, screen))
@@ -1856,9 +1918,14 @@ pub(crate) fn list_panel(s: &State, rec: &EditRecord) -> El {
             |s| s.masks_open = false,
         ));
     let mut any = false;
+    let names = shown_names(rec, None);
     for m in mask_list(rec) {
         any = true;
         let id = m.id;
+        let name = names
+            .iter()
+            .find_map(|(i, n)| (*i == id).then(|| n.clone()))
+            .unwrap_or_default();
         let detail = match m.mask.layers.len() {
             0 => "Empty".to_string(),
             1 => "1 layer".to_string(),
@@ -1869,7 +1936,7 @@ pub(crate) fn list_panel(s: &State, rec: &EditRecord) -> El {
                 s,
                 format!("{key}-{}", id.0),
                 ic,
-                &format!("{label} of {}", m.name),
+                &format!("{label} of {name}"),
             )
             .on_press(move |s: &mut State| open(s, screen, id))
         };
@@ -1877,21 +1944,21 @@ pub(crate) fn list_panel(s: &State, rec: &EditRecord) -> El {
             entry_row(format!("mask-{}", id.0), false)
                 .pl(8.0)
                 .child(
-                    row_main(s, "ui:mask", m.name.clone(), &detail, m.enabled, false, id)
+                    row_main(s, "ui:mask", name.clone(), &detail, m.enabled, false, id)
                         .key(format!("mask-info-{}", id.0)),
                 )
                 .child(toggle_button(
                     s,
                     id,
                     m.enabled,
-                    &format!("Show or hide {}", m.name),
+                    &format!("Show or hide {name}"),
                 ))
                 .child(
                     switch_button(
                         s,
                         format!("mask-overlay-{}", id.0),
                         "ui:overlay",
-                        &format!("Show {} in red", m.name),
+                        &format!("Show {name} in red"),
                         s.masks.peek == Some(id),
                     )
                     .on_press(move |s: &mut State| toggle_peek(s, id)),
@@ -2242,7 +2309,7 @@ fn whole_mask(s: &State, m: &MaskStack, k: &Kit, width: f32, scale: f32) -> El {
 
 // ── menus ───────────────────────────────────────────────────────────
 
-/// The open menu or dialog.
+/// The header's "more" menu, while it is open.
 pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     let v = s.masks.view.as_ref()?;
     let t = tok::theme(true);
@@ -2254,12 +2321,15 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
                     set_menu(s, None);
                     duplicate_mask(s);
                 }),
-                menu_item(s, "mask-rename", "ui:edit", "Rename").on_press(|s: &mut State| {
-                    set_menu(s, None);
-                    if let Some(mask) = s.masks.open_mask() {
-                        crate::rename::open(s, mask);
-                    }
-                }),
+                menu_item(s, "mask-rename", "ui:edit", "Rename").on_press_tx(
+                    |s: &mut State, tx| {
+                        set_menu(s, None);
+                        if let Some(mask) = s.masks.open_mask() {
+                            let now = tx.clock().max(s.clock);
+                            crate::rename::open(s, mask, now);
+                        }
+                    },
+                ),
                 menu_item(s, "mask-delete", "ui:remove", "Delete").on_press(delete_mask),
             ],
         ),
@@ -2294,7 +2364,7 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
                     stick_bottom: false,
                 }),
         );
-    Some(modal_layers("mask-menu", 0.45, card, 0.0))
+    Some(modal_layers("mask-menu", 0.45, card, [0.0; 2]))
 }
 
 fn menu_item(s: &State, key: &str, icon_id: &str, label: &str) -> El {
@@ -2415,7 +2485,7 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
                         .on_press(confirm_first_layer),
                 ),
         );
-    Some(crate::modal_layers("first-layer", 0.55, card, 0.0))
+    Some(crate::modal_layers("first-layer", 0.55, card, [0.0; 2]))
 }
 
 // ── development scene ───────────────────────────────────────────────

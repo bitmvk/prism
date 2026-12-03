@@ -99,7 +99,8 @@ fn it_arms_and_disarms() {
     settled(&mut rt);
     let id = rt.state.pending.as_ref().unwrap().id;
     let button = format!("eyedropper-{}-neutral", id.0);
-    element_rect(&rt, &button);
+    let r = element_rect(&rt, &button);
+    assert!(r[2] >= 48.0 && r[3] >= 48.0, "a 48 dp touch area: {r:?}");
     assert!(!has_key(&rt, "eyedropper-input"));
     let is_on = |rt: &Rt| armed(&rt.state).is_some();
     tap(&mut rt, &button);
@@ -292,7 +293,10 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     // Its button arms it again, and undo takes the pick back.
     let key = format!("eyedropper-{}-range", id.0);
     let b = element_rect(&rt, &key);
-    assert!(b[0] + b[2] <= 390.0, "{b:?}");
+    assert!(
+        b[0] + b[2] <= 390.0 && b[2] >= 48.0 && b[3] >= 48.0,
+        "{b:?}"
+    );
     tap(&mut rt, &key);
     assert!(armed(&rt.state).is_some());
     tap(&mut rt, "undo");
@@ -540,12 +544,18 @@ fn fill_of(rt: &Rt, key: &str) -> Color {
         .fill
 }
 
+/// The drawn button inside eyedropper `key`'s touch area.
+fn face(key: &str) -> String {
+    format!("{key}-face")
+}
+
 #[test]
 fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     let t = tok::theme(true);
     let mut rt = opened();
 
-    // White Balance: a compact button beside the Temp value, which it sets (with Tint).
+    // White Balance: a compact button beside the Temp value, which it sets (with Tint), in a
+    // 48 dp touch area.
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
     let id = rt.state.pending.as_ref().unwrap().id;
@@ -554,26 +564,43 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
         "{}-value",
         crate::param_key(id, &[Seg::Key("temperature".into())])
     );
-    let (b, v) = (element_rect(&rt, &key), element_rect(&rt, &temp));
+    let (b, v) = (element_rect(&rt, &face(&key)), element_rect(&rt, &temp));
     assert!(
-        (mid_y(&rt, &key) - mid_y(&rt, &temp)).abs() < 1.0,
+        (mid_y(&rt, &face(&key)) - mid_y(&rt, &temp)).abs() < 1.0,
         "{b:?} {v:?}"
     );
     assert!(b[0] >= v[0] + v[2], "after the value: {b:?} {v:?}");
-    assert!(b[2] < 48.0 && b[3] < 48.0, "compact: {b:?}");
+    assert_eq!((b[2], b[3]), (36.0, 26.0), "compact");
+    let hit = element_rect(&rt, &key);
+    assert!(hit[2] >= 48.0 && hit[3] >= 48.0, "touch area: {hit:?}");
+    assert!(hit[0] >= v[0] + v[2], "clear of the value's: {hit:?} {v:?}");
     assert!(
         !has_key(&rt, &format!("neutral-{}", id.0)),
         "no row of its own"
     );
-    assert_eq!(fill_of(&rt, &key), t.control_off, "filled like a button");
-    tap(&mut rt, &key);
+    assert_eq!(
+        fill_of(&rt, &face(&key)),
+        t.control_off,
+        "filled like a button"
+    );
+    // The Temp value still opens its dialog, not the eyedropper.
+    tap(&mut rt, &temp);
+    assert!(rt.state.value_entry.is_some() && armed(&rt.state).is_none());
+    tap(&mut rt, "value-entry-cancel");
+    rt.frame(1.0);
+    // The touch area's edge arms it.
+    let (x, y) = (hit[0] + hit[2] - 2.0, hit[1] + 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(armed(&rt.state).is_some(), "the touch area took the tap");
     // Off the button, so no hover tint is drawn over it.
     rt.pointer_move(1.0, 1.0);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(
-        fill_of(&rt, &key),
+        fill_of(&rt, &face(&key)),
         tok::accent(0, true),
         "the accent while armed"
     );
@@ -589,7 +616,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     rt.frame(1.0 / 60.0);
     let key = format!("eyedropper-{}-range", lum.0);
     let bar = format!("{}-bar", crate::param_key(lum, &[Seg::Key("range".into())]));
-    let (b, track) = (element_rect(&rt, &key), element_rect(&rt, &bar));
+    let (b, track) = (element_rect(&rt, &face(&key)), element_rect(&rt, &bar));
     // The bar's touch area reaches 8 dp above its track zone.
     let track_top = track[1] + 8.0;
     let bottom = b[1] + b[3];
@@ -605,6 +632,9 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
         (b[0] + b[2] - (track[0] + track[2])).abs() < 1.0,
         "{b:?} {track:?}"
     );
+    assert_eq!((b[2], b[3]), (36.0, 26.0), "compact");
+    let hit = element_rect(&rt, &key);
+    assert!(hit[2] >= 48.0 && hit[3] >= 48.0, "touch area: {hit:?}");
     // Its lower edge, over the bar's overhang, still arms it.
     let (x, y) = (b[0] + b[2] * 0.5, bottom - 1.0);
     rt.pointer_down(x, y);
@@ -615,8 +645,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
         disarm(s);
     });
     rt.frame(1.0 / 60.0);
-    assert!(b[2] < 48.0, "compact: {b:?}");
-    assert_eq!(fill_of(&rt, &key), t.control_off);
+    assert_eq!(fill_of(&rt, &face(&key)), t.control_off);
 
     // Color Range: a full button on the row showing the picked color, beside its Reset.
     let color = crate::masks::tests::add_layer_of(&mut rt, "builtin.mask.color");
@@ -630,5 +659,5 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     assert!((mid_y(&rt, &key) - mid_y(&rt, &reset)).abs() < 1.0);
     let b = element_rect(&rt, &key);
     assert!(b[2] >= 48.0 && b[3] >= 48.0, "{b:?}");
-    assert_eq!(fill_of(&rt, &key), t.control_off);
+    assert_eq!(fill_of(&rt, &face(&key)), t.control_off);
 }

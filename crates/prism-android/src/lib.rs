@@ -855,8 +855,8 @@ pub struct State {
     pub(crate) value_entry: Option<value_entry::ValueField>,
     /// The value dialog's text field.
     pub(crate) value_text: TextEdit,
-    /// The mask or instance the rename dialog is renaming, while it is open ([`rename`]).
-    pub(crate) rename: Option<InstanceId>,
+    /// The rename dialog, while it is open.
+    pub(crate) rename: Option<rename::Rename>,
     /// The rename dialog's text field.
     pub(crate) rename_text: TextEdit,
     /// The open tool's instance dropdown (in the panel header) is showing its list.
@@ -4157,13 +4157,24 @@ fn siblings<'a>(rec: &'a EditRecord, place: Place, inst: &Instance) -> Vec<(usiz
     tool_instances(entries_with(rec, place, inst.id), &inst.tool)
 }
 
-/// An instance's display name: the user's own name when set ([`Instance::name`]), else the tool
-/// name, numbered "Basic · 2" (in the order they apply) when the stack (or the mask it is in)
-/// holds several instances of the tool.
+/// An instance's display name: the user's own name when set ([`Instance::name`]), else
+/// [`default_instance_name`].
 fn instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
-    if let Some(name) = inst.name.as_deref().filter(|n| !n.trim().is_empty()) {
-        return name.to_string();
+    match inst
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        Some(name) => name.to_string(),
+        None => default_instance_name(eng, rec, inst),
     }
+}
+
+/// The name an instance shows without one of its own: the tool name, numbered "Basic · 2" (in
+/// the order they apply) when the stack (or the mask it is in) holds several instances of the
+/// tool.
+fn default_instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
     let base = eng
         .registry()
         .tool(&inst.tool)
@@ -4251,6 +4262,8 @@ fn set_at(v: &mut ParamValue, path: &[Seg], x: f32) {
         (V::Bool(b), []) => *b = x > 0.5,
         (V::Enum(e), []) => *e = x.max(0.0) as usize,
         (V::Range(r), [Seg::Comp(c)]) => *[&mut r.lo, &mut r.hi, &mut r.feather][*c] = x,
+        // A hue is an angle: 360° is stored as 0°, the default, not as a change.
+        (V::Wheel(w), [Seg::Comp(0)]) => w.hue = x.rem_euclid(360.0),
         (V::Wheel(w), [Seg::Comp(c)]) => *[&mut w.hue, &mut w.sat, &mut w.lum][*c] = x,
         (V::Color(c), [Seg::Comp(i)]) => c[*i] = x,
         (V::Point(p), [Seg::Comp(c)]) => *[&mut p.x, &mut p.y][*c] = x,
@@ -5721,7 +5734,7 @@ const SUB_STACK_INDENT: f32 = 28.0;
 fn entry_label(eng: &Engine, rec: &EditRecord, entry: &StackEntry) -> String {
     match entry {
         StackEntry::Tool(inst) => instance_name(eng, rec, inst),
-        StackEntry::Masked(m) => m.name.clone(),
+        StackEntry::Masked(m) => masks::mask_title(rec, m.id),
     }
 }
 
@@ -5767,7 +5780,15 @@ fn stack_row(
     entry_row(format!("entry-{}", id.0), s.selected == Some(id))
         .child(handle)
         .child(icon(s, icon_id, 20.0))
-        .child(rename::name_button(s, id, name, enabled).grow(1.0).h(48.0))
+        .child(rename::name_button(s, id, name, enabled).h(48.0))
+        // The blank rest of the row opens it, as the edit button does (as a mask layer's row).
+        .child(
+            el().key(format!("entry-open-{}", id.0))
+                .grow(1.0)
+                .h(48.0)
+                .a11y_hidden()
+                .on_press(edit),
+        )
         .child(row_btn("stack-edit", edit_icon, edit_label).on_press(edit))
         .child(
             row_btn(
@@ -6066,14 +6087,15 @@ fn instance_menu(s: &State) -> Option<[El; 2]> {
                     stick_bottom: false,
                 }),
         );
-    Some(modal_layers("instance-menu", 0.45, card, 0.0))
+    Some(modal_layers("instance-menu", 0.45, card, [0.0; 2]))
 }
 
-/// A modal `card` centred over the whole window, above a scrim.
-/// A modal's scrim and the layer centring `card` over the window. `keyboard` is the on-screen
-/// keyboard's height ([`Cx::keyboard_inset`]): the card centres in the space above it, so a
-/// dialog with a text field keeps its field and buttons in view.
-fn modal_layers(key: &str, scrim_alpha: f32, card: El, keyboard: f32) -> [El; 2] {
+/// A modal's scrim and the layer centring `card` over the window. `avoid` is how far the
+/// window's top and bottom are covered (`[top, bottom]`: system bars, the on-screen keyboard,
+/// [`Cx::keyboard_inset`]); the card centres in the space between. A card that shrinks
+/// ([`value_entry::dialog_card`]) is held to that space; one that still doesn't fit starts at
+/// its top.
+fn modal_layers(key: &str, scrim_alpha: f32, card: El, avoid: [f32; 2]) -> [El; 2] {
     let scrim = el()
         .key(format!("{key}-scrim"))
         .absolute(0.0, 0.0)
@@ -6086,10 +6108,14 @@ fn modal_layers(key: &str, scrim_alpha: f32, card: El, keyboard: f32) -> [El; 2]
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .padding(16.0)
-        .pb(16.0 + keyboard)
-        .center()
-        .child(card);
+        .px(16.0)
+        .pt(8.0 + avoid[0])
+        .pb(8.0 + avoid[1])
+        .items_center()
+        // Growing spacers centre the card, and give way first when it doesn't fit.
+        .child(el().grow(1.0).a11y_hidden())
+        .child(card)
+        .child(el().grow(1.0).a11y_hidden());
     [scrim, layer]
 }
 
@@ -7413,13 +7439,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Some(eng), Some(rec)) => body.child(tool_bar(s, eng, rec, bottom)),
         _ => body.pb(bottom),
     };
-    // Dialogs with a text field stay above the on-screen keyboard.
+    // Dialogs with a text field stay clear of the system bars and the on-screen keyboard.
     let keyboard = cx.keyboard_inset();
+    let keyboard = if keyboard.is_finite() {
+        keyboard.max(0.0)
+    } else {
+        0.0
+    };
+    let avoid = [top, bottom.max(keyboard)];
     let layers = [
         masks::menu(s),
         instance_menu(s),
-        value_entry::dialog(s, keyboard),
-        rename::dialog(s, keyboard),
+        value_entry::dialog(s, avoid),
+        rename::dialog(s, avoid),
         masks::first_layer_dialog(s),
     ];
     for layer in layers.into_iter().flatten() {

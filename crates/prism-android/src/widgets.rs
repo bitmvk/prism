@@ -490,10 +490,11 @@ pub(crate) fn slider_with_track(
         .child(control)
 }
 
-/// A control's value with `pick` (an eyedropper button) after it, for [`control_head`].
+/// A control's value with `pick` (an eyedropper button) after it, for [`control_head`]. The gap
+/// keeps the eyedropper's touch area, which reaches past its face, off the value's.
 fn beside_value(value: El, pick: Option<El>) -> El {
     match pick {
-        Some(pick) => row().gap(8.0).center_y().child(value).child(pick),
+        Some(pick) => row().gap(14.0).center_y().child(value).child(pick),
         None => value,
     }
 }
@@ -755,14 +756,7 @@ pub(crate) fn wheel(
                 .justify_center()
                 .child(wheel_disc(id, path, label, value, default, size, scale)),
         )
-        .child(hue_slider(
-            id,
-            &hue_path,
-            value.hue,
-            default.hue,
-            width,
-            scale,
-        ))
+        .child(hue_slider(id, &hue_path, value, default.hue, width, scale))
         .child(percent_slider(
             id,
             &sat_path,
@@ -877,7 +871,7 @@ pub(crate) fn wheel_group(
         .child(hue_slider(
             id,
             &hue_path,
-            entry.value.hue,
+            entry.value,
             entry.default.hue,
             width,
             scale,
@@ -904,31 +898,43 @@ pub(crate) fn wheel_group(
 }
 
 /// A wheel's Hue slider, in degrees over a track of the wheel's rim colours, so the hue can be
-/// set exactly. It writes the same wheel value the disc does.
+/// set exactly. It writes the same wheel value the disc does (360° wraps to 0°). Dimmed while
+/// the wheel's saturation is 0, where the hue has no effect.
 fn hue_slider(
     id: InstanceId,
     path: &[Seg],
-    value: f32,
+    value: WheelVal,
     default: f32,
     width: f32,
     scale: f32,
 ) -> El {
     let range = (0.0, 360.0);
+    let hue = value.hue;
+    let dim = if value.sat == 0.0 {
+        HUE_IDLE_OPACITY
+    } else {
+        1.0
+    };
     slider_with_track(
         id,
         path,
         "Hue",
-        value,
+        hue,
         default,
         range,
         0.0,
-        slider_text(value, Unit::Degrees, range, 0.0),
+        slider_text(hue, Unit::Degrees, range, 0.0),
         Units::of_slider(Unit::Degrees, range, 0.0),
         width,
         SliderTrack::Gradient(wheel_hue_track(width, scale)),
         None,
     )
+    .opacity(dim)
 }
+
+/// The Hue slider's opacity while it has no effect (saturation 0). It stays usable: setting the
+/// hue first, then the saturation, is a normal way to work.
+pub(crate) const HUE_IDLE_OPACITY: f32 = 0.5;
 
 /// The Hue slider's track: the wheel's rim colour from 0° to 360°, baked at the track's
 /// physical size and cached per size.

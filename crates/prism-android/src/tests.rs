@@ -2351,6 +2351,39 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     rt.frame(1.0 / 60.0);
     assert!(wheel(&rt).hue > 200.0, "{:?}", wheel(&rt));
 
+    // 360° is stored as 0°, the default: applied without an error toast.
+    rt.frame(1.0);
+    tap(&mut rt, &format!("{}-value", param_key(id, &hue)));
+    type_value(&mut rt, "360");
+    tap(&mut rt, "value-entry-ok");
+    settle(&mut rt, "hue 360", idle);
+    assert_eq!(wheel(&rt).hue, 0.0);
+    assert!(rt.state.toast.is_none(), "{:?}", rt.state.toast);
+    rt.update(|s, _| set_param(s, id, &hue, 360.0, Quality::Final));
+    assert_eq!(wheel(&rt).hue, 0.0, "a drag to the end too");
+
+    // Dimmed while saturation is 0, where the hue does nothing.
+    let opacity = |rt: &mut Runtime<State>| {
+        rt.frame(1.0 / 60.0);
+        let key = param_key(id, &hue);
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+            .unwrap()
+            .opacity
+    };
+    assert!((opacity(&mut rt) - 1.0).abs() < 1e-3);
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("shadows".into()), Seg::Comp(1)],
+            0.0,
+            Quality::Final,
+        )
+    });
+    assert!((opacity(&mut rt) - widgets::HUE_IDLE_OPACITY).abs() < 1e-3);
+
     // Each wheel has its own.
     tap(&mut rt, &widgets::wheel_swatch_key(id, &[], 1));
     let mid_hue = [Seg::Key("midtones".into()), Seg::Comp(0)];
