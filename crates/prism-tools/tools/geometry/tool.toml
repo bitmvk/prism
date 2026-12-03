@@ -5,7 +5,8 @@ id = "builtin.geometry"
 # v4: hidden `scale_manual` replaces the Scale heuristic; Guided Upright adds hidden
 # `guides` (input-frame point pairs) and the solved `guide_*` offsets. The lens focal is
 # read at render time from the source metadata, not saved in params.
-version = 4
+# v5: each guide gets `enabled` (default true); a hidden guide is left out of the solve.
+version = 5
 name = "Geometry"
 icon = "icon.svg"
 input = "rgb"
@@ -122,7 +123,8 @@ hidden = true
 kind = { bool = { default = false } }
 
 # Guided Upright. Guides are two points in the tool's input frame (pre-transform); the
-# solved offsets below are added to the matching visible sliders for rendering only.
+# solved offsets below are added to the matching visible sliders for rendering only. A
+# guide with `enabled` false is kept but left out of the solve.
 [[params.kind.struct.fields]]
 key = "guides"
 label = "Guides"
@@ -130,6 +132,7 @@ hidden = true
 kind = { list = { default_len = 0, item = { struct = { fields = [
     { key = "start", label = "Start", kind = { point = { default = { x = 0.0, y = 0.0 } } } },
     { key = "end", label = "End", kind = { point = { default = { x = 0.0, y = 0.0 } } } },
+    { key = "enabled", label = "Enabled", kind = { bool = { default = true } } },
 ] } } } }
 
 [[params.kind.struct.fields]]

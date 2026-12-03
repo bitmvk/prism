@@ -1,5 +1,7 @@
 id = "builtin.white_balance"
-version = 1
+# v2: adds `mode` (As Shot / Custom); Temp and Tint become the absolute scene light, Temp
+# reaches 50000 K and Tint takes Lightroom's units (3000 × Δuv, positive = a green light).
+version = 2
 name = "White Balance"
 icon = "icon.svg"
 input = "rgb"
@@ -12,18 +14,33 @@ advisories = [{ before = "builtin.basic" }]
 
 identity_at_default = true
 
-# Same math, ranges and defaults as Basic v3's White Balance section: the scene light
-# (Temp, Tint) is adapted to the neutral 6500 K default, so 6500 K / 0 is an exact no-op.
+# As Shot (the default) keeps the photo's own white balance: an exact no-op. Its panel shows
+# the as-shot Temp and Tint, which are not stored, so copied settings and presets stay right
+# on other photos. Custom names the scene light (Temp, Tint) and adapts it from the as-shot
+# light (`core_as_shot()`); a file without one (JPEG, PNG…) is already balanced, so its
+# as-shot light counts as the neutral 6500 K / 0 and Custom stays relative to it.
+# Each instance adapts from the photo's as-shot white, not from what the stack below it did:
+# two White Balance instances compound, the second correcting the first one's output again.
+# Temp and Tint ranges are Lightroom's, and the decoder clamps as-shot whites to them
+# (`Cct::KELVIN_RANGE` / `TINT_RANGE` must match).
 [kind]
 type = "pixel"
 wgsl = "shader.wgsl"
 
+# Shown in White Balance's own row rather than as a generic control.
+[[params]]
+key = "mode"
+label = "White Balance"
+hidden = true
+kind = { enum = { default = 0, options = ["As Shot", "Custom"] } }
+
 [[params]]
 key = "temperature"
 label = "Temp"
-kind = { float = { default = 6500.0, min = 2000.0, max = 12000.0, unit = "kelvin" } }
+kind = { float = { default = 6500.0, min = 2000.0, max = 50000.0, unit = "kelvin" } }
 
 [[params]]
 key = "tint"
 label = "Tint"
+# Lightroom units: positive names a greener light, so the photo turns magenta.
 kind = { float = { default = 0.0, min = -150.0, max = 150.0 } }

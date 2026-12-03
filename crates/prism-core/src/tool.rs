@@ -213,6 +213,9 @@ pub struct Ctx {
     pub lens: Option<Arc<crate::io::LensInfo>>,
     /// The source's embedded lens shading gains ([`crate::io::SourceImage::shading`]).
     pub shading: Option<Arc<crate::io::GainMap>>,
+    /// The source's as-shot white ([`crate::io::SourceImage::as_shot`]); `None` for files
+    /// without one, whose pixels are already white balanced.
+    pub as_shot: Option<crate::color::Cct>,
     /// Engine-wide data for tools ([`crate::Engine::set_tool_data`]).
     pub data: ToolData,
 }
@@ -226,6 +229,7 @@ impl Ctx {
             frame,
             lens: None,
             shading: None,
+            as_shot: None,
             data: ToolData::default(),
         }
     }

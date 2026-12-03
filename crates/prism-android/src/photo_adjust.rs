@@ -124,9 +124,9 @@ fn target(s: &State) -> Option<(InstanceId, Vec<Slider>)> {
     let inst = s.find_instance(id)?;
     let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
     let specs = visible_specs(s, id, def);
-    // Guided Upright's guides take the Geometry tab's drags, armed or not.
+    // Guided Upright's guides take the Geometry tab's drags, its panel open or not.
     let guides = active_tab(s, id, def).is_some_and(|t| t.key == "geometry")
-        && (s.guide_armed == Some(id) || !instance_guides(inst).is_empty());
+        && (s.guided_open == Some(id) || !instance_guides(inst).is_empty());
     if !def.gesture || has_canvas_targets(specs) || guides {
         return None;
     }
