@@ -219,7 +219,7 @@ fn unpinned_tool_open(s: &State) -> bool {
         return false;
     };
     s.find_instance(id)
-        .is_some_and(|i| !pins(s).iter().any(|p| *p == i.tool.0))
+        .is_some_and(|i| !pins(s).contains(&i.tool.0))
 }
 
 /// More: opens or closes the tools browser, or closes an open tool that is not pinned (More
