@@ -304,8 +304,8 @@ pub struct SourceImage {
     /// Camera and lens, when the decoder knows them (camera raw files).
     pub lens: Option<Arc<LensInfo>>,
     /// Lens shading gains embedded in the file: a DNG `GainMap` opcode, or a radial table
-    /// from a manufacturer makernote (Sony ARW, Fujifilm RAF). Not applied by the core: a
-    /// correction tool reads them through [`crate::tool::Ctx::shading`].
+    /// from a manufacturer makernote (Sony ARW, Fujifilm RAF, Olympus ORF). Not applied by
+    /// the core: a correction tool reads them through [`crate::tool::Ctx::shading`].
     pub shading: Option<Arc<GainMap>>,
     /// The camera's as-shot white (camera raw files whose develop applies the as-shot
     /// multipliers): the scene light the develop maps to the working white. Tools read it

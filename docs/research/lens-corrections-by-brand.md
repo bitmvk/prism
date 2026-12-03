@@ -25,7 +25,7 @@ Statements marked **[unverified]** were not checked.
 | Fujifilm RAF | ✅ shipped | ✅ 9-knot table, 0xf00b | ✅ 2×9-knot table, 0xf00f | No | rawler + our code | 2–3 d after the warp stage |
 | Nikon Z NEF (incl. HE) | ✅ 3 coefficients, NEFInfo VignetteInfo | ✅ 3 coefficients, NEFInfo DistortionInfo | ❌ not found (possibly an undecoded NEFInfo block) | No | rawler + our code; the model must be fitted | 3–5 d |
 | Nikon F DSLR NEF | ❌ (on/off flag only) | ❌ (flag only) | ❌ | No | lensfun only | — |
-| OM System / Olympus ORF | ⚠️ 16-knot curve, ImageProcessing 0x0801 (undocumented) | ⚠️ 4 floats, 0x150a/0x1510 (undocumented) | ⚠️ 6 floats, 0x150c (undocumented) | No | rawler + our code; the model must be fitted | 1–2 d vignetting, 3–5 d distortion + CA |
+| OM System / Olympus ORF | ✅ shipped: 16-knot curve, ImageProcessing 0x0801 (undocumented; E-M1 II files with a non-trivial 0x080a skipped) | ⚠️ 4 floats, 0x150a/0x1510 (undocumented) | ⚠️ 6 floats, 0x150c (undocumented) | No | rawler + our code; distortion/CA model must be fitted | 3–5 d distortion + CA |
 | Panasonic / Leica L & m43 RW2 | ❌ (on/off flag only) | ⚠️ DistortionInfo 0x0119, named but unexplained params | ❌ | No | rawler + our code for distortion; vignetting from lensfun | 3–5 d |
 | Canon CR3, newest bodies (R5 II, R6 III, R8 II…) | ⚠️ 17-point curve in the CTMD track | ⚠️ curves in the CTMD track, plus opaque 0x402e/0x4033/0x4035 | ⚠️ probably in the same opaque blocks | No | Feasible only with real reverse engineering; defer | 5–8 d, high risk |
 | Canon CR2 / older CR3 | ❌ (flags; data stays in the camera and DPP) | ❌ | ❌ | No | lensfun only | — |
@@ -80,7 +80,7 @@ exercises. No existing library makes this cheaper (§4).
   public `GenericTiffReader`.
 - **Docs.** <https://exiftool.org/TagNames/Sony.html> lists the makernote and Tag2010 tags.
   The 0x70xx raw-IFD names appear in ExifTool's EXIF table.
-- **Verdict.** rawler + our code. Extend `Radial::Sony` to return per-plane radius scales.
+- **Verdict.** rawler + our code. Extend `Radial::Equal` (the equally spaced Sony/Olympus table) to return per-plane radius scales.
 
 ### 2.2 Fujifilm RAF (shipped: vignetting)
 
@@ -126,11 +126,15 @@ exercises. No existing library makes this cheaper (§4).
   NEFInfo is a plain TIFF sub-IFD, so we read it ourselves.
 - **Verdict.** rawler + our code. Z only; F-mount falls back to lensfun.
 
-### 2.4 OM System / Olympus ORF
+### 2.4 OM System / Olympus ORF (shipped: vignetting)
+
+- **Shipped.** `makernote.rs` reads 0x0801 as gains equally spaced from the centre to the
+  decoded frame's corner, 8192 = 1.0, and skips files whose 0x080a holds a non-trivial
+  curve (E-M1 II with ShadingCompensation on; meaning unknown). Its module doc has the
+  sample measurements: raws are not pre-corrected, and the flag does not gate the table.
 
 - **Documented tags.** CameraSettings 0x050b DistortionCorrection and 0x050c
-  ShadingCompensation, plus ImageProcessing 0x1011/0x1012. All four are on/off flags (as
-  `makernote.rs` says). 0x0206 LensDistortionParams (int16s[6]) is listed on
+  ShadingCompensation, plus ImageProcessing 0x1011/0x1012. All four are on/off flags. 0x0206 LensDistortionParams (int16s[6]) is listed on
   <https://exiftool.org/TagNames/Olympus.html> without notes.
 - **Undocumented ImageProcessing tags found in the samples.** These correct an existing
   Prism doc comment (§5).
@@ -149,9 +153,7 @@ exercises. No existing library makes this cheaper (§4).
 - **rawler.** rawler parses the Olympus makernote privately (`orf.rs`, `parse_makernote` is
   `pub fn` in that module). ImageProcessing is a sub-IFD at makernote tag 0x2040, which we
   can walk with the public TIFF reader.
-- **Verdict.** rawler + our code. Vignetting is a quick win: same shape as Sony's table, 16
-  knots, and probably equal spacing to the corner, which needs one fit to confirm.
-  Distortion and CA need the same JPEG-fitting approach as Nikon.
+- **Verdict.** rawler + our code. Vignetting shipped (above). Distortion and CA need the same JPEG-fitting approach as Nikon.
 
 ### 2.5 Panasonic (and Leica L/m43 bodies writing RW2)
 
@@ -339,10 +341,9 @@ fitting time, not a blocker.
    for "lens corrections: distortion / CA (auto)" and a saved-edit field, in `tool.toml` or
    the record. It also has to interact with the Geometry auto-fit crop. That decision is
    the owner's.
-4. **`makernote.rs` doc comment is wrong for ORF.** It says the ORF samples "contain no
-   shading table". The E-M10 III and OM-3 samples carry a 16-knot curve in ImageProcessing
-   0x0801 (§2.4). The comment should change when ORF vignetting is implemented; nothing
-   was edited in this research branch.
+4. **`makernote.rs` doc comment was wrong for ORF** (it said the ORF samples "contain no
+   shading table"). Fixed when ORF vignetting shipped: the module now reads the 0x0801
+   curve and documents it (§2.4).
 
 ---
 
@@ -358,7 +359,7 @@ fitting time, not a blocker.
 3. **Fujifilm distortion + CA.** 2–3 days. The table parsing already exists.
 4. **Nikon Z vignetting + distortion.** 3–5 days. The coefficients are clean, and the model
    is fitted against the always-corrected embedded JPEG. Moderate risk.
-5. **OM/Olympus vignetting (0x0801).** 1–2 days, a quick win. Then distortion + CA, 3–5
+5. **OM/Olympus distortion + CA.** Vignetting (0x0801) has shipped. Distortion + CA: 3–5
    days of fitting.
 6. **Panasonic distortion.** 3–5 days of fitting. Vignetting stays on lensfun.
 7. **lensfun distortion and TCA.** 2–3 days once step 1 exists. Extend the embedded
