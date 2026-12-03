@@ -20,17 +20,25 @@
 //! * Olympus/OM System ORF: the makernote's ImageProcessing IFD (makernote tag 0x2040) tag
 //!   0x0801, undocumented: sixteen unsigned 16-bit gains equally spaced from the optical
 //!   centre to the corner of the decoded frame, 8192 = 1.0 (the first knot is 8192 ± a few).
-//!   The 16-knot shape matches Sony's; the radius is relative to the frame, since the
-//!   normal and high-resolution (50/80 MP) shots of one lens carry identical tables. All
-//!   zeros means no lens data (no lens/manual lens, fixed-lens TG/Stylus bodies). In the
-//!   samples the camera JPEG is uncorrected when the documented ShadingCompensation flag
-//!   (CameraSettings 0x050c, ImageProcessing 0x1012) is off, and brightened along this
-//!   curve when it is on (OM-5: the full curve at mid radii; E-M1: part of it), while the
-//!   raw shows no sign of a digital gain (no missing codes at the corners). So the raw is
-//!   not pre-corrected and the flag does not gate the table. ImageProcessing 0x080a (64
-//!   values, inferred as four 16-knot curves) is all 8192 in every sample except E-M1 II
-//!   files with the flag on, where it holds a weaker curve whose role is not known; such
-//!   files are skipped rather than risk correcting twice.
+//!   The 16-knot shape matches Sony's. The radius is relative to the frame: the normal and
+//!   high-resolution (50/80 MP) shots of one lens carry the same curve within a few units.
+//!   Every sample's default crop is within ~1 % of its active area, so whether `r = 1` is
+//!   the crop's corner or the active area's is not proven; the crop is used, as for Sony.
+//!   All zeros means no lens data (no lens or a manual lens, fixed-lens TG/Stylus bodies).
+//!
+//!   Raws are not pre-corrected, by measurement (raw against the embedded JPEG, E-M1 II
+//!   files included): with the documented ShadingCompensation flag (CameraSettings 0x050c,
+//!   ImageProcessing 0x1012) off the JPEG is uncorrected; with it on the JPEG is brightened
+//!   along this curve (OM-5: the full curve at mid radii; E-M1: part of it); and no raw,
+//!   E-M1 II included, shows the missing codes a digital gain leaves at the corners. So the
+//!   flag does not gate the table.
+//!
+//!   ImageProcessing 0x080a (64 values, inferred as four 16-knot curves) is absent on many
+//!   bodies, all 8192 on most that have it and all zeros on the TG bodies. Only the E-M1 II
+//!   files with the flag on hold a real curve there, about 0.35–0.4 of 0x0801's strength
+//!   in EV; their JPEG/raw ratio fits neither "raw corrected by it" nor "not corrected"
+//!   cleanly. Its meaning is unknown, so files with a non-trivial 0x080a are skipped (the
+//!   tool falls back to a lens profile or an estimate) pending the owner's decision.
 //!
 //! Panasonic/Leica RW2 exposes only an on/off shading-compensation flag (ExifTool 0x008a)
 //! and no correction table, so the tool falls back to a lens profile or an estimate.
@@ -39,11 +47,15 @@
 //! Here they are resampled into a rectangular [`GainGrid`] over that frame (after the
 //! decoder's crop and orientation), which is what [`GainMap`] expresses.
 //!
-//! The TIFF/IFD work is rawler's (`GenericTiffReader`, `IFD`, `TiffReader`). Only the RAF
-//! container's big-endian pointer to its FujiIFD TIFF and the Olympus makernote header
-//! (which says where its IFD starts and its byte order) are read here: rawler keeps its RAF
-//! container parsing private and its Olympus makernote parser does not expose the IFD this
-//! module needs.
+//! The TIFF/IFD work is rawler's (`GenericTiffReader`, `IFD`, `TiffReader`), except:
+//! * the RAF container's big-endian pointer to its FujiIFD TIFF (rawler keeps its RAF
+//!   container parsing private);
+//! * the Olympus makernote, whose header, IFD and ImageProcessing sub-IFD are read here
+//!   from the note's own bytes. rawler's public `orf::parse_makernote` reads the note with
+//!   the outer TIFF's byte order and slices the note data unchecked (it can panic on a
+//!   malformed or big-endian "OM SYSTEM" note), and its IFD reader allocates whatever count
+//!   an entry claims; `OlympusNote` uses the note's own byte order and bounds every read
+//!   to the note.
 //!
 //! Format notes are independent implementations from the public tag descriptions in
 //! ExifTool's tag-name documentation (Sony raw-IFD 0x7031/0x7032, FujiFilm FujiIFD 0xf010,
@@ -53,13 +65,13 @@
 //! (16 equally spaced knots; its 2^-14 fixed point is documented for the distortion and CA
 //! splines and was checked against the vignetting samples), and inspection and measurement
 //! of the samples above (the ORF findings come from 48 CC0 raw.pixls.us files, 2012–2025
-//! bodies, compared with their embedded JPEGs). No GPL/LGPL parser, correction or
-//! lens-model code was translated; rawler (a dependency) was read only to learn its public
-//! API, and the ART issue's quoted code was not used.
+//! bodies, compared with their embedded JPEGs). rawler's LGPL `orf.rs` was consulted for
+//! the ImageProcessing sub-IFD layout (offsets relative to the makernote start); no code was
+//! copied or translated from it or any other GPL/LGPL parser, correction or lens-model code,
+//! and the ART issue's quoted code was not used.
 
 use crate::io::{GainGrid, GainMap};
 use crate::raw::Orient;
-use rawler::bits::Endian;
 use rawler::formats::tiff::reader::TiffReader;
 use rawler::formats::tiff::{GenericTiffReader, IFD, Value};
 use rawler::tags::ExifTag;
@@ -314,24 +326,24 @@ fn sony_gains(bytes: &[u8]) -> Option<Radial> {
 
 /// ImageProcessing 0x0801: equally spaced gains from the optical centre to the corner of the
 /// decoded frame, 8192 = 1.0. `None` for a missing, all-zero (no lens data), neutral or
-/// implausible table, and when ImageProcessing 0x080a is present but not neutral (see the
-/// module docs).
+/// implausible table, and when ImageProcessing 0x080a holds a real curve (see the module
+/// docs).
 fn olympus_gains(bytes: &[u8]) -> Option<Radial> {
-    let ip = olympus_image_processing(bytes)?;
-    if let Some(other) = ip.get_entry(0x080au16) {
-        if other.value_type() != 3 {
-            return None;
-        }
-        if (0..other.count() as usize).any(|i| other.value.force_u16(i) != OLYMPUS_UNITY) {
+    let (note, ip) = OlympusNote::image_processing(bytes)?;
+    if note.entry(ip, 0x080a).is_some() {
+        let other = note.shorts(ip, 0x080a)?;
+        let trivial = |v: u16| other.iter().all(|x| *x == v);
+        if !trivial(OLYMPUS_UNITY) && !trivial(0) {
             return None;
         }
     }
-    let curve = ip.get_entry(0x0801u16)?;
-    if curve.value_type() != 3 || !(3..=33).contains(&curve.count()) {
+    let curve = note.shorts(ip, 0x0801)?;
+    if !(3..=33).contains(&curve.len()) {
         return None;
     }
-    let gains: Vec<f32> = (0..curve.count() as usize)
-        .map(|i| curve.value.force_u16(i) as f32 / OLYMPUS_UNITY as f32)
+    let gains: Vec<f32> = curve
+        .iter()
+        .map(|v| *v as f32 / OLYMPUS_UNITY as f32)
         .collect();
     // Zero knots mean "no lens data". Gains run up to the u16 limit (8.0); real tables reach
     // 3.76 at the corner (M.14-42mm EZ wide open), so Sony's and Fuji's 4.0 cap is too low.
@@ -346,49 +358,115 @@ fn olympus_gains(bytes: &[u8]) -> Option<Radial> {
     Some(Radial::Equal(gains))
 }
 
-/// The makernote's ImageProcessing sub-IFD (tag 0x2040). The makernote starts with
-/// "OLYMPUS\0" + byte order + version (IFD at +12) or "OM SYSTEM\0\0\0" + byte order +
-/// version (IFD at +16); offsets inside it, including to its sub-IFDs, are relative to its
-/// start. Older "OLYMP\0" makernotes predate the table and are not read.
-fn olympus_image_processing(bytes: &[u8]) -> Option<IFD> {
-    let tiff = GenericTiffReader::new(&mut Cursor::new(bytes), 0, 0, None, &[]).ok()?;
-    let exif = tiff.find_first_ifd_with_tag(ExifTag::MakerNotes)?;
-    let entry = exif.get_entry(ExifTag::MakerNotes)?;
-    let Value::Undefined(note) = &entry.value else {
-        return None;
-    };
-    let (ifd_at, order_at) = if note.starts_with(b"OLYMPUS\0") {
-        (12u32, 8)
-    } else if note.starts_with(b"OM SYSTEM\0\0\0") {
-        (16, 12)
-    } else {
-        return None;
-    };
-    let endian = match note.get(order_at..order_at + 2)? {
-        b"II" => Endian::Little,
-        b"MM" => Endian::Big,
-        _ => return None,
-    };
-    let start = exif
-        .base
-        .checked_add(u32::try_from(entry.offset()?).ok()?)?;
-    let inside = |offset: u32| {
-        (start as u64 + offset as u64) < bytes.len() as u64 && (offset as usize) < note.len()
-    };
-    if !inside(ifd_at) {
-        return None;
+/// An Olympus makernote's bytes and byte order. Its IFDs and their values are read from
+/// these bytes only: every offset is relative to the note's start and checked against its
+/// length.
+struct OlympusNote<'a> {
+    data: &'a [u8],
+    big_endian: bool,
+}
+
+/// One IFD entry: its type, count and the position of its four-byte value field.
+struct NoteEntry {
+    typ: u16,
+    count: u32,
+    field: usize,
+}
+
+impl<'a> OlympusNote<'a> {
+    /// The makernote of the ORF `bytes` and the offset of its ImageProcessing sub-IFD (tag
+    /// 0x2040). The note starts with "OLYMPUS\0" + byte order + version (IFD at +12) or
+    /// "OM SYSTEM\0\0\0" + byte order + version (IFD at +16). Older "OLYMP\0" notes
+    /// predate the table and are not read.
+    fn image_processing(bytes: &'a [u8]) -> Option<(Self, usize)> {
+        let tiff = GenericTiffReader::new(&mut Cursor::new(bytes), 0, 0, None, &[]).ok()?;
+        let exif = tiff.find_first_ifd_with_tag(ExifTag::MakerNotes)?;
+        let entry = exif.get_entry(ExifTag::MakerNotes)?;
+        let start = (exif.base as usize).checked_add(entry.offset()?)?;
+        let len = match &entry.value {
+            Value::Undefined(note) => note.len(),
+            _ => return None,
+        };
+        let data = bytes.get(start..start.checked_add(len)?)?;
+        let (ifd, order_at) = if data.starts_with(b"OLYMPUS\0") {
+            (12, 8)
+        } else if data.starts_with(b"OM SYSTEM\0\0\0") {
+            (16, 12)
+        } else {
+            return None;
+        };
+        let big_endian = match data.get(order_at..order_at + 2)? {
+            b"II" => false,
+            b"MM" => true,
+            _ => return None,
+        };
+        let note = OlympusNote { data, big_endian };
+        // 0x2040 is an IFD (13) or LONG (4) pointer, or the sub-IFD stored as an UNDEFINED
+        // blob (7); either way the value field holds the sub-IFD's offset.
+        let e = note.entry(ifd, 0x2040)?;
+        let pointer = matches!((e.typ, e.count), (13 | 4, 1)) || (e.typ == 7 && e.count > 4);
+        if !pointer {
+            return None;
+        }
+        let ip = note.u32(e.field)? as usize;
+        note.entry_count(ip)?;
+        Some((note, ip))
     }
-    let mut cursor = Cursor::new(bytes);
-    let note_ifd = IFD::new(&mut cursor, ifd_at, start, 0, endian, &[]).ok()?;
-    // 0x2040 is IFD- or LONG-typed; take its raw four bytes in the makernote's byte order.
-    let offset = note_ifd
-        .get_entry_raw_with_len(0x2040u16, &mut cursor, 4)
-        .ok()??
-        .get_force_u32(0);
-    if !inside(offset) {
-        return None;
+
+    fn u16(&self, at: usize) -> Option<u16> {
+        let b: [u8; 2] = self.data.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(if self.big_endian {
+            u16::from_be_bytes(b)
+        } else {
+            u16::from_le_bytes(b)
+        })
     }
-    IFD::new(&mut cursor, offset, start, 0, endian, &[]).ok()
+
+    fn u32(&self, at: usize) -> Option<u32> {
+        let b: [u8; 4] = self.data.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(if self.big_endian {
+            u32::from_be_bytes(b)
+        } else {
+            u32::from_le_bytes(b)
+        })
+    }
+
+    /// The entry count of the IFD at `ifd`, when the whole IFD record (count, 12-byte
+    /// entries and next-IFD pointer) lies inside the note.
+    fn entry_count(&self, ifd: usize) -> Option<usize> {
+        let n = self.u16(ifd)? as usize;
+        let end = ifd.checked_add(2 + n * 12 + 4)?;
+        (end <= self.data.len()).then_some(n)
+    }
+
+    /// The entry for `tag` in the IFD at `ifd`.
+    fn entry(&self, ifd: usize, tag: u16) -> Option<NoteEntry> {
+        (0..self.entry_count(ifd)?).find_map(|i| {
+            let at = ifd + 2 + i * 12;
+            (self.u16(at)? == tag).then_some(())?;
+            Some(NoteEntry {
+                typ: self.u16(at + 2)?,
+                count: self.u32(at + 4)?,
+                field: at + 8,
+            })
+        })
+    }
+
+    /// The values of a SHORT entry (at most 256 of them), in line or at the offset its
+    /// value field holds; `None` when the entry is missing, not SHORT or overruns the note.
+    fn shorts(&self, ifd: usize, tag: u16) -> Option<Vec<u16>> {
+        let e = self.entry(ifd, tag)?;
+        if e.typ != 3 || e.count > 256 {
+            return None;
+        }
+        let n = e.count as usize;
+        let at = if n * 2 <= 4 {
+            e.field
+        } else {
+            self.u32(e.field)? as usize
+        };
+        (0..n).map(|i| self.u16(at.checked_add(i * 2)?)).collect()
+    }
 }
 
 /// Linear interpolation in `r²` through a radial table, clamped at both ends. Vignetting
@@ -741,6 +819,17 @@ mod tests {
     /// The Olympus makernote: header, its IFD with a 0x2040 pointer, and the ImageProcessing
     /// IFD with 0x0801 and optionally 0x080a. Offsets are relative to the makernote start.
     fn olympus_note(curve: &[u16], other: Option<&[u16]>, om: bool, le: bool) -> Vec<u8> {
+        olympus_note_with(curve, other, om, le, 13)
+    }
+
+    /// [`olympus_note`] with the 0x2040 pointer written as type `pointer_type`.
+    fn olympus_note_with(
+        curve: &[u16],
+        other: Option<&[u16]>,
+        om: bool,
+        le: bool,
+        pointer_type: u16,
+    ) -> Vec<u8> {
         let mut note = if om {
             b"OM SYSTEM\0\0\0".to_vec()
         } else {
@@ -753,7 +842,7 @@ mod tests {
         note.extend(ifd_at(
             &[RawEntry {
                 tag: 0x2040,
-                typ: 13,
+                typ: pointer_type,
                 count: 1,
                 bytes: endian_u32(ip_at as u32, le).to_vec(),
             }],
@@ -842,6 +931,18 @@ mod tests {
     }
 
     #[test]
+    fn olympus_pointer_types_are_checked() {
+        let read = |typ| {
+            let note = olympus_note_with(&OLYMPUS_CURVE, None, false, true, typ);
+            shading(&orf_with_note(note, true), &olympus_frame())
+        };
+        assert!(read(13).is_some());
+        assert!(read(4).is_some(), "a LONG pointer");
+        assert!(read(3).is_none(), "a SHORT is not a pointer");
+        assert!(read(7).is_none(), "a 1-byte UNDEFINED is not a sub-IFD");
+    }
+
+    #[test]
     fn olympus_tables_without_lens_data_are_ignored() {
         // No lens or a fixed-lens body: all zeros.
         assert!(shading(&orf(&[0; 16], None, false, true), &olympus_frame()).is_none());
@@ -859,13 +960,16 @@ mod tests {
     #[test]
     fn olympus_second_curve_gates_the_table() {
         let neutral = [8192u16; 64];
-        assert!(
-            shading(
-                &orf(&OLYMPUS_CURVE, Some(&neutral), false, true),
-                &olympus_frame()
-            )
-            .is_some()
-        );
+        // All 8192 (most bodies) or all zeros (TG bodies) is not a curve.
+        for trivial in [neutral, [0; 64]] {
+            assert!(
+                shading(
+                    &orf(&OLYMPUS_CURVE, Some(&trivial), false, true),
+                    &olympus_frame()
+                )
+                .is_some()
+            );
+        }
         // E-M1 II with ShadingCompensation on: 0x080a holds a weaker curve whose role is
         // unknown, so the file is skipped.
         let mut other = neutral;
@@ -893,6 +997,17 @@ mod tests {
         let mut note = olympus_note(&OLYMPUS_CURVE, None, false, true);
         let ptr = 12 + 2 + 8; // value field of the 0x2040 entry
         note[ptr..ptr + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(shading(&orf_with_note(note, true), &olympus_frame()).is_none());
+        // The 0x0801 values point past the end of the makernote.
+        let mut note = olympus_note(&OLYMPUS_CURVE, None, false, true);
+        let ip = 12 + 2 + 12 + 4;
+        let values = ip + 2 + 8; // value field of the 0x0801 entry
+        let len = note.len() as u32;
+        note[values..values + 4].copy_from_slice(&(len - 30).to_le_bytes());
+        assert!(shading(&orf_with_note(note, true), &olympus_frame()).is_none());
+        // An ImageProcessing IFD whose entry count runs past the makernote.
+        let mut note = olympus_note(&OLYMPUS_CURVE, None, false, true);
+        note[ip..ip + 2].copy_from_slice(&1000u16.to_le_bytes());
         assert!(shading(&orf_with_note(note, true), &olympus_frame()).is_none());
         // Every truncation of a valid file is rejected without panicking.
         let file = orf(&OLYMPUS_CURVE, None, false, true);

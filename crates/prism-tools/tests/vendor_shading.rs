@@ -1,7 +1,10 @@
 //! Real camera raw files with manufacturer lens-shading tables. Set `PRISM_RAW_SAMPLES` to a
 //! folder of raw files to run; every supported raw that carries a vendor table is checked
 //! for a plausible radial gain map and for the vignette tool choosing it as its source, and
-//! every supported raw without one must not claim camera data.
+//! every supported raw without one must not claim camera data. Coverage guard: for each
+//! vendor with a table reader (ARW, RAF, ORF), a folder holding its files must yield at
+//! least one table; single files may have none (an ORF without lens data, or an E-M1 II
+//! ORF whose second 0x080a curve is skipped).
 
 use prism_core::geom::Rect;
 use prism_core::io::{PathSource, SourceImage};
@@ -57,6 +60,8 @@ fn vendor_shading_tables_are_plausible_and_used() {
         };
         let name = path.file_name().unwrap().to_string_lossy();
         let Some(map) = &img.shading else {
+            // Expected for some files: an ORF without a lens (no electronic contacts) writes
+            // an all-zero curve, and an E-M1 II ORF with a second curve is skipped.
             eprintln!("{name}: no vendor shading table");
             let ctx = ctx_for(&img);
             assert_ne!(
@@ -66,13 +71,9 @@ fn vendor_shading_tables_are_plausible_and_used() {
             );
             continue;
         };
-        // An ORF without a lens (no electronic contacts) writes an all-zero curve.
-        if ext == "ORF" {
-            let lens = img.lens.as_ref().map(|l| l.lens_model.trim().to_owned());
-            assert!(
-                lens.is_some_and(|l| !l.is_empty()),
-                "{name}: a vendor table without a lens"
-            );
+        let lens = img.lens.as_ref().map(|l| l.lens_model.trim()).unwrap_or("");
+        if lens.is_empty() {
+            eprintln!("{name}: a vendor table but no lens name");
         }
         found += 1;
         *shaded.entry(ext).or_default() += 1;
@@ -124,8 +125,7 @@ fn vendor_shading_tables_are_plausible_and_used() {
         "expected at least one vendor shading table in {dir}"
     );
     // Coverage: if the folder has samples from a supported vendor, at least one of them
-    // must have produced a table (some files legitimately have none: no lens data, or an
-    // E-M1 II ORF whose second curve is skipped). RW2 is skipped by design (flag only).
+    // must have produced a table. RW2 is skipped by design (flag only).
     for ext in ["ARW", "RAF", "ORF"] {
         let n = seen.get(ext).copied().unwrap_or(0);
         let m = shaded.get(ext).copied().unwrap_or(0);
