@@ -14,9 +14,6 @@ const LENS_DIR: &str = "lens-profiles";
 /// Largest lens profile file accepted (lensfun's own files are well under 1 MB).
 pub(crate) const MAX_PROFILE_BYTES: usize = 16 << 20;
 
-/// The app preferences ([`Settings`]), as one value.
-const APP_SETTINGS: &str = "app";
-
 /// Setting: the "becomes the first visible layer" warning was dismissed for good.
 const HIDE_FIRST_LAYER_WARNING: &str = "hide_first_layer_warning";
 
@@ -123,13 +120,13 @@ impl AppData {
 
     /// The stored app preferences; defaults for anything missing or unreadable.
     pub(crate) fn settings(&self) -> Settings {
-        self.settings.get(APP_SETTINGS).unwrap_or_default()
+        Settings::load(&self.settings)
     }
 
     /// Stores the app preferences.
     pub(crate) fn save_settings(&mut self, settings: &Settings) -> Result<(), String> {
-        self.settings
-            .set(APP_SETTINGS, settings)
+        settings
+            .store(&mut self.settings)
             .map_err(|e| e.to_string())
     }
 
@@ -272,6 +269,14 @@ mod tests {
         };
         data.save_settings(&set).unwrap();
         assert_eq!(AppData::load(Some(&dir)).settings(), set);
+
+        // One unreadable value (a mode from a newer app) leaves the others alone.
+        data.settings
+            .set(crate::settings::PHOTO_DRAG, &"sideways")
+            .unwrap();
+        let back = AppData::load(Some(&dir)).settings();
+        assert_eq!(back.photo_drag, PhotoDrag::default());
+        assert_eq!(back.pinned_tools, set.pinned_tools);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

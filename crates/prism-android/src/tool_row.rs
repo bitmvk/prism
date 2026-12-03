@@ -37,6 +37,30 @@ pub(crate) const DEFAULT_PINS: [&str; 13] = [
 ];
 pub(crate) const MASKS_CELL: &str = "masks";
 
+/// The browser's category tabs after All, in order (Lightroom's panel order).
+pub(crate) const CATEGORIES: [Category; 7] = [
+    Category::Light,
+    Category::Color,
+    Category::Effects,
+    Category::Detail,
+    Category::Optics,
+    Category::Geometry,
+    Category::Masking,
+];
+
+/// A category's tab label.
+pub(crate) fn category_label(c: Category) -> &'static str {
+    match c {
+        Category::Light => "Light",
+        Category::Color => "Color",
+        Category::Effects => "Effects",
+        Category::Detail => "Detail",
+        Category::Optics => "Optics",
+        Category::Geometry => "Geometry",
+        Category::Masking => "Masking",
+    }
+}
+
 /// Where `id` sits in [`DEFAULT_PINS`]; unlisted ids sort after it.
 fn default_rank(id: &str) -> usize {
     DEFAULT_PINS
@@ -120,23 +144,34 @@ fn offered<'a>(s: &State, eng: &'a Engine) -> Vec<Cell<'a>> {
     cells
 }
 
-/// The pinned cells' ids in row order, as stored (ids of tools not installed included).
+/// The pinned cells' ids in row order, as stored (ids of tools not installed included, so a
+/// tool that comes back keeps its place), each once.
 pub(crate) fn pins(s: &State) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
     match &s.settings.pinned_tools {
-        Some(p) => p.clone(),
-        None => DEFAULT_PINS.iter().map(|p| p.to_string()).collect(),
+        Some(p) => {
+            for id in p {
+                if !out.contains(id) {
+                    out.push(id.clone());
+                }
+            }
+        }
+        None => out.extend(DEFAULT_PINS.iter().map(|p| p.to_string())),
     }
+    out
 }
 
-/// [`pins`] without ids the editor does not offer anywhere (tools not installed).
+/// Whether the editor offers the cell `id` anywhere (false for tools not installed).
+fn known(eng: &Engine, id: &str) -> bool {
+    id == MASKS_CELL || eng.registry().tool(&ToolId::new(id)).is_some_and(addable)
+}
+
+/// [`pins`] without ids the editor does not offer anywhere: what the pins list shows.
 fn known_pins(s: &State, eng: &Engine) -> Vec<String> {
-    pins(s)
-        .into_iter()
-        .filter(|id| id == MASKS_CELL || eng.registry().tool(&ToolId::new(id)).is_some_and(addable))
-        .collect()
+    pins(s).into_iter().filter(|id| known(eng, id)).collect()
 }
 
-/// Stores `pins` as the row's cells. The list written drops tools that are not installed.
+/// Stores `pins` (unknown ids included) as the row's cells.
 fn save_pins(s: &mut State, pins: Vec<String>) {
     s.settings.pinned_tools = Some(pins);
     crate::settings::save(s);
@@ -144,8 +179,7 @@ fn save_pins(s: &mut State, pins: Vec<String>) {
 
 /// Pins the cell `id` at the row's end, or unpins it.
 pub(crate) fn toggle_pin(s: &mut State, id: &str) {
-    let Some(eng) = s.engine.clone() else { return };
-    let mut p = known_pins(s, &eng);
+    let mut p = pins(s);
     match p.iter().position(|x| x == id) {
         Some(i) => {
             p.remove(i);
@@ -155,21 +189,43 @@ pub(crate) fn toggle_pin(s: &mut State, id: &str) {
     save_pins(s, p);
 }
 
-/// Moves the pin at `from` (of the known pins) to `to`.
+/// Moves the pin at `from` of the known pins to `to`. Unknown ids keep their slots in the
+/// stored list; the known ones fill the others in their new order.
 fn move_pin(s: &mut State, from: usize, to: usize) {
     let Some(eng) = s.engine.clone() else { return };
-    let mut p = known_pins(s, &eng);
-    if from >= p.len() {
+    let mut moved = known_pins(s, &eng);
+    if from >= moved.len() {
         return;
     }
-    let id = p.remove(from);
-    p.insert(to.min(p.len()), id);
+    let id = moved.remove(from);
+    moved.insert(to.min(moved.len()), id);
+    let mut moved = moved.into_iter();
+    let p = pins(s)
+        .into_iter()
+        .map(|id| {
+            if known(&eng, &id) {
+                moved.next().unwrap_or(id)
+            } else {
+                id
+            }
+        })
+        .collect();
     save_pins(s, p);
 }
 
-/// Opens or closes the tools browser.
+/// Whether the open panel is a tool's not on the row (it is reached from the browser).
+fn unpinned_tool_open(s: &State) -> bool {
+    let PanelView::Tool(id) = panel_view(s) else {
+        return false;
+    };
+    s.find_instance(id)
+        .is_some_and(|i| !pins(s).iter().any(|p| *p == i.tool.0))
+}
+
+/// More: opens or closes the tools browser, or closes an open tool that is not pinned (More
+/// stands for it while it is open).
 fn tap_more(s: &mut State) {
-    let open = !s.tools_open;
+    let open = !s.tools_open && !unpinned_tool_open(s);
     close_panels(s);
     s.tools_open = open;
 }
@@ -197,7 +253,8 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
     };
     let mut bar = row()
         .key("tools")
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h(TOOL_ROW_H)
         .gap(2.0)
         .px(4.0)
@@ -217,7 +274,6 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         );
     }
     let offered = offered(s, eng);
-    let mut open_pinned = selected_tool.is_none();
     for id in pins(s) {
         let Some(cell) = offered.iter().find(|c| c.id() == id) else {
             continue;
@@ -235,7 +291,6 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
             .on_press(tap_masks),
             Cell::Tool(def) => {
                 let active = selected_tool == Some(&def.id);
-                open_pinned |= active;
                 let in_place = !tool_instances(place.entries(rec), &def.id).is_empty();
                 let tool = def.id.clone();
                 let b = tool_cell(s, format!("tool-{}", def.id), icon_id, label, name, active)
@@ -255,10 +310,17 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         "ui:grid",
         "More",
         "All tools",
-        s.tools_open || !open_pinned,
+        s.tools_open || unpinned_tool_open(s),
     )
     .on_press(tap_more);
-    crate::bottom_row("tool-row", bar.child(more).scroll_x(), bottom)
+    // More stays at the trailing edge; the pins scroll beside it.
+    let cells = row()
+        .w_full()
+        .h(TOOL_ROW_H)
+        .center_y()
+        .child(bar.scroll_x())
+        .child(more);
+    crate::bottom_row("tool-row", cells, bottom)
 }
 
 /// The dot of a tool-row cell whose tool is in use but not open.
@@ -329,12 +391,12 @@ fn browser(s: &State, eng: &Engine) -> El {
         pill_button("tools-tab-all".into(), "All", tab.is_none())
             .on_press(|s: &mut State| s.tools_tab = None),
     );
-    for c in Category::ALL {
+    for c in CATEGORIES {
         if offered.iter().any(|x| x.category() == Some(c)) {
             tabs = tabs.child(
                 pill_button(
-                    format!("tools-tab-{}", c.label()),
-                    c.label(),
+                    format!("tools-tab-{}", category_label(c)),
+                    category_label(c),
                     tab == Some(c),
                 )
                 .on_press(move |s: &mut State| s.tools_tab = Some(c)),

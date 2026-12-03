@@ -1500,7 +1500,7 @@ fn the_panel_appears_and_disappears_from_real_taps() {
 /// that differs from the kind's zero value. Temperature is a real built-in parameter.
 /// An engine with the built-ins plus `extra` test tools. Every value the app writes is
 /// validated against the registered schema, so tests with made-up params register them.
-fn engine_with(extra: Vec<ToolDef>) -> Arc<Engine> {
+pub(super) fn engine_with(extra: Vec<ToolDef>) -> Arc<Engine> {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     for def in extra {
@@ -1510,7 +1510,7 @@ fn engine_with(extra: Vec<ToolDef>) -> Arc<Engine> {
 }
 
 /// A pass-through Pixel tool `id` with the given parameters.
-fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
+pub(super) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
     let mut def = prism_tools::tools()
         .into_iter()
         .find(|d| d.id.0 == "builtin.basic")

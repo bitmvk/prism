@@ -33,7 +33,8 @@ pub struct ParamSpec {
     #[serde(default)]
     pub hidden: bool,
     /// A float slider takes part in the app's drag-on-the-photo adjustment unless this is
-    /// false (or its tool opts out with `ToolDef::gesture`). Ignored for other kinds.
+    /// false (or its tool opts out with `ToolDef::gesture`). False on a struct opts out all of
+    /// its fields. Ignored for other kinds.
     #[serde(default = "yes")]
     pub gesture: bool,
 }

@@ -954,21 +954,25 @@ pub struct State {
 
 impl State {
     fn new() -> Self {
-        let mut icons = HashMap::new();
-        for (name, svg) in UI_ICONS {
-            if let Some(p) = svg_pixels(svg) {
-                icons.insert(format!("ui:{name}"), p);
-            }
-        }
         // Tests keep everything in memory; they load a temporary folder when they need one.
-        let app_data = app_data::AppData::load(
+        Self::with_data(app_data::AppData::load(
             if cfg!(test) {
                 None
             } else {
                 app_data::default_dir()
             }
             .as_deref(),
-        );
+        ))
+    }
+
+    /// A fresh state over the app's stored data (its settings read from it).
+    fn with_data(app_data: app_data::AppData) -> Self {
+        let mut icons = HashMap::new();
+        for (name, svg) in UI_ICONS {
+            if let Some(p) = svg_pixels(svg) {
+                icons.insert(format!("ui:{name}"), p);
+            }
+        }
         Self {
             engine: None,
             startup: Latest::default(),
@@ -1240,6 +1244,7 @@ impl State {
 
     fn reset_view_state(&mut self) {
         value_entry::close(self);
+        self.photo_adjust.reset();
         self.masks.reset();
         self.history = history::History::default();
         eyedropper::disarm(self);
@@ -6664,13 +6669,13 @@ fn panel_view(s: &State) -> PanelView {
 }
 
 /// Whether a clean single tap on the photo hides or shows the controls: there is a photo, and
-/// no interactive canvas mode owns taps on it (mask screens, an armed eyedropper, the crop
-/// view, or an open tool with on-canvas handles or armed guide drawing).
+/// no interactive canvas mode owns taps on it (Edit Mask, an armed eyedropper, the crop view,
+/// or an open tool with on-canvas handles or armed guide drawing).
 fn can_toggle_chrome(s: &State) -> bool {
     if s.rec.is_none() || !s.has_preview {
         return false;
     }
-    if s.masks.screen().is_some() {
+    if s.masks.screen() == Some(masks::Screen::Mask) {
         return false;
     }
     if eyedropper::any_armed(s) {
@@ -6824,9 +6829,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 return;
             }
             // Past the slop, a tool with sliders open turns the drag into an adjustment.
-            if d.dx.hypot(d.dy) >= PHOTO_TOUCH_SLOP
-                && !s.zoom.drag_moved
-                && photo_adjust::start(s, d.dx, d.dy)
+            if d.dx.hypot(d.dy) >= PHOTO_TOUCH_SLOP && !s.zoom.drag_moved && photo_adjust::start(s)
             {
                 s.hold_armed = false;
                 s.cancel_original_speculation();
@@ -6964,6 +6967,8 @@ fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, tx: &mut Tx
     let was_ind = s.show_render_indicator;
     let was_anim = s.zoom_anim.is_some();
     let was_holding = s.holding_original;
+    // A second finger ends a drag adjusting the tool, keeping its value.
+    photo_adjust::end(s);
     s.clear_photo_tap();
     s.cancel_original_speculation();
     s.end_original_hold();
@@ -7021,6 +7026,8 @@ fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: &mut Tx) ->
         let was_ind = s.show_render_indicator;
         let was_anim = s.zoom_anim.is_some();
         let was_holding = s.holding_original;
+        // A second finger ends a drag adjusting the tool, keeping its value.
+        photo_adjust::end(s);
         s.clear_photo_tap();
         s.cancel_original_speculation();
         s.end_original_hold();
@@ -7353,6 +7360,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(true);
     // Physical pixels per point: baked widgets (the wheel disc) and zoomed ROI renders need it.
     let scale = cx.env().scale.max(0.5);
+    // Rune exposes the window's size only through layout, so this is the last frame's: a
+    // rotation caps the panel by the old height for one frame.
     if let Some([_, h]) = rune::memo::layout_size("app") {
         s.window_h.set(h);
     }
@@ -7913,6 +7922,14 @@ fn photo_stage(
             .min_h(0.0)
             .frame_motion(stage_motion)
             .on_drag(move |s: &mut State, d: &mut Drag, tx| handle_photo_drag(s, d, aspect, tx))
+            // Any press drops a photo tap's pending hide/show (a photo press re-arms its own),
+            // and a press off the photo also ends its double-tap window.
+            .on_any_press(|s: &mut State, _, p: rune::PointerEvent, _: &mut Tx| {
+                s.pending_chrome_toggle = None;
+                if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
+                    s.photo_last_tap = None;
+                }
+            })
             .on_magnify(move |s: &mut State, e, tx| handle_photo_magnify(s, e, aspect, tx))
             .on_wheel(move |s: &mut State, e, tx| handle_photo_wheel(s, e, aspect, tx));
         // Keep `preview-clip`, `preview-pan`, `preview-scale`, and `preview-fit` mounted across
@@ -8171,7 +8188,7 @@ fn photo_stage(
     // Small "Original" pill while press-and-holding the photo: crisp once Original pixels are
     // actually on screen, or subtle loading state if the hold threshold was reached before
     // pixels finished rendering.
-    if s.has_preview && s.holding_original {
+    if s.has_preview && s.holding_original && !s.chrome_hidden {
         let badge = if original_pixels_ready {
             el().key("original-badge")
                 .pin(Some(10.0), Some(10.0), None, None)
@@ -8213,7 +8230,7 @@ fn photo_stage(
         preview = preview.child(badge);
     }
     // Transient themed toast over the photo for real errors and export results (~3 s auto-dismiss).
-    if let Some(toast) = &s.toast {
+    if let Some(toast) = s.toast.as_ref().filter(|_| !s.chrome_hidden) {
         let accent = tok::accent(0, true);
         let dot_color = match toast.kind {
             ToastKind::Info => accent,
@@ -8279,7 +8296,10 @@ fn photo_stage(
     preview = preview.children(photo_adjust::overlay(s));
     // Subtle corner activity indicator: a render running longer than SLOW_RENDER_MS, or an
     // open or export the user is waiting on.
-    if s.has_preview && (s.show_render_indicator || s.waiting_on_open_or_export()) {
+    if s.has_preview
+        && !s.chrome_hidden
+        && (s.show_render_indicator || s.waiting_on_open_or_export())
+    {
         let indicator = el()
             .key("render-indicator")
             .pin(None, Some(10.0), Some(10.0), None)
@@ -8675,11 +8695,16 @@ pub fn scene_photo(s: &mut State) {
 /// Android's Back (and Escape): shows hidden controls, else puts an armed eyedropper away,
 /// else leaves a mask screen. An open dialog has already taken the key.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
-    ev.key == Key::Escape
+    let used = ev.key == Key::Escape
         && (std::mem::take(&mut s.chrome_hidden)
             || masks::cancel_first_layer_dialog(s)
             || eyedropper::disarm(s)
-            || masks::leave(s))
+            || masks::leave(s));
+    if used {
+        s.pending_chrome_toggle = None;
+        s.photo_last_tap = None;
+    }
+    used
 }
 
 /// The app definition (shared by the Android entry point and desktop development runs).

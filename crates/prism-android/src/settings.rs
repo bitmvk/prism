@@ -1,19 +1,43 @@
 //! App preferences: how the app behaves, kept across launches in the app's private storage
-//! ([`crate::app_data`]) and never part of a photo's edit. A plain struct with defaults: a
-//! field missing from the stored file (an older app, or a file that can't be read) takes its
-//! default.
+//! ([`crate::app_data`]) and never part of a photo's edit. A plain struct with defaults, each
+//! field stored under its own key: a field missing or unreadable (an older or newer app) takes
+//! its default without touching the others. A new field needs its key in [`Settings::load`]
+//! and [`Settings::store`].
 
 use crate::{State, ToastKind};
+use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+/// Stored keys, one per field.
+pub(crate) const PHOTO_DRAG: &str = "settings.photo_drag";
+const PINNED_TOOLS: &str = "settings.pinned_tools";
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Settings {
     /// What a one-finger drag on the photo does while a tool with sliders is open.
     pub(crate) photo_drag: PhotoDrag,
     /// The tool row's pinned cells, in order: tool ids, or the Masks cell's id. `None` until
     /// the user changes them: the row then shows [`crate::tool_row::DEFAULT_PINS`].
     pub(crate) pinned_tools: Option<Vec<String>>,
+}
+
+impl Settings {
+    /// The stored settings; defaults for each field missing or unreadable.
+    pub(crate) fn load(p: &Prefs) -> Self {
+        Self {
+            photo_drag: p.get(PHOTO_DRAG).unwrap_or_default(),
+            pinned_tools: p.get(PINNED_TOOLS),
+        }
+    }
+
+    /// Stores every field.
+    pub(crate) fn store(&self, p: &mut Prefs) -> Result<(), PrefsError> {
+        p.set(PHOTO_DRAG, &self.photo_drag)?;
+        match &self.pinned_tools {
+            Some(pins) => p.set(PINNED_TOOLS, pins),
+            None => p.remove(PINNED_TOOLS),
+        }
+    }
 }
 
 /// What a one-finger drag on the photo does while a tool with sliders is open.

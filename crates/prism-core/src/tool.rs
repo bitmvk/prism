@@ -59,8 +59,8 @@ pub enum Placement {
     Late,
 }
 
-/// The section of the app's tools browser a tool is listed under (`category` in `tool.toml`).
-/// A fixed set, named after Lightroom's panels; a tool without one is listed only under All.
+/// The section of an app's tools browser a tool is listed under (`category` in `tool.toml`).
+/// A fixed set, named after Lightroom's panels; how they are ordered and labelled is the app's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
@@ -71,32 +71,6 @@ pub enum Category {
     Optics,
     Geometry,
     Masking,
-}
-
-impl Category {
-    /// Every category, in the order the tools browser shows them.
-    pub const ALL: [Category; 7] = [
-        Category::Light,
-        Category::Color,
-        Category::Effects,
-        Category::Detail,
-        Category::Optics,
-        Category::Geometry,
-        Category::Masking,
-    ];
-
-    /// The display name.
-    pub fn label(self) -> &'static str {
-        match self {
-            Category::Light => "Light",
-            Category::Color => "Color",
-            Category::Effects => "Effects",
-            Category::Detail => "Detail",
-            Category::Optics => "Optics",
-            Category::Geometry => "Geometry",
-            Category::Masking => "Masking",
-        }
-    }
 }
 
 /// Ordering advice. Violations produce a UI warning, never an error.

@@ -168,6 +168,8 @@ pub(crate) fn step(s: &mut State, dir: Dir, tx: &mut Tx) {
     if gesture_live(s) {
         masks::cancel_gesture(s);
         s.stack_drag = None;
+        // Dropped before the pointer's cancel, which would otherwise keep its value.
+        s.photo_adjust.clear();
         tx.cancel_pointer();
         s.history.waiting = Some((dir, CANCEL_POLLS));
         tx.wake_after(Duration::ZERO);

@@ -414,11 +414,4 @@ kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
     // Only the fixed set is accepted.
     let err = build(&manifest.replace("\"effects\"", "\"sparkles\"")).unwrap_err();
     assert!(err.to_string().contains("sparkles"), "{err}");
-
-    assert_eq!(
-        Category::ALL.map(Category::label),
-        [
-            "Light", "Color", "Effects", "Detail", "Optics", "Geometry", "Masking"
-        ]
-    );
 }

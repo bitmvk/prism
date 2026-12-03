@@ -1,6 +1,6 @@
 //! Headless tests of the tool row, the tools browser, and the pins.
 
-use super::{DEFAULT_PINS, MASKS_CELL};
+use super::{DEFAULT_PINS, MASKS_CELL, move_pin, pins, toggle_pin};
 use crate::app_data::AppData;
 use crate::masks::tests::{Rt, settled};
 use crate::tests::{element_rect, opened, tap};
@@ -22,14 +22,16 @@ fn row_keys(rt: &Runtime<State>) -> Vec<String> {
         .filter(|e| !e.exiting)
         .filter_map(|e| {
             let key = e.key.as_deref()?;
-            let cell = key.starts_with("tool-builtin.")
-                || ["tool-masks", "tool-raw", "tool-more"].contains(&key);
+            let cell =
+                key.starts_with("tool-builtin.") || ["tool-masks", "tool-raw"].contains(&key);
             // Where layout puts it (`target`), not where an animation shows it now.
             (cell && e.target[1] >= row[1] - 1.0).then(|| (e.target[0], key.to_string()))
         })
         .collect();
     cells.sort_by(|a, b| a.0.total_cmp(&b.0));
-    cells.into_iter().map(|(_, k)| k).collect()
+    // More sits outside the scrolling pins, at the end.
+    let more = has(rt, "tool-more").then(|| "tool-more".to_string());
+    cells.into_iter().map(|(_, k)| k).chain(more).collect()
 }
 
 fn default_row() -> Vec<String> {
@@ -133,6 +135,7 @@ fn more_opens_the_browser_by_category_and_opens_tools_from_it() {
 
     // Masks opens from the browser too.
     tap(&mut rt, "tool-more");
+    settled(&mut rt);
     tap(&mut rt, "tools-tab-Masking");
     tap(&mut rt, "browse-masks");
     assert_eq!(panel_view(&rt.state), PanelView::Masks);
@@ -252,4 +255,127 @@ fn panels_have_no_close_button_and_stay_within_a_third_of_the_window() {
     settled(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Stack);
     assert!(!has(&rt, "stack-close"));
+}
+
+#[test]
+fn more_closes_an_open_tool_that_is_not_pinned() {
+    let mut rt = opened();
+    rt.update(|s, _| toggle_pin(s, "builtin.grain"));
+    tap(&mut rt, "tool-more");
+    settled(&mut rt);
+    tap(&mut rt, "tools-tab-Effects");
+    tap(&mut rt, "browse-builtin.grain");
+    assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)));
+    tap(&mut rt, "tool-more");
+    assert_eq!(
+        panel_view(&rt.state),
+        PanelView::Hidden,
+        "More closed Grain"
+    );
+
+    // With a pinned tool open, More opens the browser.
+    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-more");
+    assert_eq!(panel_view(&rt.state), PanelView::Tools);
+}
+
+#[test]
+fn more_stays_at_the_trailing_edge() {
+    let rt = opened();
+    let row = element_rect(&rt, "tool-row");
+    let more = element_rect(&rt, "tool-more");
+    assert!(
+        (more[0] + more[2] - (row[0] + row[2])).abs() < 8.0,
+        "More at {more:?} in {row:?}"
+    );
+}
+
+#[test]
+fn unknown_pins_survive_edits_and_duplicates_collapse() {
+    let mut rt = opened();
+    rt.state.settings.pinned_tools = Some(
+        [
+            "builtin.geometry",
+            "test.gone",
+            "builtin.geometry",
+            "builtin.basic",
+        ]
+        .map(String::from)
+        .to_vec(),
+    );
+    assert_eq!(
+        pins(&rt.state),
+        ["builtin.geometry", "test.gone", "builtin.basic"]
+    );
+    rt.update(|s, _| move_pin(s, 0, 1));
+    assert_eq!(
+        rt.state.settings.pinned_tools.as_deref().unwrap(),
+        ["builtin.basic", "test.gone", "builtin.geometry"]
+    );
+    rt.update(|s, _| toggle_pin(s, "builtin.hsl"));
+    assert_eq!(
+        rt.state.settings.pinned_tools.as_deref().unwrap(),
+        [
+            "builtin.basic",
+            "test.gone",
+            "builtin.geometry",
+            "builtin.hsl"
+        ]
+    );
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        row_keys(&rt),
+        [
+            "tool-builtin.basic",
+            "tool-builtin.geometry",
+            "tool-builtin.hsl",
+            "tool-more"
+        ]
+    );
+}
+
+#[test]
+fn a_tool_without_a_category_shows_under_all_only() {
+    let mut rt = opened();
+    let amount = prism_core::params::ParamSpec {
+        key: "amount".into(),
+        label: "Amount".into(),
+        kind: prism_core::params::ParamKind::Float {
+            default: 0.0,
+            min: 0.0,
+            max: 1.0,
+            soft: None,
+            unit: prism_core::params::Unit::None,
+        },
+        group: None,
+        hidden: false,
+        gesture: true,
+    };
+    let mut def = crate::tests::test_tool("test.extra", vec![amount]);
+    def.category = None;
+    rt.state.engine = Some(crate::tests::engine_with(vec![def]));
+    tap(&mut rt, "tool-more");
+    settled(&mut rt);
+    assert!(has(&rt, "browse-test.extra"));
+    for tab in ["tools-tab-Light", "tools-tab-Color", "tools-tab-Effects"] {
+        tap(&mut rt, tab);
+        assert!(!has(&rt, "browse-test.extra"), "{tab}");
+    }
+    tap(&mut rt, "tools-tab-all");
+    assert!(has(&rt, "browse-test.extra"));
+}
+
+#[test]
+fn a_new_launch_reads_the_stored_settings() {
+    let dir = temp_dir("launch");
+    let mut data = AppData::load(Some(&dir));
+    let set = crate::settings::Settings {
+        photo_drag: crate::settings::PhotoDrag::AdjustWhenNotZoomed,
+        pinned_tools: Some(vec!["builtin.hsl".into()]),
+    };
+    data.save_settings(&set).unwrap();
+    let s = State::with_data(AppData::load(Some(&dir)));
+    assert_eq!(s.settings, set);
+    assert_eq!(pins(&s), ["builtin.hsl"]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
