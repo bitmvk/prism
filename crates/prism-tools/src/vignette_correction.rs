@@ -20,7 +20,8 @@ use std::sync::Arc;
 /// Where the correction comes from, for the status line.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
-    /// Shading data embedded in the file.
+    /// Shading data embedded in the file (a DNG GainMap opcode or a manufacturer makernote
+    /// table).
     Camera,
     /// A lensfun profile for the named lens; `imported` when it is a user lens profile
     /// ([`crate::lensfun::set_lens_profiles`]).

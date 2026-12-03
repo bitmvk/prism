@@ -11,6 +11,7 @@ pub mod gpu;
 pub mod icc;
 mod internal;
 pub mod io;
+mod makernote;
 pub mod package;
 pub mod params;
 pub mod raw;

@@ -303,8 +303,9 @@ pub struct SourceImage {
     pub pixels: SourcePixels,
     /// Camera and lens, when the decoder knows them (camera raw files).
     pub lens: Option<Arc<LensInfo>>,
-    /// Lens shading gains embedded in the file (e.g. DNG GainMap opcodes). Not applied by
-    /// the core: a correction tool reads them through [`crate::tool::Ctx::shading`].
+    /// Lens shading gains embedded in the file: a DNG `GainMap` opcode, or a radial table
+    /// from a manufacturer makernote (Sony ARW, Fujifilm RAF). Not applied by the core: a
+    /// correction tool reads them through [`crate::tool::Ctx::shading`].
     pub shading: Option<Arc<GainMap>>,
     /// Set for the two sources of an over-cap raw (its editing proxy and its full-res
     /// export decode); `None` when `pixels` is the whole source.
