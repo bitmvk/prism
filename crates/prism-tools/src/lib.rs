@@ -2101,6 +2101,7 @@ fn attach_callbacks(def: &mut ToolDef) {
         "builtin.raw.vignette" => {
             cb.frame_probe = Some(vignette_correction::frame_probe());
             cb.lens_warp = Some(Arc::new(vignette_correction::lens_warp_parts));
+            cb.identity = Some(Arc::new(vignette_correction::pixels_unchanged));
             cb.migrate = Some(Arc::new(vignette_correction::migrate));
         }
         "builtin.mask.feather" => cb.halo = Some(Arc::new(feather_halo)),

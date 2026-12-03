@@ -1760,6 +1760,38 @@ mod tests {
         assert_eq!(binned.shading, img.shading);
     }
 
+    /// A pincushion-correcting DNG warp (which reaches past the captured frame as written)
+    /// is normalised to fill the frame: no edge pixel of the default view is blank.
+    #[test]
+    fn dng_pincushion_warps_leave_no_blank_edges() {
+        let warp =
+            crate::dng::tests::rectilinear_params(&[[1.0, 0.08, 0.0, 0.0, 0.0, 0.0]], [0.5, 0.5]);
+        let list = crate::dng::tests::opcode_list(&[(crate::dng::WARP_RECTILINEAR_ID, warp)]);
+        let bytes = synthetic_dng_with(24, 16, 6, None, vec![(51022, 7, list.len() as u32, list)]);
+        let img = decode(SourceId("dng-pincushion".into()), 2, Arc::new(bytes))
+            .unwrap()
+            .unwrap();
+        let w = img.lens_warp.as_ref().expect("lens warp");
+        let size = [img.size.w as f32, img.size.h as f32];
+        assert!(w.ratio(1, 1.0) > w.ratio(1, 0.0), "pincushion correction");
+        for x in 0..img.size.w {
+            for y in [0, img.size.h - 1] {
+                assert!(
+                    w.covers(size, [x as f32 + 0.5, y as f32 + 0.5]),
+                    "({x}, {y})"
+                );
+            }
+        }
+        for y in 0..img.size.h {
+            for x in [0, img.size.w - 1] {
+                assert!(
+                    w.covers(size, [x as f32 + 0.5, y as f32 + 0.5]),
+                    "({x}, {y})"
+                );
+            }
+        }
+    }
+
     /// A DNG's OpcodeList3 warp becomes the source's lens warp over the oriented frame, and
     /// its FixVignetteRadial joins the shading gains.
     #[test]
@@ -1790,8 +1822,12 @@ mod tests {
         // pixel's centre (11.5, 7.5).
         let r2 = (12f32.powi(2) + 8f32.powi(2)) / (11.5f32.powi(2) + 7.5f32.powi(2));
         let want = 0.96 + 0.03 * r2;
-        assert!((w.ratio(1, 1.0) - want).abs() < 1e-4, "{}", w.ratio(1, 1.0));
+        // Normalised to fill the frame: green relative to its centre ratio (0.96) follows
+        // the spec, and the largest ratio on the edge (red, at the corner) is 1.
+        let rel = w.ratio(1, 1.0) / w.ratio(1, 0.0);
+        assert!((rel - want / 0.96).abs() < 1e-4, "{rel}");
         assert!(w.ratio(0, 1.0) > w.ratio(2, 1.0));
+        assert!((w.ratio(0, 1.0) - 1.0).abs() < 1e-4, "{}", w.ratio(0, 1.0));
         let gm = img.shading.as_ref().expect("radial gains");
         assert_eq!(gm.period, [1, 1]);
         assert!(gm.gain_at(0, 0, img.size) > 1.3);

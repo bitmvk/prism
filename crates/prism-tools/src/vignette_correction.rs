@@ -134,6 +134,12 @@ pub fn lens_warp_parts(p: &Params) -> LensWarpParts {
     }
 }
 
+/// Whether the tool's pixel pass is an identity: with `vignetting` off it only drives the
+/// develop's lens warp ([`lens_warp_parts`]), so the engine skips its shader.
+pub fn pixels_unchanged(p: &Params) -> bool {
+    !switch(p, "vignetting")
+}
+
 /// v1 → v2: instances saved before distortion and chromatic aberration correction existed
 /// keep correcting vignetting only, so old edits (crops, masks) do not move. New instances
 /// get every correction (the schema defaults).

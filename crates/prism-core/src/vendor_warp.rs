@@ -23,9 +23,20 @@
 //!     blue fractions scaling the red and blue radii relative to green, and the scale again.
 //!   - Values are interpolated linearly in `r²`, extrapolated past the first and last knot.
 //!
-//! Both makes frame their corrected JPEG so it has no blank edges: the whole warp is divided
-//! by the largest green ratio on the frame's edge (`s`), so the edge just reaches the
-//! captured frame. Without distortion `s` is 1.
+//! Both makes frame their corrected JPEG so it has no blank edges; the warp is normalised the
+//! same way ([`crate::warp::fill_frame`], as DNG warps are). On the samples below that
+//! reproduces the cameras' framing.
+//!
+//! Checked against the embedded JPEGs of raw.pixls.us samples: Sony ILCE-7RM4, ILCE-6400,
+//! DSC-RX100M7 (distortion code 17: JPEG corrected, and the warp matches it), ILCE-7M3 and
+//! ILCE-7RM5 in APS-C crop (code 0: JPEG uncorrected, CA only applied), Fujifilm X-T4, X-S10,
+//! X-T30 and X-H1 (a zero distortion table with the XF23mmF2).
+//!
+//! Known limits: the Sony setting codes are taken from those samples (17 and 0 for
+//! distortion, 1 for CA); other codes, which other bodies or firmware may write, leave that
+//! table unused. A table on a body whose compensation was switched off (code 0) is not
+//! applied, following that body's own JPEG. The Fujifilm model was derived from the tag
+//! layout and fitted against the JPEGs; no published specification confirms it.
 //!
 //! Format notes are independent implementations from public descriptions: ExifTool's
 //! tag-name documentation (Sony 0x7034–0x7037, FujiFilm 0xf00b/0xf00f), the public Sony
@@ -118,23 +129,12 @@ impl Model {
         (1.0 + d) * (1.0 + ca)
     }
 
-    /// The warp over a frame of `size`, normalised so its edge just reaches the captured
-    /// frame (the largest green ratio over the edge's radii becomes 1).
+    /// The warp over a frame of `size`, normalised to fill it ([`crate::warp::fill_frame`]).
     fn fill_frame(&self, size: [u32; 2]) -> Option<LensWarp> {
-        let [w, h] = size.map(|v| v as f64);
-        if w < 2.0 || h < 2.0 {
+        if size[0] < 2 || size[1] < 2 {
             return None;
         }
-        // The edge spans radii from the nearer side's midpoint to the corner.
-        let nearest = w.min(h) / w.hypot(h);
-        const STEPS: usize = 256;
-        let s = (0..=STEPS)
-            .map(|i| self.ratio(1, nearest + (1.0 - nearest) * i as f64 / STEPS as f64))
-            .fold(f64::MIN, f64::max);
-        if !s.is_finite() || s <= 0.0 {
-            return None;
-        }
-        crate::warp::from_fn([0.5, 0.5], |p, r| self.ratio(p, r as f64) / s)
+        crate::warp::fill_frame([0.5, 0.5], size.map(|v| v as f64), |p, r| self.ratio(p, r))
     }
 }
 
@@ -280,6 +280,17 @@ mod tests {
         }
     }
 
+    /// The largest ratio of any plane on the edge of a `size` frame is 1 (a hair under).
+    fn assert_fills(w: &LensWarp, size: [f32; 2]) {
+        let nearest = size[0].min(size[1]) / size[0].hypot(size[1]);
+        let edge = (0..=400)
+            .map(|i| nearest + (1.0 - nearest) * i as f32 / 400.0)
+            .flat_map(|r| (0..3).map(move |p| (p, r)))
+            .map(|(p, r)| w.ratio(p, r))
+            .fold(f32::MIN, f32::max);
+        assert!(edge <= 1.0 && edge > 1.0 - 1e-4, "{edge}");
+    }
+
     // Minimal TIFF writer: entries are (tag, type, count, value bytes).
     type RawEntry = (u16, u16, u32, Vec<u8>);
 
@@ -379,28 +390,10 @@ mod tests {
         assert_eq!(w.centre, [0.5, 0.5]);
         // g(r) = 1 + spline / 2^14; the knots sit at r = i / 15.
         let g = |i: usize| 1.0 + SONY_DISTORTION[1 + i] as f64 / 16384.0;
-        let nearest = 6336.0 / (9504f64).hypot(6336.0);
-        let s = (0..=1000)
-            .map(|i| nearest + (1.0 - nearest) * i as f64 / 1000.0)
-            .map(|r| {
-                Curve::Spline(
-                    SONY_DISTORTION[1..]
-                        .iter()
-                        .map(|v| *v as f64 / 16384.0)
-                        .collect(),
-                )
-                .at(r)
-            })
-            .fold(f64::MIN, f64::max)
-            + 1.0;
-        assert!((w.ratio(1, 1.0) as f64 - g(15) / s).abs() < 1e-5);
-        assert!((w.ratio(1, 0.0) as f64 - g(0) / s).abs() < 1e-5);
-        // The edge just reaches the captured frame: the largest edge ratio is 1.
-        let edge = (0..=200)
-            .map(|i| nearest + (1.0 - nearest) * i as f64 / 200.0)
-            .map(|r| w.ratio(1, r as f32))
-            .fold(f32::MIN, f32::max);
-        assert!((edge - 1.0).abs() < 1e-3, "{edge}");
+        // Green follows g relative to the centre; the whole warp fills the frame.
+        let rel = w.ratio(1, 1.0) as f64 / w.ratio(1, 0.0) as f64;
+        assert!((rel - g(15) / g(0)).abs() < 1e-5, "{rel}");
+        assert_fills(&w, [9504.0, 6336.0]);
         // Red and blue scale green by 1 + knot / 2^21.
         let red = 1.0 + 1664.0 / 2097152.0;
         let blue = 1.0 - 640.0 / 2097152.0;
@@ -420,8 +413,8 @@ mod tests {
             &f,
         )
         .expect("ca only");
-        assert!((w.ratio(1, 0.7) - 1.0).abs() < 1e-6);
-        assert!(w.ratio(0, 1.0) > 1.0);
+        assert!((w.ratio(1, 0.7) - w.ratio(1, 0.0)).abs() < 1e-6);
+        assert!(w.ratio(0, 1.0) > w.ratio(1, 1.0));
         // CA off: distortion only, every plane alike.
         let w = lens_warp(
             &sony_file((17, &SONY_DISTORTION), (0, &SONY_CA), b"SONY", true),
@@ -539,15 +532,9 @@ mod tests {
     fn fuji_tables_become_a_frame_filling_warp() {
         let f = frame(6240, 4160);
         let w = lens_warp(&raf(&fuji_tables(), true), &f).expect("fuji warp");
-        // Barrel distortion: the corner has the smallest ratio and the nearest edge point
-        // the largest, which the normalisation makes 1.
+        assert_fills(&w, [6240.0, 4160.0]);
         let nearest = 4160.0 / 6240f32.hypot(4160.0);
-        assert!(
-            (w.ratio(1, nearest) - 1.0).abs() < 2e-3,
-            "{}",
-            w.ratio(1, nearest)
-        );
-        // At the knot r = 1 (the corner) the ratio is (1 + d/100) / s, s = the edge maximum.
+        // Green is 1 + d/100, d linear in r² between the knots, up to the common factor.
         let at = |r2: f64| {
             // d at the nearest edge: linear in r² between the knots around it.
             let k: Vec<f64> = (1..=9).map(|k| k as f64 / 8.0).collect();
@@ -558,8 +545,11 @@ mod tests {
             let i = (1..8).find(|&i| r2 < k[i]).unwrap_or(8) - 1;
             1.0 + (d[i] + (d[i + 1] - d[i]) * (r2 - k[i]) / (k[i + 1] - k[i])) / 100.0
         };
-        let s = at((nearest as f64).powi(2));
-        assert!((w.ratio(1, 1.0) as f64 - at(1.0) / s).abs() < 1e-4);
+        let rel = w.ratio(1, 1.0) as f64 / w.ratio(1, nearest) as f64;
+        assert!(
+            (rel - at(1.0) / at((nearest as f64).powi(2))).abs() < 1e-4,
+            "{rel}"
+        );
         // CA scales red and blue relative to green.
         assert!((w.ratio(2, 1.0) / w.ratio(1, 1.0) - 1.00143).abs() < 1e-5);
         assert!((w.ratio(0, 1.0) / w.ratio(1, 1.0) - (1.0 - 0.00061)).abs() < 1e-5);
@@ -577,7 +567,7 @@ mod tests {
         let dist_only = lens_warp(&raf(&t[..1], true), &f).expect("distortion only");
         assert_eq!(dist_only.ratio(0, 0.8), dist_only.ratio(1, 0.8));
         let ca_only = lens_warp(&raf(&t[1..], true), &f).expect("ca only");
-        assert!((ca_only.ratio(1, 0.8) - 1.0).abs() < 1e-6);
+        assert!((ca_only.ratio(1, 0.8) - ca_only.ratio(1, 0.0)).abs() < 1e-6);
         // Unordered radii, a wrong length, a zero denominator.
         let mut bad = fuji_tables();
         bad[0].1.swap(2, 3);

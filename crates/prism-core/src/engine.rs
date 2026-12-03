@@ -14,7 +14,7 @@ use crate::edit::{
 };
 use crate::exec::{
     CoreRes, Exec, Flow, Frame, Frm, LayerRaster, Plan, PlannedProbe, RangeInput, Region, Stop,
-    asks_mask_in, mask_index, source_frame, through_mask,
+    asks_mask_in, mask_index, sees_captured_frame, source_frame, through_mask,
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
@@ -1504,7 +1504,9 @@ impl Engine {
                 None => return Ok(()),
             },
             ProbeMode::Compute => {
-                let warp = self.lens_warp(input_rec, src);
+                let warp = (!sees_captured_frame(def))
+                    .then(|| self.lens_warp(input_rec, src))
+                    .flatten();
                 let ctx = Self::ctx_for_src(
                     src,
                     walk.probe_scale,
@@ -2602,9 +2604,10 @@ impl Engine {
         let frame = plan.frames.get(&inst).copied().unwrap_or(plan.final_frame);
         let after = self.geometry_after(rec, &src, inst, &plan)?;
         let mut out = Vec::new();
+        let warp = plan.warp.as_ref().filter(|_| !sees_captured_frame(&def));
         for h in hf(
             &i.params,
-            &Self::ctx_for_src(&src, 1.0, frame, plan.tool_data.clone(), plan.warp.as_ref()),
+            &Self::ctx_for_src(&src, 1.0, frame, plan.tool_data.clone(), warp),
         ) {
             let mut at = h.at;
             for (g, ctx) in &after {
@@ -2692,7 +2695,11 @@ impl Engine {
         let frame = self
             .frame_at(rec, &src, inst, 1.0, &data)?
             .ok_or(EngineError::UnknownInstance(inst))?;
-        let warp = self.lens_warp(rec, &src);
+        let captured = rec
+            .find(inst)
+            .and_then(|i| self.def(i).ok())
+            .is_some_and(|d| sees_captured_frame(&d));
+        let warp = (!captured).then(|| self.lens_warp(rec, &src)).flatten();
         Ok(Self::ctx_for_src(&src, 1.0, frame, data, warp.as_ref()))
     }
 

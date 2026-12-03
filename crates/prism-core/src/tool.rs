@@ -217,8 +217,9 @@ pub struct Ctx {
     /// [`crate::io::SourceImage::lens_warp`] its raw block turns on
     /// ([`Callbacks::lens_warp`]). Frames from the develop on are the corrected image, so
     /// this only matters where captured pixels end ([`crate::io::LensWarp::covers`]).
-    /// `None` when nothing is applied, and for contexts whose frame an earlier tool changed
-    /// (positions there are no longer the developed frame's).
+    /// `None` when nothing is applied, for raw block tools and demosaic (they run on the
+    /// captured photo, before the warp), and for contexts whose frame an earlier tool
+    /// changed (positions there are no longer the developed frame's).
     pub lens_warp: Option<Arc<crate::io::LensWarp>>,
     /// The source's as-shot white ([`crate::io::SourceImage::as_shot`]); `None` for files
     /// without one, whose pixels are already white balanced.
@@ -432,6 +433,8 @@ pub type DragFn = Arc<dyn Fn(&mut Params, &Ctx, &str, Pt) + Send + Sync>;
 pub type StrokeFn = Arc<dyn Fn(&mut Params, &Ctx, StrokeEvent) + Send + Sync>;
 /// Which parts of the source's lens warp a raw block tool turns on for its params.
 pub type LensWarpFn = Arc<dyn Fn(&Params) -> LensWarpParts + Send + Sync>;
+/// Whether a tool's params are an identity; see [`Callbacks::identity`].
+pub type IdentityFn = Arc<dyn Fn(&Params) -> bool + Send + Sync>;
 pub type MigrateFn = Arc<dyn Fn(u32, Params) -> Params + Send + Sync>;
 /// Runs after one value at `changed` was written through [`ToolDef::apply_param`]; may
 /// update other, linked values (see [`Callbacks::on_change`]).
@@ -471,6 +474,12 @@ pub struct Callbacks {
     /// frame after the raw block is the corrected image. Only the first enabled raw tool
     /// with this callback counts.
     pub lens_warp: Option<LensWarpFn>,
+    /// Whether these params leave the tool's pixels unchanged even though they are not its
+    /// defaults (a switch that turns its pixel work off while it still drives something
+    /// else, e.g. a lens-corrections tool with only its lens warp on). With opacity 1 and
+    /// Normal blending such an instance is skipped like an untouched one
+    /// ([`crate::edit::Instance::is_identity`]).
+    pub identity: Option<IdentityFn>,
 }
 
 impl std::fmt::Debug for Callbacks {
@@ -485,6 +494,7 @@ impl std::fmt::Debug for Callbacks {
             .field("on_change", &set(self.on_change.is_some()))
             .field("frame_probe", &set(self.frame_probe.is_some()))
             .field("lens_warp", &set(self.lens_warp.is_some()))
+            .field("identity", &set(self.identity.is_some()))
             .finish_non_exhaustive()
     }
 }

@@ -299,17 +299,20 @@ impl GainMap {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LensWarp {
     /// Optical centre, as fractions of the frame's width and height.
-    pub centre: [f32; 2],
+    pub(crate) centre: [f32; 2],
     /// Per plane (R, G, B): captured radius / corrected radius, at equally spaced corrected
     /// radii from 0 to 1 (at least two samples each, linearly interpolated). Green carries
     /// the distortion; red and blue also carry their lateral chromatic aberration.
-    pub ratios: [Vec<f32>; 3],
+    pub(crate) ratios: [Vec<f32>; 3],
 }
 
 impl LensWarp {
-    /// Plane `plane`'s ratio at corrected radius `r` (clamped to 0..1).
-    pub fn ratio(&self, plane: usize, r: f32) -> f32 {
-        let t = &self.ratios[plane];
+    /// Plane `plane`'s ratio at corrected radius `r` (clamped to 0..1); 1 for planes past
+    /// blue.
+    pub(crate) fn ratio(&self, plane: usize, r: f32) -> f32 {
+        let Some(t) = self.ratios.get(plane) else {
+            return 1.0;
+        };
         let n = t.len();
         if n < 2 {
             return t.first().copied().unwrap_or(1.0);
@@ -321,7 +324,7 @@ impl LensWarp {
 
     /// Distance from the centre to the farthest corner of a `size` frame (the radius
     /// normalisation), in `size`'s units.
-    pub fn max_radius(&self, size: [f32; 2]) -> f32 {
+    pub(crate) fn max_radius(&self, size: [f32; 2]) -> f32 {
         let c = [self.centre[0] * size[0], self.centre[1] * size[1]];
         let mx = c[0].max(size[0] - c[0]);
         let my = c[1].max(size[1] - c[1]);
@@ -330,7 +333,7 @@ impl LensWarp {
 
     /// Where plane `plane` of corrected position `p` was captured, in a frame of `size`
     /// (any unit, the same for `p`, `size` and the result).
-    pub fn source(&self, plane: usize, size: [f32; 2], p: [f32; 2]) -> [f32; 2] {
+    pub(crate) fn source(&self, plane: usize, size: [f32; 2], p: [f32; 2]) -> [f32; 2] {
         let c = [self.centre[0] * size[0], self.centre[1] * size[1]];
         let d = [p[0] - c[0], p[1] - c[1]];
         let m = self.max_radius(size).max(f32::MIN_POSITIVE);
@@ -339,13 +342,35 @@ impl LensWarp {
     }
 
     /// Whether corrected position `p` of a `size` frame shows captured image: its green
-    /// plane (the distortion) maps inside the frame. Positions that do not are left blank
-    /// by the develop (opaque white, like Geometry); red and blue only shift by their
-    /// chromatic aberration and repeat the frame edge instead.
+    /// plane (the distortion) maps inside the frame, `0 ≤ q ≤ size`, the develop shader's
+    /// own test. Positions that do not are left blank by the develop (opaque white, like
+    /// Geometry); red and blue only shift by their chromatic aberration and repeat the frame
+    /// edge instead.
     pub fn covers(&self, size: [f32; 2], p: [f32; 2]) -> bool {
         let q = self.source(1, size, p);
-        let tol = 1e-5 * size[0].max(size[1]);
-        q[0] >= -tol && q[1] >= -tol && q[0] <= size[0] + tol && q[1] <= size[1] + tol
+        q[0] >= 0.0 && q[1] >= 0.0 && q[0] <= size[0] && q[1] <= size[1]
+    }
+}
+
+/// Test-only access to a [`LensWarp`]'s model (the `test-util` feature): other crates'
+/// tests build synthetic warps and check decoded ones.
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+impl LensWarp {
+    pub fn for_tests(centre: [f32; 2], ratios: [Vec<f32>; 3]) -> Self {
+        Self { centre, ratios }
+    }
+    pub fn test_centre(&self) -> [f32; 2] {
+        self.centre
+    }
+    pub fn test_ratio(&self, plane: usize, r: f32) -> f32 {
+        self.ratio(plane, r)
+    }
+    pub fn test_max_radius(&self, size: [f32; 2]) -> f32 {
+        self.max_radius(size)
+    }
+    pub fn test_source(&self, plane: usize, size: [f32; 2], p: [f32; 2]) -> [f32; 2] {
+        self.source(plane, size, p)
     }
 }
 
@@ -365,8 +390,9 @@ pub struct SourceImage {
     pub pixels: SourcePixels,
     /// Camera and lens, when the decoder knows them (camera raw files).
     pub lens: Option<Arc<LensInfo>>,
-    /// Lens shading gains embedded in the file: a DNG `GainMap` opcode, or a radial table
-    /// from a manufacturer makernote (Sony ARW, Fujifilm RAF, Olympus ORF). Not applied by
+    /// Lens shading gains embedded in the file: DNG `GainMap` and `FixVignetteRadial`
+    /// opcodes, or a radial table from a manufacturer makernote (Sony ARW, Fujifilm RAF,
+    /// Olympus ORF). Not applied by
     /// the core: a correction tool reads them through [`crate::tool::Ctx::shading`].
     pub shading: Option<Arc<GainMap>>,
     /// Distortion and lateral chromatic aberration embedded in the file. Applied by the

@@ -5,10 +5,24 @@
 //!   `WarpRectilinear2` (ID 14) in OpcodeList3, distortion plus per-plane lateral chromatic
 //!   aberration.
 //!
-//! Other opcodes are ignored. The opcode models are independent implementations of the
-//! DNG 1.6.0.0 specification, chapter 7 ("Opcode List Processing").
+//! Other opcodes are ignored, and so are opcodes whose DNG version is newer than 1.6.0.0
+//! (the spec they are implemented from: a newer opcode version may change its parameters).
+//! The opcode models are independent implementations of the DNG 1.6.0.0 specification,
+//! chapter 7 ("Opcode List Processing").
 //!
-//! Layout (DNG 1.7, all big-endian): a list is a `u32` count, then per opcode its ID,
+//! Assumptions:
+//! - OpcodeList2 and OpcodeList3 act on the ActiveArea (the stage image the spec defines
+//!   for both lists); the decoded frame is placed in it from the decoder's crop
+//!   (`crate::raw`'s `stage_frame`).
+//! - Warp planes 0, 1 and 2 are red, green and blue (the decoded RGB's order, as for every
+//!   CFA camera DNG seen); a one-plane warp applies to all three.
+//! - Opcodes are applied by the develop in its own order: FixVignetteRadial as part of the
+//!   lens-shading gains on the raw mosaic, the warps in the develop's resample. A
+//!   FixVignetteRadial listed after a warp in OpcodeList3 (on the corrected image) is
+//!   therefore evaluated at the captured position instead, which differs by the warp's
+//!   displacement of a smooth radial gain.
+//!
+//! Layout (the same in DNG 1.6 and 1.7, all big-endian): a list is a `u32` count, then per opcode its ID,
 //! DNG version, flags and parameter byte count (`u32` each) and the parameters. GainMap
 //! parameters are Top, Left, Bottom, Right, Plane, Planes, RowPitch, ColPitch, MapPointsV,
 //! MapPointsH (`u32`), MapSpacingV, MapSpacingH, MapOriginV, MapOriginH (`f64`), MapPlanes
@@ -98,7 +112,11 @@ impl Op<'_> {
     }
 }
 
-/// The opcodes of one list, up to the first that cannot be located (the rest of the list
+/// Newest opcode DNG version these parsers implement (1.6.0.0).
+const MAX_OPCODE_VERSION: u32 = 0x0106_0000;
+
+/// The opcodes of one list (skipping those newer than [`MAX_OPCODE_VERSION`]), up to the
+/// first that cannot be located (the rest of the list
 /// cannot be found after it).
 fn ops(list: &[u8]) -> Vec<Op<'_>> {
     let mut out = Vec::new();
@@ -107,7 +125,7 @@ fn ops(list: &[u8]) -> Vec<Op<'_>> {
         return out;
     };
     for _ in 0..count {
-        let (Some(id), Some(_version), Some(flags), Some(size)) =
+        let (Some(id), Some(version), Some(flags), Some(size)) =
             (r.u32(), r.u32(), r.u32(), r.u32())
         else {
             break;
@@ -119,6 +137,9 @@ fn ops(list: &[u8]) -> Vec<Op<'_>> {
             break;
         };
         r.at += size as usize;
+        if version > MAX_OPCODE_VERSION {
+            continue;
+        }
         out.push(Op { id, flags, params });
     }
     out
@@ -457,8 +478,12 @@ pub(crate) fn parse_warps(list: &[u8]) -> Vec<OpcodeWarp> {
             WARP_RECTILINEAR_ID => parse_rectilinear(op.params),
             WARP_FISHEYE_ID => parse_fisheye(op.params),
             WARP_RECTILINEAR2_ID => {
-                skip_next = op.optional();
-                parse_rectilinear2(op.params)
+                // The spec's rule: a reader that applies an optional WarpRectilinear2 skips
+                // the legacy warp written after it for older readers. One it cannot parse
+                // is not applied, so the legacy warp then is.
+                let w = parse_rectilinear2(op.params);
+                skip_next = op.optional() && w.is_some();
+                w
             }
             _ => continue,
         };
@@ -622,7 +647,10 @@ impl StageFrame {
 }
 
 /// Most a dropped tangential term may move a pixel, in stage px: the radial model ignores
-/// `kt0`/`kt1`, so warps whose tangential part is larger are not applied at all.
+/// `kt0`/`kt1`, so warps whose tangential part is larger are not applied at all. The
+/// tangential displacement is `m · (kt0 · 2ΔxΔy + kt1 · (r² + 2Δx²))` (and its mirror in y)
+/// with `|Δx|, |Δy| ≤ r ≤ 1`, so at most `m · (|kt0| + 3|kt1|) ≤ 4 · m · max |kt|`: that
+/// bound is what is compared.
 const MAX_TANGENTIAL_PX: f64 = 0.5;
 
 /// The warp opcodes of OpcodeList3, applied in order, as one [`LensWarp`] over the decoded
@@ -630,6 +658,25 @@ const MAX_TANGENTIAL_PX: f64 = 0.5;
 /// different optical centres, a tangential part over [`MAX_TANGENTIAL_PX`], or a result
 /// `crate::warp::from_fn` rejects.
 pub(crate) fn to_lens_warp(warps: &[OpcodeWarp], f: &StageFrame) -> Option<LensWarp> {
+    let m = opcode_model(warps, f)?;
+    crate::warp::fill_frame(m.centre, m.size, m.ratio)
+}
+
+/// The warps' combined model over the decoded frame before it is normalised to fill it.
+struct OpcodeModel<F> {
+    /// Optical centre, in frame fractions.
+    centre: [f32; 2],
+    /// The oriented frame size.
+    size: [f64; 2],
+    /// Each plane's ratio at a corrected radius (1 = the frame's farthest corner).
+    ratio: F,
+}
+
+/// The warps' [`OpcodeModel`]. `None` as for [`to_lens_warp`].
+fn opcode_model<'a>(
+    warps: &'a [OpcodeWarp],
+    f: &StageFrame,
+) -> Option<OpcodeModel<impl Fn(usize, f64) -> f64 + 'a>> {
     let first = warps.first()?;
     if !f.valid()
         || warps.iter().any(|w| {
@@ -644,15 +691,18 @@ pub(crate) fn to_lens_warp(warps: &[OpcodeWarp], f: &StageFrame) -> Option<LensW
     if m <= 0.0
         || warps
             .iter()
-            .any(|w| 3.0 * m * w.tangential > MAX_TANGENTIAL_PX)
+            .any(|w| 4.0 * m * w.tangential > MAX_TANGENTIAL_PX)
     {
         return None;
     }
     // Our radius 1 is the decoded frame's farthest corner; the spec's is the stage's.
     let to_stage = f.frame_radius(c) / m;
-    crate::warp::from_fn(f.frame_fraction(c), |plane, r| {
+    let (swap, _, _) = f.orientation.fractional();
+    let [cw, ch] = f.crop.map(|v| v as f64);
+    let size = if swap { [ch, cw] } else { [cw, ch] };
+    let ratio = move |plane: usize, r: f64| {
         // Output → input: the last opcode maps first.
-        let mut x = r as f64 * to_stage;
+        let mut x = r * to_stage;
         let mut total = 1.0;
         for w in warps.iter().rev() {
             let k = w.planes[plane.min(w.planes.len() - 1)].factor(x);
@@ -660,6 +710,11 @@ pub(crate) fn to_lens_warp(warps: &[OpcodeWarp], f: &StageFrame) -> Option<LensW
             x *= k;
         }
         total
+    };
+    Some(OpcodeModel {
+        centre: f.frame_fraction(c),
+        size,
+        ratio,
     })
 }
 
@@ -689,12 +744,17 @@ pub(crate) fn parse_vignettes(list: &[u8]) -> Vec<OpcodeVignette> {
         .collect()
 }
 
+/// Gains a FixVignetteRadial may have: the vignette tool's own range
+/// (`prism_tools::vignette_correction::GAIN_RANGE`), which rejects a map outside it anyway.
+const RADIAL_GAIN_RANGE: [f64; 2] = [0.25, 8.0];
+
 /// Side of the grid a FixVignetteRadial is sampled into (its gain is a smooth polynomial).
 const VIGNETTE_GRID: u32 = 33;
 
 /// The gains of `vignettes` (each with the stage frame of its list), multiplied, as one grid
 /// over the decoded frame (`g = 1 + k0 r² + k1 r⁴ + k2 r⁶ + k3 r⁸ + k4 r¹⁰`, `r` normalised to
-/// the stage's farthest pixel). `None` when there are none or the gains are not finite.
+/// the stage's farthest pixel). `None` when there are none, a gain is outside
+/// [`RADIAL_GAIN_RANGE`] (or not finite), or every gain is within 0.1 % of 1 (neutral).
 pub(crate) fn vignette_grid(vignettes: &[(OpcodeVignette, StageFrame)]) -> Option<GainGrid> {
     if vignettes.is_empty() || vignettes.iter().any(|(_, f)| !f.valid()) {
         return None;
@@ -711,11 +771,14 @@ pub(crate) fn vignette_grid(vignettes: &[(OpcodeVignette, StageFrame)]) -> Optio
                 let r2 = ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2)) / (m * m).max(1e-12);
                 g *= 1.0 + op.k.iter().rev().fold(0.0, |acc, k| (acc + k) * r2);
             }
-            if !g.is_finite() || g <= 0.0 {
+            if !(RADIAL_GAIN_RANGE[0]..=RADIAL_GAIN_RANGE[1]).contains(&g) {
                 return None;
             }
             gains.push(g as f32);
         }
+    }
+    if gains.iter().all(|g| (g - 1.0).abs() < 1e-3) {
+        return None;
     }
     Some(GainGrid {
         points: [n, n],
@@ -726,7 +789,9 @@ pub(crate) fn vignette_grid(vignettes: &[(OpcodeVignette, StageFrame)]) -> Optio
 }
 
 /// `map` with every grid also multiplied by `radial` (a period-1 grid over the frame), or
-/// `radial` alone. Each product is sampled on the denser of the two grids.
+/// `radial` alone. Each product is sampled on the denser of the two grids while all of
+/// them together stay within [`ProbeValue::MAX_DATA`] gains; past that, on the map's own
+/// grids (already within it).
 pub(crate) fn with_radial(map: Option<GainMap>, radial: GainGrid) -> GainMap {
     match map {
         None => GainMap {
@@ -734,9 +799,11 @@ pub(crate) fn with_radial(map: Option<GainMap>, radial: GainGrid) -> GainMap {
             grids: vec![radial],
         },
         Some(mut m) => {
+            let dense = |a: &GainGrid| a.points[0] as u64 * a.points[1] as u64;
+            let on_denser: u64 = m.grids.iter().map(|g| dense(g).max(dense(&radial))).sum();
+            let may_grow = on_denser <= ProbeValue::MAX_DATA as u64;
             for g in &mut m.grids {
-                let dense = |a: &GainGrid| a.points[0] as u64 * a.points[1] as u64;
-                *g = if dense(g) >= dense(&radial) {
+                *g = if !may_grow || dense(g) >= dense(&radial) {
                     multiply(g.clone(), &radial)
                 } else {
                     multiply(radial.clone(), g)
@@ -1126,7 +1193,8 @@ pub(crate) mod tests {
                 crop: [cw, ch],
                 orientation: o,
             };
-            let w = to_lens_warp(&warps, &f).unwrap();
+            let w = unnormalised(&warps, &f);
+            assert_fills_frame(&to_lens_warp(&warps, &f).unwrap(), &w);
             let size = if o.transposes() { [ch, cw] } else { [cw, ch] };
             let fs = [size[0] as f32, size[1] as f32];
             for (x, y) in [
@@ -1157,6 +1225,25 @@ pub(crate) mod tests {
                         "{o:?} ({x},{y}) plane {plane}: {got:?} vs {want:?}"
                     );
                 }
+            }
+        }
+    }
+
+    /// The opcodes' warp before it is normalised to fill the frame (what the spec maps).
+    fn unnormalised(warps: &[OpcodeWarp], f: &StageFrame) -> LensWarp {
+        let m = opcode_model(warps, f).unwrap();
+        crate::warp::from_fn(m.centre, |p, r| (m.ratio)(p, r as f64)).unwrap()
+    }
+
+    /// `w` is `raw` divided by one factor, the largest ratio on the frame edge, so `w`'s
+    /// edge just reaches the captured frame.
+    fn assert_fills_frame(w: &LensWarp, raw: &LensWarp) {
+        let s = raw.ratio(1, 0.5) / w.ratio(1, 0.5);
+        for p in 0..3 {
+            for i in 0..=20 {
+                let r = i as f32 / 20.0;
+                let k = raw.ratio(p, r) / w.ratio(p, r);
+                assert!((k - s).abs() < 1e-4 * s, "plane {p} r {r}: {k} vs {s}");
             }
         }
     }
@@ -1234,7 +1321,8 @@ pub(crate) mod tests {
             (WARP_RECTILINEAR_ID, a),
             (WARP_RECTILINEAR_ID, b),
         ]));
-        let w = to_lens_warp(&warps, &f).unwrap();
+        let w = unnormalised(&warps, &f);
+        assert_fills_frame(&to_lens_warp(&warps, &f).unwrap(), &w);
         let (sx, sy) = (250.0f64, 30.0f64);
         let mid = spec_rectilinear([1.0, -0.02, 0.0, 0.0], [0.5, 0.5], f.stage, sx, sy);
         let want = spec_rectilinear([0.95, 0.05, 0.0, 0.0], [0.5, 0.5], f.stage, mid[0], mid[1]);
@@ -1335,5 +1423,69 @@ pub(crate) mod tests {
         assert!((both.grids[0].gain_at(0.5, 0.5) - 1.0).abs() < 1e-4);
         // Malformed parameters are ignored.
         assert!(parse_vignettes(&opcode_list(&[(FIX_VIGNETTE_RADIAL_ID, vec![0; 55])])).is_empty());
+    }
+
+    #[test]
+    fn neutral_or_extreme_radial_vignetting_and_oversized_products_are_handled() {
+        let f = StageFrame {
+            stage: [300, 200],
+            crop_origin: [0, 0],
+            crop: [300, 200],
+            orientation: Orient::Normal,
+        };
+        let grid = |k: [f64; 5]| {
+            let v = parse_vignettes(&opcode_list(&[(
+                FIX_VIGNETTE_RADIAL_ID,
+                vignette_params(k, [0.5, 0.5]),
+            )]));
+            vignette_grid(&[(v[0].clone(), f)])
+        };
+        // Neutral (all within 0.1 % of 1), and gains outside the tool's range.
+        assert!(grid([0.0005, 0.0, 0.0, 0.0, 0.0]).is_none());
+        assert!(grid([9.0, 0.0, 0.0, 0.0, 0.0]).is_none());
+        assert!(grid([-0.9, 0.0, 0.0, 0.0, 0.0]).is_none());
+        let radial = grid([0.4, 0.0, 0.0, 0.0, 0.0]).unwrap();
+        // 64 coarse cells: on the radial grid they would hold 64 × 33² gains, over the
+        // probe limit, so each is multiplied on its own grid instead.
+        let cell = GainGrid {
+            points: [2, 2],
+            origin: [0.0, 0.0],
+            spacing: [1.0, 1.0],
+            gains: vec![2.0; 4],
+        };
+        let map = GainMap {
+            period: [8, 8],
+            grids: vec![cell; 64],
+        };
+        let both = with_radial(Some(map), radial.clone());
+        let total: usize = both.grids.iter().map(|g| g.gains.len()).sum();
+        assert_eq!(total, 64 * 4);
+        assert!(total <= ProbeValue::MAX_DATA);
+        assert!((both.grids[5].gain_at(0.0, 0.0) - 2.0 * radial.gain_at(0.0, 0.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn skip_rule_needs_a_parsed_rectilinear2_and_newer_opcodes_are_ignored() {
+        let wr = rectilinear_params(&[[0.9, 0.0, 0.0, 0.0, 0.0, 0.0]], [0.5, 0.5]);
+        // A malformed optional WarpRectilinear2 is not applied, so the legacy warp is.
+        let warps = parse_warps(&list_with_flags(&[
+            (WARP_RECTILINEAR2_ID, 1, vec![0; 12]),
+            (WARP_RECTILINEAR_ID, 1, wr.clone()),
+        ]));
+        assert_eq!(warps.len(), 1);
+        assert_eq!(warps[0].planes[0].factor(0.3), 0.9);
+        // An opcode newer than DNG 1.6.0.0 is skipped; the list goes on after it.
+        let mut list = 2u32.to_be_bytes().to_vec();
+        for (version, k0) in [([1u8, 7, 0, 0], 0.8f64), ([1u8, 6, 0, 0], 0.9)] {
+            let p = rectilinear_params(&[[k0, 0.0, 0.0, 0.0, 0.0, 0.0]], [0.5, 0.5]);
+            list.extend(WARP_RECTILINEAR_ID.to_be_bytes());
+            list.extend(version);
+            list.extend(1u32.to_be_bytes());
+            list.extend((p.len() as u32).to_be_bytes());
+            list.extend(p);
+        }
+        let warps = parse_warps(&list);
+        assert_eq!(warps.len(), 1);
+        assert_eq!(warps[0].planes[0].factor(0.3), 0.9);
     }
 }

@@ -50,6 +50,13 @@ impl Frame {
     }
 }
 
+/// Whether `def` runs on the captured (unwarped) photo: raw block tools (mosaic input) and
+/// demosaic run before the develop's lens warp, so their contexts carry no
+/// [`Ctx::lens_warp`] even though their frame is the source frame.
+pub(crate) fn sees_captured_frame(def: &crate::tool::ToolDef) -> bool {
+    def.input == crate::tool::InputKind::Mosaic || matches!(def.kind, ToolKind::Demosaic(_))
+}
+
 pub(crate) fn source_frame(size: Size) -> Frame {
     let l = size.long_edge() as f32;
     Frame {
@@ -436,35 +443,76 @@ fn mapped_bounds(
 }
 
 /// Bounds of the captured positions (every plane) of the corrected rectangle `r`
-/// (`[x0, y0, x1, y1]`) under lens warp `w`, in the same px as `size`, the frame size.
-/// The warp is radial and one-to-one, so the rectangle's border bounds its image: it is
-/// sampled densely, plus where it crosses the centre's axes (where an edge reaches
-/// farthest), with one px of slack for the curve between samples.
+/// (`[x0, y0, x1, y1]`, clamped to the frame first: padding repeats the frame's edge) under
+/// lens warp `w`, in the same px as `size`, the frame size.
+///
+/// The warp is radial and one-to-one, so the rectangle's border bounds its image. Along an
+/// edge, a captured coordinate is the edge's offset from the centre times the plane's ratio
+/// (piecewise linear in the radius), or the other coordinate times it: its extremes lie at
+/// the edge's ends, its nearest point to the centre, at the table's radii, or (for the
+/// product) between samples. Every edge is sampled at all of those plus 64 even steps, and
+/// the result widened by the largest move between neighbouring samples (what the curve can
+/// do between them) plus one px.
 fn warped_bounds(w: &crate::io::LensWarp, size: [f32; 2], r: [f32; 4]) -> [f32; 4] {
     const N: usize = 64;
+    let r = [
+        r[0].clamp(0.0, size[0]),
+        r[1].clamp(0.0, size[1]),
+        r[2].clamp(0.0, size[0]),
+        r[3].clamp(0.0, size[1]),
+    ];
     let c = [w.centre[0] * size[0], w.centre[1] * size[1]];
-    let mut pts = Vec::with_capacity(4 * (N + 1) + 4);
-    for i in 0..=N {
-        let t = i as f32 / N as f32;
-        let (x, y) = (r[0] + t * (r[2] - r[0]), r[1] + t * (r[3] - r[1]));
-        pts.extend([[x, r[1]], [x, r[3]], [r[0], y], [r[2], y]]);
-    }
-    let cx = c[0].clamp(r[0], r[2]);
-    let cy = c[1].clamp(r[1], r[3]);
-    pts.extend([[cx, r[1]], [cx, r[3]], [r[0], cy], [r[2], cy]]);
+    let radius = w.max_radius(size);
+    let knots: Vec<f32> = (0..crate::warp::SAMPLES)
+        .map(|j| j as f32 / (crate::warp::SAMPLES - 1) as f32 * radius)
+        .collect();
+    let corners = [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]];
     let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-    for p in pts {
+    let mut slack = 0.0f32;
+    for e in 0..4 {
+        let (a, z) = (corners[e], corners[(e + 1) % 4]);
+        let d = [z[0] - a[0], z[1] - a[1]];
+        let len2 = d[0] * d[0] + d[1] * d[1];
+        // Parameters along the edge: even steps, the nearest point to the centre, and where
+        // the edge crosses each table radius.
+        let mut ts: Vec<f32> = (0..=N).map(|i| i as f32 / N as f32).collect();
+        if len2 > 0.0 {
+            let t0 = ((c[0] - a[0]) * d[0] + (c[1] - a[1]) * d[1]) / len2;
+            ts.push(t0.clamp(0.0, 1.0));
+            let foot = [a[0] + t0 * d[0] - c[0], a[1] + t0 * d[1] - c[1]];
+            let h2 = foot[0] * foot[0] + foot[1] * foot[1];
+            for k in &knots {
+                let along = k * k - h2;
+                if along >= 0.0 {
+                    let dt = along.sqrt() / len2.sqrt();
+                    ts.extend(
+                        [t0 - dt, t0 + dt]
+                            .into_iter()
+                            .filter(|t| (0.0..=1.0).contains(t)),
+                    );
+                }
+            }
+        }
+        ts.sort_by(f32::total_cmp);
         for plane in 0..3 {
-            let q = w.source(plane, size, p);
-            b = [
-                b[0].min(q[0]),
-                b[1].min(q[1]),
-                b[2].max(q[0]),
-                b[3].max(q[1]),
-            ];
+            let mut prev: Option<[f32; 2]> = None;
+            for &t in &ts {
+                let q = w.source(plane, size, [a[0] + t * d[0], a[1] + t * d[1]]);
+                b = [
+                    b[0].min(q[0]),
+                    b[1].min(q[1]),
+                    b[2].max(q[0]),
+                    b[3].max(q[1]),
+                ];
+                if let Some(p) = prev {
+                    slack = slack.max((q[0] - p[0]).abs()).max((q[1] - p[1]).abs());
+                }
+                prev = Some(q);
+            }
         }
     }
-    [b[0] - 1.0, b[1] - 1.0, b[2] + 1.0, b[3] + 1.0]
+    let m = 1.0 + slack;
+    [b[0] - m, b[1] - m, b[2] + m, b[3] + m]
 }
 
 pub(crate) struct Exec<'a> {
@@ -725,7 +773,10 @@ impl<'a> Exec<'a> {
         if inst.is_identity(&def) {
             return Ok(r);
         }
-        let ctx = self.ctx(frame, scale);
+        let mut ctx = self.ctx(frame, scale);
+        if sees_captured_frame(&def) {
+            ctx.lens_warp = None;
+        }
         if let Some(roi) = &def.callbacks.input_roi {
             let p = roi(
                 &inst.params,
@@ -1023,11 +1074,31 @@ impl<'a> Exec<'a> {
             base.y1() as f32 * inv[1],
         ];
         if let Some(w) = &self.plan.warp {
-            // Every plane's captured positions, plus the resample's reach around them
-            // (a box of `inv` px, or Catmull-Rom's 2 px).
+            // Every plane's captured positions, plus the resample's reach around them (a box
+            // of the warped footprint, or Catmull-Rom's 2 px), kept inside the frame and never
+            // empty: a tile whose pixels are all blank (outside the capture) still reads one.
             let size = [self.src.size.w as f32, self.src.size.h as f32];
-            b = warped_bounds(w, size, b);
-            halo += 2 + inv[0].max(inv[1]).ceil() as i32;
+            let q = warped_bounds(w, size, b);
+            let clamp = |v: f32, hi: f32| v.clamp(0.0, (hi - 1.0).max(0.0));
+            let (x0, y0) = (clamp(q[0], size[0]), clamp(q[1], size[1]));
+            b = [
+                x0,
+                y0,
+                q[2].clamp(x0 + 1.0, size[0]),
+                q[3].clamp(y0 + 1.0, size[1]),
+            ];
+            // The box's half-extent is at most `inv · (k + |ρ k'|)` on each axis (the
+            // shader's `footprint`); a whole one is plenty of margin.
+            let n = crate::warp::SAMPLES;
+            let stretch = (0..3)
+                .flat_map(|p| (1..n).map(move |i| (p, i)))
+                .map(|(p, i)| {
+                    let (r0, r1) = ((i - 1) as f32 / (n - 1) as f32, i as f32 / (n - 1) as f32);
+                    let (k0, k1) = (w.ratio(p, r0), w.ratio(p, r1));
+                    k0.max(k1) + r1 * ((k1 - k0) / (r1 - r0)).abs()
+                })
+                .fold(1.0f32, f32::max);
+            halo += 2 + (stretch * inv[0].max(inv[1])).ceil() as i32;
         }
         Ok(Region::from_bounds(
             b[0].floor() as i32,

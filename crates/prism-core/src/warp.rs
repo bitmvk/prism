@@ -40,6 +40,68 @@ pub(crate) fn from_fn(centre: [f32; 2], ratio: impl Fn(usize, f32) -> f64) -> Op
     (plausible(&w) && !is_identity(&w)).then_some(w)
 }
 
+/// [`from_fn`] normalised to fill the frame: every ratio is divided by the largest any plane
+/// reaches on the edge of a `size` frame (`s`), so the edge just reaches the captured frame
+/// and the corrected image has no blank edges, in any plane. A barrel correction (`s < 1`)
+/// shows as much of the capture as fits; a pincushion one (`s > 1`) crops in.
+///
+/// The maximum is over all three planes, as the public Sony model write-up normalises:
+/// green alone would leave red or blue reading past the frame edge (repeated edge texels,
+/// a coloured fringe of up to the CA's size) for a crop smaller by only that CA (≈0.1 %).
+///
+/// The warp is radial and `r · ratio(r)` grows (checked by [`from_fn`]), so a corrected
+/// edge point maps inside the frame exactly when its ratio is at most 1, and every interior
+/// point maps inside its edge point's ray. The edges' radii are sampled densely and at every
+/// table radius: the stored table is linear between those, so its maximum on the edge is
+/// at one of them.
+pub(crate) fn fill_frame(
+    centre: [f32; 2],
+    size: [f64; 2],
+    ratio: impl Fn(usize, f64) -> f64,
+) -> Option<LensWarp> {
+    let [w, h] = size;
+    if !(w > 0.0 && h > 0.0) {
+        return None;
+    }
+    let c = [centre[0] as f64 * w, centre[1] as f64 * h];
+    let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+    let dist = |p: [f64; 2]| (p[0] - c[0]).hypot(p[1] - c[1]);
+    let r_max = corners.iter().map(|&p| dist(p)).fold(0.0, f64::max);
+    if r_max.is_nan() || r_max <= 0.0 {
+        return None;
+    }
+    const STEPS: usize = 256;
+    let mut s = f64::MIN;
+    let mut at = |r: f64| {
+        for p in 0..3 {
+            s = s.max(ratio(p, r));
+        }
+    };
+    for e in 0..4 {
+        let (a, b) = (corners[e], corners[(e + 1) % 4]);
+        let ab = [b[0] - a[0], b[1] - a[1]];
+        let t = (((c[0] - a[0]) * ab[0] + (c[1] - a[1]) * ab[1]) / (ab[0] * ab[0] + ab[1] * ab[1]))
+            .clamp(0.0, 1.0);
+        let lo = dist([a[0] + t * ab[0], a[1] + t * ab[1]]) / r_max;
+        let hi = dist(a).max(dist(b)) / r_max;
+        for i in 0..=STEPS {
+            at(lo + (hi - lo) * i as f64 / STEPS as f64);
+        }
+        for j in 0..SAMPLES {
+            let r = j as f64 / (SAMPLES - 1) as f64;
+            if (lo..=hi).contains(&r) {
+                at(r);
+            }
+        }
+    }
+    if !(s.is_finite() && s > 0.0) {
+        return None;
+    }
+    // A hair more, so f32 rounding of the table never puts the edge's farthest point past it.
+    let s = s * (1.0 + 1e-6);
+    from_fn(centre, |p, r| ratio(p, r as f64) / s)
+}
+
 /// Finite ratios within [`RATIO_RANGE`] whose captured radius `r · ratio(r)` increases.
 fn plausible(w: &LensWarp) -> bool {
     w.ratios.iter().all(|t| {
@@ -202,5 +264,40 @@ mod tests {
         // A warp without CA has nothing for the CA part.
         let plain = Arc::new(warp(0.04, 0.0));
         assert!(select(&plain, on(false, true)).is_none());
+    }
+
+    #[test]
+    fn fill_frame_divides_by_the_largest_edge_ratio_of_any_plane() {
+        // Pincushion correction off-centre, red spread out: red's corner is the largest.
+        let ratio = |p: usize, r: f64| (1.0 + 0.1 * r * r) * [1.002, 1.0, 0.999][p];
+        let w = fill_frame([0.45, 0.55], [300.0, 200.0], ratio).unwrap();
+        let size = [300.0, 200.0];
+        // Every edge pixel centre is covered (the shader's own test), in every plane.
+        for i in 0..300 {
+            for p in [[i as f32 + 0.5, 0.5], [i as f32 + 0.5, 199.5]] {
+                assert!(w.covers(size, p), "{p:?}");
+                for plane in [0, 2] {
+                    let q = w.source(plane, size, p);
+                    assert!(q[0] >= 0.0 && q[0] <= 300.0 && q[1] >= 0.0 && q[1] <= 200.0);
+                }
+            }
+        }
+        // …and the farthest corner of the red plane just reaches the frame.
+        assert!((w.ratio(0, 1.0) - 1.0).abs() < 1e-4, "{}", w.ratio(0, 1.0));
+    }
+
+    #[test]
+    fn ratio_past_blue_is_neutral_and_covers_is_exact() {
+        let w = warp(0.04, 0.0);
+        assert_eq!(w.ratio(3, 0.5), 1.0);
+        assert_eq!(w.ratio(usize::MAX, 0.5), 1.0);
+        // Positions mapping exactly onto the frame edge are covered; past it, not.
+        let id = LensWarp {
+            centre: [0.5, 0.5],
+            ratios: [vec![1.0, 1.0], vec![1.0, 1.0], vec![1.0, 1.0]],
+        };
+        assert!(id.covers([10.0, 10.0], [10.0, 10.0]));
+        assert!(!id.covers([10.0, 10.0], [10.001, 5.0]));
+        assert!(!id.covers([10.0, 10.0], [-0.001, 5.0]));
     }
 }

@@ -7040,13 +7040,30 @@ fn lens_switch_on(rec: &EditRecord, key: &str) -> bool {
 }
 
 /// Flips Lens Corrections' `key` switch as one edit. The tool is in the raw block exactly
-/// while one of its switches is on: turning a switch on without it adds it with only that
-/// switch on, turning the last one off removes it (so a photo without corrections has no
-/// instance, as before the switches existed). Distortion and chromatic aberration change
-/// where the corrected frame has blank edges, so a constrained Geometry crop is fitted
-/// again in the same edit.
+/// while one of its switches is on (Distortion and Chromatic aberration count only when the
+/// file has that data): turning a switch on without it adds it with only that switch on,
+/// turning the last one off removes it (so a photo without corrections has no instance, as
+/// before the switches existed).
+///
+/// Distortion moves the corrected frame's valid area, so when the file has distortion data
+/// a constrained Geometry is fitted again in the same edit (never zoomed out: see
+/// [`refit_constrained_geometry`]). Chromatic aberration only moves red and blue, which
+/// never leaves blank pixels, and other switches change nothing Geometry covers. This lives
+/// here rather than in a tool callback: `on_change` sees only its own instance, and no hook
+/// runs when the raw block changes.
 fn toggle_lens_switch(s: &mut State, key: &'static str) {
     let Some(eng) = s.engine.clone() else { return };
+    let available = s
+        .rec
+        .as_ref()
+        .map(|rec| lens_warp_available(s, &eng, rec))
+        .unwrap_or_default();
+    let refits = key == "distortion" && available[0];
+    // A switch counts as on only when it does something: Distortion and Chromatic
+    // aberration show off on a file without that data.
+    let shown_on = move |p: &prism_core::Params, i: usize, k: &str| {
+        p.get::<bool>(k).unwrap_or(true) && (i == 0 || available[i - 1])
+    };
     let Some(def) = eng
         .registry()
         .tool(&ToolId::new(VIGNETTE_CORRECTION))
@@ -7064,7 +7081,8 @@ fn toggle_lens_switch(s: &mut State, key: &'static str) {
                 let p = &raw.tools[i].params;
                 if LENS_SWITCHES
                     .iter()
-                    .all(|k| !p.get::<bool>(k).unwrap_or(true))
+                    .enumerate()
+                    .all(|(i, k)| !shown_on(p, i, k))
                 {
                     raw.tools.remove(i);
                 }
@@ -7077,36 +7095,43 @@ fn toggle_lens_switch(s: &mut State, key: &'static str) {
                 raw.tools.push(inst);
             }
         }
-        if key != "vignetting" {
+        if refits {
             refit_constrained_geometry(&eng, rec);
         }
     });
 }
 
-/// Re-runs the crop-rect path of every constrained top-level Geometry instance, so its
-/// `on_change` fits Scale to the current corrected frame (see `geometry_follow_ups`).
+/// Re-runs the crop-rect path of every constrained Geometry instance (top level or inside a
+/// masked group), so its `on_change` fits Scale to the current corrected frame (see
+/// `geometry_follow_ups`). That path only ever raises Scale: while the current Scale still
+/// covers the crop it is kept, so a Scale the user zoomed in to stays.
 fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
-    let ids: Vec<(InstanceId, ParamValue)> = rec
-        .stack
-        .iter()
-        .filter_map(|e| match e {
-            StackEntry::Tool(i)
-                if i.enabled
-                    && i.tool.0 == "builtin.geometry"
-                    && prism_tools::geometry_effective_constrain(&i.params) =>
-            {
-                Some((i.id, i.params.get_at("crop.rect")?.clone()))
+    fn walk(entries: &[StackEntry], out: &mut Vec<(InstanceId, ParamValue)>) {
+        for e in entries {
+            match e {
+                StackEntry::Tool(i)
+                    if i.enabled
+                        && i.tool.0 == "builtin.geometry"
+                        && prism_tools::geometry_effective_constrain(&i.params) =>
+                {
+                    out.extend(i.params.get_at("crop.rect").map(|r| (i.id, r.clone())));
+                }
+                StackEntry::Tool(_) => {}
+                StackEntry::Masked(ms) => walk(&ms.entries, out),
             }
-            _ => None,
-        })
-        .collect();
+        }
+    }
+    let mut ids = Vec::new();
+    walk(&rec.stack, &mut ids);
     for (id, rect) in ids {
         let _ = eng.set_param(rec, id, &ParamPath::parse("crop.rect"), rect);
     }
 }
 
 /// Which of distortion and chromatic aberration the open photo's file carries: asks the
-/// engine which warp a raw block with only that switch on would apply.
+/// engine which warp a raw block with only that switch on would apply, as the context of
+/// an untouched Geometry right after it (the first stack tool sees the developed frame;
+/// raw block tools see the captured photo and carry no warp).
 fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> [bool; 2] {
     if let Some((src, found)) = s.lens_warp_available.borrow().as_ref()
         && *src == rec.source
@@ -7116,6 +7141,7 @@ fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> [bool; 2] {
     let found = (|| {
         let raw = rec.raw.as_ref()?;
         let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
+        let geometry = eng.registry().tool(&ToolId::new("builtin.geometry"))?;
         Some([1, 2].map(|on| {
             let mut probe = EditRecord::new(rec.source.clone());
             let mut inst = probe.instance(def);
@@ -7126,7 +7152,10 @@ fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> [bool; 2] {
                 demosaic: raw.demosaic.clone(),
                 tools: vec![inst],
             });
-            eng.tool_ctx(&probe, raw.demosaic.id)
+            let first = probe.instance(geometry);
+            let id = first.id;
+            probe.stack.push(StackEntry::Tool(first));
+            eng.tool_ctx(&probe, id)
                 .is_ok_and(|c| c.lens_warp.is_some())
         }))
     })()
@@ -7137,7 +7166,7 @@ fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> [bool; 2] {
 }
 
 /// The Distortion and Chromatic aberration switches; each says whether the file carries
-/// that correction.
+/// that correction. Without it the switch shows off and cannot be pressed.
 fn raw_lens_warp_rows(s: &State, eng: &Engine, rec: &EditRecord) -> Vec<El> {
     if rec.raw.is_none() {
         return vec![];
@@ -7159,14 +7188,18 @@ fn raw_lens_warp_rows(s: &State, eng: &Engine, rec: &EditRecord) -> Vec<El> {
         } else {
             "Not in this file"
         };
-        widgets::switch_row(
+        let row = widgets::switch_row(
             el_key.into(),
             label,
-            lens_switch_on(rec, key),
-            false,
+            found && lens_switch_on(rec, key),
+            !found,
             Some(detail),
-        )
-        .on_press(move |s: &mut State| toggle_lens_switch(s, key))
+        );
+        if found {
+            row.on_press(move |s: &mut State| toggle_lens_switch(s, key))
+        } else {
+            row
+        }
     })
     .collect()
 }
