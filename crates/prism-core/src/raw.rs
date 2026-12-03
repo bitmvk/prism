@@ -31,17 +31,17 @@
 //!   export is still developed from the full-resolution original.
 
 use crate::color::Primaries;
+use crate::dng::{Layout, Stage};
 use crate::edit::SourceId;
 use crate::geom::{Mat3, Size};
-use crate::dng::{Layout, Stage};
 use crate::io::{Cfa, GainMap, IoError, LensInfo, Mosaic, SourceImage, SourcePixels};
 use rawler::RawImage;
 use rawler::decoders::{Orientation, RawDecodeParams, WellKnownIFD};
 use rawler::formats::tiff::Value;
-use rawler::tags::{DngTag, ExifTag};
 use rawler::imgop::xyz::Illuminant;
 use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
+use rawler::tags::{DngTag, ExifTag};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -342,12 +342,7 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
                         }
                     }
                     let inv = if cnt > 0 { 1.0 / cnt as f32 } else { 0.0 };
-                    out[by * bw + bx] = [
-                        acc[0] * inv,
-                        acc[1] * inv,
-                        acc[2] * inv,
-                        acc[3] * inv,
-                    ];
+                    out[by * bw + bx] = [acc[0] * inv, acc[1] * inv, acc[2] * inv, acc[3] * inv];
                 }
             }
             SourcePixels::Rgb(out)
@@ -483,7 +478,9 @@ fn attach_metadata(
                 _ => (exif.lens_make.clone().unwrap_or_default(), String::new()),
             };
             let ratio = |r: &rawler::formats::tiff::Rational| {
-                (r.d != 0).then(|| r.n as f32 / r.d as f32).filter(|v| *v > 0.0)
+                (r.d != 0)
+                    .then(|| r.n as f32 / r.d as f32)
+                    .filter(|v| *v > 0.0)
             };
             let focal_length = exif.focal_length.as_ref().and_then(ratio);
             let f_number = exif.fnumber.as_ref().and_then(ratio).or_else(|| {
@@ -558,7 +555,9 @@ fn shading(raw: &RawImage, dev: &Develop, lists: &[Option<Vec<u8>>; 2]) -> Optio
         .zip([(Stage::Cfa, active), (Stage::Rgb, active)])
         .filter_map(|(list, (stage, [sx, sy, sw, sh]))| {
             let maps = crate::dng::parse_gain_maps(list.as_deref()?);
-            let inside = dev.x0 >= sx && dev.y0 >= sy && dev.x0 + dev.w <= sx + sw
+            let inside = dev.x0 >= sx
+                && dev.y0 >= sy
+                && dev.x0 + dev.w <= sx + sw
                 && dev.y0 + dev.h <= sy + sh;
             (!maps.is_empty() && inside).then(|| {
                 let layout = Layout {
@@ -1303,11 +1302,21 @@ mod tests {
             // Non-multiple dimensions to exercise both the fast interior path and the
             // sliding border `cfa_window`.
             let (w, h) = (n * 5 + 1, n * 4 + 1);
-            let dev = develop(DevKind::Cfa, Some((n, &flat)), w, (0, 0, w, h), Orient::Normal);
-            let raw: Vec<u16> = (0..w * h).map(|i| ((i * 257 + 100) % 65535) as u16).collect();
+            let dev = develop(
+                DevKind::Cfa,
+                Some((n, &flat)),
+                w,
+                (0, 0, w, h),
+                Orient::Normal,
+            );
+            let raw: Vec<u16> = (0..w * h)
+                .map(|i| ((i * 257 + 100) % 65535) as u16)
+                .collect();
             let bin = (n as u32) * 2;
             let (want_px, _, want_sz) = dev.binned(DevData::U16(&raw), bin).unwrap();
-            let full = dev.source(DevData::U16(&raw), SourceId("s".into()), 1).unwrap();
+            let full = dev
+                .source(DevData::U16(&raw), SourceId("s".into()), 1)
+                .unwrap();
             let got = bin_source_image(&full, bin);
             assert_eq!(got.size, want_sz);
             assert_eq!(got.bin(), bin);
@@ -1385,11 +1394,7 @@ mod tests {
 
         let root_ifd_len = 2 + root_tags.len() * 12 + 4;
         let root_extra_at = 8 + root_ifd_len;
-        let root_extra_len: usize = root_tags
-            .iter()
-            .map(|t| t.3.len())
-            .filter(|&n| n > 4)
-            .sum();
+        let root_extra_len: usize = root_tags.iter().map(|t| t.3.len()).filter(|&n| n > 4).sum();
         let raw_data_at = root_extra_at + root_extra_len;
         let after_raw = raw_data_at + raw_pixels.len() * 2;
         root_tags.iter_mut().find(|t| t.0 == 273).unwrap().3 = long(raw_data_at as u32);
@@ -1401,26 +1406,25 @@ mod tests {
         out.extend_from_slice(b"II");
         out.extend_from_slice(&42u16.to_le_bytes());
         out.extend_from_slice(&8u32.to_le_bytes());
-        let write_ifd = |out: &mut Vec<u8>,
-                         tags: Vec<(u16, u16, u32, Vec<u8>)>,
-                         extra_base: usize| {
-            let mut extra = Vec::new();
-            out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
-            for (tag, ty, count, mut val) in tags {
-                out.extend_from_slice(&tag.to_le_bytes());
-                out.extend_from_slice(&ty.to_le_bytes());
-                out.extend_from_slice(&count.to_le_bytes());
-                if val.len() > 4 {
-                    out.extend_from_slice(&((extra_base + extra.len()) as u32).to_le_bytes());
-                    extra.append(&mut val);
-                } else {
-                    val.resize(4, 0);
-                    out.extend_from_slice(&val);
+        let write_ifd =
+            |out: &mut Vec<u8>, tags: Vec<(u16, u16, u32, Vec<u8>)>, extra_base: usize| {
+                let mut extra = Vec::new();
+                out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+                for (tag, ty, count, mut val) in tags {
+                    out.extend_from_slice(&tag.to_le_bytes());
+                    out.extend_from_slice(&ty.to_le_bytes());
+                    out.extend_from_slice(&count.to_le_bytes());
+                    if val.len() > 4 {
+                        out.extend_from_slice(&((extra_base + extra.len()) as u32).to_le_bytes());
+                        extra.append(&mut val);
+                    } else {
+                        val.resize(4, 0);
+                        out.extend_from_slice(&val);
+                    }
                 }
-            }
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.append(&mut extra);
-        };
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.append(&mut extra);
+            };
         write_ifd(&mut out, root_tags, root_extra_at);
         assert_eq!(out.len(), raw_data_at);
         for p in raw_pixels {
@@ -1443,11 +1447,7 @@ mod tests {
             sub_tags.sort_by_key(|t| t.0);
             let sub_ifd_len = 2 + sub_tags.len() * 12 + 4;
             let sub_extra_at = after_raw + sub_ifd_len;
-            let sub_extra_len: usize = sub_tags
-                .iter()
-                .map(|t| t.3.len())
-                .filter(|&n| n > 4)
-                .sum();
+            let sub_extra_len: usize = sub_tags.iter().map(|t| t.3.len()).filter(|&n| n > 4).sum();
             let jpeg_at = sub_extra_at + sub_extra_len;
             sub_tags.iter_mut().find(|t| t.0 == 273).unwrap().3 = long(jpeg_at as u32);
             write_ifd(&mut out, sub_tags, sub_extra_at);
@@ -1500,7 +1500,11 @@ mod tests {
         assert!(embedded_preview(dng_no_prev).unwrap().is_none());
 
         // Non-RAW bytes -> clean Ok(None).
-        assert!(embedded_preview(Arc::new(b"not a raw".to_vec())).unwrap().is_none());
+        assert!(
+            embedded_preview(Arc::new(b"not a raw".to_vec()))
+                .unwrap()
+                .is_none()
+        );
 
         // Optional real RAW sample check when PRISM_RAW_SAMPLES is set.
         if let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") {
@@ -1572,7 +1576,11 @@ mod tests {
         assert_eq!(img.size, Size::new(16, 24));
         let lens = img.lens.as_ref().expect("lens info");
         assert_eq!(lens.camera_make, "Google");
-        assert!(lens.camera_model.contains("Pixel 9"), "{}", lens.camera_model);
+        assert!(
+            lens.camera_model.contains("Pixel 9"),
+            "{}",
+            lens.camera_model
+        );
         assert_eq!(lens.lens_model, "Pixel 9 back camera 6.9mm f/1.68");
         assert!((lens.focal_length.unwrap() - 6.9).abs() < 1e-4);
         assert!((lens.f_number.unwrap() - 1.68).abs() < 1e-4);
@@ -1635,7 +1643,12 @@ mod tests {
             img.shading = Some(Arc::new(g));
             img
         };
-        for (period, kept) in [([1, 1], true), ([2, 2], true), ([3, 1], false), ([4, 4], false)] {
+        for (period, kept) in [
+            ([1, 1], true),
+            ([2, 2], true),
+            ([3, 1], false),
+            ([4, 4], false),
+        ] {
             let binned = bin_source_image(&source(map(period)), 2);
             assert_eq!(binned.shading.is_some(), kept, "period {period:?}");
         }

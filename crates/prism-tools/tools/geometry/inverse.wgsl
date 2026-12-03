@@ -9,7 +9,8 @@
 // white by the core; Constrain crop avoids it by raising `geometry.scale` (on the CPU).
 
 // Keystone: the image plane is tilted about its centre by up to ±22° pitch (vertical) and
-// yaw (horizontal) and projected from a camera at focal length 1.0.
+// yaw (horizontal), projected from a camera at the lens focal length (normalised to the
+// frame long edge) when known, else 1.0.
 const PERSP_MAX_DEG: f32 = 22.0;
 const PERSP_FOCAL: f32 = 1.0;
 // Radial distortion coefficient at ±100: input = u * (1 + k r²), r = 1 at the corners.
@@ -75,7 +76,21 @@ fn inv_rotate90(q: vec2f, frame: vec2f, rot90: u32) -> vec2f {
 
 // Inverse of the centred transform, in the reverse of its forward order.
 fn inv_transform(q: vec2f, in_frame: vec2f, g: Params_geometry) -> vec2f {
-    if (g.distortion == 0.0 && g.vertical == 0.0 && g.horizontal == 0.0 && g.rotate == 0.0
+    // The visible sliders hold the manual values; Guided Upright's solved offsets are added
+    // for rendering only, inside the sliders' ranges.
+    let vertical = clamp(g.vertical + g.guide_vertical, -100.0, 100.0);
+    let horizontal = clamp(g.horizontal + g.guide_horizontal, -100.0, 100.0);
+    let rotate = clamp(g.rotate + g.guide_rotate, -45.0, 45.0);
+    // `lens_focal` is a fraction of the sensor diagonal (0 = unknown); the transform works
+    // in long-edge units, so scale it by the frame's diagonal / long edge. Matches
+    // `lens_focal` in prism-tools, including its clamp.
+    let lens = core_globals.lens_focal;
+    let focal = select(
+        PERSP_FOCAL,
+        clamp(lens * length(in_frame) / max(in_frame.x, in_frame.y), 0.05, 50.0),
+        lens > 0.0);
+
+    if (g.distortion == 0.0 && vertical == 0.0 && horizontal == 0.0 && rotate == 0.0
         && g.aspect == 0.0 && g.scale == 100.0 && g.offset_x == 0.0 && g.offset_y == 0.0) {
         return q;
     }
@@ -92,22 +107,22 @@ fn inv_transform(q: vec2f, in_frame: vec2f, g: Params_geometry) -> vec2f {
     u = vec2f(u.x / a, u.y * a);
 
     // Rotate (forward turns by +rotate degrees, clockwise on screen).
-    if (g.rotate != 0.0) {
-        let r = radians(-g.rotate);
+    if (rotate != 0.0) {
+        let r = radians(-rotate);
         let cr = cos(r);
         let sr = sin(r);
         u = vec2f(u.x * cr - u.y * sr, u.x * sr + u.y * cr);
     }
 
     // Keystone homography.
-    if (g.vertical != 0.0 || g.horizontal != 0.0) {
-        let alpha = radians(g.vertical / 100.0 * PERSP_MAX_DEG);
-        let beta = radians(g.horizontal / 100.0 * PERSP_MAX_DEG);
+    if (vertical != 0.0 || horizontal != 0.0) {
+        let alpha = radians(vertical / 100.0 * PERSP_MAX_DEG);
+        let beta = radians(horizontal / 100.0 * PERSP_MAX_DEG);
         let ca = cos(alpha);
         let sa = sin(alpha);
         let cb = cos(beta);
         let sb = sin(beta);
-        let w = 1.0 - (sb / (PERSP_FOCAL * cb)) * u.x - (sa / (PERSP_FOCAL * ca * cb)) * u.y;
+        let w = 1.0 - (sb / (focal * cb)) * u.x - (sa / (focal * ca * cb)) * u.y;
         if (w <= 1e-5) {
             return OUTSIDE;
         }

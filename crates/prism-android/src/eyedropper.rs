@@ -9,9 +9,7 @@ use crate::{
     entry_button, guard, history, input_record, panel_view, set_param, set_param_value, widgets,
 };
 use prism_core::Engine;
-use prism_core::color::{
-    Chromaticity, Primaries, WorkingSpace, bradford, cct_to_xy, rgb_matrix,
-};
+use prism_core::color::{Chromaticity, Primaries, WorkingSpace, bradford, cct_to_xy, rgb_matrix};
 use prism_core::edit::{EditRecord, InstanceId};
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Mat3, Pt, Rect};
@@ -95,7 +93,10 @@ fn samples(tool: &ToolId, kind: &ParamKind) -> bool {
 
 /// The first parameter of `def` that takes a color or tone from the photo.
 pub(crate) fn first_pick(def: &ToolDef) -> Option<Pick> {
-    let spec = def.params.iter().find(|p| samples(&def.id, &p.kind))?;
+    let spec = def
+        .params
+        .iter()
+        .find(|p| !p.hidden && samples(&def.id, &p.kind))?;
     Some(Pick::Param(vec![Seg::Key(spec.key.clone())]))
 }
 
@@ -183,8 +184,8 @@ fn drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
         return;
     };
     let Some(sample) = &mut a.sample else { return };
-    let inside = (img[0]..=img[0] + img[2]).contains(&at[0])
-        && (img[1]..=img[1] + img[3]).contains(&at[1]);
+    let inside =
+        (img[0]..=img[0] + img[2]).contains(&at[0]) && (img[1]..=img[1] + img[3]).contains(&at[1]);
     sample.at = at;
     sample.pos = sample.map.to_tool(&eng, at, img).filter(|_| inside);
     sample.dirty = true;
@@ -204,7 +205,12 @@ fn drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
 }
 
 fn mapping(s: &State, id: InstanceId) -> Option<Mapping> {
-    Mapping::new(s.engine.as_ref()?, s.rec.as_ref()?, s.find_instance(id)?, s.pending_place(id))
+    Mapping::new(
+        s.engine.as_ref()?,
+        s.rec.as_ref()?,
+        s.find_instance(id)?,
+        s.pending_place(id),
+    )
 }
 
 /// Reads the color at `pos` on a worker, from a small render of what the instance sees.
@@ -357,7 +363,12 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
         }
         Pick::Neutral => {
             let range = |key: &str| {
-                let spec = eng.registry().tool(tool)?.params.iter().find(|p| p.key == key)?;
+                let spec = eng
+                    .registry()
+                    .tool(tool)?
+                    .params
+                    .iter()
+                    .find(|p| p.key == key)?;
                 match spec.kind {
                     ParamKind::Float { min, max, .. } => Some((min, max)),
                     _ => None,
@@ -505,7 +516,13 @@ pub(crate) fn neutral_row(s: &State, id: InstanceId) -> El {
         .h(NEUTRAL_ROW_H)
         .gap(4.0)
         .center_y()
-        .child(button(s, id, "neutral", "Pick a neutral from the photo", Pick::Neutral))
+        .child(button(
+            s,
+            id,
+            "neutral",
+            "Pick a neutral from the photo",
+            Pick::Neutral,
+        ))
         .child(
             text("Pick something gray in the photo")
                 .font(type_::BODY)
@@ -544,7 +561,9 @@ pub(crate) fn input(s: &State, lay: &StageLayout) -> Option<El> {
 fn loupe(sample: &Sample, working: &WorkingSpace) -> El {
     let fill = sample.rgb.map(|rgb| {
         let m: Mat3 = rgb_matrix(&working.primaries, &Primaries::REC709);
-        let c = m.apply(rgb.map(f64::from)).map(|v| v.clamp(0.0, 1.0) as f32);
+        let c = m
+            .apply(rgb.map(f64::from))
+            .map(|v| v.clamp(0.0, 1.0) as f32);
         Color {
             r: c[0],
             g: c[1],
@@ -585,7 +604,9 @@ pub(crate) fn scene(s: &mut State) {
     let (Some(eng), Some(map), Some(rec)) = (s.engine.clone(), mapping(s, id), &s.rec) else {
         return;
     };
-    let Some(inst) = s.find_instance(id) else { return };
+    let Some(inst) = s.find_instance(id) else {
+        return;
+    };
     let input = input_record(&eng, rec, inst, s.pending_place(id));
     let pos = Pt::new(0.5, 0.5);
     let rgb = sample_color(&eng, &input, pos, false).ok();

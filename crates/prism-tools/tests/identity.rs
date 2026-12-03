@@ -78,7 +78,14 @@ fn geometry_rotate() -> ParamValue {
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
-        .chain([("constrain".to_string(), ParamValue::Bool(false))])
+        .chain([
+            ("constrain".to_string(), ParamValue::Bool(false)),
+            ("scale_manual".to_string(), ParamValue::Bool(false)),
+            ("guides".to_string(), ParamValue::List(Vec::new())),
+            ("guide_vertical".to_string(), ParamValue::Float(0.0)),
+            ("guide_horizontal".to_string(), ParamValue::Float(0.0)),
+            ("guide_rotate".to_string(), ParamValue::Float(0.0)),
+        ])
         .collect(),
     )
 }

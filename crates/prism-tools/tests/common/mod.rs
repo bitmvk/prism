@@ -56,18 +56,28 @@ pub fn pattern_u8() -> Vec<[u8; 4]> {
 
 /// The pattern as a linear Rec.709 source, registered with the engine.
 pub fn pattern_record(eng: &Engine, name: &str) -> EditRecord {
+    pattern_record_with_lens(eng, name, None)
+}
+
+/// [`pattern_record`] with camera/lens metadata (for focal-length-dependent tools).
+pub fn pattern_record_with_lens(
+    eng: &Engine,
+    name: &str,
+    lens: Option<prism_core::io::LensInfo>,
+) -> EditRecord {
     let data = pattern_u8()
         .iter()
         .map(|p| [0, 1, 2].map(|c| srgb_decode(p[c] as f32 / 255.0)))
         .map(|c| [c[0], c[1], c[2], 1.0])
         .collect();
-    let img = SourceImage::new(
+    let mut img = SourceImage::new(
         SourceId(name.into()),
         prism_core::util::hash_bytes(name.as_bytes()),
         prism_core::Size::new(W, H),
         Primaries::REC709,
         SourcePixels::Rgb(data),
     );
+    img.lens = lens.map(std::sync::Arc::new);
     let mut rec = eng.add_source(img).unwrap();
     rec.output = OutputTarget {
         space: ColorSpace::builtin("srgb").unwrap(),

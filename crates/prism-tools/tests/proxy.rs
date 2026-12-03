@@ -585,7 +585,11 @@ fn rebuilt_raw_block_with_the_same_values_reuses_the_proxy() {
 
     let before = rec.raw.as_ref().unwrap().demosaic.id;
     eng.set_demosaic(&mut rec, &demosaic).unwrap();
-    assert_ne!(rec.raw.as_ref().unwrap().demosaic.id, before, "a fresh instance");
+    assert_ne!(
+        rec.raw.as_ref().unwrap().demosaic.id,
+        before,
+        "a fresh instance"
+    );
     eng.render_pixels(&rec, req).unwrap();
     assert_eq!(eng.debug_stats().proxy_builds, builds, "no second develop");
 }

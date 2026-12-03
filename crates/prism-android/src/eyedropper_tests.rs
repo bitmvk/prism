@@ -10,7 +10,9 @@ use prism_core::params::ParamPath;
 use rune::{FileHandle, Key, KeyEvent, TouchPhase};
 
 fn has_key(rt: &Rt, key: &str) -> bool {
-    rt.elements().iter().any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+    rt.elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
 }
 
 fn steps(rt: &Rt) -> usize {
@@ -21,7 +23,8 @@ fn steps(rt: &Rt) -> usize {
 fn frame_pos(rt: &Rt, id: InstanceId, uv: [f32; 2]) -> Pt {
     let map = mapping(&rt.state, id).unwrap();
     let (at, r) = (on_photo(rt, uv), photo_rect(rt));
-    map.to_tool(rt.state.engine.as_ref().unwrap(), [at.0, at.1], r).unwrap()
+    map.to_tool(rt.state.engine.as_ref().unwrap(), [at.0, at.1], r)
+        .unwrap()
 }
 
 fn tap_photo(rt: &mut Rt, uv: [f32; 2]) {
@@ -31,7 +34,13 @@ fn tap_photo(rt: &mut Rt, uv: [f32; 2]) {
 
 fn probe(rt: &Rt, at: ProbePoint, pos: Pt) -> [f32; 3] {
     let s = &rt.state;
-    let rgba = s.engine.as_ref().unwrap().probe(s.rec.as_ref().unwrap(), at, pos).unwrap().rgba;
+    let rgba = s
+        .engine
+        .as_ref()
+        .unwrap()
+        .probe(s.rec.as_ref().unwrap(), at, pos)
+        .unwrap()
+        .rgba;
     [rgba[0], rgba[1], rgba[2]]
 }
 
@@ -46,7 +55,8 @@ fn expose(rt: &mut Rt, ev: f32) {
         let id = s.selected.unwrap();
         s.edit(Quality::Final, |rec| {
             let path = ParamPath::parse("tone.exposure");
-            eng.set_param(rec, id, &path, ParamValue::Float(ev)).unwrap();
+            eng.set_param(rec, id, &path, ParamValue::Float(ev))
+                .unwrap();
         });
         s.set_selected(None);
     });
@@ -58,7 +68,12 @@ fn the_light_is_found_again_wherever_it_lies() {
     // What a neutral surface looks like under (temp, tint), by the tool's own math.
     let working = WorkingSpace::default();
     let (temps, tints) = ((2000.0, 12000.0), (-150.0, 150.0));
-    for (temp, tint) in [(3200.0, 0.0), (9500.0, 0.0), (5000.0, 60.0), (7000.0, -80.0)] {
+    for (temp, tint) in [
+        (3200.0, 0.0),
+        (9500.0, 0.0),
+        (5000.0, 60.0),
+        (7000.0, -80.0),
+    ] {
         let m = working
             .to_xyz()
             .inverse()
@@ -112,7 +127,10 @@ fn it_arms_and_disarms() {
     tap(&mut rt, "tool-builtin.basic");
     settled(&mut rt);
     assert!(!rt.elements().iter().any(|e| {
-        e.key.as_deref().is_some_and(|k| k.starts_with("eyedropper-")) && !e.exiting
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("eyedropper-"))
+            && !e.exiting
     }));
 }
 
@@ -138,7 +156,11 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     rt.touch(1, TouchPhase::Moved, c.0 + 12.0, c.1, 0.02);
     rt.frame(1.0 / 60.0);
     element_rect(&rt, "eyedropper-loupe");
-    assert_eq!((rt.state.zoom.zoom, rt.state.zoom.pan), (zoom, pan), "no pan");
+    assert_eq!(
+        (rt.state.zoom.zoom, rt.state.zoom.pan),
+        (zoom, pan),
+        "no pan"
+    );
     rt.touch(2, TouchPhase::Started, c.0 + 60.0, c.1, 0.04);
     rt.frame(1.0 / 60.0);
     assert!(armed(&rt.state).is_some_and(|a| a.sample.is_none()));
@@ -159,13 +181,19 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     rt.frame(1.0 / 60.0);
     rt.pointer_move(c.0 + 30.0, c.1 + 10.0);
     settle(&mut rt, "its color", |s| {
-        armed(s).and_then(|a| a.sample.as_ref()).is_some_and(|s| s.rgb.is_some())
+        armed(s)
+            .and_then(|a| a.sample.as_ref())
+            .is_some_and(|s| s.rgb.is_some())
     });
     rt.pointer_up(c.0 + 30.0, c.1 + 10.0);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
     assert_eq!((rt.state.zoom.zoom, rt.state.zoom.pan), (zoom, pan));
-    assert_eq!(rt.state.selected, Some(id), "the pick committed the pending instance");
+    assert_eq!(
+        rt.state.selected,
+        Some(id),
+        "the pick committed the pending instance"
+    );
     assert_eq!(steps(&rt), 1);
     assert!(armed(&rt.state).is_none(), "one pick per arming");
 
@@ -210,7 +238,12 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     tap_at(&mut rt, at);
     settled(&mut rt);
     let color = |rt: &Rt| -> [f32; 3] {
-        rt.state.find_instance(id).unwrap().params.get("color").unwrap()
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .params
+            .get("color")
+            .unwrap()
     };
     assert!(close(color(&rt), want), "{:?} vs {want:?}", color(&rt));
     assert_eq!(steps(&rt), before + 1, "one step");
@@ -235,7 +268,12 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
 
     let id = crate::masks::tests::add_layer_of(&mut rt, "builtin.mask.luminance");
     let range = |rt: &Rt| -> RangeVal {
-        rt.state.find_instance(id).unwrap().params.get("range").unwrap()
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .params
+            .get("range")
+            .unwrap()
     };
     let width = range(&rt).hi - range(&rt).lo;
     tap_at(&mut rt, at);
@@ -270,7 +308,9 @@ fn flat(rgb: [u8; 3]) -> Vec<u8> {
 
 fn open_flat(rt: &mut Rt, name: &str, rgb: [u8; 3]) {
     rt.update(|s, _| s.open(FileHandle::from_bytes(name, flat(rgb))));
-    settle(rt, "flat photo", |s| s.has_preview && idle(s) && s.name == name);
+    settle(rt, "flat photo", |s| {
+        s.has_preview && idle(s) && s.name == name
+    });
 }
 
 fn assert_neutral(rgb: [f32; 3], what: &str) {
@@ -301,7 +341,11 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         assert_eq!(steps(&rt), 1, "{name}: Temp and Tint are one step");
         assert_neutral(probe(&rt, ProbePoint::After(id), pos), name);
         // What it renders is what it measures: picking the result again changes nothing much.
-        let px = rt.state.preview.with_rgba(|_, _, px| [px[0], px[1], px[2]]).unwrap();
+        let px = rt
+            .state
+            .preview
+            .with_rgba(|_, _, px| [px[0], px[1], px[2]])
+            .unwrap();
         assert!(px.iter().all(|c| c.abs_diff(px[1]) <= 2), "{name}: {px:?}");
         tap(&mut rt, "undo");
         settled(&mut rt);
@@ -325,9 +369,17 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
         tap_photo(&mut rt, [0.5, 0.5]);
         settle(&mut rt, "its answer", |s| !is_busy(s) && s.toast.is_some());
-        assert!(toast_text(&rt.state).contains("to pick"), "{}", toast_text(&rt.state));
+        assert!(
+            toast_text(&rt.state).contains("to pick"),
+            "{}",
+            toast_text(&rt.state)
+        );
         let rec = rt.state.rec.as_ref().unwrap();
-        assert!(rec.stack.is_empty() && steps(&rt) == 0, "{name}: {:?}", rec.stack);
+        assert!(
+            rec.stack.is_empty() && steps(&rt) == 0,
+            "{name}: {:?}",
+            rec.stack
+        );
     }
 }
 
@@ -339,7 +391,9 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let id = rt.state.pending.as_ref().unwrap().id;
     rt.update(|s, _| {
         let path = [Seg::Key("temperature".into())];
-        write_param(s, id, &path, Quality::Final, |v| *v = ParamValue::Float(4000.0));
+        write_param(s, id, &path, Quality::Final, |v| {
+            *v = ParamValue::Float(4000.0)
+        });
         s.set_selected(None);
     });
     rotate_photo(&mut rt);
@@ -354,7 +408,11 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let at = (p[0] + p[2] * 0.55, p[1] + p[3] * 0.5);
     let pos = mapping(&rt.state, id)
         .unwrap()
-        .to_tool(rt.state.engine.as_ref().unwrap(), [at.0, at.1], photo_rect(&rt))
+        .to_tool(
+            rt.state.engine.as_ref().unwrap(),
+            [at.0, at.1],
+            photo_rect(&rt),
+        )
         .unwrap();
     tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
     tap_at(&mut rt, at);
@@ -368,7 +426,11 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let working = rt.state.rec.as_ref().unwrap().working;
     let (t, n) = neutral_light(&working, input, (2000.0, 12000.0), (-150.0, 150.0)).unwrap();
     let get = |key: &str| crate::current_scalar(&rt.state, id, &[Seg::Key(key.into())]).unwrap();
-    assert!((get("temperature") / t - 1.0).abs() < 0.12, "{} {t}", get("temperature"));
+    assert!(
+        (get("temperature") / t - 1.0).abs() < 0.12,
+        "{} {t}",
+        get("temperature")
+    );
     assert!((get("tint") - n).abs() < 20.0, "{} {n}", get("tint"));
     assert!(spread(out) < spread(input), "{out:?} {input:?}");
     rt.update(|s, _| {
@@ -421,7 +483,15 @@ fn answers_for_what_is_gone_are_dropped() {
     assert!(stale(&rt) > epoch);
     let gone = |rt: &Rt| rt.state.rec.as_ref().unwrap().find(id).is_none();
     assert!(gone(&rt));
-    rt.update(|s, _| apply(s, id, &tool, &Pick::Param(vec![Seg::Key("color".into())]), [0.1; 3]));
+    rt.update(|s, _| {
+        apply(
+            s,
+            id,
+            &tool,
+            &Pick::Param(vec![Seg::Key("color".into())]),
+            [0.1; 3],
+        )
+    });
     assert!(gone(&rt));
     // The empty mask goes with the next step.
     rt.update(|s, tx| crate::history::step(s, Dir::Undo, tx));
@@ -434,7 +504,9 @@ fn answers_for_what_is_gone_are_dropped() {
     tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
     tap_at(&mut rt, at);
     open_via(&mut rt, "other.png", photo_png2());
-    settle(&mut rt, "second photo", |s| s.has_preview && idle(s) && s.name == "other.png");
+    settle(&mut rt, "second photo", |s| {
+        s.has_preview && idle(s) && s.name == "other.png"
+    });
     settled(&mut rt);
     assert!(armed(&rt.state).is_none());
     assert!(rt.state.rec.as_ref().unwrap().stack.is_empty() && steps(&rt) == 0);

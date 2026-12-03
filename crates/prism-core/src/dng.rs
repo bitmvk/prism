@@ -91,10 +91,9 @@ pub(crate) fn parse_gain_maps(list: &[u8]) -> Vec<OpcodeGainMap> {
         else {
             break;
         };
-        let Some(params) = r
-            .at
-            .checked_add(size as usize)
-            .and_then(|end| list.get(r.at..end))
+        let Some(params) =
+            r.at.checked_add(size as usize)
+                .and_then(|end| list.get(r.at..end))
         else {
             break;
         };
@@ -205,7 +204,10 @@ pub(crate) fn to_gain_map(lists: &[(Stage, Layout, Vec<OpcodeGainMap>)]) -> Opti
     // of colour planes vary with the CFA, so the period also spans the CFA pattern.
     let pitch = |(stage, l, m): &(Stage, &Layout, &OpcodeGainMap)| match stage {
         Stage::Cfa => [m.col_pitch, m.row_pitch],
-        Stage::Rgb => [lcm(m.col_pitch, l.cfa_period[0]), lcm(m.row_pitch, l.cfa_period[1])],
+        Stage::Rgb => [
+            lcm(m.col_pitch, l.cfa_period[0]),
+            lcm(m.row_pitch, l.cfa_period[1]),
+        ],
     };
     let pw = maps.iter().fold(1, |p, m| lcm(p, pitch(m)[0]));
     let ph = maps.iter().fold(1, |p, m| lcm(p, pitch(m)[1]));
@@ -234,11 +236,7 @@ pub(crate) fn to_gain_map(lists: &[(Stage, Layout, Vec<OpcodeGainMap>)]) -> Opti
         })
         .collect();
     let frame = |l: &Layout| {
-        if swap {
-            [l.crop[1], l.crop[0]]
-        } else {
-            l.crop
-        }
+        if swap { [l.crop[1], l.crop[0]] } else { l.crop }
     };
     let mut grids = Vec::with_capacity((period[0] * period[1]) as usize);
     for oy in 0..period[1] {

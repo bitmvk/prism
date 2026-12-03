@@ -1067,7 +1067,8 @@ impl Engine {
                                     def.id
                                 ))
                             })?;
-                            let ctx = Engine::ctx_for_src(src, scale, frame, plan.tool_data.clone());
+                            let ctx =
+                                Engine::ctx_for_src(src, scale, frame, plan.tool_data.clone());
                             let r = bounds(&inst.params, &ctx, frame.rect());
                             frame = Frame {
                                 pt: [r.width().max(1e-4), r.height().max(1e-4)],
@@ -1306,7 +1307,16 @@ impl Engine {
             before.output = rec.output.clone();
             before.blobs = rec.blobs.clone();
             before.next_id = rec.next_id;
-            self.walk_probe(walk, fp, inst, &def, &before, src, &[], source_frame(src.size))?;
+            self.walk_probe(
+                walk,
+                fp,
+                inst,
+                &def,
+                &before,
+                src,
+                &[],
+                source_frame(src.size),
+            )?;
         }
         Ok(())
     }
@@ -1502,8 +1512,14 @@ impl Engine {
         prefix_rec.next_id = rec.next_id;
 
         let req = RenderRequest::full(probe_scale);
-        let mut ex =
-            self.executor_with_data(&prefix_rec, src.clone(), req, None, false, tool_data.clone())?;
+        let mut ex = self.executor_with_data(
+            &prefix_rec,
+            src.clone(),
+            req,
+            None,
+            false,
+            tool_data.clone(),
+        )?;
         let out = self.out_region(&ex.plan, ex.long_edge, req);
         let size = out.size();
         let mut data = vec![[0.0f32; 4]; (size.w * size.h) as usize];
@@ -2383,7 +2399,8 @@ impl Engine {
             {
                 let def = self.def(i)?;
                 if def.is_geometry() && !i.is_identity(&def) {
-                    let ctx = Self::ctx_for_src(src, 1.0, plan.frames[&i.id], plan.tool_data.clone());
+                    let ctx =
+                        Self::ctx_for_src(src, 1.0, plan.frames[&i.id], plan.tool_data.clone());
                     out.push((i.clone(), ctx));
                 }
             }
@@ -2580,7 +2597,9 @@ impl Engine {
             return Ok(Some(start));
         }
         let mut found = None;
-        walk(self, src, &rec.stack, start, scale, tool_data, inst, &mut found)?;
+        walk(
+            self, src, &rec.stack, start, scale, tool_data, inst, &mut found,
+        )?;
         Ok(found)
     }
 
@@ -2741,7 +2760,7 @@ impl Engine {
         u[76..80].copy_from_slice(&((SDR_WHITE_NITS / 10000.0) as f32).to_le_bytes());
         u[80..84].copy_from_slice(&peak.to_le_bytes());
         let e = self.encoder(format);
-        let globals = uniform(&self.gpu, &[0u8; 432]);
+        let globals = uniform(&self.gpu, &[0u8; 448]);
         let atlas_view = atlas
             .as_ref()
             .map(|a| &a.atlas.view)

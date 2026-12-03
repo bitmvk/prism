@@ -429,6 +429,7 @@ fn bake_tool() -> ToolDef {
             label: "Bits".into(),
             kind: ParamKind::Blob,
             group: None,
+            hidden: false,
         }],
         kind: ToolKind::Pixel {
             wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
@@ -570,6 +571,7 @@ fn migrate_upgrades_old_params() {
             unit: Default::default(),
         },
         group: None,
+        hidden: false,
     });
     def.callbacks.migrate = Some(Arc::new(|from, mut p| {
         if from < 2

@@ -283,12 +283,17 @@ fn tapping_icons_adds_selects_and_edits() {
     tap(&mut rt, "tool-builtin.basic");
     let id = rt.state.pending.as_ref().expect("pending again").id;
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
-    rt.update(|s, _| set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 1.5, Quality::Final));
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            1.5,
+            Quality::Final,
+        )
+    });
     settle(&mut rt, "render after edit", idle);
-    assert_eq!(
-        instances(&rt.state),
-        [("builtin.basic".to_string(), true)]
-    );
+    assert_eq!(instances(&rt.state), [("builtin.basic".to_string(), true)]);
     assert_eq!(rt.state.selected, Some(id));
     assert!(rt.state.pending.is_none());
     // Tapping the active icon closes its panel; tapping again re-selects it without adding twice.
@@ -405,12 +410,18 @@ fn reorder_advisories_are_allowed_without_warning_ui() {
     // Moving vignette before geometry violates vignette's "after geometry" advisory. The
     // move stays allowed and no advisory warning or toast is shown.
     rt.update(|s, _| {
-        assert!(reorder_entry(s, Place::Stack, vignette, 0), "the move is allowed");
+        assert!(
+            reorder_entry(s, Place::Stack, vignette, 0),
+            "the move is allowed"
+        );
     });
     settle(&mut rt, "reorder render", idle);
     assert_eq!(instances(&rt.state)[0].0, "builtin.vignette");
     rt.frame(0.0);
-    assert!(rt.find("warning").is_none(), "no advisory warning note on screen");
+    assert!(
+        rt.find("warning").is_none(),
+        "no advisory warning note on screen"
+    );
     assert!(rt.state.toast.is_none(), "advisory does not raise a toast");
 }
 
@@ -640,7 +651,13 @@ fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
                 Quality::Interactive,
             );
         }
-        set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 1.5, Quality::Final);
+        set_param(
+            s,
+            id,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            1.5,
+            Quality::Final,
+        );
     });
     settle(&mut rt, "final after burst", idle);
     assert_eq!(preview_long_edge(&rt.state), 1600, "final frame landed");
@@ -659,7 +676,10 @@ fn a_slider_drag_renders_coarse_and_its_release_renders_final() {
     let id = rt.state.selected.expect("exposure selected");
     rt.frame(0.0);
     let (x, y) = rt
-        .find(&param_key(id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())]))
+        .find(&param_key(
+            id,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+        ))
         .expect("exposure slider");
     // Press, move (the slider's live changes), then release: `done` is true only on Up.
     rt.pointer_down(x, y);
@@ -719,7 +739,9 @@ fn export_renders_jpeg_bytes_before_touching_any_file() {
     assert!(rt.file_dialog().is_some(), "the save dialog is pending");
     let target = FileHandle::from_bytes("out.jpg", Vec::new());
     rt.resolve_file_dialog_handle(Some(target.clone())).unwrap();
-    settle(&mut rt, "written", |s| toast_text(s).starts_with("Exported"));
+    settle(&mut rt, "written", |s| {
+        toast_text(s).starts_with("Exported")
+    });
     assert_eq!(toast_text(&rt.state), "Exported out.jpg");
     assert!(rt.state.pending_jpeg.is_none());
     let saved = image::load_from_memory(&target.read_bytes().unwrap()).unwrap();
@@ -753,7 +775,15 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "render", idle);
     let id = rt.state.selected.expect("exposure selected");
-    rt.update(|s, _| set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 1.5, Quality::Final));
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            1.5,
+            Quality::Final,
+        )
+    });
     settle(&mut rt, "render after edit", idle);
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     let edits = instances(&rt.state);
@@ -797,7 +827,15 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
     );
 
     // The kept photo still edits and renders after the failure.
-    rt.update(|s, _| set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], -0.5, Quality::Final));
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            -0.5,
+            Quality::Final,
+        )
+    });
     settle(&mut rt, "edit after failure", idle);
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_ne!(before, after, "the kept photo still renders edits");
@@ -1033,7 +1071,16 @@ fn raw_mosaic_offers_demosaic_choice() {
     );
     // The choice is an undo step like any edit.
     let demosaic = |rt: &Runtime<State>| {
-        rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap().demosaic.tool.clone()
+        rt.state
+            .rec
+            .as_ref()
+            .unwrap()
+            .raw
+            .as_ref()
+            .unwrap()
+            .demosaic
+            .tool
+            .clone()
     };
     tap(&mut rt, "undo");
     settle(&mut rt, "undone", idle);
@@ -1104,7 +1151,9 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
     let [_, y, _, h] = element_rect(&rt, "raw-vignette");
     assert!(y + h <= 844.0, "the switch fits on screen: {y} + {h}");
     assert!(
-        texts(&rt).iter().any(|t| t == "Lens profile: Sony E 16mm f/2.8"),
+        texts(&rt)
+            .iter()
+            .any(|t| t == "Lens profile: Sony E 16mm f/2.8"),
         "{:?}",
         texts(&rt)
     );
@@ -1113,7 +1162,11 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
         let raw = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap();
         raw.tools.iter().filter(|t| t.tool == vignette).count()
     };
-    assert_eq!(on(&rt), 0, "not in a record made by the engine (the app adds it on open)");
+    assert_eq!(
+        on(&rt),
+        0,
+        "not in a record made by the engine (the app adds it on open)"
+    );
     tap(&mut rt, "raw-vignette");
     settle(&mut rt, "corrected render", idle);
     assert_eq!(on(&rt), 1);
@@ -1166,7 +1219,11 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(texts(&rt).iter().any(|t| t == "Estimated"), "{:?}", texts(&rt));
+    assert!(
+        texts(&rt).iter().any(|t| t == "Estimated"),
+        "{:?}",
+        texts(&rt)
+    );
     tap(&mut rt, "raw-vignette");
     settle(&mut rt, "corrected render", idle);
     rt.frame(1.0 / 60.0);
@@ -1207,6 +1264,7 @@ fn nested_bool_params_toggle_on_and_off() {
         label: key.into(),
         kind,
         group: None,
+        hidden: false,
     };
     let bool_kind = ParamKind::Bool { default: false };
     s.engine = Some(engine_with(vec![test_tool(
@@ -1412,6 +1470,7 @@ fn every_kind_tool() -> ToolDef {
         label: key.into(),
         kind,
         group: None,
+        hidden: false,
     };
     let float = ParamKind::Float {
         default: 2.5,
@@ -1540,6 +1599,7 @@ fn canvas_tool(id: &str, keys: &[&str]) -> ToolDef {
                 default: Pt::new(50.0, 50.0),
             },
             group: None,
+            hidden: false,
         })
         .collect();
     test_tool(id, params)
@@ -1696,30 +1756,26 @@ fn double_tap_defaults_come_from_each_param_kind() {
     });
 
     // Two quick taps at `(x, y)`; the value at `path` must become `want`.
-    let resets_at = |rt: &mut Runtime<State>,
-                     element: &str,
-                     x: f32,
-                     y: f32,
-                     path: &[Seg],
-                     want: ParamValue| {
-        // Let any earlier tap age out, so clicks are counted from one again.
-        rt.frame(1.0);
-        assert_ne!(
-            current_value(&rt.state, id, path),
-            Some(&want),
-            "{element} starts away from the default"
-        );
-        for _ in 0..2 {
-            rt.pointer_down(x, y);
-            rt.pointer_up(x, y);
-            rt.frame(1.0 / 60.0);
-        }
-        assert_eq!(
-            current_value(&rt.state, id, path),
-            Some(&want),
-            "{element} resets to the schema default"
-        );
-    };
+    let resets_at =
+        |rt: &mut Runtime<State>, element: &str, x: f32, y: f32, path: &[Seg], want: ParamValue| {
+            // Let any earlier tap age out, so clicks are counted from one again.
+            rt.frame(1.0);
+            assert_ne!(
+                current_value(&rt.state, id, path),
+                Some(&want),
+                "{element} starts away from the default"
+            );
+            for _ in 0..2 {
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(
+                current_value(&rt.state, id, path),
+                Some(&want),
+                "{element} resets to the schema default"
+            );
+        };
     let elem_rect = |rt: &Runtime<State>, key: &str| -> [f32; 4] {
         rt.elements()
             .into_iter()
@@ -1732,13 +1788,33 @@ fn double_tap_defaults_come_from_each_param_kind() {
     // Scalar sliders reset ONLY when double-tap lands on the thumb.
     rt.frame(0.0);
     for (path, cur, (lo, hi), want) in [
-        (vec![key("temperature")], 4000.0f32, (2000.0f32, 12000.0f32), V::Float(6500.0)),
+        (
+            vec![key("temperature")],
+            4000.0f32,
+            (2000.0f32, 12000.0f32),
+            V::Float(6500.0),
+        ),
         (vec![key("float")], -4.0, (-10.0, 10.0), V::Float(2.5)),
         (vec![key("int")], 8.0, (0.0, 9.0), V::Int(3)),
         (vec![key("angle")], -90.0, (-180.0, 180.0), V::Float(12.0)),
-        (vec![key("nest"), key("inner")], -4.0, (-10.0, 10.0), V::Float(2.5)),
-        (vec![key("range"), Seg::Comp(2)], 0.3, (0.0, 0.5), range(0.4, 0.6, 0.1)),
-        (vec![key("wheel"), Seg::Comp(2)], 0.5, (-1.0, 1.0), wheel(10.0, 0.9, -0.2)),
+        (
+            vec![key("nest"), key("inner")],
+            -4.0,
+            (-10.0, 10.0),
+            V::Float(2.5),
+        ),
+        (
+            vec![key("range"), Seg::Comp(2)],
+            0.3,
+            (0.0, 0.5),
+            range(0.4, 0.6, 0.1),
+        ),
+        (
+            vec![key("wheel"), Seg::Comp(2)],
+            0.5,
+            (-1.0, 1.0),
+            wheel(10.0, 0.9, -0.2),
+        ),
     ] {
         let k = at(&path);
         let r = elem_rect(&rt, &k);
@@ -1752,7 +1828,14 @@ fn double_tap_defaults_come_from_each_param_kind() {
     let bar_k = format!("{}-bar", at(&path));
     let bar_r = elem_rect(&rt, &bar_k);
     let lo_x = bar_r[0] + 16.0 + 0.4 * (bar_r[2] - 32.0);
-    resets_at(&mut rt, &bar_k, lo_x, bar_r[1] + bar_r[3] * 0.5, &path, range(0.2, 0.8, 0.1));
+    resets_at(
+        &mut rt,
+        &bar_k,
+        lo_x,
+        bar_r[1] + bar_r[3] * 0.5,
+        &path,
+        range(0.2, 0.8, 0.1),
+    );
     // Wheel resets when double-tap lands on the puck (hue = 10°, sat = 0.9).
     let path = [key("wheel")];
     let disc_k = format!("{}-disc", at(&path));
@@ -1761,12 +1844,26 @@ fn double_tap_defaults_come_from_each_param_kind() {
     let angle = 10.0f32.to_radians();
     let puck_x = disc_r[0] + disc_r[2] * 0.5 + angle.cos() * 0.9 * radius;
     let puck_y = disc_r[1] + disc_r[3] * 0.5 - angle.sin() * 0.9 * radius;
-    resets_at(&mut rt, &disc_k, puck_x, puck_y, &path, wheel(120.0, 0.4, -0.2));
+    resets_at(
+        &mut rt,
+        &disc_k,
+        puck_x,
+        puck_y,
+        &path,
+        wheel(120.0, 0.4, -0.2),
+    );
     // Curve resets on double-tap on empty graph space; matrix cell resets on double-tap.
     let path = [key("curve")];
     let graph_k = format!("{}-graph", at(&path));
     let (gx, gy) = rt.find(&graph_k).unwrap();
-    resets_at(&mut rt, &graph_k, gx, gy, &path, V::Curve(Curve::flat(0.35)));
+    resets_at(
+        &mut rt,
+        &graph_k,
+        gx,
+        gy,
+        &path,
+        V::Curve(Curve::flat(0.35)),
+    );
     let path = [key("matrix")];
     let mat_k = format!("{}-4", at(&path));
     let (mx, my) = rt.find(&mat_k).unwrap();
@@ -2139,7 +2236,10 @@ fn a_late_startup_engine_does_not_reset_an_open_photo() {
         s.startup.request((), move |_| Ok(eng));
     });
     settle(&mut rt, "late startup", idle);
-    assert!(rt.state.toast.is_none(), "no unexpected toast on late startup");
+    assert!(
+        rt.state.toast.is_none(),
+        "no unexpected toast on late startup"
+    );
     assert!(rt.state.rec.is_some());
     assert!(rt.state.has_preview);
 }
@@ -2621,10 +2721,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     rt.pointer_move(sx + 40.0, sy);
     rt.pointer_up(sx + 40.0, sy);
     settle(&mut rt, "pending promoted", idle);
-    assert_eq!(
-        instances(&rt.state),
-        [("builtin.basic".to_string(), true)]
-    );
+    assert_eq!(instances(&rt.state), [("builtin.basic".to_string(), true)]);
     assert_eq!(rt.state.selected, Some(id));
     assert!(rt.state.pending.is_none());
 
@@ -2691,11 +2788,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     let order: Vec<String> = instances(&rt.state).into_iter().map(|(t, _)| t).collect();
     assert_eq!(
         order,
-        [
-            "builtin.basic",
-            "builtin.color_grading",
-            "builtin.vignette"
-        ],
+        ["builtin.basic", "builtin.color_grading", "builtin.vignette"],
         "pending tools insert at Engine::insert_index"
     );
 }
@@ -2764,11 +2857,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     let order: Vec<String> = instances(&rt.state).into_iter().map(|(t, _)| t).collect();
     assert_eq!(
         order,
-        [
-            "builtin.color_grading",
-            "builtin.vignette",
-            "builtin.basic"
-        ]
+        ["builtin.color_grading", "builtin.vignette", "builtin.basic"]
     );
 
     // Engine::validate rule: an invalid mosaic entry in the RGB stack causes reorder refusal.
@@ -3958,12 +4047,20 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
     let panel = element_rect(&rt, "panel");
     let slider = element_rect(&rt, &param_key(id, &straighten));
     let (px, py) = (panel[0] + panel[2] * 0.5, panel[1] + panel[3] * 0.5);
-    rt.wheel_xy(px, py, 0.0, (panel[1] + panel[3]) - (slider[1] + slider[3]) - 16.0);
+    rt.wheel_xy(
+        px,
+        py,
+        0.0,
+        (panel[1] + panel[3]) - (slider[1] + slider[3]) - 16.0,
+    );
     rt.frame(1.0);
     let (cx, cy) = rt
         .find(&param_key(id, &straighten))
         .expect("Straighten slider");
-    assert!(cy < panel[1] + panel[3], "Straighten scrolled into view: {cy}");
+    assert!(
+        cy < panel[1] + panel[3],
+        "Straighten scrolled into view: {cy}"
+    );
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
     rt.pointer_move(cx + 40.0, cy);
@@ -4083,7 +4180,10 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
     use rune::render::KIND_IMAGE;
     assert!(rt.state.has_preview, "{context}: has_preview became false");
     let (pw, ph) = rt.state.preview.size();
-    assert!(pw > 0 && ph > 0, "{context}: preview Pixels is empty ({pw}x{ph})");
+    assert!(
+        pw > 0 && ph > 0,
+        "{context}: preview Pixels is empty ({pw}x{ph})"
+    );
     for (slot, tile) in rt.state.tile_cache.iter() {
         let (tw, th) = tile.pixels.size();
         assert!(
@@ -4110,9 +4210,7 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
         let Some(key) = e.key.as_deref() else {
             continue;
         };
-        if !matches!(key, "preview" | "preview-clip" | "preview-fit")
-            && !key.starts_with("tile-")
-        {
+        if !matches!(key, "preview" | "preview-clip" | "preview-fit") && !key.starts_with("tile-") {
             continue;
         }
         assert!(
@@ -4225,12 +4323,10 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
         "fit base stays visible under the pyramid tiles"
     );
     assert!(
-        els.iter().any(|e| e
-            .key
-            .as_deref()
-            .is_some_and(|k| k.starts_with("tile-"))
-            && !e.exiting
-            && e.opacity >= 0.99),
+        els.iter()
+            .any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("tile-"))
+                && !e.exiting
+                && e.opacity >= 0.99),
         "pyramid tiles are visible on top of fit base"
     );
 
@@ -4286,12 +4382,9 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
         rt.frame(1.0 / 60.0);
         assert_photo_visible_this_frame(&rt, "double-tap back to fit");
     }
-    settle_checking(
-        &mut rt,
-        "double-tap back to fit anim",
-        idle,
-        |rt, step| assert_photo_visible_this_frame(rt, &format!("double-tap fit anim {step}")),
-    );
+    settle_checking(&mut rt, "double-tap back to fit anim", idle, |rt, step| {
+        assert_photo_visible_this_frame(rt, &format!("double-tap fit anim {step}"))
+    });
     assert!(!rt.state.zoom.is_zoomed());
     let fit_el = rt
         .elements()
@@ -4335,7 +4428,10 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
     assert!(rt.state.toast.is_none());
 
     let check_clean = |rt: &Runtime<State>, ctx: &str| {
-        assert!(rt.find("status").is_none(), "{ctx}: status bar must stay absent");
+        assert!(
+            rt.find("status").is_none(),
+            "{ctx}: status bar must stay absent"
+        );
         assert!(
             rt.state.toast.is_none(),
             "{ctx}: unexpected toast {:?}",
@@ -4367,7 +4463,13 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
         |rt, i| check_clean(rt, &format!("interactive frame {i}")),
     );
     rt.update(|s, _| {
-        set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 1.1, Quality::Final);
+        set_param(
+            s,
+            id,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            1.1,
+            Quality::Final,
+        );
     });
     check_clean(&rt, "final edit requested");
     settle_checking(&mut rt, "final edit", idle, |rt, i| {
@@ -4440,7 +4542,13 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
 
     let id = rt.state.selected.expect("exposure selected");
     rt.update(|s, _| {
-        set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 1.2, Quality::Final);
+        set_param(
+            s,
+            id,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            1.2,
+            Quality::Final,
+        );
     });
     rt.frame(1.0 / 60.0);
     assert!(
@@ -4459,7 +4567,10 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
         rt.find("render-indicator").is_some(),
         "corner indicator appears for slow renders"
     );
-    assert!(rt.state.toast.is_none(), "no spurious toast during slow render");
+    assert!(
+        rt.state.toast.is_none(),
+        "no spurious toast during slow render"
+    );
 
     // Release the lock: the render finishes and the indicator disappears.
     let _ = release_tx.send(());
@@ -4525,7 +4636,13 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         );
         add_tool(s, &ToolId::new("builtin.basic"));
         let exp_id = s.selected.unwrap();
-        set_param(s, exp_id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
+        set_param(
+            s,
+            exp_id,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            3.0,
+            Quality::Final,
+        );
     });
     settle(&mut rt, "edited raw", idle);
     rt.frame(1.0 / 60.0);
@@ -4553,8 +4670,14 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         rt.frame(1.0 / 60.0);
         assert_photo_visible_this_frame(&rt, "during hold-at-fit warmup");
     }
-    assert!(rt.state.holding_original, "300ms hold activated original view");
-    assert!(rt.find("original-badge").is_some(), "Original label is visible");
+    assert!(
+        rt.state.holding_original,
+        "300ms hold activated original view"
+    );
+    assert!(
+        rt.find("original-badge").is_some(),
+        "Original label is visible"
+    );
     assert!(rt.state.toast.is_none());
     assert_eq!(rt.state.rec, rec_before, "edit record not modified");
 
@@ -4709,7 +4832,10 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
         idle(s) && s.original_fit_fresh()
     });
     let builds = eng.debug_stats().proxy_builds;
-    assert_eq!(builds, 2, "the open's proxy and the edit's; none for the original");
+    assert_eq!(
+        builds, 2,
+        "the open's proxy and the edit's; none for the original"
+    );
     let raw = rt.state.rec.as_ref().unwrap().raw.clone();
     assert_eq!(rt.state.original_fit.as_ref().unwrap().raw, raw);
 
@@ -4720,8 +4846,14 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
     }
     tap(&mut rt, "raw-vignette");
     assert!(!rt.state.original_fit_fresh());
-    settle(&mut rt, "new original", |s| idle(s) && s.original_fit_fresh());
-    assert_eq!(eng.debug_stats().proxy_builds, builds + 1, "only the edit's new proxy");
+    settle(&mut rt, "new original", |s| {
+        idle(s) && s.original_fit_fresh()
+    });
+    assert_eq!(
+        eng.debug_stats().proxy_builds,
+        builds + 1,
+        "only the edit's new proxy"
+    );
 }
 
 #[test]
@@ -4740,7 +4872,13 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
         );
         add_tool(s, &ToolId::new("builtin.basic"));
         let exp_id = s.selected.unwrap();
-        set_param(s, exp_id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
+        set_param(
+            s,
+            exp_id,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            3.0,
+            Quality::Final,
+        );
     });
     settle(&mut rt, "geometry + exposure", idle);
     tap(&mut rt, "panel-close");
@@ -4980,7 +5118,10 @@ fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
                 for tx in 0..gx {
                     let [x0, y0, w, h] = p.tile_px_rect(lvl, tx, ty).unwrap();
                     let uv = p.tile_uv(lvl, tx, ty).unwrap();
-                    assert_eq!(x0, cur_x, "no horizontal gap/overlap at lvl {lvl} ({tx},{ty})");
+                    assert_eq!(
+                        x0, cur_x,
+                        "no horizontal gap/overlap at lvl {lvl} ({tx},{ty})"
+                    );
                     assert!(w > 0 && w <= tiles::TILE_PX);
                     assert!(h > 0 && h <= tiles::TILE_PX);
                     if let Some(pu1) = prev_u1 {
@@ -5009,7 +5150,11 @@ fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
                 assert_eq!(cur_x, lw, "row {ty} at lvl {lvl} covers full width {lw}");
             }
             let last_y = p.tile_px_rect(lvl, 0, gy - 1).unwrap();
-            assert_eq!(last_y[1] + last_y[3], lh, "last row covers full height {lh}");
+            assert_eq!(
+                last_y[1] + last_y[3],
+                lh,
+                "last row covers full height {lh}"
+            );
         }
         // Snapped level selection always picks the coarsest level >= screen_scale.
         for frac in [0.15f32, 0.35, 0.6, 0.9, 1.0, 2.0] {
@@ -5310,12 +5455,11 @@ fn pyramid_shows_coarser_level_placeholders_while_finer_level_loads() {
     assert_photo_visible_this_frame(&rt, "waiting for level 1 with level 0 placeholder");
     let els_waiting = rt.elements();
     assert!(
-        els_waiting.iter().any(|e| e
-            .key
-            .as_deref()
-            .is_some_and(|k| k.starts_with("tile-0-"))
-            && !e.exiting
-            && e.opacity >= 0.99),
+        els_waiting.iter().any(
+            |e| e.key.as_deref().is_some_and(|k| k.starts_with("tile-0-"))
+                && !e.exiting
+                && e.opacity >= 0.99
+        ),
         "level 0 tiles must display as placeholders while level 1 tiles are missing"
     );
 
@@ -5329,19 +5473,17 @@ fn pyramid_shows_coarser_level_placeholders_while_finer_level_loads() {
     );
     let els_done = rt.elements();
     assert!(
-        els_done.iter().any(|e| e
-            .key
-            .as_deref()
-            .is_some_and(|k| k.starts_with("tile-1-"))
-            && !e.exiting
-            && e.opacity >= 0.99),
+        els_done.iter().any(
+            |e| e.key.as_deref().is_some_and(|k| k.starts_with("tile-1-"))
+                && !e.exiting
+                && e.opacity >= 0.99
+        ),
         "level 1 tiles are displayed once ready"
     );
     assert!(
-        !els_done.iter().any(|e| e
-            .key
-            .as_deref()
-            .is_some_and(|k| k.starts_with("tile-0-"))),
+        !els_done
+            .iter()
+            .any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("tile-0-"))),
         "coarser level 0 placeholders are removed once all visible level 1 tiles are ready"
     );
 }
@@ -5457,9 +5599,8 @@ fn pyramid_tile_cache_enforces_lru_byte_budget() {
         ty,
     };
 
-    let protected: HashSet<tiles::TileSlot> = [make_slot(0, 0), make_slot(1, 0)]
-        .into_iter()
-        .collect();
+    let protected: HashSet<tiles::TileSlot> =
+        [make_slot(0, 0), make_slot(1, 0)].into_iter().collect();
 
     // Insert 12 tiles (3x over budget); cache must never exceed budget and must retain the
     // protected visible tiles.
@@ -5487,8 +5628,14 @@ fn pyramid_tile_cache_enforces_lru_byte_budget() {
         );
     }
     assert!(cache.len() <= 4);
-    assert!(cache.get(&make_slot(0, 0)).is_some(), "protected tile (0,0) kept");
-    assert!(cache.get(&make_slot(1, 0)).is_some(), "protected tile (1,0) kept");
+    assert!(
+        cache.get(&make_slot(0, 0)).is_some(),
+        "protected tile (0,0) kept"
+    );
+    assert!(
+        cache.get(&make_slot(1, 0)).is_some(),
+        "protected tile (1,0) kept"
+    );
     assert!(
         cache.get(&make_slot(2, 0)).is_none(),
         "stale unprotected tile (2,0) evicted"
@@ -5544,7 +5691,10 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     let visible_uv = zoom.visible_uv(aspect);
     let pyramid = tiles::Pyramid::new((w, h));
     let level = pyramid.target_level(zoom.displayed_width_px(aspect));
-    assert_eq!(level, pyramid.max_level, "1:1 zoom selects max pyramid level");
+    assert_eq!(
+        level, pyramid.max_level,
+        "1:1 zoom selects max pyramid level"
+    );
     assert!((pyramid.level_scale(level) - 1.0).abs() < 1e-6);
 
     let visible = pyramid.prioritized_tiles(level, visible_uv, 0);
@@ -5552,38 +5702,39 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     let scale = pyramid.level_scale(level);
     let proxy_scale = pyramid.proxy_scale_for(level);
 
-    let run_per_tile = |rec_arc: &Arc<EditRecord>, edit_rev: u64| -> (f64, Vec<tiles::TileResult>) {
-        let t = Instant::now();
-        let mut results = Vec::with_capacity(visible.len());
-        for &(tx, ty, _) in &visible {
-            let px_rect = pyramid.tile_px_rect(level, tx, ty).unwrap();
-            let uv = pyramid.tile_uv(level, tx, ty).unwrap();
-            let job = tiles::TileJob {
-                eng: eng.clone(),
-                key: tiles::TileKey {
-                    ns: tiles::TileNamespace::Edited,
-                    edit_rev,
-                    crop_view: None,
-                    level,
-                    tx,
-                    ty,
-                },
-                frame_px: (w, h),
-                scale,
-                proxy_scale,
-                px_rect,
-                uv,
-                rec: rec_arc.clone(),
-                open_gen: 0,
-                is_visible: true,
-                quality: Quality::Final,
-            };
-            let res = tiles::render_tile(&eng, &job).unwrap();
-            assert_eq!((res.w, res.h), (px_rect[2], px_rect[3]));
-            results.push(res);
-        }
-        (t.elapsed().as_secs_f64() * 1000.0, results)
-    };
+    let run_per_tile =
+        |rec_arc: &Arc<EditRecord>, edit_rev: u64| -> (f64, Vec<tiles::TileResult>) {
+            let t = Instant::now();
+            let mut results = Vec::with_capacity(visible.len());
+            for &(tx, ty, _) in &visible {
+                let px_rect = pyramid.tile_px_rect(level, tx, ty).unwrap();
+                let uv = pyramid.tile_uv(level, tx, ty).unwrap();
+                let job = tiles::TileJob {
+                    eng: eng.clone(),
+                    key: tiles::TileKey {
+                        ns: tiles::TileNamespace::Edited,
+                        edit_rev,
+                        crop_view: None,
+                        level,
+                        tx,
+                        ty,
+                    },
+                    frame_px: (w, h),
+                    scale,
+                    proxy_scale,
+                    px_rect,
+                    uv,
+                    rec: rec_arc.clone(),
+                    open_gen: 0,
+                    is_visible: true,
+                    quality: Quality::Final,
+                };
+                let res = tiles::render_tile(&eng, &job).unwrap();
+                assert_eq!((res.w, res.h), (px_rect[2], px_rect[3]));
+                results.push(res);
+            }
+            (t.elapsed().as_secs_f64() * 1000.0, results)
+        };
 
     let run_batched = |rec_arc: &Arc<EditRecord>, edit_rev: u64| -> (f64, tiles::TileBatchResult) {
         let t = Instant::now();
@@ -5746,7 +5897,12 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
         );
         let uv = rt.state.zoom.visible_uv(aspect);
         assert!(
-            uv[0] >= 0.0 && uv[1] >= 0.0 && uv[2] <= 1.0 && uv[3] <= 1.0 && uv[2] >= uv[0] && uv[3] >= uv[1],
+            uv[0] >= 0.0
+                && uv[1] >= 0.0
+                && uv[2] <= 1.0
+                && uv[3] <= 1.0
+                && uv[2] >= uv[0]
+                && uv[3] >= uv[1],
             "visible_uv stays valid at 3200% corner: {uv:?}"
         );
     }
@@ -5848,7 +6004,10 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     });
     rt.frame(1.0 / 60.0);
     let flags_below = tile_nearest_flags(&rt);
-    assert!(!flags_below.is_empty(), "expected tile instances at level 0");
+    assert!(
+        !flags_below.is_empty(),
+        "expected tile instances at level 0"
+    );
     assert!(
         flags_below.iter().all(|&near| !near),
         "downscaled tiles below 100% use Linear sampling: {flags_below:?}"
@@ -6004,8 +6163,16 @@ fn pixel_grid_appears_only_at_600_percent_and_aligns_to_integer_image_pixels() {
         let cur_stage = rt.state.zoom.stage_size();
         let img = rt.state.zoom.image_rect(cur_stage[0], cur_stage[1], aspect);
         let grid = tiles::pixel_grid_lines(cur_stage, img, frame_px);
-        assert!(!grid.xs.is_empty(), "visible vertical grid lines at {}%", mult * 100.0);
-        assert!(!grid.ys.is_empty(), "visible horizontal grid lines at {}%", mult * 100.0);
+        assert!(
+            !grid.xs.is_empty(),
+            "visible vertical grid lines at {}%",
+            mult * 100.0
+        );
+        assert!(
+            !grid.ys.is_empty(),
+            "visible horizontal grid lines at {}%",
+            mult * 100.0
+        );
 
         let step_x = img[2] / frame_px.0 as f32;
         let step_y = img[3] / frame_px.1 as f32;
@@ -6205,13 +6372,19 @@ fn the_tool_row_follows_its_list() {
     assert_eq!(tool_row_keys(&rt), row);
     let eng = rt.state.engine.clone().unwrap();
     let order: Vec<&str> = tool_order(&eng).iter().map(|d| d.id.0.as_str()).collect();
-    let tools: Vec<&str> = TOOL_ROW.into_iter().filter(|id| *id != MASKS_CELL).collect();
+    let tools: Vec<&str> = TOOL_ROW
+        .into_iter()
+        .filter(|id| *id != MASKS_CELL)
+        .collect();
     assert_eq!(order[..tools.len()], tools[..]);
 
     // A mask's Edit Adjustments: the same, without the tools that change the frame or Masks.
     crate::masks::tests::add(&mut rt, "builtin.mask.radial");
     crate::masks::tests::adjust(&mut rt);
-    let inner: Vec<&str> = row.into_iter().filter(|k| !["geometry", "masks"].contains(k)).collect();
+    let inner: Vec<&str> = row
+        .into_iter()
+        .filter(|k| !["geometry", "masks"].contains(k))
+        .collect();
     assert_eq!(tool_row_keys(&rt), inner);
 }
 
@@ -6397,7 +6570,9 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
         );
     }
     assert!(
-        !rt.state.tile_cache.visible_set_ready(&vis_slots, staged_rev),
+        !rt.state
+            .tile_cache
+            .visible_set_ready(&vis_slots, staged_rev),
         "partial staged set must not be marked ready"
     );
     rt.frame(1.0 / 60.0);
@@ -6426,7 +6601,11 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
             },
         );
     }
-    assert!(rt.state.tile_cache.visible_set_ready(&vis_slots, staged_rev));
+    assert!(
+        rt.state
+            .tile_cache
+            .visible_set_ready(&vis_slots, staged_rev)
+    );
     let protected = rt.state.visible_tile_slots(tiles::TileNamespace::Edited);
     let committed = rt.state.tile_cache.commit_level_rev(
         tiles::TileNamespace::Edited,
@@ -6741,7 +6920,10 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
             // Round 8 starts at fit: pinch-out leaving tiny 0.5% residual (`zoom = 1.005 <= 1.01`).
             // Under the 1% rule, double-tap MUST zoom to 100% (not silently stay at fit!).
             let aspect = rt.state.preview_aspect();
-            rt.update(|s, _| s.zoom.zoom_at(1.005, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px));
+            rt.update(|s, _| {
+                s.zoom
+                    .zoom_at(1.005, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px)
+            });
             rt.frame(1.0 / 60.0);
         }
         if round == 11 {
@@ -6850,7 +7032,13 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.basic"));
         let id = s.selected.unwrap();
-        set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
+        set_param(
+            s,
+            id,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            3.0,
+            Quality::Final,
+        );
     });
     settle(&mut rt, "edited photo + background original fit", idle);
     rt.frame(1.0 / 60.0);
@@ -6910,7 +7098,13 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.basic"));
         let id = s.selected.unwrap();
-        set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 3.0, Quality::Final);
+        set_param(
+            s,
+            id,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            3.0,
+            Quality::Final,
+        );
     });
     settle(&mut rt, "exposure applied", idle);
     tap(&mut rt, "panel-close");
@@ -7029,7 +7223,13 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.basic"));
         let id = s.selected.unwrap();
-        set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 2.5, Quality::Final);
+        set_param(
+            s,
+            id,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            2.5,
+            Quality::Final,
+        );
     });
     settle(&mut rt, "exposure applied", idle);
     tap(&mut rt, "panel-close");
@@ -7120,12 +7320,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
 
 /// Builds a synthetic Bayer RGGB DNG with optional embedded JPEG preview SubIFD (for
 /// testing 3-stage open with and without embedded previews, and with EXIF orientation).
-fn synthetic_dng_with_preview(
-    w: u32,
-    h: u32,
-    orientation: u16,
-    embed_preview: bool,
-) -> Vec<u8> {
+fn synthetic_dng_with_preview(w: u32, h: u32, orientation: u16, embed_preview: bool) -> Vec<u8> {
     let short = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
     let long = |v: u32| v.to_le_bytes().to_vec();
     let mut raw_pixels = Vec::with_capacity((w * h) as usize);
@@ -7178,11 +7373,7 @@ fn synthetic_dng_with_preview(
     root_tags.sort_by_key(|t| t.0);
     let root_ifd_len = 2 + root_tags.len() * 12 + 4;
     let root_extra_at = 8 + root_ifd_len;
-    let root_extra_len: usize = root_tags
-        .iter()
-        .map(|t| t.3.len())
-        .filter(|&n| n > 4)
-        .sum();
+    let root_extra_len: usize = root_tags.iter().map(|t| t.3.len()).filter(|&n| n > 4).sum();
     let raw_data_at = root_extra_at + root_extra_len;
     let after_raw = raw_data_at + raw_pixels.len() * 2;
     root_tags.iter_mut().find(|t| t.0 == 273).unwrap().3 = long(raw_data_at as u32);
@@ -7190,25 +7381,24 @@ fn synthetic_dng_with_preview(
         root_tags.iter_mut().find(|t| t.0 == 330).unwrap().3 = long(after_raw as u32);
     }
 
-    let write_ifd =
-        |out: &mut Vec<u8>, tags: Vec<(u16, u16, u32, Vec<u8>)>, extra_base: usize| {
-            let mut extra = Vec::new();
-            out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
-            for (tag, ty, count, mut val) in tags {
-                out.extend_from_slice(&tag.to_le_bytes());
-                out.extend_from_slice(&ty.to_le_bytes());
-                out.extend_from_slice(&count.to_le_bytes());
-                if val.len() > 4 {
-                    out.extend_from_slice(&((extra_base + extra.len()) as u32).to_le_bytes());
-                    extra.append(&mut val);
-                } else {
-                    val.resize(4, 0);
-                    out.extend_from_slice(&val);
-                }
+    let write_ifd = |out: &mut Vec<u8>, tags: Vec<(u16, u16, u32, Vec<u8>)>, extra_base: usize| {
+        let mut extra = Vec::new();
+        out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+        for (tag, ty, count, mut val) in tags {
+            out.extend_from_slice(&tag.to_le_bytes());
+            out.extend_from_slice(&ty.to_le_bytes());
+            out.extend_from_slice(&count.to_le_bytes());
+            if val.len() > 4 {
+                out.extend_from_slice(&((extra_base + extra.len()) as u32).to_le_bytes());
+                extra.append(&mut val);
+            } else {
+                val.resize(4, 0);
+                out.extend_from_slice(&val);
             }
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.append(&mut extra);
-        };
+        }
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.append(&mut extra);
+    };
 
     let mut out = Vec::with_capacity(after_raw + preview.as_ref().map_or(0, |p| p.2.len() + 256));
     out.extend_from_slice(b"II");
@@ -7235,11 +7425,7 @@ fn synthetic_dng_with_preview(
         sub_tags.sort_by_key(|t| t.0);
         let sub_ifd_len = 2 + sub_tags.len() * 12 + 4;
         let sub_extra_at = after_raw + sub_ifd_len;
-        let sub_extra_len: usize = sub_tags
-            .iter()
-            .map(|t| t.3.len())
-            .filter(|&n| n > 4)
-            .sum();
+        let sub_extra_len: usize = sub_tags.iter().map(|t| t.3.len()).filter(|&n| n > 4).sum();
         let jpeg_at = sub_extra_at + sub_extra_len;
         sub_tags.iter_mut().find(|t| t.0 == 273).unwrap().3 = long(jpeg_at as u32);
         write_ifd(&mut out, sub_tags, sub_extra_at);
@@ -7273,18 +7459,16 @@ fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
 
     // Step through until Final lands, checking no black/empty frames on any frame.
     let mut saw_quick_on_screen = false;
-    settle_checking(
-        &mut rt,
-        "quick then final",
-        idle,
-        |rt, frame| {
-            assert_photo_visible_this_frame(rt, &format!("slow fit edit frame {frame}"));
-            if preview_long_edge(&rt.state) == QUICK_LONG_EDGE as u32 {
-                saw_quick_on_screen = true;
-            }
-        },
+    settle_checking(&mut rt, "quick then final", idle, |rt, frame| {
+        assert_photo_visible_this_frame(rt, &format!("slow fit edit frame {frame}"));
+        if preview_long_edge(&rt.state) == QUICK_LONG_EDGE as u32 {
+            saw_quick_on_screen = true;
+        }
+    });
+    assert!(
+        saw_quick_on_screen,
+        "400 px quick frame must be shown before Final"
     );
-    assert!(saw_quick_on_screen, "400 px quick frame must be shown before Final");
     assert_eq!(
         rt.state.applied_fit_log,
         vec![
@@ -7392,7 +7576,8 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
     let stage = rt.state.zoom.stage_size();
     rt.update(|s, _| {
         let z100 = s.zoom.one_to_one_zoom(s.frame_px);
-        s.zoom.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.zoom
+            .zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed settled", |s| {
@@ -7413,7 +7598,10 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     assert!(
-        !rt.state.applied_tile_log.iter().any(|&(_, _, _, coarse)| coarse),
+        !rt.state
+            .applied_tile_log
+            .iter()
+            .any(|&(_, _, _, coarse)| coarse),
         "fast zoomed photo must skip the coarser-level quick pass: {:?}",
         rt.state.applied_tile_log
     );
@@ -7484,7 +7672,8 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
     let stage = rt.state.zoom.stage_size();
     rt.update(|s, _| {
         let z100 = s.zoom.one_to_one_zoom(s.frame_px);
-        s.zoom.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.zoom
+            .zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed level 1", |s| {
@@ -7516,7 +7705,8 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     let stage = rt.state.zoom.stage_size();
     rt.update(|s, _| {
         let z100 = s.zoom.one_to_one_zoom(s.frame_px);
-        s.zoom.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.zoom
+            .zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed settled", |s| {
@@ -7524,7 +7714,10 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     });
     let pyramid = tiles::Pyramid::new(rt.state.base_frame_px);
     let target_lvl = pyramid.target_level(rt.state.zoom.displayed_width_px(aspect));
-    assert!(target_lvl >= 1, "must be above level 0 to have a coarser level");
+    assert!(
+        target_lvl >= 1,
+        "must be above level 0 to have a coarser level"
+    );
 
     // 1. Discrete Final edit when last zoomed render was slow (> 100 ms):
     //    must commit coarser level (target_lvl - 1) first, then target_lvl, each atomically.
@@ -7686,7 +7879,13 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.basic"));
         let id = s.selected.unwrap();
-        set_param(s, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 2.0, Quality::Final);
+        set_param(
+            s,
+            id,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            2.0,
+            Quality::Final,
+        );
     });
     settle(&mut rt, "stage 2 edit rendered", |s| {
         !s.rendered.is_pending() && s.render_in_flight.is_none()
@@ -7812,7 +8011,15 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
         s.open_stage == OpenStage::Full && idle(s)
     });
     assert!(
-        rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap().tools.is_empty(),
+        rt.state
+            .rec
+            .as_ref()
+            .unwrap()
+            .raw
+            .as_ref()
+            .unwrap()
+            .tools
+            .is_empty(),
         "a saved record keeps its raw block: no default raw tools are added"
     );
     assert_eq!(
@@ -7968,8 +8175,20 @@ fn measure_zoom_and_geometry_latency() {
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.basic"));
         let bid = s.selected.unwrap();
-        set_param(s, bid, &[Seg::Key("tone".into()), Seg::Key("exposure".into())], 0.35, Quality::Final);
-        set_param(s, bid, &[Seg::Key("presence".into()), Seg::Key("clarity".into())], 20.0, Quality::Final);
+        set_param(
+            s,
+            bid,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            0.35,
+            Quality::Final,
+        );
+        set_param(
+            s,
+            bid,
+            &[Seg::Key("presence".into()), Seg::Key("clarity".into())],
+            20.0,
+            Quality::Final,
+        );
         add_tool(s, &ToolId::new("builtin.geometry"));
     });
     settle(&mut rt, "geometry added", idle);
@@ -7985,7 +8204,9 @@ fn measure_zoom_and_geometry_latency() {
         rt.frame(1.0 / 60.0);
         ui_ticks.push(t0.elapsed().as_secs_f64() * 1000.0);
         let tr = Instant::now();
-        settle(&mut rt, "geom interactive frame", |s| !s.rendered.is_pending());
+        settle(&mut rt, "geom interactive frame", |s| {
+            !s.rendered.is_pending()
+        });
         render_latencies.push(tr.elapsed().as_secs_f64() * 1000.0);
     }
     let proxies_after_geom = eng.debug_stats().proxy_builds;
@@ -7993,7 +8214,10 @@ fn measure_zoom_and_geometry_latency() {
     let (rm, rp, rx) = stats_ms(render_latencies);
     assert_eq!(gens_during_pinch1, 0, "zero mid-pinch renders (fit->400%)");
     assert_eq!(gens_during_pan1, 0, "zero mid-pan renders (@400%)");
-    assert_eq!(gens_during_pinch2, 0, "zero mid-pinch renders (400%->3200%)");
+    assert_eq!(
+        gens_during_pinch2, 0,
+        "zero mid-pinch renders (400%->3200%)"
+    );
     assert!(
         rt.live_only_warnings().is_empty(),
         "live_only self-check warnings: {:?}",
@@ -8139,7 +8363,10 @@ fn zoom_animation_rebakes_when_the_preview_aspect_changes() {
         rt.pointer_up(anchor[0], anchor[1]);
         rt.frame(1.0 / 60.0);
     }
-    assert!(rt.state.zoom_anim.is_some(), "double-tap starts the animation");
+    assert!(
+        rt.state.zoom_anim.is_some(),
+        "double-tap starts the animation"
+    );
     for _ in 0..4 {
         rt.frame(1.0 / 60.0);
     }
@@ -8422,7 +8649,10 @@ fn unphased_ctrl_wheel_and_notched_wheel_zoom_end_and_schedule_sharp_tiles() {
         !rt.state.zoom_gesture_active,
         "notched wheel must not leave an open-ended zoom gesture"
     );
-    assert_ne!(rt.state.zoom.pan, pan_before, "notched wheel panned the view");
+    assert_ne!(
+        rt.state.zoom.pan, pan_before,
+        "notched wheel panned the view"
+    );
     assert!(
         rt.state.generation.load(Ordering::SeqCst) > gen1,
         "notched wheel pan reaches the tile scheduler"
@@ -8446,7 +8676,10 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         .with("range", range(0.35, 0.65, 0.1)) // default 0.2..0.8
         .with("wheel", wheel(45.0, 0.75, 0.0)) // default 120, 0.4, -0.2
         .with("point", V::Point(Pt::new(50.0, 50.0)))
-        .with("rect", V::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))));
+        .with(
+            "rect",
+            V::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))),
+        );
     let spec = AppSpec {
         init: State::new,
         view: every_kind_view,
@@ -8649,7 +8882,9 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
         c.points
     );
     assert!(
-        c.points.iter().all(|p| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y)),
+        c.points
+            .iter()
+            .all(|p| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y)),
         "all dragged points stay clamped in [0, 1]: {:?}",
         c.points
     );
@@ -8797,7 +9032,11 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
         "seam twins must keep the same Y: {:?}",
         seam.points
     );
-    assert!(right.y > 0.5, "vertical drag raised the seam: {:?}", seam.points);
+    assert!(
+        right.y > 0.5,
+        "vertical drag raised the seam: {:?}",
+        seam.points
+    );
 }
 
 #[test]
@@ -8871,6 +9110,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
             periodic,
         },
         group: None,
+        hidden: false,
     };
     let custom = test_tool(
         "test.custom_curves",
@@ -8932,9 +9172,16 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
     assert_eq!(name_text(&rt).as_deref(), Some("Red"));
     for f in ["hue", "sat", "lum"] {
         let p = [Seg::Key("bands".into()), Seg::Index(0), Seg::Key(f.into())];
-        assert!(rt.find(&param_key(id, &p)).is_some(), "Red {f} slider visible");
+        assert!(
+            rt.find(&param_key(id, &p)).is_some(),
+            "Red {f} slider visible"
+        );
     }
-    let green_hue = [Seg::Key("bands".into()), Seg::Index(3), Seg::Key("hue".into())];
+    let green_hue = [
+        Seg::Key("bands".into()),
+        Seg::Index(3),
+        Seg::Key("hue".into()),
+    ];
     assert!(
         rt.find(&param_key(id, &green_hue)).is_none(),
         "only selected band's sliders are mounted"
@@ -8973,6 +9220,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
             unit: Unit::None,
         },
         group: None,
+        hidden: false,
     };
     let custom = test_tool(
         "test.custom_bands",
@@ -8981,11 +9229,16 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
             label: "Tones".into(),
             kind: ParamKind::List {
                 item: Box::new(ParamKind::Struct {
-                    fields: vec![f("hue", "Hue"), f("sat", "Saturation"), f("lum", "Luminance")],
+                    fields: vec![
+                        f("hue", "Hue"),
+                        f("sat", "Saturation"),
+                        f("lum", "Luminance"),
+                    ],
                 }),
                 default_len: 3,
             },
             group: None,
+            hidden: false,
         }],
     );
     let eng = engine_with(vec![custom]);
@@ -9025,6 +9278,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
             periodic: false,
         },
         group: None,
+        hidden: false,
     };
     let custom = test_tool(
         "test.wide_curve_tabs",
@@ -9069,8 +9323,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
     let dot = rect_of(widgets::curve_modified_key(cid, &[], 0));
     assert!(tab[2] > 48.5, "wide label must grow the tab: {tab:?}");
     assert!(
-        (dot[0] - (tab[0] + tab[2] - 10.0)).abs() < 1.0
-            && (dot[1] - (tab[1] + 5.0)).abs() < 1.0,
+        (dot[0] - (tab[0] + tab[2] - 10.0)).abs() < 1.0 && (dot[1] - (tab[1] + 5.0)).abs() < 1.0,
         "modified dot must sit 5 pt from the tab's top-right, not at a fixed x: dot {dot:?} tab {tab:?}"
     );
     assert!(
@@ -9093,12 +9346,14 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
             unit: Unit::None,
         },
         group: None,
+        hidden: false,
     };
     let boolean = ParamSpec {
         key: "enabled".into(),
         label: "Enabled".into(),
         kind: ParamKind::Bool { default: true },
         group: None,
+        hidden: false,
     };
     let list = ParamSpec {
         key: "items".into(),
@@ -9110,6 +9365,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
             default_len: 2,
         },
         group: None,
+        hidden: false,
     };
     let custom = test_tool("test.mixed_bands", vec![list]);
     let eng = engine_with(vec![custom]);
@@ -9121,8 +9377,10 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
             ("enabled".to_string(), ParamValue::Bool(enabled)),
         ]))
     };
-    rec.find_mut(cid).unwrap().params =
-        Params::default().with("items", ParamValue::List(vec![item(0.1, true), item(0.2, false)]));
+    rec.find_mut(cid).unwrap().params = Params::default().with(
+        "items",
+        ParamValue::List(vec![item(0.1, true), item(0.2, false)]),
+    );
 
     let app_spec = AppSpec {
         init: State::new,
@@ -9144,8 +9402,12 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
 
     // Not the HSL colour-band UI (a bool field would silently disappear there).
     assert!(
-        crt.find(&widgets::band_swatch_key(cid, &[Seg::Key("items".into())], 0))
-            .is_none(),
+        crt.find(&widgets::band_swatch_key(
+            cid,
+            &[Seg::Key("items".into())],
+            0
+        ))
+        .is_none(),
         "non-float list struct must not use colour-band swatches"
     );
     // The generic editor renders every field of every item.
@@ -9223,7 +9485,10 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
         Some(ParamValue::Matrix3(m)) => m.0[0][0],
         _ => panic!("expected Matrix3"),
     };
-    assert!((dragged_val - 1.65).abs() < 0.05, "dragged cell 0: {dragged_val}");
+    assert!(
+        (dragged_val - 1.65).abs() < 0.05,
+        "dragged cell 0: {dragged_val}"
+    );
 
     rt.frame(0.1);
     rt.pointer_down(c0x, c0y);
@@ -9400,7 +9665,9 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
             .map(|(i, _)| i)
             .unwrap()
     };
-    let expected_r_bin = ((1.055 * 0.5f32.powf(1.0 / 2.4) - 0.055) * (widgets::CURVE_HIST_BINS - 1) as f32).round() as usize;
+    let expected_r_bin = ((1.055 * 0.5f32.powf(1.0 / 2.4) - 0.055)
+        * (widgets::CURVE_HIST_BINS - 1) as f32)
+        .round() as usize;
     assert_eq!(peak_idx(&h_red.r), expected_r_bin, "red channel bin");
     assert_eq!(peak_idx(&h_red.g), 0, "green channel bin is 0 for pure red");
     assert_eq!(peak_idx(&h_red.b), 0, "blue channel bin is 0 for pure red");
@@ -9411,7 +9678,10 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         "sRGB red OKLCH hue sits near ~29°, got {hue_deg}° (bin {hue_bin})"
     );
     let oklab_peak = peak_idx(&h_red.oklab_l);
-    assert!(oklab_peak > 30 && oklab_peak < 90, "OKLab L peak for red: {oklab_peak}");
+    assert!(
+        oklab_peak > 30 && oklab_peak < 90,
+        "OKLab L peak for red: {oklab_peak}"
+    );
 
     // Pure neutral grey [0.25, 0.25, 0.25] -> zero chroma-weighted hue histogram.
     let grey_px = vec![[0.25f32, 0.25, 0.25, 1.0]; 64];
@@ -9501,7 +9771,13 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
 
     // Editing Vignette (above Tone Curve) must NOT recompute the histogram either.
     rt.update(|s, _| {
-        set_param(s, vig_id, &[Seg::Key("amount".into())], -50.0, Quality::Final);
+        set_param(
+            s,
+            vig_id,
+            &[Seg::Key("amount".into())],
+            -50.0,
+            Quality::Final,
+        );
     });
     settle(&mut rt, "downstream vignette edit", idle);
     for _ in 0..10 {
@@ -9625,7 +9901,10 @@ fn photo_stage_resize_animates_smoothly_without_per_frame_renders() {
         saw_live_transform,
         "photo layers animate via GPU live_scale/live_offset during panel resize"
     );
-    assert!(rt.state.stage_anim.is_none(), "stage resize animation settled");
+    assert!(
+        rt.state.stage_anim.is_none(),
+        "stage resize animation settled"
+    );
     assert_eq!(
         rt.state.generation.load(Ordering::SeqCst),
         gen_before,
@@ -9808,7 +10087,9 @@ fn a_failing_curve_histogram_render_is_requested_once() {
     // Take the photo's pixels away from the engine: every prefix render now fails.
     rt.state.engine.as_ref().unwrap().clear_sources();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
-    settle(&mut rt, "first histogram request", |s| s.curve_hist_requests == 1);
+    settle(&mut rt, "first histogram request", |s| {
+        s.curve_hist_requests == 1
+    });
     settle(&mut rt, "first histogram answer", |s| {
         !s.curve_hist_req.is_pending() && s.curve_hist_in_flight.is_none()
     });
@@ -9844,7 +10125,10 @@ fn the_first_open_shows_opening_instead_of_the_empty_state() {
     for _ in 0..5 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(rt.state.open_in_flight && rt.state.rec.is_none(), "the open is still running");
+    assert!(
+        rt.state.open_in_flight && rt.state.rec.is_none(),
+        "the open is still running"
+    );
     let shown = texts(&rt);
     assert!(shown.iter().any(|t| t == "Opening…"), "{shown:?}");
     assert!(!shown.iter().any(|t| t == "No photo yet"), "{shown:?}");
@@ -9867,7 +10151,10 @@ fn an_export_shows_progress_until_its_bytes_land() {
         rt.frame(1.0 / 60.0);
     }
     assert!(rt.state.exported.is_pending());
-    assert!(rt.find("render-indicator").is_some(), "the export shows the corner loader");
+    assert!(
+        rt.find("render-indicator").is_some(),
+        "the export shows the corner loader"
+    );
     assert_eq!(toast_text(&rt.state), "Exporting…");
     drop(held);
     settle(&mut rt, "jpeg rendered", |s| s.pending_jpeg.is_some());
@@ -10137,7 +10424,11 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
     rt.set_safe_area([0.0, 0.0, bottom_inset, 0.0]);
     rt.frame(0.5);
     let row = element_rect(&rt, "tool-row");
-    assert_eq!(row[1] + row[3], 844.0, "the row fills down to the window edge");
+    assert_eq!(
+        row[1] + row[3],
+        844.0,
+        "the row fills down to the window edge"
+    );
     let cell = element_rect(&rt, "tool-builtin.basic");
     assert!(
         cell[1] + cell[3] <= 844.0 - bottom_inset,
@@ -10167,7 +10458,10 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
             );
         }
         assert!(animated, "{what}: the stage resize animates");
-        assert!((element_rect(rt, "panel-shell")[3] - panel_h).abs() < 0.5, "{what}");
+        assert!(
+            (element_rect(rt, "panel-shell")[3] - panel_h).abs() < 0.5,
+            "{what}"
+        );
     };
     tap(&mut rt, "tool-builtin.basic");
     check(&mut rt, "open Basic", PANEL_H);
@@ -10235,7 +10529,10 @@ fn check_slider_heads(rt: &Runtime<State>) -> usize {
             (text_rect[0] + text_rect[2] - (track[0] + track[2])).abs() < 0.5,
             "{key}: value {text_rect:?} ends at the track's right edge {track:?}"
         );
-        assert!((name_rect[0] - track[0]).abs() < 0.5, "{key}: {name_rect:?}");
+        assert!(
+            (name_rect[0] - track[0]).abs() < 0.5,
+            "{key}: {name_rect:?}"
+        );
         assert!(
             (centre(text_rect) - centre(name_rect)).abs() < 0.5
                 && (text_rect[3] - name_rect[3]).abs() < 0.5,
@@ -10339,7 +10636,11 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
             rt.frame(1.0 / 60.0);
         }
         assert!(rt.state.value_entry.is_none());
-        assert_eq!(values(&rt), (0.0, 100.0), "double-tap {dy} off the thumb's centre");
+        assert_eq!(
+            values(&rt),
+            (0.0, 100.0),
+            "double-tap {dy} off the thumb's centre"
+        );
     }
 
     // Off the thumb, the track zone steps its own slider...
@@ -10347,7 +10648,10 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
     for (n, dy) in [-15.0, 15.0].into_iter().enumerate() {
         tap_at(&mut rt, left_x, mid + dy);
         let (e, c) = values(&rt);
-        assert!((e + 0.1 * (n + 1) as f32).abs() < 1e-4 && c == 100.0, "{dy}: {e} {c}");
+        assert!(
+            (e + 0.1 * (n + 1) as f32).abs() < 1e-4 && c == 100.0,
+            "{dy}: {e} {c}"
+        );
     }
     // ...but the overhang over either name line does nothing, for taps and drags.
     let before = values(&rt);
@@ -10394,7 +10698,13 @@ fn a_touch_pan_over_the_sliders_scrolls_the_panel() {
         let t = n as f64 * 5.0;
         rt.touch(1, TouchPhase::Started, x, y, t);
         for step in 1..=6 {
-            rt.touch(1, TouchPhase::Moved, x, y - 8.0 * step as f32, t + 0.02 * step as f64);
+            rt.touch(
+                1,
+                TouchPhase::Moved,
+                x,
+                y - 8.0 * step as f32,
+                t + 0.02 * step as f64,
+            );
             rt.frame(1.0 / 60.0);
         }
         rt.touch(1, TouchPhase::Ended, x, y - 48.0, t + 0.5);
@@ -10417,10 +10727,17 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
     let vignette = |rt: &Runtime<State>| {
         let raw = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap();
-        raw.tools.iter().filter(|t| t.tool.0 == VIGNETTE_CORRECTION).count()
+        raw.tools
+            .iter()
+            .filter(|t| t.tool.0 == VIGNETTE_CORRECTION)
+            .count()
     };
     assert_eq!(vignette(&rt), 1);
-    assert_eq!(rt.state.history.len(history::Dir::Undo), 0, "part of the opened record");
+    assert_eq!(
+        rt.state.history.len(history::Dir::Undo),
+        0,
+        "part of the opened record"
+    );
     tap(&mut rt, "tool-raw");
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
@@ -10488,27 +10805,41 @@ fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
     assert!(!data.hide_first_layer_warning());
 
     // Invalid files are refused with a reason and leave nothing behind.
-    let err = data.add_lens_profile("notes.xml", b"just text").unwrap_err();
+    let err = data
+        .add_lens_profile("notes.xml", b"just text")
+        .unwrap_err();
     assert!(err.contains("not valid XML"), "{err}");
-    assert!(data.add_lens_profile("x.xml", &[0xff, 0xfe, 0]).unwrap_err().contains("not a text"));
+    assert!(
+        data.add_lens_profile("x.xml", &[0xff, 0xfe, 0])
+            .unwrap_err()
+            .contains("not a text")
+    );
     assert!(data.lens_profiles().is_empty());
     assert!(!dir.join("lens-profiles/notes.xml").exists());
 
     // A valid one is copied in under a safe name, and replaced by a file of the same name.
-    let name = data.add_lens_profile("../My Lens.XML", lens_xml(-0.3).as_bytes()).unwrap();
+    let name = data
+        .add_lens_profile("../My Lens.XML", lens_xml(-0.3).as_bytes())
+        .unwrap();
     assert_eq!(name, "My Lens.xml");
     assert_eq!(
         std::fs::read_to_string(dir.join("lens-profiles/My Lens.xml")).unwrap(),
         lens_xml(-0.3)
     );
-    data.add_lens_profile("My Lens.xml", lens_xml(-0.4).as_bytes()).unwrap();
-    data.add_lens_profile("a.xml", lens_xml(-0.5).as_bytes()).unwrap();
+    data.add_lens_profile("My Lens.xml", lens_xml(-0.4).as_bytes())
+        .unwrap();
+    data.add_lens_profile("a.xml", lens_xml(-0.5).as_bytes())
+        .unwrap();
     data.set_hide_first_layer_warning().unwrap();
 
     // Everything is there after a restart; a damaged file is listed (to delete) but unused.
     std::fs::write(dir.join("lens-profiles/broken.xml"), "<lensdatabase>").unwrap();
     let mut data = AppData::load(Some(&dir));
-    let names: Vec<&str> = data.lens_profiles().iter().map(|f| f.name.as_str()).collect();
+    let names: Vec<&str> = data
+        .lens_profiles()
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
     assert_eq!(names, ["My Lens.xml", "a.xml", "broken.xml"]);
     assert!(data.lens_profiles()[2].profiles.is_err());
     let k1 = data.lens_profiles()[0].profiles.as_ref().unwrap().lenses[0].entries[0].k[0];
@@ -10521,7 +10852,11 @@ fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
     data.remove_lens_profile("a.xml").unwrap();
     assert!(!dir.join("lens-profiles/a.xml").exists());
     let data = AppData::load(Some(&dir));
-    let names: Vec<&str> = data.lens_profiles().iter().map(|f| f.name.as_str()).collect();
+    let names: Vec<&str> = data
+        .lens_profiles()
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
     assert_eq!(names, ["My Lens.xml"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -10552,8 +10887,16 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(texts(&rt).iter().any(|t| t == "Unavailable"), "{:?}", texts(&rt));
-    assert!(texts(&rt).iter().any(|t| t == "None imported"), "{:?}", texts(&rt));
+    assert!(
+        texts(&rt).iter().any(|t| t == "Unavailable"),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        texts(&rt).iter().any(|t| t == "None imported"),
+        "{:?}",
+        texts(&rt)
+    );
     tap(&mut rt, "raw-lens-profiles");
     assert!(rt.find("lens-profiles-empty").is_some());
 
@@ -10562,33 +10905,59 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         rt.frame(0.0);
         let (kind, options) = rt.file_dialog().expect("the picker opened");
         assert_eq!(kind, rune::FileDialogKind::Open);
-        assert_eq!(options.filters, [("Lens profiles (lensfun XML)".to_string(), vec!["xml".to_string()])]);
-        rt.resolve_file_dialog_handle(Some(FileHandle::from_bytes(name, bytes))).unwrap();
+        assert_eq!(
+            options.filters,
+            [(
+                "Lens profiles (lensfun XML)".to_string(),
+                vec!["xml".to_string()]
+            )]
+        );
+        rt.resolve_file_dialog_handle(Some(FileHandle::from_bytes(name, bytes)))
+            .unwrap();
         rt.frame(1.0 / 60.0);
     };
     pick(&mut rt, "notes.xml", b"hello".to_vec());
-    assert!(toast_text(&rt.state).starts_with("notes.xml is not a usable lens profile: not valid XML"));
+    assert!(
+        toast_text(&rt.state).starts_with("notes.xml is not a usable lens profile: not valid XML")
+    );
     assert!(rt.state.app_data.lens_profiles().is_empty());
     assert!(rt.find("lens-profiles-empty").is_some());
 
     pick(&mut rt, "testmaker.xml", lens_xml(-0.3).into_bytes());
     assert_eq!(toast_text(&rt.state), "Imported lens profile testmaker.xml");
     assert!(dir.join("lens-profiles/testmaker.xml").exists());
-    assert!(texts(&rt).iter().any(|t| t == "testmaker.xml"), "{:?}", texts(&rt));
-    assert!(texts(&rt).iter().any(|t| t == "1 lens calibration"), "{:?}", texts(&rt));
+    assert!(
+        texts(&rt).iter().any(|t| t == "testmaker.xml"),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        texts(&rt).iter().any(|t| t == "1 lens calibration"),
+        "{:?}",
+        texts(&rt)
+    );
     settle(&mut rt, "re-render", idle);
     assert_eq!(steps(&rt), 0, "not an edit");
     tap(&mut rt, "lens-profiles-back");
     rt.frame(1.0 / 60.0);
     assert!(
-        texts(&rt).iter().any(|t| t == "Lens profile: Testmaker TM 50mm f/2 (imported)"),
+        texts(&rt)
+            .iter()
+            .any(|t| t == "Lens profile: Testmaker TM 50mm f/2 (imported)"),
         "{:?}",
         texts(&rt)
     );
-    assert!(texts(&rt).iter().any(|t| t == "1 file imported"), "{:?}", texts(&rt));
+    assert!(
+        texts(&rt).iter().any(|t| t == "1 file imported"),
+        "{:?}",
+        texts(&rt)
+    );
     // The probe was computed with the profile (k1 = -0.3, radial).
     let inst = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap().tools[0].id;
-    let value = eng.frame_probe_value(rt.state.rec.as_ref().unwrap(), inst).unwrap().unwrap();
+    let value = eng
+        .frame_probe_value(rt.state.rec.as_ref().unwrap(), inst)
+        .unwrap()
+        .unwrap();
     assert_eq!(value.stat, [-0.3, 0.0, 0.0, 1.0]);
 
     // Loaded at startup and handed to a new engine.
@@ -10615,7 +10984,11 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     assert_eq!(steps(&rt), 0, "not an edit");
     tap(&mut rt, "lens-profiles-back");
     rt.frame(1.0 / 60.0);
-    assert!(texts(&rt).iter().any(|t| t == "Unavailable"), "{:?}", texts(&rt));
+    assert!(
+        texts(&rt).iter().any(|t| t == "Unavailable"),
+        "{:?}",
+        texts(&rt)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -10697,7 +11070,9 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
     assert_eq!(og_label.as_deref(), Some("Orientation"));
 
     // All 8 aspect cells fit inside a 320 dp viewport without horizontal overflow, in 2 rows of 4.
-    let expected_labels = ["Original", "Free", "1:1", "4:5", "5:7", "3:4", "2:3", "9:16"];
+    let expected_labels = [
+        "Original", "Free", "1:1", "4:5", "5:7", "3:4", "2:3", "9:16",
+    ];
     let mut rects = Vec::new();
     for (idx, name) in expected_labels.iter().enumerate() {
         let key = format!("{aspect_base}-{idx}");
@@ -10783,7 +11158,10 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
     let port = prism_tools::geometry_target_aspect(3, 2, [320.0, 200.0]);
     let (lw, lh) = widgets::aspect_box_dims(land, true, 20.0);
     let (pw, ph) = widgets::aspect_box_dims(port, false, 20.0);
-    assert!(lw > lh && pw < ph, "landscape {lw}x{lh}, portrait {pw}x{ph}");
+    assert!(
+        lw > lh && pw < ph,
+        "landscape {lw}x{lh}, portrait {pw}x{ph}"
+    );
 }
 
 #[test]
@@ -10931,5 +11309,456 @@ fn single_tap_fit_does_not_trigger_with_active_canvas_tools_or_eyedropper() {
     assert!(
         rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
         "single tap must not fit while brush mask screen is active"
+    );
+}
+
+#[test]
+fn hidden_params_and_struct_fields_are_not_rendered() {
+    let f = |key: &str, hidden: bool| ParamSpec {
+        key: key.into(),
+        label: key.into(),
+        kind: ParamKind::Float {
+            default: 0.0,
+            min: -10.0,
+            max: 10.0,
+            soft: None,
+            unit: Unit::None,
+        },
+        group: None,
+        hidden,
+    };
+    let custom = test_tool(
+        "test.hidden_ui",
+        vec![
+            f("visible_top", false),
+            f("hidden_top", true),
+            ParamSpec {
+                key: "grp".into(),
+                label: "Group".into(),
+                kind: ParamKind::Struct {
+                    fields: vec![f("shown_field", false), f("hidden_field", true)],
+                },
+                group: None,
+                hidden: false,
+            },
+        ],
+    );
+    let eng = engine_with(vec![custom]);
+    let cid = InstanceId(11);
+    let rec = record_with(cid, "test.hidden_ui");
+    let app_spec = AppSpec {
+        init: State::new,
+        view: |s: &State, cx: &mut Cx<State>| {
+            let k = Kit::neutral(true);
+            let eng = s.engine.as_ref().unwrap();
+            tool_panel(s, eng, InstanceId(11), &k, 350.0, cx.env().scale)
+        },
+        setup: None,
+        poll: None,
+        ..app()
+    };
+    let mut rt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
+    rt.update(|s, _| {
+        s.engine = Some(eng);
+        s.rec = Some(rec);
+    });
+    rt.frame(0.0);
+
+    assert!(
+        rt.find(&param_key(cid, &[Seg::Key("visible_top".into())]))
+            .is_some()
+    );
+    assert!(
+        rt.find(&param_key(cid, &[Seg::Key("hidden_top".into())]))
+            .is_none()
+    );
+    assert!(
+        rt.find(&param_key(
+            cid,
+            &[Seg::Key("grp".into()), Seg::Key("shown_field".into())]
+        ))
+        .is_some()
+    );
+    assert!(
+        rt.find(&param_key(
+            cid,
+            &[Seg::Key("grp".into()), Seg::Key("hidden_field".into())]
+        ))
+        .is_none()
+    );
+}
+
+/// Opens Geometry's tab, where Guided Upright's controls and overlay live.
+fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    tap(rt, &format!("tab-{}-geometry", id.0));
+    // Switching from Crop & Rotate (uncropped preview) to Geometry (cropped preview)
+    // changes the base; the overlay cannot mount until that fit lands.
+    settle(rt, "geometry tab preview", |s| {
+        idle(s) && s.base_crop_view == crop_view(s)
+    });
+    id
+}
+
+/// Draws one guide across the photo through the on-screen input layer.
+fn draw_guide(rt: &mut Runtime<State>, id: InstanceId, n: usize) {
+    rt.frame(0.0);
+    let r = element_rect(rt, &format!("guide-canvas-{}", id.0));
+    let x = r[0] + r[2] * (0.15 + 0.14 * n as f32);
+    let (y0, y1) = (r[1] + r[3] * 0.2, r[1] + r[3] * 0.8);
+    rt.pointer_down(x, y0);
+    rt.pointer_move(x + r[2] * 0.02, y1);
+    rt.pointer_up(x + r[2] * 0.02, y1);
+    rt.frame(1.0 / 60.0);
+}
+
+fn guide_count(rt: &Runtime<State>, id: InstanceId) -> usize {
+    rt.state
+        .rec
+        .as_ref()
+        .and_then(|rec| rec.find(id))
+        .map(instance_guides)
+        .map_or(0, |g| g.len())
+}
+
+/// The params, Ctx, output frame and displayed image rect the guide overlay maps through.
+fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, [f32; 4]) {
+    let eng = rt.state.engine.as_ref().unwrap();
+    let rec = rt.state.rec.as_ref().unwrap();
+    let inst = rec.find(id).unwrap();
+    let def = eng.registry().tool(&inst.tool).unwrap();
+    let ctx = eng.tool_ctx(rec, id).unwrap();
+    let crop = def.callbacks.bounds.as_ref().unwrap()(&inst.params, &ctx, ctx.frame);
+    let out_frame = Rect::from_size(crop.width(), crop.height());
+    let preview = element_rect(rt, "preview");
+    let img = rt
+        .state
+        .zoom
+        .image_rect(preview[2], preview[3], rt.state.preview_aspect());
+    (inst.params.clone(), ctx, out_frame, img)
+}
+
+/// Guide 0's screen endpoints, mapped through the current transform like the overlay.
+fn first_guide_segment(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f32; 2]) {
+    let eng = rt.state.engine.as_ref().unwrap();
+    let rec = rt.state.rec.as_ref().unwrap();
+    let inst = rec.find(id).unwrap();
+    let def = eng.registry().tool(&inst.tool).unwrap();
+    let ctx = eng.tool_ctx(rec, id).unwrap();
+    let crop = def.callbacks.bounds.as_ref().unwrap()(&inst.params, &ctx, ctx.frame);
+    let out_frame = Rect::from_size(crop.width(), crop.height());
+    let preview = element_rect(rt, "preview");
+    let img = rt
+        .state
+        .zoom
+        .image_rect(preview[2], preview[3], rt.state.preview_aspect());
+    let forward = def.callbacks.forward.as_ref().unwrap();
+    let segments = guide_screen_segments(
+        &instance_guides(inst),
+        &inst.params,
+        &ctx,
+        out_frame,
+        img,
+        forward,
+    );
+    let (a, b) = segments[0];
+    (
+        [preview[0] + a[0], preview[1] + a[1]],
+        [preview[0] + b[0], preview[1] + b[1]],
+    )
+}
+
+#[test]
+fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
+    let mut rt = opened();
+    let id = open_geometry_tab(&mut rt);
+    assert!(
+        rt.find(&param_key(
+            id,
+            &[
+                Seg::Key("geometry".into()),
+                Seg::Key("guide_vertical".into())
+            ]
+        ))
+        .is_none(),
+        "the solved guide fields are hidden"
+    );
+    assert!(
+        rt.find(&param_key(
+            id,
+            &[Seg::Key("geometry".into()), Seg::Key("vertical".into())]
+        ))
+        .is_some(),
+        "the manual slider is shown"
+    );
+
+    tap(&mut rt, &format!("guides-armed-{}", id.0));
+    rt.frame(0.0);
+    assert_eq!(rt.state.guide_armed, Some(id), "Guided armed");
+    assert!(
+        rt.find(&format!("guide-canvas-{}", id.0)).is_some(),
+        "the guide input layer mounts while armed"
+    );
+
+    for n in 0..GUIDE_MAX {
+        draw_guide(&mut rt, id, n);
+        assert_eq!(guide_count(&rt, id), n + 1, "drawing guide {}", n + 1);
+    }
+    // The sliders read `current_scalar`: they show the manual values (0) while the hidden
+    // solved offsets do the correction.
+    for key in ["vertical", "horizontal", "rotate"] {
+        let path = [Seg::Key("geometry".into()), Seg::Key(key.into())];
+        assert_eq!(
+            current_scalar(&rt.state, id, &path),
+            Some(0.0),
+            "{key} slider"
+        );
+    }
+    assert!(
+        rt.state.find_instance(id).is_some_and(|i| {
+            ["guide_vertical", "guide_horizontal", "guide_rotate"]
+                .iter()
+                .any(|k| {
+                    i.params
+                        .get_at_as::<f32>(&format!("geometry.{k}"))
+                        .is_some_and(|v| v != 0.0)
+                })
+        }),
+        "the hidden solved offsets render the correction"
+    );
+
+    // A fifth drag pans instead of replacing a guide.
+    draw_guide(&mut rt, id, 4);
+    assert_eq!(guide_count(&rt, id), GUIDE_MAX, "at most four guides");
+
+    // Dragging an endpoint handle moves it under the pointer through the transform at Down,
+    // not through a mid-drag re-solve.
+    let before = rt.state.find_instance(id).map(instance_guides).unwrap();
+    let (params_before, ctx, out_frame, img) = guide_mapping(&rt, id);
+    let preview = element_rect(&rt, "preview");
+    let (a, _) = first_guide_segment(&rt, id);
+    let target = [a[0] + 16.0, a[1] + 10.0];
+    let local = [target[0] - preview[0], target[1] - preview[1]];
+    let out = screen_to_output(local[0], local[1], img, out_frame).unwrap();
+    let eng = rt.state.engine.clone().unwrap();
+    let rec = rt.state.rec.clone().unwrap();
+    let def = eng
+        .registry()
+        .tool(&rec.find(id).unwrap().tool)
+        .unwrap()
+        .clone();
+    let expected = clamp_to_frame(
+        def.callbacks.inverse.as_ref().unwrap()(&params_before, &ctx, out),
+        ctx.frame,
+    );
+    rt.frame(1.0);
+    rt.pointer_down(a[0], a[1]);
+    rt.pointer_move(target[0], target[1]);
+    rt.pointer_up(target[0], target[1]);
+    rt.frame(1.0 / 60.0);
+    let after = rt.state.find_instance(id).map(instance_guides).unwrap();
+    assert_eq!(after.len(), GUIDE_MAX, "endpoint drag keeps the guide");
+    assert!(
+        (after[0].start.x - expected.x).abs() < 1e-3
+            && (after[0].start.y - expected.y).abs() < 1e-3,
+        "endpoint {after:?} should end at {expected:?} under the pointer"
+    );
+    assert_eq!(after[0].end, before[0].end, "the other endpoint stays put");
+
+    // A fresh solve of the same final guide list is the solution the drag produced.
+    let solved_before = rt
+        .state
+        .find_instance(id)
+        .unwrap()
+        .params
+        .get_at_as::<f32>("geometry.guide_rotate")
+        .unwrap();
+    rt.update(|s, _| write_guides(s, id, &after, Quality::Final));
+    let solved_after = rt
+        .state
+        .find_instance(id)
+        .unwrap()
+        .params
+        .get_at_as::<f32>("geometry.guide_rotate")
+        .unwrap();
+    assert!(
+        (solved_before - solved_after).abs() < 1e-4,
+        "drag solution {solved_before} vs fresh solve {solved_after}"
+    );
+
+    // Double-tap the first guide removes it.
+    let (a, b) = first_guide_segment(&rt, id);
+    let (mx, my) = ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5);
+    rt.frame(1.0);
+    rt.pointer_down(mx, my);
+    rt.pointer_up(mx, my);
+    rt.frame(0.05);
+    rt.pointer_down(mx, my);
+    rt.pointer_up(mx, my);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(guide_count(&rt, id), GUIDE_MAX - 1, "double-tap deletes");
+
+    tap(&mut rt, &format!("guides-clear-{}", id.0));
+    rt.frame(0.0);
+    assert_eq!(guide_count(&rt, id), 0, "Clear guides empties the list");
+    assert!(
+        rt.state
+            .find_instance(id)
+            .is_some_and(|i| i.params.get_at_as::<f32>("geometry.guide_rotate") == Some(0.0)),
+        "clearing resets the solved offsets"
+    );
+}
+
+#[test]
+fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
+    let mut rt = opened();
+    let id = open_geometry_tab(&mut rt);
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("geometry".into()), Seg::Key("vertical".into())],
+            20.0,
+            Quality::Final,
+        )
+    });
+    assert_eq!(
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .params
+            .get_at_as::<f32>("geometry.vertical"),
+        Some(20.0)
+    );
+
+    tap(&mut rt, &format!("guides-armed-{}", id.0));
+    draw_guide(&mut rt, id, 0);
+    assert_eq!(guide_count(&rt, id), 1);
+    assert_eq!(
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .params
+            .get_at_as::<f32>("geometry.vertical"),
+        Some(0.0),
+        "the first guide takes over the manual correction"
+    );
+
+    // One undo restores both the guide list and the manual correction.
+    tap(&mut rt, "undo");
+    settle(&mut rt, "undo first guide", idle);
+    assert_eq!(guide_count(&rt, id), 0);
+    assert_eq!(
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .params
+            .get_at_as::<f32>("geometry.vertical"),
+        Some(20.0),
+        "undo restores the manual correction zeroed by the first guide"
+    );
+}
+
+#[test]
+fn geometry_scale_reset_refits_in_the_same_edit() {
+    let mut rt = opened();
+    let id = open_geometry_tab(&mut rt);
+    rt.update(|s, _| {
+        let straighten = [Seg::Key("crop".into()), Seg::Key("straighten".into())];
+        set_param(s, id, &straighten, 10.0, Quality::Final);
+        let fit = current_scalar(
+            s,
+            id,
+            &[Seg::Key("geometry".into()), Seg::Key("scale".into())],
+        )
+        .unwrap();
+        assert!(fit > 100.0, "straighten auto-fits: {fit}");
+        let scale = [Seg::Key("geometry".into()), Seg::Key("scale".into())];
+        set_param(s, id, &scale, fit + 30.0, Quality::Final);
+        // The double-tap reset path calls set_param with the Scale default.
+        set_param(s, id, &scale, 100.0, Quality::Final);
+        assert!(
+            current_scalar(s, id, &scale).unwrap() > 100.0,
+            "a Scale reset refits immediately"
+        );
+    });
+}
+
+#[test]
+fn guided_upright_armed_blocks_single_tap_fit() {
+    let mut rt = opened();
+    let id = open_geometry_tab(&mut rt);
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let stage = s.zoom.stage_size();
+        s.zoom
+            .zoom_at(2.5, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        can_single_tap_fit(&rt.state),
+        "the Geometry tab alone allows tap-to-fit"
+    );
+
+    tap(&mut rt, &format!("guides-armed-{}", id.0));
+    rt.frame(0.0);
+    assert!(
+        !can_single_tap_fit(&rt.state),
+        "tap-to-fit is suppressed while guide drawing is armed"
+    );
+
+    let preview = element_rect(&rt, "preview");
+    let (cx, cy) = (preview[0] + preview[2] * 0.5, preview[1] + preview[3] * 0.5);
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1.0 / 60.0);
+    rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
+    assert!(
+        rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
+        "a tap while armed must not return to fit"
+    );
+    assert_eq!(guide_count(&rt, id), 0, "a tap leaves no guide behind");
+
+    // With guides drawn but drawing disarmed, a tap off the guides fits again.
+    draw_guide(&mut rt, id, 0);
+    assert_eq!(guide_count(&rt, id), 1);
+    tap(&mut rt, &format!("guides-armed-{}", id.0));
+    rt.frame(0.0);
+    assert_eq!(rt.state.guide_armed, None);
+    assert!(
+        can_single_tap_fit(&rt.state),
+        "existing guides alone do not block tap-to-fit"
+    );
+}
+
+#[test]
+fn guided_upright_armed_still_pinches_with_two_fingers() {
+    use rune::TouchPhase;
+    let mut rt = opened();
+    let id = open_geometry_tab(&mut rt);
+    tap(&mut rt, &format!("guides-armed-{}", id.0));
+    rt.frame(0.0);
+    let (px, py) = rt.find("preview").expect("preview");
+
+    rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
+    rt.touch(2, TouchPhase::Started, px + 30.0, py, 0.01);
+    rt.touch(1, TouchPhase::Moved, px - 80.0, py, 0.02);
+    rt.touch(2, TouchPhase::Moved, px + 80.0, py, 0.03);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.zoom.zoom > 1.8,
+        "two fingers still pinch while guide drawing is armed: {}",
+        rt.state.zoom.zoom
+    );
+    rt.touch(2, TouchPhase::Ended, px + 80.0, py, 0.04);
+    rt.touch(1, TouchPhase::Ended, px - 80.0, py, 0.05);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        guide_count(&rt, id),
+        0,
+        "a pinch must not leave a guide behind"
     );
 }

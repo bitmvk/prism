@@ -170,7 +170,6 @@ pub fn falloff_at(k: [f32; 3], r: f32) -> f32 {
     1.0 + r2 * (k[0] + r2 * (k[1] + r2 * k[2]))
 }
 
-
 /// Least-squares `k` for `c(r) - 1 = k1 r² + k2 r⁴ + k3 r⁶` over weighted `(r, c, weight)`
 /// samples, using the first `terms` coefficients (the rest are 0).
 fn fit(samples: &[(f32, f32, f32)], terms: usize) -> Option<[f32; 3]> {
@@ -244,7 +243,11 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
         .map(|p| {
             let y = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
             let max = p[0].max(p[1]).max(p[2]);
-            if y > 1e-3 && max < 0.98 { y.ln() } else { f32::NAN }
+            if y > 1e-3 && max < 0.98 {
+                y.ln()
+            } else {
+                f32::NAN
+            }
         })
         .collect();
     let at = |x: usize, y: usize| lum[y * w + x];
@@ -388,7 +391,11 @@ mod tests {
     use prism_core::io::{GainGrid, LensInfo};
 
     fn ctx(w: u32, h: u32) -> Ctx {
-        Ctx::new(1.0, Size::new(w, h), Rect::from_size(1.0, h as f32 / w as f32))
+        Ctx::new(
+            1.0,
+            Size::new(w, h),
+            Rect::from_size(1.0, h as f32 / w as f32),
+        )
     }
 
     /// A natural-ish scene: soft-edged patches of different brightness (most of the frame
