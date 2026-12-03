@@ -81,14 +81,17 @@ pub struct RenderRequest {
     /// (and demosaic) is reused, and only the base and the stack run at the smaller output
     /// size. A proxy already cached for the same developed source (same pixels, raw block
     /// and working space) is reused even if its density differs, as long as it is at least
-    /// `scale`.
+    /// this density, or, for a render whose `scale` is below it, at least half of `scale`
+    /// (sampled up). A new proxy is built at the next power of √2 at or above this, and
+    /// a cached one more than one such step denser is replaced by that step, sampled down
+    /// from it without developing the source again.
     ///
     /// It only affects `scale < 1` renders and never the output size. It must be at least
     /// `scale` (smaller values are raised to `scale`), and 1.0 or more turns the proxy off,
     /// as in a full-scale render.
     ///
     /// The proxy is one texture of the whole source frame, bounded by the device's texture
-    /// size and 128 MiB (not by `Engine::max_tile` or `Engine::cache_budget`). A proxy
+    /// size and, in bytes, by `Engine::cache_budget` (not by `Engine::max_tile`). A proxy
     /// too large for that is built at the largest scale that fits, if that is still at least
     /// `scale`. Otherwise, and in `Engine::render_rgb8`, the source is developed tile by
     /// tile at `scale` without the proxy.
@@ -246,10 +249,6 @@ pub(crate) const DEFAULT_UPLOAD_BUDGET: u64 = 128 << 20;
 pub(crate) const DEFAULT_CACHE_BUDGET: u64 = 256 << 20;
 /// Memory the rasterized mask layers may use: eight at 1600×1200.
 const MASK_LAYER_BUDGET: u64 = 64 << 20;
-/// GPU memory one source's preview proxy may use, separate from the budgets above: 16.7 MP
-/// of `Rgba16Float`, which holds the proxy for a 1600 px preview of a 50 MP frame cropped
-/// to about a third of each side.
-pub(crate) const PROXY_BYTE_CAP: u64 = 128 << 20;
 /// CPU memory budget for cached low-res whole-frame probe images (at most 128 px long edge).
 const DEFAULT_PROBE_BUDGET: u64 = 8 << 20;
 /// CPU memory budget for cached `FrameProbe` results: a statistic plus its data, from tens
@@ -308,10 +307,15 @@ type CheckFn<'a> = dyn Fn(&Instance, &mut Vec<Issue>) -> Option<Arc<ToolDef>> + 
 /// proxy scale and the stack runs from that, so tiling depends only on stack halos (a
 /// preview within `max_tile` is one tile) and repeated renders reuse the expensive develop.
 /// The proxy is developed in tiles within `max_tile`, but may itself be larger: it is
-/// bounded by the device's texture size and `PROXY_BYTE_CAP`, which can lower its scale
-/// (`exec::largest_proxy_scale`). The stack may run at a smaller scale than the proxy
-/// (`RenderRequest::proxy_scale`), which downsamples the base instead of rebuilding the
-/// proxy for every interactive frame.
+/// bounded by the device's texture size and the cache budget (`Engine::cache_budget`, so
+/// the device's memory class bounds it), which can lower its scale
+/// (`exec::largest_proxy_scale`). It is built on a fixed density step (`exec::proxy_step`,
+/// powers of √2), and any render the cached proxy is at least as fine for samples it down
+/// instead of rebuilding it; an interactive frame may also sample up one at least half its
+/// density (`exec::proxy_reusable`). A crop or rotation that changes the preview density
+/// therefore develops the source again only when it needs a finer proxy. A cached proxy
+/// more than one step denser than a render needs is replaced by that step, sampled down
+/// on the GPU (`exec::proxy_too_dense`), so memory follows the current view.
 ///
 /// Keyed by source content + raw block (demosaic choice and raw tool params) + working
 /// space + proxy scale — not the stack. Stored outside the evictable result LRU (one slot
@@ -1712,7 +1716,8 @@ impl Engine {
         self.max_megapixels.load(Ordering::Relaxed)
     }
 
-    /// GPU byte budget for cached rendered stack prefixes (evicts least-recently-used).
+    /// GPU byte budget for cached rendered stack prefixes (evicts least-recently-used). It
+    /// also caps the preview proxy's bytes (see [`RenderRequest::proxy_scale`]).
     pub fn set_cache_budget(&self, bytes: u64) {
         self.cache.lock().unwrap().set_budget(bytes);
         // The mask layers follow, up to half of it. Range analysis has its own fixed
