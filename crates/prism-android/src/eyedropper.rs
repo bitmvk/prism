@@ -119,6 +119,10 @@ fn is_armed(s: &State, id: InstanceId, pick: &Pick) -> bool {
     armed(s).is_some_and(|a| a.id == id && a.pick == *pick)
 }
 
+pub(crate) fn any_armed(s: &State) -> bool {
+    armed(s).is_some()
+}
+
 pub(crate) fn arm(s: &mut State, id: InstanceId, pick: Pick) {
     let Some(tool) = s.find_instance(id).map(|i| i.tool.clone()) else {
         return;

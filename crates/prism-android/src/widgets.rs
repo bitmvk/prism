@@ -3487,3 +3487,220 @@ pub(crate) fn local_to_image(x: f32, y: f32, frame: Rect, img: [f32; 4]) -> Pt {
         (frame.min.y + (y - img[1]) / img[3] * frame.height()).clamp(frame.min.y, frame.max.y),
     )
 }
+
+// ── crop aspect + orientation picker ────────────────────────────────
+
+/// Dimensions `(w, h)` of the outline box drawn inside an aspect cell for `ar` (`None` = Free),
+/// fit inside `max_side × max_side` dp.
+pub(crate) fn aspect_box_dims(ar: Option<f32>, landscape_free: bool, max_side: f32) -> (f32, f32) {
+    match ar {
+        Some(r) if r.is_finite() && r > 0.0 => {
+            let r = r.clamp(0.3, 3.33);
+            if r >= 1.0 {
+                (max_side, (max_side / r).max(6.0))
+            } else {
+                ((max_side * r).max(6.0), max_side)
+            }
+        }
+        _ => {
+            if landscape_free {
+                (max_side * 0.9, max_side * 0.68)
+            } else {
+                (max_side * 0.68, max_side * 0.9)
+            }
+        }
+    }
+}
+
+fn aspect_box_shape(
+    [cw, ch]: [f32; 2],
+    ar: Option<f32>,
+    landscape_free: bool,
+    color: Color,
+) -> Shape {
+    let (bw, bh) = aspect_box_dims(ar, landscape_free, 20.0);
+    let x0 = (cw - bw) * 0.5;
+    let y0 = (ch - bh) * 0.5;
+    let x1 = x0 + bw;
+    let y1 = y0 + bh;
+    let mut s = Shape::new();
+    if ar.is_some() {
+        let pts = vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
+        s = s.stroke(pts, 1.6, color);
+    } else {
+        // Dashed outline for Free aspect: 3 dashes per edge.
+        let dash_edge = |mut shape: Shape, a: [f32; 2], b: [f32; 2]| -> Shape {
+            for i in 0..3 {
+                let t0 = i as f32 / 3.0;
+                let t1 = t0 + 0.22;
+                let p0 = [a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0];
+                let p1 = [a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1];
+                shape = shape.stroke(vec![p0, p1], 1.6, color);
+            }
+            shape
+        };
+        s = dash_edge(s, [x0, y0], [x1, y0]);
+        s = dash_edge(s, [x1, y0], [x1, y1]);
+        s = dash_edge(s, [x1, y1], [x0, y1]);
+        s = dash_edge(s, [x0, y1], [x0, y0]);
+    }
+    s
+}
+
+/// Compact Aspect + Orientation picker for Crop & Rotate:
+/// a 3-way `Auto / Landscape / Portrait` segmented control above a 4×2 grid of tappable
+/// ratio cells, each drawing an outline box in the chosen orientation. Fits 320 dp panels
+/// without horizontal scrolling.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn aspect_picker(
+    state: &State,
+    id: InstanceId,
+    aspect_path: &[Seg],
+    aspect_options: &[String],
+    aspect_idx: usize,
+    orient_path: &[Seg],
+    orient_options: &[String],
+    orient_idx: usize,
+) -> El {
+    let t = tok::theme(true);
+    let accent = tok::accent(0, true);
+
+    // Current pre-crop frame (accounts for crop.rotate90) so "Original" and "Auto"
+    // follow the photo's live orientation.
+    let pre_frame = state
+        .engine
+        .as_ref()
+        .zip(state.rec.as_ref())
+        .and_then(|(eng, rec)| {
+            let inst = state.find_instance(id)?;
+            let pending = state.pending_place(id);
+            let ctx = state.tool_ctx_cached(eng, rec, inst, pending)?;
+            Some(prism_tools::geometry_pre_crop_frame(&inst.params, ctx.frame))
+        })
+        .unwrap_or_else(|| {
+            let (w, h) = state.frame_px;
+            let raw = if w > 0 && h > 0 {
+                [w as f32, h as f32]
+            } else {
+                [3.0, 2.0]
+            };
+            let rot90 = state
+                .find_instance(id)
+                .and_then(|i| i.params.get_at_as::<usize>("crop.rotate90"))
+                .unwrap_or(0);
+            if (rot90 & 1) != 0 {
+                [raw[1], raw[0]]
+            } else {
+                raw
+            }
+        });
+
+    let landscape_free = match orient_idx {
+        1 => true,
+        2 => false,
+        _ => pre_frame[0] >= pre_frame[1],
+    };
+
+    // Compact 3-way orientation segmented control (Auto / Landscape / Portrait).
+    let orient_buttons = orient_options
+        .iter()
+        .enumerate()
+        .map(|(n, o)| {
+            let selected = n == orient_idx;
+            let p = orient_path.to_vec();
+            let key = format!("{}-{n}", param_key(id, orient_path));
+            crate::segment_button(key, o, selected)
+                .role("radio")
+                .checked(selected)
+                .label(format!("Orientation {o}"))
+                .on_press(move |s: &mut State| set_param(s, id, &p, n as f32, Quality::Final))
+        })
+        .collect();
+    let orient_bar = crate::segmented_control(orient_buttons)
+        .key(format!("{}-group", param_key(id, orient_path)))
+        .role("radiogroup")
+        .label("Orientation");
+
+    // 4×2 grid of aspect ratio cells.
+    let mut grid = col()
+        .key(format!("{}-grid", param_key(id, aspect_path)))
+        .w_full()
+        .gap(6.0)
+        .role("radiogroup")
+        .label("Aspect");
+
+    for chunk_start in (0..aspect_options.len()).step_by(4) {
+        let end = (chunk_start + 4).min(aspect_options.len());
+        let mut r = row().w_full().gap(6.0);
+        for (idx, opt) in aspect_options[chunk_start..end].iter().enumerate() {
+            let idx = chunk_start + idx;
+            let selected = idx == aspect_idx;
+            let ar = prism_tools::geometry_target_aspect(idx, orient_idx, pre_frame);
+            let stroke = if selected {
+                Color::WHITE
+            } else {
+                t.text_secondary
+            };
+            let icon = canvas_with(move |size, _| {
+                aspect_box_shape(size, ar, landscape_free, stroke)
+            })
+            .size(24.0, 24.0)
+            .a11y_hidden();
+
+            let label_el = text(opt.clone())
+                .font(if selected {
+                    TextStyle::new(11.0, 600.0)
+                } else {
+                    TextStyle::new(11.0, 500.0)
+                })
+                .color(if selected {
+                    Color::WHITE
+                } else {
+                    t.text_secondary
+                })
+                .nowrap()
+                .a11y_hidden();
+
+            let p = aspect_path.to_vec();
+            let key = format!("{}-{idx}", param_key(id, aspect_path));
+            let cell = col()
+                .key(key)
+                .grow(1.0)
+                .min_w(0.0)
+                .h(56.0)
+                .py(6.0)
+                .px(4.0)
+                .gap(3.0)
+                .center()
+                .radius(10.0)
+                .fill(if selected { accent.alpha(0.22) } else { t.bg })
+                .border(
+                    if selected { 1.5 } else { 1.0 },
+                    if selected { accent } else { t.card_border },
+                )
+                .hover(if selected { Color::TRANSPARENT } else { t.hover })
+                .press(t.press)
+                .press_scale(0.97)
+                .role("radio")
+                .checked(selected)
+                .label(format!("Aspect {opt}"))
+                .child(icon)
+                .child(label_el)
+                .on_press(move |s: &mut State| set_param(s, id, &p, idx as f32, Quality::Final));
+            r = r.child(cell);
+        }
+        grid = grid.child(r);
+    }
+
+    col()
+        .w_full()
+        .gap(4.0)
+        .child(
+            text("Aspect")
+                .font(type_::SECTION)
+                .color(t.text_secondary)
+                .h(crate::SECTION_H),
+        )
+        .child(orient_bar)
+        .child(grid)
+}

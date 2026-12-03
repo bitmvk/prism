@@ -78,6 +78,7 @@ fn geometry_rotate() -> ParamValue {
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
+        .chain([("constrain".to_string(), ParamValue::Bool(false))])
         .collect(),
     )
 }

@@ -702,6 +702,10 @@ pub struct State {
     /// Last clean single tap on the photo `(clock_secs, [stage_x, stage_y])` eligible to pair
     /// with a second tap into a double-tap. Cleared on double-tap, pan, pinch, hold, or handle hit.
     photo_last_tap: Option<(f64, [f32; 2])>,
+    /// Timestamp of a clean single tap on a zoomed photo waiting past
+    /// [`DOUBLE_TAP_WINDOW_SECS`] to animate back to fit (cancelled by a second tap, drag,
+    /// pinch, hold, or entering an interactive canvas mode).
+    pending_single_tap_fit: Option<f64>,
     /// Active second press of a photo double-tap (disambiguates plain double-tap vs double-tap-drag).
     double_tap_drag: Option<DoubleTapDrag>,
     /// Active smooth ease-out zoom/pan animation (double-tap toggle or reset-zoom pill).
@@ -907,6 +911,7 @@ impl State {
             holding_original: false,
             clock: 0.0,
             photo_last_tap: None,
+            pending_single_tap_fit: None,
             double_tap_drag: None,
             zoom_anim: None,
             panel_h_target: 0.0,
@@ -1111,6 +1116,7 @@ impl State {
 
     pub(crate) fn clear_photo_tap(&mut self) {
         self.photo_last_tap = None;
+        self.pending_single_tap_fit = None;
         self.double_tap_drag = None;
         self.zoom_anim = None;
     }
@@ -2153,6 +2159,7 @@ impl State {
     /// ends while the existing pixels scale via a single GPU `Live` transform.
     fn start_double_tap_zoom(&mut self, anchor: [f32; 2], aspect: f32, tx: &mut Tx) {
         self.photo_last_tap = None;
+        self.pending_single_tap_fit = None;
         self.double_tap_drag = None;
         self.zoom_gesture_active = false;
         self.cancel_original_speculation();
@@ -3094,6 +3101,16 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     {
         value_entry::open(s, field, clock);
         changed = true;
+    }
+    // A single photo tap while zoomed that no second tap turned into a double-tap returns to fit.
+    if s.pending_single_tap_fit
+        .is_some_and(|t0| clock - t0 > DOUBLE_TAP_WINDOW_SECS)
+    {
+        s.pending_single_tap_fit = None;
+        if can_single_tap_fit(s) && s.zoom_anim.is_none() && !s.holding_original && !s.hold_armed {
+            s.animate_reset_zoom(tx);
+            changed = true;
+        }
     }
     // Step smooth double-tap / reset-zoom ease-out animation via GPU `Live` scale+offset
     // without rebuilding `view()` or issuing intermediate tile/fit renders per frame.
@@ -4557,12 +4574,47 @@ impl Ctl<'_> {
                 self.state, self.id, parent, &curves, self.width, self.scale,
             ));
         }
+        // Crop & Rotate combines `crop.aspect` and `crop.orientation` into one compact picker.
+        let crop_aspect_pair = if matches!(parent, [Seg::Key(k)] if k == "crop") {
+            let aspect = items.iter().find_map(|(_, kind, value, path)| {
+                if matches!(path.last(), Some(Seg::Key(k)) if k == "aspect")
+                    && let (ParamKind::Enum { options, .. }, ParamValue::Enum(i)) = (kind, value)
+                {
+                    Some((path.clone(), options.clone(), *i))
+                } else {
+                    None
+                }
+            });
+            let orient = items.iter().find_map(|(_, kind, value, path)| {
+                if matches!(path.last(), Some(Seg::Key(k)) if k == "orientation")
+                    && let (ParamKind::Enum { options, .. }, ParamValue::Enum(i)) = (kind, value)
+                {
+                    Some((path.clone(), options.clone(), *i))
+                } else {
+                    None
+                }
+            });
+            aspect.zip(orient)
+        } else {
+            None
+        };
         for (label, kind, value, path) in items {
             if wheels.len() >= 2 && matches!(kind, ParamKind::Wheel { .. }) {
                 continue;
             }
             if curves.len() >= 2 && matches!(kind, ParamKind::Curve { .. }) {
                 continue;
+            }
+            if let Some(((ap, ao, ai), (op, oo, oi))) = &crop_aspect_pair {
+                if matches!(path.last(), Some(Seg::Key(k)) if k == "aspect") {
+                    out.push(widgets::aspect_picker(
+                        self.state, self.id, ap, ao, *ai, op, oo, *oi,
+                    ));
+                    continue;
+                }
+                if matches!(path.last(), Some(Seg::Key(k)) if k == "orientation") {
+                    continue;
+                }
             }
             if matches!(kind, ParamKind::Struct { .. }) && !out.is_empty() {
                 out.push(
@@ -4633,7 +4685,7 @@ impl Ctl<'_> {
                 let is_constrain = !*b
                     && matches!(
                         path.as_slice(),
-                        [Seg::Key(k0), Seg::Key(k1)] if k0 == "crop" && k1 == "constrain"
+                        [Seg::Key(k0), Seg::Key(k1)] if k0 == "geometry" && k1 == "constrain"
                     );
                 let cannot_cover = is_constrain
                     && self
@@ -6471,6 +6523,33 @@ fn panel_view(s: &State) -> PanelView {
     PanelView::Hidden
 }
 
+/// Whether a clean single tap on the photo may defer a return-to-fit animation.
+/// False when already at fit, or while any interactive canvas mode owns taps/drags on the photo
+/// (mask screens, armed eyedropper, crop view, or any open tool with on-canvas handles).
+fn can_single_tap_fit(s: &State) -> bool {
+    if !s.zoom.is_zoomed() {
+        return false;
+    }
+    if s.masks.screen().is_some() {
+        return false;
+    }
+    if eyedropper::any_armed(s) {
+        return false;
+    }
+    if crop_view(s).is_some() {
+        return false;
+    }
+    if let PanelView::Tool(id) = panel_view(s)
+        && let (Some(eng), Some(inst)) = (s.engine.as_ref(), s.find_instance(id))
+        && let Some(def) = eng.registry().tool(&inst.tool)
+        && inst.enabled
+        && has_canvas_targets(visible_specs(s, id, def))
+    {
+        return false;
+    }
+    true
+}
+
 /// Photo pan, animated double-tap zoom, double-tap-and-drag continuous zoom (Google Photos
 /// style: drag down to zoom in, drag up to zoom out), and press-and-hold "show original"
 /// (shared by the preview surface and by `widgets::on_canvas` when a press misses all handles).
@@ -6484,6 +6563,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
     let now = tx.clock().max(s.clock);
     match d.phase {
         Phase::Down => {
+            s.pending_single_tap_fit = None;
             let is_double_tap = s.photo_last_tap.is_some_and(|(t0, p0)| {
                 let dt = now - t0;
                 (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&dt)
@@ -6685,11 +6765,19 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 }
                 return;
             }
-            // Clean single tap (no hold, no pan, within touch slop): arm for double-tap.
+            // Clean single tap (no hold, no pan, within touch slop): arm for double-tap,
+            // and if zoomed on a plain photo surface, defer a return-to-fit past the window.
             if d.dx.hypot(d.dy) < PHOTO_TOUCH_SLOP {
                 s.photo_last_tap = Some((now, [d.start_x, d.start_y]));
+                if can_single_tap_fit(s) {
+                    s.pending_single_tap_fit = Some(now);
+                    tx.wake_after(Duration::from_secs_f64(DOUBLE_TAP_WINDOW_SECS + 0.02));
+                } else {
+                    s.pending_single_tap_fit = None;
+                }
             } else {
                 s.photo_last_tap = None;
+                s.pending_single_tap_fit = None;
             }
         }
     }
@@ -7851,7 +7939,8 @@ pub fn scene_photo(s: &mut State) {
         match mode.as_str() {
             // Constrain off: a tilt keeps the frame and shows white corners.
             "tilt" => {
-                set(s, "crop.constrain", ParamValue::Bool(false));
+                set(s, "geometry.constrain", ParamValue::Bool(false));
+                set(s, "geometry.vertical", ParamValue::Float(10.0));
                 set(s, "crop.straighten", ParamValue::Float(12.0));
             }
             // The Geometry tab: Straighten and Constrain show up as Rotate and Scale.

@@ -101,32 +101,39 @@ fn level_one_edits_write_level_two_values_through_set_param() {
         "a bigger tilt zooms more"
     );
 
-    // Perspective is covered as well.
+    // Perspective is unconstrained by default (`geometry.constrain` starts false), and
+    // zooms to cover once `geometry.constrain` is turned on.
     set(&mut rec, "geometry.rotate", ParamValue::Float(0.0));
     set(&mut rec, "geometry.vertical", ParamValue::Float(60.0));
+    assert_eq!(
+        geom_f(&rec, id, "geometry.scale"),
+        100.0,
+        "geometry.constrain defaults to false"
+    );
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
     let fit_v = geom_f(&rec, id, "geometry.scale");
     assert!(fit_v > 100.0, "keystone needs a zoom: {fit_v}");
 
     // Lowering Scale below the fit by hand switches Constrain off, so the toggle is honest.
     set(&mut rec, "geometry.scale", ParamValue::Float(fit_v - 5.0));
     let p = &rec.find(id).unwrap().params;
-    assert_eq!(p.get_at_as::<bool>("crop.constrain"), Some(false));
+    assert_eq!(p.get_at_as::<bool>("geometry.constrain"), Some(false));
     assert_eq!(
         geom_f(&rec, id, "geometry.scale"),
         fit_v - 5.0,
         "never rewritten"
     );
 
-    // Constrain on fits again; off returns to 100 % (tilt without zoom).
-    set(&mut rec, "crop.constrain", ParamValue::Bool(true));
+    // Constrain on fits again; off returns to 100 % (tilt without zoom while Geometry is touched).
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
     assert_eq!(geom_f(&rec, id, "geometry.scale"), fit_v);
-    set(&mut rec, "crop.constrain", ParamValue::Bool(false));
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
     assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
     set(&mut rec, "crop.straighten", ParamValue::Float(15.0));
     assert_eq!(
         geom_f(&rec, id, "geometry.scale"),
         100.0,
-        "off: no auto-zoom"
+        "off with Geometry touched: no auto-zoom"
     );
 
     // Rotate 90° starts a fresh crop (the old rect was in the other orientation).
@@ -204,11 +211,13 @@ fn constrain_off_keeps_the_frame_with_white_corners_and_a_fixed_centre() {
     let base = render(&eng, &pattern_record(&eng, "geom-off"));
     let mut rec = pattern_record(&eng, "geom-off");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    // Touch a Geometry field (tiny offset) with `geometry.constrain` off (its default) so
+    // the tilt stays unconstrained.
     eng.set_param(
         &mut rec,
         id,
-        &"crop.constrain".into(),
-        ParamValue::Bool(false),
+        &"geometry.offset_x".into(),
+        ParamValue::Float(0.01),
     )
     .unwrap();
     eng.set_param(
@@ -923,6 +932,13 @@ fn constrain_covers_a_bowed_edge_under_distortion_and_offset() {
     );
     let mut rec = eng.add_source(img).unwrap();
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    eng.set_param(
+        &mut rec,
+        id,
+        &"geometry.constrain".into(),
+        ParamValue::Bool(true),
+    )
+    .unwrap();
     for (key, value) in [
         ("distortion", 100.0f32),
         ("offset_x", 12.5),
@@ -940,7 +956,7 @@ fn constrain_covers_a_bowed_edge_under_distortion_and_offset() {
         rec.find(id)
             .unwrap()
             .params
-            .get_at_as::<bool>("crop.constrain"),
+            .get_at_as::<bool>("geometry.constrain"),
         Some(true),
         "these settings are coverable at 400%"
     );
@@ -1007,11 +1023,12 @@ fn whole_struct_writes_keep_straighten_and_rotate_in_sync() {
     );
 
     // And a whole `geometry` write carries Rotate: Crop & Rotate › Straighten must follow.
-    // A whole-struct write is restored after `on_change`, so the callback cannot raise the
-    // submitted Scale; when that Scale cannot cover, it turns Constrain off instead.
+    // The whole-struct write is restored after `on_change`, so its submitted `scale` and
+    // `constrain` stay as written.
     let mut geometry = map(&rec, "geometry");
     geometry.insert("rotate".into(), ParamValue::Float(-12.0));
     geometry.insert("scale".into(), ParamValue::Float(100.0));
+    geometry.insert("constrain".into(), ParamValue::Bool(false));
     eng.set_param(
         &mut rec,
         id,
@@ -1020,13 +1037,12 @@ fn whole_struct_writes_keep_straighten_and_rotate_in_sync() {
     )
     .unwrap();
     assert_eq!(geom_f(&rec, id, "crop.straighten"), -12.0);
-    assert!(
-        !rec.find(id)
+    assert_eq!(
+        rec.find(id)
             .unwrap()
             .params
-            .get_at_as::<bool>("crop.constrain")
-            .unwrap(),
-        "an uncoverable whole-geometry Scale cannot be refit, so Constrain turns off"
+            .get_at_as::<bool>("geometry.constrain"),
+        Some(false),
     );
 }
 
@@ -1087,6 +1103,15 @@ fn constrain_is_only_available_when_400_percent_covers() {
         prism_tools::geometry_can_constrain(p, frame)
     };
     assert!(can(&rec), "an untransformed photo can always fill the crop");
+    // Turn Constrain on first so we verify on_change turns it back off once settings
+    // become uncoverable at 400%.
+    eng.set_param(
+        &mut rec,
+        id,
+        &"geometry.constrain".into(),
+        ParamValue::Bool(true),
+    )
+    .unwrap();
     // Distortion, both keystones and the offsets all at their heights: even 400 % cannot
     // reach the far corners.
     for (key, value) in [
@@ -1122,7 +1147,7 @@ fn constrain_is_only_available_when_400_percent_covers() {
         rec.find(id)
             .unwrap()
             .params
-            .get_at_as::<bool>("crop.constrain"),
+            .get_at_as::<bool>("geometry.constrain"),
         Some(false),
         "the existing on_change still turns Constrain off when another param makes it impossible"
     );
@@ -1190,7 +1215,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
     }
     eng.upgrade(&mut rec);
     let i = rec.find(id).unwrap();
-    assert_eq!(i.tool_version, 2);
+    assert_eq!(i.tool_version, 3);
     let def = eng
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -1199,7 +1224,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
         def.params
             .iter()
             .all(|s| s.kind.accepts(i.params.value(&s.key).unwrap())),
-        "migrated params match the v2 schema: {:?}",
+        "migrated params match the v3 schema: {:?}",
         i.params
     );
     let p = &i.params;
@@ -1220,12 +1245,109 @@ fn v1_params_migrate_to_the_two_level_schema() {
     assert_eq!(p.get_at_as::<f32>("geometry.vertical"), Some(20.0));
     assert_eq!(p.get_at_as::<f32>("geometry.scale"), Some(110.0));
     assert_eq!(p.get_at_as::<f32>("geometry.offset_y"), Some(-5.0));
+    assert!(p.get_at("crop.constrain").is_none());
     assert_eq!(
-        p.get_at_as::<bool>("crop.constrain"),
+        p.get_at_as::<bool>("geometry.constrain"),
         Some(true),
-        "migrated transforms start with Constrain on (v1 auto-cropped)"
+        "migrated v1 transforms start with Constrain on (v1 auto-cropped)"
     );
     assert!(eng.render_size(&rec, RenderRequest::full(1.0)).is_ok());
+}
+
+#[test]
+fn v2_params_migrate_constrain_to_geometry_v3() {
+    use prism_core::params::ParamValue as V;
+    let eng = engine();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap();
+    for old_constrain in [None, Some(false), Some(true)] {
+        let mut rec = pattern_record(&eng, "geom-v2-mig");
+        let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+        let inst = rec.find_mut(id).unwrap();
+        inst.tool_version = 2;
+        if let Some(V::Struct(m)) = inst.params.0.get_mut("geometry") {
+            m.remove("constrain");
+        }
+        if let Some(v) = old_constrain
+            && let Some(V::Struct(m)) = inst.params.0.get_mut("crop")
+        {
+            m.insert("constrain".into(), V::Bool(v));
+        }
+        eng.upgrade(&mut rec);
+        let i = rec.find(id).unwrap();
+        assert_eq!(i.tool_version, 3);
+        assert!(
+            def.params
+                .iter()
+                .all(|s| s.kind.accepts(i.params.value(&s.key).unwrap())),
+            "v2 -> v3 matches schema for {old_constrain:?}: {:?}",
+            i.params
+        );
+        assert!(i.params.get_at("crop.constrain").is_none());
+        assert_eq!(
+            i.params.get_at_as::<bool>("geometry.constrain"),
+            Some(old_constrain.unwrap_or(false))
+        );
+    }
+}
+
+#[test]
+fn effective_constrain_rule_untouched_touched_on_and_reset() {
+    let eng = engine();
+    let mut rec = flat_record(&eng, "geom-eff-constrain", 0.5);
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
+        eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
+    };
+    let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
+
+    // 1. Untouched Geometry: geometry.constrain is false, yet effective constrain is true.
+    assert_eq!(params(&rec).get_at_as::<bool>("geometry.constrain"), Some(false));
+    assert!(prism_tools::geometry_is_untouched(&params(&rec)));
+    assert!(prism_tools::geometry_effective_constrain(&params(&rec)));
+
+    // Straightening in Crop & Rotate auto-zooms to cover (and keeps constraining across ticks).
+    set(&mut rec, "crop.straighten", ParamValue::Float(10.0));
+    let fit10 = geom_f(&rec, id, "geometry.scale");
+    assert!(fit10 > 100.0, "untouched straighten zooms: {fit10}");
+    set(&mut rec, "crop.straighten", ParamValue::Float(15.0));
+    let fit15 = geom_f(&rec, id, "geometry.scale");
+    assert!(fit15 > fit10, "second tick keeps constraining: {fit15} > {fit10}");
+    set(&mut rec, "crop.straighten", ParamValue::Float(0.0));
+    assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
+
+    // 2. Geometry change with switch off -> unconstrained, including back in Crop & Rotate.
+    set(&mut rec, "geometry.vertical", ParamValue::Float(30.0));
+    assert!(!prism_tools::geometry_is_untouched(&params(&rec)));
+    assert!(!prism_tools::geometry_effective_constrain(&params(&rec)));
+    assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
+    set(&mut rec, "crop.straighten", ParamValue::Float(15.0));
+    assert_eq!(
+        geom_f(&rec, id, "geometry.scale"),
+        100.0,
+        "going back to Crop & Rotate stays unconstrained while Geometry is touched with switch off"
+    );
+
+    // 3. Turning geometry.constrain ON -> constrained.
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
+    assert!(prism_tools::geometry_effective_constrain(&params(&rec)));
+    let fit_both = geom_f(&rec, id, "geometry.scale");
+    assert!(fit_both > fit15, "switch on fits vertical + straighten: {fit_both}");
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
+    assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
+
+    // 4. Resetting every Geometry field to default -> constrained again!
+    set(&mut rec, "geometry.vertical", ParamValue::Float(0.0));
+    assert!(prism_tools::geometry_is_untouched(&params(&rec)));
+    assert!(prism_tools::geometry_effective_constrain(&params(&rec)));
+    // `fit_scale` seeds its bisection from the current Scale, so the fit can differ by 0.01.
+    let refit = geom_f(&rec, id, "geometry.scale");
+    assert!(
+        (refit - fit15).abs() <= 0.011,
+        "resetting Geometry to default re-constrains existing straighten: {refit} vs {fit15}"
+    );
 }
 
 /// A geometry slider drag on a whole-frame preview keeps everything below the resample
@@ -1255,7 +1377,7 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
             "rect",
             Rect::new(Pt::new(0.3, 0.26), Pt::new(0.7, 0.49)),
         );
-        set_field(p, "crop", "constrain", false);
+        set_field(p, "geometry", "constrain", false);
         set_field(p, "geometry", "rotate", 5.0f32)
     });
     let preview = || RenderRequest::full(0.5).develop_at(0.5);
@@ -1332,7 +1454,7 @@ fn exporting_a_tight_crop_does_not_upload_the_whole_input_frame() {
             "rect",
             Rect::new(Pt::new(0.02, 0.02), Pt::new(0.06, 0.06)),
         );
-        set_field(p, "crop", "constrain", false)
+        set_field(p, "geometry", "constrain", false)
     });
 
     let before = eng.debug_stats().uploaded_bytes;

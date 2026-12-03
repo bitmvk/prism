@@ -260,7 +260,7 @@ fn main() {
             &eng,
             &mut rec,
             geom,
-            "crop.constrain",
+            "geometry.constrain",
             ParamValue::Bool(constrain),
         );
         if constrain {

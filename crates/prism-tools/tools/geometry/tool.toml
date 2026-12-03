@@ -1,10 +1,8 @@
 id = "builtin.geometry"
-# v2: two levels. `crop` is Lightroom's "Crop & Rotate" (crop, aspect + orientation,
-# straighten, rotate 90°, flips, constrain); `geometry` holds the full transform (distortion,
-# perspective, rotate, aspect, scale, offsets). Straighten is linked to `geometry.rotate` and
-# Constrain crop writes `geometry.scale` (both through the tool's `on_change`). The frame no
-# longer shrinks on straighten.
-version = 2
+# v3: `constrain` moved from `crop` to `geometry` (default false). While Geometry is
+# untouched, Crop & Rotate is always constrained; once any Geometry transform is edited,
+# `geometry.constrain` controls whether `geometry.scale` auto-fits to cover the crop.
+version = 3
 name = "Geometry"
 icon = "icon.svg"
 input = "rgb"
@@ -64,11 +62,6 @@ key = "flip_v"
 label = "Flip Vertical"
 kind = { bool = { default = false } }
 
-[[params.kind.struct.fields]]
-key = "constrain"
-label = "Constrain crop"
-kind = { bool = { default = true } }
-
 [[params]]
 key = "geometry"
 label = "Geometry"
@@ -112,3 +105,8 @@ kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
 key = "offset_y"
 label = "Y Offset"
 kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "constrain"
+label = "Constrain crop"
+kind = { bool = { default = false } }

@@ -3407,12 +3407,14 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
         }
     });
     settle(&mut rt, "uncoverable transform", idle);
-    let constrain = [Seg::Key("crop".into()), Seg::Key("constrain".into())];
+    let constrain = [Seg::Key("geometry".into()), Seg::Key("constrain".into())];
     assert!(
         !current_bool(&rt.state, id, &constrain),
-        "another param already turned Constrain off"
+        "Constrain is off for uncoverable settings"
     );
     let key = param_key(id, &constrain);
+    // Switch to the Geometry tab where Constrain crop now lives.
+    tap(&mut rt, &format!("tab-{}-geometry", id.0));
     rt.frame(0.0);
     assert!(rt.find(&key).is_some(), "Constrain switch");
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
@@ -3952,9 +3954,16 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
 
     // Crop & Rotate is the first tab: its Straighten slider shows, Geometry's sliders don't.
     assert!(rt.find(&param_key(id, &rotate)).is_none());
+    // The aspect picker sits above Straighten: scroll the panel until the slider shows.
+    let panel = element_rect(&rt, "panel");
+    let slider = element_rect(&rt, &param_key(id, &straighten));
+    let (px, py) = (panel[0] + panel[2] * 0.5, panel[1] + panel[3] * 0.5);
+    rt.wheel_xy(px, py, 0.0, (panel[1] + panel[3]) - (slider[1] + slider[3]) - 16.0);
+    rt.frame(1.0);
     let (cx, cy) = rt
         .find(&param_key(id, &straighten))
         .expect("Straighten slider");
+    assert!(cy < panel[1] + panel[3], "Straighten scrolled into view: {cy}");
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
     rt.pointer_move(cx + 40.0, cy);
@@ -3976,7 +3985,9 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
         "Constrain crop zoomed to cover the tilt: {zoom}"
     );
 
-    // The Geometry tab's sliders show the real state.
+    // The Geometry tab's sliders show the real state (scroll back up to the tabs first).
+    rt.wheel_xy(px, py, 0.0, 2000.0);
+    rt.frame(1.0);
     tap(&mut rt, &format!("tab-{}-geometry", id.0));
     rt.frame(0.0);
     assert!(rt.find(&param_key(id, &straighten)).is_none());
@@ -9708,7 +9719,12 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
         "segmented tab keeps >= 44 dp touch target: {:?}",
         tab_el.rect
     );
-    let toggle_key = param_key(geom_id, &[Seg::Key("crop".into()), Seg::Key("constrain".into())]);
+    tap(&mut rt, &format!("tab-{}-geometry", geom_id.0));
+    rt.frame(1.0 / 60.0);
+    let toggle_key = param_key(
+        geom_id,
+        &[Seg::Key("geometry".into()), Seg::Key("constrain".into())],
+    );
     let toggle_el = rt
         .elements()
         .into_iter()
@@ -10601,4 +10617,319 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     rt.frame(1.0 / 60.0);
     assert!(texts(&rt).iter().any(|t| t == "Unavailable"), "{:?}", texts(&rt));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn constrain_switch_appears_only_in_geometry_section() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    let constrain_path = [Seg::Key("geometry".into()), Seg::Key("constrain".into())];
+    let toggle_key = param_key(id, &constrain_path);
+
+    // Crop & Rotate is the initial tab: Constrain crop switch must NOT appear here.
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find(&toggle_key).is_none(),
+        "Constrain switch must not appear on Crop & Rotate"
+    );
+    assert!(
+        !texts(&rt).iter().any(|t| t == "Constrain crop"),
+        "Crop & Rotate has no Constrain crop switch"
+    );
+
+    // Geometry tab: Constrain crop switch appears here and defaults to OFF.
+    tap(&mut rt, &format!("tab-{}-geometry", id.0));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find(&toggle_key).is_some(),
+        "Constrain switch appears on Geometry tab"
+    );
+    assert!(
+        !current_bool(&rt.state, id, &constrain_path),
+        "Constrain switch defaults to off"
+    );
+}
+
+#[test]
+fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
+    let mut rt = opened_at((320.0, 700.0));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    let aspect_path = [Seg::Key("crop".into()), Seg::Key("aspect".into())];
+    let orient_path = [Seg::Key("crop".into()), Seg::Key("orientation".into())];
+    let aspect_base = param_key(id, &aspect_path);
+    let orient_base = param_key(id, &orient_path);
+
+    rt.frame(1.0 / 60.0);
+
+    // Accessibility: grid is radio-group, cells are radio-button with "Aspect <name>" labels.
+    fn find_a11y<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if v["key"] == key {
+            return Some(v);
+        }
+        v["children"]
+            .as_array()?
+            .iter()
+            .find_map(|c| find_a11y(c, key))
+    }
+    let a11y_node = |rt: &Runtime<State>, key: &str| {
+        let json = rt.accessibility_json();
+        let n = find_a11y(&json, key).unwrap_or_else(|| panic!("missing a11y node for {key}"));
+        let role = n["role"].as_str().unwrap_or("").to_string();
+        let label = n["name"].as_str().map(String::from);
+        let states = n["states"].as_array().map_or(Vec::new(), |s| {
+            s.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        });
+        (role, label, states)
+    };
+
+    let (grid_role, grid_label, _) = a11y_node(&rt, &format!("{aspect_base}-grid"));
+    assert_eq!(grid_role, "radio-group");
+    assert_eq!(grid_label.as_deref(), Some("Aspect"));
+
+    let (og_role, og_label, _) = a11y_node(&rt, &format!("{orient_base}-group"));
+    assert_eq!(og_role, "radio-group");
+    assert_eq!(og_label.as_deref(), Some("Orientation"));
+
+    // All 8 aspect cells fit inside a 320 dp viewport without horizontal overflow, in 2 rows of 4.
+    let expected_labels = ["Original", "Free", "1:1", "4:5", "5:7", "3:4", "2:3", "9:16"];
+    let mut rects = Vec::new();
+    for (idx, name) in expected_labels.iter().enumerate() {
+        let key = format!("{aspect_base}-{idx}");
+        let el = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key.as_str()))
+            .unwrap_or_else(|| panic!("missing aspect cell {key}"));
+        assert!(
+            el.rect[0] >= 0.0 && el.rect[0] + el.rect[2] <= 320.5,
+            "aspect cell {name} overflows 320 dp: {:?}",
+            el.rect
+        );
+        assert!(
+            el.rect[3] >= 48.0,
+            "aspect cell {name} keeps >= 48 dp touch height: {:?}",
+            el.rect
+        );
+        let (role, label, states) = a11y_node(&rt, &key);
+        assert_eq!(role, "radio-button");
+        assert_eq!(label.as_deref(), Some(format!("Aspect {name}").as_str()));
+        if idx == 0 {
+            assert!(states.contains(&"checked".to_string()), "{states:?}");
+        } else {
+            assert!(states.contains(&"unchecked".to_string()), "{states:?}");
+        }
+        rects.push(el.rect);
+    }
+    // 4×2 grid: row 0 (0..4) shares y, row 1 (4..8) sits below row 0.
+    assert!((rects[0][1] - rects[3][1]).abs() < 1.0);
+    assert!(rects[4][1] > rects[0][1] + rects[0][3] - 1.0);
+
+    // Orientation defaults to Auto (0) and fits inside 320 dp.
+    for (idx, name) in ["Auto", "Landscape", "Portrait"].iter().enumerate() {
+        let key = format!("{orient_base}-{idx}");
+        let el = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key.as_str()))
+            .unwrap_or_else(|| panic!("missing orient button {key}"));
+        assert!(
+            el.rect[0] >= 0.0 && el.rect[0] + el.rect[2] <= 320.5,
+            "orientation {name} overflows 320 dp: {:?}",
+            el.rect
+        );
+        let (role, _, states) = a11y_node(&rt, &key);
+        assert_eq!(role, "radio-button");
+        assert!(
+            states.contains(&(if idx == 0 { "checked" } else { "unchecked" }).to_string()),
+            "{name}: {states:?}"
+        );
+    }
+
+    // Tapping "4:5" (index 3) selects it; tapping "Portrait" (index 2) updates orientation.
+    tap(&mut rt, &format!("{aspect_base}-3"));
+    settle(&mut rt, "aspect 4:5", idle);
+    assert_eq!(
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .params
+            .get_at_as::<usize>("crop.aspect"),
+        Some(3)
+    );
+    let (_, _, st3) = a11y_node(&rt, &format!("{aspect_base}-3"));
+    assert!(st3.contains(&"checked".to_string()), "{st3:?}");
+
+    tap(&mut rt, &format!("{orient_base}-2"));
+    settle(&mut rt, "orientation portrait", idle);
+    assert_eq!(
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .params
+            .get_at_as::<usize>("crop.orientation"),
+        Some(2)
+    );
+    let (_, _, stp) = a11y_node(&rt, &format!("{orient_base}-2"));
+    assert!(stp.contains(&"checked".to_string()), "{stp:?}");
+
+    // Drawn box proportions flip between Landscape and Portrait for non-square ratios.
+    let land = prism_tools::geometry_target_aspect(3, 1, [320.0, 200.0]);
+    let port = prism_tools::geometry_target_aspect(3, 2, [320.0, 200.0]);
+    let (lw, lh) = widgets::aspect_box_dims(land, true, 20.0);
+    let (pw, ph) = widgets::aspect_box_dims(port, false, 20.0);
+    assert!(lw > lh && pw < ph, "landscape {lw}x{lh}, portrait {pw}x{ph}");
+}
+
+#[test]
+fn single_tap_when_zoomed_returns_to_fit_after_double_tap_window() {
+    let mut rt = big_opened(); // 1800×900
+    rt.frame(1.0 / 60.0);
+    let prev_rect = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("preview"))
+        .expect("preview")
+        .rect;
+    let cx = prev_rect[0] + prev_rect[2] * 0.5;
+    let cy = prev_rect[1] + prev_rect[3] * 0.5;
+
+    // 1. Tap at fit: does nothing.
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1.0 / 60.0);
+    rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
+    assert!(!rt.state.zoom.is_zoomed(), "tap at fit stays at fit");
+    assert!(rt.state.zoom_anim.is_none());
+
+    // 2. Double-tap from fit still zooms in to 100%.
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(0.05);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    settle(&mut rt, "double-tap zoom in", idle);
+    assert!(rt.state.zoom.is_zoomed(), "double-tap zoomed in");
+
+    // 3. Single tap while zoomed: stays zoomed during DOUBLE_TAP_WINDOW_SECS, then animates to fit.
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    // Pointer events are handled on the next frame.
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.pending_single_tap_fit.is_some(), "tap is pending");
+    rt.frame(DOUBLE_TAP_WINDOW_SECS * 0.5);
+    assert!(
+        rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
+        "deferred until DOUBLE_TAP_WINDOW_SECS elapses"
+    );
+    rt.frame(DOUBLE_TAP_WINDOW_SECS * 0.5 + 0.05);
+    assert!(
+        rt.state.zoom_anim.is_some(),
+        "single tap starts return-to-fit animation after the window"
+    );
+    settle(&mut rt, "single-tap return to fit", idle);
+    assert!(!rt.state.zoom.is_zoomed(), "returned to fit");
+
+    // 4. Pan when zoomed is NOT a tap and does not return to fit.
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let stage = s.zoom.stage_size();
+        s.zoom
+            .zoom_at(2.5, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+    });
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    rt.pointer_move(cx + 30.0, cy + 15.0);
+    rt.pointer_up(cx + 30.0, cy + 15.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
+    assert!(
+        rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
+        "panning must not trigger single-tap return to fit"
+    );
+}
+
+#[test]
+fn single_tap_fit_does_not_trigger_with_active_canvas_tools_or_eyedropper() {
+    let zoom_in = |rt: &mut Runtime<State>| {
+        rt.update(|s, _| {
+            let aspect = s.preview_aspect();
+            let stage = s.zoom.stage_size();
+            s.zoom
+                .zoom_at(2.5, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        });
+        rt.frame(1.0 / 60.0);
+    };
+    let preview_center = |rt: &Runtime<State>| {
+        let r = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("preview"))
+            .expect("preview")
+            .rect;
+        (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
+    };
+
+    // 1. Crop & Rotate (tool canvas with handles) open: single tap does NOT return to fit.
+    let mut rt = big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry open", idle);
+    zoom_in(&mut rt);
+    let (cx, cy) = preview_center(&rt);
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1.0 / 60.0);
+    rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
+    assert!(
+        rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
+        "single tap must not fit while Crop & Rotate handles are active"
+    );
+
+    // 2. Armed eyedropper: single tap samples and does NOT return to fit.
+    rt.update(|s, _| {
+        s.selected = None;
+        add_tool(s, &ToolId::new("builtin.white_balance"));
+    });
+    settle(&mut rt, "wb open", idle);
+    let wb_id = rt.state.selected.expect("wb selected");
+    tap(&mut rt, &format!("eyedropper-{}-neutral", wb_id.0));
+    rt.frame(1.0 / 60.0);
+    assert!(eyedropper::any_armed(&rt.state), "eyedropper armed");
+    let (cx, cy) = preview_center(&rt);
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1.0 / 60.0);
+    rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
+    assert!(
+        rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
+        "single tap must not fit while eyedropper is armed"
+    );
+
+    // 3. Brush mask screen active: single tap paints and does NOT return to fit.
+    rt.update(|s, _| {
+        eyedropper::disarm(s);
+    });
+    crate::masks::tests::add(&mut rt, "builtin.mask.brush");
+    zoom_in(&mut rt);
+    assert!(rt.state.masks.screen().is_some(), "brush screen active");
+    let (cx, cy) = preview_center(&rt);
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1.0 / 60.0);
+    rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
+    assert!(
+        rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
+        "single tap must not fit while brush mask screen is active"
+    );
 }

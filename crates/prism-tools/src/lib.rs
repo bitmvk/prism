@@ -320,7 +320,11 @@ impl GeomParams {
 
 /// Width / height of the aspect preset (None = Free): the label's ratio `r` turned to
 /// `max(r, 1/r)` for Landscape or `min(r, 1/r)` for Portrait; Auto follows `pre_frame`.
-fn target_aspect(aspect: usize, orientation: usize, pre_frame: [f32; 2]) -> Option<f32> {
+pub fn geometry_target_aspect(
+    aspect: usize,
+    orientation: usize,
+    pre_frame: [f32; 2],
+) -> Option<f32> {
     if aspect == ASPECT_FREE {
         return None;
     }
@@ -343,6 +347,15 @@ fn target_aspect(aspect: usize, orientation: usize, pre_frame: [f32; 2]) -> Opti
     } else {
         r.min(1.0 / r)
     })
+}
+
+/// The pre-crop frame dimensions (the input `frame` turned by `crop.rotate90`).
+pub fn geometry_pre_crop_frame(p: &Params, frame: Rect) -> [f32; 2] {
+    GeomParams::from_params(p).pre_crop_frame([frame.width(), frame.height()])
+}
+
+fn target_aspect(aspect: usize, orientation: usize, pre_frame: [f32; 2]) -> Option<f32> {
+    geometry_target_aspect(aspect, orientation, pre_frame)
 }
 
 fn effective_crop(g: &GeomParams, pre_frame: [f32; 2]) -> Rect {
@@ -684,6 +697,29 @@ fn fit_scale(p: &Params, in_frame: [f32; 2]) -> (f32, bool) {
     (((hi * 100.0).ceil() / 100.0).clamp(base, hi_pct), true)
 }
 
+/// Whether every Geometry-section field except `constrain` is untouched (at default, or
+/// only reflecting a Crop & Rotate straighten + constrained scale). While true, cropping is
+/// always constrained regardless of `geometry.constrain`.
+pub fn geometry_is_untouched(p: &Params) -> bool {
+    let g = GeomParams::from_params(p);
+    geometry_warps_default(&g) && (g.scale == 100.0 || (g.rotate != 0.0 && g.scale >= 100.0))
+}
+
+fn geometry_warps_default(g: &GeomParams) -> bool {
+    g.distortion == 0.0
+        && g.vertical == 0.0
+        && g.horizontal == 0.0
+        && g.aspect == 0.0
+        && g.offset_x == 0.0
+        && g.offset_y == 0.0
+}
+
+/// Effective Constrain crop state: always true while Geometry is untouched, otherwise
+/// `geometry.constrain`.
+pub fn geometry_effective_constrain(p: &Params) -> bool {
+    geometry_is_untouched(p) || p.get_at_as::<bool>("geometry.constrain").unwrap_or(false)
+}
+
 /// Whether Constrain crop can fill the effective crop at the maximum Scale (400 %). The app
 /// disables the toggle while this is false, so the user cannot turn on a setting that would
 /// leave white in the output.
@@ -710,11 +746,12 @@ fn set_struct_field(p: &mut Params, group: &str, key: &str, v: ParamValue) -> bo
 ///   struct writes to `crop` or `geometry`.
 /// - Rotate 90° resets the crop rect (it lived in the old orientation).
 /// - Flips mirror the crop rect in the pre-crop frame, so the same content stays framed.
-/// - Constrain crop on: any change that can uncover the cropped output sets
-///   `geometry.scale` to [`fit_scale`]; switching it on fits, switching it off returns to
-///   100 % (tilt without zoom). Lowering Scale below the fit by hand turns Constrain off,
-///   so the toggle always tells the truth. If the crop cannot be covered even at the
-///   maximum scale, Scale stays at the maximum and Constrain is switched off.
+/// - Effective Constrain crop (always on while Geometry is untouched, else
+///   `geometry.constrain`): any change that can uncover the cropped output sets
+///   `geometry.scale` to [`fit_scale`]; switching `geometry.constrain` on fits, switching it
+///   off (when Geometry is touched) returns to 100 %. Lowering Scale below the fit by hand
+///   turns `geometry.constrain` off when it was on. If the crop cannot be covered even at the
+///   maximum scale, Scale stays at the maximum and `geometry.constrain` is turned off.
 fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
     let in_frame = [ctx.frame.width(), ctx.frame.height()];
     let set = |p: &mut Params, path: &str, v: ParamValue| {
@@ -723,21 +760,27 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
         }
     };
     let get = |p: &Params, path: &str, d: f32| p.get_at_as::<f32>(path).unwrap_or(d);
+
+    // Check untouched state before syncing `crop.straighten` <-> `geometry.rotate`: returning
+    // Straighten/Rotate from non-zero to 0° still has the previous constrained `scale > 100`
+    // until `fit_scale` resets it below.
+    let g_before = GeomParams::from_params(p);
+    let prev_rotate = if changed.is("geometry.rotate") {
+        get(p, "crop.straighten", 0.0)
+    } else {
+        g_before.rotate
+    };
+    let was_untouched = geometry_warps_default(&g_before)
+        && (g_before.scale == 100.0 || (prev_rotate != 0.0 && g_before.scale >= 100.0));
+
     if changed.is("crop") {
         let v = get(p, "crop.straighten", 0.0);
         set(p, "geometry.rotate", ParamValue::Float(v));
     } else if changed.is("geometry") {
+        // The changed whole `geometry` struct (including `scale` and `constrain`) is restored
+        // after `on_change`, so only the linked `crop.straighten` field outside it can sync.
         let v = get(p, "geometry.rotate", 0.0);
         set(p, "crop.straighten", ParamValue::Float(v));
-        // The changed whole struct is restored after `on_change`, so a refit of
-        // `geometry.scale` here would be discarded. If the submitted Scale cannot cover,
-        // turn Constrain off (outside the changed path) rather than leave a lying toggle.
-        if p.get_at_as::<bool>("crop.constrain").unwrap_or(true) {
-            let (fit, covered) = fit_scale(p, in_frame);
-            if !covered || get(p, "geometry.scale", 100.0) < fit {
-                set(p, "crop.constrain", ParamValue::Bool(false));
-            }
-        }
     } else if changed.is("crop.straighten") {
         let v = get(p, "crop.straighten", 0.0);
         set(p, "geometry.rotate", ParamValue::Float(v));
@@ -780,7 +823,8 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
         };
         set(p, "crop.rect", ParamValue::Rect(r));
     }
-    let constrain = p.get_at_as::<bool>("crop.constrain").unwrap_or(true);
+    let switch_on = p.get_at_as::<bool>("geometry.constrain").unwrap_or(false);
+    let constrain = was_untouched || switch_on;
     let uncovers = [
         "crop",
         "crop.straighten",
@@ -800,7 +844,7 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
     ]
     .iter()
     .any(|k| changed.is(k));
-    if changed.is("crop.constrain") {
+    if changed.is("geometry.constrain") {
         if constrain {
             let (scale, _) = fit_scale(p, in_frame);
             set(p, "geometry.scale", ParamValue::Float(scale));
@@ -810,14 +854,14 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
             set(p, "geometry.scale", ParamValue::Float(100.0));
         }
     } else if changed.is("geometry.scale") {
-        if constrain && get(p, "geometry.scale", 100.0) < fit_scale(p, in_frame).0 {
-            set(p, "crop.constrain", ParamValue::Bool(false));
+        if switch_on && get(p, "geometry.scale", 100.0) < fit_scale(p, in_frame).0 {
+            set(p, "geometry.constrain", ParamValue::Bool(false));
         }
     } else if constrain && uncovers {
         let (scale, covered) = fit_scale(p, in_frame);
         set(p, "geometry.scale", ParamValue::Float(scale));
-        if !covered {
-            set(p, "crop.constrain", ParamValue::Bool(false));
+        if !covered && switch_on {
+            set(p, "geometry.constrain", ParamValue::Bool(false));
         }
     }
 }
@@ -883,71 +927,80 @@ fn geometry_drag(p: &mut Params, frame: Rect, id: &str, pos: Pt) {
     set_struct_field(p, "crop", "rect", ParamValue::Rect(next));
 }
 
-/// Geometry v1 → v2. v1 had `crop.{rect, aspect, portrait}`, `rotate.{straighten, rotate90,
-/// flip_h, flip_v}` and `perspective.{vertical, horizontal, rotate, aspect, scale, offset_*}`,
-/// and straighten shrank the frame. v2 keeps the frame, so every migrated v1 record starts
-/// with Constrain crop ON: that is the closest match to v1's auto-crop, and re-fitting
-/// reproduces a covered output. The rect is kept as-is; mapping it into the new pre-crop
-/// frame is approximate because v1's frame shrank under straighten. A v1 "Original +
-/// portrait" becomes the Portrait orientation, which matches how v1 framed landscape
-/// photos. Aspect indices are unchanged (v1's 16:9 is v2's 9:16 in Landscape).
-fn migrate_geometry(from: u32, p: Params) -> Params {
-    if from >= 2 {
-        return p;
+/// Geometry v1 → v2 → v3.
+/// - v1 → v2: v1 had `crop.{rect, aspect, portrait}`, `rotate.{straighten, rotate90,
+///   flip_h, flip_v}` and `perspective.{vertical, horizontal, rotate, aspect, scale, offset_*}`,
+///   and straighten shrank the frame. v2 keeps the frame, so every migrated v1 record starts
+///   with Constrain crop ON: that is the closest match to v1's auto-crop, and re-fitting
+///   reproduces a covered output.
+/// - v2 → v3: `constrain` moves from `crop` to `geometry` (default false). Any existing
+///   `crop.constrain` value is moved to `geometry.constrain` and removed from `crop`.
+fn migrate_geometry(from: u32, mut p: Params) -> Params {
+    if from < 2 {
+        let f = |k: &str, d: f32| p.get_at_as::<f32>(k).unwrap_or(d);
+        let b = |k: &str| p.get_at_as::<bool>(k).unwrap_or(false);
+        let aspect: usize = p.get_at_as("crop.aspect").unwrap_or(0).min(7);
+        let orientation = match (b("crop.portrait"), aspect) {
+            (true, _) => 2,
+            (false, 2..) => 1,
+            (false, _) => 0,
+        };
+        let rotate =
+            (f("rotate.straighten", 0.0) + f("perspective.rotate", 0.0)).clamp(-45.0, 45.0);
+        let geometry: [(&str, f32); 8] = [
+            ("distortion", 0.0),
+            ("vertical", f("perspective.vertical", 0.0)),
+            ("horizontal", f("perspective.horizontal", 0.0)),
+            ("rotate", rotate),
+            ("aspect", f("perspective.aspect", 0.0)),
+            (
+                "scale",
+                f("perspective.scale", 100.0).clamp(SCALE_RANGE.0, SCALE_RANGE.1),
+            ),
+            ("offset_x", f("perspective.offset_x", 0.0)),
+            ("offset_y", f("perspective.offset_y", 0.0)),
+        ];
+        let crop = [
+            (
+                "rect",
+                ParamValue::Rect(p.get_at_as("crop.rect").unwrap_or_else(default_crop_rect)),
+            ),
+            ("aspect", ParamValue::Enum(aspect)),
+            ("orientation", ParamValue::Enum(orientation)),
+            ("straighten", ParamValue::Float(rotate)),
+            (
+                "rotate90",
+                ParamValue::Enum(p.get_at_as::<usize>("rotate.rotate90").unwrap_or(0).min(3)),
+            ),
+            ("flip_h", ParamValue::Bool(b("rotate.flip_h"))),
+            ("flip_v", ParamValue::Bool(b("rotate.flip_v"))),
+            ("constrain", ParamValue::Bool(true)),
+        ];
+        let mut out = Params::default();
+        out.set(
+            "crop",
+            ParamValue::Struct(crop.into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
+        );
+        out.set(
+            "geometry",
+            ParamValue::Struct(
+                geometry
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
+                    .collect(),
+            ),
+        );
+        p = out;
     }
-    let f = |k: &str, d: f32| p.get_at_as::<f32>(k).unwrap_or(d);
-    let b = |k: &str| p.get_at_as::<bool>(k).unwrap_or(false);
-    let aspect: usize = p.get_at_as("crop.aspect").unwrap_or(0).min(7);
-    let orientation = match (b("crop.portrait"), aspect) {
-        (true, _) => 2,
-        (false, 2..) => 1,
-        (false, _) => 0,
-    };
-    let rotate = (f("rotate.straighten", 0.0) + f("perspective.rotate", 0.0)).clamp(-45.0, 45.0);
-    let geometry: [(&str, f32); 8] = [
-        ("distortion", 0.0),
-        ("vertical", f("perspective.vertical", 0.0)),
-        ("horizontal", f("perspective.horizontal", 0.0)),
-        ("rotate", rotate),
-        ("aspect", f("perspective.aspect", 0.0)),
-        (
-            "scale",
-            f("perspective.scale", 100.0).clamp(SCALE_RANGE.0, SCALE_RANGE.1),
-        ),
-        ("offset_x", f("perspective.offset_x", 0.0)),
-        ("offset_y", f("perspective.offset_y", 0.0)),
-    ];
-    let crop = [
-        (
-            "rect",
-            ParamValue::Rect(p.get_at_as("crop.rect").unwrap_or_else(default_crop_rect)),
-        ),
-        ("aspect", ParamValue::Enum(aspect)),
-        ("orientation", ParamValue::Enum(orientation)),
-        ("straighten", ParamValue::Float(rotate)),
-        (
-            "rotate90",
-            ParamValue::Enum(p.get_at_as::<usize>("rotate.rotate90").unwrap_or(0).min(3)),
-        ),
-        ("flip_h", ParamValue::Bool(b("rotate.flip_h"))),
-        ("flip_v", ParamValue::Bool(b("rotate.flip_v"))),
-        ("constrain", ParamValue::Bool(true)),
-    ];
-    let mut out = Params::default();
-    out.set(
-        "crop",
-        ParamValue::Struct(crop.into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
-    );
-    out.set(
-        "geometry",
-        ParamValue::Struct(
-            geometry
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
-                .collect(),
-        ),
-    );
-    out
+    if from < 3 {
+        let old = match p.0.get_mut("crop") {
+            Some(ParamValue::Struct(m)) => m.remove("constrain"),
+            _ => None,
+        };
+        let constrain = matches!(old, Some(ParamValue::Bool(true)));
+        set_struct_field(&mut p, "geometry", "constrain", ParamValue::Bool(constrain));
+    }
+    p
 }
 
 // ── color grading migration ─────────────────────────────────────────
