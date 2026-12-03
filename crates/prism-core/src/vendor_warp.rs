@@ -198,7 +198,7 @@ fn sony_knots(entry: &Entry, planes: usize) -> Option<Vec<Vec<f64>>> {
         .collect();
     let (&count, rest) = values.split_first()?;
     let count = count as usize;
-    if count > rest.len() || count % planes != 0 || count / planes < 2 {
+    if count > rest.len() || !count.is_multiple_of(planes) || count / planes < 2 {
         return None;
     }
     Some(

@@ -148,6 +148,21 @@ fn reveal_tool_cell(rt: &mut Runtime<State>, key: &str) {
     rt.frame(1.0);
 }
 
+/// Scrolls the open panel, as a finger would, until its row `key` is fully inside it.
+pub(super) fn reveal_panel_row(rt: &mut Runtime<State>, key: &str) {
+    rt.frame(0.0);
+    let panel = element_rect(rt, "panel");
+    let row = element_rect(rt, key);
+    if row[1] >= panel[1] && row[1] + row[3] <= panel[1] + panel[3] {
+        return;
+    }
+    let (x, y) = (panel[0] + panel[2] * 0.5, panel[1] + panel[3] * 0.5);
+    rt.wheel_xy(x, y, 0.0, y - (row[1] + row[3] * 0.5));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
 /// Opens `name` with `bytes` through the app's real open path.
 pub(super) fn open_via(rt: &mut Runtime<State>, name: &str, bytes: Vec<u8>) {
     rt.update(|s, _| s.open(FileHandle::from_bytes(name, bytes)));
@@ -10933,6 +10948,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         "{:?}",
         texts(&rt)
     );
+    reveal_panel_row(&mut rt, "raw-lens-profiles");
     tap(&mut rt, "raw-lens-profiles");
     assert!(rt.find("lens-profiles-empty").is_some());
 
@@ -11012,6 +11028,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     rt.update(|s, _| s.set_engine(eng.clone()));
 
     // Delete: gone from the list, the folder and the photo.
+    reveal_panel_row(&mut rt, "raw-lens-profiles");
     tap(&mut rt, "raw-lens-profiles");
     tap(&mut rt, "lens-profile-delete-0");
     assert!(rt.state.app_data.lens_profiles().is_empty());

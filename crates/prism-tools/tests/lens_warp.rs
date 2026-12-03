@@ -97,8 +97,8 @@ fn max_error(p: &Pixels, border: u32, want: impl Fn(f32, f32, usize) -> f32) -> 
     for y in border..p.size.h - border {
         for x in border..p.size.w - border {
             let got = p.data[(y * p.size.w + x) as usize];
-            for c in 0..3 {
-                let e = (got[c] - want(x as f32 + 0.5, y as f32 + 0.5, c)).abs();
+            for (c, v) in got.iter().take(3).enumerate() {
+                let e = (v - want(x as f32 + 0.5, y as f32 + 0.5, c)).abs();
                 worst = worst.max(e);
             }
         }

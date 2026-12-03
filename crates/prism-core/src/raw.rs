@@ -526,7 +526,7 @@ fn attach_metadata(
         // radial over the decoded frame; only mosaic raws use them.
         let is_dng =
             dng_ifd.is_some() || decoder.format_hint() == rawler::decoders::FormatHint::DNG;
-        let vendor_frame = (!is_dng && dev.cfa.is_some()).then(|| crate::makernote::Frame {
+        let vendor_frame = (!is_dng && dev.cfa.is_some()).then_some(crate::makernote::Frame {
             sensor: [raw.width as u32, raw.height as u32],
             crop_origin: [dev.x0 as u32, dev.y0 as u32],
             crop: [dev.w as u32, dev.h as u32],
