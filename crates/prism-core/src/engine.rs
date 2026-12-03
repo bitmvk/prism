@@ -1122,7 +1122,8 @@ impl Engine {
                                     def.id
                                 ))
                             })?;
-                            let ctx = Engine::ctx_for_src(src, scale, frame, plan.tool_data.clone());
+                            let ctx =
+                                Engine::ctx_for_src(src, scale, frame, plan.tool_data.clone());
                             let r = bounds(&inst.params, &ctx, frame.rect());
                             frame = Frame {
                                 pt: [r.width().max(1e-4), r.height().max(1e-4)],
@@ -1361,7 +1362,16 @@ impl Engine {
             before.output = rec.output.clone();
             before.blobs = rec.blobs.clone();
             before.next_id = rec.next_id;
-            self.walk_probe(walk, fp, inst, &def, &before, src, &[], source_frame(src.size))?;
+            self.walk_probe(
+                walk,
+                fp,
+                inst,
+                &def,
+                &before,
+                src,
+                &[],
+                source_frame(src.size),
+            )?;
         }
         Ok(())
     }
@@ -2499,7 +2509,8 @@ impl Engine {
             {
                 let def = self.def(i)?;
                 if def.is_geometry() && !i.is_identity(&def) {
-                    let ctx = Self::ctx_for_src(src, 1.0, plan.frames[&i.id], plan.tool_data.clone());
+                    let ctx =
+                        Self::ctx_for_src(src, 1.0, plan.frames[&i.id], plan.tool_data.clone());
                     out.push((i.clone(), ctx));
                 }
             }
@@ -2696,7 +2707,9 @@ impl Engine {
             return Ok(Some(start));
         }
         let mut found = None;
-        walk(self, src, &rec.stack, start, scale, tool_data, inst, &mut found)?;
+        walk(
+            self, src, &rec.stack, start, scale, tool_data, inst, &mut found,
+        )?;
         Ok(found)
     }
 

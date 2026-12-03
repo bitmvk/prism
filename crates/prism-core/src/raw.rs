@@ -523,9 +523,7 @@ fn attach_metadata(
             .or_else(|| {
                 // Maker-note tables describe native raws; DNGs carry their own opcodes and
                 // may still hold a copied maker note that is not in its original place.
-                if dng_ifd.is_some()
-                    || decoder.format_hint() == rawler::decoders::FormatHint::DNG
-                {
+                if dng_ifd.is_some() || decoder.format_hint() == rawler::decoders::FormatHint::DNG {
                     return None;
                 }
                 // Vendor tables are radial over the decoded frame; only mosaic raws use them.

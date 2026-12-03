@@ -197,10 +197,13 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     assert_eq!(steps(&rt), 1);
     assert!(armed(&rt.state).is_none(), "one pick per arming");
 
-    // Two quick taps do not zoom while armed.
-    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
-    tap_at(&mut rt, c);
-    tap_at(&mut rt, c);
+    // Two quick taps do not zoom while armed. Each pick disarms, so re-arm before the second:
+    // an unarmed tap on the zoomed photo would (correctly) schedule a return to fit.
+    for _ in 0..2 {
+        tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+        tap_at(&mut rt, c);
+    }
+    assert!(rt.state.pending_single_tap_fit.is_none(), "picks never fit");
     settled(&mut rt);
     let p = element_rect(&rt, "preview");
     let outside = (p[0] + 2.0, p[1] + 2.0);
