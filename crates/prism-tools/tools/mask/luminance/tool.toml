@@ -9,6 +9,9 @@ placement = "middle"
 [kind]
 type = "pixel"
 wgsl = "shader.wgsl"
+# The response depends on the image, so the core evaluates it once at a fixed analysis
+# resolution (see ToolKind::Pixel::reads_image).
+reads_image = true
 
 # Range on perceptual (sRGB-encoded) luminance, 0..1.
 [[params]]

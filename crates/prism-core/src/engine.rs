@@ -13,8 +13,8 @@ use crate::edit::{
     Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, RawBlock, SourceRef, StackEntry,
 };
 use crate::exec::{
-    CoreRes, Exec, Flow, Frame, Frm, LayerRaster, Plan, PlannedProbe, Region, Stop, asks_mask_in,
-    mask_index, source_frame,
+    CoreRes, Exec, Flow, Frame, Frm, LayerRaster, Plan, PlannedProbe, RangeInput, Region, Stop,
+    asks_mask_in, mask_index, source_frame, through_mask,
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
@@ -162,6 +162,13 @@ pub struct DebugStats {
     pub proxy_builds: u64,
     /// Frame probe inputs developed so far (cache misses of the probe input).
     pub probe_inputs: u64,
+    /// Range-mask analysis inputs developed (cache misses of the stack-below image).
+    pub range_inputs: u64,
+    /// Range-mask layers evaluated at analysis resolution (cache misses).
+    pub range_masks: u64,
+    /// Guided-filter upsamplings run (render-scale range layer tiles not served by the
+    /// mask layer cache).
+    pub range_guided: u64,
     pub units: usize,
     pub pipelines: usize,
     pub uploaded_bytes: u64,
@@ -251,6 +258,26 @@ const DEFAULT_PROBE_BUDGET: u64 = 8 << 20;
 const DEFAULT_PROBE_STAT_BUDGET: u64 = 8 << 20;
 /// Long edge in px of the low-resolution whole-frame probe image handed to `FrameProbe`.
 const PROBE_LONG_EDGE: f32 = 128.0;
+/// Long edge in full-resolution px at which an image-dependent range mask (color,
+/// luminance) is evaluated once. The preview proxy's scale is chosen per render request
+/// (and absent for exports), so it is not a stable analysis grid; a fixed source-relative
+/// resolution makes preview and export select the same regions regardless of device or
+/// zoom. 2048 matches the Android tile bound and leaves a 1600 px preview comfortably
+/// below it, so previews sample the analysis mask directly.
+pub(crate) const RANGE_ANALYSIS_LONG_EDGE: f32 = 2048.0;
+/// Guided-filter radius (full-resolution source px) used to lift the analysis mask to a
+/// larger render. Source-relative so the refinement covers the same photo detail at every
+/// zoom; the render-px radius and halo scale with `scale`.
+pub(crate) const RANGE_GUIDE_RADIUS: f32 = 6.0;
+/// Guided-filter regularizer on the response guide's variance (0..1).
+pub(crate) const RANGE_GUIDE_EPS: f32 = 1e-3;
+/// Range analysis caches, independent of `set_cache_budget` so a small result cache cannot
+/// make them thrash: room for two mask stacks, each with its 2048 px `Rgba16Float` input
+/// (~25 MB) and four `R32Float` layer masks (~12.6 MB each; r16float/r8unorm are not
+/// storage formats in core WebGPU). Inputs and masks have separate budgets, and a cached
+/// mask is used without its input, so losing an input never forces a redevelop.
+const RANGE_INPUT_BUDGET: u64 = 64 << 20;
+const RANGE_MASK_BUDGET: u64 = 128 << 20;
 
 /// Cached result: image, frame size (Pt) and tile origin.
 type CachedFrame = (Img, [f32; 2], [i32; 2]);
@@ -318,6 +345,12 @@ pub struct Engine {
     /// Rasterized mask layer sources, so one edited layer does not rerun the others and a
     /// brush only adds its new dabs (see `Exec::mask_source`).
     pub(crate) mask_layers: Mutex<Lru<u64, LayerRaster>>,
+    /// Range-mask analysis inputs at `RANGE_ANALYSIS_LONG_EDGE`, keyed by the stack
+    /// prefix, and one mask per layer keyed by input × layer params.
+    pub(crate) range_input_cache: Mutex<Lru<u64, RangeInput>>,
+    pub(crate) range_mask_cache: Mutex<Lru<u64, Img>>,
+    /// Developed analysis bases (one per stored source), like the preview proxy.
+    pub(crate) analysis_bases: Mutex<HashMap<String, ProxyEntry>>,
     /// Low-resolution whole-frame working images for `FrameProbe` callbacks (CPU memory).
     probe_cache: Mutex<Lru<u64, Arc<CpuImage>>>,
     /// Computed `FrameProbe` results, keyed by the probe input and the tool's params, so
@@ -331,6 +364,12 @@ pub struct Engine {
     pub(crate) proxy_builds: AtomicU64,
     /// Frame probe inputs developed (see `DebugStats::probe_inputs`).
     probe_inputs: AtomicU64,
+    /// Range-mask analysis inputs developed (see `DebugStats::range_inputs`).
+    pub(crate) range_inputs: AtomicU64,
+    /// Range-mask layers evaluated at analysis resolution (`DebugStats::range_masks`).
+    pub(crate) range_masks: AtomicU64,
+    /// Guided upsampling passes actually run (`DebugStats::range_guided`).
+    pub(crate) range_guided: AtomicU64,
     /// When false, scale < 1 renders develop per tile as before (used by tests to compare
     /// the proxy path against the reference).
     proxy_enabled: AtomicBool,
@@ -445,11 +484,17 @@ impl Engine {
             blob_tex: Mutex::default(),
             cache: Mutex::new(Lru::new(DEFAULT_CACHE_BUDGET)),
             mask_layers: Mutex::new(Lru::new(MASK_LAYER_BUDGET)),
+            range_input_cache: Mutex::new(Lru::new(RANGE_INPUT_BUDGET)),
+            range_mask_cache: Mutex::new(Lru::new(RANGE_MASK_BUDGET)),
+            analysis_bases: Mutex::default(),
             probe_cache: Mutex::new(Lru::new(DEFAULT_PROBE_BUDGET)),
             probe_stats: Mutex::new(Lru::new(DEFAULT_PROBE_STAT_BUDGET)),
             proxy: Mutex::default(),
             proxy_builds: AtomicU64::new(0),
             probe_inputs: AtomicU64::new(0),
+            range_inputs: AtomicU64::new(0),
+            range_masks: AtomicU64::new(0),
+            range_guided: AtomicU64::new(0),
             proxy_enabled: AtomicBool::new(true),
             encoders: Mutex::default(),
             max_tile: AtomicU32::new(max_tile),
@@ -539,9 +584,12 @@ impl Engine {
                 .retain(|(source, _)| source != &id);
             self.cache.lock().unwrap().clear();
             self.mask_layers.lock().unwrap().clear();
+            self.range_input_cache.lock().unwrap().clear();
+            self.range_mask_cache.lock().unwrap().clear();
             self.probe_cache.lock().unwrap().clear();
             self.probe_stats.lock().unwrap().clear();
             self.blob_tex.lock().unwrap().clear();
+            self.analysis_bases.lock().unwrap().remove(&id);
             let mut proxy = self.proxy.lock().unwrap();
             proxy.remove(&(id.clone(), false));
             proxy.remove(&(id, true));
@@ -562,9 +610,12 @@ impl Engine {
         // way to guarantee this source's textures are gone.
         self.cache.lock().unwrap().clear();
         self.mask_layers.lock().unwrap().clear();
+        self.range_input_cache.lock().unwrap().clear();
+        self.range_mask_cache.lock().unwrap().clear();
         self.probe_cache.lock().unwrap().clear();
         self.probe_stats.lock().unwrap().clear();
         self.blob_tex.lock().unwrap().clear();
+        self.analysis_bases.lock().unwrap().remove(id);
         let mut proxy = self.proxy.lock().unwrap();
         proxy.remove(&(id.to_string(), false));
         proxy.remove(&(id.to_string(), true));
@@ -577,9 +628,12 @@ impl Engine {
         self.uploads.lock().unwrap().clear();
         self.cache.lock().unwrap().clear();
         self.mask_layers.lock().unwrap().clear();
+        self.range_input_cache.lock().unwrap().clear();
+        self.range_mask_cache.lock().unwrap().clear();
         self.probe_cache.lock().unwrap().clear();
         self.probe_stats.lock().unwrap().clear();
         self.blob_tex.lock().unwrap().clear();
+        self.analysis_bases.lock().unwrap().clear();
         self.proxy.lock().unwrap().clear();
     }
 
@@ -889,7 +943,7 @@ impl Engine {
         issues
     }
 
-    fn source(&self, rec: &EditRecord) -> Result<Arc<SourceImage>> {
+    pub(crate) fn source(&self, rec: &EditRecord) -> Result<Arc<SourceImage>> {
         self.sources
             .lock()
             .unwrap()
@@ -984,6 +1038,7 @@ impl Engine {
         let mut data = self.tool_data.lock().unwrap();
         *data = data.with(value);
         self.clear_caches();
+        self.analysis_bases.lock().unwrap().clear();
         self.proxy.lock().unwrap().clear();
     }
 
@@ -1067,8 +1122,7 @@ impl Engine {
                                     def.id
                                 ))
                             })?;
-                            let ctx =
-                                Engine::ctx_for_src(src, scale, frame, plan.tool_data.clone());
+                            let ctx = Engine::ctx_for_src(src, scale, frame, plan.tool_data.clone());
                             let r = bounds(&inst.params, &ctx, frame.rect());
                             frame = Frame {
                                 pt: [r.width().max(1e-4), r.height().max(1e-4)],
@@ -1225,7 +1279,7 @@ impl Engine {
         self.executor_with_data(rec, src, req, stop, caching, self.tool_data())
     }
 
-    fn executor_with_data<'a>(
+    pub(crate) fn executor_with_data<'a>(
         &'a self,
         rec: &'a EditRecord,
         src: Arc<SourceImage>,
@@ -1307,16 +1361,7 @@ impl Engine {
             before.output = rec.output.clone();
             before.blobs = rec.blobs.clone();
             before.next_id = rec.next_id;
-            self.walk_probe(
-                walk,
-                fp,
-                inst,
-                &def,
-                &before,
-                src,
-                &[],
-                source_frame(src.size),
-            )?;
+            self.walk_probe(walk, fp, inst, &def, &before, src, &[], source_frame(src.size))?;
         }
         Ok(())
     }
@@ -1474,7 +1519,7 @@ impl Engine {
     /// the stack prefix before the probe. It excludes the preview proxy and render scale by
     /// design: a probe is always developed directly at `PROBE_LONG_EDGE`.
     /// Includes the tool data generation: probes and the tools before them may read it.
-    fn probe_input_key(
+    pub(crate) fn probe_input_key(
         src: &SourceImage,
         rec: &EditRecord,
         prefix: &[StackEntry],
@@ -1485,6 +1530,53 @@ impl Engine {
             mix(src.content_hash, hash_of(&(src.size, data_gen))),
             mix(mix(hash_of(&rec.working), raw), hash_of(prefix)),
         )
+    }
+
+    /// A copy of `rec` with `stack` in place of its own (same source, raw block, output and
+    /// blobs). Used to render a stack prefix as a record.
+    pub(crate) fn record_with_stack(rec: &EditRecord, stack: Vec<StackEntry>) -> EditRecord {
+        let mut r = EditRecord::new(rec.source.clone());
+        r.working = rec.working;
+        r.raw = rec.raw.clone();
+        r.stack = stack;
+        r.output = rec.output.clone();
+        r.blobs = rec.blobs.clone();
+        r.next_id = rec.next_id;
+        r
+    }
+
+    /// Renders a stack prefix whole-frame at `scale`, tile by tile within `max_tile`, and
+    /// hands each finished tile to `sink`. Probe inputs and range analysis share this one
+    /// path (and the same prefix record); `base` starts the stack from an already-developed
+    /// whole-frame image instead of developing the source.
+    #[allow(clippy::too_many_arguments)] // private plumbing: source, stack, scale, sink
+    pub(crate) fn render_prefix(
+        &self,
+        rec: &EditRecord,
+        src: Arc<SourceImage>,
+        prefix: &[StackEntry],
+        scale: f32,
+        tool_data: ToolData,
+        base: Option<(Img, f32)>,
+        mut sink: impl FnMut(&mut Exec, Region, Region, Region) -> Result<()>,
+    ) -> Result<()> {
+        let prefix_rec = Self::record_with_stack(rec, prefix.to_vec());
+        let req = RenderRequest::full(scale);
+        let mut ex = self.executor_with_data(&prefix_rec, src, req, None, false, tool_data)?;
+        ex.set_direct();
+        if let Some((img, scale)) = base {
+            ex.set_base(img, scale);
+        }
+        let out = self.out_region(&ex.plan, ex.long_edge, req);
+        for tile in self.tiles(&ex, out)? {
+            let rect = tile.intersect(out);
+            if rect.is_empty() {
+                continue;
+            }
+            sink(&mut ex, tile, rect, out)?;
+        }
+        self.gpu.wait()?;
+        Ok(())
     }
 
     /// Renders (or fetches from `probe_cache`) the working-space linear whole-frame image
@@ -1503,46 +1595,40 @@ impl Engine {
             return Ok(hit);
         }
         self.probe_inputs.fetch_add(1, Ordering::Relaxed);
-        let mut prefix_rec = EditRecord::new(rec.source.clone());
-        prefix_rec.working = rec.working;
-        prefix_rec.raw = rec.raw.clone();
-        prefix_rec.stack = prefix.to_vec();
-        prefix_rec.output = rec.output.clone();
-        prefix_rec.blobs = rec.blobs.clone();
-        prefix_rec.next_id = rec.next_id;
-
-        let req = RenderRequest::full(probe_scale);
-        let mut ex = self.executor_with_data(
-            &prefix_rec,
+        let mut size = Size::new(0, 0);
+        let mut data: Vec<[f32; 4]> = Vec::new();
+        self.render_prefix(
+            rec,
             src.clone(),
-            req,
-            None,
-            false,
+            prefix,
+            probe_scale,
             tool_data.clone(),
+            None,
+            |ex, tile, rect, frame_out| {
+                let frm = ex.run_tile(tile)?;
+                let px = frm.img.read(&self.gpu)?;
+                size = frame_out.size();
+                if data.is_empty() {
+                    data = vec![[0.0f32; 4]; (size.w * size.h) as usize];
+                }
+                let fw = frm.img.size.w as usize;
+                let (ox, oy) = (
+                    (rect.x - frame_out.x) as usize,
+                    (rect.y - frame_out.y) as usize,
+                );
+                let (sx, sy) = (
+                    (rect.x - frm.origin[0]) as usize,
+                    (rect.y - frm.origin[1]) as usize,
+                );
+                let rw = rect.w as usize;
+                for y in 0..rect.h as usize {
+                    let src_off = (sy + y) * fw + sx;
+                    let dst_off = (oy + y) * size.w as usize + ox;
+                    data[dst_off..dst_off + rw].copy_from_slice(&px[src_off..src_off + rw]);
+                }
+                Ok(())
+            },
         )?;
-        let out = self.out_region(&ex.plan, ex.long_edge, req);
-        let size = out.size();
-        let mut data = vec![[0.0f32; 4]; (size.w * size.h) as usize];
-        for tile in self.tiles(&ex, out)? {
-            let rect = tile.intersect(out);
-            if rect.is_empty() {
-                continue;
-            }
-            let frm = ex.run_tile(tile)?;
-            let px = frm.img.read(&self.gpu)?;
-            let fw = frm.img.size.w as usize;
-            let (ox, oy) = ((rect.x - out.x) as usize, (rect.y - out.y) as usize);
-            let (sx, sy) = (
-                (rect.x - frm.origin[0]) as usize,
-                (rect.y - frm.origin[1]) as usize,
-            );
-            let rw = rect.w as usize;
-            for y in 0..rect.h as usize {
-                let src_off = (sy + y) * fw + sx;
-                let dst_off = (oy + y) * size.w as usize + ox;
-                data[dst_off..dst_off + rw].copy_from_slice(&px[src_off..src_off + rw]);
-            }
-        }
         let img = Arc::new(CpuImage { size, data });
         let bytes = (size.w as u64) * (size.h as u64) * 16;
         self.probe_cache
@@ -1613,7 +1699,8 @@ impl Engine {
     /// GPU byte budget for cached rendered stack prefixes (evicts least-recently-used).
     pub fn set_cache_budget(&self, bytes: u64) {
         self.cache.lock().unwrap().set_budget(bytes);
-        // The mask layers follow, up to half of it.
+        // The mask layers follow, up to half of it. Range analysis has its own fixed
+        // budget: two whole-frame inputs plus their layer masks must coexist.
         let layers = (bytes / 2).min(MASK_LAYER_BUDGET);
         self.mask_layers.lock().unwrap().set_budget(layers);
     }
@@ -1671,6 +1758,9 @@ impl Engine {
             proxy_bytes,
             proxy_builds: self.proxy_builds.load(Ordering::Relaxed),
             probe_inputs: self.probe_inputs.load(Ordering::Relaxed),
+            range_inputs: self.range_inputs.load(Ordering::Relaxed),
+            range_masks: self.range_masks.load(Ordering::Relaxed),
+            range_guided: self.range_guided.load(Ordering::Relaxed),
             units: self.units.lock().unwrap().len(),
             pipelines: self.pipelines.len(),
             uploaded_bytes: crate::gpu::uploaded_bytes(),
@@ -1681,6 +1771,8 @@ impl Engine {
     pub fn clear_caches(&self) {
         self.cache.lock().unwrap().clear();
         self.mask_layers.lock().unwrap().clear();
+        self.range_input_cache.lock().unwrap().clear();
+        self.range_mask_cache.lock().unwrap().clear();
         self.probe_cache.lock().unwrap().clear();
         self.probe_stats.lock().unwrap().clear();
     }
@@ -2049,13 +2141,25 @@ impl Engine {
         stack_id: InstanceId,
         request: RenderRequest,
     ) -> Result<(Size, Vec<f32>, RenderStats)> {
+        self.render_mask_with(rec, stack_id, request, true)
+    }
+
+    /// `render_mask`; `caching = false` keeps a one-off render (`freeze_mask`) out of the
+    /// interactive caches.
+    fn render_mask_with(
+        &self,
+        rec: &EditRecord,
+        stack_id: InstanceId,
+        request: RenderRequest,
+        caching: bool,
+    ) -> Result<(Size, Vec<f32>, RenderStats)> {
         if mask_index(&rec.stack, stack_id).is_none() {
             return Err(EngineError::UnknownInstance(stack_id));
         }
         let (src, req) = self.resolve_render_source(rec, request)?;
         self.gpu.with_error_scopes(|| {
             let stop = Some(Stop::MaskOf(stack_id));
-            let mut ex = self.executor_with(rec, src, req, stop, true)?;
+            let mut ex = self.executor_with(rec, src, req, stop, caching)?;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
             let size = out.size();
             let stride = size.w as usize;
@@ -2333,22 +2437,18 @@ impl Engine {
         Ok(())
     }
 
-    /// Replaces a ministack's mask with a frozen bitmap of its current result.
+    /// Replaces a ministack's mask with a frozen bitmap of its current result. Uses the
+    /// tiled mask renderer (at scale 1.0, in the stack's own input frame), so neither the
+    /// whole frame nor the guided-filter intermediates have to fit one texture.
     pub fn freeze_mask(&self, rec: &mut EditRecord, stack: InstanceId) -> Result<()> {
-        let (frm, ex, stopped) = self.run_full(rec, 1.0, Some(Stop::MaskOf(stack)))?;
-        if !stopped {
+        if mask_index(&rec.stack, stack).is_none() {
             return Err(EngineError::UnknownInstance(stack));
         }
-        let (size, pixels) = self.read_frame(&frm, ex.long_edge, 1.0)?;
-        drop(ex);
-        let invert = rec
-            .find_mask_stack_mut(stack)
-            .map(|m| m.mask.invert)
-            .unwrap_or(false);
-        let data: Vec<f32> = pixels
-            .iter()
-            .map(|p| if invert { 1.0 - p[0] } else { p[0] })
-            .collect();
+        // Nothing above the stack runs, so the mask lies in the stack's own input frame.
+        let mut upto = rec.clone();
+        upto.stack = through_mask(&rec.stack, stack);
+        let (size, data, _) =
+            self.render_mask_with(&upto, stack, RenderRequest::full(1.0), false)?;
         let r = rec.put_blob(Blob {
             width: size.w,
             height: size.h,
@@ -2399,8 +2499,7 @@ impl Engine {
             {
                 let def = self.def(i)?;
                 if def.is_geometry() && !i.is_identity(&def) {
-                    let ctx =
-                        Self::ctx_for_src(src, 1.0, plan.frames[&i.id], plan.tool_data.clone());
+                    let ctx = Self::ctx_for_src(src, 1.0, plan.frames[&i.id], plan.tool_data.clone());
                     out.push((i.clone(), ctx));
                 }
             }
@@ -2597,9 +2696,7 @@ impl Engine {
             return Ok(Some(start));
         }
         let mut found = None;
-        walk(
-            self, src, &rec.stack, start, scale, tool_data, inst, &mut found,
-        )?;
+        walk(self, src, &rec.stack, start, scale, tool_data, inst, &mut found)?;
         Ok(found)
     }
 

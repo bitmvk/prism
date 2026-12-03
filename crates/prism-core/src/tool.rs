@@ -73,6 +73,10 @@ pub enum ToolKind {
     /// (or `-> f32` when the tool outputs a mask). Consecutive Pixel tools are fused.
     Pixel {
         wgsl: String,
+        /// Mask-only: the response depends on the image (`px`), not just geometry. Such a
+        /// range source is evaluated once at a fixed analysis resolution and lifted at
+        /// larger render scales, so preview and export select the same regions.
+        reads_image: bool,
     },
     /// One or more compute passes with intermediates; the pass writing `out` is the result.
     Filter(FilterGraph),
@@ -504,7 +508,7 @@ impl ToolDef {
     /// Key of the Strokes param whose dabs the core may rasterize in parts: the only one of
     /// a Pixel mask tool whose shader folds them from `core_internal_dab_base()` (see the prelude).
     pub(crate) fn dab_param(&self) -> Option<&str> {
-        let ToolKind::Pixel { wgsl } = &self.kind else {
+        let ToolKind::Pixel { wgsl, .. } = &self.kind else {
             return None;
         };
         if self.output != ToolOutput::Mask || !wgsl.contains("core_internal_dab_base()") {
@@ -516,6 +520,20 @@ impl ToolDef {
             .filter(|s| matches!(s.kind, ParamKind::Strokes));
         let only = strokes.next()?;
         strokes.next().is_none().then_some(only.key.as_str())
+    }
+
+    /// True if this is an image-dependent Pixel mask source (e.g. color range, luminance
+    /// range): a `ToolOutput::Mask` `Pixel` tool whose manifest sets `reads_image = true`.
+    /// Range masks are evaluated once at a fixed analysis resolution and guided-upsampled
+    /// when rendering larger, so preview and export select the same regions.
+    pub(crate) fn is_range_mask(&self) -> bool {
+        matches!(
+            self.kind,
+            ToolKind::Pixel {
+                reads_image: true,
+                ..
+            }
+        )
     }
 
     /// True if `pass` should execute for `params` (empty `when` always runs; otherwise at

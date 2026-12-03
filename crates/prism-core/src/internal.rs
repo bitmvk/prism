@@ -209,6 +209,157 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
+/// Samples a whole-frame analysis mask (`core_input`, `r32float`) into a render tile
+/// (`core_out`, `r32float`) at `ratio = analysis_scale / render_scale` (>= ~1).
+/// Exact 1:1 texel lookup when `ratio == 1`, area-average box filter when downsampling.
+pub fn range_sample() -> Unit {
+    unit(
+        r#"
+struct P { ratio: f32 }
+@group(1) @binding(0) var<uniform> p: P;
+@group(2) @binding(0) var core_out: texture_storage_2d<r32float, write>;
+fn range_safe(v: f32) -> f32 { return select(0.0, clamp(v, 0.0, 1.0), v == v); }
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    let dims = textureDimensions(core_out);
+    if (id.x >= dims.x || id.y >= dims.y) { return; }
+    let o = vec2f(vec2i(id.xy) + core_globals.origin);
+    let x0 = o * p.ratio;
+    let x1 = (o + 1.0) * p.ratio;
+    var acc = 0.0;
+    var wsum = 0.0;
+    for (var y = i32(floor(x0.y)); y < i32(ceil(x1.y)); y++) {
+        let wy = min(f32(y + 1), x1.y) - max(f32(y), x0.y);
+        for (var x = i32(floor(x0.x)); x < i32(ceil(x1.x)); x++) {
+            let wx = min(f32(x + 1), x1.x) - max(f32(x), x0.x);
+            acc += range_safe(core_load(core_input, vec2i(x, y)).r) * (wx * wy);
+            wsum += wx * wy;
+        }
+    }
+    textureStore(core_out, vec2i(id.xy), vec4f(acc / max(wsum, 1e-8), 0.0, 0.0, 1.0));
+}
+"#,
+        vec![Bind::Uniform],
+        vec![R32],
+    )
+}
+
+/// Guided filter pass 0: packs `(I, p, I*I, I*p)` per render pixel. `I` is the range
+/// tool's continuous response at render scale (`core_input`, the same `apply` evaluated
+/// on the render-scale stack-below image), so colour edges are visible to the filter even
+/// when luminance is flat. `p` is the analysis mask (`tex_mask`) sampled nearest: the
+/// selection is a hard decision on the analysis grid, and the filter (not a blur) moves
+/// its edge onto the full-resolution response edge.
+pub fn guided_init() -> Unit {
+    unit(
+        r#"
+struct P { ratio: f32 }
+@group(1) @binding(0) var<uniform> p: P;
+@group(2) @binding(0) var tex_mask: texture_2d<f32>;
+@group(2) @binding(1) var core_out: texture_storage_2d<rgba32float, write>;
+fn range_safe(v: f32) -> f32 { return select(0.0, clamp(v, 0.0, 1.0), v == v); }
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    let dims = textureDimensions(core_out);
+    if (id.x >= dims.x || id.y >= dims.y) { return; }
+    let px = vec2i(id.xy);
+    let guide = range_safe(textureLoad(core_input, px, 0).r);
+    let gpos = (vec2f(px + core_globals.origin) + 0.5) * p.ratio;
+    let i0 = vec2i(floor(gpos));
+    let m = range_safe(core_load(tex_mask, i0).r);
+    textureStore(core_out, px, vec4f(guide, m, guide * guide, guide * m));
+}
+"#,
+        vec![Bind::Uniform],
+        vec![Bind::Texture, WORK_OUT],
+    )
+}
+
+/// Guided filter, horizontal box mean of a packed `rgba32float` (moments, then `(a, b)`),
+/// over radius `p.radius`.
+pub fn guided_box_h() -> Unit {
+    unit(
+        r#"
+struct P { radius: i32 }
+@group(1) @binding(0) var<uniform> p: P;
+@group(2) @binding(0) var core_out: texture_storage_2d<rgba32float, write>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    let dims = textureDimensions(core_out);
+    if (id.x >= dims.x || id.y >= dims.y) { return; }
+    let px = vec2i(id.xy);
+    var acc = vec4f(0.0);
+    for (var dx = -p.radius; dx <= p.radius; dx++) {
+        acc += core_load(core_input, px + vec2i(dx, 0));
+    }
+    textureStore(core_out, px, acc / f32(2 * p.radius + 1));
+}
+"#,
+        vec![Bind::Uniform],
+        vec![WORK_OUT],
+    )
+}
+
+/// Guided filter, vertical box mean of the H-blurred moments, then the linear
+/// coefficients `(a, b)` of `q = a*I + b`.
+pub fn guided_moments_v() -> Unit {
+    unit(
+        r#"
+struct P { radius: i32, eps: f32 }
+@group(1) @binding(0) var<uniform> p: P;
+@group(2) @binding(0) var core_out: texture_storage_2d<rgba32float, write>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    let dims = textureDimensions(core_out);
+    if (id.x >= dims.x || id.y >= dims.y) { return; }
+    let px = vec2i(id.xy);
+    var acc = vec4f(0.0);
+    for (var dy = -p.radius; dy <= p.radius; dy++) {
+        acc += core_load(core_input, px + vec2i(0, dy));
+    }
+    let mean = acc / f32(2 * p.radius + 1);
+    let var_i = max(mean.z - mean.x * mean.x, 0.0);
+    let cov_ip = mean.w - mean.x * mean.y;
+    let a = cov_ip / (var_i + p.eps);
+    let b = mean.y - a * mean.x;
+    textureStore(core_out, px, vec4f(a, b, 0.0, 0.0));
+}
+"#,
+        vec![Bind::Uniform],
+        vec![WORK_OUT],
+    )
+}
+
+/// Guided filter final pass: vertical box mean of the H-blurred `(a, b)`, applied to the
+/// render-scale response guide (`tex_guide`, same tool evaluated at render scale).
+pub fn guided_ab_v() -> Unit {
+    unit(
+        r#"
+struct P { radius: i32 }
+@group(1) @binding(0) var<uniform> p: P;
+@group(2) @binding(0) var tex_guide: texture_2d<f32>;
+@group(2) @binding(1) var core_out: texture_storage_2d<r32float, write>;
+fn range_safe(v: f32) -> f32 { return select(0.0, clamp(v, 0.0, 1.0), v == v); }
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    let dims = textureDimensions(core_out);
+    if (id.x >= dims.x || id.y >= dims.y) { return; }
+    let px = vec2i(id.xy);
+    var acc = vec2f(0.0);
+    for (var dy = -p.radius; dy <= p.radius; dy++) {
+        acc += core_load(core_input, px + vec2i(0, dy)).xy;
+    }
+    let mean_ab = acc / f32(2 * p.radius + 1);
+    let guide = range_safe(textureLoad(tex_guide, px, 0).r);
+    let q = range_safe(mean_ab.x * guide + mean_ab.y);
+    textureStore(core_out, px, vec4f(q, 0.0, 0.0, 1.0));
+}
+"#,
+        vec![Bind::Uniform],
+        vec![Bind::Texture, R32],
+    )
+}
+
 /// Applies a Filter tool's result with the instance's opacity and blend mode.
 pub fn filter_blend() -> Unit {
     unit(

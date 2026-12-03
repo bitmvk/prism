@@ -83,11 +83,10 @@ pub fn pixel_unit(
     let mut body = String::new();
     for (i, def) in tools.iter().enumerate() {
         let wgsl = match &def.kind {
-            ToolKind::Pixel { wgsl } => wgsl.as_str(),
-            ToolKind::Filter(g) => g
-                .pixel_wgsl
-                .as_deref()
-                .ok_or_else(|| ShaderError(format!("{} has no pixel fast path", def.id)))?,
+            ToolKind::Pixel { wgsl, .. } => wgsl.as_str(),
+            ToolKind::Filter(g) => g.pixel_wgsl.as_deref().ok_or_else(|| {
+                ShaderError(format!("{} has no pixel fast path", def.id))
+            })?,
             _ => return Err(ShaderError(format!("{} is not a Pixel tool", def.id))),
         };
         let (block, binds) = tool_block(def, i, g1.len() as u32, wgsl)?;
@@ -121,7 +120,7 @@ pub fn pixel_unit(
 /// mask so far (`core_prior`, the whole tile) and writes the `core_out` rectangle of the
 /// tile that begins at `input_origin` (absolute px).
 pub(crate) fn dab_unit(def: &ToolDef) -> Result<Unit, ShaderError> {
-    let ToolKind::Pixel { wgsl } = &def.kind else {
+    let ToolKind::Pixel { wgsl, .. } = &def.kind else {
         return Err(ShaderError(format!("{} is not a Pixel tool", def.id)));
     };
     let (block, g1) = tool_block(def, 0, 0, wgsl)?;

@@ -444,3 +444,98 @@ fn detail_sizes_scale_with_the_proxy_bin() {
     let worst = max_diff(&a, &b);
     assert!(worst < 0.08, "proxy sharpen differs from full by {worst}");
 }
+
+/// Range masks analyze the stored source (the over-cap proxy) for preview and export alike,
+/// so the full-resolution export (re-decoded from the original) selects the same regions as
+/// the proxy preview. The export's selection is read back from its pixels: the mask stack
+/// mixes linearly between the plain export and one darkened everywhere.
+#[test]
+fn range_mask_export_matches_the_proxy_preview() {
+    use prism_core::Combine;
+    use prism_core::edit::StackEntry;
+    use prism_core::params::RangeVal;
+
+    let sensor = samples(RGGB, W, H, NEUTRAL, smooth(W));
+    let (eng, mut rec) = open_capped("oc-range", 1, &sensor);
+    let src = inst(&eng, &mut rec, "builtin.mask.luminance", |p| {
+        let range = RangeVal {
+            lo: 0.0,
+            hi: 0.75,
+            feather: 0.01,
+        };
+        p.set("range", range)
+    });
+    let darken = inst(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "tone", "exposure", -2.0f32)
+    });
+    let base = rec.clone();
+    let mut everywhere = rec.clone();
+    everywhere.stack.push(StackEntry::Tool(darken.clone()));
+    let ms = masked(
+        &mut rec,
+        "range",
+        vec![layer(src, Combine::Add)],
+        vec![StackEntry::Tool(darken)],
+    );
+    let ms_id = ms.id;
+    rec.stack.push(StackEntry::Masked(ms));
+
+    let (size, preview, _) = eng
+        .render_mask(&rec, ms_id, RenderRequest::full(1.0))
+        .unwrap();
+    assert_eq!(size, Size::new(W / 2, H / 2));
+
+    let export = |rec: &EditRecord| {
+        let mut png = Vec::new();
+        eng.export_to(rec, &mut png, ExportFormat::Png16).unwrap();
+        let img = image::load_from_memory(&png).unwrap().into_rgb16();
+        assert_eq!(img.dimensions(), (W, H));
+        img
+    };
+    let (out, plain, dark) = (export(&rec), export(&base), export(&everywhere));
+    let lin = |img: &image::ImageBuffer<image::Rgb<u16>, Vec<u16>>, x, y| {
+        srgb_decode(img.get_pixel(x, y)[1] as f32 / 65535.0)
+    };
+
+    // The export's selection, averaged over each 2×2 block of a preview pixel. Edges may
+    // move by a pixel (the export's follow the full-resolution photo), so a region flip is
+    // a disagreement where the whole 3×3 preview neighbourhood is on one side.
+    let at = |x: i64, y: i64| {
+        let (x, y) = (x.clamp(0, size.w as i64 - 1), y.clamp(0, size.h as i64 - 1));
+        preview[(y as u32 * size.w + x as u32) as usize]
+    };
+    let (mut sum, mut n, mut flips, mut selected) = (0.0f64, 0usize, 0usize, 0usize);
+    for y in 0..size.h {
+        'px: for x in 0..size.w {
+            let p = preview[(y * size.w + x) as usize];
+            let (xi, yi) = (x as i64, y as i64);
+            let interior = (-1..=1)
+                .flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
+                .all(|(dx, dy)| (at(xi + dx, yi + dy) > 0.5) == (p > 0.5));
+            if !interior {
+                continue;
+            }
+            let mut m = 0.0;
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let (sx, sy) = (2 * x + dx, 2 * y + dy);
+                let (o, r, d) = (lin(&out, sx, sy), lin(&plain, sx, sy), lin(&dark, sx, sy));
+                if r - d < 0.01 {
+                    continue 'px;
+                }
+                m += ((r - o) / (r - d)).clamp(0.0, 1.0) / 4.0;
+            }
+            sum += (p - m).abs() as f64;
+            n += 1;
+            flips += ((p > 0.5) != (m > 0.5)) as usize;
+            selected += (p > 0.5) as usize;
+        }
+    }
+    let mean = sum / n as f64;
+    assert!(n > 100_000, "{n} interior pixels");
+    assert!(
+        selected > n / 10 && selected < n * 9 / 10,
+        "{selected} of {n}"
+    );
+    assert_eq!(flips, 0, "region flips (mean abs difference {mean})");
+    assert!(mean < 0.02, "mean abs difference {mean}");
+}

@@ -201,6 +201,14 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
     if def.identity_at_default && matches!(def.kind, ToolKind::Demosaic(_)) {
         return Err("demosaic tools can't be `identity_at_default`".into());
     }
+    if let ToolKind::Pixel { reads_image, .. } = &def.kind
+        && *reads_image
+        && (def.output != ToolOutput::Mask || def.input != InputKind::Rgb)
+    {
+        return Err(
+            "`reads_image` is only for RGB pixel tools that output a mask (range masks)".into(),
+        );
+    }
     match (&def.kind, def.input, def.output) {
         (ToolKind::Pixel { .. }, InputKind::Mosaic, ToolOutput::Image) => {}
         (ToolKind::Demosaic(d), InputKind::Mosaic, ToolOutput::Image) => {
@@ -394,7 +402,48 @@ fn bitmap_mask_tool() -> ToolDef {
                    \x20   if (p.bitmap == 0u) { return 0.0; }\n\
                    \x20   return core_sample_frame(blob_bitmap, ctx.pos, ctx.frame).r;\n}\n"
                 .into(),
+            reads_image: false,
         },
         callbacks: Callbacks::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool::{Callbacks, Icon, Placement};
+
+    fn pixel(id: &str, output: ToolOutput, reads_image: bool) -> ToolDef {
+        ToolDef {
+            id: ToolId::new(id),
+            version: 1,
+            name: id.into(),
+            icon: Icon::Svg("<svg/>".into()),
+            input: InputKind::Rgb,
+            output,
+            placement: Placement::Middle,
+            advisories: vec![],
+            params: vec![],
+            identity_at_default: false,
+            kind: ToolKind::Pixel {
+                wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return px.r; }"
+                    .into(),
+                reads_image,
+            },
+            callbacks: Callbacks::default(),
+        }
+    }
+
+    #[test]
+    fn reads_image_is_only_valid_on_pixel_mask_tools() {
+        let mut reg = Registry::new(DeviceLimits::MOBILE);
+        let err = reg
+            .add_tool(pixel("test.image", ToolOutput::Image, true))
+            .unwrap_err();
+        assert!(err.to_string().contains("reads_image"), "{err}");
+        reg.add_tool(pixel("test.mask", ToolOutput::Mask, true))
+            .unwrap();
+        reg.add_tool(pixel("test.geometry", ToolOutput::Mask, false))
+            .unwrap();
     }
 }
