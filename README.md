@@ -54,4 +54,5 @@ scripts/build-apk.sh                   # needs ANDROID_HOME (platform, build-too
 
 MIT for this project. App icon based on Lucide `aperture` (ISC / Feather MIT), UI icons from
 Lucide (ISC); see `crates/prism-android/res-src/ICON_LICENSE.md` and
-`crates/prism-android/assets/ui/LICENSE.md`. UI framework: [Rune](https://github.com/anomalyco/rune) (MIT).
+`crates/prism-android/assets/ui/LICENSE.md`. UI framework: [Rune](https://github.com/anomalyco/rune) (MIT). RAW decoding uses rawler
+(LGPL-2.1) and Prism reads DNG under Adobe's DNG patent license; see `THIRD_PARTY_NOTICES.md`.
