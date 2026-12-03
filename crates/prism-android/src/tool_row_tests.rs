@@ -138,7 +138,8 @@ fn more_opens_the_browser_by_category_and_opens_tools_from_it() {
     settled(&mut rt);
     tap(&mut rt, "tools-tab-Masking");
     tap(&mut rt, "browse-masks");
-    assert_eq!(panel_view(&rt.state), PanelView::Masks);
+    assert!(rt.state.masks.open(), "it enters Mask mode");
+    assert_eq!(panel_view(&rt.state), PanelView::MaskTypes);
 }
 
 #[test]
@@ -230,8 +231,9 @@ fn panels_have_no_close_button_and_stay_within_a_third_of_the_window() {
         "tool-builtin.color_grading",
         "tool-builtin.tone_curve",
         "tool-builtin.basic",
-        "tool-masks",
         "tool-more",
+        // Last: it enters Mask mode, whose type picker is a panel too.
+        "tool-masks",
     ] {
         tap(&mut rt, key);
         settled(&mut rt);
@@ -251,6 +253,8 @@ fn panels_have_no_close_button_and_stay_within_a_third_of_the_window() {
             .collect();
         assert!(closes.is_empty(), "{key}: {closes:?}");
     }
+    tap(&mut rt, "mask-done");
+    settled(&mut rt);
     tap(&mut rt, "stack");
     settled(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Stack);

@@ -280,15 +280,9 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         };
         let (icon_id, label, name) = cell.look();
         let b = match *cell {
-            Cell::Masks => tool_cell(
-                s,
-                "tool-masks".into(),
-                icon_id,
-                label,
-                name,
-                open == PanelView::Masks,
-            )
-            .on_press(tap_masks),
+            Cell::Masks => {
+                tool_cell(s, "tool-masks".into(), icon_id, label, name, false).on_press(tap_masks)
+            }
             Cell::Tool(def) => {
                 let active = selected_tool == Some(&def.id);
                 let in_place = !tool_instances(place.entries(rec), &def.id).is_empty();

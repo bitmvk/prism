@@ -3,17 +3,17 @@
 //!
 //! Layout: open (top left), undo, redo, export and the stack (top right), the photo, then a bar
 //! of the pinned tools with More at its end ([`tool_row`]) and, only while a tool, the RAW
-//! settings, the masks, the tools browser or the stack is open, that panel (at most about a
+//! settings, the tools browser or the stack is open, that panel (at most about a
 //! third of the screen; its content scrolls). Tapping a tool icon opens it for editing; a tool
 //! that is not in the stack yet is added on its first real change, so opening and closing a
 //! panel leaves the stack untouched. Tapping the active icon again closes it; the stack button
 //! lists the stack for reordering, toggling and removing. A single tap on the photo hides or
 //! shows everything but the photo; dragging on it adjusts the open tool's sliders
-//! ([`photo_adjust`]). The Masks panel lists the masks; a mask itself and its adjustments are each
-//! edited on a screen of their own, built like the editor ([`masks`]): the adjustments' screen
-//! is the editor on another list of tools ([`Place`]). Undo and redo span all of them
-//! ([`history`]), and an eyedropper button stands by every control that takes a color or tone
-//! from the photo ([`eyedropper`]). Controls are generated from each tool's parameter schema, so
+//! ([`photo_adjust`]). Mask mode ([`masks`]) swaps the header for its own and floats the masks
+//! over the photo: with a mask selected, the tool row and panels edit its adjustments (another
+//! list of tools, [`Place`]); with one of its layers selected, that layer's controls show. Undo
+//! and redo span both ([`history`]), and an eyedropper button stands by every control that
+//! takes a color or tone from the photo ([`eyedropper`]). Controls are generated from each tool's parameter schema, so
 //! tools added later as packages get controls without app changes. Rendering runs on worker
 //! threads (`rune::Latest`) through the Prism core on its own wgpu device; the preview shows
 //! exactly the sRGB pixels the export encodes.
@@ -47,7 +47,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tool_row::{in_use_dot, tool_bar, tool_label};
+use tool_row::{tool_bar, tool_label};
 
 /// Long edge of the on-screen preview, in pixels.
 const PREVIEW_LONG_EDGE: f32 = 1600.0;
@@ -878,10 +878,8 @@ pub struct State {
     show_stack: bool,
     /// Active drag-and-drop reorder in the stack panel or a mask's layer list.
     stack_drag: Option<StackDrag>,
-    /// The mask screens over the same photo (see [`masks`]).
+    /// Mask mode over the same photo (see [`masks`]).
     masks: masks::Masks,
-    /// The Masks panel is open.
-    masks_open: bool,
     /// The RAW settings panel (demosaic choice) is open. It is its own panel entry, so it
     /// never appears merely because no tool is selected.
     raw_open: bool,
@@ -1101,7 +1099,6 @@ impl State {
             show_stack: false,
             stack_drag: None,
             masks: masks::Masks::default(),
-            masks_open: false,
             raw_open: false,
             lens_profiles_open: false,
             settings: app_data.settings(),
@@ -1261,7 +1258,7 @@ impl State {
     fn close_other_panels(&mut self) {
         self.show_stack = false;
         self.raw_open = false;
-        self.masks_open = false;
+        masks::close_panels_of_mode(self);
         self.tools_open = false;
         self.pins_editing = false;
     }
@@ -2975,7 +2972,7 @@ fn render_preview_with(
     })
 }
 
-/// Where a screen's tools live: the photo's stack, or one mask's adjustments.
+/// Where tools live: the photo's stack, or one mask's adjustments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     Stack,
@@ -3018,7 +3015,8 @@ impl Place {
     }
 }
 
-/// The place whose tools the open screen edits.
+/// The place whose tools the tool row and panels edit: the selected mask's adjustments in Mask
+/// mode, else the photo's stack.
 fn place(s: &State) -> Place {
     s.masks.adjusted().map_or(Place::Stack, Place::Mask)
 }
@@ -4285,7 +4283,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= eyedropper::poll(s, tx);
-    changed | masks::poll(s)
+    changed | masks::poll(s, tx)
 }
 
 // ── edits ───────────────────────────────────────────────────────────
@@ -5768,7 +5766,7 @@ fn stack_button(s: &State, label: &str) -> El {
                 s.stack_drag = None;
                 if s.show_stack {
                     s.raw_open = false;
-                    s.masks_open = false;
+                    masks::close_panels_of_mode(s);
                 }
             }
         })
@@ -5803,11 +5801,9 @@ fn tap_raw(s: &mut State) {
     }
 }
 
-/// Opens or closes the Masks panel.
+/// Enters Mask mode ([`masks::enter`]).
 fn tap_masks(s: &mut State) {
-    let open = panel_view(s) != PanelView::Masks;
-    close_panels(s);
-    s.masks_open = open;
+    masks::enter(s, None);
 }
 
 /// Closes whatever panel is open.
@@ -6016,7 +6012,8 @@ fn entry_label(eng: &Engine, rec: &EditRecord, entry: &StackEntry) -> String {
 
 /// A stack panel row of `entry`, in the list of `place`: its handle, icon and name (tapping the
 /// name renames it), and the buttons editing, showing or hiding, and removing it. A mask's edit
-/// opens Edit Mask; an adjustment in a mask opens Edit Adjustments on it.
+/// enters Mask mode with it selected; an adjustment in a mask enters it with that mask selected
+/// and the adjustment open.
 fn stack_row(
     s: &State,
     eng: &Engine,
@@ -6027,15 +6024,15 @@ fn stack_row(
 ) -> El {
     let id = entry.id();
     let name = entry_label(eng, rec, entry);
-    // The pencil means rename (beside the name), so the edit buttons use the icons of the
-    // screens they open, as the mask header's switch does.
+    // The pencil means rename (beside the name), so the edit buttons use the icons of what
+    // they open.
     let (icon_id, enabled, edit_icon, edit_label) = match entry {
         StackEntry::Tool(inst) => (inst.tool.0.as_str(), inst.enabled, "ui:raw", "Edit tool"),
         StackEntry::Masked(m) => ("ui:mask", m.enabled, "ui:mask", "Edit mask"),
     };
     let is_mask = matches!(entry, StackEntry::Masked(_));
     // Within the place being edited an adjustment opens in place; under a mask of the photo's
-    // stack it opens on that mask's Edit Adjustments.
+    // stack it opens in Mask mode on that mask.
     let mask = match place {
         Place::Mask(mask) if s.masks.adjusted() != Some(mask) => Some(mask),
         _ => None,
@@ -6045,9 +6042,9 @@ fn stack_row(
     let edit = move |s: &mut State| {
         s.stack_drag = None;
         if is_mask {
-            masks::open(s, masks::Screen::Mask, id);
+            masks::enter(s, Some(id));
         } else if let Some(mask) = mask {
-            masks::open(s, masks::Screen::Adjust, mask);
+            masks::enter(s, Some(mask));
             s.set_selected(Some(id));
         } else {
             switch_instance(s, id);
@@ -6485,7 +6482,7 @@ fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
             .on_press(move |s: &mut State| {
                 s.instance_menu = false;
                 if is_layer {
-                    masks::add_layer(s, &tool_id);
+                    masks::add_layer(s, &tool_id, prism_core::edit::Combine::Add);
                 } else {
                     add_tool(s, &tool_id);
                 }
@@ -7259,16 +7256,21 @@ fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> El {
     let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
         return col();
     };
-    match panel_view(s) {
+    let view = panel_view(s);
+    let content = match view {
         PanelView::Stack => stack_panel(s, eng, rec),
         PanelView::Tool(id) => tool_panel(s, eng, id, k, width, scale),
         PanelView::Raw => raw_panel(s, eng, rec).unwrap_or_else(col),
-        PanelView::Masks => masks::list_panel(s, rec),
+        PanelView::MaskTypes => masks::picker_panel(s, eng, rec, width),
         PanelView::Layer(id) => masks::layer_panel(s, id, k, width, scale),
-        PanelView::Layers => masks::layers_panel(s, eng, rec, k, width, scale),
-        PanelView::LayerType(tool) => masks::type_panel(s, eng, rec, tool),
+        PanelView::MaskFeather(id) => masks::feather_panel(s, id, k, width, scale),
         PanelView::Tools => tool_row::tools_panel(s, eng),
         PanelView::Hidden => col(),
+    };
+    // In Mask mode a chip over the panel names the mask its edits land in.
+    match masks::chip(s, view) {
+        Some(chip) => col().w_full().child(chip).child(content),
+        None => content,
     }
 }
 
@@ -7361,7 +7363,12 @@ fn controls_height(kinds: &[&ParamKind]) -> Option<f32> {
 /// Height of the panel between the photo and the tool row in points: [`content_height`], at
 /// most a third of the window so the photo stays large (the panel's content scrolls).
 fn panel_height(s: &State, view: PanelView) -> f32 {
-    let h = content_height(s, view);
+    let chip = if masks::has_chip(s, view) {
+        masks::CHIP_H
+    } else {
+        0.0
+    };
+    let h = content_height(s, view) + chip;
     match s.window_h.get() {
         wh if wh > 0.0 => h.min((wh / 3.0).floor()),
         _ => h,
@@ -7375,9 +7382,10 @@ fn content_height(s: &State, view: PanelView) -> f32 {
         PanelView::Hidden => return 0.0,
         PanelView::Raw => return RAW_PANEL_H,
         PanelView::Layer(_) => return LAYER_PANEL_H,
+        PanelView::MaskTypes => return masks::PICKER_PANEL_H,
         _ => {}
     }
-    if let PanelView::Tool(id) = view
+    if let PanelView::Tool(id) | PanelView::MaskFeather(id) = view
         && let Some(inst) = s.find_instance(id)
         && let Some(def) = s
             .engine
@@ -7435,20 +7443,21 @@ fn chrome_height(s: &State) -> f32 {
 }
 
 /// Which panel the bottom area shows. Precedence: stack, then the tools browser, then the open
-/// tool (committed or pending), then RAW or the masks. The stack and a tool are independent (closing the stack
-/// returns to the tool); selecting a tool, RAW or the masks clears the others. Edit Mask shows
-/// its own: a list of layers (all, or one type's) over the open layer.
+/// tool (committed or pending), then RAW. The stack and a tool are independent (closing the
+/// stack returns to the tool); selecting a tool or RAW clears the others. Mask mode shows its
+/// own while its type picker is open or a layer is selected ([`masks::panel_view`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PanelView {
     Hidden,
     Tool(InstanceId),
     Stack,
     Raw,
-    Masks,
+    /// Mask mode's selected layer.
     Layer(InstanceId),
-    Layers,
-    /// Edit Mask's list of the layers of one tool.
-    LayerType(&'static str),
+    /// Mask mode's type picker.
+    MaskTypes,
+    /// The selected mask's whole feather (its instance).
+    MaskFeather(InstanceId),
     /// The tools browser (the tool row's More).
     Tools,
 }
@@ -7477,20 +7486,17 @@ fn panel_view(s: &State) -> PanelView {
     if s.raw_open && rec.is_some_and(|r| r.raw.is_some()) {
         return PanelView::Raw;
     }
-    if s.masks_open && rec.is_some() {
-        return PanelView::Masks;
-    }
     PanelView::Hidden
 }
 
 /// Whether a clean single tap on the photo hides or shows the controls: there is a photo, and
-/// no interactive canvas mode owns taps on it (Edit Mask, an armed eyedropper, the crop view,
-/// or an open tool with on-canvas handles or armed guide drawing).
+/// no interactive canvas mode owns taps on it (a selected mask layer, an armed eyedropper, the
+/// crop view, or an open tool with on-canvas handles or armed guide drawing).
 fn can_toggle_chrome(s: &State) -> bool {
     if s.rec.is_none() || !s.has_preview {
         return false;
     }
-    if s.masks.screen() == Some(masks::Screen::Mask) {
+    if s.masks.layer_selected() {
         return false;
     }
     if eyedropper::any_armed(s) {
@@ -8194,13 +8200,16 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let [top, right, bottom, left] = cx.safe_area();
     let lay = stage_layout(s, scale);
-    let screen = s.masks.screen();
+    let mask_mode = s.masks.open();
     let chrome = !s.chrome_hidden;
-    let photo = photo_stage(s, &k, &lay, |showing_original| match screen {
+    let mut photo = photo_stage(s, &k, &lay, |showing_original| match mask_mode {
         _ if !chrome => None,
-        Some(_) => masks::canvas(s, &lay, showing_original),
-        None => tool_canvas(s, &lay, showing_original).or_else(|| masks::editor_canvas(s, &lay)),
+        true => masks::canvas(s, &lay, showing_original),
+        false => tool_canvas(s, &lay, showing_original),
     });
+    if chrome && let Some(strip) = masks::strip(s, lay.size) {
+        photo = photo.child(strip);
+    }
     let open = chrome && panel_view(s) != PanelView::Hidden;
     let content = open.then(|| panel(s, &k, panel_width(), scale));
     let mut body = col()
@@ -8212,18 +8221,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .pl(left)
         .fill(t.bg);
     if chrome {
-        body = body.child(match screen {
-            Some(screen) => masks::header(s, screen),
-            None => header(s),
+        body = body.child(if mask_mode {
+            masks::header(s)
+        } else {
+            header(s)
         });
     }
     body = body.child(photo).child(panel_shell(s, content));
-    body = match (&s.engine, &s.rec) {
+    // Mask mode has its own bottom row unless the tool row edits the selected mask.
+    let mask_row = masks::bottom_row(s, bottom);
+    body = match (&s.engine, &s.rec, mask_row) {
         _ if !chrome => body.pb(bottom),
-        (Some(eng), Some(_)) if screen == Some(masks::Screen::Mask) => {
-            body.child(masks::layer_row(s, eng, bottom))
-        }
-        (Some(eng), Some(rec)) => body.child(tool_bar(s, eng, rec, bottom)),
+        (_, _, Some(row)) => body.child(row),
+        (Some(eng), Some(rec), None) => body.child(tool_bar(s, eng, rec, bottom)),
         _ => body.pb(bottom),
     };
     // Dialogs with a text field stay clear of the system bars and the on-screen keyboard.
@@ -9373,8 +9383,8 @@ fn photo_stage(
 /// - `PRISM_SNAP_BASIC=1`: add a White Balance instance and open the Basic tool (divided
 ///   Tone / Presence / Levels sections).
 /// - `PRISM_SNAP_TOOL=<tool id>`: open that tool at its defaults.
-/// - `PRISM_SNAP_MASKS=list|empty|brush|radial|linear|color|layers|adjust|menu`: the Masks panel
-///   or one of the mask screens.
+/// - `PRISM_SNAP_MASKS=list|empty|brush|radial|linear|color|layers|adjust|menu`: Mask mode in
+///   one of its states ([`masks::scene`]).
 /// - `PRISM_SNAP_EYEDROPPER=1`: open White Balance with its eyedropper armed and sampling.
 pub fn scene_photo(s: &mut State) {
     let Ok(path) = std::env::var("PRISM_SNAP_FILE") else {
@@ -9697,8 +9707,8 @@ pub fn scene_photo(s: &mut State) {
 }
 
 /// Android's Back (and Escape): shows hidden controls, else puts an armed eyedropper away,
-/// else returns from the Guided panel to Geometry, else leaves a mask screen. An open dialog
-/// has already taken the key.
+/// else returns from the Guided panel to Geometry, else leaves Mask mode. An open dialog has
+/// already taken the key.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     let used = ev.key == Key::Escape
         && (std::mem::take(&mut s.chrome_hidden)

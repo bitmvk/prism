@@ -129,6 +129,7 @@ pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.frame(0.0);
     reveal_tool_cell(rt, key);
     reveal_in_panel(rt, key);
+    reveal_in_strip(rt, key);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -146,11 +147,19 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
         PanelView::Tool(id) => format!("tool-{}", tool_of(id)),
         PanelView::Stack => "stack".into(),
         PanelView::Raw => "tool-raw".into(),
-        PanelView::Masks => "tool-masks".into(),
         PanelView::Tools => "tool-more".into(),
-        PanelView::Layers => "mask-layers".into(),
-        PanelView::LayerType(tool) => format!("layer-tool-{tool}"),
-        PanelView::Layer(id) => format!("layer-tool-{}", tool_of(id)),
+        // Mask mode's picker closes from the button that opened it; a layer's panel goes back
+        // to its mask's adjustments.
+        PanelView::MaskTypes => {
+            rt.update(|s, _| masks::close_panels_of_mode(s));
+            rt.frame(1.0 / 60.0);
+            return;
+        }
+        PanelView::Layer(_) => "mask-row-adjust".into(),
+        PanelView::MaskFeather(_) => {
+            let mask = s.masks.open_mask().expect("a selected mask");
+            format!("mask-thumb-{}", mask.0)
+        }
     };
     if rt.find(&key).is_none() {
         // A test tool that is not pinned: what its cell would do.
@@ -161,22 +170,48 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
     tap(rt, &key);
 }
 
+/// Expands the mask strip, as a finger would, when it is collapsed to its thumbnails (a layer
+/// is selected) and `key` is not on screen, then scrolls its layer list to `key`.
+pub(super) fn reveal_in_strip(rt: &mut Runtime<State>, key: &str) {
+    let collapsed = rt.state.masks.layer_selected() && !masks::strip_expanded(&rt.state);
+    let shown = |rt: &Runtime<State>, key: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+    };
+    if collapsed && !shown(rt, key) && shown(rt, "mask-expand") {
+        let (x, y) = rt.find("mask-expand").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        // Past the card's growth.
+        rt.frame(1.0);
+    }
+    reveal_in(rt, "mask-layers", key, 0.0);
+}
+
 /// Scrolls the bottom panel, as a finger would, until its element `key` is wholly in view
 /// (panels are at most a third of the window, so tall content scrolls).
 pub(super) fn reveal_in_panel(rt: &mut Runtime<State>, key: &str) {
+    reveal_in(rt, "panel", key, PANEL_PAD_B);
+}
+
+/// Scrolls the vertical scroller `scroller` (its content ending `pad_b` above its bottom), as a
+/// finger would, until its element `key` is wholly in view.
+fn reveal_in(rt: &mut Runtime<State>, scroller: &str, key: &str, pad_b: f32) {
     let live = |rt: &Runtime<State>, k: &str| {
         rt.elements()
             .into_iter()
             .find(|e| e.key.as_deref() == Some(k) && !e.exiting)
     };
-    let (Some(panel), Some(e)) = (live(rt, "panel"), live(rt, key)) else {
+    let (Some(panel), Some(e)) = (live(rt, scroller), live(rt, key)) else {
         return;
     };
     if !e.path.starts_with(&panel.path) || e.path == panel.path || e.rect[3] > panel.rect[3] {
         return;
     }
     let (p, r) = (panel.rect, e.rect);
-    let below = r[1] + r[3] - (p[1] + p[3] - PANEL_PAD_B);
+    let below = r[1] + r[3] - (p[1] + p[3] - pad_b);
     let above = p[1] - r[1];
     let dy = if below > 0.0 {
         -below
@@ -11667,7 +11702,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
     });
     crate::masks::tests::add(&mut rt, "builtin.mask.brush");
     zoom_in(&mut rt);
-    assert!(rt.state.masks.screen().is_some(), "brush screen active");
+    assert!(rt.state.masks.layer_selected(), "brush layer selected");
     let (cx, cy) = preview_center(&rt);
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
