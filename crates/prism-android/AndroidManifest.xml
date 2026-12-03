@@ -8,6 +8,12 @@
         android:minSdkVersion="26"
         android:targetSdkVersion="35" />
 
+    <!-- The photo library's import picker reads the phone's photos (MediaStore). -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
     <!-- Prism renders with Vulkan compute (wgpu). -->
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003" android:required="true" />
 
@@ -19,7 +25,7 @@
         android:largeHeap="true"
         android:hasCode="true">
         <activity
-            android:name="dev.rune.RuneActivity"
+            android:name="app.prism.editor.PrismActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustNothing"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|navigation|density">

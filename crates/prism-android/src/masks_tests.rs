@@ -636,7 +636,7 @@ fn back_from_either_screen_opens_the_panel_and_keeps_the_zoom() {
         settled(&mut rt);
         assert_eq!(rt.state.masks.screen(), Some(screen));
         assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
-        assert!(!has(&rt, "open") && !has(&rt, "export"));
+        assert!(!has(&rt, "library") && !has(&rt, "export"));
         element_rect(&rt, "undo");
         element_rect(&rt, "redo");
         escape(&mut rt);
@@ -1157,7 +1157,7 @@ fn another_photo_leaves_the_mask_screens() {
 fn exports_include_the_mask() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let plain = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    let plain = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
@@ -1174,7 +1174,7 @@ fn exports_include_the_mask() {
             .unwrap();
         });
     });
-    let masked = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    let masked = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
     let px = |jpeg: &[u8], x, y| {
         image::load_from_memory(jpeg)
             .unwrap()

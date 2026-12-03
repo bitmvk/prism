@@ -1,7 +1,9 @@
-//! Prism for Android (phone-first). Open a photo (camera raw, JPEG, PNG, TIFF) through the
-//! system picker, stack the built-in tools, and export a JPEG.
+//! Prism for Android (phone-first). The app starts on the Library of imported photos
+//! ([`library_ui`]): Add imports photos from the phone's albums, and tapping one opens it in the
+//! editor, where its edits are saved to the library as they are made. In the editor: stack the
+//! built-in tools (camera raw, JPEG, PNG, TIFF) and export a JPEG.
 //!
-//! Layout: open (top left), undo, redo, export and the stack (top right), the photo, then a bar
+//! Editor layout: back to the Library (top left), undo, redo, export and the stack (top right), the photo, then a bar
 //! of tool icons and, only while a tool, the RAW settings, the masks or the stack is open, that
 //! panel. Tapping a tool icon opens it for editing; a tool that is not in the stack yet is added
 //! on its first real change, so opening and closing a panel leaves the stack untouched. Tapping
@@ -155,6 +157,11 @@ const UI_ICONS: &[(&str, &str)] = &[
     ("overlay", include_str!("../assets/ui/blend.svg")),
     ("more", include_str!("../assets/ui/ellipsis-vertical.svg")),
     ("check", include_str!("../assets/ui/check.svg")),
+    ("settings", include_str!("../assets/ui/settings.svg")),
+    ("import", include_str!("../assets/ui/image-plus.svg")),
+    ("filter", include_str!("../assets/ui/funnel.svg")),
+    ("alert", include_str!("../assets/ui/circle-alert.svg")),
+    ("select", include_str!("../assets/ui/list-checks.svg")),
 ];
 
 /// How thoroughly a preview is rendered. Ordered from lowest to highest quality so a
@@ -575,7 +582,8 @@ pub(crate) struct CanvasDrag {
     pub img: [f32; 4],
 }
 
-/// Edits live only for the session in this first version (no catalog yet).
+/// Edits kept for the session only (a photo opened outside the library: tests and the
+/// desktop scene).
 struct SessionStore;
 
 impl EditStore for SessionStore {
@@ -823,6 +831,10 @@ pub struct State {
     lens_profiles_open: bool,
     /// Settings and imported lens profiles kept in the app's private storage.
     pub(crate) app_data: app_data::AppData,
+    /// The Settings screen's values (kept in `app_data`).
+    pub(crate) settings: settings::Settings,
+    /// The Library, import picker and Settings screens, and which screen shows.
+    pub(crate) lib: library_ui::LibraryUi,
     /// Undo and redo of the open photo's record.
     history: history::History,
     eyedropper: eyedropper::Eyedropper,
@@ -917,7 +929,23 @@ impl State {
                 icons.insert(format!("ui:{name}"), p);
             }
         }
+        // Tests keep everything in memory; they load a temporary folder when they need one.
+        let app_data = app_data::AppData::load(
+            if cfg!(test) {
+                None
+            } else {
+                app_data::default_dir()
+            }
+            .as_deref(),
+        );
+        let media: Arc<dyn media::Media> = if cfg!(test) {
+            Arc::new(media::NoMedia)
+        } else {
+            media::platform()
+        };
         Self {
+            settings: app_data.settings(),
+            lib: library_ui::LibraryUi::new(app_data.dir(), media),
             engine: None,
             startup: Latest::default(),
             opened: Latest::default(),
@@ -995,15 +1023,7 @@ impl State {
             masks_open: false,
             raw_open: false,
             lens_profiles_open: false,
-            // Tests keep everything in memory; they load a temporary folder when they need one.
-            app_data: app_data::AppData::load(
-                if cfg!(test) {
-                    None
-                } else {
-                    app_data::default_dir()
-                }
-                .as_deref(),
-            ),
+            app_data,
             history: history::History::default(),
             eyedropper: eyedropper::Eyedropper::default(),
             wheel_drag: None,
@@ -2287,18 +2307,25 @@ impl State {
         }
     }
 
-    /// Opens `handle` as the next photo on a worker thread, releasing the previous one.
-    /// Concurrent opens are latest-wins: the worker of a superseded open bails before
-    /// touching the engine (see `open_photo`), so it can never wipe the newer photo's
-    /// source out from under it.
+    /// Opens `handle` outside the library (tests): its edits live for the session only.
+    #[cfg(test)]
     fn open(&mut self, handle: FileHandle) {
         self.open_with_store(handle, Arc::new(SessionStore));
     }
 
+    /// Opens `handle` in the editor as the next photo on a worker thread, releasing the
+    /// previous one, with its edits loaded from and saved to `store`. Concurrent opens are
+    /// latest-wins: the worker of a superseded open bails before touching the engine (see
+    /// `open_photo`), so it can never wipe the newer photo's source out from under it.
     fn open_with_store(&mut self, handle: FileHandle, store: Arc<dyn EditStore>) {
         let Some(eng) = self.engine.clone() else {
             return;
         };
+        // The library photo being edited keeps its edits; the next one opens in the editor.
+        library_ui::save_now(self);
+        self.lib.editing = None;
+        self.lib.screen = library_ui::Screen::Editor;
+        let raw_defaults = self.settings.raw_vignette_correction;
         // Both bumps happen on the UI thread, the moment the picker answered: every
         // in-flight preview is stale from now on (its source is about to be freed), and
         // this open owns the generation the worker must still see to be allowed to
@@ -2334,6 +2361,7 @@ impl State {
                         &embedded_slot,
                         waker.as_ref(),
                         store.as_ref(),
+                        raw_defaults,
                         h,
                     )
                 },
@@ -2355,10 +2383,11 @@ impl State {
         let (Some(eng), Some(rec)) = (self.engine.clone(), self.rec.clone()) else {
             return;
         };
-        let (lock, name, epoch) = (
+        let (lock, name, epoch, quality) = (
             self.render_lock.clone(),
             self.name.clone(),
             self.engine_epoch,
+            self.settings.export_quality.jpeg_quality(),
         );
         let source_id = rec.source.id.clone();
         self.show_toast("Exporting…", ToastKind::Info);
@@ -2368,7 +2397,7 @@ impl State {
                     // Shares the render lock with previews and opens: one GPU render
                     // at a time.
                     let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
-                    let jpeg = export_jpeg(&eng, &rec)?;
+                    let jpeg = export_jpeg(&eng, &rec, quality)?;
                     // Tag the bytes with what produced them: `poll` drops them if the
                     // active photo or the engine changed while the render ran.
                     Ok(ExportOut {
@@ -2418,6 +2447,7 @@ impl State {
                 }
                 self.needs_full_proxy = o.use_binned_stage;
                 self.render(Quality::Final);
+                library_ui::opened(self);
             }
             Err(e) => {
                 self.open_in_flight = false;
@@ -2438,6 +2468,7 @@ impl State {
                 // the current photo, its edits and its preview are kept, and only a
                 // transient toast reports the error.
                 self.show_toast(format!("Could not open: {}", e.msg), ToastKind::Error);
+                library_ui::open_failed(self, &e.msg);
             }
         }
     }
@@ -2973,6 +3004,7 @@ fn open_photo(
         &slot,
         None,
         &SessionStore,
+        true,
         handle,
     )
 }
@@ -2986,6 +3018,7 @@ fn open_photo_with(
     embedded_slot: &Mutex<Option<EmbeddedOut>>,
     waker: Option<&Waker>,
     store: &dyn EditStore,
+    raw_defaults: bool,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
     // One read into memory, moved once into the shared buffer `MemorySource` hands the
@@ -3047,7 +3080,7 @@ fn open_photo_with(
     let (img, mut rec) = eng
         .open(&src, store)
         .map_err(|e| OpenErr::cleared(e.to_string(), open_gen))?;
-    if saved.is_none() {
+    if saved.is_none() && raw_defaults {
         add_default_raw_tools(eng, &mut rec);
     }
     let use_binned_stage = should_use_binned_stage(eng, &rec, img.size);
@@ -3083,8 +3116,9 @@ fn add_default_raw_tools(eng: &Engine, rec: &mut EditRecord) {
 }
 
 /// Renders the full-resolution JPEG into memory (no file is touched yet).
-fn export_jpeg(eng: &Engine, rec: &EditRecord) -> Result<Vec<u8>, String> {
-    eng.export_jpeg_bytes(rec, 92).map_err(|e| e.to_string())
+fn export_jpeg(eng: &Engine, rec: &EditRecord, quality: u8) -> Result<Vec<u8>, String> {
+    eng.export_jpeg_bytes(rec, quality)
+        .map_err(|e| e.to_string())
 }
 
 /// Writes finished JPEG bytes to the chosen file.
@@ -3145,6 +3179,7 @@ fn setup(s: &mut State, waker: Waker) {
     s.masks.set_waker(waker.clone());
     eyedropper::set_waker(s, waker.clone());
     s.exported.set_waker(waker.clone());
+    s.lib.set_waker(waker.clone());
     s.saved.set_waker(waker);
     // A desktop scene may already have opened a photo on its own engine before setup runs;
     // starting a second one here would replace it out from under the photo.
@@ -3156,6 +3191,7 @@ fn setup(s: &mut State, waker: Waker) {
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     s.clock = clock;
     let mut changed = history::poll(s, tx);
+    changed |= library_ui::poll(s, clock, tx);
     // A matrix cell tap that no second tap turned into a reset opens the value dialog.
     if s.matrix_last_tap
         .as_ref()
@@ -5350,22 +5386,8 @@ fn pill_button(key: String, label: &str, selected: bool) -> El {
 
 fn header(s: &State) -> El {
     let has_photo = s.rec.is_some();
-    let open = header_button(s, "open", "ui:open", "Open photo", false).on_press_tx(
-        |s: &mut State, tx: &mut Tx| {
-            if s.engine.is_none() {
-                return;
-            }
-            let options = FileDialogOptions {
-                title: "Open photo".into(),
-                ..Default::default()
-            };
-            tx.pick_file(options, |s: &mut State, res, _tx: &mut Tx| match res {
-                Ok(Some(handle)) => s.open(handle),
-                Ok(None) => {}
-                Err(e) => s.show_toast(format!("Picker failed: {e}"), ToastKind::Error),
-            });
-        },
-    );
+    let open =
+        header_button(s, "library", "ui:back", "Library", false).on_press(library_ui::show_library);
     let export = header_button(s, "export", "ui:export", "Export JPEG", false)
         .opacity(if has_photo { 1.0 } else { 0.4 })
         .on_press(|s: &mut State| s.export());
@@ -7378,6 +7400,12 @@ impl State {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    match s.lib.screen {
+        library_ui::Screen::Library => return library_ui::library_view(s, cx.safe_area()),
+        library_ui::Screen::Picker => return library_ui::picker_view(s, cx.safe_area()),
+        library_ui::Screen::Settings => return library_ui::settings_view(s, cx.safe_area()),
+        library_ui::Screen::Editor => {}
+    }
     let t = tok::theme(true);
     let k = Kit::neutral(true);
     // Physical pixels per point: baked widgets (the wheel disc) and zoomed ROI renders need it.
@@ -8234,68 +8262,8 @@ fn photo_stage(
         preview = preview.child(badge);
     }
     // Transient themed toast over the photo for real errors and export results (~3 s auto-dismiss).
-    if let Some(toast) = &s.toast {
-        let accent = tok::accent(0, true);
-        let dot_color = match toast.kind {
-            ToastKind::Info => accent,
-            ToastKind::Error => Color {
-                r: 0.90,
-                g: 0.30,
-                b: 0.28,
-                a: 1.0,
-            },
-        };
-        let border_color = match toast.kind {
-            ToastKind::Info => t.card_border,
-            ToastKind::Error => dot_color.alpha(0.55),
-        };
-        // Errors interrupt a screen reader (assertive); info waits its turn (polite).
-        let role = match toast.kind {
-            ToastKind::Info => "status",
-            ToastKind::Error => "alert",
-        };
-        let pill = row()
-            .key("toast")
-            .role(role)
-            .max_w(330.0)
-            .px(14.0)
-            .py(8.0)
-            .gap(8.0)
-            .radius(16.0)
-            .center_y()
-            .fill(t.card.alpha(0.94))
-            .border(1.0, border_color)
-            .box_shadow(Shadow {
-                blur: 10.0,
-                y: 3.0,
-                color: Color::BLACK.alpha(0.42),
-                ..Shadow::default()
-            })
-            .transition(Transition::opacity())
-            .transition_motion(
-                MotionCurve::tween(0.16, Easing::EASE_OUT),
-                MotionCurve::tween(0.18, Easing::EASE_IN),
-            )
-            .child(
-                el().size(7.0, 7.0)
-                    .radius(3.5)
-                    .fill(dot_color)
-                    .a11y_hidden(),
-            )
-            .child(
-                text(toast.message.clone())
-                    .font(type_::LABEL)
-                    .color(t.text)
-                    .wrap(),
-            );
-        preview = preview.child(
-            row()
-                .key("toast-host")
-                .pin(Some(12.0), Some(10.0), Some(12.0), None)
-                .justify_center()
-                .paint_order(25)
-                .child(pill),
-        );
+    if let Some(toast) = toast_host(s) {
+        preview = preview.child(toast);
     }
     // Subtle corner activity indicator: a render running longer than SLOW_RENDER_MS, or an
     // open or export the user is waiting on.
@@ -8379,6 +8347,73 @@ fn photo_stage(
     preview
 }
 
+/// The transient toast (errors and results, ~3 s), pinned to the top of its parent.
+fn toast_host(s: &State) -> Option<El> {
+    let t = tok::theme(true);
+    let toast = s.toast.as_ref()?;
+    let accent = tok::accent(0, true);
+    let dot_color = match toast.kind {
+        ToastKind::Info => accent,
+        ToastKind::Error => Color {
+            r: 0.90,
+            g: 0.30,
+            b: 0.28,
+            a: 1.0,
+        },
+    };
+    let border_color = match toast.kind {
+        ToastKind::Info => t.card_border,
+        ToastKind::Error => dot_color.alpha(0.55),
+    };
+    // Errors interrupt a screen reader (assertive); info waits its turn (polite).
+    let role = match toast.kind {
+        ToastKind::Info => "status",
+        ToastKind::Error => "alert",
+    };
+    let pill = row()
+        .key("toast")
+        .role(role)
+        .max_w(330.0)
+        .px(14.0)
+        .py(8.0)
+        .gap(8.0)
+        .radius(16.0)
+        .center_y()
+        .fill(t.card.alpha(0.94))
+        .border(1.0, border_color)
+        .box_shadow(Shadow {
+            blur: 10.0,
+            y: 3.0,
+            color: Color::BLACK.alpha(0.42),
+            ..Shadow::default()
+        })
+        .transition(Transition::opacity())
+        .transition_motion(
+            MotionCurve::tween(0.16, Easing::EASE_OUT),
+            MotionCurve::tween(0.18, Easing::EASE_IN),
+        )
+        .child(
+            el().size(7.0, 7.0)
+                .radius(3.5)
+                .fill(dot_color)
+                .a11y_hidden(),
+        )
+        .child(
+            text(toast.message.clone())
+                .font(type_::LABEL)
+                .color(t.text)
+                .wrap(),
+        );
+    Some(
+        row()
+            .key("toast-host")
+            .pin(Some(12.0), Some(10.0), Some(12.0), None)
+            .justify_center()
+            .paint_order(25)
+            .child(pill),
+    )
+}
+
 /// Desktop development scene: preloads `$PRISM_SNAP_FILE` synchronously (for `--snap`),
 /// adds Basic and Vignette, and selects Basic. Optional env vars configure specific screenshot states:
 /// - `PRISM_SNAP_STACK=1`: open the stack panel (with `PRISM_SNAP_STACK_DRAG=1` for mid-drag).
@@ -8422,6 +8457,7 @@ pub fn scene_photo(s: &mut State) {
     s.set_engine(eng.clone());
     s.rec = Some(o.rec);
     s.name = o.name;
+    s.lib.screen = library_ui::Screen::Editor;
     // Scene values go through the same validated write as the controls.
     let set = |s: &mut State, path: &str, v: ParamValue| {
         if let (Some(rec), Some(id)) = (&mut s.rec, s.selected) {
@@ -8691,11 +8727,14 @@ pub fn scene_photo(s: &mut State) {
     s.panel_h_target = desired_panel_height(s);
 }
 
-/// Android's Back (and Escape): puts an armed eyedropper away, else leaves a mask screen. An
-/// open dialog has already taken the key.
+/// Android's Back (and Escape): puts an armed eyedropper away, else leaves a mask screen, else
+/// closes the open panel or goes back toward the Library ([`library_ui::on_back`]). An open
+/// dialog has already taken the key.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     ev.key == Key::Escape
-        && (masks::cancel_first_layer_dialog(s) || eyedropper::disarm(s) || masks::leave(s))
+        && (s.lib.screen == library_ui::Screen::Editor
+            && (masks::cancel_first_layer_dialog(s) || eyedropper::disarm(s) || masks::leave(s))
+            || library_ui::on_back(s))
 }
 
 /// The app definition (shared by the Android entry point and desktop development runs).
@@ -8717,10 +8756,18 @@ rune::android_main!(start);
 mod app_data;
 mod eyedropper;
 mod history;
+mod library;
+mod library_ui;
 mod masks;
+mod media;
+#[cfg(target_os = "android")]
+mod media_android;
+mod settings;
 mod tiles;
 mod value_entry;
 mod widgets;
 
+#[cfg(test)]
+mod library_tests;
 #[cfg(test)]
 mod tests;

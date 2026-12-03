@@ -403,7 +403,7 @@ fn the_headers_fit_a_phone() {
             assert!(r[0] >= 0.0 && r[0] + r[2] <= 390.0, "{key} {r:?}");
         }
     };
-    fits(&rt, &["open", "undo", "redo", "export", "stack"]);
+    fits(&rt, &["library", "undo", "redo", "export", "stack"]);
     add(&mut rt, "builtin.mask.radial");
     fits(
         &rt,

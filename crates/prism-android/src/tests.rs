@@ -50,9 +50,12 @@ fn runtime() -> Runtime<State> {
     runtime_at((390.0, 844.0))
 }
 
-/// The app in a window of `size` points.
+/// The app in a window of `size` points, on the editor (the app itself starts on the Library;
+/// its own tests are in `library_tests`).
 fn runtime_at(size: (f32, f32)) -> Runtime<State> {
-    App::new(app()).headless_runtime(size, Env::new(true, 3.0))
+    let mut rt = App::new(app()).headless_runtime(size, Env::new(true, 3.0));
+    rt.state.lib.screen = library_ui::Screen::Editor;
+    rt
 }
 
 pub(super) fn toast_text(s: &State) -> &str {
@@ -2495,7 +2498,7 @@ fn proxied_overcap_raw_opens_cleanly_and_exports_full_res() {
     // Export still produces the full-resolution 1200×1000 JPEG, not the 600×500 proxy.
     let eng = rt.state.engine.clone().unwrap();
     let rec = rt.state.rec.clone().unwrap();
-    let jpeg = export_jpeg(&eng, &rec).expect("full-res export");
+    let jpeg = export_jpeg(&eng, &rec, 92).expect("full-res export");
     let decoded = image::load_from_memory(&jpeg).expect("valid JPEG");
     assert_eq!((decoded.width(), decoded.height()), (1200, 1000));
 }

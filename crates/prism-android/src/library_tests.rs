@@ -1,0 +1,489 @@
+//! Headless tests of the Library, the import picker and Settings, on a fake media source.
+
+use super::*;
+use crate::library_ui::{LibraryUi, Screen};
+use crate::media::{Access, Media, MediaItem, MediaKind};
+use crate::tests::{idle, settle, tap, toast_text};
+use rune::{Env, Runtime};
+
+type Rt = Runtime<State>;
+
+/// The phone's photos, in memory.
+#[derive(Default)]
+struct FakeMedia {
+    access: Mutex<Option<Access>>,
+    /// Access the system dialog grants when asked.
+    grants: bool,
+    asked: AtomicU64,
+    settings_opened: AtomicU64,
+    items: Mutex<Vec<(MediaItem, Vec<u8>)>>,
+}
+
+impl FakeMedia {
+    fn with(items: Vec<(MediaItem, Vec<u8>)>) -> Arc<Self> {
+        Arc::new(Self {
+            access: Mutex::new(Some(Access::Granted)),
+            grants: true,
+            items: Mutex::new(items),
+            ..Default::default()
+        })
+    }
+
+    fn set_access(&self, a: Access) {
+        *self.access.lock().unwrap() = Some(a);
+    }
+
+    fn remove(&self, uri: &str) {
+        self.items.lock().unwrap().retain(|(i, _)| i.uri != uri);
+    }
+}
+
+impl Media for FakeMedia {
+    fn access(&self) -> Access {
+        self.access.lock().unwrap().unwrap_or(Access::Granted)
+    }
+    fn request_access(&self) {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if self.grants {
+            self.set_access(Access::Granted);
+        }
+    }
+    fn open_app_settings(&self) -> bool {
+        self.settings_opened.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+    fn items(&self) -> Result<Vec<MediaItem>, String> {
+        Ok(self
+            .items
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(i, _)| i.clone())
+            .collect())
+    }
+    fn open(&self, uri: &str, name: &str) -> Result<FileHandle, String> {
+        let items = self.items.lock().unwrap();
+        let (item, bytes) = items
+            .iter()
+            .find(|(i, _)| i.uri == uri)
+            .ok_or("the photo is no longer there")?;
+        let name = if name.is_empty() { &item.name } else { name };
+        Ok(FileHandle::from_bytes(name.to_string(), bytes.clone()))
+    }
+}
+
+fn png(w: u32, h: u32, tint: u8) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        image::Rgb([(x * 255 / w) as u8, (y * 255 / h) as u8, tint])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+fn item(uri: &str, name: &str, album: &str, date: i64) -> MediaItem {
+    MediaItem {
+        uri: uri.into(),
+        name: name.into(),
+        album_id: album.to_lowercase(),
+        album: album.into(),
+        kind: MediaKind::of("", name),
+        date,
+    }
+}
+
+/// Four photos in three albums: two PNGs, a "RAW" (a PNG named .dng) and an old JPEG name.
+fn phone() -> Arc<FakeMedia> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    FakeMedia::with(vec![
+        (item("fake:a", "a.png", "Camera", now), png(160, 100, 40)),
+        (item("fake:b", "b.dng", "Raw", now - 10), png(120, 90, 90)),
+        (
+            item("fake:c", "c.png", "Screenshots", now - 20),
+            png(100, 160, 140),
+        ),
+        (
+            item("fake:d", "d.jpg", "Camera", now - 400 * 24 * 3600),
+            png(100, 100, 200),
+        ),
+    ])
+}
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "prism-libui-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The app on `media`, its library kept in `dir` (in memory without one), with its engine.
+fn app_on(media: Arc<FakeMedia>, dir: Option<&std::path::Path>) -> Rt {
+    let mut rt = App::new(app()).headless_runtime((390.0, 844.0), Env::new(true, 3.0));
+    rt.update(|s, _| {
+        if let Some(dir) = dir {
+            s.app_data = app_data::AppData::load(Some(dir));
+            s.settings = s.app_data.settings();
+        }
+        s.lib = LibraryUi::new(dir, media);
+        if let Some(w) = s.waker.clone() {
+            s.lib.set_waker(w);
+        }
+    });
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    rt
+}
+
+fn has(rt: &Rt, key: &str) -> bool {
+    rt.elements()
+        .into_iter()
+        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+}
+
+fn quiet(s: &State) -> bool {
+    !s.lib.busy() && idle(s)
+}
+
+fn escape(rt: &mut Rt) {
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(1.0 / 60.0);
+}
+
+/// Opens the picker and waits for the phone's photos.
+fn open_picker(rt: &mut Rt) {
+    tap(rt, "library-add");
+    assert_eq!(rt.state.lib.screen, Screen::Picker);
+    settle(rt, "photos listed", |s| s.lib.picker.items.is_some());
+    rt.frame(1.0 / 60.0);
+}
+
+fn visible_uris(s: &State) -> Vec<String> {
+    let p = &s.lib.picker;
+    let items = p.items.as_ref().unwrap();
+    p.visible.iter().map(|&i| items[i].uri.clone()).collect()
+}
+
+fn photo_id(s: &State, uri: &str) -> u64 {
+    s.lib
+        .library
+        .photos()
+        .iter()
+        .find(|p| p.uri == uri)
+        .unwrap()
+        .id
+}
+
+fn library_uris(s: &State) -> Vec<String> {
+    s.lib
+        .library
+        .photos()
+        .iter()
+        .map(|p| p.uri.clone())
+        .collect()
+}
+
+/// Imports `uris` through the picker: select, Done, OK.
+fn import(rt: &mut Rt, uris: &[&str]) {
+    open_picker(rt);
+    for uri in uris {
+        tap(rt, &format!("pick-{uri}"));
+    }
+    tap(rt, "picker-done");
+    assert!(has(rt, "import-dialog"));
+    tap(rt, "import-ok");
+}
+
+#[test]
+fn the_app_starts_on_an_empty_library_with_add_and_settings() {
+    let rt = app_on(phone(), None);
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert!(has(&rt, "library-empty"));
+    assert!(has(&rt, "library-add"));
+    assert!(has(&rt, "library-settings"));
+    assert!(!has(&rt, "library"), "no editor header");
+}
+
+#[test]
+fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
+    let mut rt = app_on(phone(), None);
+    open_picker(&mut rt);
+    for uri in ["fake:a", "fake:b", "fake:c", "fake:d"] {
+        assert!(has(&rt, &format!("pick-{uri}")), "{uri} listed");
+    }
+    assert_eq!(rt.state.lib.picker.albums.len(), 3);
+
+    // Location panel: All plus each album with its count; choosing one narrows the grid.
+    tap(&mut rt, "picker-location");
+    assert!(has(&rt, "album-all") && has(&rt, "album-raw") && has(&rt, "album-files"));
+    let camera = rt
+        .state
+        .lib
+        .picker
+        .albums
+        .iter()
+        .find(|a| a.id == "camera")
+        .unwrap();
+    assert_eq!((camera.count, camera.cover.as_str()), (2, "fake:a"));
+    tap(&mut rt, "album-camera");
+    assert!(!rt.state.lib.picker.albums_open);
+    assert_eq!(visible_uris(&rt.state), ["fake:a", "fake:d"]);
+    tap(&mut rt, "picker-location");
+    tap(&mut rt, "album-all");
+    assert_eq!(visible_uris(&rt.state).len(), 4);
+
+    // Filters: types present, date, not yet imported.
+    tap(&mut rt, "picker-filter");
+    assert!(has(&rt, "filter-kind-RAW") && has(&rt, "filter-kind-PNG"));
+    assert!(!has(&rt, "filter-kind-HEIC"), "only the types present");
+    tap(&mut rt, "filter-kind-RAW");
+    assert_eq!(visible_uris(&rt.state), ["fake:b"]);
+    tap(&mut rt, "filter-kind-PNG");
+    assert_eq!(visible_uris(&rt.state), ["fake:a", "fake:b", "fake:c"]);
+    tap(&mut rt, "filter-reset");
+    tap(&mut rt, "filter-date-2");
+    assert_eq!(
+        visible_uris(&rt.state),
+        ["fake:a", "fake:b", "fake:c"],
+        "last 12 months"
+    );
+    tap(&mut rt, "filter-reset");
+    escape(&mut rt);
+    assert!(
+        !rt.state.lib.picker.filter_open,
+        "Back closes the panel first"
+    );
+    assert_eq!(rt.state.lib.screen, Screen::Picker);
+
+    // Multi-select in tap order; Done asks first.
+    tap(&mut rt, "pick-fake:c");
+    tap(&mut rt, "pick-fake:a");
+    tap(&mut rt, "pick-fake:b");
+    tap(&mut rt, "pick-fake:b");
+    assert_eq!(rt.state.lib.picker.selected, ["fake:c", "fake:a"]);
+    tap(&mut rt, "picker-done");
+    assert!(has(&rt, "import-dialog"));
+    tap(&mut rt, "import-cancel");
+    assert!(!has(&rt, "import-dialog"));
+    assert!(
+        rt.state.lib.library.photos().is_empty(),
+        "Cancel imports nothing"
+    );
+    tap(&mut rt, "picker-done");
+    tap(&mut rt, "import-ok");
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(library_uris(&rt.state), ["fake:c", "fake:a"]);
+    assert!(
+        rt.state.rec.is_none(),
+        "several photos don't open the editor"
+    );
+    assert!(
+        rt.state
+            .lib
+            .library
+            .photos()
+            .iter()
+            .all(|p| !p.edited && p.source.is_none())
+    );
+
+    // Their thumbnails load in the background.
+    settle(&mut rt, "thumbnails", quiet);
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt, "thumbnails", quiet);
+    let id = rt.state.lib.library.photos()[0].id;
+    assert!(has(&rt, &format!("lib-photo-{id}")));
+    let px = element_pixels(&rt, &format!("lib-photo-{id}"));
+    assert_eq!(px, (100, 160), "c.png's own thumbnail");
+
+    // Not yet imported hides them next time.
+    open_picker(&mut rt);
+    tap(&mut rt, "picker-filter");
+    tap(&mut rt, "filter-new");
+    assert_eq!(visible_uris(&rt.state), ["fake:b", "fake:d"]);
+}
+
+/// The size of the image a mounted element shows.
+fn element_pixels(rt: &Rt, key: &str) -> (u32, u32) {
+    let id: u64 = key.rsplit('-').next().unwrap().parse().unwrap();
+    let px = rt.state.lib_thumb(id).expect("thumbnail requested");
+    px.with_rgba(|w, h, _| (w, h)).unwrap_or((0, 0))
+}
+
+#[test]
+fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
+    let dir = temp_dir("persist");
+    let media = phone();
+    let mut rt = app_on(media.clone(), Some(&dir));
+    import(&mut rt, &["fake:b"]);
+    assert_eq!(
+        rt.state.lib.screen,
+        Screen::Editor,
+        "one photo goes to the editor"
+    );
+    settle(&mut rt, "open", |s| s.has_preview && quiet(s));
+    let id = rt.state.lib.editing.expect("editing the library photo");
+    let source = crate::library_ui::source_of(&rt.state, id).expect("record noted");
+    assert_eq!(source, rt.state.rec.as_ref().unwrap().source.id);
+
+    // An edit is saved once it rests, without leaving the editor.
+    tap(&mut rt, "tool-builtin.basic");
+    let tool = rt.state.pending.as_ref().unwrap().id;
+    rt.update(|s, _| {
+        set_param(
+            s,
+            tool,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            1.0,
+            Quality::Final,
+        )
+    });
+    settle(&mut rt, "autosave", |s| {
+        quiet(s)
+            && s.lib
+                .library
+                .store()
+                .load(&source)
+                .ok()
+                .flatten()
+                .is_some_and(|r| !r.stack.is_empty())
+    });
+
+    // Back to the Library: marked edited, thumbnail of the edit written.
+    tap(&mut rt, "library");
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+    settle(&mut rt, "thumbnail saved", quiet);
+    assert!(rt.state.lib.library.get(id).unwrap().edited);
+    assert!(rt.state.lib.library.thumb_path(id).unwrap().is_file());
+    drop(rt);
+
+    // A new launch: the library and the edits are still there.
+    let mut rt = app_on(media, Some(&dir));
+    assert_eq!(library_uris(&rt.state), ["fake:b"]);
+    tap(&mut rt, &format!("lib-photo-{id}"));
+    assert_eq!(rt.state.lib.screen, Screen::Editor);
+    settle(&mut rt, "reopen", |s| s.has_preview && quiet(s));
+    let rec = rt.state.rec.as_ref().unwrap();
+    assert_eq!(rec.stack.len(), 1, "the saved edit came back");
+    // Back from the editor goes to the Library.
+    escape(&mut rt);
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_missing_original_is_shown_and_never_opened() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", quiet);
+    media.remove("fake:a");
+    // Returning to the Library looks again.
+    tap(&mut rt, "library-settings");
+    tap(&mut rt, "settings-back");
+    settle(&mut rt, "missing check", quiet);
+    let id = photo_id(&rt.state, "fake:a");
+    assert!(rt.state.lib.missing.contains(&id));
+    tap(&mut rt, &format!("lib-photo-{id}"));
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert!(
+        toast_text(&rt.state).contains("missing"),
+        "{}",
+        toast_text(&rt.state)
+    );
+    assert!(rt.state.rec.is_none());
+}
+
+#[test]
+fn an_original_gone_since_the_last_check_fails_back_to_the_library() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", quiet);
+    media.remove("fake:c");
+    let id = photo_id(&rt.state, "fake:c");
+    tap(&mut rt, &format!("lib-photo-{id}"));
+    settle(&mut rt, "open fails", |s| {
+        quiet(s) && s.lib.screen == Screen::Library
+    });
+    assert!(rt.state.lib.missing.contains(&id));
+    assert!(toast_text(&rt.state).contains("Could not open"));
+}
+
+#[test]
+fn access_is_asked_for_and_a_refusal_offers_the_settings() {
+    let media = Arc::new(FakeMedia {
+        access: Mutex::new(Some(Access::NotGranted)),
+        grants: false,
+        items: Mutex::new(vec![(item("fake:a", "a.png", "Camera", 0), png(10, 10, 0))]),
+        ..Default::default()
+    });
+    let mut rt = app_on(media.clone(), None);
+    tap(&mut rt, "library-add");
+    assert!(has(&rt, "picker-access"));
+    assert!(!has(&rt, "picker-settings"));
+    tap(&mut rt, "picker-allow");
+    assert_eq!(media.asked.load(Ordering::SeqCst), 1);
+    assert!(has(&rt, "picker-access"), "refused: still asking");
+    tap(&mut rt, "picker-settings");
+    assert_eq!(media.settings_opened.load(Ordering::SeqCst), 1);
+    // Granted in the settings: the picker notices and lists the photos.
+    media.set_access(Access::Granted);
+    settle(&mut rt, "photos listed", |s| s.lib.picker.items.is_some());
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "pick-fake:a"));
+}
+
+#[test]
+fn library_photos_are_selected_and_removed_without_touching_the_originals() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
+    settle(&mut rt, "imported", quiet);
+    let ids: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    tap(&mut rt, "library-select");
+    assert!(!has(&rt, "library-add"));
+    tap(&mut rt, &format!("lib-photo-{}", ids[0]));
+    tap(&mut rt, &format!("lib-photo-{}", ids[2]));
+    assert_eq!(rt.state.rec, None, "selecting doesn't open");
+    tap(&mut rt, "library-delete");
+    assert!(has(&rt, "delete-dialog"));
+    tap(&mut rt, "delete-ok");
+    assert_eq!(library_uris(&rt.state), ["fake:c"]);
+    assert!(!rt.state.lib.selecting);
+    assert_eq!(media.items().unwrap().len(), 4, "originals untouched");
+    // Back leaves select mode before the app.
+    tap(&mut rt, "library-select");
+    escape(&mut rt);
+    assert!(!rt.state.lib.selecting);
+}
+
+#[test]
+fn settings_change_and_are_kept() {
+    let dir = temp_dir("settings");
+    let mut rt = app_on(phone(), Some(&dir));
+    tap(&mut rt, "library-settings");
+    assert_eq!(rt.state.lib.screen, Screen::Settings);
+    tap(&mut rt, "setting-quality-2");
+    tap(&mut rt, "setting-gesture-1");
+    tap(&mut rt, "setting-vignette-off");
+    let st = &rt.state.settings;
+    assert_eq!(st.export_quality, settings::ExportQuality::Maximum);
+    assert_eq!(st.photo_drag, settings::PhotoDrag::AdjustWhenNotZoomed);
+    assert!(!st.raw_vignette_correction);
+    assert_eq!(
+        &app_data::AppData::load(Some(&dir)).settings(),
+        st,
+        "kept on disk"
+    );
+    escape(&mut rt);
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+    let _ = std::fs::remove_dir_all(&dir);
+}

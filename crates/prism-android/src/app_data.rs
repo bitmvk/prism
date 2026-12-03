@@ -1,8 +1,9 @@
-//! What the app keeps in its private storage besides photos' edits, loaded at startup:
-//! settings (`settings.json`) and imported lens profiles (`lens-profiles/*.xml`, lensfun XML
+//! What the app keeps in its private storage besides the photo library ([`crate::library`]),
+//! loaded at startup: settings (`settings.json`) and imported lens profiles (`lens-profiles/*.xml`, lensfun XML
 //! files handed to the engine with [`prism_tools::lensfun::set_lens_profiles`]). Neither is
 //! part of a photo's edit, so changing them is never an undo step.
 
+use crate::settings::Settings;
 use prism_core::Engine;
 use prism_tools::lensfun::{self, Db};
 use rune::prefs::Prefs;
@@ -15,6 +16,8 @@ pub(crate) const MAX_PROFILE_BYTES: usize = 16 << 20;
 
 /// Setting: the "becomes the first visible layer" warning was dismissed for good.
 const HIDE_FIRST_LAYER_WARNING: &str = "hide_first_layer_warning";
+/// The app preferences ([`Settings`]), as one value.
+const APP_SETTINGS: &str = "app";
 
 /// The app's private files folder: Android's internal files dir (`Context.getFilesDir()`),
 /// elsewhere the per-user data folder. `None` when there is none to be found.
@@ -104,6 +107,23 @@ impl AppData {
             settings: Prefs::at(dir.join(SETTINGS_FILE)),
             lens_profiles,
         }
+    }
+
+    /// The folder everything is kept in; `None` when nothing is kept on disk.
+    pub(crate) fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
+    /// The stored app preferences; defaults for anything missing or unreadable.
+    pub(crate) fn settings(&self) -> Settings {
+        self.settings.get(APP_SETTINGS).unwrap_or_default()
+    }
+
+    /// Stores the app preferences.
+    pub(crate) fn save_settings(&mut self, settings: &Settings) -> Result<(), String> {
+        self.settings
+            .set(APP_SETTINGS, settings)
+            .map_err(|e| e.to_string())
     }
 
     pub(crate) fn hide_first_layer_warning(&self) -> bool {
