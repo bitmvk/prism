@@ -3,17 +3,17 @@
 //!
 //! Layout: open (top left), undo, redo, export and the stack (top right), the photo, then a bar
 //! of the pinned tools with More at its end ([`tool_row`]) and, only while a tool, the RAW
-//! settings, the masks, the tools browser or the stack is open, that panel (at most about a
+//! settings, the tools browser or the stack is open, that panel (at most about a
 //! third of the screen; its content scrolls). Tapping a tool icon opens it for editing; a tool
 //! that is not in the stack yet is added on its first real change, so opening and closing a
 //! panel leaves the stack untouched. Tapping the active icon again closes it; the stack button
 //! lists the stack for reordering, toggling and removing. A single tap on the photo hides or
 //! shows everything but the photo; dragging on it adjusts the open tool's sliders
-//! ([`photo_adjust`]). The Masks panel lists the masks; a mask itself and its adjustments are each
-//! edited on a screen of their own, built like the editor ([`masks`]): the adjustments' screen
-//! is the editor on another list of tools ([`Place`]). Undo and redo span all of them
-//! ([`history`]), and an eyedropper button stands by every control that takes a color or tone
-//! from the photo ([`eyedropper`]). Controls are generated from each tool's parameter schema, so
+//! ([`photo_adjust`]). Mask mode ([`masks`]) swaps the header for its own and floats the masks
+//! over the photo: with a mask selected, the tool row and panels edit its adjustments (another
+//! list of tools, [`Place`]); with one of its layers selected, that layer's controls show. Undo
+//! and redo span both ([`history`]), and an eyedropper button stands by every control that
+//! takes a color or tone from the photo ([`eyedropper`]). Controls are generated from each tool's parameter schema, so
 //! tools added later as packages get controls without app changes. Rendering runs on worker
 //! threads (`rune::Latest`) through the Prism core on its own wgpu device; the preview shows
 //! exactly the sRGB pixels the export encodes.
@@ -1252,7 +1252,7 @@ impl State {
     fn close_other_panels(&mut self) {
         self.show_stack = false;
         self.raw_open = false;
-        masks::close_picker(self);
+        masks::close_panels_of_mode(self);
         self.tools_open = false;
         self.pins_editing = false;
     }
@@ -2966,7 +2966,7 @@ fn render_preview_with(
     })
 }
 
-/// Where a screen's tools live: the photo's stack, or one mask's adjustments.
+/// Where tools live: the photo's stack, or one mask's adjustments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     Stack,
@@ -3009,7 +3009,8 @@ impl Place {
     }
 }
 
-/// The place whose tools the open screen edits.
+/// The place whose tools the tool row and panels edit: the selected mask's adjustments in Mask
+/// mode, else the photo's stack.
 fn place(s: &State) -> Place {
     s.masks.adjusted().map_or(Place::Stack, Place::Mask)
 }
@@ -5759,7 +5760,7 @@ fn stack_button(s: &State, label: &str) -> El {
                 s.stack_drag = None;
                 if s.show_stack {
                     s.raw_open = false;
-                    masks::close_picker(s);
+                    masks::close_panels_of_mode(s);
                 }
             }
         })
@@ -7085,8 +7086,9 @@ fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> El {
         PanelView::Stack => stack_panel(s, eng, rec),
         PanelView::Tool(id) => tool_panel(s, eng, id, k, width, scale),
         PanelView::Raw => raw_panel(s, eng, rec).unwrap_or_else(col),
-        PanelView::MaskTypes => masks::picker_panel(s, eng, rec),
+        PanelView::MaskTypes => masks::picker_panel(s, eng, rec, width),
         PanelView::Layer(id) => masks::layer_panel(s, id, k, width, scale),
+        PanelView::MaskFeather(id) => masks::feather_panel(s, id, k, width, scale),
         PanelView::Tools => tool_row::tools_panel(s, eng),
         PanelView::Hidden => col(),
     };
@@ -7208,7 +7210,7 @@ fn content_height(s: &State, view: PanelView) -> f32 {
         PanelView::MaskTypes => return masks::PICKER_PANEL_H,
         _ => {}
     }
-    if let PanelView::Tool(id) = view
+    if let PanelView::Tool(id) | PanelView::MaskFeather(id) = view
         && let Some(inst) = s.find_instance(id)
         && let Some(def) = s
             .engine
@@ -7279,6 +7281,8 @@ enum PanelView {
     Layer(InstanceId),
     /// Mask mode's type picker.
     MaskTypes,
+    /// The selected mask's whole feather (its instance).
+    MaskFeather(InstanceId),
     /// The tools browser (the tool row's More).
     Tools,
 }
@@ -7311,8 +7315,8 @@ fn panel_view(s: &State) -> PanelView {
 }
 
 /// Whether a clean single tap on the photo hides or shows the controls: there is a photo, and
-/// no interactive canvas mode owns taps on it (Edit Mask, an armed eyedropper, the crop view,
-/// or an open tool with on-canvas handles or armed guide drawing).
+/// no interactive canvas mode owns taps on it (a selected mask layer, an armed eyedropper, the
+/// crop view, or an open tool with on-canvas handles or armed guide drawing).
 fn can_toggle_chrome(s: &State) -> bool {
     if s.rec.is_none() || !s.has_preview {
         return false;
@@ -8066,7 +8070,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let avoid = [top, bottom.max(keyboard)];
     let layers = [
-        masks::menu(s, &k, scale),
+        masks::menu(s),
         instance_menu(s),
         value_entry::dialog(s, avoid),
         rename::dialog(s, avoid),
@@ -9528,8 +9532,8 @@ pub fn scene_photo(s: &mut State) {
 }
 
 /// Android's Back (and Escape): shows hidden controls, else puts an armed eyedropper away,
-/// else returns from the Guided panel to Geometry, else leaves a mask screen. An open dialog
-/// has already taken the key.
+/// else returns from the Guided panel to Geometry, else leaves Mask mode. An open dialog has
+/// already taken the key.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     let used = ev.key == Key::Escape
         && (std::mem::take(&mut s.chrome_hidden)

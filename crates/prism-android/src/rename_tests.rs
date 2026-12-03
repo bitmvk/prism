@@ -236,6 +236,8 @@ fn a_mask_layer_renames_from_its_name_and_the_rest_of_the_row_opens_it() {
     settled(&mut rt);
     let second = *crate::masks::tests::layer_ids(&rt.state).last().unwrap();
     assert_ne!(first, second);
+    // The selected layer's strip shows only thumbnails until expanded.
+    tap(&mut rt, "mask-expand");
     assert!(rt.find(&format!("mask-layer-open-{}", first.0)).is_some());
 
     // The name, inside the row's open button, renames.

@@ -1,5 +1,5 @@
 //! Undo and redo over the whole edit record: one history per open photo, shared by the editor
-//! and the mask screens. [`State::edit`] takes the steps, one per gesture; this module steps
+//! and Mask mode. [`State::edit`] takes the steps, one per gesture; this module steps
 //! through them and puts the screen back in order around what came or went.
 
 use crate::{Quality, State, eyedropper, header_button, masks, open_tool, value_entry};

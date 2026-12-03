@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::history::Dir;
-use crate::tests::{element_rect, idle, open_via, opened, photo_png2, settle, tap};
+use crate::tests::{
+    element_rect, idle, open_via, opened, opened_at, photo_png2, settle, tap, toast_text,
+};
 use rune::{Key, KeyEvent, Runtime, TouchPhase};
 
 pub(crate) type Rt = Runtime<State>;
@@ -25,16 +27,21 @@ pub(crate) fn layer_ids(s: &State) -> Vec<InstanceId> {
 }
 
 pub(crate) fn settled(rt: &mut Rt) {
-    // Twice: an answer may land right after a frame's `poll`, and start a render in the next.
-    for _ in 0..2 {
-        settle(rt, "masks idle", |s| {
-            idle(s)
-                && !s.masks.overlay_req.is_pending()
-                && !s.masks.pin_req.is_pending()
-                && !eyedropper::is_busy(s)
-                && (s.masks.shown == wanted_overlay(s) || !overlay_on(s))
-        });
+    let quiet = |s: &State| {
+        idle(s)
+            && !s.masks.overlay_req.is_pending()
+            && !s.masks.pin_req.is_pending()
+            && !eyedropper::is_busy(s)
+            && (s.masks.shown == wanted_overlay(s) || !overlay_on(s))
+    };
+    // At least twice: an answer may land right after a frame's `poll`, and start a render in
+    // the next (pins render one at a time, each once the rest is idle).
+    for i in 0..12 {
+        settle(rt, "masks idle", quiet);
         rt.frame(1.0 / 60.0);
+        if i > 0 && quiet(&rt.state) {
+            break;
+        }
     }
 }
 
@@ -154,12 +161,16 @@ pub(crate) fn drag(rt: &mut Rt, from: (f32, f32), to: (f32, f32)) {
     rt.frame(1.0 / 60.0);
 }
 
-/// A long press (the secondary click a held finger makes) on element `key`.
+/// A finger held still on element `key` until it long-presses, then lifted.
 fn long_press(rt: &mut Rt, key: &str) {
     rt.frame(0.0);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
-    rt.secondary_down(x, y);
-    rt.secondary_up(x, y);
+    rt.touch(1, TouchPhase::Started, x, y, 0.0);
+    for i in 1..=45 {
+        rt.touch(1, TouchPhase::Moved, x, y, i as f64 / 60.0);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.touch(1, TouchPhase::Ended, x, y, 0.8);
     rt.frame(1.0 / 60.0);
 }
 
@@ -246,7 +257,7 @@ fn entering_without_masks_opens_the_picker_and_a_type_makes_a_mask_with_its_laye
     tap(&mut rt, "mask-type-builtin.mask.brush");
     settled(&mut rt);
     let rec = rt.state.rec.as_ref().unwrap();
-    let m = mask_list(rec).next().expect("a mask");
+    let m = top_masks(rec).last().expect("a mask");
     assert_eq!(m.mask.layers.len(), 1, "made with its first layer");
     assert_eq!(m.mask.layers[0].source.tool.0, "builtin.mask.brush");
     assert_eq!(steps(&rt.state), 1, "as one step");
@@ -256,9 +267,9 @@ fn entering_without_masks_opens_the_picker_and_a_type_makes_a_mask_with_its_laye
         "the new mask is selected"
     );
     assert_eq!(
-        layer_of(&rt.state),
-        m.mask.layers[0].source.id,
-        "with its layer"
+        rt.state.masks.open_layer(),
+        Some(m.mask.layers[0].source.id),
+        "with its layer selected, to draw at once"
     );
     assert_eq!(picker(&rt.state), None);
     assert_eq!(
@@ -312,7 +323,7 @@ fn every_type_creates_an_add_mask_with_an_overlay_below_geometry() {
     let rec = rt.state.rec.as_ref().unwrap();
     let last = rec.stack.last().unwrap();
     assert!(matches!(last, StackEntry::Tool(i) if i.tool.0 == "builtin.geometry"));
-    assert_eq!(mask_list(rec).count(), 5);
+    assert_eq!(top_masks(rec).rev().count(), 5);
     let eng = rt.state.engine.clone().unwrap();
     assert!(
         eng.validate(rec)
@@ -376,6 +387,9 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
 
     // Dragging the second row of the card above the first makes it first, so it adds (after
     // the first-layer warning).
+    tap(&mut rt, "mask-expand");
+    rt.frame(1.0);
+    crate::tests::reveal_in_strip(&mut rt, &format!("drag-{}", ids[1].0));
     let h = element_rect(&rt, &format!("drag-{}", ids[1].0));
     let c = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
     drag(&mut rt, c, (c.0, c.1 - crate::STACK_ROW_PITCH));
@@ -440,6 +454,13 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     settled(&mut rt);
     assert!(find_stack(&rt.state.rec.as_ref().unwrap().stack, mask).is_none());
     assert_eq!(picker(&rt.state), Some(Picker::Create));
+    assert_eq!(
+        toast_text(&rt.state),
+        "Last layer deleted \u{2014} mask removed"
+    );
+    tap(&mut rt, "undo");
+    settled(&mut rt);
+    assert!(find_stack(&rt.state.rec.as_ref().unwrap().stack, mask).is_some());
 }
 
 #[test]
@@ -477,15 +498,39 @@ fn a_long_press_or_the_card_opens_the_actions_rename_duplicate_invert_hide_delet
     tap(&mut rt, "mask-hide");
     assert!(!mask_of(&rt.state).enabled);
     tap(&mut rt, "mask-hide");
+    // Feather's radius is in a bottom panel, not under the menu's scrim: the edge stays in
+    // sight while it is dragged.
     tap(&mut rt, "mask-feather-toggle");
     assert_eq!(mask_of(&rt.state).mask.modifiers.len(), 1);
     let feather = mask_of(&rt.state).mask.modifiers[0].id;
+    settled(&mut rt);
+    assert_eq!(view_of(&rt.state).menu, None);
+    assert!(!has(&rt, "mask-menu-scrim"));
+    assert_eq!(
+        crate::panel_view(&rt.state),
+        PanelView::MaskFeather(feather)
+    );
     element_rect(
         &rt,
         &crate::param_key(feather, &[Seg::Key("radius".into())]),
     );
+    let chip = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("mask-chip-text"))
+        .and_then(|e| e.text);
+    assert_eq!(chip.as_deref(), Some("Face \u{25b8} Feather Mask"));
+    tap(&mut rt, "mask-actions");
+    tap(&mut rt, "mask-feather-adjust");
+    assert_eq!(view_of(&rt.state).menu, None);
+    assert_eq!(
+        crate::panel_view(&rt.state),
+        PanelView::MaskFeather(feather)
+    );
+    tap(&mut rt, "mask-actions");
     tap(&mut rt, "mask-feather-toggle");
     assert!(mask_of(&rt.state).mask.modifiers.is_empty());
+    assert!(!has(&rt, "mask-feather-adjust"));
 
     // Duplicate selects the copy, with new ids everywhere.
     tap(&mut rt, "mask-duplicate");
@@ -495,7 +540,7 @@ fn a_long_press_or_the_card_opens_the_actions_rename_duplicate_invert_hide_delet
     assert_ne!(mask_of(&rt.state).id, original);
     assert_eq!(mask_of(&rt.state).name.as_deref(), Some("Face copy 1"));
     let mut ids: Vec<u64> = rec.instances().iter().map(|i| i.id.0).collect();
-    ids.extend(mask_list(rec).map(|m| m.id.0));
+    ids.extend(top_masks(rec).rev().map(|m| m.id.0));
     let n = ids.len();
     assert!(ids.iter().all(|i| *i < rec.next_id));
     ids.sort();
@@ -509,7 +554,10 @@ fn a_long_press_or_the_card_opens_the_actions_rename_duplicate_invert_hide_delet
     tap(&mut rt, "mask-delete");
     settled(&mut rt);
     let rec = rt.state.rec.as_ref().unwrap();
-    assert_eq!(mask_list(rec).map(|m| m.id).collect::<Vec<_>>(), [original]);
+    assert_eq!(
+        top_masks(rec).rev().map(|m| m.id).collect::<Vec<_>>(),
+        [original]
+    );
     assert_eq!(rt.state.masks.open_mask(), Some(original));
     // Delete, duplicate, feather ×2, hide ×2, invert, add tool, rename, create.
     assert_eq!(steps(&rt.state), 10);
@@ -777,6 +825,20 @@ fn the_overlay_flashes_after_selecting_and_adjusting_a_mask_and_the_toggle_pins_
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "mask-overlay"));
 
+    // So does the end of a drag on the photo adjusting the open tool.
+    let before = crate::current_scalar(&rt.state, id, &exposure());
+    let p = on_photo(&rt, [0.3, 0.75]);
+    drag(&mut rt, p, (p.0 + 80.0, p.1));
+    assert_ne!(crate::current_scalar(&rt.state, id, &exposure()), before);
+    overlay_landed(&mut rt);
+    assert!(
+        has(&rt, "mask-overlay"),
+        "flashes after a drag on the photo"
+    );
+    rt.frame(FLASH_SECS + 0.05);
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "mask-overlay"));
+
     // The toggle pins it on, except while a slider is dragged.
     tap(&mut rt, "mask-overlay-toggle");
     settled(&mut rt);
@@ -797,13 +859,15 @@ fn the_overlay_flashes_after_selecting_and_adjusting_a_mask_and_the_toggle_pins_
     rt.frame(FLASH_SECS + 0.5);
     assert!(!has(&rt, "mask-overlay"));
 
-    // An answer for another mask never shows.
-    let old = OverlayKey {
-        epoch: 0,
-        ..rt.state.masks.shown.unwrap()
-    };
+    // An answer for another mask never shows, even one of the current epoch.
+    let previous = rt.state.masks.shown.unwrap();
+    assert_eq!(previous.mask, mask);
     add(&mut rt, "builtin.mask.linear");
     let shown = rt.state.masks.shown;
+    let old = OverlayKey {
+        epoch: rt.state.masks.epoch.load(Ordering::SeqCst),
+        ..previous
+    };
     let out = OverlayOut {
         key: old,
         img: OverlayImage {
@@ -826,7 +890,8 @@ fn a_selected_mask_is_edited_by_the_tool_row_and_its_chip_names_it() {
     add(&mut rt, "builtin.mask.radial");
     // A layer selected: its panel, and no tool row.
     assert!(!has(&rt, "tool-builtin.basic"));
-    element_rect(&rt, "mask-row-adjust");
+    let back = element_rect(&rt, "mask-row-adjust");
+    assert!(back[3] >= 48.0, "{back:?}");
     tap(&mut rt, "mask-row-adjust");
     settled(&mut rt);
     let mask = rt.state.masks.adjusted().expect("the mask is selected");
@@ -973,6 +1038,19 @@ fn a_selected_layer_owns_the_photo_with_its_overlay_on() {
     );
     assert!(view_of(&rt.state).flash == Flash::Off && !view_of(&rt.state).overlay);
     assert!(overlay_on(&rt.state), "the overlay is on");
+    // Its toggle says so, and does nothing.
+    let toggle = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("mask-overlay-toggle"))
+        .unwrap();
+    assert_eq!(
+        toggle.label.as_deref(),
+        Some("Overlay on while a layer is selected")
+    );
+    tap(&mut rt, "mask-overlay-toggle");
+    assert!(!view_of(&rt.state).overlay);
+    assert!(overlay_on(&rt.state));
 
     // A tap paints, and does not hide the controls; a drag paints, and does not adjust.
     rt.frame(1.0);
@@ -1057,6 +1135,10 @@ fn pins_mark_each_mask_while_one_is_selected_and_tapping_one_selects_it() {
         .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("mask-pin-")))
         .count();
     assert_eq!(pins, 2);
+
+    // A pin is a finger's target, though its dot is small.
+    let r = element_rect(&rt, &pin_key(radial_mask));
+    assert!(r[2] >= 44.0 && r[3] >= 44.0, "{r:?}");
 
     // Tapping a pin selects its mask.
     tap(&mut rt, &pin_key(radial_mask));
@@ -1920,4 +2002,182 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
     // The strip stays on the photo.
     let [x, _, w, _] = element_rect(&rt, "mask-strip");
     assert!(x >= 0.0 && x + w <= 320.5, "{x} {w}");
+}
+
+/// The strip covers at most its share of the photo: a mask's layers scroll inside it, names
+/// whole; while a layer is selected it shows only the thumbnails until expanded; and the
+/// selected mask's thumbnail scrolls into view.
+#[test]
+fn the_strip_keeps_to_its_share_of_the_photo_and_collapses_for_a_layer() {
+    for size in [(390.0, 844.0), (320.0, 700.0)] {
+        let mut rt = opened_at(size);
+        add(&mut rt, "builtin.mask.radial");
+        for _ in 0..5 {
+            add_layer_of(&mut rt, "builtin.mask.linear");
+        }
+        rt.frame(1.0);
+        assert!(!has(&rt, "mask-card"), "{size:?}: a layer collapses it");
+        let strip = element_rect(&rt, "mask-strip");
+        assert!(strip[3] <= THUMB + 12.0 + 0.5, "{size:?}: {strip:?}");
+        tap(&mut rt, "mask-expand");
+        rt.frame(1.0);
+        assert!(has(&rt, "mask-card"));
+        tap(&mut rt, "mask-expand");
+        rt.frame(1.0);
+        assert!(!has(&rt, "mask-card"));
+
+        adjust(&mut rt);
+        rt.frame(1.0);
+        let stage = element_rect(&rt, "mask-visuals");
+        let strip = element_rect(&rt, "mask-strip");
+        assert!(
+            strip[3] <= stage[3] * STRIP_MAX_H + 0.5,
+            "{size:?}: {strip:?} in {stage:?}"
+        );
+        assert!(strip[0] + strip[2] <= size.0, "{size:?}: {strip:?}");
+        let first = layer_ids(&rt.state)[0];
+        let name = element_rect(&rt, &format!("rename-{}", first.0));
+        assert!(name[2] >= NAME_MIN_W - 0.5, "{size:?}: {name:?}");
+        // Touch targets.
+        for key in ["mask-join-add", "mask-join-subtract", "mask-actions"] {
+            let r = element_rect(&rt, key);
+            assert!(r[3] >= 48.0, "{key} {r:?}");
+        }
+    }
+
+    // Six masks on a narrow phone: the selected one's thumbnail is in view, either end.
+    let mut rt = opened_at((320.0, 700.0));
+    let masks: Vec<InstanceId> = (0..6).map(|_| new_mask(&mut rt)).collect();
+    let in_view = |rt: &Rt, id: InstanceId| {
+        let strip = element_rect(rt, "mask-thumbs");
+        let t = element_rect(rt, &format!("mask-thumb-{}", id.0));
+        t[0] >= strip[0] - 0.5 && t[0] + t[2] <= strip[0] + strip[2] + 0.5
+    };
+    rt.frame(1.0);
+    assert!(in_view(&rt, masks[5]));
+    rt.update(|s, _| select_mask(s, Some(masks[0])));
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0);
+    assert!(in_view(&rt, masks[0]));
+}
+
+/// A pin is worked out again only when what it depends on changed, only while pins show, and
+/// never from an answer that is out of date; a failed render is not asked for again.
+#[test]
+fn pins_render_only_what_changed_and_only_while_they_show() {
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.luminance");
+    let a = rt.state.masks.open_mask().unwrap();
+    add(&mut rt, "builtin.mask.luminance");
+    let b = rt.state.masks.open_mask().unwrap();
+    {
+        let rec = rt.state.rec.as_ref().unwrap();
+        let order: Vec<InstanceId> = top_masks(rec).map(|m| m.id).collect();
+        assert_eq!(order, [a, b]);
+    }
+    adjust(&mut rt);
+    settled(&mut rt);
+    let key_of = |rt: &mut Rt, m: InstanceId| {
+        *pin_keys(&mut rt.state)
+            .iter()
+            .find(|k| k.mask == m)
+            .unwrap()
+    };
+    for m in [a, b] {
+        let key = key_of(&mut rt, m);
+        assert_eq!(rt.state.masks.pins.get(&m).map(|p| p.key), Some(key));
+    }
+
+    // Editing B (applied after A) works out B's pin again, not A's.
+    rt.state.masks.pin_log.clear();
+    tap(&mut rt, "mask-actions");
+    tap(&mut rt, "mask-invert");
+    escape(&mut rt);
+    rt.frame(1.0);
+    settled(&mut rt);
+    assert!(!rt.state.masks.pin_log.contains(&a));
+    let key = key_of(&mut rt, b);
+    assert_eq!(rt.state.masks.pins.get(&b).map(|p| p.key), Some(key));
+
+    // With a layer selected the pins are hidden, and nothing renders for them.
+    let layer = layer_ids(&rt.state)[0];
+    tap_off_name(&mut rt, &format!("mask-layer-open-{}", layer.0));
+    settled(&mut rt);
+    rt.state.masks.pin_log.clear();
+    rt.update(|s, _| edit_mask_of(s, a, Quality::Final, |m| m.mask.invert = !m.mask.invert));
+    settled(&mut rt);
+    assert!(rt.state.masks.pin_log.is_empty());
+    let edited = key_of(&mut rt, a);
+    assert_ne!(rt.state.masks.pins.get(&a).map(|p| p.key), Some(edited));
+
+    // A render that fails leaves A without a pin, and is not asked for again.
+    rt.update(|s, _| assert!(land_pin(s, Some(edited), Err("boom".into()))));
+    let pin = rt.state.masks.pins.get(&a).copied().unwrap();
+    assert_eq!((pin.key, pin.at), (edited, None));
+    adjust(&mut rt);
+    settled(&mut rt);
+    assert!(!rt.state.masks.pin_log.contains(&a));
+
+    // After undo, an answer for the undone record is out of date.
+    tap(&mut rt, "undo");
+    settled(&mut rt);
+    assert_ne!(key_of(&mut rt, a), edited);
+    let stale = Pin {
+        key: edited,
+        at: Some([0.1, 0.1]),
+    };
+    rt.update(|s, _| assert!(!land_pin(s, None, Ok(stale))));
+    assert_ne!(rt.state.masks.pins.get(&a).map(|p| p.key), Some(edited));
+}
+
+/// A hidden mask's adjustments leave the photo.
+#[test]
+fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
+    let mut rt = opened();
+    let eng = rt.state.engine.clone().unwrap();
+    let plain = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    add(&mut rt, "builtin.mask.radial");
+    adjust(&mut rt);
+    rt.update(|s, _| {
+        crate::add_tool(s, &ToolId::new("builtin.basic"));
+        let id = s.selected.unwrap();
+        crate::set_param(s, id, &exposure(), 2.0, Quality::Final);
+    });
+    settled(&mut rt);
+    let px = |jpeg: &[u8]| {
+        image::load_from_memory(jpeg)
+            .unwrap()
+            .to_rgb8()
+            .get_pixel(160, 105)
+            .0
+    };
+    let masked = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    assert!(px(&masked)[1] > px(&plain)[1] + 30);
+    tap(&mut rt, "mask-actions");
+    tap(&mut rt, "mask-hide");
+    escape(&mut rt);
+    settled(&mut rt);
+    let hidden = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    let (a, b) = (px(&plain), px(&hidden));
+    assert!(
+        a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 6),
+        "{a:?} {b:?}"
+    );
+}
+
+/// On a 320 pt phone every type shows in the picker's one row, none scrolled away.
+#[test]
+fn the_type_picker_fits_a_narrow_phone() {
+    let mut rt = opened_at((320.0, 700.0));
+    enter_mode(&mut rt);
+    assert_eq!(picker(&rt.state), Some(Picker::Create));
+    rt.frame(1.0);
+    let rows: Vec<[f32; 4]> = LAYER_TOOLS
+        .iter()
+        .map(|t| element_rect(&rt, &format!("mask-type-{t}")))
+        .collect();
+    for r in &rows {
+        assert!(r[0] >= 0.0 && r[0] + r[2] <= 320.0, "{r:?}");
+        assert_eq!(r[1], rows[0][1], "one row");
+    }
 }
