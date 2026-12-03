@@ -18,6 +18,7 @@ pub mod raw;
 pub mod registry;
 pub mod tool;
 pub mod util;
+mod vendor_warp;
 mod warp;
 pub mod wgsl;
 

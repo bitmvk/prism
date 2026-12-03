@@ -521,24 +521,21 @@ fn attach_metadata(
                     _ => None,
                 })
         });
-        let warp = dng_lens_warp(raw, dev, lists[1].as_deref());
+        // Maker-note tables describe native raws; DNGs carry their own opcodes and may still
+        // hold a copied maker note that is not in its original place. Vendor tables are
+        // radial over the decoded frame; only mosaic raws use them.
+        let is_dng =
+            dng_ifd.is_some() || decoder.format_hint() == rawler::decoders::FormatHint::DNG;
+        let vendor_frame = (!is_dng && dev.cfa.is_some()).then(|| crate::makernote::Frame {
+            sensor: [raw.width as u32, raw.height as u32],
+            crop_origin: [dev.x0 as u32, dev.y0 as u32],
+            crop: [dev.w as u32, dev.h as u32],
+            orientation: dev.orientation,
+        });
+        let warp = dng_lens_warp(raw, dev, lists[1].as_deref())
+            .or_else(|| crate::vendor_warp::lens_warp(bytes, vendor_frame.as_ref()?));
         let shading = shading(raw, dev, &lists)
-            .or_else(|| {
-                // Maker-note tables describe native raws; DNGs carry their own opcodes and
-                // may still hold a copied maker note that is not in its original place.
-                if dng_ifd.is_some() || decoder.format_hint() == rawler::decoders::FormatHint::DNG {
-                    return None;
-                }
-                // Vendor tables are radial over the decoded frame; only mosaic raws use them.
-                dev.cfa.as_ref()?;
-                let frame = crate::makernote::Frame {
-                    sensor: [raw.width as u32, raw.height as u32],
-                    crop_origin: [dev.x0 as u32, dev.y0 as u32],
-                    crop: [dev.w as u32, dev.h as u32],
-                    orientation: dev.orientation,
-                };
-                crate::makernote::shading(bytes, &frame)
-            })
+            .or_else(|| crate::makernote::shading(bytes, vendor_frame.as_ref()?))
             .filter(|g| !binned || binnable(g, dev.cfa()));
         Some((lens, shading, warp))
     }))
