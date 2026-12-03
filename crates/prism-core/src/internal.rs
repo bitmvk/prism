@@ -197,28 +197,66 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 
 /// Samples a sub-region of the full-frame preview proxy into an `rgba32float` working tile.
 /// `offset` is the proxy texel under the tile's top-left output pixel (fractional when the
-/// proxy is finer than the output); `stride` is proxy px per output px, so 1 copies and 2+
-/// bilinearly downsamples. `texel + offset` is the absolute proxy coordinate of the tile.
+/// proxy is finer than the output); `stride` is proxy px per output px. See
+/// [`sample_proxy`] for the filter. `texel + offset` is the absolute proxy coordinate of the
+/// tile.
 pub fn stamp_from_proxy() -> Unit {
-    unit(
-        r#"
+    sample_proxy("rgba32float")
+}
+
+/// Derives a coarser preview proxy (`rgba16float`) from a finer one of the same content,
+/// with the same filter as [`stamp_from_proxy`]: no develop of the source.
+pub fn proxy_downsample() -> Unit {
+    sample_proxy("rgba16float")
+}
+
+/// The proxy sampler, writing `format`. Above a stride of 1 (sampling down) each output
+/// pixel is the exact area average of the proxy texels its footprint covers, like
+/// [`resample`] from the source: the taps follow the footprint, so a stride just above 1
+/// mixes at most two texels per axis (as sharp as bilinear, and equal to it at 1) and a
+/// large stride averages every texel under it instead of aliasing. At or below 1 (sampling
+/// up) it is bilinear.
+fn sample_proxy(format: &str) -> Unit {
+    let body = r#"
 struct P { offset: vec2f, stride: f32 }
 @group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var core_out: texture_storage_2d<rgba32float, write>;
-@compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) id: vec3u) {
-    if (id.x >= core_globals.render_size.x || id.y >= core_globals.render_size.y) { return; }
-    let pos = (vec2f(id.xy) + 0.5) * p.stride + p.offset - 0.5;
+@group(2) @binding(0) var core_out: texture_storage_2d<FORMAT, write>;
+fn bilinear(pos: vec2f) -> vec4f {
     let i = vec2i(floor(pos));
     let f = pos - floor(pos);
     let a = mix(core_load(core_input, i), core_load(core_input, i + vec2i(1, 0)), f.x);
     let b = mix(core_load(core_input, i + vec2i(0, 1)), core_load(core_input, i + vec2i(1, 1)), f.x);
-    textureStore(core_out, vec2i(id.xy), mix(a, b, f.y));
+    return mix(a, b, f.y);
 }
-"#,
-        vec![Bind::Uniform],
-        vec![Bind::StorageTex(wgpu::TextureFormat::Rgba32Float)],
-    )
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x >= core_globals.render_size.x || id.y >= core_globals.render_size.y) { return; }
+    // The output pixel's footprint in proxy texel edges (texel i covers [i, i + 1]).
+    let x0 = vec2f(id.xy) * p.stride + p.offset;
+    if (p.stride <= 1.0) {
+        textureStore(core_out, vec2i(id.xy), bilinear(x0 + 0.5 * p.stride - 0.5));
+        return;
+    }
+    let x1 = x0 + p.stride;
+    var acc = vec4f(0.0);
+    var wsum = 0.0;
+    for (var y = i32(floor(x0.y)); y < i32(ceil(x1.y)); y++) {
+        let wy = min(f32(y + 1), x1.y) - max(f32(y), x0.y);
+        for (var x = i32(floor(x0.x)); x < i32(ceil(x1.x)); x++) {
+            let wx = min(f32(x + 1), x1.x) - max(f32(x), x0.x);
+            acc += core_load(core_input, vec2i(x, y)) * (wx * wy);
+            wsum += wx * wy;
+        }
+    }
+    textureStore(core_out, vec2i(id.xy), acc / max(wsum, 1e-8));
+}
+"#
+    .replace("FORMAT", format);
+    let out = match format {
+        "rgba16float" => wgpu::TextureFormat::Rgba16Float,
+        _ => wgpu::TextureFormat::Rgba32Float,
+    };
+    unit(&body, vec![Bind::Uniform], vec![Bind::StorageTex(out)])
 }
 
 /// acc ∘ layer → acc, Photoshop-style: 0 add = max(a, b), 1 subtract = a·(1 − b),

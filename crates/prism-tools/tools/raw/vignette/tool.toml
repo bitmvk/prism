@@ -7,6 +7,7 @@ icon = "icon.svg"
 input = "mosaic"
 output = "image"
 placement = "early"
+category = "optics"
 
 # Automatic lens corrections. Vignetting comes from the file's shading data, a lensfun lens
 # profile or an estimate (see prism-tools `vignette_correction.rs`) and arrives as the frame

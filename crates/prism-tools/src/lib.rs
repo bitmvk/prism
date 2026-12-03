@@ -3,11 +3,14 @@
 //! callbacks that need code: geometry maps, on-canvas handles, brush strokes, linked values
 //! (`on_change`) and upgrades of params saved by older tool versions.
 
+use prism_core::color::Cct;
 use prism_core::geom::{Pt, Rect, rotate};
 use prism_core::io::LensWarp;
-use prism_core::params::{Curve, ParamValue, Stroke, StrokePoint, WheelVal};
+use prism_core::params::{Curve, ParamKind, ParamValue, Stroke, StrokePoint, WheelVal};
 use prism_core::registry::{Extension, RegisterError, Registry};
-use prism_core::tool::{Ctx, FrameProbe, Handle, HandleShape, Phase, ProbeCtx, ToolDef};
+use prism_core::tool::{
+    Ctx, FrameProbe, Handle, HandleShape, MigrateFn, OnChangeFn, Phase, ProbeCtx, ToolDef,
+};
 use prism_core::{ParamPath, Params};
 use std::sync::Arc;
 
@@ -234,6 +237,126 @@ fn migrate_basic(from: u32, mut p: Params) -> Params {
     p
 }
 
+// ── white balance ──────────────────────────────────────────────────
+
+/// What White Balance's callbacks need from its manifest: its defaults (As Shot is the
+/// `mode` default, with the neutral Temp and Tint) and the `mode` option that is Custom.
+struct WbSchema {
+    defaults: Params,
+    custom: usize,
+}
+
+impl WbSchema {
+    fn of(def: &ToolDef) -> Self {
+        let custom = def
+            .params
+            .iter()
+            .find_map(|p| match (&p.key[..], &p.kind) {
+                ("mode", ParamKind::Enum { options, .. }) => {
+                    options.iter().position(|o| o == "Custom")
+                }
+                _ => None,
+            })
+            .expect("White Balance's `mode` has a Custom option");
+        Self {
+            defaults: def.default_params(),
+            custom,
+        }
+    }
+
+    fn is_custom(&self, p: &Params) -> bool {
+        p.get::<usize>("mode") == Some(self.custom)
+    }
+
+    /// `(Temp, Tint)` of `p`.
+    fn values(p: &Params) -> (f32, f32) {
+        (
+            p.get::<f32>("temperature").unwrap_or_default(),
+            p.get::<f32>("tint").unwrap_or_default(),
+        )
+    }
+
+    /// The white Custom adapts from (the shader's `core_as_shot()`): the source's as-shot
+    /// white, else the default (neutral) Temp and Tint.
+    fn as_shot(&self, ctx: &Ctx) -> (f32, f32) {
+        ctx.as_shot
+            .map(|c| (c.kelvin as f32, c.tint as f32))
+            .unwrap_or_else(|| Self::values(&self.defaults))
+    }
+}
+
+/// Keeps White Balance's mode and values consistent (its `on_change`):
+/// - Choosing As Shot resets Temp and Tint to their defaults, so an As Shot instance is at
+///   its (identity) defaults and nothing photo-specific is saved or copied.
+/// - Choosing Custom starts from the as-shot values, so the photo does not change. (Every
+///   write of the mode runs this: the app writes Custom only when it is not already chosen.)
+/// - Moving Temp or Tint in As Shot switches to Custom; the other value takes its as-shot
+///   value, so both continue from what the panel showed.
+fn white_balance_on_change(def: &ToolDef) -> OnChangeFn {
+    let wb = WbSchema::of(def);
+    Arc::new(move |p, ctx, changed| {
+        let custom = wb.is_custom(p);
+        let (temperature, tint) = if changed.is("mode") {
+            if custom {
+                wb.as_shot(ctx)
+            } else {
+                WbSchema::values(&wb.defaults)
+            }
+        } else if !custom && (changed.is("temperature") || changed.is("tint")) {
+            // The changed value itself is kept by the core; only the other one is linked.
+            p.set("mode", ParamValue::Enum(wb.custom));
+            wb.as_shot(ctx)
+        } else {
+            return;
+        };
+        p.set("temperature", temperature);
+        p.set("tint", tint);
+    })
+}
+
+/// White Balance v1 → v2. v1's Temp and Tint were relative to the photo's colors (6500 K /
+/// 0 = no change) and its Tint counted 1e-4 Δuv toward magenta; v2's Tint is Lightroom's
+/// (3000 × Δuv, positive = green), so it is scaled by -0.3. A v1 instance off the defaults
+/// becomes Custom with those values, others the As Shot default.
+///
+/// That renders the same on a file without an as-shot white (JPEG, PNG…), where Custom
+/// adapts from 6500 K / 0 as v1 did. A camera raw file's Custom adapts from its as-shot
+/// white instead, so its old edits shift: keeping them needs the as-shot white, which a
+/// params-only migration does not get ([`v1_light_on`] is the conversion it would apply).
+fn white_balance_migrate(def: &ToolDef) -> MigrateFn {
+    let wb = WbSchema::of(def);
+    Arc::new(move |from, mut p| {
+        if from < 2 {
+            let (t0, n0) = WbSchema::values(&wb.defaults);
+            let temperature = p.get::<f32>("temperature").unwrap_or(t0);
+            let tint = p.get::<f32>("tint").map_or(n0, |n| n * -0.3);
+            if (temperature, tint) == (t0, n0) {
+                return wb.defaults.clone();
+            }
+            p.set("mode", ParamValue::Enum(wb.custom));
+            p.set("temperature", temperature);
+            p.set("tint", tint);
+        }
+        p
+    })
+}
+
+/// The Custom light that renders like v1's relative `light` (Lightroom tint units) on a
+/// photo balanced for `as_shot`. v1 scaled the Bradford cone responses by neutral / light,
+/// v2 by as_shot / light', so light' is `light` adapted from the neutral 6500 K / 0 to
+/// `as_shot`. (Up to overall brightness: both name lights at luminance 1, so the result
+/// differs by the luminance the adaptation gives `light`, a few percent at most.)
+#[cfg_attr(not(test), allow(dead_code))]
+fn v1_light_on(light: Cct, as_shot: Cct) -> Option<Cct> {
+    let xyz =
+        prism_core::color::bradford(Cct::NEUTRAL.xy(), as_shot.xy()).apply(light.xy().to_xyz());
+    let sum: f64 = xyz.iter().sum();
+    Cct::from_xy(prism_core::color::Chromaticity::new(
+        xyz[0] / sum,
+        xyz[1] / sum,
+    ))
+}
+
 // ── geometry (matches tools/geometry/inverse.wgsl) ──────────────────
 //
 // Two levels share one instance. `crop.*` is "Crop & Rotate"; `geometry.*` is the full
@@ -260,10 +383,11 @@ const SCALE_RANGE: (f32, f32) = (50.0, 400.0);
 const VERTICAL_RANGE: (f32, f32) = (-100.0, 100.0);
 const HORIZONTAL_RANGE: (f32, f32) = (-100.0, 100.0);
 const ROTATE_RANGE: (f32, f32) = (-45.0, 45.0);
-/// The most guides Guided Upright accepts. `on_change` cannot shorten the list it was
-/// called for (the core restores the changed value), so the solver reads only the first
-/// `GUIDE_MAX` ([`guides_from`]) and the app (`instance_guides`, the guide canvas) uses this
-/// same constant, never showing or adding a guide the solver ignores.
+/// The most guides Guided Upright accepts, hidden ones included (the app's Add guide is
+/// disabled at this many, shown or not). `on_change` cannot shorten the list it was called
+/// for (the core restores the changed value), so the solver reads only the first
+/// `GUIDE_MAX` ([`stored_guides`]) and the app (`instance_guides`, the guide canvas) uses
+/// this same constant, never showing or adding a guide the solver ignores.
 pub const GUIDE_MAX: usize = 4;
 
 /// One Guided Upright guide, both endpoints in the tool's input frame.
@@ -380,28 +504,47 @@ impl GeomParams {
     }
 }
 
-/// The guides as stored in `geometry.guides`; malformed entries are skipped.
-fn guides_from(p: &Params) -> Vec<Guide> {
+/// The well-formed guides stored in `geometry.guides`, at most [`GUIDE_MAX`], each with
+/// whether it is shown (`enabled`). Malformed entries are skipped.
+fn stored_guides(p: &Params) -> Vec<(Guide, bool)> {
     let Some(ParamValue::List(items)) = p.get_at("geometry.guides") else {
         return Vec::new();
     };
-    let point = |v: &ParamValue, key: &str| match v {
-        ParamValue::Struct(m) => match m.get(key) {
-            Some(ParamValue::Point(p)) => Some(*p),
-            _ => None,
-        },
+    let field = |v: &ParamValue, key: &str| match v {
+        ParamValue::Struct(m) => m.get(key).cloned(),
+        _ => None,
+    };
+    let point = |v: &ParamValue, key: &str| match field(v, key) {
+        Some(ParamValue::Point(p)) => Some(p),
         _ => None,
     };
     items
         .iter()
         .filter_map(|v| {
-            Some(Guide {
-                start: point(v, "start")?,
-                end: point(v, "end")?,
-            })
+            let enabled = !matches!(field(v, "enabled"), Some(ParamValue::Bool(false)));
+            Some((
+                Guide {
+                    start: point(v, "start")?,
+                    end: point(v, "end")?,
+                },
+                enabled,
+            ))
         })
         .take(GUIDE_MAX)
         .collect()
+}
+
+/// The guides the solve uses: the shown ones of [`stored_guides`].
+fn guides_from(p: &Params) -> Vec<Guide> {
+    stored_guides(p)
+        .into_iter()
+        .filter_map(|(g, enabled)| enabled.then_some(g))
+        .collect()
+}
+
+/// Whether there is any guide, shown or hidden ([`stored_guides`]).
+fn has_guides(p: &Params) -> bool {
+    !stored_guides(p).is_empty()
 }
 
 /// The keystone focal length in frame-long-edge units, from the source's lens metadata, or
@@ -1090,12 +1233,12 @@ fn fit_scale(p: &Params, ctx: &Ctx) -> (f32, bool) {
 }
 
 /// Whether every Geometry-section field except `constrain` is untouched (all warp fields at
-/// default, no guides, and `scale` was not set by hand). `geometry.rotate` is linked to Crop
+/// default, no guides, shown or hidden, and `scale` was not set by hand). `geometry.rotate` is linked to Crop
 /// & Rotate's Straighten and does not count as a Geometry edit. While true, cropping is
 /// always constrained regardless of `geometry.constrain`.
 pub fn geometry_is_untouched(p: &Params) -> bool {
     let g = GeomParams::from_params(p);
-    geometry_warps_default(&g) && guides_from(p).is_empty() && !g.scale_manual
+    geometry_warps_default(&g) && !has_guides(p) && !g.scale_manual
 }
 
 fn geometry_warps_default(g: &GeomParams) -> bool {
@@ -1263,6 +1406,14 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
             set(p, "geometry.constrain", ParamValue::Bool(false));
         }
     } else if constrain && uncovers {
+        // Editing the crop box never zooms the photo out: while the current Scale still
+        // covers the new box (a move, which the drag clamps to what this Scale covers, or a
+        // shrink) Scale stays; past that it refits up to the smallest Scale that covers.
+        if changed.is("crop.rect")
+            && covers_crop(&GeomParams::new(p, ctx), in_frame, ctx.lens_warp.as_deref())
+        {
+            return;
+        }
         let (scale, covered) = fit_scale(p, ctx);
         set(p, "geometry.scale", ParamValue::Float(scale));
         set(p, "geometry.scale_manual", ParamValue::Bool(false));
@@ -1292,10 +1443,28 @@ pub fn geometry_uncropped(p: &Params) -> Option<Params> {
     Some(out)
 }
 
-fn geometry_drag(p: &mut Params, frame: Rect, id: &str, pos: Pt) {
+/// `p` as the Guided Upright panel shows it: no crop (like [`geometry_uncropped`]) and
+/// Scale at 100 %, so every guide endpoint lies on the photo even when Constrain crop zooms
+/// in. `None` if `p` is not a geometry instance.
+pub fn geometry_guided_view(p: &Params) -> Option<Params> {
+    let mut out = geometry_uncropped(p)?;
+    set_struct_field(&mut out, "geometry", "scale", ParamValue::Float(100.0)).then_some(out)
+}
+
+/// Drags a crop handle to `pos` (pre-crop frame): a corner (`tl`, `tr`, `br`, `bl`) resizes
+/// against the opposite corner, keeping the aspect preset, and Constrain crop then refits
+/// Scale through `on_change`; `rect` moves the whole box so its centre is at `pos`, keeping
+/// its size ([`crop_move`]).
+fn geometry_drag(p: &mut Params, ctx: &Ctx, id: &str, pos: Pt) {
+    let frame = ctx.frame;
     let g = GeomParams::from_params(p);
     let pre = g.pre_crop_frame([frame.width(), frame.height()]);
     let r = effective_crop(&g, pre);
+    if id == "rect" {
+        let next = crop_move(p, ctx, r, pos);
+        set_struct_field(p, "crop", "rect", ParamValue::Rect(next));
+        return;
+    }
     let (anchor, sx, sy) = match id {
         "tl" => (r.max, -1.0f32, -1.0f32),
         "tr" => (Pt::new(r.min.x, r.max.y), 1.0, -1.0),
@@ -1333,7 +1502,58 @@ fn geometry_drag(p: &mut Params, frame: Rect, id: &str, pos: Pt) {
     set_struct_field(p, "crop", "rect", ParamValue::Rect(next));
 }
 
-/// Geometry v1 → v2 → v3 → v4.
+/// The crop box `r` (effective, pre-crop frame) moved so its centre heads for `pos`, kept
+/// inside the frame. Under Constrain crop it also stays inside the transformed image at the
+/// current Scale (the [`covers_crop`] test [`fit_scale`] uses), so a move never changes
+/// Scale: the box goes as far along the drag as stays covered, then slides along x or y
+/// alone. A box the current Scale does not cover to begin with moves inside the frame only.
+fn crop_move(p: &Params, ctx: &Ctx, r: Rect, pos: Pt) -> Rect {
+    let in_frame = [ctx.frame.width(), ctx.frame.height()];
+    let mut g = GeomParams::new(p, ctx);
+    let pre = g.pre_crop_frame(in_frame);
+    let (w, h) = (r.width().min(pre[0]), r.height().min(pre[1]));
+    let at = |x: f32, y: f32| {
+        let (x, y) = (x.clamp(0.0, pre[0] - w), y.clamp(0.0, pre[1] - h));
+        Rect::new(Pt::new(x, y), Pt::new(x + w, y + h))
+    };
+    let target = at(pos.x - w * 0.5, pos.y - h * 0.5);
+    let start = at(r.min.x, r.min.y);
+    let mut covers = |b: Rect| {
+        g.crop_rect = b;
+        covers_crop(&g, in_frame, ctx.lens_warp.as_deref())
+    };
+    if !geometry_effective_constrain(p) || covers(target) || !covers(start) {
+        return target;
+    }
+    // Furthest covered point from `from` toward `to`. Covered positions of a box inside the
+    // (convex) transformed image form a convex set, so they are an interval along the line.
+    let mut reach = |from: Rect, to: Rect| {
+        let lerp = |t: f32| {
+            at(
+                from.min.x + t * (to.min.x - from.min.x),
+                from.min.y + t * (to.min.y - from.min.y),
+            )
+        };
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        if covers(lerp(hi)) {
+            return lerp(hi);
+        }
+        for _ in 0..20 {
+            let mid = (lo + hi) * 0.5;
+            if covers(lerp(mid)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lerp(lo)
+    };
+    let mut b = reach(start, target);
+    b = reach(b, at(target.min.x, b.min.y));
+    reach(b, at(b.min.x, target.min.y))
+}
+
+/// Geometry v1 → v2 → v3 → v4 → v5.
 /// - v1 → v2: v1 had `crop.{rect, aspect, portrait}`, `rotate.{straighten, rotate90,
 ///   flip_h, flip_v}` and `perspective.{vertical, horizontal, rotate, aspect, scale, offset_*}`,
 ///   and straighten shrank the frame. v2 keeps the frame, so every migrated v1 record starts
@@ -1343,6 +1563,7 @@ fn geometry_drag(p: &mut Params, frame: Rect, id: &str, pos: Pt) {
 ///   `crop.constrain` value is moved to `geometry.constrain` and removed from `crop`.
 /// - v3 → v4: adds the hidden fields at their defaults: `scale_manual` false, no guides or
 ///   solved offsets (no saved user edits existed).
+/// - v4 → v5: each guide gets `enabled` true (all v4 guides were shown and solved).
 fn migrate_geometry(from: u32, mut p: Params) -> Params {
     if from < 2 {
         let f = |k: &str, d: f32| p.get_at_as::<f32>(k).unwrap_or(d);
@@ -1413,6 +1634,17 @@ fn migrate_geometry(from: u32, mut p: Params) -> Params {
         set_struct_field(&mut p, "geometry", "guides", ParamValue::List(Vec::new()));
         for key in ["guide_vertical", "guide_horizontal", "guide_rotate"] {
             set_struct_field(&mut p, "geometry", key, ParamValue::Float(0.0));
+        }
+    }
+    if from < 5
+        && let Some(ParamValue::Struct(geometry)) = p.0.get_mut("geometry")
+        && let Some(ParamValue::List(guides)) = geometry.get_mut("guides")
+    {
+        for guide in guides {
+            if let ParamValue::Struct(m) = guide {
+                m.entry("enabled".to_string())
+                    .or_insert(ParamValue::Bool(true));
+            }
         }
     }
     p
@@ -1799,6 +2031,13 @@ fn radial_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
 }
 
 fn attach_callbacks(def: &mut ToolDef) {
+    if def.id.0 == "builtin.white_balance" {
+        // Built from the manifest, which `def.callbacks` cannot be borrowed alongside.
+        let (on_change, migrate) = (white_balance_on_change(def), white_balance_migrate(def));
+        def.callbacks.on_change = Some(on_change);
+        def.callbacks.migrate = Some(migrate);
+        return;
+    }
     let cb = &mut def.callbacks;
     match def.id.0.as_str() {
         "builtin.basic" => {
@@ -1854,7 +2093,7 @@ fn attach_callbacks(def: &mut ToolDef) {
                 ]
             }));
             cb.drag = Some(Arc::new(|p, ctx, id, pos| {
-                geometry_drag(p, ctx.frame, id, pos);
+                geometry_drag(p, ctx, id, pos);
             }));
             cb.on_change = Some(Arc::new(geometry_on_change));
             cb.migrate = Some(Arc::new(migrate_geometry));
@@ -1931,6 +2170,66 @@ mod tests {
         DeviceLimits, Engine, GpuContext, ParamPath, ParamValue, Primaries, Pt, Registry, Size,
         ToolId,
     };
+
+    /// [`v1_light_on`] keeps v1's render on a photo with an as-shot white: Custom at the
+    /// converted light scales the Bradford cones like v1's light did (up to one factor for
+    /// all three), and without an as-shot white (6500 K / 0) it is the light itself.
+    #[test]
+    fn v1_light_on_keeps_the_cone_ratio() {
+        use prism_core::color::bradford;
+        let light = Cct {
+            kelvin: 4300.0,
+            tint: -6.0,
+        };
+        let same = v1_light_on(light, Cct::NEUTRAL).unwrap();
+        assert!((same.kelvin - 4300.0).abs() < 1.0 && (same.tint + 6.0).abs() < 0.05);
+        for as_shot in [
+            Cct {
+                kelvin: 3100.0,
+                tint: 4.0,
+            },
+            Cct {
+                kelvin: 5600.0,
+                tint: 12.0,
+            },
+        ] {
+            let v1 = bradford(light.xy(), Cct::NEUTRAL.xy());
+            let v2 = bradford(v1_light_on(light, as_shot).unwrap().xy(), as_shot.xy());
+            let k = v2.0[1][1] / v1.0[1][1];
+            for r in 0..3 {
+                for c in 0..3 {
+                    assert!(
+                        (v2.0[r][c] - k * v1.0[r][c]).abs() < 1e-4,
+                        "{as_shot:?}: {v2:?} vs {k} × {v1:?}"
+                    );
+                }
+            }
+            assert!((k - 1.0).abs() < 0.05, "brightness {k}");
+        }
+    }
+
+    /// White Balance's manifest ranges are the ones the decoder clamps as-shot whites to.
+    #[test]
+    fn white_balance_ranges_match_the_as_shot_clamp() {
+        let def = tools()
+            .into_iter()
+            .find(|d| d.id.0 == "builtin.white_balance")
+            .unwrap();
+        let range = |key: &str| match def.params.iter().find(|p| p.key == key).map(|p| &p.kind) {
+            Some(ParamKind::Float { min, max, .. }) => (f64::from(*min), f64::from(*max)),
+            other => panic!("{key}: {other:?}"),
+        };
+        assert_eq!(range("temperature"), Cct::KELVIN_RANGE);
+        assert_eq!(range("tint"), Cct::TINT_RANGE);
+        let d = def.default_params();
+        assert_eq!(
+            (d.get::<f32>("temperature"), d.get::<f32>("tint")),
+            (
+                Some(Cct::NEUTRAL.kelvin as f32),
+                Some(Cct::NEUTRAL.tint as f32)
+            )
+        );
+    }
 
     /// The CPU port of Basic's pre-Dehaze stages must agree with the GPU `pre`/fused pixel
     /// stages: if `shared/{exposure,levels,tone}.wgsl` changes, the airlight would

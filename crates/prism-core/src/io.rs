@@ -372,6 +372,10 @@ pub struct SourceImage {
     /// Distortion and lateral chromatic aberration embedded in the file. Applied by the
     /// core's develop when a raw block tool turns it on ([`crate::tool::Callbacks::lens_warp`]).
     pub lens_warp: Option<Arc<LensWarp>>,
+    /// The camera's as-shot white (camera raw files whose develop applies the as-shot
+    /// multipliers): the scene light the develop maps to the working white. Tools read it
+    /// through [`crate::tool::Ctx::as_shot`], shaders as `core_as_shot()`.
+    pub as_shot: Option<crate::color::Cct>,
     /// Set for the two sources of an over-cap raw (its editing proxy and its full-res
     /// export decode); `None` when `pixels` is the whole source.
     pub(crate) original: Option<Original>,
@@ -401,6 +405,7 @@ impl SourceImage {
             lens: None,
             shading: None,
             lens_warp: None,
+            as_shot: None,
             original: None,
         }
     }

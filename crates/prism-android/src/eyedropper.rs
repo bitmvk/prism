@@ -15,7 +15,7 @@ use crate::{
     guard, history, input_record, panel_view, set_param, set_param_value, widgets,
 };
 use prism_core::Engine;
-use prism_core::color::{Chromaticity, Primaries, WorkingSpace, bradford, cct_to_xy, rgb_matrix};
+use prism_core::color::{Cct, Chromaticity, Primaries, WorkingSpace, bradford, rgb_matrix};
 use prism_core::edit::{EditRecord, InstanceId};
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Mat3, Pt, Rect};
@@ -26,7 +26,6 @@ use rune::{Color, Drag, El, Latest, Phase, Shape, Transition, Tx, Waker, el};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const WHITE_BALANCE: &str = "builtin.white_balance";
 const LUMINANCE_RANGE: &str = "builtin.mask.luminance";
 /// Side of the square a pick averages, in preview pixels.
 const PICK_PX: f32 = 3.0;
@@ -588,11 +587,21 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
                 s.show_toast(msg, ToastKind::Info);
                 return;
             }
-            let Some((temp, tint)) = neutral_light(&working, rgb, temps, tints) else {
+            let (Some(ctx), Some(def)) = (s.instance_ctx(id), eng.registry().tool(tool)) else {
+                return;
+            };
+            // The same (decode-clamped) as-shot white the shader adapts to.
+            let (kelvin, tint) = crate::white_balance::as_shot(def, &ctx);
+            let as_shot = Cct {
+                kelvin: kelvin.into(),
+                tint: tint.into(),
+            }
+            .xy();
+            let Some((temp, tint)) = neutral_light(&working, rgb, as_shot, temps, tints) else {
                 s.show_toast("That color can't be made neutral", ToastKind::Info);
                 return;
             };
-            // One gesture of two writes: one undo step.
+            // One gesture of two writes: one undo step. The first switches As Shot to Custom.
             let key = |k: &str| [Seg::Key(k.into())];
             set_param(s, id, &key("temperature"), temp, Quality::Interactive);
             set_param(s, id, &key("tint"), tint, Quality::Final);
@@ -625,51 +634,28 @@ fn centred(r: RangeVal, mid: f32) -> RangeVal {
 }
 
 /// The scene light `(temperature, tint)` that White Balance must adapt from to make `rgb`
-/// neutral, clamped to the parameter ranges. The tool scales the Bradford cone responses by
-/// `neutral / light` (`shared/white_balance.wgsl`), so the light it needs has the responses of
-/// `rgb` scaled by what the output white has over what `neutral` has; its chromaticity is then
-/// looked up on [`cct_to_xy`]'s locus.
+/// neutral, within the parameter ranges. The tool scales the Bradford cone responses by
+/// `as_shot / light` (`shared/white_balance.wgsl`; `as_shot` is the white the input was
+/// balanced for), so the light it needs has the responses of `rgb` scaled by what `as_shot`
+/// has over the output white; [`Cct::from_xy_within`] then names its chromaticity, searching
+/// only the Temp range so an extreme pick's Tint is measured at the Temp it gets.
 fn neutral_light(
     working: &WorkingSpace,
     rgb: [f32; 3],
+    as_shot: Chromaticity,
     temps: (f32, f32),
     tints: (f32, f32),
 ) -> Option<(f32, f32)> {
     let xyz = working.to_xyz().apply(rgb.map(f64::from));
-    // Bradford from the output white to `neutral`, applied to the sample: the light's XYZ.
-    let light = bradford(working.primaries.white, cct_to_xy(6500.0, 0.0)).apply(xyz);
+    // Bradford from the output white to `as_shot`, applied to the sample: the light's XYZ.
+    let light = bradford(working.primaries.white, as_shot).apply(xyz);
     let sum: f64 = light.iter().sum();
     if light.iter().any(|v| !v.is_finite() || *v <= 0.0) {
         return None;
     }
-    let uv = |c: Chromaticity| {
-        let d = -2.0 * c.x + 12.0 * c.y + 3.0;
-        [4.0 * c.x / d, 6.0 * c.y / d]
-    };
-    let target = uv(Chromaticity::new(light[0] / sum, light[1] / sum));
-    // Where the light lies from the locus at `t`: along it and to its magenta side.
-    let offset = |t: f64| {
-        let (a, b) = (uv(cct_to_xy(t, 0.0)), uv(cct_to_xy(t, 1.0)));
-        // One unit of tint is 1e-4 along the normal.
-        let n = [(b[0] - a[0]) / 1e-4, (b[1] - a[1]) / 1e-4];
-        let d = [target[0] - a[0], target[1] - a[1]];
-        (d[0] * n[1] - d[1] * n[0], d[0] * n[0] + d[1] * n[1])
-    };
-    let (mut lo, mut hi) = (f64::from(temps.0), f64::from(temps.1));
-    for _ in 0..48 {
-        let mid = (lo + hi) * 0.5;
-        if offset(mid).0 > 0.0 {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    let temp = (lo + hi) * 0.5;
-    let tint = (offset(temp).1 / 1e-4) as f32;
-    Some((
-        (temp as f32).clamp(temps.0, temps.1),
-        tint.clamp(tints.0, tints.1),
-    ))
+    let xy = Chromaticity::new(light[0] / sum, light[1] / sum);
+    let c = Cct::from_xy_within(xy, (temps.0.into(), temps.1.into()))?;
+    Some((c.kelvin as f32, (c.tint as f32).clamp(tints.0, tints.1)))
 }
 
 // ── view ────────────────────────────────────────────────────────────
@@ -762,22 +748,19 @@ impl Ctl<'_> {
     pub(crate) fn neutral_eyedropper(&self, path: &[Seg]) -> Option<El> {
         let s = self.state;
         let at_temp = matches!(path, [Seg::Key(k)] if k == "temperature");
-        (at_temp && picks_neutral(&s.find_instance(self.id)?.tool)).then(|| {
-            button(
-                s,
-                self.id,
-                "neutral",
-                "Pick a neutral from the photo",
-                Pick::Neutral,
-                Size::Label,
-            )
-        })
+        (at_temp && crate::white_balance::is_white_balance(&s.find_instance(self.id)?.tool)).then(
+            || {
+                button(
+                    s,
+                    self.id,
+                    "neutral",
+                    "Pick a neutral from the photo",
+                    Pick::Neutral,
+                    Size::Label,
+                )
+            },
+        )
     }
-}
-
-/// Whether the tool has a neutral picker ([`Ctl::neutral_eyedropper`]).
-fn picks_neutral(tool: &ToolId) -> bool {
-    tool.0 == WHITE_BALANCE
 }
 
 /// While armed: the layer taking the photo's one-finger input, and the loupe over it.

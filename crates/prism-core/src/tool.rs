@@ -59,6 +59,20 @@ pub enum Placement {
     Late,
 }
 
+/// The section of an app's tools browser a tool is listed under (`category` in `tool.toml`).
+/// A fixed set, named after Lightroom's panels; how they are ordered and labelled is the app's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    Light,
+    Color,
+    Effects,
+    Detail,
+    Optics,
+    Geometry,
+    Masking,
+}
+
 /// Ordering advice. Violations produce a UI warning, never an error.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -206,6 +220,9 @@ pub struct Ctx {
     /// `None` when nothing is applied, and for contexts whose frame an earlier tool changed
     /// (positions there are no longer the developed frame's).
     pub lens_warp: Option<Arc<crate::io::LensWarp>>,
+    /// The source's as-shot white ([`crate::io::SourceImage::as_shot`]); `None` for files
+    /// without one, whose pixels are already white balanced.
+    pub as_shot: Option<crate::color::Cct>,
     /// Engine-wide data for tools ([`crate::Engine::set_tool_data`]).
     pub data: ToolData,
 }
@@ -220,6 +237,7 @@ impl Ctx {
             lens: None,
             shading: None,
             lens_warp: None,
+            as_shot: None,
             data: ToolData::default(),
         }
     }
@@ -480,6 +498,11 @@ pub struct ToolDef {
     pub input: InputKind,
     pub output: ToolOutput,
     pub placement: Placement,
+    /// Where the tools browser lists the tool besides All; `None` lists it only under All.
+    pub category: Option<Category>,
+    /// Whether dragging on the photo may adjust the tool's float sliders while its panel is
+    /// open (each slider can still opt out with [`ParamSpec::gesture`]).
+    pub gesture: bool,
     pub advisories: Vec<Advisory>,
     pub params: Vec<ParamSpec>,
     /// True when an instance at exactly `default_params()` is a no-op. The engine then

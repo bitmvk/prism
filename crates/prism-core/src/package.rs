@@ -6,8 +6,9 @@
 
 use crate::params::{ParamKind, ParamSpec, Params, Unit};
 use crate::tool::{
-    Advisory, Callbacks, Ctx, DemosaicDef, FilterGraph, GeometryDef, GeometryMap, HaloFn, Icon,
-    InputKind, Pass, Placement, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
+    Advisory, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, GeometryDef, GeometryMap, HaloFn,
+    Icon, InputKind, Pass, Placement, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind,
+    ToolOutput,
 };
 use serde::Deserialize;
 use std::path::Path;
@@ -32,6 +33,15 @@ struct Manifest {
     input: InputKind,
     output: ToolOutput,
     placement: Placement,
+    /// The tools browser section: one of "light", "color", "effects", "detail", "optics",
+    /// "geometry", "masking" (any other value is refused). Without it the tool is listed only
+    /// under All.
+    #[serde(default)]
+    category: Option<Category>,
+    /// `gesture = false` keeps every slider of the tool out of the app's drag-on-the-photo
+    /// adjustment; a single slider opts out with its own `gesture = false`.
+    #[serde(default = "yes")]
+    gesture: bool,
     /// Opt in when the tool's default params are a no-op (exposure 0, radius 0, an
     /// identity matrix…). The engine then skips an instance whose params still equal
     /// `ToolDef::default_params()` and its opacity/blend are default: no dispatch, no
@@ -129,6 +139,10 @@ struct WriteManifest {
     #[serde(default = "one")]
     scale: f32,
     format: TexFormat,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn one() -> f32 {
@@ -349,6 +363,8 @@ impl ToolDef {
             input: m.input,
             output: m.output,
             placement: m.placement,
+            category: m.category,
+            gesture: m.gesture,
             advisories: m.advisories,
             params: m.params,
             identity_at_default: m.identity_at_default,

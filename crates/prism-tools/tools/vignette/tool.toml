@@ -5,6 +5,7 @@ icon = "icon.svg"
 input = "rgb"
 output = "image"
 placement = "late"
+category = "effects"
 advisories = [{ after = "builtin.geometry" }]
 
 identity_at_default = true

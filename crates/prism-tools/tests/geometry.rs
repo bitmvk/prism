@@ -1214,7 +1214,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
     }
     eng.upgrade(&mut rec);
     let i = rec.find(id).unwrap();
-    assert_eq!(i.tool_version, 4);
+    assert_eq!(i.tool_version, 5);
     let def = eng
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -1276,7 +1276,7 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
         }
         eng.upgrade(&mut rec);
         let i = rec.find(id).unwrap();
-        assert_eq!(i.tool_version, 4);
+        assert_eq!(i.tool_version, 5);
         assert!(
             def.params
                 .iter()
@@ -1445,20 +1445,275 @@ fn hand_set_scale_while_straightened_survives_crop_change_and_reset_reenables_au
     );
 }
 
-/// `geometry.guides` as a `List<Struct { start, end }>` of input-frame points.
+/// `geometry.guides` as a `List<Struct { start, end, enabled }>` of shown input-frame
+/// guides.
 fn guides_value(guides: &[(Pt, Pt)]) -> ParamValue {
+    let shown: Vec<_> = guides.iter().map(|&(a, b)| (a, b, true)).collect();
+    guides_value_shown(&shown)
+}
+
+/// `geometry.guides` with each guide's `enabled` flag.
+fn guides_value_shown(guides: &[(Pt, Pt, bool)]) -> ParamValue {
     use std::collections::BTreeMap;
     ParamValue::List(
         guides
             .iter()
-            .map(|(start, end)| {
+            .map(|(start, end, enabled)| {
                 ParamValue::Struct(BTreeMap::from([
                     ("start".to_string(), ParamValue::Point(*start)),
                     ("end".to_string(), ParamValue::Point(*end)),
+                    ("enabled".to_string(), ParamValue::Bool(*enabled)),
                 ]))
             })
             .collect(),
     )
+}
+
+/// A hidden guide (`enabled` false) stays in the list but is left out of the solve: the
+/// result equals solving the shown guides alone, and hiding every guide clears the offsets.
+#[test]
+fn hidden_guides_are_left_out_of_the_solve() {
+    let eng = engine();
+    let mut rec = flat_record(&eng, "geom-guided-hidden", 0.5);
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let set = |rec: &mut prism_core::EditRecord, v: ParamValue| {
+        eng.set_param(rec, id, &ParamPath::parse("geometry.guides"), v)
+            .unwrap();
+    };
+    let solved = |rec: &prism_core::EditRecord| {
+        ["guide_vertical", "guide_horizontal", "guide_rotate"].map(|k| {
+            rec.find(id)
+                .unwrap()
+                .params
+                .get_at_as::<f32>(&format!("geometry.{k}"))
+                .unwrap()
+        })
+    };
+    let a = (Pt::new(0.20, 0.15), Pt::new(0.24, 0.60));
+    let b = (Pt::new(0.72, 0.15), Pt::new(0.68, 0.62));
+    set(&mut rec, guides_value(&[a]));
+    let only_a = solved(&rec);
+    set(&mut rec, guides_value(&[a, b]));
+    assert_ne!(solved(&rec), only_a, "the second guide changes the solve");
+    set(
+        &mut rec,
+        guides_value_shown(&[(a.0, a.1, true), (b.0, b.1, false)]),
+    );
+    assert_eq!(solved(&rec), only_a, "a hidden guide does not count");
+    set(
+        &mut rec,
+        guides_value_shown(&[(a.0, a.1, false), (b.0, b.1, false)]),
+    );
+    assert_eq!(solved(&rec), [0.0; 3], "all hidden: no correction");
+    assert!(
+        !prism_tools::geometry_is_untouched(&rec.find(id).unwrap().params),
+        "hidden guides still count as a Geometry edit"
+    );
+}
+
+/// v4 guides (no `enabled`) migrate to shown guides and keep their solve.
+#[test]
+fn v4_guides_migrate_to_shown_v5_guides() {
+    use std::collections::BTreeMap;
+    let eng = engine();
+    let mut rec = flat_record(&eng, "geom-v4-guides", 0.5);
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let guide = (Pt::new(0.20, 0.15), Pt::new(0.24, 0.60));
+    eng.set_param(
+        &mut rec,
+        id,
+        &ParamPath::parse("geometry.guides"),
+        guides_value(&[guide]),
+    )
+    .unwrap();
+    let want = rec.find(id).unwrap().params.clone();
+    let inst = rec.find_mut(id).unwrap();
+    inst.tool_version = 4;
+    if let Some(ParamValue::Struct(g)) = inst.params.0.get_mut("geometry") {
+        g.insert(
+            "guides".into(),
+            ParamValue::List(vec![ParamValue::Struct(BTreeMap::from([
+                ("start".to_string(), ParamValue::Point(guide.0)),
+                ("end".to_string(), ParamValue::Point(guide.1)),
+            ]))]),
+        );
+    }
+    eng.upgrade(&mut rec);
+    let i = rec.find(id).unwrap();
+    assert_eq!(i.tool_version, 5);
+    assert_eq!(i.params, want, "the v4 guide migrates to a shown v5 guide");
+    assert!(eng.validate(&rec).is_empty(), "{:?}", eng.validate(&rec));
+}
+
+/// Dragging the crop box (`rect` handle) moves it whole, keeping its size, clamped inside
+/// the pre-crop frame.
+#[test]
+fn crop_rect_drag_moves_the_box_inside_the_frame() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "geom-crop-move");
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .clone();
+    let pre = [ctx.frame.width(), ctx.frame.height()];
+    let start = Rect::new(
+        Pt::new(pre[0] * 0.2, pre[1] * 0.2),
+        Pt::new(pre[0] * 0.6, pre[1] * 0.5),
+    );
+    let mut p = rec.find(id).unwrap().params.clone();
+    if let Some(ParamValue::Struct(c)) = p.0.get_mut("crop") {
+        c.insert("rect".into(), ParamValue::Rect(start));
+        // Free: the stored rect is the effective one.
+        c.insert("aspect".into(), ParamValue::Enum(1));
+    }
+    let drag = def.callbacks.drag.as_ref().unwrap();
+    let rect = |p: &prism_core::Params| p.get_at_as::<Rect>("crop.rect").unwrap();
+
+    let mut moved = p.clone();
+    drag(
+        &mut moved,
+        &ctx,
+        "rect",
+        Pt::new(pre[0] * 0.5, pre[1] * 0.6),
+    );
+    let r = rect(&moved);
+    assert!((r.width() - start.width()).abs() < 1e-5 && (r.height() - start.height()).abs() < 1e-5);
+    assert!(
+        (r.center().x - pre[0] * 0.5).abs() < 1e-5 && (r.center().y - pre[1] * 0.6).abs() < 1e-5
+    );
+
+    // Past the corner: the box stops at the frame edges.
+    drag(&mut p, &ctx, "rect", Pt::new(pre[0] * 2.0, -pre[1]));
+    let r = rect(&p);
+    assert!(
+        (r.max.x - pre[0]).abs() < 1e-5 && r.min.y.abs() < 1e-5,
+        "{r:?}"
+    );
+    assert!((r.width() - start.width()).abs() < 1e-5);
+}
+
+/// Under Constrain crop with a rotated image, dragging the crop box toward a corner moves it
+/// only as far as the image at the current Scale still covers it: Scale never changes during
+/// the move and no white shows. `setup` is applied (through `set_param`, so linking and
+/// Constrain run) before the box is shrunk to a centred square (any aspect preset keeps it).
+fn constrained_move_keeps_scale(name: &str, setup: &[(&str, ParamValue)]) {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, name);
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
+        eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
+    };
+    for (path, v) in setup {
+        set(&mut rec, path, v.clone());
+    }
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
+    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
+    let pre = prism_tools::geometry_pre_crop_frame(&params(&rec), ctx.frame);
+    let half = 0.2 * pre[0].min(pre[1]);
+    let c = Pt::new(pre[0] * 0.5, pre[1] * 0.5);
+    set(
+        &mut rec,
+        "crop.rect",
+        ParamValue::Rect(Rect::new(
+            Pt::new(c.x - half, c.y - half),
+            Pt::new(c.x + half, c.y + half),
+        )),
+    );
+    let scale = geom_f(&rec, id, "geometry.scale");
+    assert!(
+        scale > 100.0,
+        "{name}: Constrain zoomed in for the rotation"
+    );
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .clone();
+    let cb = &def.callbacks;
+    let covered = |p: &prism_core::Params| {
+        let out = cb.bounds.as_ref().unwrap()(p, &ctx, ctx.frame);
+        let (w, h) = (out.width(), out.height());
+        let tol = 1e-3 * ctx.frame.width().max(ctx.frame.height());
+        [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
+            .iter()
+            .all(|&(x, y)| {
+                let q = cb.inverse.as_ref().unwrap()(p, &ctx, Pt::new(x, y));
+                q.x >= ctx.frame.min.x - tol
+                    && q.y >= ctx.frame.min.y - tol
+                    && q.x <= ctx.frame.max.x + tol
+                    && q.y <= ctx.frame.max.y + tol
+            })
+    };
+    assert!(covered(&params(&rec)), "{name}: covered before the move");
+    for target in [Pt::new(0.0, 0.0), Pt::new(pre[0], pre[1] * 0.5)] {
+        let before = rec
+            .find(id)
+            .unwrap()
+            .params
+            .get_at_as::<Rect>("crop.rect")
+            .unwrap();
+        let mut p = params(&rec);
+        cb.drag.as_ref().unwrap()(&mut p, &ctx, "rect", target);
+        let moved = p.get_at_as::<Rect>("crop.rect").unwrap();
+        set(&mut rec, "crop.rect", ParamValue::Rect(moved));
+        assert_eq!(
+            geom_f(&rec, id, "geometry.scale"),
+            scale,
+            "{name}: a move keeps Scale"
+        );
+        assert!(
+            covered(&params(&rec)),
+            "{name}: no white after moving to {target:?}"
+        );
+        assert!(
+            (moved.width() - before.width()).abs() < 1e-4
+                && (moved.height() - before.height()).abs() < 1e-4,
+            "{name}: a move keeps the size"
+        );
+        let travel =
+            (moved.center().x - before.center().x).hypot(moved.center().y - before.center().y);
+        assert!(
+            travel > 0.02 * pre[0].max(pre[1]),
+            "{name}: the box moved toward {target:?}: {before:?} -> {moved:?}"
+        );
+        // The box went as far as coverage allows: a second drag there goes no further.
+        let mut far = params(&rec);
+        cb.drag.as_ref().unwrap()(&mut far, &ctx, "rect", target);
+        let again = far.get_at_as::<Rect>("crop.rect").unwrap();
+        let tol = 1e-4 * pre[0].max(pre[1]);
+        assert!(
+            (again.min.x - moved.min.x).abs() < tol && (again.min.y - moved.min.y).abs() < tol,
+            "{name}: a second drag to {target:?} goes no further: {moved:?} -> {again:?}"
+        );
+    }
+}
+
+#[test]
+fn crop_move_under_constrain_with_straighten_keeps_scale() {
+    constrained_move_keeps_scale(
+        "geom-move-straighten",
+        &[
+            ("crop.aspect", ParamValue::Enum(1)),
+            ("crop.straighten", ParamValue::Float(10.0)),
+        ],
+    );
+}
+
+#[test]
+fn crop_move_under_constrain_with_aspect_and_rotate90_keeps_scale() {
+    // 1:1 on the turned frame, plus a tilt so Constrain has to zoom.
+    constrained_move_keeps_scale(
+        "geom-move-rot90",
+        &[
+            ("crop.aspect", ParamValue::Enum(2)),
+            ("crop.rotate90", ParamValue::Enum(1)),
+            ("crop.straighten", ParamValue::Float(-8.0)),
+        ],
+    );
 }
 
 #[test]
