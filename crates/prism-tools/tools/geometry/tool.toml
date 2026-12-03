@@ -11,6 +11,7 @@ icon = "icon.svg"
 input = "rgb"
 output = "image"
 placement = "late"
+category = "geometry"
 
 identity_at_default = true
 

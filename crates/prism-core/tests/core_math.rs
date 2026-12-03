@@ -396,3 +396,64 @@ kind = { float = { default = 0.1, min = 0.0, max = 1.0 } }
         other => panic!("expected an invalid-tool error, got {:?}", other.err()),
     }
 }
+
+#[test]
+fn category_and_gesture_manifest_fields() {
+    use prism_core::tool::{Category, ToolDef};
+
+    let manifest = r#"
+id = "user.cat"
+version = 1
+name = "Cat"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "middle"
+category = "effects"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "a"
+label = "A"
+kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
+
+[[params]]
+key = "b"
+label = "B"
+gesture = false
+kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
+"#;
+    let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }";
+    let build = |toml: &str| {
+        let files: &[(&str, &[u8])] = &[
+            ("tool.toml", toml.as_bytes()),
+            ("icon.svg", b"<svg/>"),
+            ("shader.wgsl", shader.as_bytes()),
+        ];
+        ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
+    };
+
+    let def = build(manifest).unwrap();
+    assert_eq!(def.category, Some(Category::Effects));
+    assert!(
+        def.gesture,
+        "tools take part in the photo gesture by default"
+    );
+    assert!(def.params[0].gesture, "sliders take part by default");
+    assert!(!def.params[1].gesture);
+
+    // Omitted: listed only under All.
+    let none = build(&manifest.replace("category = \"effects\"\n", "")).unwrap();
+    assert_eq!(none.category, None);
+
+    // A tool-level opt-out.
+    let off = build(&manifest.replace("category = \"effects\"\n", "gesture = false\n")).unwrap();
+    assert!(!off.gesture);
+
+    // Only the fixed set is accepted.
+    let err = build(&manifest.replace("\"effects\"", "\"sparkles\"")).unwrap_err();
+    assert!(err.to_string().contains("sparkles"), "{err}");
+}

@@ -2,11 +2,14 @@
 //! system picker, stack the built-in tools, and export a JPEG.
 //!
 //! Layout: open (top left), undo, redo, export and the stack (top right), the photo, then a bar
-//! of tool icons and, only while a tool, the RAW settings, the masks or the stack is open, that
-//! panel. Tapping a tool icon opens it for editing; a tool that is not in the stack yet is added
-//! on its first real change, so opening and closing a panel leaves the stack untouched. Tapping
-//! the active icon again closes it; the stack button lists the stack for reordering, toggling
-//! and removing. The Masks panel lists the masks; a mask itself and its adjustments are each
+//! of the pinned tools with More at its end ([`tool_row`]) and, only while a tool, the RAW
+//! settings, the masks, the tools browser or the stack is open, that panel (at most about a
+//! third of the screen; its content scrolls). Tapping a tool icon opens it for editing; a tool
+//! that is not in the stack yet is added on its first real change, so opening and closing a
+//! panel leaves the stack untouched. Tapping the active icon again closes it; the stack button
+//! lists the stack for reordering, toggling and removing. A single tap on the photo hides or
+//! shows everything but the photo; dragging on it adjusts the open tool's sliders
+//! ([`photo_adjust`]). The Masks panel lists the masks; a mask itself and its adjustments are each
 //! edited on a screen of their own, built like the editor ([`masks`]): the adjustments' screen
 //! is the editor on another list of tools ([`Place`]). Undo and redo span all of them
 //! ([`history`]), and an eyedropper button stands by every control that takes a color or tone
@@ -23,7 +26,9 @@ use prism_core::io::{EditStore, IoError, MemorySource};
 use prism_core::params::{
     Curve, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathSeg, Unit, WheelVal,
 };
-use prism_core::tool::{Ctx, Icon, InputKind, MapFn, ToolDef, ToolId, ToolKind, ToolOutput};
+use prism_core::tool::{
+    Category, Ctx, Icon, InputKind, MapFn, ToolDef, ToolId, ToolKind, ToolOutput,
+};
 use prism_core::util::hash_bytes;
 use prism_core::{Blend, DeviceLimits, Engine, GpuContext, Instance, Registry};
 use prism_tools::GUIDE_MAX;
@@ -42,6 +47,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tool_row::{in_use_dot, tool_bar, tool_label};
 
 /// Long edge of the on-screen preview, in pixels.
 const PREVIEW_LONG_EDGE: f32 = 1600.0;
@@ -124,10 +130,11 @@ const PANEL_PAD_B: f32 = 8.0;
 /// A section heading line inside a panel.
 const SECTION_H: f32 = 16.0;
 /// Panel heights. Content without its own height scrolls inside [`PANEL_H`] (Basic shows four
-/// sliders); panels whose content is shorter shrink to it ([`panel_height`]).
+/// sliders); panels whose content is shorter shrink to it. Every panel is capped at a third of
+/// the window, its content scrolling ([`panel_height`]).
 const PANEL_H: f32 = 260.0;
 const RAW_PANEL_H: f32 = 250.0;
-const WHEEL_PANEL_H: f32 = 380.0;
+const WHEEL_PANEL_H: f32 = 412.0;
 const CURVE_PANEL_H: f32 = 320.0;
 const BAND_PANEL_H: f32 = 272.0;
 const TABBED_PANEL_H: f32 = 300.0;
@@ -156,6 +163,9 @@ const UI_ICONS: &[(&str, &str)] = &[
     ("overlay", include_str!("../assets/ui/blend.svg")),
     ("more", include_str!("../assets/ui/ellipsis-vertical.svg")),
     ("check", include_str!("../assets/ui/check.svg")),
+    ("grid", include_str!("../assets/ui/layout-grid.svg")),
+    ("pin", include_str!("../assets/ui/pin.svg")),
+    ("pin-off", include_str!("../assets/ui/pin-off.svg")),
 ];
 
 /// How thoroughly a preview is rendered. Ordered from lowest to highest quality so a
@@ -511,10 +521,26 @@ struct CachedOriginalFit {
     frame_px: (u32, u32),
 }
 
-/// Active drag-and-drop reorder gesture of the stack panel or a mask's layer list.
+/// What a reorderable list's row stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DragId {
+    /// A stack entry or a mask layer.
+    Entry(InstanceId),
+    /// The pinned tool at this index of the tool row.
+    Pin(usize),
+}
+
+impl From<InstanceId> for DragId {
+    fn from(id: InstanceId) -> Self {
+        DragId::Entry(id)
+    }
+}
+
+/// Active drag-and-drop reorder gesture of the stack panel, a mask's layer list or the pinned
+/// tools.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct StackDrag {
-    id: InstanceId,
+    id: DragId,
     /// Visual row index (0 = top of list).
     from_display: usize,
     /// Target visual row index (0..len; in the stack, `len` means dragged into the RAW block).
@@ -740,16 +766,22 @@ pub struct State {
     /// Last clean single tap on the photo `(clock_secs, [stage_x, stage_y])` eligible to pair
     /// with a second tap into a double-tap. Cleared on double-tap, pan, pinch, hold, or handle hit.
     photo_last_tap: Option<(f64, [f32; 2])>,
-    /// Timestamp of a clean single tap on a zoomed photo waiting past
-    /// [`DOUBLE_TAP_WINDOW_SECS`] to animate back to fit (cancelled by a second tap, drag,
-    /// pinch, hold, or entering an interactive canvas mode).
-    pending_single_tap_fit: Option<f64>,
+    /// Timestamp of a clean single tap on the photo waiting past [`DOUBLE_TAP_WINDOW_SECS`]
+    /// to hide or show the editor's controls (cancelled by a second tap, drag, pinch, hold,
+    /// or entering an interactive canvas mode).
+    pending_chrome_toggle: Option<f64>,
+    /// Everything but the photo is hidden (a single tap on the photo toggles it); zoom and
+    /// pan keep working and are never changed by the toggle.
+    chrome_hidden: bool,
+    /// A one-finger drag on the photo adjusting the open tool's sliders ([`photo_adjust`]).
+    photo_adjust: photo_adjust::PhotoAdjust,
     /// Active second press of a photo double-tap (disambiguates plain double-tap vs double-tap-drag).
     double_tap_drag: Option<DoubleTapDrag>,
     /// Active smooth ease-out zoom/pan animation (double-tap toggle or reset-zoom pill).
     zoom_anim: Option<ZoomAnim>,
-    /// Current layout target height of the bottom panel (0.0 when hidden).
-    panel_h_target: f32,
+    /// Current layout target of [`chrome_height`]: how much of the screen the controls around
+    /// the photo stage take beyond the top bar and bottom row.
+    chrome_h_target: f32,
     /// Snap-only flag: start the bottom panel scrolled to the bottom for `--snap`.
     snap_panel_bottom: bool,
     /// Active smooth ease-out stage / panel resize animation.
@@ -824,6 +856,14 @@ pub struct State {
     lens_profiles_open: bool,
     /// Settings and imported lens profiles kept in the app's private storage.
     pub(crate) app_data: app_data::AppData,
+    /// The app preferences, as loaded from (and saved to) `app_data`.
+    pub(crate) settings: settings::Settings,
+    /// The tools browser (the tool row's More cell) is open.
+    tools_open: bool,
+    /// The tools browser's tab: a category, or `None` for All.
+    tools_tab: Option<Category>,
+    /// The tools browser shows the pinned tools for reordering instead of its tabs.
+    pins_editing: bool,
     /// Undo and redo of the open photo's record.
     history: history::History,
     eyedropper: eyedropper::Eyedropper,
@@ -856,6 +896,10 @@ pub struct State {
     pub(crate) value_entry: Option<value_entry::ValueField>,
     /// The value dialog's text field.
     pub(crate) value_text: TextEdit,
+    /// The rename dialog, while it is open.
+    pub(crate) rename: Option<rename::Rename>,
+    /// The rename dialog's text field.
+    pub(crate) rename_text: TextEdit,
     /// The open tool's instance dropdown (in the panel header) is showing its list.
     pub(crate) instance_menu: bool,
     /// Which wheel a multi-wheel group shows, per tool instance and group path (the path's
@@ -908,10 +952,26 @@ pub struct State {
     render_lock: Arc<Mutex<()>>,
     /// Rasterized icons: UI icons by name, tool icons by tool id.
     icons: HashMap<String, Pixels>,
+    /// The window's height in points from the last layout (0 before the first), which caps
+    /// the panel's height ([`panel_height`]).
+    window_h: Cell<f32>,
 }
 
 impl State {
     fn new() -> Self {
+        // Tests keep everything in memory; they load a temporary folder when they need one.
+        Self::with_data(app_data::AppData::load(
+            if cfg!(test) {
+                None
+            } else {
+                app_data::default_dir()
+            }
+            .as_deref(),
+        ))
+    }
+
+    /// A fresh state over the app's stored data (its settings read from it).
+    fn with_data(app_data: app_data::AppData) -> Self {
         let mut icons = HashMap::new();
         for (name, svg) in UI_ICONS {
             if let Some(p) = svg_pixels(svg) {
@@ -955,10 +1015,12 @@ impl State {
             holding_original: false,
             clock: 0.0,
             photo_last_tap: None,
-            pending_single_tap_fit: None,
+            pending_chrome_toggle: None,
+            chrome_hidden: false,
+            photo_adjust: photo_adjust::PhotoAdjust::default(),
             double_tap_drag: None,
             zoom_anim: None,
-            panel_h_target: 0.0,
+            chrome_h_target: 0.0,
             snap_panel_bottom: false,
             stage_anim: None,
             curve_hist_req: Latest::default(),
@@ -996,15 +1058,11 @@ impl State {
             masks_open: false,
             raw_open: false,
             lens_profiles_open: false,
-            // Tests keep everything in memory; they load a temporary folder when they need one.
-            app_data: app_data::AppData::load(
-                if cfg!(test) {
-                    None
-                } else {
-                    app_data::default_dir()
-                }
-                .as_deref(),
-            ),
+            settings: app_data.settings(),
+            app_data,
+            tools_open: false,
+            tools_tab: None,
+            pins_editing: false,
             history: history::History::default(),
             eyedropper: eyedropper::Eyedropper::default(),
             wheel_drag: None,
@@ -1019,6 +1077,8 @@ impl State {
             value_entry_opened: 0.0,
             value_entry: None,
             value_text: TextEdit::default(),
+            rename: None,
+            rename_text: TextEdit::default(),
             instance_menu: false,
             wheel_selection: HashMap::new(),
             curve_selection: HashMap::new(),
@@ -1036,6 +1096,7 @@ impl State {
             engine_epoch: 0,
             render_lock: Arc::new(Mutex::new(())),
             icons,
+            window_h: Cell::new(0.0),
         }
     }
 
@@ -1049,6 +1110,7 @@ impl State {
         self.drag_moved.clear();
         self.slider_thumb_tap.clear();
         self.matrix_last_tap = None;
+        self.photo_adjust.clear();
     }
 
     /// Imports the lens profile file `name` (lensfun XML) and applies it. Not an edit.
@@ -1147,6 +1209,8 @@ impl State {
         self.show_stack = false;
         self.raw_open = false;
         self.masks_open = false;
+        self.tools_open = false;
+        self.pins_editing = false;
     }
 
     /// Where `id` will be inserted if it is the pending instance.
@@ -1170,7 +1234,7 @@ impl State {
 
     pub(crate) fn clear_photo_tap(&mut self) {
         self.photo_last_tap = None;
-        self.pending_single_tap_fit = None;
+        self.pending_chrome_toggle = None;
         self.double_tap_drag = None;
         self.zoom_anim = None;
     }
@@ -1187,6 +1251,8 @@ impl State {
 
     fn reset_view_state(&mut self) {
         value_entry::close(self);
+        self.photo_adjust.reset();
+        rename::close(self);
         self.masks.reset();
         self.history = history::History::default();
         eyedropper::disarm(self);
@@ -1225,7 +1291,8 @@ impl State {
         self.frame_px = (0, 0);
         self.base_frame_px = (0, 0);
         self.fit_preview_rev = 0;
-        self.panel_h_target = 0.0;
+        self.chrome_h_target = 0.0;
+        self.chrome_hidden = false;
         self.stage_anim = None;
         self.curve_hist_req.cancel();
         self.curve_hist_in_flight = None;
@@ -2110,7 +2177,7 @@ impl State {
     /// True from the handler that changes the panel height until `poll` starts the stage
     /// animation for it.
     fn stage_resize_pending(&self) -> bool {
-        self.has_preview && (desired_panel_height(self) - self.panel_h_target).abs() > 0.5
+        self.has_preview && (chrome_height(self) - self.chrome_h_target).abs() > 0.5
     }
 
     /// Height of the photo clip while the stage resizes, given the stage height `stage_h` the
@@ -2122,7 +2189,7 @@ impl State {
     fn photo_clip_h(&self, stage_h: f32) -> Option<f32> {
         if let Some(anim) = self.stage_anim {
             Some(anim.from_stage_h.max(anim.to_stage_h))
-        } else if self.stage_resize_pending() && desired_panel_height(self) > self.panel_h_target {
+        } else if self.stage_resize_pending() && chrome_height(self) > self.chrome_h_target {
             // The stage is about to shrink: hold its current height for this frame.
             Some(stage_h)
         } else {
@@ -2236,7 +2303,7 @@ impl State {
     /// ends while the existing pixels scale via a single GPU `Live` transform.
     fn start_double_tap_zoom(&mut self, anchor: [f32; 2], aspect: f32, tx: &mut Tx) {
         self.photo_last_tap = None;
-        self.pending_single_tap_fit = None;
+        self.pending_chrome_toggle = None;
         self.double_tap_drag = None;
         self.zoom_gesture_active = false;
         self.cancel_original_speculation();
@@ -3288,13 +3355,14 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         value_entry::open(s, field, clock);
         changed = true;
     }
-    // A single photo tap while zoomed that no second tap turned into a double-tap returns to fit.
-    if s.pending_single_tap_fit
+    // A single photo tap that no second tap turned into a double-tap hides or shows the
+    // controls; zoom and pan stay as they are.
+    if s.pending_chrome_toggle
         .is_some_and(|t0| clock - t0 > DOUBLE_TAP_WINDOW_SECS)
     {
-        s.pending_single_tap_fit = None;
-        if can_single_tap_fit(s) && s.zoom_anim.is_none() && !s.holding_original && !s.hold_armed {
-            s.animate_reset_zoom(tx);
+        s.pending_chrome_toggle = None;
+        if can_toggle_chrome(s) && !s.holding_original && !s.hold_armed {
+            s.chrome_hidden = !s.chrome_hidden;
             changed = true;
         }
     }
@@ -3343,10 +3411,10 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     // Smooth ease-out photo stage & panel resize animation: when a panel opens, closes, or
-    // switches height, animate the photo layers via GPU `live_scale`/`live_offset` in lockstep
+    // switches height, or the controls hide or show, animate the photo layers via GPU `live_scale`/`live_offset` in lockstep
     // with the panel tween with zero per-frame re-renders; settle sharp tiles once done.
-    let desired_panel_h = desired_panel_height(s);
-    if (desired_panel_h - s.panel_h_target).abs() > 0.5 {
+    let desired_panel_h = chrome_height(s);
+    if (desired_panel_h - s.chrome_h_target).abs() > 0.5 {
         let cur_panel_h = if let Some(prev) = s.stage_anim {
             let u = if prev.duration > 0.0 {
                 ((clock - prev.start_clock) / prev.duration).clamp(0.0, 1.0)
@@ -3356,7 +3424,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             let e = Easing::EASE_OUT.eval(u as f32);
             prev.from_panel_h + (prev.to_panel_h - prev.from_panel_h) * e
         } else {
-            s.panel_h_target
+            s.chrome_h_target
         };
         let stage = s.zoom.stage_size();
         let cur_stage_h = if let Some(prev) = s.stage_anim {
@@ -3371,7 +3439,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             stage[1]
         };
         let to_stage_h = (cur_stage_h + (cur_panel_h - desired_panel_h)).max(1.0);
-        s.panel_h_target = desired_panel_h;
+        s.chrome_h_target = desired_panel_h;
         if s.has_preview && stage[0] > 0.0 && cur_stage_h > 0.0 {
             s.stage_anim = Some(StageAnim {
                 start_clock: clock,
@@ -4107,6 +4175,7 @@ fn open_tool(s: &mut State, tool: &ToolId) {
         params: def.default_params(),
         opacity: 1.0,
         blend: Blend::default(),
+        name: None,
     }));
     s.set_selected(None);
 }
@@ -4273,9 +4342,24 @@ fn siblings<'a>(rec: &'a EditRecord, place: Place, inst: &Instance) -> Vec<(usiz
     tool_instances(entries_with(rec, place, inst.id), &inst.tool)
 }
 
-/// An instance's display name: the tool name, numbered "Basic · 2" (in the order they apply)
-/// when the stack (or the mask it is in) holds several instances of the tool.
+/// An instance's display name: the user's own name when set ([`Instance::name`]), else
+/// [`default_instance_name`].
 fn instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
+    match inst
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        Some(name) => name.to_string(),
+        None => default_instance_name(eng, rec, inst),
+    }
+}
+
+/// The name an instance shows without one of its own: the tool name, numbered "Basic · 2" (in
+/// the order they apply) when the stack (or the mask it is in) holds several instances of the
+/// tool.
+fn default_instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
     let base = eng
         .registry()
         .tool(&inst.tool)
@@ -4363,6 +4447,8 @@ fn set_at(v: &mut ParamValue, path: &[Seg], x: f32) {
         (V::Bool(b), []) => *b = x > 0.5,
         (V::Enum(e), []) => *e = x.max(0.0) as usize,
         (V::Range(r), [Seg::Comp(c)]) => *[&mut r.lo, &mut r.hi, &mut r.feather][*c] = x,
+        // A hue is an angle: 360° is stored as 0°, the default, not as a change.
+        (V::Wheel(w), [Seg::Comp(0)]) => w.hue = x.rem_euclid(360.0),
         (V::Wheel(w), [Seg::Comp(c)]) => *[&mut w.hue, &mut w.sat, &mut w.lum][*c] = x,
         (V::Color(c), [Seg::Comp(i)]) => c[*i] = x,
         (V::Point(p), [Seg::Comp(c)]) => *[&mut p.x, &mut p.y][*c] = x,
@@ -4959,7 +5045,7 @@ impl Ctl<'_> {
                     ..
                 },
                 V::Float(x),
-            ) => widgets::slider(
+            ) => widgets::slider_picking(
                 id,
                 &path,
                 label,
@@ -4969,6 +5055,7 @@ impl Ctl<'_> {
                 0.0,
                 *unit,
                 self.width,
+                self.neutral_eyedropper(&path),
             ),
             (K::Angle { default }, V::Float(x)) => widgets::slider(
                 id,
@@ -5052,17 +5139,8 @@ impl Ctl<'_> {
                 self.group(label, vec![control])
             }
             (K::Range { default }, V::Range(r)) => {
-                let pick = self.eyedropper(label, kind, &path);
-                let width = self.width - if pick.is_some() { 52.0 } else { 0.0 };
-                let range = widgets::range(id, &path, label, *r, *default, width);
-                match pick {
-                    Some(pick) => row()
-                        .w_full()
-                        .gap(4.0)
-                        .child(el().w(width).child(range))
-                        .child(pick),
-                    None => range,
-                }
+                let pick = self.eyedropper(label, kind, &path, eyedropper::Size::Label);
+                widgets::range(id, &path, label, *r, *default, self.width, pick)
             }
             (K::Wheel { default }, V::Wheel(w)) => {
                 widgets::wheel(id, &path, label, *w, *default, self.width, self.scale)
@@ -5071,7 +5149,7 @@ impl Ctl<'_> {
                 self.state, id, &path, label, c, default, *periodic, self.width, self.scale,
             ),
             (K::Color { default, .. }, V::Color(c)) => {
-                let pick = self.eyedropper(label, kind, &path);
+                let pick = self.eyedropper(label, kind, &path, eyedropper::Size::Row);
                 widgets::color(self.k, id, &path, label, *c, *default, self.width, pick)
             }
             (K::Point { .. }, V::Point(_)) | (K::Rect { .. }, V::Rect(_)) => self.group(
@@ -5243,57 +5321,6 @@ fn crop_view(s: &State) -> Option<InstanceId> {
         .then_some(id)
 }
 
-/// The tool row after RAW, by tool id; [`MASKS_CELL`] stands for the Masks cell. Tools not
-/// listed (extensions) follow, by placement then name.
-const TOOL_ROW: [&str; 13] = [
-    "builtin.geometry",
-    "builtin.white_balance",
-    "builtin.basic",
-    "builtin.tone_curve",
-    "builtin.hsl",
-    "builtin.color_grading",
-    "builtin.channel_mixer",
-    MASKS_CELL,
-    "builtin.sharpen",
-    "builtin.grain",
-    "builtin.vignette",
-    "builtin.gradient_map",
-    "builtin.lut",
-];
-const MASKS_CELL: &str = "masks";
-
-/// Where `id` sits in [`TOOL_ROW`]; unlisted ids sort after it.
-fn row_rank(id: &str) -> usize {
-    TOOL_ROW
-        .iter()
-        .position(|t| *t == id)
-        .unwrap_or(TOOL_ROW.len())
-}
-
-/// The tools the tool row offers, in its order.
-fn tool_order(eng: &Engine) -> Vec<&ToolDef> {
-    let mut defs: Vec<&ToolDef> = eng.registry().tools().filter(|d| addable(d)).collect();
-    defs.sort_by_key(|d| (row_rank(&d.id.0), d.placement, d.name.clone()));
-    defs
-}
-
-/// The tool row's label: the tool's name, or a shorter one where the name is wider than a cell
-/// (longer names without one are cut with "…").
-fn tool_label(def: &ToolDef) -> &str {
-    match def.id.0.as_str() {
-        "builtin.white_balance" => "Balance",
-        "builtin.tone_curve" => "Curves",
-        "builtin.color_grading" => "Grading",
-        "builtin.channel_mixer" => "Mixer",
-        "builtin.gradient_map" => "Gradient",
-        "builtin.mask.linear" => "Linear",
-        "builtin.mask.radial" => "Radial",
-        "builtin.mask.color" => "Color",
-        "builtin.mask.luminance" => "Luma",
-        _ => &def.name,
-    }
-}
-
 // ── view ────────────────────────────────────────────────────────────
 
 fn icon(s: &State, id: &str, size: f32) -> El {
@@ -5370,11 +5397,6 @@ fn panel_button(s: &State, key: String, icon_id: &str, label: &str) -> El {
         .role("button")
         .label(label.to_string())
         .child(icon(s, icon_id, PANEL_ICON))
-}
-
-/// The close button ending a panel's header row, its icon flush with the panel's content.
-fn panel_close(s: &State, key: &str, label: &str) -> El {
-    panel_button(s, key.to_string(), "ui:close", label).mr((PANEL_ICON - PANEL_HEADER_H) * 0.5)
 }
 
 /// Compact 2–4 option segmented control: ~36 dp visual dark trough with ≥ 48 dp touch targets
@@ -5533,86 +5555,6 @@ fn stack_button(s: &State, label: &str) -> El {
         })
 }
 
-/// The bottom row: every tool the place being edited offers as an icon and label, scrolling
-/// sideways, above the `bottom` safe-area inset. The open tool (committed or pending) is
-/// highlighted, and tools already in that place carry a small accent dot when not active. A
-/// pending tool that has not been edited yet does NOT get the dot. The RAW settings, the masks
-/// and tools that change the frame are the stack's alone.
-fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -> El {
-    let place = place(s);
-    let open = panel_view(s);
-    let selected_tool = match open {
-        PanelView::Tool(id) => s.find_instance(id).map(|i| &i.tool),
-        _ => None,
-    };
-    let mut bar = row()
-        .key("tools")
-        .w_full()
-        .h(TOOL_ROW_H)
-        .gap(2.0)
-        .px(4.0)
-        .center_y();
-    if place == Place::Stack {
-        // RAW settings sit first: they belong to the photo, not to a stack position, and the
-        // bar scrolls many tools past the first screen.
-        if rec.raw.is_some() {
-            let active = open == PanelView::Raw;
-            bar = bar.child(
-                tool_cell(
-                    s,
-                    "tool-raw".into(),
-                    "ui:raw",
-                    "RAW",
-                    "RAW settings",
-                    active,
-                )
-                .on_press(tap_raw),
-            );
-        }
-    }
-    let mut masks = (place == Place::Stack).then(|| {
-        let active = open == PanelView::Masks;
-        tool_cell(s, "tool-masks".into(), "ui:mask", "Masks", "Masks", active).on_press(tap_masks)
-    });
-    for def in tool_order(eng) {
-        if place != Place::Stack && def.changes_frame() {
-            continue;
-        }
-        if row_rank(&def.id.0) > row_rank(MASKS_CELL) {
-            bar = bar.children(masks.take());
-        }
-        let in_place = !tool_instances(place.entries(rec), &def.id).is_empty();
-        let active = selected_tool == Some(&def.id);
-        let id = def.id.clone();
-        let label = tool_label(def);
-        let b = tool_cell(
-            s,
-            format!("tool-{}", def.id),
-            &def.id.0,
-            label,
-            &def.name,
-            active,
-        )
-        .on_press(move |s: &mut State| tap_tool(s, &id));
-        bar = bar.child(if in_place && !active {
-            b.child(in_use_dot(&def.id))
-        } else {
-            b
-        });
-    }
-    bottom_row("tool-row", bar.children(masks).scroll_x(), bottom)
-}
-
-/// The dot of a tool-row cell whose tool is in use but not open.
-fn in_use_dot(tool: &ToolId) -> El {
-    el().key(format!("in-stack-{tool}"))
-        .size(8.0, 8.0)
-        .radius(4.0)
-        .absolute((TOOL_CELL_W + TOOL_ICON) * 0.5, 4.0)
-        .fill(tok::accent(0, true))
-        .a11y_hidden()
-}
-
 /// The row at the bottom of an editing view, above the `bottom` safe-area inset.
 fn bottom_row(key: &str, content: El, bottom: f32) -> El {
     let t = tok::theme(true);
@@ -5689,12 +5631,6 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                     .font(type_::SECTION)
                     .color(t.text_secondary)
                     .grow(1.0),
-            )
-            .child(
-                panel_close(s, "stack-close", "Close stack").on_press(|s: &mut State| {
-                    s.show_stack = false;
-                    s.stack_drag = None;
-                }),
             ),
     );
     // Display top-to-bottom as last-applied to first-applied.
@@ -5710,7 +5646,9 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     let n = visible.len();
     let drag = s.stack_drag;
     // A drag moves rows within one list: the stack, or one mask's adjustments.
-    let drag_in = |entries: &[&StackEntry]| drag.filter(|d| entries.iter().any(|e| e.id() == d.id));
+    let drag_in = |entries: &[&StackEntry]| {
+        drag.filter(|d| entries.iter().any(|e| d.id == DragId::Entry(e.id())))
+    };
     let top_drag = drag_in(&visible);
     // Each row's adjustments are listed under it, so rows differ in height.
     let subs: Vec<Vec<&StackEntry>> = visible
@@ -5853,13 +5791,13 @@ const SUB_STACK_INDENT: f32 = 28.0;
 fn entry_label(eng: &Engine, rec: &EditRecord, entry: &StackEntry) -> String {
     match entry {
         StackEntry::Tool(inst) => instance_name(eng, rec, inst),
-        StackEntry::Masked(m) => m.name.clone(),
+        StackEntry::Masked(m) => masks::mask_title(rec, m.id),
     }
 }
 
-/// A stack panel row of `entry`, in the list of `place`: its handle, icon and name, and the
-/// buttons editing, showing or hiding, and removing it. A mask's edit opens Edit Mask; an
-/// adjustment in a mask opens Edit Adjustments on it.
+/// A stack panel row of `entry`, in the list of `place`: its handle, icon and name (tapping the
+/// name renames it), and the buttons editing, showing or hiding, and removing it. A mask's edit
+/// opens Edit Mask; an adjustment in a mask opens Edit Adjustments on it.
 fn stack_row(
     s: &State,
     eng: &Engine,
@@ -5870,9 +5808,11 @@ fn stack_row(
 ) -> El {
     let id = entry.id();
     let name = entry_label(eng, rec, entry);
-    let (icon_id, enabled, edit_label) = match entry {
-        StackEntry::Tool(inst) => (inst.tool.0.as_str(), inst.enabled, "Edit tool"),
-        StackEntry::Masked(m) => ("ui:mask", m.enabled, "Edit mask"),
+    // The pencil means rename (beside the name), so the edit buttons use the icons of the
+    // screens they open, as the mask header's switch does.
+    let (icon_id, enabled, edit_icon, edit_label) = match entry {
+        StackEntry::Tool(inst) => (inst.tool.0.as_str(), inst.enabled, "ui:raw", "Edit tool"),
+        StackEntry::Masked(m) => ("ui:mask", m.enabled, "ui:mask", "Edit mask"),
     };
     let is_mask = matches!(entry, StackEntry::Masked(_));
     // Within the place being edited an adjustment opens in place; under a mask of the photo's
@@ -5897,8 +5837,16 @@ fn stack_row(
     entry_row(format!("entry-{}", id.0), s.selected == Some(id))
         .child(handle)
         .child(icon(s, icon_id, 20.0))
-        .child(entry_name(name, enabled).on_press(edit))
-        .child(row_btn("stack-edit", "ui:edit", edit_label).on_press(edit))
+        .child(rename::name_button(s, id, name, enabled).h(48.0))
+        // The blank rest of the row opens it, as the edit button does (as a mask layer's row).
+        .child(
+            el().key(format!("entry-open-{}", id.0))
+                .grow(1.0)
+                .h(48.0)
+                .a11y_hidden()
+                .on_press(edit),
+        )
+        .child(row_btn("stack-edit", edit_icon, edit_label).on_press(edit))
         .child(
             row_btn(
                 "toggle",
@@ -5946,7 +5894,7 @@ fn drop_slot(pitches: &[f32], from: usize, dy: f32, max: usize) -> usize {
 /// index.
 fn reorder_handle(
     drag: Option<StackDrag>,
-    id: InstanceId,
+    id: impl Into<DragId>,
     index: usize,
     max: usize,
     pitches: Pitches,
@@ -5954,8 +5902,13 @@ fn reorder_handle(
     drop: impl Fn(&mut State, usize) + 'static,
 ) -> El {
     let t = tok::theme(true);
+    let id = id.into();
     let is_dragged = drag.is_some_and(|d| d.id == id);
-    el().key(format!("drag-{}", id.0))
+    let key = match id {
+        DragId::Entry(id) => format!("drag-{}", id.0),
+        DragId::Pin(i) => format!("drag-pin-{i}"),
+    };
+    el().key(key)
         .size(32.0, 48.0)
         .center()
         .role("button")
@@ -6009,7 +5962,14 @@ fn reorder_handle(
 /// Positions row `index` of `n` in a reorderable list during `drag`, a drag in that list: the
 /// dragged row is lifted and follows the finger, the others shift to open a gap at the drop
 /// slot.
-fn reorder_row(drag: Option<StackDrag>, id: InstanceId, index: usize, n: usize, r: El) -> El {
+fn reorder_row(
+    drag: Option<StackDrag>,
+    id: impl Into<DragId>,
+    index: usize,
+    n: usize,
+    r: El,
+) -> El {
+    let id = id.into();
     let Some(d) = drag.filter(|d| d.id == id) else {
         let shift = drag.map_or(0.0, |d| {
             let to = d.to_display.min(n.saturating_sub(1));
@@ -6196,11 +6156,15 @@ fn instance_menu(s: &State) -> Option<[El; 2]> {
                     stick_bottom: false,
                 }),
         );
-    Some(modal_layers("instance-menu", 0.45, card))
+    Some(modal_layers("instance-menu", 0.45, card, [0.0; 2]))
 }
 
-/// A modal `card` centred over the whole window, above a scrim.
-fn modal_layers(key: &str, scrim_alpha: f32, card: El) -> [El; 2] {
+/// A modal's scrim and the layer centring `card` over the window. `avoid` is how far the
+/// window's top and bottom are covered (`[top, bottom]`: system bars, the on-screen keyboard,
+/// [`Cx::keyboard_inset`]); the card centres in the space between. A card that shrinks
+/// ([`value_entry::dialog_card`]) is held to that space; one that still doesn't fit starts at
+/// its top.
+fn modal_layers(key: &str, scrim_alpha: f32, card: El, avoid: [f32; 2]) -> [El; 2] {
     let scrim = el()
         .key(format!("{key}-scrim"))
         .absolute(0.0, 0.0)
@@ -6213,9 +6177,14 @@ fn modal_layers(key: &str, scrim_alpha: f32, card: El) -> [El; 2] {
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .padding(16.0)
-        .center()
-        .child(card);
+        .px(16.0)
+        .pt(8.0 + avoid[0])
+        .pb(8.0 + avoid[1])
+        .items_center()
+        // Growing spacers centre the card, and give way first when it doesn't fit.
+        .child(el().grow(1.0).a11y_hidden())
+        .child(card)
+        .child(el().grow(1.0).a11y_hidden());
     [scrim, layer]
 }
 
@@ -6318,12 +6287,6 @@ fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
             .opacity(if is_pending { 0.38 } else { 1.0 })
             .on_press(move |s: &mut State| toggle_entry(s, id)),
         )
-        .child(
-            panel_close(s, "panel-close", "Close panel").on_press(|s: &mut State| {
-                close_panels(s);
-                masks::close_layer(s);
-            }),
-        )
 }
 
 fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scale: f32) -> El {
@@ -6411,10 +6374,6 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
                             .font(type_::TITLE)
                             .color(t.text)
                             .grow(1.0),
-                    )
-                    .child(
-                        panel_close(s, "raw-close", "Close panel")
-                            .on_press(|s: &mut State| s.raw_open = false),
                     ),
             )
             .child(
@@ -6528,13 +6487,7 @@ fn lens_profiles_view(s: &State) -> El {
                 .truncate()
                 .role("heading"),
         )
-        .child(add)
-        .child(
-            panel_close(s, "lens-profiles-close", "Close panel").on_press(|s: &mut State| {
-                s.raw_open = false;
-                s.lens_profiles_open = false;
-            }),
-        );
+        .child(add);
     let mut list = col()
         .key("panel-lens-profiles")
         .w_full()
@@ -6671,6 +6624,7 @@ fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> El {
         PanelView::Layer(id) => masks::layer_panel(s, id, k, width, scale),
         PanelView::Layers => masks::layers_panel(s, eng, rec, k, width, scale),
         PanelView::LayerType(tool) => masks::type_panel(s, eng, rec, tool),
+        PanelView::Tools => tool_row::tools_panel(s, eng),
         PanelView::Hidden => col(),
     }
 }
@@ -6761,9 +6715,19 @@ fn controls_height(kinds: &[&ParamKind]) -> Option<f32> {
     })
 }
 
-/// Height of the panel between the photo and the tool row in points: sized to fit wheel groups,
-/// curve groups, band groups and tabs, else [`PANEL_H`] or a shorter content.
+/// Height of the panel between the photo and the tool row in points: [`content_height`], at
+/// most a third of the window so the photo stays large (the panel's content scrolls).
 fn panel_height(s: &State, view: PanelView) -> f32 {
+    let h = content_height(s, view);
+    match s.window_h.get() {
+        wh if wh > 0.0 => h.min((wh / 3.0).floor()),
+        _ => h,
+    }
+}
+
+/// The height a panel's content asks for in points: sized to fit wheel groups, curve groups,
+/// band groups and tabs, else [`PANEL_H`] or a shorter content.
+fn content_height(s: &State, view: PanelView) -> f32 {
     match view {
         PanelView::Hidden => return 0.0,
         PanelView::Raw => return RAW_PANEL_H,
@@ -6796,23 +6760,39 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
             return TABBED_PANEL_H;
         }
         if let Some(h) = controls_height(&kinds) {
-            let neutral = if white_balance::is_white_balance(&def.id) {
+            let wb_rows = if white_balance::is_white_balance(&def.id) {
                 white_balance::rows_height(s, id)
             } else {
                 0.0
             };
-            return (PANEL_HEADER_H + neutral + h + PANEL_PAD_B).min(PANEL_H);
+            return (PANEL_HEADER_H + wb_rows + h + PANEL_PAD_B).min(PANEL_H);
         }
     }
     PANEL_H
 }
 
+/// The bottom panel's height: 0 while the controls are hidden.
 fn desired_panel_height(s: &State) -> f32 {
-    panel_height(s, panel_view(s))
+    if s.chrome_hidden {
+        0.0
+    } else {
+        panel_height(s, panel_view(s))
+    }
 }
 
-/// Which panel the bottom area shows. Precedence: stack, then the open tool (committed or
-/// pending), then RAW or the masks. The stack and a tool are independent (closing the stack
+/// How much less room the photo stage has than with only the top bar and bottom row around
+/// it: the panel's height, or minus those bars while the controls are hidden. Its changes
+/// drive the stage resize animation.
+fn chrome_height(s: &State) -> f32 {
+    if s.chrome_hidden {
+        -(HEADER_H + TOOL_ROW_H)
+    } else {
+        desired_panel_height(s)
+    }
+}
+
+/// Which panel the bottom area shows. Precedence: stack, then the tools browser, then the open
+/// tool (committed or pending), then RAW or the masks. The stack and a tool are independent (closing the stack
 /// returns to the tool); selecting a tool, RAW or the masks clears the others. Edit Mask shows
 /// its own: a list of layers (all, or one type's) over the open layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6826,6 +6806,8 @@ enum PanelView {
     Layers,
     /// Edit Mask's list of the layers of one tool.
     LayerType(&'static str),
+    /// The tools browser (the tool row's More).
+    Tools,
 }
 
 fn panel_view(s: &State) -> PanelView {
@@ -6835,6 +6817,9 @@ fn panel_view(s: &State) -> PanelView {
     let rec = s.rec.as_ref();
     if s.show_stack && rec.is_some() {
         return PanelView::Stack;
+    }
+    if s.tools_open && rec.is_some() {
+        return PanelView::Tools;
     }
     if let Some(p) = &s.pending
         && rec.is_some()
@@ -6855,14 +6840,14 @@ fn panel_view(s: &State) -> PanelView {
     PanelView::Hidden
 }
 
-/// Whether a clean single tap on the photo may defer a return-to-fit animation.
-/// False when already at fit, or while any interactive canvas mode owns taps/drags on the photo
-/// (mask screens, armed eyedropper, crop view, or any open tool with on-canvas handles).
-fn can_single_tap_fit(s: &State) -> bool {
-    if !s.zoom.is_zoomed() {
+/// Whether a clean single tap on the photo hides or shows the controls: there is a photo, and
+/// no interactive canvas mode owns taps on it (Edit Mask, an armed eyedropper, the crop view,
+/// or an open tool with on-canvas handles or armed guide drawing).
+fn can_toggle_chrome(s: &State) -> bool {
+    if s.rec.is_none() || !s.has_preview {
         return false;
     }
-    if s.masks.screen().is_some() {
+    if s.masks.screen() == Some(masks::Screen::Mask) {
         return false;
     }
     if eyedropper::any_armed(s) {
@@ -6877,7 +6862,7 @@ fn can_single_tap_fit(s: &State) -> bool {
         && inst.enabled
     {
         // Armed Guided Upright owns one-finger drags and taps. Unarmed, a tap off the guides
-        // goes to the photo, so tap-to-fit still works there.
+        // goes to the photo, so the tap still toggles the controls there.
         if has_canvas_targets(visible_specs(s, id, def)) || s.guide_armed == Some(id) {
             return false;
         }
@@ -6885,8 +6870,10 @@ fn can_single_tap_fit(s: &State) -> bool {
     true
 }
 
-/// Photo pan, animated double-tap zoom, double-tap-and-drag continuous zoom (Google Photos
-/// style: drag down to zoom in, drag up to zoom out), and press-and-hold "show original"
+/// Photo pan (or, with a tool's sliders open, adjusting them: [`photo_adjust`]), animated
+/// double-tap zoom, double-tap-and-drag continuous zoom (Google Photos style: drag down to
+/// zoom in, drag up to zoom out), a single tap hiding or showing the controls, and
+/// press-and-hold "show original"
 /// (shared by the preview surface and by `widgets::on_canvas` when a press misses all handles).
 pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     if !s.has_preview {
@@ -6898,7 +6885,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
     let now = tx.clock().max(s.clock);
     match d.phase {
         Phase::Down => {
-            s.pending_single_tap_fit = None;
+            s.pending_chrome_toggle = None;
             let is_double_tap = s.photo_last_tap.is_some_and(|(t0, p0)| {
                 let dt = now - t0;
                 (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&dt)
@@ -6985,6 +6972,14 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 }
                 return;
             }
+            if s.photo_adjust.active() {
+                if tx.drag_repeat() {
+                    tx.live_only();
+                } else {
+                    photo_adjust::drag(s, d, tx);
+                }
+                return;
+            }
             if tx.drag_repeat() {
                 if s.hold_armed
                     && !s.holding_original
@@ -7003,6 +6998,16 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             }
             if s.holding_original {
                 tx.live_only();
+                return;
+            }
+            // Past the slop, a tool with sliders open turns the drag into an adjustment.
+            if d.dx.hypot(d.dy) >= PHOTO_TOUCH_SLOP && !s.zoom.drag_moved && photo_adjust::start(s)
+            {
+                s.hold_armed = false;
+                s.cancel_original_speculation();
+                s.photo_last_tap = None;
+                s.zoom.drag_start_pan = None;
+                photo_adjust::drag(s, d, tx);
                 return;
             }
             if d.dx.hypot(d.dy) >= PHOTO_TOUCH_SLOP {
@@ -7063,6 +7068,11 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 s.start_double_tap_zoom(dtd.anchor, aspect, tx);
                 return;
             }
+            if s.photo_adjust.active() {
+                s.hold_armed = false;
+                photo_adjust::drag(s, d, tx);
+                return;
+            }
             let was_holding = s.holding_original;
             let was_armed = s.hold_armed;
             s.hold_armed = false;
@@ -7100,19 +7110,19 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 }
                 return;
             }
-            // Clean single tap (no hold, no pan, within touch slop): arm for double-tap,
-            // and if zoomed on a plain photo surface, defer a return-to-fit past the window.
+            // Clean single tap (no hold, no pan, within touch slop): arm for double-tap, and
+            // on a plain photo surface toggle the controls once no second tap follows.
             if d.dx.hypot(d.dy) < PHOTO_TOUCH_SLOP {
                 s.photo_last_tap = Some((now, [d.start_x, d.start_y]));
-                if can_single_tap_fit(s) {
-                    s.pending_single_tap_fit = Some(now);
+                if can_toggle_chrome(s) {
+                    s.pending_chrome_toggle = Some(now);
                     tx.wake_after(Duration::from_secs_f64(DOUBLE_TAP_WINDOW_SECS + 0.02));
                 } else {
-                    s.pending_single_tap_fit = None;
+                    s.pending_chrome_toggle = None;
                 }
             } else {
                 s.photo_last_tap = None;
-                s.pending_single_tap_fit = None;
+                s.pending_chrome_toggle = None;
             }
         }
     }
@@ -7129,6 +7139,8 @@ fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, tx: &mut Tx
     let was_ind = s.show_render_indicator;
     let was_anim = s.zoom_anim.is_some();
     let was_holding = s.holding_original;
+    // A second finger ends a drag adjusting the tool, keeping its value.
+    photo_adjust::end(s);
     s.clear_photo_tap();
     s.cancel_original_speculation();
     s.end_original_hold();
@@ -7186,6 +7198,8 @@ fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: &mut Tx) ->
         let was_ind = s.show_render_indicator;
         let was_anim = s.zoom_anim.is_some();
         let was_holding = s.holding_original;
+        // A second finger ends a drag adjusting the tool, keeping its value.
+        photo_adjust::end(s);
         s.clear_photo_tap();
         s.cancel_original_speculation();
         s.end_original_hold();
@@ -7530,39 +7544,58 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(true);
     // Physical pixels per point: baked widgets (the wheel disc) and zoomed ROI renders need it.
     let scale = cx.env().scale.max(0.5);
+    // Rune exposes the window's size only through layout, so this is the last frame's: a
+    // rotation caps the panel by the old height for one frame.
+    if let Some([_, h]) = rune::memo::layout_size("app") {
+        s.window_h.set(h);
+    }
     let [top, right, bottom, left] = cx.safe_area();
     let lay = stage_layout(s, scale);
     let screen = s.masks.screen();
+    let chrome = !s.chrome_hidden;
     let photo = photo_stage(s, &k, &lay, |showing_original| match screen {
+        _ if !chrome => None,
         Some(_) => masks::canvas(s, &lay, showing_original),
         None => tool_canvas(s, &lay, showing_original).or_else(|| masks::editor_canvas(s, &lay)),
     });
-    let open = panel_view(s) != PanelView::Hidden;
+    let open = chrome && panel_view(s) != PanelView::Hidden;
     let content = open.then(|| panel(s, &k, panel_width(), scale));
     let mut body = col()
+        .key("app")
         .w_full()
         .h_full()
         .pt(top)
         .pr(right)
         .pl(left)
-        .fill(t.bg)
-        .child(match screen {
+        .fill(t.bg);
+    if chrome {
+        body = body.child(match screen {
             Some(screen) => masks::header(s, screen),
             None => header(s),
-        })
-        .child(photo)
-        .child(panel_shell(s, content));
+        });
+    }
+    body = body.child(photo).child(panel_shell(s, content));
     body = match (&s.engine, &s.rec) {
+        _ if !chrome => body.pb(bottom),
         (Some(eng), Some(_)) if screen == Some(masks::Screen::Mask) => {
             body.child(masks::layer_row(s, eng, bottom))
         }
         (Some(eng), Some(rec)) => body.child(tool_bar(s, eng, rec, bottom)),
         _ => body.pb(bottom),
     };
+    // Dialogs with a text field stay clear of the system bars and the on-screen keyboard.
+    let keyboard = cx.keyboard_inset();
+    let keyboard = if keyboard.is_finite() {
+        keyboard.max(0.0)
+    } else {
+        0.0
+    };
+    let avoid = [top, bottom.max(keyboard)];
     let layers = [
         masks::menu(s),
         instance_menu(s),
-        value_entry::dialog(s),
+        value_entry::dialog(s, avoid),
+        rename::dialog(s, avoid),
         masks::first_layer_dialog(s),
     ];
     for layer in layers.into_iter().flatten() {
@@ -8082,6 +8115,14 @@ fn photo_stage(
             .min_h(0.0)
             .frame_motion(stage_motion)
             .on_drag(move |s: &mut State, d: &mut Drag, tx| handle_photo_drag(s, d, aspect, tx))
+            // Any press drops a photo tap's pending hide/show (a photo press re-arms its own),
+            // and a press off the photo also ends its double-tap window.
+            .on_any_press(|s: &mut State, _, p: rune::PointerEvent, _: &mut Tx| {
+                s.pending_chrome_toggle = None;
+                if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
+                    s.photo_last_tap = None;
+                }
+            })
             .on_magnify(move |s: &mut State, e, tx| handle_photo_magnify(s, e, aspect, tx))
             .on_wheel(move |s: &mut State, e, tx| handle_photo_wheel(s, e, aspect, tx));
         // Keep `preview-clip`, `preview-pan`, `preview-scale`, and `preview-fit` mounted across
@@ -8340,7 +8381,7 @@ fn photo_stage(
     // Small "Original" pill while press-and-holding the photo: crisp once Original pixels are
     // actually on screen, or subtle loading state if the hold threshold was reached before
     // pixels finished rendering.
-    if s.has_preview && s.holding_original {
+    if s.has_preview && s.holding_original && !s.chrome_hidden {
         let badge = if original_pixels_ready {
             el().key("original-badge")
                 .pin(Some(10.0), Some(10.0), None, None)
@@ -8382,7 +8423,7 @@ fn photo_stage(
         preview = preview.child(badge);
     }
     // Transient themed toast over the photo for real errors and export results (~3 s auto-dismiss).
-    if let Some(toast) = &s.toast {
+    if let Some(toast) = s.toast.as_ref().filter(|_| !s.chrome_hidden) {
         let accent = tok::accent(0, true);
         let dot_color = match toast.kind {
             ToastKind::Info => accent,
@@ -8445,9 +8486,13 @@ fn photo_stage(
                 .child(pill),
         );
     }
+    preview = preview.children(photo_adjust::overlay(s));
     // Subtle corner activity indicator: a render running longer than SLOW_RENDER_MS, or an
     // open or export the user is waiting on.
-    if s.has_preview && (s.show_render_indicator || s.waiting_on_open_or_export()) {
+    if s.has_preview
+        && !s.chrome_hidden
+        && (s.show_render_indicator || s.waiting_on_open_or_export())
+    {
         let indicator = el()
             .key("render-indicator")
             .pin(None, Some(10.0), Some(10.0), None)
@@ -8463,6 +8508,7 @@ fn photo_stage(
     // Compact reset-zoom pill over the photo: 28 dp visual height & smaller text inside a ≥ 44 dp
     // touch target via transparent padding. Label reads `baked_zoom` so `view()` stays invariant.
     if s.has_preview
+        && !s.chrome_hidden
         && (s.zoom.is_zoomed() || s.zoom_anim.is_some_and(|a| !a.to_fit))
         && !s.zoom_anim.is_some_and(|a| a.to_fit)
     {
@@ -8751,7 +8797,7 @@ pub fn scene_photo(s: &mut State) {
             && let Some(top_id) = rec.stack.last().map(StackEntry::id)
         {
             s.stack_drag = Some(StackDrag {
-                id: top_id,
+                id: top_id.into(),
                 from_display: 0,
                 to_display: 1,
                 dy: STACK_ROW_PITCH * 0.55,
@@ -8836,14 +8882,22 @@ pub fn scene_photo(s: &mut State) {
     if std::env::var("PRISM_SNAP_PANEL_BOTTOM").is_ok() {
         s.snap_panel_bottom = true;
     }
-    s.panel_h_target = desired_panel_height(s);
+    s.chrome_h_target = chrome_height(s);
 }
 
-/// Android's Back (and Escape): puts an armed eyedropper away, else leaves a mask screen. An
-/// open dialog has already taken the key.
+/// Android's Back (and Escape): shows hidden controls, else puts an armed eyedropper away,
+/// else leaves a mask screen. An open dialog has already taken the key.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
-    ev.key == Key::Escape
-        && (masks::cancel_first_layer_dialog(s) || eyedropper::disarm(s) || masks::leave(s))
+    let used = ev.key == Key::Escape
+        && (std::mem::take(&mut s.chrome_hidden)
+            || masks::cancel_first_layer_dialog(s)
+            || eyedropper::disarm(s)
+            || masks::leave(s));
+    if used {
+        s.pending_chrome_toggle = None;
+        s.photo_last_tap = None;
+    }
+    used
 }
 
 /// The app definition (shared by the Android entry point and desktop development runs).
@@ -8866,7 +8920,11 @@ mod app_data;
 mod eyedropper;
 mod history;
 mod masks;
+mod photo_adjust;
+mod rename;
+mod settings;
 mod tiles;
+mod tool_row;
 mod value_entry;
 mod white_balance;
 mod widgets;

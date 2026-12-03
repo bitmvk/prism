@@ -4,13 +4,12 @@
 //! The `mode` options, defaults and ranges come from the tool's definition: As Shot is the
 //! `mode` default, with the neutral Temp and Tint a file without an as-shot white uses.
 
-use crate::eyedropper::{self, Pick};
 use crate::{Quality, Seg, State, set_param};
 use prism_core::edit::InstanceId;
 use prism_core::params::{ParamKind, ParamPath, Params};
 use prism_core::tool::{Ctx, ToolDef, ToolId};
 use rune::tok::{self, type_};
-use rune::{El, col, el, row, text};
+use rune::{El, col, el, text};
 
 const WHITE_BALANCE: &str = "builtin.white_balance";
 
@@ -78,8 +77,9 @@ pub(crate) fn settle(def: &ToolDef, ctx: &Ctx, changed: &ParamPath, p: &mut Para
     }
 }
 
-/// White Balance's own rows, above its sliders: the neutral eyedropper beside the mode
-/// choice, and for a file without an as-shot white a note on what its values mean.
+/// White Balance's own rows, above its sliders: the As Shot / Custom choice, and for a file
+/// without an as-shot white a note on what its values mean. (The neutral eyedropper sits
+/// beside the Temp value.)
 pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
     let (options, _) = modes(def);
     let mode = s
@@ -97,25 +97,11 @@ pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
         }
         b
     });
-    let pick = eyedropper::button(
-        s,
-        id,
-        "neutral",
-        "Pick a neutral from the photo",
-        Pick::Neutral,
-    );
     let mut rows = col().w_full().child(
-        row()
-            .key(format!("neutral-{}", id.0))
-            .w_full()
+        el().key(format!("wb-mode-{}", id.0))
+            .w(width)
             .h(MODE_ROW_H)
-            .gap(4.0)
-            .center_y()
-            .child(pick)
-            .child(
-                el().w((width - 52.0).max(0.0))
-                    .child(crate::segmented_control(buttons.collect())),
-            ),
+            .child(crate::segmented_control(buttons.collect())),
     );
     if !has_as_shot(s, id) {
         let (temperature, tint) = values(&def.default_params());

@@ -9,6 +9,7 @@ icon = "icon.svg"
 input = "rgb"
 output = "image"
 placement = "early"
+category = "light"
 
 identity_at_default = true
 
