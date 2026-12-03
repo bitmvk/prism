@@ -17,31 +17,49 @@
 //!   r ≈ 0.35); the neutral X-T3 table is 100 at every knot, which fixes the percentage
 //!   scale.
 //!
-//! Olympus/OM System and Panasonic/Leica expose only an on/off shading-compensation flag
-//! (ExifTool 0x050c/0x1012 and 0x008a); neither documents a correction table, and the ORF
-//! and RW2 samples contain no shading table (only such flags and undocumented blocks).
-//! This module does not read those flags: there is no table to apply, so the tool falls
-//! back to a lens profile or an estimate.
+//! * Olympus/OM System ORF: the makernote's ImageProcessing IFD (makernote tag 0x2040) tag
+//!   0x0801, undocumented: sixteen unsigned 16-bit gains equally spaced from the optical
+//!   centre to the corner of the decoded frame, 8192 = 1.0 (the first knot is 8192 ± a few).
+//!   The 16-knot shape matches Sony's; the radius is relative to the frame, since the
+//!   normal and high-resolution (50/80 MP) shots of one lens carry identical tables. All
+//!   zeros means no lens data (no lens/manual lens, fixed-lens TG/Stylus bodies). In the
+//!   samples the camera JPEG is uncorrected when the documented ShadingCompensation flag
+//!   (CameraSettings 0x050c, ImageProcessing 0x1012) is off, and brightened along this
+//!   curve when it is on (OM-5: the full curve at mid radii; E-M1: part of it), while the
+//!   raw shows no sign of a digital gain (no missing codes at the corners). So the raw is
+//!   not pre-corrected and the flag does not gate the table. ImageProcessing 0x080a (64
+//!   values, inferred as four 16-knot curves) is all 8192 in every sample except E-M1 II
+//!   files with the flag on, where it holds a weaker curve whose role is not known; such
+//!   files are skipped rather than risk correcting twice.
+//!
+//! Panasonic/Leica RW2 exposes only an on/off shading-compensation flag (ExifTool 0x008a)
+//! and no correction table, so the tool falls back to a lens profile or an estimate.
 //!
 //! The vendor tables describe a radial gain around the optical centre of the decoded frame.
 //! Here they are resampled into a rectangular [`GainGrid`] over that frame (after the
 //! decoder's crop and orientation), which is what [`GainMap`] expresses.
 //!
-//! The TIFF/IFD work is rawler's (`GenericTiffReader`, `IFD`, `TiffReader`); only the RAF
-//! container's big-endian pointer to its FujiIFD TIFF is read here, because rawler keeps
-//! its RAF container parsing private.
+//! The TIFF/IFD work is rawler's (`GenericTiffReader`, `IFD`, `TiffReader`). Only the RAF
+//! container's big-endian pointer to its FujiIFD TIFF and the Olympus makernote header
+//! (which says where its IFD starts and its byte order) are read here: rawler keeps its RAF
+//! container parsing private and its Olympus makernote parser does not expose the IFD this
+//! module needs.
 //!
 //! Format notes are independent implementations from the public tag descriptions in
-//! ExifTool's tag-name documentation (Sony raw-IFD 0x7031/0x7032, FujiFilm FujiIFD 0xf010),
+//! ExifTool's tag-name documentation (Sony raw-IFD 0x7031/0x7032, FujiFilm FujiIFD 0xf010,
+//! the Olympus makernote headers and its ImageProcessing/CameraSettings sub-IFDs),
 //! the public Sony spline write-up at
 //! <https://discuss.pixls.us/t/sony-raw-chromatic-aberration-correction-model/21153>
 //! (16 equally spaced knots; its 2^-14 fixed point is documented for the distortion and CA
-//! splines and was checked against the vignetting samples), and inspection of the samples
-//! above. No GPL/LGPL parser, correction or lens-model code was read or translated, and the
-//! ART issue's quoted code was not used.
+//! splines and was checked against the vignetting samples), and inspection and measurement
+//! of the samples above (the ORF findings come from 48 CC0 raw.pixls.us files, 2012–2025
+//! bodies, compared with their embedded JPEGs). No GPL/LGPL parser, correction or
+//! lens-model code was translated; rawler (a dependency) was read only to learn its public
+//! API, and the ART issue's quoted code was not used.
 
 use crate::io::{GainGrid, GainMap};
 use crate::raw::Orient;
+use rawler::bits::Endian;
 use rawler::formats::tiff::reader::TiffReader;
 use rawler::formats::tiff::{GenericTiffReader, IFD, Value};
 use rawler::tags::ExifTag;
@@ -69,15 +87,20 @@ const GRID: u32 = 33;
 /// Sony's vignetting spline stores gains above unity in 2^-14 units.
 const SONY_GAIN_SCALE: f32 = 1.0 / 16384.0;
 
+/// Olympus stores its vignetting gains with 8192 = 1.0.
+const OLYMPUS_UNITY: u16 = 8192;
+
 /// The gains a vendor table describes for `frame`, or `None` when the file is not a format
 /// this module knows or its table is missing/neutral/implausible.
 pub(crate) fn shading(bytes: &[u8], frame: &Frame) -> Option<GainMap> {
     let radial = if bytes.starts_with(b"FUJIFILM") {
         fuji_gains(bytes, frame)?
     } else if is_plain_tiff(bytes) {
-        // Sony ARW is a plain TIFF. ORF (IIRO) and RW2 (IIU) use other magics and their
-        // vendors are skipped, so do not make rawler parse large unknown blocks for them.
+        // Sony ARW is a plain TIFF. RW2 (IIU) uses another magic and has no table, so do
+        // not make rawler parse large unknown blocks for it.
         sony_gains(bytes)?
+    } else if is_orf(bytes) {
+        olympus_gains(bytes)?
     } else {
         return None;
     };
@@ -89,15 +112,15 @@ enum Radial {
     /// Radii and the corresponding 100 / illumination gains, including a zero knot at the
     /// optical centre.
     Fuji { radii: Vec<f32>, gains: Vec<f32> },
-    /// Equally spaced gains from the centre to the corner.
-    Sony(Vec<f32>),
+    /// Equally spaced gains from the centre to the corner (Sony, Olympus).
+    Equal(Vec<f32>),
 }
 
 impl Radial {
     fn gain(&self, r: f32) -> f32 {
         match self {
             Radial::Fuji { radii, gains } => interp(radii, gains, r),
-            Radial::Sony(gains) => {
+            Radial::Equal(gains) => {
                 let n = gains.len() as f32;
                 let t = (r.clamp(0.0, 1.0) * (n - 1.0)).min(n - 1.0);
                 let i = (t.floor() as usize).min(gains.len().saturating_sub(2));
@@ -283,7 +306,89 @@ fn sony_gains(bytes: &[u8]) -> Option<Radial> {
     if gains.iter().copied().fold(1.0f32, f32::max) < 1.001 {
         return None; // a neutral table: nothing to correct
     }
-    Some(Radial::Sony(gains))
+    Some(Radial::Equal(gains))
+}
+
+// ---------------------------------------------------------------------------------------
+// Olympus / OM System ORF
+
+/// ImageProcessing 0x0801: equally spaced gains from the optical centre to the corner of the
+/// decoded frame, 8192 = 1.0. `None` for a missing, all-zero (no lens data), neutral or
+/// implausible table, and when ImageProcessing 0x080a is present but not neutral (see the
+/// module docs).
+fn olympus_gains(bytes: &[u8]) -> Option<Radial> {
+    let ip = olympus_image_processing(bytes)?;
+    if let Some(other) = ip.get_entry(0x080au16) {
+        if other.value_type() != 3 {
+            return None;
+        }
+        if (0..other.count() as usize).any(|i| other.value.force_u16(i) != OLYMPUS_UNITY) {
+            return None;
+        }
+    }
+    let curve = ip.get_entry(0x0801u16)?;
+    if curve.value_type() != 3 || !(3..=33).contains(&curve.count()) {
+        return None;
+    }
+    let gains: Vec<f32> = (0..curve.count() as usize)
+        .map(|i| curve.value.force_u16(i) as f32 / OLYMPUS_UNITY as f32)
+        .collect();
+    // Zero knots mean "no lens data". Gains run up to the u16 limit (8.0); real tables reach
+    // 3.76 at the corner (M.14-42mm EZ wide open), so Sony's and Fuji's 4.0 cap is too low.
+    if (gains[0] - 1.0).abs() > 0.01 || gains.iter().any(|g| !(0.25..=8.0).contains(g)) {
+        return None;
+    }
+    // A table whose largest gain is under 1 % is neutral: the E-PL5 writes a +1-per-knot
+    // ramp (corner 1.002) for a third-party lens, which is not a correction.
+    if gains.iter().copied().fold(1.0f32, f32::max) < 1.01 {
+        return None;
+    }
+    Some(Radial::Equal(gains))
+}
+
+/// The makernote's ImageProcessing sub-IFD (tag 0x2040). The makernote starts with
+/// "OLYMPUS\0" + byte order + version (IFD at +12) or "OM SYSTEM\0\0\0" + byte order +
+/// version (IFD at +16); offsets inside it, including to its sub-IFDs, are relative to its
+/// start. Older "OLYMP\0" makernotes predate the table and are not read.
+fn olympus_image_processing(bytes: &[u8]) -> Option<IFD> {
+    let tiff = GenericTiffReader::new(&mut Cursor::new(bytes), 0, 0, None, &[]).ok()?;
+    let exif = tiff.find_first_ifd_with_tag(ExifTag::MakerNotes)?;
+    let entry = exif.get_entry(ExifTag::MakerNotes)?;
+    let Value::Undefined(note) = &entry.value else {
+        return None;
+    };
+    let (ifd_at, order_at) = if note.starts_with(b"OLYMPUS\0") {
+        (12u32, 8)
+    } else if note.starts_with(b"OM SYSTEM\0\0\0") {
+        (16, 12)
+    } else {
+        return None;
+    };
+    let endian = match note.get(order_at..order_at + 2)? {
+        b"II" => Endian::Little,
+        b"MM" => Endian::Big,
+        _ => return None,
+    };
+    let start = exif
+        .base
+        .checked_add(u32::try_from(entry.offset()?).ok()?)?;
+    let inside = |offset: u32| {
+        (start as u64 + offset as u64) < bytes.len() as u64 && (offset as usize) < note.len()
+    };
+    if !inside(ifd_at) {
+        return None;
+    }
+    let mut cursor = Cursor::new(bytes);
+    let note_ifd = IFD::new(&mut cursor, ifd_at, start, 0, endian, &[]).ok()?;
+    // 0x2040 is IFD- or LONG-typed; take its raw four bytes in the makernote's byte order.
+    let offset = note_ifd
+        .get_entry_raw_with_len(0x2040u16, &mut cursor, 4)
+        .ok()??
+        .get_force_u32(0);
+    if !inside(offset) {
+        return None;
+    }
+    IFD::new(&mut cursor, offset, start, 0, endian, &[]).ok()
 }
 
 /// Linear interpolation in `r²` through a radial table, clamped at both ends. Vignetting
@@ -309,6 +414,12 @@ fn is_plain_tiff(buf: &[u8]) -> bool {
         buf.get(0..4),
         Some([b'I', b'I', 42, 0]) | Some([b'M', b'M', 0, 42])
     )
+}
+
+/// Whether `buf` starts with an ORF header: TIFF with Olympus's own magic ("IIRO", "IIRS",
+/// "MMOR").
+fn is_orf(buf: &[u8]) -> bool {
+    matches!(buf.get(0..4), Some(b"IIRO") | Some(b"IIRS") | Some(b"MMOR"))
 }
 
 /// The RAF container's pointer at offset 100 is big-endian regardless of the TIFF endianness.
@@ -605,6 +716,189 @@ mod tests {
         let mut dark = FUJI_FALLOFF;
         dark[8] = 1.0;
         assert!(shading(&raf(&fuji_radii(), &dark, 3749.0, true), &fuji_frame()).is_none());
+    }
+
+    fn olympus_frame() -> Frame {
+        // E-M10 III: 4640×3472 sensor, 4608×3456 default crop at (8, 8).
+        Frame {
+            sensor: [4640, 3472],
+            crop_origin: [8, 8],
+            crop: [4608, 3456],
+            orientation: Orient::Normal,
+        }
+    }
+
+    /// E-M10 III with the M.17mm f/1.8 (ImageProcessing 0x0801).
+    const OLYMPUS_CURVE: [u16; 16] = [
+        8208, 8249, 8337, 8458, 8614, 8808, 9033, 9297, 9601, 9929, 10293, 10736, 11204, 11776,
+        12714, 14730,
+    ];
+
+    fn u16s(values: &[u16], le: bool) -> Vec<u8> {
+        values.iter().flat_map(|v| endian_u16(*v, le)).collect()
+    }
+
+    /// The Olympus makernote: header, its IFD with a 0x2040 pointer, and the ImageProcessing
+    /// IFD with 0x0801 and optionally 0x080a. Offsets are relative to the makernote start.
+    fn olympus_note(curve: &[u16], other: Option<&[u16]>, om: bool, le: bool) -> Vec<u8> {
+        let mut note = if om {
+            b"OM SYSTEM\0\0\0".to_vec()
+        } else {
+            b"OLYMPUS\0".to_vec()
+        };
+        note.extend(if le { b"II" } else { b"MM" });
+        note.extend(endian_u16(3, le));
+        let note_ifd = note.len();
+        let ip_at = note_ifd + 2 + 12 + 4;
+        note.extend(ifd_at(
+            &[RawEntry {
+                tag: 0x2040,
+                typ: 13,
+                count: 1,
+                bytes: endian_u32(ip_at as u32, le).to_vec(),
+            }],
+            note_ifd,
+            le,
+        ));
+        let mut ip = vec![RawEntry {
+            tag: 0x0801,
+            typ: 3,
+            count: curve.len() as u32,
+            bytes: u16s(curve, le),
+        }];
+        if let Some(other) = other {
+            ip.push(RawEntry {
+                tag: 0x080a,
+                typ: 3,
+                count: other.len() as u32,
+                bytes: u16s(other, le),
+            });
+        }
+        note.extend(ifd_at(&ip, ip_at, le));
+        note
+    }
+
+    /// A minimal ORF: Olympus magic, IFD0 with an Exif pointer, Exif IFD with the makernote.
+    fn orf_with_note(note: Vec<u8>, le: bool) -> Vec<u8> {
+        let mut f = if le {
+            b"IIRO".to_vec()
+        } else {
+            b"MMOR".to_vec()
+        };
+        f.extend(endian_u32(8, le));
+        let exif_at = 8 + 2 + 12 + 4;
+        f.extend(ifd_at(
+            &[RawEntry {
+                tag: 0x8769,
+                typ: 4,
+                count: 1,
+                bytes: endian_u32(exif_at as u32, le).to_vec(),
+            }],
+            8,
+            le,
+        ));
+        assert_eq!(f.len(), exif_at);
+        f.extend(ifd_at(
+            &[RawEntry {
+                tag: 0x927c,
+                typ: 7,
+                count: note.len() as u32,
+                bytes: note,
+            }],
+            exif_at,
+            le,
+        ));
+        f
+    }
+
+    fn orf(curve: &[u16], other: Option<&[u16]>, om: bool, le: bool) -> Vec<u8> {
+        orf_with_note(olympus_note(curve, other, om, le), le)
+    }
+
+    #[test]
+    fn olympus_curve_becomes_a_radial_gain_map() {
+        let gm = shading(&orf(&OLYMPUS_CURVE, None, false, true), &olympus_frame())
+            .expect("olympus map");
+        let grid = &gm.grids[0];
+        let centre = grid.gain_at(0.5, 0.5);
+        assert!((centre - 8208.0 / 8192.0).abs() < 0.01, "{centre}");
+        let corner = grid.gain_at(0.0, 0.0);
+        let want = 14730.0 / 8192.0;
+        assert!((corner - want).abs() < 0.01, "{corner} vs {want}");
+        // Knots are equally spaced to the corner: half way is between knots 7 and 8.
+        let mid = grid.gain_at(0.25, 0.25);
+        let want = (9297.0 + 9601.0) / 2.0 / 8192.0;
+        assert!((mid - want).abs() < 0.01, "{mid} vs {want}");
+    }
+
+    #[test]
+    fn om_system_and_big_endian_makernotes_are_read() {
+        for (om, le) in [(true, true), (true, false), (false, false)] {
+            let gm = shading(&orf(&OLYMPUS_CURVE, None, om, le), &olympus_frame())
+                .unwrap_or_else(|| panic!("om {om} le {le}"));
+            let corner = gm.grids[0].gain_at(1.0, 1.0);
+            assert!((corner - 14730.0 / 8192.0).abs() < 0.01, "{corner}");
+        }
+    }
+
+    #[test]
+    fn olympus_tables_without_lens_data_are_ignored() {
+        // No lens or a fixed-lens body: all zeros.
+        assert!(shading(&orf(&[0; 16], None, false, true), &olympus_frame()).is_none());
+        // E-5 (Four Thirds) writes unity knots.
+        assert!(shading(&orf(&[8192; 16], None, false, true), &olympus_frame()).is_none());
+        // E-PL5 with a third-party lens writes a +1-per-knot ramp.
+        let ramp: Vec<u16> = (8193..=8208).collect();
+        assert!(shading(&orf(&ramp, None, false, true), &olympus_frame()).is_none());
+        // A first knot far from unity is not a gain curve.
+        let mut shifted = OLYMPUS_CURVE;
+        shifted[0] = 9000;
+        assert!(shading(&orf(&shifted, None, false, true), &olympus_frame()).is_none());
+    }
+
+    #[test]
+    fn olympus_second_curve_gates_the_table() {
+        let neutral = [8192u16; 64];
+        assert!(
+            shading(
+                &orf(&OLYMPUS_CURVE, Some(&neutral), false, true),
+                &olympus_frame()
+            )
+            .is_some()
+        );
+        // E-M1 II with ShadingCompensation on: 0x080a holds a weaker curve whose role is
+        // unknown, so the file is skipped.
+        let mut other = neutral;
+        other[15] = 10604;
+        assert!(
+            shading(
+                &orf(&OLYMPUS_CURVE, Some(&other), false, true),
+                &olympus_frame()
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn malformed_olympus_makernotes_are_ignored() {
+        // Unknown makernote header.
+        let mut note = olympus_note(&OLYMPUS_CURVE, None, false, true);
+        note[0] = b'X';
+        assert!(shading(&orf_with_note(note, true), &olympus_frame()).is_none());
+        // Bad byte-order mark.
+        let mut note = olympus_note(&OLYMPUS_CURVE, None, false, true);
+        note[8] = b'X';
+        assert!(shading(&orf_with_note(note, true), &olympus_frame()).is_none());
+        // ImageProcessing pointer outside the file.
+        let mut note = olympus_note(&OLYMPUS_CURVE, None, false, true);
+        let ptr = 12 + 2 + 8; // value field of the 0x2040 entry
+        note[ptr..ptr + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(shading(&orf_with_note(note, true), &olympus_frame()).is_none());
+        // Every truncation of a valid file is rejected without panicking.
+        let file = orf(&OLYMPUS_CURVE, None, false, true);
+        for len in 0..file.len() {
+            assert!(shading(&file[..len], &olympus_frame()).is_none(), "{len}");
+        }
     }
 
     #[test]

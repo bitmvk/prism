@@ -66,6 +66,14 @@ fn vendor_shading_tables_are_plausible_and_used() {
             );
             continue;
         };
+        // An ORF without a lens (no electronic contacts) writes an all-zero curve.
+        if ext == "ORF" {
+            let lens = img.lens.as_ref().map(|l| l.lens_model.trim().to_owned());
+            assert!(
+                lens.is_some_and(|l| !l.is_empty()),
+                "{name}: a vendor table without a lens"
+            );
+        }
         found += 1;
         *shaded.entry(ext).or_default() += 1;
         let grid = map
@@ -116,8 +124,9 @@ fn vendor_shading_tables_are_plausible_and_used() {
         "expected at least one vendor shading table in {dir}"
     );
     // Coverage: if the folder has samples from a supported vendor, at least one of them
-    // must have produced a table. ORF/RW2 are skipped by design (flags only).
-    for ext in ["ARW", "RAF"] {
+    // must have produced a table (some files legitimately have none: no lens data, or an
+    // E-M1 II ORF whose second curve is skipped). RW2 is skipped by design (flag only).
+    for ext in ["ARW", "RAF", "ORF"] {
         let n = seen.get(ext).copied().unwrap_or(0);
         let m = shaded.get(ext).copied().unwrap_or(0);
         if n > 0 {
