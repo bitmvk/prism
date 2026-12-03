@@ -9,7 +9,7 @@
 //! required region. Regions are aligned to `ALIGN` px, so scaled intermediates line up
 //! with a global grid and tiled renders equal untiled ones.
 
-use crate::color::{Chromaticity, bradford, rgb_matrix};
+use crate::color::{Cct, Chromaticity, bradford, rgb_matrix};
 use crate::edit::{Combine, EditRecord, Instance, InstanceId, Mask, MaskStack, StackEntry};
 use crate::engine::{
     Engine, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, RenderStats, Result,
@@ -674,6 +674,7 @@ impl<'a> Exec<'a> {
             frame: frame.rect(),
             lens: self.src.lens.clone(),
             shading: self.src.shading.clone(),
+            as_shot: self.src.as_shot,
             data: self.plan.tool_data.clone(),
         }
     }
@@ -1033,6 +1034,12 @@ impl<'a> Exec<'a> {
         b[156..160].copy_from_slice(&(len as u32).to_le_bytes());
         b[416..432].copy_from_slice(bytemuck::cast_slice(&stat));
         b[432..436].copy_from_slice(&lens_focal.to_le_bytes());
+        // Without an as-shot white the source is already balanced: White Balance's neutral.
+        let as_shot = self.src.as_shot.unwrap_or(Cct::NEUTRAL);
+        b[440..448].copy_from_slice(bytemuck::cast_slice(&[
+            as_shot.kelvin as f32,
+            as_shot.tint as f32,
+        ]));
         uniform(self.gpu(), &b)
     }
 
@@ -1432,7 +1439,7 @@ impl<'a> Exec<'a> {
         if let Some(param) = def.dab_param() {
             return self.run_dabs(inst, def, param, input);
         }
-        let key = input_key.map(|k| mix(k, hash_of(inst)));
+        let key = input_key.map(|k| mix(k, inst.render_key()));
         if let Some(k) = key
             && let Some(hit) = self.eng.mask_layers.lock().unwrap().get(&k)
         {
@@ -1679,7 +1686,7 @@ impl<'a> Exec<'a> {
         inst: &Instance,
         input: &RangeInput,
     ) -> Result<Img> {
-        let key = mix(input.key, hash_of(inst));
+        let key = mix(input.key, inst.render_key());
         // An executor for this record at the analysis scale, so the layer's uniforms are
         // planned there (probes at and above the mask stack are skipped).
         let mut ex = self.eng.executor_with_data(
@@ -1714,7 +1721,7 @@ impl<'a> Exec<'a> {
         let (input_key, frame, scale) = self.range_input_parts(ms)?;
         let canon = self.canonical();
         let render = self.render_per_canonical(&canon);
-        let analysis_key = mix(input_key, hash_of(inst));
+        let analysis_key = mix(input_key, inst.render_key());
         // Masks are keyed without the input image, so an evicted analysis input does not
         // force a redevelop when every layer mask is still cached.
         let mask = if let Some(m) = self.range_masks.get(&inst.id).cloned() {
@@ -2134,7 +2141,7 @@ impl<'a> Exec<'a> {
     }
 
     pub(crate) fn base_key(&self, reqs: &Reqs) -> u64 {
-        let raw = self.rec.raw.as_ref().map(hash_of).unwrap_or(0);
+        let raw = self.rec.raw.as_ref().map_or(0, |r| r.render_key());
         let a = mix(
             mix(
                 self.src.content_hash,
@@ -2579,7 +2586,7 @@ impl<'a> Exec<'a> {
 
     /// Key of `e`'s result on an input with key `k`, apart from the region it produces.
     fn entry_key(&self, k: u64, e: &StackEntry) -> u64 {
-        mix(mix(k, hash_of(e)), self.probe_hash(e))
+        mix(mix(k, e.render_key()), self.probe_hash(e))
     }
 
     fn cache_put(&self, key: u64, f: &Frm) {

@@ -307,6 +307,10 @@ pub struct SourceImage {
     /// from a manufacturer makernote (Sony ARW, Fujifilm RAF, Olympus ORF). Not applied by
     /// the core: a correction tool reads them through [`crate::tool::Ctx::shading`].
     pub shading: Option<Arc<GainMap>>,
+    /// The camera's as-shot white (camera raw files whose develop applies the as-shot
+    /// multipliers): the scene light the develop maps to the working white. Tools read it
+    /// through [`crate::tool::Ctx::as_shot`], shaders as `core_as_shot()`.
+    pub as_shot: Option<crate::color::Cct>,
     /// Set for the two sources of an over-cap raw (its editing proxy and its full-res
     /// export decode); `None` when `pixels` is the whole source.
     pub(crate) original: Option<Original>,
@@ -335,6 +339,7 @@ impl SourceImage {
             pixels,
             lens: None,
             shading: None,
+            as_shot: None,
             original: None,
         }
     }

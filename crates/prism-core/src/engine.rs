@@ -726,8 +726,10 @@ impl Engine {
         Ok(())
     }
 
-    /// Runs `migrate` for instances saved with an older tool version.
+    /// Runs `migrate` for instances saved with an older tool version, and raises an older
+    /// record format to [`crate::edit::FORMAT_VERSION`] (its changes so far read as is).
     pub fn upgrade(&self, rec: &mut EditRecord) {
+        rec.format_version = rec.format_version.max(crate::edit::FORMAT_VERSION);
         for inst in rec.instances_mut() {
             if let Some(def) = self.registry.tool(&inst.tool)
                 && inst.tool_version < def.version
@@ -1031,6 +1033,7 @@ impl Engine {
             frame: frame.rect(),
             lens: src.lens.clone(),
             shading: src.shading.clone(),
+            as_shot: src.as_shot,
             data,
         }
     }
@@ -1539,10 +1542,13 @@ impl Engine {
         prefix: &[StackEntry],
         data_gen: u64,
     ) -> u64 {
-        let raw = rec.raw.as_ref().map(hash_of).unwrap_or(0);
+        let raw = rec.raw.as_ref().map_or(0, |r| r.render_key());
         mix(
             mix(src.content_hash, hash_of(&(src.size, data_gen))),
-            mix(mix(hash_of(&rec.working), raw), hash_of(prefix)),
+            mix(
+                mix(hash_of(&rec.working), raw),
+                crate::edit::entries_render_key(prefix),
+            ),
         )
     }
 
@@ -2987,6 +2993,8 @@ mod tests {
             input: InputKind::Rgb,
             output: ToolOutput::Image,
             placement: Placement::Middle,
+            category: None,
+            gesture: true,
             advisories: vec![],
             identity_at_default: false,
             params: vec![],

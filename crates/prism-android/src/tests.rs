@@ -2,6 +2,7 @@
 //! They drive the same handlers a phone would, by tapping elements by key.
 
 use super::*;
+use crate::tool_row::{DEFAULT_PINS, MASKS_CELL, tool_order};
 use prism_core::edit::SourceRef;
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::ParamSpec;
@@ -127,18 +128,82 @@ pub(super) fn element_rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.frame(0.0);
     reveal_tool_cell(rt, key);
+    reveal_in_panel(rt, key);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
 }
 
-/// Scrolls the tool row, as a finger would, until its cell `key` is on screen.
-fn reveal_tool_cell(rt: &mut Runtime<State>, key: &str) {
-    if !key.starts_with("tool-") || rt.find("tools").is_none() || rt.find(key).is_none() {
+/// Closes the open panel the way a user does (panels have no close button): by tapping the
+/// cell or button that opened it again.
+pub(super) fn close_panel(rt: &mut Runtime<State>) {
+    rt.frame(0.0);
+    let s = &rt.state;
+    let tool_of = |id: InstanceId| s.find_instance(id).expect("open instance").tool.0.clone();
+    let key = match panel_view(s) {
+        PanelView::Hidden => return,
+        PanelView::Tool(id) => format!("tool-{}", tool_of(id)),
+        PanelView::Stack => "stack".into(),
+        PanelView::Raw => "tool-raw".into(),
+        PanelView::Masks => "tool-masks".into(),
+        PanelView::Tools => "tool-more".into(),
+        PanelView::Layers => "mask-layers".into(),
+        PanelView::LayerType(tool) => format!("layer-tool-{tool}"),
+        PanelView::Layer(id) => format!("layer-tool-{}", tool_of(id)),
+    };
+    if rt.find(&key).is_none() {
+        // A test tool that is not pinned: what its cell would do.
+        rt.update(|s, _| close_panels(s));
+        rt.frame(1.0 / 60.0);
         return;
     }
-    let row = element_rect(rt, "tools");
+    tap(rt, &key);
+}
+
+/// Scrolls the bottom panel, as a finger would, until its element `key` is wholly in view
+/// (panels are at most a third of the window, so tall content scrolls).
+pub(super) fn reveal_in_panel(rt: &mut Runtime<State>, key: &str) {
+    let live = |rt: &Runtime<State>, k: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(k) && !e.exiting)
+    };
+    let (Some(panel), Some(e)) = (live(rt, "panel"), live(rt, key)) else {
+        return;
+    };
+    if !e.path.starts_with(&panel.path) || e.path == panel.path || e.rect[3] > panel.rect[3] {
+        return;
+    }
+    let (p, r) = (panel.rect, e.rect);
+    let below = r[1] + r[3] - (p[1] + p[3] - PANEL_PAD_B);
+    let above = p[1] - r[1];
+    let dy = if below > 0.0 {
+        -below
+    } else if above > 0.0 {
+        above
+    } else {
+        return;
+    };
+    rt.wheel_xy(p[0] + p[2] * 0.5, p[1] + p[3] * 0.5, 0.0, dy);
+    rt.frame(1.0);
+}
+
+/// Scrolls the tool row, as a finger would, until its cell `key` is on screen.
+fn reveal_tool_cell(rt: &mut Runtime<State>, key: &str) {
+    // The tools browser's tabs scroll sideways the same way.
+    let row_key = if key.starts_with("tools-tab-") {
+        "tools-tabs"
+    } else {
+        "tools"
+    };
+    if !(key.starts_with("tool-") || key.starts_with("tools-tab-"))
+        || rt.find(row_key).is_none()
+        || rt.find(key).is_none()
+    {
+        return;
+    }
+    let row = element_rect(rt, row_key);
     let cell = element_rect(rt, key);
     if cell[0] >= row[0] && cell[0] + cell[2] <= row[0] + row[2] {
         return;
@@ -394,7 +459,7 @@ fn stack_panel_reorders_hides_and_removes() {
         "{:?}",
         rt.state.toast
     );
-    tap(&mut rt, "stack-close");
+    close_panel(&mut rt);
     assert!(!rt.state.show_stack);
 }
 
@@ -1100,7 +1165,7 @@ fn raw_mosaic_offers_demosaic_choice() {
     tap(&mut rt, "tool-raw");
     assert_eq!(panel_view(&rt.state), PanelView::Raw);
     settle(&mut rt, "raw render", idle);
-    tap(&mut rt, "raw-close");
+    close_panel(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
 }
 
@@ -1258,6 +1323,7 @@ fn nested_bool_params_toggle_on_and_off() {
             .with("horizontal", ParamValue::Bool(false)),
         opacity: 1.0,
         blend: Blend::default(),
+        name: None,
     }));
     let spec = |key: &str, kind: ParamKind| ParamSpec {
         key: key.into(),
@@ -1265,6 +1331,7 @@ fn nested_bool_params_toggle_on_and_off() {
         kind,
         group: None,
         hidden: false,
+        gesture: true,
     };
     let bool_kind = ParamKind::Bool { default: false };
     s.engine = Some(engine_with(vec![test_tool(
@@ -1339,6 +1406,7 @@ fn record_with(id: InstanceId, tool: &str) -> EditRecord {
         params: Params::default(),
         opacity: 1.0,
         blend: Blend::default(),
+        name: None,
     }));
     rec
 }
@@ -1391,6 +1459,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
             params: Params::default(),
             opacity: 1.0,
             blend: Blend::default(),
+            name: None,
         },
         tools: Vec::new(),
     });
@@ -1420,13 +1489,13 @@ fn the_panel_appears_and_disappears_from_real_taps() {
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "icon closes");
     tap(&mut rt, "tool-builtin.basic");
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "× closes");
     assert_eq!(rt.state.selected, None);
     assert!(rt.state.pending.is_none());
     tap(&mut rt, "stack");
     assert_eq!(panel_view(&rt.state), PanelView::Stack);
-    tap(&mut rt, "stack-close");
+    close_panel(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
 }
 
@@ -1434,7 +1503,7 @@ fn the_panel_appears_and_disappears_from_real_taps() {
 /// that differs from the kind's zero value. Temperature is a real built-in parameter.
 /// An engine with the built-ins plus `extra` test tools. Every value the app writes is
 /// validated against the registered schema, so tests with made-up params register them.
-fn engine_with(extra: Vec<ToolDef>) -> Arc<Engine> {
+pub(super) fn engine_with(extra: Vec<ToolDef>) -> Arc<Engine> {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     for def in extra {
@@ -1444,7 +1513,7 @@ fn engine_with(extra: Vec<ToolDef>) -> Arc<Engine> {
 }
 
 /// A pass-through Pixel tool `id` with the given parameters.
-fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
+pub(super) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
     let mut def = prism_tools::tools()
         .into_iter()
         .find(|d| d.id.0 == "builtin.basic")
@@ -1472,6 +1541,7 @@ fn every_kind_tool() -> ToolDef {
         kind,
         group: None,
         hidden: false,
+        gesture: true,
     };
     let float = ParamKind::Float {
         default: 2.5,
@@ -1601,6 +1671,7 @@ fn canvas_tool(id: &str, keys: &[&str]) -> ToolDef {
             },
             group: None,
             hidden: false,
+            gesture: true,
         })
         .collect();
     test_tool(id, params)
@@ -1651,6 +1722,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
             params,
             opacity: 1.0,
             blend: Blend::default(),
+            name: None,
         }));
     };
     put(
@@ -1792,7 +1864,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         (
             vec![key("temperature")],
             4000.0f32,
-            (2000.0f32, 12000.0f32),
+            (2000.0f32, 50000.0f32),
             V::Float(6500.0),
         ),
         (vec![key("float")], -4.0, (-10.0, 10.0), V::Float(2.5)),
@@ -2285,6 +2357,102 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
 }
 
 #[test]
+fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
+    settle(&mut rt, "color grading", idle);
+    let id = rt.state.selected.expect("color grading selected");
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let shadows = [Seg::Key("shadows".into())];
+    let hue = [Seg::Key("shadows".into()), Seg::Comp(0)];
+    let wheel = |rt: &Runtime<State>| match current_value(&rt.state, id, &shadows) {
+        Some(ParamValue::Wheel(w)) => *w,
+        v => panic!("shadows wheel: {v:?}"),
+    };
+
+    // The Hue slider sits under the wheel. Panels are capped at a third of the window, so it
+    // may need scrolling into view.
+    reveal_in_panel(&mut rt, &param_key(id, &hue));
+    let h = element_rect(&rt, &param_key(id, &hue));
+    let disc = element_rect(&rt, &format!("p{}-shadows-disc", id.0));
+    assert!(h[1] > disc[1] + disc[3], "under the wheel: {h:?} {disc:?}");
+
+    // Its value, in degrees, can be typed exactly; the disc's saturation stays.
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("shadows".into()), Seg::Comp(1)],
+            0.4,
+            Quality::Final,
+        )
+    });
+    tap(&mut rt, &format!("{}-value", param_key(id, &hue)));
+    let field = rt.state.value_entry.clone().expect("dialog open");
+    assert_eq!(field.label, "Hue");
+    assert_eq!(field.range, (0.0, 360.0));
+    type_value(&mut rt, "200");
+    tap(&mut rt, "value-entry-ok");
+    settle(&mut rt, "hue typed", idle);
+    let w = wheel(&rt);
+    assert!(
+        (w.hue - 200.0).abs() < 1e-3 && (w.sat - 0.4).abs() < 1e-6,
+        "{w:?}"
+    );
+
+    // A tap right of the thumb steps the hue up.
+    rt.frame(1.0);
+    reveal_in_panel(&mut rt, &param_key(id, &hue));
+    let h = element_rect(&rt, &param_key(id, &hue));
+    let (x, y) = (h[0] + h[2] - 4.0, h[1] + h[3] * 0.5);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(wheel(&rt).hue > 200.0, "{:?}", wheel(&rt));
+
+    // 360° is stored as 0°, the default: applied without an error toast.
+    rt.frame(1.0);
+    tap(&mut rt, &format!("{}-value", param_key(id, &hue)));
+    type_value(&mut rt, "360");
+    tap(&mut rt, "value-entry-ok");
+    settle(&mut rt, "hue 360", idle);
+    assert_eq!(wheel(&rt).hue, 0.0);
+    assert!(rt.state.toast.is_none(), "{:?}", rt.state.toast);
+    rt.update(|s, _| set_param(s, id, &hue, 360.0, Quality::Final));
+    assert_eq!(wheel(&rt).hue, 0.0, "a drag to the end too");
+
+    // Dimmed while saturation is 0, where the hue does nothing.
+    let opacity = |rt: &mut Runtime<State>| {
+        rt.frame(1.0 / 60.0);
+        let key = param_key(id, &hue);
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+            .unwrap()
+            .opacity
+    };
+    assert!((opacity(&mut rt) - 1.0).abs() < 1e-3);
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            &[Seg::Key("shadows".into()), Seg::Comp(1)],
+            0.0,
+            Quality::Final,
+        )
+    });
+    assert!((opacity(&mut rt) - widgets::HUE_IDLE_OPACITY).abs() < 1e-3);
+
+    // Each wheel has its own.
+    tap(&mut rt, &widgets::wheel_swatch_key(id, &[], 1));
+    let mid_hue = [Seg::Key("midtones".into()), Seg::Comp(0)];
+    assert!(rt.find(&param_key(id, &mid_hue)).is_some());
+    assert!(rt.find(&param_key(id, &hue)).is_none());
+}
+
+#[test]
 fn wheel_double_tap_resets_to_default() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
@@ -2705,7 +2873,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     );
 
     // Closing the panel without changes leaves the stack untouched and shows no dot.
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     assert!(instances(&rt.state).is_empty());
     rt.frame(0.0);
     assert!(
@@ -2727,7 +2895,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     assert!(rt.state.pending.is_none());
 
     // Closing the panel now shows the "already in stack" dot on the exposure icon.
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(0.0);
     assert!(
         rt.find("in-stack-builtin.basic").is_some(),
@@ -3021,6 +3189,7 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
     );
 
     // Drag the Saturation slider right -> wheel sat increases while hue stays preserved.
+    reveal_in_panel(&mut rt, &param_key(id, &sat_path));
     let (sx, sy) = rt.find(&param_key(id, &sat_path)).unwrap();
     rt.frame(1.0);
     rt.pointer_down(sx, sy);
@@ -3253,7 +3422,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     });
     settle(&mut rt, "cropped", idle);
     // Close Crop & Rotate: the preview becomes the cropped output.
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     settle(&mut rt, "cropped preview", idle);
     let cropped_frame = rt.state.frame_px;
 
@@ -3382,7 +3551,7 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
     // Close the panel and zoom in on the cropped output.
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     settle(&mut rt, "cropped preview", idle);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
@@ -3449,7 +3618,7 @@ fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
     tap(&mut rt, &format!("tab-{}-geometry", id.0));
     assert_eq!(rt.state.tabs.get(&id), Some(&1), "Geometry tab is open");
 
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(0.0);
     assert!(rt.state.pending.is_none());
     assert!(
@@ -3653,7 +3822,7 @@ fn pan_stays_clamped_when_the_panel_toggles() {
         rt.state.zoom.pan
     );
 
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     for _ in 0..20 {
         rt.frame(1.0 / 60.0);
     }
@@ -4887,7 +5056,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
         );
     });
     settle(&mut rt, "geometry + exposure", idle);
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     settle(&mut rt, "panel closed", idle);
 
     // Verify `original_zoomed_record` keeps geometry enabled and disables exposure.
@@ -5502,7 +5671,7 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
 
     // Zoom to 100% and settle.
@@ -5954,7 +6123,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
         );
     });
     settle(&mut rt, "exposure applied", idle);
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
 
     let aspect = rt.state.preview_aspect();
@@ -6380,7 +6549,7 @@ fn the_tool_row_follows_its_list() {
     assert_eq!(tool_row_keys(&rt), row);
     let eng = rt.state.engine.clone().unwrap();
     let order: Vec<&str> = tool_order(&eng).iter().map(|d| d.id.0.as_str()).collect();
-    let tools: Vec<&str> = TOOL_ROW
+    let tools: Vec<&str> = DEFAULT_PINS
         .into_iter()
         .filter(|id| *id != MASKS_CELL)
         .collect();
@@ -6532,7 +6701,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
 
     // Zoom to 100% and settle so multiple visible tiles exist at `old_rev`.
@@ -6681,7 +6850,7 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
 
     let aspect = rt.state.preview_aspect();
@@ -6770,7 +6939,7 @@ fn fit_layer_and_tiles_stay_consistent() {
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
 
     let (px, py) = rt.find("preview").expect("preview");
@@ -6913,7 +7082,7 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
         // Exercise transitions right before selected rounds:
         if round == 4 {
             // Prior pan while zoomed? Round 4 starts at fit; close panel so preview is bare too.
-            tap(&mut rt, "panel-close");
+            close_panel(&mut rt);
             rt.frame(1.0 / 60.0);
         }
         if round == 5 {
@@ -7115,7 +7284,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
         );
     });
     settle(&mut rt, "exposure applied", idle);
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
 
     // Double-tap to 100% and settle.
@@ -7240,7 +7409,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
         );
     });
     settle(&mut rt, "exposure applied", idle);
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
 
     // Zoom to 100% and settle.
@@ -7578,7 +7747,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
     );
 
     // 2. Zoomed at level 1: last zoomed render <= 100 ms -> skips coarser level 0 pass.
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
     let aspect = rt.state.preview_aspect();
     let stage = rt.state.zoom.stage_size();
@@ -7674,7 +7843,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
 
     // 2. Zoomed: level 1 commits for edit_rev; a late coarse level 0 pass for the same or
     //    older (edit_rev, generation) must never downgrade the displayed target level.
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
     let aspect = rt.state.preview_aspect();
     let stage = rt.state.zoom.stage_size();
@@ -7705,7 +7874,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "exposure", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
 
     // Zoom to 100% (level 1 on 1800×900, where level 0 is 1600×800 and level 1 is 1800×900).
@@ -8864,6 +9033,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
     });
     settle(&mut rt, "master interior point", idle);
     let gk = format!("{}-graph", param_key(id, &master_path));
+    reveal_in_panel(&mut rt, &gk);
     let gr = rt
         .elements()
         .into_iter()
@@ -9095,7 +9265,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     );
 
     // Close and reopen the panel -> remembers Hue vs Sat selection per instance.
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(0.0);
     // Its cell is past the right edge: scroll the tool row to its end first.
     let (tx, ty) = rt.find("tools").expect("tool row");
@@ -9119,6 +9289,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
         },
         group: None,
         hidden: false,
+        gesture: true,
     };
     let custom = test_tool(
         "test.custom_curves",
@@ -9206,7 +9377,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
     assert_eq!(current_scalar(&rt.state, id, &green_hue), Some(12.0));
 
     // Close and reopen HSL -> remembers Green selection per instance.
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(0.0);
     tap(&mut rt, "tool-builtin.hsl");
     rt.frame(0.0);
@@ -9229,6 +9400,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
         },
         group: None,
         hidden: false,
+        gesture: true,
     };
     let custom = test_tool(
         "test.custom_bands",
@@ -9247,6 +9419,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
             },
             group: None,
             hidden: false,
+            gesture: true,
         }],
     );
     let eng = engine_with(vec![custom]);
@@ -9287,6 +9460,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
         },
         group: None,
         hidden: false,
+        gesture: true,
     };
     let custom = test_tool(
         "test.wide_curve_tabs",
@@ -9355,6 +9529,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
         },
         group: None,
         hidden: false,
+        gesture: true,
     };
     let boolean = ParamSpec {
         key: "enabled".into(),
@@ -9362,6 +9537,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
         kind: ParamKind::Bool { default: true },
         group: None,
         hidden: false,
+        gesture: true,
     };
     let list = ParamSpec {
         key: "items".into(),
@@ -9374,6 +9550,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
         },
         group: None,
         hidden: false,
+        gesture: true,
     };
     let custom = test_tool("test.mixed_bands", vec![list]);
     let eng = engine_with(vec![custom]);
@@ -10348,10 +10525,10 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     let temp = [Seg::Key("temperature".into())];
     tap(&mut rt, &format!("{}-value", param_key(wb, &temp)));
     assert_eq!(rt.state.value_text.text, "6500");
-    type_value(&mut rt, "13000");
+    type_value(&mut rt, "60000");
     assert_eq!(
         error(&rt).as_deref(),
-        Some("Must be between 2000 and 12000 K")
+        Some("Must be between 2000 and 50000 K")
     );
     type_value(&mut rt, "4800 K");
     rt.update(|s, _| value_entry::apply(s));
@@ -10474,8 +10651,13 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
     tap(&mut rt, "tool-builtin.basic");
     check(&mut rt, "open Basic", PANEL_H);
     tap(&mut rt, "tool-builtin.color_grading");
-    check(&mut rt, "switch to Color Grading", WHEEL_PANEL_H);
-    tap(&mut rt, "panel-close");
+    // At most a third of the window.
+    check(
+        &mut rt,
+        "switch to Color Grading",
+        WHEEL_PANEL_H.min((844.0f32 / 3.0).floor()),
+    );
+    close_panel(&mut rt);
     check(&mut rt, "close", 0.0);
 }
 
@@ -10578,7 +10760,8 @@ fn slider_values_share_the_right_edge_and_the_names_line() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
     rt.frame(0.5);
-    assert_eq!(check_slider_heads(&rt), 3);
+    // Hue, Saturation, Luminance, Balance.
+    assert_eq!(check_slider_heads(&rt), 4);
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.hsl")));
     settle(&mut rt, "hsl", idle);
     rt.frame(0.5);
@@ -11173,28 +11356,38 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
 }
 
 #[test]
-fn single_tap_when_zoomed_returns_to_fit_after_double_tap_window() {
+fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     let mut rt = big_opened(); // 1800×900
     rt.frame(1.0 / 60.0);
-    let prev_rect = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some("preview"))
-        .expect("preview")
-        .rect;
+    let prev_rect = element_rect(&rt, "preview");
     let cx = prev_rect[0] + prev_rect[2] * 0.5;
     let cy = prev_rect[1] + prev_rect[3] * 0.5;
+    let shown = |rt: &Runtime<State>, key: &str| rt.find(key).is_some();
+    let tap_photo = |rt: &mut Runtime<State>| {
+        rt.frame(1.0);
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(1.0 / 60.0);
+    };
 
-    // 1. Tap at fit: does nothing.
-    rt.frame(1.0);
-    rt.pointer_down(cx, cy);
-    rt.pointer_up(cx, cy);
-    rt.frame(1.0 / 60.0);
+    // 1. A tap waits out the double-tap window, then hides everything but the photo.
+    tap_photo(&mut rt);
+    assert!(rt.state.pending_chrome_toggle.is_some(), "tap is pending");
+    assert!(!rt.state.chrome_hidden, "deferred until the window elapses");
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
-    assert!(!rt.state.zoom.is_zoomed(), "tap at fit stays at fit");
-    assert!(rt.state.zoom_anim.is_none());
+    assert!(rt.state.chrome_hidden, "the tap hid the controls");
+    settle(&mut rt, "controls hidden", idle);
+    for key in ["open", "tools", "tool-row", "undo"] {
+        assert!(!shown(&rt, key), "`{key}` hidden");
+    }
+    assert!(!rt.state.zoom.is_zoomed(), "hiding never zooms");
+    let hidden_stage = element_rect(&rt, "preview");
+    assert!(
+        hidden_stage[3] > prev_rect[3] + HEADER_H,
+        "the photo takes the room: {hidden_stage:?} vs {prev_rect:?}"
+    );
 
-    // 2. Double-tap from fit still zooms in to 100%.
+    // 2. Double-tap still zooms while hidden, and toggles nothing.
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
     rt.pointer_up(cx, cy);
@@ -11203,48 +11396,37 @@ fn single_tap_when_zoomed_returns_to_fit_after_double_tap_window() {
     rt.pointer_up(cx, cy);
     settle(&mut rt, "double-tap zoom in", idle);
     assert!(rt.state.zoom.is_zoomed(), "double-tap zoomed in");
+    assert!(rt.state.chrome_hidden, "a double-tap is not a toggle");
+    assert!(!shown(&rt, "reset-zoom"), "no zoom pill while hidden");
 
-    // 3. Single tap while zoomed: stays zoomed during DOUBLE_TAP_WINDOW_SECS, then animates to fit.
+    // 3. One finger pans while hidden.
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
-    rt.pointer_up(cx, cy);
-    // Pointer events are handled on the next frame.
-    rt.frame(1.0 / 60.0);
-    assert!(rt.state.pending_single_tap_fit.is_some(), "tap is pending");
-    rt.frame(DOUBLE_TAP_WINDOW_SECS * 0.5);
-    assert!(
-        rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
-        "deferred until DOUBLE_TAP_WINDOW_SECS elapses"
-    );
-    rt.frame(DOUBLE_TAP_WINDOW_SECS * 0.5 + 0.05);
-    assert!(
-        rt.state.zoom_anim.is_some(),
-        "single tap starts return-to-fit animation after the window"
-    );
-    settle(&mut rt, "single-tap return to fit", idle);
-    assert!(!rt.state.zoom.is_zoomed(), "returned to fit");
+    rt.pointer_move(cx - 40.0, cy);
+    rt.pointer_up(cx - 40.0, cy);
+    settle(&mut rt, "pan", idle);
+    assert!(rt.state.chrome_hidden, "a pan is not a toggle");
+    let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
+    assert!(pan[0] < -1.0, "panned left: {pan:?}");
 
-    // 4. Pan when zoomed is NOT a tap and does not return to fit.
-    rt.update(|s, _| {
-        let aspect = s.preview_aspect();
-        let stage = s.zoom.stage_size();
-        s.zoom
-            .zoom_at(2.5, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
-    });
-    rt.frame(1.0);
-    rt.pointer_down(cx, cy);
-    rt.pointer_move(cx + 30.0, cy + 15.0);
-    rt.pointer_up(cx + 30.0, cy + 15.0);
-    rt.frame(1.0 / 60.0);
-    rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
+    // 4. Another tap shows the controls again, keeping zoom and pan.
+    tap_photo(&mut rt);
+    rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
+    assert!(!rt.state.chrome_hidden, "the tap showed the controls");
+    settle(&mut rt, "controls shown", idle);
+    for key in ["open", "tools", "undo"] {
+        assert!(shown(&rt, key), "`{key}` shown");
+    }
+    assert_eq!(rt.state.zoom.zoom, zoom, "zoom kept");
     assert!(
-        rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
-        "panning must not trigger single-tap return to fit"
+        (rt.state.zoom.pan[0] - pan[0]).abs() < 1e-3,
+        "horizontal pan kept: {:?} vs {pan:?}",
+        rt.state.zoom.pan
     );
 }
 
 #[test]
-fn single_tap_fit_does_not_trigger_with_active_canvas_tools_or_eyedropper() {
+fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_taps() {
     let zoom_in = |rt: &mut Runtime<State>| {
         rt.update(|s, _| {
             let aspect = s.preview_aspect();
@@ -11264,7 +11446,7 @@ fn single_tap_fit_does_not_trigger_with_active_canvas_tools_or_eyedropper() {
         (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
     };
 
-    // 1. Crop & Rotate (tool canvas with handles) open: single tap does NOT return to fit.
+    // 1. Crop & Rotate (tool canvas with handles) open: a single tap does NOT hide anything.
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry open", idle);
@@ -11276,11 +11458,11 @@ fn single_tap_fit_does_not_trigger_with_active_canvas_tools_or_eyedropper() {
     rt.frame(1.0 / 60.0);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
     assert!(
-        rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
-        "single tap must not fit while Crop & Rotate handles are active"
+        rt.state.zoom.is_zoomed() && !rt.state.chrome_hidden,
+        "single tap must not hide the controls while Crop & Rotate handles are active"
     );
 
-    // 2. Armed eyedropper: single tap samples and does NOT return to fit.
+    // 2. Armed eyedropper: single tap samples and does NOT hide anything.
     rt.update(|s, _| {
         s.selected = None;
         add_tool(s, &ToolId::new("builtin.white_balance"));
@@ -11297,11 +11479,11 @@ fn single_tap_fit_does_not_trigger_with_active_canvas_tools_or_eyedropper() {
     rt.frame(1.0 / 60.0);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
     assert!(
-        rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
-        "single tap must not fit while eyedropper is armed"
+        rt.state.zoom.is_zoomed() && !rt.state.chrome_hidden,
+        "single tap must not hide the controls while eyedropper is armed"
     );
 
-    // 3. Brush mask screen active: single tap paints and does NOT return to fit.
+    // 3. Brush mask screen active: single tap paints and does NOT hide anything.
     rt.update(|s, _| {
         eyedropper::disarm(s);
     });
@@ -11315,8 +11497,8 @@ fn single_tap_fit_does_not_trigger_with_active_canvas_tools_or_eyedropper() {
     rt.frame(1.0 / 60.0);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
     assert!(
-        rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
-        "single tap must not fit while brush mask screen is active"
+        rt.state.zoom.is_zoomed() && !rt.state.chrome_hidden,
+        "single tap must not hide the controls while brush mask screen is active"
     );
 }
 
@@ -11334,6 +11516,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
         },
         group: None,
         hidden,
+        gesture: true,
     };
     let custom = test_tool(
         "test.hidden_ui",
@@ -11348,6 +11531,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
                 },
                 group: None,
                 hidden: false,
+                gesture: true,
             },
         ],
     );
@@ -11731,7 +11915,7 @@ fn geometry_scale_reset_refits_in_the_same_edit() {
 }
 
 #[test]
-fn guided_upright_armed_blocks_single_tap_fit() {
+fn guided_upright_armed_blocks_the_tap_toggle() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
     rt.update(|s, _| {
@@ -11742,14 +11926,14 @@ fn guided_upright_armed_blocks_single_tap_fit() {
     });
     rt.frame(1.0 / 60.0);
     assert!(
-        can_single_tap_fit(&rt.state),
-        "the Geometry tab alone allows tap-to-fit"
+        can_toggle_chrome(&rt.state),
+        "the Geometry tab alone allows the tap toggle"
     );
 
     open_guided_panel(&mut rt, id);
     assert!(
-        !can_single_tap_fit(&rt.state),
-        "tap-to-fit is suppressed while guide drawing is armed"
+        !can_toggle_chrome(&rt.state),
+        "the tap toggle is suppressed while guide drawing is armed"
     );
 
     let preview = element_rect(&rt, "preview");
@@ -11760,20 +11944,21 @@ fn guided_upright_armed_blocks_single_tap_fit() {
     rt.frame(1.0 / 60.0);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
     assert!(
-        rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
-        "a tap while armed must not return to fit"
+        rt.state.zoom.is_zoomed() && !rt.state.chrome_hidden,
+        "a tap while armed must not hide the controls"
     );
     assert_eq!(guide_count(&rt, id), 0, "a tap leaves no guide behind");
 
-    // With guides drawn but the Guided panel closed (Back), a tap off the guides fits again.
+    // With guides drawn but the Guided panel closed (Back), a tap off the guides toggles
+    // the controls again.
     draw_guide(&mut rt, id, 0);
     assert_eq!(guide_count(&rt, id), 1);
     tap(&mut rt, &format!("guided-back-{}", id.0));
     rt.frame(0.0);
     assert_eq!(rt.state.guided_open, None);
     assert!(
-        can_single_tap_fit(&rt.state),
-        "existing guides alone do not block tap-to-fit"
+        can_toggle_chrome(&rt.state),
+        "existing guides alone do not block the tap toggle"
     );
 }
 
@@ -12035,8 +12220,8 @@ fn opening_guided_turns_constrain_on_for_old_guides() {
 }
 
 /// The guide selection and flash never outlive their guide list or the Guided panel: undo
-/// of an added guide clears them, and Escape (Android Back) or Close closes the panel with
-/// its state.
+/// of an added guide clears them, and Escape (Android Back) or closing the tool panel closes
+/// it with its state.
 #[test]
 fn guided_selection_clears_on_undo_back_and_tab_change() {
     let mut rt = opened();
@@ -12062,13 +12247,13 @@ fn guided_selection_clears_on_undo_back_and_tab_change() {
     assert_eq!(rt.state.guide_flash_until, 0.0);
     assert!(rt.find(&format!("guides-open-{}", id.0)).is_some());
 
-    // Close (the whole tool panel) clears it too.
+    // Closing the whole tool panel clears it too.
     open_guided_panel(&mut rt, id);
     tap(&mut rt, "guide-name-0");
     assert_eq!(rt.state.guide_selected, Some(0));
-    tap(&mut rt, "guided-close");
+    rt.update(|s, _| close_panels(s));
     rt.frame(0.0);
-    assert_eq!(rt.state.guided_open, None, "Close left the Guided panel");
+    assert_eq!(rt.state.guided_open, None, "closing left the Guided panel");
     assert_eq!(rt.state.guide_selected, None);
     assert_eq!(rt.state.guide_flash_until, 0.0);
 }

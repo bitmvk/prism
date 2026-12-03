@@ -5,7 +5,7 @@ use crate::masks::tests::{
     Rt, add, add_layer_of, adjust, drag, layer_ids, masks_panel, new_mask, on_photo, rotate_photo,
     settled,
 };
-use crate::tests::{element_rect, idle, open_via, opened, photo_png2, settle, tap};
+use crate::tests::{close_panel, element_rect, idle, open_via, opened, photo_png2, settle, tap};
 use crate::{PanelView, Seg, panel_view, set_param};
 use prism_core::edit::InstanceId;
 use prism_core::params::ParamValue;
@@ -299,7 +299,7 @@ fn what_is_open_follows_what_is_there() {
     redo(&mut rt);
 
     // A layer's panel closes with it, the mask stays; then the mask goes.
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     add(&mut rt, "builtin.mask.radial");
     let added = add_layer_of(&mut rt, "builtin.mask.linear");
     assert_eq!(panel_view(&rt.state), PanelView::Layer(added));

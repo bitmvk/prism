@@ -30,7 +30,7 @@
 //!   Keeping a real mosaic matters more than proxy resolution: only the proxy is reduced, the
 //!   export is still developed from the full-resolution original.
 
-use crate::color::Primaries;
+use crate::color::{Cct, Chromaticity, Primaries};
 use crate::dng::{Layout, Stage};
 use crate::edit::SourceId;
 use crate::geom::{Mat3, Size};
@@ -356,6 +356,7 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
         pixels,
     );
     img.lens = src.lens.clone();
+    img.as_shot = src.as_shot;
     img.shading = match (&src.shading, &src.pixels) {
         (Some(g), SourcePixels::Mosaic(m)) if binnable(g, &m.cfa) => Some(g.clone()),
         _ => None,
@@ -450,8 +451,9 @@ fn decode_source(
     Ok(Some(img))
 }
 
-/// Fills `img.lens` and `img.shading` from the file. Metadata is optional: a decoder
-/// error or panic leaves both unset instead of failing the decode.
+/// Fills `img.as_shot` from the develop, and `img.lens` and `img.shading` from the file.
+/// Metadata is optional: a decoder error or panic leaves lens and shading unset instead of
+/// failing the decode.
 /// `binned` drops shading a binned proxy cannot use (see [`binnable`]).
 fn attach_metadata(
     img: &mut SourceImage,
@@ -461,6 +463,7 @@ fn attach_metadata(
     dev: &Develop,
     binned: bool,
 ) {
+    img.as_shot = dev.as_shot;
     let meta = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let decoder = rawler::get_decoder(src).ok()?;
         let ifd = |wk| decoder.ifd(wk).ok().flatten();
@@ -636,18 +639,9 @@ fn srgb_to_xyz() -> Mat3 {
 /// White-balanced camera RGB → XYZ (D65), dcraw-style: the camera matrix is normalized
 /// so a neutral (white-balanced) camera value maps to the D65 white.
 fn cam_to_xyz(raw: &RawImage) -> Mat3 {
-    let pick = raw
-        .color_matrix_find_first([
-            Illuminant::D65,
-            Illuminant::Daylight,
-            Illuminant::D55,
-            Illuminant::D50,
-        ])
-        .map(|(_, m)| m)
-        .or_else(|| raw.color_matrix.values().next().cloned())
-        .filter(|m| m.len() >= 9);
-    let Some(m) = pick else { return srgb_to_xyz() };
-    let xyz_to_cam = Mat3([0, 1, 2].map(|r| [0, 1, 2].map(|c| m[r * 3 + c] as f64)));
+    let Some(xyz_to_cam) = xyz_to_cam(raw) else {
+        return srgb_to_xyz();
+    };
     let mut srgb_to_cam = xyz_to_cam.mul(&srgb_to_xyz());
     for row in srgb_to_cam.0.iter_mut() {
         let s: f64 = row.iter().sum();
@@ -659,6 +653,97 @@ fn cam_to_xyz(raw: &RawImage) -> Mat3 {
         Some(cam_to_srgb) => srgb_to_xyz().mul(&cam_to_srgb),
         None => srgb_to_xyz(),
     }
+}
+
+/// The camera's XYZ → camera-native RGB matrix (the DNG `ColorMatrix` convention), preferring
+/// a daylight calibration.
+fn xyz_to_cam(raw: &RawImage) -> Option<Mat3> {
+    let m = raw
+        .color_matrix_find_first([
+            Illuminant::D65,
+            Illuminant::Daylight,
+            Illuminant::D55,
+            Illuminant::D50,
+        ])
+        .map(|(_, m)| m)
+        .or_else(|| raw.color_matrix.values().next().cloned())
+        .filter(|m| m.len() >= 9)?;
+    Some(Mat3(
+        [0, 1, 2].map(|r| [0, 1, 2].map(|c| m[r * 3 + c] as f64)),
+    ))
+}
+
+/// The as-shot white: the light whose camera response the develop's multipliers `wb` make
+/// neutral (DNG's `AsShotNeutral`, `1 / multiplier`), taken to XYZ through the camera's
+/// calibration matrices and named by CCT and tint, clamped to White Balance's ranges
+/// ([`Cct::clamped`]) so shaders, tools and the app all see the same value. With two
+/// calibrations (a DNG's own `ColorMatrix1/2`, or rawler's camera data) the matrix is
+/// interpolated for the white's own temperature as the DNG specification describes:
+/// weighted by inverse temperature between the two illuminants, iterated until the
+/// temperature settles. `None` without a camera matrix.
+fn as_shot(raw: &RawImage, wb: [f32; 3]) -> Option<Cct> {
+    let mut cals: Vec<(f64, Mat3)> = raw
+        .color_matrix
+        .iter()
+        .filter(|(_, m)| m.len() >= 9)
+        .filter_map(|(i, m)| {
+            let m = Mat3([0, 1, 2].map(|r| [0, 1, 2].map(|c| m[r * 3 + c] as f64)));
+            Some((illuminant_kelvin(*i)?, m))
+        })
+        .collect();
+    cals.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let ((t1, m1), (t2, m2)) = match cals.as_slice() {
+        [] => return None,
+        [only] => (*only, *only),
+        [lo, .., hi] => (*lo, *hi),
+    };
+    let neutral = [0, 1, 2].map(|c| f64::from(wb[1] / wb[c]));
+    let white = |kelvin: f64| -> Option<Chromaticity> {
+        let g = if t2 > t1 {
+            ((1.0 / kelvin - 1.0 / t2) / (1.0 / t1 - 1.0 / t2)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let m = Mat3(std::array::from_fn(|r| {
+            std::array::from_fn(|c| g * m1.0[r][c] + (1.0 - g) * m2.0[r][c])
+        }));
+        let xyz = m.inverse()?.apply(neutral);
+        let sum: f64 = xyz.iter().sum();
+        (sum.is_finite() && sum > 0.0 && xyz.iter().all(|v| *v > 0.0))
+            .then(|| Chromaticity::new(xyz[0] / sum, xyz[1] / sum))
+    };
+    let mut kelvin = 5000.0;
+    let mut xy = white(kelvin)?;
+    for _ in 0..30 {
+        let next = Cct::from_xy(xy)?.kelvin;
+        let settled = (next - kelvin).abs() < 0.5;
+        kelvin = next;
+        xy = white(kelvin)?;
+        if settled {
+            break;
+        }
+    }
+    Some(Cct::from_xy(xy)?.clamped())
+}
+
+/// A calibration illuminant's nominal correlated color temperature (CIE illuminants, and
+/// the EXIF light sources' usual values); `None` for an unknown one.
+fn illuminant_kelvin(i: Illuminant) -> Option<f64> {
+    use Illuminant as I;
+    Some(match i {
+        I::A | I::Tungsten => 2856.0,
+        I::IsoStudioTungsten => 3200.0,
+        I::WhiteFluorescent => 3450.0,
+        I::Fluorescent | I::CoolWhiteFluorescent => 4150.0,
+        I::B => 4874.0,
+        I::D50 | I::DaylightWhiteFluorescent => 5003.0,
+        I::D55 | I::Daylight | I::FineWeather | I::Flash => 5503.0,
+        I::DaylightFluorescent => 6430.0,
+        I::D65 | I::CloudyWeather => 6504.0,
+        I::C => 6774.0,
+        I::D75 | I::Shade => 7504.0,
+        I::Unknown => return None,
+    })
 }
 
 /// As-shot white balance, normalized to green = 1. Falls back to neutral.
@@ -730,6 +815,8 @@ struct Develop {
     oh: usize,
     wb: [f32; 3],
     cam: Mat3,
+    /// The white `wb` makes neutral ([`as_shot`]); `None` for monochrome sensors.
+    as_shot: Option<Cct>,
     /// Mosaic only: (oriented CFA, source flat pattern, source pattern width, height).
     cfa: Option<(Cfa, Vec<u8>, usize, usize)>,
     cpp: usize,
@@ -842,6 +929,9 @@ impl Develop {
             oh,
             wb,
             cam,
+            as_shot: (!matches!(kind, DevKind::Mono))
+                .then(|| as_shot(raw, wb))
+                .flatten(),
             cfa,
             cpp,
             kind,
@@ -1199,6 +1289,7 @@ mod tests {
             oh,
             wb: [1.0; 3],
             cam: srgb_to_xyz(),
+            as_shot: None,
             cfa,
             cpp: if kind == DevKind::LinearRgb { 3 } else { 1 },
             kind,

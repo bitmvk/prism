@@ -3,10 +3,13 @@
 //! callbacks that need code: geometry maps, on-canvas handles, brush strokes, linked values
 //! (`on_change`) and upgrades of params saved by older tool versions.
 
+use prism_core::color::Cct;
 use prism_core::geom::{Pt, Rect, rotate};
-use prism_core::params::{Curve, ParamValue, Stroke, StrokePoint, WheelVal};
+use prism_core::params::{Curve, ParamKind, ParamValue, Stroke, StrokePoint, WheelVal};
 use prism_core::registry::{Extension, RegisterError, Registry};
-use prism_core::tool::{Ctx, FrameProbe, Handle, HandleShape, Phase, ProbeCtx, ToolDef};
+use prism_core::tool::{
+    Ctx, FrameProbe, Handle, HandleShape, MigrateFn, OnChangeFn, Phase, ProbeCtx, ToolDef,
+};
 use prism_core::{ParamPath, Params};
 use std::sync::Arc;
 
@@ -231,6 +234,126 @@ fn migrate_basic(from: u32, mut p: Params) -> Params {
         p.0.remove("white_balance");
     }
     p
+}
+
+// ── white balance ──────────────────────────────────────────────────
+
+/// What White Balance's callbacks need from its manifest: its defaults (As Shot is the
+/// `mode` default, with the neutral Temp and Tint) and the `mode` option that is Custom.
+struct WbSchema {
+    defaults: Params,
+    custom: usize,
+}
+
+impl WbSchema {
+    fn of(def: &ToolDef) -> Self {
+        let custom = def
+            .params
+            .iter()
+            .find_map(|p| match (&p.key[..], &p.kind) {
+                ("mode", ParamKind::Enum { options, .. }) => {
+                    options.iter().position(|o| o == "Custom")
+                }
+                _ => None,
+            })
+            .expect("White Balance's `mode` has a Custom option");
+        Self {
+            defaults: def.default_params(),
+            custom,
+        }
+    }
+
+    fn is_custom(&self, p: &Params) -> bool {
+        p.get::<usize>("mode") == Some(self.custom)
+    }
+
+    /// `(Temp, Tint)` of `p`.
+    fn values(p: &Params) -> (f32, f32) {
+        (
+            p.get::<f32>("temperature").unwrap_or_default(),
+            p.get::<f32>("tint").unwrap_or_default(),
+        )
+    }
+
+    /// The white Custom adapts from (the shader's `core_as_shot()`): the source's as-shot
+    /// white, else the default (neutral) Temp and Tint.
+    fn as_shot(&self, ctx: &Ctx) -> (f32, f32) {
+        ctx.as_shot
+            .map(|c| (c.kelvin as f32, c.tint as f32))
+            .unwrap_or_else(|| Self::values(&self.defaults))
+    }
+}
+
+/// Keeps White Balance's mode and values consistent (its `on_change`):
+/// - Choosing As Shot resets Temp and Tint to their defaults, so an As Shot instance is at
+///   its (identity) defaults and nothing photo-specific is saved or copied.
+/// - Choosing Custom starts from the as-shot values, so the photo does not change. (Every
+///   write of the mode runs this: the app writes Custom only when it is not already chosen.)
+/// - Moving Temp or Tint in As Shot switches to Custom; the other value takes its as-shot
+///   value, so both continue from what the panel showed.
+fn white_balance_on_change(def: &ToolDef) -> OnChangeFn {
+    let wb = WbSchema::of(def);
+    Arc::new(move |p, ctx, changed| {
+        let custom = wb.is_custom(p);
+        let (temperature, tint) = if changed.is("mode") {
+            if custom {
+                wb.as_shot(ctx)
+            } else {
+                WbSchema::values(&wb.defaults)
+            }
+        } else if !custom && (changed.is("temperature") || changed.is("tint")) {
+            // The changed value itself is kept by the core; only the other one is linked.
+            p.set("mode", ParamValue::Enum(wb.custom));
+            wb.as_shot(ctx)
+        } else {
+            return;
+        };
+        p.set("temperature", temperature);
+        p.set("tint", tint);
+    })
+}
+
+/// White Balance v1 → v2. v1's Temp and Tint were relative to the photo's colors (6500 K /
+/// 0 = no change) and its Tint counted 1e-4 Δuv toward magenta; v2's Tint is Lightroom's
+/// (3000 × Δuv, positive = green), so it is scaled by -0.3. A v1 instance off the defaults
+/// becomes Custom with those values, others the As Shot default.
+///
+/// That renders the same on a file without an as-shot white (JPEG, PNG…), where Custom
+/// adapts from 6500 K / 0 as v1 did. A camera raw file's Custom adapts from its as-shot
+/// white instead, so its old edits shift: keeping them needs the as-shot white, which a
+/// params-only migration does not get ([`v1_light_on`] is the conversion it would apply).
+fn white_balance_migrate(def: &ToolDef) -> MigrateFn {
+    let wb = WbSchema::of(def);
+    Arc::new(move |from, mut p| {
+        if from < 2 {
+            let (t0, n0) = WbSchema::values(&wb.defaults);
+            let temperature = p.get::<f32>("temperature").unwrap_or(t0);
+            let tint = p.get::<f32>("tint").map_or(n0, |n| n * -0.3);
+            if (temperature, tint) == (t0, n0) {
+                return wb.defaults.clone();
+            }
+            p.set("mode", ParamValue::Enum(wb.custom));
+            p.set("temperature", temperature);
+            p.set("tint", tint);
+        }
+        p
+    })
+}
+
+/// The Custom light that renders like v1's relative `light` (Lightroom tint units) on a
+/// photo balanced for `as_shot`. v1 scaled the Bradford cone responses by neutral / light,
+/// v2 by as_shot / light', so light' is `light` adapted from the neutral 6500 K / 0 to
+/// `as_shot`. (Up to overall brightness: both name lights at luminance 1, so the result
+/// differs by the luminance the adaptation gives `light`, a few percent at most.)
+#[cfg_attr(not(test), allow(dead_code))]
+fn v1_light_on(light: Cct, as_shot: Cct) -> Option<Cct> {
+    let xyz =
+        prism_core::color::bradford(Cct::NEUTRAL.xy(), as_shot.xy()).apply(light.xy().to_xyz());
+    let sum: f64 = xyz.iter().sum();
+    Cct::from_xy(prism_core::color::Chromaticity::new(
+        xyz[0] / sum,
+        xyz[1] / sum,
+    ))
 }
 
 // ── geometry (matches tools/geometry/inverse.wgsl) ──────────────────
@@ -1896,6 +2019,13 @@ fn radial_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
 }
 
 fn attach_callbacks(def: &mut ToolDef) {
+    if def.id.0 == "builtin.white_balance" {
+        // Built from the manifest, which `def.callbacks` cannot be borrowed alongside.
+        let (on_change, migrate) = (white_balance_on_change(def), white_balance_migrate(def));
+        def.callbacks.on_change = Some(on_change);
+        def.callbacks.migrate = Some(migrate);
+        return;
+    }
     let cb = &mut def.callbacks;
     match def.id.0.as_str() {
         "builtin.basic" => {
@@ -2024,6 +2154,66 @@ mod tests {
         DeviceLimits, Engine, GpuContext, ParamPath, ParamValue, Primaries, Pt, Registry, Size,
         ToolId,
     };
+
+    /// [`v1_light_on`] keeps v1's render on a photo with an as-shot white: Custom at the
+    /// converted light scales the Bradford cones like v1's light did (up to one factor for
+    /// all three), and without an as-shot white (6500 K / 0) it is the light itself.
+    #[test]
+    fn v1_light_on_keeps_the_cone_ratio() {
+        use prism_core::color::bradford;
+        let light = Cct {
+            kelvin: 4300.0,
+            tint: -6.0,
+        };
+        let same = v1_light_on(light, Cct::NEUTRAL).unwrap();
+        assert!((same.kelvin - 4300.0).abs() < 1.0 && (same.tint + 6.0).abs() < 0.05);
+        for as_shot in [
+            Cct {
+                kelvin: 3100.0,
+                tint: 4.0,
+            },
+            Cct {
+                kelvin: 5600.0,
+                tint: 12.0,
+            },
+        ] {
+            let v1 = bradford(light.xy(), Cct::NEUTRAL.xy());
+            let v2 = bradford(v1_light_on(light, as_shot).unwrap().xy(), as_shot.xy());
+            let k = v2.0[1][1] / v1.0[1][1];
+            for r in 0..3 {
+                for c in 0..3 {
+                    assert!(
+                        (v2.0[r][c] - k * v1.0[r][c]).abs() < 1e-4,
+                        "{as_shot:?}: {v2:?} vs {k} × {v1:?}"
+                    );
+                }
+            }
+            assert!((k - 1.0).abs() < 0.05, "brightness {k}");
+        }
+    }
+
+    /// White Balance's manifest ranges are the ones the decoder clamps as-shot whites to.
+    #[test]
+    fn white_balance_ranges_match_the_as_shot_clamp() {
+        let def = tools()
+            .into_iter()
+            .find(|d| d.id.0 == "builtin.white_balance")
+            .unwrap();
+        let range = |key: &str| match def.params.iter().find(|p| p.key == key).map(|p| &p.kind) {
+            Some(ParamKind::Float { min, max, .. }) => (f64::from(*min), f64::from(*max)),
+            other => panic!("{key}: {other:?}"),
+        };
+        assert_eq!(range("temperature"), Cct::KELVIN_RANGE);
+        assert_eq!(range("tint"), Cct::TINT_RANGE);
+        let d = def.default_params();
+        assert_eq!(
+            (d.get::<f32>("temperature"), d.get::<f32>("tint")),
+            (
+                Some(Cct::NEUTRAL.kelvin as f32),
+                Some(Cct::NEUTRAL.tint as f32)
+            )
+        );
+    }
 
     /// The CPU port of Basic's pre-Dehaze stages must agree with the GPU `pre`/fused pixel
     /// stages: if `shared/{exposure,levels,tone}.wgsl` changes, the airlight would

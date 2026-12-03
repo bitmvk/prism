@@ -153,3 +153,27 @@ writes = { name = "out", format = "rgba32f" }
         other => panic!("expected an invalid-tool error, got {other:?}"),
     }
 }
+
+/// Every built-in sits in its tools browser category.
+#[test]
+fn every_builtin_has_its_category() {
+    use prism_core::tool::Category as C;
+    let expected = |id: &str| match id {
+        "builtin.basic" | "builtin.tone_curve" | "builtin.raw.highlight_clip" => C::Light,
+        "builtin.white_balance"
+        | "builtin.hsl"
+        | "builtin.color_grading"
+        | "builtin.channel_mixer"
+        | "builtin.gradient_map"
+        | "builtin.lut" => C::Color,
+        "builtin.grain" | "builtin.vignette" => C::Effects,
+        "builtin.sharpen" | "builtin.demosaic.bilinear" | "builtin.demosaic.mhc" => C::Detail,
+        "builtin.raw.vignette" => C::Optics,
+        "builtin.geometry" => C::Geometry,
+        id if id.starts_with("builtin.mask.") => C::Masking,
+        other => panic!("no expected category for {other}"),
+    };
+    for def in prism_tools::tools() {
+        assert_eq!(def.category, Some(expected(&def.id.0)), "{}", def.id);
+    }
+}

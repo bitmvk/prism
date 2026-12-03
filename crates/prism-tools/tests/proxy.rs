@@ -444,7 +444,7 @@ fn grating(eng: &Engine, name: &str, f: f32) -> EditRecord {
     const GW: u32 = 1536;
     const GH: u32 = 48;
     let data = (0..GH)
-        .flat_map(|_| (0..GW))
+        .flat_map(|_| 0..GW)
         .map(|x| {
             let v = 0.4 + 0.2 * (std::f32::consts::TAU * f * (x as f32 + 0.5)).cos();
             [v, v, v, 1.0]
