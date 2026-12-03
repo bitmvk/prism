@@ -9,6 +9,9 @@ version.workspace = true
 prism-core = { path = "../prism-core" }
 # Inflates the embedded lensfun extract; already in the tree via `image`.
 miniz_oxide = "0.8"
+# Reads user lens profiles (lensfun XML) and lens names' focal ranges.
+regex.workspace = true
+roxmltree = "0.21"
 
 [dev-dependencies]
 half.workspace = true

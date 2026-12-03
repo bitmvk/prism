@@ -6,6 +6,8 @@ use crate::params::{
     ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, Params, check_value, kind_at,
 };
 use serde::{Deserialize, Serialize};
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -193,6 +195,8 @@ pub struct Ctx {
     pub lens: Option<Arc<crate::io::LensInfo>>,
     /// The source's embedded lens shading gains ([`crate::io::SourceImage::shading`]).
     pub shading: Option<Arc<crate::io::GainMap>>,
+    /// Engine-wide data for tools ([`crate::Engine::set_tool_data`]).
+    pub data: ToolData,
 }
 
 impl Ctx {
@@ -204,7 +208,56 @@ impl Ctx {
             frame,
             lens: None,
             shading: None,
+            data: ToolData::default(),
         }
+    }
+
+    /// The engine's tool data of type `T` ([`crate::Engine::set_tool_data`]), if set.
+    pub fn tool_data<T: Any + Send + Sync>(&self) -> Option<&T> {
+        self.data.get()
+    }
+}
+
+/// Data a frontend hands to tools through the engine (e.g. user lens profiles), one value per
+/// type: callbacks read it from [`Ctx::tool_data`]. An immutable snapshot, cheap to clone.
+#[derive(Clone, Default)]
+pub struct ToolData {
+    values: Arc<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+    /// Bumped by every change, so cache keys can tell snapshots apart.
+    generation: u64,
+}
+
+impl ToolData {
+    pub fn get<T: Any + Send + Sync>(&self) -> Option<&T> {
+        self.values.get(&TypeId::of::<T>())?.downcast_ref()
+    }
+
+    /// A copy with `value` as its `T`.
+    pub fn with<T: Any + Send + Sync>(&self, value: T) -> Self {
+        let mut values = (*self.values).clone();
+        values.insert(TypeId::of::<T>(), Arc::new(value));
+        Self {
+            values: Arc::new(values),
+            generation: self.generation + 1,
+        }
+    }
+
+    /// How many changes led to this snapshot.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+impl PartialEq for ToolData {
+    fn eq(&self, other: &Self) -> bool {
+        self.generation == other.generation && Arc::ptr_eq(&self.values, &other.values)
+            || self.values.is_empty() && other.values.is_empty()
+    }
+}
+
+impl std::fmt::Debug for ToolData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ToolData({} values, generation {})", self.values.len(), self.generation)
     }
 }
 

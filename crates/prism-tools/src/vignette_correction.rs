@@ -22,8 +22,9 @@ use std::sync::Arc;
 pub enum Source {
     /// Shading data embedded in the file.
     Camera,
-    /// A lensfun profile for the named lens.
-    LensProfile(String),
+    /// A lensfun profile for the named lens; `imported` when it is a user lens profile
+    /// ([`crate::lensfun::set_lens_profiles`]).
+    LensProfile { lens: String, imported: bool },
     /// Estimated from the photo.
     Estimated,
     /// Nothing to correct with: not a raw mosaic photo, or the estimate found no
@@ -35,7 +36,13 @@ impl std::fmt::Display for Source {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Source::Camera => f.write_str("Camera data"),
-            Source::LensProfile(lens) => write!(f, "Lens profile: {lens}"),
+            Source::LensProfile { lens, imported } => {
+                write!(f, "Lens profile: {lens}")?;
+                if *imported {
+                    f.write_str(" (imported)")?;
+                }
+                Ok(())
+            }
             Source::Estimated => f.write_str("Estimated"),
             Source::Unavailable => f.write_str("Unavailable"),
         }
@@ -54,7 +61,10 @@ pub fn source(ctx: &Ctx, mosaic: bool, probe: Option<&ProbeValue>) -> Source {
         return Source::Camera;
     }
     if let Some(p) = lens_profile(ctx) {
-        return Source::LensProfile(p.lens);
+        return Source::LensProfile {
+            lens: p.lens,
+            imported: p.imported,
+        };
     }
     match probe {
         Some(v) if v.stat[3] == 0.0 => Source::Unavailable,
@@ -77,11 +87,11 @@ pub fn correction(ctx: &Ctx, input: &CpuImage) -> ProbeValue {
     }
 }
 
-/// The lensfun profile for the photo, when its gains stay within [`GAIN_RANGE`].
+/// The lens profile for the photo (a user profile or the embedded lensfun one), when its
+/// gains stay within [`GAIN_RANGE`].
 fn lens_profile(ctx: &Ctx) -> Option<crate::lensfun::Profile> {
-    ctx.lens
-        .as_deref()
-        .and_then(crate::lensfun::profile)
+    let info = ctx.lens.as_deref()?;
+    crate::lensfun::profile(info, crate::lensfun::user_profiles(ctx))
         .filter(|p| radial_in_range(p.k))
 }
 

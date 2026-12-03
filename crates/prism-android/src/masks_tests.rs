@@ -196,10 +196,13 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     settled(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layers);
 
-    // Dragging the second row above the first makes it first, so it adds.
+    // Dragging the second row above the first makes it first, so it adds (after the
+    // first-layer warning).
     let h = element_rect(&rt, &format!("drag-{}", ids[1].0));
     let c = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
     drag(&mut rt, c, (c.0, c.1 - crate::STACK_ROW_PITCH));
+    assert_eq!(layer_ids(&rt.state), ids, "not before the answer");
+    tap(&mut rt, "first-layer-ok");
     settled(&mut rt);
     assert_eq!(layer_ids(&rt.state), [ids[1], ids[0]]);
     assert_eq!(mask_of(&rt.state).mask.layers[0].combine, Combine::Add);
@@ -219,6 +222,7 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     tap(&mut rt, &format!("toggle-{}", ids[0].0));
     // With the first layer off, the next enabled one would subtract from nothing: it adds.
     tap(&mut rt, &format!("toggle-{}", ids[1].0));
+    tap(&mut rt, "first-layer-ok");
     assert_eq!(mask_of(&rt.state).mask.layers[1].combine, Combine::Add);
     tap(&mut rt, &format!("toggle-{}", ids[1].0));
     tap(&mut rt, &format!("toggle-{}", ids[0].0));
@@ -1099,4 +1103,330 @@ fn a_type_list_over_a_layer_closes_back_to_that_layer() {
     tap(&mut rt, "layer-tool-builtin.mask.brush");
     settled(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(radial));
+}
+
+/// The temporary app data folder of one test, emptied first.
+pub(crate) fn temp_app_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("prism-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// A mask of a radial and a linear layer, the linear one subtracting, with the Layers list
+/// open. Returns the layer ids.
+fn subtracting_second_layer(rt: &mut Rt) -> Vec<InstanceId> {
+    add(rt, "builtin.mask.radial");
+    add_layer_of(rt, "builtin.mask.linear");
+    let ids = layer_ids(&rt.state);
+    rt.update(|s, _| edit_layer(s, ids[1], Quality::Final, |l| l.combine = Combine::Subtract));
+    tap(rt, "mask-layers");
+    settled(rt);
+    ids
+}
+
+fn combines(s: &State) -> Vec<(InstanceId, bool, Combine)> {
+    mask_of(s)
+        .mask
+        .layers
+        .iter()
+        .map(|l| (l.source.id, l.source.enabled, l.combine))
+        .collect()
+}
+
+/// Hiding, deleting or moving a layer so that a subtracting (or intersecting) layer becomes
+/// the first visible one asks first; Cancel changes nothing, OK makes the change as one step.
+#[test]
+fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
+    let mut rt = opened();
+    let ids = subtracting_second_layer(&mut rt);
+    let before = combines(&rt.state);
+    let steps_before = steps(&rt.state);
+    let dialog = |rt: &Rt| has(rt, "first-layer-dialog");
+
+    // Changes that keep the first visible layer ask nothing.
+    tap(&mut rt, &format!("toggle-{}", ids[1].0));
+    assert!(!dialog(&rt));
+    assert!(!mask_of(&rt.state).mask.layers[1].source.enabled);
+    tap(&mut rt, &format!("toggle-{}", ids[1].0));
+    let steps_before = steps_before + 2;
+    assert_eq!(steps(&rt.state), steps_before);
+
+    // Hiding the first layer: the dialog names the layer that will add.
+    type Change<'a> = Box<dyn Fn(&mut Rt) + 'a>;
+    let changes: [(&str, Change); 3] = [
+        ("hide", Box::new(|rt: &mut Rt| tap(rt, &format!("toggle-{}", ids[0].0)))),
+        ("delete", Box::new(|rt: &mut Rt| tap(rt, &format!("layer-delete-{}", ids[0].0)))),
+        ("move", Box::new(|rt: &mut Rt| rt.update(|s, _| move_layer(s, 1, 0)))),
+    ];
+    for (what, change) in &changes {
+        change(&mut rt);
+        rt.frame(1.0 / 60.0);
+        assert!(dialog(&rt), "{what} asks");
+        let name = instance_name(
+            rt.state.engine.as_ref().unwrap(),
+            rt.state.rec.as_ref().unwrap(),
+            &mask_of(&rt.state).mask.layers[1].source,
+        );
+        let message = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("first-layer-message"))
+            .and_then(|e| e.text)
+            .unwrap();
+        assert_eq!(
+            message,
+            format!("\u{201c}{name}\u{201d} will act as Add because it becomes the first visible layer.")
+        );
+        let role = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap()
+                .role
+        };
+        assert_eq!(role("first-layer-dialog"), "dialog");
+        assert_eq!(role("first-layer-dont-show"), "checkbox");
+        assert_eq!(role("first-layer-ok"), "button");
+        assert_eq!(role("first-layer-cancel"), "button");
+        tap(&mut rt, "first-layer-cancel");
+        assert!(!dialog(&rt));
+        assert_eq!(combines(&rt.state), before, "{what}: Cancel changes nothing");
+        assert_eq!(steps(&rt.state), steps_before);
+    }
+
+    // Escape cancels too.
+    tap(&mut rt, &format!("toggle-{}", ids[0].0));
+    assert!(dialog(&rt));
+    escape(&mut rt);
+    assert!(!dialog(&rt));
+    assert!(rt.state.masks.view.is_some(), "Escape only closed the dialog");
+    assert_eq!(combines(&rt.state), before);
+
+    // OK makes each change, as one undo step.
+    for (what, change) in &changes {
+        change(&mut rt);
+        tap(&mut rt, "first-layer-ok");
+        settled(&mut rt);
+        assert!(!dialog(&rt));
+        let m = mask_of(&rt.state);
+        let first_visible = m.mask.layers.iter().find(|l| l.source.enabled).unwrap();
+        assert_eq!(first_visible.source.id, ids[1], "{what}");
+        assert_eq!(first_visible.combine, Combine::Add, "{what}: converted");
+        assert_eq!(steps(&rt.state), steps_before + 1, "{what}: one step");
+        tap(&mut rt, "undo");
+        settled(&mut rt);
+        assert_eq!(combines(&rt.state), before, "{what}: undone in one step");
+    }
+    assert!(!rt.state.app_data.hide_first_layer_warning());
+}
+
+/// "Don't show again" with OK turns the warning off for good (kept in the settings file);
+/// with Cancel it changes nothing.
+#[test]
+fn dont_show_again_turns_the_first_layer_warning_off_for_good() {
+    let dir = temp_app_dir("first-layer-warning");
+    let mut rt = opened();
+    rt.update(|s, _| s.app_data = crate::app_data::AppData::load(Some(&dir)));
+    let ids = subtracting_second_layer(&mut rt);
+    let before = combines(&rt.state);
+    let checked = |rt: &Rt| rt.state.masks.confirm.as_ref().map(|c| c.dont_show);
+
+    tap(&mut rt, &format!("toggle-{}", ids[0].0));
+    assert_eq!(checked(&rt), Some(false));
+    tap(&mut rt, "first-layer-dont-show");
+    assert_eq!(checked(&rt), Some(true));
+    tap(&mut rt, "first-layer-dont-show");
+    assert_eq!(checked(&rt), Some(false), "it toggles");
+    tap(&mut rt, "first-layer-dont-show");
+    tap(&mut rt, "first-layer-cancel");
+    assert_eq!(combines(&rt.state), before);
+    assert!(!rt.state.app_data.hide_first_layer_warning(), "Cancel keeps the warning");
+
+    tap(&mut rt, &format!("toggle-{}", ids[0].0));
+    assert_eq!(checked(&rt), Some(false), "the box starts unchecked");
+    tap(&mut rt, "first-layer-dont-show");
+    tap(&mut rt, "first-layer-ok");
+    settled(&mut rt);
+    assert!(!mask_of(&rt.state).mask.layers[0].source.enabled);
+    assert!(rt.state.app_data.hide_first_layer_warning());
+    assert!(crate::app_data::AppData::load(Some(&dir)).hide_first_layer_warning(), "persisted");
+
+    // No more warnings: the next such change happens at once.
+    tap(&mut rt, "undo");
+    settled(&mut rt);
+    tap(&mut rt, &format!("layer-delete-{}", ids[0].0));
+    assert!(rt.state.masks.confirm.is_none());
+    assert_eq!(layer_ids(&rt.state), [ids[1]]);
+    assert_eq!(mask_of(&rt.state).mask.layers[0].combine, Combine::Add);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// First-layer warning edge cases with a hidden index-0 layer or an already non-Add first
+/// visible layer, and clearing a pending confirmation when leaving or switching screens.
+#[test]
+fn first_layer_warning_tracks_only_new_first_enabled_layer() {
+    // 1. Hidden index-0 Subtract + deleting first enabled Add when next visible is Add: no dialog.
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.brush");
+    add_layer_of(&mut rt, "builtin.mask.radial");
+    add_layer_of(&mut rt, "builtin.mask.linear");
+    let ids = layer_ids(&rt.state);
+    rt.update(|s, _| {
+        let id = s.masks.open_mask().unwrap();
+        let m = s.rec.as_mut().unwrap().find_mask_stack_mut(id).unwrap();
+        m.mask.layers[0].source.enabled = false;
+        m.mask.layers[0].combine = Combine::Subtract;
+        m.mask.layers[1].combine = Combine::Add;
+        m.mask.layers[2].combine = Combine::Add;
+    });
+    tap(&mut rt, "mask-layers");
+    settled(&mut rt);
+    tap(&mut rt, &format!("layer-delete-{}", ids[1].0));
+    assert!(!has(&rt, "first-layer-dialog"), "next visible is already Add");
+    assert_eq!(layer_ids(&rt.state), [ids[0], ids[2]]);
+    assert_eq!(
+        mask_of(&rt.state).mask.layers[0].combine,
+        Combine::Subtract,
+        "hidden index-0 layer is left alone"
+    );
+
+    // 2. Hidden index-0 Subtract + deleting first enabled Add when next visible is Subtract:
+    // dialog opens naming the next visible layer (Linear gradient), not the hidden index-0 Brush.
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.brush");
+    add_layer_of(&mut rt, "builtin.mask.radial");
+    add_layer_of(&mut rt, "builtin.mask.linear");
+    let ids = layer_ids(&rt.state);
+    rt.update(|s, _| {
+        let id = s.masks.open_mask().unwrap();
+        let m = s.rec.as_mut().unwrap().find_mask_stack_mut(id).unwrap();
+        m.mask.layers[0].source.enabled = false;
+        m.mask.layers[0].combine = Combine::Subtract;
+        m.mask.layers[1].combine = Combine::Add;
+        m.mask.layers[2].combine = Combine::Subtract;
+    });
+    tap(&mut rt, "mask-layers");
+    settled(&mut rt);
+    tap(&mut rt, &format!("layer-delete-{}", ids[1].0));
+    assert!(has(&rt, "first-layer-dialog"));
+    assert_eq!(
+        rt.state.masks.confirm.as_ref().map(|c| c.layer.as_str()),
+        Some("Linear Gradient")
+    );
+    tap(&mut rt, "first-layer-ok");
+    settled(&mut rt);
+    assert_eq!(layer_ids(&rt.state), [ids[0], ids[2]]);
+    assert_eq!(mask_of(&rt.state).mask.layers[0].combine, Combine::Subtract);
+    assert_eq!(mask_of(&rt.state).mask.layers[1].combine, Combine::Add);
+
+    // 3. Unrelated change when the first enabled layer is already non-Add: no dialog.
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.radial");
+    add_layer_of(&mut rt, "builtin.mask.linear");
+    let ids = layer_ids(&rt.state);
+    rt.update(|s, _| {
+        let id = s.masks.open_mask().unwrap();
+        let m = s.rec.as_mut().unwrap().find_mask_stack_mut(id).unwrap();
+        m.mask.layers[0].combine = Combine::Subtract;
+        m.mask.layers[1].combine = Combine::Add;
+    });
+    tap(&mut rt, "mask-layers");
+    settled(&mut rt);
+    tap(&mut rt, &format!("layer-delete-{}", ids[1].0));
+    assert!(
+        !has(&rt, "first-layer-dialog"),
+        "first enabled layer did not change"
+    );
+
+    // 4. Switching screens or leaving clears any pending first-layer confirmation.
+    let mut rt = opened();
+    let ids = subtracting_second_layer(&mut rt);
+    tap(&mut rt, &format!("toggle-{}", ids[0].0));
+    assert!(rt.state.masks.confirm.is_some());
+    let mask = rt.state.masks.open_mask().unwrap();
+    rt.update(|s, _| open(s, Screen::Adjust, mask));
+    assert!(rt.state.masks.confirm.is_none());
+}
+
+/// Each mask screen's header switches to the other screen of the same mask, closing the
+/// open panel as opening it from the Masks list does, without an undo step.
+#[test]
+fn the_header_switches_between_the_mask_screens() {
+    let mut rt = opened();
+    let layer = add(&mut rt, "builtin.mask.radial");
+    let mask = rt.state.masks.open_mask().unwrap();
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(layer));
+    let steps_before = steps(&rt.state);
+    let label = |rt: &Rt, key: &str| {
+        let e = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("no {key}"));
+        (e.role, e.label)
+    };
+    assert_eq!(
+        label(&rt, "mask-switch-adjust"),
+        ("button", Some("Edit adjustments".into()))
+    );
+    assert!(!has(&rt, "mask-switch-mask"));
+    // Just before the overlay toggle.
+    let (sw, ov) = (
+        element_rect(&rt, "mask-switch-adjust"),
+        element_rect(&rt, "mask-overlay-toggle"),
+    );
+    assert!(sw[0] + sw[2] <= ov[0] + 0.5 && ov[0] - (sw[0] + sw[2]) < 1.0, "{sw:?} {ov:?}");
+
+    tap(&mut rt, "mask-switch-adjust");
+    settled(&mut rt);
+    assert_eq!(rt.state.masks.screen(), Some(Screen::Adjust));
+    assert_eq!(rt.state.masks.open_mask(), Some(mask));
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden, "the layer panel closed");
+    assert!(!view_of(&rt.state).overlay, "as opened from the list");
+    assert_eq!(
+        label(&rt, "mask-switch-mask"),
+        ("button", Some("Edit mask".into()))
+    );
+    tap(&mut rt, "tool-builtin.basic");
+    assert!(crate::panel_view(&rt.state) != PanelView::Hidden);
+
+    tap(&mut rt, "mask-switch-mask");
+    settled(&mut rt);
+    assert_eq!(rt.state.masks.screen(), Some(Screen::Mask));
+    assert_eq!(rt.state.masks.open_mask(), Some(mask));
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden, "the tool panel closed");
+    assert_eq!(view_of(&rt.state).layer, None);
+    assert!(view_of(&rt.state).overlay, "as opened from the list");
+    assert_eq!(steps(&rt.state), steps_before, "not an edit");
+}
+
+/// At 320 dp the mask headers keep every button on screen, in order, without overlap.
+#[test]
+fn the_mask_headers_fit_a_narrow_phone() {
+    let mut rt = crate::tests::opened_at((320.0, 700.0));
+    add(&mut rt, "builtin.mask.radial");
+    let check = |rt: &Rt, keys: &[&str]| {
+        let mut right = 0.0f32;
+        for key in keys {
+            let [x, _, w, _] = element_rect(rt, key);
+            assert!(x >= right - 0.5, "{key} overlaps the one before: {x} < {right}");
+            right = x + w;
+        }
+        assert!(right <= 320.5, "{keys:?} end at {right}");
+        // What is left for the mask's name.
+        let [_, _, w, _] = element_rect(rt, "mask-title");
+        w
+    };
+    let title = check(
+        &rt,
+        &["mask-back", "mask-title", "undo", "redo", "mask-switch-adjust", "mask-overlay-toggle", "mask-more"],
+    );
+    assert!(title >= 0.0);
+    tap(&mut rt, "mask-switch-adjust");
+    settled(&mut rt);
+    check(
+        &rt,
+        &["mask-back", "mask-title", "undo", "redo", "mask-switch-mask", "mask-overlay-toggle", "stack"],
+    );
+    eprintln!("mask title width at 320 dp: {title}");
 }

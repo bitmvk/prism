@@ -157,20 +157,11 @@ fn main() {
             st.cache_hits
         );
     }
-    // The app's original_fit_record: a fresh record with a default raw block.
+    // The app's original_fit_record: an empty stack on the photo's own raw block.
     let mut orig = EditRecord::new(rec.source.clone());
     orig.working = rec.working;
     orig.output = rec.output.clone();
-    let cfa = eng.source_cfa(&rec).unwrap();
-    let def = eng.demosaic_tools(&cfa)[0].clone();
-    let demosaic = orig.instance(&def);
-    orig.raw = Some(prism_core::edit::RawBlock { demosaic, tools: Vec::new() });
-    println!(
-        "raw blocks equal: {} (ids {:?} vs {:?})",
-        orig.raw == rec.raw,
-        orig.raw.as_ref().unwrap().demosaic.id,
-        rec.raw.as_ref().unwrap().demosaic.id
-    );
+    orig.raw = rec.raw.clone();
     let builds = |what: &str| println!("  proxy builds after {what}: {}", eng.debug_stats().proxy_builds);
     builds("edits");
     time("original fit (press-and-hold prerender)", &orig, fit_req(1600.0));

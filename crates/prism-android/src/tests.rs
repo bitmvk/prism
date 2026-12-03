@@ -47,7 +47,12 @@ pub(super) fn photo_png2() -> Vec<u8> {
 }
 
 fn runtime() -> Runtime<State> {
-    App::new(app()).headless_runtime((390.0, 844.0), Env::new(true, 3.0))
+    runtime_at((390.0, 844.0))
+}
+
+/// The app in a window of `size` points.
+fn runtime_at(size: (f32, f32)) -> Runtime<State> {
+    App::new(app()).headless_runtime(size, Env::new(true, 3.0))
 }
 
 pub(super) fn toast_text(s: &State) -> &str {
@@ -150,7 +155,12 @@ pub(super) fn open_via(rt: &mut Runtime<State>, name: &str, bytes: Vec<u8>) {
 
 /// Starts the app, waits for the GPU, opens the test photo through the real open path.
 pub(super) fn opened() -> Runtime<State> {
-    let mut rt = runtime();
+    opened_at((390.0, 844.0))
+}
+
+/// [`opened`] in a window of `size` points.
+pub(super) fn opened_at(size: (f32, f32)) -> Runtime<State> {
+    let mut rt = runtime_at(size);
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
     assert!(
@@ -1103,7 +1113,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
         let raw = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap();
         raw.tools.iter().filter(|t| t.tool == vignette).count()
     };
-    assert_eq!(on(&rt), 0, "off by default");
+    assert_eq!(on(&rt), 0, "not in a record made by the engine (the app adds it on open)");
     tap(&mut rt, "raw-vignette");
     settle(&mut rt, "corrected render", idle);
     assert_eq!(on(&rt), 1);
@@ -4457,7 +4467,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     settle(&mut rt, "engine", |s| s.engine.is_some());
     let eng = rt.state.engine.clone().unwrap();
 
-    // Open a RAW mosaic so we can verify default demosaic + empty stack on original hold.
+    // Open a RAW mosaic so we can verify the raw block + empty stack on original hold.
     let cfa = Cfa::bayer("RGGB");
     let data = (0..120 * 80)
         .map(|i| 0.15 + 0.1 * ((i % 7) as f32 / 7.0))
@@ -4476,7 +4486,6 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
             }),
         ))
         .unwrap();
-    let default_demosaic = initial_rec.raw.as_ref().unwrap().demosaic.tool.clone();
     rt.update(|s, _| {
         s.open_result(Ok(Opened {
             rec: initial_rec,
@@ -4510,18 +4519,15 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     settle(&mut rt, "edited raw", idle);
     rt.frame(1.0 / 60.0);
 
-    // Verify `original_fit_record` builds an empty stack with default demosaic and default params.
-    let orig_rec = original_fit_record(&eng, rt.state.rec.as_ref().unwrap());
+    // `original_fit_record` empties the stack and keeps the photo's own raw block.
+    let orig_rec = original_fit_record(rt.state.rec.as_ref().unwrap());
     assert!(orig_rec.stack.is_empty(), "original fit has empty stack");
     assert_eq!(
-        orig_rec.raw.as_ref().unwrap().demosaic.tool,
-        default_demosaic,
-        "original fit restores default demosaic"
+        orig_rec.raw,
+        rt.state.rec.as_ref().unwrap().raw,
+        "original fit keeps the edited raw block"
     );
-    assert!(
-        orig_rec.raw.as_ref().unwrap().tools.is_empty(),
-        "original fit has empty raw tools"
-    );
+    assert_eq!(orig_rec.raw.as_ref().unwrap().demosaic.tool, bilinear);
 
     let rec_before = rt.state.rec.clone();
     let edited_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
@@ -4622,52 +4628,89 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     );
 }
 
-#[test]
-fn zoomed_original_resets_raw_edits_to_defaults() {
+/// A mosaic large enough that fit previews develop through the preview proxy.
+fn big_raw(eng: &Engine, id: &str) -> EditRecord {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
-    let eng = make_engine().unwrap();
-    let cfa = Cfa::bayer("RGGB");
-    let data = (0..120 * 80)
-        .map(|i| 0.15 + 0.1 * ((i % 7) as f32 / 7.0))
+    let (w, h) = (2400u32, 1600u32);
+    let data = (0..(w * h) as usize)
+        .map(|i| 0.15 + 0.5 * ((i % 257) as f32 / 256.0))
         .collect();
-    let mut rec = eng
-        .add_source(SourceImage::new(
-            SourceId("raw-zoomed-original".into()),
-            99,
-            prism_core::Size::new(120, 80),
-            prism_core::Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa,
-                data,
-                wb: [2.0, 1.0, 1.5],
-                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
-            }),
-        ))
-        .unwrap();
-    let default_demosaic = rec.raw.as_ref().unwrap().demosaic.tool.clone();
-    let bilinear = ToolId::new("builtin.demosaic.bilinear");
-    assert_ne!(bilinear, default_demosaic, "test needs a non-default demosaic");
-    eng.set_demosaic(&mut rec, &bilinear).unwrap();
-    let clip = eng
-        .registry()
-        .tool(&ToolId::new("builtin.raw.highlight_clip"))
-        .unwrap()
-        .clone();
-    let tool = rec.instance(&clip);
-    rec.raw.as_mut().unwrap().tools.push(tool);
-    assert_eq!(rec.raw.as_ref().unwrap().demosaic.tool, bilinear);
-    assert_eq!(rec.raw.as_ref().unwrap().tools.len(), 1);
+    eng.add_source(SourceImage::new(
+        SourceId(id.into()),
+        77,
+        prism_core::Size::new(w, h),
+        prism_core::Primaries::REC709,
+        SourcePixels::Mosaic(Mosaic {
+            cfa: Cfa::bayer("RGGB"),
+            data,
+            wb: [1.9, 1.0, 1.4],
+            cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+        }),
+    ))
+    .unwrap()
+}
 
-    let zrec = original_zoomed_record(&eng, &rec);
-    let raw = zrec.raw.as_ref().expect("the zoomed original keeps a raw block");
-    assert_eq!(
-        raw.demosaic.tool, default_demosaic,
-        "zoomed original restores the default demosaic"
-    );
-    assert!(
-        raw.tools.is_empty(),
-        "zoomed original drops every raw tool"
-    );
+/// The raw block (demosaic, raw tools and their params) does the RGB conversion and the
+/// required corrections: both originals keep it as edited.
+#[test]
+fn originals_keep_the_raw_block() {
+    let eng = make_engine().unwrap();
+    let mut rec = big_raw(&eng, "raw-original-keeps-raw");
+    let bilinear = ToolId::new("builtin.demosaic.bilinear");
+    assert_ne!(rec.raw.as_ref().unwrap().demosaic.tool, bilinear);
+    eng.set_demosaic(&mut rec, &bilinear).unwrap();
+    for tool in ["builtin.raw.highlight_clip", VIGNETTE_CORRECTION] {
+        let def = eng.registry().tool(&ToolId::new(tool)).unwrap().clone();
+        let inst = rec.instance(&def);
+        rec.raw.as_mut().unwrap().tools.push(inst);
+    }
+    assert_eq!(original_fit_record(&rec).raw, rec.raw);
+    assert_eq!(original_zoomed_record(&eng, &rec).raw, rec.raw);
+}
+
+/// The original at fit develops the same raw block as the edit, so its pre-render reuses
+/// the edit's preview proxy instead of building a second one; a raw edit makes it stale.
+#[test]
+fn the_original_fit_shares_the_edits_preview_proxy() {
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    let eng = rt.state.engine.clone().unwrap();
+    let rec = big_raw(&eng, "raw-original-proxy");
+    rt.update(|s, _| {
+        s.open_result(Ok(Opened {
+            rec,
+            name: "raw".into(),
+            open_gen: s.open_gen.load(Ordering::SeqCst),
+            use_binned_stage: false,
+        }))
+    });
+    settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
+    // A raw edit the default original would not have: the proxy is rebuilt for it.
+    rt.update(|s, _| {
+        let eng = s.engine.clone().unwrap();
+        s.edit(Quality::Final, |rec| {
+            eng.set_demosaic(rec, &ToolId::new("builtin.demosaic.bilinear"))
+                .unwrap()
+        });
+    });
+    settle(&mut rt, "edited raw and its original", |s| {
+        idle(s) && s.original_fit_fresh()
+    });
+    let builds = eng.debug_stats().proxy_builds;
+    assert_eq!(builds, 2, "the open's proxy and the edit's; none for the original");
+    let raw = rt.state.rec.as_ref().unwrap().raw.clone();
+    assert_eq!(rt.state.original_fit.as_ref().unwrap().raw, raw);
+
+    // Another raw edit: the cached original is stale and is rendered again.
+    tap(&mut rt, "tool-raw");
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    tap(&mut rt, "raw-vignette");
+    assert!(!rt.state.original_fit_fresh());
+    settle(&mut rt, "new original", |s| idle(s) && s.original_fit_fresh());
+    assert_eq!(eng.debug_stats().proxy_builds, builds + 1, "only the edit's new proxy");
 }
 
 #[test]
@@ -7757,6 +7800,10 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     settle(&mut rt, "open with saved edits", |s| {
         s.open_stage == OpenStage::Full && idle(s)
     });
+    assert!(
+        rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap().tools.is_empty(),
+        "a saved record keeps its raw block: no default raw tools are added"
+    );
     assert_eq!(
         rt.state.open_stage_log,
         vec![OpenStage::Binned, OpenStage::Full],
@@ -10342,4 +10389,216 @@ fn a_touch_pan_over_the_sliders_scrolls_the_panel() {
         );
         assert_eq!(current_scalar(&rt.state, id, &exposure), Some(0.0));
     }
+}
+
+/// Newly opened raw photos have Vignette Correction on; its switch still turns it off.
+#[test]
+fn vignette_correction_is_on_for_newly_opened_raws() {
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    open_via(&mut rt, "new.dng", synthetic_dng(400, 300));
+    settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
+    let vignette = |rt: &Runtime<State>| {
+        let raw = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap();
+        raw.tools.iter().filter(|t| t.tool.0 == VIGNETTE_CORRECTION).count()
+    };
+    assert_eq!(vignette(&rt), 1);
+    assert_eq!(rt.state.history.len(history::Dir::Undo), 0, "part of the opened record");
+    tap(&mut rt, "tool-raw");
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    tap(&mut rt, "raw-vignette");
+    settle(&mut rt, "uncorrected", idle);
+    assert_eq!(vignette(&rt), 0, "the switch turns it off");
+    // Non-raw photos have no raw block to add it to.
+    open_via(&mut rt, "test.png", photo_png());
+    settle(&mut rt, "png open", |s| s.has_preview && idle(s));
+    assert!(rt.state.rec.as_ref().unwrap().raw.is_none());
+}
+
+/// A lensfun XML file with one camera and one lens calibrated with `k1`.
+fn lens_xml(k1: f32) -> String {
+    format!(
+        r#"<?xml version="1.0"?>
+<!DOCTYPE lensdatabase SYSTEM "lensfun-database.dtd">
+<lensdatabase version="2">
+    <camera><maker>Testmaker</maker><model>TC-1</model><mount>Test Mount</mount>
+        <cropfactor>1.5</cropfactor></camera>
+    <lens><maker>Testmaker</maker><model>TM 50mm f/2</model><mount>Test Mount</mount>
+        <cropfactor>1.5</cropfactor><calibration>
+        <vignetting model="pa" focal="50" aperture="2" distance="1000" k1="{k1}" k2="0" k3="0"/>
+    </calibration></lens>
+</lensdatabase>"#
+    )
+}
+
+/// A flat raw mosaic shot with the Testmaker lens, Vignette Correction on.
+fn testmaker_raw(eng: &Engine, id: &str) -> EditRecord {
+    use prism_core::io::{Cfa, LensInfo, Mosaic, SourceImage, SourcePixels};
+    let mut img = SourceImage::new(
+        SourceId(id.into()),
+        hash_bytes(id.as_bytes()),
+        prism_core::Size::new(96, 64),
+        prism_core::Primaries::REC709,
+        SourcePixels::Mosaic(Mosaic {
+            cfa: Cfa::bayer("RGGB"),
+            data: vec![0.2; 96 * 64],
+            wb: [2.0, 1.0, 1.5],
+            cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+        }),
+    );
+    img.lens = Some(Arc::new(LensInfo {
+        camera_make: "Testmaker".into(),
+        camera_model: "TC-1".into(),
+        lens_make: "Testmaker".into(),
+        lens_model: "TM 50mm f/2".into(),
+        focal_length: Some(50.0),
+        f_number: Some(2.0),
+        crop_factor: None,
+    }));
+    let mut rec = eng.add_source(img).unwrap();
+    add_default_raw_tools(eng, &mut rec);
+    rec
+}
+
+#[test]
+fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
+    use crate::app_data::AppData;
+    let dir = crate::masks::tests::temp_app_dir("app-data");
+    let mut data = AppData::load(Some(&dir));
+    assert!(data.lens_profiles().is_empty());
+    assert!(!data.hide_first_layer_warning());
+
+    // Invalid files are refused with a reason and leave nothing behind.
+    let err = data.add_lens_profile("notes.xml", b"just text").unwrap_err();
+    assert!(err.contains("not valid XML"), "{err}");
+    assert!(data.add_lens_profile("x.xml", &[0xff, 0xfe, 0]).unwrap_err().contains("not a text"));
+    assert!(data.lens_profiles().is_empty());
+    assert!(!dir.join("lens-profiles/notes.xml").exists());
+
+    // A valid one is copied in under a safe name, and replaced by a file of the same name.
+    let name = data.add_lens_profile("../My Lens.XML", lens_xml(-0.3).as_bytes()).unwrap();
+    assert_eq!(name, "My Lens.xml");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("lens-profiles/My Lens.xml")).unwrap(),
+        lens_xml(-0.3)
+    );
+    data.add_lens_profile("My Lens.xml", lens_xml(-0.4).as_bytes()).unwrap();
+    data.add_lens_profile("a.xml", lens_xml(-0.5).as_bytes()).unwrap();
+    data.set_hide_first_layer_warning().unwrap();
+
+    // Everything is there after a restart; a damaged file is listed (to delete) but unused.
+    std::fs::write(dir.join("lens-profiles/broken.xml"), "<lensdatabase>").unwrap();
+    let mut data = AppData::load(Some(&dir));
+    let names: Vec<&str> = data.lens_profiles().iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["My Lens.xml", "a.xml", "broken.xml"]);
+    assert!(data.lens_profiles()[2].profiles.is_err());
+    let k1 = data.lens_profiles()[0].profiles.as_ref().unwrap().lenses[0].entries[0].k[0];
+    assert_eq!(k1, -0.4);
+    assert!(data.hide_first_layer_warning());
+    let eng = make_engine().unwrap();
+    data.apply_lens_profiles(&eng);
+
+    data.remove_lens_profile("broken.xml").unwrap();
+    data.remove_lens_profile("a.xml").unwrap();
+    assert!(!dir.join("lens-profiles/a.xml").exists());
+    let data = AppData::load(Some(&dir));
+    let names: Vec<&str> = data.lens_profiles().iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["My Lens.xml"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The RAW panel lists the imported lens profiles; Add copies a picked file in and Delete
+/// removes it, each applied to the photo at once and neither an undo step.
+#[test]
+fn raw_panel_imports_and_deletes_lens_profiles() {
+    use crate::app_data::AppData;
+    let dir = crate::masks::tests::temp_app_dir("lens-profiles-ui");
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    rt.update(|s, _| s.app_data = AppData::load(Some(&dir)));
+    let eng = rt.state.engine.clone().unwrap();
+    let rec = testmaker_raw(&eng, "raw-testmaker");
+    rt.update(|s, _| {
+        s.open_result(Ok(Opened {
+            rec,
+            name: "raw".into(),
+            open_gen: s.open_gen.load(Ordering::SeqCst),
+            use_binned_stage: false,
+        }))
+    });
+    settle(&mut rt, "render", |s| s.has_preview && idle(s));
+    let steps = |rt: &Runtime<State>| rt.state.history.len(history::Dir::Undo);
+    tap(&mut rt, "tool-raw");
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(texts(&rt).iter().any(|t| t == "Unavailable"), "{:?}", texts(&rt));
+    assert!(texts(&rt).iter().any(|t| t == "None imported"), "{:?}", texts(&rt));
+    tap(&mut rt, "raw-lens-profiles");
+    assert!(rt.find("lens-profiles-empty").is_some());
+
+    let pick = |rt: &mut Runtime<State>, name: &str, bytes: Vec<u8>| {
+        tap(rt, "lens-profile-add");
+        rt.frame(0.0);
+        let (kind, options) = rt.file_dialog().expect("the picker opened");
+        assert_eq!(kind, rune::FileDialogKind::Open);
+        assert_eq!(options.filters, [("Lens profiles (lensfun XML)".to_string(), vec!["xml".to_string()])]);
+        rt.resolve_file_dialog_handle(Some(FileHandle::from_bytes(name, bytes))).unwrap();
+        rt.frame(1.0 / 60.0);
+    };
+    pick(&mut rt, "notes.xml", b"hello".to_vec());
+    assert!(toast_text(&rt.state).starts_with("notes.xml is not a usable lens profile: not valid XML"));
+    assert!(rt.state.app_data.lens_profiles().is_empty());
+    assert!(rt.find("lens-profiles-empty").is_some());
+
+    pick(&mut rt, "testmaker.xml", lens_xml(-0.3).into_bytes());
+    assert_eq!(toast_text(&rt.state), "Imported lens profile testmaker.xml");
+    assert!(dir.join("lens-profiles/testmaker.xml").exists());
+    assert!(texts(&rt).iter().any(|t| t == "testmaker.xml"), "{:?}", texts(&rt));
+    assert!(texts(&rt).iter().any(|t| t == "1 lens calibration"), "{:?}", texts(&rt));
+    settle(&mut rt, "re-render", idle);
+    assert_eq!(steps(&rt), 0, "not an edit");
+    tap(&mut rt, "lens-profiles-back");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        texts(&rt).iter().any(|t| t == "Lens profile: Testmaker TM 50mm f/2 (imported)"),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(texts(&rt).iter().any(|t| t == "1 file imported"), "{:?}", texts(&rt));
+    // The probe was computed with the profile (k1 = -0.3, radial).
+    let inst = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap().tools[0].id;
+    let value = eng.frame_probe_value(rt.state.rec.as_ref().unwrap(), inst).unwrap().unwrap();
+    assert_eq!(value.stat, [-0.3, 0.0, 0.0, 1.0]);
+
+    // Loaded at startup and handed to a new engine.
+    let fresh = make_engine().unwrap();
+    let rec = testmaker_raw(&fresh, "raw-testmaker-2");
+    rt.update(|s, _| {
+        s.app_data = AppData::load(Some(&dir));
+        s.set_engine(fresh.clone());
+    });
+    let raw = rec.raw.as_ref().unwrap();
+    let ctx = fresh.tool_ctx(&rec, raw.tools[0].id).unwrap();
+    assert_eq!(
+        prism_tools::vignette_correction::source(&ctx, true, None).to_string(),
+        "Lens profile: Testmaker TM 50mm f/2 (imported)"
+    );
+    rt.update(|s, _| s.set_engine(eng.clone()));
+
+    // Delete: gone from the list, the folder and the photo.
+    tap(&mut rt, "raw-lens-profiles");
+    tap(&mut rt, "lens-profile-delete-0");
+    assert!(rt.state.app_data.lens_profiles().is_empty());
+    assert!(!dir.join("lens-profiles/testmaker.xml").exists());
+    settle(&mut rt, "re-render", idle);
+    assert_eq!(steps(&rt), 0, "not an edit");
+    tap(&mut rt, "lens-profiles-back");
+    rt.frame(1.0 / 60.0);
+    assert!(texts(&rt).iter().any(|t| t == "Unavailable"), "{:?}", texts(&rt));
+    let _ = std::fs::remove_dir_all(&dir);
 }

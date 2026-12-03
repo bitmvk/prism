@@ -3,7 +3,7 @@
 //! mask in red over the photo. Edit Mask's bottom row has a Layers cell listing the layers and a
 //! cell per layer type listing that type's layers; the panel shows the open layer's settings,
 //! and the mask is in red over the photo. Edit Adjustments is the editor itself on the mask's
-//! tools ([`crate::Place`]).
+//! tools ([`crate::Place`]). Each screen's header has a button to the other one.
 //!
 //! The open layer takes the photo's one-finger input: a brush paints and a gradient's handles
 //! are dragged; two fingers always zoom and pan. Positions go through [`Mapping`] so they hold
@@ -69,6 +69,45 @@ pub(crate) struct Masks {
     failed: Option<OverlayKey>,
     /// Where the brush circle is, moved without rebuilding the view.
     cursor: Live<[f32; 2]>,
+    /// A layer change waiting for the first-layer warning's answer.
+    confirm: Option<Confirm>,
+}
+
+/// A change to a mask's layers that can make another layer the first visible one, which
+/// always adds ([`always_adds`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LayerChange {
+    /// Shows or hides the layer whose source is this instance.
+    Toggle(InstanceId),
+    Delete(InstanceId),
+    Move { from: usize, to: usize },
+}
+
+impl LayerChange {
+    fn apply(self, layers: &mut Vec<MaskLayer>) {
+        match self {
+            LayerChange::Toggle(id) => {
+                if let Some(l) = layers.iter_mut().find(|l| l.source.id == id) {
+                    l.source.enabled = !l.source.enabled;
+                }
+            }
+            LayerChange::Delete(id) => layers.retain(|l| l.source.id != id),
+            LayerChange::Move { from, to } => {
+                if from < layers.len() && to < layers.len() {
+                    let l = layers.remove(from);
+                    layers.insert(to, l);
+                }
+            }
+        }
+    }
+}
+
+/// The first-layer warning: `change` would make `layer` (a Subtract or Intersect layer) the
+/// first visible layer, which acts as Add.
+struct Confirm {
+    change: LayerChange,
+    layer: String,
+    dont_show: bool,
 }
 
 impl Default for Masks {
@@ -83,6 +122,7 @@ impl Default for Masks {
             requested: None,
             failed: None,
             cursor: Live::new([0.0, 0.0]),
+            confirm: None,
         }
     }
 }
@@ -201,6 +241,7 @@ impl Masks {
     pub(crate) fn reset(&mut self) {
         self.view = None;
         self.peek = None;
+        self.confirm = None;
         self.drop_answers();
     }
 
@@ -258,8 +299,8 @@ fn current_layer(s: &State) -> Option<(&MaskStack, &MaskLayer, &ToolDef)> {
     Some((m, l, def))
 }
 
-/// The one way Edit Mask changes its mask. The first layer always adds, and so does the first
-/// enabled one: anything else would leave the mask empty.
+/// The one way Edit Mask changes its mask. The first enabled layer always adds: anything
+/// else would leave the mask empty.
 fn edit_mask(s: &mut State, quality: Quality, f: impl FnOnce(&mut MaskStack)) {
     let Some(id) = s.masks.open_mask() else { return };
     s.edit(quality, |rec| {
@@ -271,16 +312,14 @@ fn edit_mask(s: &mut State, quality: Quality, f: impl FnOnce(&mut MaskStack)) {
 }
 
 fn first_adds(m: &mut MaskStack) {
-    for i in 0..m.mask.layers.len() {
-        if always_adds(&m.mask.layers, i) {
-            m.mask.layers[i].combine = Combine::Add;
-        }
+    if let Some(l) = m.mask.layers.iter_mut().find(|l| l.source.enabled) {
+        l.combine = Combine::Add;
     }
 }
 
-/// Layer `i` comes first, or is the first that is enabled.
+/// Layer `i` is the first that is enabled (visible).
 fn always_adds(layers: &[MaskLayer], i: usize) -> bool {
-    i == 0 || layers.iter().position(|l| l.source.enabled) == Some(i)
+    layers.iter().position(|l| l.source.enabled) == Some(i)
 }
 
 fn edit_layer(s: &mut State, id: InstanceId, quality: Quality, f: impl FnOnce(&mut MaskLayer)) {
@@ -292,9 +331,61 @@ fn edit_layer(s: &mut State, id: InstanceId, quality: Quality, f: impl FnOnce(&m
 }
 
 pub(crate) fn toggle_layer(s: &mut State, id: InstanceId) {
-    edit_layer(s, id, Quality::Final, |l| {
-        l.source.enabled = !l.source.enabled;
-    });
+    change_layers(s, LayerChange::Toggle(id));
+}
+
+/// Makes `change`, or first asks with the first-layer warning when it would turn a Subtract
+/// or Intersect layer into the first visible one (unless that warning was turned off).
+fn change_layers(s: &mut State, change: LayerChange) {
+    if !s.app_data.hide_first_layer_warning()
+        && let Some(layer) = converted_layer(s, change)
+    {
+        s.masks.confirm = Some(Confirm {
+            change,
+            layer,
+            dont_show: false,
+        });
+        return;
+    }
+    apply_change(s, change);
+}
+
+/// The name of the layer `change` would make act as Add although it subtracts or
+/// intersects.
+fn converted_layer(s: &State, change: LayerChange) -> Option<String> {
+    let (eng, rec, m) = (s.engine.as_ref()?, s.rec.as_ref()?, current(s)?);
+    let before = m
+        .mask
+        .layers
+        .iter()
+        .find(|l| l.source.enabled)
+        .map(|l| l.source.id);
+    let mut layers = m.mask.layers.clone();
+    change.apply(&mut layers);
+    let after = layers.iter().find(|l| l.source.enabled)?;
+    (after.combine != Combine::Add && Some(after.source.id) != before)
+        .then(|| instance_name(eng, rec, &after.source))
+}
+
+/// Makes `change` as one step.
+fn apply_change(s: &mut State, change: LayerChange) {
+    let LayerChange::Delete(id) = change else {
+        return edit_mask(s, Quality::Final, |m| change.apply(&mut m.mask.layers));
+    };
+    // The panel of a deleted layer moves to the nearest other one of its type, or closes.
+    let Some(rec) = &s.rec else { return };
+    let Some((_, l)) = layer(rec, id) else { return };
+    let siblings = crate::siblings(rec, Place::Stack, &l.source);
+    let at = siblings.iter().position(|(_, i)| i.id == id).unwrap_or(0);
+    let next = at.checked_sub(1).unwrap_or(at + 1);
+    let next = siblings.get(next).map(|(_, i)| i.id);
+    edit_mask(s, Quality::Final, |m| change.apply(&mut m.mask.layers));
+    if next.is_none() {
+        s.instance_menu = false;
+    }
+    if s.masks.view.as_ref().is_some_and(|v| v.layer == Some(id)) {
+        set_layer(s, next);
+    }
 }
 
 /// Sets the strength of the layer whose source is `id`.
@@ -365,32 +456,13 @@ pub(crate) fn add_layer(s: &mut State, tool: &ToolId) {
 }
 
 fn move_layer(s: &mut State, from: usize, to: usize) {
-    edit_mask(s, Quality::Final, |m| {
-        if from < m.mask.layers.len() && to < m.mask.layers.len() {
-            let l = m.mask.layers.remove(from);
-            m.mask.layers.insert(to, l);
-        }
-    });
+    change_layers(s, LayerChange::Move { from, to });
 }
 
 /// Deletes layer `id`. The panel of a deleted layer moves to the nearest other one of its
 /// type, or closes.
 pub(crate) fn delete_layer(s: &mut State, id: InstanceId) {
-    let Some(rec) = &s.rec else { return };
-    let Some((_, l)) = layer(rec, id) else { return };
-    let siblings = crate::siblings(rec, Place::Stack, &l.source);
-    let at = siblings.iter().position(|(_, i)| i.id == id).unwrap_or(0);
-    let next = at.checked_sub(1).unwrap_or(at + 1);
-    let next = siblings.get(next).map(|(_, i)| i.id);
-    edit_mask(s, Quality::Final, |m| {
-        m.mask.layers.retain(|l| l.source.id != id);
-    });
-    if next.is_none() {
-        s.instance_menu = false;
-    }
-    if s.masks.view.as_ref().is_some_and(|v| v.layer == Some(id)) {
-        set_layer(s, next);
-    }
+    change_layers(s, LayerChange::Delete(id));
 }
 
 /// Adds the whole mask's feather, or takes it off again.
@@ -499,6 +571,23 @@ pub(crate) fn open(s: &mut State, screen: Screen, mask: InstanceId) {
     s.masks.drop_answers();
 }
 
+/// Answers the first-layer warning with Cancel, when it is open.
+pub(crate) fn cancel_first_layer_dialog(s: &mut State) -> bool {
+    s.masks.confirm.take().is_some()
+}
+
+/// Answers the first-layer warning with OK: makes the change, and when "Don't show again"
+/// is checked, never warns again.
+fn confirm_first_layer(s: &mut State) {
+    let Some(c) = s.masks.confirm.take() else { return };
+    if c.dont_show
+        && let Err(e) = s.app_data.set_hide_first_layer_warning()
+    {
+        s.show_toast(format!("Couldn't save the setting: {e}"), ToastKind::Error);
+    }
+    apply_change(s, c.change);
+}
+
 /// Back to the editor with its Masks panel open; whether a screen was open.
 pub(crate) fn leave(s: &mut State) -> bool {
     if s.masks.view.is_none() {
@@ -514,6 +603,7 @@ pub(crate) fn leave(s: &mut State) -> bool {
 
 /// Puts away whatever the screen being left had open.
 fn switch(s: &mut State) {
+    s.masks.confirm = None;
     value_entry::close(s);
     s.end_original_hold();
     eyedropper::disarm(s);
@@ -1403,6 +1493,7 @@ pub(crate) fn header(s: &State, screen: Screen) -> El {
                 .role("heading"),
         )
         .children(history::buttons(s))
+        .child(switch_screen_button(s, screen))
         .child(
             header_button(s, "mask-overlay-toggle", "ui:overlay", "Mask overlay", overlay)
                 .role("switch")
@@ -1421,6 +1512,19 @@ pub(crate) fn header(s: &State, screen: Screen) -> El {
             .has_popup(HasPopup::Menu)
             .on_press(|s: &mut State| set_menu(s, Some(Menu::More))),
     )
+}
+
+/// The header button to the mask's other screen, opened as from the Masks list.
+fn switch_screen_button(s: &State, screen: Screen) -> El {
+    let (key, icon_id, label, other) = match screen {
+        Screen::Mask => ("mask-switch-adjust", "ui:raw", "Edit adjustments", Screen::Adjust),
+        Screen::Adjust => ("mask-switch-mask", "ui:mask", "Edit mask", Screen::Mask),
+    };
+    header_button(s, key, icon_id, label, false).on_press(move |s: &mut State| {
+        if let Some(mask) = s.masks.open_mask() {
+            open(s, other, mask);
+        }
+    })
 }
 
 fn set_menu(s: &mut State, menu: Option<Menu>) {
@@ -2142,6 +2246,93 @@ fn rename_items(v: &View) -> Vec<El> {
                 ok.disabled(true).opacity(0.38)
             }),
     ]
+}
+
+/// The first-layer warning ([`Confirm`]), when a layer change waits for it: a modal card
+/// saying which layer will act as Add, a "Don't show again" checkbox, and Cancel / OK.
+pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
+    let c = s.masks.confirm.as_ref()?;
+    let t = tok::theme(true);
+    let accent = tok::accent(0, true);
+    let title = "Layer will act as Add";
+    let message = format!(
+        "\u{201c}{}\u{201d} will act as Add because it becomes the first visible layer.",
+        c.layer
+    );
+    let box_ = el()
+        .size(22.0, 22.0)
+        .radius(6.0)
+        .center()
+        .fill(if c.dont_show { accent } else { Color::TRANSPARENT })
+        .border(2.0, if c.dont_show { accent } else { t.text_secondary })
+        .children(c.dont_show.then(|| icon(s, "ui:check", 16.0)))
+        .a11y_hidden();
+    let checkbox = row()
+        .key("first-layer-dont-show")
+        .h(48.0)
+        .px(4.0)
+        .gap(12.0)
+        .center_y()
+        .radius(12.0)
+        .hover(t.hover)
+        .press(t.press)
+        .role("checkbox")
+        .checked(c.dont_show)
+        .label("Don't show again")
+        .child(box_)
+        .child(
+            text("Don't show again")
+                .font(type_::BODY)
+                .color(t.text)
+                .a11y_hidden(),
+        )
+        .on_press(|s: &mut State| {
+            if let Some(c) = &mut s.masks.confirm {
+                c.dont_show = !c.dont_show;
+            }
+        });
+    let card = col()
+        .key("first-layer-dialog")
+        .role("dialog")
+        .label(title)
+        .w_full()
+        .max_w(360.0)
+        .padding(20.0)
+        .gap(12.0)
+        .radius(20.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .modal(true, |s: &mut State| {
+            cancel_first_layer_dialog(s);
+        })
+        .child(text(title).font(type_::TITLE).color(t.text).role("heading"))
+        .child(
+            text(message)
+                .key("first-layer-message")
+                .font(type_::BODY)
+                .color(t.text_secondary)
+                .wrap(),
+        )
+        .child(checkbox)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .justify_end()
+                .child(
+                    value_entry::dialog_button("first-layer-cancel", "Cancel", false).on_press(
+                        |s: &mut State| {
+                            cancel_first_layer_dialog(s);
+                        },
+                    ),
+                )
+                .child(
+                    value_entry::dialog_button("first-layer-ok", "OK", true)
+                        .default_button()
+                        .on_press(confirm_first_layer),
+                ),
+        );
+    Some(crate::modal_layers("first-layer", 0.55, card))
 }
 
 // ── development scene ───────────────────────────────────────────────

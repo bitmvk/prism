@@ -27,7 +27,7 @@ use crate::raw::Original;
 use crate::registry::{BITMAP_MASK, Registry};
 use crate::tool::{
     Advisory, BakeCtx, Blob, CpuImage, Ctx, FrameProbe, HandleShape, InputKind, ProbeCtx,
-    ProbeValue, ToolDef, ToolId, ToolKind, ToolOutput,
+    ProbeValue, ToolData, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::util::{Lru, hash_of, mix};
 use crate::wgsl::assemble::Unit;
@@ -270,6 +270,7 @@ struct ProbeWalk<'a> {
     frames: &'a HashMap<InstanceId, Frame>,
     probes: &'a mut HashMap<InstanceId, PlannedProbe>,
     probe_scale: f32,
+    tool_data: ToolData,
 }
 /// Output-encode pipeline and its two bind group layouts.
 type Encoder = (wgpu::RenderPipeline, [wgpu::BindGroupLayout; 2]);
@@ -339,6 +340,8 @@ pub struct Engine {
     max_megapixels: AtomicU32,
     encoders: Mutex<HashMap<wgpu::TextureFormat, Arc<Encoder>>>,
     zero_tex: Img,
+    /// Data tools read through [`Ctx::data`] ([`Self::set_tool_data`]).
+    pub(crate) tool_data: Mutex<ToolData>,
 }
 
 struct Lookup<'a>(&'a EditRecord);
@@ -452,6 +455,7 @@ impl Engine {
             max_tile: AtomicU32::new(max_tile),
             max_megapixels: AtomicU32::new(SourceImage::DEFAULT_MAX_MEGAPIXELS),
             zero_tex,
+            tool_data: Mutex::default(),
         }
     }
 
@@ -961,7 +965,7 @@ impl Engine {
             .ok_or_else(|| EngineError::UnknownTool(inst.tool.0.clone()))
     }
 
-    fn ctx_for_src(&self, src: &SourceImage, scale: f32, frame: Frame) -> Ctx {
+    fn ctx_for_src(src: &SourceImage, scale: f32, frame: Frame, data: ToolData) -> Ctx {
         Ctx {
             // Source-pixel quantities are in full-res pixels; scale to the proxy.
             scale: scale / src.bin() as f32,
@@ -969,14 +973,37 @@ impl Engine {
             frame: frame.rect(),
             lens: src.lens.clone(),
             shading: src.shading.clone(),
+            data,
         }
+    }
+
+    /// Sets the engine's tool data of type `T`, which tool callbacks read with
+    /// [`Ctx::tool_data`] (e.g. user lens profiles). Callbacks may compute anything from
+    /// it, so every cached result is dropped: renders after this pick up the change.
+    pub fn set_tool_data<T: std::any::Any + Send + Sync>(&self, value: T) {
+        let mut data = self.tool_data.lock().unwrap();
+        *data = data.with(value);
+        self.clear_caches();
+        self.proxy.lock().unwrap().clear();
+    }
+
+    /// The current tool data snapshot ([`Self::set_tool_data`]).
+    pub(crate) fn tool_data(&self) -> ToolData {
+        self.tool_data.lock().unwrap().clone()
     }
 
     // ── planning ────────────────────────────────────────────────────
 
-    /// Builds the CPU-side plan for `rec` against one already-resolved source, so a render
-    /// never mixes two versions of a photo that was replaced mid-call.
-    fn plan_for(&self, rec: &EditRecord, src: &SourceImage, scale: f32) -> Result<Plan> {
+    /// Builds the CPU-side plan for `rec` against one already-resolved source and tool-data
+    /// snapshot, so a render never mixes two versions of a photo or tool data replaced
+    /// mid-call.
+    fn plan_for(
+        &self,
+        rec: &EditRecord,
+        src: &SourceImage,
+        scale: f32,
+        tool_data: ToolData,
+    ) -> Result<Plan> {
         self.check_valid_src(rec, Some(src))?;
         let mut plan = Plan {
             uniforms: HashMap::new(),
@@ -985,6 +1012,7 @@ impl Engine {
             probes: HashMap::new(),
             final_frame: source_frame(src.size),
             res: Resources::default(),
+            tool_data,
         };
         let lookup = Lookup(rec);
         let start = source_frame(src.size);
@@ -1039,7 +1067,7 @@ impl Engine {
                                     def.id
                                 ))
                             })?;
-                            let ctx = eng.ctx_for_src(src, scale, frame);
+                            let ctx = Engine::ctx_for_src(src, scale, frame, plan.tool_data.clone());
                             let r = bounds(&inst.params, &ctx, frame.rect());
                             frame = Frame {
                                 pt: [r.width().max(1e-4), r.height().max(1e-4)],
@@ -1193,7 +1221,19 @@ impl Engine {
         stop: Option<Stop>,
         caching: bool,
     ) -> Result<Exec<'a>> {
-        let mut plan = self.plan_for(rec, &src, req.scale)?;
+        self.executor_with_data(rec, src, req, stop, caching, self.tool_data())
+    }
+
+    fn executor_with_data<'a>(
+        &'a self,
+        rec: &'a EditRecord,
+        src: Arc<SourceImage>,
+        req: RenderRequest,
+        stop: Option<Stop>,
+        caching: bool,
+        tool_data: ToolData,
+    ) -> Result<Exec<'a>> {
+        let mut plan = self.plan_for(rec, &src, req.scale, tool_data)?;
         self.compute_probes(rec, &src, &mut plan, stop)?;
         let core = self.upload_core(&plan.res);
         let proxy_scale = req.develop_scale();
@@ -1229,6 +1269,7 @@ impl Engine {
             frames: &plan.frames,
             probes: &mut plan.probes,
             probe_scale: (PROBE_LONG_EDGE / src.size.long_edge().max(1) as f32).min(1.0),
+            tool_data: plan.tool_data.clone(),
         };
         self.collect_raw_probes(rec, src, &mut walk)?;
         let mut prefix: Vec<StackEntry> = Vec::new();
@@ -1348,7 +1389,7 @@ impl Engine {
         prefix: &[StackEntry],
         frame: Frame,
     ) -> Result<()> {
-        let key = Self::probe_input_key(src, input_rec, prefix);
+        let key = Self::probe_input_key(src, input_rec, prefix, walk.tool_data.generation());
         let stat_key = mix(key, hash_of(&inst.params));
         let value = match walk.mode {
             ProbeMode::Lookup(id) if id != inst.id => return Ok(()),
@@ -1357,7 +1398,7 @@ impl Engine {
                 None => return Ok(()),
             },
             ProbeMode::Compute => {
-                let ctx = self.ctx_for_src(src, walk.probe_scale, frame);
+                let ctx = Self::ctx_for_src(src, walk.probe_scale, frame, walk.tool_data.clone());
                 self.run_probe(fp, inst, def, input_rec, src, prefix, walk.probe_scale, ctx)?
             }
         };
@@ -1381,13 +1422,13 @@ impl Engine {
         probe_scale: f32,
         ctx: Ctx,
     ) -> Result<Arc<ProbeValue>> {
-        let key = Self::probe_input_key(src, input_rec, prefix);
+        let key = Self::probe_input_key(src, input_rec, prefix, ctx.data.generation());
         let stat_key = mix(key, hash_of(&inst.params));
         if let Some(v) = self.probe_stats.lock().unwrap().get(&stat_key) {
             return Ok(v);
         }
         let input = if (fp.needed)(&inst.params, &ctx) {
-            (*self.probe_input(input_rec, src, prefix, probe_scale, key)?).clone()
+            (*self.probe_input(input_rec, src, prefix, probe_scale, key, &ctx.data)?).clone()
         } else {
             CpuImage {
                 size: Size::new(0, 0),
@@ -1422,10 +1463,16 @@ impl Engine {
     /// Cache key of a probe's input image: the source pixels, working space, raw block and
     /// the stack prefix before the probe. It excludes the preview proxy and render scale by
     /// design: a probe is always developed directly at `PROBE_LONG_EDGE`.
-    fn probe_input_key(src: &SourceImage, rec: &EditRecord, prefix: &[StackEntry]) -> u64 {
+    /// Includes the tool data generation: probes and the tools before them may read it.
+    fn probe_input_key(
+        src: &SourceImage,
+        rec: &EditRecord,
+        prefix: &[StackEntry],
+        data_gen: u64,
+    ) -> u64 {
         let raw = rec.raw.as_ref().map(hash_of).unwrap_or(0);
         mix(
-            mix(src.content_hash, hash_of(&src.size)),
+            mix(src.content_hash, hash_of(&(src.size, data_gen))),
             mix(mix(hash_of(&rec.working), raw), hash_of(prefix)),
         )
     }
@@ -1440,6 +1487,7 @@ impl Engine {
         prefix: &[StackEntry],
         probe_scale: f32,
         key: u64,
+        tool_data: &ToolData,
     ) -> Result<Arc<CpuImage>> {
         if let Some(hit) = self.probe_cache.lock().unwrap().get(&key) {
             return Ok(hit);
@@ -1454,7 +1502,8 @@ impl Engine {
         prefix_rec.next_id = rec.next_id;
 
         let req = RenderRequest::full(probe_scale);
-        let mut ex = self.executor_with(&prefix_rec, src.clone(), req, None, false)?;
+        let mut ex =
+            self.executor_with_data(&prefix_rec, src.clone(), req, None, false, tool_data.clone())?;
         let out = self.out_region(&ex.plan, ex.long_edge, req);
         let size = out.size();
         let mut data = vec![[0.0f32; 4]; (size.w * size.h) as usize];
@@ -1686,7 +1735,7 @@ impl Engine {
     /// Size in px of a render of `req` (the whole frame or the roi).
     pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
         let (src, req) = self.resolve_render_source(rec, req)?;
-        let plan = self.plan_for(rec, &src, req.scale)?;
+        let plan = self.plan_for(rec, &src, req.scale, self.tool_data())?;
         let long = src.size.long_edge() as f32;
         Ok(self.out_region(&plan, long, req).size())
     }
@@ -2250,7 +2299,7 @@ impl Engine {
         let (frm, ex, _) = self.run_full(rec, 1.0, Some(stop))?;
         let (size, data) = self.read_frame(&frm, ex.long_edge, 1.0)?;
         let input = CpuImage { size, data };
-        let ctx = self.ctx_for_src(&ex.src, 1.0, frm.frame);
+        let ctx = Self::ctx_for_src(&ex.src, 1.0, frm.frame, ex.plan.tool_data.clone());
         drop(ex);
         let blobs = pollster::block_on(bake(BakeCtx {
             input,
@@ -2334,7 +2383,7 @@ impl Engine {
             {
                 let def = self.def(i)?;
                 if def.is_geometry() && !i.is_identity(&def) {
-                    let ctx = self.ctx_for_src(src, 1.0, plan.frames[&i.id]);
+                    let ctx = Self::ctx_for_src(src, 1.0, plan.frames[&i.id], plan.tool_data.clone());
                     out.push((i.clone(), ctx));
                 }
             }
@@ -2359,11 +2408,14 @@ impl Engine {
             return Ok(vec![]);
         };
         let src = self.source(rec)?;
-        let plan = self.plan_for(rec, &src, 1.0)?;
+        let plan = self.plan_for(rec, &src, 1.0, self.tool_data())?;
         let frame = plan.frames.get(&inst).copied().unwrap_or(plan.final_frame);
         let after = self.geometry_after(rec, &src, inst, &plan)?;
         let mut out = Vec::new();
-        for h in hf(&i.params, &self.ctx_for_src(&src, 1.0, frame)) {
+        for h in hf(
+            &i.params,
+            &Self::ctx_for_src(&src, 1.0, frame, plan.tool_data.clone()),
+        ) {
             let mut at = h.at;
             for (g, ctx) in &after {
                 at = self.forward(g, ctx, at)?;
@@ -2380,7 +2432,7 @@ impl Engine {
     /// Maps a final-output position back into `inst`'s own frame (for clicks and drags).
     pub fn screen_to_tool(&self, rec: &EditRecord, inst: InstanceId, pos: Pt) -> Result<Pt> {
         let src = self.source(rec)?;
-        let plan = self.plan_for(rec, &src, 1.0)?;
+        let plan = self.plan_for(rec, &src, 1.0, self.tool_data())?;
         let after = self.geometry_after(rec, &src, inst, &plan)?;
         let mut p = pos;
         for (g, ctx) in after.iter().rev() {
@@ -2409,6 +2461,7 @@ impl Engine {
             .get(&full.id.0)
             .cloned()
             .flatten();
+        let tool_data = self.tool_data();
         let no_frames = HashMap::new();
         for src in [Some(full), binned].into_iter().flatten() {
             let mut probes = HashMap::new();
@@ -2417,6 +2470,7 @@ impl Engine {
                 frames: &no_frames,
                 probes: &mut probes,
                 probe_scale: 1.0,
+                tool_data: tool_data.clone(),
             };
             self.collect_raw_probes(rec, &src, &mut walk)?;
             let mut prefix = Vec::new();
@@ -2444,10 +2498,11 @@ impl Engine {
     /// the whole stack.
     pub fn tool_ctx(&self, rec: &EditRecord, inst: InstanceId) -> Result<Ctx> {
         let src = self.source(rec)?;
+        let data = self.tool_data();
         let frame = self
-            .frame_at(rec, &src, inst, 1.0)?
+            .frame_at(rec, &src, inst, 1.0, &data)?
             .ok_or(EngineError::UnknownInstance(inst))?;
-        Ok(self.ctx_for_src(&src, 1.0, frame))
+        Ok(Self::ctx_for_src(&src, 1.0, frame, data))
     }
 
     /// Input frame of one instance, walking only the frame-changing `bounds` callbacks.
@@ -2459,13 +2514,16 @@ impl Engine {
         src: &SourceImage,
         inst: InstanceId,
         scale: f32,
+        tool_data: &ToolData,
     ) -> Result<Option<Frame>> {
+        #[allow(clippy::too_many_arguments)]
         fn walk(
             eng: &Engine,
             src: &SourceImage,
             entries: &[StackEntry],
             mut frame: Frame,
             scale: f32,
+            tool_data: &ToolData,
             inst: InstanceId,
             found: &mut Option<Frame>,
         ) -> Result<Frame> {
@@ -2483,7 +2541,7 @@ impl Engine {
                                     def.id
                                 ))
                             })?;
-                            let ctx = eng.ctx_for_src(src, scale, frame);
+                            let ctx = Engine::ctx_for_src(src, scale, frame, tool_data.clone());
                             let r = bounds(&i.params, &ctx, frame.rect());
                             frame = Frame {
                                 pt: [r.width().max(1e-4), r.height().max(1e-4)],
@@ -2506,7 +2564,7 @@ impl Engine {
                         }
                         // Frames of a ministack's entries stay inside it, exactly as
                         // `plan_for` discards the frame `walk` returns for the group.
-                        walk(eng, src, &ms.entries, frame, scale, inst, found)?;
+                        walk(eng, src, &ms.entries, frame, scale, tool_data, inst, found)?;
                     }
                 }
             }
@@ -2522,7 +2580,7 @@ impl Engine {
             return Ok(Some(start));
         }
         let mut found = None;
-        walk(self, src, &rec.stack, start, scale, inst, &mut found)?;
+        walk(self, src, &rec.stack, start, scale, tool_data, inst, &mut found)?;
         Ok(found)
     }
 
@@ -2776,4 +2834,159 @@ fn container_mask(entries: &[StackEntry], id: InstanceId) -> Option<InstanceId> 
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::Primaries;
+    use crate::edit::SourceId;
+    use crate::io::SourcePixels;
+    use crate::tool::{Callbacks, FilterGraph, Icon, Pass, Placement, TexDecl, TexFormat, TexRef};
+
+    fn probe_tool() -> ToolDef {
+        ToolDef {
+            id: ToolId::new("test.tool_data_probe"),
+            version: 1,
+            name: "Tool Data Probe".into(),
+            icon: Icon::Svg("<svg/>".into()),
+            input: InputKind::Rgb,
+            output: ToolOutput::Image,
+            placement: Placement::Middle,
+            advisories: vec![],
+            identity_at_default: false,
+            params: vec![],
+            kind: ToolKind::Filter(FilterGraph {
+                passes: vec![Pass {
+                    name: "add_probe".into(),
+                    wgsl: "@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) { let dims = textureDimensions(core_out); if (id.x >= dims.x || id.y >= dims.y) { return; } let px = textureLoad(core_input, vec2i(id.xy), 0); textureStore(core_out, vec2i(id.xy), vec4f(px.rgb + vec3f(core_probe().x), px.a)); }".into(),
+                    reads: vec![TexRef::Input],
+                    writes: TexDecl {
+                        name: "out".into(),
+                        scale: 1.0,
+                        format: TexFormat::Rgba32f,
+                    },
+                    when: vec![],
+                    fallback: None,
+                }],
+                pixel_wgsl: None,
+                pixel_when_default: vec![],
+            }),
+            callbacks: Callbacks {
+                frame_probe: Some(FrameProbe {
+                    needed: Arc::new(|_, _| false),
+                    compute: Arc::new(|_, pctx| {
+                        let v = pctx.ctx.tool_data::<f32>().copied().unwrap_or(0.0);
+                        ProbeValue {
+                            stat: [v, 0.0, 0.0, 0.0],
+                            data: vec![],
+                        }
+                    }),
+                }),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn stale_render_after_set_tool_data_does_not_poison_caches_or_proxy() {
+        let Ok(gpu) = GpuContext::headless() else {
+            return;
+        };
+        let mut reg = Registry::new(crate::registry::DeviceLimits::DESKTOP);
+        let def = probe_tool();
+        reg.add_tool(def.clone()).unwrap();
+        let eng = Engine::new(gpu, reg);
+
+        let size = Size::new(64, 64);
+        let src_img = SourceImage::new(
+            SourceId("race".into()),
+            crate::util::hash_bytes(b"race"),
+            size,
+            Primaries::REC709,
+            SourcePixels::Rgb(vec![[0.1, 0.1, 0.1, 1.0]; (size.w * size.h) as usize]),
+        );
+        let mut rec = eng.add_source(src_img).unwrap();
+        let inst = rec.instance(&def);
+        let inst_id = inst.id;
+        rec.stack.push(StackEntry::Tool(inst));
+        let src = eng.source(&rec).unwrap();
+
+        // Snapshot G1 in two executors (proxy-mode and direct-mode) before set_tool_data.
+        eng.set_tool_data(0.25f32);
+        let mut stale_proxy = eng
+            .executor_with(&rec, src.clone(), RenderRequest::full(0.5), None, true)
+            .unwrap();
+        let mut stale_direct = eng
+            .executor_with(&rec, src.clone(), RenderRequest::full(1.0), None, true)
+            .unwrap();
+        let g1 = stale_direct.plan.tool_data.generation();
+        let reqs_g1 = stale_direct
+            .requirements(Region::new(0, 0, 64, 64), false)
+            .unwrap();
+        let base_key_g1 = stale_direct.base_key(&reqs_g1);
+        let proxy_key_g1 = stale_proxy.proxy_key();
+
+        // Advance tool data to G2 (as UI thread does without render_lock).
+        eng.set_tool_data(0.75f32);
+        let g2 = eng.tool_data().generation();
+        assert_ne!(g1, g2);
+
+        // Stale G1 renders finish and write their caches.
+        stale_proxy.run(Region::new(0, 0, 32, 32), false).unwrap();
+        stale_direct.run(Region::new(0, 0, 64, 64), false).unwrap();
+
+        // Proxy must not have been populated by the stale G1 render.
+        assert!(
+            eng.proxy.lock().unwrap().is_empty(),
+            "stale render must not insert into engine proxy cache"
+        );
+        // Probe lookup at G2 must not hit G1's cached probe value.
+        assert!(
+            eng.frame_probe_value(&rec, inst_id).unwrap().is_none(),
+            "G2 lookup must not hit G1 probe_stats entry"
+        );
+
+        // Keys for G2 differ from G1.
+        let fresh_direct = eng
+            .executor_with(&rec, src.clone(), RenderRequest::full(1.0), None, true)
+            .unwrap();
+        let fresh_proxy = eng
+            .executor_with(&rec, src.clone(), RenderRequest::full(0.5), None, true)
+            .unwrap();
+        assert_ne!(
+            base_key_g1,
+            fresh_direct.base_key(&reqs_g1),
+            "base_key must include tool_data generation"
+        );
+        assert_ne!(
+            proxy_key_g1,
+            fresh_proxy.proxy_key(),
+            "proxy_key must include tool_data generation"
+        );
+        assert_ne!(
+            Engine::probe_input_key(&src, &rec, &[], g1),
+            Engine::probe_input_key(&src, &rec, &[], g2),
+            "probe_input_key must include tool_data generation"
+        );
+        drop(fresh_direct);
+        drop(fresh_proxy);
+
+        // Fresh G2 render sees G2's probe value (0.75), not G1's (0.25).
+        let (out_direct, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+        let (out_proxy, _) = eng.render_pixels(&rec, RenderRequest::full(0.5)).unwrap();
+        let probe = eng.frame_probe_value(&rec, inst_id).unwrap().unwrap();
+        assert_eq!(probe.stat[0], 0.75);
+        // 0.1 + 0.75 = 0.85 linear (~0.93 sRGB) vs 0.1 + 0.25 = 0.35 linear (~0.63 sRGB).
+        assert!(
+            out_direct.data[0][0] > 0.85,
+            "direct render got stale G1 pixels: {:?}",
+            out_direct.data[0]
+        );
+        assert!(
+            out_proxy.data[0][0] > 0.85,
+            "proxy render got stale G1 pixels: {:?}",
+            out_proxy.data[0]
+        );
+    }
 }

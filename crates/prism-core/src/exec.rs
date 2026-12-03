@@ -156,6 +156,8 @@ pub(crate) struct Plan {
     pub probes: HashMap<InstanceId, PlannedProbe>,
     pub final_frame: Frame,
     pub res: Resources,
+    /// Snapshot of `Engine::tool_data` taken once for this plan/render.
+    pub tool_data: crate::tool::ToolData,
 }
 
 /// One instance's frame probe result for a render: the value, its content hash (part of
@@ -437,8 +439,9 @@ fn largest_proxy_scale(size: Size, want: f32, max_side: u32) -> f32 {
         .unwrap_or(0.0)
 }
 
-/// Hash of what a developed proxy shows, apart from its scale.
-pub(crate) fn proxy_content_key(src: &SourceImage, rec: &EditRecord) -> u64 {
+/// Hash of what a developed proxy shows, apart from its scale. `data_gen` is the engine's
+/// tool data generation ([`Engine::set_tool_data`]): raw tools may read that data.
+pub(crate) fn proxy_content_key(src: &SourceImage, rec: &EditRecord, data_gen: u64) -> u64 {
     // Instance ids are left out: a raw block rebuilt with the same tools and values (the
     // press-and-hold original, a demosaic picked again) develops the same pixels.
     let content = |i: &Instance| {
@@ -450,7 +453,7 @@ pub(crate) fn proxy_content_key(src: &SourceImage, rec: &EditRecord) -> u64 {
             .fold(content(&r.demosaic), |h, t| mix(h, content(t)))
     });
     mix(
-        mix(src.content_hash, hash_of(&(src.size, src.bin()))),
+        mix(src.content_hash, hash_of(&(src.size, src.bin(), data_gen))),
         mix(hash_of(&rec.working), raw),
     )
 }
@@ -492,7 +495,7 @@ impl<'a> Exec<'a> {
             // final preview's scale since the proxy was built.
             let cached = (scale < proxy_scale)
                 .then(|| {
-                    let content = proxy_content_key(&src, rec);
+                    let content = proxy_content_key(&src, rec, plan.tool_data.generation());
                     eng.proxy
                         .lock()
                         .unwrap()
@@ -543,6 +546,7 @@ impl<'a> Exec<'a> {
             frame: frame.rect(),
             lens: self.src.lens.clone(),
             shading: self.src.shading.clone(),
+            data: self.plan.tool_data.clone(),
         }
     }
 
@@ -1280,7 +1284,11 @@ impl<'a> Exec<'a> {
             hash_of(&(
                 others,
                 &self.rec.working,
-                (self.src.size, self.src.bin()),
+                (
+                    self.src.size,
+                    self.src.bin(),
+                    self.plan.tool_data.generation(),
+                ),
                 (input.frame.pt, self.scale.to_bits(), region),
             )),
         );
@@ -1620,12 +1628,16 @@ impl<'a> Exec<'a> {
         })
     }
 
-    fn base_key(&self, reqs: &Reqs) -> u64 {
+    pub(crate) fn base_key(&self, reqs: &Reqs) -> u64 {
         let raw = self.rec.raw.as_ref().map(hash_of).unwrap_or(0);
         let a = mix(
             mix(
                 self.src.content_hash,
-                hash_of(&(self.src.size, self.src.bin())),
+                hash_of(&(
+                    self.src.size,
+                    self.src.bin(),
+                    self.plan.tool_data.generation(),
+                )),
             ),
             self.scale.to_bits() as u64,
         );
@@ -1643,9 +1655,9 @@ impl<'a> Exec<'a> {
 
     /// Key of the developed preview proxy: source + raw block + working space + proxy scale
     /// (exactly what the develop depends on; independent of the stack).
-    fn proxy_key(&self) -> u64 {
+    pub(crate) fn proxy_key(&self) -> u64 {
         mix(
-            proxy_content_key(&self.src, self.rec),
+            proxy_content_key(&self.src, self.rec, self.plan.tool_data.generation()),
             self.proxy_scale.to_bits() as u64,
         )
     }
@@ -1711,22 +1723,28 @@ impl<'a> Exec<'a> {
             let b = self.base(tile, sreg, self.proxy_scale)?;
             self.stamp_to_proxy(&b, &proxy, tile.origin())?;
         }
-        let content_key = proxy_content_key(&self.src, self.rec);
-        let mut map = self.eng.proxy.lock().unwrap();
-        map.insert(
-            slot,
-            crate::engine::ProxyEntry {
-                key,
-                content_key,
-                scale: self.proxy_scale,
-                img: proxy.clone(),
-            },
-        );
-        // Once the full-quality proxy lands, free the Stage-2 binned proxy texture.
-        if !self.is_binned {
-            map.remove(&(id, true));
+        let data_gen = self.plan.tool_data.generation();
+        let content_key = proxy_content_key(&self.src, self.rec, data_gen);
+        // Lock `tool_data` before `proxy` (same order as `Engine::set_tool_data`) so an
+        // interleaving `set_tool_data` cannot clear `proxy` before we insert a stale one.
+        let current = self.eng.tool_data.lock().unwrap();
+        if current.generation() == data_gen {
+            let mut map = self.eng.proxy.lock().unwrap();
+            map.insert(
+                slot,
+                crate::engine::ProxyEntry {
+                    key,
+                    content_key,
+                    scale: self.proxy_scale,
+                    img: proxy.clone(),
+                },
+            );
+            // Once the full-quality proxy lands, free the Stage-2 binned proxy texture.
+            if !self.is_binned {
+                map.remove(&(id, true));
+            }
         }
-        drop(map);
+        drop(current);
         self.eng
             .proxy_builds
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

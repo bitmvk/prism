@@ -153,6 +153,7 @@ const UI_ICONS: &[(&str, &str)] = &[
     ("invert", include_str!("../assets/ui/contrast.svg")),
     ("overlay", include_str!("../assets/ui/blend.svg")),
     ("more", include_str!("../assets/ui/ellipsis-vertical.svg")),
+    ("check", include_str!("../assets/ui/check.svg")),
 ];
 
 /// How thoroughly a preview is rendered. Ordered from lowest to highest quality so a
@@ -498,10 +499,12 @@ struct DoubleTapDrag {
     active: bool,
 }
 
-/// Cached fit-resolution unedited photo (empty stack, default RAW), invalidated only on open.
+/// Cached fit-resolution unedited photo (empty stack, the photo's raw block): valid for the
+/// open photo while its raw block is the one it was rendered with ([`State::original_fit_fresh`]).
 struct CachedOriginalFit {
     pixels: Pixels,
     open_gen: u64,
+    raw: Option<RawBlock>,
     #[cfg(test)]
     frame_px: (u32, u32),
 }
@@ -686,8 +689,10 @@ pub struct State {
     original_gen: Arc<AtomicU64>,
     /// Active original-hold render generation currently in flight.
     original_in_flight: Option<u64>,
-    /// Cached unedited fit preview (empty stack, default RAW), invalidated only on photo open.
+    /// Cached unedited fit preview (empty stack, the photo's raw block).
     original_fit: Option<CachedOriginalFit>,
+    /// The raw block of the original fit render in flight (`original_in_flight`).
+    original_raw: Option<RawBlock>,
     /// True while a single-finger press on the photo is waiting for the hold threshold.
     hold_armed: bool,
     /// True while the user is holding the photo to view the original.
@@ -773,6 +778,10 @@ pub struct State {
     /// The RAW settings panel (demosaic choice) is open. It is its own panel entry, so it
     /// never appears merely because no tool is selected.
     raw_open: bool,
+    /// The RAW panel shows the imported lens profiles instead of its settings.
+    lens_profiles_open: bool,
+    /// Settings and imported lens profiles kept in the app's private storage.
+    pub(crate) app_data: app_data::AppData,
     /// Undo and redo of the open photo's record.
     history: history::History,
     eyedropper: eyedropper::Eyedropper,
@@ -893,6 +902,7 @@ impl State {
             original_gen: Arc::new(AtomicU64::new(0)),
             original_in_flight: None,
             original_fit: None,
+            original_raw: None,
             hold_armed: false,
             holding_original: false,
             clock: 0.0,
@@ -936,6 +946,14 @@ impl State {
             masks: masks::Masks::default(),
             masks_open: false,
             raw_open: false,
+            lens_profiles_open: false,
+            // Tests keep everything in memory; they load a temporary folder when they need one.
+            app_data: app_data::AppData::load(if cfg!(test) {
+                None
+            } else {
+                app_data::default_dir()
+            }
+            .as_deref()),
             history: history::History::default(),
             eyedropper: eyedropper::Eyedropper::default(),
             wheel_drag: None,
@@ -974,6 +992,48 @@ impl State {
         self.drag_moved.clear();
         self.slider_thumb_tap.clear();
         self.matrix_last_tap = None;
+    }
+
+    /// Imports the lens profile file `name` (lensfun XML) and applies it. Not an edit.
+    pub(crate) fn add_lens_profile(&mut self, name: &str, bytes: &[u8]) {
+        match self.app_data.add_lens_profile(name, bytes) {
+            Ok(name) => {
+                self.lens_profiles_changed();
+                self.show_toast(format!("Imported lens profile {name}"), ToastKind::Info);
+            }
+            Err(e) => self.show_toast(
+                format!("{name} is not a usable lens profile: {e}"),
+                ToastKind::Error,
+            ),
+        }
+    }
+
+    /// Deletes the imported lens profile file `name`. Not an edit.
+    pub(crate) fn remove_lens_profile(&mut self, name: &str) {
+        match self.app_data.remove_lens_profile(name) {
+            Ok(()) => self.lens_profiles_changed(),
+            Err(e) => self.show_toast(format!("{name}: {e}"), ToastKind::Error),
+        }
+    }
+
+    /// Hands the imported lens profiles to the engine and shows the photo with them: the
+    /// same record now renders differently, like an edit that takes no undo step.
+    fn lens_profiles_changed(&mut self) {
+        let Some(eng) = self.engine.clone() else { return };
+        self.app_data.apply_lens_profiles(&eng);
+        self.vignette_source.replace(None);
+        self.original_gen.fetch_add(1, Ordering::SeqCst);
+        self.original_rendered.cancel();
+        self.clear_original_busy();
+        self.original_fit = None;
+        self.original_raw = None;
+        self.last_preview_render = None;
+        self.curve_hist_failed = None;
+        self.curve_histograms.clear();
+        if self.rec.is_some() {
+            self.edit_rev += 1;
+            self.render(Quality::Final);
+        }
     }
 
     fn show_toast(&mut self, msg: impl Into<String>, kind: ToastKind) {
@@ -1779,19 +1839,27 @@ impl State {
         );
     }
 
-    /// Pre-renders the fit-resolution unedited photo in the background (once per open photo,
-    /// after the edited fit preview lands) so press-and-hold Original at fit is instant.
+    /// Whether `original_fit` shows the open photo with its current raw block.
+    fn original_fit_fresh(&self) -> bool {
+        let open_gen = self.open_gen.load(Ordering::SeqCst);
+        self.original_fit.as_ref().is_some_and(|o| {
+            o.open_gen == open_gen && self.rec.as_ref().is_some_and(|r| r.raw == o.raw)
+        })
+    }
+
+    /// Pre-renders the fit-resolution unedited photo in the background (once per open photo
+    /// and raw block, after the edited fit preview lands) so press-and-hold Original at fit
+    /// is instant.
     fn schedule_original_fit(&mut self) {
-        if self.original_fit.is_some()
-            || self.original_in_flight.is_some()
-            || self.original_rendered.is_pending()
-        {
+        let Some(rec) = self.rec.as_ref() else { return };
+        let in_flight = self.original_in_flight.is_some() || self.original_rendered.is_pending();
+        // A render in flight for another raw block is superseded below (new generation).
+        if self.original_fit_fresh() || (in_flight && self.original_raw == rec.raw) {
             return;
         }
-        let (Some(eng), Some(rec)) = (self.engine.clone(), self.rec.as_ref()) else {
-            return;
-        };
-        let orig_rec = original_fit_record(&eng, rec);
+        let Some(eng) = self.engine.clone() else { return };
+        let orig_rec = original_fit_record(rec);
+        self.original_raw = orig_rec.raw.clone();
         let generation = self.original_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let open_gen = self.open_gen.load(Ordering::SeqCst);
         let (lock, gens, open_gens) = (
@@ -1890,7 +1958,7 @@ impl State {
             }
             return;
         }
-        if self.original_fit.is_some() {
+        if self.original_fit_fresh() {
             return;
         }
         self.schedule_original_fit();
@@ -2352,6 +2420,7 @@ impl State {
     }
 
     fn set_engine(&mut self, eng: Arc<Engine>) {
+        self.app_data.apply_lens_profiles(&eng);
         for def in eng.registry().tools() {
             let p = match &def.icon {
                 Icon::Svg(svg) => svg_pixels(svg),
@@ -2879,11 +2948,8 @@ fn open_photo_with(
     // Stage 1: extract the largest embedded JPEG preview before full RAW decode (outside
     // `lock`, pure CPU). Skip when the photo has saved edits so we don't flash an unedited
     // embedded preview over edited work.
-    let has_saved_edits = store
-        .load(&src.id)
-        .ok()
-        .flatten()
-        .is_some_and(|r| !r.stack.is_empty());
+    let saved = store.load(&src.id).ok().flatten();
+    let has_saved_edits = saved.as_ref().is_some_and(|r| !r.stack.is_empty());
     if !has_saved_edits
         && let Ok(Some((size, rgba))) = Engine::embedded_preview(&src)
         && gens.load(Ordering::SeqCst) == open_gen
@@ -2911,9 +2977,12 @@ fn open_photo_with(
     // never in RAM at once. From here on a failed open leaves the app without a photo
     // rather than with one whose pixels are gone.
     eng.clear_sources();
-    let (img, rec) = eng
+    let (img, mut rec) = eng
         .open(&src, store)
         .map_err(|e| OpenErr::cleared(e.to_string(), open_gen))?;
+    if saved.is_none() {
+        add_default_raw_tools(eng, &mut rec);
+    }
     let use_binned_stage = should_use_binned_stage(eng, &rec, img.size);
     Ok(Opened {
         rec,
@@ -2921,6 +2990,26 @@ fn open_photo_with(
         open_gen,
         use_binned_stage,
     })
+}
+
+/// Raw block tools a newly opened raw photo starts with (not one with saved edits). The
+/// RAW panel's switches still take them off.
+const DEFAULT_RAW_TOOLS: [&str; 1] = [VIGNETTE_CORRECTION];
+
+/// Adds [`DEFAULT_RAW_TOOLS`] to a new record's raw block (non-raw photos have none).
+fn add_default_raw_tools(eng: &Engine, rec: &mut EditRecord) {
+    for tool in DEFAULT_RAW_TOOLS {
+        let Some(def) = eng.registry().tool(&ToolId::new(tool)) else {
+            continue;
+        };
+        let missing = rec.raw.as_ref().is_some_and(|r| r.tools.iter().all(|t| t.tool != def.id));
+        if missing {
+            let inst = rec.instance(def);
+            if let Some(raw) = rec.raw.as_mut() {
+                raw.tools.push(inst);
+            }
+        }
+    }
 }
 
 /// Renders the full-resolution JPEG into memory (no file is touched yet).
@@ -2936,36 +3025,21 @@ fn write_jpeg(handle: &FileHandle, jpeg: &[u8]) -> Result<String, String> {
     Ok(handle.name().to_string())
 }
 
-/// Resets `orig`'s raw block to the unedited settings used by "show original": the default
-/// demosaic tool with default parameters and no mosaic tools. Non-raw sources keep `None`.
-fn reset_original_raw(eng: &Engine, rec: &EditRecord, orig: &mut EditRecord) {
-    orig.raw = None;
-    if rec.raw.is_some()
-        && let Some(cfa) = eng.source_cfa(rec)
-        && let Some(def) = eng.demosaic_tools(&cfa).into_iter().next().cloned()
-    {
-        let demosaic = orig.instance(&def);
-        orig.raw = Some(RawBlock {
-            demosaic,
-            tools: Vec::new(),
-        });
-    }
-}
-
-/// Unedited record for press-and-hold "show original" at fit: empty stack and default RAW
-/// settings (default demosaic tool with default parameters, no mosaic tools).
-fn original_fit_record(eng: &Engine, rec: &EditRecord) -> EditRecord {
+/// Unedited record for press-and-hold "show original" at fit: an empty stack on the photo's
+/// own raw block. The raw block stays as edited (demosaic and raw tools with their params):
+/// it does the RGB conversion and the corrections the photo needs, and sharing it lets the
+/// original reuse the edit's preview proxy.
+fn original_fit_record(rec: &EditRecord) -> EditRecord {
     let mut orig = EditRecord::new(rec.source.clone());
     orig.working = rec.working;
     orig.output = rec.output.clone();
-    reset_original_raw(eng, rec, &mut orig);
+    orig.raw = rec.raw.clone();
     orig
 }
 
 /// Content-only record for press-and-hold "show original" while zoomed: keeps geometry
-/// transforms as-is so pixels line up at the exact on-screen location and zoom level,
-/// disables every non-geometry stack entry, and resets the raw block to the same defaults
-/// as the fit-level original (a zoomed original must not keep raw edits).
+/// transforms as-is so pixels line up at the exact on-screen location and zoom level, and
+/// disables every non-geometry stack entry. The raw block stays as edited, as at fit.
 fn original_zoomed_record(eng: &Engine, rec: &EditRecord) -> EditRecord {
     let mut orig = rec.clone();
     for entry in &mut orig.stack {
@@ -2984,7 +3058,6 @@ fn original_zoomed_record(eng: &Engine, rec: &EditRecord) -> EditRecord {
             }
         }
     }
-    reset_original_raw(eng, rec, &mut orig);
     orig
 }
 
@@ -3449,8 +3522,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         && !s.needs_full_proxy
                         && s.has_preview
                         && !s.rendered.is_pending()
-                        && s.original_fit.is_none()
-                        && s.original_in_flight.is_none()
+                        && !s.original_fit_fresh()
                     {
                         s.schedule_original_fit();
                     }
@@ -3531,10 +3603,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         s.set_open_stage(OpenStage::Full);
                         // Refresh original_fit at full quality if none cached yet (or if a
                         // binned original_fit was cached during a Stage-2 hold).
-                        if !s.holding_original
-                            && s.original_in_flight.is_none()
-                            && s.original_fit.is_none()
-                        {
+                        if !s.holding_original && !s.original_fit_fresh() {
                             s.schedule_original_fit();
                         }
                     } else {
@@ -3578,6 +3647,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     s.original_fit = Some(CachedOriginalFit {
                         pixels: px,
                         open_gen: p.open_gen,
+                        raw: s.original_raw.clone(),
                         #[cfg(test)]
                         frame_px: p.frame_px,
                     });
@@ -5206,6 +5276,7 @@ fn tap_raw(s: &mut State) {
         let open = panel_view(s) != PanelView::Raw;
         close_panels(s);
         s.raw_open = open;
+        s.lens_profiles_open = false;
     }
 }
 
@@ -5414,6 +5485,7 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
             .on_press(|s: &mut State| {
                 close_panels(s);
                 s.raw_open = true;
+                s.lens_profiles_open = false;
             });
         list = list.child(raw_row);
     }
@@ -5946,6 +6018,9 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
 fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
     let t = tok::theme(true);
     let raw = rec.raw.as_ref()?;
+    if s.lens_profiles_open {
+        return Some(lens_profiles_view(s));
+    }
     let cfa = eng.source_cfa(rec)?;
     let mut r = row().w_full().gap(4.0).flex_wrap();
     for def in eng.demosaic_tools(&cfa) {
@@ -5992,15 +6067,174 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
                     .color(t.text_secondary),
             )
             .child(r)
-            .children(vignette),
+            .children(vignette)
+            .child(lens_profiles_row(s)),
     ))
+}
+
+/// The RAW panel's entry to the imported lens profiles.
+fn lens_profiles_row(s: &State) -> El {
+    let t = tok::theme(true);
+    let n = s.app_data.lens_profiles().len();
+    let detail = match n {
+        0 => "None imported".to_string(),
+        1 => "1 file imported".to_string(),
+        n => format!("{n} files imported"),
+    };
+    row()
+        .key("raw-lens-profiles")
+        .w_full()
+        .h(STACK_ROW_H)
+        .px(4.0)
+        .gap(10.0)
+        .center_y()
+        .radius(12.0)
+        .hover(t.hover)
+        .press(t.press)
+        .role("button")
+        .label(format!("Lens profiles, {detail}"))
+        .child(icon(s, "ui:open", 20.0).a11y_hidden())
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .a11y_hidden()
+                .child(text("Lens profiles").font(type_::BODY).color(t.text))
+                .child(
+                    text(detail)
+                        .font(type_::LABEL)
+                        .color(t.text_secondary)
+                        .truncate(),
+                ),
+        )
+        .on_press(|s: &mut State| s.lens_profiles_open = true)
+}
+
+/// The imported lens profile files (lensfun XML), each with a delete button, and adding one
+/// through the system file picker. Shown in the RAW panel.
+fn lens_profiles_view(s: &State) -> El {
+    let t = tok::theme(true);
+    let add = panel_button(s, "lens-profile-add".into(), "ui:add", "Add lens profile").on_press_tx(
+        |_: &mut State, tx: &mut Tx| {
+            let options = FileDialogOptions {
+                title: "Add lens profile".into(),
+                ..Default::default()
+            }
+            .filter("Lens profiles (lensfun XML)", &["xml"]);
+            tx.pick_file(options, |s: &mut State, res, _tx: &mut Tx| match res {
+                Ok(Some(handle)) => {
+                    let too_large = handle
+                        .path()
+                        .and_then(|p| std::fs::metadata(p).ok())
+                        .is_some_and(|m| m.len() > app_data::MAX_PROFILE_BYTES as u64);
+                    if too_large {
+                        s.show_toast(
+                            format!(
+                                "{} is not a usable lens profile: the file is too large for a lens profile",
+                                handle.name()
+                            ),
+                            ToastKind::Error,
+                        );
+                    } else {
+                        match handle.reader().and_then(app_data::read_capped) {
+                            Ok(bytes) => s.add_lens_profile(handle.name(), &bytes),
+                            Err(e) => s.show_toast(format!("Read failed: {e}"), ToastKind::Error),
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => s.show_toast(format!("Picker failed: {e}"), ToastKind::Error),
+            });
+        },
+    );
+    let header = row()
+        .key("lens-profiles-header")
+        .w_full()
+        .h(PANEL_HEADER_H)
+        .center_y()
+        .child(
+            panel_button(s, "lens-profiles-back".into(), "ui:back", "Back to RAW settings")
+                .on_press(|s: &mut State| s.lens_profiles_open = false),
+        )
+        .child(
+            text("Lens profiles")
+                .key("lens-profiles-title")
+                .font(type_::TITLE)
+                .color(t.text)
+                .grow(1.0)
+                .min_w(0.0)
+                .px(4.0)
+                .truncate()
+                .role("heading"),
+        )
+        .child(add)
+        .child(panel_close(s, "lens-profiles-close", "Close panel").on_press(|s: &mut State| {
+            s.raw_open = false;
+            s.lens_profiles_open = false;
+        }));
+    let mut list = col()
+        .key("panel-lens-profiles")
+        .w_full()
+        .gap(STACK_ROW_GAP)
+        .child(header);
+    let files = s.app_data.lens_profiles();
+    if files.is_empty() {
+        list = list.child(
+            text("Add lensfun XML files to correct lenses the built-in profiles don't know. They take priority over the built-in ones.")
+                .key("lens-profiles-empty")
+                .font(type_::BODY)
+                .color(t.text_secondary)
+                .wrap(),
+        );
+    }
+    for (i, f) in files.iter().enumerate() {
+        let detail = match &f.profiles {
+            Ok(db) => match db.lenses.len() {
+                1 => "1 lens calibration".to_string(),
+                n => format!("{n} lens calibrations"),
+            },
+            Err(e) => format!("Not loaded: {e}"),
+        };
+        let name = f.name.clone();
+        list = list.child(
+            entry_row(format!("lens-profile-{i}"), false)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .justify_center()
+                        .role("group")
+                        .label(format!("{}, {detail}", f.name))
+                        .child(entry_name(f.name.clone(), f.profiles.is_ok()).a11y_hidden())
+                        .child(
+                            text(detail)
+                                .font(type_::LABEL)
+                                .color(t.text_secondary)
+                                .pl(4.0)
+                                .truncate()
+                                .a11y_hidden(),
+                        ),
+                )
+                .child(
+                    entry_button(
+                        s,
+                        format!("lens-profile-delete-{i}"),
+                        "ui:remove",
+                        &format!("Delete {}", f.name),
+                    )
+                    .on_press(move |s: &mut State| s.remove_lens_profile(&name)),
+                ),
+        );
+    }
+    panel_content_transition(list)
 }
 
 /// The raw block's automatic vignetting correction tool.
 const VIGNETTE_CORRECTION: &str = "builtin.raw.vignette";
 
 /// Vignette Correction's on/off switch; its description says where the correction comes
-/// from. On means the tool is in the raw block, off that it is not (the default).
+/// from. On means the tool is in the raw block (the default, [`DEFAULT_RAW_TOOLS`]), off
+/// that it is not.
 fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
     let raw = rec.raw.as_ref()?;
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
@@ -6898,7 +7132,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Some(eng), Some(rec)) => body.child(tool_bar(s, eng, rec, bottom)),
         _ => body.pb(bottom),
     };
-    let layers = [masks::menu(s), instance_menu(s), value_entry::dialog(s)];
+    let layers = [
+        masks::menu(s),
+        instance_menu(s),
+        value_entry::dialog(s),
+        masks::first_layer_dialog(s),
+    ];
     for layer in layers.into_iter().flatten() {
         body = body.children(layer);
     }
@@ -7197,10 +7436,8 @@ fn photo_stage(
                 }
             }
         } else {
-            let current_open = s.open_gen.load(Ordering::SeqCst);
-            let orig_ready = s.original_fit.as_ref().is_some_and(|orig| {
-                orig.open_gen == current_open && orig.pixels.size() != (0, 0)
-            });
+            let orig_ready = s.original_fit_fresh()
+                && s.original_fit.as_ref().is_some_and(|o| o.pixels.size() != (0, 0));
             original_pixels_ready = s.holding_original && orig_ready;
             let fit_pixels = if original_pixels_ready
                 && let Some(orig) = &s.original_fit
@@ -7798,7 +8035,8 @@ pub fn scene_photo(s: &mut State) {
 /// Android's Back (and Escape): puts an armed eyedropper away, else leaves a mask screen. An
 /// open dialog has already taken the key.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
-    ev.key == Key::Escape && (eyedropper::disarm(s) || masks::leave(s))
+    ev.key == Key::Escape
+        && (masks::cancel_first_layer_dialog(s) || eyedropper::disarm(s) || masks::leave(s))
 }
 
 /// The app definition (shared by the Android entry point and desktop development runs).
@@ -7817,6 +8055,7 @@ pub fn start() {
 
 rune::android_main!(start);
 
+mod app_data;
 mod eyedropper;
 mod history;
 mod masks;

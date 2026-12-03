@@ -106,7 +106,7 @@ fn lens_profile_flattens_the_falloff() {
         f_number: Some(4.5),
         crop_factor: None,
     };
-    let k = prism_tools::lensfun::profile(&info).unwrap().k;
+    let k = prism_tools::lensfun::profile(&info, None).unwrap().k;
     let rec = record(&eng, "vig-lens", k, |img| img.lens = Some(Arc::new(info)));
     check(&eng, rec, 0.04);
 }
@@ -308,7 +308,7 @@ fn metadata_corrections_skip_the_probe_develop() {
         f_number: Some(4.5),
         crop_factor: None,
     };
-    let k = prism_tools::lensfun::profile(&info).unwrap().k;
+    let k = prism_tools::lensfun::profile(&info, None).unwrap().k;
     let rec = with_tool(
         &eng,
         record(&eng, "vig-no-develop-lens", k, |img| img.lens = Some(Arc::new(info))),
@@ -321,4 +321,56 @@ fn metadata_corrections_skip_the_probe_develop() {
     assert_eq!(eng.debug_stats().probe_inputs, 1, "the estimate develops its input once");
     render(&eng, &rec);
     assert_eq!(eng.debug_stats().probe_inputs, 1, "and reuses it");
+}
+
+/// User lens profiles live with the engine: setting them drops the cached probes, so the
+/// next render of the same record uses the imported profile, and clearing them goes back.
+#[test]
+fn user_lens_profiles_replace_the_estimate_after_set() {
+    use prism_tools::lensfun::{Db, set_lens_profiles};
+    let eng = engine();
+    let info = LensInfo {
+        camera_make: "Testmaker".into(),
+        camera_model: "TC-1".into(),
+        lens_make: "Testmaker".into(),
+        lens_model: "TM 50mm f/2".into(),
+        focal_length: Some(50.0),
+        f_number: Some(2.0),
+        crop_factor: None,
+    };
+    let rec = with_tool(
+        &eng,
+        record(&eng, "vig-user", K, |img| img.lens = Some(Arc::new(info))),
+    );
+    let inst = rec.raw.as_ref().unwrap().tools[0].id;
+    let status = |eng: &Engine| {
+        let value = eng.frame_probe_value(&rec, inst).unwrap();
+        source(&eng.tool_ctx(&rec, inst).unwrap(), true, value.as_deref()).to_string()
+    };
+    render(&eng, &rec);
+    assert_eq!(status(&eng), "Estimated");
+
+    let xml = format!(
+        r#"<lensdatabase>
+            <camera><maker>Testmaker</maker><model>TC-1</model><mount>Test Mount</mount>
+                <cropfactor>1.5</cropfactor></camera>
+            <lens><maker>Testmaker</maker><model>TM 50mm f/2</model><mount>Test Mount</mount>
+                <cropfactor>1.5</cropfactor><calibration>
+                <vignetting model="pa" focal="50" aperture="2" distance="1000"
+                    k1="{}" k2="{}" k3="{}"/>
+            </calibration></lens>
+        </lensdatabase>"#,
+        K[0], K[1], K[2]
+    );
+    set_lens_profiles(&eng, &[Db::from_xml(&xml).unwrap()]);
+    assert_eq!(eng.frame_probe_value(&rec, inst).unwrap(), None, "probes were dropped");
+    assert_eq!(status(&eng), "Lens profile: Testmaker TM 50mm f/2 (imported)");
+    let after = corner_ratio(&eng, &rec);
+    assert!((after - 1.0).abs() < 0.04, "the exact profile flattens it: {after}");
+    let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
+    assert_eq!(value.stat, [K[0], K[1], K[2], 1.0]);
+
+    set_lens_profiles(&eng, &[]);
+    render(&eng, &rec);
+    assert_eq!(status(&eng), "Estimated");
 }
