@@ -447,7 +447,14 @@ impl LibraryUi {
         });
     }
 
-    /// Work in flight that tests wait on.
+    /// Library photos whose original couldn't be checked (tests).
+    #[cfg(test)]
+    pub(crate) fn unknown(&self) -> &HashSet<u64> {
+        &self.unknown
+    }
+
+    /// Work in flight that tests wait on. (A [`Latest`] stops being pending once its answer
+    /// is ready, before `poll` takes it: tests wait on the answer's effect too.)
     #[cfg(test)]
     pub(crate) fn busy(&self) -> bool {
         self.library.writing()

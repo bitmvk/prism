@@ -443,10 +443,9 @@ fn an_original_gone_since_the_last_check_fails_back_to_the_library() {
     media.remove("fake:c");
     let id = photo_id(&rt.state, "fake:c");
     tap(&mut rt, &format!("lib-photo-{id}"));
-    settle(&mut rt, "open fails", |s| {
-        quiet(s) && s.lib.screen == Screen::Library
+    settle(&mut rt, "open fails and c is found gone", |s| {
+        quiet(s) && s.lib.screen == Screen::Library && s.lib.missing.contains(&id)
     });
-    assert!(rt.state.lib.missing.contains(&id));
     assert!(toast_text(&rt.state).contains("Could not open"));
 }
 
@@ -549,8 +548,8 @@ fn a_failed_open_after_another_photo_leaves_both_untouched() {
     // c can't be read any more: its open fails before touching anything.
     media.remove("fake:c");
     tap(&mut rt, &format!("lib-photo-{c}"));
-    settle(&mut rt, "open fails", |s| {
-        quiet(s) && s.lib.screen == Screen::Library
+    settle(&mut rt, "open fails and c is found gone", |s| {
+        quiet(s) && s.lib.screen == Screen::Library && s.lib.missing.contains(&c)
     });
     escape(&mut rt);
     settle(&mut rt, "writes", quiet);
@@ -559,7 +558,6 @@ fn a_failed_open_after_another_photo_leaves_both_untouched() {
     assert_eq!(std::fs::read(&c_thumb).unwrap(), c_before);
     assert_eq!(rt.state.lib.editing, None);
     assert_eq!(crate::library_ui::source_of(&rt.state, a), Some(a_source));
-    assert!(rt.state.lib.missing.contains(&c));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -619,9 +617,11 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
     // Access taken away: nothing can be told, and the Library offers to allow it again.
     media.set_access(Access::None);
     media.remove("fake:a");
+    // Access changed: checked again, and nothing can be told.
     settle(&mut rt, "check without access", |s| {
-        quiet(s) && s.lib.missing.is_empty()
+        quiet(s) && s.lib.unknown().len() == 2
     });
+    assert!(rt.state.lib.missing.is_empty());
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "library-no-access"));
     tap(&mut rt, &format!("lib-photo-{c}"));
@@ -630,9 +630,13 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
     // An I/O error can't tell either.
     media.exists_unknown.store(true, Ordering::SeqCst);
     media.set_access(Access::Full);
-    media.resumes.fetch_add(1, Ordering::SeqCst);
-    rt.frame(1.0 / 60.0);
     settle(&mut rt, "check with errors", quiet);
+    // Frames enough for an answer that was ready but not taken to land.
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(rt.state.lib.unknown().len(), 2);
     assert!(rt.state.lib.missing.is_empty());
     assert!(!has(&rt, "library-no-access"));
 

@@ -490,6 +490,7 @@ impl Library {
     }
 
     /// Writes are queued or running.
+    #[cfg(test)]
     pub(crate) fn writing(&self) -> bool {
         self.writer.busy()
     }
