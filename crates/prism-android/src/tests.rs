@@ -3843,9 +3843,10 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
         rebuild_times_ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
     let after_rebuild = eng.debug_stats();
-    assert!(
-        after_rebuild.proxy_builds >= after_fit.proxy_builds + 3,
-        "rebuilding proxy per zoom step triggers 3 full-frame proxy builds"
+    assert_eq!(
+        after_rebuild.proxy_builds,
+        after_fit.proxy_builds + 1,
+        "the 0.75 step builds a full-density proxy (density steps); 0.85 and 0.95 reuse it"
     );
     let t_unzoom2 = Instant::now();
     let _ = render_preview(&eng, &rec, 20, Quality::Final, None, 1).unwrap();
@@ -5055,7 +5056,10 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
         "handle drag moved the crop corner: {crop:?} -> {after:?}"
     );
 
-    // Pressing away from all handles (centre of the crop box) DOES trigger show-original.
+    // Pressing away from all handles, outside the crop box (inside it a drag moves the
+    // box), DOES trigger show-original.
+    let off = widgets::image_to_local(Pt::new(0.08, 0.58), frame, img);
+    let (pcx, pcy) = (ox + off[0], oy + off[1]);
     rt.frame(1.0);
     rt.pointer_down(pcx, pcy);
     for _ in 0..25 {
@@ -6295,13 +6299,14 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     let handle_local = widgets::image_to_local(start_rect.min, frame, img);
     let (hx, hy) = (ox + handle_local[0], oy + handle_local[1]);
 
-    // 1. Pressing 35 pt away from the handle misses HIT_R (constant on-screen radius) and pans
-    //    the photo instead of dragging the crop corner.
+    // 1. Pressing 35 pt away from the handle, outside the crop box (inside it a drag moves
+    //    the box), misses HIT_R (constant on-screen radius) and pans the photo instead of
+    //    dragging the crop corner.
     let pan_before = rt.state.zoom.pan;
     rt.frame(1.0);
-    rt.pointer_down(hx + 35.0, hy + 35.0);
-    rt.pointer_move(hx + 55.0, hy + 45.0);
-    rt.pointer_up(hx + 55.0, hy + 45.0);
+    rt.pointer_down(hx - 35.0, hy - 35.0);
+    rt.pointer_move(hx - 15.0, hy - 25.0);
+    rt.pointer_up(hx - 15.0, hy - 25.0);
     settle(&mut rt, "off-handle pan at 1600%", idle);
     assert!(
         (rt.state.zoom.pan[0] - pan_before[0]).abs() > 10.0,
