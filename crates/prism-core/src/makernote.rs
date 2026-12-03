@@ -194,19 +194,7 @@ fn radial_map(frame: &Frame, gain: impl Fn(f32) -> f32) -> Option<GainMap> {
 /// illumination values. The illumination is a percentage of the centre (100 = unvignetted);
 /// the rationals use a denominator of 2048 but the value is the percentage.
 fn fuji_gains(bytes: &[u8], frame: &Frame) -> Option<Radial> {
-    // rawler's RAF decoder keeps its container parsing private, so read the documented
-    // big-endian pointer at offset 100 to the FujiIFD's TIFF and hand that TIFF to rawler.
-    let base = be_u32(bytes, 100)?;
-    let tiff = GenericTiffReader::new_with_buffer(bytes, base, 0, None).ok()?;
-    let root = tiff.root_ifd();
-    let mut cursor = Cursor::new(bytes);
-    // 0xf000 is an IFD-typed tag; rawler reads its value as a byte, so take the raw four
-    // bytes with the IFD's endianness.
-    let offset = root
-        .get_entry_raw_with_len(0xf000u16, &mut cursor, 4)
-        .ok()??
-        .get_force_u32(0);
-    let ifd = IFD::new(&mut cursor, offset, base, 0, root.endian, &[]).ok()?;
+    let ifd = fuji_ifd(bytes)?;
     let params = ifd.get_entry(0xf010u16)?;
     let Value::SRational(values) = &params.value else {
         return None;
@@ -486,8 +474,29 @@ fn interp(radii: &[f32], values: &[f32], r: f32) -> f32 {
     *values.last().unwrap()
 }
 
+/// The RAF's FujiIFD (the IFD behind tag 0xf000 of the FujiIFD TIFF), or `None` when
+/// `bytes` is not a RAF or the IFD cannot be read.
+pub(crate) fn fuji_ifd(bytes: &[u8]) -> Option<IFD> {
+    if !bytes.starts_with(b"FUJIFILM") {
+        return None;
+    }
+    // rawler's RAF decoder keeps its container parsing private, so read the documented
+    // big-endian pointer at offset 100 to the FujiIFD's TIFF and hand that TIFF to rawler.
+    let base = be_u32(bytes, 100)?;
+    let tiff = GenericTiffReader::new_with_buffer(bytes, base, 0, None).ok()?;
+    let root = tiff.root_ifd();
+    let mut cursor = Cursor::new(bytes);
+    // 0xf000 is an IFD-typed tag; rawler reads its value as a byte, so take the raw four
+    // bytes with the IFD's endianness.
+    let offset = root
+        .get_entry_raw_with_len(0xf000u16, &mut cursor, 4)
+        .ok()??
+        .get_force_u32(0);
+    IFD::new(&mut cursor, offset, base, 0, root.endian, &[]).ok()
+}
+
 /// Whether `buf` starts with a plain little- or big-endian TIFF header (magic 42).
-fn is_plain_tiff(buf: &[u8]) -> bool {
+pub(crate) fn is_plain_tiff(buf: &[u8]) -> bool {
     matches!(
         buf.get(0..4),
         Some([b'I', b'I', 42, 0]) | Some([b'M', b'M', 0, 42])

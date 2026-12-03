@@ -1,15 +1,34 @@
 id = "builtin.raw.vignette"
-version = 1
-name = "Vignette Correction"
+# v2: the tool also holds distortion and chromatic aberration correction (`distortion`,
+# `chromatic_aberration`) next to `vignetting`. Instances saved by v1 keep vignetting only.
+version = 2
+name = "Lens Corrections"
 icon = "icon.svg"
 input = "mosaic"
 output = "image"
 placement = "early"
 category = "optics"
 
-# Automatic lens vignetting correction. No params: the falloff comes from the file's
-# shading data, a lensfun lens profile or an estimate (see prism-tools
-# `vignette_correction.rs`) and arrives as the frame probe.
+# Automatic lens corrections. Vignetting comes from the file's shading data, a lensfun lens
+# profile or an estimate (see prism-tools `vignette_correction.rs`) and arrives as the frame
+# probe. Distortion and lateral chromatic aberration come from the file's own lens data
+# (DNG warp opcodes, Sony and Fujifilm tables); the core applies them while developing the
+# photo, before every other tool, so nothing photo-derived is stored here.
 [kind]
 type = "pixel"
 wgsl = "shader.wgsl"
+
+[[params]]
+key = "vignetting"
+label = "Vignetting"
+kind = { bool = { default = true } }
+
+[[params]]
+key = "distortion"
+label = "Distortion"
+kind = { bool = { default = true } }
+
+[[params]]
+key = "chromatic_aberration"
+label = "Chromatic aberration"
+kind = { bool = { default = true } }

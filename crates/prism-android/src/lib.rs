@@ -969,6 +969,10 @@ pub struct State {
     /// edit revision it was worked out for, so the lens profile lookup does not run every
     /// frame.
     vignette_source: RefCell<Option<(prism_core::edit::SourceRef, u64, String)>>,
+    /// Whether the open photo carries distortion and chromatic aberration data
+    /// (`[distortion, chromatic aberration]`), for the RAW panel's switches; worked out once
+    /// per source.
+    lens_warp_available: RefCell<Option<(prism_core::edit::SourceRef, [bool; 2])>>,
     /// Last [`tool_prefix_sig`], reused while the record is unchanged (`edit_rev`): `poll`
     /// and `view` ask for it on every frame a curve or canvas tool is open.
     prefix_sig_cache: RefCell<Option<CachedPrefixSig>>,
@@ -1133,6 +1137,7 @@ impl State {
             last_preview_render: None,
             cached_tool_ctx: RefCell::new(None),
             vignette_source: RefCell::new(None),
+            lens_warp_available: RefCell::new(None),
             prefix_sig_cache: RefCell::new(None),
             shown_crop_view: None,
             pending_jpeg: None,
@@ -1190,6 +1195,7 @@ impl State {
         };
         self.app_data.apply_lens_profiles(&eng);
         self.vignette_source.replace(None);
+        self.lens_warp_available.replace(None);
         self.original_gen.fetch_add(1, Ordering::SeqCst);
         self.original_rendered.cancel();
         self.clear_original_busy();
@@ -6825,6 +6831,7 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
         );
     }
     let vignette = raw_vignette_row(s, eng, rec);
+    let warp = raw_lens_warp_rows(s, eng, rec);
     Some(panel_content_transition(
         col()
             .key("panel-raw")
@@ -6851,6 +6858,7 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
             )
             .child(r)
             .children(vignette)
+            .children(warp)
             .child(lens_profiles_row(s)),
     ))
 }
@@ -7013,17 +7021,196 @@ fn lens_profiles_view(s: &State) -> El {
     panel_content_transition(list)
 }
 
-/// The raw block's automatic vignetting correction tool.
+/// The raw block's automatic lens corrections tool: vignetting, distortion and chromatic
+/// aberration, each with its own switch.
 const VIGNETTE_CORRECTION: &str = "builtin.raw.vignette";
 
-/// Vignette Correction's on/off switch; its description says where the correction comes
-/// from. On means the tool is in the raw block (the default, [`DEFAULT_RAW_TOOLS`]), off
-/// that it is not.
+/// Lens Corrections' switches (param keys), in the RAW panel's order.
+const LENS_SWITCHES: [&str; 3] = ["vignetting", "distortion", "chromatic_aberration"];
+
+/// Whether Lens Corrections' `key` switch is on in `rec`: the tool is in the raw block and
+/// the switch is set there.
+fn lens_switch_on(rec: &EditRecord, key: &str) -> bool {
+    rec.raw.as_ref().is_some_and(|r| {
+        r.tools
+            .iter()
+            .find(|t| t.tool.0 == VIGNETTE_CORRECTION)
+            .is_some_and(|t| t.params.get::<bool>(key).unwrap_or(true))
+    })
+}
+
+/// Flips Lens Corrections' `key` switch as one edit. The tool is in the raw block exactly
+/// while one of its switches is on (Distortion and Chromatic aberration count only when the
+/// file has that data): turning a switch on without it adds it with only that switch on,
+/// turning the last one off removes it (so a photo without corrections has no instance, as
+/// before the switches existed).
+///
+/// Distortion moves the corrected frame's valid area, so when the file has distortion data
+/// a constrained Geometry is fitted again in the same edit (never zoomed out: see
+/// [`refit_constrained_geometry`]). Chromatic aberration only moves red and blue, which
+/// never leaves blank pixels, and other switches change nothing Geometry covers. This lives
+/// here rather than in a tool callback: `on_change` sees only its own instance, and no hook
+/// runs when the raw block changes.
+fn toggle_lens_switch(s: &mut State, key: &'static str) {
+    let Some(eng) = s.engine.clone() else { return };
+    let available = s
+        .rec
+        .as_ref()
+        .map(|rec| lens_warp_available(s, &eng, rec))
+        .unwrap_or_default();
+    let refits = key == "distortion" && available[0];
+    // A switch counts as on only when it does something: Distortion and Chromatic
+    // aberration show off on a file without that data.
+    let shown_on = move |p: &prism_core::Params, i: usize, k: &str| {
+        p.get::<bool>(k).unwrap_or(true) && (i == 0 || available[i - 1])
+    };
+    let Some(def) = eng
+        .registry()
+        .tool(&ToolId::new(VIGNETTE_CORRECTION))
+        .cloned()
+    else {
+        return;
+    };
+    s.edit(Quality::Final, |rec| {
+        let on = lens_switch_on(rec, key);
+        let fresh = rec.instance(&def);
+        let Some(raw) = rec.raw.as_mut() else { return };
+        match raw.tools.iter().position(|t| t.tool == def.id) {
+            Some(i) => {
+                raw.tools[i].params.set(key, !on);
+                let p = &raw.tools[i].params;
+                if LENS_SWITCHES
+                    .iter()
+                    .enumerate()
+                    .all(|(i, k)| !shown_on(p, i, k))
+                {
+                    raw.tools.remove(i);
+                }
+            }
+            None => {
+                let mut inst = fresh;
+                for k in LENS_SWITCHES {
+                    inst.params.set(k, k == key);
+                }
+                raw.tools.push(inst);
+            }
+        }
+        if refits {
+            refit_constrained_geometry(&eng, rec);
+        }
+    });
+}
+
+/// Re-runs the crop-rect path of every constrained Geometry instance (top level or inside a
+/// masked group), so its `on_change` fits Scale to the current corrected frame (see
+/// `geometry_follow_ups`). That path only ever raises Scale: while the current Scale still
+/// covers the crop it is kept, so a Scale the user zoomed in to stays.
+fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
+    fn walk(entries: &[StackEntry], out: &mut Vec<(InstanceId, ParamValue)>) {
+        for e in entries {
+            match e {
+                StackEntry::Tool(i)
+                    if i.enabled
+                        && i.tool.0 == "builtin.geometry"
+                        && prism_tools::geometry_effective_constrain(&i.params) =>
+                {
+                    out.extend(i.params.get_at("crop.rect").map(|r| (i.id, r.clone())));
+                }
+                StackEntry::Tool(_) => {}
+                StackEntry::Masked(ms) => walk(&ms.entries, out),
+            }
+        }
+    }
+    let mut ids = Vec::new();
+    walk(&rec.stack, &mut ids);
+    for (id, rect) in ids {
+        let _ = eng.set_param(rec, id, &ParamPath::parse("crop.rect"), rect);
+    }
+}
+
+/// Which of distortion and chromatic aberration the open photo's file carries: asks the
+/// engine which warp a raw block with only that switch on would apply, as the context of
+/// an untouched Geometry right after it (the first stack tool sees the developed frame;
+/// raw block tools see the captured photo and carry no warp).
+fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> [bool; 2] {
+    if let Some((src, found)) = s.lens_warp_available.borrow().as_ref()
+        && *src == rec.source
+    {
+        return *found;
+    }
+    let found = (|| {
+        let raw = rec.raw.as_ref()?;
+        let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
+        let geometry = eng.registry().tool(&ToolId::new("builtin.geometry"))?;
+        Some([1, 2].map(|on| {
+            let mut probe = EditRecord::new(rec.source.clone());
+            let mut inst = probe.instance(def);
+            for (i, k) in LENS_SWITCHES.iter().enumerate() {
+                inst.params.set(k, i == on);
+            }
+            probe.raw = Some(RawBlock {
+                demosaic: raw.demosaic.clone(),
+                tools: vec![inst],
+            });
+            let first = probe.instance(geometry);
+            let id = first.id;
+            probe.stack.push(StackEntry::Tool(first));
+            eng.tool_ctx(&probe, id)
+                .is_ok_and(|c| c.lens_warp.is_some())
+        }))
+    })()
+    .unwrap_or_default();
+    s.lens_warp_available
+        .replace(Some((rec.source.clone(), found)));
+    found
+}
+
+/// The Distortion and Chromatic aberration switches; each says whether the file carries
+/// that correction. Without it the switch shows off and cannot be pressed.
+fn raw_lens_warp_rows(s: &State, eng: &Engine, rec: &EditRecord) -> Vec<El> {
+    if rec.raw.is_none() {
+        return vec![];
+    }
+    let available = lens_warp_available(s, eng, rec);
+    [
+        ("raw-distortion", "Distortion", "distortion", available[0]),
+        (
+            "raw-chromatic-aberration",
+            "Chromatic aberration",
+            "chromatic_aberration",
+            available[1],
+        ),
+    ]
+    .into_iter()
+    .map(|(el_key, label, key, found)| {
+        let detail = if found {
+            "Camera data"
+        } else {
+            "Not in this file"
+        };
+        let row = widgets::switch_row(
+            el_key.into(),
+            label,
+            found && lens_switch_on(rec, key),
+            !found,
+            Some(detail),
+        );
+        if found {
+            row.on_press(move |s: &mut State| toggle_lens_switch(s, key))
+        } else {
+            row
+        }
+    })
+    .collect()
+}
+
+/// The Vignetting switch; its description says where the correction comes from. New raw
+/// photos start with it on ([`DEFAULT_RAW_TOOLS`]).
 fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
     let raw = rec.raw.as_ref()?;
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
     let inst = raw.tools.iter().find(|t| t.tool == def.id);
-    let on = inst.is_some();
+    let on = lens_switch_on(rec, "vignetting");
     let cached = s
         .vignette_source
         .borrow()
@@ -7037,7 +7224,10 @@ fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
             // Every raw instance sees the same source metadata; the demosaic always exists.
             let ctx = eng.tool_ctx(rec, raw.demosaic.id).ok()?;
             // Cache-only: `None` until a render of this edit has computed the probe.
-            let probe = inst.and_then(|i| eng.frame_probe_value(rec, i.id).ok().flatten());
+            // With Vignetting off the probe holds no correction, not an empty estimate.
+            let probe = inst
+                .filter(|_| on)
+                .and_then(|i| eng.frame_probe_value(rec, i.id).ok().flatten());
             let found = source(&ctx, true, probe.as_deref());
             if on && probe.is_none() && found == Source::Estimated {
                 // Whether the estimate found anything is not known yet: show the last
@@ -7052,29 +7242,14 @@ fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
         }
     };
     Some(
-        widgets::switch_row("raw-vignette".into(), &def.name, on, false, Some(&source)).on_press(
-            |s: &mut State| {
-                let Some(eng) = s.engine.clone() else { return };
-                let Some(def) = eng
-                    .registry()
-                    .tool(&ToolId::new(VIGNETTE_CORRECTION))
-                    .cloned()
-                else {
-                    return;
-                };
-                s.edit(Quality::Final, |rec| {
-                    let on = rec
-                        .raw
-                        .as_ref()
-                        .is_some_and(|r| r.tools.iter().any(|t| t.tool == def.id));
-                    let inst = (!on).then(|| rec.instance(&def));
-                    if let Some(raw) = rec.raw.as_mut() {
-                        raw.tools.retain(|t| t.tool != def.id);
-                        raw.tools.extend(inst);
-                    }
-                });
-            },
-        ),
+        widgets::switch_row(
+            "raw-vignette".into(),
+            "Vignetting",
+            on,
+            false,
+            Some(&source),
+        )
+        .on_press(|s: &mut State| toggle_lens_switch(s, "vignetting")),
     )
 }
 

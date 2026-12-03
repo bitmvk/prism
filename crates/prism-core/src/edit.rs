@@ -64,9 +64,9 @@ pub struct Instance {
 }
 
 impl Instance {
-    /// True when this instance has not been touched since it was added: a
-    /// `ToolDef::identity_at_default` tool whose params are exactly its defaults, at full
-    /// opacity with `Blend::Normal`. Exact `ParamValue` equality is deliberate: defaults
+    /// True when this instance leaves pixels unchanged, at full opacity with
+    /// `Blend::Normal`: an untouched `ToolDef::identity_at_default` tool (params exactly its
+    /// defaults), or params its [`crate::tool::Callbacks::identity`] reports as an identity. Exact `ParamValue` equality is deliberate: defaults
     /// come from the same literals a reset writes back, so a reset matches, while any edit
     /// (even a tiny one) makes the instance run again.
     ///
@@ -76,10 +76,14 @@ impl Instance {
     /// geometry entry contributes to them. `enabled` is not part of it: callers already
     /// treat disabled instances as no-ops, and the raw block always runs its demosaic.
     pub fn is_identity(&self, def: &ToolDef) -> bool {
-        def.identity_at_default
-            && self.opacity == 1.0
+        self.opacity == 1.0
             && self.blend == Blend::Normal
-            && self.params == def.default_params()
+            && ((def.identity_at_default && self.params == def.default_params())
+                || def
+                    .callbacks
+                    .identity
+                    .as_ref()
+                    .is_some_and(|f| f(&self.params)))
     }
 }
 
