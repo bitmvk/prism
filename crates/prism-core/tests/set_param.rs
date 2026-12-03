@@ -19,6 +19,7 @@ fn spec(key: &str, kind: ParamKind) -> ParamSpec {
         kind,
         group: None,
         hidden: false,
+        gesture: true,
     }
 }
 
@@ -42,6 +43,8 @@ fn tool(on_change: Option<OnChangeFn>) -> ToolDef {
         input: InputKind::Rgb,
         output: ToolOutput::Image,
         placement: Placement::Middle,
+        category: None,
+        gesture: true,
         advisories: vec![],
         identity_at_default: false,
         params: vec![

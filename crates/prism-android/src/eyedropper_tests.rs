@@ -3,7 +3,9 @@
 use super::*;
 use crate::history::Dir;
 use crate::masks::tests::{Rt, add, adjust, on_photo, photo_rect, rotate_photo, settled, tap_at};
-use crate::tests::{element_rect, idle, open_via, opened, photo_png2, settle, tap, toast_text};
+use crate::tests::{
+    close_panel, element_rect, idle, open_via, opened, photo_png2, settle, tap, toast_text,
+};
 use crate::{entries_before, write_param};
 use prism_core::engine::ProbePoint;
 use prism_core::params::ParamPath;
@@ -119,7 +121,7 @@ fn it_arms_and_disarms() {
     rt.frame(1.0 / 60.0);
     assert!(!is_on(&rt));
     tap(&mut rt, &button);
-    tap(&mut rt, "panel-close");
+    close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
     assert!(!is_on(&rt), "its panel closed");
     assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
@@ -198,12 +200,15 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     assert!(armed(&rt.state).is_none(), "one pick per arming");
 
     // Two quick taps do not zoom while armed. Each pick disarms, so re-arm before the second:
-    // an unarmed tap on the zoomed photo would (correctly) schedule a return to fit.
+    // an unarmed tap on the photo would (correctly) schedule hiding the controls.
     for _ in 0..2 {
         tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
         tap_at(&mut rt, c);
     }
-    assert!(rt.state.pending_single_tap_fit.is_none(), "picks never fit");
+    assert!(
+        rt.state.pending_chrome_toggle.is_none() && !rt.state.chrome_hidden,
+        "picks never hide the controls"
+    );
     settled(&mut rt);
     let p = element_rect(&rt, "preview");
     let outside = (p[0] + 2.0, p[1] + 2.0);

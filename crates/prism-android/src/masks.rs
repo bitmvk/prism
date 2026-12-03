@@ -14,8 +14,8 @@ use crate::{
     PanelView, Place, Quality, SECTION_H, STACK_ROW_GAP, STACK_ROW_H, Seg, StageLayout, State,
     ToastKind, ZoomView, close_panels, entry_button, entry_name, entry_row, eyedropper, guard,
     header_button, history, icon, instance_header, instance_name, modal_layers, panel_button,
-    panel_close, pill_button, reorder_handle, reorder_row, segment_button, segmented_control,
-    tool_cell, tool_label, value_entry, widgets,
+    pill_button, reorder_handle, reorder_row, segment_button, segmented_control, tool_cell,
+    tool_label, value_entry, widgets,
 };
 use prism_core::edit::{Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, StackEntry};
 use prism_core::engine::RenderRequest;
@@ -1744,8 +1744,8 @@ fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
 
 // ── panels ──────────────────────────────────────────────────────────
 
-/// A list panel's header: its title, an add button, and the close button.
-fn list_header(s: &State, key: &str, title: &str, add: Option<El>, close: fn(&mut State)) -> El {
+/// A list panel's header: its title and an add button.
+fn list_header(key: &str, title: &str, add: Option<El>) -> El {
     let title = text(title.to_string())
         .font(type_::SECTION)
         .color(tok::theme(true).text_secondary)
@@ -1759,7 +1759,6 @@ fn list_header(s: &State, key: &str, title: &str, add: Option<El>, close: fn(&mu
         .center_y()
         .child(title)
         .children(add)
-        .child(panel_close(s, &format!("{key}-close"), "Close panel").on_press(close))
 }
 
 fn note(msg: &str) -> El {
@@ -1847,11 +1846,9 @@ pub(crate) fn list_panel(s: &State, rec: &EditRecord) -> El {
         .w_full()
         .gap(STACK_ROW_GAP)
         .child(list_header(
-            s,
             "masks",
             "Masks",
             Some(panel_button(s, "mask-add".into(), "ui:add", "Add mask").on_press(add)),
-            |s| s.masks_open = false,
         ));
     let mut any = false;
     for m in mask_list(rec) {
@@ -1980,13 +1977,7 @@ pub(crate) fn layers_panel(
         .key("panel-layers")
         .w_full()
         .gap(STACK_ROW_GAP)
-        .child(list_header(
-            s,
-            "layers",
-            "Layers · apply top to bottom",
-            None,
-            |s| set_over(s, None),
-        ));
+        .child(list_header("layers", "Layers · apply top to bottom", None));
     let n = m.mask.layers.len();
     if n == 0 {
         list = list.child(note("This mask has no layers, so it selects nothing."));
@@ -2147,9 +2138,7 @@ pub(crate) fn type_panel(s: &State, eng: &Engine, rec: &EditRecord, tool: &'stat
         .key("panel-layer-type")
         .w_full()
         .gap(STACK_ROW_GAP)
-        .child(list_header(s, "layer-type", &def.name, Some(add), |s| {
-            set_over(s, None)
-        }));
+        .child(list_header("layer-type", &def.name, Some(add)));
     let open = s.masks.view.as_ref().and_then(|v| v.layer);
     let mut any = false;
     for l in m.mask.layers.iter().filter(|l| l.source.tool.0 == tool) {

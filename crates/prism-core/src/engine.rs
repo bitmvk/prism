@@ -2982,6 +2982,8 @@ mod tests {
             input: InputKind::Rgb,
             output: ToolOutput::Image,
             placement: Placement::Middle,
+            category: None,
+            gesture: true,
             advisories: vec![],
             identity_at_default: false,
             params: vec![],

@@ -150,6 +150,7 @@ fn gesture_live(s: &State) -> bool {
         || s.curve_drag.is_some()
         || s.canvas_drag.is_some()
         || s.stack_drag.is_some()
+        || s.photo_adjust.active()
         || masks::gesture_live(s)
 }
 

@@ -1,8 +1,9 @@
 //! What the app keeps in its private storage besides photos' edits, loaded at startup:
-//! settings (`settings.json`) and imported lens profiles (`lens-profiles/*.xml`, lensfun XML
+//! settings (`settings.json`: the app preferences of [`crate::settings`] and a few flags) and imported lens profiles (`lens-profiles/*.xml`, lensfun XML
 //! files handed to the engine with [`prism_tools::lensfun::set_lens_profiles`]). Neither is
 //! part of a photo's edit, so changing them is never an undo step.
 
+use crate::settings::Settings;
 use prism_core::Engine;
 use prism_tools::lensfun::{self, Db};
 use rune::prefs::Prefs;
@@ -12,6 +13,9 @@ const SETTINGS_FILE: &str = "settings.json";
 const LENS_DIR: &str = "lens-profiles";
 /// Largest lens profile file accepted (lensfun's own files are well under 1 MB).
 pub(crate) const MAX_PROFILE_BYTES: usize = 16 << 20;
+
+/// The app preferences ([`Settings`]), as one value.
+const APP_SETTINGS: &str = "app";
 
 /// Setting: the "becomes the first visible layer" warning was dismissed for good.
 const HIDE_FIRST_LAYER_WARNING: &str = "hide_first_layer_warning";
@@ -114,6 +118,18 @@ impl AppData {
     pub(crate) fn set_hide_first_layer_warning(&mut self) -> Result<(), String> {
         self.settings
             .set(HIDE_FIRST_LAYER_WARNING, &true)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The stored app preferences; defaults for anything missing or unreadable.
+    pub(crate) fn settings(&self) -> Settings {
+        self.settings.get(APP_SETTINGS).unwrap_or_default()
+    }
+
+    /// Stores the app preferences.
+    pub(crate) fn save_settings(&mut self, settings: &Settings) -> Result<(), String> {
+        self.settings
+            .set(APP_SETTINGS, settings)
             .map_err(|e| e.to_string())
     }
 
@@ -235,6 +251,29 @@ mod tests {
 
     const SAMPLE_XML: &str = r#"<lensdatabase><camera><maker>A</maker><model>B</model>
         <mount>X</mount><cropfactor>1</cropfactor></camera></lensdatabase>"#;
+
+    #[test]
+    fn settings_survive_a_reload_and_default_when_missing() {
+        use crate::settings::PhotoDrag;
+        let dir = std::env::temp_dir().join(format!(
+            "prism-appdata-settings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut data = AppData::load(Some(&dir));
+        assert_eq!(data.settings(), Settings::default());
+        let set = Settings {
+            photo_drag: PhotoDrag::AdjustWhenNotZoomed,
+            pinned_tools: Some(vec!["builtin.hsl".into(), "masks".into()]),
+        };
+        data.save_settings(&set).unwrap();
+        assert_eq!(AppData::load(Some(&dir)).settings(), set);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn file_name_sanitises_whitespace_and_leading_dots() {
