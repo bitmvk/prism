@@ -1728,10 +1728,12 @@ pub(crate) fn encode_srgb_channel(v: f32) -> f32 {
     }
 }
 
-/// Computes all curve histograms in one pass over linear working-space RGBA pixels.
+/// Computes all curve histograms in one pass over linear working-space RGBA pixels, each
+/// counting `weights[i]` (0..1; a mask's value) for pixel `i`, or 1 without weights.
 /// Matches `tone_curve/shader.wgsl` and `prelude.wgsl` (`core_encode_srgb` and `core_to_oklch`).
 pub(crate) fn compute_curve_histogram(
     pixels: &[[f32; 4]],
+    weights: Option<&[f32]>,
     working: &WorkingSpace,
 ) -> CurveHistogram {
     let mut r_bins = vec![0.0f32; CURVE_HIST_BINS];
@@ -1745,16 +1747,19 @@ pub(crate) fn compute_curve_histogram(
     let last = (CURVE_HIST_BINS - 1) as f32;
     let bin01 = |v: f32| (v.clamp(0.0, 1.0) * last).round() as usize;
 
-    for px in pixels {
+    for (i, px) in pixels.iter().enumerate() {
+        let w = weights.map_or(1.0, |ws| ws.get(i).copied().unwrap_or(0.0));
         let r = px[0];
         let g = px[1];
         let b = px[2];
-        if !(r.is_finite() && g.is_finite() && b.is_finite()) {
+        // `!(w > 0.0)` also drops a NaN weight.
+        if !(w > 0.0 && w.is_finite()) || !(r.is_finite() && g.is_finite() && b.is_finite()) {
             continue;
         }
-        r_bins[bin01(encode_srgb_channel(r))] += 1.0;
-        g_bins[bin01(encode_srgb_channel(g))] += 1.0;
-        b_bins[bin01(encode_srgb_channel(b))] += 1.0;
+        let w = w.min(1.0);
+        r_bins[bin01(encode_srgb_channel(r))] += w;
+        g_bins[bin01(encode_srgb_channel(g))] += w;
+        b_bins[bin01(encode_srgb_channel(b))] += w;
 
         let rd = r as f64;
         let gd = g as f64;
@@ -1763,7 +1768,7 @@ pub(crate) fn compute_curve_histogram(
         let y = m[1][0] * rd + m[1][1] * gd + m[1][2] * bd;
         let z = m[2][0] * rd + m[2][1] * gd + m[2][2] * bd;
 
-        luma_bins[bin01(encode_srgb_channel(y as f32))] += 1.0;
+        luma_bins[bin01(encode_srgb_channel(y as f32))] += w;
 
         let lms_x = 0.818_933_010_1 * x + 0.361_866_742_4 * y - 0.128_859_713_7 * z;
         let lms_y = 0.032_984_543_6 * x + 0.929_311_871_5 * y + 0.036_145_638_7 * z;
@@ -1774,7 +1779,7 @@ pub(crate) fn compute_curve_histogram(
         let ok_l = (0.210_454_255_3 * lx + 0.793_617_785_0 * ly - 0.004_072_046_8 * lz) as f32;
         let ok_a = 1.977_998_495_1 * lx - 2.428_592_205_0 * ly + 0.450_593_709_9 * lz;
         let ok_b = 0.025_904_037_1 * lx + 0.782_771_766_2 * ly - 0.808_675_766_0 * lz;
-        oklab_l_bins[bin01(ok_l)] += 1.0;
+        oklab_l_bins[bin01(ok_l)] += w;
 
         let ok_c = (ok_a * ok_a + ok_b * ok_b).sqrt();
         if ok_c > 1e-4 {
@@ -1782,7 +1787,7 @@ pub(crate) fn compute_curve_histogram(
             let h_bin = ((h_deg / 360.0) * CURVE_HIST_BINS as f32)
                 .floor()
                 .rem_euclid(CURVE_HIST_BINS as f32) as usize;
-            hue_bins[h_bin] += ok_c as f32;
+            hue_bins[h_bin] += ok_c as f32 * w;
         }
     }
 

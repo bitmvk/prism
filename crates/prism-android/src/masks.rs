@@ -11,11 +11,11 @@
 
 use crate::{
     Ctl, HEADER_H, INTERACTIVE_LONG_EDGE, PANEL_HEADER_H, PHOTO_TOUCH_SLOP, PREVIEW_LONG_EDGE,
-    PanelView, Place, Quality, SECTION_H, STACK_ROW_GAP, STACK_ROW_H, Seg, StageLayout, State,
-    ToastKind, ZoomView, close_panels, entry_button, entry_row, eyedropper, guard, header_button,
-    history, icon, instance_header, instance_name, modal_layers, panel_button, panel_close,
-    pill_button, reorder_handle, reorder_row, segment_button, segmented_control, tool_cell,
-    tool_label, value_entry, widgets,
+    PanelView, Place, QUICK_LONG_EDGE, Quality, SECTION_H, STACK_ROW_GAP, STACK_ROW_H, Seg,
+    StageLayout, State, ToastKind, ZoomView, close_panels, entry_button, entry_row, eyedropper,
+    guard, header_button, history, icon, instance_header, instance_name, modal_layers,
+    panel_button, panel_close, pill_button, reorder_handle, reorder_row, segment_button,
+    segmented_control, tool_cell, tool_label, value_entry, widgets,
 };
 use prism_core::edit::{Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, StackEntry};
 use prism_core::engine::RenderRequest;
@@ -69,6 +69,11 @@ pub(crate) struct Masks {
     shown: Option<OverlayKey>,
     requested: Option<OverlayKey>,
     failed: Option<OverlayKey>,
+    /// A rough overlay of what an eyedropper pick under the finger would make of the mask
+    /// (see [`show_preview`]); while set it is shown instead of `overlay_px`, even with the
+    /// overlay turned off.
+    preview: Option<PreviewShown>,
+    preview_px: Pixels,
     /// Where the brush circle is, moved without rebuilding the view.
     cursor: Live<[f32; 2]>,
     /// A layer change waiting for the first-layer warning's answer.
@@ -126,6 +131,8 @@ impl Default for Masks {
             shown: None,
             requested: None,
             failed: None,
+            preview: None,
+            preview_px: Pixels::new(),
             cursor: Live::new([0.0, 0.0]),
             confirm: None,
         }
@@ -181,9 +188,22 @@ struct OverlayKey {
 
 struct OverlayOut {
     key: OverlayKey,
+    img: OverlayImage,
+}
+
+/// A mask as its red overlay, one RGBA pixel per mask value.
+pub(crate) struct OverlayImage {
     w: u32,
     h: u32,
     rgba: Vec<u8>,
+}
+
+/// What [`Masks::preview`] shows: a pick's preview of `mask`, rendered from the record at
+/// `edit_rev`.
+#[derive(Clone, Copy)]
+struct PreviewShown {
+    mask: InstanceId,
+    edit_rev: u64,
 }
 
 /// A brush stroke being painted: the tool's stroke callback runs on `scratch`, which holds only
@@ -255,6 +275,7 @@ impl Masks {
         self.shown = None;
         self.requested = None;
         self.failed = None;
+        self.preview = None;
     }
 }
 
@@ -826,25 +847,23 @@ fn wanted_overlay(s: &State) -> Option<OverlayKey> {
     })
 }
 
-/// Renders the mask as the red overlay of the whole frame.
+/// Renders mask `mask` as the red overlay of the whole frame, `long_edge` px on its long edge.
 fn render_overlay(
     eng: &Engine,
     rec: &EditRecord,
-    key: OverlayKey,
+    mask: InstanceId,
+    long_edge: f32,
     binned: bool,
-) -> Result<OverlayOut, String> {
+) -> Result<OverlayImage, String> {
     let frame = eng
         .render_size(rec, RenderRequest::full(1.0))
         .map_err(|e| e.to_string())?;
     let scale = |long: f32| (long / frame.long_edge().max(1) as f32).min(1.0);
-    let mut req =
-        RenderRequest::full(scale(key.long_edge as f32)).develop_at(scale(PREVIEW_LONG_EDGE));
+    let mut req = RenderRequest::full(scale(long_edge)).develop_at(scale(PREVIEW_LONG_EDGE));
     if binned {
         req = req.binned();
     }
-    let (size, mask, _) = eng
-        .render_mask(rec, key.mask, req)
-        .map_err(|e| e.to_string())?;
+    let (size, mask, _) = eng.render_mask(rec, mask, req).map_err(|e| e.to_string())?;
     let [r, g, b] = OVERLAY_RGB;
     let rgba = mask
         .iter()
@@ -853,8 +872,7 @@ fn render_overlay(
             [r, g, b, a]
         })
         .collect();
-    Ok(OverlayOut {
-        key,
+    Ok(OverlayImage {
         w: size.w,
         h: size.h,
         rgba,
@@ -893,7 +911,8 @@ fn request_overlay(s: &mut State) {
                 if stale() {
                     return Err("superseded".into());
                 }
-                render_overlay(&eng, &rec, key, binned)
+                let img = render_overlay(&eng, &rec, key.mask, key.long_edge as f32, binned)?;
+                Ok(OverlayOut { key, img })
             },
             |e| e,
         )
@@ -906,9 +925,67 @@ fn apply_overlay(s: &mut State, out: OverlayOut) -> bool {
     if out.key.epoch != epoch || Some(out.key.mask) != overlay_mask(s) {
         return false;
     }
-    s.masks.overlay_px.set(out.w, out.h, out.rgba);
+    s.masks.overlay_px.set(out.img.w, out.img.h, out.img.rgba);
     s.masks.shown = Some(out.key);
+    // The record has moved on from what the pick's preview showed: this is the real thing.
+    if s.masks
+        .preview
+        .is_some_and(|p| out.key.edit_rev > p.edit_rev)
+    {
+        s.masks.preview = None;
+    }
     true
+}
+
+// ── an eyedropper pick's preview ────────────────────────────────────
+
+/// Long edge (px) of the overlay previewing an eyedropper pick: rough, so it keeps up with the
+/// finger.
+const PICK_PREVIEW_LONG_EDGE: f32 = QUICK_LONG_EDGE;
+
+/// The mask whose overlay previews a pick into mask layer `id`: its own, while Edit Mask is
+/// open on it and the layer is on. The preview shows whether or not the overlay is turned on.
+pub(crate) fn preview_mask(s: &State, id: InstanceId) -> Option<InstanceId> {
+    let (m, l) = layer(s.rec.as_ref()?, id)?;
+    (l.source.enabled && s.masks.open_mask() == Some(m.id)).then_some(m.id)
+}
+
+/// Whether the mask's own overlay is on screen, to replace a pick's preview once the pick lands.
+pub(crate) fn overlay_follows(s: &State) -> bool {
+    overlay_on(s)
+}
+
+/// Renders `rec`'s mask `mask` as a rough overlay, for [`show_preview`].
+pub(crate) fn render_preview(
+    eng: &Engine,
+    rec: &EditRecord,
+    mask: InstanceId,
+    binned: bool,
+) -> Result<OverlayImage, String> {
+    render_overlay(eng, rec, mask, PICK_PREVIEW_LONG_EDGE, binned)
+}
+
+/// Shows `img`, what a pick would make of `mask`, in place of the overlay until the next
+/// overlay of an edited record lands, or [`clear_preview`].
+pub(crate) fn show_preview(s: &mut State, mask: InstanceId, img: OverlayImage) {
+    if s.masks.open_mask() != Some(mask) {
+        return;
+    }
+    s.masks.preview_px.set(img.w, img.h, img.rgba);
+    s.masks.preview = Some(PreviewShown {
+        mask,
+        edit_rev: s.edit_rev,
+    });
+}
+
+/// The `edit_rev` of the record a shown preview was made from.
+pub(crate) fn preview_rev(s: &State) -> Option<u64> {
+    Some(s.masks.preview?.edit_rev)
+}
+
+/// Puts the pick's preview away, back to the overlay of the record.
+pub(crate) fn clear_preview(s: &mut State) {
+    s.masks.preview = None;
 }
 
 /// The masks' share of `poll`; true when the view must be rebuilt.
@@ -923,6 +1000,13 @@ pub(crate) fn poll(s: &mut State) -> bool {
     if s.masks.view.is_none() && s.masks.peek.is_none() {
         return changed;
     }
+    if s.masks
+        .preview
+        .is_some_and(|p| s.masks.open_mask() != Some(p.mask))
+    {
+        s.masks.preview = None;
+        changed = true;
+    }
     if let Some(r) = s.masks.overlay_req.take() {
         let requested = s.masks.requested.take();
         match r {
@@ -932,6 +1016,13 @@ pub(crate) fn poll(s: &mut State) -> bool {
                 return true;
             }
             Err(e) => {
+                // The overlay of the record a pick wrote will not come: put its preview away.
+                if let (Some(k), Some(p)) = (requested, s.masks.preview)
+                    && k.edit_rev > p.edit_rev
+                {
+                    s.masks.preview = None;
+                    changed = true;
+                }
                 let current = wanted_overlay(s).map(|k| k.epoch);
                 if requested.is_some_and(|k| Some(k.epoch) == current) {
                     s.masks.failed = requested;
@@ -1730,18 +1821,36 @@ pub(crate) fn full(e: El) -> El {
         .transition(Transition::none())
 }
 
+/// The overlay image to show now: a pick's preview (overlay on or off), or the mask's own.
+fn overlay_shown(s: &State) -> Option<&Pixels> {
+    if let Some(p) = s.masks.preview
+        && s.masks.open_mask() == Some(p.mask)
+        && !s.holding_original
+    {
+        return Some(&s.masks.preview_px);
+    }
+    let mask = overlay_mask(s).filter(|_| overlay_on(s))?;
+    (s.masks.shown?.mask == mask).then_some(&s.masks.overlay_px)
+}
+
+/// [`overlay_shown`] as RGBA.
+#[cfg(test)]
+pub(crate) fn overlay_rgba(s: &State) -> Option<(u32, u32, Vec<u8>)> {
+    overlay_shown(s)?.to_rgba()
+}
+
 /// The mask in red, on the photo's own rectangle.
 fn overlay_layer(s: &State, lay: &StageLayout) -> El {
     let host = full(el().key("mask-overlay-host")).a11y_hidden();
-    if !overlay_on(s) || s.masks.shown.map(|k| k.mask) != overlay_mask(s) {
+    let Some(px) = overlay_shown(s) else {
         return host;
-    }
+    };
     let [x, y, w, h] = lay.baked.image_rect(lay.size[0], lay.size[1], lay.aspect);
     host.child(
         el().key("mask-overlay")
             .absolute(x, y)
             .size(w, h)
-            .pixels(&s.masks.overlay_px)
+            .pixels(px)
             .transition(Transition::none())
             .a11y_hidden(),
     )
@@ -2558,9 +2667,9 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
 /// The scene's overlay, rendered on the spot.
 pub(crate) fn scene_overlay(s: &mut State) {
     if let (Some(key), Some(eng), Some(rec)) = (wanted_overlay(s), s.engine.clone(), s.rec.clone())
-        && let Ok(out) = render_overlay(&eng, &rec, key, false)
+        && let Ok(img) = render_overlay(&eng, &rec, key.mask, key.long_edge as f32, false)
     {
-        apply_overlay(s, out);
+        apply_overlay(s, OverlayOut { key, img });
     }
 }
 
