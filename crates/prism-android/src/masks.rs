@@ -84,7 +84,7 @@ pub(crate) struct Masks {
     confirm: Option<Confirm>,
     /// Where each mask's pin is ([`pin_of`]), by mask.
     pins: HashMap<InstanceId, Pin>,
-    pin_req: Latest<Result<(PinKey, Option<[f32; 2]>), String>>,
+    pin_req: Latest<Result<Pin, String>>,
 }
 
 /// A change to a mask's layers that can make another layer the first visible one, which
@@ -1211,7 +1211,7 @@ fn handles_centre(eng: &Engine, rec: &EditRecord, inst: &Instance) -> Option<[f3
 /// The overlay's centre of mass (0..1 of the frame), when it shows anything.
 fn centroid(img: &OverlayImage) -> Option<[f32; 2]> {
     let (mut sum, mut x, mut y) = (0.0f64, 0.0f64, 0.0f64);
-    for (i, px) in img.rgba.chunks_exact(4).enumerate() {
+    for (i, px) in img.rgba.as_chunks::<4>().0.iter().enumerate() {
         let a = px[3] as f64;
         if a > 0.0 {
             let (px_x, px_y) = ((i as u32 % img.w) as f64, (i as u32 / img.w) as f64);
@@ -1241,8 +1241,8 @@ fn pin_key(s: &State, mask: InstanceId) -> PinKey {
 /// hidden while it paints). True when a pin moved.
 fn poll_pins(s: &mut State) -> bool {
     let mut changed = false;
-    if let Some(Ok((key, at))) = s.masks.pin_req.take() {
-        s.masks.pins.insert(key.mask, Pin { key, at });
+    if let Some(Ok(pin)) = s.masks.pin_req.take() {
+        s.masks.pins.insert(pin.key.mask, pin);
         changed = true;
     }
     if s.history.in_gesture() || gesture_live(s) {
@@ -1297,7 +1297,10 @@ fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
                 let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
                 // A mask that cannot render has no pin, rather than asking again and again.
                 let img = render_overlay(&eng, &rec, key.mask, PIN_LONG_EDGE, binned);
-                Ok((key, img.ok().as_ref().and_then(centroid)))
+                Ok(Pin {
+                    key,
+                    at: img.ok().as_ref().and_then(centroid),
+                })
             },
             |e| e,
         )
