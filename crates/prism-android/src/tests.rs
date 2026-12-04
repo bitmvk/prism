@@ -1052,7 +1052,8 @@ fn a_superseded_open_result_is_ignored() {
             key: SourceId("test-key".into()),
             original: Arc::new(crate::nd_export::Original::new(
                 SourceId("test-key".into()),
-                Arc::new(Vec::new()),
+                &[],
+                None,
             )),
             notice: None,
         }))
@@ -1090,7 +1091,8 @@ fn a_superseded_open_result_is_ignored() {
             key: SourceId("test-key".into()),
             original: Arc::new(crate::nd_export::Original::new(
                 SourceId("test-key".into()),
-                Arc::new(Vec::new()),
+                &[],
+                None,
             )),
             notice: None,
         }))
@@ -1184,7 +1186,8 @@ fn raw_mosaic_offers_demosaic_choice() {
             key: SourceId("test-key".into()),
             original: Arc::new(crate::nd_export::Original::new(
                 SourceId("test-key".into()),
-                Arc::new(Vec::new()),
+                &[],
+                None,
             )),
             notice: None,
         }))
@@ -1283,7 +1286,8 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
             key: SourceId("test-key".into()),
             original: Arc::new(crate::nd_export::Original::new(
                 SourceId("test-key".into()),
-                Arc::new(Vec::new()),
+                &[],
+                None,
             )),
             notice: None,
         }))
@@ -1362,7 +1366,8 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
             key: SourceId("test-key".into()),
             original: Arc::new(crate::nd_export::Original::new(
                 SourceId("test-key".into()),
-                Arc::new(Vec::new()),
+                &[],
+                None,
             )),
             notice: None,
         }))
@@ -3172,7 +3177,8 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
             key: SourceId("test-key".into()),
             original: Arc::new(crate::nd_export::Original::new(
                 SourceId("test-key".into()),
-                Arc::new(Vec::new()),
+                &[],
+                None,
             )),
             notice: None,
         }))
@@ -4883,7 +4889,8 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
             key: SourceId("test-key".into()),
             original: Arc::new(crate::nd_export::Original::new(
                 SourceId("test-key".into()),
-                Arc::new(Vec::new()),
+                &[],
+                None,
             )),
             notice: None,
         }));
@@ -5092,7 +5099,8 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
             key: SourceId("test-key".into()),
             original: Arc::new(crate::nd_export::Original::new(
                 SourceId("test-key".into()),
-                Arc::new(Vec::new()),
+                &[],
+                None,
             )),
             notice: None,
         }))
@@ -11151,7 +11159,8 @@ fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
             key: SourceId("test-key".into()),
             original: Arc::new(crate::nd_export::Original::new(
                 SourceId("test-key".into()),
-                Arc::new(Vec::new()),
+                &[],
+                None,
             )),
             notice: None,
         }))
@@ -11350,7 +11359,8 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
             key: SourceId("test-key".into()),
             original: Arc::new(crate::nd_export::Original::new(
                 SourceId("test-key".into()),
-                Arc::new(Vec::new()),
+                &[],
+                None,
             )),
             notice: None,
         }))

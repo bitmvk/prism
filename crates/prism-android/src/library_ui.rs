@@ -377,8 +377,9 @@ pub(crate) struct LibraryUi {
     copying: Jobs<Vec<(String, String)>>,
     copy_batches: u64,
     /// Content keys of library photos' files being computed ([`Photo::key`]), one job per
-    /// photo (keyed by its id), one at a time.
-    keys: Jobs<(u64, String)>,
+    /// photo (keyed by its id), one at a time. `None`: a file a re-editable export embeds
+    /// rather than links, keyed when it is first opened.
+    keys: Jobs<(u64, Option<String>)>,
     pub(crate) picker: Picker,
     thumbs: Thumbs,
 }
@@ -424,8 +425,10 @@ impl LibraryUi {
         ui
     }
 
-    /// Computes, in the background, the content keys of photos `ids`' files (read once,
-    /// streamed). One that can't be read now gets its key when it is next opened.
+    /// Computes, in the background, the content keys of photos `ids`' files that a
+    /// re-editable export would link (raws, TIFF and the like; read once, streamed). Files
+    /// it embeds instead (JPEG, PNG, …) are only sniffed, and keyed when first opened, so the
+    /// library never hashes every JPEG. One that can't be read now gets its key when opened.
     fn compute_keys(&self, ids: &[u64]) {
         for &id in ids {
             let Some(p) = self.library.get(id) else {
@@ -439,9 +442,19 @@ impl LibraryUi {
             self.keys.push_back(
                 format!("key:{id}"),
                 Box::new(move || {
-                    let r = file.reader().map_err(|e| e.to_string())?;
-                    let key = crate::content_key_of(r).map_err(|e| e.to_string())?;
-                    Ok((id, key.0))
+                    use std::io::Read;
+                    let mut r = file.reader().map_err(|e| e.to_string())?;
+                    let mut head = Vec::with_capacity(16);
+                    (&mut r)
+                        .take(16)
+                        .read_to_end(&mut head)
+                        .map_err(|e| e.to_string())?;
+                    if crate::nd_export::embeddable_mime(&head).is_some() {
+                        return Ok((id, None));
+                    }
+                    let key = crate::content_key_of(head.as_slice().chain(r))
+                        .map_err(|e| e.to_string())?;
+                    Ok((id, Some(key.0)))
                 }),
             );
         }
@@ -985,7 +998,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= land_writes(s);
     for (_, r) in s.lib.keys.take_done() {
         // A file that can't be read now is keyed when it is opened.
-        if let Ok((id, key)) = r {
+        if let Ok((id, Some(key))) = r {
             s.lib.library.set_key(id, key);
         }
     }

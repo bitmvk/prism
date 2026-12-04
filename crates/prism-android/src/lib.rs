@@ -703,8 +703,10 @@ pub struct Opened {
 /// original by it). Called on the open worker.
 pub(crate) type FindOriginal = Arc<dyn Fn(&SourceId) -> Option<FileHandle> + Send + Sync>;
 
-/// The content key of a photo file's bytes: its edit record's source id, the key the library
-/// keeps its edits under, and what a re-editable export of a raw links its original by.
+/// The content key of a photo file's bytes: the source id of a record that edits these bytes,
+/// the key a library entry keeps its edits under (its file's key, which for a re-editable
+/// export differs from its record's source: the original's), and what a re-editable export
+/// of a raw links its original by.
 /// `photo-<xxh64 of the bytes, seed 0, 16 lowercase hex digits>-<byte length>`: a stable,
 /// documented hash, since the key is written into files (`docs/formats/reeditable-jpeg.md`).
 /// Identity comes from the bytes, not the display name: two photos with the same file name
@@ -807,8 +809,8 @@ struct ExportOut {
     name: String,
     engine_epoch: u64,
     jpeg: Vec<u8>,
-    /// What the file could not include ([`nd_export::finish`]).
-    notice: Option<String>,
+    /// What to tell about the file ([`nd_export::finish`]).
+    notice: Option<nd_export::Notice>,
 }
 
 /// App state (opaque outside this crate).
@@ -1100,7 +1102,7 @@ pub struct State {
     closed_export: bool,
     /// What the pending export could not include (see [`nd_export::finish`]), told once it
     /// is saved.
-    export_notice: Option<String>,
+    export_notice: Option<nd_export::Notice>,
     /// The open photo's original, for exports ([`Opened::original`]).
     original: Option<Arc<nd_export::Original>>,
     /// The open photo's file content key ([`Opened::key`]).
@@ -2817,6 +2819,7 @@ impl State {
         };
         let source_id = rec.source.id.clone();
         self.export_source = Some(source_id.clone());
+        self.export_notice = None;
         self.show_toast("Exporting…", ToastKind::Info);
         self.exported.request((), move |_| {
             guard(
@@ -2932,6 +2935,12 @@ impl State {
             self.closed_export = true;
         }
         self.name.clear();
+        self.original = None;
+        self.open_key = None;
+        // An export of this photo still finishing tells its notice once saved.
+        if !self.closed_export {
+            self.export_notice = None;
+        }
         self.reset_view_state();
         self.has_preview = false;
         // The Library's thumbnail job already copied it.
@@ -3001,6 +3010,9 @@ impl State {
         self.reset_view_state();
         self.has_preview = false;
         self.pending_jpeg = None;
+        self.original = None;
+        self.open_key = None;
+        self.export_notice = None;
         self.show_toast("GPU reset — reopen the photo", ToastKind::Error);
         self.startup.request((), |_| guard(make_engine, |e| e));
     }
@@ -3647,25 +3659,7 @@ fn open_photo_with(
     let name = handle.name().to_string();
     // The name stays for display and the export suggestion.
     let key = content_key(&bytes);
-    let (bytes, embedded, notice) = reeditable_original(bytes, find);
-    let src = MemorySource {
-        id: if embedded.is_some() {
-            content_key(&bytes)
-        } else {
-            key.clone()
-        },
-        bytes,
-    };
-    let original = Arc::new(nd_export::Original::new(src.id.clone(), src.bytes.clone()));
-    // The file's edits are kept under its own key; a re-editable export's own edits come
-    // first only when they were made for its original.
-    let store = OpenStore {
-        inner: store,
-        key: key.clone(),
-        source: src.id.clone(),
-        embedded,
-    };
-    let store: &dyn EditStore = &store;
+    let mut plan = reeditable_original(bytes.clone(), key.clone(), find);
     // Stale while queued: a newer open (or a GPU reset) superseded this one; touching
     // the engine now could wipe the newer photo's source.
     if gens.load(Ordering::SeqCst) != open_gen {
@@ -3678,10 +3672,14 @@ fn open_photo_with(
     // Stage 1: extract the largest embedded JPEG preview before full RAW decode (outside
     // `lock`, pure CPU). Skip when the photo has saved edits so we don't flash an unedited
     // embedded preview over edited work.
-    let saved = store.load(&src.id).ok().flatten();
+    let saved = plan.store(store, &key).load(&plan.id).ok().flatten();
     let has_saved_edits = saved.as_ref().is_some_and(|r| !r.stack.is_empty());
+    let preview_src = MemorySource {
+        id: plan.id.clone(),
+        bytes: plan.bytes.clone(),
+    };
     if !has_saved_edits
-        && let Ok(Some((size, rgba))) = Engine::embedded_preview(&src)
+        && let Ok(Some((size, rgba))) = Engine::embedded_preview(&preview_src)
         && gens.load(Ordering::SeqCst) == open_gen
     {
         let (w, h, rgba) = fit_embedded_rgba(size.w, size.h, rgba);
@@ -3697,6 +3695,7 @@ fn open_photo_with(
             }
         }
     }
+    drop(preview_src);
     // One GPU render at a time; a panic under the lock must not poison it.
     let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
     // Stale after waiting behind a render: skip the engine work entirely.
@@ -3711,9 +3710,56 @@ fn open_photo_with(
     // never in RAM at once. From here on a failed open leaves the app without a photo
     // rather than with one whose pixels are gone.
     eng.clear_sources();
-    let (img, mut rec) = eng
-        .open(&src, store)
-        .map_err(|e| OpenErr::cleared(e.to_string(), open_gen))?;
+    let (img, rec) = match open_plan(eng, &plan, store, &key, raw_tools) {
+        Ok(r) => r,
+        // A re-editable export whose original or edits the engine can't use opens as the
+        // JPEG it is.
+        Err(e) if plan.file_record.is_some() => {
+            eng.clear_sources();
+            plan = Plan::fallback(
+                bytes.clone(),
+                key.clone(),
+                format!("This photo's Prism edits can't be used ({e}): opened the JPEG"),
+            );
+            open_plan(eng, &plan, store, &key, raw_tools)
+                .map_err(|e| OpenErr::cleared(e, open_gen))?
+        }
+        Err(e) => return Err(OpenErr::cleared(e, open_gen)),
+    };
+    drop(bytes);
+    let use_binned_stage = should_use_binned_stage(eng, &rec, img.size);
+    // The file can be read again for an export that embeds the original; its bytes are not
+    // kept.
+    let file = Some(plan.linked.clone().unwrap_or(handle));
+    let original = Arc::new(nd_export::Original::new(plan.id.clone(), &plan.bytes, file));
+    Ok(Opened {
+        rec,
+        name,
+        open_gen,
+        use_binned_stage,
+        key,
+        original,
+        notice: plan.notice,
+    })
+}
+
+/// Opens `plan`'s bytes in the engine with the record [`Plan::store`] gives, then fits the
+/// record to the source (see below). A record from a re-editable export must also pass the
+/// engine's validation: it comes from a file, not from Prism's own store.
+fn open_plan(
+    eng: &Engine,
+    plan: &Plan,
+    store: &dyn EditStore,
+    key: &SourceId,
+    raw_tools: &[&str],
+) -> Result<(Arc<prism_core::io::SourceImage>, EditRecord), String> {
+    let src = MemorySource {
+        id: plan.id.clone(),
+        bytes: plan.bytes.clone(),
+    };
+    let store = plan.store(store, key);
+    let saved = store.load(&src.id).map_err(|e| e.to_string())?.is_some();
+    let (img, mut rec) = eng.open(&src, &store).map_err(|e| e.to_string())?;
     // A library photo's record follows its entry, so it may have been made from the file's
     // bytes before another app changed them: it now edits these bytes, with a raw block only
     // if they are a raw mosaic (another app may have replaced the file with another format).
@@ -3736,74 +3782,159 @@ fn open_photo_with(
             SourcePixels::Rgb(_) => rec.raw = None,
         }
     }
-    if saved.is_none() {
+    if !saved {
         add_default_raw_tools(eng, &mut rec, raw_tools);
     }
-    let use_binned_stage = should_use_binned_stage(eng, &rec, img.size);
-    Ok(Opened {
-        rec,
-        name,
-        open_gen,
-        use_binned_stage,
-        key,
-        original,
-        notice,
-    })
+    if plan.file_record.is_some() {
+        let errors: Vec<String> = eng
+            .validate(&rec)
+            .into_iter()
+            .filter_map(|i| match i {
+                prism_core::Issue::Error { msg, .. } => Some(msg),
+                prism_core::Issue::Advisory { .. } => None,
+            })
+            .collect();
+        if !errors.is_empty() {
+            return Err(errors.join("; "));
+        }
+    }
+    Ok((img, rec))
 }
 
-/// The bytes to open for the file `bytes`: a re-editable export's original (embedded, or the
-/// linked library photo `find` finds) with the export's edit record, else the file itself.
-/// The notice says why a re-editable export opens as a plain photo.
-fn reeditable_original(
+/// What an open decodes, and with which record.
+struct Plan {
+    /// The bytes to decode: the file, or a re-editable export's original.
     bytes: Arc<Vec<u8>>,
-    find: Option<&FindOriginal>,
-) -> (Arc<Vec<u8>>, Option<EditRecord>, Option<String>) {
-    match nd_export::read(&bytes) {
-        Ok(None) => (bytes, None, None),
-        Ok(Some(nd_export::Found::Embedded { original, record })) => {
-            (Arc::new(bytes[original].to_vec()), Some(record), None)
+    /// Their content key.
+    id: SourceId,
+    /// A re-editable export's own record (its original opens).
+    file_record: Option<EditRecord>,
+    /// The file is a re-editable export opened as its own JPEG: a kept record made for its
+    /// original must not be applied to it.
+    fallback: bool,
+    /// The linked library photo opened as the original.
+    linked: Option<FileHandle>,
+    /// Why a re-editable export opens as a plain photo.
+    notice: Option<String>,
+}
+
+impl Plan {
+    /// The file itself.
+    fn plain(bytes: Arc<Vec<u8>>, key: SourceId) -> Self {
+        Self {
+            bytes,
+            id: key,
+            file_record: None,
+            fallback: false,
+            linked: None,
+            notice: None,
         }
+    }
+
+    /// A re-editable export opened as its own JPEG, saying why.
+    fn fallback(bytes: Arc<Vec<u8>>, key: SourceId, notice: String) -> Self {
+        Self {
+            fallback: true,
+            notice: Some(notice),
+            ..Self::plain(bytes, key)
+        }
+    }
+
+    /// The store the open reads: the record kept under the file's key `key` (see
+    /// [`OpenStore`]).
+    fn store<'a>(&'a self, inner: &'a dyn EditStore, key: &SourceId) -> OpenStore<'a> {
+        OpenStore {
+            inner,
+            key: key.clone(),
+            source: self.id.clone(),
+            file_record: self.file_record.as_ref(),
+            fallback: self.fallback,
+        }
+    }
+}
+
+/// What to open for the file `bytes` (content key `key`): a re-editable export's original
+/// (embedded, or the linked library photo `find` finds) with the export's record, else the
+/// file itself. A re-editable export that can't be used opens as its own JPEG, with a notice
+/// saying why.
+fn reeditable_original(bytes: Arc<Vec<u8>>, key: SourceId, find: Option<&FindOriginal>) -> Plan {
+    // The reader is careful, but a panic in it (or the zstd decoder) must not lose the photo.
+    let found = guard(
+        || nd_export::read(&bytes),
+        |p| format!("it crashed the reader ({p})"),
+    );
+    let fallback = |bytes, why: String| Plan::fallback(bytes, key.clone(), why);
+    match found {
+        Ok(None) => Plan::plain(bytes, key),
+        Ok(Some(nd_export::Found::Embedded {
+            original,
+            source,
+            record,
+        })) => Plan {
+            bytes: Arc::new(bytes[original].to_vec()),
+            id: source,
+            file_record: Some(record),
+            fallback: false,
+            linked: None,
+            notice: None,
+        },
         Ok(Some(nd_export::Found::Linked { source, record })) => {
-            let linked = find
-                .and_then(|f| f(&source))
-                .and_then(|h| h.read_bytes().ok())
-                .filter(|b| content_key(b) == source);
-            match linked {
-                Some(b) => (Arc::new(b), Some(record), None),
-                None => (
+            let Some(h) = find.and_then(|f| f(&source)) else {
+                return fallback(
                     bytes,
-                    None,
-                    Some("The original of this photo isn't in the library: opened the JPEG".into()),
+                    "The original of this photo isn't in the library: opened the JPEG".into(),
+                );
+            };
+            match h.read_bytes() {
+                Err(e) => fallback(
+                    bytes,
+                    format!("The original of this photo couldn't be read ({e}): opened the JPEG"),
                 ),
+                Ok(b) if content_key(&b) != source => fallback(
+                    bytes,
+                    "The original of this photo changed since the export: opened the JPEG".into(),
+                ),
+                Ok(b) => Plan {
+                    bytes: Arc::new(b),
+                    id: source,
+                    file_record: Some(record),
+                    fallback: false,
+                    linked: Some(h),
+                    notice: None,
+                },
             }
         }
-        Err(e) => (
+        Err(e) => fallback(
             bytes,
-            None,
-            Some(format!(
-                "This photo's Prism edits can't be used ({e}): opened the JPEG"
-            )),
+            format!("This photo's Prism edits can't be used ({e}): opened the JPEG"),
         ),
     }
 }
 
-/// The edit store an open reads: the file's record kept under the file's own `key` (a library
-/// entry's store ignores the key and gives the entry's). For a re-editable export (`embedded`
-/// is its record) a kept record counts only if it edits the same original (`source`); else
-/// the export's record does.
+/// The edit store an open reads: the record kept under the file's own `key` (a library
+/// entry's store ignores the key and gives the entry's).
+/// - A re-editable export (`file_record` is its record): a kept record counts only if it
+///   edits the same original (`source`); else the export's record does.
+/// - A re-editable export opened as its own JPEG (`fallback`): a kept record counts only if
+///   it edits this JPEG; one made for the original is not applied (it stays on disk until
+///   the photo is edited).
+/// - Any other file: the kept record, whatever it edits (another app may have changed the
+///   file).
 struct OpenStore<'a> {
     inner: &'a dyn EditStore,
     key: SourceId,
     source: SourceId,
-    embedded: Option<EditRecord>,
+    file_record: Option<&'a EditRecord>,
+    fallback: bool,
 }
 
 impl EditStore for OpenStore<'_> {
     fn load(&self, _id: &SourceId) -> Result<Option<EditRecord>, IoError> {
         let kept = self.inner.load(&self.key)?;
-        Ok(match (&self.embedded, kept) {
-            (Some(e), Some(k)) if k.source.id != self.source => Some(e.clone()),
-            (Some(e), None) => Some(e.clone()),
+        Ok(match (self.file_record, kept) {
+            (Some(f), Some(k)) if k.source.id != self.source => Some(f.clone()),
+            (Some(f), None) => Some(f.clone()),
+            (None, Some(k)) if self.fallback && k.source.id != self.key => None,
             (_, kept) => kept,
         })
     }
@@ -4705,10 +4836,12 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         }
                         Ok(None) => {
                             s.pending_jpeg = None;
+                            s.export_notice = None;
                             s.show_toast("Export cancelled", ToastKind::Info);
                         }
                         Err(e) => {
                             s.pending_jpeg = None;
+                            s.export_notice = None;
                             s.show_toast(format!("Picker failed: {e}"), ToastKind::Error);
                         }
                     });
@@ -4719,6 +4852,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 if s.gpu_lost() {
                     s.engine_lost();
                 } else if s.engine.is_some() {
+                    s.export_notice = None;
                     s.show_toast(format!("Export failed: {e}"), ToastKind::Error);
                 }
                 // No engine: it was already lost and dropped; this error is stale.
@@ -4733,10 +4867,20 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
         match r {
             Ok(name) => match s.export_notice.take() {
-                Some(n) => s.show_toast(format!("Exported {name}, {n}"), ToastKind::Error),
+                Some(n) => {
+                    let kind = if n.warning {
+                        ToastKind::Error
+                    } else {
+                        ToastKind::Info
+                    };
+                    s.show_toast(format!("Exported {name}. {}", n.text), kind)
+                }
                 None => s.show_toast(format!("Exported {name}"), ToastKind::Info),
             },
-            Err(e) => s.show_toast(format!("Export failed: {e}"), ToastKind::Error),
+            Err(e) => {
+                s.export_notice = None;
+                s.show_toast(format!("Export failed: {e}"), ToastKind::Error)
+            }
         }
     }
     if zoom_refresh && !s.rendered.is_pending() && !s.tile_worker.is_busy() {

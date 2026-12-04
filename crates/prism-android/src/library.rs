@@ -73,9 +73,9 @@ pub(crate) struct Photo {
     /// app changed the file since its record was made; the record still follows the entry).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) opened_as: Option<String>,
-    /// The content key ([`crate::content_key`]) of its file as last read: computed in the
-    /// background after import ([`crate::library_ui`]), then updated by each open. A
-    /// re-editable export of a raw finds its original by it.
+    /// The content key ([`crate::content_key`]) of its file as last read: for a file a
+    /// re-editable export links (a raw), computed in the background after import; for any
+    /// file, updated by each open. A re-editable export of a raw finds its original by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key: Option<String>,
 }
@@ -103,7 +103,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// The library's edit records: what [`crate::State::open_with_store`] loads a photo's edits
+/// The library's edit records: what [`crate::State::open_with`] loads a photo's edits
 /// from. A record queued for writing is kept in memory until it is on disk, so reopening a
 /// photo right after leaving it sees its latest edits.
 pub(crate) struct LibraryStore {

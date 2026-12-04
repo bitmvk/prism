@@ -3,6 +3,9 @@
 
 use super::*;
 use crate::nd_export::{self, Found};
+use prism_core::edit::{EditRecord, SourceRef, StackEntry};
+use prism_core::params::{BlobRef, ParamValue};
+use prism_core::tool::{Blob, ToolId};
 
 /// Exports the open photo (non-destructively when `reeditable`) and returns the file.
 fn export(rt: &mut Rt, reeditable: bool) -> Vec<u8> {
@@ -66,6 +69,10 @@ fn a_jpeg_export_carries_its_original_and_reopens_with_the_edits() {
     edit_exposure(&mut rt, 1.0);
     let rec = rt.state.rec.clone().unwrap();
     let file = export(&mut rt, true);
+    assert_eq!(
+        toast_text(&rt.state),
+        "Exported out.jpg. The embedded original keeps its location."
+    );
 
     // A plain JPEG to any viewer, upright at the edited size, with the original's EXIF
     // minus its location.
@@ -83,8 +90,10 @@ fn a_jpeg_export_carries_its_original_and_reopens_with_the_edits() {
     match nd_export::read(&file).unwrap().unwrap() {
         Found::Embedded {
             original: r,
+            source,
             record,
         } => {
+            assert_eq!(source, content_key(&original));
             assert_eq!(&file[r], original.as_slice());
             assert_eq!(record.stack, rec.stack);
         }
@@ -163,30 +172,73 @@ fn a_raw_export_links_its_library_original() {
     // The raw removed from the library and imported again under another URI, never opened:
     // its key, computed at import, still finds it.
     delete_photo(&mut rt, "fake:r");
-    add(&media, "fake:r2", "r.tif", raw.clone());
-    add(&media, "fake:x", "x.png", png(20, 20, 9));
-    import_fresh(&mut rt, &["fake:r2", "fake:x"]);
-    settle(&mut rt, "keyed", |s| {
-        quiet(s) && s.lib.library.photos().iter().all(|p| p.key.is_some())
-    });
-    let r2 = photo_id(&rt.state, "fake:r2");
-    assert_eq!(
-        rt.state.lib.library.get(r2).unwrap().key,
-        Some(content_key(&raw).0)
-    );
+    reimport_raw(&mut rt, &media, "fake:r2", &raw);
     open_from_library(&mut rt, "fake:e");
     assert_eq!(rt.state.rec.as_ref().unwrap().source.id, content_key(&raw));
     assert_eq!(rt.state.rec.as_ref().unwrap().stack, rec.stack);
+    // Edited further, the export's entry keeps a record for the raw.
+    edit_exposure(&mut rt, -0.3);
+    let stack = rt.state.rec.as_ref().unwrap().stack.clone();
     leave_editor(&mut rt);
     settle(&mut rt, "saved", quiet);
+    let e = photo_id(&rt.state, "fake:e");
+    let kept = |rt: &Rt| {
+        let any = prism_core::edit::SourceId(String::new());
+        let store = rt.state.lib.library.store_for(e);
+        store.load(&any).unwrap().unwrap()
+    };
+    assert_eq!(kept(&rt).source.id, content_key(&raw));
 
-    // Once the raw is gone from the library, the export opens as the JPEG it is, saying so.
+    // Once the raw is gone from the library, the export opens as the JPEG it is, saying so,
+    // with none of the raw's edits.
     delete_photo(&mut rt, "fake:r2");
     rt.state.toast = None;
     open_from_library(&mut rt, "fake:e");
-    assert_eq!(rt.state.rec.as_ref().unwrap().source.id, content_key(&file));
+    let r = rt.state.rec.as_ref().unwrap();
+    assert_eq!(r.source.id, content_key(&file));
+    assert!(r.stack.is_empty());
+    assert!(r.raw.is_none());
     assert!(toast_text(&rt.state).contains("isn't in the library"));
+    leave_editor(&mut rt);
+    settle(&mut rt, "saved", quiet);
+    // The raw's record stays kept, so the edits come back with the raw.
+    let k = kept(&rt);
+    assert_eq!((k.source.id, k.stack), (content_key(&raw), stack.clone()));
+    reimport_raw(&mut rt, &media, "fake:r3", &raw);
+    open_from_library(&mut rt, "fake:e");
+    assert_eq!(rt.state.rec.as_ref().unwrap().source.id, content_key(&raw));
+    assert_eq!(rt.state.rec.as_ref().unwrap().stack, stack);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Imports `raw` under `uri` without opening it (alongside a PNG, so the import stays in the
+/// Library) and waits until its key is computed. The PNG (embeddable, so never a linked
+/// original) isn't hashed at import.
+fn reimport_raw(rt: &mut Rt, media: &FakeMedia, uri: &str, raw: &[u8]) {
+    add(media, uri, "r.tif", raw.to_vec());
+    let other = format!("{uri}-other");
+    add(media, &other, "other.png", png(8, 8, 3));
+    import_fresh(rt, &[uri, &other]);
+    let keyed = |s: &State| {
+        quiet(s)
+            && s.lib
+                .library
+                .photos()
+                .iter()
+                .any(|p| p.uri == uri && p.key.is_some())
+    };
+    settle(rt, "keyed", keyed);
+    let key = |u: &str| {
+        rt.state
+            .lib
+            .library
+            .get(photo_id(&rt.state, u))
+            .unwrap()
+            .key
+            .clone()
+    };
+    assert_eq!(key(uri), Some(content_key(raw).0));
+    assert_eq!(key(&other), None);
 }
 
 /// Removes library photo `uri` through the Library's select and delete.
@@ -241,4 +293,105 @@ fn a_damaged_export_opens_as_a_plain_jpeg() {
     assert_eq!(s.rec.as_ref().unwrap().source.id, content_key(&cut));
     assert!(s.rec.as_ref().unwrap().stack.is_empty());
     assert!(toast_text(s).contains("can't be used"), "{}", toast_text(s));
+}
+
+/// Opens `file` (a new library photo under `uri`) and checks it opened as its own JPEG, with
+/// no edits and the fallback toast.
+fn opens_as_plain_jpeg(rt: &mut Rt, media: &FakeMedia, uri: &str, file: Vec<u8>) {
+    if rt.state.lib.screen != crate::library_ui::Screen::Library {
+        leave_editor(rt);
+    }
+    add(media, uri, &format!("{uri}.jpg"), file.clone());
+    rt.state.toast = None;
+    import_and_open(rt, uri);
+    let s = &rt.state;
+    let r = s.rec.as_ref().unwrap();
+    assert_eq!(r.source.id, content_key(&file), "{uri}");
+    assert!(r.stack.is_empty(), "{uri}");
+    assert!(r.raw.is_none(), "{uri}");
+    assert!(
+        toast_text(s).contains("can't be used"),
+        "{uri}: {}",
+        toast_text(s)
+    );
+}
+
+/// Makes a valid record invalid in one way.
+type Spoil = fn(&mut EditRecord);
+
+fn first_tool(r: &mut EditRecord) -> &mut prism_core::edit::Instance {
+    match r.stack.first_mut() {
+        Some(StackEntry::Tool(i)) => i,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn hostile_records_open_the_plain_jpeg() {
+    let media = FakeMedia::with(vec![]);
+    let orig = camera_jpeg();
+    add(&media, "fake:o", "o.jpg", orig.clone());
+    let mut rt = app_on(media.clone(), None);
+    import_and_open(&mut rt, "fake:o");
+    edit_exposure(&mut rt, 1.0);
+    let rec = rt.state.rec.clone().unwrap();
+    let crafted: [(&str, Spoil); 3] = [
+        ("fake:blob", |r| {
+            r.blobs.insert(
+                BlobRef("m".into()),
+                Blob {
+                    width: 4,
+                    height: 4,
+                    channels: 3,
+                    data: vec![0.0; 5],
+                },
+            );
+        }),
+        ("fake:tool", |r| {
+            first_tool(r).tool = ToolId::new("no-such-tool")
+        }),
+        ("fake:param", |r| {
+            for v in first_tool(r).params.0.values_mut() {
+                *v = ParamValue::Bool(true);
+            }
+        }),
+    ];
+    for (uri, spoil) in crafted {
+        let mut bad = rec.clone();
+        spoil(&mut bad);
+        let file = nd_export::tests::container_around(
+            &content_key(&orig),
+            &orig,
+            &nd_export::tests::record_item(&bad),
+        );
+        opens_as_plain_jpeg(&mut rt, &media, uri, file);
+    }
+}
+
+#[test]
+fn undecodable_originals_open_the_plain_jpeg() {
+    let media = FakeMedia::with(vec![]);
+    let mut rt = app_on(media.clone(), None);
+    let big = nd_export::tests::jpeg(1100, 1000, None);
+    let originals = [
+        ("fake:junk", b"not an image at all".to_vec()),
+        ("fake:empty", Vec::new()),
+        ("fake:big", big),
+    ];
+    for (uri, orig) in originals {
+        if uri == "fake:big" {
+            // 1.1 MP: over a 1 MP limit, while the 16×16 export itself is not.
+            rt.state.engine.as_ref().unwrap().set_max_megapixels(1);
+        }
+        let rec = EditRecord::new(SourceRef {
+            id: content_key(&orig),
+            content_hash: 0,
+        });
+        let file = nd_export::tests::container_around(
+            &content_key(&orig),
+            &orig,
+            &nd_export::tests::record_item(&rec),
+        );
+        opens_as_plain_jpeg(&mut rt, &media, uri, file);
+    }
 }

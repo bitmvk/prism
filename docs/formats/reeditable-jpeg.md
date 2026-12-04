@@ -19,13 +19,15 @@ EOI   FF D9
 [item 2]  PrismEdit: the edit record, JSON compressed as one zstd frame
 ```
 
-The items follow the primary JPEG's EOI directly, in directory order, with no padding. A
-reader finds them from the end of the file: the items take the last `sum(Item:Length)` bytes,
-and the two bytes before them must be `FF D9`.
+Prism writes the items right after the primary JPEG's EOI, in directory order, with no padding.
+A reader finds them from the end of the file. Each item's bytes are followed by its
+`Item:Padding` bytes (default 0; the Primary's padding sits between its EOI and item 1), so the
+items take the last `sum(Item:Length + Item:Padding)` bytes, Primary padding included, and the
+two bytes before them must be `FF D9`.
 
 ## XMP
 
-One `rdf:Description` holds:
+Prism writes one `rdf:Description` holding:
 
 | Property | Value |
 | --- | --- |
@@ -36,9 +38,11 @@ One `rdf:Description` holds:
 
 **Content key**: `photo-<h>-<n>`, where `n` is the file's length in bytes (decimal) and `h`
 is the XXH64 hash (seed 0) of the whole file as 16 lowercase hex digits. The empty file is
-`photo-ef46db3751d8e999-0`. The library computes it when a photo is imported, keeps it with
-the entry, and updates it each time the photo is opened. It is also the key the library's
-edit records are filed under.
+`photo-ef46db3751d8e999-0`. The library keeps it with each entry. It computes it in the
+background at import (and at library load, for entries without one) only for formats that
+are linked rather than embedded (raws, TIFF and the like), since only those can be a linked
+export's original. Every other photo gets its key when first opened, and any photo's key is
+updated each time it is opened. It is also the key the library's edit records are filed under.
 
 Each `Container:Item` has `Item:Semantic` and `Item:Mime`. Every item after the first also
 has `Item:Length` (bytes, decimal):
@@ -76,13 +80,15 @@ Example (embedded):
 </rdf:Description>
 ```
 
-The reader also accepts the properties in element form, since tools that rewrite XMP may
-move attributes into elements.
+The reader also accepts the properties in element form, and finds the `prism:` properties and
+the `Container:Directory` in any `rdf:Description` of the packet, since tools that rewrite XMP
+may move attributes into elements or split one description into several. It trims whitespace
+around the `prism:` values.
 
 ## Modes
 
 - **Embedded** (a `PrismOriginal` item): opening the file opens that original with the
-  record. The file stands alone.
+  record. The file stands alone. The item's content key must equal `prism:SourceId`.
 - **Linked** (no `PrismOriginal`): the original is the library photo whose current bytes
   have content key `prism:SourceId`. Prism looks it up by the key each library entry keeps
   (computed at import) and checks it against the bytes it reads. If none matches, the JPEG opens as a plain
@@ -92,36 +98,72 @@ In both modes the exported file is a library photo of its own. Its later edits a
 under its own content key. The record in the file is used until the photo has a kept
 record for the same original.
 
+When the file opens as its own JPEG instead (any reading rule below fails, the linked original
+is missing, unreadable or changed, or the original or record is unusable), it opens with a
+fresh record and a toast says why. A kept record made for the original is not applied to the
+JPEG, and it is not overwritten unless the user edits the JPEG, so the edits come back once
+the original does.
+
 ## Reading rules
 
-A file is ignored (opened as a plain JPEG, with a toast) when any of these hold: the XMP isn't
-UTF-8 or well-formed, `prism:Version` isn't `1`, the encoding isn't `zstd`, the first item
-isn't `Primary`, an item after it has no valid length, the lengths reach past the file or
-don't end the primary at `FF D9`, `PrismEdit` is missing or appears twice, or the record
-doesn't decompress (capped at 512 MB) or parse. A file whose bytes were changed after export
-(trailing data appended, re-saved by another app) therefore opens as a plain photo.
+A file without `prism:Version` is a plain photo. Otherwise it is opened as a plain JPEG, with a
+toast, when any of these hold:
+
+- the XMP isn't UTF-8 or well-formed;
+- `prism:Version` is above `1` (the toast says a newer Prism saved it) or isn't a number;
+- the encoding isn't `zstd`;
+- the first item isn't `Primary`, an item after it has no valid length, or a padding isn't a
+  number;
+- the lengths and paddings reach past the file or don't end the primary at `FF D9`;
+- `PrismEdit` is missing, or `PrismEdit` or `PrismOriginal` appears twice;
+- the record isn't one zstd frame within the cap: the frame header's window size or declared
+  content size is over 16 MB, or the output passes 16 MB while decoding (decoded block by
+  block, so a bomb stops early);
+- the record isn't valid JSON of an `EditRecord`, or the engine rejects it (unknown tool,
+  newer tool version, unknown param or wrong param type, a blob whose data doesn't match
+  its width × height × channels or that is larger than the GPU allows, …);
+- the embedded original's content key isn't `prism:SourceId`, or Prism can't decode it (not
+  an image, empty, over the decode limit).
+
+A file whose bytes were changed after export (trailing data appended, re-saved by another
+app) therefore opens as a plain photo. One exception: an app that strips the XMP and the
+trailer but keeps the file otherwise intact leaves a plain photo whose kept record (if the
+user had edited the export in Prism) still applies.
 
 ## EXIF
 
 Every export copies the original's EXIF, whether this setting is on or off:
 
+The EXIF is taken from: a JPEG's APP1 `Exif` segment, a TIFF-based raw's own header, a CR3's
+`CMT1/2/4` boxes, a PNG `eXIf` chunk, a WebP `EXIF` chunk (bare TIFF, an `Exif\0\0` prefix
+tolerated), or else an `Exif\0\0` block found in the first 1 MB of the file (a RAF's embedded
+JPEG, most HEICs' Exif item). A HEIC whose Exif item lies past the first 1 MB exports without
+EXIF.
+
 - From a JPEG original, its EXIF block is patched in place, so maker notes keep their offsets:
-  Orientation becomes 1, PixelX/YDimension become the export size, the IFD1 thumbnail is
-  unlinked and zeroed, and the GPS IFD is emptied and its values zeroed. "Keep location"
-  keeps the GPS IFD.
-- Other originals (TIFF-based raws, CR3 `CMT1/2/4`, files with an embedded `Exif\0\0` block)
-  get a rebuilt block in the source byte order. It holds the IFD0 descriptive tags (Make,
-  Model, DateTime, Artist, Copyright, Software, ImageDescription, resolution), the Exif IFD
-  without MakerNote or interop pointer, and the GPS IFD.
+  Orientation becomes 1, ImageWidth/ImageLength (IFD0) and PixelX/YDimension become the
+  export size, and the GPS IFD is emptied and its values zeroed. The IFD1 thumbnail is
+  unlinked; its bytes are cut when they end the block and zeroed otherwise (cutting from the
+  middle would move data that maker notes point at). A size tag stored as a SHORT keeps its
+  value when the export side is over 65 535. "Keep location" keeps the GPS IFD.
+- Other originals get a rebuilt block in the source byte order. It holds the IFD0 descriptive
+  tags (Make, Model, DateTime, Artist, Copyright, Software, ImageDescription, resolution),
+  the Exif IFD without MakerNote or interop pointer, and the GPS IFD.
+
+If the EXIF can't be copied (malformed, or too large for one segment), the export goes ahead
+without it and the toast says so.
 
 The embedded original itself is never changed. It stays byte for byte the user's file, its own
 EXIF and GPS included, even with "Keep location" off. That setting only controls the EXIF of
-the exported image.
+the exported image. When it is off and the embedded original has GPS, the export toast says
+"The embedded original keeps its location." The original's bytes are read again at export
+time and checked against the content key it was opened with. If the file changed or can't
+be read, the export is a plain JPEG and the toast says why.
 
 ## Limits
 
-- A compressed record over 64 MB is not embedded. The export is then a plain JPEG and the
-  toast says why.
+- A record whose JSON is over 16 MB is not embedded (the reader's cap is the same 16 MB). The
+  export is then a plain JPEG and the toast says why.
 - The EXIF and XMP must each fit one APP1 segment (65 533 bytes). An EXIF block too large is
   left out, with a notice.
 - Messengers and recompressing uploads strip both the XMP and the trailing items, which

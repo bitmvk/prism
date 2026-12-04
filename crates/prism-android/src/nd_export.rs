@@ -3,20 +3,20 @@
 //! The exported JPEG is a normal photo with Prism's data after it, declared in its XMP the way
 //! Google's Motion Photo and Ultra HDR files declare theirs (a `Container:Directory` of items
 //! with `Item:Semantic`, `Item:Mime` and `Item:Length`). Viewers show the JPEG; Prism reads
-//! the items. A JPEG, PNG or HEIC original is embedded (the file is self-contained); a raw
-//! original is linked by its library content key. The layout is documented in
-//! `docs/formats/reeditable-jpeg.md`; keep the two in step, and keep reading every version
-//! ever written.
+//! the items. A JPEG, PNG, WebP or HEIC/AVIF original is embedded (the file is
+//! self-contained); a raw original is linked by its library content key. The layout is
+//! documented in `docs/formats/reeditable-jpeg.md`; keep the two in step, and keep reading
+//! every version ever written.
 //!
 //! [`finish`] turns the engine's JPEG into the exported file (EXIF always; the container
-//! when asked). [`read`] finds a container in a file being opened. Hostile files must not
-//! panic or read out of bounds: every length and offset is checked, and anything inconsistent
-//! makes [`read`] fail so the caller opens the JPEG itself.
+//! when asked). [`read`] finds a container in a file being opened. Files are untrusted: every
+//! length and offset is checked, the record's decompression is bounded, and anything
+//! inconsistent makes [`read`] fail so the caller opens the JPEG itself. (The caller also
+//! validates the record against the engine before using it.)
 
 use crate::exif;
 use prism_core::edit::{EditRecord, SourceId};
-use std::io::Read;
-use std::sync::Arc;
+use rune::FileHandle;
 
 /// Version of the container (`prism:Version`); bump it when the layout changes meaning.
 pub(crate) const VERSION: u32 = 1;
@@ -35,11 +35,10 @@ const EDIT_MIME: &str = "application/zstd";
 const RECORD_ENCODING: &str = "zstd";
 /// An APP segment's payload is at most this long (its 16-bit length counts itself).
 const MAX_SEGMENT: usize = 65533;
-/// A compressed record larger than this is not embedded (the export is then plain). Tests
-/// lower it to stay quick.
-const MAX_RECORD: usize = if cfg!(test) { 1 << 20 } else { 64 << 20 };
-/// Reading stops a record that decompresses past this (a hostile file's zstd bomb).
-const MAX_RECORD_JSON: u64 = 512 << 20;
+/// The largest edit record's JSON, written or read: the writer refuses to embed a larger one,
+/// the reader stops decompressing past it (and refuses frames that declare more, or a larger
+/// window). Tests lower it to stay quick.
+const MAX_RECORD_JSON: usize = if cfg!(test) { 1 << 20 } else { 16 << 20 };
 
 /// One JPEG header segment: its marker and where its payload lies.
 #[derive(Clone, Copy, Debug)]
@@ -103,32 +102,55 @@ fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
     Some((w as u32, h as u32))
 }
 
-/// What an export knows of the opened photo's original file.
-#[derive(Debug)]
+/// What an export knows of the opened photo's original file. Its bytes are not kept: an
+/// export that embeds it reads them again from `file`.
 pub(crate) struct Original {
-    /// Its content key (the library's record key, [`crate::content_key`]).
+    /// Its content key ([`crate::content_key`]).
     pub(crate) id: SourceId,
-    /// The MIME type and bytes of an original small enough to embed (JPEG, PNG, HEIC/AVIF,
-    /// WebP); `None` for a raw, which re-editable exports link instead.
-    pub(crate) embed: Option<(&'static str, Arc<Vec<u8>>)>,
+    /// Its MIME type when a re-editable export embeds it (JPEG, PNG, WebP, HEIC/AVIF); `None`
+    /// for a raw, which re-editable exports link instead.
+    pub(crate) embed: Option<&'static str>,
     /// Its EXIF as a TIFF block ([`exif::extract`]).
     pub(crate) exif: Option<Vec<u8>>,
+    /// The file it was opened from: the original itself, or a re-editable export with the
+    /// original inside. `None` when it can't be read again.
+    pub(crate) file: Option<FileHandle>,
 }
 
 impl Original {
-    /// The original whose bytes are `bytes`, with content key `id`.
-    pub(crate) fn new(id: SourceId, bytes: Arc<Vec<u8>>) -> Self {
-        let exif = exif::extract(&bytes);
+    /// The original whose bytes are `bytes`, with content key `id`, opened from `file`.
+    pub(crate) fn new(id: SourceId, bytes: &[u8], file: Option<FileHandle>) -> Self {
         Self {
             id,
-            embed: embeddable_mime(&bytes).map(|m| (m, bytes)),
-            exif,
+            embed: embeddable_mime(bytes),
+            exif: exif::extract(bytes),
+            file,
         }
+    }
+
+    /// The original's bytes, read again from its file (inside it, when the file is a
+    /// re-editable export), as long as they are still what was opened.
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        let file = self
+            .file
+            .as_ref()
+            .ok_or("the original can't be read again")?;
+        let mut bytes = file
+            .read_bytes()
+            .map_err(|e| format!("the original can't be read again ({e})"))?;
+        if let Ok(Some((original, _))) = locate(&bytes) {
+            bytes = bytes[original].to_vec();
+        }
+        if crate::content_key(&bytes) != self.id {
+            return Err("the original changed since it was opened".into());
+        }
+        Ok(bytes)
     }
 }
 
-/// The MIME type of a photo file the container embeds; `None` for anything else (camera raws).
-fn embeddable_mime(b: &[u8]) -> Option<&'static str> {
+/// The MIME type of a photo file the container embeds; `None` for anything else (camera raws,
+/// TIFF). Looks at the first 12 bytes only.
+pub(crate) fn embeddable_mime(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return Some("image/jpeg");
     }
@@ -155,8 +177,17 @@ fn embeddable_mime(b: &[u8]) -> Option<&'static str> {
 pub(crate) struct Options {
     /// Non-destructive export: add the container.
     pub(crate) reeditable: bool,
-    /// Keep the original's GPS position in the EXIF.
+    /// Keep the original's GPS position in the exported image's EXIF.
     pub(crate) keep_location: bool,
+}
+
+/// What to tell the user about an export.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Notice {
+    /// One or more sentences.
+    pub(crate) text: String,
+    /// Something was left out (else it is information only).
+    pub(crate) warning: bool,
 }
 
 /// The exported file for the engine's `jpeg` of `rec`: the original's EXIF (see
@@ -167,13 +198,18 @@ pub(crate) fn finish(
     original: Option<&Original>,
     rec: &EditRecord,
     opts: Options,
-) -> (Vec<u8>, Option<String>) {
-    let mut notes = Vec::new();
+) -> (Vec<u8>, Option<Notice>) {
+    // (sentence, warning)
+    let mut notes: Vec<(String, bool)> = Vec::new();
     let exif = original.and_then(|o| o.exif.as_deref()).and_then(|t| {
-        let (w, h) = jpeg_size(&jpeg)?;
-        let t = exif::for_export(t, w, h, opts.keep_location)?;
+        let patched =
+            jpeg_size(&jpeg).and_then(|(w, h)| exif::for_export(t, w, h, opts.keep_location));
+        let Some(t) = patched else {
+            notes.push(("The original's EXIF couldn't be copied.".into(), true));
+            return None;
+        };
         if t.len() + EXIF_HEADER.len() > MAX_SEGMENT {
-            notes.push("the original's EXIF is too large to copy".to_string());
+            notes.push(("The original's EXIF is too large to copy.".into(), true));
             return None;
         }
         Some(t)
@@ -181,52 +217,73 @@ pub(crate) fn finish(
     let container = match (opts.reeditable, original) {
         (false, _) => None,
         (true, None) => {
-            notes.push("not re-editable: the original is unknown".into());
+            notes.push(("Not re-editable: the original is unknown.".into(), true));
             None
         }
         (true, Some(o)) => match container(o, rec) {
-            Ok(c) => Some(c),
+            Ok(c) => {
+                let gps = o.exif.as_deref().is_some_and(exif::has_gps);
+                if c.embedded && gps && !opts.keep_location {
+                    notes.push(("The embedded original keeps its location.".into(), false));
+                }
+                Some(c)
+            }
             Err(e) => {
-                notes.push(format!("not re-editable: {e}"));
+                notes.push((format!("Not re-editable: {e}."), true));
                 None
             }
         },
     };
-    let notice = (!notes.is_empty()).then(|| notes.join("; "));
+    let notice = (!notes.is_empty()).then(|| Notice {
+        text: notes
+            .iter()
+            .map(|n| n.0.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        warning: notes.iter().any(|n| n.1),
+    });
     (assemble(&jpeg, exif.as_deref(), container.as_ref()), notice)
 }
 
 /// The XMP packet and the bytes after the JPEG.
 struct Container {
     xmp: Vec<u8>,
-    items: Vec<Arc<Vec<u8>>>,
+    items: Vec<Vec<u8>>,
+    /// The original is one of the items.
+    embedded: bool,
 }
 
 fn container(o: &Original, rec: &EditRecord) -> Result<Container, String> {
     let json = serde_json::to_vec(rec).map_err(|e| format!("the edits can't be saved ({e})"))?;
+    if json.len() > MAX_RECORD_JSON {
+        return Err(format!(
+            "the edits are too large to embed ({} MB)",
+            json.len() >> 20
+        ));
+    }
     let record = ruzstd::encoding::compress_to_vec(
         json.as_slice(),
         ruzstd::encoding::CompressionLevel::Fastest,
     );
-    if record.len() > MAX_RECORD {
-        return Err(format!(
-            "the edits are too large to embed ({} MB)",
-            record.len() >> 20
-        ));
-    }
     let mut items = Vec::new();
     let mut entries = Vec::new();
-    if let Some((mime, bytes)) = &o.embed {
-        entries.push((ORIGINAL, *mime, bytes.len()));
-        items.push(bytes.clone());
+    if let Some(mime) = o.embed {
+        let bytes = o.bytes()?;
+        entries.push((ORIGINAL, mime, bytes.len()));
+        items.push(bytes);
     }
+    let embedded = !items.is_empty();
     entries.push((EDIT, EDIT_MIME, record.len()));
-    items.push(Arc::new(record));
+    items.push(record);
     let xmp = xmp_packet(&o.id, &entries);
     if xmp.len() + XMP_HEADER.len() > MAX_SEGMENT {
         return Err("its metadata is too large".into());
     }
-    Ok(Container { xmp, items })
+    Ok(Container {
+        xmp,
+        items,
+        embedded,
+    })
 }
 
 /// The XMP packet: the container directory (`Primary` first, then `entries` as
@@ -319,9 +376,11 @@ fn assemble(jpeg: &[u8], exif: Option<&[u8]>, container: Option<&Container>) -> 
 /// A container found in a file being opened.
 #[derive(Debug)]
 pub(crate) enum Found {
-    /// The original is in the file, at this byte range.
+    /// The original is in the file, at this byte range; its content key is `source`
+    /// (checked).
     Embedded {
         original: std::ops::Range<usize>,
+        source: SourceId,
         record: EditRecord,
     },
     /// The original is the library photo with this content key.
@@ -332,9 +391,65 @@ pub(crate) enum Found {
 }
 
 /// The container in `file`: `Ok(None)` when it has none (any file that isn't a JPEG with
-/// Prism's XMP), `Err` when it has one that can't be used (damaged, truncated, from a newer
-/// Prism); the caller then opens the JPEG itself.
+/// Prism's XMP), `Err` when it has one that can't be used (damaged, truncated, an original
+/// that isn't the one named, from a newer Prism); the caller then opens the JPEG itself.
 pub(crate) fn read(file: &[u8]) -> Result<Option<Found>, String> {
+    let (original, Layout { source, record }) = match locate(file) {
+        Ok(None) => return Ok(None),
+        Ok(Some((o, l))) => (Some(o), l),
+        Err(Linked(l)) => (None, l),
+        Err(Bad(e)) => return Err(e),
+    };
+    let record = decode_record(&file[record])?;
+    Ok(Some(match original {
+        Some(original) => {
+            let source = source.ok_or("no original named")?;
+            if crate::content_key(&file[original.clone()]) != source {
+                return Err("its original isn't the one it names".into());
+            }
+            Found::Embedded {
+                original,
+                source,
+                record,
+            }
+        }
+        None => Found::Linked {
+            source: source.ok_or("no original named")?,
+            record,
+        },
+    }))
+}
+
+/// Where a container's items are: the record's range and the named original.
+struct Layout {
+    source: Option<SourceId>,
+    record: std::ops::Range<usize>,
+}
+
+/// Why [`locate`] found no embedded original.
+enum NotEmbedded {
+    /// A valid container without one.
+    Linked(Layout),
+    Bad(String),
+}
+use NotEmbedded::{Bad, Linked};
+
+impl From<&str> for NotEmbedded {
+    fn from(e: &str) -> Self {
+        Bad(e.into())
+    }
+}
+
+impl From<String> for NotEmbedded {
+    fn from(e: String) -> Self {
+        Bad(e)
+    }
+}
+
+/// The embedded original's range and the container's layout in `file`: `Ok(None)` without a
+/// container, `Err(Linked)` for a container without an original. Reads the XMP and checks
+/// the item arithmetic only (not the record or the original's key).
+fn locate(file: &[u8]) -> Result<Option<(std::ops::Range<usize>, Layout)>, NotEmbedded> {
     let Some(xmp) = segments(file).find_map(|s| {
         let p = s.payload(file);
         (s.marker == 0xE1 && p.starts_with(XMP_HEADER))
@@ -345,67 +460,86 @@ pub(crate) fn read(file: &[u8]) -> Result<Option<Found>, String> {
     };
     let xmp = std::str::from_utf8(xmp).map_err(|_| "its metadata isn't text")?;
     let doc = roxmltree::Document::parse(xmp).map_err(|e| format!("bad metadata: {e}"))?;
-    // A property in attribute form (as written) or element form (as some tools rewrite it).
+    // A property of `n` in attribute form (as written) or element form (as some tools
+    // rewrite it), trimmed.
     let prop = |n: roxmltree::Node, ns: &str, name: &str| -> Option<String> {
-        n.attribute((ns, name)).map(str::to_string).or_else(|| {
-            n.children()
-                .find(|c| c.tag_name().namespace() == Some(ns) && c.tag_name().name() == name)
-                .and_then(|c| c.text())
-                .map(|t| t.trim().to_string())
-        })
+        n.attribute((ns, name))
+            .map(|v| v.trim().to_string())
+            .or_else(|| {
+                n.children()
+                    .find(|c| c.tag_name().namespace() == Some(ns) && c.tag_name().name() == name)
+                    .and_then(|c| c.text())
+                    .map(|t| t.trim().to_string())
+            })
     };
-    let Some(desc) = doc
-        .descendants()
-        .find(|n| n.is_element() && prop(*n, NS_PRISM, "Version").is_some())
-    else {
+    // A `prism:` field anywhere in the packet: rewriters may split the fields over several
+    // `rdf:Description`s.
+    let field = |name: &str| {
+        doc.descendants()
+            .filter(|n| n.is_element())
+            .find_map(|n| prop(n, NS_PRISM, name))
+    };
+    let Some(version) = field("Version") else {
         return Ok(None);
     };
-    let version = prop(desc, NS_PRISM, "Version").unwrap_or_default();
-    if version.trim() != VERSION.to_string() {
-        return Err(format!("it was saved by a newer Prism (format {version})"));
+    match version.parse::<u32>() {
+        Ok(VERSION) => {}
+        Ok(v) if v > VERSION => {
+            return Err(format!("it was saved by a newer Prism (format {v})").into());
+        }
+        _ => return Err(format!("unknown format version \"{version}\"").into()),
     }
-    let encoding = prop(desc, NS_PRISM, "RecordEncoding").unwrap_or_default();
+    let encoding = field("RecordEncoding").unwrap_or_default();
     if encoding != RECORD_ENCODING {
-        return Err(format!("unknown edit encoding \"{encoding}\""));
+        return Err(format!("unknown edit encoding \"{encoding}\"").into());
     }
-    let source = prop(desc, NS_PRISM, "SourceId").map(SourceId);
-    // The directory's items in file order: (semantic, length).
-    let items: Vec<(String, Option<u64>)> = desc
+    let source = field("SourceId").map(SourceId);
+    // The directory's items in file order, anywhere in the packet: (semantic, length,
+    // padding). Padding is the bytes after an item, before the next one.
+    let number = |n: roxmltree::Node, name: &str| -> Result<Option<u64>, NotEmbedded> {
+        prop(n, NS_ITEM, name)
+            .map(|v| {
+                v.parse::<u64>()
+                    .map_err(|_| Bad(format!("a bad item {name}")))
+            })
+            .transpose()
+    };
+    let items = doc
         .descendants()
         .filter(|n| n.tag_name().namespace() == Some(NS_CONTAINER) && n.tag_name().name() == "Item")
         .map(|n| {
-            let len = prop(n, NS_ITEM, "Length").map(|l| l.parse::<u64>());
-            (prop(n, NS_ITEM, "Semantic").unwrap_or_default(), len)
+            Ok((
+                prop(n, NS_ITEM, "Semantic").unwrap_or_default(),
+                number(n, "Length")?,
+                number(n, "Padding")?.unwrap_or(0),
+            ))
         })
-        .map(|(s, l)| match l {
-            Some(Err(_)) => Err("a bad item length"),
-            Some(Ok(l)) => Ok((s, Some(l))),
-            None => Ok((s, None)),
-        })
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<_>, NotEmbedded>>()?;
     if items.first().map(|i| i.0.as_str()) != Some("Primary") {
         return Err("its first item isn't the photo".into());
     }
-    // The items after the primary image fill the end of the file, in order.
-    let mut tail: u64 = 0;
-    for (_, len) in &items[1..] {
+    // The primary's padding and the items after it fill the end of the file, in order.
+    let mut tail: u64 = items[0].2;
+    for (_, len, pad) in &items[1..] {
         tail = tail
             .checked_add(len.ok_or("an item without a length")?)
+            .and_then(|t| t.checked_add(*pad))
             .ok_or("bad item lengths")?;
     }
     let len = file.len() as u64;
     if tail >= len {
         return Err("the file is truncated".into());
     }
-    let mut at = (len - tail) as usize;
-    // The primary JPEG ends right where the items start.
-    if at < 4 || file[at - 2..at] != [0xFF, 0xD9] {
+    // The primary JPEG ends where its padding starts.
+    let end = (len - tail) as usize;
+    if end < 4 || file[end - 2..end] != [0xFF, 0xD9] {
         return Err("the file is truncated or was changed".into());
     }
+    let mut at = end + items[0].2 as usize;
     let (mut original, mut record) = (None, None);
-    for (semantic, l) in &items[1..] {
+    for (semantic, l, pad) in &items[1..] {
         let range = at..at + l.unwrap_or(0) as usize;
-        at = range.end;
+        at = range.end + *pad as usize;
         match semantic.as_str() {
             ORIGINAL if original.is_none() => original = Some(range),
             EDIT if record.is_none() => record = Some(range),
@@ -414,33 +548,91 @@ pub(crate) fn read(file: &[u8]) -> Result<Option<Found>, String> {
             _ => {}
         }
     }
-    let record = decode_record(&file[record.ok_or("no edits in it")?])?;
-    Ok(Some(match original {
-        Some(original) => Found::Embedded { original, record },
-        None => Found::Linked {
-            source: source.ok_or("no original named")?,
-            record,
-        },
-    }))
+    let layout = Layout {
+        source,
+        record: record.ok_or("no edits in it")?,
+    };
+    match original {
+        Some(o) => Ok(Some((o, layout))),
+        None => Err(Linked(layout)),
+    }
 }
 
-/// The edit record from its item's bytes (zstd-compressed JSON).
+/// The edit record from its item's bytes (one zstd frame of JSON), decompressed a block at a
+/// time and stopped past [`MAX_RECORD_JSON`]. A frame that declares a larger window or
+/// content size is refused before anything is allocated.
 fn decode_record(bytes: &[u8]) -> Result<EditRecord, String> {
-    let dec = ruzstd::decoding::StreamingDecoder::new(bytes)
-        .map_err(|e| format!("the edits can't be read ({e})"))?;
-    let mut json = Vec::new();
-    dec.take(MAX_RECORD_JSON + 1)
-        .read_to_end(&mut json)
-        .map_err(|e| format!("the edits can't be read ({e})"))?;
-    if json.len() as u64 > MAX_RECORD_JSON {
+    use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
+    let bad = |e: &dyn std::fmt::Display| format!("the edits can't be read ({e})");
+    let (window, content) = zstd_frame_limits(bytes).ok_or("the edits can't be read")?;
+    if window > MAX_RECORD_JSON as u64 || content.is_some_and(|c| c > MAX_RECORD_JSON as u64) {
         return Err("the edits are too large".into());
     }
-    serde_json::from_slice(&json).map_err(|e| format!("the edits can't be read ({e})"))
+    let mut src = bytes;
+    let mut dec = FrameDecoder::new();
+    dec.init(&mut src).map_err(|e| bad(&e))?;
+    let mut json = Vec::new();
+    loop {
+        let done = dec
+            .decode_blocks(&mut src, BlockDecodingStrategy::UptoBlocks(1))
+            .map_err(|e| bad(&e))?;
+        if let Some(out) = dec.collect() {
+            json.extend_from_slice(&out);
+        }
+        if json.len() + dec.can_collect() > MAX_RECORD_JSON {
+            return Err("the edits are too large".into());
+        }
+        if done {
+            break;
+        }
+    }
+    if let Some(out) = dec.collect() {
+        json.extend_from_slice(&out);
+    }
+    if json.len() > MAX_RECORD_JSON {
+        return Err("the edits are too large".into());
+    }
+    serde_json::from_slice(&json).map_err(|e| bad(&e))
+}
+
+/// A zstd frame header's window size and declared content size (RFC 8878 §3.1.1.1), read
+/// before decoding so a hostile frame can't make the decoder allocate its window.
+fn zstd_frame_limits(b: &[u8]) -> Option<(u64, Option<u64>)> {
+    if b.get(..4)? != [0x28, 0xB5, 0x2F, 0xFD] {
+        return None;
+    }
+    let fhd = *b.get(4)?;
+    let single = fhd & 0x20 != 0;
+    let dict_len = [0, 1, 2, 4][(fhd & 3) as usize];
+    let fcs_len = match fhd >> 6 {
+        0 if single => 1,
+        0 => 0,
+        1 => 2,
+        2 => 4,
+        _ => 8,
+    };
+    let mut at = 5;
+    let window = if single {
+        None
+    } else {
+        let wd = *b.get(at)?;
+        at += 1;
+        let base = 1u64 << (10 + (wd >> 3));
+        Some(base + (base / 8) * (wd & 7) as u64)
+    };
+    at += dict_len;
+    let fcs = b.get(at..at + fcs_len)?;
+    let mut v = [0u8; 8];
+    v[..fcs_len].copy_from_slice(fcs);
+    let content = (fcs_len > 0).then(|| u64::from_le_bytes(v) + if fcs_len == 2 { 256 } else { 0 });
+    // A single-segment frame's window is its content size.
+    Some((window.or(content)?, content))
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::content_key;
     use prism_core::edit::SourceRef;
 
     /// A plain `w × h` JPEG from the `image` encoder (as the engine writes it).
@@ -457,13 +649,19 @@ pub(crate) mod tests {
         }
     }
 
-    fn record(id: &str) -> EditRecord {
+    fn record(id: &SourceId) -> EditRecord {
         let mut r = EditRecord::new(SourceRef {
-            id: SourceId(id.into()),
+            id: id.clone(),
             content_hash: 7,
         });
         r.next_id = 42;
         r
+    }
+
+    /// The original `bytes`, as an open of the file holding them would describe it.
+    pub(crate) fn original(bytes: &[u8]) -> Original {
+        let file = FileHandle::from_bytes("original".to_string(), bytes.to_vec());
+        Original::new(content_key(bytes), bytes, Some(file))
     }
 
     fn reeditable() -> Options {
@@ -473,15 +671,53 @@ pub(crate) mod tests {
         }
     }
 
+    /// A self-contained export of `original` with an empty record.
+    pub(crate) fn export_of(original_bytes: &[u8]) -> Vec<u8> {
+        let o = original(original_bytes);
+        finish(jpeg(16, 16, None), Some(&o), &record(&o.id), reeditable()).0
+    }
+
+    /// A container like `finish` writes, around the items given as they are (no checks).
+    pub(crate) fn container_around(source: &SourceId, original: &[u8], record: &[u8]) -> Vec<u8> {
+        let xmp = xmp_packet(
+            source,
+            &[
+                (ORIGINAL, "image/jpeg", original.len()),
+                (EDIT, EDIT_MIME, record.len()),
+            ],
+        );
+        let c = Container {
+            xmp,
+            items: vec![original.to_vec(), record.to_vec()],
+            embedded: true,
+        };
+        assemble(&jpeg(16, 16, None), None, Some(&c))
+    }
+
+    /// `rec` as a record item.
+    pub(crate) fn record_item(rec: &EditRecord) -> Vec<u8> {
+        ruzstd::encoding::compress_to_vec(
+            serde_json::to_vec(rec).unwrap().as_slice(),
+            ruzstd::encoding::CompressionLevel::Fastest,
+        )
+    }
+
     #[test]
     fn an_embedded_original_and_its_record_come_back() {
-        let original = jpeg(32, 24, Some(&exif::tests::sample_tiff()));
-        let o = Original::new(SourceId("photo-orig".into()), Arc::new(original.clone()));
-        assert_eq!(o.embed.as_ref().unwrap().0, "image/jpeg");
-        let rec = record("photo-orig");
+        let original_bytes = jpeg(32, 24, Some(&exif::tests::sample_tiff()));
+        let o = original(&original_bytes);
+        assert_eq!(o.embed, Some("image/jpeg"));
+        let rec = record(&o.id);
         let export = jpeg(64, 48, None);
         let (file, notice) = finish(export.clone(), Some(&o), &rec, reeditable());
-        assert_eq!(notice, None);
+        // The sample has GPS, which the embedded original keeps.
+        assert_eq!(
+            notice,
+            Some(Notice {
+                text: "The embedded original keeps its location.".into(),
+                warning: false
+            })
+        );
         // Any viewer sees the export's pixels.
         let img = image::load_from_memory(&file).unwrap();
         assert_eq!((img.width(), img.height()), (64, 48));
@@ -495,9 +731,11 @@ pub(crate) mod tests {
         match read(&file).unwrap().unwrap() {
             Found::Embedded {
                 original: r,
+                source,
                 record,
             } => {
-                assert_eq!(&file[r], original.as_slice());
+                assert_eq!(&file[r], original_bytes.as_slice());
+                assert_eq!(source, o.id);
                 assert_eq!(record, rec);
             }
             other => panic!("{other:?}"),
@@ -510,6 +748,29 @@ pub(crate) mod tests {
             exif::tests::field(t, Some(0x8769), 0xA002).unwrap(),
             64u32.to_le_bytes()
         );
+        // Exported again from the export itself: the same original is embedded.
+        let again = Original::new(
+            o.id.clone(),
+            &original_bytes,
+            Some(FileHandle::from_bytes("e.jpg".to_string(), file.clone())),
+        );
+        let (file2, _) = finish(export, Some(&again), &rec, reeditable());
+        assert!(matches!(read(&file2), Ok(Some(Found::Embedded { .. }))));
+    }
+
+    #[test]
+    fn an_original_changed_since_it_was_opened_is_not_embedded() {
+        let bytes = jpeg(8, 8, None);
+        let mut o = original(&bytes);
+        o.file = Some(FileHandle::from_bytes(
+            "o.jpg".to_string(),
+            jpeg(9, 9, None),
+        ));
+        let export = jpeg(16, 16, None);
+        let (file, notice) = finish(export.clone(), Some(&o), &record(&o.id), reeditable());
+        let n = notice.unwrap();
+        assert!(n.warning && n.text.contains("changed"), "{n:?}");
+        assert_eq!(file, export);
     }
 
     #[test]
@@ -518,8 +779,9 @@ pub(crate) mod tests {
             id: SourceId("photo-raw".into()),
             embed: None,
             exif: None,
+            file: None,
         };
-        let rec = record("photo-raw");
+        let rec = record(&o.id);
         let export = jpeg(16, 16, None);
         let (file, _) = finish(export.clone(), Some(&o), &rec, reeditable());
         assert!(file.len() < export.len() + 4096, "only the record is added");
@@ -534,25 +796,19 @@ pub(crate) mod tests {
 
     #[test]
     fn without_the_setting_only_exif_is_added() {
-        let original = jpeg(8, 8, Some(&exif::tests::sample_tiff()));
-        let o = Original::new(SourceId("photo-o".into()), Arc::new(original));
+        let o = original(&jpeg(8, 8, Some(&exif::tests::sample_tiff())));
         let export = jpeg(16, 16, None);
-        let (file, notice) = finish(
-            export.clone(),
-            Some(&o),
-            &record("photo-o"),
-            Options::default(),
-        );
+        let (file, notice) = finish(export.clone(), Some(&o), &record(&o.id), Options::default());
         assert_eq!(notice, None);
         assert!(read(&file).unwrap().is_none());
         assert!(exif::jpeg_exif(&file).is_some());
         assert!(!file.windows(XMP_HEADER.len()).any(|w| w == XMP_HEADER));
         // Without EXIF to copy, the engine's bytes are untouched.
-        let bare = Original::new(SourceId("photo-b".into()), Arc::new(jpeg(8, 8, None)));
+        let bare = original(&jpeg(8, 8, None));
         let (file, _) = finish(
             export.clone(),
             Some(&bare),
-            &record("photo-b"),
+            &record(&bare.id),
             Options::default(),
         );
         assert_eq!(file, export);
@@ -560,14 +816,7 @@ pub(crate) mod tests {
 
     #[test]
     fn damaged_containers_fail_without_panicking() {
-        let original = jpeg(8, 8, None);
-        let o = Original::new(SourceId("photo-o".into()), Arc::new(original));
-        let (file, _) = finish(
-            jpeg(16, 16, None),
-            Some(&o),
-            &record("photo-o"),
-            reeditable(),
-        );
+        let file = export_of(&jpeg(8, 8, None));
         // Truncated anywhere after the XMP: never a container with wrong bytes.
         let xmp_end = segments(&file).find(|s| s.marker == 0xE1).unwrap().end();
         for cut in (xmp_end..file.len()).step_by(7) {
@@ -585,48 +834,136 @@ pub(crate) mod tests {
             bad[i] ^= 0x55;
             let _ = read(&bad);
         }
-        // A hostile length.
         // Byte offsets (the file isn't text, so no lossy string search).
         let find = |pat: &[u8]| file.windows(pat.len()).position(|w| w == pat).unwrap();
+        // A flipped byte inside the original: it is no longer the one named.
+        let (original, _) = locate(&file).ok().flatten().unwrap();
+        let mut flipped = file.clone();
+        flipped[original.start + 20] ^= 1;
+        assert!(read(&flipped).unwrap_err().contains("isn't the one"));
+        // A hostile length.
         let at = find(b"Item:Length=\"") + 13;
         let mut huge = file.clone();
         huge[at..at + 1].copy_from_slice(b"9");
         let _ = read(&huge);
-        // A newer format version.
+        // Newer and unreadable format versions.
         let v = find(b"prism:Version=\"1\"") + 15;
         let mut newer = file.clone();
         newer[v] = b'9';
         assert!(read(&newer).unwrap_err().contains("newer"));
-        // A zstd bomb is cut off rather than inflated (checked through the limit).
+        newer[v] = b'x';
+        assert!(read(&newer).unwrap_err().contains("unknown format version"));
+    }
+
+    #[test]
+    fn padding_and_split_descriptions_are_read() {
+        let bytes = jpeg(8, 8, None);
+        let file = export_of(&bytes);
+        let (orig, layout) = locate(&file).ok().flatten().unwrap();
+        let rec_bytes = file[layout.record.clone()].to_vec();
+        // The same items with 3 bytes of padding after the primary and after the original, and
+        // the prism: fields in a Description of their own (as some XMP rewriters write).
+        let id = content_key(&bytes);
+        let xmp = format!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"{NS_RDF}\">\
+<rdf:Description rdf:about=\"\" xmlns:prism=\"{NS_PRISM}\">\
+<prism:Version> 1 </prism:Version><prism:RecordEncoding>zstd </prism:RecordEncoding>\
+<prism:SourceId> {} </prism:SourceId></rdf:Description>\
+<rdf:Description rdf:about=\"\" xmlns:Container=\"{NS_CONTAINER}\" xmlns:Item=\"{NS_ITEM}\">\
+<Container:Directory><rdf:Seq>\
+<rdf:li><Container:Item Item:Semantic=\"Primary\" Item:Mime=\"image/jpeg\" Item:Padding=\"3\"/></rdf:li>\
+<rdf:li><Container:Item Item:Semantic=\"PrismOriginal\" Item:Mime=\"image/jpeg\" Item:Length=\"{}\" Item:Padding=\"3\"/></rdf:li>\
+<rdf:li><Container:Item Item:Semantic=\"PrismEdit\" Item:Mime=\"application/zstd\" Item:Length=\"{}\"/></rdf:li>\
+</rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>",
+            id.0,
+            orig.len(),
+            rec_bytes.len()
+        );
+        let c = Container {
+            xmp: xmp.into_bytes(),
+            items: vec![],
+            embedded: true,
+        };
+        let mut out = assemble(&jpeg(16, 16, None), None, Some(&c));
+        out.extend_from_slice(&[0; 3]);
+        out.extend_from_slice(&bytes);
+        out.extend_from_slice(&[0; 3]);
+        out.extend_from_slice(&rec_bytes);
+        match read(&out).unwrap().unwrap() {
+            Found::Embedded {
+                original, source, ..
+            } => {
+                assert_eq!(&out[original], bytes.as_slice());
+                assert_eq!(source, id);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn decompression_bombs_are_refused() {
+        // A ratio bomb: far more JSON than the cap, from a tiny frame.
+        let zeros = vec![b' '; MAX_RECORD_JSON * 3];
+        let bomb = ruzstd::encoding::compress_to_vec(
+            zeros.as_slice(),
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+        assert!(bomb.len() < 64 << 10);
+        assert!(decode_record(&bomb).unwrap_err().contains("too large"));
+        // A wide-window bomb: the header asks for a 2 GB window; refused before decoding.
+        // magic, descriptor (no single segment, no size), window descriptor 2^31, then one
+        // last RLE block of 1 byte.
+        let wide = [
+            0x28,
+            0xB5,
+            0x2F,
+            0xFD,
+            0x00,
+            0x15 << 3,
+            0x03,
+            0x00,
+            0x00,
+            b' ',
+        ];
+        assert_eq!(zstd_frame_limits(&wide).unwrap().0, 1 << 31);
+        assert!(decode_record(&wide).unwrap_err().contains("too large"));
+        // A declared content size above the cap.
+        let mut declared = vec![0x28, 0xB5, 0x2F, 0xFD, 0xA0];
+        declared.extend_from_slice(&(MAX_RECORD_JSON as u32 * 2).to_le_bytes());
+        assert!(decode_record(&declared).unwrap_err().contains("too large"));
         assert!(decode_record(b"not zstd").is_err());
+        // Random frames after a valid header never panic.
+        let mut x = 0x9E3779B97F4A7C15u64;
+        for _ in 0..200 {
+            let mut f = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x40];
+            for _ in 0..64 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                f.push(x as u8);
+            }
+            let _ = decode_record(&f);
+        }
     }
 
     #[test]
     fn an_oversized_record_exports_a_plain_jpeg_and_says_why() {
-        let o = Original::new(SourceId("photo-o".into()), Arc::new(jpeg(8, 8, None)));
-        let mut rec = record("photo-o");
-        // Incompressible blob data, past the cap.
-        let mut x = 0x2545F4914F6CDD1Du64;
-        let noise: Vec<f32> = (0..MAX_RECORD / 2)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                f32::from_bits((x as u32 & 0x007F_FFFF) | 0x3F00_0000)
-            })
-            .collect();
+        let o = original(&jpeg(8, 8, None));
+        let mut rec = record(&o.id);
+        let data = vec![0.5f32; MAX_RECORD_JSON / 3];
         rec.blobs.insert(
-            prism_core::params::BlobRef("noise".into()),
+            prism_core::params::BlobRef("big".into()),
             prism_core::tool::Blob {
-                width: noise.len() as u32,
+                width: data.len() as u32,
                 height: 1,
                 channels: 1,
-                data: noise,
+                data,
             },
         );
         let export = jpeg(16, 16, None);
         let (file, notice) = finish(export.clone(), Some(&o), &rec, reeditable());
-        assert!(notice.unwrap().contains("too large"));
+        let n = notice.unwrap();
+        assert!(n.warning && n.text.contains("too large"), "{n:?}");
         assert_eq!(file, export);
     }
 }

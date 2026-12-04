@@ -8,13 +8,23 @@
 //! to keep it, no GPS.
 //!
 //! Patching in place keeps everything else byte for byte, maker notes included (they often
-//! hold offsets that moving would break). A rebuilt block keeps the descriptive IFD0 tags, the
-//! Exif IFD without its maker note and the GPS IFD.
+//! hold offsets that moving would break). For the same reason a thumbnail is cut off only when
+//! its image ends the block (as phones write it); elsewhere its bytes are zeroed, since
+//! removing them would move values other entries point at. A size field stored as a SHORT
+//! keeps its old value for an export wider than 65535 pixels. A rebuilt block keeps the
+//! descriptive IFD0 tags, the Exif IFD without its maker note and the GPS IFD.
+//!
+//! Where EXIF is found: a JPEG's APP1; a PNG's `eXIf` chunk; a WebP's `EXIF` chunk; a TIFF-based
+//! raw's IFDs; a CR3's `CMT` boxes; otherwise the first `Exif\0\0` block in the file's first
+//! MB (a RAF's embedded JPEG, the Exif item of most HEICs). A HEIC whose Exif item lies further
+//! in is exported without EXIF.
 //!
 //! Every read is bounds-checked: hostile files give `None` or skip entries, never a panic.
 
 /// EXIF tags this module reads or writes.
 mod tag {
+    pub const IMAGE_WIDTH: u16 = 0x0100;
+    pub const IMAGE_LENGTH: u16 = 0x0101;
     pub const ORIENTATION: u16 = 0x0112;
     pub const THUMB_OFFSET: u16 = 0x0201;
     pub const THUMB_LENGTH: u16 = 0x0202;
@@ -157,11 +167,62 @@ pub(crate) fn extract(file: &[u8]) -> Option<Vec<u8>> {
     if let Some((cmt1, cmt2, cmt4)) = cr3_blocks(file) {
         return rebuild(cmt1, cmt2, cmt4);
     }
+    if let Some(t) = png_exif(file).or_else(|| webp_exif(file)) {
+        // Some writers keep the `Exif\0\0` prefix inside the chunk.
+        let t = t.strip_prefix(b"Exif\0\0").unwrap_or(t);
+        return Tiff::new(t).is_some().then(|| t.to_vec());
+    }
     // Containers that carry an `Exif\0\0` block somewhere near the start (an embedded JPEG
     // preview in a RAF, the Exif item of a HEIC).
     let head = &file[..file.len().min(1 << 20)];
     let at = head.windows(6).position(|w| w == b"Exif\0\0")? + 6;
     rebuild(&file[at..], None, None)
+}
+
+/// The payload of a PNG's `eXIf` chunk (before the image data).
+fn png_exif(file: &[u8]) -> Option<&[u8]> {
+    let mut b = file.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
+    while b.len() >= 12 {
+        let len = u32::from_be_bytes(b[..4].try_into().ok()?) as usize;
+        let kind = &b[4..8];
+        let data = b.get(8..8usize.checked_add(len)?)?;
+        match kind {
+            b"eXIf" => return Some(data),
+            b"IDAT" | b"IEND" => return None,
+            _ => {}
+        }
+        b = b.get(len.checked_add(12)?..)?;
+    }
+    None
+}
+
+/// The payload of a WebP's `EXIF` chunk.
+fn webp_exif(file: &[u8]) -> Option<&[u8]> {
+    if file.get(..4)? != b"RIFF" || file.get(8..12)? != b"WEBP" {
+        return None;
+    }
+    let mut b = &file[12..];
+    while b.len() >= 8 {
+        let len = u32::from_le_bytes(b[4..8].try_into().ok()?) as usize;
+        let data = b.get(8..8usize.checked_add(len)?)?;
+        if &b[..4] == b"EXIF" {
+            return Some(data);
+        }
+        // Chunks are padded to an even length.
+        b = b.get(len.checked_add(8 + len % 2)?..)?;
+    }
+    None
+}
+
+/// Whether the TIFF block `tiff` has a GPS IFD with any entry.
+pub(crate) fn has_gps(tiff: &[u8]) -> bool {
+    (|| {
+        let (t, first) = Tiff::new(tiff)?;
+        let (ifd0, _) = t.ifd(first)?;
+        let (gps, _) = t.ifd(t.pointer(&ifd0, tag::GPS_IFD)?)?;
+        Some(!gps.is_empty())
+    })()
+    .unwrap_or(false)
 }
 
 /// The TIFF block of a JPEG's EXIF APP1 segment.
@@ -345,8 +406,9 @@ fn write_tiff(le: bool, main: Fields, exif: Option<Fields>, gps: Option<Fields>)
 }
 
 /// A copy of the TIFF block `tiff` (from [`extract`]) for an export of `width × height`
-/// pixels: orientation 1, that pixel size, no thumbnail and, unless `keep_gps`, an empty GPS
-/// IFD whose old values are zeroed. `None` when the block can't be read.
+/// pixels: orientation 1, that pixel size (IFD0's ImageWidth/ImageLength and the Exif IFD's
+/// PixelX/YDimension, where present), no thumbnail and, unless `keep_gps`, an empty GPS IFD
+/// whose old values are zeroed. `None` when the block can't be read.
 pub(crate) fn for_export(tiff: &[u8], width: u32, height: u32, keep_gps: bool) -> Option<Vec<u8>> {
     let (t, first) = Tiff::new(tiff)?;
     let (ifd0, next) = t.ifd(first)?;
@@ -364,9 +426,16 @@ pub(crate) fn for_export(tiff: &[u8], width: u32, height: u32, keep_gps: bool) -
         (4, 1) => put32(out, e.value, v),
         _ => {}
     };
-    for e in ifd0.iter().filter(|e| e.tag == tag::ORIENTATION) {
-        set(&mut out, e, 1);
+    for e in &ifd0 {
+        match e.tag {
+            tag::ORIENTATION => set(&mut out, e, 1),
+            tag::IMAGE_WIDTH => set(&mut out, e, width),
+            tag::IMAGE_LENGTH => set(&mut out, e, height),
+            _ => {}
+        }
     }
+    // Where to cut the block: a thumbnail that ends it.
+    let mut cut = None;
     // IFD1 holds the thumbnail: unlink it and blank its image.
     if let Some(ifd1) = t.u32(next).filter(|&o| o != 0) {
         if let Some((e1, _)) = t.ifd(ifd1 as usize) {
@@ -378,6 +447,9 @@ pub(crate) fn for_export(tiff: &[u8], width: u32, height: u32, keep_gps: bool) -
                 let (o, l) = (t.u32(o.value)? as usize, t.u32(l.value)? as usize);
                 if let Some(end) = o.checked_add(l).filter(|&end| end <= out.len()) {
                     out[o..end].fill(0);
+                    if end == out.len() && o >= 8 {
+                        cut = Some(o);
+                    }
                 }
             }
         }
@@ -400,6 +472,9 @@ pub(crate) fn for_export(tiff: &[u8], width: u32, height: u32, keep_gps: bool) -
             out[e.value..e.value + e.len].fill(0);
         }
         out[at..gnext + 4].fill(0);
+    }
+    if let Some(cut) = cut {
+        out.truncate(cut);
     }
     Some(out)
 }
@@ -464,7 +539,11 @@ pub(crate) mod tests {
         let t = sample_tiff();
         assert_eq!(field(&t, None, tag::ORIENTATION).unwrap(), [6, 0]);
         let out = for_export(&t, 4000, 3000, false).unwrap();
-        assert_eq!(out.len(), t.len(), "patched in place");
+        assert_eq!(
+            out.len(),
+            t.len() - 4,
+            "patched in place, the trailing thumbnail cut"
+        );
         assert_eq!(field(&out, None, tag::ORIENTATION).unwrap(), [1, 0]);
         assert_eq!(field(&out, None, 0x010F).unwrap(), b"Canon\0");
         assert_eq!(
@@ -551,5 +630,87 @@ pub(crate) mod tests {
             let _ = extract(&bad);
         }
         assert!(extract(b"not an image").is_none());
+    }
+
+    #[test]
+    fn png_webp_and_cr3_exif_is_found() {
+        let t = sample_tiff();
+        assert!(has_gps(&t));
+        // PNG: signature, IHDR, eXIf (bare TIFF), IEND.
+        let chunk = |kind: &[u8], data: &[u8]| {
+            let mut c = (data.len() as u32).to_be_bytes().to_vec();
+            c.extend_from_slice(kind);
+            c.extend_from_slice(data);
+            c.extend_from_slice(&[0; 4]);
+            c
+        };
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend(chunk(b"IHDR", &[0; 13]));
+        png.extend(chunk(b"eXIf", &t));
+        png.extend(chunk(b"IEND", &[]));
+        assert_eq!(extract(&png).unwrap(), t);
+        // WebP: RIFF header, an odd-sized chunk (padded), then EXIF with the Exif prefix.
+        let mut body = b"WEBP".to_vec();
+        body.extend_from_slice(b"VP8X");
+        body.extend_from_slice(&3u32.to_le_bytes());
+        body.extend_from_slice(&[0, 0, 0, 0]);
+        let mut exif = b"Exif\0\0".to_vec();
+        exif.extend_from_slice(&t);
+        body.extend_from_slice(b"EXIF");
+        body.extend_from_slice(&(exif.len() as u32).to_le_bytes());
+        body.extend_from_slice(&exif);
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        webp.extend_from_slice(&body);
+        assert_eq!(extract(&webp).unwrap(), t);
+        // CR3: ftyp, then moov > Canon uuid > CMT1 (IFD0), CMT2 (Exif IFD), CMT4 (GPS IFD).
+        let bx = |kind: &[u8], body: &[u8]| {
+            let mut b = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            b.extend_from_slice(kind);
+            b.extend_from_slice(body);
+            b
+        };
+        let cmt1 = write_tiff(true, vec![(0x0110, 2, 4, b"R5\0\0".to_vec())], None, None);
+        let cmt2 = write_tiff(
+            true,
+            vec![(
+                0x829A,
+                5,
+                1,
+                [1u32, 100].iter().flat_map(|v| v.to_le_bytes()).collect(),
+            )],
+            None,
+            None,
+        );
+        let cmt4 = write_tiff(true, vec![(0x0001, 2, 2, b"S\0".to_vec())], None, None);
+        let mut uuid = vec![0x85; 16];
+        uuid.extend(bx(b"CMT1", &cmt1));
+        uuid.extend(bx(b"CMT2", &cmt2));
+        uuid.extend(bx(b"CMT4", &cmt4));
+        let mut cr3 = bx(b"ftyp", b"crx \0\0\0\x01");
+        cr3.extend(bx(b"moov", &bx(b"uuid", &uuid)));
+        let out = extract(&cr3).unwrap();
+        assert_eq!(field(&out, None, 0x0110).unwrap(), b"R5\0\0");
+        assert!(field(&out, Some(tag::EXIF_IFD), 0x829A).is_some());
+        assert_eq!(field(&out, Some(tag::GPS_IFD), 0x0001).unwrap(), b"S\0");
+    }
+
+    #[test]
+    fn ifd0_image_size_follows_the_export() {
+        let main: Fields = vec![
+            (tag::IMAGE_WIDTH, 3, 1, 640u16.to_le_bytes().to_vec()),
+            (tag::IMAGE_LENGTH, 4, 1, 480u32.to_le_bytes().to_vec()),
+        ];
+        let t = write_tiff(true, main, None, None);
+        let out = for_export(&t, 4000, 3000, false).unwrap();
+        assert_eq!(
+            field(&out, None, tag::IMAGE_WIDTH).unwrap(),
+            4000u16.to_le_bytes()
+        );
+        assert_eq!(
+            field(&out, None, tag::IMAGE_LENGTH).unwrap(),
+            3000u32.to_le_bytes()
+        );
+        assert!(!has_gps(&out));
     }
 }
