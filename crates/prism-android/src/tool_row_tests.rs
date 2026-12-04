@@ -200,13 +200,13 @@ fn lift(rt: &mut Rt, key: &str) -> (f32, f32) {
         "{key} lifted: {:?}",
         rt.state.pin_drag
     );
-    // It shows lifted: drawn larger than its slot.
+    // It shows lifted: drawn growing past its slot.
     let e = rt
         .elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
         .unwrap();
-    assert!(e.rect[2] > e.target[2] * 1.05, "{key} drawn lifted: {e:?}");
+    assert!(e.scale > 1.005, "{key} drawn lifted: {e:?}");
     (x, y)
 }
 
@@ -390,6 +390,80 @@ fn a_lifted_cell_near_an_end_scrolls_the_hidden_cells_into_view() {
     rt.pointer_up(edge, y);
     rt.frame(1.0);
     assert_eq!(row_keys(&rt)[0], key, "dropped at the start");
+}
+
+#[test]
+fn the_edge_scroll_keeps_its_pace_however_often_the_finger_reports() {
+    // How far the row scrolls in 20 frames held at its right end, with `jitter` extra finger
+    // reports a frame.
+    let scrolled = |jitter: usize| {
+        let mut rt = opened();
+        edit_pins(&mut rt);
+        let tools = element_rect(&rt, "tools");
+        let (x, y) = lift(&mut rt, "tool-builtin.geometry");
+        let edge = tools[0] + tools[2] - 10.0;
+        rt.pointer_move(edge, y);
+        rt.frame(1.0 / 60.0);
+        let start = rt.state.pin_drag.unwrap().scroll;
+        for _ in 0..20 {
+            for j in 0..jitter {
+                rt.pointer_move(edge - (j % 2) as f32, y);
+            }
+            rt.frame(1.0 / 60.0);
+        }
+        let end = rt.state.pin_drag.unwrap().scroll;
+        rt.pointer_up(x, y);
+        end - start
+    };
+    let (still, shaky) = (scrolled(0), scrolled(6));
+    assert!(still > 0.0, "it scrolls");
+    assert!(
+        (shaky - still).abs() <= super::EDGE_STEP * 2.0,
+        "the same pace: {still} still, {shaky} with jitter"
+    );
+}
+
+#[test]
+fn closing_the_browser_mid_drag_drops_the_lifted_cell_where_it_was() {
+    let mut rt = opened();
+    edit_pins(&mut rt);
+    let (x, y) = lift(&mut rt, "tool-builtin.geometry");
+    for i in 1..=8 {
+        rt.pointer_move(x + super::CELL_PITCH * 2.0 * i as f32 / 8.0, y);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.pin_drag.map(|p| p.to), Some(2));
+    // Back (or More) closes the browser while the finger is still down.
+    rt.update(|s, _| crate::close_panels(s));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.pin_drag.is_none() && !rt.state.pins_editing);
+    rt.pointer_move(x + super::CELL_PITCH * 3.0, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x + super::CELL_PITCH * 3.0, y);
+    rt.frame(1.0);
+    assert_eq!(row_keys(&rt), default_row(), "nothing moved");
+    assert!(rt.state.pin_drag.is_none());
+}
+
+#[test]
+fn a_pin_change_under_a_lifted_cell_cancels_its_move() {
+    let mut rt = opened();
+    edit_pins(&mut rt);
+    let (x, y) = lift(&mut rt, "tool-builtin.geometry");
+    for i in 1..=8 {
+        rt.pointer_move(x + super::CELL_PITCH * 2.0 * i as f32 / 8.0, y);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.pin_drag.map(|p| p.to), Some(2));
+    // Another pin goes away while the cell is held: its slots no longer mean what they did.
+    rt.update(|s, _| toggle_pin(s, "builtin.grain"));
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x + super::CELL_PITCH * 2.0, y);
+    rt.frame(1.0);
+    let mut row = default_row();
+    row.retain(|k| k != "tool-builtin.grain");
+    assert_eq!(row_keys(&rt), row, "only the unpin happened");
+    assert!(rt.state.pin_drag.is_none());
 }
 
 #[test]

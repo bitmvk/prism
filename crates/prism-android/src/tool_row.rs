@@ -8,9 +8,9 @@
 //! ([`crate::settings`]), not part of an edit; every change is saved as it is made.
 
 use crate::{
-    PANEL_HEADER_H, PanelParts, PanelView, Place, State, TOOL_CELL_H, TOOL_CELL_W, TOOL_ICON,
-    TOOL_ROW_H, addable, close_panels, icon, panel_button, panel_view, pill_button, place,
-    tap_masks, tap_raw, tap_stack, tap_tool, tool_cell, tool_instances,
+    PANEL_HEADER_H, PanelParts, PanelView, Place, STACK_ROW_GAP, State, TOOL_CELL_H, TOOL_CELL_W,
+    TOOL_ICON, TOOL_ROW_H, addable, close_panels, icon, panel_button, panel_view, pill_button,
+    place, tap_masks, tap_raw, tap_stack, tap_tool, tool_cell, tool_instances,
 };
 use prism_core::Engine;
 use prism_core::edit::EditRecord;
@@ -27,18 +27,23 @@ const CELL_PITCH: f32 = TOOL_CELL_W + CELL_GAP;
 const CELL_GAP: f32 = 2.0;
 /// The scrolling cells' inset at both ends of the row.
 const ROW_PAD: f32 = 4.0;
-/// How long a finger rests on a pinned cell in edit mode before it lifts (under Rune's 0.5 s
-/// long press, which would open a menu instead).
+/// How long a finger rests on a pinned cell in edit mode before it lifts: a choice of feel.
+/// (Rune raises no long-press menu on an `on_drag` element without `on_secondary_press`, so
+/// nothing else claims the hold.)
 const LIFT_AFTER: Duration = Duration::from_millis(350);
 /// A finger that moves this far before the cell lifts pans the row instead.
 const LIFT_SLOP: f32 = 8.0;
 /// A lifted cell this close to either end of the row scrolls it, while more cells lie that way.
 const EDGE_ZONE: f32 = TOOL_CELL_W * 0.75;
 /// How far the row scrolls per tick while a lifted cell sits in an end's zone, and how often.
+/// Only the ticks step it, so its speed doesn't follow how often the finger reports moves.
 const EDGE_STEP: f32 = 6.0;
 const EDGE_TICK: Duration = Duration::from_millis(16);
-/// A lifted cell's scale.
-const LIFT_SCALE: f32 = 1.12;
+/// The browser's pin button: its drawn chip, and its touch target.
+const PIN_CHIP_H: f32 = 28.0;
+const PIN_TARGET_H: f32 = 48.0;
+/// A lifted cell's scale: with its shadow it stays inside the row's height, which clips it.
+const LIFT_SCALE: f32 = 1.06;
 
 /// The edit mode's wiggle of a pinned cell, and the same mirrored for every other cell.
 const WIGGLE: &[Beat] = &[
@@ -303,6 +308,10 @@ pub(crate) struct PinDrag {
     /// The row's scroll at the press, and now.
     scroll0: f32,
     scroll: f32,
+    /// An edge tick is due ([`EDGE_TICK`]).
+    ticking: bool,
+    /// How many pins the row showed at the press: a change drops the drag.
+    pins: usize,
 }
 
 impl PinDrag {
@@ -313,9 +322,11 @@ impl PinDrag {
 }
 
 /// The edit mode's handler of the row's pinned cell `index` of `n`: a press waits
-/// [`LIFT_AFTER`] and lifts the cell, unless the finger moves first, which pans the row. A
-/// lifted cell follows the finger, the others make room, the row scrolls while the finger is
-/// near an end with more cells that way, and the release moves the pin there.
+/// [`LIFT_AFTER`] and lifts the cell, unless the finger moves first, which pans the row (the
+/// cell's drag owns the touch, so that pan follows the finger without a fling). A lifted cell
+/// follows the finger, the others make room, the row scrolls while the finger is near an end
+/// with more cells that way, and the release moves the pin there, unless the pins changed
+/// meanwhile.
 fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, index: usize, n: usize) {
     let geom = s.row_geom.get();
     match d.phase {
@@ -329,6 +340,8 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, index: usize, n: usize) {
                 grab: d.start_x,
                 scroll0: geom.scroll,
                 scroll: geom.scroll,
+                ticking: false,
+                pins: n,
             });
             tx.drag_repeat_after(LIFT_AFTER);
         }
@@ -355,7 +368,8 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, index: usize, n: usize) {
                 s.pin_drag = Some(p);
                 return;
             }
-            // Near an end with more cells past it, the row scrolls on by itself.
+            // Near an end with more cells past it, the row scrolls on by itself, a step per
+            // tick.
             let finger = geom.cell_x(geom.lead + index, p.scroll0) + p.grab + p.dx;
             let step = if finger < geom.x + EDGE_ZONE {
                 -EDGE_STEP
@@ -364,11 +378,19 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, index: usize, n: usize) {
             } else {
                 0.0
             };
-            let scroll = (p.scroll + step).clamp(0.0, geom.max_scroll());
-            if scroll != p.scroll {
-                p.scroll = scroll;
-                tx.scroll_to_x("tools", scroll);
-                // Again while the finger rests there.
+            let next = |from: f32| (from + step).clamp(0.0, geom.max_scroll());
+            if tx.drag_repeat() {
+                // This is the tick: step, and keep ticking while there's more row that way.
+                p.ticking = false;
+                let scroll = next(p.scroll);
+                if scroll != p.scroll {
+                    p.scroll = scroll;
+                    tx.scroll_to_x("tools", scroll);
+                }
+            }
+            // A hand move only starts the ticks; it never steps itself.
+            if !p.ticking && next(p.scroll) != p.scroll {
+                p.ticking = true;
                 tx.drag_repeat_after(EDGE_TICK);
             }
             let slots = (p.offset() / CELL_PITCH).round() as isize;
@@ -381,6 +403,8 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, index: usize, n: usize) {
             if let Some(p) = s.pin_drag.take()
                 && p.lifted
                 && !d.cancelled()
+                && p.from == index
+                && p.pins == n
                 && p.to != p.from
             {
                 move_pin(s, p.from, p.to);
@@ -400,10 +424,11 @@ fn editable_pin(s: &State, cell: El, index: usize, n: usize) -> El {
             .offset(p.offset(), 0.0)
             .offset_motion(Anim::INSTANT)
             .paint_order(10)
+            // Small enough to stay inside the row, whose height clips it.
             .box_shadow(Shadow {
-                blur: 14.0,
-                y: 6.0,
-                color: Color::BLACK.alpha(0.55),
+                blur: 2.0,
+                y: 0.5,
+                color: Color::BLACK.alpha(0.6),
                 ..Shadow::default()
             }),
         lifted => {
@@ -673,7 +698,12 @@ fn browser(s: &State, eng: &Engine) -> El {
             .then(|| pinned.iter().any(|p| p == cell.id()));
         grid = grid.child(browse_cell(s, cell, pin));
     }
-    col().w_full().gap(4.0).child(tabs.scroll_x()).child(grid)
+    col()
+        .w_full()
+        .gap(4.0)
+        .pt(STACK_ROW_GAP)
+        .child(tabs.scroll_x())
+        .child(grid)
 }
 
 /// One tool of the browser's grid: tapping it opens the tool. In edit mode (`pinned` is
@@ -688,9 +718,9 @@ fn browse_cell(s: &State, cell: &Cell, pinned: Option<bool>) -> El {
     let Some(pinned) = pinned else {
         return cell_el;
     };
-    let pin = el()
-        .key(format!("pin-{id}"))
-        .size(TOOL_CELL_W, 28.0)
+    // A 48 pt tall target around the drawn 28 pt chip.
+    let chip = el()
+        .size(TOOL_CELL_W, PIN_CHIP_H)
         .radius(8.0)
         .center()
         .fill(if pinned {
@@ -698,22 +728,28 @@ fn browse_cell(s: &State, cell: &Cell, pinned: Option<bool>) -> El {
         } else {
             Color::TRANSPARENT
         })
-        .hover(t.hover)
-        .press(t.press)
-        .role("switch")
-        .checked(pinned)
-        .label(format!("Pin {name} to the tool row"))
         .child(
             icon(s, if pinned { "ui:pin" } else { "ui:pin-off" }, 14.0).opacity(if pinned {
                 1.0
             } else {
                 0.55
             }),
-        )
+        );
+    let pin = el()
+        .key(format!("pin-{id}"))
+        .size(TOOL_CELL_W, PIN_TARGET_H)
+        .radius(8.0)
+        .center()
+        .hover(t.hover)
+        .press(t.press)
+        .role("switch")
+        .checked(pinned)
+        .label(format!("Pin {name} to the tool row"))
+        .child(chip)
         .on_press(move |s: &mut State| toggle_pin(s, &id));
     col()
         .w(TOOL_CELL_W)
-        .h(TOOL_CELL_H + 28.0)
+        .h(TOOL_CELL_H + PIN_TARGET_H)
         .items_center()
         .child(cell_el)
         .child(pin)

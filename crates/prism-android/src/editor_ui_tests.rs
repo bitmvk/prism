@@ -21,27 +21,69 @@ fn has(rt: &Rt, key: &str) -> bool {
         .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
 }
 
-/// Every press inside the element keyed `key` (sampled on an 8-point grid, within the window)
-/// lands on it or on a control inside it, never on what lies under it.
-fn assert_takes_presses(rt: &Rt, key: &str) {
+/// What a tap on the chrome must leave alone: whether the controls are hidden or about to
+/// toggle, and the photo's zoom and pan (and any zoom animation).
+fn photo_state(rt: &Rt) -> (bool, bool, f32, [f32; 2], bool) {
+    let s = &rt.state;
+    (
+        s.chrome_hidden,
+        s.pending_chrome_toggle.is_some(),
+        s.zoom.zoom,
+        s.zoom.pan,
+        s.zoom_anim.is_some(),
+    )
+}
+
+/// Taps the background of the element keyed `key` on a 12-point grid (each point where no
+/// control inside it is under the finger, within the 390×844 window), one tap at a time, and
+/// checks none of them reaches what lies under it.
+fn tap_background(rt: &mut Rt, key: &str) {
     let e = element(rt, key);
+    let inside = format!("{}/", e.path);
     let [x, y, w, h] = e.rect;
     let (x1, y1) = ((x + w).min(390.0), (y + h).min(844.0));
-    let mut py = y.max(0.0) + 1.0;
-    while py < y1 - 0.5 {
-        let mut px = x.max(0.0) + 1.0;
-        while px < x1 - 0.5 {
-            let hit = rt.element_at_with(px, py, Pick::new().interactive(true));
-            assert!(
-                hit.as_ref()
-                    .is_some_and(|h| h.path().starts_with(e.path.as_str())),
-                "a press at ({px}, {py}) in `{key}` went to {:?}",
-                hit.map(|h| h.path().to_string())
-            );
-            px += 8.0;
+    let mut taps = 0;
+    let mut py = y.max(0.0) + 2.0;
+    while py < y1 - 1.0 {
+        let mut px = x.max(0.0) + 2.0;
+        while px < x1 - 1.0 {
+            let hit = rt
+                .element_at_with(px, py, Pick::new().interactive(true))
+                .map(|h| h.path().to_string());
+            if !hit.as_ref().is_some_and(|h| h.starts_with(&inside)) {
+                assert!(has(rt, key), "`{key}` went away");
+                let before = photo_state(rt);
+                rt.pointer_down(px, py);
+                rt.pointer_up(px, py);
+                rt.frame(1.0 / 60.0);
+                assert_eq!(
+                    photo_state(rt),
+                    before,
+                    "a tap at ({px}, {py}) on `{key}`'s background went to {hit:?}"
+                );
+                // Past the double-tap window, so the next tap is a tap of its own.
+                rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
+                assert_eq!(photo_state(rt), before, "at ({px}, {py}) on `{key}`");
+                taps += 1;
+            }
+            px += 12.0;
         }
-        py += 8.0;
+        py += 12.0;
     }
+    assert!(taps > 0, "`{key}` has a background");
+}
+
+/// Zooms the photo in about the stage's centre.
+fn zoom_in(rt: &mut Rt, zoom: f32) {
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let stage = s.zoom.stage_size();
+        s.zoom
+            .zoom_at(zoom, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.schedule_zoom_tiles(Quality::Final);
+    });
+    settled(rt);
+    assert!(rt.state.zoom.is_zoomed());
 }
 
 /// The tool row's cells by key, left to right as drawn.
@@ -99,25 +141,28 @@ fn the_stack_is_the_tool_rows_first_cell_and_not_in_the_header() {
 }
 
 #[test]
-fn panels_bars_and_dialogs_take_every_press_inside_them() {
+fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
     settle(&mut rt, "vignette", idle);
-    assert_takes_presses(&rt, "header");
-    assert_takes_presses(&rt, "tool-row");
+    close_panels(&mut rt.state);
+    // Zoomed, a leaked tap could also reset the zoom (the reset pill) or zoom further.
+    zoom_in(&mut rt, 2.0);
+    assert!(can_toggle_chrome(&rt.state));
+    tap_background(&mut rt, "header");
+    tap_background(&mut rt, "tool-row");
 
     // The stack panel: its header, its rows' blank parts and the room under them.
     tap(&mut rt, "stack");
     settled(&mut rt);
-    assert_takes_presses(&rt, "panel-shell");
+    tap_background(&mut rt, "panel-shell");
 
     // A tool's panel, and its instance menu.
     tap(&mut rt, "tool-builtin.vignette");
     settled(&mut rt);
-    assert_takes_presses(&rt, "panel-shell");
+    tap_background(&mut rt, "panel-shell");
     tap(&mut rt, "instance-dropdown-builtin.vignette");
     assert!(rt.state.instance_menu);
-    assert_takes_presses(&rt, "instance-menu");
     // A tap on the menu's background keeps it open.
     let menu = element_rect(&rt, "instance-menu");
     rt.pointer_down(menu[0] + 6.0, menu[1] + 6.0);
@@ -129,7 +174,16 @@ fn panels_bars_and_dialogs_take_every_press_inside_them() {
     // The tools browser.
     tap(&mut rt, "tool-more");
     settled(&mut rt);
-    assert_takes_presses(&rt, "panel-shell");
+    tap_background(&mut rt, "panel-shell");
+
+    // A toast over the photo (kept up for the test).
+    close_panels(&mut rt.state);
+    settled(&mut rt);
+    rt.update(|s, _| s.show_toast("Saved", ToastKind::Info));
+    rt.frame(1.0 / 60.0);
+    rt.state.toast.as_mut().unwrap().expires_at = Some(1.0e6);
+    tap_background(&mut rt, "toast");
+    rt.state.toast = None;
 
     // The rename dialog: a tap on its card keeps it open.
     tap(&mut rt, "stack");
@@ -139,12 +193,75 @@ fn panels_bars_and_dialogs_take_every_press_inside_them() {
     tap(&mut rt, &format!("rename-{}", id.0));
     assert!(rt.state.rename.is_some());
     rt.frame(1.0);
-    assert_takes_presses(&rt, "rename-dialog");
     let card = element_rect(&rt, "rename-dialog");
     rt.pointer_down(card[0] + 6.0, card[1] + card[3] - 6.0);
     rt.pointer_up(card[0] + 6.0, card[1] + card[3] - 6.0);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.rename.is_some(), "the dialog stayed open");
+}
+
+#[test]
+fn a_tap_on_the_mask_strip_never_reaches_the_photo() {
+    let mut rt = opened();
+    crate::masks::tests::add(&mut rt, "builtin.mask.radial");
+    crate::masks::tests::adjust(&mut rt);
+    close_panels(&mut rt.state);
+    settled(&mut rt);
+    // Zoomed, the photo fills the stage under the strip.
+    zoom_in(&mut rt, 3.0);
+    assert!(
+        can_toggle_chrome(&rt.state),
+        "a tap on the photo would hide"
+    );
+    tap_background(&mut rt, "mask-strip");
+}
+
+#[test]
+fn a_tap_on_the_stack_panel_while_it_opens_over_a_zoomed_photo_stays_on_it() {
+    let mut rt = opened();
+    zoom_in(&mut rt, 2.5);
+    assert!(has(&rt, "reset-zoom"));
+    rt.frame(1.0);
+    tap(&mut rt, "stack");
+    // While the stage shrinks, the zoomed photo's reset pill still lies under the opening
+    // panel for a few frames: find a point of the panel over it.
+    let over_pill = |rt: &Rt| {
+        let [x, y, w, h] = element_rect(rt, "panel-shell");
+        let mut py = y + 1.0;
+        while py < y + h {
+            let mut px = x + 1.0;
+            while px < x + w {
+                let under =
+                    rt.elements_at_with(px, py, Pick::new().transparent(true).interactive(true));
+                if under.iter().any(|e| e.path().ends_with("/reset-zoom")) {
+                    return Some((px, py));
+                }
+                px += 4.0;
+            }
+            py += 4.0;
+        }
+        None
+    };
+    let mut at = None;
+    for _ in 0..15 {
+        if has(&rt, "panel-shell") && rt.state.stage_anim.is_some() {
+            at = over_pill(&rt);
+            if at.is_some() {
+                break;
+            }
+        }
+        rt.frame(1.0 / 60.0);
+    }
+    let (x, y) = at.expect("the reset pill under the opening panel");
+    let before = photo_state(&rt);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(photo_state(&rt), before);
+    settled(&mut rt);
+    assert!(rt.state.zoom.is_zoomed(), "still zoomed");
+    assert!(!rt.state.chrome_hidden && rt.state.pending_chrome_toggle.is_none());
+    assert_eq!(panel_view(&rt.state), PanelView::Stack);
 }
 
 /// Whether `entries` (masks' adjustments included) hold the entry `id`.
@@ -273,7 +390,8 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
     );
     assert!(!rt.state.chrome_hidden);
 
-    // On the photo the tap hides the controls, and off it nothing shows them again.
+    // On the photo the tap hides the controls; while hidden, a tap anywhere on the stage
+    // shows them again.
     rt.frame(1.0);
     tap_at(&mut rt, stage[1] + photo[1] + photo[3] * 0.5);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
@@ -288,13 +406,156 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
     tap_at(&mut rt, stage[1] + photo[1] * 0.5);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
     assert!(
-        rt.state.chrome_hidden,
-        "a tap off the photo keeps them hidden"
+        !rt.state.chrome_hidden,
+        "a tap off the photo shows them while hidden"
     );
+    assert!(!rt.state.zoom.is_zoomed());
+}
+
+/// The drawn photo's rect in window points, and its stage's.
+fn photo_rect(rt: &mut Rt) -> ([f32; 4], [f32; 4]) {
     rt.frame(1.0);
-    tap_at(&mut rt, stage[1] + photo[1] + photo[3] * 0.5);
+    let stage = element_rect(rt, "preview");
+    let aspect = rt.state.preview_aspect();
+    let [x, y, w, h] = rt.state.zoom.image_rect(stage[2], stage[3], aspect);
+    ([stage[0] + x, stage[1] + y, w, h], stage)
+}
+
+fn tap_xy(rt: &mut Rt, (x, y): (f32, f32)) {
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
-    assert!(!rt.state.chrome_hidden, "a tap on the photo shows them");
+}
+
+/// A point on the visible part of the drawn photo, and one on the stage beside it.
+fn on_and_off_the_photo(rt: &mut Rt) -> ((f32, f32), (f32, f32)) {
+    let (p, st) = photo_rect(rt);
+    let (x0, x1) = (p[0].max(st[0]), (p[0] + p[2]).min(st[0] + st[2]));
+    let (y0, y1) = (p[1].max(st[1]), (p[1] + p[3]).min(st[1] + st[3]));
+    let on = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+    let off = if y0 - st[1] > 6.0 {
+        (on.0, (st[1] + y0) * 0.5)
+    } else if x0 - st[0] > 6.0 {
+        ((st[0] + x0) * 0.5, on.1)
+    } else if st[0] + st[2] - x1 > 6.0 {
+        ((x1 + st[0] + st[2]) * 0.5, on.1)
+    } else {
+        panic!("the photo {p:?} fills the stage {st:?}")
+    };
+    (on, off)
+}
+
+/// Off the photo a tap leaves the controls; on it, it hides them; while hidden a tap off it
+/// shows them again. Zoom and pan stay as they were.
+fn photo_taps_hide_and_show(rt: &mut Rt, what: &str) {
+    let view = (rt.state.zoom.zoom, rt.state.zoom.pan);
+    let (on, off) = on_and_off_the_photo(rt);
+    tap_xy(rt, off);
+    assert!(!rt.state.chrome_hidden, "{what}: off the photo, no hide");
+    tap_xy(rt, on);
+    assert!(rt.state.chrome_hidden, "{what}: on the photo, hidden");
+    settle(rt, "hidden", idle);
+    let (_, off) = on_and_off_the_photo(rt);
+    tap_xy(rt, off);
+    assert!(
+        !rt.state.chrome_hidden,
+        "{what}: shown again from off the photo"
+    );
+    settle(rt, "shown", idle);
+    assert_eq!(
+        (rt.state.zoom.zoom, rt.state.zoom.pan),
+        view,
+        "{what}: the view stayed"
+    );
+}
+
+#[test]
+fn photo_taps_follow_the_photo_zoomed_panned_and_rotated() {
+    let mut rt = opened();
+    // Zoomed, with room above and below the 320×200 photo.
+    zoom_in(&mut rt, 1.4);
+    photo_taps_hide_and_show(&mut rt, "zoomed");
+    // Panned sideways.
+    zoom_in(&mut rt, 2.5);
+    rt.update(|s, _| s.zoom.pan = [80.0, 0.0]);
+    settled(&mut rt);
+    photo_taps_hide_and_show(&mut rt, "panned");
+
+    // Turned a quarter: a tall photo, with room beside it.
+    let mut rt = opened();
+    let id = crate::tests::open_geometry_tab(&mut rt);
+    let rotate90 = [Seg::Key("crop".into()), Seg::Key("rotate90".into())];
+    rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum(1), Quality::Final));
+    close_panels(&mut rt.state);
+    settled(&mut rt);
+    assert!(rt.state.preview_aspect() < 1.0, "rotated to portrait");
+    photo_taps_hide_and_show(&mut rt, "rotated");
+}
+
+#[test]
+fn photo_taps_neither_hide_nor_zoom_in_crop_or_guided() {
+    let check = |rt: &mut Rt, what: &str| {
+        let (on, off) = on_and_off_the_photo(rt);
+        for p in [on, off] {
+            tap_xy(rt, p);
+            assert!(!rt.state.chrome_hidden, "{what}: no hide at {p:?}");
+            assert!(rt.state.pending_chrome_toggle.is_none());
+        }
+    };
+    // Crop & Rotate (Geometry opens on it).
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settled(&mut rt);
+    assert!(crop_view(&rt.state).is_some(), "the crop view");
+    check(&mut rt, "crop");
+
+    // Guided Upright's panel.
+    let mut rt = opened();
+    let id = crate::tests::open_geometry_tab(&mut rt);
+    crate::tests::open_guided_panel(&mut rt, id);
+    check(&mut rt, "guided");
+}
+
+#[test]
+fn a_double_tap_needs_both_taps_on_the_photo() {
+    let mut rt = opened();
+    let (on, off) = on_and_off_the_photo(&mut rt);
+    // The first tap on the photo, the second off it: no zoom, and no hide.
+    rt.pointer_down(on.0, on.1);
+    rt.pointer_up(on.0, on.1);
+    rt.frame(0.05);
+    rt.pointer_down(off.0, off.1);
+    rt.pointer_up(off.0, off.1);
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt, "no zoom", idle);
+    rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
+    assert!(!rt.state.zoom.is_zoomed(), "no zoom");
+    assert!(!rt.state.chrome_hidden);
+
+    // Nor does the double-tap-and-drag zoom start from off the photo.
+    rt.frame(1.0);
+    rt.pointer_down(on.0, on.1);
+    rt.pointer_up(on.0, on.1);
+    rt.frame(0.05);
+    rt.pointer_down(off.0, off.1);
+    for i in 1..=10 {
+        rt.pointer_move(off.0, off.1 + 8.0 * i as f32);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(off.0, off.1 + 80.0);
+    settle(&mut rt, "no drag zoom", idle);
+    assert_eq!(rt.state.zoom.zoom, 1.0, "no drag zoom");
+
+    // Both on the photo, it zooms.
+    rt.frame(1.0);
+    rt.pointer_down(on.0, on.1);
+    rt.pointer_up(on.0, on.1);
+    rt.frame(0.05);
+    rt.pointer_down(on.0, on.1);
+    rt.pointer_up(on.0, on.1);
+    settle(&mut rt, "zoom", idle);
+    assert!(rt.state.zoom.is_zoomed());
 }
 
 #[test]
@@ -360,4 +621,70 @@ fn a_panel_header_stays_pinned_while_its_rows_scroll_under_it() {
         "a row shows over the header: {}",
         hit.path()
     );
+}
+
+/// The panel's header keyed `header` is drawn in the panel's pinned header, above the
+/// scrolling part, and stays put when the rows are scrolled.
+fn assert_pinned_header(rt: &mut Rt, header: &str) {
+    settled(rt);
+    let pinned = element(rt, "panel-header");
+    assert!(
+        element(rt, header).path.starts_with(&pinned.path),
+        "`{header}` is in the pinned header"
+    );
+    let at = element_rect(rt, header);
+    let panel = element_rect(rt, "panel");
+    assert!(panel[1] >= at[1] + at[3] - 0.5, "{panel:?} under {at:?}");
+    rt.wheel_xy(
+        panel[0] + panel[2] * 0.5,
+        panel[1] + panel[3] * 0.5,
+        0.0,
+        -400.0,
+    );
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(element_rect(rt, header), at, "`{header}` stayed");
+}
+
+#[test]
+fn every_panel_pins_its_header() {
+    let mut rt = opened_at((390.0, 600.0));
+    tap(&mut rt, "stack");
+    assert_pinned_header(&mut rt, "stack-header");
+    tap(&mut rt, "tool-more");
+    assert_pinned_header(&mut rt, "tools-header");
+
+    let id = crate::tests::open_geometry_tab(&mut rt);
+    crate::tests::open_guided_panel(&mut rt, id);
+    assert_pinned_header(&mut rt, "guided-header");
+
+    // A raw photo's RAW panel and its lens profiles.
+    let mut rt = opened_at((390.0, 600.0));
+    crate::tests::open_via(&mut rt, "raw.dng", crate::tests::synthetic_dng(96, 64));
+    settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
+    tap(&mut rt, "tool-raw");
+    assert_eq!(panel_view(&rt.state), PanelView::Raw);
+    assert_pinned_header(&mut rt, "raw-header");
+    tap(&mut rt, "raw-lens-profiles");
+    assert_pinned_header(&mut rt, "lens-profiles-header");
+}
+
+#[test]
+fn the_raw_entry_has_no_delete() {
+    let mut rt = opened();
+    crate::tests::open_via(&mut rt, "raw.dng", crate::tests::synthetic_dng(96, 64));
+    settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
+    tap(&mut rt, "stack");
+    settled(&mut rt);
+    let raw = element(&rt, "entry-raw");
+    let inside = format!("{}/", raw.path);
+    let buttons: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.path.starts_with(&inside))
+        .filter_map(|e| e.key)
+        .filter(|k| k.starts_with("remove-"))
+        .collect();
+    assert!(buttons.is_empty(), "{buttons:?}");
 }

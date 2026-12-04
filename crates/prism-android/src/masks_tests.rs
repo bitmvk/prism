@@ -955,7 +955,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_and_its_chip_names_it() {
     tap(&mut rt, &format!("instance-option-{}", id.0));
     assert_eq!(rt.state.selected, Some(id));
 
-    // The header's stack button lists the mask's adjustments; rows reorder, toggle, edit and
+    // The tool row's stack cell lists the mask's adjustments; rows reorder, toggle, edit and
     // remove.
     settled(&mut rt);
     tap(&mut rt, "stack");

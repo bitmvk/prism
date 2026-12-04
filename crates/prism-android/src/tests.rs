@@ -2638,7 +2638,7 @@ fn range_and_on_canvas_math_maps_values() {
 }
 
 /// A minimal uncompressed 16-bit Bayer RGGB DNG of `w × h` photosites.
-fn synthetic_dng(w: u32, h: u32) -> Vec<u8> {
+pub(super) fn synthetic_dng(w: u32, h: u32) -> Vec<u8> {
     let le16 = |v: u16| {
         let mut b = [0u8; 4];
         b[..2].copy_from_slice(&v.to_le_bytes());
@@ -11897,7 +11897,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
 }
 
 /// Opens Geometry's tab, where Guided Upright's controls and overlay live.
-fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
+pub(super) fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
@@ -11912,7 +11912,7 @@ fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
 
 /// Opens the Guided panel and waits for its uncropped, unscaled view to land (the guide
 /// layer mounts once the preview shows the view it maps through).
-fn open_guided_panel(rt: &mut Runtime<State>, id: InstanceId) {
+pub(super) fn open_guided_panel(rt: &mut Runtime<State>, id: InstanceId) {
     tap(rt, &format!("guides-open-{}", id.0));
     settle(rt, "guided view", |s| {
         idle(s) && s.base_crop_view == Some(CropView::Guided(id))

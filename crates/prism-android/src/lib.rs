@@ -3,15 +3,15 @@
 //! editor, where its edits are saved to the library as they are made. In the editor: stack the
 //! built-in tools (camera raw, JPEG, PNG, TIFF) and export a JPEG.
 //!
-//! Editor layout: back to the Library (top left), undo, redo, export and the stack (top right), the photo, then a bar
-//! of the pinned tools with More at its end ([`tool_row`]) and, only while a tool, the RAW
+//! Editor layout: back to the Library (top left), undo, redo and export (top right), the photo,
+//! then a bar of the stack's cell, the pinned tools and More at its end ([`tool_row`]) and, only while a tool, the RAW
 //! settings, the tools browser or the stack is open, that panel (as tall as its content up to
 //! about a third of the screen, a bit more for a mask layer, which has no bottom row; slider rows
 //! pack tighter to fit, and what still doesn't fit scrolls). Tapping a tool icon opens it for editing; a tool
 //! that is not in the stack yet is added on its first real change, so opening and closing a
-//! panel leaves the stack untouched. Tapping the active icon again closes it; the stack button
-//! lists the stack for reordering, toggling and removing. A single tap on the photo hides or
-//! shows everything but the photo; dragging on it adjusts the open tool's sliders
+//! panel leaves the stack untouched. Tapping the active icon again closes it; the stack's cell,
+//! first in the tool row, lists the stack for reordering, toggling and deleting. A single tap on
+//! the photo hides everything but the photo, and a tap anywhere on it shows them again; dragging on it adjusts the open tool's sliders
 //! ([`photo_adjust`]). Mask mode ([`masks`]) swaps the header for its own and floats the masks
 //! over the photo: with a mask selected, the tool row and panels edit its adjustments (another
 //! list of tools, [`Place`]); with one of its layers selected, that layer's controls show. Undo
@@ -7293,6 +7293,7 @@ fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         .key(format!("panel-guided-{}", id.0))
         .w_full()
         .gap(STACK_ROW_GAP)
+        .pt(STACK_ROW_GAP)
         .child(add);
     // Labels follow how a guide looks on the photo (after rotate 90°, flips and the
     // transform), not its input-frame direction.
@@ -7393,7 +7394,7 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<PanelParts> {
     let t = tok::theme(true);
     let raw = rec.raw.as_ref()?;
     if s.lens_profiles_open {
-        return Some(PanelParts::body(lens_profiles_view(s)));
+        return Some(lens_profiles_view(s));
     }
     let cfa = eng.source_cfa(rec)?;
     let mut r = row().w_full().gap(4.0).flex_wrap();
@@ -7484,7 +7485,7 @@ fn lens_profiles_row(s: &State) -> El {
 
 /// The imported lens profile files (lensfun XML), each with a delete button, and adding one
 /// through the system file picker. Shown in the RAW panel.
-fn lens_profiles_view(s: &State) -> El {
+fn lens_profiles_view(s: &State) -> PanelParts {
     let t = tok::theme(true);
     let add = panel_button(s, "lens-profile-add".into(), "ui:add", "Add lens profile").on_press_tx(
         |_: &mut State, tx: &mut Tx| {
@@ -7549,7 +7550,7 @@ fn lens_profiles_view(s: &State) -> El {
         .key("panel-lens-profiles")
         .w_full()
         .gap(STACK_ROW_GAP)
-        .child(header);
+        .pt(STACK_ROW_GAP);
     let files = s.app_data.lens_profiles();
     if files.is_empty() {
         list = list.child(
@@ -7599,7 +7600,7 @@ fn lens_profiles_view(s: &State) -> El {
                 ),
         );
     }
-    panel_content_transition(list)
+    PanelParts::new(header, list)
 }
 
 /// The raw block's automatic lens corrections tool: vignetting, distortion and chromatic
@@ -8328,8 +8329,9 @@ fn can_toggle_chrome(s: &State) -> bool {
 
 /// Photo pan (or, with a tool's sliders open, adjusting them: [`photo_adjust`]), animated
 /// double-tap zoom, double-tap-and-drag continuous zoom (Google Photos style: drag down to
-/// zoom in, drag up to zoom out), a single tap hiding or showing the controls (taps and
-/// double-taps count only on the photo itself, not on the empty stage around it), and
+/// zoom in, drag up to zoom out), a single tap hiding or showing the controls (hiding and both
+/// taps of a double-tap need the photo itself; while hidden, a tap anywhere on the stage shows
+/// them), and
 /// press-and-hold "show original"
 /// (shared by the preview surface and by `widgets::on_canvas` when a press misses all handles).
 pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
@@ -8343,11 +8345,13 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
     match d.phase {
         Phase::Down => {
             s.pending_chrome_toggle = None;
+            // Both taps of a double-tap land on the photo (the first one arms `photo_last_tap`
+            // only there), so a second tap off it neither zooms nor starts a drag-zoom.
             let is_double_tap = s.photo_last_tap.is_some_and(|(t0, p0)| {
                 let dt = now - t0;
                 (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&dt)
                     && (d.x - p0[0]).hypot(d.y - p0[1]) <= DOUBLE_TAP_SLOP
-            });
+            }) && on_photo(&s.zoom, drag_stage(s, d), aspect, [d.x, d.y]);
             if is_double_tap {
                 // Defer toggle vs continuous drag until Move or Up:
                 // - Lifting without moving toggles fit <-> 100% with ease-out animation.
@@ -8569,29 +8573,29 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 }
                 return;
             }
-            // Clean single tap on the photo itself (no hold, no pan, within touch slop; not
-            // the empty stage around it): arm for double-tap, and on a plain photo surface
-            // toggle the controls once no second tap follows.
-            let stage = if d.w > 0.0 && d.h > 0.0 {
-                [d.w, d.h]
+            // Clean single tap (no hold, no pan, within touch slop). On the photo itself it
+            // arms for double-tap, and on a plain photo surface toggles the controls once no
+            // second tap follows. On the empty stage around the photo it only shows hidden
+            // controls: hiding them, and zooming, take a tap on the photo.
+            let tap = d.dx.hypot(d.dy) < PHOTO_TOUCH_SLOP;
+            let photo = on_photo(&s.zoom, drag_stage(s, d), aspect, [d.start_x, d.start_y]);
+            s.photo_last_tap = (tap && photo).then_some((now, [d.start_x, d.start_y]));
+            if tap && (photo || s.chrome_hidden) && can_toggle_chrome(s) {
+                s.pending_chrome_toggle = Some(now);
+                tx.wake_after(Duration::from_secs_f64(DOUBLE_TAP_WINDOW_SECS + 0.02));
             } else {
-                s.zoom.stage.get()
-            };
-            if d.dx.hypot(d.dy) < PHOTO_TOUCH_SLOP
-                && on_photo(&s.zoom, stage, aspect, [d.start_x, d.start_y])
-            {
-                s.photo_last_tap = Some((now, [d.start_x, d.start_y]));
-                if can_toggle_chrome(s) {
-                    s.pending_chrome_toggle = Some(now);
-                    tx.wake_after(Duration::from_secs_f64(DOUBLE_TAP_WINDOW_SECS + 0.02));
-                } else {
-                    s.pending_chrome_toggle = None;
-                }
-            } else {
-                s.photo_last_tap = None;
                 s.pending_chrome_toggle = None;
             }
         }
+    }
+}
+
+/// The size of the stage a photo drag `d` runs on.
+fn drag_stage(s: &State, d: &Drag) -> [f32; 2] {
+    if d.w > 0.0 && d.h > 0.0 {
+        [d.w, d.h]
+    } else {
+        s.zoom.stage.get()
     }
 }
 
@@ -9047,8 +9051,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         true => masks::canvas(s, &lay, showing_original),
         false => tool_canvas(s, &lay, showing_original),
     });
+    // The strip floats over the photo: a tap on its background must not reach the photo.
     if chrome && let Some(strip) = masks::strip(s, lay.size) {
-        photo = photo.child(strip);
+        photo = photo.child(takes_presses(strip));
     }
     let open = chrome && panel_view(s) != PanelView::Hidden;
     let content = open.then(|| panel(s, &k, panel_width(), scale));
@@ -9779,7 +9784,8 @@ fn photo_stage(
             .frame_motion(stage_motion)
             .on_drag(move |s: &mut State, d: &mut Drag, tx| handle_photo_drag(s, d, aspect, tx))
             // Any press drops a photo tap's pending hide/show (a photo press re-arms its own),
-            // and a press off the photo also ends its double-tap window.
+            // and a press off the stage also ends its double-tap window (a press on the stage
+            // but off the photo is checked by `handle_photo_drag`).
             .on_any_press(|s: &mut State, _, p: rune::PointerEvent, _: &mut Tx| {
                 s.pending_chrome_toggle = None;
                 if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
@@ -10109,7 +10115,7 @@ fn photo_stage(
         && !s.chrome_hidden
         && (s.show_render_indicator || s.waiting_on_open_or_export())
     {
-        let indicator = el()
+        let indicator = takes_presses(el())
             .key("render-indicator")
             .pin(None, Some(10.0), Some(10.0), None)
             .size(24.0, 24.0)
@@ -10215,7 +10221,8 @@ fn toast_host(s: &State) -> Option<El> {
         ToastKind::Info => "status",
         ToastKind::Error => "alert",
     };
-    let pill = row()
+    // A tap on the toast stays on it rather than reaching the photo under it.
+    let pill = takes_presses(row())
         .key("toast")
         .role(role)
         .max_w(330.0)

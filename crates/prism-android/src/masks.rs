@@ -2144,7 +2144,8 @@ fn mask_colour(id: InstanceId) -> Color {
 }
 
 /// Mask mode's header, in place of the editor's and never like it: an accent fill, "Masks",
-/// undo and redo, the overlay toggle, the selected mask's adjustments, and ✓ to leave.
+/// undo and redo, the overlay toggle, and ✓ to leave (the selected mask's adjustments open from
+/// the tool row's stack cell).
 pub(crate) fn header(s: &State) -> El {
     let t = tok::theme(true);
     let overlay = s.masks.view.as_ref().is_some_and(|v| v.overlay);
