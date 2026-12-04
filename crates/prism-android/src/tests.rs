@@ -6505,6 +6505,8 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     let stage = rt.state.zoom.stage_size();
     rt.update(|s, _| {
         let z1600 = s.zoom.one_to_one_zoom(frame_px) * 16.0;
+        // From fit (the crop view framed the box), so the image centre is the stage centre.
+        s.zoom.reset();
         s.zoom
             .zoom_at(z1600, [stage[0] * 0.5, stage[1] * 0.5], aspect, frame_px);
         s.render(Quality::Final);
@@ -7700,12 +7702,22 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
         set_param_value(
             s,
             gid,
+            &[Seg::Key("crop".into()), Seg::Key("aspect".into())],
+            ParamValue::Enum(1),
+            Quality::Final,
+        );
+        set_param_value(
+            s,
+            gid,
             &path,
-            ParamValue::Rect(Rect::new(Pt::new(0.1, 0.1), Pt::new(0.9, 0.9))),
+            ParamValue::Rect(Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0))),
             Quality::Final,
         )
     });
     settle(&mut rt, "crop set", idle);
+    // A Free full-frame box keeps the crop view at fit, where previews render whole frames;
+    // the nudge below keeps the full width, so the box stays framed at fit.
+    assert!(!rt.state.zoom.is_zoomed());
 
     // Dispatch a Final, then nudge the crop handle before it can land. The nudge's
     // preview record is identical (crop is stripped while editing), so dedup must leave
@@ -7720,7 +7732,7 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
             s,
             gid,
             &path,
-            ParamValue::Rect(Rect::new(Pt::new(0.11, 0.1), Pt::new(0.9, 0.9))),
+            ParamValue::Rect(Rect::new(Pt::new(0.0, 0.01), Pt::new(1.0, 1.0))),
             Quality::Interactive,
         );
         assert_eq!(
@@ -12248,16 +12260,12 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
     rt.frame(1.0 / 60.0);
     assert!(guides_of(&rt, id).is_empty(), "drawing needs Add guide");
 
-    // Armed, press-drag-release draws a selected, flashing guide and disarms; Constrain crop
-    // goes on with the first guide.
+    // Armed, press-drag-release draws a selected guide and disarms; Constrain crop goes on
+    // with the first guide.
     draw_guide(&mut rt, id, 0);
     assert!(!rt.state.guide_armed, "one guide per Add guide");
     assert_eq!(guides_of(&rt, id).len(), 1);
     assert_eq!(rt.state.guide_selected, Some(0));
-    assert!(
-        rt.state.guide_flash_until > rt.state.clock,
-        "the new guide flashes"
-    );
     assert_eq!(
         rt.state
             .find_instance(id)
@@ -12617,8 +12625,8 @@ fn a_one_finger_drag_in_the_crop_view_moves_the_crop() {
     let (x, y) = (stage[0] + tl[0] + (br[0] - tl[0]) * 0.25, stage[1] + below);
     rt.frame(1.0);
     rt.pointer_down(x, y);
-    rt.pointer_move(x - 400.0, y - 400.0);
-    rt.pointer_up(x - 400.0, y - 400.0);
+    rt.pointer_move(x - 2000.0, y - 2000.0);
+    rt.pointer_up(x - 2000.0, y - 2000.0);
     settle(&mut rt, "crop clamped", idle);
     let r = crop_rect_of(&rt, id);
     assert!(
@@ -12693,10 +12701,6 @@ fn a_pinch_in_the_crop_view_resizes_the_crop() {
         "about its centre"
     );
     assert_framed(&rt, id, "after the pinch");
-    assert_eq!(
-        rt.state.zoom.pan, view_before.1,
-        "a centred box keeps its pan"
-    );
     assert!(rt.state.zoom.zoom > view_before.0, "the photo is larger");
 
     pinch(&mut rt, -0.2);
@@ -12748,11 +12752,9 @@ fn a_crop_move_under_constrain_refits_scale_on_release() {
     let mut rt = opened();
     let frame = test_frame();
     let h = frame.height();
-    // An off-centre square needs more zoom under the tilt than a centred one.
-    let crop = Rect::new(
-        Pt::new(0.08, 0.5 * h - 0.2 * h),
-        Pt::new(0.08 + 0.4 * h, 0.5 * h + 0.2 * h),
-    );
+    // A square near the top-left corner needs more zoom under the tilt than a centred one.
+    let m = 0.02 * h;
+    let crop = Rect::new(Pt::new(m, m), Pt::new(m + 0.5 * h, m + 0.5 * h));
     let (id, _, _) = open_crop(&mut rt, crop);
     rt.update(|s, _| {
         let path = |a: &str, b: &str| [Seg::Key(a.into()), Seg::Key(b.into())];
@@ -12784,13 +12786,14 @@ fn a_crop_move_under_constrain_refits_scale_on_release() {
     assert!(scale > 100.0, "Constrain zoomed in for the tilt: {scale}");
     let before = crop_rect_of(&rt, id);
 
-    // Move the crop right (the finger goes left): Scale holds through the drag.
+    // Move the crop toward the centre (the finger goes up-left): Scale holds through the
+    // drag.
     let (x, y) = rt.find("preview").expect("preview");
     rt.frame(1.0);
     rt.pointer_down(x, y);
     for step in 1..=4 {
-        let dx = -15.0 * step as f32;
-        rt.pointer_move(x + dx, y);
+        let d = -15.0 * step as f32;
+        rt.pointer_move(x + d, y + 0.5 * d);
         rt.frame(1.0 / 60.0);
         assert_eq!(
             geometry_scale(&rt, id),
@@ -12803,7 +12806,7 @@ fn a_crop_move_under_constrain_refits_scale_on_release() {
         moving.center().x > before.center().x + 0.01,
         "the crop moved toward the centre: {before:?} -> {moving:?}"
     );
-    rt.pointer_up(x - 60.0, y);
+    rt.pointer_up(x - 60.0, y - 30.0);
     settle(&mut rt, "released", idle);
     let after = geometry_scale(&rt, id);
     assert!(

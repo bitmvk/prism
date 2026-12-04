@@ -736,6 +736,7 @@ type CachedPrefixSig = ((u64, u64, InstanceId, Option<Place>, ToolId), u64);
 /// for skipping redundant GPU renders. The generation makes an entry obsolete as soon as
 /// another request supersedes it, so it is never deduped against a cancelled render.
 type LastPreviewRender = (u64, EditRecord, Option<CropView>, bool, Quality);
+type LastTileRender = (u64, EditRecord, Option<CropView>, Quality);
 
 pub struct State {
     engine: Option<Arc<Engine>>,
@@ -969,6 +970,9 @@ pub struct State {
     /// used to skip redundant GPU renders when an edit (e.g. crop box drag while uncropped)
     /// produces the exact same `preview_record()`.
     last_preview_render: Option<LastPreviewRender>,
+    /// The same for the last zoomed edit that went straight to tiles (`render_inner`): a
+    /// crop drag in the (zoomed) crop view leaves the uncropped preview unchanged.
+    last_tile_render: Option<LastTileRender>,
     /// Cached input [`Ctx`] for the open tool, keyed by `(open_gen, id, is_pending, prefix_sig)`
     /// where `prefix_sig` covers `source`, `raw`, and every stack entry strictly before `id`.
     /// Eliminates redundant `Engine::plan_for` calls on the UI thread during geometry drags.
@@ -1146,6 +1150,7 @@ impl State {
             tabs: HashMap::new(),
             base_crop_view: None,
             last_preview_render: None,
+            last_tile_render: None,
             cached_tool_ctx: RefCell::new(None),
             vignette_source: RefCell::new(None),
             lens_warp_available: RefCell::new(None),
@@ -2086,6 +2091,22 @@ impl State {
             self.fit_preview_rev = self.edit_rev;
             return;
         }
+        if allow_zoom
+            && next_crop_view.is_some()
+            && self.effective_tile_zoom().is_zoomed()
+            && self.has_preview
+            && self.base_crop_view == next_crop_view
+            && self.last_tile_render.as_ref().is_some_and(
+                |(prev_gen, prev_rec, prev_cv, prev_q)| {
+                    *prev_gen == current_gen
+                        && prev_rec == &rec
+                        && *prev_cv == next_crop_view
+                        && *prev_q >= quality
+                },
+            )
+        {
+            return;
+        }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         // A new request supersedes any gesture-end fallback. `poll` starts one only when
         // an interactive frame has actually landed and nothing newer is in flight, so a
@@ -2106,6 +2127,7 @@ impl State {
         {
             self.frame_px = (frame.w, frame.h);
             self.render_in_flight = None;
+            self.last_tile_render = Some((generation, rec, next_crop_view, quality));
             self.schedule_tiles(tiles::TileNamespace::Edited, quality);
             return;
         }
@@ -7113,8 +7135,9 @@ fn toggle_lens_switch(s: &mut State, key: &'static str) {
 
 /// Re-runs the crop-rect path of every constrained Geometry instance (top level or inside a
 /// masked group), so its `on_change` fits Scale to the current corrected frame (see
-/// `geometry_follow_ups`). That path only ever raises Scale: while the current Scale still
-/// covers the crop it is kept, so a Scale the user zoomed in to stays.
+/// `geometry_follow_ups`). This only ever raises Scale: when the fit is below the current
+/// Scale (which then still covers the crop) the current Scale and its `scale_manual` stay,
+/// so a Scale the user zoomed in to stays.
 fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
     fn walk(entries: &[StackEntry], out: &mut Vec<(InstanceId, ParamValue)>) {
         for e in entries {
@@ -7134,7 +7157,30 @@ fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
     let mut ids = Vec::new();
     walk(&rec.stack, &mut ids);
     for (id, rect) in ids {
+        let before = rec
+            .find(id)
+            .and_then(|i| match i.params.get_at("geometry") {
+                Some(ParamValue::Struct(g)) => {
+                    Some((g.get("scale").cloned(), g.get("scale_manual").cloned()))
+                }
+                _ => None,
+            });
+        let old = rec
+            .find(id)
+            .and_then(|i| i.params.get_at_as::<f32>("geometry.scale"));
         let _ = eng.set_param(rec, id, &ParamPath::parse("crop.rect"), rect);
+        let new = rec
+            .find(id)
+            .and_then(|i| i.params.get_at_as::<f32>("geometry.scale"));
+        if let (Some(old), Some(new), Some((Some(scale), Some(manual)))) = (old, new, before)
+            && new < old
+            && let Some(ParamValue::Struct(g)) = rec
+                .find_mut(id)
+                .and_then(|i| i.params.0.get_mut("geometry"))
+        {
+            g.insert("scale".into(), scale);
+            g.insert("scale_manual".into(), manual);
+        }
     }
 }
 
