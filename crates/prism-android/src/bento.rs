@@ -759,10 +759,12 @@ mod tests {
                     // either way; they give way only when nothing else would fit.
                     let repeat = b.template == next.template
                         || (b.height >= l.big * W && next.height >= l.big * W);
-                    if b.template.is_some() && next.template.is_some() && repeat {
+                    if let (Some(_), Some(next_name)) = (b.template, next.template)
+                        && repeat
+                    {
                         let aspect = |i: usize| aspects[i].clamp(ASPECT_RANGE.0, ASPECT_RANGE.1);
                         let end = b.tiles.last().unwrap().index + 1;
-                        let prev = (next.template.unwrap(), next.height >= l.big * W);
+                        let prev = (next_name, next.height >= l.big * W);
                         assert!(
                             candidates(&aspect, end, W, &l, Some(prev), true).is_empty(),
                             "{b:?} repeats {next:?} though something else fits"
@@ -959,7 +961,7 @@ mod tests {
             *freq.entry(b.template.unwrap_or("(fallback)")).or_default() += 1;
         }
         let mut rows: Vec<_> = freq.into_iter().collect();
-        rows.sort_by(|a, b| b.1.cmp(&a.1));
+        rows.sort_by_key(|a| std::cmp::Reverse(a.1));
         println!(
             "{} bands, {:.2} photos per band",
             bands.len(),
