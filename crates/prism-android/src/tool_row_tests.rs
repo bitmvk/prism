@@ -911,3 +911,109 @@ fn a_new_launch_reads_the_stored_settings() {
     assert_eq!(pins(&s), ["builtin.hsl"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The accessibility tree's nodes labelled `label`.
+fn a11y_nodes(rt: &Rt, label: &str) -> Vec<rune::accesskit::Node> {
+    rt.accessibility_tree()
+        .nodes
+        .into_iter()
+        .filter(|(_, n)| n.label() == Some(label))
+        .map(|(_, n)| n)
+        .collect()
+}
+
+#[test]
+fn the_edit_list_sorts_by_the_shown_label_and_pins_and_unpins_by_screen_reader() {
+    use rune::accesskit::{Action, ActionData};
+    let mut rt = opened();
+    for id in [
+        "builtin.white_balance",
+        "builtin.tone_curve",
+        "builtin.channel_mixer",
+        "builtin.color_grading",
+        "builtin.grain",
+    ] {
+        rt.update(|s, _| toggle_pin(s, id));
+    }
+    edit_pins(&mut rt);
+    // As shown: Balance, Curves, Grading, Grain, Mixer (not by their full names).
+    assert_eq!(
+        grid_keys(&rt),
+        [
+            "builtin.white_balance",
+            "builtin.tone_curve",
+            "builtin.color_grading",
+            "builtin.grain",
+            "builtin.channel_mixer",
+        ]
+    );
+
+    // A listed cell is one button that pins its tool; its look is not a second one.
+    let cell = element(&rt, "browse-builtin.grain");
+    assert_eq!(
+        (cell.role, cell.label.as_deref()),
+        ("button", Some("Pin Grain to the tool row"))
+    );
+    assert!(a11y_nodes(&rt, "Grain").is_empty(), "no nested button");
+    assert!(rt.accessibility_action("browse-builtin.grain", Action::Click, None));
+    rt.frame(1.0);
+    assert_eq!(row_keys(&rt).iter().rev().nth(1).map(String::as_str), Some("tool-builtin.grain"));
+    assert!(!grid_keys(&rt).iter().any(|k| k == "builtin.grain"));
+
+    // The row's cell offers to unpin it.
+    let node = a11y_nodes(&rt, "Grain").pop().expect("the row's Grain");
+    let unpin = node
+        .custom_actions()
+        .iter()
+        .find(|a| a.description == "Unpin Grain")
+        .expect("an unpin action")
+        .id;
+    assert!(rt.accessibility_action(
+        "tool-builtin.grain",
+        Action::CustomAction,
+        Some(ActionData::CustomAction(unpin))
+    ));
+    rt.frame(1.0);
+    assert!(grid_keys(&rt).iter().any(|k| k == "builtin.grain"));
+    assert!(!row_keys(&rt).iter().any(|k| k == "tool-builtin.grain"));
+}
+
+#[test]
+fn a_listed_tool_held_and_let_go_in_place_stays_listed() {
+    let mut rt = opened();
+    rt.update(|s, _| toggle_pin(s, "builtin.grain"));
+    edit_pins(&mut rt);
+    let (x, y) = lift(&mut rt, "browse-builtin.grain");
+    rt.pointer_up(x, y);
+    rt.frame(1.0);
+    assert_eq!(grid_keys(&rt), ["builtin.grain"]);
+}
+
+#[test]
+fn a_listed_tool_over_the_rows_end_opens_a_slot_there() {
+    let mut rt = opened();
+    // A row short enough to show whole: Basic and HSL.
+    let keep = ["builtin.basic", "builtin.hsl"];
+    for id in DEFAULT_PINS.iter().filter(|p| !keep.contains(p)) {
+        rt.update(|s, _| toggle_pin(s, id));
+    }
+    edit_pins(&mut rt);
+    let (x, y) = lift(&mut rt, "browse-builtin.grain");
+    let last = element_rect(&rt, "tool-builtin.hsl");
+    let at = (
+        last[0] + super::CELL_PITCH + super::TOOL_CELL_W * 0.5,
+        last[1] + last[3] * 0.5,
+    );
+    glide(&mut rt, (x, y), at, 12);
+    assert_eq!(over(&rt), Some(Over::Row(2)));
+    calm(&mut rt);
+    let gap = element_rect(&rt, "pin-gap");
+    assert!(
+        gap[0] >= last[0] + last[2] && gap[2] >= super::TOOL_CELL_W,
+        "after HSL: {gap:?}"
+    );
+    rt.pointer_up(at.0, at.1);
+    rt.frame(1.0);
+    assert!(!has(&rt, "pin-gap"));
+    assert_eq!(row_keys(&rt)[2], "tool-builtin.grain");
+}

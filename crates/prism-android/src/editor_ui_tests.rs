@@ -700,9 +700,14 @@ fn the_raw_entry_has_no_delete() {
 
 /// Drags the element keyed `key` with a finger from its centre along `moves` (each the travel
 /// since the press), a frame apart from touch time `t`, then lifts it.
-fn finger_drag(rt: &mut Rt, key: &str, mut t: f64, moves: &[(f32, f32)]) {
+fn finger_drag(rt: &mut Rt, key: &str, t: f64, moves: &[(f32, f32)]) {
+    let at = rt.find(key).unwrap_or_else(|| panic!("no `{key}`"));
+    finger_drag_at(rt, at, t, moves);
+}
+
+/// [`finger_drag`] from the window point `(x, y)`.
+fn finger_drag_at(rt: &mut Rt, (x, y): (f32, f32), mut t: f64, moves: &[(f32, f32)]) {
     use rune::TouchPhase;
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no `{key}`"));
     rt.touch(1, TouchPhase::Started, x, y, t);
     let mut last = (x, y);
     for (dx, dy) in moves {
@@ -752,11 +757,11 @@ fn a_swipe_up_on_a_channel_mixer_cell_scrolls_the_panel_and_leaves_the_value() {
     );
     rt.frame(1.0);
 
-    // Sideways, the cell still drags.
+    // Sideways, the cell still drags: 0.01 a point past the 12 that decided it.
     let moves: Vec<(f32, f32)> = (1..=6).map(|i| (6.0 * i as f32, 1.0)).collect();
     finger_drag(&mut rt, &key, 20.0, &moves);
     assert!(
-        (cell(&rt, 0) - 1.36).abs() < 0.02,
+        (cell(&rt, 0) - 1.24).abs() < 0.02,
         "dragged: {}",
         cell(&rt, 0)
     );
@@ -790,6 +795,104 @@ fn a_swipe_up_on_a_slider_leaves_its_value() {
         Some(0.0),
         "sideways it drags"
     );
+}
+
+/// The channel mixer's panel in a window short enough that it scrolls, and how to read its
+/// matrix cell `i`.
+fn mixer(rt: &mut Rt) -> impl Fn(&Rt, usize) -> f64 + use<> {
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
+    settle(rt, "mixer", idle);
+    rt.frame(1.0);
+    let id = rt.state.selected.unwrap();
+    move |rt: &Rt, i: usize| match current_value(&rt.state, id, &[Seg::Key("matrix".into())]) {
+        Some(ParamValue::Matrix3(m)) => m.0[i / 3][i % 3],
+        v => panic!("{v:?}"),
+    }
+}
+
+/// The key of the mixer's matrix cell `i`.
+fn mixer_cell(rt: &Rt, i: usize) -> String {
+    let id = rt.state.selected.unwrap();
+    format!("{}-{i}", param_key(id, &[Seg::Key("matrix".into())]))
+}
+
+#[test]
+fn a_sideways_drag_that_turns_up_keeps_changing_the_value_not_the_scroll() {
+    let mut rt = opened_at((390.0, 560.0));
+    let cell = mixer(&mut rt);
+    let key = mixer_cell(&rt, 0);
+    let before = element_rect(&rt, &key);
+    // 14 pt right decides a value drag; then 40 pt up, as a thumb fine-tuning drifts.
+    let moves = [
+        (7.0, 0.0),
+        (14.0, 0.0),
+        (14.0, -10.0),
+        (14.0, -20.0),
+        (14.0, -30.0),
+        (14.0, -40.0),
+    ];
+    finger_drag(&mut rt, &key, 10.0, &moves);
+    // 0.01 a point past the 12 that decided it, kept on release.
+    assert!((cell(&rt, 0) - 1.02).abs() < 1e-4, "{}", cell(&rt, 0));
+    assert_eq!(element_rect(&rt, &key), before, "the panel did not scroll");
+}
+
+#[test]
+fn a_short_release_that_went_more_up_than_sideways_neither_drags_nor_steps() {
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    let PanelView::Tool(id) = panel_view(&rt.state) else {
+        panic!()
+    };
+    let path = [Seg::Key("tone".into()), Seg::Key("contrast".into())];
+    let (x, y) = rt.find(&param_key(id, &path)).unwrap();
+    let before = current_scalar(&rt.state, id, &path);
+    // Off the thumb, where a tap steps the value.
+    finger_drag_at(&mut rt, (x - 60.0, y), 10.0, &[(7.0, 0.0), (7.0, 11.0)]);
+    assert_eq!(current_scalar(&rt.state, id, &path), before);
+
+    // Sideways, under the 12 pt that decide a drag: the release still drags it (up, where a
+    // tap would step down).
+    finger_drag_at(&mut rt, (x - 60.0, y), 20.0, &[(5.0, 0.0), (10.0, 1.0)]);
+    let after = current_scalar(&rt.state, id, &path).unwrap();
+    assert!(after > before.unwrap(), "{before:?} → {after}");
+}
+
+#[test]
+fn a_second_finger_on_another_control_leaves_the_first_fingers_scroll_alone() {
+    use rune::TouchPhase;
+    let mut rt = opened_at((390.0, 560.0));
+    let cell = mixer(&mut rt);
+    let (a, b) = (mixer_cell(&rt, 0), mixer_cell(&rt, 4));
+    let (x, y) = rt.find(&a).unwrap();
+    let mut t = 10.0;
+    let mut finger_1 = |rt: &mut Rt, (dx, dy): (f32, f32), phase| {
+        t += 1.0 / 60.0;
+        rt.touch(1, phase, x + dx, y + dy, t);
+        rt.frame(1.0 / 60.0);
+    };
+    finger_1(&mut rt, (0.0, 0.0), TouchPhase::Started);
+    for at in [(9.0, -2.0), (11.0, -10.0), (13.0, -18.0), (14.0, -24.0)] {
+        finger_1(&mut rt, at, TouchPhase::Moved);
+    }
+    let scrolled = element_rect(&rt, &a)[1];
+    // Finger 2 presses and lifts another cell.
+    let (bx, by) = rt.find(&b).unwrap();
+    rt.touch(2, TouchPhase::Started, bx, by, 11.0);
+    rt.frame(1.0 / 60.0);
+    rt.touch(2, TouchPhase::Ended, bx, by, 11.05);
+    rt.frame(1.0 / 60.0);
+    // Finger 1 goes on 6 pt: the panel follows it 6 pt, without a jump.
+    finger_1(&mut rt, (14.0, -30.0), TouchPhase::Moved);
+    let now = element_rect(&rt, &a)[1];
+    assert!(
+        (scrolled - now - 6.0).abs() < 1.0,
+        "{scrolled} → {now}: it went on from where it was"
+    );
+    finger_1(&mut rt, (14.0, -30.0), TouchPhase::Ended);
+    rt.frame(1.0);
+    assert_eq!(cell(&rt, 0), 1.0, "still a scroll");
 }
 
 /// A photo whose stack (as the panel lists it, top to bottom) holds a radial mask with an HSL
@@ -872,14 +975,22 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
         held.rect[0] > held.target[0] + SUB_STACK_INDENT * 0.8,
         "indented: {held:?}"
     );
+    let held_at = held.rect[1];
     rt.pointer_up(at.0, at.1);
+    // It flies from where it was let go to its slot in the mask, as a drop within a list glides.
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    let flying = element(&rt, &format!("entry-{}", basic.0));
+    assert!(
+        (flying.rect[1] - flying.target[1]).abs() > 2.0
+            && (flying.rect[1] - held_at).abs() < (flying.target[1] - held_at).abs(),
+        "on its way from {held_at}: {flying:?}"
+    );
     settled(&mut rt);
     let (top, inner) = lists(&rt, mask);
-    assert!(
-        !top.contains(&basic) && inner.contains(&basic),
-        "inside: {top:?} {inner:?}"
-    );
-    assert!(inner.contains(&hsl));
+    assert!(!top.contains(&basic), "inside: {top:?} {inner:?}");
+    // At the top of the mask's adjustments as listed: applied last.
+    assert_eq!(inner, [hsl, basic]);
 
     // One undo puts it back.
     tap(&mut rt, "undo");
@@ -889,6 +1000,24 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
         top.contains(&basic) && !inner.contains(&basic),
         "back: {top:?} {inner:?}"
     );
+
+    // Held over the lower half of HSL's row, it lands below HSL: applied first.
+    toggle_stack(&mut rt);
+    if panel_view(&rt.state) != PanelView::Stack {
+        toggle_stack(&mut rt);
+    }
+    settled(&mut rt);
+    let hsl_row = element_rect(&rt, &format!("entry-{}", hsl.0));
+    let at = hold_row_at(&mut rt, basic, hsl_row[1] + hsl_row[3] * 0.8);
+    assert_eq!(
+        rt.state.stack_drag.and_then(|d| d.cross),
+        Some(stack_move::Cross::Into { mask, at: 1 })
+    );
+    rt.pointer_up(at.0, at.1);
+    settled(&mut rt);
+    assert_eq!(lists(&rt, mask).1, [basic, hsl]);
+    tap(&mut rt, "undo");
+    settled(&mut rt);
 
     // HSL dragged up out of the mask, above its row: it lands in the stack, out-dented while
     // held.
@@ -1008,4 +1137,15 @@ fn the_floating_stack_button_shows_only_while_no_panel_is_open() {
     tap(&mut rt, "stack");
     assert_eq!(panel_view(&rt.state), PanelView::Stack);
     assert_eq!(place(&rt.state), Place::Mask(mask));
+}
+
+#[test]
+fn the_stack_button_is_named_and_whole_in_a_narrow_window() {
+    let rt = opened_at((320.0, 640.0));
+    let b = element(&rt, "stack");
+    assert_eq!((b.role, b.label.as_deref()), ("button", Some("Edit stack")));
+    assert!(
+        b.rect[0] >= 0.0 && b.rect[0] + b.rect[2] <= 320.0 && b.rect[2] >= 48.0,
+        "{b:?}"
+    );
 }

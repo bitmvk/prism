@@ -3852,13 +3852,16 @@ fn slider_drag_back_to_its_start_does_not_step_on_release() {
     let (cx, cy) = rt.find(&param_key(id, &path)).expect("exposure slider");
     let start_x = cx - 80.0; // off the thumb, so the press is a drag, not a tap on it
 
+    // The value follows the finger less the 12 pt it took to decide the drag is sideways
+    // (`widgets::axis_move`), so 12 pt right of the press is where it is back at its start.
+    let back = start_x + 12.0;
     rt.frame(1.0);
     rt.pointer_down(start_x, cy);
     rt.pointer_move(start_x + 40.0, cy);
     rt.frame(1.0 / 60.0);
-    rt.pointer_move(start_x, cy);
+    rt.pointer_move(back, cy);
     rt.frame(1.0 / 60.0);
-    rt.pointer_up(start_x, cy);
+    rt.pointer_up(back, cy);
     settle(&mut rt, "drag released back at its start", idle);
     assert_eq!(
         current_scalar(&rt.state, id, &path),
@@ -3900,13 +3903,15 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
     // release there without the drag would step it like a tap.
     let hi_x = cx + 91.0 + 20.0;
 
+    // Back where the value started: 12 pt right of the press (`widgets::axis_move`).
+    let back = hi_x + 12.0;
     rt.frame(1.0);
     rt.pointer_down(hi_x, cy);
     rt.pointer_move(hi_x + 40.0, cy);
     rt.frame(1.0 / 60.0);
-    rt.pointer_move(hi_x, cy);
+    rt.pointer_move(back, cy);
     rt.frame(1.0 / 60.0);
-    rt.pointer_up(hi_x, cy);
+    rt.pointer_up(back, cy);
     rt.frame(1.0 / 60.0);
     let Some(ParamValue::Range(r)) = current_value(&rt.state, id, &path).cloned() else {
         panic!("range value missing");
@@ -3915,6 +3920,50 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
         (r.hi - 0.8).abs() < 1e-4,
         "a range drag that returned to its start must not step on release: {r:?}"
     );
+}
+
+#[test]
+fn a_swipe_up_on_a_range_bar_leaves_its_value() {
+    let id = InstanceId(1);
+    let path = [Seg::Key("range".into())];
+    let mut rec = record_with(id, "test.every_kind");
+    rec.find_mut(id).unwrap().params = every_kind_tool().default_params().with(
+        "range",
+        ParamValue::Range(RangeVal {
+            lo: 0.2,
+            hi: 0.8,
+            feather: 0.1,
+        }),
+    );
+    let spec = AppSpec {
+        init: State::new,
+        view: every_kind_view,
+        setup: None,
+        poll: None,
+        ..app()
+    };
+    let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
+    let eng = engine_with(vec![every_kind_tool()]);
+    rt.update(|s, _| {
+        s.engine = Some(eng);
+        s.rec = Some(rec);
+    });
+    rt.frame(0.0);
+    let key = format!("{}-bar", param_key(id, &path));
+    let (cx, cy) = rt.find(&key).expect("range bar");
+    let before = current_value(&rt.state, id, &path).cloned();
+    // On the 0.8 handle, first sideways (Rune hands such a finger to the bar), then up.
+    let (x, y) = (cx + 91.0, cy);
+    let mut t = 10.0;
+    rt.touch(1, rune::TouchPhase::Started, x, y, t);
+    for (dx, dy) in [(9.0, -2.0), (11.0, -10.0), (13.0, -18.0), (16.0, -30.0), (19.0, -42.0)] {
+        t += 1.0 / 60.0;
+        rt.touch(1, rune::TouchPhase::Moved, x + dx, y + dy, t);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.touch(1, rune::TouchPhase::Ended, x + 19.0, y - 42.0, t + 0.01);
+    rt.frame(1.0);
+    assert_eq!(current_value(&rt.state, id, &path).cloned(), before);
 }
 
 #[test]
@@ -9822,8 +9871,9 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
         Some(ParamValue::Matrix3(m)) => m.0[0][0],
         _ => panic!("expected Matrix3"),
     };
+    // 0.01 a point, past the 12 pt that decided the drag is sideways.
     assert!(
-        (dragged_val - 1.65).abs() < 0.05,
+        (dragged_val - 1.53).abs() < 0.05,
         "dragged cell 0: {dragged_val}"
     );
 

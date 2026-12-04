@@ -1,9 +1,9 @@
 //! Moving adjustments between the photo's stack and its masks in the stack panel, by drag.
 //! The panel lists the stack top (last applied) to bottom, each mask's adjustments indented
 //! under its row, all rows one [`STACK_ROW_PITCH`] apart. A dragged adjustment held over a
-//! mask's row or its adjustments lands inside that mask; an adjustment of a mask dragged out of
-//! its rows lands in the stack. Only adjustments move between lists: RAW, geometry and masks
-//! held over a mask are refused there.
+//! mask's row or its adjustments lands inside that mask; a mask's entry dragged out of its rows
+//! lands in the panel's own list. Only adjustments go into a mask: RAW, geometry and masks held
+//! over one are refused there (any entry may leave a mask; the move is validated as it lands).
 
 use crate::STACK_ROW_PITCH;
 use prism_core::edit::InstanceId;
@@ -14,7 +14,8 @@ pub(crate) enum Cross {
     /// Inside `mask`, `at` rows from the top of its adjustments (as they show without the
     /// dragged row).
     Into { mask: InstanceId, at: usize },
-    /// In the stack, `at` rows (top-level entries) from its top, without the dragged row.
+    /// In the panel's own list, `at` rows (top-level entries) from its top, without the
+    /// dragged row.
     Out { at: usize },
     /// Held over `mask`, which can't take it: it goes back where it was.
     Refused { mask: InstanceId },
@@ -26,8 +27,16 @@ pub(crate) struct Group {
     pub(crate) id: InstanceId,
     /// It is a mask, listing `subs` under it (top to bottom).
     pub(crate) mask: bool,
-    pub(crate) subs: Vec<InstanceId>,
+    pub(crate) subs: Vec<Sub>,
     /// It may go inside a mask: an adjustment (a tool that leaves the frame alone).
+    pub(crate) movable: bool,
+}
+
+/// An entry of a mask, listed under its row.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sub {
+    pub(crate) id: InstanceId,
+    /// It may go inside another mask ([`Group::movable`]).
     pub(crate) movable: bool,
 }
 
@@ -58,7 +67,7 @@ impl Model {
                     sub: None,
                 });
             }
-            let i = x.subs.iter().position(|s| *s == id)?;
+            let i = x.subs.iter().position(|s| s.id == id)?;
             Some(At {
                 group: g,
                 sub: Some(i),
@@ -66,10 +75,10 @@ impl Model {
         })
     }
 
-    /// Whether row `id` may go inside a mask: a movable top-level row, or any mask's
-    /// adjustment.
+    /// Whether the row at `at` may go inside a mask.
     fn movable(&self, at: At) -> bool {
-        at.sub.is_some() || self.groups[at.group].movable
+        let g = &self.groups[at.group];
+        at.sub.map_or(g.movable, |i| g.subs[i].movable)
     }
 
     /// The span `[top, bottom]` of mask group `g` that takes a row held there: from the middle
@@ -85,8 +94,8 @@ impl Model {
 
     /// Where row `id`, dragged `dy` points, lands outside its own list, or `None` for a move
     /// within it (or none). The row's middle decides: over another mask's region it goes inside
-    /// (or is refused there); an adjustment of a mask held outside that mask's region goes to
-    /// the stack, below every top-level row whose middle it passed.
+    /// (or is refused there); a mask's entry held outside that mask's region goes to the
+    /// panel's list, below every top-level row whose middle it passed.
     pub(crate) fn cross(&self, id: InstanceId, dy: f32) -> Option<Cross> {
         let at = self.find(id)?;
         let row = self.head(at.group) + at.sub.map_or(0, |i| i + 1);
@@ -164,7 +173,13 @@ mod tests {
         let g = |n, mask, subs: Vec<u64>, movable| Group {
             id: id(n),
             mask,
-            subs: subs.into_iter().map(id).collect(),
+            subs: subs
+                .into_iter()
+                .map(|n| Sub {
+                    id: id(n),
+                    movable: true,
+                })
+                .collect(),
             movable,
         };
         Model {
@@ -230,6 +245,19 @@ mod tests {
         );
         // Elsewhere they reorder as before.
         assert_eq!(m.cross(id(5), P * 0.2), None);
+    }
+
+    #[test]
+    fn a_masks_entry_that_cant_go_inside_a_mask_is_refused_by_another_but_may_leave() {
+        let mut m = model();
+        // Adjustment 4 of mask 2 changes the frame (an old edit).
+        m.groups[1].subs[1].movable = false;
+        assert_eq!(
+            m.cross(id(4), P * 2.0),
+            Some(Cross::Refused { mask: id(6) })
+        );
+        assert_eq!(m.cross(id(4), P * 1.8), Some(Cross::Out { at: 3 }));
+        assert_eq!(m.cross(id(4), -P * 0.9), None);
     }
 
     #[test]

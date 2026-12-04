@@ -833,6 +833,13 @@ type CachedPrefixSig = ((u64, u64, InstanceId, Option<Place>, ToolId), u64);
 type LastPreviewRender = (u64, EditRecord, Option<CropView>, bool, Quality);
 type LastTileRender = (u64, EditRecord, Option<CropView>, Quality);
 
+/// The bottom panel's vertical scroll offset and how far it can scroll, from its last layout.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PanelScroll {
+    pub(crate) offset: f32,
+    pub(crate) max: f32,
+}
+
 pub struct State {
     engine: Option<Arc<Engine>>,
     startup: Latest<Result<Arc<Engine>, String>>,
@@ -1009,6 +1016,10 @@ pub struct State {
     /// A press on a cell in edit mode (the tool row's or the browser's): waiting to lift, or
     /// lifted and dragged.
     pin_drag: Option<tool_row::PinDrag>,
+    /// The browser's list cell whose lifted drag just ended. Rune presses a held cell that
+    /// is released without moving far, and that press is not a tap to pin it
+    /// ([`tool_row::pin_drag`]).
+    pin_press_skip: Option<String>,
     /// Where the tool row's scrolling cells are, from the last layout ([`tool_row::RowGeom`]).
     row_geom: Cell<tool_row::RowGeom>,
     /// Undo and redo of the open photo's record.
@@ -1040,12 +1051,12 @@ pub struct State {
     /// range bar then stays a drag even if the pointer returns to where it started, so the
     /// release is not mistaken for a tap.
     pub(crate) drag_moved: HashSet<String>,
-    /// The horizontal control (by key) a finger is dragging, and whether that drag changes its
-    /// value or scrolls the panel ([`widgets::axis_move`]).
-    pub(crate) axis_lock: Option<(String, widgets::AxisLock)>,
+    /// The horizontal controls (by key) fingers are dragging, and whether each drag changes
+    /// its value or scrolls the panel ([`widgets::axis_move`]).
+    pub(crate) axis_lock: HashMap<String, widgets::AxisLock>,
     /// How far the bottom panel is scrolled, from its last layout: a horizontal control whose
-    /// drag turns vertical scrolls it on from there.
-    pub(crate) panel_scroll: std::rc::Rc<Cell<f32>>,
+    /// drag turns vertical, or a finger panning the pins list, scrolls it on from there.
+    pub(crate) panel_scroll: std::rc::Rc<Cell<PanelScroll>>,
     /// Slider keys whose preceding tap in the current click run landed on the thumb.
     /// A double-tap resets only when both taps do, so a step that moves the thumb under
     /// the pointer cannot turn the second tap into an unintended reset.
@@ -1272,6 +1283,7 @@ impl State {
             tools_tab: None,
             pins_editing: false,
             pin_drag: None,
+            pin_press_skip: None,
             row_geom: Cell::new(tool_row::RowGeom::default()),
             history: history::History::default(),
             eyedropper: eyedropper::Eyedropper::default(),
@@ -1286,8 +1298,8 @@ impl State {
             guide_drag: None,
             guide_photo_drag: None,
             drag_moved: HashSet::new(),
-            axis_lock: None,
-            panel_scroll: std::rc::Rc::new(Cell::new(0.0)),
+            axis_lock: HashMap::new(),
+            panel_scroll: std::rc::Rc::new(Cell::new(PanelScroll::default())),
             slider_thumb_tap: HashSet::new(),
             matrix_last_tap: None,
             value_entry_opened: 0.0,
@@ -1345,7 +1357,7 @@ impl State {
         self.guide_drag = None;
         self.guide_photo_drag = None;
         self.drag_moved.clear();
-        self.axis_lock = None;
+        self.axis_lock.clear();
         self.slider_thumb_tap.clear();
         self.matrix_last_tap = None;
         self.photo_adjust.clear();
@@ -6535,15 +6547,14 @@ fn stack_button(s: &State) -> Option<El> {
     )
 }
 
-/// Opens or closes the panel listing the tools of the place being edited ([`stack_button`]).
+/// Opens the panel listing the tools of the place being edited ([`stack_button`]; it shows
+/// only while no panel is open, so it never closes it).
 fn tap_stack(s: &mut State) {
     if s.rec.is_some() {
-        s.show_stack = !s.show_stack;
+        s.show_stack = true;
         s.stack_drag = None;
-        if s.show_stack {
-            s.raw_open = false;
-            masks::close_panels_of_mode(s);
-        }
+        s.raw_open = false;
+        masks::close_panels_of_mode(s);
     }
 }
 
@@ -6663,7 +6674,13 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelParts {
             .map(|(e, sub)| stack_move::Group {
                 id: e.id(),
                 mask: matches!(e, StackEntry::Masked(_)),
-                subs: sub.iter().map(|e| e.id()).collect(),
+                subs: sub
+                    .iter()
+                    .map(|e| stack_move::Sub {
+                        id: e.id(),
+                        movable: moves_between_lists(eng, e),
+                    })
+                    .collect(),
                 movable: moves_between_lists(eng, e),
             })
             .collect(),
@@ -6678,6 +6695,12 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelParts {
     let glide = |r: El, y: f32| {
         r.offset(0.0, y)
             .offset_motion(MotionCurve::tween(STACK_DRAG_ANIM_SECS, Easing::EASE_OUT))
+    };
+    // A row that may land in another list flies there from where it was released: moving
+    // between lists remounts it under its new parent.
+    let flies = |r: El, id: InstanceId| {
+        r.matched(format!("stack-entry-{}", id.0))
+            .matched_motion(MotionCurve::tween(STACK_DRAG_ANIM_SECS, Easing::EASE_OUT))
     };
     // The dragged row, `parent` points below where its list puts it: indented while it would
     // land inside a mask, out-dented while it would leave one, dimmed where it is refused.
@@ -6724,18 +6747,23 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelParts {
             None => reorder_row(top_drag, id, display_idx, n, r),
         };
         if sub.is_empty() {
-            rows = rows.child(place_top(r));
+            rows = rows.child(flies(place_top(r), id));
             continue;
         }
         // A mask's adjustments, indented under it: their own list, run bottom to top.
         let inner = Place::Mask(id);
         let sub_drag = drag_in(sub);
         let m = sub.len();
+        // While one of its entries is held outside its list, the group stays put and each of
+        // its rows moves on its own, so the held one follows the finger exactly (not offset
+        // by the group's glide).
+        let holds = cross.is_some_and(|(d, _)| sub.iter().any(|e| e.id() == d.id));
+        let base = if holds { 0.0 } else { shift(id) };
         let mut group = col()
             .key(format!("entry-group-{}", id.0))
             .w_full()
             .gap(STACK_ROW_GAP)
-            .child(r);
+            .child(if holds { glide(r, shift(id)) } else { r });
         for (i, e) in sub.iter().enumerate() {
             let sub_id = e.id();
             let handle = drag_handle(
@@ -6747,7 +6775,7 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelParts {
                 &entry_label(eng, rec, e),
                 Some(cross_fn(sub_id)),
                 move |s, d| match d.cross {
-                    Some(c) => drop_across(s, sub_id, c),
+                    Some(c) => drop_across(s, place, sub_id, c),
                     None if d.to_display != d.from_display => {
                         reorder_entry(s, inner, sub_id, m - 1 - d.to_display);
                     }
@@ -6755,14 +6783,25 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelParts {
                 },
             );
             let r = stack_row(s, eng, rec, e, inner, handle);
-            let r = row().w_full().pl(SUB_STACK_INDENT).child(r);
-            group = group.child(match cross {
-                Some((d, c)) if d.id == sub_id => held(r, d, c, true, shift(id)),
-                Some(_) => glide(r, shift(sub_id) - shift(id)),
+            // Keyed, so a row landing among them is a new element (its flight's destination)
+            // rather than taking over a neighbour's.
+            let r = row()
+                .key(format!("entry-sub-{}", sub_id.0))
+                .w_full()
+                .pl(SUB_STACK_INDENT)
+                .child(r);
+            let r = match cross {
+                Some((d, c)) if d.id == sub_id => held(r, d, c, true, base),
+                Some(_) => glide(r, shift(sub_id) - base),
                 None => reorder_row(sub_drag, sub_id, i, m, r),
-            });
+            };
+            group = group.child(flies(r, sub_id));
         }
-        rows = rows.child(place_top(group));
+        rows = rows.child(if holds {
+            glide(group, 0.0)
+        } else {
+            place_top(group)
+        });
     }
 
     list = list.child(rows);
@@ -7094,7 +7133,7 @@ fn drop_stack_row(
     has_raw: bool,
 ) {
     if let Some(c) = d.cross {
-        return drop_across(s, id, c);
+        return drop_across(s, place, id, c);
     }
     if d.to_display == d.from_display {
         return;
@@ -7107,23 +7146,24 @@ fn drop_stack_row(
     reorder_entry(s, place, id, n.saturating_sub(1 + d.to_display));
 }
 
-/// Lands a stack panel row dragged into another list ([`stack_move::Cross`]).
-fn drop_across(s: &mut State, id: InstanceId, c: stack_move::Cross) {
+/// Lands a row of the stack panel listing `place` dragged into another list
+/// ([`stack_move::Cross`]): into a mask, or out of one into `place`.
+fn drop_across(s: &mut State, place: Place, id: InstanceId, c: stack_move::Cross) {
     match c {
         stack_move::Cross::Into { mask, at } => {
             move_entry(s, id, Place::Mask(mask), at);
         }
         stack_move::Cross::Out { at } => {
-            move_entry(s, id, Place::Stack, at);
+            move_entry(s, id, place, at);
         }
         stack_move::Cross::Refused { .. } => {}
     }
 }
 
-/// Moves adjustment `id` from wherever it is (the stack or a mask) into the entries of `to`,
-/// `at` rows from their top as the panel lists them (last applied first). Refuses anything but
-/// an adjustment ([`moves_between_lists`]), and a move [`Engine::validate`] finds an error in
-/// (with a toast). One undo step.
+/// Moves entry `id` from wherever it is (the stack or a mask) into the entries of `to`, `at`
+/// rows from their top as the panel lists them (last applied first). Refuses anything but an
+/// adjustment going into a mask ([`moves_between_lists`]; any entry may leave one), and a move
+/// [`Engine::validate`] finds an error in (with a toast). One undo step.
 fn move_entry(s: &mut State, id: InstanceId, to: Place, at: usize) -> bool {
     let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
         return false;
@@ -7141,7 +7181,7 @@ fn move_entry(s: &mut State, id: InstanceId, to: Place, at: usize) -> bool {
     let Some(entry) = take(&mut candidate.stack, id) else {
         return false;
     };
-    if !moves_between_lists(&eng, &entry) {
+    if matches!(to, Place::Mask(_)) && !moves_between_lists(&eng, &entry) {
         return false;
     }
     let Some(entries) = to.entries_mut(&mut candidate) else {
@@ -9464,7 +9504,12 @@ fn panel_shell(s: &State, content: Option<PanelParts>) -> El {
                         .scroll(ScrollSpec {
                             stick_bottom: s.snap_panel_bottom,
                         })
-                        .on_scroll_offset(move |at: rune::ScrollPos| scroll.set(at.offset[1])),
+                        .on_scroll_offset(move |at: rune::ScrollPos| {
+                            scroll.set(PanelScroll {
+                                offset: at.offset[1],
+                                max: at.max[1],
+                            })
+                        }),
                 ),
         );
     }
