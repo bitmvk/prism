@@ -3399,18 +3399,20 @@ pub(crate) fn on_canvas(
                 Phase::Down => {
                     let hits = handle_hits(&drag_targets, display_frame, img);
                     let Some(hit_idx) = nearest_hit(&hits, d.x, d.y) else {
-                        // Missed all handles: delegate to photo pan / double-tap / hold.
-                        crate::handle_photo_drag(s, d, aspect, tx);
-                        d.data = -1.0;
-                        // Inside a crop box at fit, a press is a photo press (hold shows
-                        // the original, a double-tap zooms) until it moves past
-                        // DRAG_SLOP, which turns it into a move of the whole box
-                        // (`CROP_MOVE`, grabbed at its centre). Zoomed in, it pans.
-                        if is_geom_crop
-                            && !s.zoom.is_zoomed()
-                            && s.double_tap_drag.is_none()
-                            && let Some(hit) =
-                                crop_move_hit(&drag_targets, display_frame, img, d.x, d.y)
+                        if !is_geom_crop {
+                            // Missed all handles: delegate to photo pan / double-tap / hold.
+                            crate::handle_photo_drag(s, d, aspect, tx);
+                            d.data = -1.0;
+                            return;
+                        }
+                        // The crop view (Lightroom-mobile style): any other press moves the
+                        // crop once it passes DRAG_SLOP (`CROP_MOVE`), the photo sliding
+                        // under the box with the finger. It never pans or zooms the view,
+                        // and a hold or double-tap does nothing.
+                        s.clear_photo_tap();
+                        s.cancel_original_speculation();
+                        d.data = 0.0;
+                        if let Some(hit) = crop_move_grab(&drag_targets, display_frame, d.x, d.y)
                             && let Some(start_val) =
                                 current_value(s, id, &drag_targets[hit.target].path).cloned()
                         {
@@ -3434,7 +3436,9 @@ pub(crate) fn on_canvas(
                         d.data = 0.0;
                         return;
                     };
-                    if d.clicks >= 2 {
+                    // A double-tap on a handle resets it; in the crop view a double-tap does
+                    // nothing (the press is an ordinary handle drag).
+                    if d.clicks >= 2 && !is_geom_crop {
                         s.canvas_drag = None;
                         set_param_value(
                             s,
@@ -3466,11 +3470,9 @@ pub(crate) fn on_canvas(
                         return;
                     }
                     if d.data == PENDING_MOVE {
-                        // Past DRAG_SLOP (and before a hold showed the original) the press
-                        // becomes a box move, if the box can move that way at all;
-                        // otherwise it stays a photo drag.
+                        // Past DRAG_SLOP the press becomes a crop move, once the crop can
+                        // move that way at all (a full-frame crop never does).
                         let starts_move = !tx.drag_repeat()
-                            && !s.holding_original
                             && d.dx.hypot(d.dy) >= DRAG_SLOP
                             && s.canvas_drag.as_ref().is_some_and(|cd| {
                                 let at = |p: Option<Pt>| {
@@ -3478,23 +3480,14 @@ pub(crate) fn on_canvas(
                                         apply_geometry_crop_drag(s, id, cd, p, cb, &tool_ctx)
                                     })
                                 };
-                                let new = at(drag_point(cd, d.dx, d.dy, display_frame, cd.img));
+                                let new =
+                                    at(crop_drag_point(cd, d.dx, d.dy, display_frame, cd.img));
                                 new.is_some() && new != at(Some(cd.start_pt))
                             });
-                        if starts_move {
-                            s.clear_photo_tap();
-                            s.cancel_original_speculation();
-                            s.zoom.drag_start_pan = None;
-                            s.zoom.drag_moved = false;
-                            d.data = 1.0;
-                        } else {
-                            if d.dx.hypot(d.dy) >= DRAG_SLOP && !tx.drag_repeat() {
-                                s.canvas_drag = None;
-                                d.data = -1.0;
-                            }
-                            crate::handle_photo_drag(s, d, aspect, tx);
+                        if !starts_move {
                             return;
                         }
+                        d.data = 1.0;
                     }
                     if d.data == -1.0 {
                         crate::handle_photo_drag(s, d, aspect, tx);
@@ -3521,7 +3514,7 @@ pub(crate) fn on_canvas(
                     let new = if matches!(target.kind, TargetKind::Rect)
                         && let Some(cb) = &drag_cb
                     {
-                        drag_point(&cd, d.dx, d.dy, display_frame, cd.img)
+                        crop_drag_point(&cd, d.dx, d.dy, display_frame, cd.img)
                             .and_then(|p| apply_geometry_crop_drag(s, id, &cd, p, cb, &tool_ctx))
                     } else {
                         apply_handle_drag(target.kind, &cd, d.dx, d.dy, display_frame, cd.img)
@@ -3530,7 +3523,17 @@ pub(crate) fn on_canvas(
                         && current_value(s, id, &target.path) != Some(&new)
                     {
                         tx.instant();
-                        set_param_value(s, id, &target.path, new, Quality::Interactive);
+                        if cd.comp == CROP_MOVE {
+                            // Scale stays as it was under the finger; the view pans with
+                            // the crop so the box stays put.
+                            crate::crop_frame::write_moving_rect(s, id, new);
+                            crate::crop_frame::follow(s, id);
+                        } else {
+                            set_param_value(s, id, &target.path, new, Quality::Interactive);
+                            if is_geom_crop {
+                                crate::crop_frame::keep_on_stage(s, id);
+                            }
+                        }
                     }
                 }
                 Phase::Up => {
@@ -3539,10 +3542,12 @@ pub(crate) fn on_canvas(
                         return;
                     }
                     if d.data == PENDING_MOVE {
-                        // Never moved: a photo tap or hold (records the tap for a double-tap).
+                        // Never moved: a tap or hold in the crop view does nothing.
                         s.canvas_drag = None;
+                        d.data = 0.0;
+                        return;
                     }
-                    if d.data == -1.0 || d.data == PENDING_MOVE {
+                    if d.data == -1.0 {
                         crate::handle_photo_drag(s, d, aspect, tx);
                         d.data = 0.0;
                         return;
@@ -3555,6 +3560,12 @@ pub(crate) fn on_canvas(
                     let Some(cd) = s.canvas_drag.take() else {
                         return;
                     };
+                    if is_geom_crop && s.zoom_gesture_active {
+                        // A crop move's live view pan (or a growing resize's zoom-out) ends;
+                        // sharp tiles follow (`poll`).
+                        s.zoom_gesture_active = false;
+                        tx.instant();
+                    }
                     if cd.instance != id {
                         return;
                     }
@@ -3563,8 +3574,11 @@ pub(crate) fn on_canvas(
                     };
                     let moved = current_value(s, id, &target.path) != Some(&cd.start_val);
                     if d.cancelled() {
-                        if moved {
-                            set_param_value(s, id, &target.path, cd.start_val, Quality::Final);
+                        // A second finger (a pinch) cancels the drag: keep what it did as one
+                        // edit (a crop move's commit refits Constrain's Scale) rather than
+                        // snapping back.
+                        if moved && let Some(now) = current_value(s, id, &target.path).cloned() {
+                            set_param_value(s, id, &target.path, now, Quality::Final);
                         }
                         return;
                     }
@@ -3579,7 +3593,7 @@ pub(crate) fn on_canvas(
                     {
                         let at = |p: Pt| apply_geometry_crop_drag(s, id, &cd, p, cb, &tool_ctx);
                         (
-                            drag_point(&cd, d.dx, d.dy, display_frame, cd.img).and_then(at),
+                            crop_drag_point(&cd, d.dx, d.dy, display_frame, cd.img).and_then(at),
                             at(cd.start_pt),
                         )
                     } else {
@@ -3599,6 +3613,16 @@ pub(crate) fn on_canvas(
         })
         .a11y_hidden();
     Some((visuals, input))
+}
+
+/// The handle point a geometry crop drag moves to: a corner follows the finger; a crop move
+/// (`CROP_MOVE`) goes the other way, since the photo slides under the box with the finger.
+fn crop_drag_point(cd: &CanvasDrag, dx: f32, dy: f32, frame: Rect, img: [f32; 4]) -> Option<Pt> {
+    if cd.comp == CROP_MOVE {
+        drag_point(cd, -dx, -dy, frame, img)
+    } else {
+        drag_point(cd, dx, dy, frame, img)
+    }
 }
 
 fn drag_point(cd: &CanvasDrag, dx: f32, dy: f32, frame: Rect, img: [f32; 4]) -> Option<Pt> {
@@ -3701,30 +3725,21 @@ struct Hit {
 /// The `comp` of a crop box drag that moves the whole box (corners are 0..=3).
 const CROP_MOVE: usize = 4;
 
-/// `Drag::data` for a press inside the crop box that is still a photo press: it becomes a
-/// box move once it passes DRAG_SLOP (see `on_canvas`).
+/// `Drag::data` for a press in the crop view that has not moved yet: it becomes a crop move
+/// once it passes DRAG_SLOP (see `on_canvas`).
 const PENDING_MOVE: f32 = -3.0;
 
-/// A press at `(x, y)` inside a Rect target's box: a move of that box, grabbed at its
-/// centre (the geometry tool's `rect` handle).
-fn crop_move_hit(targets: &[Target], frame: Rect, img: [f32; 4], x: f32, y: f32) -> Option<Hit> {
+/// A crop move of the first Rect target's box, grabbed at its centre (the geometry tool's
+/// `rect` handle), whatever was pressed (`at` records the press).
+fn crop_move_grab(targets: &[Target], frame: Rect, x: f32, y: f32) -> Option<Hit> {
     targets.iter().enumerate().find_map(|(i, t)| {
         let (TargetKind::Rect, ParamValue::Rect(r)) = (&t.kind, &t.value) else {
             return None;
         };
-        let r = clamp_rect(*r, frame);
-        let [a, b] = [
-            image_to_local(r.min, frame, img),
-            image_to_local(r.max, frame, img),
-        ];
-        let inside = x >= a[0].min(b[0])
-            && x <= a[0].max(b[0])
-            && y >= a[1].min(b[1])
-            && y <= a[1].max(b[1]);
-        inside.then(|| Hit {
+        Some(Hit {
             target: i,
             comp: CROP_MOVE,
-            pt: r.center(),
+            pt: clamp_rect(*r, frame).center(),
             at: [x, y],
         })
     })
