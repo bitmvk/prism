@@ -347,6 +347,9 @@ pub(crate) struct LibraryUi {
     pub(crate) editing: Option<u64>,
     /// The library photo being opened, and the open generation opening it.
     opening: Option<(u64, u64)>,
+    /// The library photo tapped while an export of a closed photo was finishing
+    /// ([`State::finishing_export`]); `poll` opens it once that is done.
+    pending_open: Option<u64>,
     /// `State::edit_rev` of `editing` known to be on disk, and last queued for saving.
     saved_rev: u64,
     queued_rev: u64,
@@ -386,6 +389,7 @@ impl LibraryUi {
             media,
             editing: None,
             opening: None,
+            pending_open: None,
             saved_rev: 0,
             queued_rev: 0,
             seen_rev: (0, 0.0),
@@ -690,6 +694,12 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
         s.show_toast("Allow photo access to open it", ToastKind::Error);
         return;
     }
+    if s.finishing_export() {
+        // Opened once the export is done (`poll`).
+        s.lib.pending_open = Some(id);
+        s.show_toast("Finishing export…", ToastKind::Info);
+        return;
+    }
     let handle = FileHandle::from_provider(
         photo.name.clone(),
         Original {
@@ -718,7 +728,8 @@ pub(crate) fn opened(s: &mut State) {
     s.lib.seen_rev = (s.edit_rev, s.clock);
     if let (Some(id), Some(rec)) = (s.lib.editing, &s.rec) {
         let edited = !rec.stack.is_empty();
-        if s.lib.library.note_opened(id, &rec.source.id, edited) {
+        // Only edits made for the old bytes are worth a notice.
+        if s.lib.library.note_opened(id, &rec.source.id, edited) && edited {
             s.show_toast("This photo was changed by another app", ToastKind::Info);
         }
     }
@@ -877,6 +888,11 @@ pub(crate) fn on_back(s: &mut State) -> bool {
 /// Background answers, autosave and rechecks. True when the view changed.
 pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    if s.lib.pending_open.is_some() && !s.finishing_export() {
+        let id = s.lib.pending_open.take().expect("checked");
+        open_photo(s, id);
+        changed = true;
+    }
     if let Some(r) = s.lib.picker.loading.take() {
         let p = &mut s.lib.picker;
         match r {

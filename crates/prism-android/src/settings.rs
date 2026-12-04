@@ -54,15 +54,26 @@ impl Settings {
         }
     }
 
-    /// Stores every field.
+    /// Stores the fields that differ from the stored ones, so a value this app can't read (it
+    /// loaded as the default) is kept until that setting is changed here.
     pub(crate) fn store(&self, p: &mut Prefs) -> Result<(), PrefsError> {
-        p.set(PHOTO_DRAG, &self.photo_drag)?;
-        p.set(EXPORT_QUALITY, &self.export_quality)?;
-        p.set(RAW_VIGNETTE_CORRECTION, &self.raw_vignette_correction)?;
-        match &self.pinned_tools {
-            Some(pins) => p.set(PINNED_TOOLS, pins),
-            None => p.remove(PINNED_TOOLS),
+        let stored = Self::load(p);
+        if self.photo_drag != stored.photo_drag {
+            p.set(PHOTO_DRAG, &self.photo_drag)?;
         }
+        if self.export_quality != stored.export_quality {
+            p.set(EXPORT_QUALITY, &self.export_quality)?;
+        }
+        if self.raw_vignette_correction != stored.raw_vignette_correction {
+            p.set(RAW_VIGNETTE_CORRECTION, &self.raw_vignette_correction)?;
+        }
+        if self.pinned_tools != stored.pinned_tools {
+            match &self.pinned_tools {
+                Some(pins) => p.set(PINNED_TOOLS, pins)?,
+                None => p.remove(PINNED_TOOLS)?,
+            }
+        }
+        Ok(())
     }
 }
 
@@ -147,5 +158,13 @@ mod tests {
         changed.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
         changed.store(&mut p).unwrap();
         assert_eq!(Settings::load(&p), changed);
+
+        // A value this app can't read and the user didn't change here is kept as it was.
+        let mut p = Prefs::memory();
+        p.set(EXPORT_QUALITY, &"newer").unwrap();
+        let mut s = Settings::load(&p);
+        s.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
+        s.store(&mut p).unwrap();
+        assert_eq!(p.get::<String>(EXPORT_QUALITY).as_deref(), Some("newer"));
     }
 }

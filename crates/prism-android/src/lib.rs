@@ -26,7 +26,7 @@ use prism_core::edit::{
 };
 use prism_core::engine::{Issue, RenderRequest, RenderedPixels};
 use prism_core::geom::{Pt, Rect};
-use prism_core::io::{EditStore, IoError, MemorySource};
+use prism_core::io::{EditStore, IoError, MemorySource, SourcePixels};
 use prism_core::params::{
     Curve, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathSeg, Unit, WheelVal,
 };
@@ -1009,10 +1009,12 @@ pub struct State {
     /// JPEG bytes rendered but not yet written: the output file is only ever created
     /// after these exist, so a failed export never leaves a 0-byte file behind.
     pending_jpeg: Option<Vec<u8>>,
-    /// The photo closed ([`State::close_photo`]) while its export was rendering, and the open
-    /// generation of its closing: the export still lands as if the photo were open, and then
-    /// the photo's pixels are freed.
-    closed_export: Option<(SourceId, u64)>,
+    /// The photo of the export requested and not yet taken by `poll` (`exported.is_pending()`
+    /// turns false as soon as the answer is ready, before `poll` sees it).
+    export_source: Option<SourceId>,
+    /// The photo of `export_source` was closed ([`State::close_photo`]) while it rendered: the
+    /// export still lands as if the photo were open, and then the engine's pixels are freed.
+    closed_export: bool,
     /// Bumped on every preview render request and every photo open; jobs and answers
     /// from an older generation never reach the preview.
     generation: Arc<AtomicU64>,
@@ -1184,7 +1186,8 @@ impl State {
             prefix_sig_cache: RefCell::new(None),
             shown_crop_view: None,
             pending_jpeg: None,
-            closed_export: None,
+            export_source: None,
+            closed_export: false,
             generation: Arc::new(AtomicU64::new(0)),
             open_gen: Arc::new(AtomicU64::new(0)),
             engine_epoch: 0,
@@ -2640,7 +2643,7 @@ impl State {
     /// opens once the bytes exist, so a failed render never creates the output file.
     fn export(&mut self) {
         if self.rec.is_none()
-            || self.exported.is_pending()
+            || self.export_source.is_some()
             || self.saved.is_pending()
             || self.pending_jpeg.is_some()
         {
@@ -2656,6 +2659,7 @@ impl State {
             self.settings.export_quality.jpeg_quality(),
         );
         let source_id = rec.source.id.clone();
+        self.export_source = Some(source_id.clone());
         self.show_toast("Exporting…", ToastKind::Info);
         self.exported.request((), move |_| {
             guard(
@@ -2741,8 +2745,9 @@ impl State {
 
     /// Closes the photo in the editor (leaving it for the Library): cancels its open and
     /// renders, drops everything derived from it, and frees its decoded pixels in the engine
-    /// ([`State::free_sources`]). An export still rendering goes on: its photo's pixels are
-    /// freed once it lands.
+    /// ([`State::free_sources`]). An export of this photo still rendering goes on: the pixels
+    /// are freed once it lands, and until then no other photo opens
+    /// ([`State::finishing_export`]).
     fn close_photo(&mut self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.opened.cancel();
@@ -2757,18 +2762,25 @@ impl State {
         *self.embedded_slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
         let open_gen = self.open_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.lib.editing = None;
-        let exporting = self.exported.is_pending();
         if let Some(rec) = self.rec.take()
-            && exporting
+            && self.export_source.as_ref() == Some(&rec.source.id)
         {
-            self.closed_export = Some((rec.source.id, open_gen));
+            self.closed_export = true;
         }
         self.name.clear();
         self.reset_view_state();
         self.has_preview = false;
-        if !exporting {
+        // The Library's thumbnail job already copied it.
+        self.preview = Pixels::new();
+        if !self.closed_export {
             self.free_sources(open_gen);
         }
+    }
+
+    /// An export of a closed photo is still rendering, or its save dialog is still to be
+    /// answered: an open now could free its pixels, so the Library waits.
+    pub(crate) fn finishing_export(&self) -> bool {
+        self.rec.is_none() && (self.export_source.is_some() || self.pending_jpeg.is_some())
     }
 
     /// Frees the engine's decoded photos on a worker, under the render lock, unless an open
@@ -2818,7 +2830,8 @@ impl State {
         self.open_gen.fetch_add(1, Ordering::SeqCst);
         self.engine_epoch += 1;
         self.engine = None;
-        self.closed_export = None;
+        self.export_source = None;
+        self.closed_export = false;
         self.rec = None;
         self.name.clear();
         self.reset_view_state();
@@ -3518,11 +3531,27 @@ fn open_photo_with(
         .open(&src, store)
         .map_err(|e| OpenErr::cleared(e.to_string(), open_gen))?;
     // A library photo's record follows its entry, so it may have been made from the file's
-    // bytes before another app changed them: it now edits these bytes.
-    rec.source = SourceRef {
-        id: img.id.clone(),
-        content_hash: img.content_hash,
-    };
+    // bytes before another app changed them: it now edits these bytes, with a raw block only
+    // if they are a raw mosaic (another app may have replaced the file with another format).
+    if rec.source.id != img.id {
+        rec.source = SourceRef {
+            id: img.id.clone(),
+            content_hash: img.content_hash,
+        };
+        match &img.pixels {
+            SourcePixels::Mosaic(m) if rec.raw.is_none() => {
+                if let Some(def) = eng.demosaic_tools(&m.cfa).first().copied() {
+                    rec.raw = Some(RawBlock {
+                        demosaic: rec.instance(def),
+                        tools: vec![],
+                    });
+                    add_default_raw_tools(eng, &mut rec, raw_tools);
+                }
+            }
+            SourcePixels::Mosaic(_) => {}
+            SourcePixels::Rgb(_) => rec.raw = None,
+        }
+    }
     if saved.is_none() {
         add_default_raw_tools(eng, &mut rec, raw_tools);
     }
@@ -4366,7 +4395,8 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if let Some(r) = s.exported.take() {
         changed = true;
         // A photo closed while this export rendered is no longer needed once it lands.
-        let closed = s.closed_export.take();
+        s.export_source = None;
+        let closed = std::mem::take(&mut s.closed_export);
         match r {
             Ok(out) => {
                 // The bytes exist, but only now that they are still the active photo's
@@ -4377,7 +4407,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     .rec
                     .as_ref()
                     .is_some_and(|rec| rec.source.id == out.source_id)
-                    || closed.as_ref().is_some_and(|(id, _)| *id == out.source_id);
+                    || closed;
                 if still_active && s.engine_epoch == out.engine_epoch {
                     s.pending_jpeg = Some(out.jpeg);
                     // The name from export time, not the (possibly changed) current
@@ -4424,8 +4454,9 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 // No engine: it was already lost and dropped; this error is stale.
             }
         }
-        if let Some((_, open_gen)) = closed {
-            s.free_sources(open_gen);
+        // Unless a photo opened since (its open released these pixels) or one is opening.
+        if closed && s.rec.is_none() && !s.open_in_flight {
+            s.free_sources(s.open_gen.load(Ordering::SeqCst));
         }
     }
     if let Some(r) = s.saved.take() {

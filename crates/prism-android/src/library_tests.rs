@@ -24,6 +24,8 @@ struct FakeMedia {
     thumb_failures: AtomicU64,
     /// Existence checks can't tell (an I/O error).
     exists_unknown: AtomicBool,
+    /// The app's private files folder the platform names.
+    files: Option<std::path::PathBuf>,
 }
 
 impl FakeMedia {
@@ -64,6 +66,9 @@ impl Media for FakeMedia {
     }
     fn resumes(&self) -> u64 {
         self.resumes.load(Ordering::SeqCst)
+    }
+    fn files_dir(&self) -> Option<std::path::PathBuf> {
+        self.files.clone()
     }
     fn thumbnail(&self, _uri: &str, _long_edge: u32) -> Result<Option<Thumb>, String> {
         let left = self.thumb_failures.load(Ordering::SeqCst);
@@ -767,7 +772,8 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     leave_editor(&mut rt);
     settle(&mut rt, "saved", quiet);
 
-    // A file outside the library is keyed by its bytes: these have no edits.
+    // The library's content-keyed store (what an entry opens with before its first open) finds
+    // no edits for these bytes: the edits live under the entry's record key.
     let bytes = media.open("fake:a", "").unwrap().read_bytes().unwrap();
     rt.update(|s, _| {
         let store = s.lib.library.store();
@@ -818,7 +824,59 @@ fn an_export_still_rendering_when_the_editor_is_left_finishes() {
         toast_text(s).starts_with("Exported")
     });
     assert!(target.read_bytes().unwrap().starts_with(&[0xFF, 0xD8]));
-    assert!(rt.state.closed_export.is_none());
+    assert!(!rt.state.closed_export);
+    // Then its pixels are freed (on a worker, under the render lock).
+    let eng = rt.state.engine.clone().unwrap();
+    wait_for(&mut rt, "the pixels freed", |_| eng.source_count() == 0);
+}
+
+#[test]
+fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", quiet);
+    rt.frame(1.0 / 60.0);
+    open_from_library(&mut rt, "fake:a");
+    edit_exposure(&mut rt, 1.0);
+    leave_editor(&mut rt);
+    settle(&mut rt, "saved", quiet);
+    open_from_library(&mut rt, "fake:a");
+    assert!(!rt.state.rec.as_ref().unwrap().stack.is_empty());
+    let lock = rt.state.render_lock.clone();
+    let held = lock.lock().unwrap();
+    tap(&mut rt, "export");
+    rt.frame(1.0 / 60.0);
+    leave_editor(&mut rt);
+    // Opening another photo would free the exported one's pixels: it waits.
+    let c = photo_id(&rt.state, "fake:c");
+    tap(&mut rt, &format!("lib-photo-{c}"));
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(toast_text(&rt.state), "Finishing export…");
+    assert!(!rt.state.open_in_flight);
+    drop(held);
+    wait_for(&mut rt, "the save dialog", |rt| rt.file_dialog().is_some());
+    assert!(rt.state.rec.is_none() && !rt.state.open_in_flight);
+    let target = FileHandle::from_bytes("out.jpg", Vec::new());
+    rt.resolve_file_dialog_handle(Some(target.clone())).unwrap();
+    settle(&mut rt, "written and opened", |s| {
+        s.lib.editing == Some(c) && s.has_preview && quiet(s)
+    });
+    assert!(target.read_bytes().unwrap().starts_with(&[0xFF, 0xD8]));
+    assert_eq!(rt.state.lib.screen, Screen::Editor);
+    assert!(
+        rt.state.rec.as_ref().unwrap().stack.is_empty(),
+        "c opens with its own (no) edits"
+    );
+}
+
+#[test]
+fn the_app_keeps_its_data_in_the_folder_the_media_source_names() {
+    let dir = temp_dir("files-dir");
+    let media = FakeMedia {
+        files: Some(dir.clone()),
+        ..Default::default()
+    };
+    assert_eq!(app_data::default_dir(&media), Some(dir));
 }
 
 /// Steps frames until `done` holds of the runtime (an element shown, a dialog asked for).

@@ -67,8 +67,34 @@ fn with_bridge<R>(
     r.map_err(|e| e.to_string())
 }
 
-/// `Context.getFilesDir()`, or `None` when the bridge isn't attached or has none.
+/// `Context.getFilesDir()`; without the bridge (not attached yet, or attaching failed), the
+/// usual internal-storage path, [`proc_files_dir`].
 fn files_dir() -> Option<PathBuf> {
+    bridge_files_dir().or_else(proc_files_dir)
+}
+
+/// `/data/user/<user>/<package>/files`: the process name is the package, and an app's uid is
+/// `user * 100000 + app id`. Misses apps moved to adoptable storage (`/mnt/expand/...`).
+fn proc_files_dir() -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let cmdline = std::fs::read("/proc/self/cmdline").ok()?;
+    let name = cmdline.split(|&b| b == 0).next()?;
+    let package = std::str::from_utf8(name).ok()?.split(':').next()?;
+    if package.is_empty() || package.contains('/') {
+        eprintln!("prism: unexpected Android package name {package:?}");
+        return None;
+    }
+    let user = std::fs::metadata("/proc/self").ok()?.uid() / 100_000;
+    let data_dir = PathBuf::from(format!("/data/user/{user}/{package}"));
+    if !data_dir.is_dir() {
+        eprintln!("prism: Android data dir {} not found", data_dir.display());
+        return None;
+    }
+    Some(data_dir.join("files"))
+}
+
+/// `Context.getFilesDir()`, or `None` when the bridge isn't attached or has none.
+fn bridge_files_dir() -> Option<PathBuf> {
     with_bridge(|env, c| {
         let obj = env
             .call_static_method(c, "filesDir", "()Ljava/lang/String;", &[])?
