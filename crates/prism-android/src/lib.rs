@@ -265,12 +265,7 @@ impl ZoomView {
     /// The photo's rect `[x, y, w, h]` at fit in a `stage_w × stage_h` stage: fit inside
     /// the stage less [`Self::fit_inset`] on every side.
     pub(crate) fn fit_rect(&self, stage_w: f32, stage_h: f32, aspect: f32) -> [f32; 4] {
-        let inset = self
-            .fit_inset
-            .get()
-            .min(stage_w * 0.25)
-            .min(stage_h * 0.25)
-            .max(0.0);
+        let inset = self.inset_in([stage_w, stage_h]);
         let fit = widgets::image_fit_rect(stage_w - 2.0 * inset, stage_h - 2.0 * inset, aspect);
         [fit[0] + inset, fit[1] + inset, fit[2], fit[3]]
     }
@@ -279,17 +274,29 @@ impl ZoomView {
         self.fit_inset.set(inset);
     }
 
+    /// [`Self::fit_inset`] as used in a `stage`: at most a quarter of either side.
+    fn inset_in(&self, stage: [f32; 2]) -> f32 {
+        self.fit_inset
+            .get()
+            .min(stage[0] * 0.25)
+            .min(stage[1] * 0.25)
+            .max(0.0)
+    }
+
     fn stage_size(&self) -> [f32; 2] {
         rune::memo::layout_size("preview")
             .filter(|s| s[0] > 0.0 && s[1] > 0.0)
             .unwrap_or_else(|| self.stage.get())
     }
 
-    /// Clamps `pan` so the zoomed image never exposes dead margin past its edges when larger
-    /// than the stage, and stays centred along any axis where it still fits inside the stage.
-    fn clamp_pan(stage: [f32; 2], img_w: f32, img_h: f32, pan: [f32; 2]) -> [f32; 2] {
-        let max_x = ((img_w - stage[0]) * 0.5).max(0.0);
-        let max_y = ((img_h - stage[1]) * 0.5).max(0.0);
+    /// Clamps `pan` so the zoomed image never exposes more margin past its edges than the
+    /// fit inset (none outside the crop view) when larger than the stage, and stays centred
+    /// along any axis where it still fits inside the stage less that inset. The inset lets
+    /// the crop view centre a crop box that touches the photo's edge.
+    fn clamp_pan(&self, stage: [f32; 2], img_w: f32, img_h: f32, pan: [f32; 2]) -> [f32; 2] {
+        let inset = self.inset_in(stage);
+        let max_x = ((img_w - stage[0]) * 0.5 + inset).max(0.0);
+        let max_y = ((img_h - stage[1]) * 0.5 + inset).max(0.0);
         [pan[0].clamp(-max_x, max_x), pan[1].clamp(-max_y, max_y)]
     }
 
@@ -298,7 +305,7 @@ impl ZoomView {
         let fit = self.fit_rect(stage_w, stage_h, aspect);
         let w = fit[2] * self.zoom;
         let h = fit[3] * self.zoom;
-        let pan = Self::clamp_pan([stage_w, stage_h], w, h, self.pan);
+        let pan = self.clamp_pan([stage_w, stage_h], w, h, self.pan);
         [
             (stage_w - w) * 0.5 + pan[0],
             (stage_h - h) * 0.5 + pan[1],
@@ -372,7 +379,7 @@ impl ZoomView {
             return (1.0, [0.0, 0.0]);
         }
         let fit = self.fit_rect(stage[0], stage[1], aspect);
-        let cur_pan = Self::clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, self.pan);
+        let cur_pan = self.clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, self.pan);
         let ratio = next / self.zoom.max(1e-4);
         let a = [at[0] - stage[0] * 0.5, at[1] - stage[1] * 0.5];
         let next_pan = [
@@ -381,7 +388,7 @@ impl ZoomView {
         ];
         (
             next,
-            Self::clamp_pan(stage, fit[2] * next, fit[3] * next, next_pan),
+            self.clamp_pan(stage, fit[2] * next, fit[3] * next, next_pan),
         )
     }
 
@@ -421,7 +428,7 @@ impl ZoomView {
         }
         let stage = self.stage_size();
         let fit = self.fit_rect(stage[0], stage[1], aspect);
-        self.pan = Self::clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, pan);
+        self.pan = self.clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, pan);
     }
 
     /// The current pan clamped for the current stage and image aspect.
@@ -431,7 +438,7 @@ impl ZoomView {
         }
         let stage = self.stage_size();
         let fit = self.fit_rect(stage[0], stage[1], aspect);
-        Self::clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, self.pan)
+        self.clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, self.pan)
     }
 
     /// Re-clamps `pan` in place for the current stage and `aspect` (called when a frame or
@@ -902,9 +909,12 @@ pub struct State {
     pub(crate) wheel_drag: Option<WheelVal>,
     pub(crate) curve_drag: Option<Curve>,
     pub(crate) canvas_drag: Option<CanvasDrag>,
-    /// The Guided Upright panel is open for this instance (Geometry tab): drags on the photo
-    /// draw guides.
+    /// The Guided Upright panel is open for this instance (Geometry tab): its guides can be
+    /// picked and their endpoints dragged; Add guide arms drawing one (`guide_armed`).
     guided_open: Option<InstanceId>,
+    /// Add guide was pressed in the Guided panel: the next drag on the photo (off the
+    /// guides) draws a new guide, then drawing disarms.
+    guide_armed: bool,
     /// The guide (index) selected in the Guided panel's list or last touched on the photo;
     /// it is highlighted on the photo.
     guide_selected: Option<usize>,
@@ -977,6 +987,9 @@ pub struct State {
     /// The instance the last preview request showed uncropped (see [`crop_view`]); `poll`
     /// re-renders when the panel's crop view changes.
     shown_crop_view: Option<CropView>,
+    /// The crop box the crop view was last framed on `(instance, box as fractions of the
+    /// uncropped photo, stage size)`: [`crop_frame::keep_framed`] re-frames when it differs.
+    crop_framed: Option<(InstanceId, [f32; 4], [f32; 2])>,
     /// JPEG bytes rendered but not yet written: the output file is only ever created
     /// after these exist, so a failed export never leaves a 0-byte file behind.
     pending_jpeg: Option<Vec<u8>>,
@@ -1112,6 +1125,7 @@ impl State {
             curve_drag: None,
             canvas_drag: None,
             guided_open: None,
+            guide_armed: false,
             guide_selected: None,
             guide_flash_until: 0.0,
             guide_selected_len: 0,
@@ -1137,6 +1151,7 @@ impl State {
             lens_warp_available: RefCell::new(None),
             prefix_sig_cache: RefCell::new(None),
             shown_crop_view: None,
+            crop_framed: None,
             pending_jpeg: None,
             generation: Arc::new(AtomicU64::new(0)),
             open_gen: Arc::new(AtomicU64::new(0)),
@@ -1152,6 +1167,7 @@ impl State {
         self.curve_drag = None;
         self.canvas_drag = None;
         self.guided_open = None;
+        self.guide_armed = false;
         self.guide_selected = None;
         self.guide_flash_until = 0.0;
         self.guide_drag = None;
@@ -1954,17 +1970,14 @@ impl State {
         self.render_inner(quality, false, true);
     }
 
-    /// Shows a committed crop at once: when the preview shows instance `id` uncropped (its
-    /// crop view, at fit), replaces it with the part inside `id`'s crop box, scaled to fit,
-    /// until the real render lands. Only when that is what the render will show: `id` is in
+    /// Shows a committed crop at once: when the preview's fit base shows instance `id`
+    /// uncropped (its crop view, at any zoom: the caller returns the view to fit), replaces
+    /// it with the part inside `id`'s crop box, scaled to fit, until the real render lands. Only when that is what the render will show: `id` is in
     /// the photo's own stack and nothing enabled above it is a mask or depends on the frame
     /// ([`frame_sensitive`]), and the cropped frame's size is the box's share of the
     /// uncropped one. Returns whether it did.
     fn show_rough_crop(&mut self, id: InstanceId) -> bool {
-        if self.base_crop_view != Some(CropView::Crop(id))
-            || self.zoom.is_zoomed()
-            || !self.has_preview
-        {
+        if self.base_crop_view != Some(CropView::Crop(id)) || !self.has_preview {
             return false;
         }
         let (Some(eng), Some(rec)) = (self.engine.clone(), self.rec.as_ref()) else {
@@ -2391,12 +2404,20 @@ impl State {
     fn reset_zoom(&mut self) {
         self.clear_photo_tap();
         self.end_original_hold();
+        self.clear_zoom();
+        self.finish_unzoom();
+    }
+
+    /// Puts the view back at fit at once, ending any zoom gesture or animation, without
+    /// rendering (the caller renders the new view).
+    fn clear_zoom(&mut self) {
         self.zoom_gesture_active = false;
+        self.zoom_anim = None;
         self.zoom.reset();
         self.zoom_baked.set((1.0, [0.0, 0.0]));
         self.zoom_live_scale.set(1.0);
         self.zoom_live_offset.set([0.0, 0.0]);
-        self.finish_unzoom();
+        self.tile_worker.cancel();
     }
 
     /// Animates smoothly back to fit over [`ZOOM_ANIM_SECS`] (ease-out), transforming the photo
@@ -3517,7 +3538,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         let stage = s.zoom.stage_size();
         let fit = s.zoom.fit_rect(stage[0], stage[1], aspect);
         s.zoom_baked
-            .set((bz, ZoomView::clamp_pan(stage, fit[2] * bz, fit[3] * bz, bp)));
+            .set((bz, s.zoom.clamp_pan(stage, fit[2] * bz, fit[3] * bz, bp)));
         let u = if anim.duration > 0.0 {
             ((clock - anim.start_clock) / anim.duration).clamp(0.0, 1.0)
         } else {
@@ -3544,7 +3565,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 anim.from_pan[1] + (anim.to_pan[1] - anim.from_pan[1]) * ease,
             ];
             s.zoom.zoom = z;
-            s.zoom.pan = ZoomView::clamp_pan(stage, fit[2] * z, fit[3] * z, pan);
+            s.zoom.pan = s.zoom.clamp_pan(stage, fit[2] * z, fit[3] * z, pan);
             s.sync_zoom_live();
             tx.wake_after(Duration::ZERO);
         }
@@ -3649,10 +3670,24 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     // Opening or leaving a crop (tab switch, panel close, another tool) changes what the
-    // preview shows without editing the record. While zoomed the fit base is stale too, so
-    // refresh it first; pyramid tiles are scheduled once that full frame lands.
+    // preview shows without editing the record. The crop view frames its box
+    // ([`crop_frame::keep_framed`]); any other view starts at fit, since the zoom was on
+    // another frame. While zoomed the fit base is stale too, so refresh it first; pyramid
+    // tiles are scheduled once that full frame lands.
     if s.has_preview && s.rec.is_some() && crop_view(s) != s.shown_crop_view {
         s.edit_rev += 1;
+        // The crop view frames its box (`crop_frame`); entering or leaving it starts from
+        // the fit view, so the rough crop below also applies after a zoomed crop view.
+        let is_crop = |v: Option<CropView>| matches!(v, Some(CropView::Crop(_)));
+        if (is_crop(crop_view(s)) || is_crop(s.shown_crop_view))
+            && (s.zoom.is_zoomed() || s.zoom_anim.is_some())
+        {
+            s.clear_zoom();
+        }
+        if matches!(crop_view(s), Some(CropView::Crop(_))) {
+            s.crop_framed = None;
+            crop_frame::keep_framed(s, tx);
+        }
         if s.zoom.is_zoomed() {
             s.render_fit(Quality::Final);
         } else {
@@ -3667,6 +3702,10 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             };
             s.render_inner(Quality::Final, true, !rough);
         }
+        changed = true;
+    }
+    // The crop view keeps its box framed after a resize or any other change of the box.
+    if s.has_preview && crop_frame::keep_framed(s, tx) {
         changed = true;
     }
     // A zoomed view keeps its pan and visible tiles valid through stage changes (the panel
@@ -5500,7 +5539,7 @@ fn crop_view(s: &State) -> Option<CropView> {
     let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
     if s.guided_open == Some(id)
         && active_tab(s, id, def).is_some_and(|t| t.key == "geometry")
-        && prism_tools::geometry_guided_view(&inst.params).is_some()
+        && guided_view_params(&inst.params).is_some()
     {
         return Some(CropView::Guided(id));
     }
@@ -5509,6 +5548,20 @@ fn crop_view(s: &State) -> Option<CropView> {
         .any(|p| !p.hidden && kind_has_rect(&p.kind));
     (def.changes_frame() && shows_rect && prism_tools::geometry_uncropped(&inst.params).is_some())
         .then_some(CropView::Crop(id))
+}
+
+/// Geometry params `p` as the Guided panel shows them: no crop
+/// ([`prism_tools::geometry_uncropped`]) and Scale at 100 %, so every guide endpoint lies on
+/// the photo even when Constrain crop zooms in. `None` if `p` is not a geometry instance.
+fn guided_view_params(p: &Params) -> Option<Params> {
+    let mut out = prism_tools::geometry_uncropped(p)?;
+    match out.0.get_mut("geometry") {
+        Some(ParamValue::Struct(g)) => {
+            g.insert("scale".into(), ParamValue::Float(100.0));
+            Some(out)
+        }
+        _ => None,
+    }
 }
 
 /// A view in which the preview shows one geometry instance differently from the edit, so
@@ -5527,7 +5580,7 @@ impl CropView {
     fn params(self, p: &Params) -> Option<Params> {
         match self {
             CropView::Crop(_) => prism_tools::geometry_uncropped(p),
-            CropView::Guided(_) => prism_tools::geometry_guided_view(p),
+            CropView::Guided(_) => guided_view_params(p),
         }
     }
 
@@ -6554,35 +6607,16 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
     panel_content_transition(c)
 }
 
-/// Opens the Guided panel on geometry instance `id`: the photo then takes guide drawing.
-/// A record that has guides with Constrain crop off (saved before the first guide turned
-/// it on) gets Constrain turned on, as one undoable edit, like a first guide.
+/// Opens the Guided panel on geometry instance `id`: its guides can be picked and edited,
+/// and Add guide arms drawing a new one.
 fn open_guided(s: &mut State, id: InstanceId) {
     s.guided_open = Some(id);
+    s.guide_armed = false;
     s.guide_selected = None;
     s.guide_flash_until = 0.0;
     s.guide_drag = None;
     s.instance_menu = false;
     s.clear_photo_tap();
-    let ctx = match (s.engine.clone(), s.rec.as_ref(), s.find_instance(id)) {
-        (Some(eng), Some(rec), Some(inst)) => {
-            s.tool_ctx_cached(&eng, rec, inst, s.pending_place(id))
-        }
-        _ => None,
-    };
-    if let (Some(ctx), Some(inst)) = (ctx, s.find_instance(id))
-        && !instance_guides(inst).is_empty()
-        && inst.params.get_at_as::<bool>("geometry.constrain") != Some(true)
-        && prism_tools::geometry_can_constrain(&inst.params, &ctx)
-    {
-        set_param_value(
-            s,
-            id,
-            &[Seg::Key("geometry".into()), Seg::Key("constrain".into())],
-            ParamValue::Bool(true),
-            Quality::Final,
-        );
-    }
 }
 
 /// Closes the Guided panel (Back, or the system back key), returning to the Geometry tab.
@@ -6592,6 +6626,7 @@ fn leave_guided(s: &mut State) -> bool {
         return false;
     }
     s.guided_open = None;
+    s.guide_armed = false;
     s.guide_selected = None;
     s.guide_flash_until = 0.0;
     s.guide_drag = None;
@@ -6608,7 +6643,8 @@ fn select_guide(s: &mut State, id: InstanceId, index: Option<usize>) {
 /// Guided Upright's own panel, opened from the Geometry tab: Back to Geometry, a full-width
 /// Add guide row, and one stack-style row per guide with show/hide and delete. Picking a
 /// row selects its guide, which is highlighted (and briefly flashes) on the photo. While it
-/// is open, a drag on the photo draws a new guide and dragging an endpoint edits that guide.
+/// is open, dragging an endpoint edits that guide; after Add guide, a drag on the photo
+/// draws a new one.
 fn guided_panel(s: &State, inst: &Instance) -> El {
     let t = tok::theme(true);
     let id = inst.id;
@@ -6666,16 +6702,22 @@ fn guided_panel(s: &State, inst: &Instance) -> El {
                 .a11y_hidden()
                 .child(text("Add guide").font(type_::BODY).color(t.text))
                 .child(
-                    text(format!(
-                        "Or drag on the photo along an edge · {}/{GUIDE_MAX}",
-                        guides.len()
-                    ))
+                    text(if s.guide_armed {
+                        "Drag on the photo along an edge".to_string()
+                    } else {
+                        format!("{}/{GUIDE_MAX}", guides.len())
+                    })
                     .font(type_::LABEL)
                     .color(t.text_secondary)
                     .truncate(),
                 ),
         )
         .on_press(move |s: &mut State| add_guide(s, id));
+    let add = if s.guide_armed {
+        add.fill(t.control_off)
+    } else {
+        add
+    };
     let mut list = col()
         .key(format!("panel-guided-{}", id.0))
         .w_full()
@@ -6765,44 +6807,15 @@ fn guided_panel(s: &State, inst: &Instance) -> El {
     panel_content_transition(list)
 }
 
-/// Adds a vertical guide down the middle of the photo as shown (half its height), selected
-/// and flashing so its endpoints can be dragged onto an edge. Does nothing at
-/// [`GUIDE_MAX`].
+/// Add guide: arms drawing on the photo (0.10.115's gesture: press where the guide starts,
+/// drag along the edge, release where it ends), or puts it away when already armed. Does
+/// nothing at [`GUIDE_MAX`].
 fn add_guide(s: &mut State, id: InstanceId) {
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
-        return;
-    };
-    let Some(inst) = s.find_instance(id) else {
-        return;
-    };
-    let mut guides = instance_guides(inst);
-    if guides.len() >= GUIDE_MAX {
-        return;
-    }
-    let Some(def) = eng.registry().tool(&inst.tool) else {
-        return;
-    };
-    let (Some(inverse), Some(bounds)) = (&def.callbacks.inverse, &def.callbacks.bounds) else {
-        return;
-    };
-    let Some(ctx) = s.tool_ctx_cached(&eng, rec, inst, s.pending_place(id)) else {
-        return;
-    };
-    // The guide is placed in the final output (what the photo shows) and mapped back to
-    // the input frame the guides live in, like a drawn one.
-    let params = guide_map_params(s, inst);
-    let out = bounds(&params, &ctx, ctx.frame);
-    let (w, h) = (out.width(), out.height());
-    let at = |y: f32| clamp_to_frame(inverse(&params, &ctx, Pt::new(w * 0.5, y)), ctx.frame);
-    guides.push(Guide {
-        start: at(h * 0.25),
-        end: at(h * 0.75),
-        enabled: true,
-    });
-    let index = guides.len() - 1;
-    write_guides(s, id, &guides, Quality::Final);
-    select_guide(s, id, Some(index));
-    s.guide_flash_until = s.clock + GUIDE_FLASH_SECS;
+    let count = s
+        .find_instance(id)
+        .map_or(GUIDE_MAX, |i| instance_guides(i).len());
+    s.guide_armed = !s.guide_armed && count < GUIDE_MAX;
+    s.clear_photo_tap();
 }
 
 fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
@@ -7784,6 +7797,10 @@ fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, tx: &mut Tx
     if !s.has_preview {
         return false;
     }
+    // In the crop view a pinch resizes the crop, not the view.
+    if let Some(CropView::Crop(id)) = crop_view(s) {
+        return crop_frame::pinch(s, id, e, tx);
+    }
     let was_zoomed = s.zoom.is_zoomed();
     let was_ind = s.show_render_indicator;
     let was_anim = s.zoom_anim.is_some();
@@ -7841,6 +7858,10 @@ fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, tx: &mut Tx
 fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: &mut Tx) -> bool {
     if !s.has_preview {
         return false;
+    }
+    // The crop view keeps its box framed: no two-finger or trackpad pan.
+    if matches!(crop_view(s), Some(CropView::Crop(_))) {
+        return true;
     }
     if e.touch {
         let was_active = s.zoom_gesture_active;
@@ -8720,8 +8741,8 @@ fn guide_canvas(
                         return;
                     };
                     let at = clamp_to_frame(drag_inverse(&params, &drag_ctx, out), drag_ctx.frame);
-                    // When four guides exist a new drag pans instead of replacing one.
-                    if s.guided_open == Some(id) && committed.len() < GUIDE_MAX {
+                    // Drawing is armed by Add guide; at four guides a drag pans instead.
+                    if s.guided_open == Some(id) && s.guide_armed && committed.len() < GUIDE_MAX {
                         s.clear_photo_tap();
                         s.cancel_original_speculation();
                         // The guide is added on the first Move, so a tap does not write.
@@ -8836,6 +8857,7 @@ fn guide_canvas(
                     }
                     if matches!(cd.target, GuideTarget::New) && cd.created {
                         select_guide(s, id, cd.guides.len().checked_sub(1));
+                        s.guide_armed = false;
                     }
                 }
             }
@@ -9740,6 +9762,7 @@ pub fn start() {
 rune::android_main!(start);
 
 mod app_data;
+mod crop_frame;
 mod eyedropper;
 mod history;
 mod masks;

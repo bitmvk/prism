@@ -1,0 +1,242 @@
+//! The Crop & Rotate view's framing and gestures, Lightroom-mobile style: the view is zoomed
+//! so the crop box fills the stage (less [`crate::CROP_FIT_INSET`]), and gestures act on the
+//! crop, not the view. A one-finger drag slides the photo under the box (`widgets::on_canvas`
+//! moves the crop the other way, see [`follow`]), a pinch zooms the photo under the box
+//! (resizing the crop about its centre, [`pinch`]), and a handle drag resizes the box, after
+//! which the view animates so the box fills the stage again ([`keep_framed`]).
+
+use crate::{
+    CROP_FIT_INSET, CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Pt, Quality,
+    Rect, Seg, State, Tx, ZOOM_ANIM_SECS, ZoomAnim, crop_view, set_param_value,
+};
+use prism_core::tool::HandleShape;
+use std::time::Duration;
+
+/// Geometry instance `id`'s effective crop box and the uncropped frame it lives in (the
+/// frame the crop view shows), both in the tool's frame units.
+fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
+    let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
+    let inst = s.find_instance(id)?;
+    let def = eng.registry().tool(&inst.tool)?;
+    let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
+    let uncropped = prism_tools::geometry_uncropped(&inst.params)?;
+    let frame = def.callbacks.bounds.as_ref()?(&uncropped, &ctx, ctx.frame);
+    let rect = def.callbacks.handles.as_ref()?(&inst.params, &ctx)
+        .into_iter()
+        .find_map(|h| match h.shape {
+            HandleShape::Rect(r) => Some(r),
+            _ => None,
+        })?;
+    (frame.width() > 0.0 && frame.height() > 0.0).then_some((rect, frame))
+}
+
+/// The box as fractions `[u0, v0, u1, v1]` of the uncropped photo, and that photo's aspect.
+fn box_uv(rect: Rect, frame: Rect) -> ([f32; 4], f32) {
+    let (w, h) = (frame.width(), frame.height());
+    (
+        [
+            (rect.min.x - frame.min.x) / w,
+            (rect.min.y - frame.min.y) / h,
+            (rect.max.x - frame.min.x) / w,
+            (rect.max.y - frame.min.y) / h,
+        ],
+        w / h,
+    )
+}
+
+/// The zoom and pan that show box `uv` of a photo of `aspect` as large as the stage allows
+/// less the fit inset, centred (as far as the pan clamp lets it).
+fn framed(s: &State, uv: [f32; 4], aspect: f32) -> (f32, [f32; 2]) {
+    let stage = s.zoom.stage_size();
+    let fit = s.zoom.fit_rect(stage[0], stage[1], aspect);
+    let inset = s.zoom.inset_in(stage);
+    let (bw, bh) = (fit[2] * (uv[2] - uv[0]), fit[3] * (uv[3] - uv[1]));
+    if bw <= 0.0 || bh <= 0.0 {
+        return (1.0, [0.0, 0.0]);
+    }
+    let z = ((stage[0] - 2.0 * inset) / bw)
+        .min((stage[1] - 2.0 * inset) / bh)
+        .clamp(1.0, s.zoom.max_zoom(s.frame_px).max(1.0));
+    if z <= 1.001 {
+        return (1.0, [0.0, 0.0]);
+    }
+    let (w, h) = (fit[2] * z, fit[3] * z);
+    let centre = [(uv[0] + uv[2]) * 0.5, (uv[1] + uv[3]) * 0.5];
+    let pan = [w * (0.5 - centre[0]), h * (0.5 - centre[1])];
+    (z, s.zoom.clamp_pan(stage, w, h, pan))
+}
+
+/// Shows instance `id`'s crop box framed: at once, or animated from the current view.
+fn frame(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool {
+    let Some((rect, frame)) = crop_box(s, id) else {
+        return false;
+    };
+    let (uv, aspect) = box_uv(rect, frame);
+    s.zoom.set_fit_inset(CROP_FIT_INSET);
+    let (z, pan) = framed(s, uv, aspect);
+    s.crop_framed = Some((id, uv, s.zoom.stage_size()));
+    let from_pan = s.zoom.clamped_pan(aspect);
+    if (z - s.zoom.zoom).abs() < 1e-4
+        && (pan[0] - from_pan[0]).abs() < 0.25
+        && (pan[1] - from_pan[1]).abs() < 0.25
+    {
+        return false;
+    }
+    if animate {
+        s.zoom_anim = Some(ZoomAnim {
+            start_clock: tx.clock().max(s.clock),
+            duration: ZOOM_ANIM_SECS,
+            from_zoom: s.zoom.zoom,
+            to_zoom: z,
+            from_pan,
+            to_pan: pan,
+            to_fit: z <= 1.001,
+        });
+        s.sync_zoom_live();
+        if z > 1.001 {
+            s.schedule_zoom_tiles(Quality::Final);
+        }
+        tx.wake_after(Duration::ZERO);
+    } else {
+        if z <= 1.001 {
+            s.zoom.reset();
+        } else {
+            s.zoom.zoom = z;
+            s.zoom.pan = pan;
+        }
+        s.sync_zoom_live();
+    }
+    tx.instant();
+    true
+}
+
+/// Keeps the crop view framed on its box while no crop gesture runs: on entering the crop
+/// view (at once), and after the box changes, a resize ends or the stage changes size
+/// (animated). Called from `poll`; true when the view changed.
+pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(CropView::Crop(id)) = crop_view(s) else {
+        s.crop_framed = None;
+        return false;
+    };
+    if s.canvas_drag.is_some()
+        || s.zoom_gesture_active
+        || s.zoom_anim.is_some()
+        || s.stage_anim.is_some()
+    {
+        return false;
+    }
+    let Some((rect, frame)) = crop_box(s, id) else {
+        return false;
+    };
+    let (uv, _) = box_uv(rect, frame);
+    let stage = s.zoom.stage_size();
+    if s.crop_framed == Some((id, uv, stage)) {
+        return false;
+    }
+    let animate = s.crop_framed.is_some_and(|(at, _, _)| at == id);
+    frame(s, id, animate, tx)
+}
+
+/// During a crop move (one finger, `widgets::on_canvas`): pans the view with the box so it
+/// stays where it is on screen and the photo slides under it with the finger. The view
+/// is a live GPU transform until the gesture ends.
+pub(crate) fn follow(s: &mut State, id: InstanceId) {
+    let Some((rect, frame)) = crop_box(s, id) else {
+        return;
+    };
+    let (uv, aspect) = box_uv(rect, frame);
+    let (z, pan) = framed(s, uv, aspect);
+    s.begin_zoom_gesture();
+    if z <= 1.001 {
+        s.zoom.reset();
+    } else {
+        s.zoom.zoom = z;
+        s.zoom.pan = pan;
+    }
+    s.sync_zoom_live();
+    s.crop_framed = Some((id, uv, s.zoom.stage_size()));
+}
+
+/// Writes the crop rect of a crop move as it drags, without the tool's `on_change`, so
+/// Constrain crop does not refit Scale under the finger (the move is clamped to what the
+/// current Scale covers). The release is written with [`set_param_value`], which refits.
+pub(crate) fn write_moving_rect(s: &mut State, id: InstanceId, rect: ParamValue) {
+    if s.pending.as_ref().is_some_and(|p| p.id == id) {
+        set_param_value(s, id, &rect_path(), rect, Quality::Interactive);
+        return;
+    }
+    s.edit(Quality::Interactive, |rec| {
+        if let Some(inst) = rec.find_mut(id)
+            && let Some(ParamValue::Struct(crop)) = inst.params.0.get_mut("crop")
+        {
+            crop.insert("rect".into(), rect);
+        }
+    });
+}
+
+fn rect_path() -> [Seg; 2] {
+    [Seg::Key("crop".into()), Seg::Key("rect".into())]
+}
+
+/// A pinch in the crop view zooms the photo under the crop box: the crop is resized about
+/// its centre by the inverse of the pinch (spreading the fingers crops tighter), keeping
+/// its aspect, inside the photo and at least 2 % of its short side, and the view follows
+/// so the box keeps filling the stage. Constrain crop refits Scale as for any resize.
+pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx) -> bool {
+    // A pinch takes over from a one-finger crop drag that started it.
+    s.canvas_drag = None;
+    let Some((r, frame)) = crop_box(s, id) else {
+        return true;
+    };
+    let factor = (1.0 + e.delta).clamp(0.1, 10.0);
+    let (w, h) = (r.width().max(1e-6), r.height().max(1e-6));
+    let min_side = frame.width().min(frame.height()) * 0.02;
+    let k = (1.0 / factor)
+        .min(frame.width() / w)
+        .min(frame.height() / h)
+        .max(min_side / w.min(h));
+    let (nw, nh) = (w * k, h * k);
+    let c = r.center();
+    let cx = c.x.clamp(frame.min.x + nw * 0.5, frame.max.x - nw * 0.5);
+    let cy = c.y.clamp(frame.min.y + nh * 0.5, frame.max.y - nh * 0.5);
+    let next = Rect::new(
+        Pt::new(cx - nw * 0.5, cy - nh * 0.5),
+        Pt::new(cx + nw * 0.5, cy + nh * 0.5),
+    );
+    let ended = e.wheel || matches!(e.phase, GesturePhase::Ended);
+    let quality = if ended {
+        Quality::Final
+    } else {
+        Quality::Interactive
+    };
+    if next != r || ended {
+        set_param_value(s, id, &rect_path(), ParamValue::Rect(next), quality);
+    }
+    if ended {
+        s.zoom_gesture_active = false;
+        frame_after_pinch(s, id, tx);
+    } else {
+        follow(s, id);
+        tx.instant();
+    }
+    true
+}
+
+/// Ends a pinch: the view takes the framed zoom at once and sharp tiles follow.
+fn frame_after_pinch(s: &mut State, id: InstanceId, tx: &mut Tx) {
+    frame(s, id, false, tx);
+    tx.instant();
+    if s.zoom.is_zoomed() {
+        s.schedule_zoom_tiles(Quality::Final);
+    } else {
+        s.finish_unzoom();
+    }
+}
+
+/// The zoom and pan that frame instance `id`'s crop box now (for tests).
+#[cfg(test)]
+pub(crate) fn framed_for(s: &State, id: InstanceId) -> Option<(f32, [f32; 2])> {
+    let (rect, frame) = crop_box(s, id)?;
+    let (uv, aspect) = box_uv(rect, frame);
+    Some(framed(s, uv, aspect))
+}

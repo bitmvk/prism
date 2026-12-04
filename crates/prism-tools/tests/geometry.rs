@@ -1596,9 +1596,11 @@ fn crop_rect_drag_moves_the_box_inside_the_frame() {
 }
 
 /// Under Constrain crop with a rotated image, dragging the crop box toward a corner moves it
-/// only as far as the image at the current Scale still covers it: Scale never changes during
-/// the move and no white shows. `setup` is applied (through `set_param`, so linking and
-/// Constrain run) before the box is shrunk to a centred square (any aspect preset keeps it).
+/// only as far as the image at the current Scale still covers it: the drag callback keeps
+/// Scale (the app writes the moving box without `on_change`) and no white shows. Committing
+/// the move (`set_param`, as on release) refits Scale, which never needs to grow. `setup` is
+/// applied (through `set_param`, so linking and Constrain run) before the box is shrunk to a
+/// centred square (any aspect preset keeps it).
 fn constrained_move_keeps_scale(name: &str, setup: &[(&str, ParamValue)]) {
     let eng = engine();
     let mut rec = pattern_record(&eng, name);
@@ -1657,13 +1659,29 @@ fn constrained_move_keeps_scale(name: &str, setup: &[(&str, ParamValue)]) {
             .get_at_as::<Rect>("crop.rect")
             .unwrap();
         let mut p = params(&rec);
+        let scale = geom_f(&rec, id, "geometry.scale");
         cb.drag.as_ref().unwrap()(&mut p, &ctx, "rect", target);
         let moved = p.get_at_as::<Rect>("crop.rect").unwrap();
-        set(&mut rec, "crop.rect", ParamValue::Rect(moved));
         assert_eq!(
-            geom_f(&rec, id, "geometry.scale"),
-            scale,
-            "{name}: a move keeps Scale"
+            p.get_at_as::<f32>("geometry.scale"),
+            Some(scale),
+            "{name}: a move keeps Scale under the finger"
+        );
+        assert!(covered(&p), "{name}: no white while moving to {target:?}");
+        // The second drag there goes no further: the box went as far as coverage allows.
+        let mut far = p.clone();
+        cb.drag.as_ref().unwrap()(&mut far, &ctx, "rect", target);
+        let again = far.get_at_as::<Rect>("crop.rect").unwrap();
+        let tol = 1e-4 * pre[0].max(pre[1]);
+        assert!(
+            (again.min.x - moved.min.x).abs() < tol && (again.min.y - moved.min.y).abs() < tol,
+            "{name}: a second drag to {target:?} goes no further: {moved:?} -> {again:?}"
+        );
+        // Release: the commit refits Scale for the moved box.
+        set(&mut rec, "crop.rect", ParamValue::Rect(moved));
+        assert!(
+            geom_f(&rec, id, "geometry.scale") <= scale + 1e-3,
+            "{name}: the refit after a move never zooms in"
         );
         assert!(
             covered(&params(&rec)),
@@ -1680,16 +1698,43 @@ fn constrained_move_keeps_scale(name: &str, setup: &[(&str, ParamValue)]) {
             travel > 0.02 * pre[0].max(pre[1]),
             "{name}: the box moved toward {target:?}: {before:?} -> {moved:?}"
         );
-        // The box went as far as coverage allows: a second drag there goes no further.
-        let mut far = params(&rec);
-        cb.drag.as_ref().unwrap()(&mut far, &ctx, "rect", target);
-        let again = far.get_at_as::<Rect>("crop.rect").unwrap();
-        let tol = 1e-4 * pre[0].max(pre[1]);
-        assert!(
-            (again.min.x - moved.min.x).abs() < tol && (again.min.y - moved.min.y).abs() < tol,
-            "{name}: a second drag to {target:?} goes no further: {moved:?} -> {again:?}"
-        );
     }
+}
+
+/// Constrain crop refits Scale both ways: growing the crop box zooms in, shrinking it zooms
+/// back out.
+#[test]
+fn constrain_refits_scale_when_the_box_shrinks() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "geom-shrink-refit");
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
+        eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
+    };
+    set(&mut rec, "crop.aspect", ParamValue::Enum(1));
+    set(&mut rec, "crop.straighten", ParamValue::Float(10.0));
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
+    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let pre = prism_tools::geometry_pre_crop_frame(&rec.find(id).unwrap().params, ctx.frame);
+    let c = Pt::new(pre[0] * 0.5, pre[1] * 0.5);
+    let square = |half: f32| {
+        ParamValue::Rect(Rect::new(
+            Pt::new(c.x - half, c.y - half),
+            Pt::new(c.x + half, c.y + half),
+        ))
+    };
+    let side = pre[0].min(pre[1]);
+    set(&mut rec, "crop.rect", square(0.1 * side));
+    let small = geom_f(&rec, id, "geometry.scale");
+    set(&mut rec, "crop.rect", square(0.45 * side));
+    let large = geom_f(&rec, id, "geometry.scale");
+    assert!(large > small + 0.5, "growing zooms in: {small} -> {large}");
+    set(&mut rec, "crop.rect", square(0.1 * side));
+    let back = geom_f(&rec, id, "geometry.scale");
+    assert!(
+        (back - small).abs() < 1e-2,
+        "shrinking zooms back out: {large} -> {back} (want {small})"
+    );
 }
 
 #[test]
