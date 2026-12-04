@@ -13,9 +13,15 @@ Download `prism-<version>-arm64-v8a.apk` from the latest [release](../../release
 on your phone (allow installs from your browser or file manager when asked). Requires a
 64-bit Android 8+ phone with Vulkan.
 
-In the app: the folder icon opens a photo (camera raw — CR2, NEF, ARW, RAF and many more —
-or JPEG/PNG/TIFF), the tool icons along the bottom add or select tools, the stack icon (top
-right) reorders, hides and removes tools, and the download icon exports a full-resolution JPEG.
+In the app: the Library lists your imported photos; **Add photos** opens a picker of the
+phone's albums (with type and date filters) to import photos without changing the originals,
+and tapping a photo edits it. The albums list what Android's media library indexes (JPEG, PNG,
+HEIC and the raw formats it knows, such as DNG and often CR2, NEF or ARW); other files, such as
+raw formats it doesn't index, come in through **Other files…** in the album list, which copies
+them into the app. Each edit is saved as it is made (a slider drag once it pauses), so the
+library keeps it even if Android closes the app. In the editor, the tool icons along the bottom add or select
+tools, the stack icon (top right) reorders, hides and removes tools, and the download icon
+exports a full-resolution JPEG. The gear on the Library opens Settings.
 
 ## Workspace
 

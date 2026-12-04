@@ -1,4 +1,5 @@
-//! What the app keeps in its private storage besides photos' edits, loaded at startup:
+//! What the app keeps in its private storage besides the photo library ([`crate::library`]),
+//! loaded at startup:
 //! settings (`settings.json`: the app preferences of [`crate::settings`] and a few flags) and imported lens profiles (`lens-profiles/*.xml`, lensfun XML
 //! files handed to the engine with [`prism_tools::lensfun::set_lens_profiles`]). Neither is
 //! part of a photo's edit, so changing them is never an undo step.
@@ -17,45 +18,22 @@ pub(crate) const MAX_PROFILE_BYTES: usize = 16 << 20;
 /// Setting: the "becomes the first visible layer" warning was dismissed for good.
 const HIDE_FIRST_LAYER_WARNING: &str = "hide_first_layer_warning";
 
-/// The app's private files folder: Android's internal files dir (`Context.getFilesDir()`),
-/// elsewhere the per-user data folder. `None` when there is none to be found.
-pub(crate) fn default_dir() -> Option<PathBuf> {
-    #[cfg(target_os = "android")]
-    {
-        use std::os::unix::fs::MetadataExt;
-        // `/data/user/<user>/<package>/files`: the process name is the package, and an app's
-        // uid is `user * 100000 + app id`. Known gap: apps moved to adoptable storage
-        // (`/mnt/expand/...`) are not found here because Rune does not expose
-        // `Context.getFilesDir()`.
-        let cmdline = std::fs::read("/proc/self/cmdline").ok()?;
-        let name = cmdline.split(|&b| b == 0).next()?;
-        let package = std::str::from_utf8(name).ok()?.split(':').next()?;
-        if package.is_empty() || package.contains('/') {
-            eprintln!(
-                "prism: unexpected Android package name {package:?}; app data will stay in memory"
-            );
-            return None;
-        }
-        let user = std::fs::metadata("/proc/self").ok()?.uid() / 100_000;
-        let data_dir = PathBuf::from(format!("/data/user/{user}/{package}"));
-        if !data_dir.is_dir() {
-            eprintln!(
-                "prism: Android data dir {} not found; settings stay in memory and lens profiles won't persist",
-                data_dir.display()
-            );
-            return None;
-        }
-        Some(data_dir.join("files"))
+/// The app's private files folder: the one the platform's media source knows (Android's
+/// `Context.getFilesDir()`, [`crate::media::Media::files_dir`]), elsewhere the per-user data
+/// folder. `None` when there is none to be found; the caller warns that nothing will be kept.
+pub(crate) fn default_dir(media: &dyn crate::media::Media) -> Option<PathBuf> {
+    if let Some(dir) = media.files_dir() {
+        return Some(dir);
     }
-    #[cfg(not(target_os = "android"))]
-    {
-        // The package the manifest declares (`AndroidManifest.xml`).
-        Some(
-            rune::dirs::AppDirs::new("app.prism.editor")?
-                .data()
-                .to_path_buf(),
-        )
+    if cfg!(target_os = "android") {
+        return None;
     }
+    // The package the manifest declares (`AndroidManifest.xml`).
+    Some(
+        rune::dirs::AppDirs::new("app.prism.editor")?
+            .data()
+            .to_path_buf(),
+    )
 }
 
 /// One imported lens profile file.
@@ -105,6 +83,11 @@ impl AppData {
             settings: Prefs::at(dir.join(SETTINGS_FILE)),
             lens_profiles,
         }
+    }
+
+    /// The folder everything is kept in; `None` when nothing is kept on disk.
+    pub(crate) fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
     }
 
     pub(crate) fn hide_first_layer_warning(&self) -> bool {
@@ -266,6 +249,7 @@ mod tests {
         let set = Settings {
             photo_drag: PhotoDrag::AdjustWhenNotZoomed,
             pinned_tools: Some(vec!["builtin.hsl".into(), "masks".into()]),
+            ..Settings::default()
         };
         data.save_settings(&set).unwrap();
         assert_eq!(AppData::load(Some(&dir)).settings(), set);

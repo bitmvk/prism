@@ -1,0 +1,984 @@
+//! The photo library: the photos imported into the app, newest first, each a reference to its
+//! original (a media URI, never a copy) with a cached thumbnail of its current edit. Kept in
+//! the app's private storage:
+//!
+//! - `library/library.json`: `{"version": 1, "next_id": …, "photos": [Photo, …]}`
+//! - `library/thumbs/<id>.jpg`: each photo's thumbnail
+//! - `library/edits/`: the photos' edit records, named as [`CatalogStore`] names them after
+//!   the content key the photo had when first opened ([`Photo::source`]). A photo's edits follow
+//!   its entry: if another app later changes the file, the photo still opens with that record
+//!   ([`Library::store_for`])
+//! - `library/originals/`: copies of photos picked as files (the system file picker's access
+//!   ends with the session, so those are copied; a photo's URI is then `copy:<file name>`)
+//! - `library/picks/`: thumbnails the picker had to decode itself (photos without a system
+//!   thumbnail, such as many raw files), kept so they are decoded once
+//!
+//! Every file is written on one background writer thread ([`Jobs`]), in the order asked, each
+//! through a temporary file that is synced before it replaces the old one. A write for a photo
+//! that was removed meanwhile is dropped, and [`Library::load`] sweeps thumbnails and copies
+//! no photo refers to.
+//!
+//! A missing `library.json` starts an empty library. One that can't be read is set aside as
+//! `library.json.corrupt-<time>` and an empty library starts (with a warning). One written by
+//! a newer app is left alone: the library then starts empty and keeps nothing on disk, not even
+//! edits, so the newer app's files are never touched. Without a folder (tests, no app storage)
+//! everything stays in memory.
+
+use crate::jobs::Jobs;
+use prism_core::edit::{EditRecord, SourceId};
+use prism_core::io::{CatalogStore, EditStore, IoError};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// Version of `library.json`; bump it when a field changes meaning.
+pub(crate) const LIBRARY_VERSION: u32 = 1;
+const LIBRARY_DIR: &str = "library";
+const LIBRARY_FILE: &str = "library.json";
+const THUMBS_DIR: &str = "thumbs";
+const EDITS_DIR: &str = "edits";
+/// Copies of photos imported from files the app can't open again later.
+const ORIGINALS_DIR: &str = "originals";
+/// Picker thumbnails decoded by the app ([`Library::pick_thumb_path`]).
+const PICKS_DIR: &str = "picks";
+/// Past this many cached picker thumbnails, [`Library::load`] empties the cache.
+const MAX_PICKS: usize = 4000;
+/// URI prefix of a photo copied into [`ORIGINALS_DIR`].
+const COPY_SCHEME: &str = "copy:";
+/// Long edge of a library thumbnail, in pixels.
+pub(crate) const THUMB_LONG_EDGE: u32 = 384;
+
+/// One imported photo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Photo {
+    /// Library-local id (names its thumbnail file).
+    pub(crate) id: u64,
+    /// The original, as the media source opens it again ([`crate::media::Media::open`]).
+    pub(crate) uri: String,
+    /// Display file name.
+    pub(crate) name: String,
+    /// Import time, seconds since 1970.
+    pub(crate) added: i64,
+    /// The key of its edit record, once the photo was opened: the content key its file had
+    /// then (known only after reading it). It stays when the file changes.
+    #[serde(default)]
+    pub(crate) source: Option<String>,
+    /// Its record has edits.
+    #[serde(default)]
+    pub(crate) edited: bool,
+    /// The content key its file had when last opened, when it differs from `source` (another
+    /// app changed the file since its record was made; the record still follows the entry).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) opened_as: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LibraryFile {
+    version: u32,
+    next_id: u64,
+    photos: Vec<Photo>,
+}
+
+/// What a finished background write did.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Written {
+    /// `library.json`.
+    Library,
+    /// Photo `photo`'s edit record as of `rev` (the caller's revision count): on disk, or
+    /// dropped because the photo was removed meanwhile.
+    Record { photo: u64, rev: u64 },
+    /// A removed photo's files, or a sweep.
+    Cleanup,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The library's edit records: what [`crate::State::open_with_store`] loads a photo's edits
+/// from. A record queued for writing is kept in memory until it is on disk, so reopening a
+/// photo right after leaving it sees its latest edits.
+pub(crate) struct LibraryStore {
+    /// `library/edits`; `None` keeps records in memory only.
+    disk: Option<CatalogStore>,
+    /// Records not on disk yet (every record, without a folder), by source id, each with the
+    /// number of the save that queued it.
+    pending: Mutex<HashMap<String, (u64, EditRecord)>>,
+    seq: AtomicU64,
+}
+
+impl LibraryStore {
+    fn new(disk: Option<CatalogStore>) -> Self {
+        Self {
+            disk,
+            pending: Mutex::new(HashMap::new()),
+            seq: AtomicU64::new(0),
+        }
+    }
+
+    /// Keeps `rec` in memory until the save numbered by the returned value lands.
+    fn hold(&self, key: &SourceId, rec: &EditRecord) -> u64 {
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        lock(&self.pending).insert(key.0.clone(), (seq, rec.clone()));
+        seq
+    }
+
+    /// Lets go of the record of `source` once it is on disk, unless a newer save holds it.
+    fn release(&self, source: &str, seq: u64) {
+        if self.disk.is_none() {
+            return;
+        }
+        let mut pending = lock(&self.pending);
+        if pending.get(source).is_some_and(|(s, _)| *s == seq) {
+            pending.remove(source);
+        }
+    }
+
+    fn forget(&self, source: &str) {
+        lock(&self.pending).remove(source);
+    }
+
+    /// Writes `rec` to disk now as the record of `key` (through a synced temporary file).
+    fn write(&self, key: &SourceId, rec: &EditRecord) -> Result<(), String> {
+        let Some(disk) = &self.disk else {
+            return Ok(());
+        };
+        let bytes = serde_json::to_vec_pretty(rec).map_err(|e| e.to_string())?;
+        write_atomic(&disk.path_for(key), &bytes).map_err(|e| e.to_string())
+    }
+}
+
+impl EditStore for LibraryStore {
+    fn load(&self, id: &SourceId) -> Result<Option<EditRecord>, IoError> {
+        if let Some((_, rec)) = lock(&self.pending).get(&id.0) {
+            return Ok(Some(rec.clone()));
+        }
+        match &self.disk {
+            Some(disk) => disk.load(id),
+            None => Ok(None),
+        }
+    }
+
+    /// Saves right away on the calling thread (the app saves through
+    /// [`Library::save_record`] instead).
+    fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
+        let seq = self.hold(id, rec);
+        self.write(id, rec).map_err(std::io::Error::other)?;
+        self.release(&id.0, seq);
+        Ok(())
+    }
+}
+
+/// One library photo's edit record, whatever its file's bytes are now: every load asks
+/// [`LibraryStore`] for the record kept under the photo's entry ([`Photo::source`]), so the
+/// edits follow the entry even after another app changed the file (which changes the content
+/// key the engine asks for). Saves go through [`Library::save_record`].
+struct EntryStore {
+    store: Arc<LibraryStore>,
+    key: SourceId,
+}
+
+impl EditStore for EntryStore {
+    fn load(&self, _id: &SourceId) -> Result<Option<EditRecord>, IoError> {
+        self.store.load(&self.key)
+    }
+
+    fn save(&self, _id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
+        self.store.save(&self.key, rec)
+    }
+}
+
+/// Writes a thumbnail for one library photo, unless the photo was removed meanwhile. Cheap to
+/// clone into a worker.
+#[derive(Clone)]
+pub(crate) struct ThumbWriter {
+    id: u64,
+    path: Option<PathBuf>,
+    live: Arc<Mutex<HashSet<u64>>>,
+}
+
+impl ThumbWriter {
+    /// Writes `t` (nothing without a folder, or once the photo is gone).
+    pub(crate) fn write(&self, t: &crate::media::Thumb) -> Result<(), String> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let jpeg = encode_thumb(t.width, t.height, &t.rgba)?;
+        // Held while writing: a removal waits, then deletes what was written.
+        let live = lock(&self.live);
+        if !live.contains(&self.id) {
+            return Ok(());
+        }
+        write_atomic(path, &jpeg).map_err(|e| e.to_string())
+    }
+}
+
+pub(crate) struct Library {
+    /// `<app data>/library` when the library is kept on disk.
+    dir: Option<PathBuf>,
+    next_id: u64,
+    /// Newest import first.
+    photos: Vec<Photo>,
+    /// Indexes into `photos`, rebuilt when it changes.
+    by_id: HashMap<u64, usize>,
+    by_uri: HashMap<String, u64>,
+    store: Arc<LibraryStore>,
+    /// The ids in `photos`, shared with the writers: a write for a photo no longer here is
+    /// dropped, and file writes hold this lock so a removal can't interleave with one.
+    live: Arc<Mutex<HashSet<u64>>>,
+    writer: Jobs<Written>,
+    /// A problem met while loading, for the user.
+    warning: Option<String>,
+}
+
+impl Library {
+    /// The library kept under `app_dir` (`None`: in memory). See the module docs for what a
+    /// missing, unreadable or newer `library.json` does.
+    pub(crate) fn load(app_dir: Option<&Path>) -> Self {
+        let Some(app_dir) = app_dir else {
+            return Self::new(None, 1, Vec::new(), None);
+        };
+        let dir = app_dir.join(LIBRARY_DIR);
+        let path = dir.join(LIBRARY_FILE);
+        let read = std::fs::read(&path).map_err(|e| (e.kind(), e.to_string()));
+        let parsed = match read {
+            Err((std::io::ErrorKind::NotFound, _)) => Ok(None),
+            Err((_, e)) => Err(e),
+            Ok(bytes) => serde_json::from_slice::<LibraryFile>(&bytes)
+                .map(Some)
+                .map_err(|e| e.to_string()),
+        };
+        match parsed {
+            Ok(None) => Self::new(Some(dir), 1, Vec::new(), None),
+            Ok(Some(f)) if f.version <= LIBRARY_VERSION => {
+                let lib = Self::new(Some(dir), f.next_id, f.photos, None);
+                lib.sweep();
+                lib
+            }
+            Ok(Some(f)) => {
+                eprintln!(
+                    "prism: library.json is version {}, newer than this app's {LIBRARY_VERSION}; not touching it",
+                    f.version
+                );
+                Self::new(
+                    None,
+                    1,
+                    Vec::new(),
+                    Some(
+                        "Your library was saved by a newer Prism. Update the app to see it; until then nothing is kept."
+                            .into(),
+                    ),
+                )
+            }
+            Err(e) => {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let aside = dir.join(format!("{LIBRARY_FILE}.corrupt-{stamp}"));
+                eprintln!(
+                    "prism: library.json can't be read ({e}); moving it to {}",
+                    aside.display()
+                );
+                let warning = match std::fs::rename(&path, &aside) {
+                    Ok(()) => format!(
+                        "Your library couldn't be read, so a new one was started (the old one is kept as {})",
+                        aside.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    Err(_) => "Your library couldn't be read, so a new one was started".into(),
+                };
+                Self::new(Some(dir), 1, Vec::new(), Some(warning))
+            }
+        }
+    }
+
+    fn new(
+        dir: Option<PathBuf>,
+        next_id: u64,
+        photos: Vec<Photo>,
+        warning: Option<String>,
+    ) -> Self {
+        let next_id = next_id.max(photos.iter().map(|p| p.id + 1).max().unwrap_or(1));
+        let disk = dir.as_ref().map(|d| CatalogStore {
+            dir: d.join(EDITS_DIR),
+        });
+        let mut lib = Self {
+            dir,
+            next_id,
+            photos,
+            by_id: HashMap::new(),
+            by_uri: HashMap::new(),
+            store: Arc::new(LibraryStore::new(disk)),
+            live: Arc::new(Mutex::new(HashSet::new())),
+            writer: Jobs::new("prism-library-writer", 1),
+            warning,
+        };
+        lib.reindex();
+        lib
+    }
+
+    /// Wakes the UI when a write finishes.
+    pub(crate) fn set_waker(&self, waker: rune::Waker) {
+        self.writer.set_waker(waker);
+    }
+
+    /// The problem met while loading, once.
+    pub(crate) fn take_warning(&mut self) -> Option<String> {
+        self.warning.take()
+    }
+
+    fn reindex(&mut self) {
+        self.by_id = self
+            .photos
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.id, i))
+            .collect();
+        self.by_uri = self.photos.iter().map(|p| (p.uri.clone(), p.id)).collect();
+        *lock(&self.live) = self.by_id.keys().copied().collect();
+    }
+
+    pub(crate) fn photos(&self) -> &[Photo] {
+        &self.photos
+    }
+
+    pub(crate) fn get(&self, id: u64) -> Option<&Photo> {
+        self.by_id.get(&id).map(|&i| &self.photos[i])
+    }
+
+    /// The photo imported from `uri`.
+    pub(crate) fn id_of(&self, uri: &str) -> Option<u64> {
+        self.by_uri.get(uri).copied()
+    }
+
+    pub(crate) fn contains_uri(&self, uri: &str) -> bool {
+        self.by_uri.contains_key(uri)
+    }
+
+    /// Where the photos' edit records live, keyed by content (tests; the app opens a photo
+    /// through [`Library::store_for`]).
+    #[cfg(test)]
+    pub(crate) fn store(&self) -> Arc<dyn EditStore> {
+        self.store.clone()
+    }
+
+    /// Where copied originals live, when the library is on disk.
+    pub(crate) fn originals_dir(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(ORIGINALS_DIR))
+    }
+
+    /// The file name of a copied original's URI (`copy:<name>`); `None` for a media URI.
+    pub(crate) fn copy_name(uri: &str) -> Option<&str> {
+        uri.strip_prefix(COPY_SCHEME)
+            .filter(|n| !n.is_empty() && !n.contains(['/', '\\']) && *n != ".." && *n != ".")
+    }
+
+    /// Photo `id`'s thumbnail file, when the library is on disk.
+    pub(crate) fn thumb_path(&self, id: u64) -> Option<PathBuf> {
+        self.dir
+            .as_ref()
+            .map(|d| d.join(THUMBS_DIR).join(format!("{id}.jpg")))
+    }
+
+    /// Writes photo `id`'s thumbnail from any thread.
+    pub(crate) fn thumb_writer(&self, id: u64) -> ThumbWriter {
+        ThumbWriter {
+            id,
+            path: self.thumb_path(id),
+            live: self.live.clone(),
+        }
+    }
+
+    /// Where the picker keeps the thumbnail it decoded of `uri` (dated `date`, so a new photo
+    /// under a reused URI isn't shown with an old one's thumbnail).
+    pub(crate) fn pick_thumb_path(&self, uri: &str, date: i64) -> Option<PathBuf> {
+        let key = prism_core::util::hash_bytes(format!("{date}:{uri}").as_bytes());
+        self.dir
+            .as_ref()
+            .map(|d| d.join(PICKS_DIR).join(format!("{key:016x}.jpg")))
+    }
+
+    /// Adds the photos `(uri, name)` not in the library yet, as the newest, without edits.
+    /// Returns the ids of the added ones, in the order given.
+    pub(crate) fn import(&mut self, photos: &[(String, String)], now: i64) -> Vec<u64> {
+        let mut ids = Vec::new();
+        let mut added = Vec::new();
+        let mut seen = HashSet::new();
+        for (uri, name) in photos {
+            if self.contains_uri(uri) || !seen.insert(uri.as_str()) {
+                continue;
+            }
+            let id = self.next_id;
+            self.next_id += 1;
+            ids.push(id);
+            added.push(Photo {
+                id,
+                uri: uri.clone(),
+                name: name.clone(),
+                added: now,
+                source: None,
+                edited: false,
+                opened_as: None,
+            });
+        }
+        if added.is_empty() {
+            return ids;
+        }
+        // Newest first, and a batch keeps its own order among itself.
+        self.photos.splice(0..0, added);
+        self.reindex();
+        self.save();
+        ids
+    }
+
+    /// Forgets photo `id`: its entry, thumbnail, edit record (unless another entry shares it)
+    /// and copied original. The user's original is untouched.
+    pub(crate) fn remove(&mut self, id: u64) {
+        let Some(&at) = self.by_id.get(&id) else {
+            return;
+        };
+        let photo = self.photos.remove(at);
+        self.reindex();
+        // Another entry may share the record (the same photo under two URIs).
+        let record = photo
+            .source
+            .filter(|s| !self.photos.iter().any(|p| p.source.as_ref() == Some(s)));
+        if let Some(source) = &record {
+            self.store.forget(source);
+        }
+        let (thumb, copy) = (
+            self.thumb_path(id),
+            Self::copy_name(&photo.uri)
+                .map(str::to_string)
+                .zip(self.originals_dir()),
+        );
+        let record = record.zip(self.store.disk.as_ref().map(|d| d.dir.clone()));
+        let live = self.live.clone();
+        self.writer.push_back(
+            format!("rm:{id}"),
+            Box::new(move || {
+                // After any write for this photo already running.
+                let _held = lock(&live);
+                if let Some((source, dir)) = record {
+                    remove_file(&CatalogStore { dir }.path_for(&SourceId(source)));
+                }
+                if let Some(thumb) = thumb {
+                    remove_file(&thumb);
+                }
+                // A copy is the app's own; the user's original stays where it was.
+                if let Some((name, dir)) = copy {
+                    remove_file(&dir.join(name));
+                }
+                Ok(Written::Cleanup)
+            }),
+        );
+        self.save();
+    }
+
+    /// Records that photo `id` was opened with its file's content key `opened` and whether its
+    /// record has edits. The first open names its record (`source`); later ones keep it. True
+    /// when the file changed since it was last opened.
+    pub(crate) fn note_opened(&mut self, id: u64, opened: &SourceId, edited: bool) -> bool {
+        let Some(&at) = self.by_id.get(&id) else {
+            return false;
+        };
+        let p = &mut self.photos[at];
+        let before = (p.source.clone(), p.opened_as.clone(), p.edited);
+        let source = p.source.get_or_insert_with(|| opened.0.clone()).clone();
+        let last = p.opened_as.clone().unwrap_or_else(|| source.clone());
+        p.opened_as = (opened.0 != source).then(|| opened.0.clone());
+        p.edited = edited;
+        if (p.source.clone(), p.opened_as.clone(), p.edited) != before {
+            self.save();
+        }
+        last != opened.0
+    }
+
+    /// The edit store photo `id` opens with: its entry's record once it has one
+    /// ([`EntryStore`]), else the record of its file's content.
+    pub(crate) fn store_for(&self, id: u64) -> Arc<dyn EditStore> {
+        match self.get(id).and_then(|p| p.source.clone()) {
+            Some(key) => Arc::new(EntryStore {
+                store: self.store.clone(),
+                key: SourceId(key),
+            }),
+            None => self.store.clone(),
+        }
+    }
+
+    /// Where photo `photo`'s record is kept: its entry's record, or (before its first open
+    /// was noted) the one of `rec`'s content.
+    fn record_key(&self, photo: u64, rec: &EditRecord) -> SourceId {
+        self.get(photo)
+            .and_then(|p| p.source.clone())
+            .map_or_else(|| rec.source.id.clone(), SourceId)
+    }
+
+    /// Saves photo `photo`'s edit record in the background, `rev` being the caller's count of
+    /// its changes (handed back in [`Written::Record`]). A save of the same record still
+    /// queued is replaced by this one; until it is on disk, [`Library::store`] loads it from
+    /// memory.
+    pub(crate) fn save_record(&self, photo: u64, rec: &EditRecord, rev: u64) {
+        let key = self.record_key(photo, rec);
+        let seq = self.store.hold(&key, rec);
+        let (store, live, rec) = (self.store.clone(), self.live.clone(), rec.clone());
+        self.writer.push_back(
+            format!("rec:{}", key.0),
+            Box::new(move || {
+                let live = lock(&live);
+                if live.contains(&photo) {
+                    store.write(&key, &rec)?;
+                }
+                drop(live);
+                store.release(&key.0, seq);
+                Ok(Written::Record { photo, rev })
+            }),
+        );
+    }
+
+    /// The writes finished since the last call.
+    pub(crate) fn take_written(&self) -> Vec<(String, Result<Written, String>)> {
+        self.writer.take_done()
+    }
+
+    /// Writes are queued or running.
+    #[cfg(test)]
+    pub(crate) fn writing(&self) -> bool {
+        self.writer.busy()
+    }
+
+    /// Writes `library.json` in the background (a newer write still queued replaces it).
+    fn save(&self) {
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        let file = LibraryFile {
+            version: LIBRARY_VERSION,
+            next_id: self.next_id,
+            photos: self.photos.clone(),
+        };
+        let path = dir.join(LIBRARY_FILE);
+        self.writer.push_back(
+            "library".into(),
+            Box::new(move || {
+                let bytes = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
+                write_atomic(&path, &bytes).map_err(|e| format!("can't save the library: {e}"))?;
+                Ok(Written::Library)
+            }),
+        );
+    }
+
+    /// Deletes, in the background, the thumbnails and copies no photo refers to (left by a
+    /// write that raced a removal, or by an import cut short) and an oversized picker cache.
+    fn sweep(&self) {
+        let Some(dir) = self.dir.clone() else {
+            return;
+        };
+        let copies: HashSet<String> = self
+            .photos
+            .iter()
+            .filter_map(|p| Self::copy_name(&p.uri).map(str::to_string))
+            .collect();
+        let live = self.live.clone();
+        let started = std::time::SystemTime::now();
+        self.writer.push_back(
+            "sweep".into(),
+            Box::new(move || {
+                let entries = |d: &Path| -> Vec<std::fs::DirEntry> {
+                    std::fs::read_dir(d)
+                        .map(|r| r.flatten().collect())
+                        .unwrap_or_default()
+                };
+                {
+                    let live = lock(&live);
+                    for e in entries(&dir.join(THUMBS_DIR)) {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        let id = name
+                            .strip_suffix(".jpg")
+                            .and_then(|n| n.parse::<u64>().ok());
+                        if id.is_none_or(|id| !live.contains(&id)) {
+                            remove_file(&e.path());
+                        }
+                    }
+                }
+                // Only copies older than this launch: a copy made since may be about to be
+                // imported.
+                for e in entries(&dir.join(ORIGINALS_DIR)) {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let old = e
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|t| t < started);
+                    if old && !copies.contains(&name) {
+                        remove_file(&e.path());
+                    }
+                }
+                let picks = entries(&dir.join(PICKS_DIR));
+                if picks.len() > MAX_PICKS {
+                    for e in picks {
+                        remove_file(&e.path());
+                    }
+                }
+                Ok(Written::Cleanup)
+            }),
+        );
+    }
+
+    /// Waits for every queued write (tests).
+    #[cfg(test)]
+    pub(crate) fn flush(&self) -> Vec<(String, Result<Written, String>)> {
+        let mut out = Vec::new();
+        for _ in 0..2000 {
+            out.extend(self.take_written());
+            if !self.writing() {
+                return out;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("library writes never finished");
+    }
+}
+
+fn remove_file(path: &Path) {
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("prism: can't delete {}: {e}", path.display());
+    }
+}
+
+/// Writes `bytes` to `path` so a crash leaves either the old file or the new one: through a
+/// temporary file of its own in the same folder, synced, then renamed over `path`, and the
+/// folder synced so the rename itself is kept.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static TMP: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(
+        ".{}.{}-{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id(),
+        TMP.fetch_add(1, Ordering::SeqCst)
+    ));
+    let r = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r?;
+    // Not every platform can open a folder to sync it.
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+/// Copies picked files into `dir` (the library's originals folder), streaming each. Returns
+/// each copy's `(uri, name)` for [`Library::import`]. Stops at the first file that can't be
+/// copied, removing the copies already made.
+pub(crate) fn copy_originals(
+    dir: &Path,
+    files: &[rune::FileHandle],
+) -> Result<Vec<(String, String)>, String> {
+    static BATCH: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't copy: {e}"))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let batch = BATCH.fetch_add(1, Ordering::SeqCst);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        let name = f.name().to_string();
+        let clean: String = name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .map(|c| if c.is_control() || c == ':' { '_' } else { c })
+            .collect();
+        let file = format!("{stamp:x}-{batch}-{i}-{}", clean.trim_start_matches('.'));
+        let path = dir.join(&file);
+        let r = (|| {
+            let mut reader = f.reader().map_err(|e| format!("can't read {name}: {e}"))?;
+            let mut out =
+                std::fs::File::create(&path).map_err(|e| format!("can't copy {name}: {e}"))?;
+            let n = std::io::copy(&mut reader, &mut out)
+                .map_err(|e| format!("can't copy {name}: {e}"))?;
+            if n == 0 {
+                return Err(format!("{name} is empty"));
+            }
+            out.sync_all()
+                .map_err(|e| format!("can't copy {name}: {e}"))
+        })();
+        if let Err(e) = r {
+            for (uri, _) in &out {
+                if let Some(n) = Library::copy_name(uri) {
+                    remove_file(&dir.join(n));
+                }
+            }
+            remove_file(&path);
+            return Err(e);
+        }
+        out.push((format!("{COPY_SCHEME}{file}"), name));
+    }
+    Ok(out)
+}
+
+/// A thumbnail as JPEG.
+fn encode_thumb(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let rgb = image::DynamicImage::ImageRgba8(
+        image::RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or("bad thumbnail size")?,
+    )
+    .to_rgb8();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
+        .encode_image(&rgb)
+        .map_err(|e| e.to_string())?;
+    Ok(jpeg)
+}
+
+/// Writes a thumbnail as JPEG to `path` ([`write_atomic`]).
+pub(crate) fn write_thumb(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    write_atomic(path, &encode_thumb(width, height, rgba)?).map_err(|e| e.to_string())
+}
+
+/// Reads a thumbnail written by [`write_thumb`].
+pub(crate) fn read_thumb(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    let img = image::load_from_memory(&std::fs::read(path).ok()?)
+        .ok()?
+        .to_rgba8();
+    Some((img.width(), img.height(), img.into_raw()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prism_core::edit::SourceRef;
+
+    pub(crate) fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "prism-library-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn pair(uri: &str) -> (String, String) {
+        (uri.to_string(), format!("{uri}.jpg"))
+    }
+
+    fn record(source: &str) -> EditRecord {
+        EditRecord::new(SourceRef {
+            id: SourceId(source.into()),
+            content_hash: 0,
+        })
+    }
+
+    fn uris(l: &Library) -> Vec<String> {
+        l.photos().iter().map(|p| p.uri.clone()).collect()
+    }
+
+    #[test]
+    fn imports_persist_newest_first_and_skip_duplicates() {
+        let dir = temp_dir("persist");
+        let mut lib = Library::load(Some(&dir));
+        assert_eq!(lib.import(&[pair("a"), pair("b"), pair("a")], 10), [1, 2]);
+        assert_eq!(lib.import(&[pair("c"), pair("a")], 20), [3]);
+        assert_eq!(uris(&lib), ["c", "a", "b"]);
+        assert_eq!(lib.id_of("b"), Some(2));
+        lib.note_opened(1, &SourceId("photo-1".into()), true);
+        lib.flush();
+
+        let mut again = Library::load(Some(&dir));
+        assert_eq!(uris(&again), ["c", "a", "b"]);
+        assert_eq!(again.get(1).unwrap().source.as_deref(), Some("photo-1"));
+        assert!(again.get(1).unwrap().edited);
+        assert_eq!(again.import(&[pair("d")], 30), [4], "ids are never reused");
+        assert!(again.take_warning().is_none());
+        again.flush();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_forgets_the_entry_thumbnail_and_record() {
+        let dir = temp_dir("remove");
+        let mut lib = Library::load(Some(&dir));
+        lib.import(&[pair("a")], 0);
+        let rec = record("photo-a");
+        lib.save_record(1, &rec, 1);
+        lib.note_opened(1, &rec.source.id, false);
+        let thumb = lib.thumb_path(1).unwrap();
+        let t = crate::media::Thumb {
+            width: 2,
+            height: 2,
+            rgba: vec![255; 16],
+        };
+        lib.thumb_writer(1).write(&t).unwrap();
+        lib.flush();
+        assert!(read_thumb(&thumb).is_some());
+        assert!(
+            CatalogStore {
+                dir: dir.join("library/edits")
+            }
+            .load(&rec.source.id)
+            .unwrap()
+            .is_some()
+        );
+
+        lib.remove(1);
+        lib.flush();
+        assert!(lib.photos().is_empty());
+        assert!(!thumb.exists());
+        assert!(lib.store().load(&rec.source.id).unwrap().is_none());
+        assert!(Library::load(Some(&dir)).photos().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writes_for_a_removed_photo_are_dropped_and_strays_swept() {
+        let dir = temp_dir("late");
+        let mut lib = Library::load(Some(&dir));
+        lib.import(&[pair("a"), pair("b")], 0);
+        let writer = lib.thumb_writer(1);
+        let rec = record("photo-a");
+        lib.note_opened(1, &rec.source.id, true);
+        lib.remove(1);
+        // A thumbnail job and a save that finish after the removal.
+        let t = crate::media::Thumb {
+            width: 1,
+            height: 1,
+            rgba: vec![9; 4],
+        };
+        writer.write(&t).unwrap();
+        lib.save_record(1, &rec, 7);
+        let done = lib.flush();
+        assert!(done.contains(&(
+            format!("rec:{}", rec.source.id.0),
+            Ok(Written::Record { photo: 1, rev: 7 })
+        )));
+        assert!(!lib.thumb_path(1).unwrap().exists());
+        let edits = CatalogStore {
+            dir: dir.join("library/edits"),
+        };
+        assert!(edits.load(&rec.source.id).unwrap().is_none());
+
+        // A stray thumbnail (as from a crash mid-removal) is swept on the next load.
+        write_thumb(&lib.thumb_path(1).unwrap(), 1, 1, &[0; 4]).unwrap();
+        let again = Library::load(Some(&dir));
+        again.flush();
+        assert!(!again.thumb_path(1).unwrap().exists());
+        assert_eq!(uris(&again), ["b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_saves_coalesce_and_loads_see_the_newest() {
+        let dir = temp_dir("saves");
+        let mut lib = Library::load(Some(&dir));
+        lib.import(&[pair("a")], 0);
+        let mut rec = record("photo-a");
+        for rev in 1..=20 {
+            rec.stack.clear();
+            rec.source.content_hash = rev;
+            lib.save_record(1, &rec, rev);
+            // Whatever is on disk, a load sees the latest save.
+            let loaded = lib.store().load(&rec.source.id).unwrap().unwrap();
+            assert_eq!(loaded.source.content_hash, rev);
+        }
+        let done = lib.flush();
+        let revs: Vec<u64> = done
+            .iter()
+            .filter_map(|(_, r)| match r {
+                Ok(Written::Record { rev, .. }) => Some(*rev),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(revs.last(), Some(&20));
+        assert!(
+            revs.windows(2).all(|w| w[0] < w[1]),
+            "saves land in order: {revs:?}"
+        );
+        let disk = CatalogStore {
+            dir: dir.join("library/edits"),
+        };
+        assert_eq!(
+            disk.load(&rec.source.id)
+                .unwrap()
+                .unwrap()
+                .source
+                .content_hash,
+            20
+        );
+        assert!(lib.store.pending.lock().unwrap().is_empty());
+        // No temporary files are left behind.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.join("library/edits"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_corrupt_library_file_is_set_aside_and_a_new_library_starts() {
+        let dir = temp_dir("corrupt");
+        let lib_dir = dir.join(LIBRARY_DIR);
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        std::fs::write(
+            lib_dir.join(LIBRARY_FILE),
+            b"{\"version\": 1, \"photos\": [",
+        )
+        .unwrap();
+        let mut lib = Library::load(Some(&dir));
+        assert!(lib.take_warning().is_some());
+        assert!(lib.photos().is_empty());
+        let aside: Vec<String> = std::fs::read_dir(&lib_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("library.json.corrupt-"))
+            .collect();
+        assert_eq!(aside.len(), 1);
+        // The new library is kept.
+        lib.import(&[pair("a")], 0);
+        lib.flush();
+        assert_eq!(uris(&Library::load(Some(&dir))), ["a"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_newer_library_file_is_left_alone_and_nothing_is_written() {
+        let dir = temp_dir("newer");
+        let lib_dir = dir.join(LIBRARY_DIR);
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        let newer = r#"{"version": 99, "next_id": 5, "photos": []}"#;
+        std::fs::write(lib_dir.join(LIBRARY_FILE), newer).unwrap();
+        let mut lib = Library::load(Some(&dir));
+        assert!(lib.take_warning().is_some());
+        lib.import(&[pair("a")], 0);
+        let rec = record("photo-a");
+        lib.save_record(1, &rec, 1);
+        lib.flush();
+        assert_eq!(
+            std::fs::read_to_string(lib_dir.join(LIBRARY_FILE)).unwrap(),
+            newer
+        );
+        assert!(!lib_dir.join(EDITS_DIR).exists());
+        // Edits still last for the session.
+        assert!(lib.store().load(&rec.source.id).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
