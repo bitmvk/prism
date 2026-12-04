@@ -310,9 +310,8 @@ fn misregistration(d: &[[f32; 4]]) -> f32 {
 /// Real samples against the camera's own JPEG: with the file's distortion data applied the
 /// render lines up with the in-camera corrected JPEG better than without, and red and blue
 /// register on green better than without. One Sony, one Fujifilm and one DNG with a warp
-/// opcode are measured (of each kind in `PRISM_RAW_SAMPLES`, the first `PREFERRED` file, else
-/// the first with a lens warp and an embedded preview of the same aspect). Slow; run in
-/// release.
+/// opcode are measured: the `MEASURED` files found in `PRISM_RAW_SAMPLES` (kinds without one
+/// are skipped). Slow; run in release.
 #[test]
 fn lens_corrections_line_up_with_the_cameras_jpeg() {
     let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") else {
@@ -331,10 +330,11 @@ fn lens_corrections_line_up_with_the_cameras_jpeg() {
         .tool(&ToolId::new("builtin.raw.vignette"))
         .unwrap()
         .clone();
-    // Bodies whose JPEGs were checked by hand go first: the Fujifilm X-H1 JPEG, for one,
-    // does not line up better with its RAF's distortion table applied.
-    const PREFERRED: [&str; 3] = ["Sony_A7RM4.ARW", "Fuji_XT4.RAF", "Leica_Q2.DNG"];
-    files.sort_by_key(|p| !PREFERRED.iter().any(|n| p.ends_with(n)));
+    // Only bodies whose JPEGs are corrected in camera and were checked by hand: Sony
+    // bodies with distortion compensation off (A7 III, A7R V S35) keep uncorrected JPEGs,
+    // and the Fujifilm X-H1 JPEG does not line up better with its RAF's table applied.
+    const MEASURED: [&str; 3] = ["Sony_A7RM4.ARW", "Fuji_XT4.RAF", "Leica_Q2.DNG"];
+    files.retain(|p| MEASURED.iter().any(|n| p.ends_with(n)));
     let mut table = vec![];
     for kind in ["ARW", "RAF", "DNG"] {
         let found = files
