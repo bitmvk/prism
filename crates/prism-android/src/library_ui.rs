@@ -1282,7 +1282,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
             |s: &mut State| s.lib.confirm_delete = false,
             delete_selected,
         );
-        out = out.children(modal_layers("delete", 0.55, card));
+        out = out.children(modal_layers("delete", 0.55, card, [area[0], area[2]]));
     }
     out
 }
@@ -1580,7 +1580,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
             |s: &mut State| s.lib.picker.confirm = false,
             confirm_import,
         );
-        out = out.children(modal_layers("import", 0.55, card));
+        out = out.children(modal_layers("import", 0.55, card, [area[0], area[2]]));
     }
     out
 }

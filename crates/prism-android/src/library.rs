@@ -357,7 +357,9 @@ impl Library {
         self.by_uri.contains_key(uri)
     }
 
-    /// Where the photos' edit records live.
+    /// Where the photos' edit records live, keyed by content (tests; the app opens a photo
+    /// through [`Library::store_for`]).
+    #[cfg(test)]
     pub(crate) fn store(&self) -> Arc<dyn EditStore> {
         self.store.clone()
     }

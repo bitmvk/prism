@@ -11056,7 +11056,7 @@ fn warped_raw(eng: &Engine) -> (EditRecord, InstanceId, InstanceId) {
         ],
     )));
     let mut rec = eng.add_source(img).unwrap();
-    add_default_raw_tools(eng, &mut rec);
+    add_default_raw_tools(eng, &mut rec, &DEFAULT_RAW_TOOLS);
     let geometry = eng
         .registry()
         .tool(&ToolId::new("builtin.geometry"))

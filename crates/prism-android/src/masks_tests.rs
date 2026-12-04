@@ -1591,7 +1591,7 @@ fn another_photo_leaves_mask_mode() {
 fn exports_include_the_mask() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let plain = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    let plain = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
@@ -1608,7 +1608,7 @@ fn exports_include_the_mask() {
             .unwrap();
         });
     });
-    let masked = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    let masked = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
     let px = |jpeg: &[u8], x, y| {
         image::load_from_memory(jpeg)
             .unwrap()
@@ -2135,7 +2135,7 @@ fn pins_render_only_what_changed_and_only_while_they_show() {
 fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let plain = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    let plain = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
@@ -2151,13 +2151,13 @@ fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
             .get_pixel(160, 105)
             .0
     };
-    let masked = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    let masked = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
     assert!(px(&masked)[1] > px(&plain)[1] + 30);
     tap(&mut rt, "mask-actions");
     tap(&mut rt, "mask-hide");
     escape(&mut rt);
     settled(&mut rt);
-    let hidden = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    let hidden = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
     let (a, b) = (px(&plain), px(&hidden));
     assert!(
         a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 6),
