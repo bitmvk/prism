@@ -686,15 +686,23 @@ fn files_picked_while_photos_are_selected_join_the_import() {
 /// Opens library photo `uri` from the Library and waits for it.
 fn open_from_library(rt: &mut Rt, uri: &str) {
     let id = photo_id(&rt.state, uri);
-    tap(rt, &format!("lib-photo-{id}"));
+    let key = format!("lib-photo-{id}");
+    wait_for(rt, &key, |rt| rt.find(&key).is_some());
+    tap(rt, &key);
     assert_eq!(rt.state.lib.screen, Screen::Editor);
     settle(rt, "open", |s| s.has_preview && quiet(s));
 }
 
-/// Adds Basic with a changed exposure, as one finished step.
+/// Sets Basic's exposure as one finished step (adding Basic, or editing the one there).
 fn edit_exposure(rt: &mut Rt, x: f32) {
     tap(rt, "tool-builtin.basic");
-    let tool = rt.state.pending.as_ref().unwrap().id;
+    let tool = rt
+        .state
+        .pending
+        .as_ref()
+        .map(|p| p.id)
+        .or(rt.state.selected)
+        .unwrap();
     rt.update(|s, _| {
         set_param(
             s,
@@ -704,6 +712,15 @@ fn edit_exposure(rt: &mut Rt, x: f32) {
             Quality::Final,
         )
     });
+}
+
+/// Backs out of the editor (closing an open tool panel first) to the Library.
+fn leave_editor(rt: &mut Rt) {
+    escape(rt);
+    if rt.state.lib.screen == Screen::Editor {
+        escape(rt);
+    }
+    assert_eq!(rt.state.lib.screen, Screen::Library);
 }
 
 #[test]
@@ -717,7 +734,7 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     let stack = rt.state.rec.as_ref().unwrap().stack.clone();
     let id = rt.state.lib.editing.unwrap();
     let key = crate::library_ui::source_of(&rt.state, id).unwrap();
-    escape(&mut rt);
+    leave_editor(&mut rt);
     settle(&mut rt, "saved", quiet);
 
     // Another app appends to the file (as when it adds metadata): its content key changes.
@@ -739,7 +756,7 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     // Edited further: still the entry's record. The toast was a one-time notice.
     edit_exposure(&mut rt, 0.5);
     let stack = rt.state.rec.as_ref().unwrap().stack.clone();
-    escape(&mut rt);
+    leave_editor(&mut rt);
     settle(&mut rt, "saved", quiet);
     rt.state.toast = None;
     drop(rt);
@@ -747,7 +764,7 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     open_from_library(&mut rt, "fake:a");
     assert_eq!(rt.state.rec.as_ref().unwrap().stack, stack);
     assert!(!toast_text(&rt.state).contains("changed"));
-    escape(&mut rt);
+    leave_editor(&mut rt);
     settle(&mut rt, "saved", quiet);
 
     // A file outside the library is keyed by its bytes: these have no edits.
@@ -758,7 +775,7 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     });
     settle(&mut rt, "open outside", |s| s.has_preview && quiet(s));
     assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
-    escape(&mut rt);
+    leave_editor(&mut rt);
 
     // Removing the photo deletes its edits and thumbnail; the original stays.
     let record = prism_core::io::CatalogStore {
@@ -793,14 +810,8 @@ fn an_export_still_rendering_when_the_editor_is_left_finishes() {
     assert_eq!(rt.state.lib.screen, Screen::Library);
     assert!(rt.state.rec.is_none());
     drop(held);
-    for _ in 0..400 {
-        rt.frame(1.0 / 60.0);
-        if rt.file_dialog().is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(rt.file_dialog().is_some(), "the save dialog still opens");
+    // A full-resolution render: give a loaded machine time (as `settle` does).
+    wait_for(&mut rt, "the save dialog", |rt| rt.file_dialog().is_some());
     let target = FileHandle::from_bytes("out.jpg", Vec::new());
     rt.resolve_file_dialog_handle(Some(target.clone())).unwrap();
     settle(&mut rt, "written", |s| {
@@ -808,4 +819,16 @@ fn an_export_still_rendering_when_the_editor_is_left_finishes() {
     });
     assert!(target.read_bytes().unwrap().starts_with(&[0xFF, 0xD8]));
     assert!(rt.state.closed_export.is_none());
+}
+
+/// Steps frames until `done` holds of the runtime (an element shown, a dialog asked for).
+fn wait_for(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) {
+    for _ in 0..3000 {
+        rt.frame(1.0 / 60.0);
+        if done(rt) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {what}");
 }

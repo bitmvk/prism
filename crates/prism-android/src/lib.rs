@@ -4376,9 +4376,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     .rec
                     .as_ref()
                     .is_some_and(|rec| rec.source.id == out.source_id)
-                    || s.closed_export
-                        .as_ref()
-                        .is_some_and(|(id, _)| *id == out.source_id);
+                    || closed.as_ref().is_some_and(|(id, _)| *id == out.source_id);
                 if still_active && s.engine_epoch == out.engine_epoch {
                     s.pending_jpeg = Some(out.jpeg);
                     // The name from export time, not the (possibly changed) current
