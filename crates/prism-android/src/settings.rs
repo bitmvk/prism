@@ -1,16 +1,27 @@
 //! App preferences: how the app behaves, kept across launches in the app's private storage
-//! ([`crate::app_data`]) and never part of a photo's edit. A plain struct with defaults: a
-//! field missing from the stored file (an older app, or a file that can't be read) takes its
-//! default. Changed on the Settings screen ([`crate::library_ui::settings_view`]).
+//! ([`crate::app_data`]) and never part of a photo's edit. A plain struct with defaults, each
+//! field stored under its own key: a field missing or unreadable (an older or newer app) takes
+//! its default without touching the others. A new field needs its key in [`Settings::load`]
+//! and [`Settings::store`]. Changed on the Settings screen
+//! ([`crate::library_ui::settings_view`]) and, for the pins, the tool row.
 
 use crate::{State, ToastKind};
+use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+/// Stored keys, one per field.
+pub(crate) const PHOTO_DRAG: &str = "settings.photo_drag";
+const PINNED_TOOLS: &str = "settings.pinned_tools";
+const EXPORT_QUALITY: &str = "settings.export_quality";
+const RAW_VIGNETTE_CORRECTION: &str = "settings.raw_vignette_correction";
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
     /// What a one-finger drag on the photo does while a tool with sliders is open.
     pub(crate) photo_drag: PhotoDrag,
+    /// The tool row's pinned cells, in order: tool ids, or the Masks cell's id. `None` until
+    /// the user changes them: the row then shows [`crate::tool_row::DEFAULT_PINS`].
+    pub(crate) pinned_tools: Option<Vec<String>>,
     /// JPEG quality of exports.
     pub(crate) export_quality: ExportQuality,
     /// A raw photo opened for the first time (no saved edits) starts with Vignette Correction
@@ -22,8 +33,35 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             photo_drag: PhotoDrag::default(),
+            pinned_tools: None,
             export_quality: ExportQuality::default(),
             raw_vignette_correction: true,
+        }
+    }
+}
+
+impl Settings {
+    /// The stored settings; defaults for each field missing or unreadable.
+    pub(crate) fn load(p: &Prefs) -> Self {
+        let d = Self::default();
+        Self {
+            photo_drag: p.get(PHOTO_DRAG).unwrap_or(d.photo_drag),
+            pinned_tools: p.get(PINNED_TOOLS),
+            export_quality: p.get(EXPORT_QUALITY).unwrap_or(d.export_quality),
+            raw_vignette_correction: p
+                .get(RAW_VIGNETTE_CORRECTION)
+                .unwrap_or(d.raw_vignette_correction),
+        }
+    }
+
+    /// Stores every field.
+    pub(crate) fn store(&self, p: &mut Prefs) -> Result<(), PrefsError> {
+        p.set(PHOTO_DRAG, &self.photo_drag)?;
+        p.set(EXPORT_QUALITY, &self.export_quality)?;
+        p.set(RAW_VIGNETTE_CORRECTION, &self.raw_vignette_correction)?;
+        match &self.pinned_tools {
+            Some(pins) => p.set(PINNED_TOOLS, pins),
+            None => p.remove(PINNED_TOOLS),
         }
     }
 }
@@ -96,10 +134,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_fields_take_their_defaults() {
-        let s: Settings = serde_json::from_str(r#"{"export_quality":"maximum"}"#).unwrap();
+    fn each_field_has_its_own_key_and_a_bad_one_takes_its_default() {
+        let mut p = Prefs::memory();
+        p.set(EXPORT_QUALITY, &"maximum").unwrap();
+        p.set(RAW_VIGNETTE_CORRECTION, &"not a bool").unwrap();
+        let s = Settings::load(&p);
         assert_eq!(s.export_quality, ExportQuality::Maximum);
         assert_eq!(s.photo_drag, PhotoDrag::Adjust);
         assert!(s.raw_vignette_correction);
+        let mut changed = s.clone();
+        changed.raw_vignette_correction = false;
+        changed.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
+        changed.store(&mut p).unwrap();
+        assert_eq!(Settings::load(&p), changed);
     }
 }

@@ -30,11 +30,11 @@
 //!   Keeping a real mosaic matters more than proxy resolution: only the proxy is reduced, the
 //!   export is still developed from the full-resolution original.
 
-use crate::color::Primaries;
+use crate::color::{Cct, Chromaticity, Primaries};
 use crate::dng::{Layout, Stage};
 use crate::edit::SourceId;
 use crate::geom::{Mat3, Size};
-use crate::io::{Cfa, GainMap, IoError, LensInfo, Mosaic, SourceImage, SourcePixels};
+use crate::io::{Cfa, GainMap, IoError, LensInfo, LensWarp, Mosaic, SourceImage, SourcePixels};
 use rawler::RawImage;
 use rawler::decoders::{Orientation, RawDecodeParams, WellKnownIFD};
 use rawler::formats::tiff::Value;
@@ -356,10 +356,13 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
         pixels,
     );
     img.lens = src.lens.clone();
+    img.as_shot = src.as_shot;
     img.shading = match (&src.shading, &src.pixels) {
         (Some(g), SourcePixels::Mosaic(m)) if binnable(g, &m.cfa) => Some(g.clone()),
         _ => None,
     };
+    // Warps are in frame fractions, so a binned copy uses them unchanged.
+    img.lens_warp = src.lens_warp.clone();
     img.original = Some(Original::QuickProxy {
         bin: src.bin().saturating_mul(bin.max(1)),
     });
@@ -450,8 +453,9 @@ fn decode_source(
     Ok(Some(img))
 }
 
-/// Fills `img.lens` and `img.shading` from the file. Metadata is optional: a decoder
-/// error or panic leaves both unset instead of failing the decode.
+/// Fills `img.as_shot` from the develop, and `img.lens` and `img.shading` from the file.
+/// Metadata is optional: a decoder error or panic leaves lens and shading unset instead of
+/// failing the decode.
 /// `binned` drops shading a binned proxy cannot use (see [`binnable`]).
 fn attach_metadata(
     img: &mut SourceImage,
@@ -461,6 +465,7 @@ fn attach_metadata(
     dev: &Develop,
     binned: bool,
 ) {
+    img.as_shot = dev.as_shot;
     let meta = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let decoder = rawler::get_decoder(src).ok()?;
         let ifd = |wk| decoder.ifd(wk).ok().flatten();
@@ -519,33 +524,58 @@ fn attach_metadata(
                     _ => None,
                 })
         });
+        // Maker-note tables describe native raws; DNGs carry their own opcodes and may still
+        // hold a copied maker note that is not in its original place. Vendor tables are
+        // radial over the decoded frame; only mosaic raws use them.
+        let is_dng =
+            dng_ifd.is_some() || decoder.format_hint() == rawler::decoders::FormatHint::DNG;
+        let vendor_frame = (!is_dng && dev.cfa.is_some()).then_some(crate::makernote::Frame {
+            sensor: [raw.width as u32, raw.height as u32],
+            crop_origin: [dev.x0 as u32, dev.y0 as u32],
+            crop: [dev.w as u32, dev.h as u32],
+            orientation: dev.orientation,
+        });
+        let warp = dng_lens_warp(raw, dev, lists[1].as_deref())
+            .or_else(|| crate::vendor_warp::lens_warp(bytes, vendor_frame.as_ref()?));
         let shading = shading(raw, dev, &lists)
-            .or_else(|| {
-                // Maker-note tables describe native raws; DNGs carry their own opcodes and
-                // may still hold a copied maker note that is not in its original place.
-                if dng_ifd.is_some() || decoder.format_hint() == rawler::decoders::FormatHint::DNG {
-                    return None;
-                }
-                // Vendor tables are radial over the decoded frame; only mosaic raws use them.
-                dev.cfa.as_ref()?;
-                let frame = crate::makernote::Frame {
-                    sensor: [raw.width as u32, raw.height as u32],
-                    crop_origin: [dev.x0 as u32, dev.y0 as u32],
-                    crop: [dev.w as u32, dev.h as u32],
-                    orientation: dev.orientation,
-                };
-                crate::makernote::shading(bytes, &frame)
-            })
+            .or_else(|| crate::makernote::shading(bytes, vendor_frame.as_ref()?))
             .filter(|g| !binned || binnable(g, dev.cfa()));
-        Some((lens, shading))
+        Some((lens, shading, warp))
     }))
     .ok()
     .flatten();
-    let Some((lens, shading)) = meta else {
+    let Some((lens, shading, warp)) = meta else {
         return;
     };
     img.lens = lens.map(Arc::new);
     img.shading = shading.map(Arc::new);
+    img.lens_warp = warp.map(Arc::new);
+}
+
+/// Where the decoded frame sits in the active area, which OpcodeList2 and 3 apply to.
+/// `None` when the crop is not inside it.
+fn stage_frame(raw: &RawImage, dev: &Develop) -> Option<crate::dng::StageFrame> {
+    let [sx, sy, sw, sh] = raw
+        .active_area
+        .map(|r| [r.p.x, r.p.y, r.d.w, r.d.h])
+        .unwrap_or([0, 0, raw.width, raw.height]);
+    let inside =
+        dev.x0 >= sx && dev.y0 >= sy && dev.x0 + dev.w <= sx + sw && dev.y0 + dev.h <= sy + sh;
+    inside.then(|| crate::dng::StageFrame {
+        stage: [sw as u32, sh as u32],
+        crop_origin: [(dev.x0 - sx) as u32, (dev.y0 - sy) as u32],
+        crop: [dev.w as u32, dev.h as u32],
+        orientation: dev.orientation,
+    })
+}
+
+/// The lens warp of a DNG's OpcodeList3 (`list3`) over its decoded frame.
+fn dng_lens_warp(raw: &RawImage, dev: &Develop, list3: Option<&[u8]>) -> Option<LensWarp> {
+    let warps = crate::dng::parse_warps(list3?);
+    if warps.is_empty() {
+        return None;
+    }
+    crate::dng::to_lens_warp(&warps, &stage_frame(raw, dev)?)
 }
 
 /// Whether a binned copy of a mosaic may keep `g`: a binned photosite averages full-res
@@ -590,7 +620,18 @@ fn shading(raw: &RawImage, dev: &Develop, lists: &[Option<Vec<u8>>; 2]) -> Optio
             })
         })
         .collect();
-    crate::dng::to_gain_map(&layouts)
+    let maps = crate::dng::to_gain_map(&layouts);
+    // FixVignetteRadial (lists 2 and 3) is one gain for every photosite.
+    let frame = stage_frame(raw, dev);
+    let vignettes: Vec<_> = lists
+        .iter()
+        .flat_map(|l| crate::dng::parse_vignettes(l.as_deref().unwrap_or_default()))
+        .filter_map(|v| Some((v, frame?)))
+        .collect();
+    match crate::dng::vignette_grid(&vignettes) {
+        Some(radial) => Some(crate::dng::with_radial(maps, radial)),
+        None => maps,
+    }
 }
 
 /// Whether a frame of `w × h` photosites is over the limit (`0` disables the limit).
@@ -636,18 +677,9 @@ fn srgb_to_xyz() -> Mat3 {
 /// White-balanced camera RGB → XYZ (D65), dcraw-style: the camera matrix is normalized
 /// so a neutral (white-balanced) camera value maps to the D65 white.
 fn cam_to_xyz(raw: &RawImage) -> Mat3 {
-    let pick = raw
-        .color_matrix_find_first([
-            Illuminant::D65,
-            Illuminant::Daylight,
-            Illuminant::D55,
-            Illuminant::D50,
-        ])
-        .map(|(_, m)| m)
-        .or_else(|| raw.color_matrix.values().next().cloned())
-        .filter(|m| m.len() >= 9);
-    let Some(m) = pick else { return srgb_to_xyz() };
-    let xyz_to_cam = Mat3([0, 1, 2].map(|r| [0, 1, 2].map(|c| m[r * 3 + c] as f64)));
+    let Some(xyz_to_cam) = xyz_to_cam(raw) else {
+        return srgb_to_xyz();
+    };
     let mut srgb_to_cam = xyz_to_cam.mul(&srgb_to_xyz());
     for row in srgb_to_cam.0.iter_mut() {
         let s: f64 = row.iter().sum();
@@ -659,6 +691,97 @@ fn cam_to_xyz(raw: &RawImage) -> Mat3 {
         Some(cam_to_srgb) => srgb_to_xyz().mul(&cam_to_srgb),
         None => srgb_to_xyz(),
     }
+}
+
+/// The camera's XYZ → camera-native RGB matrix (the DNG `ColorMatrix` convention), preferring
+/// a daylight calibration.
+fn xyz_to_cam(raw: &RawImage) -> Option<Mat3> {
+    let m = raw
+        .color_matrix_find_first([
+            Illuminant::D65,
+            Illuminant::Daylight,
+            Illuminant::D55,
+            Illuminant::D50,
+        ])
+        .map(|(_, m)| m)
+        .or_else(|| raw.color_matrix.values().next().cloned())
+        .filter(|m| m.len() >= 9)?;
+    Some(Mat3(
+        [0, 1, 2].map(|r| [0, 1, 2].map(|c| m[r * 3 + c] as f64)),
+    ))
+}
+
+/// The as-shot white: the light whose camera response the develop's multipliers `wb` make
+/// neutral (DNG's `AsShotNeutral`, `1 / multiplier`), taken to XYZ through the camera's
+/// calibration matrices and named by CCT and tint, clamped to White Balance's ranges
+/// ([`Cct::clamped`]) so shaders, tools and the app all see the same value. With two
+/// calibrations (a DNG's own `ColorMatrix1/2`, or rawler's camera data) the matrix is
+/// interpolated for the white's own temperature as the DNG specification describes:
+/// weighted by inverse temperature between the two illuminants, iterated until the
+/// temperature settles. `None` without a camera matrix.
+fn as_shot(raw: &RawImage, wb: [f32; 3]) -> Option<Cct> {
+    let mut cals: Vec<(f64, Mat3)> = raw
+        .color_matrix
+        .iter()
+        .filter(|(_, m)| m.len() >= 9)
+        .filter_map(|(i, m)| {
+            let m = Mat3([0, 1, 2].map(|r| [0, 1, 2].map(|c| m[r * 3 + c] as f64)));
+            Some((illuminant_kelvin(*i)?, m))
+        })
+        .collect();
+    cals.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let ((t1, m1), (t2, m2)) = match cals.as_slice() {
+        [] => return None,
+        [only] => (*only, *only),
+        [lo, .., hi] => (*lo, *hi),
+    };
+    let neutral = [0, 1, 2].map(|c| f64::from(wb[1] / wb[c]));
+    let white = |kelvin: f64| -> Option<Chromaticity> {
+        let g = if t2 > t1 {
+            ((1.0 / kelvin - 1.0 / t2) / (1.0 / t1 - 1.0 / t2)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let m = Mat3(std::array::from_fn(|r| {
+            std::array::from_fn(|c| g * m1.0[r][c] + (1.0 - g) * m2.0[r][c])
+        }));
+        let xyz = m.inverse()?.apply(neutral);
+        let sum: f64 = xyz.iter().sum();
+        (sum.is_finite() && sum > 0.0 && xyz.iter().all(|v| *v > 0.0))
+            .then(|| Chromaticity::new(xyz[0] / sum, xyz[1] / sum))
+    };
+    let mut kelvin = 5000.0;
+    let mut xy = white(kelvin)?;
+    for _ in 0..30 {
+        let next = Cct::from_xy(xy)?.kelvin;
+        let settled = (next - kelvin).abs() < 0.5;
+        kelvin = next;
+        xy = white(kelvin)?;
+        if settled {
+            break;
+        }
+    }
+    Some(Cct::from_xy(xy)?.clamped())
+}
+
+/// A calibration illuminant's nominal correlated color temperature (CIE illuminants, and
+/// the EXIF light sources' usual values); `None` for an unknown one.
+fn illuminant_kelvin(i: Illuminant) -> Option<f64> {
+    use Illuminant as I;
+    Some(match i {
+        I::A | I::Tungsten => 2856.0,
+        I::IsoStudioTungsten => 3200.0,
+        I::WhiteFluorescent => 3450.0,
+        I::Fluorescent | I::CoolWhiteFluorescent => 4150.0,
+        I::B => 4874.0,
+        I::D50 | I::DaylightWhiteFluorescent => 5003.0,
+        I::D55 | I::Daylight | I::FineWeather | I::Flash => 5503.0,
+        I::DaylightFluorescent => 6430.0,
+        I::D65 | I::CloudyWeather => 6504.0,
+        I::C => 6774.0,
+        I::D75 | I::Shade => 7504.0,
+        I::Unknown => return None,
+    })
 }
 
 /// As-shot white balance, normalized to green = 1. Falls back to neutral.
@@ -730,6 +853,8 @@ struct Develop {
     oh: usize,
     wb: [f32; 3],
     cam: Mat3,
+    /// The white `wb` makes neutral ([`as_shot`]); `None` for monochrome sensors.
+    as_shot: Option<Cct>,
     /// Mosaic only: (oriented CFA, source flat pattern, source pattern width, height).
     cfa: Option<(Cfa, Vec<u8>, usize, usize)>,
     cpp: usize,
@@ -842,6 +967,9 @@ impl Develop {
             oh,
             wb,
             cam,
+            as_shot: (!matches!(kind, DevKind::Mono))
+                .then(|| as_shot(raw, wb))
+                .flatten(),
             cfa,
             cpp,
             kind,
@@ -1199,6 +1327,7 @@ mod tests {
             oh,
             wb: [1.0; 3],
             cam: srgb_to_xyz(),
+            as_shot: None,
             cfa,
             cpp: if kind == DevKind::LinearRgb { 3 } else { 1 },
             kind,
@@ -1629,6 +1758,81 @@ mod tests {
         let binned = bin_source_image(&img, 2);
         assert_eq!(binned.lens, img.lens);
         assert_eq!(binned.shading, img.shading);
+    }
+
+    /// A pincushion-correcting DNG warp (which reaches past the captured frame as written)
+    /// is normalised to fill the frame: no edge pixel of the default view is blank.
+    #[test]
+    fn dng_pincushion_warps_leave_no_blank_edges() {
+        let warp =
+            crate::dng::tests::rectilinear_params(&[[1.0, 0.08, 0.0, 0.0, 0.0, 0.0]], [0.5, 0.5]);
+        let list = crate::dng::tests::opcode_list(&[(crate::dng::WARP_RECTILINEAR_ID, warp)]);
+        let bytes = synthetic_dng_with(24, 16, 6, None, vec![(51022, 7, list.len() as u32, list)]);
+        let img = decode(SourceId("dng-pincushion".into()), 2, Arc::new(bytes))
+            .unwrap()
+            .unwrap();
+        let w = img.lens_warp.as_ref().expect("lens warp");
+        let size = [img.size.w as f32, img.size.h as f32];
+        assert!(w.ratio(1, 1.0) > w.ratio(1, 0.0), "pincushion correction");
+        for x in 0..img.size.w {
+            for y in [0, img.size.h - 1] {
+                assert!(
+                    w.covers(size, [x as f32 + 0.5, y as f32 + 0.5]),
+                    "({x}, {y})"
+                );
+            }
+        }
+        for y in 0..img.size.h {
+            for x in [0, img.size.w - 1] {
+                assert!(
+                    w.covers(size, [x as f32 + 0.5, y as f32 + 0.5]),
+                    "({x}, {y})"
+                );
+            }
+        }
+    }
+
+    /// A DNG's OpcodeList3 warp becomes the source's lens warp over the oriented frame, and
+    /// its FixVignetteRadial joins the shading gains.
+    #[test]
+    fn dng_warp_and_radial_vignetting_are_decoded() {
+        let warp = crate::dng::tests::rectilinear_params(
+            &[
+                [0.97, 0.03, 0.0, 0.0, 0.0, 0.0],
+                [0.96, 0.03, 0.0, 0.0, 0.0, 0.0],
+                [0.95, 0.03, 0.0, 0.0, 0.0, 0.0],
+            ],
+            [0.5, 0.5],
+        );
+        let vignette: Vec<u8> = [0.5f64, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let list = crate::dng::tests::opcode_list(&[
+            (crate::dng::WARP_RECTILINEAR_ID, warp),
+            (crate::dng::FIX_VIGNETTE_RADIAL_ID, vignette),
+        ]);
+        let bytes = synthetic_dng_with(24, 16, 6, None, vec![(51022, 7, list.len() as u32, list)]);
+        let img = decode(SourceId("dng-warp".into()), 2, Arc::new(bytes))
+            .unwrap()
+            .unwrap();
+        let w = img.lens_warp.as_ref().expect("lens warp");
+        assert!((w.centre[0] - 0.5).abs() < 1e-6 && (w.centre[1] - 0.5).abs() < 1e-6);
+        // Our radius 1 is the frame corner (12, 8 from the centre), the spec's the corner
+        // pixel's centre (11.5, 7.5).
+        let r2 = (12f32.powi(2) + 8f32.powi(2)) / (11.5f32.powi(2) + 7.5f32.powi(2));
+        let want = 0.96 + 0.03 * r2;
+        // Normalised to fill the frame: green relative to its centre ratio (0.96) follows
+        // the spec, and the largest ratio on the edge (red, at the corner) is 1.
+        let rel = w.ratio(1, 1.0) / w.ratio(1, 0.0);
+        assert!((rel - want / 0.96).abs() < 1e-4, "{rel}");
+        assert!(w.ratio(0, 1.0) > w.ratio(2, 1.0));
+        assert!((w.ratio(0, 1.0) - 1.0).abs() < 1e-4, "{}", w.ratio(0, 1.0));
+        let gm = img.shading.as_ref().expect("radial gains");
+        assert_eq!(gm.period, [1, 1]);
+        assert!(gm.gain_at(0, 0, img.size) > 1.3);
+        let binned = bin_source_image(&img, 2);
+        assert_eq!(binned.lens_warp, img.lens_warp);
     }
 
     /// A binned copy keeps file shading only when the map picks its grid by colour alone.

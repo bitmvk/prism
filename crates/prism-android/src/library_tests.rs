@@ -43,6 +43,13 @@ impl FakeMedia {
     fn remove(&self, uri: &str) {
         self.items.lock().unwrap().retain(|(i, _)| i.uri != uri);
     }
+
+    /// Another app rewrites the photo's file.
+    fn rewrite(&self, uri: &str, f: impl FnOnce(&mut Vec<u8>)) {
+        let mut items = self.items.lock().unwrap();
+        let (_, bytes) = items.iter_mut().find(|(i, _)| i.uri == uri).unwrap();
+        f(bytes);
+    }
 }
 
 impl Media for FakeMedia {
@@ -674,4 +681,131 @@ fn files_picked_while_photos_are_selected_join_the_import() {
     assert!(uris.contains(&"fake:a".to_string()));
     assert!(uris.iter().any(|u| u.starts_with("copy:")));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opens library photo `uri` from the Library and waits for it.
+fn open_from_library(rt: &mut Rt, uri: &str) {
+    let id = photo_id(&rt.state, uri);
+    tap(rt, &format!("lib-photo-{id}"));
+    assert_eq!(rt.state.lib.screen, Screen::Editor);
+    settle(rt, "open", |s| s.has_preview && quiet(s));
+}
+
+/// Adds Basic with a changed exposure, as one finished step.
+fn edit_exposure(rt: &mut Rt, x: f32) {
+    tap(rt, "tool-builtin.basic");
+    let tool = rt.state.pending.as_ref().unwrap().id;
+    rt.update(|s, _| {
+        set_param(
+            s,
+            tool,
+            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            x,
+            Quality::Final,
+        )
+    });
+}
+
+#[test]
+fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
+    let dir = temp_dir("changed");
+    let media = phone();
+    let mut rt = app_on(media.clone(), Some(&dir));
+    import(&mut rt, &["fake:a"]);
+    settle(&mut rt, "open", |s| s.has_preview && quiet(s));
+    edit_exposure(&mut rt, 1.0);
+    let stack = rt.state.rec.as_ref().unwrap().stack.clone();
+    let id = rt.state.lib.editing.unwrap();
+    let key = crate::library_ui::source_of(&rt.state, id).unwrap();
+    escape(&mut rt);
+    settle(&mut rt, "saved", quiet);
+
+    // Another app appends to the file (as when it adds metadata): its content key changes.
+    media.rewrite("fake:a", |b| b.extend_from_slice(b"appended metadata"));
+    rt.state.toast = None;
+    open_from_library(&mut rt, "fake:a");
+    let rec = rt.state.rec.as_ref().unwrap();
+    assert_ne!(rec.source.id, key, "the record now edits the new bytes");
+    assert_eq!(rec.stack, stack, "the entry's edits came back");
+    assert_eq!(
+        toast_text(&rt.state),
+        "This photo was changed by another app"
+    );
+    assert_eq!(
+        crate::library_ui::source_of(&rt.state, id),
+        Some(key.clone())
+    );
+
+    // Edited further: still the entry's record. The toast was a one-time notice.
+    edit_exposure(&mut rt, 0.5);
+    let stack = rt.state.rec.as_ref().unwrap().stack.clone();
+    escape(&mut rt);
+    settle(&mut rt, "saved", quiet);
+    rt.state.toast = None;
+    drop(rt);
+    let mut rt = app_on(media.clone(), Some(&dir));
+    open_from_library(&mut rt, "fake:a");
+    assert_eq!(rt.state.rec.as_ref().unwrap().stack, stack);
+    assert!(!toast_text(&rt.state).contains("changed"));
+    escape(&mut rt);
+    settle(&mut rt, "saved", quiet);
+
+    // A file outside the library is keyed by its bytes: these have no edits.
+    let bytes = media.open("fake:a", "").unwrap().read_bytes().unwrap();
+    rt.update(|s, _| {
+        let store = s.lib.library.store();
+        s.open_with_store(FileHandle::from_bytes("a.png".to_string(), bytes), store)
+    });
+    settle(&mut rt, "open outside", |s| s.has_preview && quiet(s));
+    assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
+    escape(&mut rt);
+
+    // Removing the photo deletes its edits and thumbnail; the original stays.
+    let record = prism_core::io::CatalogStore {
+        dir: dir.join("library/edits"),
+    }
+    .path_for(&key);
+    let thumb = rt.state.lib.library.thumb_path(id).unwrap();
+    settle(&mut rt, "thumbnail kept", |s| quiet(s) && thumb.is_file());
+    assert!(record.is_file());
+    tap(&mut rt, "library-select");
+    tap(&mut rt, &format!("lib-photo-{id}"));
+    tap(&mut rt, "library-delete");
+    tap(&mut rt, "delete-ok");
+    settle(&mut rt, "removed", quiet);
+    assert!(!record.exists() && !thumb.exists());
+    assert!(media.open("fake:a", "").is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_export_still_rendering_when_the_editor_is_left_finishes() {
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a"]);
+    settle(&mut rt, "open", |s| s.has_preview && quiet(s));
+    // Holding the render lock keeps the export from finishing before the editor is left.
+    let lock = rt.state.render_lock.clone();
+    let held = lock.lock().unwrap();
+    tap(&mut rt, "export");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.exported.is_pending());
+    escape(&mut rt);
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert!(rt.state.rec.is_none());
+    drop(held);
+    for _ in 0..400 {
+        rt.frame(1.0 / 60.0);
+        if rt.file_dialog().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(rt.file_dialog().is_some(), "the save dialog still opens");
+    let target = FileHandle::from_bytes("out.jpg", Vec::new());
+    rt.resolve_file_dialog_handle(Some(target.clone())).unwrap();
+    settle(&mut rt, "written", |s| {
+        toast_text(s).starts_with("Exported")
+    });
+    assert!(target.read_bytes().unwrap().starts_with(&[0xFF, 0xD8]));
+    assert!(rt.state.closed_export.is_none());
 }

@@ -698,7 +698,7 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
             uri: photo.uri.clone(),
         },
     );
-    let store = s.lib.library.store();
+    let store = s.lib.library.store_for(id);
     s.open_with_store(handle, store);
     s.lib.opening = Some((id, s.open_gen.load(Ordering::SeqCst)));
     // The editor needs the memory.
@@ -718,7 +718,9 @@ pub(crate) fn opened(s: &mut State) {
     s.lib.seen_rev = (s.edit_rev, s.clock);
     if let (Some(id), Some(rec)) = (s.lib.editing, &s.rec) {
         let edited = !rec.stack.is_empty();
-        s.lib.library.note_opened(id, &rec.source.id, edited);
+        if s.lib.library.note_opened(id, &rec.source.id, edited) {
+            s.show_toast("This photo was changed by another app", ToastKind::Info);
+        }
     }
 }
 

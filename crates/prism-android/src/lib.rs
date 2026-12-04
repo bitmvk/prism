@@ -4,28 +4,35 @@
 //! built-in tools (camera raw, JPEG, PNG, TIFF) and export a JPEG.
 //!
 //! Editor layout: back to the Library (top left), undo, redo, export and the stack (top right), the photo, then a bar
-//! of tool icons and, only while a tool, the RAW settings, the masks or the stack is open, that
-//! panel. Tapping a tool icon opens it for editing; a tool that is not in the stack yet is added
-//! on its first real change, so opening and closing a panel leaves the stack untouched. Tapping
-//! the active icon again closes it; the stack button lists the stack for reordering, toggling
-//! and removing. The Masks panel lists the masks; a mask itself and its adjustments are each
-//! edited on a screen of their own, built like the editor ([`masks`]): the adjustments' screen
-//! is the editor on another list of tools ([`Place`]). Undo and redo span all of them
-//! ([`history`]), and an eyedropper button stands by every control that takes a color or tone
-//! from the photo ([`eyedropper`]). Controls are generated from each tool's parameter schema, so
+//! of the pinned tools with More at its end ([`tool_row`]) and, only while a tool, the RAW
+//! settings, the tools browser or the stack is open, that panel (at most about a
+//! third of the screen; its content scrolls). Tapping a tool icon opens it for editing; a tool
+//! that is not in the stack yet is added on its first real change, so opening and closing a
+//! panel leaves the stack untouched. Tapping the active icon again closes it; the stack button
+//! lists the stack for reordering, toggling and removing. A single tap on the photo hides or
+//! shows everything but the photo; dragging on it adjusts the open tool's sliders
+//! ([`photo_adjust`]). Mask mode ([`masks`]) swaps the header for its own and floats the masks
+//! over the photo: with a mask selected, the tool row and panels edit its adjustments (another
+//! list of tools, [`Place`]); with one of its layers selected, that layer's controls show. Undo
+//! and redo span both ([`history`]), and an eyedropper button stands by every control that
+//! takes a color or tone from the photo ([`eyedropper`]). Controls are generated from each tool's parameter schema, so
 //! tools added later as packages get controls without app changes. Rendering runs on worker
 //! threads (`rune::Latest`) through the Prism core on its own wgpu device; the preview shows
 //! exactly the sRGB pixels the export encodes.
 
 use prism_core::color::{BitDepth, OutputTarget};
-use prism_core::edit::{EditRecord, InstanceId, MaskStack, RawBlock, SourceId, StackEntry};
+use prism_core::edit::{
+    EditRecord, InstanceId, MaskStack, RawBlock, SourceId, SourceRef, StackEntry,
+};
 use prism_core::engine::{Issue, RenderRequest, RenderedPixels};
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::{EditStore, IoError, MemorySource};
 use prism_core::params::{
     Curve, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathSeg, Unit, WheelVal,
 };
-use prism_core::tool::{Ctx, Icon, InputKind, MapFn, ToolDef, ToolId, ToolKind, ToolOutput};
+use prism_core::tool::{
+    Category, Ctx, Icon, InputKind, MapFn, ToolDef, ToolId, ToolKind, ToolOutput,
+};
 use prism_core::util::hash_bytes;
 use prism_core::{Blend, DeviceLimits, Engine, GpuContext, Instance, Registry};
 use prism_tools::GUIDE_MAX;
@@ -38,11 +45,13 @@ use rune::{
 };
 use rune_kit::{Kit, Loader};
 use std::any::Any;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tool_row::{tool_bar, tool_label};
 
 /// Long edge of the on-screen preview, in pixels.
 const PREVIEW_LONG_EDGE: f32 = 1600.0;
@@ -105,6 +114,15 @@ const ICON_COLOR: &str = "#E6E7EB";
 const STACK_ROW_H: f32 = 48.0;
 const STACK_ROW_GAP: f32 = 4.0;
 const STACK_ROW_PITCH: f32 = STACK_ROW_H + STACK_ROW_GAP;
+/// Margin kept around the photo while a crop or guides are edited, so the crop box's edges
+/// and corner handles, with their whole touch area ([`widgets::HIT_R`]), stay inside the
+/// photo stage.
+const CROP_FIT_INSET: f32 = widgets::HIT_R;
+/// How long a guide picked in the Guided panel's list flashes on the photo.
+const GUIDE_FLASH_SECS: f64 = 0.6;
+/// Dash and gap lengths, in points, of a guide's dotted continuation to the photo's edges.
+const GUIDE_DASH: f32 = 6.0;
+const GUIDE_GAP: f32 = 5.0;
 
 // Editor layout sizes in points, shared by every editing view. Slider rows have theirs in
 // `widgets` ([`widgets::SLIDER_ROW_H`]).
@@ -125,10 +143,11 @@ const PANEL_PAD_B: f32 = 8.0;
 /// A section heading line inside a panel.
 const SECTION_H: f32 = 16.0;
 /// Panel heights. Content without its own height scrolls inside [`PANEL_H`] (Basic shows four
-/// sliders); panels whose content is shorter shrink to it ([`panel_height`]).
+/// sliders); panels whose content is shorter shrink to it. Every panel is capped at a third of
+/// the window, its content scrolling ([`panel_height`]).
 const PANEL_H: f32 = 260.0;
 const RAW_PANEL_H: f32 = 250.0;
-const WHEEL_PANEL_H: f32 = 380.0;
+const WHEEL_PANEL_H: f32 = 412.0;
 const CURVE_PANEL_H: f32 = 320.0;
 const BAND_PANEL_H: f32 = 272.0;
 const TABBED_PANEL_H: f32 = 300.0;
@@ -162,6 +181,9 @@ const UI_ICONS: &[(&str, &str)] = &[
     ("filter", include_str!("../assets/ui/funnel.svg")),
     ("alert", include_str!("../assets/ui/circle-alert.svg")),
     ("select", include_str!("../assets/ui/list-checks.svg")),
+    ("grid", include_str!("../assets/ui/layout-grid.svg")),
+    ("pin", include_str!("../assets/ui/pin.svg")),
+    ("pin-off", include_str!("../assets/ui/pin-off.svg")),
 ];
 
 /// How thoroughly a preview is rendered. Ordered from lowest to highest quality so a
@@ -202,6 +224,10 @@ pub(crate) struct ZoomView {
     stage: Cell<[f32; 2]>,
     /// Last observed window device pixels per point (updated by `view`).
     dpi_scale: Cell<f32>,
+    /// Margin, in points, kept around the photo at fit on every side (updated by `view`):
+    /// [`CROP_FIT_INSET`] while a crop is edited, so its edges and corner handles are not
+    /// cut off by the stage's edges, else 0.
+    fit_inset: Cell<f32>,
 }
 
 impl Default for ZoomView {
@@ -213,6 +239,7 @@ impl Default for ZoomView {
             drag_moved: false,
             stage: Cell::new([370.0, 500.0]),
             dpi_scale: Cell::new(1.0),
+            fit_inset: Cell::new(0.0),
         }
     }
 }
@@ -244,6 +271,23 @@ impl ZoomView {
         }
     }
 
+    /// The photo's rect `[x, y, w, h]` at fit in a `stage_w × stage_h` stage: fit inside
+    /// the stage less [`Self::fit_inset`] on every side.
+    pub(crate) fn fit_rect(&self, stage_w: f32, stage_h: f32, aspect: f32) -> [f32; 4] {
+        let inset = self
+            .fit_inset
+            .get()
+            .min(stage_w * 0.25)
+            .min(stage_h * 0.25)
+            .max(0.0);
+        let fit = widgets::image_fit_rect(stage_w - 2.0 * inset, stage_h - 2.0 * inset, aspect);
+        [fit[0] + inset, fit[1] + inset, fit[2], fit[3]]
+    }
+
+    fn set_fit_inset(&self, inset: f32) {
+        self.fit_inset.set(inset);
+    }
+
     fn stage_size(&self) -> [f32; 2] {
         rune::memo::layout_size("preview")
             .filter(|s| s[0] > 0.0 && s[1] > 0.0)
@@ -260,7 +304,7 @@ impl ZoomView {
 
     /// Displayed image rect `[x, y, w, h]` inside a stage of `stage_w × stage_h` points.
     pub(crate) fn image_rect(&self, stage_w: f32, stage_h: f32, aspect: f32) -> [f32; 4] {
-        let fit = widgets::image_fit_rect(stage_w, stage_h, aspect);
+        let fit = self.fit_rect(stage_w, stage_h, aspect);
         let w = fit[2] * self.zoom;
         let h = fit[3] * self.zoom;
         let pan = Self::clamp_pan([stage_w, stage_h], w, h, self.pan);
@@ -280,7 +324,7 @@ impl ZoomView {
         }
         let stage = self.stage_size();
         let aspect = frame_px.0 as f32 / frame_px.1 as f32;
-        let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
+        let fit = self.fit_rect(stage[0], stage[1], aspect);
         let fit_px = fit[2] * self.dpi_scale.get().max(0.5);
         (fit_px > 0.0).then(|| frame_px.0 as f32 / fit_px)
     }
@@ -336,7 +380,7 @@ impl ZoomView {
         if next <= 1.001 {
             return (1.0, [0.0, 0.0]);
         }
-        let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
+        let fit = self.fit_rect(stage[0], stage[1], aspect);
         let cur_pan = Self::clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, self.pan);
         let ratio = next / self.zoom.max(1e-4);
         let a = [at[0] - stage[0] * 0.5, at[1] - stage[1] * 0.5];
@@ -385,7 +429,7 @@ impl ZoomView {
             return;
         }
         let stage = self.stage_size();
-        let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
+        let fit = self.fit_rect(stage[0], stage[1], aspect);
         self.pan = Self::clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, pan);
     }
 
@@ -395,7 +439,7 @@ impl ZoomView {
             return [0.0, 0.0];
         }
         let stage = self.stage_size();
-        let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
+        let fit = self.fit_rect(stage[0], stage[1], aspect);
         Self::clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, self.pan)
     }
 
@@ -430,7 +474,7 @@ impl ZoomView {
     /// Physical width (pixels) the full displayed image would occupy at the current zoom.
     fn displayed_width_px(&self, aspect: f32) -> f32 {
         let stage = self.stage_size();
-        let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
+        let fit = self.fit_rect(stage[0], stage[1], aspect);
         fit[2] * self.zoom * self.dpi_scale.get().max(0.5)
     }
 
@@ -517,10 +561,26 @@ struct CachedOriginalFit {
     frame_px: (u32, u32),
 }
 
-/// Active drag-and-drop reorder gesture of the stack panel or a mask's layer list.
+/// What a reorderable list's row stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DragId {
+    /// A stack entry or a mask layer.
+    Entry(InstanceId),
+    /// The pinned tool at this index of the tool row.
+    Pin(usize),
+}
+
+impl From<InstanceId> for DragId {
+    fn from(id: InstanceId) -> Self {
+        DragId::Entry(id)
+    }
+}
+
+/// Active drag-and-drop reorder gesture of the stack panel, a mask's layer list or the pinned
+/// tools.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct StackDrag {
-    id: InstanceId,
+    id: DragId,
     /// Visual row index (0 = top of list).
     from_display: usize,
     /// Target visual row index (0..len; in the stack, `len` means dragged into the RAW block).
@@ -531,11 +591,13 @@ struct StackDrag {
     pitch: f32,
 }
 
-/// A Guided Upright guide in the geometry tool's input frame (pre-transform).
+/// A Guided Upright guide in the geometry tool's input frame (pre-transform). A hidden
+/// guide (`enabled` false) stays in the list but is left out of the solve.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Guide {
     start: Pt,
     end: Pt,
+    enabled: bool,
 }
 
 /// What a Guided Upright drag edits.
@@ -619,7 +681,7 @@ struct EmbeddedOut {
 struct ProxyUpgradeOut {
     open_gen: u64,
     edit_rev: u64,
-    crop_view: Option<InstanceId>,
+    crop_view: Option<CropView>,
     preview: PreviewOut,
 }
 
@@ -692,7 +754,7 @@ type CachedPrefixSig = ((u64, u64, InstanceId, Option<Place>, ToolId), u64);
 /// Last full-frame fit preview render `(generation, record, crop view, binned, quality)`,
 /// for skipping redundant GPU renders. The generation makes an entry obsolete as soon as
 /// another request supersedes it, so it is never deduped against a cancelled render.
-type LastPreviewRender = (u64, EditRecord, Option<InstanceId>, bool, Quality);
+type LastPreviewRender = (u64, EditRecord, Option<CropView>, bool, Quality);
 
 pub struct State {
     engine: Option<Arc<Engine>>,
@@ -763,16 +825,22 @@ pub struct State {
     /// Last clean single tap on the photo `(clock_secs, [stage_x, stage_y])` eligible to pair
     /// with a second tap into a double-tap. Cleared on double-tap, pan, pinch, hold, or handle hit.
     photo_last_tap: Option<(f64, [f32; 2])>,
-    /// Timestamp of a clean single tap on a zoomed photo waiting past
-    /// [`DOUBLE_TAP_WINDOW_SECS`] to animate back to fit (cancelled by a second tap, drag,
-    /// pinch, hold, or entering an interactive canvas mode).
-    pending_single_tap_fit: Option<f64>,
+    /// Timestamp of a clean single tap on the photo waiting past [`DOUBLE_TAP_WINDOW_SECS`]
+    /// to hide or show the editor's controls (cancelled by a second tap, drag, pinch, hold,
+    /// or entering an interactive canvas mode).
+    pending_chrome_toggle: Option<f64>,
+    /// Everything but the photo is hidden (a single tap on the photo toggles it); zoom and
+    /// pan keep working and are never changed by the toggle.
+    chrome_hidden: bool,
+    /// A one-finger drag on the photo adjusting the open tool's sliders ([`photo_adjust`]).
+    photo_adjust: photo_adjust::PhotoAdjust,
     /// Active second press of a photo double-tap (disambiguates plain double-tap vs double-tap-drag).
     double_tap_drag: Option<DoubleTapDrag>,
     /// Active smooth ease-out zoom/pan animation (double-tap toggle or reset-zoom pill).
     zoom_anim: Option<ZoomAnim>,
-    /// Current layout target height of the bottom panel (0.0 when hidden).
-    panel_h_target: f32,
+    /// Current layout target of [`chrome_height`]: how much of the screen the controls around
+    /// the photo stage take beyond the top bar and bottom row.
+    chrome_h_target: f32,
     /// Snap-only flag: start the bottom panel scrolled to the bottom for `--snap`.
     snap_panel_bottom: bool,
     /// Active smooth ease-out stage / panel resize animation.
@@ -836,10 +904,8 @@ pub struct State {
     show_stack: bool,
     /// Active drag-and-drop reorder in the stack panel or a mask's layer list.
     stack_drag: Option<StackDrag>,
-    /// The mask screens over the same photo (see [`masks`]).
+    /// Mask mode over the same photo (see [`masks`]).
     masks: masks::Masks,
-    /// The Masks panel is open.
-    masks_open: bool,
     /// The RAW settings panel (demosaic choice) is open. It is its own panel entry, so it
     /// never appears merely because no tool is selected.
     raw_open: bool,
@@ -851,6 +917,12 @@ pub struct State {
     pub(crate) settings: settings::Settings,
     /// The Library, import picker and Settings screens, and which screen shows.
     pub(crate) lib: library_ui::LibraryUi,
+    /// The tools browser (the tool row's More cell) is open.
+    tools_open: bool,
+    /// The tools browser's tab: a category, or `None` for All.
+    tools_tab: Option<Category>,
+    /// The tools browser shows the pinned tools for reordering instead of its tabs.
+    pins_editing: bool,
     /// Undo and redo of the open photo's record.
     history: history::History,
     eyedropper: eyedropper::Eyedropper,
@@ -858,8 +930,17 @@ pub struct State {
     pub(crate) wheel_drag: Option<WheelVal>,
     pub(crate) curve_drag: Option<Curve>,
     pub(crate) canvas_drag: Option<CanvasDrag>,
-    /// Guided Upright drawing is armed for this instance (Geometry tab).
-    guide_armed: Option<InstanceId>,
+    /// The Guided Upright panel is open for this instance (Geometry tab): drags on the photo
+    /// draw guides.
+    guided_open: Option<InstanceId>,
+    /// The guide (index) selected in the Guided panel's list or last touched on the photo;
+    /// it is highlighted on the photo.
+    guide_selected: Option<usize>,
+    /// Clock until which the selected guide flashes after being picked in the list.
+    guide_flash_until: f64,
+    /// The length of the guide list when `guide_selected` was set: an undo or redo that
+    /// changes the list's length clears the selection, which may name another guide now.
+    guide_selected_len: usize,
     /// Active Guided Upright guide drawing / endpoint drag.
     guide_drag: Option<GuideDrag>,
     /// The current one-finger gesture was delegated to the photo (pan/hold/double-tap).
@@ -883,6 +964,10 @@ pub struct State {
     pub(crate) value_entry: Option<value_entry::ValueField>,
     /// The value dialog's text field.
     pub(crate) value_text: TextEdit,
+    /// The rename dialog, while it is open.
+    pub(crate) rename: Option<rename::Rename>,
+    /// The rename dialog's text field.
+    pub(crate) rename_text: TextEdit,
     /// The open tool's instance dropdown (in the panel header) is showing its list.
     pub(crate) instance_menu: bool,
     /// Which wheel a multi-wheel group shows, per tool instance and group path (the path's
@@ -897,7 +982,7 @@ pub struct State {
     /// Which instance's overlay the current base preview shows uncropped (see [`crop_view`]);
     /// updated when a full-frame answer lands. On-canvas handles are hidden until it matches
     /// the open panel, so they never draw over a preview of the other shape.
-    base_crop_view: Option<InstanceId>,
+    base_crop_view: Option<CropView>,
     /// Last full-frame fit preview request `(preview_record, crop_view, binned, quality)` dispatched,
     /// used to skip redundant GPU renders when an edit (e.g. crop box drag while uncropped)
     /// produces the exact same `preview_record()`.
@@ -910,15 +995,23 @@ pub struct State {
     /// edit revision it was worked out for, so the lens profile lookup does not run every
     /// frame.
     vignette_source: RefCell<Option<(prism_core::edit::SourceRef, u64, String)>>,
+    /// Whether the open photo carries distortion and chromatic aberration data
+    /// (`[distortion, chromatic aberration]`), for the RAW panel's switches; worked out once
+    /// per source.
+    lens_warp_available: RefCell<Option<(prism_core::edit::SourceRef, [bool; 2])>>,
     /// Last [`tool_prefix_sig`], reused while the record is unchanged (`edit_rev`): `poll`
     /// and `view` ask for it on every frame a curve or canvas tool is open.
     prefix_sig_cache: RefCell<Option<CachedPrefixSig>>,
     /// The instance the last preview request showed uncropped (see [`crop_view`]); `poll`
     /// re-renders when the panel's crop view changes.
-    shown_crop_view: Option<InstanceId>,
+    shown_crop_view: Option<CropView>,
     /// JPEG bytes rendered but not yet written: the output file is only ever created
     /// after these exist, so a failed export never leaves a 0-byte file behind.
     pending_jpeg: Option<Vec<u8>>,
+    /// The photo closed ([`State::close_photo`]) while its export was rendering, and the open
+    /// generation of its closing: the export still lands as if the photo were open, and then
+    /// the photo's pixels are freed.
+    closed_export: Option<(SourceId, u64)>,
     /// Bumped on every preview render request and every photo open; jobs and answers
     /// from an older generation never reach the preview.
     generation: Arc<AtomicU64>,
@@ -935,30 +1028,43 @@ pub struct State {
     render_lock: Arc<Mutex<()>>,
     /// Rasterized icons: UI icons by name, tool icons by tool id.
     icons: HashMap<String, Pixels>,
+    /// The window's height in points from the last layout (0 before the first), which caps
+    /// the panel's height ([`panel_height`]).
+    window_h: Cell<f32>,
 }
 
 impl State {
     fn new() -> Self {
+        // Tests keep everything in memory; they load a temporary folder when they need one.
+        let media: Arc<dyn media::Media> = if cfg!(test) {
+            Arc::new(media::NoMedia)
+        } else {
+            media::platform()
+        };
+        let dir = if cfg!(test) {
+            None
+        } else {
+            app_data::default_dir(media.as_ref())
+        };
+        Self::with_media(app_data::AppData::load(dir.as_deref()), media)
+    }
+
+    /// A fresh state over the app's stored data (its settings read from it), without the
+    /// phone's photos (tests).
+    #[cfg(test)]
+    fn with_data(app_data: app_data::AppData) -> Self {
+        Self::with_media(app_data, Arc::new(media::NoMedia))
+    }
+
+    /// A fresh state over the app's stored data (its settings read from it) and the phone's
+    /// photos.
+    fn with_media(app_data: app_data::AppData, media: Arc<dyn media::Media>) -> Self {
         let mut icons = HashMap::new();
         for (name, svg) in UI_ICONS {
             if let Some(p) = svg_pixels(svg) {
                 icons.insert(format!("ui:{name}"), p);
             }
         }
-        // Tests keep everything in memory; they load a temporary folder when they need one.
-        let app_data = app_data::AppData::load(
-            if cfg!(test) {
-                None
-            } else {
-                app_data::default_dir()
-            }
-            .as_deref(),
-        );
-        let media: Arc<dyn media::Media> = if cfg!(test) {
-            Arc::new(media::NoMedia)
-        } else {
-            media::platform()
-        };
         let no_storage = !cfg!(test) && app_data.dir().is_none();
         let mut s = Self {
             settings: app_data.settings(),
@@ -999,10 +1105,12 @@ impl State {
             holding_original: false,
             clock: 0.0,
             photo_last_tap: None,
-            pending_single_tap_fit: None,
+            pending_chrome_toggle: None,
+            chrome_hidden: false,
+            photo_adjust: photo_adjust::PhotoAdjust::default(),
             double_tap_drag: None,
             zoom_anim: None,
-            panel_h_target: 0.0,
+            chrome_h_target: 0.0,
             snap_panel_bottom: false,
             stage_anim: None,
             curve_hist_req: Latest::default(),
@@ -1037,16 +1145,21 @@ impl State {
             show_stack: false,
             stack_drag: None,
             masks: masks::Masks::default(),
-            masks_open: false,
             raw_open: false,
             lens_profiles_open: false,
             app_data,
+            tools_open: false,
+            tools_tab: None,
+            pins_editing: false,
             history: history::History::default(),
             eyedropper: eyedropper::Eyedropper::default(),
             wheel_drag: None,
             curve_drag: None,
             canvas_drag: None,
-            guide_armed: None,
+            guided_open: None,
+            guide_selected: None,
+            guide_flash_until: 0.0,
+            guide_selected_len: 0,
             guide_drag: None,
             guide_photo_drag: None,
             drag_moved: HashSet::new(),
@@ -1055,6 +1168,8 @@ impl State {
             value_entry_opened: 0.0,
             value_entry: None,
             value_text: TextEdit::default(),
+            rename: None,
+            rename_text: TextEdit::default(),
             instance_menu: false,
             wheel_selection: HashMap::new(),
             curve_selection: HashMap::new(),
@@ -1064,14 +1179,17 @@ impl State {
             last_preview_render: None,
             cached_tool_ctx: RefCell::new(None),
             vignette_source: RefCell::new(None),
+            lens_warp_available: RefCell::new(None),
             prefix_sig_cache: RefCell::new(None),
             shown_crop_view: None,
             pending_jpeg: None,
+            closed_export: None,
             generation: Arc::new(AtomicU64::new(0)),
             open_gen: Arc::new(AtomicU64::new(0)),
             engine_epoch: 0,
             render_lock: Arc::new(Mutex::new(())),
             icons,
+            window_h: Cell::new(0.0),
         };
         if no_storage {
             s.show_toast(
@@ -1088,12 +1206,15 @@ impl State {
         self.wheel_drag = None;
         self.curve_drag = None;
         self.canvas_drag = None;
-        self.guide_armed = None;
+        self.guided_open = None;
+        self.guide_selected = None;
+        self.guide_flash_until = 0.0;
         self.guide_drag = None;
         self.guide_photo_drag = None;
         self.drag_moved.clear();
         self.slider_thumb_tap.clear();
         self.matrix_last_tap = None;
+        self.photo_adjust.clear();
     }
 
     /// Imports the lens profile file `name` (lensfun XML) and applies it. Not an edit.
@@ -1126,6 +1247,7 @@ impl State {
         };
         self.app_data.apply_lens_profiles(&eng);
         self.vignette_source.replace(None);
+        self.lens_warp_available.replace(None);
         self.original_gen.fetch_add(1, Ordering::SeqCst);
         self.original_rendered.cancel();
         self.clear_original_busy();
@@ -1191,7 +1313,9 @@ impl State {
     fn close_other_panels(&mut self) {
         self.show_stack = false;
         self.raw_open = false;
-        self.masks_open = false;
+        masks::close_panels_of_mode(self);
+        self.tools_open = false;
+        self.pins_editing = false;
     }
 
     /// Where `id` will be inserted if it is the pending instance.
@@ -1215,7 +1339,7 @@ impl State {
 
     pub(crate) fn clear_photo_tap(&mut self) {
         self.photo_last_tap = None;
-        self.pending_single_tap_fit = None;
+        self.pending_chrome_toggle = None;
         self.double_tap_drag = None;
         self.zoom_anim = None;
     }
@@ -1232,6 +1356,8 @@ impl State {
 
     fn reset_view_state(&mut self) {
         value_entry::close(self);
+        self.photo_adjust.reset();
+        rename::close(self);
         self.masks.reset();
         self.history = history::History::default();
         eyedropper::disarm(self);
@@ -1270,7 +1396,8 @@ impl State {
         self.frame_px = (0, 0);
         self.base_frame_px = (0, 0);
         self.fit_preview_rev = 0;
-        self.panel_h_target = 0.0;
+        self.chrome_h_target = 0.0;
+        self.chrome_hidden = false;
         self.stage_anim = None;
         self.curve_hist_req.cancel();
         self.curve_hist_in_flight = None;
@@ -1296,10 +1423,32 @@ impl State {
         self.rec.as_ref()?.find(id)
     }
 
+    /// The input [`Ctx`] of instance `id` (committed or pending), from the UI-thread cache.
+    pub(crate) fn instance_ctx(&self, id: InstanceId) -> Option<Ctx> {
+        let (eng, rec) = (self.engine.as_ref()?, self.rec.as_ref()?);
+        let inst = self.find_instance(id)?;
+        self.tool_ctx_cached(eng, rec, inst, self.pending_place(id))
+    }
+
+    /// Instance `id`'s params as its panel shows them. White Balance in As Shot shows the
+    /// photo's as-shot Temp and Tint, which it does not store ([`white_balance::shown`]);
+    /// everything else shows its stored values.
+    pub(crate) fn shown_params(&self, id: InstanceId) -> Option<Cow<'_, Params>> {
+        let inst = self.find_instance(id)?;
+        if !white_balance::is_white_balance(&inst.tool) {
+            return Some(Cow::Borrowed(&inst.params));
+        }
+        let def = self.engine.as_ref()?.registry().tool(&inst.tool)?;
+        Some(match self.instance_ctx(id) {
+            Some(ctx) => Cow::Owned(white_balance::shown(def, &inst.params, &ctx)),
+            None => Cow::Borrowed(&inst.params),
+        })
+    }
+
     /// Whether `preview` is the fit base for the current output frame and crop view. While
     /// this is false, a zoomed ROI would be derived from the wrong shape or content, so
     /// `render_inner` renders the full fit first.
-    fn base_is_current(&self, next_crop_view: Option<InstanceId>) -> bool {
+    fn base_is_current(&self, next_crop_view: Option<CropView>) -> bool {
         self.base_crop_view == next_crop_view && self.base_frame_px == self.frame_px
     }
 
@@ -1349,7 +1498,7 @@ impl State {
     fn visible_tile_list(
         &self,
         ns: tiles::TileNamespace,
-        crop_view: Option<InstanceId>,
+        crop_view: Option<CropView>,
         frame_px: (u32, u32),
         level: u8,
     ) -> Vec<tiles::TileSlot> {
@@ -1726,7 +1875,7 @@ impl State {
         &mut self,
         generation: u64,
         quality: Quality,
-        next_crop_view: Option<InstanceId>,
+        next_crop_view: Option<CropView>,
         edit_rev: u64,
         binned: bool,
         track_slow: bool,
@@ -1851,16 +2000,102 @@ impl State {
     /// Re-renders the preview (full frame at fit, or visible ROI while zoomed) on a worker
     /// thread. Pixels are applied in `poll` only when the answer is still the newest.
     fn render(&mut self, quality: Quality) {
-        self.render_inner(quality, true);
+        self.render_inner(quality, true, true);
     }
 
     /// Renders the full fit frame even while zoomed. Used when the frame or the crop view
     /// changed: the base pixels must match the new view before a fresh ROI is derived.
     fn render_fit(&mut self, quality: Quality) {
-        self.render_inner(quality, false);
+        self.render_inner(quality, false, true);
     }
 
-    fn render_inner(&mut self, quality: Quality, allow_zoom: bool) {
+    /// Shows a committed crop at once: when the preview shows instance `id` uncropped (its
+    /// crop view, at fit), replaces it with the part inside `id`'s crop box, scaled to fit,
+    /// until the real render lands. Only when that is what the render will show: `id` is in
+    /// the photo's own stack and nothing enabled above it is a mask or depends on the frame
+    /// ([`frame_sensitive`]), and the cropped frame's size is the box's share of the
+    /// uncropped one. Returns whether it did.
+    fn show_rough_crop(&mut self, id: InstanceId) -> bool {
+        if self.base_crop_view != Some(CropView::Crop(id))
+            || self.zoom.is_zoomed()
+            || !self.has_preview
+        {
+            return false;
+        }
+        let (Some(eng), Some(rec)) = (self.engine.clone(), self.rec.as_ref()) else {
+            return false;
+        };
+        let Some(at) = rec
+            .stack
+            .iter()
+            .position(|e| matches!(e, StackEntry::Tool(i) if i.id == id))
+        else {
+            return false;
+        };
+        let above_changes_crop = rec.stack[at + 1..].iter().any(|e| match e {
+            StackEntry::Masked(m) => m.enabled,
+            StackEntry::Tool(i) => {
+                i.enabled && eng.registry().tool(&i.tool).is_none_or(frame_sensitive)
+            }
+        });
+        if above_changes_crop {
+            return false;
+        }
+        let Some(inst) = rec.find(id) else {
+            return false;
+        };
+        let Some(bounds) = eng
+            .registry()
+            .tool(&inst.tool)
+            .and_then(|d| d.callbacks.bounds.clone())
+        else {
+            return false;
+        };
+        let (Ok(ctx), Ok(frame)) = (
+            eng.tool_ctx(rec, id),
+            eng.render_size(rec, RenderRequest::full(1.0)),
+        ) else {
+            return false;
+        };
+        let pre = prism_tools::geometry_pre_crop_frame(&inst.params, ctx.frame);
+        let crop = bounds(&inst.params, &ctx, ctx.frame);
+        let base = self.base_frame_px;
+        let share = [crop.width() / pre[0], crop.height() / pre[1]];
+        let matches = |share: f32, base: u32, now: u32| {
+            (share * base as f32 - now as f32).abs() <= 2.0 + now as f32 * 0.01
+        };
+        if !(pre[0] > 0.0 && pre[1] > 0.0)
+            || !matches(share[0], base.0, frame.w)
+            || !matches(share[1], base.1, frame.h)
+        {
+            return false;
+        }
+        let cropped = self.preview.with_rgba(|w, h, rgba| {
+            let px = |v: f32, size: u32| ((v * size as f32).round() as u32).min(size);
+            let (x0, x1) = (px(crop.min.x / pre[0], w), px(crop.max.x / pre[0], w));
+            let (y0, y1) = (px(crop.min.y / pre[1], h), px(crop.max.y / pre[1], h));
+            let (cw, ch) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+            let mut out = Vec::with_capacity(cw as usize * ch as usize * 4);
+            for y in y0..y1 {
+                let row = (y as usize * w as usize + x0 as usize) * 4;
+                out.extend_from_slice(&rgba[row..row + cw as usize * 4]);
+            }
+            (cw, ch, out)
+        });
+        let Some((cw, ch, out)) = cropped.filter(|(cw, ch, _)| *cw > 0 && *ch > 0) else {
+            return false;
+        };
+        self.preview.set(cw, ch, out);
+        self.frame_px = (frame.w, frame.h);
+        self.base_frame_px = self.frame_px;
+        self.base_crop_view = None;
+        true
+    }
+
+    /// `progressive` allows the quick first pass on slow photos; off when the preview
+    /// already shows a rough version of the result ([`Self::show_rough_crop`]), which a
+    /// 400 px pass would only blur.
+    fn render_inner(&mut self, quality: Quality, allow_zoom: bool, progressive: bool) {
         let (Some(eng), Some(rec)) = (self.engine.clone(), self.preview_record()) else {
             return;
         };
@@ -1924,6 +2159,7 @@ impl State {
         // from the existing proxy first, then chain the 1600 px Final when it lands.
         let long_edge = self.base_frame_px.0.max(self.base_frame_px.1);
         let initial_quality = if quality == Quality::Final
+            && progressive
             && self.has_preview
             && self.open_stage >= OpenStage::Binned
             && self.last_fit_final_ms > PROGRESSIVE_THRESHOLD_MS
@@ -2090,14 +2326,15 @@ impl State {
         }
     }
 
-    /// What the preview renders: the record, except that while a crop is being edited
-    /// ([`crop_view`]) that instance shows every transform but no crop, so the crop box can
-    /// be drawn over everything it could keep.
+    /// What the preview renders: the record, except that while a crop is being edited or the
+    /// Guided panel is open ([`crop_view`]) that instance renders as [`CropView::params`]
+    /// says: without its crop (and, for guides, at 100 % Scale), so the crop box or guides
+    /// can be drawn over the whole photo.
     fn preview_record(&self) -> Option<EditRecord> {
         let mut rec = self.rec.clone()?;
-        if let Some(id) = crop_view(self)
-            && let Some(inst) = rec.find_mut(id)
-            && let Some(p) = prism_tools::geometry_uncropped(&inst.params)
+        if let Some(view) = crop_view(self)
+            && let Some(inst) = rec.find_mut(view.id())
+            && let Some(p) = view.params(&inst.params)
         {
             inst.params = p;
         }
@@ -2119,8 +2356,8 @@ impl State {
         let cur_h = (anim.from_stage_h + (anim.to_stage_h - anim.from_stage_h) * ease).max(1.0);
         let to_h = anim.to_stage_h.max(1.0);
         let aspect = self.preview_aspect();
-        let fit_cur = widgets::image_fit_rect(anim.stage_w, cur_h, aspect);
-        let fit_to = widgets::image_fit_rect(anim.stage_w, to_h, aspect);
+        let fit_cur = self.zoom.fit_rect(anim.stage_w, cur_h, aspect);
+        let fit_to = self.zoom.fit_rect(anim.stage_w, to_h, aspect);
         let s = if fit_to[2] > 0.0 {
             fit_cur[2] / fit_to[2]
         } else {
@@ -2133,7 +2370,7 @@ impl State {
     /// True from the handler that changes the panel height until `poll` starts the stage
     /// animation for it.
     fn stage_resize_pending(&self) -> bool {
-        self.has_preview && (desired_panel_height(self) - self.panel_h_target).abs() > 0.5
+        self.has_preview && (chrome_height(self) - self.chrome_h_target).abs() > 0.5
     }
 
     /// Height of the photo clip while the stage resizes, given the stage height `stage_h` the
@@ -2145,7 +2382,7 @@ impl State {
     fn photo_clip_h(&self, stage_h: f32) -> Option<f32> {
         if let Some(anim) = self.stage_anim {
             Some(anim.from_stage_h.max(anim.to_stage_h))
-        } else if self.stage_resize_pending() && desired_panel_height(self) > self.panel_h_target {
+        } else if self.stage_resize_pending() && chrome_height(self) > self.chrome_h_target {
             // The stage is about to shrink: hold its current height for this frame.
             Some(stage_h)
         } else {
@@ -2259,7 +2496,7 @@ impl State {
     /// ends while the existing pixels scale via a single GPU `Live` transform.
     fn start_double_tap_zoom(&mut self, anchor: [f32; 2], aspect: f32, tx: &mut Tx) {
         self.photo_last_tap = None;
-        self.pending_single_tap_fit = None;
+        self.pending_chrome_toggle = None;
         self.double_tap_drag = None;
         self.zoom_gesture_active = false;
         self.cancel_original_speculation();
@@ -2502,9 +2739,9 @@ impl State {
     }
 
     /// Closes the photo in the editor (leaving it for the Library): cancels its open and
-    /// renders, drops everything derived from it, and frees its decoded pixels in the engine on
-    /// a worker (under the render lock, and only if no newer open took over meanwhile). An
-    /// export still rendering is cancelled.
+    /// renders, drops everything derived from it, and frees its decoded pixels in the engine
+    /// ([`State::free_sources`]). An export still rendering goes on: its photo's pixels are
+    /// freed once it lands.
     fn close_photo(&mut self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.opened.cancel();
@@ -2514,19 +2751,28 @@ impl State {
         self.slow_render.cancel();
         self.original_rendered.cancel();
         self.curve_hist_req.cancel();
-        if self.exported.is_pending() {
-            self.show_toast("Export cancelled", ToastKind::Info);
-        }
-        self.exported.cancel();
         self.clear_render_busy();
         self.clear_original_busy();
         *self.embedded_slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
         let open_gen = self.open_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.lib.editing = None;
-        self.rec = None;
+        let exporting = self.exported.is_pending();
+        if let Some(rec) = self.rec.take()
+            && exporting
+        {
+            self.closed_export = Some((rec.source.id, open_gen));
+        }
         self.name.clear();
         self.reset_view_state();
         self.has_preview = false;
+        if !exporting {
+            self.free_sources(open_gen);
+        }
+    }
+
+    /// Frees the engine's decoded photos on a worker, under the render lock, unless an open
+    /// newer than `open_gen` took over meanwhile (it frees them itself).
+    fn free_sources(&self, open_gen: u64) {
         let Some(eng) = self.engine.clone() else {
             return;
         };
@@ -2571,6 +2817,7 @@ impl State {
         self.open_gen.fetch_add(1, Ordering::SeqCst);
         self.engine_epoch += 1;
         self.engine = None;
+        self.closed_export = None;
         self.rec = None;
         self.name.clear();
         self.reset_view_state();
@@ -2744,7 +2991,7 @@ struct PreviewOut {
     frame_px: (u32, u32),
     /// Which instance this request showed uncropped ([`crop_view`]), captured with the
     /// request so a full-frame answer can record exactly what its base pixels show.
-    crop_view: Option<InstanceId>,
+    crop_view: Option<CropView>,
     /// Edit revision of the record that produced these pixels.
     edit_rev: u64,
     /// Open generation (checked for background `original_fit` renders).
@@ -2790,7 +3037,7 @@ fn render_preview(
     rec: &EditRecord,
     generation: u64,
     quality: Quality,
-    crop_view: Option<InstanceId>,
+    crop_view: Option<CropView>,
     edit_rev: u64,
 ) -> Result<PreviewOut, String> {
     render_preview_with(eng, rec, generation, quality, crop_view, edit_rev, false)
@@ -2801,7 +3048,7 @@ fn render_preview_with(
     rec: &EditRecord,
     generation: u64,
     quality: Quality,
-    crop_view: Option<InstanceId>,
+    crop_view: Option<CropView>,
     edit_rev: u64,
     binned: bool,
 ) -> Result<PreviewOut, String> {
@@ -2849,7 +3096,7 @@ fn render_preview_with(
     })
 }
 
-/// Where a screen's tools live: the photo's stack, or one mask's adjustments.
+/// Where tools live: the photo's stack, or one mask's adjustments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     Stack,
@@ -2892,7 +3139,8 @@ impl Place {
     }
 }
 
-/// The place whose tools the open screen edits.
+/// The place whose tools the tool row and panels edit: the selected mask's adjustments in Mask
+/// mode, else the photo's stack.
 fn place(s: &State) -> Place {
     s.masks.adjusted().map_or(Place::Stack, Place::Mask)
 }
@@ -3268,6 +3516,12 @@ fn open_photo_with(
     let (img, mut rec) = eng
         .open(&src, store)
         .map_err(|e| OpenErr::cleared(e.to_string(), open_gen))?;
+    // A library photo's record follows its entry, so it may have been made from the file's
+    // bytes before another app changed them: it now edits these bytes.
+    rec.source = SourceRef {
+        id: img.id.clone(),
+        content_hash: img.content_hash,
+    };
     if saved.is_none() {
         add_default_raw_tools(eng, &mut rec, raw_tools);
     }
@@ -3390,13 +3644,14 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         value_entry::open(s, field, clock);
         changed = true;
     }
-    // A single photo tap while zoomed that no second tap turned into a double-tap returns to fit.
-    if s.pending_single_tap_fit
+    // A single photo tap that no second tap turned into a double-tap hides or shows the
+    // controls; zoom and pan stay as they are.
+    if s.pending_chrome_toggle
         .is_some_and(|t0| clock - t0 > DOUBLE_TAP_WINDOW_SECS)
     {
-        s.pending_single_tap_fit = None;
-        if can_single_tap_fit(s) && s.zoom_anim.is_none() && !s.holding_original && !s.hold_armed {
-            s.animate_reset_zoom(tx);
+        s.pending_chrome_toggle = None;
+        if can_toggle_chrome(s) && !s.holding_original && !s.hold_armed {
+            s.chrome_hidden = !s.chrome_hidden;
             changed = true;
         }
     }
@@ -3410,7 +3665,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         // aligned instead of jumping on a stale baseline.
         let (bz, bp) = s.zoom_baked.get();
         let stage = s.zoom.stage_size();
-        let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
+        let fit = s.zoom.fit_rect(stage[0], stage[1], aspect);
         s.zoom_baked
             .set((bz, ZoomView::clamp_pan(stage, fit[2] * bz, fit[3] * bz, bp)));
         let u = if anim.duration > 0.0 {
@@ -3445,10 +3700,10 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     // Smooth ease-out photo stage & panel resize animation: when a panel opens, closes, or
-    // switches height, animate the photo layers via GPU `live_scale`/`live_offset` in lockstep
+    // switches height, or the controls hide or show, animate the photo layers via GPU `live_scale`/`live_offset` in lockstep
     // with the panel tween with zero per-frame re-renders; settle sharp tiles once done.
-    let desired_panel_h = desired_panel_height(s);
-    if (desired_panel_h - s.panel_h_target).abs() > 0.5 {
+    let desired_panel_h = chrome_height(s);
+    if (desired_panel_h - s.chrome_h_target).abs() > 0.5 {
         let cur_panel_h = if let Some(prev) = s.stage_anim {
             let u = if prev.duration > 0.0 {
                 ((clock - prev.start_clock) / prev.duration).clamp(0.0, 1.0)
@@ -3458,7 +3713,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             let e = Easing::EASE_OUT.eval(u as f32);
             prev.from_panel_h + (prev.to_panel_h - prev.from_panel_h) * e
         } else {
-            s.panel_h_target
+            s.chrome_h_target
         };
         let stage = s.zoom.stage_size();
         let cur_stage_h = if let Some(prev) = s.stage_anim {
@@ -3473,7 +3728,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             stage[1]
         };
         let to_stage_h = (cur_stage_h + (cur_panel_h - desired_panel_h)).max(1.0);
-        s.panel_h_target = desired_panel_h;
+        s.chrome_h_target = desired_panel_h;
         if s.has_preview && stage[0] > 0.0 && cur_stage_h > 0.0 {
             s.stage_anim = Some(StageAnim {
                 start_clock: clock,
@@ -3523,6 +3778,26 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    // An undo or redo that changed the guide list's length leaves the selection pointing at
+    // another guide (or none): clear it.
+    if s.guide_selected.is_some()
+        && s.guided_open
+            .and_then(|id| s.find_instance(id))
+            .is_none_or(|i| instance_guides(i).len() != s.guide_selected_len)
+    {
+        s.guide_selected = None;
+        s.guide_flash_until = 0.0;
+        changed = true;
+    }
+    // A guide picked in the Guided panel flashes: redraw every frame until it ends.
+    if s.guide_flash_until > 0.0 {
+        if clock >= s.guide_flash_until {
+            s.guide_flash_until = 0.0;
+        } else {
+            tx.wake_after(Duration::ZERO);
+        }
+        changed = true;
+    }
     // Opening or leaving a crop (tab switch, panel close, another tool) changes what the
     // preview shows without editing the record. While zoomed the fit base is stale too, so
     // refresh it first; pyramid tiles are scheduled once that full frame lands.
@@ -3531,7 +3806,16 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         if s.zoom.is_zoomed() {
             s.render_fit(Quality::Final);
         } else {
-            s.render(Quality::Final);
+            // Leaving a crop (closing the tool or opening another): show the crop from the
+            // pixels on screen while the cropped frame renders (it may develop a finer
+            // proxy, which takes a moment). A tab switch within the tool renders normally.
+            let rough = match (crop_view(s), s.shown_crop_view) {
+                (None, Some(CropView::Crop(id))) if panel_view(s) != PanelView::Tool(id) => {
+                    s.show_rough_crop(id)
+                }
+                _ => false,
+            };
+            s.render_inner(Quality::Final, true, !rough);
         }
         changed = true;
     }
@@ -4080,6 +4364,8 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     if let Some(r) = s.exported.take() {
         changed = true;
+        // A photo closed while this export rendered is no longer needed once it lands.
+        let closed = s.closed_export.take();
         match r {
             Ok(out) => {
                 // The bytes exist, but only now that they are still the active photo's
@@ -4089,7 +4375,10 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 let still_active = s
                     .rec
                     .as_ref()
-                    .is_some_and(|rec| rec.source.id == out.source_id);
+                    .is_some_and(|rec| rec.source.id == out.source_id)
+                    || s.closed_export
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == out.source_id);
                 if still_active && s.engine_epoch == out.engine_epoch {
                     s.pending_jpeg = Some(out.jpeg);
                     // The name from export time, not the (possibly changed) current
@@ -4136,6 +4425,9 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 // No engine: it was already lost and dropped; this error is stale.
             }
         }
+        if let Some((_, open_gen)) = closed {
+            s.free_sources(open_gen);
+        }
     }
     if let Some(r) = s.saved.take() {
         changed = true;
@@ -4149,7 +4441,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= eyedropper::poll(s, tx);
-    changed | masks::poll(s)
+    changed | masks::poll(s, tx)
 }
 
 // ── edits ───────────────────────────────────────────────────────────
@@ -4209,6 +4501,7 @@ fn open_tool(s: &mut State, tool: &ToolId) {
         params: def.default_params(),
         opacity: 1.0,
         blend: Blend::default(),
+        name: None,
     }));
     s.set_selected(None);
 }
@@ -4375,9 +4668,24 @@ fn siblings<'a>(rec: &'a EditRecord, place: Place, inst: &Instance) -> Vec<(usiz
     tool_instances(entries_with(rec, place, inst.id), &inst.tool)
 }
 
-/// An instance's display name: the tool name, numbered "Basic · 2" (in the order they apply)
-/// when the stack (or the mask it is in) holds several instances of the tool.
+/// An instance's display name: the user's own name when set ([`Instance::name`]), else
+/// [`default_instance_name`].
 fn instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
+    match inst
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        Some(name) => name.to_string(),
+        None => default_instance_name(eng, rec, inst),
+    }
+}
+
+/// The name an instance shows without one of its own: the tool name, numbered "Basic · 2" (in
+/// the order they apply) when the stack (or the mask it is in) holds several instances of the
+/// tool.
+fn default_instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
     let base = eng
         .registry()
         .tool(&inst.tool)
@@ -4465,6 +4773,8 @@ fn set_at(v: &mut ParamValue, path: &[Seg], x: f32) {
         (V::Bool(b), []) => *b = x > 0.5,
         (V::Enum(e), []) => *e = x.max(0.0) as usize,
         (V::Range(r), [Seg::Comp(c)]) => *[&mut r.lo, &mut r.hi, &mut r.feather][*c] = x,
+        // A hue is an angle: 360° is stored as 0°, the default, not as a change.
+        (V::Wheel(w), [Seg::Comp(0)]) => w.hue = x.rem_euclid(360.0),
         (V::Wheel(w), [Seg::Comp(c)]) => *[&mut w.hue, &mut w.sat, &mut w.lum][*c] = x,
         (V::Color(c), [Seg::Comp(i)]) => c[*i] = x,
         (V::Point(p), [Seg::Comp(c)]) => *[&mut p.x, &mut p.y][*c] = x,
@@ -4513,8 +4823,7 @@ pub(crate) fn current_scalar(s: &State, id: InstanceId, path: &[Seg]) -> Option<
     let [Seg::Key(key), rest @ ..] = path else {
         return None;
     };
-    s.find_instance(id)?
-        .params
+    s.shown_params(id)?
         .0
         .get(key)
         .and_then(|v| scalar_at(v, rest))
@@ -4544,8 +4853,8 @@ fn split_path(path: &[Seg]) -> (ParamPath, &[Seg]) {
 ///   once, but `on_change` cannot rewrite the changed value. Re-running the unchanged
 ///   crop-rect path lets effective Constrain write the fit.
 /// - The first guide (list empty → non-empty) zeroes manual Vertical, Horizontal and Rotate
-///   (Straighten follows Rotate), Lightroom-style. `on_change` cannot see the previous list.
-///   Clearing guides does not restore them; Undo does.
+///   (Straighten follows Rotate), Lightroom-style, and turns Constrain crop on. `on_change`
+///   cannot see the previous list. Clearing guides does not restore them; Undo does.
 fn geometry_follow_ups(
     def: &ToolDef,
     before: &Params,
@@ -4574,6 +4883,13 @@ fn geometry_follow_ups(
             "geometry.rotate",
         ] {
             apply(params, key, ParamValue::Float(0.0));
+        }
+        // Guided Upright crops to the corrected photo: Constrain crop goes on with the
+        // first guide (unless even the maximum Scale cannot cover the crop).
+        if params.get_at_as::<bool>("geometry.constrain") != Some(true)
+            && prism_tools::geometry_can_constrain(params, ctx)
+        {
+            apply(params, "geometry.constrain", ParamValue::Bool(true));
         }
     }
 }
@@ -4627,6 +4943,7 @@ fn write_param(
             &schema,
             quality,
         );
+        white_balance::settle(def, &ctx, &schema, &mut inst.params);
         if inst.params == pending.params {
             // Not a real change (double-tapping a default control): stay pending.
             return;
@@ -4656,6 +4973,7 @@ fn write_param(
             return;
         }
         geometry_follow_ups(def, &inst.params, &mut params, &ctx, &schema, quality);
+        white_balance::settle(def, &ctx, &schema, &mut params);
     } else {
         let mut next = rec.clone();
         if eng.set_param(&mut next, id, &schema, value).is_err() {
@@ -4809,62 +5127,46 @@ impl Ctl<'_> {
         c
     }
 
-    /// Guided Upright's controls, at the top of the Geometry tab: arm drawing, clear the
-    /// guides and a short hint. The guide values themselves are hidden schema fields.
-    fn guides_controls(&self, inst: &Instance) -> El {
+    /// The Geometry tab's entry to Guided Upright: a full-width row, like the RAW panel's
+    /// Lens profiles row, that opens the Guided panel ([`guided_panel`]).
+    fn guided_row(&self, inst: &Instance) -> El {
         let id = self.id;
         let t = tok::theme(true);
         let guides = instance_guides(inst);
-        let armed = self.state.guide_armed == Some(id);
-        let mut buttons = row().w_full().gap(6.0).flex_wrap().child(
-            pill_button(format!("guides-armed-{}", id.0), "Guided", armed)
-                .role("switch")
-                .checked(armed)
-                .label("Guided Upright: draw guides on the photo")
-                .on_press(move |s: &mut State| {
-                    s.guide_armed = if s.guide_armed == Some(id) {
-                        None
-                    } else {
-                        Some(id)
-                    };
-                    s.guide_drag = None;
-                    s.clear_photo_tap();
-                }),
-        );
-        if !guides.is_empty() {
-            buttons = buttons.child(
-                pill_button(format!("guides-clear-{}", id.0), "Clear guides", false)
-                    .label("Clear all Guided Upright guides")
-                    .on_press(move |s: &mut State| {
-                        write_guides(s, id, &[], Quality::Final);
-                    }),
-            );
-        }
-        let hint = if armed {
-            format!(
-                "Drag along a line that should be vertical or horizontal. {}/{} guides.",
-                guides.len(),
-                GUIDE_MAX
-            )
-        } else if guides.is_empty() {
-            "Tap Guided, then drag along edges that should be straight.".to_string()
-        } else {
-            format!(
-                "{} guides. Drag an endpoint to adjust; double-tap a guide to delete.",
-                guides.len()
-            )
+        let shown = guides.iter().filter(|g| g.enabled).count();
+        let detail = match (guides.len(), shown) {
+            (0, _) => "Draw lines that should be straight".to_string(),
+            (1, 1) => "1 guide".to_string(),
+            (n, m) if n == m => format!("{n} guides"),
+            (n, m) => format!("{n} guides, {} hidden", n - m),
         };
-        self.group(
-            "Guided Upright",
-            vec![
-                buttons,
-                text(hint)
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .pb(6.0)
-                    .wrap(),
-            ],
-        )
+        row()
+            .key(format!("guides-open-{}", id.0))
+            .w_full()
+            .h(STACK_ROW_H)
+            .px(4.0)
+            .gap(10.0)
+            .center_y()
+            .radius(12.0)
+            .hover(t.hover)
+            .press(t.press)
+            .role("button")
+            .label(format!("Guided Upright, {detail}"))
+            .child(icon(self.state, "ui:edit", 20.0).a11y_hidden())
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .a11y_hidden()
+                    .child(text("Guided Upright").font(type_::BODY).color(t.text))
+                    .child(
+                        text(detail)
+                            .font(type_::LABEL)
+                            .color(t.text_secondary)
+                            .truncate(),
+                    ),
+            )
+            .on_press(move |s: &mut State| open_guided(s, id))
     }
 
     /// The controls of every parameter of one tool instance, as its panel shows them; for a
@@ -4891,23 +5193,34 @@ impl Ctl<'_> {
                 .collect();
             let mut out = self.children(&[Seg::Key(tab.key.clone())], items);
             if tab.key == "geometry" {
-                out.insert(0, self.guides_controls(inst));
+                out.insert(0, self.guided_row(inst));
             }
             return out;
         }
+        let shown = self.state.shown_params(self.id);
+        let params = shown.as_deref().unwrap_or(&inst.params);
+        // White Balance's sliders are centred on the photo's as-shot values.
+        let wb_ctx = white_balance::is_white_balance(&inst.tool)
+            .then(|| self.state.instance_ctx(self.id))
+            .flatten();
         let items = def
             .params
             .iter()
             .filter(|spec| !spec.hidden)
             .map(|spec| {
-                let v = inst
-                    .params
+                let v = params
                     .value(&spec.key)
                     .cloned()
                     .unwrap_or_else(|| spec.kind.default_value());
+                let mut kind = spec.kind.clone();
+                if let (Some(ctx), ParamKind::Float { default, .. }) = (&wb_ctx, &mut kind)
+                    && let Some(d) = white_balance::slider_default(def, ctx, &spec.key)
+                {
+                    *default = d;
+                }
                 (
                     spec.label.clone(),
-                    spec.kind.clone(),
+                    kind,
                     v,
                     vec![Seg::Key(spec.key.clone())],
                 )
@@ -5049,7 +5362,7 @@ impl Ctl<'_> {
                     ..
                 },
                 V::Float(x),
-            ) => widgets::slider(
+            ) => widgets::slider_picking(
                 id,
                 &path,
                 label,
@@ -5059,6 +5372,7 @@ impl Ctl<'_> {
                 0.0,
                 *unit,
                 self.width,
+                self.neutral_eyedropper(&path),
             ),
             (K::Angle { default }, V::Float(x)) => widgets::slider(
                 id,
@@ -5142,17 +5456,8 @@ impl Ctl<'_> {
                 self.group(label, vec![control])
             }
             (K::Range { default }, V::Range(r)) => {
-                let pick = self.eyedropper(label, kind, &path);
-                let width = self.width - if pick.is_some() { 52.0 } else { 0.0 };
-                let range = widgets::range(id, &path, label, *r, *default, width);
-                match pick {
-                    Some(pick) => row()
-                        .w_full()
-                        .gap(4.0)
-                        .child(el().w(width).child(range))
-                        .child(pick),
-                    None => range,
-                }
+                let pick = self.eyedropper(label, kind, &path, eyedropper::Size::Label);
+                widgets::range(id, &path, label, *r, *default, self.width, pick)
             }
             (K::Wheel { default }, V::Wheel(w)) => {
                 widgets::wheel(id, &path, label, *w, *default, self.width, self.scale)
@@ -5161,7 +5466,7 @@ impl Ctl<'_> {
                 self.state, id, &path, label, c, default, *periodic, self.width, self.scale,
             ),
             (K::Color { default, .. }, V::Color(c)) => {
-                let pick = self.eyedropper(label, kind, &path);
+                let pick = self.eyedropper(label, kind, &path, eyedropper::Size::Row);
                 widgets::color(self.k, id, &path, label, *c, *default, self.width, pick)
             }
             (K::Point { .. }, V::Point(_)) | (K::Rect { .. }, V::Rect(_)) => self.group(
@@ -5314,10 +5619,35 @@ fn has_canvas_targets(specs: &[ParamSpec]) -> bool {
     specs.iter().any(|p| !p.hidden && kind_has(&p.kind))
 }
 
-/// The frame-changing tool whose crop is being edited: its panel is open on parameters that
-/// hold its crop rect (the Crop & Rotate tab). The preview then shows it uncropped, with
-/// every transform kept, under the crop box.
-fn crop_view(s: &State) -> Option<InstanceId> {
+/// Whether a tool's output depends on where a pixel is in the frame or on the whole frame
+/// (so a crop below it changes more than which pixels are kept): it changes the frame,
+/// reads a frame probe, or its shaders read the position, frame size or tile origin.
+fn frame_sensitive(def: &ToolDef) -> bool {
+    const READS: [&str; 5] = [
+        "ctx.pos",
+        "ctx.frame",
+        "core_globals.frame",
+        "core_globals.origin",
+        "core_globals.probe",
+    ];
+    let reads = |wgsl: &str| READS.iter().any(|r| wgsl.contains(r));
+    def.changes_frame()
+        || def.callbacks.frame_probe.is_some()
+        || match &def.kind {
+            ToolKind::Pixel { wgsl, .. } => reads(wgsl),
+            ToolKind::Filter(g) | ToolKind::MaskModifier(g) => {
+                g.passes.iter().any(|p| reads(&p.wgsl))
+                    || g.pixel_wgsl.as_deref().is_some_and(reads)
+            }
+            _ => true,
+        }
+}
+
+/// The geometry instance the preview shows differently from the edit, and how: its crop
+/// is being edited (its panel is open on parameters that hold its crop rect, the Crop &
+/// Rotate tab), so it shows uncropped with every transform kept, under the crop box; or its
+/// Guided panel is open, so it shows uncropped at 100 % Scale, under the guides.
+fn crop_view(s: &State) -> Option<CropView> {
     let PanelView::Tool(id) = panel_view(s) else {
         return None;
     };
@@ -5326,61 +5656,43 @@ fn crop_view(s: &State) -> Option<InstanceId> {
         return None;
     }
     let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
+    if s.guided_open == Some(id)
+        && active_tab(s, id, def).is_some_and(|t| t.key == "geometry")
+        && prism_tools::geometry_guided_view(&inst.params).is_some()
+    {
+        return Some(CropView::Guided(id));
+    }
     let shows_rect = visible_specs(s, id, def)
         .iter()
         .any(|p| !p.hidden && kind_has_rect(&p.kind));
     (def.changes_frame() && shows_rect && prism_tools::geometry_uncropped(&inst.params).is_some())
-        .then_some(id)
+        .then_some(CropView::Crop(id))
 }
 
-/// The tool row after RAW, by tool id; [`MASKS_CELL`] stands for the Masks cell. Tools not
-/// listed (extensions) follow, by placement then name.
-const TOOL_ROW: [&str; 13] = [
-    "builtin.geometry",
-    "builtin.white_balance",
-    "builtin.basic",
-    "builtin.tone_curve",
-    "builtin.hsl",
-    "builtin.color_grading",
-    "builtin.channel_mixer",
-    MASKS_CELL,
-    "builtin.sharpen",
-    "builtin.grain",
-    "builtin.vignette",
-    "builtin.gradient_map",
-    "builtin.lut",
-];
-const MASKS_CELL: &str = "masks";
-
-/// Where `id` sits in [`TOOL_ROW`]; unlisted ids sort after it.
-fn row_rank(id: &str) -> usize {
-    TOOL_ROW
-        .iter()
-        .position(|t| *t == id)
-        .unwrap_or(TOOL_ROW.len())
+/// A view in which the preview shows one geometry instance differently from the edit, so
+/// it can be edited over the whole photo ([`crop_view`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CropView {
+    /// Crop & Rotate: every transform, no crop, so the crop box can be drawn over it.
+    Crop(InstanceId),
+    /// The Guided panel: no crop and Scale at 100 %, so every guide endpoint is on the
+    /// photo even when Constrain crop zooms in.
+    Guided(InstanceId),
 }
 
-/// The tools the tool row offers, in its order.
-fn tool_order(eng: &Engine) -> Vec<&ToolDef> {
-    let mut defs: Vec<&ToolDef> = eng.registry().tools().filter(|d| addable(d)).collect();
-    defs.sort_by_key(|d| (row_rank(&d.id.0), d.placement, d.name.clone()));
-    defs
-}
+impl CropView {
+    /// The params the preview renders instance `p` with in this view.
+    fn params(self, p: &Params) -> Option<Params> {
+        match self {
+            CropView::Crop(_) => prism_tools::geometry_uncropped(p),
+            CropView::Guided(_) => prism_tools::geometry_guided_view(p),
+        }
+    }
 
-/// The tool row's label: the tool's name, or a shorter one where the name is wider than a cell
-/// (longer names without one are cut with "…").
-fn tool_label(def: &ToolDef) -> &str {
-    match def.id.0.as_str() {
-        "builtin.white_balance" => "Balance",
-        "builtin.tone_curve" => "Curves",
-        "builtin.color_grading" => "Grading",
-        "builtin.channel_mixer" => "Mixer",
-        "builtin.gradient_map" => "Gradient",
-        "builtin.mask.linear" => "Linear",
-        "builtin.mask.radial" => "Radial",
-        "builtin.mask.color" => "Color",
-        "builtin.mask.luminance" => "Luma",
-        _ => &def.name,
+    fn id(self) -> InstanceId {
+        match self {
+            CropView::Crop(id) | CropView::Guided(id) => id,
+        }
     }
 }
 
@@ -5460,11 +5772,6 @@ fn panel_button(s: &State, key: String, icon_id: &str, label: &str) -> El {
         .role("button")
         .label(label.to_string())
         .child(icon(s, icon_id, PANEL_ICON))
-}
-
-/// The close button ending a panel's header row, its icon flush with the panel's content.
-fn panel_close(s: &State, key: &str, label: &str) -> El {
-    panel_button(s, key.to_string(), "ui:close", label).mr((PANEL_ICON - PANEL_HEADER_H) * 0.5)
 }
 
 /// Compact 2–4 option segmented control: ~36 dp visual dark trough with ≥ 48 dp touch targets
@@ -5603,90 +5910,10 @@ fn stack_button(s: &State, label: &str) -> El {
                 s.stack_drag = None;
                 if s.show_stack {
                     s.raw_open = false;
-                    s.masks_open = false;
+                    masks::close_panels_of_mode(s);
                 }
             }
         })
-}
-
-/// The bottom row: every tool the place being edited offers as an icon and label, scrolling
-/// sideways, above the `bottom` safe-area inset. The open tool (committed or pending) is
-/// highlighted, and tools already in that place carry a small accent dot when not active. A
-/// pending tool that has not been edited yet does NOT get the dot. The RAW settings, the masks
-/// and tools that change the frame are the stack's alone.
-fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -> El {
-    let place = place(s);
-    let open = panel_view(s);
-    let selected_tool = match open {
-        PanelView::Tool(id) => s.find_instance(id).map(|i| &i.tool),
-        _ => None,
-    };
-    let mut bar = row()
-        .key("tools")
-        .w_full()
-        .h(TOOL_ROW_H)
-        .gap(2.0)
-        .px(4.0)
-        .center_y();
-    if place == Place::Stack {
-        // RAW settings sit first: they belong to the photo, not to a stack position, and the
-        // bar scrolls many tools past the first screen.
-        if rec.raw.is_some() {
-            let active = open == PanelView::Raw;
-            bar = bar.child(
-                tool_cell(
-                    s,
-                    "tool-raw".into(),
-                    "ui:raw",
-                    "RAW",
-                    "RAW settings",
-                    active,
-                )
-                .on_press(tap_raw),
-            );
-        }
-    }
-    let mut masks = (place == Place::Stack).then(|| {
-        let active = open == PanelView::Masks;
-        tool_cell(s, "tool-masks".into(), "ui:mask", "Masks", "Masks", active).on_press(tap_masks)
-    });
-    for def in tool_order(eng) {
-        if place != Place::Stack && def.changes_frame() {
-            continue;
-        }
-        if row_rank(&def.id.0) > row_rank(MASKS_CELL) {
-            bar = bar.children(masks.take());
-        }
-        let in_place = !tool_instances(place.entries(rec), &def.id).is_empty();
-        let active = selected_tool == Some(&def.id);
-        let id = def.id.clone();
-        let label = tool_label(def);
-        let b = tool_cell(
-            s,
-            format!("tool-{}", def.id),
-            &def.id.0,
-            label,
-            &def.name,
-            active,
-        )
-        .on_press(move |s: &mut State| tap_tool(s, &id));
-        bar = bar.child(if in_place && !active {
-            b.child(in_use_dot(&def.id))
-        } else {
-            b
-        });
-    }
-    bottom_row("tool-row", bar.children(masks).scroll_x(), bottom)
-}
-
-/// The dot of a tool-row cell whose tool is in use but not open.
-fn in_use_dot(tool: &ToolId) -> El {
-    el().key(format!("in-stack-{tool}"))
-        .size(8.0, 8.0)
-        .radius(4.0)
-        .absolute((TOOL_CELL_W + TOOL_ICON) * 0.5, 4.0)
-        .fill(tok::accent(0, true))
-        .a11y_hidden()
 }
 
 /// The row at the bottom of an editing view, above the `bottom` safe-area inset.
@@ -5718,11 +5945,9 @@ fn tap_raw(s: &mut State) {
     }
 }
 
-/// Opens or closes the Masks panel.
+/// Enters Mask mode ([`masks::enter`]).
 fn tap_masks(s: &mut State) {
-    let open = panel_view(s) != PanelView::Masks;
-    close_panels(s);
-    s.masks_open = open;
+    masks::enter(s, None);
 }
 
 /// Closes whatever panel is open.
@@ -5765,12 +5990,6 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                     .font(type_::SECTION)
                     .color(t.text_secondary)
                     .grow(1.0),
-            )
-            .child(
-                panel_close(s, "stack-close", "Close stack").on_press(|s: &mut State| {
-                    s.show_stack = false;
-                    s.stack_drag = None;
-                }),
             ),
     );
     // Display top-to-bottom as last-applied to first-applied.
@@ -5786,7 +6005,9 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     let n = visible.len();
     let drag = s.stack_drag;
     // A drag moves rows within one list: the stack, or one mask's adjustments.
-    let drag_in = |entries: &[&StackEntry]| drag.filter(|d| entries.iter().any(|e| e.id() == d.id));
+    let drag_in = |entries: &[&StackEntry]| {
+        drag.filter(|d| entries.iter().any(|e| d.id == DragId::Entry(e.id())))
+    };
     let top_drag = drag_in(&visible);
     // Each row's adjustments are listed under it, so rows differ in height.
     let subs: Vec<Vec<&StackEntry>> = visible
@@ -5929,13 +6150,14 @@ const SUB_STACK_INDENT: f32 = 28.0;
 fn entry_label(eng: &Engine, rec: &EditRecord, entry: &StackEntry) -> String {
     match entry {
         StackEntry::Tool(inst) => instance_name(eng, rec, inst),
-        StackEntry::Masked(m) => m.name.clone(),
+        StackEntry::Masked(m) => masks::mask_title(rec, m.id),
     }
 }
 
-/// A stack panel row of `entry`, in the list of `place`: its handle, icon and name, and the
-/// buttons editing, showing or hiding, and removing it. A mask's edit opens Edit Mask; an
-/// adjustment in a mask opens Edit Adjustments on it.
+/// A stack panel row of `entry`, in the list of `place`: its handle, icon and name (tapping the
+/// name renames it), and the buttons editing, showing or hiding, and removing it. A mask's edit
+/// enters Mask mode with it selected; an adjustment in a mask enters it with that mask selected
+/// and the adjustment open.
 fn stack_row(
     s: &State,
     eng: &Engine,
@@ -5946,13 +6168,15 @@ fn stack_row(
 ) -> El {
     let id = entry.id();
     let name = entry_label(eng, rec, entry);
-    let (icon_id, enabled, edit_label) = match entry {
-        StackEntry::Tool(inst) => (inst.tool.0.as_str(), inst.enabled, "Edit tool"),
-        StackEntry::Masked(m) => ("ui:mask", m.enabled, "Edit mask"),
+    // The pencil means rename (beside the name), so the edit buttons use the icons of what
+    // they open.
+    let (icon_id, enabled, edit_icon, edit_label) = match entry {
+        StackEntry::Tool(inst) => (inst.tool.0.as_str(), inst.enabled, "ui:raw", "Edit tool"),
+        StackEntry::Masked(m) => ("ui:mask", m.enabled, "ui:mask", "Edit mask"),
     };
     let is_mask = matches!(entry, StackEntry::Masked(_));
     // Within the place being edited an adjustment opens in place; under a mask of the photo's
-    // stack it opens on that mask's Edit Adjustments.
+    // stack it opens in Mask mode on that mask.
     let mask = match place {
         Place::Mask(mask) if s.masks.adjusted() != Some(mask) => Some(mask),
         _ => None,
@@ -5962,9 +6186,9 @@ fn stack_row(
     let edit = move |s: &mut State| {
         s.stack_drag = None;
         if is_mask {
-            masks::open(s, masks::Screen::Mask, id);
+            masks::enter(s, Some(id));
         } else if let Some(mask) = mask {
-            masks::open(s, masks::Screen::Adjust, mask);
+            masks::enter(s, Some(mask));
             s.set_selected(Some(id));
         } else {
             switch_instance(s, id);
@@ -5973,8 +6197,16 @@ fn stack_row(
     entry_row(format!("entry-{}", id.0), s.selected == Some(id))
         .child(handle)
         .child(icon(s, icon_id, 20.0))
-        .child(entry_name(name, enabled).on_press(edit))
-        .child(row_btn("stack-edit", "ui:edit", edit_label).on_press(edit))
+        .child(rename::name_button(s, id, name, enabled).h(48.0))
+        // The blank rest of the row opens it, as the edit button does (as a mask layer's row).
+        .child(
+            el().key(format!("entry-open-{}", id.0))
+                .grow(1.0)
+                .h(48.0)
+                .a11y_hidden()
+                .on_press(edit),
+        )
+        .child(row_btn("stack-edit", edit_icon, edit_label).on_press(edit))
         .child(
             row_btn(
                 "toggle",
@@ -6022,7 +6254,7 @@ fn drop_slot(pitches: &[f32], from: usize, dy: f32, max: usize) -> usize {
 /// index.
 fn reorder_handle(
     drag: Option<StackDrag>,
-    id: InstanceId,
+    id: impl Into<DragId>,
     index: usize,
     max: usize,
     pitches: Pitches,
@@ -6030,8 +6262,13 @@ fn reorder_handle(
     drop: impl Fn(&mut State, usize) + 'static,
 ) -> El {
     let t = tok::theme(true);
+    let id = id.into();
     let is_dragged = drag.is_some_and(|d| d.id == id);
-    el().key(format!("drag-{}", id.0))
+    let key = match id {
+        DragId::Entry(id) => format!("drag-{}", id.0),
+        DragId::Pin(i) => format!("drag-pin-{i}"),
+    };
+    el().key(key)
         .size(32.0, 48.0)
         .center()
         .role("button")
@@ -6085,7 +6322,14 @@ fn reorder_handle(
 /// Positions row `index` of `n` in a reorderable list during `drag`, a drag in that list: the
 /// dragged row is lifted and follows the finger, the others shift to open a gap at the drop
 /// slot.
-fn reorder_row(drag: Option<StackDrag>, id: InstanceId, index: usize, n: usize, r: El) -> El {
+fn reorder_row(
+    drag: Option<StackDrag>,
+    id: impl Into<DragId>,
+    index: usize,
+    n: usize,
+    r: El,
+) -> El {
+    let id = id.into();
     let Some(d) = drag.filter(|d| d.id == id) else {
         let shift = drag.map_or(0.0, |d| {
             let to = d.to_display.min(n.saturating_sub(1));
@@ -6272,11 +6516,15 @@ fn instance_menu(s: &State) -> Option<[El; 2]> {
                     stick_bottom: false,
                 }),
         );
-    Some(modal_layers("instance-menu", 0.45, card))
+    Some(modal_layers("instance-menu", 0.45, card, [0.0; 2]))
 }
 
-/// A modal `card` centred over the whole window, above a scrim.
-fn modal_layers(key: &str, scrim_alpha: f32, card: El) -> [El; 2] {
+/// A modal's scrim and the layer centring `card` over the window. `avoid` is how far the
+/// window's top and bottom are covered (`[top, bottom]`: system bars, the on-screen keyboard,
+/// [`Cx::keyboard_inset`]); the card centres in the space between. A card that shrinks
+/// ([`value_entry::dialog_card`]) is held to that space; one that still doesn't fit starts at
+/// its top.
+fn modal_layers(key: &str, scrim_alpha: f32, card: El, avoid: [f32; 2]) -> [El; 2] {
     let scrim = el()
         .key(format!("{key}-scrim"))
         .absolute(0.0, 0.0)
@@ -6289,9 +6537,14 @@ fn modal_layers(key: &str, scrim_alpha: f32, card: El) -> [El; 2] {
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .padding(16.0)
-        .center()
-        .child(card);
+        .px(16.0)
+        .pt(8.0 + avoid[0])
+        .pb(8.0 + avoid[1])
+        .items_center()
+        // Growing spacers centre the card, and give way first when it doesn't fit.
+        .child(el().grow(1.0).a11y_hidden())
+        .child(card)
+        .child(el().grow(1.0).a11y_hidden());
     [scrim, layer]
 }
 
@@ -6373,7 +6626,7 @@ fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
             .on_press(move |s: &mut State| {
                 s.instance_menu = false;
                 if is_layer {
-                    masks::add_layer(s, &tool_id);
+                    masks::add_layer(s, &tool_id, prism_core::edit::Combine::Add);
                 } else {
                     add_tool(s, &tool_id);
                 }
@@ -6394,12 +6647,6 @@ fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
             .opacity(if is_pending { 0.38 } else { 1.0 })
             .on_press(move |s: &mut State| toggle_entry(s, id)),
         )
-        .child(
-            panel_close(s, "panel-close", "Close panel").on_press(|s: &mut State| {
-                close_panels(s);
-                masks::close_layer(s);
-            }),
-        )
 }
 
 fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scale: f32) -> El {
@@ -6409,6 +6656,9 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
     let Some(def) = eng.registry().tool(&inst.tool) else {
         return col();
     };
+    if s.guided_open == Some(id) && active_tab(s, id, def).is_some_and(|t| t.key == "geometry") {
+        return guided_panel(s, inst);
+    }
     let ctl = Ctl {
         k,
         id,
@@ -6420,8 +6670,8 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         .key(format!("panel-tool-{}", id.0))
         .w_full()
         .child(instance_header(s, def, inst));
-    if eyedropper::picks_neutral(&inst.tool) {
-        c = c.child(eyedropper::neutral_row(s, id));
+    if white_balance::is_white_balance(&inst.tool) {
+        c = c.child(white_balance::rows(s, def, id, width));
     }
 
     if tabbed(def) {
@@ -6436,6 +6686,7 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
                 segment_button(format!("tab-{}-{}", id.0, spec.key), &spec.label, selected)
                     .on_press(move |s: &mut State| {
                         s.tabs.insert(id, n);
+                        leave_guided(s);
                     })
             })
             .collect();
@@ -6445,6 +6696,257 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         c = c.child(child);
     }
     panel_content_transition(c)
+}
+
+/// Opens the Guided panel on geometry instance `id`: the photo then takes guide drawing.
+/// A record that has guides with Constrain crop off (saved before the first guide turned
+/// it on) gets Constrain turned on, as one undoable edit, like a first guide.
+fn open_guided(s: &mut State, id: InstanceId) {
+    s.guided_open = Some(id);
+    s.guide_selected = None;
+    s.guide_flash_until = 0.0;
+    s.guide_drag = None;
+    s.instance_menu = false;
+    s.clear_photo_tap();
+    let ctx = match (s.engine.clone(), s.rec.as_ref(), s.find_instance(id)) {
+        (Some(eng), Some(rec), Some(inst)) => {
+            s.tool_ctx_cached(&eng, rec, inst, s.pending_place(id))
+        }
+        _ => None,
+    };
+    if let (Some(ctx), Some(inst)) = (ctx, s.find_instance(id))
+        && !instance_guides(inst).is_empty()
+        && inst.params.get_at_as::<bool>("geometry.constrain") != Some(true)
+        && prism_tools::geometry_can_constrain(&inst.params, &ctx)
+    {
+        set_param_value(
+            s,
+            id,
+            &[Seg::Key("geometry".into()), Seg::Key("constrain".into())],
+            ParamValue::Bool(true),
+            Quality::Final,
+        );
+    }
+}
+
+/// Closes the Guided panel (Back, or the system back key), returning to the Geometry tab.
+/// Returns whether it was open.
+fn leave_guided(s: &mut State) -> bool {
+    if s.guided_open.is_none() {
+        return false;
+    }
+    s.guided_open = None;
+    s.guide_selected = None;
+    s.guide_flash_until = 0.0;
+    s.guide_drag = None;
+    true
+}
+
+/// Selects guide `index` of instance `id` (or none), remembering the list's length so an
+/// undo or redo that changes it clears the selection (`State::guide_selected_len`).
+fn select_guide(s: &mut State, id: InstanceId, index: Option<usize>) {
+    s.guide_selected = index;
+    s.guide_selected_len = s.find_instance(id).map_or(0, |i| instance_guides(i).len());
+}
+
+/// Guided Upright's own panel, opened from the Geometry tab: Back to Geometry, a full-width
+/// Add guide row, and one stack-style row per guide with show/hide and delete. Picking a
+/// row selects its guide, which is highlighted (and briefly flashes) on the photo. While it
+/// is open, a drag on the photo draws a new guide and dragging an endpoint edits that guide.
+fn guided_panel(s: &State, inst: &Instance) -> El {
+    let t = tok::theme(true);
+    let id = inst.id;
+    let guides = instance_guides(inst);
+    let header = row()
+        .key("guided-header")
+        .w_full()
+        .h(PANEL_HEADER_H)
+        .center_y()
+        .child(
+            panel_button(
+                s,
+                format!("guided-back-{}", id.0),
+                "ui:back",
+                "Back to Geometry",
+            )
+            .on_press(|s: &mut State| {
+                leave_guided(s);
+            }),
+        )
+        .child(
+            text("Guided Upright")
+                .key("guided-title")
+                .font(type_::TITLE)
+                .color(t.text)
+                .grow(1.0)
+                .min_w(0.0)
+                .px(4.0)
+                .truncate()
+                .role("heading"),
+        );
+    let full = guides.len() >= GUIDE_MAX;
+    let add = row()
+        .key(format!("guide-add-{}", id.0))
+        .w_full()
+        .h(STACK_ROW_H)
+        .px(4.0)
+        .gap(10.0)
+        .center_y()
+        .radius(12.0)
+        .hover(t.hover)
+        .press(t.press)
+        .role("button")
+        .label(if full {
+            format!("Add guide, at most {GUIDE_MAX}")
+        } else {
+            "Add guide".to_string()
+        })
+        .opacity(if full { 0.38 } else { 1.0 })
+        .child(icon(s, "ui:add", 20.0).a11y_hidden())
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .a11y_hidden()
+                .child(text("Add guide").font(type_::BODY).color(t.text))
+                .child(
+                    text(format!(
+                        "Or drag on the photo along an edge · {}/{GUIDE_MAX}",
+                        guides.len()
+                    ))
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .truncate(),
+                ),
+        )
+        .on_press(move |s: &mut State| add_guide(s, id));
+    let mut list = col()
+        .key(format!("panel-guided-{}", id.0))
+        .w_full()
+        .gap(STACK_ROW_GAP)
+        .child(header)
+        .child(add);
+    // Labels follow how a guide looks on the photo (after rotate 90°, flips and the
+    // transform), not its input-frame direction.
+    let map = s
+        .engine
+        .as_ref()
+        .zip(s.rec.as_ref())
+        .and_then(|(eng, rec)| {
+            let forward = eng.registry().tool(&inst.tool)?.callbacks.forward.clone()?;
+            let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
+            Some((forward, ctx, guide_map_params(s, inst)))
+        });
+    for (i, guide) in guides.iter().enumerate() {
+        let (a, b) = match &map {
+            Some((forward, ctx, params)) => (
+                forward(params, ctx, guide.start),
+                forward(params, ctx, guide.end),
+            ),
+            None => (guide.start, guide.end),
+        };
+        let dx = (b.x - a.x).abs();
+        let dy = (b.y - a.y).abs();
+        let name = format!(
+            "Guide {} · {}",
+            i + 1,
+            if dy >= dx { "vertical" } else { "horizontal" }
+        );
+        let select = move |s: &mut State| {
+            select_guide(s, id, Some(i));
+            s.guide_flash_until = s.clock + GUIDE_FLASH_SECS;
+        };
+        list = list.child(
+            entry_row(format!("guide-row-{i}"), s.guide_selected == Some(i))
+                .child(
+                    entry_name(name.clone(), guide.enabled)
+                        .key(format!("guide-name-{i}"))
+                        .role("button")
+                        .label(format!("Select {name}"))
+                        .on_press(select),
+                )
+                .child(
+                    entry_button(
+                        s,
+                        format!("guide-toggle-{i}"),
+                        if guide.enabled { "ui:on" } else { "ui:off" },
+                        if guide.enabled {
+                            "Hide guide"
+                        } else {
+                            "Show guide"
+                        },
+                    )
+                    .on_press(move |s: &mut State| {
+                        let Some(mut guides) = s.find_instance(id).map(instance_guides) else {
+                            return;
+                        };
+                        if let Some(g) = guides.get_mut(i) {
+                            g.enabled = !g.enabled;
+                            write_guides(s, id, &guides, Quality::Final);
+                        }
+                    }),
+                )
+                .child(
+                    entry_button(s, format!("guide-delete-{i}"), "ui:remove", "Delete guide")
+                        .on_press(move |s: &mut State| {
+                            let Some(mut guides) = s.find_instance(id).map(instance_guides) else {
+                                return;
+                            };
+                            if i < guides.len() {
+                                guides.remove(i);
+                                let selected = match s.guide_selected {
+                                    Some(sel) if sel == i => None,
+                                    Some(sel) if sel > i => Some(sel - 1),
+                                    other => other,
+                                };
+                                write_guides(s, id, &guides, Quality::Final);
+                                select_guide(s, id, selected);
+                            }
+                        }),
+                ),
+        );
+    }
+    panel_content_transition(list)
+}
+
+/// Adds a vertical guide down the middle of the photo as shown (half its height), selected
+/// and flashing so its endpoints can be dragged onto an edge. Does nothing at
+/// [`GUIDE_MAX`].
+fn add_guide(s: &mut State, id: InstanceId) {
+    let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
+        return;
+    };
+    let Some(inst) = s.find_instance(id) else {
+        return;
+    };
+    let mut guides = instance_guides(inst);
+    if guides.len() >= GUIDE_MAX {
+        return;
+    }
+    let Some(def) = eng.registry().tool(&inst.tool) else {
+        return;
+    };
+    let (Some(inverse), Some(bounds)) = (&def.callbacks.inverse, &def.callbacks.bounds) else {
+        return;
+    };
+    let Some(ctx) = s.tool_ctx_cached(&eng, rec, inst, s.pending_place(id)) else {
+        return;
+    };
+    // The guide is placed in the final output (what the photo shows) and mapped back to
+    // the input frame the guides live in, like a drawn one.
+    let params = guide_map_params(s, inst);
+    let out = bounds(&params, &ctx, ctx.frame);
+    let (w, h) = (out.width(), out.height());
+    let at = |y: f32| clamp_to_frame(inverse(&params, &ctx, Pt::new(w * 0.5, y)), ctx.frame);
+    guides.push(Guide {
+        start: at(h * 0.25),
+        end: at(h * 0.75),
+        enabled: true,
+    });
+    let index = guides.len() - 1;
+    write_guides(s, id, &guides, Quality::Final);
+    select_guide(s, id, Some(index));
+    s.guide_flash_until = s.clock + GUIDE_FLASH_SECS;
 }
 
 fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
@@ -6470,6 +6972,7 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
         );
     }
     let vignette = raw_vignette_row(s, eng, rec);
+    let warp = raw_lens_warp_rows(s, eng, rec);
     Some(panel_content_transition(
         col()
             .key("panel-raw")
@@ -6487,10 +6990,6 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
                             .font(type_::TITLE)
                             .color(t.text)
                             .grow(1.0),
-                    )
-                    .child(
-                        panel_close(s, "raw-close", "Close panel")
-                            .on_press(|s: &mut State| s.raw_open = false),
                     ),
             )
             .child(
@@ -6500,6 +6999,7 @@ fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
             )
             .child(r)
             .children(vignette)
+            .children(warp)
             .child(lens_profiles_row(s)),
     ))
 }
@@ -6604,13 +7104,7 @@ fn lens_profiles_view(s: &State) -> El {
                 .truncate()
                 .role("heading"),
         )
-        .child(add)
-        .child(
-            panel_close(s, "lens-profiles-close", "Close panel").on_press(|s: &mut State| {
-                s.raw_open = false;
-                s.lens_profiles_open = false;
-            }),
-        );
+        .child(add);
     let mut list = col()
         .key("panel-lens-profiles")
         .w_full()
@@ -6668,17 +7162,196 @@ fn lens_profiles_view(s: &State) -> El {
     panel_content_transition(list)
 }
 
-/// The raw block's automatic vignetting correction tool.
+/// The raw block's automatic lens corrections tool: vignetting, distortion and chromatic
+/// aberration, each with its own switch.
 const VIGNETTE_CORRECTION: &str = "builtin.raw.vignette";
 
-/// Vignette Correction's on/off switch; its description says where the correction comes
-/// from. On means the tool is in the raw block (the default, [`DEFAULT_RAW_TOOLS`]), off
-/// that it is not.
+/// Lens Corrections' switches (param keys), in the RAW panel's order.
+const LENS_SWITCHES: [&str; 3] = ["vignetting", "distortion", "chromatic_aberration"];
+
+/// Whether Lens Corrections' `key` switch is on in `rec`: the tool is in the raw block and
+/// the switch is set there.
+fn lens_switch_on(rec: &EditRecord, key: &str) -> bool {
+    rec.raw.as_ref().is_some_and(|r| {
+        r.tools
+            .iter()
+            .find(|t| t.tool.0 == VIGNETTE_CORRECTION)
+            .is_some_and(|t| t.params.get::<bool>(key).unwrap_or(true))
+    })
+}
+
+/// Flips Lens Corrections' `key` switch as one edit. The tool is in the raw block exactly
+/// while one of its switches is on (Distortion and Chromatic aberration count only when the
+/// file has that data): turning a switch on without it adds it with only that switch on,
+/// turning the last one off removes it (so a photo without corrections has no instance, as
+/// before the switches existed).
+///
+/// Distortion moves the corrected frame's valid area, so when the file has distortion data
+/// a constrained Geometry is fitted again in the same edit (never zoomed out: see
+/// [`refit_constrained_geometry`]). Chromatic aberration only moves red and blue, which
+/// never leaves blank pixels, and other switches change nothing Geometry covers. This lives
+/// here rather than in a tool callback: `on_change` sees only its own instance, and no hook
+/// runs when the raw block changes.
+fn toggle_lens_switch(s: &mut State, key: &'static str) {
+    let Some(eng) = s.engine.clone() else { return };
+    let available = s
+        .rec
+        .as_ref()
+        .map(|rec| lens_warp_available(s, &eng, rec))
+        .unwrap_or_default();
+    let refits = key == "distortion" && available[0];
+    // A switch counts as on only when it does something: Distortion and Chromatic
+    // aberration show off on a file without that data.
+    let shown_on = move |p: &prism_core::Params, i: usize, k: &str| {
+        p.get::<bool>(k).unwrap_or(true) && (i == 0 || available[i - 1])
+    };
+    let Some(def) = eng
+        .registry()
+        .tool(&ToolId::new(VIGNETTE_CORRECTION))
+        .cloned()
+    else {
+        return;
+    };
+    s.edit(Quality::Final, |rec| {
+        let on = lens_switch_on(rec, key);
+        let fresh = rec.instance(&def);
+        let Some(raw) = rec.raw.as_mut() else { return };
+        match raw.tools.iter().position(|t| t.tool == def.id) {
+            Some(i) => {
+                raw.tools[i].params.set(key, !on);
+                let p = &raw.tools[i].params;
+                if LENS_SWITCHES
+                    .iter()
+                    .enumerate()
+                    .all(|(i, k)| !shown_on(p, i, k))
+                {
+                    raw.tools.remove(i);
+                }
+            }
+            None => {
+                let mut inst = fresh;
+                for k in LENS_SWITCHES {
+                    inst.params.set(k, k == key);
+                }
+                raw.tools.push(inst);
+            }
+        }
+        if refits {
+            refit_constrained_geometry(&eng, rec);
+        }
+    });
+}
+
+/// Re-runs the crop-rect path of every constrained Geometry instance (top level or inside a
+/// masked group), so its `on_change` fits Scale to the current corrected frame (see
+/// `geometry_follow_ups`). That path only ever raises Scale: while the current Scale still
+/// covers the crop it is kept, so a Scale the user zoomed in to stays.
+fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
+    fn walk(entries: &[StackEntry], out: &mut Vec<(InstanceId, ParamValue)>) {
+        for e in entries {
+            match e {
+                StackEntry::Tool(i)
+                    if i.enabled
+                        && i.tool.0 == "builtin.geometry"
+                        && prism_tools::geometry_effective_constrain(&i.params) =>
+                {
+                    out.extend(i.params.get_at("crop.rect").map(|r| (i.id, r.clone())));
+                }
+                StackEntry::Tool(_) => {}
+                StackEntry::Masked(ms) => walk(&ms.entries, out),
+            }
+        }
+    }
+    let mut ids = Vec::new();
+    walk(&rec.stack, &mut ids);
+    for (id, rect) in ids {
+        let _ = eng.set_param(rec, id, &ParamPath::parse("crop.rect"), rect);
+    }
+}
+
+/// Which of distortion and chromatic aberration the open photo's file carries: asks the
+/// engine which warp a raw block with only that switch on would apply, as the context of
+/// an untouched Geometry right after it (the first stack tool sees the developed frame;
+/// raw block tools see the captured photo and carry no warp).
+fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> [bool; 2] {
+    if let Some((src, found)) = s.lens_warp_available.borrow().as_ref()
+        && *src == rec.source
+    {
+        return *found;
+    }
+    let found = (|| {
+        let raw = rec.raw.as_ref()?;
+        let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
+        let geometry = eng.registry().tool(&ToolId::new("builtin.geometry"))?;
+        Some([1, 2].map(|on| {
+            let mut probe = EditRecord::new(rec.source.clone());
+            let mut inst = probe.instance(def);
+            for (i, k) in LENS_SWITCHES.iter().enumerate() {
+                inst.params.set(k, i == on);
+            }
+            probe.raw = Some(RawBlock {
+                demosaic: raw.demosaic.clone(),
+                tools: vec![inst],
+            });
+            let first = probe.instance(geometry);
+            let id = first.id;
+            probe.stack.push(StackEntry::Tool(first));
+            eng.tool_ctx(&probe, id)
+                .is_ok_and(|c| c.lens_warp.is_some())
+        }))
+    })()
+    .unwrap_or_default();
+    s.lens_warp_available
+        .replace(Some((rec.source.clone(), found)));
+    found
+}
+
+/// The Distortion and Chromatic aberration switches; each says whether the file carries
+/// that correction. Without it the switch shows off and cannot be pressed.
+fn raw_lens_warp_rows(s: &State, eng: &Engine, rec: &EditRecord) -> Vec<El> {
+    if rec.raw.is_none() {
+        return vec![];
+    }
+    let available = lens_warp_available(s, eng, rec);
+    [
+        ("raw-distortion", "Distortion", "distortion", available[0]),
+        (
+            "raw-chromatic-aberration",
+            "Chromatic aberration",
+            "chromatic_aberration",
+            available[1],
+        ),
+    ]
+    .into_iter()
+    .map(|(el_key, label, key, found)| {
+        let detail = if found {
+            "Camera data"
+        } else {
+            "Not in this file"
+        };
+        let row = widgets::switch_row(
+            el_key.into(),
+            label,
+            found && lens_switch_on(rec, key),
+            !found,
+            Some(detail),
+        );
+        if found {
+            row.on_press(move |s: &mut State| toggle_lens_switch(s, key))
+        } else {
+            row
+        }
+    })
+    .collect()
+}
+
+/// The Vignetting switch; its description says where the correction comes from. New raw
+/// photos start with it on ([`DEFAULT_RAW_TOOLS`]).
 fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
     let raw = rec.raw.as_ref()?;
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
     let inst = raw.tools.iter().find(|t| t.tool == def.id);
-    let on = inst.is_some();
+    let on = lens_switch_on(rec, "vignetting");
     let cached = s
         .vignette_source
         .borrow()
@@ -6692,7 +7365,10 @@ fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
             // Every raw instance sees the same source metadata; the demosaic always exists.
             let ctx = eng.tool_ctx(rec, raw.demosaic.id).ok()?;
             // Cache-only: `None` until a render of this edit has computed the probe.
-            let probe = inst.and_then(|i| eng.frame_probe_value(rec, i.id).ok().flatten());
+            // With Vignetting off the probe holds no correction, not an empty estimate.
+            let probe = inst
+                .filter(|_| on)
+                .and_then(|i| eng.frame_probe_value(rec, i.id).ok().flatten());
             let found = source(&ctx, true, probe.as_deref());
             if on && probe.is_none() && found == Source::Estimated {
                 // Whether the estimate found anything is not known yet: show the last
@@ -6707,29 +7383,14 @@ fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
         }
     };
     Some(
-        widgets::switch_row("raw-vignette".into(), &def.name, on, false, Some(&source)).on_press(
-            |s: &mut State| {
-                let Some(eng) = s.engine.clone() else { return };
-                let Some(def) = eng
-                    .registry()
-                    .tool(&ToolId::new(VIGNETTE_CORRECTION))
-                    .cloned()
-                else {
-                    return;
-                };
-                s.edit(Quality::Final, |rec| {
-                    let on = rec
-                        .raw
-                        .as_ref()
-                        .is_some_and(|r| r.tools.iter().any(|t| t.tool == def.id));
-                    let inst = (!on).then(|| rec.instance(&def));
-                    if let Some(raw) = rec.raw.as_mut() {
-                        raw.tools.retain(|t| t.tool != def.id);
-                        raw.tools.extend(inst);
-                    }
-                });
-            },
-        ),
+        widgets::switch_row(
+            "raw-vignette".into(),
+            "Vignetting",
+            on,
+            false,
+            Some(&source),
+        )
+        .on_press(|s: &mut State| toggle_lens_switch(s, "vignetting")),
     )
 }
 
@@ -6739,15 +7400,21 @@ fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> El {
     let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
         return col();
     };
-    match panel_view(s) {
+    let view = panel_view(s);
+    let content = match view {
         PanelView::Stack => stack_panel(s, eng, rec),
         PanelView::Tool(id) => tool_panel(s, eng, id, k, width, scale),
         PanelView::Raw => raw_panel(s, eng, rec).unwrap_or_else(col),
-        PanelView::Masks => masks::list_panel(s, rec),
+        PanelView::MaskTypes => masks::picker_panel(s, eng, rec, width),
         PanelView::Layer(id) => masks::layer_panel(s, id, k, width, scale),
-        PanelView::Layers => masks::layers_panel(s, eng, rec, k, width, scale),
-        PanelView::LayerType(tool) => masks::type_panel(s, eng, rec, tool),
+        PanelView::MaskFeather(id) => masks::feather_panel(s, id, k, width, scale),
+        PanelView::Tools => tool_row::tools_panel(s, eng),
         PanelView::Hidden => col(),
+    };
+    // In Mask mode a chip over the panel names the mask its edits land in.
+    match masks::chip(s, view) {
+        Some(chip) => col().w_full().child(chip).child(content),
+        None => content,
     }
 }
 
@@ -6837,16 +7504,32 @@ fn controls_height(kinds: &[&ParamKind]) -> Option<f32> {
     })
 }
 
-/// Height of the panel between the photo and the tool row in points: sized to fit wheel groups,
-/// curve groups, band groups and tabs, else [`PANEL_H`] or a shorter content.
+/// Height of the panel between the photo and the tool row in points: [`content_height`], at
+/// most a third of the window so the photo stays large (the panel's content scrolls).
 fn panel_height(s: &State, view: PanelView) -> f32 {
+    let chip = if masks::has_chip(s, view) {
+        masks::CHIP_H
+    } else {
+        0.0
+    };
+    let h = content_height(s, view) + chip;
+    match s.window_h.get() {
+        wh if wh > 0.0 => h.min((wh / 3.0).floor()),
+        _ => h,
+    }
+}
+
+/// The height a panel's content asks for in points: sized to fit wheel groups, curve groups,
+/// band groups and tabs, else [`PANEL_H`] or a shorter content.
+fn content_height(s: &State, view: PanelView) -> f32 {
     match view {
         PanelView::Hidden => return 0.0,
         PanelView::Raw => return RAW_PANEL_H,
         PanelView::Layer(_) => return LAYER_PANEL_H,
+        PanelView::MaskTypes => return masks::PICKER_PANEL_H,
         _ => {}
     }
-    if let PanelView::Tool(id) = view
+    if let PanelView::Tool(id) | PanelView::MaskFeather(id) = view
         && let Some(inst) = s.find_instance(id)
         && let Some(def) = s
             .engine
@@ -6872,36 +7555,55 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
             return TABBED_PANEL_H;
         }
         if let Some(h) = controls_height(&kinds) {
-            let neutral = if eyedropper::picks_neutral(&def.id) {
-                eyedropper::NEUTRAL_ROW_H
+            let wb_rows = if white_balance::is_white_balance(&def.id) {
+                white_balance::rows_height(s, id)
             } else {
                 0.0
             };
-            return (PANEL_HEADER_H + neutral + h + PANEL_PAD_B).min(PANEL_H);
+            return (PANEL_HEADER_H + wb_rows + h + PANEL_PAD_B).min(PANEL_H);
         }
     }
     PANEL_H
 }
 
+/// The bottom panel's height: 0 while the controls are hidden.
 fn desired_panel_height(s: &State) -> f32 {
-    panel_height(s, panel_view(s))
+    if s.chrome_hidden {
+        0.0
+    } else {
+        panel_height(s, panel_view(s))
+    }
 }
 
-/// Which panel the bottom area shows. Precedence: stack, then the open tool (committed or
-/// pending), then RAW or the masks. The stack and a tool are independent (closing the stack
-/// returns to the tool); selecting a tool, RAW or the masks clears the others. Edit Mask shows
-/// its own: a list of layers (all, or one type's) over the open layer.
+/// How much less room the photo stage has than with only the top bar and bottom row around
+/// it: the panel's height, or minus those bars while the controls are hidden. Its changes
+/// drive the stage resize animation.
+fn chrome_height(s: &State) -> f32 {
+    if s.chrome_hidden {
+        -(HEADER_H + TOOL_ROW_H)
+    } else {
+        desired_panel_height(s)
+    }
+}
+
+/// Which panel the bottom area shows. Precedence: stack, then the tools browser, then the open
+/// tool (committed or pending), then RAW. The stack and a tool are independent (closing the
+/// stack returns to the tool); selecting a tool or RAW clears the others. Mask mode shows its
+/// own while its type picker is open or a layer is selected ([`masks::panel_view`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PanelView {
     Hidden,
     Tool(InstanceId),
     Stack,
     Raw,
-    Masks,
+    /// Mask mode's selected layer.
     Layer(InstanceId),
-    Layers,
-    /// Edit Mask's list of the layers of one tool.
-    LayerType(&'static str),
+    /// Mask mode's type picker.
+    MaskTypes,
+    /// The selected mask's whole feather (its instance).
+    MaskFeather(InstanceId),
+    /// The tools browser (the tool row's More).
+    Tools,
 }
 
 fn panel_view(s: &State) -> PanelView {
@@ -6911,6 +7613,9 @@ fn panel_view(s: &State) -> PanelView {
     let rec = s.rec.as_ref();
     if s.show_stack && rec.is_some() {
         return PanelView::Stack;
+    }
+    if s.tools_open && rec.is_some() {
+        return PanelView::Tools;
     }
     if let Some(p) = &s.pending
         && rec.is_some()
@@ -6925,20 +7630,17 @@ fn panel_view(s: &State) -> PanelView {
     if s.raw_open && rec.is_some_and(|r| r.raw.is_some()) {
         return PanelView::Raw;
     }
-    if s.masks_open && rec.is_some() {
-        return PanelView::Masks;
-    }
     PanelView::Hidden
 }
 
-/// Whether a clean single tap on the photo may defer a return-to-fit animation.
-/// False when already at fit, or while any interactive canvas mode owns taps/drags on the photo
-/// (mask screens, armed eyedropper, crop view, or any open tool with on-canvas handles).
-fn can_single_tap_fit(s: &State) -> bool {
-    if !s.zoom.is_zoomed() {
+/// Whether a clean single tap on the photo hides or shows the controls: there is a photo, and
+/// no interactive canvas mode owns taps on it (a selected mask layer, an armed eyedropper, the
+/// crop view, or an open tool with on-canvas handles or armed guide drawing).
+fn can_toggle_chrome(s: &State) -> bool {
+    if s.rec.is_none() || !s.has_preview {
         return false;
     }
-    if s.masks.screen().is_some() {
+    if s.masks.layer_selected() {
         return false;
     }
     if eyedropper::any_armed(s) {
@@ -6953,16 +7655,18 @@ fn can_single_tap_fit(s: &State) -> bool {
         && inst.enabled
     {
         // Armed Guided Upright owns one-finger drags and taps. Unarmed, a tap off the guides
-        // goes to the photo, so tap-to-fit still works there.
-        if has_canvas_targets(visible_specs(s, id, def)) || s.guide_armed == Some(id) {
+        // goes to the photo, so the tap still toggles the controls there.
+        if has_canvas_targets(visible_specs(s, id, def)) || s.guided_open == Some(id) {
             return false;
         }
     }
     true
 }
 
-/// Photo pan, animated double-tap zoom, double-tap-and-drag continuous zoom (Google Photos
-/// style: drag down to zoom in, drag up to zoom out), and press-and-hold "show original"
+/// Photo pan (or, with a tool's sliders open, adjusting them: [`photo_adjust`]), animated
+/// double-tap zoom, double-tap-and-drag continuous zoom (Google Photos style: drag down to
+/// zoom in, drag up to zoom out), a single tap hiding or showing the controls, and
+/// press-and-hold "show original"
 /// (shared by the preview surface and by `widgets::on_canvas` when a press misses all handles).
 pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     if !s.has_preview {
@@ -6974,7 +7678,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
     let now = tx.clock().max(s.clock);
     match d.phase {
         Phase::Down => {
-            s.pending_single_tap_fit = None;
+            s.pending_chrome_toggle = None;
             let is_double_tap = s.photo_last_tap.is_some_and(|(t0, p0)| {
                 let dt = now - t0;
                 (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&dt)
@@ -7061,6 +7765,14 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 }
                 return;
             }
+            if s.photo_adjust.active() {
+                if tx.drag_repeat() {
+                    tx.live_only();
+                } else {
+                    photo_adjust::drag(s, d, tx);
+                }
+                return;
+            }
             if tx.drag_repeat() {
                 if s.hold_armed
                     && !s.holding_original
@@ -7079,6 +7791,16 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             }
             if s.holding_original {
                 tx.live_only();
+                return;
+            }
+            // Past the slop, a tool with sliders open turns the drag into an adjustment.
+            if d.dx.hypot(d.dy) >= PHOTO_TOUCH_SLOP && !s.zoom.drag_moved && photo_adjust::start(s)
+            {
+                s.hold_armed = false;
+                s.cancel_original_speculation();
+                s.photo_last_tap = None;
+                s.zoom.drag_start_pan = None;
+                photo_adjust::drag(s, d, tx);
                 return;
             }
             if d.dx.hypot(d.dy) >= PHOTO_TOUCH_SLOP {
@@ -7139,6 +7861,11 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 s.start_double_tap_zoom(dtd.anchor, aspect, tx);
                 return;
             }
+            if s.photo_adjust.active() {
+                s.hold_armed = false;
+                photo_adjust::drag(s, d, tx);
+                return;
+            }
             let was_holding = s.holding_original;
             let was_armed = s.hold_armed;
             s.hold_armed = false;
@@ -7176,19 +7903,19 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 }
                 return;
             }
-            // Clean single tap (no hold, no pan, within touch slop): arm for double-tap,
-            // and if zoomed on a plain photo surface, defer a return-to-fit past the window.
+            // Clean single tap (no hold, no pan, within touch slop): arm for double-tap, and
+            // on a plain photo surface toggle the controls once no second tap follows.
             if d.dx.hypot(d.dy) < PHOTO_TOUCH_SLOP {
                 s.photo_last_tap = Some((now, [d.start_x, d.start_y]));
-                if can_single_tap_fit(s) {
-                    s.pending_single_tap_fit = Some(now);
+                if can_toggle_chrome(s) {
+                    s.pending_chrome_toggle = Some(now);
                     tx.wake_after(Duration::from_secs_f64(DOUBLE_TAP_WINDOW_SECS + 0.02));
                 } else {
-                    s.pending_single_tap_fit = None;
+                    s.pending_chrome_toggle = None;
                 }
             } else {
                 s.photo_last_tap = None;
-                s.pending_single_tap_fit = None;
+                s.pending_chrome_toggle = None;
             }
         }
     }
@@ -7205,6 +7932,8 @@ fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, tx: &mut Tx
     let was_ind = s.show_render_indicator;
     let was_anim = s.zoom_anim.is_some();
     let was_holding = s.holding_original;
+    // A second finger ends a drag adjusting the tool, keeping its value.
+    photo_adjust::end(s);
     s.clear_photo_tap();
     s.cancel_original_speculation();
     s.end_original_hold();
@@ -7262,6 +7991,8 @@ fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: &mut Tx) ->
         let was_ind = s.show_render_indicator;
         let was_anim = s.zoom_anim.is_some();
         let was_holding = s.holding_original;
+        // A second finger ends a drag adjusting the tool, keeping its value.
+        photo_adjust::end(s);
         s.clear_photo_tap();
         s.cancel_original_speculation();
         s.end_original_hold();
@@ -7612,39 +8343,62 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(true);
     // Physical pixels per point: baked widgets (the wheel disc) and zoomed ROI renders need it.
     let scale = cx.env().scale.max(0.5);
+    // Rune exposes the window's size only through layout, so this is the last frame's: a
+    // rotation caps the panel by the old height for one frame.
+    if let Some([_, h]) = rune::memo::layout_size("app") {
+        s.window_h.set(h);
+    }
     let [top, right, bottom, left] = cx.safe_area();
     let lay = stage_layout(s, scale);
-    let screen = s.masks.screen();
-    let photo = photo_stage(s, &k, &lay, |showing_original| match screen {
-        Some(_) => masks::canvas(s, &lay, showing_original),
-        None => tool_canvas(s, &lay, showing_original).or_else(|| masks::editor_canvas(s, &lay)),
+    let mask_mode = s.masks.open();
+    let chrome = !s.chrome_hidden;
+    let mut photo = photo_stage(s, &k, &lay, |showing_original| match mask_mode {
+        _ if !chrome => None,
+        true => masks::canvas(s, &lay, showing_original),
+        false => tool_canvas(s, &lay, showing_original),
     });
-    let open = panel_view(s) != PanelView::Hidden;
+    if chrome && let Some(strip) = masks::strip(s, lay.size) {
+        photo = photo.child(strip);
+    }
+    let open = chrome && panel_view(s) != PanelView::Hidden;
     let content = open.then(|| panel(s, &k, panel_width(), scale));
     let mut body = col()
+        .key("app")
         .w_full()
         .h_full()
         .pt(top)
         .pr(right)
         .pl(left)
-        .fill(t.bg)
-        .child(match screen {
-            Some(screen) => masks::header(s, screen),
-            None => header(s),
-        })
-        .child(photo)
-        .child(panel_shell(s, content));
-    body = match (&s.engine, &s.rec) {
-        (Some(eng), Some(_)) if screen == Some(masks::Screen::Mask) => {
-            body.child(masks::layer_row(s, eng, bottom))
-        }
-        (Some(eng), Some(rec)) => body.child(tool_bar(s, eng, rec, bottom)),
+        .fill(t.bg);
+    if chrome {
+        body = body.child(if mask_mode {
+            masks::header(s)
+        } else {
+            header(s)
+        });
+    }
+    body = body.child(photo).child(panel_shell(s, content));
+    // Mask mode has its own bottom row unless the tool row edits the selected mask.
+    let mask_row = masks::bottom_row(s, bottom);
+    body = match (&s.engine, &s.rec, mask_row) {
+        _ if !chrome => body.pb(bottom),
+        (_, _, Some(row)) => body.child(row),
+        (Some(eng), Some(rec), None) => body.child(tool_bar(s, eng, rec, bottom)),
         _ => body.pb(bottom),
     };
+    // Dialogs with a text field stay clear of the system bars and the on-screen keyboard.
+    let keyboard = cx.keyboard_inset();
+    let keyboard = if keyboard.is_finite() {
+        keyboard.max(0.0)
+    } else {
+        0.0
+    };
+    let avoid = [top, bottom.max(keyboard)];
     let layers = [
         masks::menu(s),
         instance_menu(s),
-        value_entry::dialog(s),
+        value_entry::dialog(s, avoid),
+        rename::dialog(s, avoid),
         masks::first_layer_dialog(s),
     ];
     for layer in layers.into_iter().flatten() {
@@ -7709,6 +8463,11 @@ fn stage_layout(s: &State, scale: f32) -> StageLayout {
         rune::memo::layout_size("preview").unwrap_or_else(|| s.zoom.stage.get())
     };
     s.zoom.sync_layout(size, scale);
+    s.zoom.set_fit_inset(if crop_view(s).is_some() {
+        CROP_FIT_INSET
+    } else {
+        0.0
+    });
     let aspect = s.preview_aspect();
     // Auto-bake `(zoom, clamped_pan)` into the normal layout whenever no zoom/pan gesture or
     // zoom animation is running. During active gestures, zoom animations, and stage-resize
@@ -7729,16 +8488,17 @@ fn stage_layout(s: &State, scale: f32) -> StageLayout {
     }
 }
 
-/// The guide list stored in a geometry instance's `geometry.guides`.
+/// The guide list stored in a geometry instance's `geometry.guides`, shown and hidden.
 fn instance_guides(inst: &Instance) -> Vec<Guide> {
     let Some(ParamValue::List(items)) = inst.params.get_at("geometry.guides") else {
         return Vec::new();
     };
-    let point = |v: &ParamValue, key: &str| match v {
-        ParamValue::Struct(m) => match m.get(key) {
-            Some(ParamValue::Point(p)) => Some(*p),
-            _ => None,
-        },
+    let field = |v: &ParamValue, key: &str| match v {
+        ParamValue::Struct(m) => m.get(key).cloned(),
+        _ => None,
+    };
+    let point = |v: &ParamValue, key: &str| match field(v, key) {
+        Some(ParamValue::Point(p)) => Some(p),
         _ => None,
     };
     items
@@ -7747,6 +8507,7 @@ fn instance_guides(inst: &Instance) -> Vec<Guide> {
             Some(Guide {
                 start: point(v, "start")?,
                 end: point(v, "end")?,
+                enabled: !matches!(field(v, "enabled"), Some(ParamValue::Bool(false))),
             })
         })
         .take(GUIDE_MAX)
@@ -7761,6 +8522,7 @@ fn guides_value(guides: &[Guide]) -> ParamValue {
                 ParamValue::Struct(BTreeMap::from([
                     ("start".to_string(), ParamValue::Point(guide.start)),
                     ("end".to_string(), ParamValue::Point(guide.end)),
+                    ("enabled".to_string(), ParamValue::Bool(guide.enabled)),
                 ]))
             })
             .collect(),
@@ -7779,6 +8541,10 @@ fn write_guides(s: &mut State, id: InstanceId, guides: &[Guide], quality: Qualit
     );
 }
 
+/// A guide's two endpoints on screen (stage points).
+type GuideSegment = ([f32; 2], [f32; 2]);
+
+/// Each guide's endpoints on screen, `None` for a hidden guide (it takes no touches).
 fn guide_screen_segments(
     guides: &[Guide],
     params: &Params,
@@ -7786,16 +8552,90 @@ fn guide_screen_segments(
     out_frame: Rect,
     img: [f32; 4],
     forward: &MapFn,
-) -> Vec<([f32; 2], [f32; 2])> {
+) -> Vec<Option<GuideSegment>> {
     guides
         .iter()
         .map(|guide| {
-            (
-                widgets::image_to_local(forward(params, ctx, guide.start), out_frame, img),
-                widgets::image_to_local(forward(params, ctx, guide.end), out_frame, img),
-            )
+            guide.enabled.then(|| {
+                (
+                    widgets::image_to_local(forward(params, ctx, guide.start), out_frame, img),
+                    widgets::image_to_local(forward(params, ctx, guide.end), out_frame, img),
+                )
+            })
         })
         .collect()
+}
+
+/// The intersection of two `[x, y, w, h]` rects (zero-sized when they do not overlap).
+fn clip_rect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let x0 = a[0].max(b[0]);
+    let y0 = a[1].max(b[1]);
+    let x1 = (a[0] + a[2]).min(b[0] + b[2]);
+    let y1 = (a[1] + a[3]).min(b[1] + b[3]);
+    [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
+}
+
+/// The parts of the infinite line through `a` and `b` that lie inside the rect `img`
+/// (`[x, y, w, h]`) beyond each end: `(edge, a)` and `(b, edge)`, each only as far as it
+/// stays inside. Empty when the line misses the rect or the ends coincide.
+fn guide_extensions(a: [f32; 2], b: [f32; 2], img: [f32; 4]) -> Vec<GuideSegment> {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    if d[0].hypot(d[1]) < 1e-3 || img[2] <= 0.0 || img[3] <= 0.0 {
+        return Vec::new();
+    }
+    // Liang–Barsky: the line's parameter range inside the rect (t = 0 at a, 1 at b).
+    let (mut t0, mut t1) = (f32::NEG_INFINITY, f32::INFINITY);
+    for (p, q) in [
+        (-d[0], a[0] - img[0]),
+        (d[0], img[0] + img[2] - a[0]),
+        (-d[1], a[1] - img[1]),
+        (d[1], img[1] + img[3] - a[1]),
+    ] {
+        if p.abs() < 1e-9 {
+            if q < 0.0 {
+                return Vec::new();
+            }
+        } else if p < 0.0 {
+            t0 = t0.max(q / p);
+        } else {
+            t1 = t1.min(q / p);
+        }
+    }
+    if t0 > t1 {
+        return Vec::new();
+    }
+    let at = |t: f32| [a[0] + d[0] * t, a[1] + d[1] * t];
+    let mut out = Vec::new();
+    if t0 < 0.0 {
+        out.push((at(t0), at(0.0f32.min(t1))));
+    }
+    if t1 > 1.0 {
+        out.push((at(1.0f32.max(t0)), at(t1)));
+    }
+    out
+}
+
+/// The most dashes one extension draws; a longer one gets longer dashes and gaps.
+const MAX_DASHES: f32 = 200.0;
+
+/// `from → to` cut into dashes of `dash` points with `gap` points between them, stretched
+/// so there are at most [`MAX_DASHES`].
+fn dashes(from: [f32; 2], to: [f32; 2], dash: f32, gap: f32) -> Vec<[[f32; 2]; 2]> {
+    let len = (to[0] - from[0]).hypot(to[1] - from[1]);
+    if len <= 0.0 {
+        return Vec::new();
+    }
+    let dir = [(to[0] - from[0]) / len, (to[1] - from[1]) / len];
+    let stretch = (len / ((dash + gap) * MAX_DASHES)).max(1.0);
+    let (dash, gap) = (dash * stretch, gap * stretch);
+    let at = |t: f32| [from[0] + dir[0] * t, from[1] + dir[1] * t];
+    let mut out = Vec::new();
+    let mut t = 0.0;
+    while t < len {
+        out.push([at(t), at((t + dash).min(len))]);
+        t += dash + gap;
+    }
+    out
 }
 
 fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -7808,12 +8648,13 @@ fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     ((p[0] - (a[0] + t * dx)).powi(2) + (p[1] - (a[1] + t * dy)).powi(2)).sqrt()
 }
 
-fn nearest_guide(segments: &[([f32; 2], [f32; 2])], x: f32, y: f32) -> Option<usize> {
+fn nearest_guide(segments: &[Option<GuideSegment>], x: f32, y: f32) -> Option<usize> {
     segments
         .iter()
         .enumerate()
-        .filter_map(|(i, (a, b))| {
-            let d = segment_distance([x, y], *a, *b);
+        .filter_map(|(i, seg)| {
+            let (a, b) = (*seg)?;
+            let d = segment_distance([x, y], a, b);
             (d <= widgets::HIT_R).then_some((i, d))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -7822,14 +8663,15 @@ fn nearest_guide(segments: &[([f32; 2], [f32; 2])], x: f32, y: f32) -> Option<us
 
 /// The nearest guide endpoint within the standard canvas hit radius.
 fn nearest_guide_endpoint(
-    segments: &[([f32; 2], [f32; 2])],
+    segments: &[Option<GuideSegment>],
     x: f32,
     y: f32,
 ) -> Option<(usize, usize)> {
     segments
         .iter()
         .enumerate()
-        .flat_map(|(i, (a, b))| [(i, 0, *a), (i, 1, *b)])
+        .filter_map(|(i, seg)| seg.map(|(a, b)| (i, a, b)))
+        .flat_map(|(i, a, b)| [(i, 0, a), (i, 1, b)])
         .filter_map(|(i, endpoint, at)| {
             let d = ((at[0] - x).powi(2) + (at[1] - y).powi(2)).sqrt();
             (d <= widgets::HIT_R).then_some((i, endpoint, d))
@@ -7856,7 +8698,17 @@ fn clamp_to_frame(p: Pt, frame: Rect) -> Pt {
     )
 }
 
-/// Guided Upright over the final (cropped) output: guide lines and endpoint handles, plus
+/// The params guides are drawn and dragged through for `inst`: those the preview renders it
+/// with ([`CropView::Guided`] while the Guided panel shows it, else its own).
+fn guide_map_params(s: &State, inst: &Instance) -> Params {
+    match s.base_crop_view {
+        Some(view @ CropView::Guided(id)) if id == inst.id => view.params(&inst.params),
+        _ => None,
+    }
+    .unwrap_or_else(|| inst.params.clone())
+}
+
+/// Guided Upright over the previewed output: guide lines and endpoint handles, plus
 /// the input layer that draws new guides and drags endpoints.
 fn guide_canvas(
     s: &State,
@@ -7870,10 +8722,14 @@ fn guide_canvas(
     let aspect = lay.aspect;
     let zoom = lay.baked.clone();
     let guides = instance_guides(inst);
-    let armed = s.guide_armed == Some(id);
+    let armed = s.guided_open == Some(id);
     if guides.is_empty() && !armed {
         return None;
     }
+    // The selected guide is highlighted while the Guided panel is open, and flashes for a
+    // moment after it is picked in the list (`flash` runs 1 → 0).
+    let selected = s.guide_selected.filter(|_| armed);
+    let flash = ((s.guide_flash_until - s.clock) / GUIDE_FLASH_SECS).clamp(0.0, 1.0) as f32;
     let forward = def.callbacks.forward.clone()?;
     let inverse = def.callbacks.inverse.clone()?;
     // While dragging, draw the local guide list through the params snapshot taken at Down.
@@ -7881,7 +8737,7 @@ fn guide_canvas(
     let drag = s.guide_drag.as_ref().filter(|cd| cd.instance == id);
     let (draw_guides, draw_params) = match drag {
         Some(cd) => (cd.guides.clone(), cd.params.clone()),
-        None => (guides.clone(), inst.params.clone()),
+        None => (guides.clone(), guide_map_params(s, inst)),
     };
     // `forward` returns coordinates in the final output (crop undone and re-origined), so
     // the display frame is the effective crop's size, not its position in the pre-crop frame.
@@ -7908,7 +8764,8 @@ fn guide_canvas(
             }
             let img = draw_zoom.image_rect(w, h, aspect);
             let mut shape = Shape::new();
-            for guide in &draw_guides {
+            let accent = tok::accent(0, true);
+            for (i, guide) in draw_guides.iter().enumerate() {
                 let a = draw_forward(&draw_params, &draw_ctx, guide.start);
                 let b = draw_forward(&draw_params, &draw_ctx, guide.end);
                 if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite()) {
@@ -7916,9 +8773,38 @@ fn guide_canvas(
                 }
                 let a = widgets::image_to_local(a, out_frame, img);
                 let b = widgets::image_to_local(b, out_frame, img);
+                let is_selected = selected == Some(i);
+                if is_selected && flash > 0.0 {
+                    // Two quick pulses of a wide accent glow (dimmer for a hidden guide).
+                    let pulse = (flash * std::f32::consts::PI * 4.0).sin().abs() * flash;
+                    let strength = if guide.enabled { 0.6 } else { 0.35 };
+                    shape = shape.stroke(vec![a, b], 14.0, accent.alpha(strength * pulse));
+                }
+                if !guide.enabled {
+                    // Hidden: a faint line (faint accent when selected), no handles; it is
+                    // not in the solve.
+                    let line = if is_selected {
+                        accent.alpha(0.6)
+                    } else {
+                        Color::WHITE.alpha(0.35)
+                    };
+                    shape = shape.stroke(vec![a, b], 1.5, line);
+                    continue;
+                }
+                // Dotted continuation past both ends to the photo's edges, so the guide can
+                // be laid along a whole wall or horizon. Clipped to what is on screen.
+                let visible = clip_rect(img, [0.0, 0.0, w, h]);
+                for (from, to) in guide_extensions(a, b, visible) {
+                    for dash in dashes(from, to, GUIDE_DASH, GUIDE_GAP) {
+                        shape = shape
+                            .stroke(dash.to_vec(), 3.0, Color::BLACK.alpha(0.45))
+                            .stroke(dash.to_vec(), 1.5, Color::WHITE.alpha(0.85));
+                    }
+                }
+                let line = if is_selected { accent } else { Color::WHITE };
                 shape = shape
                     .stroke(vec![a, b], 4.0, Color::BLACK.alpha(0.55))
-                    .stroke(vec![a, b], 2.0, Color::WHITE);
+                    .stroke(vec![a, b], if is_selected { 3.0 } else { 2.0 }, line);
                 shape = widgets::handle_dot(shape, a);
                 shape = widgets::handle_dot(shape, b);
             }
@@ -7942,12 +8828,12 @@ fn guide_canvas(
                     let Some(inst) = s.find_instance(id) else {
                         return;
                     };
-                    let params = inst.params.clone();
+                    let params = guide_map_params(s, inst);
                     let committed = instance_guides(inst);
                     let segments = guide_screen_segments(
                         &committed, &params, &drag_ctx, out_frame, img, &forward,
                     );
-                    // Double-tapping a guide (including one of its endpoint handles)
+                    // Double-tapping a shown guide (including one of its endpoint handles)
                     // removes it.
                     if d.clicks >= 2
                         && let Some(i) = nearest_guide(&segments, d.x, d.y)
@@ -7958,12 +8844,14 @@ fn guide_canvas(
                             let mut guides = committed;
                             guides.remove(i);
                             write_guides(s, id, &guides, Quality::Final);
+                            select_guide(s, id, None);
                         }
                         return;
                     }
                     if let Some((index, endpoint)) = nearest_guide_endpoint(&segments, d.x, d.y) {
                         s.clear_photo_tap();
                         s.cancel_original_speculation();
+                        select_guide(s, id, Some(index));
                         s.guide_drag = Some(GuideDrag {
                             instance: id,
                             target: GuideTarget::Endpoint(index, endpoint),
@@ -7983,7 +8871,7 @@ fn guide_canvas(
                     };
                     let at = clamp_to_frame(drag_inverse(&params, &drag_ctx, out), drag_ctx.frame);
                     // When four guides exist a new drag pans instead of replacing one.
-                    if s.guide_armed == Some(id) && committed.len() < GUIDE_MAX {
+                    if s.guided_open == Some(id) && committed.len() < GUIDE_MAX {
                         s.clear_photo_tap();
                         s.cancel_original_speculation();
                         // The guide is added on the first Move, so a tap does not write.
@@ -8041,6 +8929,7 @@ fn guide_canvas(
                                 cd.guides.push(Guide {
                                     start: cd.anchor,
                                     end: at,
+                                    enabled: true,
                                 });
                                 cd.created = true;
                             } else if let Some(guide) = cd.guides.last_mut() {
@@ -8095,6 +8984,9 @@ fn guide_canvas(
                     {
                         write_guides(s, id, &cd.guides, Quality::Final);
                     }
+                    if matches!(cd.target, GuideTarget::New) && cd.created {
+                        select_guide(s, id, cd.guides.len().checked_sub(1));
+                    }
                 }
             }
         })
@@ -8120,7 +9012,7 @@ fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> Option<(El, 
     // Guided Upright lives on the Geometry tab and has its own interaction: crop handles
     // belong to the Crop & Rotate tab, where the preview is uncropped.
     if active_tab(s, id, def).is_some_and(|t| t.key == "geometry")
-        && (s.guide_armed == Some(id) || !instance_guides(inst).is_empty())
+        && (s.guided_open == Some(id) || !instance_guides(inst).is_empty())
     {
         return guide_canvas(s, id, def, inst, ctx, lay, hide_visuals);
     }
@@ -8164,6 +9056,14 @@ fn photo_stage(
             .min_h(0.0)
             .frame_motion(stage_motion)
             .on_drag(move |s: &mut State, d: &mut Drag, tx| handle_photo_drag(s, d, aspect, tx))
+            // Any press drops a photo tap's pending hide/show (a photo press re-arms its own),
+            // and a press off the photo also ends its double-tap window.
+            .on_any_press(|s: &mut State, _, p: rune::PointerEvent, _: &mut Tx| {
+                s.pending_chrome_toggle = None;
+                if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
+                    s.photo_last_tap = None;
+                }
+            })
             .on_magnify(move |s: &mut State, e, tx| handle_photo_magnify(s, e, aspect, tx))
             .on_wheel(move |s: &mut State, e, tx| handle_photo_wheel(s, e, aspect, tx));
         // Keep `preview-clip`, `preview-pan`, `preview-scale`, and `preview-fit` mounted across
@@ -8334,11 +9234,17 @@ fn photo_stage(
             } else {
                 &s.preview
             };
+            // Fit inside the stage less the fit inset (`ZoomView::fit_rect`).
+            let inset = baked_zoom.fit_inset.get();
+            let fit = if inset > 0.0 {
+                let [x, y, w, h] = baked_zoom.fit_rect(stage_size[0], stage_size[1], aspect);
+                let (r, b) = (stage_size[0] - x - w, stage_size[1] - y - h);
+                el().pin(Some(x), Some(y), Some(r), Some(b))
+            } else {
+                el().absolute(0.0, 0.0).w_full().h_full()
+            };
             scale_layer = scale_layer.child(
-                el().key("preview-fit")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
+                fit.key("preview-fit")
                     .pixels_fit(fit_pixels, SurfaceFit::Fit)
                     .transition(Transition::none())
                     .a11y_hidden(),
@@ -8422,7 +9328,7 @@ fn photo_stage(
     // Small "Original" pill while press-and-holding the photo: crisp once Original pixels are
     // actually on screen, or subtle loading state if the hold threshold was reached before
     // pixels finished rendering.
-    if s.has_preview && s.holding_original {
+    if s.has_preview && s.holding_original && !s.chrome_hidden {
         let badge = if original_pixels_ready {
             el().key("original-badge")
                 .pin(Some(10.0), Some(10.0), None, None)
@@ -8464,12 +9370,18 @@ fn photo_stage(
         preview = preview.child(badge);
     }
     // Transient themed toast over the photo for real errors and export results (~3 s auto-dismiss).
-    if let Some(toast) = toast_host(s) {
+    if !s.chrome_hidden
+        && let Some(toast) = toast_host(s)
+    {
         preview = preview.child(toast);
     }
+    preview = preview.children(photo_adjust::overlay(s));
     // Subtle corner activity indicator: a render running longer than SLOW_RENDER_MS, or an
     // open or export the user is waiting on.
-    if s.has_preview && (s.show_render_indicator || s.waiting_on_open_or_export()) {
+    if s.has_preview
+        && !s.chrome_hidden
+        && (s.show_render_indicator || s.waiting_on_open_or_export())
+    {
         let indicator = el()
             .key("render-indicator")
             .pin(None, Some(10.0), Some(10.0), None)
@@ -8485,6 +9397,7 @@ fn photo_stage(
     // Compact reset-zoom pill over the photo: 28 dp visual height & smaller text inside a ≥ 44 dp
     // touch target via transparent padding. Label reads `baked_zoom` so `view()` stays invariant.
     if s.has_preview
+        && !s.chrome_hidden
         && (s.zoom.is_zoomed() || s.zoom_anim.is_some_and(|a| !a.to_fit))
         && !s.zoom_anim.is_some_and(|a| a.to_fit)
     {
@@ -8623,14 +9536,14 @@ fn toast_host(s: &State) -> Option<El> {
 /// - `PRISM_SNAP_CURVES=<index|key>`: open the Tone Curve panel on the requested curve tab.
 /// - `PRISM_SNAP_HSL=<band_index>`: open the HSL panel on the requested colour band.
 /// - `PRISM_SNAP_ZOOM=<factor>`: show a zoomed view with the sharp ROI tile and reset button.
-/// - `PRISM_SNAP_GEOMETRY=crop|tilt|geometry`: open the geometry tool on Crop & Rotate with a
-///   crop box over the straightened photo, a Constrain-off tilt (white corners), or the
-///   Geometry tab.
+/// - `PRISM_SNAP_GEOMETRY=crop|tilt|geometry|guided`: open the geometry tool on Crop & Rotate with a
+///   crop box over the straightened photo, a Constrain-off tilt (white corners), the
+///   Geometry tab, or the Guided panel with three guides (one selected, one hidden).
 /// - `PRISM_SNAP_BASIC=1`: add a White Balance instance and open the Basic tool (divided
 ///   Tone / Presence / Levels sections).
 /// - `PRISM_SNAP_TOOL=<tool id>`: open that tool at its defaults.
-/// - `PRISM_SNAP_MASKS=list|empty|brush|radial|linear|color|layers|adjust|menu`: the Masks panel
-///   or one of the mask screens.
+/// - `PRISM_SNAP_MASKS=list|empty|brush|radial|linear|color|layers|adjust|menu`: Mask mode in
+///   one of its states ([`masks::scene`]).
 /// - `PRISM_SNAP_EYEDROPPER=1`: open White Balance with its eyedropper armed and sampling.
 pub fn scene_photo(s: &mut State) {
     let Ok(path) = std::env::var("PRISM_SNAP_FILE") else {
@@ -8751,6 +9664,30 @@ pub fn scene_photo(s: &mut State) {
                 set(s, "geometry.vertical", ParamValue::Float(10.0));
                 set(s, "crop.straighten", ParamValue::Float(12.0));
             }
+            // The Guided panel: three guides, the first selected, the third hidden.
+            "guided" => {
+                s.tabs.insert(id, 1);
+                let guides = [
+                    Guide {
+                        start: Pt::new(0.22, 0.12),
+                        end: Pt::new(0.25, 0.5),
+                        enabled: true,
+                    },
+                    Guide {
+                        start: Pt::new(0.7, 0.15),
+                        end: Pt::new(0.68, 0.48),
+                        enabled: true,
+                    },
+                    Guide {
+                        start: Pt::new(0.3, 0.3),
+                        end: Pt::new(0.8, 0.32),
+                        enabled: false,
+                    },
+                ];
+                write_guides(s, id, &guides, Quality::Final);
+                open_guided(s, id);
+                select_guide(s, id, Some(0));
+            }
             // The Geometry tab: Straighten and Constrain show up as Rotate and Scale.
             "geometry" => {
                 set(s, "crop.straighten", ParamValue::Float(6.0));
@@ -8841,7 +9778,7 @@ pub fn scene_photo(s: &mut State) {
             && let Some(top_id) = rec.stack.last().map(StackEntry::id)
         {
             s.stack_drag = Some(StackDrag {
-                id: top_id,
+                id: top_id.into(),
                 from_display: 0,
                 to_display: 1,
                 dy: STACK_ROW_PITCH * 0.55,
@@ -8926,17 +9863,29 @@ pub fn scene_photo(s: &mut State) {
     if std::env::var("PRISM_SNAP_PANEL_BOTTOM").is_ok() {
         s.snap_panel_bottom = true;
     }
-    s.panel_h_target = desired_panel_height(s);
+    s.chrome_h_target = chrome_height(s);
 }
 
-/// Android's Back (and Escape): puts an armed eyedropper away, else leaves a mask screen, else
-/// closes the open panel or goes back toward the Library ([`library_ui::on_back`]). An open
-/// dialog has already taken the key.
+/// Android's Back (and Escape). In the editor: shows hidden controls, else puts an armed
+/// eyedropper away, else returns from the Guided panel to Geometry, else leaves Mask mode;
+/// then (and on the other screens) closes the open panel or goes back toward the Library
+/// ([`library_ui::on_back`]). An open dialog has already taken the key.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
-    ev.key == Key::Escape
-        && (s.lib.screen == library_ui::Screen::Editor
-            && (masks::cancel_first_layer_dialog(s) || eyedropper::disarm(s) || masks::leave(s))
-            || library_ui::on_back(s))
+    if ev.key != Key::Escape {
+        return false;
+    }
+    if s.lib.screen == library_ui::Screen::Editor
+        && (std::mem::take(&mut s.chrome_hidden)
+            || masks::cancel_first_layer_dialog(s)
+            || eyedropper::disarm(s)
+            || leave_guided(s)
+            || masks::leave(s))
+    {
+        s.pending_chrome_toggle = None;
+        s.photo_last_tap = None;
+        return true;
+    }
+    library_ui::on_back(s)
 }
 
 /// The app definition (shared by the Android entry point and desktop development runs).
@@ -8965,9 +9914,13 @@ mod masks;
 mod media;
 #[cfg(target_os = "android")]
 mod media_android;
+mod photo_adjust;
+mod rename;
 mod settings;
 mod tiles;
+mod tool_row;
 mod value_entry;
+mod white_balance;
 mod widgets;
 
 #[cfg(test)]

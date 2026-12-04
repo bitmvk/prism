@@ -1,7 +1,11 @@
-//! The phone's photos, as the import picker sees them ([`Media`]): Android's MediaStore on a
-//! phone (`media_android.rs`), the Pictures folder on desktop ([`FolderMedia`]) and a fake in
-//! tests. A photo is named by a URI the same media source can open again later, so the
-//! library keeps that reference instead of a copy.
+//! The phone's photos, as the library and its import picker see them ([`Media`]): Android's
+//! MediaStore on a phone (`media_android.rs`), the Pictures folder on desktop ([`FolderMedia`])
+//! and a fake in tests. A photo is named by a URI the same media source can open again later,
+//! so the library keeps that reference instead of a copy.
+//!
+//! [`Media`] is the only way app code reaches the platform's photos (and, on Android, its
+//! files folder). The Android side is a stopgap bridge of Prism's own until Rune offers media
+//! access; switching to Rune's API then only replaces `media_android.rs` behind this trait.
 
 use rune::FileHandle;
 #[cfg(not(target_os = "android"))]
@@ -209,6 +213,10 @@ pub(crate) trait Media: Send + Sync {
     /// still be granted. False when there is no such page.
     fn open_app_settings(&self) -> bool {
         false
+    }
+    /// The app's private files folder, when the platform hands it over (Android).
+    fn files_dir(&self) -> Option<std::path::PathBuf> {
+        None
     }
     /// How many times the app came back to the foreground (photos may have been deleted
     /// meanwhile, or access changed).

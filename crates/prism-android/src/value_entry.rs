@@ -9,7 +9,7 @@ use prism_core::ParamError;
 use prism_core::edit::InstanceId;
 use prism_core::params::Unit;
 use rune::tok::{self, TextStyle, type_};
-use rune::{Color, El, InputMode, TextEdit, col, el, row, text, text_input};
+use rune::{Color, El, InputMode, ScrollSpec, TextEdit, col, el, row, text, text_input};
 
 /// Error ink, as the error toast's dot.
 const DANGER: Color = Color {
@@ -124,9 +124,19 @@ pub(crate) fn apply(s: &mut State) {
     };
     let current = crate::current_scalar(s, field.id, &field.path);
     if current.map(|c| field.units.number(c)).as_deref() != Some(s.value_text.text.trim()) {
+        // What the write stores: `set_at` may normalise it (a hue of 360° is 0°).
+        let (_, comps) = split_path(&field.path);
+        let expected = current_value(s, field.id, &field.path)
+            .filter(|_| !matches!(field.path[..], [Seg::Density]))
+            .cloned()
+            .and_then(|mut value| {
+                set_at(&mut value, comps, v);
+                crate::scalar_at(&value, comps)
+            })
+            .unwrap_or(v);
         set_param(s, field.id, &field.path, v, Quality::Final);
         let written = crate::current_scalar(s, field.id, &field.path)
-            .is_some_and(|c| (c - v).abs() <= 1e-4 * v.abs().max(1.0));
+            .is_some_and(|c| (c - expected).abs() <= 1e-4 * expected.abs().max(1.0));
         if !written {
             s.show_toast("That value couldn't be applied", crate::ToastKind::Error);
         }
@@ -237,8 +247,10 @@ pub(crate) fn dialog_field(input: El, valid: bool) -> El {
 }
 
 /// The modal dialog over the whole window, when one is open: a scrim and a centred card with
-/// the parameter name, its range, the field, an inline error, and Cancel / OK.
-pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
+/// the parameter name, its range, the field, an inline error, and Cancel / OK. `avoid` is what
+/// covers the window's top and bottom (system bars, the on-screen keyboard), which the card
+/// stays clear of.
+pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
     let f = s.value_entry.as_ref()?;
     let t = tok::theme(true);
     let result = check(s, f, &s.value_text.text);
@@ -284,46 +296,76 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
     } else {
         ok.disabled(true).opacity(0.38)
     };
-    let card = col()
-        .key("value-entry-dialog")
+    let body = vec![
+        text(range)
+            .key("value-entry-range")
+            .font(type_::LABEL)
+            .color(t.text_secondary),
+        field,
+        error,
+    ];
+    let card = dialog_card(
+        "value-entry-dialog",
+        format!("Enter {}", f.label),
+        &f.label,
+        body,
+        vec![cancel, ok],
+    )
+    // The second tap of a double-tap on the label lands on the scrim: don't dismiss then.
+    .modal_tx(true, |s: &mut State, tx| {
+        if tx.clock().max(s.clock) - s.value_entry_opened > crate::DOUBLE_TAP_WINDOW_SECS {
+            close(s);
+        }
+    });
+    Some(crate::modal_layers("value-entry", 0.55, card, avoid))
+}
+
+/// A dialog's card: `title`, `body` and a row of `buttons` at the bottom right. When the
+/// window is too short for it (a landscape phone with the keyboard up), the card shrinks to the
+/// space [`crate::modal_layers`] leaves and only its body scrolls, so the title and the
+/// buttons stay in view.
+pub(crate) fn dialog_card(
+    key: &str,
+    label: String,
+    title: &str,
+    body: Vec<El>,
+    buttons: Vec<El>,
+) -> El {
+    let t = tok::theme(true);
+    col()
+        .key(key.to_string())
         .role("dialog")
-        .label(format!("Enter {}", f.label))
+        .label(label)
         .w_full()
         .max_w(360.0)
-        .padding(20.0)
+        .shrink()
+        .min_h(0.0)
+        .px(20.0)
+        .py(16.0)
         .gap(12.0)
         .radius(20.0)
         .fill(t.card)
         .border(1.0, t.card_border)
-        // The second tap of a double-tap on the label lands on the scrim: don't dismiss then.
-        .modal_tx(true, |s: &mut State, tx| {
-            if tx.clock().max(s.clock) - s.value_entry_opened > crate::DOUBLE_TAP_WINDOW_SECS {
-                close(s);
-            }
-        })
         .child(
-            text(f.label.clone())
+            text(title.to_string())
+                .key(format!("{key}-title"))
                 .font(type_::TITLE)
                 .color(t.text)
                 .nowrap(),
         )
         .child(
-            text(range)
-                .key("value-entry-range")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        )
-        .child(field)
-        .child(error)
-        .child(
-            row()
+            col()
+                .key(format!("{key}-body"))
                 .w_full()
-                .gap(8.0)
-                .justify_end()
-                .child(cancel)
-                .child(ok),
-        );
-    Some(crate::modal_layers("value-entry", 0.55, card))
+                .shrink()
+                .min_h(0.0)
+                .gap(12.0)
+                .children(body)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                }),
+        )
+        .child(row().w_full().gap(8.0).justify_end().children(buttons))
 }
 
 #[cfg(test)]

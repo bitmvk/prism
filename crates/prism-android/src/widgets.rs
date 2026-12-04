@@ -157,6 +157,25 @@ pub(crate) fn slider(
     unit: Unit,
     width: f32,
 ) -> El {
+    slider_picking(
+        id, path, label, value, default, range, step, unit, width, None,
+    )
+}
+
+/// A [`slider`] with `pick` (an eyedropper button) beside its value.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn slider_picking(
+    id: InstanceId,
+    path: &[Seg],
+    label: &str,
+    value: f32,
+    default: f32,
+    range: (f32, f32),
+    step: f32,
+    unit: Unit,
+    width: f32,
+    pick: Option<El>,
+) -> El {
     slider_with_track(
         id,
         path,
@@ -169,6 +188,7 @@ pub(crate) fn slider(
         Units::of_slider(unit, range, step),
         width,
         SliderTrack::Standard,
+        pick,
     )
 }
 
@@ -193,6 +213,7 @@ pub(crate) fn percent_slider(
         Units::PERCENT_OF_ONE,
         width,
         SliderTrack::Standard,
+        None,
     )
 }
 
@@ -209,6 +230,7 @@ pub(crate) fn slider_with_track(
     units: Units,
     width: f32,
     track_style: SliderTrack,
+    pick: Option<El>,
 ) -> El {
     let (lo, hi) = if range.1 > range.0 {
         range
@@ -447,22 +469,34 @@ pub(crate) fn slider_with_track(
         .child(
             control_head(
                 text(label.to_string()).font(type_::BODY).color(t.text),
-                value_label(
-                    ValueField {
-                        id,
-                        path: path.to_vec(),
-                        label: label.to_string(),
-                        range: (lo, hi),
-                        units,
-                        whole: step >= 1.0 && step.fract() == 0.0,
-                    },
-                    &value_text,
-                    if modified { accent } else { t.text_secondary },
+                beside_value(
+                    value_label(
+                        ValueField {
+                            id,
+                            path: path.to_vec(),
+                            label: label.to_string(),
+                            range: (lo, hi),
+                            units,
+                            whole: step >= 1.0 && step.fract() == 0.0,
+                        },
+                        &value_text,
+                        if modified { accent } else { t.text_secondary },
+                    ),
+                    pick,
                 ),
             )
             .paint_order(1),
         )
         .child(control)
+}
+
+/// A control's value with `pick` (an eyedropper button) after it, for [`control_head`]. The gap
+/// keeps the eyedropper's touch area, which reaches past its face, off the value's.
+fn beside_value(value: El, pick: Option<El>) -> El {
+    match pick {
+        Some(pick) => row().gap(14.0).center_y().child(value).child(pick),
+        None => value,
+    }
 }
 
 /// The line above a control: its name flush with the track's left end and its value flush with
@@ -627,8 +661,8 @@ pub(crate) fn switch_row(
 
 // ── colour wheel ────────────────────────────────────────────────────
 
-/// Largest wheel disc in points. Sized so a 4-swatch selector, the disc, the readout,
-/// Saturation slider and Luminance slider all fit in [`crate::WHEEL_PANEL_H`].
+/// Largest wheel disc in points. Sized so a 4-swatch selector, the disc, and the Hue,
+/// Saturation and Luminance sliders all fit in [`crate::WHEEL_PANEL_H`].
 const WHEEL_MAX: f32 = 156.0;
 
 // The reference wheel is HSV-like: the hue is the angle, the value is near 1 at the primaries
@@ -680,7 +714,7 @@ pub(crate) fn order_wheels(wheels: &mut [WheelEntry]) {
     }
 }
 
-/// A hue/saturation wheel with Saturation and Luminance sliders under it. Hue is the angle
+/// A hue/saturation wheel with Hue, Saturation and Luminance sliders under it. Hue is the angle
 /// (0° right, growing counter-clockwise) and saturation the distance from the centre, matching
 /// the disc drawn by [`wheel_pixels`]. Dragging moves the puck relatively; double-tapping the
 /// disc restores the schema default.
@@ -699,6 +733,8 @@ pub(crate) fn wheel(
 ) -> El {
     let t = tok::theme(true);
     let size = wheel_size(width);
+    let mut hue_path = path.to_vec();
+    hue_path.push(Seg::Comp(0));
     let mut sat_path = path.to_vec();
     sat_path.push(Seg::Comp(1));
     let mut lum_path = path.to_vec();
@@ -720,6 +756,7 @@ pub(crate) fn wheel(
                 .justify_center()
                 .child(wheel_disc(id, path, label, value, default, size, scale)),
         )
+        .child(hue_slider(id, &hue_path, value, default.hue, width, scale))
         .child(percent_slider(
             id,
             &sat_path,
@@ -743,8 +780,8 @@ pub(crate) fn wheel(
 
 /// Several wheels in one group, shown one at a time. A row of labelled round swatches picks
 /// the wheel (each tinted with that wheel's current colour, laid out cleanly for 3 or 4 wheels
-/// with Global last as in Lightroom); the selected wheel, its readout, Saturation slider and
-/// Luminance slider follow. Kept in [`State`] per tool instance and group path.
+/// with Global last as in Lightroom); the selected wheel and its Hue, Saturation and Luminance
+/// sliders follow. Kept in [`State`] per tool instance and group path.
 pub(crate) fn wheel_group(
     state: &State,
     id: InstanceId,
@@ -813,6 +850,8 @@ pub(crate) fn wheel_group(
         selector = selector.child(tab);
     }
     let entry = &wheels[pick];
+    let mut hue_path = entry.path.clone();
+    hue_path.push(Seg::Comp(0));
     let mut sat_path = entry.path.clone();
     sat_path.push(Seg::Comp(1));
     let mut lum_path = entry.path.clone();
@@ -829,17 +868,13 @@ pub(crate) fn wheel_group(
             wheel_size(width),
             scale,
         )))
-        .child(control_head(
-            text(entry.label.clone())
-                .font(type_::SECTION)
-                .color(t.text_secondary),
-            text(format!(
-                "Hue {:.0}° · Sat {:.0}%",
-                entry.value.hue,
-                entry.value.sat * 100.0
-            ))
-            .font(type_::LABEL)
-            .color(t.text_secondary),
+        .child(hue_slider(
+            id,
+            &hue_path,
+            entry.value,
+            entry.default.hue,
+            width,
+            scale,
         ))
         .child(percent_slider(
             id,
@@ -860,6 +895,62 @@ pub(crate) fn wheel_group(
             Unit::None,
             width,
         ))
+}
+
+/// A wheel's Hue slider, in degrees over a track of the wheel's rim colours, so the hue can be
+/// set exactly. It writes the same wheel value the disc does (360° wraps to 0°). Dimmed while
+/// the wheel's saturation is 0, where the hue has no effect.
+fn hue_slider(
+    id: InstanceId,
+    path: &[Seg],
+    value: WheelVal,
+    default: f32,
+    width: f32,
+    scale: f32,
+) -> El {
+    let range = (0.0, 360.0);
+    let hue = value.hue;
+    let dim = if value.sat == 0.0 {
+        HUE_IDLE_OPACITY
+    } else {
+        1.0
+    };
+    slider_with_track(
+        id,
+        path,
+        "Hue",
+        hue,
+        default,
+        range,
+        0.0,
+        slider_text(hue, Unit::Degrees, range, 0.0),
+        Units::of_slider(Unit::Degrees, range, 0.0),
+        width,
+        SliderTrack::Gradient(wheel_hue_track(width, scale)),
+        None,
+    )
+    .opacity(dim)
+}
+
+/// The Hue slider's opacity while it has no effect (saturation 0). It stays usable: setting the
+/// hue first, then the saturation, is a normal way to work.
+pub(crate) const HUE_IDLE_OPACITY: f32 = 0.5;
+
+/// The Hue slider's track: the wheel's rim colour from 0° to 360°, baked at the track's
+/// physical size and cached per size.
+fn wheel_hue_track(width: f32, scale: f32) -> Pixels {
+    static CACHE: OnceLock<Mutex<HashMap<(u32, u32), Pixels>>> = OnceLock::new();
+    let scale = scale.clamp(0.5, 4.0);
+    let key = (
+        ((width * scale).round() as u32).clamp(32, 2048),
+        ((GRADIENT_BAR_H * scale).round() as u32).clamp(4, 48),
+    );
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
+    cache
+        .entry(key)
+        .or_insert_with(|| bake_horizontal_gradient(key.0, key.1, |t| wheel_color(t * 360.0, 1.0)))
+        .clone()
 }
 
 /// The element key of one wheel's swatch in a group, also used by tests.
@@ -1563,6 +1654,7 @@ pub(crate) fn band_group(
                 Units::of_slider(*unit, (*min, *max), 0.0),
                 width,
                 track,
+                None,
             ));
         }
     }
@@ -2483,6 +2575,7 @@ pub(crate) fn range(
     value: RangeVal,
     default: RangeVal,
     width: f32,
+    pick: Option<El>,
 ) -> El {
     let t = tok::theme(true);
     let key = param_key(id, path);
@@ -2603,14 +2696,21 @@ pub(crate) fn range(
     feather_path.push(Seg::Comp(2));
     col()
         .w_full()
-        .child(control_head(
-            text(label.to_string())
-                .font(type_::SECTION)
-                .color(t.text_secondary),
-            text(format!("{:.2} – {:.2}", value.lo, value.hi))
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        ))
+        .child(
+            control_head(
+                text(label.to_string())
+                    .font(type_::SECTION)
+                    .color(t.text_secondary),
+                beside_value(
+                    text(format!("{:.2} – {:.2}", value.lo, value.hi))
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                    pick,
+                ),
+            )
+            // Over the bar's touch overhang, as a slider's label line is: its eyedropper wins.
+            .paint_order(1),
+        )
         .child(bar)
         .child(slider(
             id,
@@ -3159,8 +3259,30 @@ pub(crate) fn on_canvas(
                     let hits = handle_hits(&drag_targets, display_frame, img);
                     let Some(hit_idx) = nearest_hit(&hits, d.x, d.y) else {
                         // Missed all handles: delegate to photo pan / double-tap / hold.
-                        d.data = -1.0;
                         crate::handle_photo_drag(s, d, aspect, tx);
+                        d.data = -1.0;
+                        // Inside a crop box at fit, a press is a photo press (hold shows
+                        // the original, a double-tap zooms) until it moves past
+                        // DRAG_SLOP, which turns it into a move of the whole box
+                        // (`CROP_MOVE`, grabbed at its centre). Zoomed in, it pans.
+                        if is_geom_crop
+                            && !s.zoom.is_zoomed()
+                            && s.double_tap_drag.is_none()
+                            && let Some(hit) =
+                                crop_move_hit(&drag_targets, display_frame, img, d.x, d.y)
+                            && let Some(start_val) =
+                                current_value(s, id, &drag_targets[hit.target].path).cloned()
+                        {
+                            s.canvas_drag = Some(CanvasDrag {
+                                instance: id,
+                                target: hit.target,
+                                comp: hit.comp,
+                                start_val,
+                                start_pt: hit.pt,
+                                img,
+                            });
+                            d.data = PENDING_MOVE;
+                        }
                         return;
                     };
                     // Pressing a handle breaks any pending photo double-tap / Original hold.
@@ -3202,6 +3324,37 @@ pub(crate) fn on_canvas(
                     if d.data == -2.0 {
                         return;
                     }
+                    if d.data == PENDING_MOVE {
+                        // Past DRAG_SLOP (and before a hold showed the original) the press
+                        // becomes a box move, if the box can move that way at all;
+                        // otherwise it stays a photo drag.
+                        let starts_move = !tx.drag_repeat()
+                            && !s.holding_original
+                            && d.dx.hypot(d.dy) >= DRAG_SLOP
+                            && s.canvas_drag.as_ref().is_some_and(|cd| {
+                                let at = |p: Option<Pt>| {
+                                    p.zip(drag_cb.as_ref()).and_then(|(p, cb)| {
+                                        apply_geometry_crop_drag(s, id, cd, p, cb, &tool_ctx)
+                                    })
+                                };
+                                let new = at(drag_point(cd, d.dx, d.dy, display_frame, cd.img));
+                                new.is_some() && new != at(Some(cd.start_pt))
+                            });
+                        if starts_move {
+                            s.clear_photo_tap();
+                            s.cancel_original_speculation();
+                            s.zoom.drag_start_pan = None;
+                            s.zoom.drag_moved = false;
+                            d.data = 1.0;
+                        } else {
+                            if d.dx.hypot(d.dy) >= DRAG_SLOP && !tx.drag_repeat() {
+                                s.canvas_drag = None;
+                                d.data = -1.0;
+                            }
+                            crate::handle_photo_drag(s, d, aspect, tx);
+                            return;
+                        }
+                    }
                     if d.data == -1.0 {
                         crate::handle_photo_drag(s, d, aspect, tx);
                         return;
@@ -3232,7 +3385,9 @@ pub(crate) fn on_canvas(
                     } else {
                         apply_handle_drag(target.kind, &cd, d.dx, d.dy, display_frame, cd.img)
                     };
-                    if let Some(new) = new {
+                    if let Some(new) = new
+                        && current_value(s, id, &target.path) != Some(&new)
+                    {
                         tx.instant();
                         set_param_value(s, id, &target.path, new, Quality::Interactive);
                     }
@@ -3242,7 +3397,11 @@ pub(crate) fn on_canvas(
                         d.data = 0.0;
                         return;
                     }
-                    if d.data == -1.0 {
+                    if d.data == PENDING_MOVE {
+                        // Never moved: a photo tap or hold (records the tap for a double-tap).
+                        s.canvas_drag = None;
+                    }
+                    if d.data == -1.0 || d.data == PENDING_MOVE {
                         crate::handle_photo_drag(s, d, aspect, tx);
                         d.data = 0.0;
                         return;
@@ -3272,15 +3431,26 @@ pub(crate) fn on_canvas(
                         // Single tap on a handle leaves it untouched.
                         return;
                     }
-                    let new = if matches!(target.kind, TargetKind::Rect)
+                    // `rest`: the value a drag back to the start writes (for a crop box, its
+                    // effective rect, which may differ from the stored one).
+                    let (new, rest) = if matches!(target.kind, TargetKind::Rect)
                         && let Some(cb) = &drag_cb
                     {
-                        drag_point(&cd, d.dx, d.dy, display_frame, cd.img)
-                            .and_then(|p| apply_geometry_crop_drag(s, id, &cd, p, cb, &tool_ctx))
+                        let at = |p: Pt| apply_geometry_crop_drag(s, id, &cd, p, cb, &tool_ctx);
+                        (
+                            drag_point(&cd, d.dx, d.dy, display_frame, cd.img).and_then(at),
+                            at(cd.start_pt),
+                        )
                     } else {
-                        apply_handle_drag(target.kind, &cd, d.dx, d.dy, display_frame, cd.img)
+                        (
+                            apply_handle_drag(target.kind, &cd, d.dx, d.dy, display_frame, cd.img),
+                            Some(cd.start_val.clone()),
+                        )
                     };
-                    if let Some(new) = new {
+                    // A drag that ends where it started (a box clamped in place) is no edit.
+                    if let Some(new) = new
+                        && (moved || Some(&new) != rest.as_ref())
+                    {
                         set_param_value(s, id, &target.path, new, Quality::Final);
                     }
                 }
@@ -3312,6 +3482,14 @@ fn apply_geometry_crop_drag(
     tool_ctx: &Ctx,
 ) -> Option<ParamValue> {
     let mut params = s.find_instance(id)?.params.clone();
+    // The real context (lens focal length for the keystone maps) when the engine has it, so
+    // a Constrain-clamped move tests coverage like the render does.
+    let real_ctx = s
+        .engine
+        .as_ref()
+        .zip(s.rec.as_ref())
+        .and_then(|(eng, rec)| eng.tool_ctx(rec, id).ok());
+    let tool_ctx = real_ctx.as_ref().unwrap_or(tool_ctx);
     // The geometry tool's crop lives in its `crop` struct; the core keeps nested mutable
     // traversal private, so replace the one field through the public `Params` map.
     let Some(ParamValue::Struct(crop)) = params.0.get_mut("crop") else {
@@ -3322,6 +3500,7 @@ fn apply_geometry_crop_drag(
         0 => "tl",
         1 => "tr",
         2 => "br",
+        CROP_MOVE => "rect",
         _ => "bl",
     };
     drag_cb(&mut params, tool_ctx, handle_id, p);
@@ -3376,6 +3555,38 @@ struct Hit {
     comp: usize,
     pt: Pt,
     at: [f32; 2],
+}
+
+/// The `comp` of a crop box drag that moves the whole box (corners are 0..=3).
+const CROP_MOVE: usize = 4;
+
+/// `Drag::data` for a press inside the crop box that is still a photo press: it becomes a
+/// box move once it passes DRAG_SLOP (see `on_canvas`).
+const PENDING_MOVE: f32 = -3.0;
+
+/// A press at `(x, y)` inside a Rect target's box: a move of that box, grabbed at its
+/// centre (the geometry tool's `rect` handle).
+fn crop_move_hit(targets: &[Target], frame: Rect, img: [f32; 4], x: f32, y: f32) -> Option<Hit> {
+    targets.iter().enumerate().find_map(|(i, t)| {
+        let (TargetKind::Rect, ParamValue::Rect(r)) = (&t.kind, &t.value) else {
+            return None;
+        };
+        let r = clamp_rect(*r, frame);
+        let [a, b] = [
+            image_to_local(r.min, frame, img),
+            image_to_local(r.max, frame, img),
+        ];
+        let inside = x >= a[0].min(b[0])
+            && x <= a[0].max(b[0])
+            && y >= a[1].min(b[1])
+            && y <= a[1].max(b[1]);
+        inside.then(|| Hit {
+            target: i,
+            comp: CROP_MOVE,
+            pt: r.center(),
+            at: [x, y],
+        })
+    })
 }
 
 fn handle_hits(targets: &[Target], frame: Rect, img: [f32; 4]) -> Vec<Hit> {

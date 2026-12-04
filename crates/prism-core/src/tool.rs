@@ -59,6 +59,20 @@ pub enum Placement {
     Late,
 }
 
+/// The section of an app's tools browser a tool is listed under (`category` in `tool.toml`).
+/// A fixed set, named after Lightroom's panels; how they are ordered and labelled is the app's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    Light,
+    Color,
+    Effects,
+    Detail,
+    Optics,
+    Geometry,
+    Masking,
+}
+
 /// Ordering advice. Violations produce a UI warning, never an error.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -199,6 +213,17 @@ pub struct Ctx {
     pub lens: Option<Arc<crate::io::LensInfo>>,
     /// The source's embedded lens shading gains ([`crate::io::SourceImage::shading`]).
     pub shading: Option<Arc<crate::io::GainMap>>,
+    /// The lens warp the develop applied for this record: the parts of the source's
+    /// [`crate::io::SourceImage::lens_warp`] its raw block turns on
+    /// ([`Callbacks::lens_warp`]). Frames from the develop on are the corrected image, so
+    /// this only matters where captured pixels end ([`crate::io::LensWarp::covers`]).
+    /// `None` when nothing is applied, for raw block tools and demosaic (they run on the
+    /// captured photo, before the warp), and for contexts whose frame an earlier tool
+    /// changed (positions there are no longer the developed frame's).
+    pub lens_warp: Option<Arc<crate::io::LensWarp>>,
+    /// The source's as-shot white ([`crate::io::SourceImage::as_shot`]); `None` for files
+    /// without one, whose pixels are already white balanced.
+    pub as_shot: Option<crate::color::Cct>,
     /// Engine-wide data for tools ([`crate::Engine::set_tool_data`]).
     pub data: ToolData,
 }
@@ -212,6 +237,8 @@ impl Ctx {
             frame,
             lens: None,
             shading: None,
+            lens_warp: None,
+            as_shot: None,
             data: ToolData::default(),
         }
     }
@@ -375,6 +402,15 @@ pub struct FrameProbe {
     pub compute: ProbeComputeFn,
 }
 
+/// Parts of a lens warp ([`crate::io::LensWarp`]) to apply; see [`Callbacks::lens_warp`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LensWarpParts {
+    /// Geometric distortion (every plane follows green).
+    pub distortion: bool,
+    /// Lateral chromatic aberration (red and blue moved onto green).
+    pub chromatic_aberration: bool,
+}
+
 /// Single-channel or multi-channel float image stored in the edit record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Blob {
@@ -395,6 +431,10 @@ pub type BoundsFn = Arc<dyn Fn(&Params, &Ctx, Rect) -> Rect + Send + Sync>;
 pub type HandlesFn = Arc<dyn Fn(&Params, &Ctx) -> Vec<Handle> + Send + Sync>;
 pub type DragFn = Arc<dyn Fn(&mut Params, &Ctx, &str, Pt) + Send + Sync>;
 pub type StrokeFn = Arc<dyn Fn(&mut Params, &Ctx, StrokeEvent) + Send + Sync>;
+/// Which parts of the source's lens warp a raw block tool turns on for its params.
+pub type LensWarpFn = Arc<dyn Fn(&Params) -> LensWarpParts + Send + Sync>;
+/// Whether a tool's params are an identity; see [`Callbacks::identity`].
+pub type IdentityFn = Arc<dyn Fn(&Params) -> bool + Send + Sync>;
 pub type MigrateFn = Arc<dyn Fn(u32, Params) -> Params + Send + Sync>;
 /// Runs after one value at `changed` was written through [`ToolDef::apply_param`]; may
 /// update other, linked values (see [`Callbacks::on_change`]).
@@ -428,6 +468,18 @@ pub struct Callbacks {
     /// Optional whole-frame statistic computed from a low-res probe image before tiling,
     /// delivered to the tool's shaders as `core_probe()`.
     pub frame_probe: Option<FrameProbe>,
+    /// Raw block tools only: which parts of the source's embedded lens warp
+    /// ([`crate::io::SourceImage::lens_warp`]) the develop applies for these params. The
+    /// core resamples the demosaiced image through it before any other tool runs, so every
+    /// frame after the raw block is the corrected image. Only the first enabled raw tool
+    /// with this callback counts.
+    pub lens_warp: Option<LensWarpFn>,
+    /// Whether these params leave the tool's pixels unchanged even though they are not its
+    /// defaults (a switch that turns its pixel work off while it still drives something
+    /// else, e.g. a lens-corrections tool with only its lens warp on). With opacity 1 and
+    /// Normal blending such an instance is skipped like an untouched one
+    /// ([`crate::edit::Instance::is_identity`]).
+    pub identity: Option<IdentityFn>,
 }
 
 impl std::fmt::Debug for Callbacks {
@@ -441,6 +493,8 @@ impl std::fmt::Debug for Callbacks {
             .field("bake", &set(self.bake.is_some()))
             .field("on_change", &set(self.on_change.is_some()))
             .field("frame_probe", &set(self.frame_probe.is_some()))
+            .field("lens_warp", &set(self.lens_warp.is_some()))
+            .field("identity", &set(self.identity.is_some()))
             .finish_non_exhaustive()
     }
 }
@@ -454,6 +508,11 @@ pub struct ToolDef {
     pub input: InputKind,
     pub output: ToolOutput,
     pub placement: Placement,
+    /// Where the tools browser lists the tool besides All; `None` lists it only under All.
+    pub category: Option<Category>,
+    /// Whether dragging on the photo may adjust the tool's float sliders while its panel is
+    /// open (each slider can still opt out with [`ParamSpec::gesture`]).
+    pub gesture: bool,
     pub advisories: Vec<Advisory>,
     pub params: Vec<ParamSpec>,
     /// True when an instance at exactly `default_params()` is a no-op. The engine then

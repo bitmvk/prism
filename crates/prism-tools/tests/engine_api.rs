@@ -422,6 +422,8 @@ fn bake_tool() -> ToolDef {
         input: InputKind::Rgb,
         output: ToolOutput::Mask,
         placement: Placement::Middle,
+        category: None,
+        gesture: true,
         advisories: vec![],
         identity_at_default: false,
         params: vec![ParamSpec {
@@ -430,6 +432,7 @@ fn bake_tool() -> ToolDef {
             kind: ParamKind::Blob,
             group: None,
             hidden: false,
+            gesture: true,
         }],
         kind: ToolKind::Pixel {
             wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
@@ -573,6 +576,7 @@ fn migrate_upgrades_old_params() {
         },
         group: None,
         hidden: false,
+        gesture: true,
     });
     def.callbacks.migrate = Some(Arc::new(|from, mut p| {
         if from < 2
@@ -766,6 +770,8 @@ fn mobile_limits_reject_large_workgroups() {
         input: InputKind::Rgb,
         output: ToolOutput::Image,
         placement: Placement::Late,
+        category: None,
+        gesture: true,
         advisories: vec![],
         identity_at_default: false,
         params: vec![],
@@ -1059,4 +1065,83 @@ fn a_missing_graph_texture_returns_an_error_instead_of_panicking() {
         .render_pixels(&rec, RenderRequest::full(1.0))
         .expect_err("the fallback's writer was skipped");
     assert!(err.to_string().contains("falls back to `a`"), "{err}");
+}
+
+#[test]
+fn renaming_reuses_every_cached_result() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "rename-cache");
+    let basic = push(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "tone", "exposure", 0.5f32)
+    });
+    let source = inst(&eng, &mut rec, "builtin.mask.radial", |_| {});
+    let source_id = source.id;
+    let adjustment = inst(&eng, &mut rec, "builtin.basic", |p| {
+        set_field(p, "tone", "exposure", -0.5f32)
+    });
+    let adjustment_id = adjustment.id;
+    let ms = masked(
+        &mut rec,
+        "",
+        vec![layer(source, Combine::Add)],
+        vec![StackEntry::Tool(adjustment)],
+    );
+    let mask_id = ms.id;
+    rec.stack.push(StackEntry::Masked(ms));
+    push(&eng, &mut rec, "builtin.vignette", |p| {
+        p.set("amount", -30.0f32)
+    });
+    let (before, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    for id in [basic, source_id, adjustment_id] {
+        rec.find_mut(id).unwrap().name = Some(format!("Named {}", id.0));
+    }
+    rec.find_mask_stack_mut(mask_id).unwrap().name = Some("Sky".into());
+    let (after, stats) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    assert_eq!(stats.dispatches, 0, "names are not render input: {stats:?}");
+    assert_eq!(stats.cache_hits, 1);
+    assert_eq!(before.data, after.data);
+}
+
+#[test]
+fn a_version_1_record_opens_renames_and_saves_as_version_2() {
+    let eng = engine();
+    let dir = tmp("format-v1");
+    let path = dir.join("pattern.png");
+    let bytes: Vec<u8> = pattern_u8().into_iter().flatten().collect();
+    image::save_buffer(&path, &bytes, W, H, image::ExtendedColorType::Rgba8).unwrap();
+    let src = PathSource(path.clone());
+    let (img, mut rec) = eng.open(&src, &SidecarStore).unwrap();
+    let basic = push(&eng, &mut rec, "builtin.basic", |_| {});
+    let ms = masked(&mut rec, "Sky", vec![], vec![]);
+    let mask_id = ms.id;
+    rec.stack.push(StackEntry::Masked(ms));
+
+    // As a version 1 build saved it: the version, a mask's name always a string, no names on
+    // instances.
+    let mut json = serde_json::to_value(&rec).unwrap();
+    json["format_version"] = 1.into();
+    assert!(json["stack"][0]["Tool"].get("name").is_none());
+    assert_eq!(json["stack"][1]["Masked"]["name"], "Sky");
+    std::fs::write(
+        SidecarStore::path_for(&img.id),
+        serde_json::to_vec(&json).unwrap(),
+    )
+    .unwrap();
+
+    let (_, mut opened) = eng.open(&src, &SidecarStore).unwrap();
+    assert_eq!(
+        opened.format_version,
+        prism_core::edit::FORMAT_VERSION,
+        "upgraded"
+    );
+    assert_eq!(
+        opened.find_mask_stack_mut(mask_id).unwrap().name.as_deref(),
+        Some("Sky")
+    );
+    opened.find_mut(basic).unwrap().name = Some("Warm".into());
+    SidecarStore.save(&img.id, &opened).unwrap();
+    let (_, reopened) = eng.open(&src, &SidecarStore).unwrap();
+    assert_eq!(reopened.format_version, 2);
+    assert_eq!(reopened.find(basic).unwrap().name.as_deref(), Some("Warm"));
+    assert_eq!(reopened, opened);
 }

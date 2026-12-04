@@ -1,5 +1,6 @@
 //! What the app keeps in its private storage besides the photo library ([`crate::library`]),
-//! loaded at startup: settings (`settings.json`) and imported lens profiles (`lens-profiles/*.xml`, lensfun XML
+//! loaded at startup:
+//! settings (`settings.json`: the app preferences of [`crate::settings`] and a few flags) and imported lens profiles (`lens-profiles/*.xml`, lensfun XML
 //! files handed to the engine with [`prism_tools::lensfun::set_lens_profiles`]). Neither is
 //! part of a photo's edit, so changing them is never an undo step.
 
@@ -16,42 +17,23 @@ pub(crate) const MAX_PROFILE_BYTES: usize = 16 << 20;
 
 /// Setting: the "becomes the first visible layer" warning was dismissed for good.
 const HIDE_FIRST_LAYER_WARNING: &str = "hide_first_layer_warning";
-/// The app preferences ([`Settings`]), as one versioned value ([`StoredSettings`]).
-const APP_SETTINGS: &str = "app";
-/// Version of the stored [`Settings`]; bump it when a field changes meaning.
-const SETTINGS_VERSION: u32 = 1;
 
-/// How [`Settings`] are stored: `{"version": 1, "settings": {…}}`.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct StoredSettings {
-    version: u32,
-    #[serde(default)]
-    settings: Settings,
-}
-
-/// Just the version of [`StoredSettings`], readable whatever the rest holds.
-#[derive(serde::Deserialize)]
-struct SettingsVersion {
-    version: u32,
-}
-
-/// The app's private files folder: Android's internal files dir (`Context.getFilesDir()`,
-/// through Prism's media bridge), elsewhere the per-user data folder. `None` when there is none
-/// to be found; the caller warns that nothing will be kept.
-pub(crate) fn default_dir() -> Option<PathBuf> {
-    #[cfg(target_os = "android")]
-    {
-        crate::media_android::files_dir()
+/// The app's private files folder: the one the platform's media source knows (Android's
+/// `Context.getFilesDir()`, [`crate::media::Media::files_dir`]), elsewhere the per-user data
+/// folder. `None` when there is none to be found; the caller warns that nothing will be kept.
+pub(crate) fn default_dir(media: &dyn crate::media::Media) -> Option<PathBuf> {
+    if let Some(dir) = media.files_dir() {
+        return Some(dir);
     }
-    #[cfg(not(target_os = "android"))]
-    {
-        // The package the manifest declares (`AndroidManifest.xml`).
-        Some(
-            rune::dirs::AppDirs::new("app.prism.editor")?
-                .data()
-                .to_path_buf(),
-        )
+    if cfg!(target_os = "android") {
+        return None;
     }
+    // The package the manifest declares (`AndroidManifest.xml`).
+    Some(
+        rune::dirs::AppDirs::new("app.prism.editor")?
+            .data()
+            .to_path_buf(),
+    )
 }
 
 /// One imported lens profile file.
@@ -108,38 +90,6 @@ impl AppData {
         self.dir.as_deref()
     }
 
-    /// The stored app preferences; defaults for anything missing or unreadable, and for
-    /// preferences a newer app stored.
-    pub(crate) fn settings(&self) -> Settings {
-        if self.settings_newer() {
-            return Settings::default();
-        }
-        self.settings
-            .get::<StoredSettings>(APP_SETTINGS)
-            .map(|s| s.settings)
-            .unwrap_or_default()
-    }
-
-    /// Stores the app preferences, unless a newer app stored them (they are left as they are).
-    pub(crate) fn save_settings(&mut self, settings: &Settings) -> Result<(), String> {
-        if self.settings_newer() {
-            return Err("they were saved by a newer Prism".into());
-        }
-        let stored = StoredSettings {
-            version: SETTINGS_VERSION,
-            settings: settings.clone(),
-        };
-        self.settings
-            .set(APP_SETTINGS, &stored)
-            .map_err(|e| e.to_string())
-    }
-
-    fn settings_newer(&self) -> bool {
-        self.settings
-            .get::<SettingsVersion>(APP_SETTINGS)
-            .is_some_and(|v| v.version > SETTINGS_VERSION)
-    }
-
     pub(crate) fn hide_first_layer_warning(&self) -> bool {
         self.settings.get(HIDE_FIRST_LAYER_WARNING).unwrap_or(false)
     }
@@ -148,6 +98,18 @@ impl AppData {
     pub(crate) fn set_hide_first_layer_warning(&mut self) -> Result<(), String> {
         self.settings
             .set(HIDE_FIRST_LAYER_WARNING, &true)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The stored app preferences; defaults for anything missing or unreadable.
+    pub(crate) fn settings(&self) -> Settings {
+        Settings::load(&self.settings)
+    }
+
+    /// Stores the app preferences.
+    pub(crate) fn save_settings(&mut self, settings: &Settings) -> Result<(), String> {
+        settings
+            .store(&mut self.settings)
             .map_err(|e| e.to_string())
     }
 
@@ -271,6 +233,38 @@ mod tests {
         <mount>X</mount><cropfactor>1</cropfactor></camera></lensdatabase>"#;
 
     #[test]
+    fn settings_survive_a_reload_and_default_when_missing() {
+        use crate::settings::PhotoDrag;
+        let dir = std::env::temp_dir().join(format!(
+            "prism-appdata-settings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut data = AppData::load(Some(&dir));
+        assert_eq!(data.settings(), Settings::default());
+        let set = Settings {
+            photo_drag: PhotoDrag::AdjustWhenNotZoomed,
+            pinned_tools: Some(vec!["builtin.hsl".into(), "masks".into()]),
+            ..Settings::default()
+        };
+        data.save_settings(&set).unwrap();
+        assert_eq!(AppData::load(Some(&dir)).settings(), set);
+
+        // One unreadable value (a mode from a newer app) leaves the others alone.
+        data.settings
+            .set(crate::settings::PHOTO_DRAG, &"sideways")
+            .unwrap();
+        let back = AppData::load(Some(&dir)).settings();
+        assert_eq!(back.photo_drag, PhotoDrag::default());
+        assert_eq!(back.pinned_tools, set.pinned_tools);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn file_name_sanitises_whitespace_and_leading_dots() {
         assert_eq!(file_name(" .foo.xml"), "foo.xml");
         assert_eq!(file_name(" . . .bar.XML "), "bar.xml");
@@ -335,44 +329,6 @@ mod tests {
         assert_eq!(capped.len(), MAX_PROFILE_BYTES + 1);
         assert!(parse(&capped).is_err());
 
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn settings_are_stored_versioned_and_a_newer_version_is_left_alone() {
-        use crate::settings::ExportQuality;
-        let dir = std::env::temp_dir().join(format!(
-            "prism-appdata-settings-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let mut data = AppData::load(Some(&dir));
-        let mut s = data.settings();
-        s.export_quality = ExportQuality::Maximum;
-        data.save_settings(&s).unwrap();
-        assert_eq!(AppData::load(Some(&dir)).settings(), s);
-        let text = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
-        assert!(text.contains("\"version\""), "{text}");
-
-        let mut newer = AppData::load(Some(&dir));
-        newer
-            .settings
-            .set(
-                APP_SETTINGS,
-                &serde_json::json!({"version": 99, "settings": {"export_quality": "smaller"}}),
-            )
-            .unwrap();
-        let mut newer = AppData::load(Some(&dir));
-        assert_eq!(newer.settings(), Settings::default());
-        assert!(newer.save_settings(&s).is_err());
-        assert!(
-            std::fs::read_to_string(dir.join(SETTINGS_FILE))
-                .unwrap()
-                .contains("99")
-        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

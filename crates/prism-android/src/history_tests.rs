@@ -2,10 +2,9 @@
 
 use super::*;
 use crate::masks::tests::{
-    Rt, add, add_layer_of, adjust, drag, layer_ids, masks_panel, new_mask, on_photo, rotate_photo,
-    settled,
+    Rt, add, add_layer_of, adjust, done, drag, layer_ids, on_photo, rotate_photo, settled,
 };
-use crate::tests::{element_rect, idle, open_via, opened, photo_png2, settle, tap};
+use crate::tests::{close_panel, element_rect, idle, open_via, opened, photo_png2, settle, tap};
 use crate::{PanelView, Seg, panel_view, set_param};
 use prism_core::edit::InstanceId;
 use prism_core::params::ParamValue;
@@ -83,11 +82,8 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
     note(&mut rt, &mut states);
     rt.update(|s, _| crate::remove_entry(s, second));
     note(&mut rt, &mut states);
-    // A mask, layers, a stroke and an adjustment, on other screens.
-    let mask = new_mask(&mut rt);
-    note(&mut rt, &mut states);
-    tap(&mut rt, &format!("mask-edit-{}", mask.0));
-    add_layer_of(&mut rt, "builtin.mask.brush");
+    // A mask with its layer, a stroke, another layer and an adjustment, in Mask mode.
+    add(&mut rt, "builtin.mask.brush");
     note(&mut rt, &mut states);
     let (a, b) = (on_photo(&rt, [0.3, 0.5]), on_photo(&rt, [0.6, 0.5]));
     drag(&mut rt, a, b);
@@ -109,9 +105,9 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
         assert_eq!(rt.state.rec.as_ref().unwrap().next_id, next_id);
         assert_eq!(counts(&rt), (i, last - i));
     }
-    // The mask whose screen was open is gone: the editor is back, with the Masks panel.
-    assert!(rt.state.masks.screen().is_none());
-    assert_eq!(panel_view(&rt.state), PanelView::Masks);
+    // The mask that was selected is gone: Mask mode stays, its picker open to make one.
+    assert!(rt.state.masks.open());
+    assert_eq!(panel_view(&rt.state), PanelView::MaskTypes);
     undo(&mut rt);
     assert_eq!(counts(&rt), (0, last), "nothing left");
     for (i, state) in states.iter().enumerate().skip(1) {
@@ -235,8 +231,8 @@ fn undo_during_a_live_drag_cancels_it_first() {
     assert_eq!(crate::current_scalar(&rt.state, id, &exposure()), Some(0.8));
 
     // A stroke being painted.
-    add(&mut rt, "builtin.mask.brush");
-    let layer = layer_ids(&rt.state)[0];
+    add(&mut rt, "builtin.mask.radial");
+    let layer = add_layer_of(&mut rt, "builtin.mask.brush");
     let (a, b) = (on_photo(&rt, [0.3, 0.5]), on_photo(&rt, [0.6, 0.5]));
     rt.pointer_down(a.0, a.1);
     rt.frame(1.0 / 60.0);
@@ -252,7 +248,7 @@ fn undo_during_a_live_drag_cancels_it_first() {
         rt.state.rec.as_ref().unwrap().find(layer).is_none(),
         "the layer went"
     );
-    assert!(layer_ids(&rt.state).is_empty(), "its mask stays");
+    assert_eq!(layer_ids(&rt.state).len(), 1, "its mask stays");
     redo(&mut rt);
     let strokes: Vec<prism_core::params::Stroke> = rt
         .state
@@ -298,24 +294,25 @@ fn what_is_open_follows_what_is_there() {
     assert!(rt.state.value_entry.is_none() && !rt.state.instance_menu);
     redo(&mut rt);
 
-    // A layer's panel closes with it, the mask stays; then the mask goes.
-    tap(&mut rt, "panel-close");
+    // A layer's panel closes with it and its mask is selected; then the mask goes, and the
+    // picker opens to make one.
+    close_panel(&mut rt);
     add(&mut rt, "builtin.mask.radial");
+    let mask = rt.state.masks.open_mask().unwrap();
     let added = add_layer_of(&mut rt, "builtin.mask.linear");
     assert_eq!(panel_view(&rt.state), PanelView::Layer(added));
     undo(&mut rt);
+    assert_eq!(rt.state.masks.adjusted(), Some(mask));
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    assert!(rt.state.masks.screen().is_some());
     undo(&mut rt);
-    assert!(rt.state.masks.screen().is_some(), "the empty mask stays");
-    undo(&mut rt);
-    assert!(rt.state.masks.screen().is_none());
-    redo(&mut rt);
+    assert!(rt.state.masks.open());
+    assert_eq!(panel_view(&rt.state), PanelView::MaskTypes);
     redo(&mut rt);
     redo(&mut rt);
     assert_eq!(stack(&rt).len(), 2);
-    masks_panel(&mut rt);
-    element_rect(&rt, "panel-masks");
+    assert_eq!(rt.state.masks.adjusted(), Some(mask));
+    done(&mut rt);
+    element_rect(&rt, "library");
 }
 
 #[test]
@@ -405,20 +402,11 @@ fn the_headers_fit_a_phone() {
     };
     fits(&rt, &["library", "undo", "redo", "export", "stack"]);
     add(&mut rt, "builtin.mask.radial");
-    fits(
-        &rt,
-        &[
-            "mask-back",
-            "undo",
-            "redo",
-            "mask-overlay-toggle",
-            "mask-more",
-        ],
-    );
+    fits(&rt, &["undo", "redo", "mask-overlay-toggle", "mask-done"]);
     adjust(&mut rt);
     fits(
         &rt,
-        &["mask-back", "undo", "redo", "mask-overlay-toggle", "stack"],
+        &["undo", "redo", "mask-overlay-toggle", "stack", "mask-done"],
     );
 }
 

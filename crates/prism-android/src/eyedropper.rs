@@ -12,21 +12,20 @@
 use crate::masks::{self, Mapping, OverlayImage, full};
 use crate::{
     Ctl, PREVIEW_LONG_EDGE, PanelView, Quality, Seg, StageLayout, State, ToastKind, current_value,
-    entry_button, guard, history, input_record, panel_view, set_param, set_param_value, widgets,
+    guard, history, input_record, panel_view, set_param, set_param_value, widgets,
 };
 use prism_core::Engine;
-use prism_core::color::{Chromaticity, Primaries, WorkingSpace, bradford, cct_to_xy, rgb_matrix};
+use prism_core::color::{Cct, Chromaticity, Primaries, WorkingSpace, bradford, rgb_matrix};
 use prism_core::edit::{EditRecord, InstanceId};
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{ParamKind, ParamValue, RangeVal};
 use prism_core::tool::{ToolDef, ToolId};
-use rune::tok::{self, type_};
-use rune::{Color, Drag, El, Latest, Phase, Shape, Transition, Tx, Waker, el, row, text};
+use rune::tok;
+use rune::{Color, Drag, El, Latest, Phase, Shape, Transition, Tx, Waker, el};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const WHITE_BALANCE: &str = "builtin.white_balance";
 const LUMINANCE_RANGE: &str = "builtin.mask.luminance";
 /// Side of the square a pick averages, in preview pixels.
 const PICK_PX: f32 = 3.0;
@@ -588,11 +587,21 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
                 s.show_toast(msg, ToastKind::Info);
                 return;
             }
-            let Some((temp, tint)) = neutral_light(&working, rgb, temps, tints) else {
+            let (Some(ctx), Some(def)) = (s.instance_ctx(id), eng.registry().tool(tool)) else {
+                return;
+            };
+            // The same (decode-clamped) as-shot white the shader adapts to.
+            let (kelvin, tint) = crate::white_balance::as_shot(def, &ctx);
+            let as_shot = Cct {
+                kelvin: kelvin.into(),
+                tint: tint.into(),
+            }
+            .xy();
+            let Some((temp, tint)) = neutral_light(&working, rgb, as_shot, temps, tints) else {
                 s.show_toast("That color can't be made neutral", ToastKind::Info);
                 return;
             };
-            // One gesture of two writes: one undo step.
+            // One gesture of two writes: one undo step. The first switches As Shot to Custom.
             let key = |k: &str| [Seg::Key(k.into())];
             set_param(s, id, &key("temperature"), temp, Quality::Interactive);
             set_param(s, id, &key("tint"), tint, Quality::Final);
@@ -625,116 +634,133 @@ fn centred(r: RangeVal, mid: f32) -> RangeVal {
 }
 
 /// The scene light `(temperature, tint)` that White Balance must adapt from to make `rgb`
-/// neutral, clamped to the parameter ranges. The tool scales the Bradford cone responses by
-/// `neutral / light` (`shared/white_balance.wgsl`), so the light it needs has the responses of
-/// `rgb` scaled by what the output white has over what `neutral` has; its chromaticity is then
-/// looked up on [`cct_to_xy`]'s locus.
+/// neutral, within the parameter ranges. The tool scales the Bradford cone responses by
+/// `as_shot / light` (`shared/white_balance.wgsl`; `as_shot` is the white the input was
+/// balanced for), so the light it needs has the responses of `rgb` scaled by what `as_shot`
+/// has over the output white; [`Cct::from_xy_within`] then names its chromaticity, searching
+/// only the Temp range so an extreme pick's Tint is measured at the Temp it gets.
 fn neutral_light(
     working: &WorkingSpace,
     rgb: [f32; 3],
+    as_shot: Chromaticity,
     temps: (f32, f32),
     tints: (f32, f32),
 ) -> Option<(f32, f32)> {
     let xyz = working.to_xyz().apply(rgb.map(f64::from));
-    // Bradford from the output white to `neutral`, applied to the sample: the light's XYZ.
-    let light = bradford(working.primaries.white, cct_to_xy(6500.0, 0.0)).apply(xyz);
+    // Bradford from the output white to `as_shot`, applied to the sample: the light's XYZ.
+    let light = bradford(working.primaries.white, as_shot).apply(xyz);
     let sum: f64 = light.iter().sum();
     if light.iter().any(|v| !v.is_finite() || *v <= 0.0) {
         return None;
     }
-    let uv = |c: Chromaticity| {
-        let d = -2.0 * c.x + 12.0 * c.y + 3.0;
-        [4.0 * c.x / d, 6.0 * c.y / d]
-    };
-    let target = uv(Chromaticity::new(light[0] / sum, light[1] / sum));
-    // Where the light lies from the locus at `t`: along it and to its magenta side.
-    let offset = |t: f64| {
-        let (a, b) = (uv(cct_to_xy(t, 0.0)), uv(cct_to_xy(t, 1.0)));
-        // One unit of tint is 1e-4 along the normal.
-        let n = [(b[0] - a[0]) / 1e-4, (b[1] - a[1]) / 1e-4];
-        let d = [target[0] - a[0], target[1] - a[1]];
-        (d[0] * n[1] - d[1] * n[0], d[0] * n[0] + d[1] * n[1])
-    };
-    let (mut lo, mut hi) = (f64::from(temps.0), f64::from(temps.1));
-    for _ in 0..48 {
-        let mid = (lo + hi) * 0.5;
-        if offset(mid).0 > 0.0 {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    let temp = (lo + hi) * 0.5;
-    let tint = (offset(temp).1 / 1e-4) as f32;
-    Some((
-        (temp as f32).clamp(temps.0, temps.1),
-        tint.clamp(tints.0, tints.1),
-    ))
+    let xy = Chromaticity::new(light[0] / sum, light[1] / sum);
+    let c = Cct::from_xy_within(xy, (temps.0.into(), temps.1.into()))?;
+    Some((c.kelvin as f32, (c.tint as f32).clamp(tints.0, tints.1)))
 }
 
 // ── view ────────────────────────────────────────────────────────────
 
-/// The button that arms the eyedropper for one control.
-pub(crate) fn button(s: &State, id: InstanceId, key: &str, label: &str, pick: Pick) -> El {
+/// How big an eyedropper button is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Size {
+    /// A full 48 dp button, on the row that shows the value it sets.
+    Row,
+    /// A compact button beside the value in a control's 20 dp label line, which a full one
+    /// would not fit (the track below it can't spare the width either). It keeps a 48 dp touch
+    /// area around it.
+    Label,
+}
+
+/// The button that arms the eyedropper for one control. Every eyedropper looks like a button
+/// (a quiet filled background, the accent while armed), whatever its size.
+pub(crate) fn button(
+    s: &State,
+    id: InstanceId,
+    key: &str,
+    label: &str,
+    pick: Pick,
+    size: Size,
+) -> El {
+    let t = tok::theme(true);
     let active = is_armed(s, id, &pick);
-    entry_button(s, format!("eyedropper-{}-{key}", id.0), "ui:pipette", label)
+    let key = format!("eyedropper-{}-{key}", id.0);
+    let (w, h, radius, icon) = match size {
+        Size::Row => (48.0, 48.0, 12.0, 19.0),
+        Size::Label => (36.0, 26.0, 8.0, 15.0),
+    };
+    let accent = tok::accent(0, true);
+    let face = el()
+        .key(format!("{key}-face"))
+        .size(w, h)
+        .radius(radius)
+        .center()
+        .fill(if active { accent } else { t.control_off })
+        .border(1.0, if active { accent } else { t.card_border })
+        .a11y_hidden()
+        .child(crate::icon(s, "ui:pipette", icon));
+    // The touch area: 48 dp square around the face, whatever its size.
+    let hit = el()
+        .key(key)
+        .size(48.0, 48.0)
+        .radius(12.0)
+        .center()
+        .hover(t.hover)
+        .press(t.press)
+        .press_scale(0.94)
         .role("switch")
+        .label(label.to_string())
         .checked(active)
-        .fill(if active {
-            tok::accent(0, true)
-        } else {
-            Color::TRANSPARENT
-        })
+        .child(face)
         .on_press(move |s: &mut State| {
             if is_armed(s, id, &pick) {
                 disarm(s);
             } else {
                 arm(s, id, pick.clone());
             }
-        })
+        });
+    match size {
+        Size::Row => hit,
+        // Negative margins keep the label line 20 dp high and the face where it sits.
+        Size::Label => hit.mt(-14.0).mb(-14.0).ml(-6.0).mr(-6.0),
+    }
 }
 
 impl Ctl<'_> {
     /// The eyedropper button of one parameter, when it takes a color or tone from the photo.
-    pub(crate) fn eyedropper(&self, label: &str, kind: &ParamKind, path: &[Seg]) -> Option<El> {
+    pub(crate) fn eyedropper(
+        &self,
+        label: &str,
+        kind: &ParamKind,
+        path: &[Seg],
+        size: Size,
+    ) -> Option<El> {
         let s = self.state;
         let tool = &s.find_instance(self.id)?.tool;
         samples(tool, kind).then(|| {
             let pick = Pick::Param(path.to_vec());
             let label = format!("Pick {label} from the photo");
-            button(s, self.id, &crate::seg_path(path), &label, pick)
+            button(s, self.id, &crate::seg_path(path), &label, pick, size)
         })
     }
-}
 
-/// White Balance's own row, above its sliders.
-pub(crate) fn neutral_row(s: &State, id: InstanceId) -> El {
-    row()
-        .key(format!("neutral-{}", id.0))
-        .w_full()
-        .h(NEUTRAL_ROW_H)
-        .gap(4.0)
-        .center_y()
-        .child(button(
-            s,
-            id,
-            "neutral",
-            "Pick a neutral from the photo",
-            Pick::Neutral,
-        ))
-        .child(
-            text("Pick something gray in the photo")
-                .font(type_::BODY)
-                .color(tok::theme(true).text_secondary)
-                .a11y_hidden(),
+    /// White Balance's neutral picker, which sets Temp and Tint together: beside the Temp
+    /// value.
+    pub(crate) fn neutral_eyedropper(&self, path: &[Seg]) -> Option<El> {
+        let s = self.state;
+        let at_temp = matches!(path, [Seg::Key(k)] if k == "temperature");
+        (at_temp && crate::white_balance::is_white_balance(&s.find_instance(self.id)?.tool)).then(
+            || {
+                button(
+                    s,
+                    self.id,
+                    "neutral",
+                    "Pick a neutral from the photo",
+                    Pick::Neutral,
+                    Size::Label,
+                )
+            },
         )
-}
-
-pub(crate) const NEUTRAL_ROW_H: f32 = 48.0;
-
-/// Whether the tool has a [`neutral_row`].
-pub(crate) fn picks_neutral(tool: &ToolId) -> bool {
-    tool.0 == WHITE_BALANCE
+    }
 }
 
 /// While armed: the layer taking the photo's one-finger input, and the loupe over it.

@@ -1,6 +1,9 @@
 //! Android's MediaStore as the library's [`Media`], through `android/app/prism/editor/PrismMedia.kt`.
 //! Prism's activity attaches it before Rune builds the app's state, handing over the JavaVM.
-//! Rune exposes no JNI of its own to apps, so this bridge is Prism's.
+//!
+//! A stopgap: Rune exposes no media access (nor JNI) to apps yet, so this bridge is Prism's
+//! own (`PrismActivity`, `PrismMedia.kt`, this file). When Rune offers media access, Prism
+//! switches to it by replacing this implementation of [`Media`]; nothing else uses the bridge.
 
 #![allow(unsafe_code)]
 
@@ -65,7 +68,7 @@ fn with_bridge<R>(
 }
 
 /// `Context.getFilesDir()`, or `None` when the bridge isn't attached or has none.
-pub(crate) fn files_dir() -> Option<PathBuf> {
+fn files_dir() -> Option<PathBuf> {
     with_bridge(|env, c| {
         let obj = env
             .call_static_method(c, "filesDir", "()Ljava/lang/String;", &[])?
@@ -108,6 +111,10 @@ impl Media for MediaStore {
 
     fn resumes(&self) -> u64 {
         RESUMES.load(Ordering::SeqCst)
+    }
+
+    fn files_dir(&self) -> Option<PathBuf> {
+        files_dir()
     }
 
     fn items(&self) -> Result<Vec<MediaItem>, String> {

@@ -4,8 +4,10 @@
 //!
 //! - `library/library.json`: `{"version": 1, "next_id": …, "photos": [Photo, …]}`
 //! - `library/thumbs/<id>.jpg`: each photo's thumbnail
-//! - `library/edits/`: the photos' edit records (one file per source, named as
-//!   [`CatalogStore`] names them)
+//! - `library/edits/`: the photos' edit records, named as [`CatalogStore`] names them after
+//!   the content key the photo had when first opened ([`Photo::source`]). A photo's edits follow
+//!   its entry: if another app later changes the file, the photo still opens with that record
+//!   ([`Library::store_for`])
 //! - `library/originals/`: copies of photos picked as files (the system file picker's access
 //!   ends with the session, so those are copied; a photo's URI is then `copy:<file name>`)
 //! - `library/picks/`: thumbnails the picker had to decode itself (photos without a system
@@ -60,13 +62,17 @@ pub(crate) struct Photo {
     pub(crate) name: String,
     /// Import time, seconds since 1970.
     pub(crate) added: i64,
-    /// The edit record's source id, once the photo was opened (records are keyed by the
-    /// photo's content, known only after reading it).
+    /// The key of its edit record, once the photo was opened: the content key its file had
+    /// then (known only after reading it). It stays when the file changes.
     #[serde(default)]
     pub(crate) source: Option<String>,
     /// Its record has edits.
     #[serde(default)]
     pub(crate) edited: bool,
+    /// The content key its file had when last opened, when it differs from `source` (another
+    /// app changed the file since its record was made; the record still follows the entry).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) opened_as: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -114,9 +120,9 @@ impl LibraryStore {
     }
 
     /// Keeps `rec` in memory until the save numbered by the returned value lands.
-    fn hold(&self, rec: &EditRecord) -> u64 {
+    fn hold(&self, key: &SourceId, rec: &EditRecord) -> u64 {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        lock(&self.pending).insert(rec.source.id.0.clone(), (seq, rec.clone()));
+        lock(&self.pending).insert(key.0.clone(), (seq, rec.clone()));
         seq
     }
 
@@ -135,13 +141,13 @@ impl LibraryStore {
         lock(&self.pending).remove(source);
     }
 
-    /// Writes `rec` to disk now (through a synced temporary file).
-    fn write(&self, rec: &EditRecord) -> Result<(), String> {
+    /// Writes `rec` to disk now as the record of `key` (through a synced temporary file).
+    fn write(&self, key: &SourceId, rec: &EditRecord) -> Result<(), String> {
         let Some(disk) = &self.disk else {
             return Ok(());
         };
         let bytes = serde_json::to_vec_pretty(rec).map_err(|e| e.to_string())?;
-        write_atomic(&disk.path_for(&rec.source.id), &bytes).map_err(|e| e.to_string())
+        write_atomic(&disk.path_for(key), &bytes).map_err(|e| e.to_string())
     }
 }
 
@@ -158,11 +164,30 @@ impl EditStore for LibraryStore {
 
     /// Saves right away on the calling thread (the app saves through
     /// [`Library::save_record`] instead).
-    fn save(&self, _id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
-        let seq = self.hold(rec);
-        self.write(rec).map_err(std::io::Error::other)?;
-        self.release(&rec.source.id.0, seq);
+    fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
+        let seq = self.hold(id, rec);
+        self.write(id, rec).map_err(std::io::Error::other)?;
+        self.release(&id.0, seq);
         Ok(())
+    }
+}
+
+/// One library photo's edit record, whatever its file's bytes are now: every load asks
+/// [`LibraryStore`] for the record kept under the photo's entry ([`Photo::source`]), so the
+/// edits follow the entry even after another app changed the file (which changes the content
+/// key the engine asks for). Saves go through [`Library::save_record`].
+struct EntryStore {
+    store: Arc<LibraryStore>,
+    key: SourceId,
+}
+
+impl EditStore for EntryStore {
+    fn load(&self, _id: &SourceId) -> Result<Option<EditRecord>, IoError> {
+        self.store.load(&self.key)
+    }
+
+    fn save(&self, _id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
+        self.store.save(&self.key, rec)
     }
 }
 
@@ -393,6 +418,7 @@ impl Library {
                 added: now,
                 source: None,
                 edited: false,
+                opened_as: None,
             });
         }
         if added.is_empty() {
@@ -449,18 +475,43 @@ impl Library {
         self.save();
     }
 
-    /// Records that photo `id` was opened as `source` and whether its record has edits.
-    pub(crate) fn note_opened(&mut self, id: u64, source: &SourceId, edited: bool) {
+    /// Records that photo `id` was opened with its file's content key `opened` and whether its
+    /// record has edits. The first open names its record (`source`); later ones keep it. True
+    /// when the file changed since it was last opened.
+    pub(crate) fn note_opened(&mut self, id: u64, opened: &SourceId, edited: bool) -> bool {
         let Some(&at) = self.by_id.get(&id) else {
-            return;
+            return false;
         };
         let p = &mut self.photos[at];
-        if p.source.as_deref() == Some(source.0.as_str()) && p.edited == edited {
-            return;
-        }
-        p.source = Some(source.0.clone());
+        let before = (p.source.clone(), p.opened_as.clone(), p.edited);
+        let source = p.source.get_or_insert_with(|| opened.0.clone()).clone();
+        let last = p.opened_as.clone().unwrap_or_else(|| source.clone());
+        p.opened_as = (opened.0 != source).then(|| opened.0.clone());
         p.edited = edited;
-        self.save();
+        if (p.source.clone(), p.opened_as.clone(), p.edited) != before {
+            self.save();
+        }
+        last != opened.0
+    }
+
+    /// The edit store photo `id` opens with: its entry's record once it has one
+    /// ([`EntryStore`]), else the record of its file's content.
+    pub(crate) fn store_for(&self, id: u64) -> Arc<dyn EditStore> {
+        match self.get(id).and_then(|p| p.source.clone()) {
+            Some(key) => Arc::new(EntryStore {
+                store: self.store.clone(),
+                key: SourceId(key),
+            }),
+            None => self.store.clone(),
+        }
+    }
+
+    /// Where photo `photo`'s record is kept: its entry's record, or (before its first open
+    /// was noted) the one of `rec`'s content.
+    fn record_key(&self, photo: u64, rec: &EditRecord) -> SourceId {
+        self.get(photo)
+            .and_then(|p| p.source.clone())
+            .map_or_else(|| rec.source.id.clone(), SourceId)
     }
 
     /// Saves photo `photo`'s edit record in the background, `rev` being the caller's count of
@@ -468,17 +519,18 @@ impl Library {
     /// queued is replaced by this one; until it is on disk, [`Library::store`] loads it from
     /// memory.
     pub(crate) fn save_record(&self, photo: u64, rec: &EditRecord, rev: u64) {
-        let seq = self.store.hold(rec);
+        let key = self.record_key(photo, rec);
+        let seq = self.store.hold(&key, rec);
         let (store, live, rec) = (self.store.clone(), self.live.clone(), rec.clone());
         self.writer.push_back(
-            format!("rec:{}", rec.source.id.0),
+            format!("rec:{}", key.0),
             Box::new(move || {
                 let live = lock(&live);
                 if live.contains(&photo) {
-                    store.write(&rec)?;
+                    store.write(&key, &rec)?;
                 }
                 drop(live);
-                store.release(&rec.source.id.0, seq);
+                store.release(&key.0, seq);
                 Ok(Written::Record { photo, rev })
             }),
         );
