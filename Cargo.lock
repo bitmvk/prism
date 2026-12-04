@@ -3047,6 +3047,7 @@ dependencies = [
  "resvg",
  "rune",
  "rune-kit",
+ "serde",
  "serde_json",
 ]
 
