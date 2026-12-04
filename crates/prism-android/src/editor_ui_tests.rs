@@ -201,19 +201,21 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
 }
 
 #[test]
-fn a_tap_on_the_mask_strip_never_reaches_the_photo() {
+fn a_tap_on_the_mask_bar_or_layers_panel_never_reaches_the_photo() {
     let mut rt = opened();
     crate::masks::tests::add(&mut rt, "builtin.mask.radial");
     crate::masks::tests::adjust(&mut rt);
     close_panels(&mut rt.state);
     settled(&mut rt);
-    // Zoomed, the photo fills the stage under the strip.
+    // Zoomed, the photo fills the stage under the bar.
     zoom_in(&mut rt, 3.0);
     assert!(
         can_toggle_chrome(&rt.state),
         "a tap on the photo would hide"
     );
-    // The selected mask's card is open in it: +, Hide/Show, Invert, Feather and ⋯.
+    // The selected mask's Layers panel: +, Hide/Show, Invert, Feather and ⋯.
+    tap(&mut rt, "tool-layers");
+    settled(&mut rt);
     for key in [
         "mask-add-layer",
         "mask-hide",
@@ -223,7 +225,9 @@ fn a_tap_on_the_mask_strip_never_reaches_the_photo() {
     ] {
         assert!(has(&rt, key), "{key}");
     }
-    tap_background(&mut rt, "mask-strip");
+    tap_background(&mut rt, "mask-bar");
+    tap_background(&mut rt, "panel-shell");
+    tap_background(&mut rt, "mask-layers-cell");
 
     // The type dialog and the mask's menu: a tap on their cards keeps them open and leaves
     // the photo alone.
@@ -710,6 +714,8 @@ fn mask_layer_and_feather_panels_pin_their_headers() {
     assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
     assert_pinned_header(&mut rt, &format!("tool-header-{}", layer.0));
     crate::masks::tests::adjust(&mut rt);
+    assert!(matches!(panel_view(&rt.state), PanelView::MaskLayers(_)));
+    assert_pinned_header(&mut rt, "mask-layers-header");
     tap(&mut rt, "mask-feather");
     assert!(matches!(panel_view(&rt.state), PanelView::MaskFeather(_)));
     assert_pinned_header(&mut rt, "mask-feather-header");

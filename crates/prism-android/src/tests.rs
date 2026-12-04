@@ -133,7 +133,7 @@ pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.frame(0.0);
     reveal_tool_cell(rt, key);
     reveal_in_panel(rt, key);
-    reveal_in_strip(rt, key);
+    reveal_in_layers(rt, key);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -157,10 +157,8 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
             let mask = s.masks.open_mask().expect("a selected mask");
             format!("mask-thumb-{}", mask.0)
         }
-        PanelView::MaskFeather(_) => {
-            let mask = s.masks.open_mask().expect("a selected mask");
-            format!("mask-thumb-{}", mask.0)
-        }
+        // The Layers cell closes the Layers panel and the feather's reached from it.
+        PanelView::MaskFeather(_) | PanelView::MaskLayers(_) => "tool-layers".into(),
     };
     if rt.find(&key).is_none() {
         // A test tool that is not pinned: what its cell would do.
@@ -171,25 +169,47 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
     tap(rt, &key);
 }
 
-/// Expands the mask strip, as a finger would, when it is collapsed to its thumbnails (a layer
-/// is selected, or the user collapsed it) and `key` is not on screen, then scrolls its layer
-/// list to `key`.
-pub(super) fn reveal_in_strip(rt: &mut Runtime<State>, key: &str) {
-    let collapsed = rt.state.masks.open() && !masks::strip_expanded(&rt.state);
+/// Opens the selected mask's Layers panel, as a finger would, when `key` is one of its
+/// controls and not there: from a selected layer its mask's thumbnail goes back to it, else
+/// the Layers cell opens it. Then scrolls its layer list (and the panel) to `key`.
+pub(super) fn reveal_in_layers(rt: &mut Runtime<State>, key: &str) {
+    const LAYERS_KEYS: [&str; 8] = [
+        "mask-layer-",
+        "mask-add-layer",
+        "mask-hide",
+        "mask-invert",
+        "mask-feather",
+        "mask-actions",
+        "drag-",
+        "toggle-",
+    ];
     let shown = |rt: &Runtime<State>, key: &str| {
         rt.elements()
             .iter()
             .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
     };
-    if collapsed && !shown(rt, key) && shown(rt, "mask-expand") {
-        let (x, y) = rt.find("mask-expand").unwrap();
+    let press = |rt: &mut Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
-        // Past the card's growth.
+        // Past the panel's growth.
         rt.frame(1.0);
+    };
+    if !rt.state.masks.open() || !LAYERS_KEYS.iter().any(|k| key.starts_with(k)) {
+        return;
+    }
+    if !shown(rt, key)
+        && rt.state.masks.layer_selected()
+        && let Some(mask) = rt.state.masks.open_mask()
+    {
+        press(rt, &format!("mask-thumb-{}", mask.0));
+    }
+    if !shown(rt, key) && !masks::layers_open(&rt.state) && shown(rt, "tool-layers") {
+        press(rt, "tool-layers");
     }
     reveal_in(rt, "mask-layers", key, 0.0);
+    reveal_in_panel(rt, key);
 }
 
 /// Scrolls the bottom panel, as a finger would, until its element `key` is wholly in view
