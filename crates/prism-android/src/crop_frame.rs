@@ -67,7 +67,7 @@ fn framed(s: &State, uv: [f32; 4], aspect: f32) -> (f32, [f32; 2]) {
 }
 
 /// Shows instance `id`'s crop box framed: at once, or animated from the current view.
-fn frame(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool {
+fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool {
     let Some((rect, frame)) = crop_box(s, id) else {
         return false;
     };
@@ -134,7 +134,7 @@ pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     }
     let animate = s.crop_framed.is_some_and(|(at, _, _)| at == id);
-    frame(s, id, animate, tx)
+    frame_box(s, id, animate, tx)
 }
 
 /// During a crop move (one finger, `widgets::on_canvas`): pans the view with the box so it
@@ -224,7 +224,7 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
 
 /// Ends a pinch: the view takes the framed zoom at once and sharp tiles follow.
 fn frame_after_pinch(s: &mut State, id: InstanceId, tx: &mut Tx) {
-    frame(s, id, false, tx);
+    frame_box(s, id, false, tx);
     tx.instant();
     if s.zoom.is_zoomed() {
         s.schedule_zoom_tiles(Quality::Final);
