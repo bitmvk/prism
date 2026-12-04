@@ -33,7 +33,6 @@ use prism_core::params::{
 use prism_core::tool::{
     Category, Ctx, Icon, InputKind, MapFn, ToolDef, ToolId, ToolKind, ToolOutput,
 };
-use prism_core::util::hash_bytes;
 use prism_core::{Blend, DeviceLimits, Engine, GpuContext, Instance, Registry};
 use prism_tools::GUIDE_MAX;
 use rune::tok::{self, TextStyle, type_};
@@ -704,11 +703,36 @@ pub struct Opened {
 /// original by it). Called on the open worker.
 pub(crate) type FindOriginal = Arc<dyn Fn(&SourceId) -> Option<FileHandle> + Send + Sync>;
 
-/// The content key of a photo file's bytes: its edit record's source id, and the key the
-/// library keeps its edits under. Identity comes from the bytes, not the display name: two
-/// photos with the same file name are different sources.
+/// The content key of a photo file's bytes: its edit record's source id, the key the library
+/// keeps its edits under, and what a re-editable export of a raw links its original by.
+/// `photo-<xxh64 of the bytes, seed 0, 16 lowercase hex digits>-<byte length>`: a stable,
+/// documented hash, since the key is written into files (`docs/formats/reeditable-jpeg.md`).
+/// Identity comes from the bytes, not the display name: two photos with the same file name
+/// are different sources.
 pub(crate) fn content_key(bytes: &[u8]) -> SourceId {
-    SourceId(format!("photo-{:016x}-{}", hash_bytes(bytes), bytes.len()))
+    key_of(twox_hash::XxHash64::oneshot(0, bytes), bytes.len() as u64)
+}
+
+/// [`content_key`] of everything `r` reads, streamed (a raw file need not fit in memory).
+pub(crate) fn content_key_of(mut r: impl std::io::Read) -> std::io::Result<SourceId> {
+    use std::hash::Hasher;
+    let mut h = twox_hash::XxHash64::with_seed(0);
+    let (mut buf, mut len) = (vec![0u8; 1 << 16], 0u64);
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => return Ok(key_of(h.finish(), len)),
+            Ok(n) => {
+                h.write(&buf[..n]);
+                len += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn key_of(hash: u64, len: u64) -> SourceId {
+    SourceId(format!("photo-{hash:016x}-{len}"))
 }
 
 /// Stage-1 embedded JPEG preview delivered from the open worker before full RAW decode.

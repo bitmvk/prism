@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 /// Version of the container (`prism:Version`); bump it when the layout changes meaning.
 pub(crate) const VERSION: u32 = 1;
-const NS_PRISM: &str = "http://ns.prism.invalid/xmp/1.0/";
+const NS_PRISM: &str = "https://github.com/bitmvk/prism/ns/xmp/1.0/";
 const NS_CONTAINER: &str = "http://ns.google.com/photos/1.0/container/";
 const NS_ITEM: &str = "http://ns.google.com/photos/1.0/container/item/";
 const NS_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";

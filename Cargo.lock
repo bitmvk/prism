@@ -3052,6 +3052,7 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
+ "twox-hash",
 ]
 
 [[package]]

@@ -31,8 +31,14 @@ One `rdf:Description` holds:
 | --- | --- |
 | `prism:Version` | `1`: this layout |
 | `prism:RecordEncoding` | `zstd`: the PrismEdit item is zstd-compressed UTF-8 JSON of `prism_core::edit::EditRecord` (its own `format_version` inside) |
-| `prism:SourceId` | the original's content key, `photo-<16 hex>-<byte length>`: the library's record key for that file |
+| `prism:SourceId` | the original's content key (below) |
 | `Container:Directory` | `rdf:Seq` of `Container:Item`s, in file order |
+
+**Content key**: `photo-<h>-<n>`, where `n` is the file's length in bytes (decimal) and `h`
+is the XXH64 hash (seed 0) of the whole file as 16 lowercase hex digits. The empty file is
+`photo-ef46db3751d8e999-0`. The library computes it when a photo is imported, keeps it with
+the entry, and updates it each time the photo is opened. It is also the key the library's
+edit records are filed under.
 
 Each `Container:Item` has `Item:Semantic` and `Item:Mime`. Every item after the first also
 has `Item:Length` (bytes, decimal):
@@ -47,7 +53,7 @@ Namespaces:
 
 - `Container` = `http://ns.google.com/photos/1.0/container/`
 - `Item` = `http://ns.google.com/photos/1.0/container/item/` (Google's Motion Photo / Ultra HDR container)
-- `prism` = `http://ns.prism.invalid/xmp/1.0/` (placeholder until the owner picks the URI)
+- `prism` = `https://github.com/bitmvk/prism/ns/xmp/1.0/`
 
 `PrismOriginal` and `PrismEdit` are Prism's extensions: Google defines only `Primary`,
 `GainMap` and `MotionPhoto`. Other readers skip unknown items. Prism skips unknown
@@ -59,7 +65,7 @@ Example (embedded):
 <rdf:Description rdf:about=""
     xmlns:Container="http://ns.google.com/photos/1.0/container/"
     xmlns:Item="http://ns.google.com/photos/1.0/container/item/"
-    xmlns:prism="http://ns.prism.invalid/xmp/1.0/"
+    xmlns:prism="https://github.com/bitmvk/prism/ns/xmp/1.0/"
     prism:Version="1" prism:RecordEncoding="zstd"
     prism:SourceId="photo-3f2a9c0d1e7b4a55-4123456">
   <Container:Directory><rdf:Seq>
@@ -78,8 +84,8 @@ move attributes into elements.
 - **Embedded** (a `PrismOriginal` item): opening the file opens that original with the
   record. The file stands alone.
 - **Linked** (no `PrismOriginal`): the original is the library photo whose current bytes
-  have content key `prism:SourceId`. Prism looks it up among library photos opened before
-  and checks the key against the bytes it reads. If none matches, the JPEG opens as a plain
+  have content key `prism:SourceId`. Prism looks it up by the key each library entry keeps
+  (computed at import) and checks it against the bytes it reads. If none matches, the JPEG opens as a plain
   photo and a toast says the original isn't in the library.
 
 In both modes the exported file is a library photo of its own. Its later edits are kept
@@ -108,7 +114,9 @@ Every export copies the original's EXIF, whether this setting is on or off:
   Model, DateTime, Artist, Copyright, Software, ImageDescription, resolution), the Exif IFD
   without MakerNote or interop pointer, and the GPS IFD.
 
-The embedded original itself is never changed. Its own EXIF, GPS included, stays inside it.
+The embedded original itself is never changed. It stays byte for byte the user's file, its own
+EXIF and GPS included, even with "Keep location" off. That setting only controls the EXIF of
+the exported image.
 
 ## Limits
 

@@ -42,9 +42,16 @@ fn add(media: &FakeMedia, uri: &str, name: &str, bytes: Vec<u8>) {
         .push((item(uri, name, "Camera", date), bytes));
 }
 
+/// Imports `uris` through the picker, listing the phone's photos afresh: files added since
+/// the picker last listed them must not race a stale list.
+fn import_fresh(rt: &mut Rt, uris: &[&str]) {
+    rt.state.lib.picker.items = None;
+    import(rt, uris);
+}
+
 /// Imports `uri` (one photo, so it opens) and waits for it in the editor.
 fn import_and_open(rt: &mut Rt, uri: &str) {
-    import(rt, &[uri]);
+    import_fresh(rt, &[uri]);
     settle(rt, "open", |s| s.has_preview && quiet(s));
 }
 
@@ -153,18 +160,55 @@ fn a_raw_export_links_its_library_original() {
     leave_editor(&mut rt);
     settle(&mut rt, "saved", quiet);
 
+    // The raw removed from the library and imported again under another URI, never opened:
+    // its key, computed at import, still finds it.
+    delete_photo(&mut rt, "fake:r");
+    add(&media, "fake:r2", "r.tif", raw.clone());
+    add(&media, "fake:x", "x.png", png(20, 20, 9));
+    import_fresh(&mut rt, &["fake:r2", "fake:x"]);
+    settle(&mut rt, "keyed", |s| {
+        quiet(s) && s.lib.library.photos().iter().all(|p| p.key.is_some())
+    });
+    let r2 = photo_id(&rt.state, "fake:r2");
+    assert_eq!(
+        rt.state.lib.library.get(r2).unwrap().key,
+        Some(content_key(&raw).0)
+    );
+    open_from_library(&mut rt, "fake:e");
+    assert_eq!(rt.state.rec.as_ref().unwrap().source.id, content_key(&raw));
+    assert_eq!(rt.state.rec.as_ref().unwrap().stack, rec.stack);
+    leave_editor(&mut rt);
+    settle(&mut rt, "saved", quiet);
+
     // Once the raw is gone from the library, the export opens as the JPEG it is, saying so.
-    let r = photo_id(&rt.state, "fake:r");
-    tap(&mut rt, "library-select");
-    tap(&mut rt, &format!("lib-photo-{r}"));
-    tap(&mut rt, "library-delete");
-    tap(&mut rt, "delete-ok");
-    settle(&mut rt, "removed", quiet);
+    delete_photo(&mut rt, "fake:r2");
     rt.state.toast = None;
     open_from_library(&mut rt, "fake:e");
     assert_eq!(rt.state.rec.as_ref().unwrap().source.id, content_key(&file));
     assert!(toast_text(&rt.state).contains("isn't in the library"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Removes library photo `uri` through the Library's select and delete.
+fn delete_photo(rt: &mut Rt, uri: &str) {
+    let id = photo_id(&rt.state, uri);
+    tap(rt, "library-select");
+    tap(rt, &format!("lib-photo-{id}"));
+    tap(rt, "library-delete");
+    tap(rt, "delete-ok");
+    settle(rt, "removed", quiet);
+}
+
+#[test]
+fn content_keys_are_xxh64_and_stable() {
+    // Pinned: the key is written into files, so it must never change.
+    assert_eq!(content_key(b"").0, "photo-ef46db3751d8e999-0");
+    assert_eq!(
+        content_key(b"prism").0,
+        content_key_of(&b"prism"[..]).unwrap().0
+    );
+    let big: Vec<u8> = (0..200_000u32).map(|i| (i * 31) as u8).collect();
+    assert_eq!(content_key(&big), content_key_of(big.as_slice()).unwrap());
 }
 
 #[test]

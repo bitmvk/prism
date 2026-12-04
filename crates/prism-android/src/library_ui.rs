@@ -376,6 +376,9 @@ pub(crate) struct LibraryUi {
     /// pick (numbered by `copy_batches`), one after another.
     copying: Jobs<Vec<(String, String)>>,
     copy_batches: u64,
+    /// Content keys of library photos' files being computed ([`Photo::key`]), one job per
+    /// photo (keyed by its id), one at a time.
+    keys: Jobs<(u64, String)>,
     pub(crate) picker: Picker,
     thumbs: Thumbs,
 }
@@ -405,17 +408,50 @@ impl LibraryUi {
             access_asked: false,
             copying: Jobs::new("prism-copy", 1),
             copy_batches: 0,
+            keys: Jobs::new("prism-keys", 1),
             picker: Picker::default(),
             thumbs: Thumbs::default(),
         };
         ui.check_originals();
+        let unkeyed: Vec<u64> = ui
+            .library
+            .photos()
+            .iter()
+            .filter(|p| p.key.is_none())
+            .map(|p| p.id)
+            .collect();
+        ui.compute_keys(&unkeyed);
         ui
+    }
+
+    /// Computes, in the background, the content keys of photos `ids`' files (read once,
+    /// streamed). One that can't be read now gets its key when it is next opened.
+    fn compute_keys(&self, ids: &[u64]) {
+        for &id in ids {
+            let Some(p) = self.library.get(id) else {
+                continue;
+            };
+            let file = Original {
+                media: self.media.clone(),
+                originals: self.library.originals_dir(),
+                uri: p.uri.clone(),
+            };
+            self.keys.push_back(
+                format!("key:{id}"),
+                Box::new(move || {
+                    let r = file.reader().map_err(|e| e.to_string())?;
+                    let key = crate::content_key_of(r).map_err(|e| e.to_string())?;
+                    Ok((id, key.0))
+                }),
+            );
+        }
     }
 
     pub(crate) fn set_waker(&self, waker: Waker) {
         self.library.set_waker(waker.clone());
         self.missing_check.set_waker(waker.clone());
         self.copying.set_waker(waker.clone());
+        self.keys.set_waker(waker.clone());
         self.picker.loading.set_waker(waker.clone());
         self.thumbs.set_waker(waker);
     }
@@ -464,6 +500,7 @@ impl LibraryUi {
         self.library.writing()
             || self.missing_check.is_pending()
             || self.copying.busy()
+            || self.keys.busy()
             || self.picker.loading.is_pending()
             || self.thumbs.jobs.busy()
     }
@@ -718,16 +755,16 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
     s.lib.thumbs.clear();
 }
 
-/// Finds a library photo's file by its content key, from the photos as they are now: the
-/// original a re-editable export of a raw links to. Only photos opened before have a known
-/// key.
+/// Finds a library photo's file by its content key ([`Photo::key`], kept since import), from
+/// the photos as they are now: the original a re-editable export of a raw links to.
 fn find_original(s: &State) -> crate::FindOriginal {
-    let mut by_key: HashMap<String, (String, String)> = HashMap::new();
-    for p in s.lib.library.photos() {
-        for key in p.source.iter().chain(&p.opened_as) {
-            by_key.insert(key.clone(), (p.uri.clone(), p.name.clone()));
-        }
-    }
+    let by_key: HashMap<String, (String, String)> = s
+        .lib
+        .library
+        .photos()
+        .iter()
+        .filter_map(|p| Some((p.key.clone()?, (p.uri.clone(), p.name.clone()))))
+        .collect();
     let (media, originals) = (s.lib.media.clone(), s.lib.library.originals_dir());
     Arc::new(move |key| {
         let (uri, name) = by_key.get(&key.0)?.clone();
@@ -844,6 +881,7 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
         return;
     }
     let ids = s.lib.library.import(picked, now_secs());
+    s.lib.compute_keys(&ids);
     let skipped = picked.len() - ids.len();
     s.lib.screen = Screen::Library;
     if open_one && picked.len() == 1 {
@@ -945,6 +983,12 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= land_checks(s, clock, tx);
     changed |= land_writes(s);
+    for (_, r) in s.lib.keys.take_done() {
+        // A file that can't be read now is keyed when it is opened.
+        if let Ok((id, key)) = r {
+            s.lib.library.set_key(id, key);
+        }
+    }
     for (_, r) in s.lib.copying.take_done() {
         match r {
             Ok(picked) if s.lib.screen == Screen::Picker => {
@@ -2168,7 +2212,7 @@ pub(crate) fn settings_view(s: &State, area: [f32; 4]) -> El {
         ))
         .child(group(
             "Keep location",
-            "Exported photos keep the original's GPS location.",
+            "Exported photos keep the original's GPS location. A non-destructive export always carries its original unchanged, location included.",
             location,
         ));
     let mut stack = el().w_full().grow(1.0).min_h(0.0).child(body);

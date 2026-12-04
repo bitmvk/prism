@@ -22,6 +22,8 @@ serde_json.workspace = true
 ruzstd = "0.8"
 # Reads the XMP packet of re-editable exports.
 roxmltree = "0.21"
+# xxh64 for photo content keys (stable across builds; already in the tree via ruzstd).
+twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }
 
 # The photo library's media bridge (MediaStore through `android/PrismMedia.kt`).
 [target.'cfg(target_os = "android")'.dependencies]

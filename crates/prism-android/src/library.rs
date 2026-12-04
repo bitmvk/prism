@@ -73,6 +73,11 @@ pub(crate) struct Photo {
     /// app changed the file since its record was made; the record still follows the entry).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) opened_as: Option<String>,
+    /// The content key ([`crate::content_key`]) of its file as last read: computed in the
+    /// background after import ([`crate::library_ui`]), then updated by each open. A
+    /// re-editable export of a raw finds its original by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -421,6 +426,7 @@ impl Library {
                 source: None,
                 edited: false,
                 opened_as: None,
+                key: None,
             });
         }
         if added.is_empty() {
@@ -490,10 +496,23 @@ impl Library {
         let last = p.opened_as.clone().unwrap_or_else(|| source.clone());
         p.opened_as = (opened.0 != source).then(|| opened.0.clone());
         p.edited = edited;
-        if (p.source.clone(), p.opened_as.clone(), p.edited) != before {
+        let key_changed = p.key.as_deref() != Some(&opened.0);
+        p.key = Some(opened.0.clone());
+        if (p.source.clone(), p.opened_as.clone(), p.edited) != before || key_changed {
             self.save();
         }
         last != opened.0
+    }
+
+    /// Records the content key photo `id`'s file had when read in the background.
+    pub(crate) fn set_key(&mut self, id: u64, key: String) {
+        let Some(&at) = self.by_id.get(&id) else {
+            return;
+        };
+        if self.photos[at].key.as_ref() != Some(&key) {
+            self.photos[at].key = Some(key);
+            self.save();
+        }
     }
 
     /// The edit store photo `id` opens with: its entry's record once it has one

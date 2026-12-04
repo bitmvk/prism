@@ -7,6 +7,7 @@ use prism_core::edit::SourceRef;
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::ParamSpec;
 use prism_core::params::{Curve, RangeVal, WheelVal};
+use prism_core::util::hash_bytes;
 use prism_core::{Blend, Params};
 use rune::{Env, Runtime};
 use std::sync::OnceLock;
@@ -8246,7 +8247,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     }
     let bytes_with_prev = synthetic_dng_with_preview(3600, 2400, 1, true);
     let hash = hash_bytes(&bytes_with_prev);
-    let src_id = SourceId(format!("photo-{hash:016x}-{}", bytes_with_prev.len()));
+    let src_id = content_key(&bytes_with_prev);
     let eng = rt.state.engine.clone().unwrap();
     let mut saved_rec = EditRecord::new(SourceRef {
         id: src_id,

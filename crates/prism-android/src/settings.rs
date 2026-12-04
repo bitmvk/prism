@@ -32,7 +32,9 @@ pub(crate) struct Settings {
     /// Non-destructive export: exported JPEGs carry their edits and original (or a link to a
     /// raw original), so Prism opens them again with the edits ([`crate::nd_export`]).
     pub(crate) reeditable_export: bool,
-    /// Exports keep the original's GPS position.
+    /// Exports keep the original's GPS position in their own EXIF. It does not touch the
+    /// original a self-contained re-editable export embeds: that stays byte for byte the
+    /// user's file, GPS included.
     pub(crate) keep_location: bool,
 }
 
