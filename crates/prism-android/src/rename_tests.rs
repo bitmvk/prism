@@ -4,7 +4,7 @@ use super::*;
 use crate::history::{self, Dir};
 use crate::masks::tests::{add, adjust, done, new_mask, settled, tap_off_name};
 use crate::masks::{find_stack, mask_title};
-use crate::tests::{element_rect, idle, opened, opened_at, settle, tap};
+use crate::tests::{element_rect, idle, opened, opened_at, settle, tap, toggle_stack};
 use crate::{PanelView, Seg, add_tool, value_entry};
 use prism_core::edit::{EditRecord, Mask, StackEntry};
 use prism_core::tool::ToolId;
@@ -71,7 +71,7 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "render", idle);
     let id = rec(&rt).stack[0].id();
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     assert_eq!(
         shown_text(&rt, &format!("rename-{}", id.0)).as_deref(),
         Some("Basic")
@@ -156,7 +156,7 @@ fn the_blank_part_of_a_stack_row_opens_the_tool() {
     });
     settle(&mut rt, "render", idle);
     let basic = rec(&rt).stack[0].id();
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
@@ -175,7 +175,7 @@ fn a_double_tap_on_a_name_leaves_the_dialog_open() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "render", idle);
     let id = rec(&rt).stack[0].id();
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     rt.frame(1.0);
     let (x, y) = rt.find(&format!("rename-{}", id.0)).unwrap();
     for _ in 0..2 {
@@ -279,7 +279,7 @@ fn an_adjustment_inside_a_mask_renames_from_the_stack() {
     settled(&mut rt);
     let inner = find_stack(&rec(&rt).stack, mask).unwrap().entries[0].id();
     done(&mut rt);
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settled(&mut rt);
     open_rename(&mut rt, inner);
     rename_to(&mut rt, "Brighter sky");
@@ -297,7 +297,7 @@ fn a_mask_renames_from_the_stack_and_shows_its_default_when_unnamed() {
     let a = new_mask(&mut rt);
     let b = new_mask(&mut rt);
     done(&mut rt);
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settled(&mut rt);
     assert_eq!((mask_name(&rt, a), mask_name(&rt, b)), (None, None));
     assert_eq!(mask_title(rec(&rt), a), "Mask 1");
@@ -402,7 +402,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     );
     tap(&mut rt, "value-entry-cancel");
 
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     open_rename(&mut rt, id);
     assert_clear_of(
         &rt,

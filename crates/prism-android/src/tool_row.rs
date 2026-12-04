@@ -1,24 +1,26 @@
-//! The editor's bottom row and the tools browser behind its More cell, like Snapseed: the row
-//! shows the stack's cell, then RAW (for a raw photo) and the user's pinned tools in their
-//! order, scrolling sideways, then More. More opens the tools browser in the bottom panel: tabs
-//! All and one per [`Category`] that has tools, each a grid of the tools the place being edited
-//! offers. A tool opens from there. The browser's edit mode (its pencil) shows a pin button under
-//! each tool, and makes the row's pinned cells wiggle: a long press lifts one, and dragging
-//! moves it along the row, which scrolls by itself near its ends. Pins are an app preference
+//! The editor's bottom row and the tools browser behind its All cell, like Snapseed: the row
+//! shows RAW (for a raw photo) and the user's pinned tools in their order, scrolling sideways,
+//! then All. All opens the tools browser in the bottom panel: a tab strip (All, and one tab per
+//! [`Category`] that has tools) over a grid of the tools the place being edited offers. A tool
+//! opens from there. In the photo's stack the browser's edit mode (its pencil) lists the
+//! unpinned tools instead, by name, and makes the row's pinned cells wiggle. A long press lifts
+//! a cell, which then follows the finger: dropped on the row it lands at that slot (a list
+//! cell is pinned there, a row cell moves there; the row scrolls by itself near its ends), and
+//! a row cell dropped on the browser is unpinned. Pins are an app preference
 //! ([`crate::settings`]), not part of an edit; every change is saved as it is made.
 
 use crate::{
     PANEL_HEADER_H, PanelParts, PanelView, Place, STACK_ROW_GAP, State, TOOL_CELL_H, TOOL_CELL_W,
-    TOOL_ICON, TOOL_ROW_H, addable, close_panels, icon, panel_button, panel_view, pill_button,
-    place, tap_masks, tap_raw, tap_stack, tap_tool, tool_cell, tool_instances,
+    TOOL_ICON, TOOL_ROW_H, addable, close_panels, panel_button, panel_view, place, tap_masks,
+    tap_raw, tap_tool, tool_cell, tool_instances,
 };
 use prism_core::Engine;
 use prism_core::edit::EditRecord;
 use prism_core::tool::{Category, ToolDef, ToolId};
 use rune::tok::{self, type_};
 use rune::{
-    Anim, Beat, Color, Curve as MotionCurve, Drag, Easing, El, Phase, Sequence, Shadow, Tx, col,
-    el, row, text,
+    Anim, Beat, Color, Curve as MotionCurve, Drag, Easing, El, Phase, Sequence, Shadow, TextStyle,
+    Tx, col, el, row, text,
 };
 use std::time::Duration;
 
@@ -39,10 +41,7 @@ const EDGE_ZONE: f32 = TOOL_CELL_W * 0.75;
 /// Only the ticks step it, so its speed doesn't follow how often the finger reports moves.
 const EDGE_STEP: f32 = 6.0;
 const EDGE_TICK: Duration = Duration::from_millis(16);
-/// The browser's pin button: its drawn chip, and its touch target.
-const PIN_CHIP_H: f32 = 28.0;
-const PIN_TARGET_H: f32 = 48.0;
-/// A lifted cell's scale: with its shadow it stays inside the row's height, which clips it.
+/// A lifted cell's scale.
 const LIFT_SCALE: f32 = 1.06;
 
 /// The edit mode's wiggle of a pinned cell, and the same mirrored for every other cell.
@@ -219,6 +218,24 @@ pub(crate) fn toggle_pin(s: &mut State, id: &str) {
     save_pins(s, p);
 }
 
+/// Pins the cell `id` at slot `to` of the row's shown pins ([`shown_pins`]; the shown count
+/// pins it last). Ids the row doesn't show keep their places in the stored list.
+fn pin_at(s: &mut State, id: &str, to: usize) {
+    let Some(eng) = s.engine.clone() else { return };
+    let shown = shown_pins(s, &eng);
+    let mut p = pins(s);
+    p.retain(|x| x != id);
+    let at = match shown.get(to) {
+        Some(next) => p.iter().position(|x| x == next).unwrap_or(p.len()),
+        None => shown
+            .last()
+            .and_then(|last| p.iter().position(|x| x == last))
+            .map_or(p.len(), |i| i + 1),
+    };
+    p.insert(at, id.to_string());
+    save_pins(s, p);
+}
+
 /// The pinned cells' ids the row shows for the place being edited, in row order.
 fn shown_pins(s: &State, eng: &Engine) -> Vec<String> {
     let offered = offered(s, eng);
@@ -255,10 +272,11 @@ fn move_pin(s: &mut State, from: usize, to: usize) {
 }
 
 /// Leaves the browser's edit mode: the row's cells stop wiggling, and a drag in progress is
-/// dropped (the order is saved as each move lands).
+/// dropped (pins are saved as each drop lands).
 pub(crate) fn end_pins_editing(s: &mut State) {
     s.pins_editing = false;
     s.pin_drag = None;
+    s.pin_press_skip = None;
 }
 
 /// Whether the row's pinned cells are in edit mode: the browser is open in its edit mode.
@@ -266,16 +284,18 @@ fn editing(s: &State) -> bool {
     s.pins_editing && panel_view(s) == PanelView::Tools
 }
 
-/// Where the row's scrolling cells are, from the last layout: the viewport's left edge and
-/// width in window points, how far it is scrolled, and how many cells come before the pins
-/// (RAW).
+/// Where the row and the panel are, from the last layout: the row's scrolling viewport in
+/// window points, how far it is scrolled, how many cells come before the pins (RAW), and the
+/// top of the bottom panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct RowGeom {
     x: f32,
+    y: f32,
     w: f32,
     scroll: f32,
     lead: usize,
     cells: usize,
+    panel_top: f32,
 }
 
 impl RowGeom {
@@ -289,23 +309,64 @@ impl RowGeom {
     fn cell_x(&self, i: usize, scroll: f32) -> f32 {
         self.x + ROW_PAD + i as f32 * CELL_PITCH - scroll
     }
+
+    /// What a lifted cell whose left edge is at window x `left`, held by a finger at window y
+    /// `y`, is over: the row's pinned slot (of `slots`) it would land in, the panel, or neither.
+    fn over(&self, left: f32, y: f32, scroll: f32, slots: usize) -> Over {
+        if y >= self.y - ROW_CATCH {
+            let at = ((left - self.cell_x(self.lead, scroll)) / CELL_PITCH).round();
+            Over::Row(at.clamp(0.0, slots as f32) as usize)
+        } else if y >= self.panel_top {
+            Over::Panel
+        } else {
+            Over::Away
+        }
+    }
 }
 
-/// A press on the row's pinned cell `from` in edit mode ([`State::pin_drag`]).
+/// How far above the row a lifted cell still lands in it.
+const ROW_CATCH: f32 = 16.0;
+
+/// What a lifted cell is over.
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Over {
+    /// A slot of the row's pinned cells.
+    Row(usize),
+    /// The tools browser: a pinned cell dropped there is unpinned.
+    Panel,
+    /// Elsewhere (the photo): a drop puts it back.
+    Away,
+}
+
+/// Where a dragged cell came from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Source {
+    /// The row's pinned cell at this index.
+    Row(usize),
+    /// The edit mode's list of unpinned tools.
+    List,
+}
+
+/// A press on a cell in edit mode, a row's pinned cell or a cell of the browser's list
+/// ([`State::pin_drag`]).
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PinDrag {
-    from: usize,
-    /// The slot it would land in now.
-    to: usize,
+    /// The cell's id in the pins.
+    id: String,
+    from: Source,
+    /// What it is over now (only while lifted).
+    over: Over,
     /// It lifted (the finger rested).
     lifted: bool,
-    /// The finger moved before it lifted: it pans the row, and the cell never lifts.
+    /// The finger moved before it lifted: it scrolls the row (or the browser), and the cell
+    /// never lifts.
     panning: bool,
-    /// The finger's travel since the press.
-    dx: f32,
+    /// The finger in window points at the press, and now.
+    start: [f32; 2],
+    finger: [f32; 2],
     /// Where the finger pressed in the cell.
-    grab: f32,
-    /// The row's scroll at the press, and now.
+    grab: [f32; 2],
+    /// The row's (or for the list, the browser's) scroll at the press, and now.
     scroll0: f32,
     scroll: f32,
     /// An edge tick is due ([`EDGE_TICK`]).
@@ -315,68 +376,134 @@ pub(crate) struct PinDrag {
 }
 
 impl PinDrag {
-    /// How far the lifted cell is from its slot: the finger's travel plus the row's scrolling.
-    fn offset(&self) -> f32 {
-        self.dx + self.scroll - self.scroll0
+    /// The finger's travel since the press.
+    fn travel(&self) -> [f32; 2] {
+        [
+            self.finger[0] - self.start[0],
+            self.finger[1] - self.start[1],
+        ]
+    }
+
+    /// How far the row's pinned cell `index` moves aside for this drag: past a cell lifted
+    /// from the row toward its slot (or, off the row, closing its gap), and after the slot a
+    /// list cell would land in.
+    fn shift(&self, index: usize) -> f32 {
+        if !self.lifted {
+            return 0.0;
+        }
+        match (self.from, self.over) {
+            (Source::Row(from), Over::Row(to)) => {
+                if from < index && index <= to {
+                    -CELL_PITCH
+                } else if to <= index && index < from {
+                    CELL_PITCH
+                } else {
+                    0.0
+                }
+            }
+            (Source::Row(from), Over::Panel) if index > from => -CELL_PITCH,
+            (Source::List, Over::Row(to)) if index >= to => CELL_PITCH,
+            _ => 0.0,
+        }
+    }
+
+    /// Whether the row opens a slot for this drag past its last cell: a list cell over the
+    /// row, which shifts the cells from its slot on ([`PinDrag::shift`]) into that room.
+    fn widens_row(&self) -> bool {
+        self.lifted && self.from == Source::List && matches!(self.over, Over::Row(_))
     }
 }
 
-/// The edit mode's handler of the row's pinned cell `index` of `n`: a press waits
-/// [`LIFT_AFTER`] and lifts the cell, unless the finger moves first, which pans the row (the
-/// cell's drag owns the touch, so that pan follows the finger without a fling). A lifted cell
-/// follows the finger, the others make room, the row scrolls while the finger is near an end
-/// with more cells that way, and the release moves the pin there, unless the pins changed
-/// meanwhile.
-fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, index: usize, n: usize) {
+/// The edit mode's handler of a cell: the row's pinned cell `from` of `n`, or a cell of the
+/// browser's list. A press waits [`LIFT_AFTER`] and lifts the cell, unless the finger moves
+/// first, which scrolls the row (or the browser; the cell's drag owns the touch, so that
+/// scroll follows the finger without a fling). A list cell's tap is its press ([`draggable`]).
+/// A lifted cell floats under the finger ([`drag_ghost`]); the row's cells make room for
+/// it where it would land, the row scrolls while the finger is near an end with more cells
+/// that way, and the release lands it: in the row at that slot (moved there, or pinned), in
+/// the browser (a pinned cell is unpinned), or back where it was. A change of the pins
+/// meanwhile drops the drag.
+fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n: usize) {
     let geom = s.row_geom.get();
+    let finger = d.window_point();
     match d.phase {
         Phase::Down => {
+            s.pin_press_skip = None;
+            let scroll = match from {
+                Source::Row(_) => geom.scroll,
+                Source::List => s.panel_scroll.get().offset,
+            };
+            // A list cell is wider than the lifted one: hold it by the same point of its icon.
+            let grab_x = d.start_x - (d.w - TOOL_CELL_W) * 0.5;
             s.pin_drag = Some(PinDrag {
-                from: index,
-                to: index,
+                id: id.to_string(),
+                from,
+                over: Over::Away,
                 lifted: false,
                 panning: false,
-                dx: 0.0,
-                grab: d.start_x,
-                scroll0: geom.scroll,
-                scroll: geom.scroll,
+                start: finger,
+                finger,
+                grab: [
+                    grab_x.clamp(0.0, TOOL_CELL_W),
+                    d.start_y.clamp(0.0, TOOL_CELL_H),
+                ],
+                scroll0: scroll,
+                scroll,
                 ticking: false,
                 pins: n,
             });
             tx.drag_repeat_after(LIFT_AFTER);
         }
         Phase::Move => {
-            let Some(mut p) = s.pin_drag.filter(|p| p.from == index) else {
+            let Some(mut p) = s.pin_drag.clone().filter(|p| p.id == id) else {
                 return;
             };
             if !tx.drag_repeat() {
-                p.dx = d.dx;
+                p.finger = finger;
             }
+            let [dx, dy] = p.travel();
             if !p.lifted {
-                if p.panning || p.dx.abs() >= LIFT_SLOP || d.dy.abs() >= LIFT_SLOP {
-                    // Not a long press: the finger pans the row, as on any other cell.
+                if p.panning || dx.abs() >= LIFT_SLOP || dy.abs() >= LIFT_SLOP {
+                    // Not a long press: the finger scrolls what holds the cell.
                     p.panning = true;
-                    let scroll = (p.scroll0 - p.dx).clamp(0.0, geom.max_scroll());
+                    let (scroll, view) = match from {
+                        Source::Row(_) => ((p.scroll0 - dx).clamp(0.0, geom.max_scroll()), "tools"),
+                        Source::List => {
+                            let max = s.panel_scroll.get().max;
+                            ((p.scroll0 - dy).clamp(0.0, max), "panel")
+                        }
+                    };
                     if scroll != p.scroll {
                         p.scroll = scroll;
-                        tx.scroll_to_x("tools", scroll);
+                        match from {
+                            Source::Row(_) => tx.scroll_to_x(view, scroll),
+                            Source::List => tx.scroll_to_y(view, scroll),
+                        }
                     }
                 } else if tx.drag_repeat() {
                     p.lifted = true;
+                    if from == Source::List {
+                        // From here on it scrolls the row, not the browser.
+                        p.scroll0 = geom.scroll;
+                        p.scroll = geom.scroll;
+                    }
                     tx.animated();
                 }
                 s.pin_drag = Some(p);
                 return;
             }
-            // Near an end with more cells past it, the row scrolls on by itself, a step per
-            // tick.
-            let finger = geom.cell_x(geom.lead + index, p.scroll0) + p.grab + p.dx;
-            let step = if finger < geom.x + EDGE_ZONE {
-                -EDGE_STEP
-            } else if finger > geom.x + geom.w - EDGE_ZONE {
-                EDGE_STEP
-            } else {
-                0.0
+            let left = p.finger[0] - p.grab[0];
+            let slots = match from {
+                Source::Row(_) => n.saturating_sub(1),
+                Source::List => n,
+            };
+            p.over = geom.over(left, p.finger[1], p.scroll, slots);
+            // Over the row near an end with more cells past it, the row scrolls on by itself,
+            // a step per tick.
+            let step = match p.over {
+                Over::Row(_) if p.finger[0] < geom.x + EDGE_ZONE => -EDGE_STEP,
+                Over::Row(_) if p.finger[0] > geom.x + geom.w - EDGE_ZONE => EDGE_STEP,
+                _ => 0.0,
             };
             let next = |from: f32| (from + step).clamp(0.0, geom.max_scroll());
             if tx.drag_repeat() {
@@ -386,6 +513,7 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, index: usize, n: usize) {
                 if scroll != p.scroll {
                     p.scroll = scroll;
                     tx.scroll_to_x("tools", scroll);
+                    p.over = geom.over(left, p.finger[1], scroll, slots);
                 }
             }
             // A hand move only starts the ticks; it never steps itself.
@@ -393,64 +521,132 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, index: usize, n: usize) {
                 p.ticking = true;
                 tx.drag_repeat_after(EDGE_TICK);
             }
-            let slots = (p.offset() / CELL_PITCH).round() as isize;
-            p.to = (index as isize + slots).clamp(0, n.saturating_sub(1) as isize) as usize;
             s.pin_drag = Some(p);
             tx.animated();
         }
         Phase::Up => {
             tx.animated();
-            if let Some(p) = s.pin_drag.take()
-                && p.lifted
-                && !d.cancelled()
-                && p.from == index
-                && p.pins == n
-                && p.to != p.from
-            {
-                move_pin(s, p.from, p.to);
+            let Some(p) = s.pin_drag.take().filter(|p| p.id == id) else {
+                return;
+            };
+            if d.cancelled() || p.pins != n {
+                return;
+            }
+            if !p.lifted {
+                return;
+            }
+            // Rune presses a lifted cell released without moving far: not a tap.
+            s.pin_press_skip = Some(id.to_string());
+            match (from, p.over) {
+                (Source::Row(i), Over::Row(to)) if to != i => move_pin(s, i, to),
+                (Source::Row(_), Over::Panel) => toggle_pin(s, id),
+                (Source::List, Over::Row(to)) => pin_at(s, id, to),
+                _ => {}
             }
         }
     }
 }
 
-/// The row's pinned cell `index` of `n` in edit mode: it wiggles, or while lifted floats over
-/// the row under the finger; the others make room for it.
-fn editable_pin(s: &State, cell: El, index: usize, n: usize) -> El {
-    let cell = cell.on_drag(move |s: &mut State, d: &mut Drag, tx| pin_drag(s, d, tx, index, n));
-    match s.pin_drag.filter(|p| p.lifted) {
-        Some(p) if p.from == index => cell
-            .scale(LIFT_SCALE)
-            .fill(tok::theme(true).control_off)
-            .offset(p.offset(), 0.0)
-            .offset_motion(Anim::INSTANT)
-            .paint_order(10)
-            // Small enough to stay inside the row, whose height clips it.
-            .box_shadow(Shadow {
-                blur: 2.0,
-                y: 0.5,
-                color: Color::BLACK.alpha(0.6),
-                ..Shadow::default()
-            }),
-        lifted => {
-            let shift = lifted.map_or(0.0, |p| {
-                if p.from < index && index <= p.to {
-                    -CELL_PITCH
-                } else if p.to <= index && index < p.from {
-                    CELL_PITCH
-                } else {
-                    0.0
-                }
-            });
-            let beats = if index.is_multiple_of(2) {
-                WIGGLE
-            } else {
-                WIGGLE_MIRRORED
-            };
-            cell.sequence(Sequence::new(beats).repeating())
-                .offset(shift, 0.0)
-                .offset_motion(MotionCurve::tween(0.18, Easing::EASE_OUT))
-        }
+/// The matched-motion id a cell's look carries in edit mode: the lifted cell under the finger
+/// ([`drag_ghost`]) and the cell it lands as share it, so the cell flies from one to the other.
+fn flight_id(id: &str) -> String {
+    format!("pin-cell-{id}")
+}
+
+/// A cell `look` (a [`tool_cell`]) in edit mode, keyed `key`, named `name` for assistive
+/// technology and handled by [`pin_drag`]: while lifted it shows nothing where it was (the
+/// lifted cell floats under the finger), and when it lands its look flies in from there. The
+/// look is hidden from assistive technology; the caller gives the cell its role and actions.
+fn draggable(
+    s: &State,
+    key: String,
+    look: El,
+    name: String,
+    id: &str,
+    from: Source,
+    n: usize,
+) -> El {
+    let lifted = s.pin_drag.as_ref().is_some_and(|p| p.lifted && p.id == id);
+    let drag_id = id.to_string();
+    let cell = col()
+        .key(key)
+        .size(TOOL_CELL_W, TOOL_CELL_H)
+        .items_center()
+        .label(name)
+        .on_drag(move |s: &mut State, d: &mut Drag, tx| pin_drag(s, d, tx, &drag_id, from, n));
+    if lifted {
+        cell
+    } else {
+        cell.child(look.key("look").matched(flight_id(id)).a11y_hidden())
     }
+}
+
+/// The row's pinned cell `index` of `n` in edit mode, named `name`: it wiggles, and moves
+/// aside for a lifted cell ([`PinDrag::shift`]). Assistive technology unpins it, or moves it a
+/// slot either way, through its actions.
+fn editable_pin(s: &State, look: El, name: &str, id: &str, index: usize, n: usize) -> El {
+    let key = match id {
+        MASKS_CELL => "tool-masks".to_string(),
+        _ => format!("tool-{id}"),
+    };
+    let unpin = id.to_string();
+    let mut cell = draggable(s, key, look, name.to_string(), id, Source::Row(index), n)
+        .a11y_action("unpin", format!("Unpin {name}"), move |s: &mut State, _| {
+            toggle_pin(s, &unpin)
+        });
+    if index > 0 {
+        cell = cell.a11y_action("left", "Move left", move |s: &mut State, _| {
+            move_pin(s, index, index - 1)
+        });
+    }
+    if index + 1 < n {
+        cell = cell.a11y_action("right", "Move right", move |s: &mut State, _| {
+            move_pin(s, index, index + 1)
+        });
+    }
+    let shift = s.pin_drag.as_ref().map_or(0.0, |p| p.shift(index));
+    let beats = if index.is_multiple_of(2) {
+        WIGGLE
+    } else {
+        WIGGLE_MIRRORED
+    };
+    cell.sequence(Sequence::new(beats).repeating())
+        .offset(shift, 0.0)
+        .offset_motion(MotionCurve::tween(0.18, Easing::EASE_OUT))
+}
+
+/// The lifted cell, floating over everything under the finger while a drag in edit mode holds
+/// it ([`pin_drag`]); `None` otherwise.
+pub(crate) fn drag_ghost(s: &State, eng: &Engine) -> Option<El> {
+    let p = s.pin_drag.as_ref().filter(|p| p.lifted && editing(s))?;
+    let cell = offered(s, eng).into_iter().find(|c| c.id() == p.id)?;
+    let (icon_id, label, name) = cell.look();
+    let app = rune::memo::window_layout("app").unwrap_or_default();
+    let [dx, dy] = p.travel();
+    let t = tok::theme(true);
+    let unpin = matches!((p.from, p.over), (Source::Row(_), Over::Panel));
+    Some(
+        tool_cell(s, "pin-ghost".into(), icon_id, label, name, true)
+            .absolute(
+                p.start[0] - p.grab[0] - app[0],
+                p.start[1] - p.grab[1] - app[1],
+            )
+            .offset(dx, dy)
+            .offset_motion(Anim::INSTANT)
+            .scale(LIFT_SCALE)
+            .fill(t.control_off)
+            .opacity(if unpin { 0.75 } else { 1.0 })
+            .paint_order(30)
+            .box_shadow(Shadow {
+                blur: 10.0,
+                y: 4.0,
+                color: Color::BLACK.alpha(0.5),
+                ..Shadow::default()
+            })
+            .matched(flight_id(&p.id))
+            .matched_motion(MotionCurve::tween(0.2, Easing::EASE_OUT))
+            .a11y_hidden(),
+    )
 }
 
 /// Whether the open panel is a tool's not on the row (it is reached from the browser).
@@ -462,9 +658,9 @@ fn unpinned_tool_open(s: &State) -> bool {
         .is_some_and(|i| !pins(s).contains(&i.tool.0))
 }
 
-/// More: opens or closes the tools browser, or closes an open tool that is not pinned (More
+/// All: opens or closes the tools browser, or closes an open tool that is not pinned (All
 /// stands for it while it is open).
-fn tap_more(s: &mut State) {
+fn tap_all(s: &mut State) {
     let open = !s.tools_open && !unpinned_tool_open(s);
     close_panels(s);
     s.tools_open = open;
@@ -479,12 +675,13 @@ fn open_cell(s: &mut State, id: &str) {
     }
 }
 
-/// The bottom row, above the `bottom` safe-area inset: the stack's cell, RAW settings for a
-/// raw photo (they belong to the photo, not to a stack position), the pinned cells the place
-/// offers, then More. The open tool (committed or pending) is highlighted, and tools already in
-/// that place carry a small accent dot when not active (a pending tool not edited yet has none).
-/// More is highlighted while the browser is open or the open tool is not pinned. In the
-/// browser's edit mode the pinned cells wiggle and reorder instead of opening ([`pin_drag`]).
+/// The bottom row, above the `bottom` safe-area inset: RAW settings for a raw photo (they
+/// belong to the photo, not to a stack position), the pinned cells the place offers, then All.
+/// The open tool (committed or pending) is highlighted, and tools already in that place carry a
+/// small accent dot when not active (a pending tool not edited yet has none). All is
+/// highlighted while the browser is open or the open tool is not pinned. In the browser's edit
+/// mode the pinned cells wiggle, and drag instead of opening ([`pin_drag`]). The stack opens
+/// from its own button over the photo ([`crate::stack_button`]).
 pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -> El {
     let place = place(s);
     let open = panel_view(s);
@@ -524,21 +721,16 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
             continue;
         };
         let (icon_id, label, name) = cell.look();
+        let key = match cell {
+            Cell::Masks => "tool-masks".to_string(),
+            Cell::Tool(def) => format!("tool-{}", def.id),
+        };
         let b = match *cell {
-            Cell::Masks => {
-                let b = tool_cell(s, "tool-masks".into(), icon_id, label, name, false);
-                if editing { b } else { b.on_press(tap_masks) }
-            }
+            Cell::Masks => tool_cell(s, key, icon_id, label, name, false),
             Cell::Tool(def) => {
                 let active = selected_tool == Some(&def.id);
                 let in_place = !tool_instances(place.entries(rec), &def.id).is_empty();
-                let tool = def.id.clone();
-                let b = tool_cell(s, format!("tool-{}", def.id), icon_id, label, name, active);
-                let b = if editing {
-                    b
-                } else {
-                    b.on_press(move |s: &mut State| tap_tool(s, &tool))
-                };
+                let b = tool_cell(s, key, icon_id, label, name, active);
                 if in_place && !active {
                     b.child(in_use_dot(&def.id))
                 } else {
@@ -546,72 +738,69 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
                 }
             }
         };
-        bar = bar.child(if editing { editable_pin(s, b, i, n) } else { b });
+        bar = bar.child(if editing {
+            editable_pin(s, b, name, id, i, n)
+        } else {
+            let id = id.clone();
+            b.on_press(move |s: &mut State| open_cell(s, &id))
+        });
     }
     if editing {
-        s.row_geom.set(row_geom(lead, &shown));
+        let widen = s.pin_drag.as_ref().is_some_and(PinDrag::widens_row);
+        if widen {
+            // The room the cells from the list cell's slot on shift into.
+            bar = bar.child(el().key("pin-gap").size(TOOL_CELL_W, TOOL_CELL_H));
+        }
+        s.row_geom.set(row_geom(lead, &shown, usize::from(widen)));
     }
-    let more = tool_cell(
+    let all = tool_cell(
         s,
-        "tool-more".into(),
+        "tool-all".into(),
         "ui:grid",
-        "More",
+        "All",
         "All tools",
         s.tools_open || unpinned_tool_open(s),
     )
-    .on_press(tap_more);
-    // The stack stays at the leading edge and More at the trailing one; the pins scroll
-    // between them.
-    let stack_name = match place {
-        Place::Stack => "Edit stack",
-        Place::Mask(_) => "Adjustments",
-    };
-    let stack = tool_cell(
-        s,
-        "stack".into(),
-        "ui:stack",
-        "Stack",
-        stack_name,
-        s.show_stack,
-    )
-    .on_press(tap_stack);
+    .on_press(tap_all);
+    // All stays at the trailing edge; the pins scroll before it.
     let cells = row()
         .w_full()
         .h(TOOL_ROW_H)
         .center_y()
-        .child(stack)
         .child(bar.scroll_x())
-        .child(more);
+        .child(all);
     crate::bottom_row("tool-row", cells, bottom)
 }
 
-/// The row's [`RowGeom`] from the last layout, `lead` cells before the `shown` pins. Its scroll
-/// is read from where the first scrolling cell is drawn, so the view runs on each frame the row
-/// scrolls: only in edit mode.
-fn row_geom(lead: usize, shown: &[String]) -> RowGeom {
+/// The row's [`RowGeom`] from the last layout, `lead` cells before the `shown` pins and `room`
+/// empty slots after them ([`PinDrag::widens_row`]). Its scroll is read from where the first
+/// scrolling cell is drawn, so the view runs on each frame the row scrolls: only in edit mode.
+fn row_geom(lead: usize, shown: &[String], room: usize) -> RowGeom {
     let first = if lead > 0 {
-        "tool-raw".to_string()
+        Some("tool-raw".to_string())
     } else {
-        match shown.first() {
-            Some(id) if id == MASKS_CELL => "tool-masks".to_string(),
-            Some(id) => format!("tool-{id}"),
-            None => return RowGeom::default(),
-        }
+        shown.first().map(|id| match id.as_str() {
+            MASKS_CELL => "tool-masks".to_string(),
+            id => format!("tool-{id}"),
+        })
     };
-    let view = rune::memo::layout("tools").unwrap_or_default();
-    let scroll = match (
-        rune::memo::layout(&first),
-        rune::memo::window_layout(&first),
-    ) {
-        (Some(at), Some(shown_at)) => at[0] - shown_at[0],
+    let view = rune::memo::window_layout("tools").unwrap_or_default();
+    let scroll = match first
+        .as_deref()
+        .map(|k| (rune::memo::layout(k), rune::memo::window_layout(k)))
+    {
+        Some((Some(at), Some(shown_at))) => at[0] - shown_at[0],
         _ => 0.0,
     };
+    let panel_top = rune::memo::window_layout("panel-shell").map_or(view[1], |r| r[1]);
     RowGeom {
         x: view[0],
+        y: view[1],
         w: view[2],
         scroll,
         lead,
-        cells: lead + shown.len(),
+        cells: lead + shown.len() + room,
+        panel_top,
     }
 }
 
@@ -625,29 +814,41 @@ pub(crate) fn in_use_dot(tool: &ToolId) -> El {
         .a11y_hidden()
 }
 
-/// The tools browser: its header (with the pencil switching edit mode, where each tool shows a
-/// pin button and the row's pinned cells reorder), then the category tabs over a grid of tools.
+/// The tools browser: its header, then the category tabs over a grid of tools. In the photo's
+/// stack its pencil switches edit mode: one list of the unpinned tools, which drag onto the
+/// row to pin them, while the row's pinned cells wiggle and drag along it, or up here to unpin
+/// them. A mask's adjustments have no edit mode: the row's pins are the photo's.
 pub(crate) fn tools_panel(s: &State, eng: &Engine) -> PanelParts {
     let t = tok::theme(true);
     let editing = s.pins_editing;
-    let header = row()
+    let unpinning = s
+        .pin_drag
+        .as_ref()
+        .is_some_and(|p| p.lifted && matches!((p.from, p.over), (Source::Row(_), Over::Panel)));
+    let title = match (editing, unpinning) {
+        (_, true) => "Drop here to unpin",
+        (true, false) => "Hold and drag tools to the row below",
+        (false, false) => "Tools",
+    };
+    let mut header = row()
         .key("tools-header")
         .w_full()
         .h(PANEL_HEADER_H)
         .center_y()
         .child(
-            text(if editing {
-                "Pin tools · hold and drag them below"
-            } else {
-                "Tools"
-            })
-            .font(type_::SECTION)
-            .color(t.text_secondary)
-            .grow(1.0)
-            .min_w(0.0)
-            .truncate(),
-        )
-        .child(
+            text(title)
+                .font(type_::SECTION)
+                .color(if unpinning {
+                    tok::accent(0, true)
+                } else {
+                    t.text_secondary
+                })
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+    if place(s) == Place::Stack {
+        header = header.child(
             panel_button(
                 s,
                 "pins-edit".into(),
@@ -662,97 +863,172 @@ pub(crate) fn tools_panel(s: &State, eng: &Engine) -> PanelParts {
                 }
             }),
         );
-    PanelParts::new(header, browser(s, eng).key("panel-tools"))
+    }
+    let body = if editing && place(s) == Place::Stack {
+        unpinned_list(s, eng)
+    } else {
+        browser(s, eng)
+    };
+    PanelParts::new(header, body.key("panel-tools"))
 }
 
-/// The category tabs and the open tab's grid of tools.
+/// The gap between the browser's cells.
+const GRID_GAP: f32 = 4.0;
+
+/// A grid of cells as wide as the panel: as many equal columns of at least a cell's width as
+/// fit, each cell stretched to its column.
+fn grid(key: &str) -> El {
+    el().key(key.to_string())
+        .w_full()
+        .auto_fill_columns(TOOL_CELL_W)
+        .gap(GRID_GAP)
+}
+
+/// The category tabs (a tab strip, the selected tab underlined) and the open tab's grid of
+/// tools.
 fn browser(s: &State, eng: &Engine) -> El {
     let offered = offered(s, eng);
-    let pinned = pins(s);
     let tab = s
         .tools_tab
         .filter(|c| offered.iter().any(|x| x.category() == Some(*c)));
-    let mut tabs = row().key("tools-tabs").w_full().gap(6.0).child(
-        pill_button("tools-tab-all".into(), "All", tab.is_none())
-            .on_press(|s: &mut State| s.tools_tab = None),
-    );
+    let mut tabs = row().key("tools-tabs").h(TAB_H).child(category_tab(
+        "tools-tab-all".into(),
+        "All",
+        tab.is_none(),
+        None,
+    ));
     for c in CATEGORIES {
         if offered.iter().any(|x| x.category() == Some(c)) {
-            tabs = tabs.child(
-                pill_button(
-                    format!("tools-tab-{}", category_label(c)),
-                    category_label(c),
-                    tab == Some(c),
-                )
-                .on_press(move |s: &mut State| s.tools_tab = Some(c)),
-            );
+            tabs = tabs.child(category_tab(
+                format!("tools-tab-{}", category_label(c)),
+                category_label(c),
+                tab == Some(c),
+                Some(c),
+            ));
         }
     }
-    let mut grid = row().key("tools-grid").w_full().gap(4.0).flex_wrap();
+    let t = tok::theme(true);
+    // The strip scrolls sideways over a hairline the underline sits on.
+    let strip = el()
+        .w_full()
+        .h(TAB_H)
+        .child(
+            el().absolute(0.0, TAB_H - 1.0)
+                .w_full()
+                .h(1.0)
+                .fill(t.separator)
+                .a11y_hidden(),
+        )
+        .child(tabs.w_full().role("tablist").scroll_x());
+    let mut cells = grid("tools-grid");
     for cell in offered
         .iter()
         .filter(|c| tab.is_none() || c.category() == tab)
     {
-        let pin = s
-            .pins_editing
-            .then(|| pinned.iter().any(|p| p == cell.id()));
-        grid = grid.child(browse_cell(s, cell, pin));
+        let (icon_id, label, name) = cell.look();
+        let id = cell.id().to_string();
+        cells = cells.child(
+            tool_cell(s, format!("browse-{id}"), icon_id, label, name, false)
+                .w_full()
+                .on_press(move |s: &mut State| open_cell(s, &id)),
+        );
     }
-    col()
-        .w_full()
-        .gap(4.0)
-        .pt(STACK_ROW_GAP)
-        .child(tabs.scroll_x())
-        .child(grid)
+    col().w_full().gap(STACK_ROW_GAP).child(strip).child(cells)
 }
 
-/// One tool of the browser's grid: tapping it opens the tool. In edit mode (`pinned` is
-/// whether it is pinned) the button under it pins or unpins it.
-fn browse_cell(s: &State, cell: &Cell, pinned: Option<bool>) -> El {
+/// A tab strip's height (a 48 pt touch target).
+const TAB_H: f32 = 48.0;
+/// The selected tab's underline.
+const TAB_LINE_H: f32 = 2.5;
+
+/// A tab of the browser's strip, for `category` (`None`: All). The selected one is underlined,
+/// and its underline slides to the tab chosen next.
+fn category_tab(key: String, label: &str, selected: bool, category: Option<Category>) -> El {
     let t = tok::theme(true);
-    let (icon_id, label, name) = cell.look();
-    let id = cell.id().to_string();
-    let open_id = id.clone();
-    let cell_el = tool_cell(s, format!("browse-{open_id}"), icon_id, label, name, false)
-        .on_press(move |s: &mut State| open_cell(s, &open_id));
-    let Some(pinned) = pinned else {
-        return cell_el;
-    };
-    // A 48 pt tall target around the drawn 28 pt chip.
-    let chip = el()
-        .size(TOOL_CELL_W, PIN_CHIP_H)
-        .radius(8.0)
-        .center()
-        .fill(if pinned {
-            t.control_off
-        } else {
-            Color::TRANSPARENT
-        })
-        .child(
-            icon(s, if pinned { "ui:pin" } else { "ui:pin-off" }, 14.0).opacity(if pinned {
-                1.0
-            } else {
-                0.55
-            }),
-        );
-    let pin = el()
-        .key(format!("pin-{id}"))
-        .size(TOOL_CELL_W, PIN_TARGET_H)
-        .radius(8.0)
-        .center()
+    let mut tab = col()
+        .key(key)
+        .h(TAB_H)
+        .px(14.0)
+        .justify_center()
+        .items_center()
         .hover(t.hover)
         .press(t.press)
-        .role("switch")
-        .checked(pinned)
-        .label(format!("Pin {name} to the tool row"))
-        .child(chip)
-        .on_press(move |s: &mut State| toggle_pin(s, &id));
-    col()
-        .w(TOOL_CELL_W)
-        .h(TOOL_CELL_H + PIN_TARGET_H)
-        .items_center()
-        .child(cell_el)
-        .child(pin)
+        .role("tab")
+        .focus_selected(selected)
+        .label(label.to_string())
+        .child(
+            text(label.to_string())
+                .font(if selected {
+                    TextStyle::new(13.0, 600.0)
+                } else {
+                    type_::LABEL
+                })
+                .color(if selected { t.text } else { t.text_secondary })
+                .nowrap()
+                .a11y_hidden(),
+        )
+        .on_press(move |s: &mut State| s.tools_tab = category);
+    if selected {
+        tab = tab.child(
+            el().key("tools-tab-line")
+                .pin(Some(8.0), None, Some(8.0), Some(0.0))
+                .h(TAB_LINE_H)
+                .radius(TAB_LINE_H * 0.5)
+                .fill(tok::accent(0, true))
+                .matched("tools-tab-line")
+                .matched_in_place()
+                .matched_motion(MotionCurve::tween(0.2, Easing::EASE_OUT))
+                .a11y_hidden(),
+        );
+    }
+    tab
+}
+
+/// The edit mode's list: every unpinned tool the photo's stack offers, by name, without
+/// categories. A cell drags onto the row to pin it there, or pins at the row's end on a tap.
+fn unpinned_list(s: &State, eng: &Engine) -> El {
+    let t = tok::theme(true);
+    let pinned = pins(s);
+    let n = shown_pins(s, eng).len();
+    let mut cells: Vec<Cell> = offered(s, eng)
+        .into_iter()
+        .filter(|c| !pinned.iter().any(|p| p == c.id()))
+        .collect();
+    // By the label the cell shows, then the full name.
+    cells.sort_by_key(|c| {
+        let (_, label, name) = c.look();
+        (label.to_lowercase(), name.to_lowercase())
+    });
+    if cells.is_empty() {
+        return col().w_full().pt(STACK_ROW_GAP).child(
+            text("Every tool is pinned. Drag one up here to unpin it.")
+                .key("tools-all-pinned")
+                .font(type_::BODY)
+                .color(t.text_secondary),
+        );
+    }
+    let mut list = grid("tools-unpinned");
+    for cell in cells {
+        let (icon_id, label, name) = cell.look();
+        let id = cell.id();
+        let look = tool_cell(s, "look".into(), icon_id, label, name, false);
+        let pin = id.to_string();
+        let cell = draggable(
+            s,
+            format!("browse-{id}"),
+            look,
+            format!("Pin {name} to the tool row"),
+            id,
+            Source::List,
+            n,
+        );
+        list = list.child(cell.w_full().role("button").on_press(move |s: &mut State| {
+            if s.pin_press_skip.take().as_deref() != Some(pin.as_str()) {
+                pin_at(s, &pin, n);
+            }
+        }));
+    }
+    col().w_full().pt(STACK_ROW_GAP).child(list)
 }
 
 #[cfg(test)]

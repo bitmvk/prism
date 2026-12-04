@@ -4,7 +4,7 @@ use super::*;
 use crate::history::Dir;
 use crate::tests::{
     element_rect, idle, open_via, opened, opened_at, photo_png2, reveal_in_layers, settle, tap,
-    toast_text,
+    toast_text, toggle_stack,
 };
 use rune::{Key, KeyEvent, Runtime, TouchPhase};
 
@@ -950,10 +950,9 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     tap(&mut rt, &format!("instance-option-{}", id.0));
     assert_eq!(rt.state.selected, Some(id));
 
-    // The tool row's stack cell lists the mask's adjustments; rows reorder, toggle, edit and
-    // remove.
+    // The stack button lists the mask's adjustments; rows reorder, toggle, edit and remove.
     settled(&mut rt);
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settled(&mut rt);
     assert!(!has(&rt, "mask-chip"));
     assert!(
@@ -1238,7 +1237,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     let id = rt.state.pending.as_ref().unwrap().id;
     rt.update(|s, _| crate::set_param(s, id, &exposure(), 0.5, Quality::Final));
     settled(&mut rt);
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settled(&mut rt);
 
     // Indented under the mask's row, last applied first.
@@ -1255,7 +1254,8 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     assert!(!rt.state.find_instance(a).unwrap().enabled);
     tap(&mut rt, &format!("toggle-{}", a.0));
 
-    // A drag moves one only within its mask.
+    // A drag within its mask reorders it there (dragged out of the mask's rows it would go to
+    // the stack: see `editor_ui_tests`).
     let top = rt
         .state
         .rec
@@ -1267,7 +1267,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
         .collect::<Vec<_>>();
     let h = element_rect(&rt, &format!("drag-{}", b.0));
     let c = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
-    drag(&mut rt, c, (c.0, c.1 + crate::STACK_ROW_PITCH * 3.0));
+    drag(&mut rt, c, (c.0, c.1 + crate::STACK_ROW_PITCH));
     settled(&mut rt);
     assert_eq!(inner(&rt), [b, a]);
     let after: Vec<_> = rt
@@ -1289,14 +1289,14 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     done(&mut rt);
 
     // An adjustment's edit enters it on its mask with that adjustment's panel.
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settled(&mut rt);
     tap(&mut rt, &format!("stack-edit-{}", a.0));
     settled(&mut rt);
     assert_eq!(rt.state.masks.adjusted(), Some(mask));
     assert_eq!(crate::panel_view(&rt.state), PanelView::Tool(a));
     done(&mut rt);
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settled(&mut rt);
     tap(&mut rt, &format!("remove-{}", a.0));
     assert_eq!(inner(&rt), [b]);
@@ -1937,7 +1937,7 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
 
 /// Mask mode's header replaces the editor's and looks like it in nothing but its undo and
 /// redo: an accent fill, "Masks", the overlay toggle and ✓ (a selected mask's adjustments
-/// open from the tool row's stack cell).
+/// open from the floating stack button).
 #[test]
 fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
     let mut rt = crate::tests::opened_at((320.0, 700.0));
@@ -1994,8 +1994,16 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
             "mask-done",
         ],
     );
-    // The adjustments open from the tool row's first cell, not the header.
+    // The adjustments open from the floating stack button, not the header, once the Layers
+    // panel is closed; it stays clear of the mask bar.
+    assert!(!has(&rt, "stack"), "hidden while Layers is open");
+    crate::tests::close_panel(&mut rt);
+    settled(&mut rt);
     assert!(has(&rt, "stack"));
+    let b = element_rect(&rt, "stack");
+    let bar = element_rect(&rt, "mask-bar");
+    assert!(b[1] >= bar[1] + bar[3], "{b:?} under {bar:?}");
+    assert!(b[0] >= 0.0 && b[0] + b[2] <= 320.5, "{b:?}");
     // The bar stays on the photo.
     let [x, _, w, _] = element_rect(&rt, "mask-bar");
     assert!(x >= 0.0 && x + w <= 320.5, "{x} {w}");
@@ -2938,8 +2946,9 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     settled(&mut rt);
     tiles(&mut rt, TileNamespace::Edited);
 
+    // Low on the photo, above the stack button in its corner.
     let p = element_rect(&rt, "preview");
-    let at = (p[0] + 30.0, p[1] + p[3] - 30.0);
+    let at = (p[0] + 30.0, p[1] + p[3] - 90.0);
     rt.frame(1.0);
     rt.pointer_down(at.0, at.1);
     for _ in 0..25 {
@@ -3008,10 +3017,10 @@ fn layers_is_the_first_cell_of_a_masks_bottom_row() {
     assert_eq!(label.as_deref(), Some("Layers"));
 }
 
-/// Only one panel shows at a time: Layers gives way to any tool, the stack or All tools and
-/// takes their place again from its cell, which also closes it; the feather's panel goes with
-/// it. The bar has nothing to expand, and a tap on the photo hides an open Layers panel with
-/// the controls, as it does any panel.
+/// Only one panel shows at a time: Layers gives way to any tool, the stack (whose button shows
+/// once Layers is closed) or All tools and takes their place again from its cell, which also
+/// closes it; the feather's panel goes with it. The bar has nothing to expand, and a tap on the
+/// photo hides an open Layers panel with the controls, as it does any panel.
 #[test]
 fn only_one_panel_shows_at_a_time_and_the_layers_cell_toggles_its_panel() {
     let mut rt = opened();
@@ -3028,8 +3037,13 @@ fn only_one_panel_shows_at_a_time_and_the_layers_cell_toggles_its_panel() {
     tap(&mut rt, "tool-layers");
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
     assert!(rt.state.pending.is_none() && rt.state.selected.is_none());
-    for (cell, view) in [("stack", PanelView::Stack), ("tool-more", PanelView::Tools)] {
-        tap(&mut rt, cell);
+    for (cell, view) in [("stack", PanelView::Stack), ("tool-all", PanelView::Tools)] {
+        if cell == "stack" {
+            // The stack button floats over the photo only while no panel is open.
+            toggle_stack(&mut rt);
+        } else {
+            tap(&mut rt, cell);
+        }
         assert_eq!(crate::panel_view(&rt.state), view, "{cell}");
         assert!(!layers_open(&rt.state), "{cell}");
         tap(&mut rt, "tool-layers");

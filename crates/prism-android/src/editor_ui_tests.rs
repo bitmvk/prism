@@ -1,10 +1,11 @@
-//! Headless tests of the editor's chrome: the stack's cell in the tool row, panels, bars and
-//! dialogs taking every press inside them, deleting stack entries, photo taps, and panel
-//! headers pinned over scrolling rows.
+//! Headless tests of the editor's chrome: the floating stack button, panels, bars and
+//! dialogs taking every press inside them, deleting stack entries, photo taps, panel headers
+//! pinned over scrolling rows, horizontal controls leaving vertical swipes to the panel, and
+//! dragging adjustments into and out of masks in the stack panel.
 
 use super::*;
 use crate::masks::tests::{Rt, settled};
-use crate::tests::{element_rect, idle, opened, opened_at, settle, tap};
+use crate::tests::{element_rect, idle, opened, opened_at, settle, tap, toggle_stack};
 use rune::Pick;
 
 /// The live element keyed `key`.
@@ -95,49 +96,12 @@ fn row_cells(rt: &Rt) -> Vec<(f32, String)> {
         .filter(|e| !e.exiting && e.rect[1] >= row[1] - 1.0)
         .filter_map(|e| {
             let key = e.key?;
-            (key == "stack" || key.starts_with("tool-builtin.") || key == "tool-more")
+            (key == "stack" || key.starts_with("tool-builtin.") || key == "tool-all")
                 .then_some((e.rect[0], key))
         })
         .collect();
     cells.sort_by(|a, b| a.0.total_cmp(&b.0));
     cells
-}
-
-#[test]
-fn the_stack_is_the_tool_rows_first_cell_and_not_in_the_header() {
-    let mut rt = opened();
-    let cells = row_cells(&rt);
-    assert_eq!(cells[0].1, "stack", "{cells:?}");
-    let header = element(&rt, "header");
-    assert!(
-        !element(&rt, "stack").path.starts_with(&header.path),
-        "the stack button left the header"
-    );
-
-    // It opens and closes the stack panel, and stays put while the pins scroll.
-    tap(&mut rt, "stack");
-    assert_eq!(panel_view(&rt.state), PanelView::Stack);
-    let at = element_rect(&rt, "stack");
-    let row = element_rect(&rt, "tools");
-    rt.wheel_xy(row[0] + row[2] * 0.5, row[1] + row[3] * 0.5, -200.0, 0.0);
-    rt.frame(1.0);
-    assert_eq!(element_rect(&rt, "stack"), at);
-    tap(&mut rt, "stack");
-    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-
-    // A mask's adjustments open from the same cell.
-    crate::masks::tests::add(&mut rt, "builtin.mask.radial");
-    crate::masks::tests::adjust(&mut rt);
-    assert_eq!(row_cells(&rt)[0].1, "stack");
-    tap(&mut rt, "stack");
-    assert_eq!(panel_view(&rt.state), PanelView::Stack);
-    assert!(
-        !has(&rt, "mask-header")
-            || !{
-                let h = element(&rt, "mask-header");
-                element(&rt, "stack").path.starts_with(&h.path)
-            }
-    );
 }
 
 #[test]
@@ -153,7 +117,7 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     tap_background(&mut rt, "tool-row");
 
     // The stack panel: its header, its rows' blank parts and the room under them.
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settled(&mut rt);
     tap_background(&mut rt, "panel-shell");
 
@@ -172,7 +136,7 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     rt.update(|s, _| s.instance_menu = false);
 
     // The tools browser.
-    tap(&mut rt, "tool-more");
+    tap(&mut rt, "tool-all");
     settled(&mut rt);
     tap_background(&mut rt, "panel-shell");
 
@@ -186,7 +150,7 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     rt.state.toast = None;
 
     // The rename dialog: a tap on its card keeps it open.
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settled(&mut rt);
     let id = rt.state.rec.as_ref().unwrap().stack[0].id();
     rt.frame(1.0);
@@ -336,7 +300,7 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
     };
     let adjustment = m.entries[0].id();
 
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settled(&mut rt);
     // Each row's last button is its ×, labelled for what it deletes.
     for id in [vignette, mask, adjustment] {
@@ -378,7 +342,7 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
             "undo brings it back"
         );
         if panel_view(&rt.state) != PanelView::Stack {
-            tap(&mut rt, "stack");
+            toggle_stack(&mut rt);
             settled(&mut rt);
         }
     }
@@ -687,9 +651,9 @@ fn assert_pinned_header(rt: &mut Rt, header: &str) {
 #[test]
 fn every_panel_pins_its_header() {
     let mut rt = opened_at((390.0, 600.0));
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     assert_pinned_header(&mut rt, "stack-header");
-    tap(&mut rt, "tool-more");
+    tap(&mut rt, "tool-all");
     assert_pinned_header(&mut rt, "tools-header");
 
     let id = crate::tests::open_geometry_tab(&mut rt);
@@ -726,7 +690,7 @@ fn the_raw_entry_has_no_delete() {
     let mut rt = opened();
     crate::tests::open_via(&mut rt, "raw.dng", crate::tests::synthetic_dng(96, 64));
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settled(&mut rt);
     let raw = element(&rt, "entry-raw");
     let inside = format!("{}/", raw.path);
@@ -738,4 +702,460 @@ fn the_raw_entry_has_no_delete() {
         .filter(|k| k.starts_with("remove-"))
         .collect();
     assert!(buttons.is_empty(), "{buttons:?}");
+}
+
+/// Drags the element keyed `key` with a finger from its centre along `moves` (each the travel
+/// since the press), a frame apart from touch time `t`, then lifts it.
+fn finger_drag(rt: &mut Rt, key: &str, t: f64, moves: &[(f32, f32)]) {
+    let at = rt.find(key).unwrap_or_else(|| panic!("no `{key}`"));
+    finger_drag_at(rt, at, t, moves);
+}
+
+/// [`finger_drag`] from the window point `(x, y)`.
+fn finger_drag_at(rt: &mut Rt, (x, y): (f32, f32), mut t: f64, moves: &[(f32, f32)]) {
+    use rune::TouchPhase;
+    rt.touch(1, TouchPhase::Started, x, y, t);
+    let mut last = (x, y);
+    for (dx, dy) in moves {
+        t += 1.0 / 60.0;
+        last = (x + dx, y + dy);
+        rt.touch(1, TouchPhase::Moved, last.0, last.1, t);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.touch(1, TouchPhase::Ended, last.0, last.1, t + 0.01);
+    rt.frame(1.0);
+}
+
+/// A swipe up whose first points go sideways (as a thumb's often do), then drifts sideways
+/// as it goes up: Rune hands it to the control under it, which must scroll the panel.
+const THUMB_SWIPE_UP: [(f32, f32); 8] = [
+    (9.0, -2.0),
+    (11.0, -10.0),
+    (13.0, -18.0),
+    (16.0, -30.0),
+    (19.0, -42.0),
+    (22.0, -54.0),
+    (25.0, -66.0),
+    (28.0, -78.0),
+];
+
+#[test]
+fn a_swipe_up_on_a_channel_mixer_cell_scrolls_the_panel_and_leaves_the_value() {
+    // A window short enough that the mixer's panel scrolls.
+    let mut rt = crate::tests::opened_at((390.0, 560.0));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
+    settle(&mut rt, "mixer", idle);
+    let id = rt.state.selected.unwrap();
+    let path = [Seg::Key("matrix".into())];
+    let cell = |rt: &Rt, i: usize| match current_value(&rt.state, id, &path) {
+        Some(ParamValue::Matrix3(m)) => m.0[i / 3][i % 3],
+        v => panic!("{v:?}"),
+    };
+    rt.frame(1.0);
+    let key = format!("{}-0", param_key(id, &path));
+    let before = element_rect(&rt, &key);
+    finger_drag(&mut rt, &key, 10.0, &THUMB_SWIPE_UP);
+    assert_eq!(cell(&rt, 0), 1.0, "the value stays");
+    let after = element_rect(&rt, &key);
+    assert!(
+        after[1] < before[1] - 20.0,
+        "the panel scrolled: {before:?} → {after:?}"
+    );
+    rt.frame(1.0);
+
+    // Sideways, the cell still drags: 0.01 a point past the 12 that decided it.
+    let moves: Vec<(f32, f32)> = (1..=6).map(|i| (6.0 * i as f32, 1.0)).collect();
+    finger_drag(&mut rt, &key, 20.0, &moves);
+    assert!(
+        (cell(&rt, 0) - 1.24).abs() < 0.02,
+        "dragged: {}",
+        cell(&rt, 0)
+    );
+}
+
+#[test]
+fn a_swipe_up_on_a_slider_leaves_its_value() {
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    let id = match panel_view(&rt.state) {
+        PanelView::Tool(id) => id,
+        v => panic!("{v:?}"),
+    };
+    let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+    let key = param_key(id, &path);
+    let before = current_scalar(&rt.state, id, &path);
+    finger_drag(&mut rt, &key, 10.0, &THUMB_SWIPE_UP);
+    assert_eq!(
+        current_scalar(&rt.state, id, &path),
+        before,
+        "the value stays"
+    );
+    // Sideways it drags (another slider: a second press on the thumb would be a double-tap).
+    let path = [Seg::Key("tone".into()), Seg::Key("contrast".into())];
+    let key = param_key(id, &path);
+    let moves: Vec<(f32, f32)> = (1..=6).map(|i| (10.0 * i as f32, 1.0)).collect();
+    finger_drag(&mut rt, &key, 20.0, &moves);
+    assert_ne!(
+        current_scalar(&rt.state, id, &path),
+        Some(0.0),
+        "sideways it drags"
+    );
+}
+
+/// The channel mixer's panel in a window short enough that it scrolls, and how to read its
+/// matrix cell `i`.
+fn mixer(rt: &mut Rt) -> impl Fn(&Rt, usize) -> f64 + use<> {
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
+    settle(rt, "mixer", idle);
+    rt.frame(1.0);
+    let id = rt.state.selected.unwrap();
+    move |rt: &Rt, i: usize| match current_value(&rt.state, id, &[Seg::Key("matrix".into())]) {
+        Some(ParamValue::Matrix3(m)) => m.0[i / 3][i % 3],
+        v => panic!("{v:?}"),
+    }
+}
+
+/// The key of the mixer's matrix cell `i`.
+fn mixer_cell(rt: &Rt, i: usize) -> String {
+    let id = rt.state.selected.unwrap();
+    format!("{}-{i}", param_key(id, &[Seg::Key("matrix".into())]))
+}
+
+#[test]
+fn a_sideways_drag_that_turns_up_keeps_changing_the_value_not_the_scroll() {
+    let mut rt = opened_at((390.0, 560.0));
+    let cell = mixer(&mut rt);
+    let key = mixer_cell(&rt, 0);
+    let before = element_rect(&rt, &key);
+    // 14 pt right decides a value drag; then 40 pt up, as a thumb fine-tuning drifts.
+    let moves = [
+        (7.0, 0.0),
+        (14.0, 0.0),
+        (14.0, -10.0),
+        (14.0, -20.0),
+        (14.0, -30.0),
+        (14.0, -40.0),
+    ];
+    finger_drag(&mut rt, &key, 10.0, &moves);
+    // 0.01 a point past the 12 that decided it, kept on release.
+    assert!((cell(&rt, 0) - 1.02).abs() < 1e-4, "{}", cell(&rt, 0));
+    assert_eq!(element_rect(&rt, &key), before, "the panel did not scroll");
+}
+
+#[test]
+fn a_short_release_that_went_more_up_than_sideways_neither_drags_nor_steps() {
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    let PanelView::Tool(id) = panel_view(&rt.state) else {
+        panic!()
+    };
+    let path = [Seg::Key("tone".into()), Seg::Key("contrast".into())];
+    let (x, y) = rt.find(&param_key(id, &path)).unwrap();
+    let before = current_scalar(&rt.state, id, &path);
+    // Off the thumb, where a tap steps the value.
+    finger_drag_at(&mut rt, (x - 60.0, y), 10.0, &[(7.0, 0.0), (7.0, 11.0)]);
+    assert_eq!(current_scalar(&rt.state, id, &path), before);
+
+    // Sideways, under the 12 pt that decide a drag: the release still drags it (up, where a
+    // tap would step down).
+    finger_drag_at(&mut rt, (x - 60.0, y), 20.0, &[(5.0, 0.0), (10.0, 1.0)]);
+    let after = current_scalar(&rt.state, id, &path).unwrap();
+    assert!(after > before.unwrap(), "{before:?} → {after}");
+}
+
+#[test]
+fn a_second_finger_on_another_control_leaves_the_first_fingers_scroll_alone() {
+    use rune::TouchPhase;
+    let mut rt = opened_at((390.0, 560.0));
+    let cell = mixer(&mut rt);
+    let (a, b) = (mixer_cell(&rt, 0), mixer_cell(&rt, 4));
+    let (x, y) = rt.find(&a).unwrap();
+    let mut t = 10.0;
+    let mut finger_1 = |rt: &mut Rt, (dx, dy): (f32, f32), phase| {
+        t += 1.0 / 60.0;
+        rt.touch(1, phase, x + dx, y + dy, t);
+        rt.frame(1.0 / 60.0);
+    };
+    finger_1(&mut rt, (0.0, 0.0), TouchPhase::Started);
+    for at in [(9.0, -2.0), (11.0, -10.0), (13.0, -18.0), (14.0, -24.0)] {
+        finger_1(&mut rt, at, TouchPhase::Moved);
+    }
+    let scrolled = element_rect(&rt, &a)[1];
+    // Finger 2 presses and lifts another cell.
+    let (bx, by) = rt.find(&b).unwrap();
+    rt.touch(2, TouchPhase::Started, bx, by, 11.0);
+    rt.frame(1.0 / 60.0);
+    rt.touch(2, TouchPhase::Ended, bx, by, 11.05);
+    rt.frame(1.0 / 60.0);
+    // Finger 1 goes on 6 pt: the panel follows it 6 pt, without a jump.
+    finger_1(&mut rt, (14.0, -30.0), TouchPhase::Moved);
+    let now = element_rect(&rt, &a)[1];
+    assert!(
+        (scrolled - now - 6.0).abs() < 1.0,
+        "{scrolled} → {now}: it went on from where it was"
+    );
+    finger_1(&mut rt, (14.0, -30.0), TouchPhase::Ended);
+    rt.frame(1.0);
+    assert_eq!(cell(&rt, 0), 1.0, "still a scroll");
+}
+
+/// A photo whose stack (as the panel lists it, top to bottom) holds a radial mask with an HSL
+/// adjustment inside, and the top-level Basic, and the stack panel open. Returns the ids of
+/// Basic, the mask and HSL.
+fn stack_with_a_mask(rt: &mut Rt) -> (InstanceId, InstanceId, InstanceId) {
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    settle(rt, "basic", idle);
+    close_panels(&mut rt.state);
+    let mask = crate::masks::tests::new_mask(rt);
+    crate::masks::tests::adjust(rt);
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.hsl")));
+    settle(rt, "hsl in the mask", idle);
+    rt.update(|s, _| {
+        crate::masks::leave(s);
+    });
+    settled(rt);
+    toggle_stack(rt);
+    settled(rt);
+    let rec = rt.state.rec.as_ref().unwrap();
+    let basic = rec
+        .stack
+        .iter()
+        .find(|e| matches!(e, StackEntry::Tool(_)))
+        .unwrap()
+        .id();
+    let hsl = crate::masks::find_stack(&rec.stack, mask).unwrap().entries[0].id();
+    (basic, mask, hsl)
+}
+
+/// The window y of the middle of stack panel row `id`.
+fn row_mid(rt: &Rt, id: InstanceId) -> f32 {
+    let r = element_rect(rt, &format!("entry-{}", id.0));
+    r[1] + r[3] * 0.5
+}
+
+/// Presses row `id`'s handle and moves it so the row's middle is at window y `to`.
+fn hold_row_at(rt: &mut Rt, id: InstanceId, to: f32) -> (f32, f32) {
+    let (hx, hy) = rt.find(&format!("drag-{}", id.0)).expect("drag handle");
+    let dy = to - row_mid(rt, id);
+    rt.pointer_down(hx, hy);
+    for i in 1..=6 {
+        rt.pointer_move(hx, hy + dy * i as f32 / 6.0);
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    (hx, hy + dy)
+}
+
+/// The top-level entries' ids, first applied first, and the mask `mask`'s.
+fn lists(rt: &Rt, mask: InstanceId) -> (Vec<InstanceId>, Vec<InstanceId>) {
+    let rec = rt.state.rec.as_ref().unwrap();
+    let top = rec.stack.iter().map(StackEntry::id).collect();
+    let inner = crate::masks::find_stack(&rec.stack, mask)
+        .unwrap()
+        .entries
+        .iter()
+        .map(StackEntry::id)
+        .collect();
+    (top, inner)
+}
+
+#[test]
+fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
+    let mut rt = opened();
+    let (basic, mask, hsl) = stack_with_a_mask(&mut rt);
+    let mask_row = element_rect(&rt, &format!("entry-{}", mask.0));
+
+    // Basic held over the mask's row: it will land inside, shown indented.
+    let at = hold_row_at(&mut rt, basic, mask_row[1] + mask_row[3] * 0.8);
+    assert!(
+        matches!(rt.state.stack_drag.and_then(|d| d.cross), Some(stack_move::Cross::Into { mask: m, .. }) if m == mask),
+        "{:?}",
+        rt.state.stack_drag
+    );
+    let held = element(&rt, &format!("entry-{}", basic.0));
+    assert!(
+        held.rect[0] > held.target[0] + SUB_STACK_INDENT * 0.8,
+        "indented: {held:?}"
+    );
+    let held_at = held.rect[1];
+    rt.pointer_up(at.0, at.1);
+    // It flies from where it was let go to its slot in the mask, as a drop within a list glides.
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    let flying = element(&rt, &format!("entry-{}", basic.0));
+    assert!(
+        (flying.rect[1] - flying.target[1]).abs() > 2.0
+            && (flying.rect[1] - held_at).abs() < (flying.target[1] - held_at).abs(),
+        "on its way from {held_at}: {flying:?}"
+    );
+    settled(&mut rt);
+    let (top, inner) = lists(&rt, mask);
+    assert!(!top.contains(&basic), "inside: {top:?} {inner:?}");
+    // At the top of the mask's adjustments as listed: applied last.
+    assert_eq!(inner, [hsl, basic]);
+
+    // One undo puts it back.
+    tap(&mut rt, "undo");
+    settled(&mut rt);
+    let (top, inner) = lists(&rt, mask);
+    assert!(
+        top.contains(&basic) && !inner.contains(&basic),
+        "back: {top:?} {inner:?}"
+    );
+
+    // Held over the lower half of HSL's row, it lands below HSL: applied first.
+    toggle_stack(&mut rt);
+    if panel_view(&rt.state) != PanelView::Stack {
+        toggle_stack(&mut rt);
+    }
+    settled(&mut rt);
+    let hsl_row = element_rect(&rt, &format!("entry-{}", hsl.0));
+    let at = hold_row_at(&mut rt, basic, hsl_row[1] + hsl_row[3] * 0.8);
+    assert_eq!(
+        rt.state.stack_drag.and_then(|d| d.cross),
+        Some(stack_move::Cross::Into { mask, at: 1 })
+    );
+    rt.pointer_up(at.0, at.1);
+    settled(&mut rt);
+    assert_eq!(lists(&rt, mask).1, [basic, hsl]);
+    tap(&mut rt, "undo");
+    settled(&mut rt);
+
+    // HSL dragged up out of the mask, above its row: it lands in the stack, out-dented while
+    // held.
+    toggle_stack(&mut rt);
+    if panel_view(&rt.state) != PanelView::Stack {
+        toggle_stack(&mut rt);
+    }
+    settled(&mut rt);
+    let mask_row = element_rect(&rt, &format!("entry-{}", mask.0));
+    let at = hold_row_at(&mut rt, hsl, mask_row[1] - STACK_ROW_GAP);
+    assert!(
+        matches!(
+            rt.state.stack_drag.and_then(|d| d.cross),
+            Some(stack_move::Cross::Out { .. })
+        ),
+        "{:?}",
+        rt.state.stack_drag
+    );
+    let held = element(&rt, &format!("entry-{}", hsl.0));
+    assert!(
+        held.rect[0] < held.target[0] - SUB_STACK_INDENT * 0.8,
+        "out-dented: {held:?}"
+    );
+    // The mask's row makes room below the drop point.
+    let moved = element(&rt, &format!("entry-{}", mask.0));
+    assert!(
+        moved.rect[1] > mask_row[1] + STACK_ROW_PITCH * 0.8,
+        "{moved:?} from {mask_row:?}"
+    );
+    rt.pointer_up(at.0, at.1);
+    settled(&mut rt);
+    let (top, inner) = lists(&rt, mask);
+    assert!(
+        top.contains(&hsl) && !inner.contains(&hsl),
+        "out: {top:?} {inner:?}"
+    );
+    // Above the mask: applied after it.
+    let at = |id| top.iter().position(|x| *x == id).unwrap();
+    assert!(at(hsl) > at(mask), "{top:?}");
+}
+
+#[test]
+fn rows_that_cant_go_inside_a_mask_are_refused_there() {
+    let mut rt = opened();
+    let (_, mask, _) = stack_with_a_mask(&mut rt);
+    close_panels(&mut rt.state);
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry", idle);
+    toggle_stack(&mut rt);
+    settled(&mut rt);
+    let geometry = rt
+        .state
+        .rec
+        .as_ref()
+        .unwrap()
+        .stack
+        .iter()
+        .find(|e| matches!(e, StackEntry::Tool(i) if i.tool.0 == "builtin.geometry"))
+        .unwrap()
+        .id();
+    let before = rt.state.rec.clone();
+    let mask_row = element_rect(&rt, &format!("entry-{}", mask.0));
+    let at = hold_row_at(&mut rt, geometry, mask_row[1] + mask_row[3] * 0.8);
+    assert_eq!(
+        rt.state.stack_drag.and_then(|d| d.cross),
+        Some(stack_move::Cross::Refused { mask })
+    );
+    let held = element(&rt, &format!("entry-{}", geometry.0));
+    assert!(held.opacity < 0.9, "it shows it can't drop there: {held:?}");
+    rt.pointer_up(at.0, at.1);
+    settled(&mut rt);
+    assert_eq!(rt.state.rec, before, "nothing moved");
+}
+
+#[test]
+fn the_floating_stack_button_shows_only_while_no_panel_is_open() {
+    let mut rt = opened();
+    // Over the photo's bottom-left corner, above the tool row, out of the row.
+    let stage = element_rect(&rt, "preview-stage");
+    let b = element_rect(&rt, "stack");
+    let row = element_rect(&rt, "tool-row");
+    assert!(
+        b[1] + b[3] <= row[1] && b[1] + b[3] > stage[1] + stage[3] - 40.0,
+        "{b:?}"
+    );
+    assert!(b[0] < stage[0] + 40.0, "at the left: {b:?}");
+    assert!((b[2] - b[3]).abs() < 0.5, "round");
+    assert!(
+        !row_cells(&rt).iter().any(|(_, k)| k == "stack"),
+        "not in the row"
+    );
+
+    tap(&mut rt, "stack");
+    assert_eq!(panel_view(&rt.state), PanelView::Stack);
+    // It fades out while a panel is open.
+    rt.frame(1.0 / 60.0);
+    let fading = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("stack"));
+    if let Some(e) = fading {
+        assert!(e.exiting, "only on its way out");
+    }
+    settled(&mut rt);
+    assert!(!has(&rt, "stack"));
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    assert!(!has(&rt, "stack"));
+    close_panels(&mut rt.state);
+    settled(&mut rt);
+    assert!(has(&rt, "stack"));
+
+    // In Mask mode, it opens the mask's adjustments.
+    crate::masks::tests::add(&mut rt, "builtin.mask.radial");
+    crate::masks::tests::adjust(&mut rt);
+    let mask = rt.state.masks.adjusted().unwrap();
+    // Hidden while the mask's Layers panel is open, it shows once that closes.
+    assert!(!has(&rt, "stack"));
+    crate::tests::close_panel(&mut rt);
+    settled(&mut rt);
+    tap(&mut rt, "stack");
+    assert_eq!(panel_view(&rt.state), PanelView::Stack);
+    assert_eq!(place(&rt.state), Place::Mask(mask));
+}
+
+#[test]
+fn the_stack_button_is_named_and_whole_in_a_narrow_window() {
+    let rt = opened_at((320.0, 640.0));
+    let b = element(&rt, "stack");
+    assert_eq!((b.role, b.label.as_deref()), ("button", Some("Edit stack")));
+    assert!(
+        b.rect[0] >= 0.0 && b.rect[0] + b.rect[2] <= 320.0 && b.rect[2] >= 48.0,
+        "{b:?}"
+    );
 }
