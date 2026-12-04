@@ -3407,9 +3407,8 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
 #[test]
 fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
-    settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    // The Geometry tab: the Crop & Rotate view frames its box and has no free view zoom.
+    let id = open_geometry_tab(&mut rt);
     let rotate90 = [Seg::Key("crop".into()), Seg::Key("rotate90".into())];
 
     rt.update(|s, _| {
@@ -8744,8 +8743,14 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
     }
     settle(&mut rt, "handle double-tap", idle);
     assert!(
-        !rt.state.zoom.is_zoomed() && rt.state.zoom_anim.is_none(),
+        rt.state.zoom_anim.is_none(),
         "double-tapping a crop handle must not trigger photo zoom"
+    );
+    assert_framed(&rt, gid, "the crop view stays framed on its box");
+    assert_eq!(
+        current_value(&rt.state, gid, &crop_path),
+        Some(&ParamValue::Rect(eff)),
+        "a double-tap on a handle does not reset the crop"
     );
 }
 
@@ -11663,11 +11668,12 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
         (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
     };
 
-    // 1. Crop & Rotate (tool canvas with handles) open: a single tap does NOT hide anything.
+    // 1. Crop & Rotate (tool canvas with handles) open: a single tap does NOT hide anything
+    //    (the view stays framed on the box: it has no free zoom).
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry open", idle);
-    zoom_in(&mut rt);
+    let view = (rt.state.zoom.zoom, rt.state.zoom.pan);
     let (cx, cy) = preview_center(&rt);
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
@@ -11675,7 +11681,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
     rt.frame(1.0 / 60.0);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
     assert!(
-        rt.state.zoom.is_zoomed() && !rt.state.chrome_hidden,
+        !rt.state.chrome_hidden && (rt.state.zoom.zoom, rt.state.zoom.pan) == view,
         "single tap must not hide the controls while Crop & Rotate handles are active"
     );
 
@@ -11685,6 +11691,8 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
         add_tool(s, &ToolId::new("builtin.white_balance"));
     });
     settle(&mut rt, "wb open", idle);
+    // Leaving the crop view returned to fit; zoom in for this part.
+    zoom_in(&mut rt);
     let wb_id = rt.state.selected.expect("wb selected");
     tap(&mut rt, &format!("eyedropper-{}-neutral", wb_id.0));
     rt.frame(1.0 / 60.0);
