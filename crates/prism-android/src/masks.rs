@@ -23,7 +23,7 @@ use crate::{
 use prism_core::edit::{Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, StackEntry};
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
-use prism_core::params::{ParamKind, ParamPath, ParamValue, Stroke, Unit};
+use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, Unit};
 use prism_core::tool::{
     Ctx, DragFn, PointerKind, StrokeEvent, StrokeFn, ToolDef, ToolId, ToolKind,
 };
@@ -2891,14 +2891,13 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
     let Some((m, l, def)) = current_layer(s).filter(|(_, l, _)| l.source.id == id) else {
         return col();
     };
-    let layers = &m.mask.layers;
-    let at = layers.iter().position(|l| l.source.id == id);
-    let first = at.is_some_and(|i| always_adds(layers, i));
+    let first = is_first(m, id);
     let ctl = Ctl {
         k,
         id,
         width,
         scale,
+        track_h: crate::slider_track_h(s),
         state: s,
     };
     let mut c = col()
@@ -2921,23 +2920,14 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
         );
     if first {
         c = c.child(
-            text("The first layer always adds.")
-                .font(type_::LABEL)
-                .color(tok::theme(true).text_secondary),
+            row().w_full().h(HINT_H).center_y().child(
+                text("The first layer always adds.")
+                    .font(type_::LABEL)
+                    .color(tok::theme(true).text_secondary),
+            ),
         );
     }
-    // Erase is switched while painting, so it comes first; the color picker is tall, so last.
-    let mut specs: Vec<_> = def.params.iter().filter(|p| !p.hidden).collect();
-    specs.sort_by_key(|p| match p.kind {
-        ParamKind::Bool { .. } => 0,
-        ParamKind::Color { .. } => 2,
-        _ => 1,
-    });
-    for spec in specs {
-        // Positions are dragged on the photo, strokes are painted there.
-        if matches!(spec.kind, ParamKind::Point { .. } | ParamKind::Strokes) {
-            continue;
-        }
+    for spec in layer_specs(def) {
         let path = vec![Seg::Key(spec.key.clone())];
         let value = l.source.params.value(&spec.key).cloned();
         let value = value.unwrap_or_else(|| spec.kind.default_value());
@@ -2966,6 +2956,7 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
                     width,
                     widgets::SliderTrack::Standard,
                     None,
+                    ctl.track_h,
                 )
             }
             _ => ctl.value(&spec.label, &spec.kind, &value, path),
@@ -2978,8 +2969,50 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
         l.density,
         1.0,
         width,
+        ctl.track_h,
     ));
     crate::panel_content_transition(c)
+}
+
+/// The "first layer always adds" line's height.
+const HINT_H: f32 = 20.0;
+
+/// Whether layer `id` is `m`'s first, whose combine is fixed to Add.
+fn is_first(m: &MaskStack, id: InstanceId) -> bool {
+    let layers = &m.mask.layers;
+    let at = layers.iter().position(|l| l.source.id == id);
+    at.is_some_and(|i| always_adds(layers, i))
+}
+
+/// The parameters a layer panel shows, in its order. Positions are dragged on the photo and
+/// strokes painted there, so neither shows. Erase is switched while painting, so it comes
+/// first; the color picker is tall, so last.
+fn layer_specs(def: &ToolDef) -> Vec<&ParamSpec> {
+    let mut specs: Vec<_> = def
+        .params
+        .iter()
+        .filter(|p| !p.hidden && !matches!(p.kind, ParamKind::Point { .. } | ParamKind::Strokes))
+        .collect();
+    specs.sort_by_key(|p| match p.kind {
+        ParamKind::Bool { .. } => 0,
+        ParamKind::Color { .. } => 2,
+        _ => 1,
+    });
+    specs
+}
+
+/// The rows of layer `id`'s panel under its header, as [`layer_panel`] lays them out `width`
+/// wide: the combine row, the first layer's hint, its controls and Layer strength.
+pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate::Rows> {
+    use crate::Rows;
+    let (m, _, def) = current_layer(s).filter(|(_, l, _)| l.source.id == id)?;
+    let head = crate::SEGMENTED_H + if is_first(m, id) { HINT_H } else { 0.0 };
+    let controls = layer_specs(def)
+        .into_iter()
+        .try_fold(Rows::fixed(head), |rows, spec| {
+            Some(rows + crate::control_rows(&spec.kind, width)?)
+        })?;
+    Some(controls + Rows::sliders(1))
 }
 
 /// The type picker: a cell per layer type. The choice makes a new mask holding it, or adds a
@@ -3073,6 +3106,7 @@ pub(crate) fn feather_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scal
         id,
         width,
         scale,
+        track_h: crate::slider_track_h(s),
         state: s,
     };
     crate::panel_content_transition(

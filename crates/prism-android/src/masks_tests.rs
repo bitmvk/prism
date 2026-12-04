@@ -2195,10 +2195,20 @@ fn a_selected_layer_has_no_bottom_row_and_back_returns_to_its_mask() {
     assert!(!has(&rt, "mask-row") && !has(&rt, "tool-builtin.basic"));
     let stage = element_rect(&rt, "mask-visuals");
     let strip = element_rect(&rt, "mask-strip");
-    assert!((strip[2] - (stage[2] - 24.0)).abs() < 0.5, "{strip:?} in {stage:?}");
+    assert!(
+        (strip[2] - (stage[2] - 24.0)).abs() < 0.5,
+        "{strip:?} in {stage:?}"
+    );
     // The panel shows its content whole (a third of this window would cut it).
+    let id = layer_of(&rt.state);
+    let cap = (844.0_f32 / 3.0).floor() + crate::TOOL_ROW_H;
+    assert!(crate::tests::panel_fits(
+        &rt,
+        &format!("panel-layer-{}", id.0),
+        &layer_sliders(&rt.state, id),
+        cap
+    ));
     let panel = element_rect(&rt, "panel");
-    assert!(panel[3] >= crate::LAYER_PANEL_H - 0.5, "{panel:?}");
     assert!(
         panel[3] <= (844.0_f32 / 3.0).floor() + crate::TOOL_ROW_H + 0.5,
         "{panel:?}"
@@ -2215,4 +2225,55 @@ fn a_selected_layer_has_no_bottom_row_and_back_returns_to_its_mask() {
     assert!(has(&rt, "tool-builtin.basic"), "the tool row is back");
     escape(&mut rt);
     assert!(!rt.state.masks.open(), "then Back leaves Mask mode");
+}
+
+/// The keys of layer `id`'s sliders: its scalar parameters and Layer strength.
+fn layer_sliders(s: &State, id: InstanceId) -> Vec<String> {
+    let inst = s.find_instance(id).unwrap();
+    let def = s
+        .engine
+        .as_ref()
+        .unwrap()
+        .registry()
+        .tool(&inst.tool)
+        .unwrap();
+    def.params
+        .iter()
+        .filter(|p| matches!(p.kind, ParamKind::Float { .. } | ParamKind::Angle { .. }))
+        .map(|p| crate::param_key(id, &[Seg::Key(p.key.clone())]))
+        .chain([crate::param_key(id, &[Seg::Density])])
+        .collect()
+}
+
+/// A layer's panel is as tall as its rows, up to its cap (a third of the window and the bottom
+/// row's room). On a tall phone the Brush, Radial and Linear panels show whole (packing their
+/// sliders where needed); Color Range's picker keeps its height, so its panel scrolls. On
+/// shorter windows what can't fit whole scrolls full-size rows; every hit area stays 48.
+#[test]
+fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
+    for size in [(390.0_f32, 844.0_f32), (360.0, 640.0), (320.0, 700.0)] {
+        let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
+        for tool in [
+            "builtin.mask.brush",
+            "builtin.mask.radial",
+            "builtin.mask.linear",
+            "builtin.mask.color",
+        ] {
+            let mut rt = opened_at(size);
+            let id = add(&mut rt, tool);
+            rt.frame(1.0);
+            let fits = crate::tests::panel_fits(
+                &rt,
+                &format!("panel-layer-{}", id.0),
+                &layer_sliders(&rt.state, id),
+                cap,
+            );
+            if size.1 == 844.0 {
+                assert_eq!(fits, tool != "builtin.mask.color", "{size:?}: {tool}");
+            }
+            if tool == "builtin.mask.linear" {
+                assert!(fits, "{size:?}: {tool}");
+            }
+        }
+    }
 }

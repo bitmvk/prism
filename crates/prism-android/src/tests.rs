@@ -1689,6 +1689,7 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
         id: inst.id,
         width: 330.0,
         scale: 1.0,
+        track_h: widgets::SLIDER_TRACK_H,
         state: s,
     };
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0));
@@ -12876,6 +12877,96 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
         assert!(graph[3] >= 79.5, "{size:?}: graph {graph:?}");
         inside(&rt, "the graph", graph[1], graph[1] + graph[3]);
         close_panel(&mut rt);
+    }
+}
+
+/// Checks the open panel against its cap (`cap` tall at most, and no taller than its content)
+/// and that every one of `sliders` keeps its 48 pt hit area. Returns whether `content` shows
+/// whole without scrolling; when it doesn't, its slider rows must be full size (packing only
+/// applies when it then fits whole), so the panel scrolls rows of the usual size.
+pub(super) fn panel_fits(rt: &Runtime<State>, content: &str, sliders: &[String], cap: f32) -> bool {
+    let s = &rt.state;
+    let view = panel_view(s);
+    let shell = element_rect(rt, "panel-shell");
+    let chip = if masks::has_chip(s, view) {
+        masks::CHIP_H
+    } else {
+        0.0
+    };
+    let natural = content_height(s, view) + chip;
+    assert!(
+        (shell[3] - natural.min(cap)).abs() < 0.5,
+        "{content}: panel {} tall, content {natural}, cap {cap}",
+        shell[3]
+    );
+    assert!(!sliders.is_empty());
+    for key in sliders {
+        let r = element_rect(rt, key);
+        assert!(r[3] >= widgets::SLIDER_HIT_H - 0.5, "{key} is {r:?}");
+    }
+    let panel = element_rect(rt, "panel");
+    let c = element_rect(rt, content);
+    assert!(c[1] >= panel[1] - 0.5, "{content} {c:?} in {panel:?}");
+    let fits = c[1] + c[3] <= panel[1] + panel[3] - PANEL_PAD_B + 0.5;
+    let track_h = slider_track_h(s);
+    if !fits {
+        assert_eq!(
+            track_h,
+            widgets::SLIDER_TRACK_H,
+            "{content} scrolls packed rows"
+        );
+    }
+    if natural <= cap {
+        assert_eq!(track_h, widgets::SLIDER_TRACK_H, "{content} fits as it is");
+    }
+    eprintln!(
+        "{content}: panel {} (content {natural}, cap {cap}), track {track_h}, fits {fits}",
+        shell[3]
+    );
+    fits
+}
+
+/// The keys of tool `id`'s shown slider parameters.
+fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {
+    let inst = s.find_instance(id).unwrap();
+    let def = s
+        .engine
+        .as_ref()
+        .unwrap()
+        .registry()
+        .tool(&inst.tool)
+        .unwrap();
+    def.params
+        .iter()
+        .filter(|p| !p.hidden && matches!(p.kind, ParamKind::Float { .. }))
+        .map(|p| param_key(id, &[Seg::Key(p.key.clone())]))
+        .collect()
+}
+
+/// Plain slider panels are as tall as their rows, up to a third of the window; slider rows pack
+/// to fit when that makes them fit whole, else (Basic) the panel scrolls full-size rows.
+#[test]
+fn plain_panels_size_to_their_rows_and_pack_sliders_to_fit() {
+    for size in [(390.0, 844.0), (360.0, 640.0), (320.0, 700.0)] {
+        let mut rt = opened_at(size);
+        let cap = (size.1 / 3.0).floor();
+        for tool in ["builtin.vignette", "builtin.white_balance", "builtin.basic"] {
+            rt.update(|s, _| add_tool(s, &ToolId::new(tool)));
+            settle_frames(&mut rt);
+            let PanelView::Tool(id) = panel_view(&rt.state) else {
+                panic!("{tool}: {:?}", panel_view(&rt.state));
+            };
+            let content = format!("panel-tool-{}", id.0);
+            let mut keys = slider_keys(&rt.state, id);
+            if tool == "builtin.basic" {
+                keys = vec![param_key(
+                    id,
+                    &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+                )];
+            }
+            let fits = panel_fits(&rt, &content, &keys[..keys.len().min(4)], cap);
+            assert_eq!(fits, tool != "builtin.basic", "{size:?}: {tool}");
+        }
     }
 }
 

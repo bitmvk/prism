@@ -138,17 +138,19 @@ const PANEL_PAD_X: f32 = 16.0;
 const PANEL_PAD_B: f32 = 8.0;
 /// A section heading line inside a panel.
 const SECTION_H: f32 = 16.0;
-/// Panel heights. Content without its own height scrolls inside [`PANEL_H`] (Basic shows four
-/// sliders); panels whose content is shorter shrink to it. Every panel is capped at a third of
-/// the window ([`panel_height`]): a list of controls scrolls, while wheel and curve groups
-/// shrink to fit whole ([`panel_room`]).
+/// Panel heights. Panels of plain rows of controls (tool and mask layer panels) are as tall as
+/// their rows ([`Rows`]); content whose height isn't known up front scrolls inside [`PANEL_H`]
+/// (Basic shows four sliders). Every panel is capped at a third of the window
+/// ([`panel_height`]): wheel and curve groups shrink to fit whole and plain rows pack their
+/// sliders to fit ([`panel_room`]); what still doesn't fit scrolls.
 const PANEL_H: f32 = 260.0;
 const RAW_PANEL_H: f32 = 250.0;
 const WHEEL_PANEL_H: f32 = 412.0;
 const CURVE_PANEL_H: f32 = 320.0;
 const BAND_PANEL_H: f32 = 272.0;
 const TABBED_PANEL_H: f32 = 300.0;
-const LAYER_PANEL_H: f32 = 320.0;
+/// A [`segmented_control`]'s height (its touch targets).
+const SEGMENTED_H: f32 = 48.0;
 
 /// UI icons (Lucide, ISC license; see assets/ui/LICENSE.md).
 const UI_ICONS: &[(&str, &str)] = &[
@@ -4952,6 +4954,8 @@ struct Ctl<'a> {
     width: f32,
     /// Device pixels per point, for widgets that bake pixels (the colour wheel).
     scale: f32,
+    /// Slider rows' track zone ([`slider_track_h`]).
+    track_h: f32,
     state: &'a State,
 }
 
@@ -5228,6 +5232,7 @@ impl Ctl<'_> {
                 *unit,
                 self.width,
                 self.neutral_eyedropper(&path),
+                self.track_h,
             ),
             (K::Angle { default }, V::Float(x)) => widgets::slider(
                 id,
@@ -5239,6 +5244,7 @@ impl Ctl<'_> {
                 0.0,
                 Unit::Degrees,
                 self.width,
+                self.track_h,
             ),
             (K::Int { default, min, max }, V::Int(x)) => widgets::slider(
                 id,
@@ -5250,6 +5256,7 @@ impl Ctl<'_> {
                 1.0,
                 Unit::None,
                 self.width,
+                self.track_h,
             ),
             (K::Bool { .. }, V::Bool(b)) => {
                 // Constrain crop cannot be turned on when even the maximum Scale leaves part
@@ -5641,11 +5648,11 @@ fn segmented_control(buttons: Vec<El>) -> El {
         .fill(t.bg)
         .border(1.0, t.card_border)
         .a11y_hidden();
-    let mut r = row().w_full().h(48.0).px(3.0).gap(3.0);
+    let mut r = row().w_full().h(SEGMENTED_H).px(3.0).gap(3.0);
     for b in buttons {
         r = r.child(b);
     }
-    el().w_full().h(48.0).child(trough).child(r)
+    el().w_full().h(SEGMENTED_H).child(trough).child(r)
 }
 
 /// One segment inside [`segmented_control`]: 48 dp touch target wrapping a 30 dp visual pill.
@@ -6533,6 +6540,7 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         id,
         width,
         scale,
+        track_h: slider_track_h(s),
         state: s,
     };
     let mut c = col()
@@ -7362,15 +7370,113 @@ fn kind_has_band_group(kind: &ParamKind) -> bool {
     }
 }
 
-/// Height of a run of plain controls, for panels short enough to shrink to their content;
-/// `None` when the list holds something whose height isn't known up front.
-fn controls_height(kinds: &[&ParamKind]) -> Option<f32> {
+/// The natural height of a panel's plain rows of controls: `fixed` points of controls that keep
+/// their size, and `sliders` slider rows, which pack into a short panel ([`Rows::track_h`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Rows {
+    fixed: f32,
+    sliders: u16,
+}
+
+impl Rows {
+    fn fixed(h: f32) -> Self {
+        Rows {
+            fixed: h,
+            sliders: 0,
+        }
+    }
+
+    fn sliders(n: u16) -> Self {
+        Rows {
+            fixed: 0.0,
+            sliders: n,
+        }
+    }
+
+    /// The height at full size.
+    fn height(self) -> f32 {
+        self.fixed + f32::from(self.sliders) * widgets::SLIDER_ROW_H
+    }
+
+    /// The slider track zone that fits these rows into `room`: full size when they fit as they
+    /// are; shrunk evenly when that makes them fit whole; full size again when even
+    /// [`widgets::SLIDER_TRACK_MIN`] zones don't fit, so the panel scrolls rows of the usual size.
+    fn track_h(self, room: f32) -> f32 {
+        if self.sliders == 0 || self.height() <= room {
+            return widgets::SLIDER_TRACK_H;
+        }
+        let track_h = (room - self.fixed) / f32::from(self.sliders) - widgets::CONTROL_LABEL_H;
+        if track_h >= widgets::SLIDER_TRACK_MIN {
+            track_h
+        } else {
+            widgets::SLIDER_TRACK_H
+        }
+    }
+}
+
+impl std::ops::Add for Rows {
+    type Output = Rows;
+    fn add(self, o: Rows) -> Rows {
+        Rows {
+            fixed: self.fixed + o.fixed,
+            sliders: self.sliders + o.sliders,
+        }
+    }
+}
+
+/// The rows [`Ctl::value`] lays out for one parameter `width` wide; `None` when its height isn't
+/// known up front.
+fn control_rows(kind: &ParamKind, width: f32) -> Option<Rows> {
     use ParamKind as K;
-    kinds.iter().try_fold(0.0, |h, k| match k {
-        K::Float { .. } | K::Int { .. } | K::Angle { .. } => Some(h + widgets::SLIDER_ROW_H),
-        K::Matrix3 { .. } => Some(h + widgets::MATRIX_H),
+    match kind {
+        K::Float { .. } | K::Int { .. } | K::Angle { .. } => Some(Rows::sliders(1)),
+        K::Bool { .. } => Some(Rows::fixed(widgets::SWITCH_ROW_H)),
+        K::Matrix3 { .. } => Some(Rows::fixed(widgets::MATRIX_H)),
+        K::Color { .. } => Some(Rows::fixed(widgets::color_height(width))),
+        K::Range { .. } => Some(Rows::fixed(widgets::RANGE_H)),
         _ => None,
+    }
+}
+
+/// The plain rows under the header of panel `view` (a tool's, a mask feather's or a mask
+/// layer's), White Balance's own rows included; `None` for other panels and for tools with
+/// groups, tabs or controls of unknown height.
+fn panel_rows(s: &State, view: PanelView) -> Option<Rows> {
+    let width = panel_width();
+    let id = match view {
+        PanelView::Layer(id) => return masks::layer_rows(s, id, width),
+        PanelView::Tool(id) | PanelView::MaskFeather(id) => id,
+        _ => return None,
+    };
+    let inst = s.find_instance(id)?;
+    let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
+    let kinds = shown_kinds(def);
+    if wheel_group(&kinds) || has_curve_group(&kinds) || has_band_group(&kinds) || tabbed(def) {
+        return None;
+    }
+    let wb = if white_balance::is_white_balance(&def.id) {
+        white_balance::rows_height(s, id)
+    } else {
+        0.0
+    };
+    kinds.iter().try_fold(Rows::fixed(wb), |rows, k| {
+        Some(rows + control_rows(k, width)?)
     })
+}
+
+/// The kinds of `def`'s shown parameters.
+fn shown_kinds(def: &ToolDef) -> Vec<&ParamKind> {
+    def.params
+        .iter()
+        .filter(|p| !p.hidden)
+        .map(|p| &p.kind)
+        .collect()
+}
+
+/// The track zone of the open panel's slider rows: packed to fit [`panel_room`] when its plain
+/// rows ([`panel_rows`]) need it, else full size.
+fn slider_track_h(s: &State) -> f32 {
+    panel_rows(s, panel_view(s)).map_or(widgets::SLIDER_TRACK_H, |rows| rows.track_h(panel_room(s)))
 }
 
 /// Height of the panel between the photo and the tool row in points: [`content_height`], at
@@ -7397,7 +7503,8 @@ fn bottom_row_shown(s: &State) -> bool {
 }
 
 /// The height the open panel leaves under its header (and any mask chip) for its content: what
-/// a wheel or curve group sizes itself to, so it shows whole without scrolling.
+/// a wheel or curve group sizes itself to, so it shows whole without scrolling, and what plain
+/// rows pack their sliders into ([`slider_track_h`]).
 fn panel_room(s: &State) -> f32 {
     let view = panel_view(s);
     let chip = if masks::has_chip(s, view) {
@@ -7409,14 +7516,17 @@ fn panel_room(s: &State) -> f32 {
 }
 
 /// The height a panel's content asks for in points: sized to fit wheel groups, curve groups,
-/// band groups and tabs, else [`PANEL_H`] or a shorter content.
+/// band groups and tabs; plain rows of controls at their natural height ([`panel_rows`]); else
+/// [`PANEL_H`].
 fn content_height(s: &State, view: PanelView) -> f32 {
     match view {
         PanelView::Hidden => return 0.0,
         PanelView::Raw => return RAW_PANEL_H,
-        PanelView::Layer(_) => return LAYER_PANEL_H,
         PanelView::MaskTypes => return masks::PICKER_PANEL_H,
         _ => {}
+    }
+    if let Some(rows) = panel_rows(s, view) {
+        return PANEL_HEADER_H + rows.height() + PANEL_PAD_B;
     }
     if let PanelView::Tool(id) | PanelView::MaskFeather(id) = view
         && let Some(inst) = s.find_instance(id)
@@ -7425,12 +7535,7 @@ fn content_height(s: &State, view: PanelView) -> f32 {
             .as_ref()
             .and_then(|e| e.registry().tool(&inst.tool))
     {
-        let kinds: Vec<&ParamKind> = def
-            .params
-            .iter()
-            .filter(|p| !p.hidden)
-            .map(|p| &p.kind)
-            .collect();
+        let kinds = shown_kinds(def);
         if wheel_group(&kinds) {
             return WHEEL_PANEL_H;
         }
@@ -7442,14 +7547,6 @@ fn content_height(s: &State, view: PanelView) -> f32 {
         }
         if tabbed(def) {
             return TABBED_PANEL_H;
-        }
-        if let Some(h) = controls_height(&kinds) {
-            let wb_rows = if white_balance::is_white_balance(&def.id) {
-                white_balance::rows_height(s, id)
-            } else {
-                0.0
-            };
-            return (PANEL_HEADER_H + wb_rows + h + PANEL_PAD_B).min(PANEL_H);
         }
     }
     PANEL_H

@@ -51,7 +51,9 @@ pub(crate) const SLIDER_TRACK_H: f32 = 32.0;
 pub(crate) const SLIDER_ROW_H: f32 = CONTROL_LABEL_H + SLIDER_TRACK_H;
 pub(crate) const SLIDER_HIT_H: f32 = 48.0;
 const SLIDER_HIT_OVERHANG: f32 = (SLIDER_HIT_H - SLIDER_TRACK_H) * 0.5;
-/// The shortest track zone of a [`sized_slider`] packed into a short panel (its hit area stays
+/// A [`switch_row`]'s height without a description.
+pub(crate) const SWITCH_ROW_H: f32 = 48.0;
+/// The shortest track zone of a [`slider`] packed into a short panel (its hit area stays
 /// [`SLIDER_HIT_H`]).
 pub(crate) const SLIDER_TRACK_MIN: f32 = 16.0;
 pub(crate) const SLIDER_KNOB_D: f32 = 20.0;
@@ -140,7 +142,8 @@ pub(crate) enum SliderTrack {
 
 /// A labelled phone-friendly Lightroom-style relative scalar slider:
 /// - A [`SLIDER_ROW_H`] row whose 20 dp thumb has a 48 dp invisible hit area (the sizes and
-///   the overlap rule are at [`CONTROL_LABEL_H`]), 4.5 dp track.
+///   the overlap rule are at [`CONTROL_LABEL_H`]), 4.5 dp track. A shorter `track_h` (down to
+///   [`SLIDER_TRACK_MIN`]) packs the row into a short panel; the hit area stays [`SLIDER_HIT_H`].
 /// - A single tap left of the thumb steps the value down, right of it steps it up; a tap
 ///   inside the thumb hit area does nothing. The step is `step` when the schema declares one,
 ///   else 1 % of the range (Int sliders pass step 1).
@@ -159,9 +162,10 @@ pub(crate) fn slider(
     step: f32,
     unit: Unit,
     width: f32,
+    track_h: f32,
 ) -> El {
     slider_picking(
-        id, path, label, value, default, range, step, unit, width, None,
+        id, path, label, value, default, range, step, unit, width, None, track_h,
     )
 }
 
@@ -178,6 +182,7 @@ pub(crate) fn slider_picking(
     unit: Unit,
     width: f32,
     pick: Option<El>,
+    track_h: f32,
 ) -> El {
     slider_with_track(
         id,
@@ -192,6 +197,7 @@ pub(crate) fn slider_picking(
         width,
         SliderTrack::Standard,
         pick,
+        track_h,
     )
 }
 
@@ -203,6 +209,7 @@ pub(crate) fn percent_slider(
     value: f32,
     default: f32,
     width: f32,
+    track_h: f32,
 ) -> El {
     slider_with_track(
         id,
@@ -217,46 +224,15 @@ pub(crate) fn percent_slider(
         width,
         SliderTrack::Standard,
         None,
+        track_h,
     )
 }
 
+/// The [`slider`] every variant builds: its value shown as `value_text`, typed in `units`, on
+/// a `track_style` track zone `track_h` tall (clamped to [`SLIDER_TRACK_MIN`]..[`SLIDER_TRACK_H`]).
+/// The control keeps its [`SLIDER_HIT_H`] hit area, reaching further past a shorter zone.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn slider_with_track(
-    id: InstanceId,
-    path: &[Seg],
-    label: &str,
-    value: f32,
-    default: f32,
-    range: (f32, f32),
-    step: f32,
-    value_text: String,
-    units: Units,
-    width: f32,
-    track_style: SliderTrack,
-    pick: Option<El>,
-) -> El {
-    sized_slider(
-        id,
-        path,
-        label,
-        value,
-        default,
-        range,
-        step,
-        value_text,
-        units,
-        width,
-        track_style,
-        pick,
-        SLIDER_TRACK_H,
-    )
-}
-
-/// [`slider_with_track`] with a `track_h` tall track zone (from [`SLIDER_TRACK_MIN`] to
-/// [`SLIDER_TRACK_H`]), so rows pack tighter where a panel is short. The control keeps its
-/// [`SLIDER_HIT_H`] hit area, reaching further past the track zone.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn sized_slider(
     id: InstanceId,
     path: &[Seg],
     label: &str,
@@ -677,7 +653,7 @@ pub(crate) fn switch_row(
     let mut r = row()
         .key(key)
         .w_full()
-        .min_h(48.0)
+        .min_h(SWITCH_ROW_H)
         .py(6.0)
         .gap(12.0)
         .radius(10.0)
@@ -819,6 +795,7 @@ pub(crate) fn wheel(
             value.sat,
             default.sat,
             width,
+            SLIDER_TRACK_H,
         ))
         .child(slider(
             id,
@@ -830,6 +807,7 @@ pub(crate) fn wheel(
             0.0,
             Unit::None,
             width,
+            SLIDER_TRACK_H,
         ))
 }
 
@@ -928,7 +906,7 @@ pub(crate) fn wheel_group(
                 scale,
                 track_h,
             ),
-            sized_slider(
+            slider_with_track(
                 id,
                 &sat_path,
                 "Saturation",
@@ -943,7 +921,7 @@ pub(crate) fn wheel_group(
                 None,
                 track_h,
             ),
-            sized_slider(
+            slider_with_track(
                 id,
                 &lum_path,
                 "Luminance",
@@ -1019,7 +997,7 @@ fn hue_slider(
     } else {
         1.0
     };
-    sized_slider(
+    slider_with_track(
         id,
         path,
         "Hue",
@@ -1760,6 +1738,7 @@ pub(crate) fn band_group(
                 width,
                 track,
                 None,
+                SLIDER_TRACK_H,
             ));
         }
     }
@@ -2712,6 +2691,9 @@ fn curve_shape(
 
 // ── range ───────────────────────────────────────────────────────────
 
+/// Height of a [`range`]: its label line and bar, then its Feather slider row.
+pub(crate) const RANGE_H: f32 = SLIDER_ROW_H * 2.0;
+
 /// One bar with low and high handles plus a feather slider, instead of three unrelated sliders.
 /// Dragging anywhere moves the nearest handle relatively; a single tap steps the nearest
 /// handle by 1 % of the bar (left of it down, right up; a tap inside a handle's hit area does
@@ -2871,6 +2853,7 @@ pub(crate) fn range(
             0.0,
             Unit::None,
             width,
+            SLIDER_TRACK_H,
         ))
 }
 
@@ -2939,6 +2922,15 @@ fn range_shape(v: RangeVal, [w, h]: [f32; 2]) -> Shape {
 
 // ── colour ──────────────────────────────────────────────────────────
 
+/// Height of a [`color`] control `width` wide: its head row, the gap and the picker.
+pub(crate) fn color_height(width: f32) -> f32 {
+    48.0 + 8.0 + color_picker_height(width)
+}
+
+fn color_picker_height(width: f32) -> f32 {
+    (width * 0.55).clamp(120.0, 180.0)
+}
+
 /// A swatch, hex code, the eyedropper (`pick`) and HSV square: the colour control a photo editor
 /// uses, replacing three channel sliders. Values are working-space linear RGB, converted for the sRGB picker.
 #[allow(clippy::too_many_arguments)]
@@ -2962,7 +2954,7 @@ pub(crate) fn color(
     let hsv = Hsv::from_color(linear);
     let change_path = path.to_vec();
     let picker = ColorPicker::new(hsv)
-        .size(width, (width * 0.55).clamp(120.0, 180.0))
+        .size(width, color_picker_height(width))
         .on_change(move |s: &mut State, next: Hsv, _tx| {
             let c = next.to_color();
             // The colour picker reports no drag phase, so its live changes stay coarse
