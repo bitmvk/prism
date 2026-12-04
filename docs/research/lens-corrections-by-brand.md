@@ -70,6 +70,9 @@ exercises. No existing library makes this cheaper (§4).
   - A7 III 0x7035: `32 128 … -256` (16 R + 16 B)
   - A7R V S35: `11 …`, with trailing zeros up to 16
   - RX100 VII: 0x7036 = 17 and an 11-knot table
+  - Prism applies 0x7035/0x7037 whenever the table is well formed, whatever 0x7034/0x7036
+    say (A7 III and A7R V S35 write 0, compensation off, and still store tables), as
+    Lightroom does.
 - **Model.** Distortion and CA are splines in 2^-14 fixed point over 16 equally spaced
   knots, per the public write-up at
   <https://discuss.pixls.us/t/sony-raw-chromatic-aberration-correction-model/21153> (already

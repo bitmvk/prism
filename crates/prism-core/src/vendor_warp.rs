@@ -10,10 +10,10 @@
 //!     radius is `r · (1 + f(r) / 2^14)`.
 //!   - `ChromaticAberrationCorrParams` (0x7035): a count `2m`, then `m` red and `m` blue
 //!     knots in 2^-21 units, scaling the red and blue radii relative to green.
-//!   - The sibling setting tags gate the tables: distortion is used only when
-//!     `DistortionCorrection` (0x7036) is 17, CA only when `ChromaticAberrationCorrection`
-//!     (0x7034) is 1. Bodies with distortion compensation off write 0 and still store a
-//!     table; their own JPEGs are uncorrected, so the table is not applied either.
+//!   - The sibling setting tags (`DistortionCorrection` 0x7036, 17 when the body corrected
+//!     its JPEG; `ChromaticAberrationCorrection` 0x7034) are not consulted: bodies with
+//!     in-camera compensation off (code 0) still store a table for the lens, and it is
+//!     applied like any other, as Lightroom does. Their own JPEGs stay uncorrected.
 //! * Fujifilm RAF, in the FujiIFD:
 //!   - `GeometricDistortionParams` (0xf00b): a scale rational (the decoded frame's
 //!     half-diagonal / 9), nine radii as fractions of the half-diagonal (at `√(k/8)`, so
@@ -28,15 +28,14 @@
 //! reproduces the cameras' framing.
 //!
 //! Checked against the embedded JPEGs of raw.pixls.us samples: Sony ILCE-7RM4, ILCE-6400,
-//! DSC-RX100M7 (distortion code 17: JPEG corrected, and the warp matches it), ILCE-7M3 and
-//! ILCE-7RM5 in APS-C crop (code 0: JPEG uncorrected, CA only applied), Fujifilm X-T4, X-S10,
-//! X-T30 and X-H1 (a zero distortion table with the XF23mmF2).
+//! DSC-RX100M7 (distortion code 17: JPEG corrected, and the warp matches it), Fujifilm X-T4,
+//! X-S10, X-T30 and X-H1 (a zero distortion table with the XF23mmF2). ILCE-7M3 and ILCE-7RM5
+//! in APS-C crop (code 0) carry tables too, but their uncorrected JPEGs cannot confirm them.
 //!
-//! Known limits: the Sony setting codes are taken from those samples (17 and 0 for
-//! distortion, 1 for CA); other codes, which other bodies or firmware may write, leave that
-//! table unused. A table on a body whose compensation was switched off (code 0) is not
-//! applied, following that body's own JPEG. The Fujifilm model was derived from the tag
-//! layout and fitted against the JPEGs; no published specification confirms it.
+//! Known limits: a table written with compensation off is trusted to describe the lens as
+//! one written with it on does; only the latter could be checked against a JPEG. The
+//! Fujifilm model was derived from the tag layout and fitted against the JPEGs; no
+//! published specification confirms it.
 //!
 //! Format notes are independent implementations from public descriptions: ExifTool's
 //! tag-name documentation (Sony 0x7034–0x7037, FujiFilm 0xf00b/0xf00f), the public Sony
@@ -55,15 +54,11 @@ use std::io::Cursor;
 /// Sony's distortion spline is in 2^-14 units, its CA splines in 2^-21.
 const SONY_DISTORTION_SCALE: f64 = 1.0 / 16384.0;
 const SONY_CA_SCALE: f64 = 1.0 / 2097152.0;
-/// `DistortionCorrection` (0x7036) and `ChromaticAberrationCorrection` (0x7034) codes on
-/// files whose tables describe the correction the body applies to its JPEG.
-const SONY_DISTORTION_ON: u32 = 17;
-const SONY_CA_ON: u32 = 1;
 /// Fujifilm's tables have nine radial knots.
 const FUJI_KNOTS: usize = 9;
 
 /// The lens warp a native raw's makernote describes for `frame`, or `None` when the file is
-/// not a format this module knows or its tables are missing, switched off or implausible.
+/// not a format this module knows or its tables are missing or implausible.
 pub(crate) fn lens_warp(bytes: &[u8], frame: &Frame) -> Option<LensWarp> {
     let model = if bytes.starts_with(b"FUJIFILM") {
         fuji(bytes, frame)?
@@ -147,37 +142,16 @@ fn sony(bytes: &[u8]) -> Option<Model> {
     if !make.trim_matches(['\0', ' ']).eq_ignore_ascii_case("SONY") {
         return None;
     }
-    // A table is used when its setting tag (in the same IFD, or anywhere) has the code.
-    let table = |params: ExifTag, setting: ExifTag, on: u32, planes: usize| {
+    // Every well-formed table is used, whatever the in-camera setting was.
+    let table = |params: ExifTag, planes: usize| {
         let ifd = tiff.find_first_ifd_with_tag(params)?;
-        let code = ifd.get_entry(setting).or_else(|| tiff.get_entry(setting))?;
-        let code = match code.value_type() {
-            3 => code.value.force_u16(0) as u32,
-            4 => code.value.force_u32(0),
-            _ => return None,
-        };
-        if code != on {
-            return None;
-        }
         sony_knots(ifd.get_entry(params)?, planes)
     };
-    let distortion = table(
-        ExifTag::DistortionCorrParams,
-        ExifTag::DistortionCorrection,
-        SONY_DISTORTION_ON,
-        1,
-    )
-    .map(|mut k| {
+    let distortion = table(ExifTag::DistortionCorrParams, 1).map(|mut k| {
         let k = k.remove(0);
         Curve::Spline(k.iter().map(|v| v * SONY_DISTORTION_SCALE).collect())
     });
-    let ca = table(
-        ExifTag::ChromaticAberrationCorrParams,
-        ExifTag::ChromaticAberrationCorrection,
-        SONY_CA_ON,
-        2,
-    )
-    .and_then(|k| {
+    let ca = table(ExifTag::ChromaticAberrationCorrParams, 2).and_then(|k| {
         let curves = k
             .into_iter()
             .map(|k| Curve::Spline(k.iter().map(|v| v * SONY_CA_SCALE).collect()));
@@ -343,7 +317,7 @@ mod tests {
     }
 
     /// A Sony ARW-like TIFF: IFD0 (Make, SubIFD) and a raw SubIFD with the distortion and
-    /// CA settings and tables.
+    /// CA settings and tables. An empty table is left out.
     fn sony_file(distortion: (u16, &[i16]), ca: (u16, &[i16]), make: &[u8], le: bool) -> Vec<u8> {
         let sub_off = 8 + 2 + 2 * 12 + 4;
         let mut f = header(le);
@@ -356,21 +330,20 @@ mod tests {
             le,
         ));
         assert_eq!(f.len(), sub_off);
-        f.extend(ifd_at(
-            &[
-                (0x7034, 3, 1, u16b(ca.0, le).to_vec()),
-                (0x7035, 8, ca.1.len() as u32, sshorts(ca.1, le)),
-                (0x7036, 3, 1, u16b(distortion.0, le).to_vec()),
-                (
-                    0x7037,
-                    8,
-                    distortion.1.len() as u32,
-                    sshorts(distortion.1, le),
-                ),
-            ],
-            sub_off,
-            le,
-        ));
+        let mut raw = vec![(0x7034, 3, 1, u16b(ca.0, le).to_vec())];
+        if !ca.1.is_empty() {
+            raw.push((0x7035, 8, ca.1.len() as u32, sshorts(ca.1, le)));
+        }
+        raw.push((0x7036, 3, 1, u16b(distortion.0, le).to_vec()));
+        if !distortion.1.is_empty() {
+            raw.push((
+                0x7037,
+                8,
+                distortion.1.len() as u32,
+                sshorts(distortion.1, le),
+            ));
+        }
+        f.extend(ifd_at(&raw, sub_off, le));
         f
     }
 
@@ -405,32 +378,33 @@ mod tests {
     }
 
     #[test]
-    fn sony_settings_gate_each_table() {
+    fn sony_tables_apply_whatever_the_in_camera_setting() {
         let f = frame(6000, 4000);
-        // Distortion compensation off: CA only, and with no distortion nothing is rescaled.
-        let w = lens_warp(
-            &sony_file((0, &SONY_DISTORTION), (1, &SONY_CA), b"SONY", true),
+        let both = lens_warp(
+            &sony_file((17, &SONY_DISTORTION), (1, &SONY_CA), b"SONY", true),
             &f,
         )
-        .expect("ca only");
+        .expect("both");
+        // Compensation off in camera (code 0) still applies both tables.
+        let off = lens_warp(
+            &sony_file((0, &SONY_DISTORTION), (0, &SONY_CA), b"SONY", true),
+            &f,
+        );
+        assert_eq!(off.as_ref(), Some(&both));
+        // CA alone: with no distortion nothing is rescaled.
+        let w = lens_warp(&sony_file((0, &[]), (0, &SONY_CA), b"SONY", true), &f).expect("ca");
         assert!((w.ratio(1, 0.7) - w.ratio(1, 0.0)).abs() < 1e-6);
         assert!(w.ratio(0, 1.0) > w.ratio(1, 1.0));
-        // CA off: distortion only, every plane alike.
+        // Distortion alone: every plane alike.
         let w = lens_warp(
-            &sony_file((17, &SONY_DISTORTION), (0, &SONY_CA), b"SONY", true),
+            &sony_file((0, &SONY_DISTORTION), (0, &[]), b"SONY", true),
             &f,
         )
-        .expect("distortion only");
+        .expect("distortion");
         assert_eq!(w.ratio(0, 0.9), w.ratio(1, 0.9));
         assert_eq!(w.ratio(2, 0.9), w.ratio(1, 0.9));
-        // Both off, or another make.
-        assert!(
-            lens_warp(
-                &sony_file((0, &SONY_DISTORTION), (0, &SONY_CA), b"SONY", true),
-                &f
-            )
-            .is_none()
-        );
+        // No tables, or another make.
+        assert!(lens_warp(&sony_file((17, &[]), (1, &[]), b"SONY", true), &f).is_none());
         assert!(
             lens_warp(
                 &sony_file((17, &SONY_DISTORTION), (1, &SONY_CA), b"OTHR", true),
@@ -446,21 +420,15 @@ mod tests {
         // A count beyond the stored values, an odd CA count, a single knot.
         let mut long = SONY_DISTORTION;
         long[0] = 40;
-        assert!(lens_warp(&sony_file((17, &long), (0, &SONY_CA), b"SONY", true), &f).is_none());
+        assert!(lens_warp(&sony_file((17, &long), (0, &[]), b"SONY", true), &f).is_none());
         let mut odd = SONY_CA;
         odd[0] = 31;
-        assert!(
-            lens_warp(
-                &sony_file((0, &SONY_DISTORTION), (1, &odd), b"SONY", true),
-                &f
-            )
-            .is_none()
-        );
-        assert!(lens_warp(&sony_file((17, &[1, 5]), (0, &SONY_CA), b"SONY", true), &f).is_none());
+        assert!(lens_warp(&sony_file((0, &[]), (1, &odd), b"SONY", true), &f).is_none());
+        assert!(lens_warp(&sony_file((17, &[1, 5]), (0, &[]), b"SONY", true), &f).is_none());
         // A table whose captured radius folds back is implausible.
         let mut fold = SONY_DISTORTION;
         fold[16] = -16000;
-        assert!(lens_warp(&sony_file((17, &fold), (0, &SONY_CA), b"SONY", true), &f).is_none());
+        assert!(lens_warp(&sony_file((17, &fold), (0, &[]), b"SONY", true), &f).is_none());
         // Truncated files never panic; cut inside the headers they have no warp.
         let file = sony_file((17, &SONY_DISTORTION), (1, &SONY_CA), b"SONY", true);
         for cut in 0..file.len() {
