@@ -5,8 +5,9 @@
 //!
 //! Editor layout: back to the Library (top left), undo, redo, export and the stack (top right), the photo, then a bar
 //! of the pinned tools with More at its end ([`tool_row`]) and, only while a tool, the RAW
-//! settings, the tools browser or the stack is open, that panel (at most about a
-//! third of the screen; its content scrolls). Tapping a tool icon opens it for editing; a tool
+//! settings, the tools browser or the stack is open, that panel (as tall as its content up to
+//! about a third of the screen, a bit more for a mask layer, which has no bottom row; slider rows
+//! pack tighter to fit, and what still doesn't fit scrolls). Tapping a tool icon opens it for editing; a tool
 //! that is not in the stack yet is added on its first real change, so opening and closing a
 //! panel leaves the stack untouched. Tapping the active icon again closes it; the stack button
 //! lists the stack for reordering, toggling and removing. A single tap on the photo hides or
@@ -142,17 +143,22 @@ const PANEL_PAD_X: f32 = 16.0;
 const PANEL_PAD_B: f32 = 8.0;
 /// A section heading line inside a panel.
 const SECTION_H: f32 = 16.0;
-/// Panel heights. Content without its own height scrolls inside [`PANEL_H`] (Basic shows four
-/// sliders); panels whose content is shorter shrink to it. Every panel is capped at a third of
-/// the window ([`panel_height`]): a list of controls scrolls, while wheel and curve groups
-/// shrink to fit whole ([`panel_room`]).
+/// Panel heights. Panels of plain rows of controls (tool and mask layer panels) are as tall as
+/// their rows ([`Rows`]); else [`PANEL_H`] (Basic: its sections aren't modelled, and it has too
+/// many rows to fit anyway, so it shows four sliders and scrolls), or [`LAYER_PANEL_H`] for a
+/// layer whose rows aren't modelled. Every panel is capped at a third of the window; a selected
+/// mask layer has no bottom row, so its cap rises by that row's height ([`panel_height`]).
+/// Under the cap wheel and curve groups shrink to fit whole and plain rows pack their sliders
+/// to fit ([`panel_room`], [`slider_track_h`]); what still doesn't fit scrolls.
 const PANEL_H: f32 = 260.0;
+const LAYER_PANEL_H: f32 = 320.0;
 const RAW_PANEL_H: f32 = 250.0;
 const WHEEL_PANEL_H: f32 = 412.0;
 const CURVE_PANEL_H: f32 = 320.0;
 const BAND_PANEL_H: f32 = 272.0;
 const TABBED_PANEL_H: f32 = 300.0;
-const LAYER_PANEL_H: f32 = 320.0;
+/// A [`segmented_control`]'s height (its touch targets).
+const SEGMENTED_H: f32 = 48.0;
 
 /// UI icons (Lucide, ISC license; see assets/ui/LICENSE.md).
 const UI_ICONS: &[(&str, &str)] = &[
@@ -769,6 +775,9 @@ struct ExportOut {
 /// Cached input [`Ctx`] entry for the currently open tool on the UI thread.
 type CachedToolCtx = (u64, InstanceId, bool, u64, Ctx);
 
+/// [`State::rows_cache`] key: the panel view, its controls' width bits and `edit_rev`.
+type RowsKey = (PanelView, u32, u64);
+
 /// [`State::prefix_sig`] cache entry: `(open_gen, edit_rev, id, pending, tool)` and the
 /// signature computed for it.
 type CachedPrefixSig = ((u64, u64, InstanceId, Option<Place>, ToolId), u64);
@@ -916,6 +925,8 @@ pub struct State {
     /// so returning from zoom to fit skips re-rendering when `preview` is already fresh.
     edit_rev: u64,
     fit_preview_rev: u64,
+    /// [`panel_rows`]' last answer and its [`RowsKey`].
+    rows_cache: Cell<Option<(RowsKey, Option<Rows>)>>,
     /// Transient toast notification shown over the photo for real errors and export results.
     toast: Option<Toast>,
     toast_seq: u64,
@@ -1178,6 +1189,7 @@ impl State {
             base_frame_px: (0, 0),
             edit_rev: 0,
             fit_preview_rev: 0,
+            rows_cache: Cell::new(None),
             toast: None,
             toast_seq: 0,
             selected: None,
@@ -5243,6 +5255,8 @@ struct Ctl<'a> {
     width: f32,
     /// Device pixels per point, for widgets that bake pixels (the colour wheel).
     scale: f32,
+    /// Slider rows' track zone ([`slider_track_h`]).
+    track_h: f32,
     state: &'a State,
 }
 
@@ -5519,6 +5533,7 @@ impl Ctl<'_> {
                 *unit,
                 self.width,
                 self.neutral_eyedropper(&path),
+                self.track_h,
             ),
             (K::Angle { default }, V::Float(x)) => widgets::slider(
                 id,
@@ -5530,6 +5545,7 @@ impl Ctl<'_> {
                 0.0,
                 Unit::Degrees,
                 self.width,
+                self.track_h,
             ),
             (K::Int { default, min, max }, V::Int(x)) => widgets::slider(
                 id,
@@ -5541,6 +5557,7 @@ impl Ctl<'_> {
                 1.0,
                 Unit::None,
                 self.width,
+                self.track_h,
             ),
             (K::Bool { .. }, V::Bool(b)) => {
                 // Constrain crop cannot be turned on when even the maximum Scale leaves part
@@ -5946,11 +5963,11 @@ fn segmented_control(buttons: Vec<El>) -> El {
         .fill(t.bg)
         .border(1.0, t.card_border)
         .a11y_hidden();
-    let mut r = row().w_full().h(48.0).px(3.0).gap(3.0);
+    let mut r = row().w_full().h(SEGMENTED_H).px(3.0).gap(3.0);
     for b in buttons {
         r = r.child(b);
     }
-    el().w_full().h(48.0).child(trough).child(r)
+    el().w_full().h(SEGMENTED_H).child(trough).child(r)
 }
 
 /// One segment inside [`segmented_control`]: 48 dp touch target wrapping a 30 dp visual pill.
@@ -6824,6 +6841,7 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
         id,
         width,
         scale,
+        track_h: slider_track_h(s),
         state: s,
     };
     let mut c = col()
@@ -6855,7 +6873,7 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
     for child in ctl.tool_params(def, inst) {
         c = c.child(child);
     }
-    panel_content_transition(c)
+    panel_content_transition(c.children(packed_tail(s)))
 }
 
 /// Opens the Guided panel on geometry instance `id`: its guides can be picked and edited,
@@ -7635,19 +7653,173 @@ fn kind_has_band_group(kind: &ParamKind) -> bool {
     }
 }
 
-/// Height of a run of plain controls, for panels short enough to shrink to their content;
-/// `None` when the list holds something whose height isn't known up front.
-fn controls_height(kinds: &[&ParamKind]) -> Option<f32> {
+/// The natural height of a panel's plain rows of controls: `fixed` points of controls that keep
+/// their size, and `sliders` slider rows, which pack into a short panel ([`Rows::track_h`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Rows {
+    fixed: f32,
+    sliders: u16,
+    /// The last row is a slider, whose hit area reaches past it ([`Rows::tail`]).
+    last_slider: bool,
+}
+
+impl Rows {
+    fn fixed(h: f32) -> Self {
+        Rows {
+            fixed: h,
+            sliders: 0,
+            last_slider: false,
+        }
+    }
+
+    fn sliders(n: u16) -> Self {
+        Rows {
+            fixed: 0.0,
+            sliders: n,
+            last_slider: n > 0,
+        }
+    }
+
+    /// The height at full size.
+    fn height(self) -> f32 {
+        self.fixed + f32::from(self.sliders) * widgets::SLIDER_ROW_H
+    }
+
+    /// The room kept under the rows when their sliders' track zones are `track_h` tall: a last
+    /// slider's 48 pt hit area reaches `(48 − track_h) / 2` past its row; the panel's bottom pad
+    /// covers that at full size, and this the rest, so the panel's clip never cuts it.
+    fn tail(self, track_h: f32) -> f32 {
+        if self.last_slider {
+            (widgets::SLIDER_TRACK_H - track_h).max(0.0) * 0.5
+        } else {
+            0.0
+        }
+    }
+
+    /// The slider track zone that fits these rows (and their [`Rows::tail`]) into `room`: full
+    /// size when they fit as they are; shrunk evenly when that makes them fit whole; full size
+    /// again when even [`widgets::SLIDER_TRACK_MIN`] zones don't fit, so the panel scrolls rows
+    /// of the usual size.
+    fn track_h(self, room: f32) -> f32 {
+        if self.sliders == 0 || self.height() <= room {
+            return widgets::SLIDER_TRACK_H;
+        }
+        // room = fixed + n (label + t) + tail(t), with tail(t) = (32 − t) / 2 under a last slider.
+        let n = f32::from(self.sliders);
+        let last = if self.last_slider { 1.0 } else { 0.0 };
+        let track_h = (room
+            - self.fixed
+            - n * widgets::CONTROL_LABEL_H
+            - last * widgets::SLIDER_TRACK_H * 0.5)
+            / (n - last * 0.5);
+        if track_h >= widgets::SLIDER_TRACK_MIN {
+            track_h.min(widgets::SLIDER_TRACK_H)
+        } else {
+            widgets::SLIDER_TRACK_H
+        }
+    }
+}
+
+impl std::ops::Add for Rows {
+    type Output = Rows;
+    fn add(self, o: Rows) -> Rows {
+        let empty = o.sliders == 0 && o.fixed == 0.0;
+        Rows {
+            fixed: self.fixed + o.fixed,
+            sliders: self.sliders + o.sliders,
+            last_slider: if empty {
+                self.last_slider
+            } else {
+                o.last_slider
+            },
+        }
+    }
+}
+
+/// The rows [`Ctl::value`] lays out for one parameter `width` wide; `None` when its height isn't
+/// known up front.
+fn control_rows(kind: &ParamKind, width: f32) -> Option<Rows> {
     use ParamKind as K;
-    kinds.iter().try_fold(0.0, |h, k| match k {
-        K::Float { .. } | K::Int { .. } | K::Angle { .. } => Some(h + widgets::SLIDER_ROW_H),
-        K::Matrix3 { .. } => Some(h + widgets::MATRIX_H),
+    match kind {
+        K::Float { .. } | K::Int { .. } | K::Angle { .. } => Some(Rows::sliders(1)),
+        K::Bool { .. } => Some(Rows::fixed(widgets::SWITCH_ROW_H)),
+        K::Matrix3 { .. } => Some(Rows::fixed(widgets::MATRIX_H)),
+        K::Color { .. } => Some(Rows::fixed(widgets::color_height(width))),
+        K::Range { .. } => Some(Rows::fixed(widgets::RANGE_H)),
         _ => None,
+    }
+}
+
+/// The plain rows under the header of panel `view` (a tool's, a mask feather's or a mask
+/// layer's), White Balance's own rows included; `None` for other panels and for tools with
+/// groups, tabs or controls of unknown height. Several callers ask each frame, so the answer is
+/// kept until the view, the panel's width or the record changes ([`State::rows_cache`]).
+fn panel_rows(s: &State, view: PanelView) -> Option<Rows> {
+    let key = (view, panel_width().to_bits(), s.edit_rev);
+    if let Some((k, rows)) = s.rows_cache.get()
+        && k == key
+    {
+        return rows;
+    }
+    let rows = model_rows(s, view, panel_width());
+    s.rows_cache.set(Some((key, rows)));
+    rows
+}
+
+/// [`panel_rows`] computed afresh for controls `width` wide.
+fn model_rows(s: &State, view: PanelView, width: f32) -> Option<Rows> {
+    let id = match view {
+        PanelView::Layer(id) => return masks::layer_rows(s, id, width),
+        PanelView::Tool(id) | PanelView::MaskFeather(id) => id,
+        _ => return None,
+    };
+    let inst = s.find_instance(id)?;
+    let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
+    let kinds = shown_kinds(def);
+    if wheel_group(&kinds) || has_curve_group(&kinds) || has_band_group(&kinds) || tabbed(def) {
+        return None;
+    }
+    let wb = if white_balance::is_white_balance(&def.id) {
+        white_balance::rows_height(s, id)
+    } else {
+        0.0
+    };
+    kinds.iter().try_fold(Rows::fixed(wb), |rows, k| {
+        Some(rows + control_rows(k, width)?)
     })
 }
 
+/// The kinds of `def`'s shown parameters.
+fn shown_kinds(def: &ToolDef) -> Vec<&ParamKind> {
+    def.params
+        .iter()
+        .filter(|p| !p.hidden)
+        .map(|p| &p.kind)
+        .collect()
+}
+
+/// The open panel's plain rows ([`panel_rows`]) and their track zone: packed to fit
+/// [`panel_room`] when they need it, else full size.
+fn packed_rows(s: &State) -> Option<(Rows, f32)> {
+    let rows = panel_rows(s, panel_view(s))?;
+    Some((rows, rows.track_h(panel_room(s))))
+}
+
+/// The track zone of the open panel's slider rows ([`packed_rows`]).
+fn slider_track_h(s: &State) -> f32 {
+    packed_rows(s).map_or(widgets::SLIDER_TRACK_H, |(_, track_h)| track_h)
+}
+
+/// The room a packed panel keeps under its rows ([`Rows::tail`]), when it needs any.
+fn packed_tail(s: &State) -> Option<El> {
+    let h = packed_rows(s).map_or(0.0, |(rows, track_h)| rows.tail(track_h));
+    (h > 0.0).then(|| el().key("panel-tail").w_full().h(h).a11y_hidden())
+}
+
 /// Height of the panel between the photo and the tool row in points: [`content_height`], at
-/// most a third of the window so the photo stays large (the panel's content scrolls).
+/// most a third of the window so the photo stays large (wheel and curve groups shrink, plain
+/// rows pack, [`slider_track_h`]; what still doesn't fit scrolls). Without a bottom row (a
+/// selected mask layer) the cap rises by that row's height.
 fn panel_height(s: &State, view: PanelView) -> f32 {
     let chip = if masks::has_chip(s, view) {
         masks::CHIP_H
@@ -7655,14 +7827,24 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
         0.0
     };
     let h = content_height(s, view) + chip;
+    // Without a bottom row the cap rises by its height: a panel at the cap takes the row's
+    // room, so the photo keeps its size.
+    let extra = if bottom_row_shown(s) { 0.0 } else { TOOL_ROW_H };
     match s.window_h.get() {
-        wh if wh > 0.0 => h.min((wh / 3.0).floor()),
+        wh if wh > 0.0 => h.min((wh / 3.0).floor() + extra),
         _ => h,
     }
 }
 
+/// The editor shows a bottom row (the tool row, or Mask mode's own): every view but a
+/// selected mask layer, whose panel takes that room.
+fn bottom_row_shown(s: &State) -> bool {
+    !s.masks.layer_selected()
+}
+
 /// The height the open panel leaves under its header (and any mask chip) for its content: what
-/// a wheel or curve group sizes itself to, so it shows whole without scrolling.
+/// a wheel or curve group sizes itself to, so it shows whole without scrolling, and what plain
+/// rows pack their sliders into ([`slider_track_h`]).
 fn panel_room(s: &State) -> f32 {
     let view = panel_view(s);
     let chip = if masks::has_chip(s, view) {
@@ -7674,13 +7856,18 @@ fn panel_room(s: &State) -> f32 {
 }
 
 /// The height a panel's content asks for in points: sized to fit wheel groups, curve groups,
-/// band groups and tabs, else [`PANEL_H`] or a shorter content.
+/// band groups and tabs; plain rows of controls at their natural height ([`panel_rows`]); else
+/// [`PANEL_H`].
 fn content_height(s: &State, view: PanelView) -> f32 {
     match view {
         PanelView::Hidden => return 0.0,
         PanelView::Raw => return RAW_PANEL_H,
-        PanelView::Layer(_) => return LAYER_PANEL_H,
         PanelView::MaskTypes => return masks::PICKER_PANEL_H,
+        _ => {}
+    }
+    match (panel_rows(s, view), view) {
+        (Some(rows), _) => return PANEL_HEADER_H + rows.height() + PANEL_PAD_B,
+        (None, PanelView::Layer(_)) => return LAYER_PANEL_H,
         _ => {}
     }
     if let PanelView::Tool(id) | PanelView::MaskFeather(id) = view
@@ -7690,12 +7877,7 @@ fn content_height(s: &State, view: PanelView) -> f32 {
             .as_ref()
             .and_then(|e| e.registry().tool(&inst.tool))
     {
-        let kinds: Vec<&ParamKind> = def
-            .params
-            .iter()
-            .filter(|p| !p.hidden)
-            .map(|p| &p.kind)
-            .collect();
+        let kinds = shown_kinds(def);
         if wheel_group(&kinds) {
             return WHEEL_PANEL_H;
         }
@@ -7707,14 +7889,6 @@ fn content_height(s: &State, view: PanelView) -> f32 {
         }
         if tabbed(def) {
             return TABBED_PANEL_H;
-        }
-        if let Some(h) = controls_height(&kinds) {
-            let wb_rows = if white_balance::is_white_balance(&def.id) {
-                white_balance::rows_height(s, id)
-            } else {
-                0.0
-            };
-            return (PANEL_HEADER_H + wb_rows + h + PANEL_PAD_B).min(PANEL_H);
         }
     }
     PANEL_H
@@ -7730,13 +7904,15 @@ fn desired_panel_height(s: &State) -> f32 {
 }
 
 /// How much less room the photo stage has than with only the top bar and bottom row around
-/// it: the panel's height, or minus those bars while the controls are hidden. Its changes
-/// drive the stage resize animation.
+/// it: the panel's height (less the bottom row's when there is none), or minus those bars
+/// while the controls are hidden. Its changes drive the stage resize animation.
 fn chrome_height(s: &State) -> f32 {
     if s.chrome_hidden {
         -(HEADER_H + TOOL_ROW_H)
-    } else {
+    } else if bottom_row_shown(s) {
         desired_panel_height(s)
+    } else {
+        desired_panel_height(s) - TOOL_ROW_H
     }
 }
 
@@ -8543,10 +8719,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         });
     }
     body = body.child(photo).child(panel_shell(s, content));
-    // Mask mode has its own bottom row unless the tool row edits the selected mask.
+    // Mask mode has its own bottom row unless the tool row edits the selected mask, and none
+    // while a layer is selected.
     let mask_row = masks::bottom_row(s, bottom);
     body = match (&s.engine, &s.rec, mask_row) {
         _ if !chrome => body.pb(bottom),
+        // The panel's card runs on through the bottom inset, as a bottom row's does.
+        _ if !bottom_row_shown(s) => body.child(
+            el().key("panel-inset")
+                .w_full()
+                .h(bottom)
+                .fill(t.card)
+                .a11y_hidden(),
+        ),
         (_, _, Some(row)) => body.child(row),
         (Some(eng), Some(rec), None) => body.child(tool_bar(s, eng, rec, bottom)),
         _ => body.pb(bottom),
@@ -10046,9 +10231,9 @@ pub fn scene_photo(s: &mut State) {
 
 /// Android's Back (and Escape). In the editor: shows hidden controls, else puts an armed
 /// eyedropper away, else puts Add guide away, else returns from the Guided panel to
-/// Geometry, else leaves Mask mode; then (and on the other screens) closes the open panel or
-/// goes back toward the Library ([`library_ui::on_back`]). An open dialog has already taken
-/// the key.
+/// Geometry, else from a mask layer to its mask's adjustments, else leaves Mask mode; then (and
+/// on the other screens) closes the open panel or goes back toward the Library
+/// ([`library_ui::on_back`]). An open dialog has already taken the key.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     if ev.key != Key::Escape {
         return false;
@@ -10059,6 +10244,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
             || eyedropper::disarm(s)
             || std::mem::take(&mut s.guide_armed)
             || leave_guided(s)
+            || masks::back_to_mask(s)
             || masks::leave(s))
     {
         s.pending_chrome_toggle = None;

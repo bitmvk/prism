@@ -23,7 +23,7 @@ use crate::{
 use prism_core::edit::{Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, StackEntry};
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
-use prism_core::params::{ParamKind, ParamPath, ParamValue, Stroke, Unit};
+use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, Unit};
 use prism_core::tool::{
     Ctx, DragFn, PointerKind, StrokeEvent, StrokeFn, ToolDef, ToolId, ToolKind,
 };
@@ -894,6 +894,18 @@ fn confirm_first_layer(s: &mut State) {
         s.show_toast(format!("Couldn't save the setting: {e}"), ToastKind::Error);
     }
     apply_change(s, c.change);
+}
+
+/// Android's Back with a layer selected: returns to its mask's adjustments (Mask mode has no
+/// bottom row then). False otherwise.
+pub(crate) fn back_to_mask(s: &mut State) -> bool {
+    let Some(v) = &s.masks.view else { return false };
+    if v.selected == Selected::Mask || v.mask.is_none() {
+        return false;
+    }
+    let mask = v.mask;
+    select_mask(s, mask);
+    true
 }
 
 /// Back to the photo's editor; whether Mask mode was open.
@@ -2257,11 +2269,11 @@ pub(crate) fn strip(s: &State, stage: [f32; 2]) -> Option<El> {
         );
     }
     let open = !gesture_live(s) && (!layer || v.expanded);
-    let wide = STRIP_MAX_W.min(stage[0] - 24.0);
+    // The strip spans the stage (pinned 12 pt in from both sides of `preview-stage`), so its
+    // thumbnails have the whole width.
     let mut card = col()
         .key("mask-strip")
-        .absolute(12.0, 8.0)
-        .max_w(wide)
+        .pin(Some(STRIP_INSET), Some(8.0), Some(STRIP_INSET), None)
         .max_h((stage[1] * STRIP_MAX_H).max(THUMB + 12.0))
         .clip_soft(16.0)
         .padding(6.0)
@@ -2271,8 +2283,7 @@ pub(crate) fn strip(s: &State, stage: [f32; 2]) -> Option<El> {
         .border(1.0, t.card_border)
         .child(top);
     if open && let Some(m) = current(s) {
-        // As wide as it may be, so the layers' names have room.
-        card = card.w(wide).child(layers_card(s, eng, rec, m));
+        card = card.child(layers_card(s, eng, rec, m));
     }
     Some(card)
 }
@@ -2285,6 +2296,8 @@ pub(crate) fn strip_expanded(s: &State) -> bool {
 
 /// The most of the stage's height the strip takes.
 const STRIP_MAX_H: f32 = 0.4;
+/// The strip's inset from each side of the stage.
+pub(crate) const STRIP_INSET: f32 = 12.0;
 
 /// The icon of mask `m`'s first layer's tool.
 fn first_icon(eng: &Engine, m: &MaskStack) -> String {
@@ -2297,7 +2310,6 @@ fn first_icon(eng: &Engine, m: &MaskStack) -> String {
 
 /// A thumbnail's size in points.
 const THUMB: f32 = 56.0;
-const STRIP_MAX_W: f32 = 340.0;
 
 /// Mask `m`'s thumbnail: its first layer's icon with the mask's colour, and its name. Tapping
 /// it selects the mask (and its adjustments again when a layer of it is selected); a long
@@ -2313,6 +2325,12 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> 
         .fill(mask_colour(id))
         .a11y_hidden();
     let hidden = if m.enabled { "" } else { ", hidden" };
+    // While one of its layers is selected, the thumbnail is the way back to its adjustments.
+    let back = if selected && s.masks.layer_selected() {
+        ", back to adjustments"
+    } else {
+        ""
+    };
     col()
         .key(format!("mask-thumb-{}", id.0))
         .size(THUMB, THUMB)
@@ -2336,7 +2354,7 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> 
         .hover(t.hover)
         .press(t.press)
         .role("button")
-        .label(format!("{name}{hidden}"))
+        .label(format!("{name}{hidden}{back}"))
         .opacity(if m.enabled { 1.0 } else { 0.5 })
         .child(
             el().size(24.0, 24.0)
@@ -2356,43 +2374,19 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> 
         .on_secondary_press(move |s: &mut State, _, _| set_menu(s, Some(id)))
 }
 
-/// Mask mode's bottom row while the tool row has no mask to edit: with a layer selected, the
-/// way back to its mask's adjustments; with no mask, a hint. `None` while a mask is selected
-/// (the editor's tool row edits it) or outside Mask mode.
+/// Mask mode's bottom row while there is no mask yet: a hint. `None` while a mask is selected
+/// (the editor's tool row edits it), while a layer is selected (no bottom row: its panel takes
+/// the room, and Back or the mask's thumbnail returns to the adjustments), or outside Mask mode.
 pub(crate) fn bottom_row(s: &State, bottom: f32) -> Option<El> {
     let v = s.masks.view.as_ref()?;
     let t = tok::theme(true);
-    let content = match (v.mask, v.selected) {
-        (Some(_), Selected::Mask) => return None,
-        (Some(mask), Selected::Layer(_)) => {
-            let name = mask_title(s.rec.as_ref()?, mask);
-            let label = format!("{name} adjustments");
-            row()
-                .key("mask-row-adjust")
-                .h(48.0)
-                .px(12.0)
-                .gap(8.0)
-                .center_y()
-                .radius(12.0)
-                .hover(t.hover)
-                .press(t.press)
-                .role("button")
-                .label(label.clone())
-                .child(icon(s, "ui:back", 20.0).a11y_hidden())
-                .child(
-                    text(label)
-                        .font(type_::BODY)
-                        .color(t.text)
-                        .truncate()
-                        .a11y_hidden(),
-                )
-                .on_press(move |s: &mut State| select_mask(s, Some(mask)))
-        }
-        (None, _) => text("Pick a type to make a mask")
-            .key("mask-row-hint")
-            .font(type_::BODY)
-            .color(t.text_secondary),
-    };
+    if v.mask.is_some() {
+        return None;
+    }
+    let content = text("Pick a type to make a mask")
+        .key("mask-row-hint")
+        .font(type_::BODY)
+        .color(t.text_secondary);
     let cells = row()
         .w_full()
         .h(crate::TOOL_ROW_H)
@@ -2904,14 +2898,13 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
     let Some((m, l, def)) = current_layer(s).filter(|(_, l, _)| l.source.id == id) else {
         return col();
     };
-    let layers = &m.mask.layers;
-    let at = layers.iter().position(|l| l.source.id == id);
-    let first = at.is_some_and(|i| always_adds(layers, i));
+    let first = is_first(m, id);
     let ctl = Ctl {
         k,
         id,
         width,
         scale,
+        track_h: crate::slider_track_h(s),
         state: s,
     };
     let mut c = col()
@@ -2934,23 +2927,14 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
         );
     if first {
         c = c.child(
-            text("The first layer always adds.")
-                .font(type_::LABEL)
-                .color(tok::theme(true).text_secondary),
+            row().w_full().h(HINT_H).center_y().child(
+                text("The first layer always adds.")
+                    .font(type_::LABEL)
+                    .color(tok::theme(true).text_secondary),
+            ),
         );
     }
-    // Erase is switched while painting, so it comes first; the color picker is tall, so last.
-    let mut specs: Vec<_> = def.params.iter().filter(|p| !p.hidden).collect();
-    specs.sort_by_key(|p| match p.kind {
-        ParamKind::Bool { .. } => 0,
-        ParamKind::Color { .. } => 2,
-        _ => 1,
-    });
-    for spec in specs {
-        // Positions are dragged on the photo, strokes are painted there.
-        if matches!(spec.kind, ParamKind::Point { .. } | ParamKind::Strokes) {
-            continue;
-        }
+    for spec in layer_specs(def) {
         let path = vec![Seg::Key(spec.key.clone())];
         let value = l.source.params.value(&spec.key).cloned();
         let value = value.unwrap_or_else(|| spec.kind.default_value());
@@ -2979,6 +2963,7 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
                     width,
                     widgets::SliderTrack::Standard,
                     None,
+                    ctl.track_h,
                 )
             }
             _ => ctl.value(&spec.label, &spec.kind, &value, path),
@@ -2991,8 +2976,50 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
         l.density,
         1.0,
         width,
+        ctl.track_h,
     ));
-    crate::panel_content_transition(c)
+    crate::panel_content_transition(c.children(crate::packed_tail(s)))
+}
+
+/// The "first layer always adds" line's height.
+const HINT_H: f32 = 20.0;
+
+/// Whether layer `id` is `m`'s first, whose combine is fixed to Add.
+fn is_first(m: &MaskStack, id: InstanceId) -> bool {
+    let layers = &m.mask.layers;
+    let at = layers.iter().position(|l| l.source.id == id);
+    at.is_some_and(|i| always_adds(layers, i))
+}
+
+/// The parameters a layer panel shows, in its order. Positions are dragged on the photo and
+/// strokes painted there, so neither shows. Erase is switched while painting, so it comes
+/// first; the color picker is tall, so last.
+fn layer_specs(def: &ToolDef) -> Vec<&ParamSpec> {
+    let mut specs: Vec<_> = def
+        .params
+        .iter()
+        .filter(|p| !p.hidden && !matches!(p.kind, ParamKind::Point { .. } | ParamKind::Strokes))
+        .collect();
+    specs.sort_by_key(|p| match p.kind {
+        ParamKind::Bool { .. } => 0,
+        ParamKind::Color { .. } => 2,
+        _ => 1,
+    });
+    specs
+}
+
+/// The rows of layer `id`'s panel under its header, as [`layer_panel`] lays them out `width`
+/// wide: the combine row, the first layer's hint, its controls and Layer strength.
+pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate::Rows> {
+    use crate::Rows;
+    let (m, _, def) = current_layer(s).filter(|(_, l, _)| l.source.id == id)?;
+    let head = crate::SEGMENTED_H + if is_first(m, id) { HINT_H } else { 0.0 };
+    let controls = layer_specs(def)
+        .into_iter()
+        .try_fold(Rows::fixed(head), |rows, spec| {
+            Some(rows + crate::control_rows(&spec.kind, width)?)
+        })?;
+    Some(controls + Rows::sliders(1))
 }
 
 /// The type picker: a cell per layer type. The choice makes a new mask holding it, or adds a
@@ -3086,6 +3113,7 @@ pub(crate) fn feather_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scal
         id,
         width,
         scale,
+        track_h: crate::slider_track_h(s),
         state: s,
     };
     crate::panel_content_transition(
@@ -3093,7 +3121,8 @@ pub(crate) fn feather_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scal
             .key(format!("panel-mask-feather-{}", id.0))
             .w_full()
             .child(header)
-            .children(ctl.tool_params(def, inst)),
+            .children(ctl.tool_params(def, inst))
+            .children(crate::packed_tail(s)),
     )
 }
 

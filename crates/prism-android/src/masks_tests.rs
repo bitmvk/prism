@@ -484,8 +484,8 @@ fn a_long_press_or_the_card_opens_the_actions_rename_duplicate_invert_hide_delet
         .and_then(|e| e.label);
     assert_eq!(
         label.as_deref(),
-        Some("Face"),
-        "the thumbnail shows the name"
+        Some("Face, back to adjustments"),
+        "the thumbnail shows the name (and, with its layer selected, where it leads)"
     );
 
     // Invert and hide are switches of the menu, which stays open.
@@ -888,11 +888,10 @@ fn the_overlay_flashes_after_selecting_and_adjusting_a_mask_and_the_toggle_pins_
 fn a_selected_mask_is_edited_by_the_tool_row_and_its_chip_names_it() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
-    // A layer selected: its panel, and no tool row.
-    assert!(!has(&rt, "tool-builtin.basic"));
-    let back = element_rect(&rt, "mask-row-adjust");
-    assert!(back[3] >= 48.0, "{back:?}");
-    tap(&mut rt, "mask-row-adjust");
+    // A layer selected: its panel, and no bottom row at all.
+    assert!(!has(&rt, "tool-builtin.basic") && !has(&rt, "mask-row"));
+    let mask = rt.state.masks.open_mask().expect("a mask");
+    tap(&mut rt, &format!("mask-thumb-{}", mask.0));
     settled(&mut rt);
     let mask = rt.state.masks.adjusted().expect("the mask is selected");
     for key in ["tool-builtin.geometry", "tool-masks", "tool-raw"] {
@@ -2180,4 +2179,244 @@ fn the_type_picker_fits_a_narrow_phone() {
         assert!(r[0] >= 0.0 && r[0] + r[2] <= 320.0, "{r:?}");
         assert_eq!(r[1], rows[0][1], "one row");
     }
+}
+
+/// With a layer selected Mask mode has no bottom row: the layer's panel takes its room (its
+/// controls show whole on a phone), Back returns to the mask's adjustments, and the strip spans
+/// the photo.
+#[test]
+fn a_selected_layer_has_no_bottom_row_and_back_returns_to_its_mask() {
+    let mut rt = opened_at((390.0, 844.0));
+    add(&mut rt, "builtin.mask.brush");
+    settled(&mut rt);
+    // Past the panel's height animation.
+    rt.frame(1.0);
+    assert!(rt.state.masks.layer_selected());
+    assert!(!has(&rt, "mask-row") && !has(&rt, "tool-builtin.basic"));
+    assert_strip_spans_the_stage(&rt);
+    // The panel shows its content whole (a third of this window would cut it): its last
+    // control, Layer strength, lies wholly inside it.
+    let id = layer_of(&rt.state);
+    let cap = (844.0_f32 / 3.0).floor() + crate::TOOL_ROW_H;
+    assert!(crate::tests::panel_fits(
+        &rt,
+        &format!("panel-layer-{}", id.0),
+        &layer_sliders(&rt.state, id),
+        cap
+    ));
+    let panel = element_rect(&rt, "panel");
+    let strength = element_rect(&rt, &crate::param_key(id, &[Seg::Density]));
+    let knob = widgets::SLIDER_KNOB_D * 0.5;
+    let mid = strength[1] + strength[3] * 0.5;
+    assert!(
+        mid - knob >= panel[1] && mid + knob <= panel[1] + panel[3],
+        "Layer strength {strength:?} in {panel:?}"
+    );
+    let strength_label = element_rect(
+        &rt,
+        &format!("{}-value", crate::param_key(id, &[Seg::Density])),
+    );
+    assert!(
+        strength_label[1] >= panel[1],
+        "{strength_label:?} in {panel:?}"
+    );
+    assert!(panel[3] <= cap + 0.5, "{panel:?}");
+    // Nothing under it: the panel reaches the window's bottom edge.
+    assert!((panel[1] + panel[3] - 844.0).abs() < 0.5, "{panel:?}");
+    // The mask's thumbnail says it leads back to the adjustments.
+    let mask = rt.state.masks.open_mask().expect("a mask");
+    let thumb = format!("mask-thumb-{}", mask.0);
+    assert!(thumb_label(&rt, &thumb).ends_with(", back to adjustments"));
+
+    escape(&mut rt);
+    settled(&mut rt);
+    rt.frame(1.0);
+    assert!(rt.state.masks.open(), "Back stays in Mask mode");
+    assert_eq!(rt.state.masks.adjusted(), Some(mask));
+    assert!(has(&rt, "tool-builtin.basic"), "the tool row is back");
+    assert!(!thumb_label(&rt, &thumb).contains("back to adjustments"));
+    escape(&mut rt);
+    assert!(!rt.state.masks.open(), "then Back leaves Mask mode");
+}
+
+/// The keys of layer `id`'s sliders: its scalar parameters and Layer strength.
+fn layer_sliders(s: &State, id: InstanceId) -> Vec<String> {
+    let inst = s.find_instance(id).unwrap();
+    let def = s
+        .engine
+        .as_ref()
+        .unwrap()
+        .registry()
+        .tool(&inst.tool)
+        .unwrap();
+    def.params
+        .iter()
+        .filter(|p| matches!(p.kind, ParamKind::Float { .. } | ParamKind::Angle { .. }))
+        .map(|p| crate::param_key(id, &[Seg::Key(p.key.clone())]))
+        .chain([crate::param_key(id, &[Seg::Density])])
+        .collect()
+}
+
+/// A layer's panel is as tall as its rows, up to its cap (a third of the window and the bottom
+/// row's room). On a tall phone the Brush, Radial and Linear panels show whole (packing their
+/// sliders where needed); Color Range's picker keeps its height, so its panel scrolls (accepted:
+/// a few panels may scroll). On shorter windows what can't fit whole scrolls full-size rows;
+/// every hit area stays 48.
+#[test]
+fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
+    for size in [(390.0_f32, 844.0_f32), (360.0, 640.0), (320.0, 700.0)] {
+        let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
+        for tool in [
+            "builtin.mask.brush",
+            "builtin.mask.radial",
+            "builtin.mask.linear",
+            "builtin.mask.color",
+        ] {
+            let mut rt = opened_at(size);
+            let id = add(&mut rt, tool);
+            rt.frame(1.0);
+            let fits = crate::tests::panel_fits(
+                &rt,
+                &format!("panel-layer-{}", id.0),
+                &layer_sliders(&rt.state, id),
+                cap,
+            );
+            if size.1 == 844.0 {
+                assert_eq!(fits, tool != "builtin.mask.color", "{size:?}: {tool}");
+            }
+            if tool == "builtin.mask.linear" {
+                assert!(fits, "{size:?}: {tool}");
+            }
+        }
+    }
+}
+
+/// A layer that isn't its mask's first has no hint line, so its rows pack less (or not at all).
+#[test]
+fn later_layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
+    for size in [(390.0_f32, 844.0_f32), (360.0, 640.0)] {
+        let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
+        let mut rt = opened_at(size);
+        add(&mut rt, "builtin.mask.linear");
+        for tool in ["builtin.mask.brush", "builtin.mask.radial"] {
+            let id = add_layer_of(&mut rt, tool);
+            rt.frame(1.0);
+            assert_ne!(layer_ids(&rt.state)[0], id, "not the first layer");
+            let fits = crate::tests::panel_fits(
+                &rt,
+                &format!("panel-layer-{}", id.0),
+                &layer_sliders(&rt.state, id),
+                cap,
+            );
+            if size.1 == 844.0 {
+                assert!(fits, "{size:?}: {tool}");
+            }
+            adjust(&mut rt);
+        }
+    }
+}
+
+/// A packed slider's hit area reaches past its track zone but never takes a touch from the
+/// control above it: the centre of the Erase switch and of each combine button, and a point
+/// 2 pt above each one's bottom edge, land on that control, in packed panels and full-size ones.
+#[test]
+fn packed_sliders_leave_the_controls_above_them_their_touches() {
+    for size in [(390.0_f32, 844.0_f32), (360.0, 640.0)] {
+        let mut rt = opened_at(size);
+        let first = add(&mut rt, "builtin.mask.brush");
+        rt.frame(1.0);
+        let mut layers = vec![(first, true)];
+        for tool in ["builtin.mask.brush", "builtin.mask.radial"] {
+            adjust(&mut rt);
+            layers.push((add_layer_of(&mut rt, tool), false));
+        }
+        for (id, is_first) in layers {
+            rt.update(|s, _| select_layer(s, id));
+            settled(&mut rt);
+            rt.frame(1.0);
+            assert_eq!(rt.state.masks.open_layer(), Some(id));
+            let track_h = crate::slider_track_h(&rt.state);
+            let mut keys = Vec::new();
+            let erase = crate::param_key(id, &[Seg::Key("erase".into())]);
+            if has(&rt, &erase) {
+                keys.push(erase);
+            }
+            if !is_first {
+                keys.extend(
+                    ["Add", "Subtract", "Intersect"].map(|c| format!("combine-{}-{c}", id.0)),
+                );
+            }
+            for key in keys {
+                let r = element_rect(&rt, &key);
+                let x = r[0] + r[2] * 0.5;
+                for y in [r[1] + r[3] * 0.5, r[1] + r[3] - 2.0] {
+                    let hit = crate::tests::hit_key(&rt, x, y);
+                    eprintln!(
+                        "{size:?} layer {} track {track_h}: {key} at {y} -> {hit:?}",
+                        id.0
+                    );
+                    assert_eq!(
+                        hit.as_deref(),
+                        Some(key.as_str()),
+                        "{size:?} track {track_h}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The accessibility label of element `key`.
+fn thumb_label(rt: &Rt, key: &str) -> String {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .and_then(|e| e.label)
+        .unwrap_or_else(|| panic!("no label on {key}"))
+}
+
+/// The mask strip spans the photo stage, [`STRIP_INSET`] in from both of its sides.
+fn assert_strip_spans_the_stage(rt: &Rt) {
+    let stage = element_rect(rt, "preview-stage");
+    let strip = element_rect(rt, "mask-strip");
+    assert!(
+        (strip[0] - stage[0] - STRIP_INSET).abs() < 0.5
+            && (stage[0] + stage[2] - strip[0] - strip[2] - STRIP_INSET).abs() < 0.5,
+        "{strip:?} in {stage:?}"
+    );
+}
+
+/// On a wide window with many masks the strip still spans the stage, inset alike both sides.
+#[test]
+fn the_mask_strip_spans_a_wide_stage_with_many_masks() {
+    let mut rt = opened_at((1200.0, 800.0));
+    for _ in 0..8 {
+        add(&mut rt, "builtin.mask.radial");
+    }
+    rt.frame(1.0);
+    assert_strip_spans_the_stage(&rt);
+}
+
+/// With a layer selected (no bottom row) the panel's card runs through the bottom safe-area
+/// inset, as the bottom row's does, and the panel's content stays above it.
+#[test]
+fn a_selected_layer_panel_fills_the_bottom_inset() {
+    let mut rt = opened_at((390.0, 844.0));
+    let inset = 24.0;
+    rt.set_safe_area([0.0, 0.0, inset, 0.0]);
+    add(&mut rt, "builtin.mask.brush");
+    settled(&mut rt);
+    rt.frame(1.0);
+    assert!(rt.state.masks.layer_selected());
+    let shell = element_rect(&rt, "panel-shell");
+    let fill = element_rect(&rt, "panel-inset");
+    assert!(
+        (shell[1] + shell[3] - (844.0 - inset)).abs() < 0.5,
+        "{shell:?}"
+    );
+    assert!(
+        (fill[1] - (844.0 - inset)).abs() < 0.5 && (fill[3] - inset).abs() < 0.5,
+        "{fill:?}"
+    );
+    assert!((fill[2] - 390.0).abs() < 0.5, "{fill:?}");
 }
