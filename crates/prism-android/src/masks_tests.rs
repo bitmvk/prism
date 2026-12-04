@@ -1173,7 +1173,7 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
     settled(&mut rt);
     let zoom = (rt.state.zoom.zoom, rt.state.zoom.pan);
     assert!(
-        !has(&rt, "open") && !has(&rt, "export"),
+        !has(&rt, "library") && !has(&rt, "export"),
         "not the editor's header"
     );
     assert!(!has(&rt, "mask-back"), "no cancel");
@@ -1183,7 +1183,7 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
     assert!(!rt.state.masks.open());
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
     assert_eq!((rt.state.zoom.zoom, rt.state.zoom.pan), zoom);
-    element_rect(&rt, "open");
+    element_rect(&rt, "library");
 
     // Back leaves too, after closing an open menu.
     enter_mode(&mut rt);
@@ -1590,7 +1590,7 @@ fn another_photo_leaves_mask_mode() {
 fn exports_include_the_mask() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let plain = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    let plain = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
@@ -1607,7 +1607,7 @@ fn exports_include_the_mask() {
             .unwrap();
         });
     });
-    let masked = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    let masked = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
     let px = |jpeg: &[u8], x, y| {
         image::load_from_memory(jpeg)
             .unwrap()
@@ -1947,7 +1947,7 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
     let editor = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("open"))
+        .find(|e| e.key.as_deref() == Some("library"))
         .is_some();
     assert!(editor);
     add(&mut rt, "builtin.mask.radial");
@@ -2134,7 +2134,7 @@ fn pins_render_only_what_changed_and_only_while_they_show() {
 fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let plain = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    let plain = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
@@ -2150,13 +2150,13 @@ fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
             .get_pixel(160, 105)
             .0
     };
-    let masked = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    let masked = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
     assert!(px(&masked)[1] > px(&plain)[1] + 30);
     tap(&mut rt, "mask-actions");
     tap(&mut rt, "mask-hide");
     escape(&mut rt);
     settled(&mut rt);
-    let hidden = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap()).unwrap();
+    let hidden = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
     let (a, b) = (px(&plain), px(&hidden));
     assert!(
         a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 6),
