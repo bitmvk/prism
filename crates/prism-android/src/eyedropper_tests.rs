@@ -284,6 +284,9 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     settled(&mut rt);
 
     let id = crate::masks::tests::add_layer_of(&mut rt, "builtin.mask.luminance");
+    // Its panel is as tall as its rows, so the photo may have moved.
+    rt.frame(1.0);
+    let at = on_photo(&rt, uv);
     let range = |rt: &Rt| -> RangeVal {
         rt.state
             .find_instance(id)
