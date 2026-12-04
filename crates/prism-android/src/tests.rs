@@ -170,8 +170,8 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
 }
 
 /// Opens the selected mask's Layers panel, as a finger would, when `key` is one of its
-/// controls and not on screen: from a selected layer its mask's thumbnail goes back to it, else
-/// the Layers cell opens it. Then scrolls the panel to `key`.
+/// controls and not there: from a selected layer its mask's thumbnail goes back to it, else
+/// the Layers cell opens it. Then scrolls its layer list (and the panel) to `key`.
 pub(super) fn reveal_in_layers(rt: &mut Runtime<State>, key: &str) {
     const LAYERS_KEYS: [&str; 8] = [
         "mask-layer-",
@@ -196,10 +196,11 @@ pub(super) fn reveal_in_layers(rt: &mut Runtime<State>, key: &str) {
         // Past the panel's growth.
         rt.frame(1.0);
     };
-    if !rt.state.masks.open() || shown(rt, key) || !LAYERS_KEYS.iter().any(|k| key.starts_with(k)) {
+    if !rt.state.masks.open() || !LAYERS_KEYS.iter().any(|k| key.starts_with(k)) {
         return;
     }
-    if rt.state.masks.layer_selected()
+    if !shown(rt, key)
+        && rt.state.masks.layer_selected()
         && let Some(mask) = rt.state.masks.open_mask()
     {
         press(rt, &format!("mask-thumb-{}", mask.0));
@@ -207,6 +208,7 @@ pub(super) fn reveal_in_layers(rt: &mut Runtime<State>, key: &str) {
     if !shown(rt, key) && !masks::layers_open(&rt.state) && shown(rt, "tool-layers") {
         press(rt, "tool-layers");
     }
+    reveal_in(rt, "mask-layers", key, 0.0);
     reveal_in_panel(rt, key);
 }
 

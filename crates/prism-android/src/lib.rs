@@ -6756,8 +6756,6 @@ fn stack_row(
             masks::enter(s, Some(id));
         } else if let Some(mask) = mask {
             masks::enter(s, Some(mask));
-            // The adjustment's panel in place of the Layers panel.
-            masks::close_panels_of_mode(s);
             s.set_selected(Some(id));
         } else {
             switch_instance(s, id);
@@ -8314,7 +8312,8 @@ fn chrome_height(s: &State) -> f32 {
     }
 }
 
-/// Which panel the bottom area shows. Precedence: stack, then the tools browser, then the open
+/// Which panel the bottom area shows. Precedence: Mask mode's own panel first
+/// ([`masks::panel_view`]), then the stack, then the tools browser, then the open
 /// tool (committed or pending), then RAW. The stack and a tool are independent (closing the
 /// stack returns to the tool); selecting a tool or RAW clears the others. Mask mode shows its
 /// own while a layer is selected or the Layers or feather's panel is open, and none without a
@@ -10681,7 +10680,8 @@ pub fn scene_photo(s: &mut State) {
 /// Android's Back (and Escape). In the editor: shows hidden controls, else answers the
 /// first-layer warning with Cancel, else closes the mask type dialog, else puts an armed
 /// eyedropper away, else puts Add guide away, else returns from the Guided panel to Geometry,
-/// else from a mask layer to its mask's adjustments, else leaves Mask mode; then (and on the
+/// else from a mask layer or the mask's feather panel to its Layers panel, else leaves Mask mode
+/// (with its Layers panel open too); then (and on the
 /// other screens) closes the open panel or goes back toward the Library
 /// ([`library_ui::on_back`]). Text-entry dialogs take the key themselves.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {

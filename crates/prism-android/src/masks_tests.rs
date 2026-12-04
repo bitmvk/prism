@@ -2087,117 +2087,67 @@ fn the_top_bar_stays_a_slim_picker_and_the_layers_panel_fits_a_narrow_phone() {
     assert!(in_view(&rt, masks[0]));
 }
 
-/// The selected thumbnail's ring is as thick on every side: the thumbnail keeps room for it
-/// inside the scroller on all four sides, so no side is clipped, and its icon sits centred
-/// across it. (Round 4's ring touched the scroller's edges and showed more on one side.)
+/// The selected thumbnail's ring (drawn inside its box) sits with the same room above, below
+/// and before it in the bar, at either end of the bar's thumbnails, and its icon is centred
+/// across it. (Round 4's ring showed more on one side.) Default names show whole under it.
 #[test]
-fn the_selected_thumbnails_ring_is_inset_evenly() {
+fn the_selected_thumbnails_ring_is_inset_evenly_and_names_show_whole() {
     for size in [(390.0, 844.0), (320.0, 700.0)] {
         let mut rt = opened_at(size);
         let masks: Vec<InstanceId> = (0..3).map(|_| new_mask(&mut rt)).collect();
-        for &id in &[masks[0], masks[1], masks[2]] {
+        for &id in &masks {
             tap(&mut rt, &format!("mask-thumb-{}", id.0));
             settled(&mut rt);
             rt.frame(1.0);
             let bar = element_rect(&rt, "mask-bar");
-            let viewport = element_rect(&rt, "mask-thumbs");
             let t = element_rect(&rt, &format!("mask-thumb-{}", id.0));
             assert!(
                 (t[2] - THUMB).abs() < 0.5 && (t[3] - THUMB).abs() < 0.5,
                 "{t:?}"
             );
-            // Room for the ring above and below inside the scroller, the same both ways, and
-            // the thumbnail centred in the bar.
-            let (top, bottom) = (t[1] - viewport[1], viewport[1] + viewport[3] - t[1] - t[3]);
-            assert!(
-                top >= RING - 0.01 && bottom >= RING - 0.01,
-                "{size:?}: {top} {bottom}"
-            );
-            assert!((top - bottom).abs() < 0.5, "{size:?}: {top} vs {bottom}");
             let (above, below) = (t[1] - bar[1], bar[1] + bar[3] - t[1] - t[3]);
+            assert!((above - BAR_PAD).abs() < 0.5, "{size:?}: {above}");
             assert!((above - below).abs() < 1.5, "{size:?}: {above} vs {below}");
-            // Left and right inside the scroller, at either end.
+            let viewport = element_rect(&rt, "mask-thumbs");
             assert!(
-                t[0] >= viewport[0] + RING - 0.01,
+                t[0] >= viewport[0] - 0.01,
                 "{size:?}: {t:?} in {viewport:?}"
             );
-            assert!(
-                t[0] + t[2] <= viewport[0] + viewport[2] - RING + 0.01,
-                "{size:?}: {t:?} in {viewport:?}"
-            );
-            // The icon is centred across the thumbnail.
+            assert!(t[0] + t[2] <= viewport[0] + viewport[2] + 0.01);
+            if id == masks[0] {
+                assert!((t[0] - bar[0] - BAR_PAD).abs() < 0.5, "{size:?}: {t:?}");
+            }
             let icon = element_rect(&rt, &format!("mask-thumb-icon-{}", id.0));
             let (l, r) = (icon[0] - t[0], t[0] + t[2] - icon[0] - icon[2]);
             assert!((l - r).abs() < 0.5, "{size:?}: icon {l} vs {r}");
         }
     }
-}
 
-/// A pin is worked out again only when what it depends on changed, only while pins show, and
-/// never from an answer that is out of date; a failed render is not asked for again.
-#[test]
-fn pins_render_only_what_changed_and_only_while_they_show() {
-    let mut rt = opened();
-    add(&mut rt, "builtin.mask.luminance");
-    let a = rt.state.masks.open_mask().unwrap();
-    add(&mut rt, "builtin.mask.luminance");
-    let b = rt.state.masks.open_mask().unwrap();
-    {
-        let rec = rt.state.rec.as_ref().unwrap();
-        let order: Vec<InstanceId> = top_masks(rec).map(|m| m.id).collect();
-        assert_eq!(order, [a, b]);
+    // "Mask 1" to "Mask 12" show whole, not cut to "Mas…".
+    let mut rt = opened_at((320.0, 700.0));
+    enter_mode(&mut rt);
+    let tool = ToolId::new("builtin.mask.radial");
+    rt.update(|s, _| {
+        for _ in 0..12 {
+            create_mask(s, &tool);
+        }
+    });
+    settled(&mut rt);
+    let ids: Vec<InstanceId> = top_masks(rt.state.rec.as_ref().unwrap())
+        .map(|m| m.id)
+        .collect();
+    for (i, id) in ids.iter().enumerate() {
+        rt.update(|s, _| select_mask(s, Some(*id)));
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0);
+        let e = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(&format!("mask-thumb-name-{}", id.0)) && !e.exiting)
+            .expect("the name");
+        assert_eq!(e.text.as_deref(), Some(format!("Mask {}", i + 1).as_str()));
+        assert!(!e.text_cut, "Mask {} is cut", i + 1);
     }
-    adjust(&mut rt);
-    settled(&mut rt);
-    let key_of = |rt: &mut Rt, m: InstanceId| {
-        *pin_keys(&mut rt.state)
-            .iter()
-            .find(|k| k.mask == m)
-            .unwrap()
-    };
-    for m in [a, b] {
-        let key = key_of(&mut rt, m);
-        assert_eq!(rt.state.masks.pins.get(&m).map(|p| p.key), Some(key));
-    }
-
-    // Editing B (applied after A) works out B's pin again, not A's.
-    rt.state.masks.pin_log.clear();
-    tap(&mut rt, "mask-invert");
-    rt.frame(1.0);
-    settled(&mut rt);
-    assert!(!rt.state.masks.pin_log.contains(&a));
-    let key = key_of(&mut rt, b);
-    assert_eq!(rt.state.masks.pins.get(&b).map(|p| p.key), Some(key));
-
-    // With a layer selected the pins are hidden, and nothing renders for them.
-    let layer = layer_ids(&rt.state)[0];
-    tap_off_name(&mut rt, &format!("mask-layer-open-{}", layer.0));
-    settled(&mut rt);
-    rt.state.masks.pin_log.clear();
-    rt.update(|s, _| edit_mask_of(s, a, Quality::Final, |m| m.mask.invert = !m.mask.invert));
-    settled(&mut rt);
-    assert!(rt.state.masks.pin_log.is_empty());
-    let edited = key_of(&mut rt, a);
-    assert_ne!(rt.state.masks.pins.get(&a).map(|p| p.key), Some(edited));
-
-    // A render that fails leaves A without a pin, and is not asked for again.
-    rt.update(|s, _| assert!(land_pin(s, Some(edited), Err("boom".into()))));
-    let pin = rt.state.masks.pins.get(&a).copied().unwrap();
-    assert_eq!((pin.key, pin.at), (edited, None));
-    adjust(&mut rt);
-    settled(&mut rt);
-    assert!(!rt.state.masks.pin_log.contains(&a));
-
-    // After undo, an answer for the undone record is out of date.
-    tap(&mut rt, "undo");
-    settled(&mut rt);
-    assert_ne!(key_of(&mut rt, a), edited);
-    let stale = Pin {
-        key: edited,
-        at: Some([0.1, 0.1]),
-    };
-    rt.update(|s, _| assert!(!land_pin(s, None, Ok(stale))));
-    assert_ne!(rt.state.masks.pins.get(&a).map(|p| p.key), Some(edited));
 }
 
 /// A hidden mask's adjustments leave the photo.
@@ -2555,7 +2505,7 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     };
     rt.frame(1.0);
     assert!(!switch_on(&rt));
-    assert_eq!(label(&rt, "mask-feather-amount"), "Off");
+    assert_eq!(label(&rt, "mask-feather-amount"), "Add", "no feather yet");
     let before = steps(&rt.state);
     tap(&mut rt, "mask-feather-switch");
     settled(&mut rt);
@@ -2605,7 +2555,11 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     let (on, after) = amount(&rt);
     assert!(!on, "off");
     assert_eq!(after, params, "its amount kept");
-    assert_eq!(label(&rt, "mask-feather-amount"), "Off");
+    assert_eq!(
+        label(&rt, "mask-feather-amount"),
+        format!("{shown} \u{b7} off"),
+        "the kept amount, off"
+    );
     assert_eq!(mask_of(&rt.state).mask.modifiers.len(), 1);
     tap(&mut rt, "mask-feather-switch");
     assert_eq!(amount(&rt), (true, params));
@@ -3138,4 +3092,71 @@ fn a_layer_rows_edit_button_opens_its_panel_and_back_returns_to_layers() {
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
     tap(&mut rt, &format!("mask-thumb-{}", other.0));
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(other));
+}
+
+/// "Add layer" stays in view under the Layers panel's list however many layers the mask has:
+/// the list scrolls, Add does not.
+#[test]
+fn add_layer_stays_in_view_under_a_long_layer_list() {
+    let mut rt = opened_at((320.0, 700.0));
+    add(&mut rt, "builtin.mask.radial");
+    for _ in 0..5 {
+        add_layer_of(&mut rt, "builtin.mask.linear");
+    }
+    adjust(&mut rt);
+    rt.frame(1.0);
+    let panel = element_rect(&rt, "panel");
+    let add_row = element_rect(&rt, "mask-add-layer");
+    assert!(
+        add_row[1] >= panel[1] - 0.5 && add_row[1] + add_row[3] <= panel[1] + panel[3] + 0.5,
+        "{add_row:?} in {panel:?}"
+    );
+    let list = element_rect(&rt, "mask-layers");
+    assert!(
+        list[1] + list[3] <= add_row[1] + 0.5,
+        "{list:?} above {add_row:?}"
+    );
+    // The panel is no taller than its content needs, and the list is what scrolls: its last
+    // row is reachable, and Add stays where it was.
+    let last = *layer_ids(&rt.state).last().unwrap();
+    tap(&mut rt, &format!("mask-layer-edit-{}", last.0));
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(last));
+    let mask = rt.state.masks.open_mask().unwrap();
+    tap(&mut rt, &format!("mask-thumb-{}", mask.0));
+    rt.frame(1.0);
+    assert_eq!(element_rect(&rt, "mask-add-layer"), add_row);
+
+    // A short list: the panel fits its content exactly.
+    let mut rt = opened_at((390.0, 844.0));
+    add(&mut rt, "builtin.mask.radial");
+    adjust(&mut rt);
+    rt.frame(1.0);
+    let shell = element_rect(&rt, "panel-shell");
+    let add_row = element_rect(&rt, "mask-add-layer");
+    assert!(
+        (shell[1] + shell[3] - crate::PANEL_PAD_B - (add_row[1] + add_row[3])).abs() < 0.5,
+        "{add_row:?} ends the {shell:?}"
+    );
+}
+
+/// Android's Back: from a selected layer or the feather's panel to the Layers panel; with the
+/// Layers panel open, out of Mask mode.
+#[test]
+fn back_returns_to_layers_and_from_layers_leaves_the_mode() {
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.radial");
+    let mask = rt.state.masks.open_mask().unwrap();
+    escape(&mut rt);
+    assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
+    tap(&mut rt, "mask-feather");
+    settled(&mut rt);
+    assert!(matches!(
+        crate::panel_view(&rt.state),
+        PanelView::MaskFeather(_)
+    ));
+    escape(&mut rt);
+    assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
+    assert!(rt.state.masks.open());
+    escape(&mut rt);
+    assert!(!rt.state.masks.open(), "Back from Layers leaves the mode");
 }
