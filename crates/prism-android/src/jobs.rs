@@ -85,7 +85,6 @@ impl<T: Send + 'static> Jobs<T> {
     }
 
     /// Jobs are queued or running, or answers wait to be taken.
-    #[cfg(test)]
     pub(crate) fn busy(&self) -> bool {
         !lock(&self.shared.queue).is_empty()
             || self.shared.running.load(Ordering::SeqCst) > 0

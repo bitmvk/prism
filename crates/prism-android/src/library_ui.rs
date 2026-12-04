@@ -1288,7 +1288,7 @@ fn copy_edits(s: &mut State) {
         Some(key) => s
             .lib
             .library
-            .store()
+            .store_for(id)
             .load(&prism_core::edit::SourceId(key.to_string())),
         None => Ok(None),
     };
