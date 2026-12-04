@@ -12399,10 +12399,14 @@ fn rough_crop_declines_with_a_mask_or_frame_tool_above() {
         .unwrap()
         .clone();
     assert!(frame_sensitive(&vignette) && !frame_sensitive(&curve));
+    // Each check treats the base as rendered from the changed record, so only the rule
+    // under test (what lies above the crop) decides.
+    let current = |s: &mut State| s.base_rec = s.view_record(Some(CropView::Crop(id)));
     rt.update(|s, _| {
         let rec = s.rec.as_mut().unwrap();
         let inst = rec.instance(&vignette);
         rec.stack.push(StackEntry::Tool(inst));
+        current(s);
         assert!(!s.show_rough_crop(id), "a vignette above reads the frame");
         let rec = s.rec.as_mut().unwrap();
         rec.stack.pop();
@@ -12410,12 +12414,14 @@ fn rough_crop_declines_with_a_mask_or_frame_tool_above() {
         let inside = rec.instance(&exposure);
         m.entries = vec![StackEntry::Tool(inside)];
         rec.stack.push(StackEntry::Masked(m));
+        current(s);
         assert!(!s.show_rough_crop(id), "a masked entry above");
         let rec = s.rec.as_mut().unwrap();
         rec.stack.pop();
         // A per-pixel tone tool above changes no pixel positions.
         let inst = rec.instance(&curve);
         rec.stack.push(StackEntry::Tool(inst));
+        current(s);
         assert!(
             s.show_rough_crop(id),
             "a tone tool above keeps the rough crop"
