@@ -36,6 +36,67 @@ const WHEEL_RING: f32 = 13.0;
 /// wobbly tap or the first tap of a double-tap never writes an intermediate value.
 pub(crate) const DRAG_SLOP: f32 = 2.0;
 
+/// How far a finger on a horizontal control ([`axis_move`]) travels along one axis before the
+/// control decides between changing its value and scrolling the panel.
+const AXIS_DECIDE: f32 = 12.0;
+
+/// What a drag on a horizontal control (a slider, range bar or matrix cell) is: not decided
+/// yet, changing the value, or scrolling the bottom panel (from its scroll offset `from`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum AxisLock {
+    Undecided,
+    Value,
+    Pan { from: f32 },
+}
+
+/// Starts a drag on the horizontal control `key` ([`axis_move`]).
+pub(crate) fn axis_down(s: &mut State, key: &str) {
+    s.axis_lock = Some((key.to_string(), AxisLock::Undecided));
+}
+
+/// Decides what a move of a drag on the horizontal control `key` does. Rune hands such a
+/// control (`touch_drag_axis(true)`) every finger whose first 8 points went mostly sideways,
+/// which a thumb swiping up often does; its later sideways drift would then change the value.
+/// So the control only changes its value once the finger has gone [`AXIS_DECIDE`] points
+/// mostly sideways; a finger that goes that far mostly up or down scrolls the panel instead,
+/// for the rest of the drag.
+pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> AxisLock {
+    let lock = match &s.axis_lock {
+        Some((k, l)) if k == key => *l,
+        _ => AxisLock::Undecided,
+    };
+    let lock = match lock {
+        AxisLock::Undecided if d.dy.abs() > d.dx.abs() && d.dy.abs() >= AXIS_DECIDE => {
+            AxisLock::Pan {
+                from: s.panel_scroll.get(),
+            }
+        }
+        AxisLock::Undecided if d.dx.abs() >= d.dy.abs() && d.dx.abs() >= AXIS_DECIDE => {
+            AxisLock::Value
+        }
+        l => l,
+    };
+    match lock {
+        AxisLock::Pan { from } => tx.scroll_to_y("panel", from - d.dy),
+        AxisLock::Value => return lock,
+        AxisLock::Undecided => {}
+    }
+    // Nothing the view reads changes until the drag changes the value.
+    tx.live_only();
+    s.axis_lock = Some((key.to_string(), lock));
+    lock
+}
+
+/// Ends a drag on the horizontal control `key`: whether it may still change the value (it did
+/// not turn into a scroll of the panel; a short drag that never decided ends as before).
+pub(crate) fn axis_up(s: &mut State, key: &str) -> bool {
+    let lock = match s.axis_lock.take() {
+        Some((k, l)) if k == key => l,
+        _ => AxisLock::Undecided,
+    };
+    !matches!(lock, AxisLock::Pan { .. })
+}
+
 /// A compact slider row in points: the name and value on a [`CONTROL_LABEL_H`] line, then a
 /// [`SLIDER_TRACK_H`] track zone with a [`SLIDER_KNOB_D`] thumb. The control itself is
 /// [`SLIDER_HIT_H`] tall and reaches [`SLIDER_HIT_OVERHANG`] past the track zone on both sides
@@ -411,9 +472,13 @@ pub(crate) fn slider_with_track(
                     // Save the starting value; Up decides between a tap and a drag.
                     // A double-tap off the thumb falls through as a second step-tap.
                     d.data = cur;
+                    axis_down(s, &key);
                 }
                 Phase::Move => {
                     if d.data.is_nan() {
+                        return;
+                    }
+                    if axis_move(s, &key, d, tx) != AxisLock::Value {
                         return;
                     }
                     // `moved` covers a write from elsewhere; the set covers a pointer that
@@ -440,9 +505,10 @@ pub(crate) fn slider_with_track(
                         return;
                     }
                     let start = d.data;
+                    let sideways = axis_up(s, &key);
                     let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
                     let moved = (live_val(s) - start).abs() > 1e-6;
-                    if d.cancelled() {
+                    if d.cancelled() || !sideways {
                         if moved {
                             set_param(s, id, &drag_path, start, Quality::Final);
                         }
@@ -2756,9 +2822,13 @@ pub(crate) fn range(
                     // lo -> +(lo + 1.0), hi -> -(hi + 1.0). Never mutates on Down.
                     let h = nearest_range_handle(r, d.x, track);
                     d.data = if h == 0 { r.lo + 1.0 } else { -(r.hi + 1.0) };
+                    axis_down(s, &key);
                 }
                 Phase::Move => {
                     if d.data.is_nan() || d.data == 0.0 {
+                        return;
+                    }
+                    if axis_move(s, &key, d, tx) != AxisLock::Value {
                         return;
                     }
                     let is_lo = d.data > 0.0;
@@ -2787,9 +2857,10 @@ pub(crate) fn range(
                     let is_lo = d.data > 0.0;
                     let start = d.data.abs() - 1.0;
                     let cur = if is_lo { r.lo } else { r.hi };
+                    let sideways = axis_up(s, &key);
                     let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
                     let moved = (cur - start).abs() > 1e-6;
-                    if d.cancelled() {
+                    if d.cancelled() || !sideways {
                         if moved {
                             if is_lo {
                                 r.lo = start.min(r.hi);
@@ -3121,9 +3192,13 @@ pub(crate) fn matrix3(
                             // A press on another cell cancels the first cell's pending dialog.
                             s.matrix_last_tap = None;
                             d.data = m.0[row_i][col_i] as f32;
+                            axis_down(s, &cell_key);
                         }
                         Phase::Move => {
                             if d.data.is_nan() {
+                                return;
+                            }
+                            if axis_move(s, &cell_key, d, tx) != AxisLock::Value {
                                 return;
                             }
                             let cur = m.0[row_i][col_i] as f32;
@@ -3152,9 +3227,10 @@ pub(crate) fn matrix3(
                                 return;
                             }
                             let cur = m.0[row_i][col_i] as f32;
+                            let sideways = axis_up(s, &cell_key);
                             let dragged = s.drag_moved.remove(&cell_key) || d.dx.abs() >= DRAG_SLOP;
                             let moved = (cur - d.data).abs() > 1e-6;
-                            if d.cancelled() {
+                            if d.cancelled() || !sideways {
                                 s.matrix_last_tap = None;
                                 if moved {
                                     m.0[row_i][col_i] = d.data as f64;

@@ -4,7 +4,7 @@ use super::*;
 use crate::history::Dir;
 use crate::tests::{
     element_rect, idle, open_via, opened, opened_at, photo_png2, reveal_in_strip, settle, tap,
-    toast_text,
+    toast_text, toggle_stack,
 };
 use rune::{Key, KeyEvent, Runtime, TouchPhase};
 
@@ -940,10 +940,9 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     tap(&mut rt, &format!("instance-option-{}", id.0));
     assert_eq!(rt.state.selected, Some(id));
 
-    // The tool row's stack cell lists the mask's adjustments; rows reorder, toggle, edit and
-    // remove.
+    // The stack button lists the mask's adjustments; rows reorder, toggle, edit and remove.
     settled(&mut rt);
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settled(&mut rt);
     assert!(!has(&rt, "mask-chip"));
     assert!(
@@ -1228,7 +1227,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     let id = rt.state.pending.as_ref().unwrap().id;
     rt.update(|s, _| crate::set_param(s, id, &exposure(), 0.5, Quality::Final));
     settled(&mut rt);
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settled(&mut rt);
 
     // Indented under the mask's row, last applied first.
@@ -1245,7 +1244,8 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     assert!(!rt.state.find_instance(a).unwrap().enabled);
     tap(&mut rt, &format!("toggle-{}", a.0));
 
-    // A drag moves one only within its mask.
+    // A drag within its mask reorders it there (dragged out of the mask's rows it would go to
+    // the stack: see `editor_ui_tests`).
     let top = rt
         .state
         .rec
@@ -1257,7 +1257,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
         .collect::<Vec<_>>();
     let h = element_rect(&rt, &format!("drag-{}", b.0));
     let c = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
-    drag(&mut rt, c, (c.0, c.1 + crate::STACK_ROW_PITCH * 3.0));
+    drag(&mut rt, c, (c.0, c.1 + crate::STACK_ROW_PITCH));
     settled(&mut rt);
     assert_eq!(inner(&rt), [b, a]);
     let after: Vec<_> = rt
@@ -1279,14 +1279,14 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     done(&mut rt);
 
     // An adjustment's edit enters it on its mask with that adjustment's panel.
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settled(&mut rt);
     tap(&mut rt, &format!("stack-edit-{}", a.0));
     settled(&mut rt);
     assert_eq!(rt.state.masks.adjusted(), Some(mask));
     assert_eq!(crate::panel_view(&rt.state), PanelView::Tool(a));
     done(&mut rt);
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settled(&mut rt);
     tap(&mut rt, &format!("remove-{}", a.0));
     assert_eq!(inner(&rt), [b]);
@@ -1927,7 +1927,7 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
 
 /// Mask mode's header replaces the editor's and looks like it in nothing but its undo and
 /// redo: an accent fill, "Masks", the overlay toggle and ✓ (a selected mask's adjustments
-/// open from the tool row's stack cell).
+/// open from the floating stack button).
 #[test]
 fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
     let mut rt = crate::tests::opened_at((320.0, 700.0));
@@ -1984,7 +1984,7 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
             "mask-done",
         ],
     );
-    // The adjustments open from the tool row's first cell, not the header.
+    // The adjustments open from the floating stack button, not the header.
     assert!(has(&rt, "stack"));
     // The strip stays on the photo.
     let [x, _, w, _] = element_rect(&rt, "mask-strip");
@@ -2923,8 +2923,9 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     settled(&mut rt);
     tiles(&mut rt, TileNamespace::Edited);
 
+    // Low on the photo, above the stack button in its corner.
     let p = element_rect(&rt, "preview");
-    let at = (p[0] + 30.0, p[1] + p[3] - 30.0);
+    let at = (p[0] + 30.0, p[1] + p[3] - 90.0);
     rt.frame(1.0);
     rt.pointer_down(at.0, at.1);
     for _ in 0..25 {

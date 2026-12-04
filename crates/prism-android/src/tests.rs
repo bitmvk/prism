@@ -140,6 +140,26 @@ pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.frame(1.0 / 60.0);
 }
 
+/// Opens the stack panel as a user does: Back closes any other panel (the floating stack
+/// button shows only while none is open), then a tap on the button, and steps past the
+/// panel's opening. With the stack panel open it closes it instead.
+pub(super) fn toggle_stack(rt: &mut Runtime<State>) {
+    rt.frame(0.0);
+    let open = panel_view(&rt.state);
+    if open != PanelView::Hidden {
+        rt.update(|s, _| close_panels(s));
+        rt.frame(1.0);
+        if open == PanelView::Stack {
+            return;
+        }
+    }
+    // Past the button's fade-in, then past the panel's opening, so its rows are where they
+    // land.
+    rt.frame(1.0);
+    tap(rt, "stack");
+    rt.frame(1.0);
+}
+
 /// Closes the open panel the way a user does (panels have no close button): by tapping the
 /// cell or button that opened it again.
 pub(super) fn close_panel(rt: &mut Runtime<State>) {
@@ -149,9 +169,14 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
     let key = match panel_view(s) {
         PanelView::Hidden => return,
         PanelView::Tool(id) => format!("tool-{}", tool_of(id)),
-        PanelView::Stack => "stack".into(),
+        // The stack's button hides while a panel is open: Back closes it.
+        PanelView::Stack => {
+            rt.update(|s, _| close_panels(s));
+            rt.frame(1.0 / 60.0);
+            return;
+        }
         PanelView::Raw => "tool-raw".into(),
-        PanelView::Tools => "tool-more".into(),
+        PanelView::Tools => "tool-all".into(),
         // A mask layer's panel goes back to its mask's adjustments from the mask's thumbnail.
         PanelView::Layer(_) => {
             let mask = s.masks.open_mask().expect("a selected mask");
@@ -463,7 +488,7 @@ fn stack_panel_reorders_hides_and_removes() {
             .collect::<Vec<_>>(),
         ["builtin.basic", "builtin.vignette"]
     );
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     assert!(rt.state.show_stack);
     rt.frame(0.0);
     let exposure = rt.state.rec.as_ref().unwrap().stack[0].id();
@@ -1585,7 +1610,7 @@ fn the_panel_appears_and_disappears_from_real_taps() {
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "× closes");
     assert_eq!(rt.state.selected, None);
     assert!(rt.state.pending.is_none());
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Stack);
     close_panel(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
@@ -3074,7 +3099,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     });
     settle(&mut rt, "exposure edited", idle);
 
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     rt.frame(0.0);
     // Verify bottom-to-top display: vignette (top) -> color_grading -> exposure (bottom).
     let (_, y_vig) = rt.find(&format!("entry-{}", vig_id.0)).expect("vig");
@@ -3091,7 +3116,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     assert!(!rt.state.show_stack);
     assert_eq!(rt.state.selected, Some(exp_id));
     assert_eq!(instances(&rt.state).len(), 3);
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     rt.frame(0.0);
     settle(&mut rt, "stack reopened", idle);
 
@@ -3199,7 +3224,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
     );
 
     // Dragging a tool downward past the bottom onto the fixed RAW row refuses with a toast.
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     rt.frame(0.0);
     assert!(rt.find("entry-raw").is_some(), "RAW block shown at bottom");
     let (hx, hy) = rt.find(&format!("drag-{}", exp_id.0)).expect("exp handle");
@@ -9900,7 +9925,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
         Some(id2),
         "toolbar opens topmost existing instance"
     );
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     rt.frame(0.5);
     tap(&mut rt, &format!("stack-edit-{}", id1.0));
     rt.frame(0.5);
@@ -10133,7 +10158,7 @@ fn stack_drag_animates_siblings_and_glides_on_drop() {
         add_tool(s, &ToolId::new("builtin.vignette"));
     });
     settle(&mut rt, "three tools", idle);
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settle(&mut rt, "stack settled", idle);
 
     let cg_id = rt.state.rec.as_ref().unwrap().stack[1].id();
@@ -10232,7 +10257,7 @@ fn panel_header_icon_does_not_morph_when_switching_from_stack_to_basic() {
     let basic_id = rt.state.selected.expect("basic id");
 
     // Open Stack panel (no header icon, wide title text), settle, then switch to Basic.
-    tap(&mut rt, "stack");
+    toggle_stack(&mut rt);
     settle(&mut rt, "stack open", idle);
     tap(&mut rt, &format!("stack-edit-{}", basic_id.0));
 
