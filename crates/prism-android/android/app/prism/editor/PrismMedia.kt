@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -179,13 +180,17 @@ object PrismMedia {
         return try {
             val u = Uri.parse(uri)
             val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= 29) {
+                // Upright already.
                 a.contentResolver.loadThumbnail(u, Size(size, size), null)
             } else {
                 @Suppress("DEPRECATION")
-                MediaStore.Images.Thumbnails.getThumbnail(
+                val mini = MediaStore.Images.Thumbnails.getThumbnail(
                     a.contentResolver, ContentUris.parseId(u),
                     MediaStore.Images.Thumbnails.MINI_KIND, BitmapFactory.Options(),
                 )
+                // MINI_KIND thumbnails are stored unturned: turn them by the photo's
+                // orientation, as the newer API does.
+                mini?.let { upright(it, orientation(u)) }
             }
             bmp?.let {
                 try {
@@ -197,6 +202,29 @@ object PrismMedia {
         } catch (e: Exception) {
             null
         }
+    }
+
+    /** MediaStore's clockwise rotation of image `u`, in degrees (0 when unknown). */
+    private fun orientation(u: Uri): Int {
+        val a = activity ?: return 0
+        @Suppress("DEPRECATION")
+        val col = MediaStore.Images.ImageColumns.ORIENTATION
+        return try {
+            a.contentResolver.query(u, arrayOf(col), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0
+            } ?: 0
+        } catch (e: Exception) {
+            0
+        }
+    }
+
+    /** `bmp` turned clockwise by `degrees` (the same bitmap when 0; the old one is recycled). */
+    private fun upright(bmp: Bitmap, degrees: Int): Bitmap {
+        if (degrees % 360 == 0) return bmp
+        val m = Matrix().apply { postRotate(degrees.toFloat()) }
+        val turned = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        if (turned !== bmp) bmp.recycle()
+        return turned
     }
 
     /** `getPixels` gives unpremultiplied 0xAARRGGBB for any bitmap config, without row padding. */

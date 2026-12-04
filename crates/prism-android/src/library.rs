@@ -10,8 +10,14 @@
 //!   ([`Library::store_for`])
 //! - `library/originals/`: copies of photos picked as files (the system file picker's access
 //!   ends with the session, so those are copied; a photo's URI is then `copy:<file name>`)
-//! - `library/picks/`: thumbnails the picker had to decode itself (photos without a system
-//!   thumbnail, such as many raw files), kept so they are decoded once
+//! - `library/picks/`: thumbnails the picker had to decode itself (photos without an upright
+//!   system thumbnail, such as raw files), kept so they are decoded once
+//! - `library/thumbs-upright`: an empty file marking that the thumbnails are upright. Builds
+//!   before it could keep raw and JPEG thumbnails unturned (without their EXIF or raw
+//!   orientation); [`Library::load`] of a library without it drops, on the writer thread and
+//!   before any thumbnail is read ([`Library::thumbs_ready`]), every thumbnail it can make again
+//!   from the original (photos without edits) and the picker's. The mark is written last, so
+//!   an interrupted cleanup runs again at the next launch
 //!
 //! Every file is written on one background writer thread ([`Jobs`]), in the order asked, each
 //! through a temporary file that is synced before it replaces the old one. A write for a photo
@@ -31,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Version of `library.json`; bump it when a field changes meaning.
@@ -44,6 +50,8 @@ const EDITS_DIR: &str = "edits";
 const ORIGINALS_DIR: &str = "originals";
 /// Picker thumbnails decoded by the app ([`Library::pick_thumb_path`]).
 const PICKS_DIR: &str = "picks";
+/// Marks thumbnails as upright (see the module docs).
+const UPRIGHT_MARK: &str = "thumbs-upright";
 /// Past this many cached picker thumbnails, [`Library::load`] empties the cache.
 const MAX_PICKS: usize = 4000;
 /// URI prefix of a photo copied into [`ORIGINALS_DIR`].
@@ -78,6 +86,10 @@ pub(crate) struct Photo {
     /// file, updated by each open. A re-editable export of a raw finds its original by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key: Option<String>,
+    /// Its aspect ratio (width / height) as seen upright, once known: read from the file's
+    /// headers in the background after import, refined by its thumbnail. Lays out the Library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) aspect: Option<f32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -97,6 +109,8 @@ pub(crate) enum Written {
     Record { photo: u64, rev: u64 },
     /// A removed photo's files, or a sweep.
     Cleanup,
+    /// The thumbnails are upright ([`Library::thumbs_ready`]).
+    Upright,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -235,6 +249,8 @@ pub(crate) struct Library {
     /// dropped, and file writes hold this lock so a removal can't interleave with one.
     live: Arc<Mutex<HashSet<u64>>>,
     writer: Jobs<Written>,
+    /// The thumbnails on disk are upright ([`Library::thumbs_ready`]).
+    upright: Arc<AtomicBool>,
     /// A problem met while loading, for the user.
     warning: Option<String>,
 }
@@ -257,9 +273,14 @@ impl Library {
                 .map_err(|e| e.to_string()),
         };
         match parsed {
-            Ok(None) => Self::new(Some(dir), 1, Vec::new(), None),
+            Ok(None) => {
+                let lib = Self::new(Some(dir), 1, Vec::new(), None);
+                lib.make_thumbs_upright();
+                lib
+            }
             Ok(Some(f)) if f.version <= LIBRARY_VERSION => {
                 let lib = Self::new(Some(dir), f.next_id, f.photos, None);
+                lib.make_thumbs_upright();
                 lib.sweep();
                 lib
             }
@@ -318,6 +339,7 @@ impl Library {
             store: Arc::new(LibraryStore::new(disk)),
             live: Arc::new(Mutex::new(HashSet::new())),
             writer: Jobs::new("prism-library-writer", 1),
+            upright: Arc::new(AtomicBool::new(true)),
             warning,
         };
         lib.reindex();
@@ -427,6 +449,7 @@ impl Library {
                 edited: false,
                 opened_as: None,
                 key: None,
+                aspect: None,
             });
         }
         if added.is_empty() {
@@ -481,6 +504,67 @@ impl Library {
             }),
         );
         self.save();
+    }
+
+    /// Removes photo `id`'s edits, keeping the photo: deletes its record, kept under its
+    /// entry's key or, before its first open, its file's ([`Library::record_of`]). Entries
+    /// sharing that record (the same photo under two URIs) are reset with it. Returns every
+    /// entry reset, none when there were no edits; their thumbnails are the caller's to make
+    /// again. `library.json` is saved by [`Library::save`], once for a batch.
+    pub(crate) fn reset_edits(&mut self, id: u64) -> Vec<u64> {
+        let Some(key) = self.get(id).and_then(Self::record_of).map(str::to_string) else {
+            return Vec::new();
+        };
+        let sharing: Vec<usize> = (0..self.photos.len())
+            .filter(|&i| Self::record_of(&self.photos[i]) == Some(key.as_str()))
+            .collect();
+        if !sharing.iter().any(|&i| self.photos[i].edited) {
+            return Vec::new();
+        }
+        for &i in &sharing {
+            self.photos[i].edited = false;
+        }
+        self.store.forget(&key);
+        if let Some(dir) = self.store.disk.as_ref().map(|d| d.dir.clone()) {
+            let path = CatalogStore { dir }.path_for(&SourceId(key.clone()));
+            // Under the record's key: a save of it still queued is replaced, not run after.
+            self.writer.push_back(
+                format!("rec:{key}"),
+                Box::new(move || {
+                    remove_file(&path);
+                    Ok(Written::Cleanup)
+                }),
+            );
+        }
+        sharing.iter().map(|&i| self.photos[i].id).collect()
+    }
+
+    /// The key photo `p`'s edit record is kept under: its entry's record once it was opened,
+    /// else its file's content key, if known.
+    pub(crate) fn record_of(p: &Photo) -> Option<&str> {
+        p.source.as_deref().or(p.key.as_deref())
+    }
+
+    /// Records photos' aspect ratios (`(id, width / height)`), saving once when any is new or
+    /// differs from the known one by more than 1%.
+    pub(crate) fn set_aspects(&mut self, aspects: &[(u64, f32)]) {
+        let mut changed = false;
+        for &(id, a) in aspects {
+            let Some(&at) = self.by_id.get(&id) else {
+                continue;
+            };
+            if !(a.is_finite() && a > 0.0) {
+                continue;
+            }
+            let p = &mut self.photos[at];
+            if p.aspect.is_none_or(|old| (a / old - 1.0).abs() > 0.01) {
+                p.aspect = Some(a);
+                changed = true;
+            }
+        }
+        if changed {
+            self.save();
+        }
     }
 
     /// Records that photo `id` was opened with its file's content key `opened` and whether its
@@ -569,7 +653,7 @@ impl Library {
     }
 
     /// Writes `library.json` in the background (a newer write still queued replaces it).
-    fn save(&self) {
+    pub(crate) fn save(&self) {
         let Some(dir) = &self.dir else {
             return;
         };
@@ -587,6 +671,55 @@ impl Library {
                 Ok(Written::Library)
             }),
         );
+    }
+
+    /// Drops, once, the thumbnails an older build may have kept unturned (see the module
+    /// docs): those of photos without edits (made again from the original when next shown)
+    /// and the picker's. Edited photos' thumbnails stay: they can't be made again without
+    /// rendering the edit, and are upright when an editor preview last wrote them (one left
+    /// while a crop tool showed the photo uncropped keeps its older thumbnail).
+    /// Runs first on the writer thread; no thumbnail is read until it is done
+    /// ([`Library::thumbs_ready`]).
+    fn make_thumbs_upright(&self) {
+        let Some(dir) = self.dir.clone() else {
+            return;
+        };
+        let thumbs: Vec<PathBuf> = self
+            .photos
+            .iter()
+            .filter(|p| !p.edited)
+            .filter_map(|p| self.thumb_path(p.id))
+            .collect();
+        let done = self.upright.clone();
+        done.store(false, Ordering::SeqCst);
+        self.writer.push_back(
+            "upright".into(),
+            Box::new(move || {
+                let mark = dir.join(UPRIGHT_MARK);
+                if !mark.exists() {
+                    for path in &thumbs {
+                        remove_file(path);
+                    }
+                    if let Err(e) = std::fs::remove_dir_all(dir.join(PICKS_DIR))
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        eprintln!("prism: can't empty the picker's thumbnails: {e}");
+                    }
+                    // Last: an interrupted cleanup runs again.
+                    if let Err(e) = write_atomic(&mark, b"") {
+                        eprintln!("prism: can't mark the thumbnails upright: {e}");
+                    }
+                }
+                done.store(true, Ordering::SeqCst);
+                Ok(Written::Upright)
+            }),
+        );
+    }
+
+    /// Whether thumbnails on disk may be read (and written): false until the one-time cleanup
+    /// of unturned ones ([`Library::make_thumbs_upright`]) is done.
+    pub(crate) fn thumbs_ready(&self) -> bool {
+        self.upright.load(Ordering::SeqCst)
     }
 
     /// Deletes, in the background, the thumbnails and copies no photo refers to (left by a
@@ -948,6 +1081,123 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thumbnails_from_before_they_were_upright_are_dropped_once() {
+        let dir = temp_dir("upright");
+        let mut lib = Library::load(Some(&dir));
+        lib.import(&[pair("a"), pair("b")], 0);
+        lib.note_opened(1, &SourceId("photo-a".into()), true);
+        let t = crate::media::Thumb {
+            width: 2,
+            height: 1,
+            rgba: vec![7; 8],
+        };
+        lib.flush();
+        assert!(lib.thumbs_ready());
+        lib.thumb_writer(1).write(&t).unwrap();
+        lib.thumb_writer(2).write(&t).unwrap();
+        let pick = lib.pick_thumb_path("m", 0).unwrap();
+        write_thumb(&pick, 1, 1, &[0; 4]).unwrap();
+        lib.flush();
+        let mark = dir.join(LIBRARY_DIR).join(UPRIGHT_MARK);
+        // As an older build left it: no mark.
+        std::fs::remove_file(&mark).unwrap();
+
+        let again = Library::load(Some(&dir));
+        again.flush();
+        assert!(again.thumbs_ready());
+        assert!(
+            again.thumb_path(1).unwrap().exists(),
+            "an edited photo's stays"
+        );
+        assert!(
+            !again.thumb_path(2).unwrap().exists(),
+            "made again from the original"
+        );
+        assert!(!pick.exists());
+        assert!(mark.exists());
+
+        // Interrupted before the mark was written: the next launch cleans up again.
+        again.thumb_writer(2).write(&t).unwrap();
+        std::fs::remove_file(&mark).unwrap();
+        let third = Library::load(Some(&dir));
+        third.flush();
+        assert!(!third.thumb_path(2).unwrap().exists());
+        assert!(mark.exists());
+
+        // Once marked, thumbnails made since stay.
+        third.thumb_writer(2).write(&t).unwrap();
+        let fourth = Library::load(Some(&dir));
+        fourth.flush();
+        assert!(fourth.thumb_path(2).unwrap().exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_edits_removes_the_record_and_keeps_the_photo() {
+        let dir = temp_dir("reset");
+        let mut lib = Library::load(Some(&dir));
+        lib.import(&[pair("a")], 0);
+        let rec = record("photo-a");
+        lib.note_opened(1, &rec.source.id, true);
+        lib.save_record(1, &rec, 1);
+        // Reset while the save may still be queued: it never lands after.
+        assert_eq!(lib.reset_edits(1), [1]);
+        lib.save();
+        lib.flush();
+        assert!(lib.store().load(&rec.source.id).unwrap().is_none());
+        let again = Library::load(Some(&dir));
+        let p = again.get(1).unwrap();
+        assert!(!p.edited);
+        assert_eq!(
+            p.source.as_deref(),
+            Some("photo-a"),
+            "the entry keeps its name"
+        );
+        assert!(lib.reset_edits(1).is_empty(), "nothing left to reset");
+        lib.flush();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reset_resets_every_entry_sharing_the_record() {
+        let dir = temp_dir("reset-shared");
+        let mut lib = Library::load(Some(&dir));
+        // The same photo under two URIs: one opened and edited, one only keyed.
+        lib.import(&[pair("a"), pair("b")], 0);
+        let rec = record("photo-a");
+        lib.note_opened(1, &rec.source.id, true);
+        lib.save_record(1, &rec, 1);
+        lib.set_key(2, "photo-a".into());
+        lib.flush();
+        let mut reset = lib.reset_edits(2);
+        reset.sort();
+        assert_eq!(reset, [1, 2], "reset through either entry");
+        lib.flush();
+        assert!(lib.store().load(&rec.source.id).unwrap().is_none());
+        assert!(lib.photos().iter().all(|p| !p.edited));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aspects_are_saved_when_known_and_old_files_load_without_them() {
+        let dir = temp_dir("aspects");
+        let mut lib = Library::load(Some(&dir));
+        lib.import(&[pair("a"), pair("b")], 0);
+        lib.flush();
+        let json = std::fs::read_to_string(dir.join(LIBRARY_DIR).join(LIBRARY_FILE)).unwrap();
+        assert!(!json.contains("aspect"), "unknown aspects aren't written");
+        lib.set_aspects(&[(1, 1.5), (9, 2.0), (2, f32::NAN)]);
+        lib.flush();
+        lib.set_aspects(&[(1, 1.505)]);
+        assert!(!lib.writing(), "within 1%: nothing to save");
+        let again = Library::load(Some(&dir));
+        assert_eq!(again.get(1).unwrap().aspect, Some(1.5));
+        assert_eq!(again.get(2).unwrap().aspect, None);
+        again.flush();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

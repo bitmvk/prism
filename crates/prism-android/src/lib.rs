@@ -54,7 +54,7 @@ use std::time::Duration;
 use tool_row::{tool_bar, tool_label};
 
 /// Long edge of the on-screen preview, in pixels.
-const PREVIEW_LONG_EDGE: f32 = 1600.0;
+pub(crate) const PREVIEW_LONG_EDGE: f32 = 1600.0;
 /// Long edge of an interactive frame (while a control is being dragged), in pixels. The
 /// 1600 px preview proxy is developed once and reused: the stack runs on a quarter of the
 /// pixels, and the fit upscales the result until the full frame lands.
@@ -2801,6 +2801,15 @@ impl State {
         self.open_with(handle, store, None);
     }
 
+    /// The raw tools a new raw photo's record gets ([`DEFAULT_RAW_TOOLS`], as Settings
+    /// leave them).
+    pub(crate) fn raw_tools(&self) -> Vec<&'static str> {
+        DEFAULT_RAW_TOOLS
+            .into_iter()
+            .filter(|&t| t != VIGNETTE_CORRECTION || self.settings.raw_vignette_correction)
+            .collect()
+    }
+
     /// Opens `handle` in the editor as the next photo on a worker thread, releasing the
     /// previous one, with its edits loaded from and saved to `store`. A re-editable export
     /// ([`nd_export`]) opens its original instead, with its edits; `find` finds a linked
@@ -2819,10 +2828,7 @@ impl State {
         // The library photo being edited keeps its edits; the next one opens in the editor.
         library_ui::save_now(self);
         self.lib.screen = library_ui::Screen::Editor;
-        let raw_tools: Vec<&'static str> = DEFAULT_RAW_TOOLS
-            .into_iter()
-            .filter(|&t| t != VIGNETTE_CORRECTION || self.settings.raw_vignette_correction)
-            .collect();
+        let raw_tools = self.raw_tools();
         // Both bumps happen on the UI thread, the moment the picker answered: every
         // in-flight preview is stale from now on (its source is about to be freed), and
         // this open owns the generation the worker must still see to be allowed to
@@ -10722,12 +10728,14 @@ pub fn start() {
 rune::android_main!(start);
 
 mod app_data;
+mod bento;
 mod crop_frame;
 mod exif;
 mod eyedropper;
 mod history;
 mod jobs;
 mod library;
+mod library_batch;
 mod library_ui;
 mod masks;
 mod media;
