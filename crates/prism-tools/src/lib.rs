@@ -1406,14 +1406,6 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
             set(p, "geometry.constrain", ParamValue::Bool(false));
         }
     } else if constrain && uncovers {
-        // Editing the crop box never zooms the photo out: while the current Scale still
-        // covers the new box (a move, which the drag clamps to what this Scale covers, or a
-        // shrink) Scale stays; past that it refits up to the smallest Scale that covers.
-        if changed.is("crop.rect")
-            && covers_crop(&GeomParams::new(p, ctx), in_frame, ctx.lens_warp.as_deref())
-        {
-            return;
-        }
         let (scale, covered) = fit_scale(p, ctx);
         set(p, "geometry.scale", ParamValue::Float(scale));
         set(p, "geometry.scale_manual", ParamValue::Bool(false));
@@ -1441,14 +1433,6 @@ pub fn geometry_uncropped(p: &Params) -> Option<Params> {
         return None;
     }
     Some(out)
-}
-
-/// `p` as the Guided Upright panel shows it: no crop (like [`geometry_uncropped`]) and
-/// Scale at 100 %, so every guide endpoint lies on the photo even when Constrain crop zooms
-/// in. `None` if `p` is not a geometry instance.
-pub fn geometry_guided_view(p: &Params) -> Option<Params> {
-    let mut out = geometry_uncropped(p)?;
-    set_struct_field(&mut out, "geometry", "scale", ParamValue::Float(100.0)).then_some(out)
 }
 
 /// Drags a crop handle to `pos` (pre-crop frame): a corner (`tl`, `tr`, `br`, `bl`) resizes
@@ -1504,9 +1488,11 @@ fn geometry_drag(p: &mut Params, ctx: &Ctx, id: &str, pos: Pt) {
 
 /// The crop box `r` (effective, pre-crop frame) moved so its centre heads for `pos`, kept
 /// inside the frame. Under Constrain crop it also stays inside the transformed image at the
-/// current Scale (the [`covers_crop`] test [`fit_scale`] uses), so a move never changes
-/// Scale: the box goes as far along the drag as stays covered, then slides along x or y
-/// alone. A box the current Scale does not cover to begin with moves inside the frame only.
+/// Scale in `p` (the [`covers_crop`] test [`fit_scale`] uses): the box goes as far along
+/// the drag as stays covered, then slides along x or y alone. The app keeps Scale as it was
+/// while a move drags (it writes the box without `on_change`) and commits the release
+/// normally, which refits. A box the Scale does not cover to begin with moves inside the
+/// frame only.
 fn crop_move(p: &Params, ctx: &Ctx, r: Rect, pos: Pt) -> Rect {
     let in_frame = [ctx.frame.width(), ctx.frame.height()];
     let mut g = GeomParams::new(p, ctx);
