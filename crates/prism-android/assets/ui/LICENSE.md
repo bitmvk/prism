@@ -1,6 +1,7 @@
 # UI icons
 
-`mask-overlay.svg` is Prism's own, drawn in Lucide's style, under Prism's MIT license.
+`mask-overlay.svg` and `mask-layers.svg` are Prism's own, drawn in Lucide's style, under Prism's
+MIT license.
 The other `*.svg` in this folder are from [Lucide](https://lucide.dev) `lucide-static@1.84.0`
 (folder-open, download, layers, chevron-up, chevron-down, eye, eye-off, trash-2,
 rotate-ccw, plus, x, sliders-horizontal, pencil, undo-2, redo-2, pipette, contrast, ellipsis-vertical, arrow-left,

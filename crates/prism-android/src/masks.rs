@@ -1,16 +1,16 @@
 //! Mask mode, Lightroom's model: one mode over the photo in which what is selected decides what
-//! the bottom shows. A floating strip lists the top-level masks and a + making one; the selected
-//! one expands into its layers with its own buttons (an arrow at the strip's end collapses it,
-//! as selecting a layer does). Masks nested in a mask's adjustments are reached from the stack.
-//! With no mask, the strip is all there is: no bottom row, no panel.
-//! With a mask selected, the bottom is the editor's own tool row and panels writing to that
-//! mask's adjustments ([`crate::Place::Mask`]); with a layer selected, it is that layer's panel
-//! and the layer takes the photo's one-finger input. A new mask is always made with its first
-//! layer, and a new layer always adds; both pick their type in the type dialog. The mask shows
-//! in red over the photo: briefly after it is selected or what it selects changes (not its
-//! adjustments), always while a layer is selected or the overlay is pinned on. While a mask is
-//! selected, a pin on the photo marks each top-level mask, and holding the photo shows it
-//! without that mask.
+//! the bottom shows. A slim bar over the top of the photo picks a top-level mask, and its +
+//! makes one; it never expands. Masks nested in a mask's adjustments are reached from the stack.
+//! With no mask, the bar is all there is: no bottom row, no panel.
+//! With a mask selected, the bottom is the editor's tool row and panels writing to that mask's
+//! adjustments ([`crate::Place::Mask`]), led by the Layers cell: its panel holds the mask's
+//! Hide / Show, Invert and Feather switch over its layer list. Only one panel shows at a time.
+//! With a layer selected (its row's edit button), the bottom is that layer's panel and the layer
+//! takes the photo's one-finger input. A new mask is always made with its first layer, and a new
+//! layer always adds; both pick their type in the type dialog. The mask shows in red over the
+//! photo: briefly after it is selected or what it selects changes (not its adjustments), always
+//! while a layer is selected or the overlay is pinned on. While a mask is selected, a pin on the
+//! photo marks each top-level mask, and holding the photo shows it without that mask.
 //!
 //! The selected layer takes the photo's one-finger input: a brush paints and a gradient's
 //! handles are dragged; two fingers always zoom and pan. Positions go through [`Mapping`] so
@@ -199,7 +199,7 @@ enum Flash {
 
 /// Mask mode.
 struct View {
-    /// The selected mask; `None` only while there is no mask (the strip's + makes one).
+    /// The selected mask; `None` only while there is no mask (the bar's + makes one).
     mask: Option<InstanceId>,
     selected: Selected,
     /// The type dialog is open.
@@ -219,12 +219,12 @@ struct View {
     place: Option<InstanceId>,
     /// Counts mask edits that skip the photo render (see [`edit_live`]).
     live_rev: u64,
-    /// The strip lists the selected mask's layers and buttons. Selecting a layer collapses it
-    /// to the thumbnails, selecting the mask expands it, and its arrow toggles it.
-    expanded: bool,
-    /// The whole-mask feather's panel is open.
+    /// The Layers panel is open (the Layers cell): the selected mask's switches and layers.
+    layers: bool,
+    /// The whole-mask feather's panel is open, reached from the Layers panel and going back to
+    /// it.
     feather: bool,
-    /// The mask whose thumbnail the strip last scrolled into view.
+    /// The mask whose thumbnail the bar last scrolled into view.
     revealed: Option<InstanceId>,
 }
 
@@ -691,39 +691,58 @@ fn feather_of(m: &MaskStack) -> Option<&Instance> {
     m.mask.modifiers.iter().find(|i| i.tool.0 == FEATHER_TOOL)
 }
 
-/// The Feather button of mask `mask` (the selected one): opens its feather's panel, first
-/// adding the feather as one step when the mask has none; closes the panel when it is open.
-fn feather_button(s: &mut State, mask: InstanceId) {
+/// The Layers panel's Feather row of mask `mask` (the selected one): opens its feather's panel
+/// in place of the Layers panel, first adding the feather (on) as one step when the mask has
+/// none.
+fn open_feather(s: &mut State, mask: InstanceId) {
     if s.masks.open_mask() != Some(mask) {
         return;
     }
-    let has = current(s).and_then(feather_of).is_some();
-    if has && s.masks.view.as_ref().is_some_and(|v| v.feather) {
-        return close_panels_of_mode(s);
-    }
-    if !has {
-        let Some(eng) = s.engine.clone() else { return };
-        let Some(def) = eng.registry().tool(&ToolId::new(FEATHER_TOOL)).cloned() else {
-            return;
-        };
-        s.edit(Quality::Final, |rec| {
-            let inst = rec.instance(&def);
-            if let Some(m) = rec.find_mask_stack_mut(mask) {
-                m.mask.modifiers.push(inst);
-            }
-        });
+    if current(s).and_then(feather_of).is_none() {
+        add_feather(s, mask);
     }
     end_gesture(s);
     close_panels(s);
     if let Some(v) = &mut s.masks.view {
         v.selected = Selected::Mask;
+        v.layers = true;
         v.feather = true;
     }
 }
 
-/// Turns mask `mask`'s feather on or off (its panel's switch). Off keeps its amount: the
-/// modifier stays, disabled.
+/// Adds a whole feather, on at its default amount, to mask `mask` as one step.
+fn add_feather(s: &mut State, mask: InstanceId) {
+    let Some(eng) = s.engine.clone() else { return };
+    let Some(def) = eng.registry().tool(&ToolId::new(FEATHER_TOOL)).cloned() else {
+        return;
+    };
+    s.edit(Quality::Final, |rec| {
+        let inst = rec.instance(&def);
+        if let Some(m) = rec.find_mask_stack_mut(mask) {
+            m.mask.modifiers.push(inst);
+        }
+    });
+}
+
+/// The feather panel's back button: the Layers panel again.
+fn feather_back(s: &mut State) {
+    if let Some(v) = &mut s.masks.view {
+        v.feather = false;
+    }
+}
+
+/// Turns mask `mask`'s feather on or off (the Feather switch). Off keeps its amount: the
+/// modifier stays, disabled. A mask without a feather gets one, on.
 fn toggle_feather(s: &mut State, mask: InstanceId) {
+    let has = s
+        .rec
+        .as_ref()
+        .and_then(|r| find_stack(&r.stack, mask))
+        .and_then(feather_of)
+        .is_some();
+    if !has {
+        return add_feather(s, mask);
+    }
     edit_mask_of(s, mask, Quality::Final, |m| {
         if let Some(f) = m
             .mask
@@ -791,8 +810,8 @@ fn duplicate_mask(s: &mut State, id: InstanceId) {
 
 // ── entering, selecting, leaving ────────────────────────────────────
 
-/// Enters Mask mode with `mask` selected, or the newest mask; with no mask, only the strip and
-/// its + show. In the mode already, selects `mask`.
+/// Enters Mask mode with `mask` selected, or the newest mask, its Layers panel open; with no
+/// mask, only the bar and its + show. In the mode already, selects `mask`.
 pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
     // The record is about to be replaced.
     if s.open_in_flight || s.rec.is_none() {
@@ -813,7 +832,7 @@ pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
             handle: None,
             place: None,
             live_rev: 0,
-            expanded: true,
+            layers: true,
             feather: false,
             revealed: None,
         });
@@ -826,12 +845,15 @@ pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
     select_mask(s, mask);
 }
 
-/// Selects mask `mask`, so the tool row edits its adjustments, expands its layers when a layer
-/// was selected, and shows it in red for a moment. `None` (no mask left) leaves the strip's +.
+/// Selects mask `mask`, so the tool row edits its adjustments, and shows it in red for a
+/// moment. Coming back from one of its layers opens the Layers panel the layer was edited
+/// from; another mask's selection keeps the Layers panel (or the feather's, as the Layers
+/// panel) open, now on `mask`. `None` (no mask left) leaves the bar's +.
 pub(crate) fn select_mask(s: &mut State, mask: Option<InstanceId>) {
     let Some(v) = &s.masks.view else { return };
     let other = v.mask != mask;
     let from_layer = v.selected != Selected::Mask;
+    let layers = v.layers || v.feather || from_layer;
     if other || from_layer {
         end_gesture(s);
     }
@@ -845,9 +867,9 @@ pub(crate) fn select_mask(s: &mut State, mask: Option<InstanceId>) {
         v.mask = mask;
         v.selected = Selected::Mask;
         v.place = None;
-        v.feather = false;
+        v.feather &= !other && !from_layer;
+        v.layers = layers;
         v.picker = None;
-        v.expanded |= from_layer;
         v.flash = if mask.is_some() {
             Flash::Pending
         } else {
@@ -870,7 +892,6 @@ pub(crate) fn select_layer(s: &mut State, id: InstanceId) {
         v.picker = None;
         v.place = None;
         v.feather = false;
-        v.expanded = false;
         // The overlay is on while a layer is selected: no flash is left to end.
         v.flash = Flash::Off;
     }
@@ -907,11 +928,37 @@ pub(crate) fn close_picker(s: &mut State) -> bool {
         .is_some_and(|v| v.picker.take().is_some())
 }
 
-/// Puts Mask mode's own panel away: the feather's.
+/// Puts Mask mode's own panels away: the Layers panel and the feather's.
 pub(crate) fn close_panels_of_mode(s: &mut State) {
     if let Some(v) = &mut s.masks.view {
+        v.layers = false;
         v.feather = false;
     }
+}
+
+/// The Layers cell: opens the Layers panel in place of whatever panel was open, or closes it
+/// (and the feather's, reached from it) when it is open.
+pub(crate) fn tap_layers(s: &mut State) {
+    let Some(v) = &s.masks.view else { return };
+    if v.mask.is_none() || v.selected != Selected::Mask {
+        return;
+    }
+    if layers_open(s) {
+        return close_panels_of_mode(s);
+    }
+    end_gesture(s);
+    close_panels(s);
+    if let Some(v) = &mut s.masks.view {
+        v.layers = true;
+    }
+}
+
+/// The Layers panel or the feather's (reached from it) is open: the Layers cell is lit.
+pub(crate) fn layers_open(s: &State) -> bool {
+    matches!(
+        crate::panel_view(s),
+        PanelView::MaskLayers(_) | PanelView::MaskFeather(_)
+    )
 }
 
 /// The type dialog's choice: a new mask of `tool`, or a layer of it adding to the selected mask.
@@ -957,10 +1004,15 @@ fn confirm_first_layer(s: &mut State) {
     apply_change(s, c.change);
 }
 
-/// Android's Back with a layer selected: returns to its mask's adjustments (Mask mode has no
-/// bottom row then). False otherwise.
+/// Android's Back with a layer selected, or the feather's panel open: returns to the mask's
+/// Layers panel. False otherwise: with the Layers panel open (Mask mode's home panel) Back
+/// leaves the mode.
 pub(crate) fn back_to_mask(s: &mut State) -> bool {
     let Some(v) = &s.masks.view else { return false };
+    if v.selected == Selected::Mask && v.feather && v.mask.is_some() {
+        feather_back(s);
+        return true;
+    }
     if v.selected == Selected::Mask || v.mask.is_none() {
         return false;
     }
@@ -1028,21 +1080,29 @@ pub(crate) fn cancel_gesture(s: &mut State) {
     cancel_handle(s);
 }
 
-/// Mask mode's own panel, when it shows one: the selected mask's feather, or the selected
-/// layer's; none without a mask. With a mask selected the editor's panels show (`None`).
+/// Mask mode's own panel, when it shows one: the selected layer's, or with the mask selected
+/// its feather's or the Layers panel; none without a mask. Otherwise, with a mask selected, the
+/// editor's panels show (`None`).
 pub(crate) fn panel_view(s: &State) -> Option<PanelView> {
     let v = s.masks.view.as_ref()?;
-    if v.feather
-        && v.selected == Selected::Mask
-        && let Some(f) = current(s).and_then(feather_of)
-    {
-        return Some(PanelView::MaskFeather(f.id));
-    }
     match v.selected {
         Selected::Layer(id) if s.find_instance(id).is_some() => Some(PanelView::Layer(id)),
         Selected::Layer(_) => Some(PanelView::Hidden),
-        Selected::Mask if v.mask.is_none() => Some(PanelView::Hidden),
-        Selected::Mask => None,
+        Selected::Mask => {
+            let Some(m) = current(s) else {
+                return Some(PanelView::Hidden);
+            };
+            // An adjustment opened on entering (from the stack) shows in place of Layers.
+            if s.selected.is_some() || s.pending.is_some() {
+                return None;
+            }
+            if v.feather
+                && let Some(f) = feather_of(m)
+            {
+                return Some(PanelView::MaskFeather(f.id));
+            }
+            v.layers.then_some(PanelView::MaskLayers(m.id))
+        }
     }
 }
 
@@ -1507,7 +1567,7 @@ fn hash_debug(h: &mut DefaultHasher, v: &impl std::fmt::Debug) {
     let _ = std::fmt::write(&mut Feed(h), format_args!("{v:?}"));
 }
 
-/// The masks of the top-level stack in the order they apply: the strip's and the pins'. Masks
+/// The masks of the top-level stack in the order they apply: the bar's and the pins'. Masks
 /// nested in a mask's adjustments are edited from the stack.
 fn top_masks(rec: &EditRecord) -> impl DoubleEndedIterator<Item = &MaskStack> {
     rec.stack.iter().filter_map(|e| match e {
@@ -2268,7 +2328,7 @@ fn gradient_shape(handles: &[(String, [f32; 2])], reach: f32) -> Shape {
 /// The accents masks take, by id: a mask keeps its colour whatever else changes.
 const MASK_ACCENTS: [usize; 5] = [1, 2, 3, 4, 0];
 
-/// Mask `id`'s colour: its strip dot and its pin.
+/// Mask `id`'s colour: its thumbnail dot and its pin.
 fn mask_colour(id: InstanceId) -> Color {
     tok::accent(
         MASK_ACCENTS[(id.0 % MASK_ACCENTS.len() as u64) as usize],
@@ -2337,17 +2397,15 @@ pub(crate) fn header(s: &State) -> El {
     )
 }
 
-/// The mask strip floating over the photo, a `stage` points large: a thumbnail per top-level
-/// mask, + making a new one, and at its end the arrow expanding the selected mask into its
-/// layers and buttons (or collapsing it). It takes at most [`STRIP_MAX_H`] of the stage (its
-/// layer list scrolls), and only its thumbnails while a finger paints or drags, or while
-/// collapsed.
-pub(crate) fn strip(s: &State, stage: [f32; 2]) -> Option<El> {
+/// The bar over the top of the photo: a thumbnail per top-level mask, picking it, and + making
+/// a new one. It is a picker only: the selected mask's layers and switches are the Layers
+/// panel's.
+pub(crate) fn top_bar(s: &State) -> Option<El> {
     let v = s.masks.view.as_ref()?;
     let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
     let t = tok::theme(true);
     let names = shown_names(rec, None);
-    let mut thumbs = row().gap(4.0).center_y();
+    let mut thumbs = row().key("mask-thumb-list").gap(4.0).center_y();
     for m in top_masks(rec) {
         let name = names
             .iter()
@@ -2368,72 +2426,46 @@ pub(crate) fn strip(s: &State, stage: [f32; 2]) -> Option<El> {
         .label("New mask")
         .child(icon(s, "ui:add", 22.0).a11y_hidden())
         .on_press(|s: &mut State| open_picker(s, Picker::Create));
-    // The thumbnails scroll; New stays in reach after them, the arrow at the strip's end.
-    let mut top = row()
-        .w_full()
-        .gap(4.0)
-        .center_y()
-        .child(
-            row()
-                .key("mask-thumbs")
-                .shrink()
-                .min_w(0.0)
-                .child(thumbs)
-                .scroll_x(),
-        )
-        .child(new)
-        .child(el().grow(1.0));
-    let current = current(s);
-    let live = gesture_live(s);
-    if current.is_some() && !live {
-        let (ic, label) = if v.expanded {
-            ("ui:chevron-up", "Hide layers")
-        } else {
-            ("ui:chevron", "Show layers")
-        };
-        top = top.child(
-            entry_button(s, "mask-expand".into(), ic, label)
-                .role("switch")
-                .checked(v.expanded)
-                .on_press(|s: &mut State| {
-                    if let Some(v) = &mut s.masks.view {
-                        v.expanded = !v.expanded;
-                    }
-                }),
-        );
-    }
-    // The strip spans the stage (pinned 12 pt in from both sides of `preview-stage`), so its
-    // thumbnails have the whole width.
-    let mut card = col()
-        .key("mask-strip")
-        .pin(Some(STRIP_INSET), Some(8.0), Some(STRIP_INSET), None)
-        .max_h((stage[1] * STRIP_MAX_H).max(THUMB + 12.0))
-        .clip_soft(16.0)
-        .padding(6.0)
-        .gap(6.0)
-        .radius(16.0)
-        .fill(t.card.alpha(0.92))
-        .border(1.0, t.card_border)
-        .child(top);
-    if !live
-        && v.expanded
-        && let Some(m) = current
-    {
-        card = card.child(layers_card(s, eng, rec, m));
-    }
-    Some(card)
+    // The thumbnails scroll; + stays in reach right after them.
+    let separator = el()
+        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .h(1.0)
+        .fill(t.separator)
+        .a11y_hidden();
+    Some(
+        row()
+            .key("mask-bar")
+            .pin(Some(0.0), Some(0.0), Some(0.0), None)
+            .h(BAR_H)
+            .px(BAR_PAD)
+            .gap(4.0)
+            .center_y()
+            .fill(t.card.alpha(0.92))
+            .child(
+                row()
+                    .key("mask-thumbs")
+                    .shrink()
+                    .min_w(0.0)
+                    .child(thumbs)
+                    .scroll_x(),
+            )
+            .child(new)
+            .child(el().grow(1.0))
+            .child(separator),
+    )
 }
 
-/// The strip lists the selected mask's layers.
-#[cfg(test)]
-pub(crate) fn strip_expanded(s: &State) -> bool {
-    s.masks.view.as_ref().is_some_and(|v| v.expanded)
-}
-
-/// The most of the stage's height the strip takes.
-const STRIP_MAX_H: f32 = 0.4;
-/// The strip's inset from each side of the stage.
-pub(crate) const STRIP_INSET: f32 = 12.0;
+/// A thumbnail's size in points.
+pub(crate) const THUMB: f32 = 48.0;
+/// The selected thumbnail's ring. It is drawn inside the thumbnail's own box (a border takes
+/// no room), so nothing around it can clip one side of it.
+pub(crate) const RING: f32 = 2.0;
+/// Room between the bar's edges and its thumbnails, the same on every side.
+const BAR_PAD: f32 = 4.0;
+/// A thumbnail's name: a little under the label size, so "Mask 12" shows whole.
+const THUMB_NAME: rune::tok::TextStyle = rune::tok::TextStyle::new(10.5, 500.0);
+/// The bar's height.
+pub(crate) const BAR_H: f32 = THUMB + 2.0 * BAR_PAD;
 
 /// The icon of mask `m`'s first layer's tool.
 fn first_icon(eng: &Engine, m: &MaskStack) -> String {
@@ -2444,20 +2476,17 @@ fn first_icon(eng: &Engine, m: &MaskStack) -> String {
         .map_or_else(|| "ui:mask".to_string(), |d| d.id.0.clone())
 }
 
-/// A thumbnail's size in points.
-const THUMB: f32 = 56.0;
-
-/// Mask `m`'s thumbnail: its first layer's icon with the mask's colour, and its name. Tapping
-/// it selects the mask (and its adjustments again when a layer of it is selected); a long
-/// press opens its actions.
+/// Mask `m`'s thumbnail: its first layer's icon with the mask's colour, and its name, ringed
+/// while selected. Tapping it selects the mask (and its adjustments again when a layer of it
+/// is selected); a long press opens its actions.
 fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> El {
     let t = tok::theme(true);
     let id = m.id;
     let dot = el()
         .key(format!("mask-dot-{}", id.0))
-        .absolute(18.0, 0.0)
-        .size(9.0, 9.0)
-        .radius(4.5)
+        .absolute(15.0, 0.0)
+        .size(8.0, 8.0)
+        .radius(4.0)
         .fill(mask_colour(id))
         .a11y_hidden();
     let hidden = if m.enabled { "" } else { ", hidden" };
@@ -2471,7 +2500,7 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> 
         .key(format!("mask-thumb-{}", id.0))
         .size(THUMB, THUMB)
         .radius(10.0)
-        .gap(2.0)
+        .gap(1.0)
         .items_center()
         .justify_center()
         .fill(if selected {
@@ -2480,7 +2509,7 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> 
             Color::TRANSPARENT
         })
         .border(
-            2.0,
+            RING,
             if selected {
                 tok::accent(0, true)
             } else {
@@ -2493,14 +2522,16 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> 
         .label(format!("{name}{hidden}{back}"))
         .opacity(if m.enabled { 1.0 } else { 0.5 })
         .child(
-            el().size(24.0, 24.0)
+            el().key(format!("mask-thumb-icon-{}", id.0))
+                .size(20.0, 20.0)
                 .a11y_hidden()
-                .child(icon(s, &first_icon(eng, m), 22.0))
+                .child(icon(s, &first_icon(eng, m), 20.0))
                 .child(dot),
         )
         .child(
             text(name.to_string())
-                .font(type_::LABEL)
+                .key(format!("mask-thumb-name-{}", id.0))
+                .font(THUMB_NAME)
                 .color(t.text)
                 .max_w(THUMB - 4.0)
                 .truncate()
@@ -2510,67 +2541,53 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> 
         .on_secondary_press(move |s: &mut State, _, _| set_menu(s, Some(id)))
 }
 
-/// The selected mask's layers in the order they apply, each selecting it and with its own
-/// show / hide and delete, then + (a new layer, from the type dialog), the mask's Hide / Show,
-/// Invert and Feather, and its actions.
-fn layers_card(s: &State, eng: &Engine, rec: &EditRecord, m: &MaskStack) -> El {
-    let open = s.masks.open_layer();
-    let drag = s.stack_drag;
-    let n = m.mask.layers.len();
-    let mut list = col().w_full().gap(STACK_ROW_GAP);
-    for (i, l) in m.mask.layers.iter().enumerate() {
-        let id = l.source.id;
-        let name = instance_name(eng, rec, &l.source);
-        let handle = reorder_handle(
-            drag,
-            id,
-            i,
-            n - 1,
-            crate::uniform_pitches(n),
-            &name,
-            move |s, to| move_layer(s, i, to),
-        );
-        let r = entry_row(format!("mask-layer-{}", id.0), open == Some(id))
-            .child(handle)
-            .child(
-                row_main(
-                    s,
-                    &l.source.tool.0,
-                    name.clone(),
-                    combine_name(l.combine),
-                    l.source.enabled,
-                    id,
-                )
-                .key(format!("mask-layer-open-{}", id.0))
-                .on_press(move |s: &mut State| select_layer(s, id)),
-            )
-            .child(toggle_button(
-                s,
-                id,
-                l.source.enabled,
-                &format!("Show or hide {name}"),
-            ))
-            .child(
-                entry_button(
-                    s,
-                    format!("mask-layer-delete-{}", id.0),
-                    "ui:close",
-                    &format!("Delete {name}"),
-                )
-                .on_press(move |s: &mut State| delete_layer_now(s, id)),
-            );
-        list = list.child(reorder_row(drag, id, i, n, r));
-    }
-    let mask = m.id;
+/// Mask Mode's bottom row while a mask is selected: the Layers cell first, then the editor's
+/// tool `row` (built by [`crate::tool_row::tool_bar`], untouched), above the `bottom` inset.
+pub(crate) fn bottom_bar(s: &State, row_: El, bottom: f32) -> El {
     let t = tok::theme(true);
-    let feather = feather_of(m).is_some_and(|f| f.enabled);
-    let feather_open = s.masks.view.as_ref().is_some_and(|v| v.feather);
+    let cell = tool_cell(
+        s,
+        "tool-layers".into(),
+        "ui:mask-layers",
+        "Layers",
+        "Layers",
+        layers_open(s),
+    )
+    .on_press(tap_layers);
+    let lead = crate::takes_presses(col())
+        .key("mask-layers-cell")
+        .h(crate::TOOL_ROW_H + bottom)
+        .pb(bottom)
+        .pl(4.0)
+        .justify_center()
+        .fill(t.card)
+        .child(cell)
+        .child(
+            el().absolute(0.0, 0.0)
+                .w_full()
+                .h(1.0)
+                .fill(t.separator)
+                .a11y_hidden(),
+        );
+    row()
+        .key("mask-tool-row")
+        .w_full()
+        .child(lead)
+        .child(row_.grow(1.0).min_w(0.0))
+}
+
+/// The Layers panel's header: the selected mask's Hide / Show and Invert, its Feather (the
+/// name and amount open the feather's panel; the switch turns it on and off, keeping the
+/// amount) and its actions.
+fn layers_header(s: &State, m: &MaskStack) -> El {
+    let t = tok::theme(true);
+    let mask = m.id;
     // A button of the mask, its icon over its name (so all fit a narrow phone), filled while
     // `on`.
     let button = |key: &str, ic: &str, label: &str, on: bool| {
         col()
             .key(key.to_string())
-            .h(48.0)
+            .h(LAYERS_HEADER_H)
             .min_w(48.0)
             .px(4.0)
             .items_center()
@@ -2594,31 +2611,52 @@ fn layers_card(s: &State, eng: &Engine, rec: &EditRecord, m: &MaskStack) -> El {
                     .a11y_hidden(),
             )
     };
-    // A tall list scrolls; the buttons stay.
-    let list = col()
-        .key("mask-layers")
-        .w_full()
-        .shrink()
-        .min_h(0.0)
-        .child(list)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
     let (hide_icon, hide_label) = if m.enabled {
         ("ui:on", "Hide")
     } else {
         ("ui:off", "Show")
     };
-    let buttons = row()
-        .key("mask-buttons")
+    // No feather: "Add" (tapping adds one). Off: its kept amount, dimmed. On: its amount.
+    let feather = feather_of(m);
+    let on = feather.is_some_and(|f| f.enabled);
+    let radius = feather.map(|f| f.params.get::<f32>("radius").unwrap_or_default());
+    let (amount, amount_color) = match radius {
+        None => ("Add".to_string(), t.text_secondary),
+        Some(r) if on => (format!("{r:.0} px"), t.text_secondary),
+        Some(r) => (format!("{r:.0} px \u{b7} off"), t.text_secondary.alpha(0.6)),
+    };
+    let amount_button = col()
+        .key("mask-feather")
+        .h(LAYERS_HEADER_H)
+        .px(8.0)
+        .justify_center()
+        .radius(10.0)
+        .hover(t.hover)
+        .press(t.press)
+        .role("button")
+        .label(format!("Feather amount, {amount}"))
+        .child(
+            text("Feather")
+                .font(type_::BODY)
+                .color(t.text)
+                .nowrap()
+                .a11y_hidden(),
+        )
+        .child(
+            text(amount)
+                .key("mask-feather-amount")
+                .font(type_::LABEL)
+                .color(amount_color)
+                .nowrap()
+                .a11y_hidden(),
+        )
+        .on_press(move |s: &mut State| open_feather(s, mask));
+    row()
+        .key("mask-layers-header")
         .w_full()
+        .h(LAYERS_HEADER_H)
         .gap(2.0)
         .center_y()
-        .child(
-            entry_button(s, "mask-add-layer".into(), "ui:add", "Add a layer")
-                .has_popup(HasPopup::Dialog)
-                .on_press(|s: &mut State| open_picker(s, Picker::Join)),
-        )
         .child(
             button("mask-hide", hide_icon, hide_label, false)
                 .on_press(move |s: &mut State| crate::toggle_entry(s, mask)),
@@ -2631,25 +2669,155 @@ fn layers_card(s: &State, eng: &Engine, rec: &EditRecord, m: &MaskStack) -> El {
                     edit_mask_of(s, mask, Quality::Final, |m| m.mask.invert = !m.mask.invert);
                 }),
         )
-        .child(
-            button("mask-feather", "ui:mask", "Feather", feather)
-                .expanded(feather_open)
-                .on_press(move |s: &mut State| feather_button(s, mask)),
-        )
         .child(el().grow(1.0))
+        .child(amount_button)
+        .child(feather_switch(on).on_press(move |s: &mut State| toggle_feather(s, mask)))
         .child(
             entry_button(s, "mask-actions".into(), "ui:more", "Mask actions")
                 .has_popup(HasPopup::Menu)
                 .on_press(move |s: &mut State| set_menu(s, Some(mask))),
-        );
-    col()
-        .key("mask-card")
+        )
+}
+
+/// The Feather switch, `on` while the mask's feather is.
+fn feather_switch(on: bool) -> El {
+    el().key("mask-feather-switch")
+        .size(56.0, 48.0)
+        .center()
+        .role("switch")
+        .label("Feather")
+        .checked(on)
+        .child(widgets::switch_track("mask-feather-switch", on))
+}
+
+/// The Layers panel's header height.
+const LAYERS_HEADER_H: f32 = 48.0;
+/// The Layers panel's "Add layer" row.
+const ADD_ROW_H: f32 = 48.0;
+
+/// The Layers panel of mask `id` (the selected one): its header ([`layers_header`]), then its
+/// layers in the order they apply, each with its reorder handle, show / hide, edit (opening the
+/// layer's panel) and delete, scrolling when they don't fit, and under them "Add layer" (the
+/// type dialog), always in view.
+pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
+    let (Some(eng), Some(rec)) = (s.engine.as_ref(), s.rec.as_ref()) else {
+        return PanelParts::body(col());
+    };
+    let Some(m) = current(s).filter(|m| m.id == id) else {
+        return PanelParts::body(col());
+    };
+    let t = tok::theme(true);
+    let drag = s.stack_drag;
+    let n = m.mask.layers.len();
+    let mut list = col()
+        .key(format!("panel-mask-layers-{}", id.0))
         .w_full()
-        .shrink()
-        .min_h(0.0)
-        .gap(STACK_ROW_GAP)
-        .child(list)
-        .child(buttons)
+        .gap(STACK_ROW_GAP);
+    for (i, l) in m.mask.layers.iter().enumerate() {
+        let id = l.source.id;
+        let name = instance_name(eng, rec, &l.source);
+        let handle = reorder_handle(
+            drag,
+            id,
+            i,
+            n - 1,
+            crate::uniform_pitches(n),
+            &name,
+            move |s, to| move_layer(s, i, to),
+        );
+        let r = entry_row(format!("mask-layer-{}", id.0), false)
+            .child(handle)
+            .child(
+                row_main(
+                    s,
+                    &l.source.tool.0,
+                    name.clone(),
+                    combine_name(l.combine),
+                    l.source.enabled,
+                    id,
+                )
+                .key(format!("mask-layer-open-{}", id.0))
+                .on_press(move |s: &mut State| select_layer(s, id)),
+            )
+            .child(toggle_button(
+                s,
+                id,
+                l.source.enabled,
+                &format!("Show or hide {name}"),
+            ))
+            .child(
+                // The pencil beside the name renames; edit shows what it opens, as the stack's
+                // rows do.
+                entry_button(
+                    s,
+                    format!("mask-layer-edit-{}", id.0),
+                    "ui:raw",
+                    &format!("Edit {name}"),
+                )
+                .on_press(move |s: &mut State| select_layer(s, id)),
+            )
+            .child(
+                entry_button(
+                    s,
+                    format!("mask-layer-delete-{}", id.0),
+                    "ui:close",
+                    &format!("Delete {name}"),
+                )
+                .on_press(move |s: &mut State| delete_layer_now(s, id)),
+            );
+        list = list.child(reorder_row(drag, id, i, n, r));
+    }
+    let add = row()
+        .key("mask-add-layer")
+        .w_full()
+        .h(ADD_ROW_H)
+        .px(12.0)
+        .gap(12.0)
+        .center_y()
+        .radius(12.0)
+        .hover(t.hover)
+        .press(t.press)
+        .role("button")
+        .has_popup(HasPopup::Dialog)
+        .label("Add a layer")
+        .child(icon(s, "ui:add", 20.0).a11y_hidden())
+        .child(
+            text("Add layer")
+                .font(type_::BODY)
+                .color(t.text)
+                .a11y_hidden(),
+        )
+        .on_press(|s: &mut State| open_picker(s, Picker::Join));
+    // The body takes exactly the room under the header, so only the list scrolls.
+    let room =
+        crate::panel_height(s, PanelView::MaskLayers(m.id)) - LAYERS_HEADER_H - crate::PANEL_PAD_B;
+    PanelParts::new(
+        layers_header(s, m),
+        col()
+            .key("mask-layers-body")
+            .w_full()
+            .h(room.max(ADD_ROW_H))
+            .gap(STACK_ROW_GAP)
+            .child(
+                col()
+                    .key("mask-layers")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .child(list)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    }),
+            )
+            .child(add),
+    )
+}
+
+/// The Layers panel's height for the selected mask: its header, every layer row and "Add
+/// layer" (capped like any panel's, its list scrolling beyond).
+pub(crate) fn layers_height(s: &State) -> f32 {
+    let n = current(s).map_or(0, |m| m.mask.layers.len()) as f32;
+    LAYERS_HEADER_H + n * (STACK_ROW_H + STACK_ROW_GAP) + ADD_ROW_H + crate::PANEL_PAD_B
 }
 
 /// Mask mode's layers over the photo: the overlay and the pins, then the selected layer's
@@ -2872,7 +3040,7 @@ fn row_main(
     renames: InstanceId,
 ) -> El {
     let t = tok::theme(true);
-    // Room for a layer's name ("Radial Gradient") before the row's buttons take it.
+    // Room for a layer's name before the row's buttons take it.
     let mut names = col().grow(1.0).min_w(NAME_MIN_W).justify_center().child(
         row()
             .w_full()
@@ -2907,8 +3075,9 @@ fn row_main(
         .child(names)
 }
 
-/// The least width a layer row gives its name.
-const NAME_MIN_W: f32 = 120.0;
+/// The least width a layer row gives its name: what is left on a 320 pt phone beside the
+/// row's handle and its eye, edit and × (it grows on wider ones).
+const NAME_MIN_W: f32 = 72.0;
 
 /// The name line of a two-line row, its rename button's height.
 const NAME_LINE_H: f32 = 26.0;
@@ -3180,10 +3349,10 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
 /// The type dialog's padding.
 const DIALOG_PAD: f32 = 12.0;
 
-/// The selected mask's whole feather `id`: a bottom panel like a tool's, so the mask's edge
-/// stays in sight while its radius is dragged, with a switch turning the feather on and off
-/// (off keeps its amount), pinned in its header. The Feather button or the mask's thumbnail
-/// closes it.
+/// The selected mask's whole feather `id`: a bottom panel like a tool's, in place of the Layers
+/// panel it is reached from, so the mask's edge stays in sight while its radius is dragged.
+/// Its header holds a back button to the Layers panel and the Feather switch (off keeps the
+/// amount); the Layers cell closes it.
 pub(crate) fn feather_panel(
     s: &State,
     id: InstanceId,
@@ -3203,6 +3372,11 @@ pub(crate) fn feather_panel(
         .h(PANEL_HEADER_H)
         .gap(2.0)
         .center_y()
+        .child(
+            entry_button(s, "mask-feather-back".into(), "ui:back", "Back to layers")
+                .h(PANEL_HEADER_H)
+                .on_press(feather_back),
+        )
         .child(icon(s, &inst.tool.0, 24.0))
         .child(
             text(def.name.clone())
@@ -3214,19 +3388,13 @@ pub(crate) fn feather_panel(
                 .truncate(),
         )
         .child(
-            entry_button(
-                s,
-                "mask-feather-switch".into(),
-                if inst.enabled { "ui:on" } else { "ui:off" },
-                "Feather",
-            )
-            .role("switch")
-            .checked(inst.enabled)
-            .on_press(|s: &mut State| {
-                if let Some(mask) = s.masks.open_mask() {
-                    toggle_feather(s, mask);
-                }
-            }),
+            feather_switch(inst.enabled)
+                .h(PANEL_HEADER_H)
+                .on_press(|s: &mut State| {
+                    if let Some(mask) = s.masks.open_mask() {
+                        toggle_feather(s, mask);
+                    }
+                }),
         );
     let ctl = Ctl {
         k,
@@ -3254,28 +3422,16 @@ fn set_menu(s: &mut State, menu: Option<InstanceId>) {
     }
 }
 
-/// The actions of a mask (a long press on its thumbnail, or ⋯ under its layers), while open:
-/// rename, duplicate (a top-level mask), invert, hide and delete. The feather is the selected
-/// mask's Feather button ([`feather_panel`]).
+/// The actions of a mask (a long press on its thumbnail, or ⋯ in the Layers panel), while
+/// open: rename, duplicate (a top-level mask) and delete. Hide / Show, Invert and Feather are
+/// the Layers panel's ([`layers_header`]).
 pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     let id = s.masks.view.as_ref()?.menu?;
     let rec = s.rec.as_ref()?;
-    let m = find_stack(&rec.stack, id)?;
+    find_stack(&rec.stack, id)?;
     let t = tok::theme(true);
     let title = mask_title(rec, id);
     let close = move |s: &mut State| set_menu(s, None);
-    let switch = |key: &str, icon_id: &str, label: &str, on: bool| {
-        menu_item(s, key, icon_id, label)
-            .role("switch")
-            .checked(on)
-            .child(el().grow(1.0))
-            .child(
-                text(if on { "On" } else { "Off" })
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .a11y_hidden(),
-            )
-    };
     let top = rec.stack.iter().any(|e| e.id() == id);
     let mut items = vec![
         menu_item(s, "mask-rename", "ui:edit", "Rename").on_press_tx(move |s: &mut State, tx| {
@@ -3292,15 +3448,6 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
             }),
         );
     }
-    items.extend([
-        switch("mask-menu-invert", "ui:invert", "Invert", m.mask.invert).on_press(
-            move |s: &mut State| {
-                edit_mask_of(s, id, Quality::Final, |m| m.mask.invert = !m.mask.invert);
-            },
-        ),
-        switch("mask-menu-hide", "ui:off", "Hide", !m.enabled)
-            .on_press(move |s: &mut State| crate::toggle_entry(s, id)),
-    ]);
     items.push(menu_item(s, "mask-delete", "ui:remove", "Delete").on_press(
         move |s: &mut State| {
             close(s);
@@ -3466,7 +3613,7 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
 
 // ── development scene ───────────────────────────────────────────────
 
-/// [`crate::scene_photo`]'s Mask mode states (`PRISM_SNAP_MASKS`): the strip of a photo
+/// [`crate::scene_photo`]'s Mask mode states (`PRISM_SNAP_MASKS`): the bar of a photo
 /// without masks (`empty`); a layer selected, of two (`brush`) or one (`radial`, `linear`,
 /// `color`); the mask of two layers selected (`layers`), with its actions (`menu`), beside a
 /// second mask (`list`), or adjusting it with Basic (`adjust`). The caller renders the preview,
