@@ -213,7 +213,40 @@ fn a_tap_on_the_mask_strip_never_reaches_the_photo() {
         can_toggle_chrome(&rt.state),
         "a tap on the photo would hide"
     );
+    // The selected mask's card is open in it: +, Hide/Show, Invert, Feather and ⋯.
+    for key in [
+        "mask-add-layer",
+        "mask-hide",
+        "mask-invert",
+        "mask-feather",
+        "mask-actions",
+    ] {
+        assert!(has(&rt, key), "{key}");
+    }
     tap_background(&mut rt, "mask-strip");
+
+    // The type dialog and the mask's menu: a tap on their cards keeps them open and leaves
+    // the photo alone.
+    for (open, card) in [("mask-new", "mask-picker"), ("mask-actions", "mask-menu")] {
+        tap(&mut rt, open);
+        settled(&mut rt);
+        let r = element_rect(&rt, card);
+        let before = photo_state(&rt);
+        for (x, y) in [
+            (r[0] + 3.0, r[1] + 3.0),
+            (r[0] + r[2] - 3.0, r[1] + r[3] - 3.0),
+        ] {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
+            assert!(has(&rt, card), "`{card}` stayed open");
+            assert_eq!(photo_state(&rt), before, "at ({x}, {y}) on `{card}`");
+        }
+        rt.key(rune::KeyEvent::from(rune::Key::Escape));
+        settled(&mut rt);
+        assert!(!has(&rt, card), "`{card}` closed");
+    }
 }
 
 #[test]
@@ -668,6 +701,18 @@ fn every_panel_pins_its_header() {
     assert_pinned_header(&mut rt, "raw-header");
     tap(&mut rt, "raw-lens-profiles");
     assert_pinned_header(&mut rt, "lens-profiles-header");
+}
+
+#[test]
+fn mask_layer_and_feather_panels_pin_their_headers() {
+    let mut rt = opened_at((390.0, 600.0));
+    let layer = crate::masks::tests::add(&mut rt, "builtin.mask.radial");
+    assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
+    assert_pinned_header(&mut rt, &format!("tool-header-{}", layer.0));
+    crate::masks::tests::adjust(&mut rt);
+    tap(&mut rt, "mask-feather");
+    assert!(matches!(panel_view(&rt.state), PanelView::MaskFeather(_)));
+    assert_pinned_header(&mut rt, "mask-feather-header");
 }
 
 #[test]

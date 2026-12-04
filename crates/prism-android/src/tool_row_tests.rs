@@ -139,7 +139,7 @@ fn more_opens_the_browser_by_category_and_opens_tools_from_it() {
     tap(&mut rt, "tools-tab-Masking");
     tap(&mut rt, "browse-masks");
     assert!(rt.state.masks.open(), "it enters Mask mode");
-    assert_eq!(panel_view(&rt.state), PanelView::MaskTypes);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
 }
 
 /// Whether the row's cell `key` wiggles: over a few frames it is drawn turned (its upright
@@ -498,8 +498,6 @@ fn tool_row_panels_have_no_close_button_and_stay_within_a_third_of_the_window() 
         "tool-builtin.tone_curve",
         "tool-builtin.basic",
         "tool-more",
-        // Last: it enters Mask mode, whose type picker is a panel too.
-        "tool-masks",
     ] {
         tap(&mut rt, key);
         settled(&mut rt);
@@ -519,8 +517,6 @@ fn tool_row_panels_have_no_close_button_and_stay_within_a_third_of_the_window() 
             .collect();
         assert!(closes.is_empty(), "{key}: {closes:?}");
     }
-    tap(&mut rt, "mask-done");
-    settled(&mut rt);
     tap(&mut rt, "stack");
     settled(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Stack);

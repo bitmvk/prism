@@ -95,7 +95,7 @@ pub(super) fn idle(s: &State) -> bool {
 }
 
 /// Returns the visible pyramid tile slots at the current zoom level for `ns`.
-fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<tiles::TileSlot> {
+pub(super) fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<tiles::TileSlot> {
     if !s.zoom.is_zoomed() || s.base_frame_px.0 == 0 || s.base_frame_px.1 == 0 {
         return Vec::new();
     }
@@ -152,13 +152,7 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
         PanelView::Stack => "stack".into(),
         PanelView::Raw => "tool-raw".into(),
         PanelView::Tools => "tool-more".into(),
-        // Mask mode's picker closes from the button that opened it; a layer's panel goes back
-        // to its mask's adjustments from the mask's thumbnail.
-        PanelView::MaskTypes => {
-            rt.update(|s, _| masks::close_panels_of_mode(s));
-            rt.frame(1.0 / 60.0);
-            return;
-        }
+        // A mask layer's panel goes back to its mask's adjustments from the mask's thumbnail.
         PanelView::Layer(_) => {
             let mask = s.masks.open_mask().expect("a selected mask");
             format!("mask-thumb-{}", mask.0)
@@ -178,9 +172,10 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
 }
 
 /// Expands the mask strip, as a finger would, when it is collapsed to its thumbnails (a layer
-/// is selected) and `key` is not on screen, then scrolls its layer list to `key`.
+/// is selected, or the user collapsed it) and `key` is not on screen, then scrolls its layer
+/// list to `key`.
 pub(super) fn reveal_in_strip(rt: &mut Runtime<State>, key: &str) {
-    let collapsed = rt.state.masks.layer_selected() && !masks::strip_expanded(&rt.state);
+    let collapsed = rt.state.masks.open() && !masks::strip_expanded(&rt.state);
     let shown = |rt: &Runtime<State>, key: &str| {
         rt.elements()
             .iter()
@@ -13445,12 +13440,7 @@ pub(super) fn panel_fits(rt: &Runtime<State>, content: &str, sliders: &[String],
     let s = &rt.state;
     let view = panel_view(s);
     let shell = element_rect(rt, "panel-shell");
-    let chip = if masks::has_chip(s, view) {
-        masks::CHIP_H
-    } else {
-        0.0
-    };
-    let natural = content_height(s, view) + chip;
+    let natural = content_height(s, view);
     assert!(
         (shell[3] - natural.min(cap)).abs() < 0.5,
         "{content}: panel {} tall, content {natural}, cap {cap}",

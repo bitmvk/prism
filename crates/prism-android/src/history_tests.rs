@@ -105,9 +105,10 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
         assert_eq!(rt.state.rec.as_ref().unwrap().next_id, next_id);
         assert_eq!(counts(&rt), (i, last - i));
     }
-    // The mask that was selected is gone: Mask mode stays, its picker open to make one.
+    // The mask that was selected is gone: Mask mode stays, with no mask and no panel.
     assert!(rt.state.masks.open());
-    assert_eq!(panel_view(&rt.state), PanelView::MaskTypes);
+    assert_eq!(rt.state.masks.open_mask(), None);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     undo(&mut rt);
     assert_eq!(counts(&rt), (0, last), "nothing left");
     for (i, state) in states.iter().enumerate().skip(1) {
@@ -294,8 +295,8 @@ fn what_is_open_follows_what_is_there() {
     assert!(rt.state.value_entry.is_none() && !rt.state.instance_menu);
     redo(&mut rt);
 
-    // A layer's panel closes with it and its mask is selected; then the mask goes, and the
-    // picker opens to make one.
+    // A layer's panel closes with it and its mask is selected; then the mask goes, and no
+    // panel is left.
     close_panel(&mut rt);
     add(&mut rt, "builtin.mask.radial");
     let mask = rt.state.masks.open_mask().unwrap();
@@ -306,7 +307,8 @@ fn what_is_open_follows_what_is_there() {
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     undo(&mut rt);
     assert!(rt.state.masks.open());
-    assert_eq!(panel_view(&rt.state), PanelView::MaskTypes);
+    assert_eq!(rt.state.masks.open_mask(), None);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     redo(&mut rt);
     redo(&mut rt);
     assert_eq!(stack(&rt).len(), 2);
