@@ -159,7 +159,7 @@ const TABBED_PANEL_H: f32 = 300.0;
 /// A [`segmented_control`]'s height (its touch targets).
 const SEGMENTED_H: f32 = 48.0;
 
-/// UI icons (Lucide, ISC license; see assets/ui/LICENSE.md).
+/// UI icons (Lucide, ISC license, and Prism's own; see assets/ui/LICENSE.md).
 const UI_ICONS: &[(&str, &str)] = &[
     ("open", include_str!("../assets/ui/folder-open.svg")),
     ("export", include_str!("../assets/ui/download.svg")),
@@ -173,6 +173,7 @@ const UI_ICONS: &[(&str, &str)] = &[
     ("close", include_str!("../assets/ui/x.svg")),
     ("raw", include_str!("../assets/ui/sliders-horizontal.svg")),
     ("chevron", include_str!("../assets/ui/chevron-down.svg")),
+    ("chevron-up", include_str!("../assets/ui/chevron-up.svg")),
     ("mask", include_str!("../assets/ui/circle-dashed.svg")),
     ("back", include_str!("../assets/ui/arrow-left.svg")),
     ("undo", include_str!("../assets/ui/undo-2.svg")),
@@ -180,6 +181,7 @@ const UI_ICONS: &[(&str, &str)] = &[
     ("pipette", include_str!("../assets/ui/pipette.svg")),
     ("invert", include_str!("../assets/ui/contrast.svg")),
     ("overlay", include_str!("../assets/ui/blend.svg")),
+    ("mask-overlay", include_str!("../assets/ui/mask-overlay.svg")),
     ("more", include_str!("../assets/ui/ellipsis-vertical.svg")),
     ("check", include_str!("../assets/ui/check.svg")),
     ("settings", include_str!("../assets/ui/settings.svg")),
@@ -584,6 +586,8 @@ struct CachedOriginalFit {
     pixels: Pixels,
     open_gen: u64,
     raw: Option<RawBlock>,
+    /// The mask it leaves out ([`State::hold_without`]).
+    without: Option<(InstanceId, u64)>,
     #[cfg(test)]
     frame_px: (u32, u32),
 }
@@ -896,6 +900,8 @@ pub struct State {
     original_fit: Option<CachedOriginalFit>,
     /// The raw block of the original fit render in flight (`original_in_flight`).
     original_raw: Option<RawBlock>,
+    /// The mask the original in flight leaves out ([`State::hold_without`]).
+    original_without: Option<(InstanceId, u64)>,
     /// True while a single-finger press on the photo is waiting for the hold threshold.
     hold_armed: bool,
     /// True while the user is holding the photo to view the original.
@@ -1207,6 +1213,7 @@ impl State {
             original_in_flight: None,
             original_fit: None,
             original_raw: None,
+            original_without: None,
             hold_armed: false,
             holding_original: false,
             clock: 0.0,
@@ -1369,6 +1376,7 @@ impl State {
         self.clear_original_busy();
         self.original_fit = None;
         self.original_raw = None;
+        self.original_without = None;
         self.last_preview_render = None;
         self.curve_hist_failed = None;
         self.curve_histograms.clear();
@@ -1817,7 +1825,10 @@ impl State {
         }
         let rec = match ns {
             tiles::TileNamespace::Edited => Arc::new(base_rec),
-            tiles::TileNamespace::Original => Arc::new(original_zoomed_record(&eng, &base_rec)),
+            tiles::TileNamespace::Original => Arc::new(match self.hold_without() {
+                Some((mask, _)) => without_mask(base_rec, mask),
+                None => original_zoomed_record(&eng, &base_rec),
+            }),
         };
         let crop_view = self.base_crop_view;
         let pyramid = tiles::Pyramid::new(frame_px);
@@ -2321,29 +2332,55 @@ impl State {
         );
     }
 
-    /// Whether `original_fit` shows the open photo with its current raw block.
+    /// What press-and-hold leaves out in Mask mode: the selected mask, as of this `edit_rev`.
+    /// The hold shows the edit without that mask there, and the unedited photo elsewhere.
+    fn hold_without(&self) -> Option<(InstanceId, u64)> {
+        let id = self.masks.open_mask()?;
+        masks::find_stack(&self.rec.as_ref()?.stack, id)?;
+        Some((id, self.edit_rev))
+    }
+
+    /// Whether `original_fit` shows the open photo with its current raw block, and in Mask
+    /// mode without the selected mask of the current record ([`State::hold_without`]).
     fn original_fit_fresh(&self) -> bool {
         let open_gen = self.open_gen.load(Ordering::SeqCst);
+        let without = self.hold_without();
         self.original_fit.as_ref().is_some_and(|o| {
-            o.open_gen == open_gen && self.rec.as_ref().is_some_and(|r| r.raw == o.raw)
+            o.open_gen == open_gen
+                && o.without == without
+                && self.rec.as_ref().is_some_and(|r| r.raw == o.raw)
         })
     }
 
     /// Pre-renders the fit-resolution unedited photo in the background (once per open photo
     /// and raw block, after the edited fit preview lands) so press-and-hold Original at fit
-    /// is instant.
+    /// is instant. In Mask mode it renders the edit without the selected mask instead
+    /// ([`State::hold_without`]), when a press starts or the hold begins.
     fn schedule_original_fit(&mut self) {
         let Some(rec) = self.rec.as_ref() else { return };
         let in_flight = self.original_in_flight.is_some() || self.original_rendered.is_pending();
-        // A render in flight for another raw block is superseded below (new generation).
-        if self.original_fit_fresh() || (in_flight && self.original_raw == rec.raw) {
+        let without = self.hold_without();
+        // A render in flight for another raw block or mask is superseded below (new
+        // generation).
+        if self.original_fit_fresh()
+            || (in_flight && self.original_raw == rec.raw && self.original_without == without)
+        {
             return;
         }
         let Some(eng) = self.engine.clone() else {
             return;
         };
-        let orig_rec = original_fit_record(rec);
+        let orig_rec = match without {
+            None => original_fit_record(rec),
+            Some((mask, _)) => {
+                let Some(r) = self.preview_record() else {
+                    return;
+                };
+                without_mask(r, mask)
+            }
+        };
         self.original_raw = orig_rec.raw.clone();
+        self.original_without = without;
         let generation = self.original_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let open_gen = self.open_gen.load(Ordering::SeqCst);
         let (lock, gens, open_gens) = (
@@ -2386,6 +2423,14 @@ impl State {
                 |e| e,
             )
         });
+    }
+
+    /// In Mask mode at fit, starts rendering what a hold shows as soon as a press begins, so it
+    /// is ready by the hold mark: it changes with every edit, so it is not pre-rendered.
+    fn speculate_original_fit(&mut self) {
+        if self.has_preview && !self.zoom.is_zoomed() && self.hold_without().is_some() {
+            self.schedule_original_fit();
+        }
     }
 
     /// Speculatively renders the visible Original tile set in ONE ROI batch as soon as a
@@ -4006,6 +4051,14 @@ fn original_fit_record(rec: &EditRecord) -> EditRecord {
     orig
 }
 
+/// `rec` with mask `mask` turned off: what press-and-hold shows in Mask mode.
+fn without_mask(mut rec: EditRecord, mask: InstanceId) -> EditRecord {
+    if let Some(m) = rec.find_mask_stack_mut(mask) {
+        m.enabled = false;
+    }
+    rec
+}
+
 /// Content-only record for press-and-hold "show original" while zoomed: keeps geometry
 /// transforms as-is so pixels line up at the exact on-screen location and zoom level, and
 /// disables every non-geometry stack entry. The raw block stays as edited, as at fit.
@@ -4546,6 +4599,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         && !s.needs_full_proxy
                         && s.has_preview
                         && !s.rendered.is_pending()
+                        && s.hold_without().is_none()
                         && !s.original_fit_fresh()
                     {
                         s.schedule_original_fit();
@@ -4628,7 +4682,10 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         s.set_open_stage(OpenStage::Full);
                         // Refresh original_fit at full quality if none cached yet (or if a
                         // binned original_fit was cached during a Stage-2 hold).
-                        if !s.holding_original && !s.original_fit_fresh() {
+                        if !s.holding_original
+                            && s.hold_without().is_none()
+                            && !s.original_fit_fresh()
+                        {
                             s.schedule_original_fit();
                         }
                     } else {
@@ -4673,6 +4730,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         pixels: px,
                         open_gen: p.open_gen,
                         raw: s.original_raw.clone(),
+                        without: s.original_without,
                         #[cfg(test)]
                         frame_px: p.frame_px,
                     });
@@ -7874,20 +7932,14 @@ fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> El {
         return col();
     };
     let view = panel_view(s);
-    let content = match view {
+    match view {
         PanelView::Stack => stack_panel(s, eng, rec),
         PanelView::Tool(id) => tool_panel(s, eng, id, k, width, scale),
         PanelView::Raw => raw_panel(s, eng, rec).unwrap_or_else(col),
-        PanelView::MaskTypes => masks::picker_panel(s, eng, rec, width),
         PanelView::Layer(id) => masks::layer_panel(s, id, k, width, scale),
         PanelView::MaskFeather(id) => masks::feather_panel(s, id, k, width, scale),
         PanelView::Tools => tool_row::tools_panel(s, eng),
         PanelView::Hidden => col(),
-    };
-    // In Mask mode a chip over the panel names the mask its edits land in.
-    match masks::chip(s, view) {
-        Some(chip) => col().w_full().child(chip).child(content),
-        None => content,
     }
 }
 
@@ -8134,12 +8186,7 @@ fn packed_tail(s: &State) -> Option<El> {
 /// rows pack, [`slider_track_h`]; what still doesn't fit scrolls). Without a bottom row (a
 /// selected mask layer) the cap rises by that row's height.
 fn panel_height(s: &State, view: PanelView) -> f32 {
-    let chip = if masks::has_chip(s, view) {
-        masks::CHIP_H
-    } else {
-        0.0
-    };
-    let h = content_height(s, view) + chip;
+    let h = content_height(s, view);
     // Without a bottom row the cap rises by its height: a panel at the cap takes the row's
     // room, so the photo keeps its size.
     let extra = if bottom_row_shown(s) { 0.0 } else { TOOL_ROW_H };
@@ -8149,23 +8196,17 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
     }
 }
 
-/// The editor shows a bottom row (the tool row, or Mask mode's own): every view but a
-/// selected mask layer, whose panel takes that room.
+/// The editor shows its bottom row (the tool row): every view but a selected mask layer, whose
+/// panel takes that room, and Mask mode without a mask, which shows only its strip.
 fn bottom_row_shown(s: &State) -> bool {
-    !s.masks.layer_selected()
+    !s.masks.layer_selected() && !(s.masks.open() && s.masks.open_mask().is_none())
 }
 
-/// The height the open panel leaves under its header (and any mask chip) for its content: what
-/// a wheel or curve group sizes itself to, so it shows whole without scrolling, and what plain
-/// rows pack their sliders into ([`slider_track_h`]).
+/// The height the open panel leaves under its header for its content: what a wheel or curve
+/// group sizes itself to, so it shows whole without scrolling, and what plain rows pack their
+/// sliders into ([`slider_track_h`]).
 fn panel_room(s: &State) -> f32 {
-    let view = panel_view(s);
-    let chip = if masks::has_chip(s, view) {
-        masks::CHIP_H
-    } else {
-        0.0
-    };
-    panel_height(s, view) - chip - PANEL_HEADER_H - PANEL_PAD_B
+    panel_height(s, panel_view(s)) - PANEL_HEADER_H - PANEL_PAD_B
 }
 
 /// The height a panel's content asks for in points: sized to fit wheel groups, curve groups,
@@ -8175,7 +8216,6 @@ fn content_height(s: &State, view: PanelView) -> f32 {
     match view {
         PanelView::Hidden => return 0.0,
         PanelView::Raw => return RAW_PANEL_H,
-        PanelView::MaskTypes => return masks::PICKER_PANEL_H,
         _ => {}
     }
     match (panel_rows(s, view), view) {
@@ -8232,7 +8272,8 @@ fn chrome_height(s: &State) -> f32 {
 /// Which panel the bottom area shows. Precedence: stack, then the tools browser, then the open
 /// tool (committed or pending), then RAW. The stack and a tool are independent (closing the
 /// stack returns to the tool); selecting a tool or RAW clears the others. Mask mode shows its
-/// own while its type picker is open or a layer is selected ([`masks::panel_view`]).
+/// own while a layer is selected or the feather's is open, and none without a mask
+/// ([`masks::panel_view`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PanelView {
     Hidden,
@@ -8241,8 +8282,6 @@ enum PanelView {
     Raw,
     /// Mask mode's selected layer.
     Layer(InstanceId),
-    /// Mask mode's type picker.
-    MaskTypes,
     /// The selected mask's whole feather (its instance).
     MaskFeather(InstanceId),
     /// The tools browser (the tool row's More).
@@ -8356,6 +8395,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             s.zoom_anim = None;
             s.hold_armed = true;
             tx.drag_repeat_after(Duration::from_millis(HOLD_ORIGINAL_MS));
+            s.speculate_original_fit();
             if s.zoom.is_zoomed() {
                 s.zoom.reclamp(aspect);
                 s.zoom.drag_start_pan = Some(s.zoom.pan);
@@ -9032,10 +9072,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         });
     }
     body = body.child(photo).child(panel_shell(s, content));
-    // Mask mode has its own bottom row unless the tool row edits the selected mask, and none
-    // while a layer is selected.
-    let mask_row = masks::bottom_row(s, bottom);
-    body = match (&s.engine, &s.rec, mask_row) {
+    // Mask mode has no bottom row while a layer is selected or there is no mask.
+    body = match (&s.engine, &s.rec) {
         _ if !chrome => body.pb(bottom),
         // The panel's card runs on through the bottom inset, as a bottom row's does.
         _ if !bottom_row_shown(s) => body.child(
@@ -9045,8 +9083,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .fill(t.card)
                 .a11y_hidden(),
         ),
-        (_, _, Some(row)) => body.child(row),
-        (Some(eng), Some(rec), None) => body.child(tool_bar(s, eng, rec, bottom)),
+        (Some(eng), Some(rec)) => body.child(tool_bar(s, eng, rec, bottom)),
         _ => body.pb(bottom),
     };
     // Dialogs with a text field stay clear of the system bars and the on-screen keyboard.
@@ -9059,6 +9096,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let avoid = [top, bottom.max(keyboard)];
     let layers = [
         masks::menu(s),
+        masks::picker_dialog(s),
         instance_menu(s),
         value_entry::dialog(s, avoid),
         rename::dialog(s, avoid),
@@ -9999,8 +10037,13 @@ fn photo_stage(
     let (mut preview, original_pixels_ready) = preview;
     // Small "Original" pill while press-and-holding the photo: crisp once Original pixels are
     // actually on screen, or subtle loading state if the hold threshold was reached before
-    // pixels finished rendering.
+    // pixels finished rendering. In Mask mode it says the selected mask is off instead.
     if s.has_preview && s.holding_original && !s.chrome_hidden {
+        let held = if s.hold_without().is_some() {
+            "Mask off"
+        } else {
+            "Original"
+        };
         let badge = if original_pixels_ready {
             el().key("original-badge")
                 .pin(Some(10.0), Some(10.0), None, None)
@@ -10011,7 +10054,7 @@ fn photo_stage(
                 .fill(t.card.alpha(0.88))
                 .border(1.0, t.card_border)
                 .transition(Transition::none())
-                .child(text("Original").font(type_::LABEL).color(t.text).nowrap())
+                .child(text(held).font(type_::LABEL).color(t.text).nowrap())
         } else {
             el().key("original-badge")
                 .pin(Some(10.0), Some(10.0), None, None)
@@ -10032,7 +10075,7 @@ fn photo_stage(
                                 .child(Loader::new().size(12.0).color(t.text_secondary).build(k)),
                         )
                         .child(
-                            text("Original")
+                            text(held)
                                 .font(type_::LABEL)
                                 .color(t.text_secondary)
                                 .nowrap(),
@@ -10554,6 +10597,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     if s.lib.screen == library_ui::Screen::Editor
         && (std::mem::take(&mut s.chrome_hidden)
             || masks::cancel_first_layer_dialog(s)
+            || masks::close_picker(s)
             || eyedropper::disarm(s)
             || std::mem::take(&mut s.guide_armed)
             || leave_guided(s)
