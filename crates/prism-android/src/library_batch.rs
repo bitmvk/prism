@@ -1,24 +1,29 @@
-//! The Library's actions on photos that aren't open: exporting them and pasting edits onto
-//! them. Each photo is one job on the Library's batch worker (one thread, so photos never
-//! overlap): it decodes the photo into the engine as an open does (under the render lock,
-//! after freeing whatever the engine held), does its work and frees the photo again.
+//! The Library's actions on photos that aren't open: exporting them, pasting edits onto them
+//! and making their thumbnails again after a reset. Each photo is one job on the Library's
+//! batch worker (one thread, so photos never overlap): export and paste decode the photo into
+//! the engine as an open does (under the render lock, after freeing whatever the engine
+//! held), do their work and free the photo again.
 //!
-//! Copying edits takes a photo's whole stack (tools, masks and the data they keep) and
-//! leaves its source-specific parts behind: the raw block (demosaic and sensor tools, which
-//! depend on the camera), the working space and the output target. Pasting replaces each
-//! target's stack with it, the copied tools renumbered after the target's own.
+//! Copying edits takes a photo's stack (tools, masks and the data they keep) and leaves its
+//! source-specific parts behind: the raw block (demosaic and sensor tools, which depend on the
+//! camera), the working space and the output target, and every tool or mask holding data made
+//! from the photo's pixels (a frozen or baked bitmap, [`ParamValue::Blob`]), which would be
+//! wrong on another photo. Geometric and parametric masks (gradients, ranges, brush strokes,
+//! which are kept in frame-relative coordinates) are copied. Pasting replaces each target's
+//! stack with it, the copied tools renumbered after the target's own.
 
 use crate::jobs::Job;
 use crate::library::THUMB_LONG_EDGE;
 use crate::media::Thumb;
 use crate::{
-    FindOriginal, content_key, export_jpeg, guard, nd_export, open_plan, reeditable_original,
+    FindOriginal, PREVIEW_LONG_EDGE, content_key, export_jpeg, guard, nd_export, open_plan,
+    reeditable_original,
 };
 use prism_core::Engine;
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::engine::RenderRequest;
 use prism_core::io::EditStore;
-use prism_core::params::BlobRef;
+use prism_core::params::{BlobRef, ParamValue};
 use rune::FileHandle;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -40,15 +45,58 @@ pub(crate) struct Copied {
     blobs: BTreeMap<BlobRef, prism_core::tool::Blob>,
     /// One more than the highest id in `stack`.
     next_id: u64,
+    /// What was left out as made from the photo's pixels.
+    pub(crate) left_out: LeftOut,
+}
+
+/// Tools and masks a copy left out because they hold data made from their photo's pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LeftOut {
+    pub(crate) masks: usize,
+    pub(crate) tools: usize,
+}
+
+impl LeftOut {
+    /// "2 masks need their own photo and weren't pasted", `None` when nothing was left out.
+    pub(crate) fn message(self) -> Option<String> {
+        let n = |k: usize, what: &str| format!("{k} {what}{}", if k == 1 { "" } else { "s" });
+        let what = match (self.masks, self.tools) {
+            (0, 0) => return None,
+            (m, 0) => n(m, "mask"),
+            (0, t) => n(t, "tool"),
+            (m, t) => format!("{} and {}", n(m, "mask"), n(t, "tool")),
+        };
+        let verb = if self.masks + self.tools == 1 {
+            "needs its"
+        } else {
+            "need their"
+        };
+        Some(format!("{what} {verb} own photo and weren't pasted"))
+    }
 }
 
 impl Copied {
-    /// `rec`'s edits, `None` when it has none.
+    /// `rec`'s edits that can go on another photo, `None` when it has none (see the module
+    /// docs for what is left out).
     pub(crate) fn of(rec: &EditRecord) -> Option<Self> {
-        (!rec.stack.is_empty()).then(|| Self {
-            stack: rec.stack.clone(),
-            blobs: rec.blobs.clone(),
+        let mut left_out = LeftOut::default();
+        let stack = portable(&rec.stack, &mut left_out);
+        if stack.is_empty() {
+            return None;
+        }
+        let mut used = BTreeMap::new();
+        for e in &stack {
+            blob_refs(e, &mut |r| {
+                if let Some(b) = rec.blobs.get(r) {
+                    used.insert(r.clone(), b.clone());
+                }
+            });
+        }
+        Some(Self {
+            stack,
+            blobs: used,
             next_id: rec.next_id,
+            left_out,
         })
     }
 
@@ -63,6 +111,64 @@ impl Copied {
         rec.stack = stack;
         rec.blobs = self.blobs.clone();
         rec.next_id = base + self.next_id;
+    }
+}
+
+/// `stack` without the entries holding data made from their photo's pixels, counted in
+/// `left_out`. A mask is left out whole (with the tools under it) when any of its layers or
+/// modifiers holds such data.
+fn portable(stack: &[StackEntry], left_out: &mut LeftOut) -> Vec<StackEntry> {
+    let mut out = Vec::with_capacity(stack.len());
+    for e in stack {
+        match e {
+            StackEntry::Tool(i) if per_photo(i) => left_out.tools += 1,
+            StackEntry::Tool(_) => out.push(e.clone()),
+            StackEntry::Masked(m) => {
+                let mask = m.mask.layers.iter().map(|l| &l.source);
+                if mask.chain(&m.mask.modifiers).any(per_photo) {
+                    left_out.masks += 1;
+                    continue;
+                }
+                let mut m = m.clone();
+                m.entries = portable(&m.entries, left_out);
+                out.push(StackEntry::Masked(m));
+            }
+        }
+    }
+    out
+}
+
+/// Whether `i` holds data made from its photo's pixels (a baked or frozen bitmap).
+fn per_photo(i: &prism_core::edit::Instance) -> bool {
+    fn holds(v: &ParamValue) -> bool {
+        match v {
+            ParamValue::Blob(r) => r.is_some(),
+            ParamValue::Struct(m) => m.values().any(holds),
+            ParamValue::List(l) => l.iter().any(holds),
+            _ => false,
+        }
+    }
+    i.params.0.values().any(holds)
+}
+
+/// Calls `f` with every blob `e` refers to.
+fn blob_refs(e: &StackEntry, f: &mut impl FnMut(&BlobRef)) {
+    fn walk(v: &ParamValue, f: &mut impl FnMut(&BlobRef)) {
+        match v {
+            ParamValue::Blob(Some(r)) | ParamValue::Lut3d(Some(r)) => f(r),
+            ParamValue::Struct(m) => m.values().for_each(|v| walk(v, f)),
+            ParamValue::List(l) => l.iter().for_each(|v| walk(v, f)),
+            _ => {}
+        }
+    }
+    let mut inst = |i: &prism_core::edit::Instance| i.params.0.values().for_each(|v| walk(v, f));
+    match e {
+        StackEntry::Tool(i) => inst(i),
+        StackEntry::Masked(m) => {
+            m.mask.layers.iter().for_each(|l| inst(&l.source));
+            m.mask.modifiers.iter().for_each(&mut inst);
+            m.entries.iter().for_each(|e| blob_refs(e, f));
+        }
     }
 }
 
@@ -106,6 +212,8 @@ pub(crate) enum Done {
         rec: Box<EditRecord>,
         thumb: Thumb,
     },
+    /// Photo `id`'s thumbnail made from its original, for a reset.
+    Unedited { id: u64, thumb: Thumb },
 }
 
 /// A photo decoded into the engine: its file's content key, its record and the original
@@ -219,16 +327,31 @@ pub(crate) fn paste_job(
     })
 }
 
-/// A library thumbnail of `rec` (its photo decoded in `eng`).
+/// Makes photo `id`'s thumbnail from its original with `thumb` (a reset).
+pub(crate) fn unedited_job(
+    id: u64,
+    thumb: impl FnOnce() -> Result<Thumb, String> + Send + 'static,
+) -> Job<Done> {
+    Box::new(move || {
+        Ok(Done::Unedited {
+            id,
+            thumb: thumb()?,
+        })
+    })
+}
+
+/// A library thumbnail of `rec` (its photo decoded in `eng`), developed from the same fit-size
+/// proxy the editor's preview uses rather than the full-size photo.
 fn render_thumb(eng: &Engine, rec: &EditRecord) -> Result<Thumb, String> {
-    let size = eng
+    let frame = eng
         .render_size(rec, RenderRequest::full(1.0))
         .map_err(|e| e.to_string())?;
-    let scale = (THUMB_LONG_EDGE as f32 / size.w.max(size.h).max(1) as f32).min(1.0);
-    let req = RenderRequest {
-        binned: true,
-        ..RenderRequest::full(scale)
-    };
+    let long = frame.w.max(frame.h).max(1) as f32;
+    let fit_proxy_scale = (PREVIEW_LONG_EDGE / long).min(1.0);
+    let scale = (THUMB_LONG_EDGE as f32 / long).min(1.0);
+    let req = RenderRequest::full(scale)
+        .develop_at(fit_proxy_scale)
+        .binned();
     let (size, rgb, _) = eng.render_rgb8(rec, req).map_err(|e| e.to_string())?;
     let rgba = rgb
         .as_chunks::<3>()
@@ -325,5 +448,86 @@ mod tests {
         assert_eq!(to.next_id, 9, "past every id in use");
         assert_eq!(to.source.id.0, "photo-a", "the target keeps its source");
         assert_eq!(to.stack.len(), 2, "the old stack is replaced");
+    }
+
+    #[test]
+    fn masks_and_tools_holding_the_photos_pixels_are_left_out() {
+        let blob = |name: &str| ParamValue::Blob(Some(BlobRef(name.into())));
+        let mut frozen = instance(3, "bitmap");
+        frozen.params.0.insert("bitmap".into(), blob("b1"));
+        let mut lut = instance(6, "lut");
+        lut.params
+            .0
+            .insert("lut".into(), ParamValue::Lut3d(Some(BlobRef("l1".into()))));
+        let mut baked = instance(7, "heal");
+        baked.params.0.insert(
+            "spots".into(),
+            ParamValue::List(vec![ParamValue::Struct(
+                [("patch".to_string(), blob("b2"))].into(),
+            )]),
+        );
+        let masked = |id: u64, source: Instance| {
+            StackEntry::Masked(MaskStack {
+                id: InstanceId(id),
+                name: None,
+                enabled: true,
+                mask: Mask {
+                    layers: vec![MaskLayer {
+                        source,
+                        combine: Default::default(),
+                        density: 1.0,
+                        invert: false,
+                    }],
+                    modifiers: Vec::new(),
+                    invert: false,
+                },
+                opacity: 1.0,
+                entries: vec![StackEntry::Tool(instance(id + 10, "exposure"))],
+            })
+        };
+        let mut from = record(20);
+        from.stack = vec![
+            StackEntry::Tool(instance(1, "exposure")),
+            masked(2, frozen),
+            masked(4, instance(5, "gradient")),
+            StackEntry::Tool(lut),
+            StackEntry::Tool(baked),
+        ];
+        for b in ["b1", "b2", "l1"] {
+            let data = prism_core::tool::Blob {
+                width: 1,
+                height: 1,
+                channels: 1,
+                data: vec![0.0],
+            };
+            from.blobs.insert(BlobRef(b.into()), data);
+        }
+        let c = Copied::of(&from).unwrap();
+        assert_eq!(c.left_out, LeftOut { masks: 1, tools: 1 });
+        assert_eq!(c.stack.len(), 3, "exposure, the gradient mask and the LUT");
+        assert_eq!(
+            c.blobs.keys().map(|b| b.0.as_str()).collect::<Vec<_>>(),
+            ["l1"],
+            "only the data still used"
+        );
+        assert_eq!(
+            c.left_out.message().unwrap(),
+            "1 mask and 1 tool need their own photo and weren't pasted"
+        );
+        let two = LeftOut { masks: 2, tools: 0 };
+        assert_eq!(
+            two.message().unwrap(),
+            "2 masks need their own photo and weren't pasted"
+        );
+        assert_eq!(LeftOut::default().message(), None);
+
+        // Nothing left: nothing to copy.
+        let mut only = record(9);
+        only.stack = vec![masked(2, {
+            let mut f = instance(3, "bitmap");
+            f.params.0.insert("bitmap".into(), blob("b1"));
+            f
+        })];
+        assert!(Copied::of(&only).is_none());
     }
 }

@@ -54,7 +54,7 @@ use std::time::Duration;
 use tool_row::{tool_bar, tool_label};
 
 /// Long edge of the on-screen preview, in pixels.
-const PREVIEW_LONG_EDGE: f32 = 1600.0;
+pub(crate) const PREVIEW_LONG_EDGE: f32 = 1600.0;
 /// Long edge of an interactive frame (while a control is being dragged), in pixels. The
 /// 1600 px preview proxy is developed once and reused: the stack runs on a quarter of the
 /// pixels, and the fit upscales the result until the full frame lands.

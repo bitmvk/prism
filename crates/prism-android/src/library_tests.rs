@@ -913,6 +913,11 @@ fn thumb_size(rt: &Rt, key: &str) -> Option<(u32, u32)> {
     rt.state.lib_thumb_key(key)?.with_rgba(|w, h, _| (w, h))
 }
 
+/// Library photo `id`'s aspect ratio, once known.
+fn aspect(rt: &Rt, id: u64) -> Option<f32> {
+    rt.state.lib.library.get(id)?.aspect
+}
+
 /// An element's laid-out rectangle.
 fn rect_of(rt: &Rt, key: &str) -> [f32; 4] {
     rt.elements()
@@ -994,11 +999,10 @@ fn raw_and_jpeg_thumbnails_are_upright_in_the_picker_and_the_library() {
         .map(|p| (p.id, p.name.clone()))
         .collect();
     wait_for(&mut rt, "aspect ratios", |rt| {
-        lib.iter()
-            .all(|(id, _)| rt.state.lib.aspects.contains_key(id))
+        lib.iter().all(|(id, _)| aspect(rt, *id).is_some())
     });
     for (id, name) in &lib {
-        let a = rt.state.lib.aspects[id];
+        let a = aspect(&rt, *id).unwrap();
         assert_eq!(a < 1.0, portrait(name), "library {name}: aspect {a}");
         // The tile has the photo's own (upright) shape.
         let key = format!("lib-photo-{id}");
@@ -1018,7 +1022,7 @@ fn the_library_lays_photos_out_uncropped_at_their_own_aspect() {
     settle(&mut rt, "imported", quiet);
     let ids: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
     wait_for(&mut rt, "aspect ratios", |rt| {
-        ids.iter().all(|id| rt.state.lib.aspects.contains_key(id))
+        ids.iter().all(|id| aspect(rt, *id).is_some())
     });
     rt.frame(1.0 / 60.0);
     let width = rect_of(&rt, "library-scroll")[2];
@@ -1059,13 +1063,13 @@ fn a_long_press_starts_selecting_and_select_all_and_back_end_it() {
     let ids: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
     long_press(&mut rt, &format!("lib-photo-{}", ids[1]));
     assert!(rt.state.lib.selecting);
-    assert_eq!(rt.state.lib.selection, [ids[1]]);
+    assert_eq!(rt.state.lib.selection.ids(), [ids[1]]);
     assert_eq!(rt.state.rec, None, "a long press doesn't open");
     assert!(has(&rt, "library-actions") && !has(&rt, "library-add"));
     // Taps toggle.
     tap(&mut rt, &format!("lib-photo-{}", ids[0]));
     tap(&mut rt, &format!("lib-photo-{}", ids[1]));
-    assert_eq!(rt.state.lib.selection, [ids[0]]);
+    assert_eq!(rt.state.lib.selection.ids(), [ids[0]]);
     tap(&mut rt, "library-select-all");
     assert_eq!(rt.state.lib.selection.len(), 3);
     escape(&mut rt);
@@ -1111,16 +1115,6 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
         "{}",
         toast_text(&rt.state)
     );
-    let tools = |st: &[prism_core::edit::StackEntry]| -> Vec<String> {
-        st.iter()
-            .filter_map(|e| match e {
-                prism_core::edit::StackEntry::Tool(i) => {
-                    Some(format!("{:?}{:?}", i.tool, i.params))
-                }
-                _ => None,
-            })
-            .collect()
-    };
     for id in [c, d] {
         let p = rt.state.lib.library.get(id).unwrap().clone();
         assert!(p.edited);
@@ -1226,4 +1220,168 @@ fn removing_from_the_library_asks_once_and_keeps_the_files() {
     assert!(library_uris(&rt.state).is_empty());
     assert_eq!(media.items().unwrap().len(), 4, "the files stay");
     assert!(has(&rt, "library-empty"));
+}
+
+/// The tools of a stack, by id and params (ids aside).
+fn tools(st: &[prism_core::edit::StackEntry]) -> Vec<String> {
+    st.iter()
+        .filter_map(|e| match e {
+            prism_core::edit::StackEntry::Tool(i) => Some(format!("{:?}{:?}", i.tool, i.params)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Photo `id`'s saved record.
+fn saved(rt: &Rt, id: u64) -> Option<prism_core::edit::EditRecord> {
+    let p = rt.state.lib.library.get(id)?;
+    let key = crate::library::Library::record_of(p)?.to_string();
+    rt.state.lib.library.store().load(&SourceId(key)).unwrap()
+}
+
+/// The library on `phone()` with a, c and d imported and a's exposure edited; their ids.
+fn edited_library(dir: &std::path::Path) -> (Rt, [u64; 3]) {
+    let mut rt = app_on(phone(), Some(dir));
+    import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
+    settle(&mut rt, "imported", quiet);
+    open_from_library(&mut rt, "fake:a");
+    edit_exposure(&mut rt, 0.8);
+    settle(&mut rt, "edited", quiet);
+    leave_editor(&mut rt);
+    settle(&mut rt, "left", quiet);
+    let ids = ["fake:a", "fake:c", "fake:d"].map(|u| photo_id(&rt.state, u));
+    (rt, ids)
+}
+
+/// Copies photo `from`'s edits and selects `to` for pasting.
+fn copy_and_select(rt: &mut Rt, from: u64, to: &[u64]) {
+    long_press(rt, &format!("lib-photo-{from}"));
+    tap(rt, "library-copy");
+    assert!(rt.state.lib.copied.is_some(), "{}", toast_text(&rt.state));
+    for id in to {
+        tap(rt, &format!("lib-photo-{id}"));
+    }
+}
+
+#[test]
+fn pasting_over_edits_asks_first_and_onto_its_own_photo_keeps_them() {
+    let dir = temp_dir("paste-confirm");
+    let (mut rt, [a, c, _]) = edited_library(&dir);
+    let stack = saved(&rt, a).unwrap().stack;
+    copy_and_select(&mut rt, a, &[a, c]);
+    tap(&mut rt, "library-paste");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.label.as_deref() == Some("Replace edits on 1 photo?")),
+        "a has edits"
+    );
+    assert!(rt.state.lib.batch.is_none());
+    tap(&mut rt, "paste-ok");
+    settle(&mut rt, "pasted", |s| s.lib.batch.is_none() && quiet(s));
+    assert!(toast_text(&rt.state).starts_with("Pasted edits onto 2 photos"));
+    for id in [a, c] {
+        assert_eq!(tools(&saved(&rt, id).unwrap().stack), tools(&stack));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_paste_the_engine_refuses_fails_that_photo_only() {
+    use prism_core::edit::{EditRecord, Instance, InstanceId, SourceRef, StackEntry};
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", quiet);
+    let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
+    let mut rec = EditRecord::new(SourceRef {
+        id: SourceId("x".into()),
+        content_hash: 0,
+    });
+    rec.stack = vec![StackEntry::Tool(Instance {
+        id: InstanceId(1),
+        tool: prism_core::ToolId("no-such-tool".into()),
+        tool_version: 1,
+        enabled: true,
+        params: Default::default(),
+        opacity: 1.0,
+        blend: Default::default(),
+        name: None,
+    })];
+    rec.next_id = 2;
+    rt.state.lib.copied = Some(Arc::new(crate::library_batch::Copied::of(&rec).unwrap()));
+    long_press(&mut rt, &format!("lib-photo-{a}"));
+    tap(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, "library-paste");
+    settle(&mut rt, "refused", |s| s.lib.batch.is_none() && quiet(s));
+    let msg = toast_text(&rt.state);
+    assert!(
+        msg.contains("2 failed") && msg.contains("unknown tool"),
+        "{msg}"
+    );
+    for id in [a, c] {
+        assert!(!rt.state.lib.library.get(id).unwrap().edited);
+    }
+}
+
+#[test]
+fn stopping_a_batch_leaves_the_photos_not_started() {
+    let dir = temp_dir("paste-stop");
+    let (mut rt, [a, c, d]) = edited_library(&dir);
+    copy_and_select(&mut rt, a, &[c, d]);
+    tap(&mut rt, "library-paste");
+    // Both are queued on the one worker: the second hasn't started.
+    tap(&mut rt, "library-batch-stop");
+    settle(&mut rt, "stopped", |s| s.lib.batch.is_none() && quiet(s));
+    let msg = toast_text(&rt.state);
+    assert!(msg.contains("skipped"), "{msg}");
+    let pasted = [c, d]
+        .iter()
+        .filter(|id| rt.state.lib.library.get(**id).unwrap().edited)
+        .count();
+    assert!(pasted <= 1, "{msg}");
+    assert!(
+        !rt.state.lib.library.get(d).unwrap().edited,
+        "the last one never started"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_photo_removed_during_a_batch_is_left_alone() {
+    let dir = temp_dir("paste-removed");
+    let (mut rt, [a, c, d]) = edited_library(&dir);
+    copy_and_select(&mut rt, a, &[c, d]);
+    tap(&mut rt, "library-paste");
+    rt.state.lib.library.remove(d);
+    settle(&mut rt, "pasted", |s| s.lib.batch.is_none() && quiet(s));
+    let msg = toast_text(&rt.state);
+    assert!(msg.contains("1 failed: a photo was removed"), "{msg}");
+    assert!(rt.state.lib.library.get(d).is_none());
+    assert!(rt.state.lib.library.get(c).unwrap().edited);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reset_makes_the_thumbnail_again_and_skips_photos_without_edits() {
+    let dir = temp_dir("reset-batch");
+    let (mut rt, [a, c, _]) = edited_library(&dir);
+    long_press(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, "library-reset");
+    tap(&mut rt, "reset-ok");
+    settle(&mut rt, "nothing", quiet);
+    assert_eq!(toast_text(&rt.state), "The selected photos have no edits");
+    long_press(&mut rt, &format!("lib-photo-{a}"));
+    tap(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, "library-reset");
+    tap(&mut rt, "reset-ok");
+    settle(&mut rt, "reset", |s| s.lib.batch.is_none() && quiet(s));
+    assert_eq!(toast_text(&rt.state), "Reset the edits of 1 photo");
+    assert!(!rt.state.lib.library.get(a).unwrap().edited);
+    assert!(saved(&rt, a).is_none());
+    rt.state.lib.library.flush();
+    assert!(
+        rt.state.lib.library.thumb_path(a).unwrap().exists(),
+        "its new thumbnail stays"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

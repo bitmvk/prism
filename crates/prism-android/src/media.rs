@@ -227,8 +227,9 @@ pub(crate) trait Media: Send + Sync {
     fn items(&self) -> Result<Vec<MediaItem>, String>;
     /// The photo `uri` for reading.
     fn open(&self, uri: &str, name: &str) -> Result<FileHandle, String>;
-    /// The system's thumbnail of `uri`, about `long_edge` pixels on its long edge; `None` when
-    /// it has none (the caller then decodes the photo itself, see [`decode_thumbnail`]).
+    /// The system's thumbnail of `uri`, upright, about `long_edge` pixels on its long edge;
+    /// `None` when it has none (the caller then decodes the photo itself, see
+    /// [`decode_thumbnail`]). Not upright for raws ([`is_raw`]).
     fn thumbnail(&self, _uri: &str, _long_edge: u32) -> Result<Option<Thumb>, String> {
         Ok(None)
     }
@@ -251,55 +252,150 @@ pub(crate) fn file_exists(path: &std::path::Path) -> Exists {
     }
 }
 
-/// Whether the platform's own thumbnail of a photo of `kind` is upright. Not for raws:
-/// MediaStore's thumbnail of a raw file is its embedded preview as stored, without the raw's
-/// orientation (which may sit in a maker note the platform doesn't read), so the app makes
-/// raw thumbnails itself ([`decode_thumbnail`]).
-pub(crate) fn system_thumbnail_upright(kind: MediaKind) -> bool {
-    kind != MediaKind::Raw
+/// Whether a photo is a camera raw: by its kind (MIME type and name), else by its first
+/// bytes, as a raw whose name and MIME type say nothing still is one.
+///
+/// The platform's thumbnail of a raw isn't used: MediaStore's is the raw's embedded preview
+/// as stored, without the raw's orientation (which may sit in a maker note the platform
+/// doesn't read), so the app makes raw thumbnails itself ([`decode_thumbnail`]). Other
+/// system thumbnails are upright on every Android version (`PrismMedia.thumbnail` turns the
+/// old API's by the photo's orientation).
+pub(crate) fn is_raw(kind: MediaKind, handle: &FileHandle) -> bool {
+    use std::io::Read as _;
+    if kind == MediaKind::Raw {
+        return true;
+    }
+    let mut head = Vec::new();
+    handle
+        .reader()
+        .and_then(|r| r.take(16).read_to_end(&mut head))
+        .is_ok_and(|_| raw_signature(&head))
 }
 
-/// One raw preview decode at a time: a camera's full-size preview takes a few hundred MB as
-/// pixels, and the thumbnail pool runs several jobs at once.
+/// Whether `head` (a file's first bytes) starts like a camera raw: a TIFF (which most raws
+/// are, and which the app also decodes itself) or a raw format with its own signature (ORF,
+/// RW2, CR3, CRW, RAF, X3F, MRW).
+pub(crate) fn raw_signature(head: &[u8]) -> bool {
+    const STARTS: &[&[u8]] = &[
+        b"II*\0",
+        b"MM\0*",
+        b"IIRO",
+        b"IIRS",
+        b"MMOR",
+        b"IIU\0",
+        b"II\x1a\0\0\0HEAPCCDR",
+        b"FUJIFILMCCD-RAW",
+        b"FOVb",
+        b"\0MRM",
+    ];
+    STARTS.iter().any(|s| head.starts_with(s)) || head.get(4..11) == Some(b"ftypcrx")
+}
+
+/// One raw preview decode at a time, with its fit to thumbnail size: a camera's full-size
+/// preview takes a few hundred MB as pixels, and the thumbnail pool runs several jobs at once.
 static RAW_DECODE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// A thumbnail of a photo file, upright ([`decode_upright`]).
+/// A thumbnail of a photo file, upright ([`thumbnail_of`]).
 pub(crate) fn decode_thumbnail(handle: &FileHandle, long_edge: u32) -> Result<Thumb, String> {
     let bytes = handle.read_bytes().map_err(|e| e.to_string())?;
-    Ok(fit_thumb(decode_upright(bytes)?, long_edge))
+    thumbnail_of(bytes, long_edge)
 }
 
-/// A photo file's pixels as they are meant to be seen: a raw file's embedded preview turned
-/// by the raw's orientation, else the decoded image turned by its EXIF orientation. Raws go
-/// first: the `image` crate would read a TIFF-based raw (DNG, NEF, ARW, …) as the small RGB
-/// image in its first IFD and never turn it.
-pub(crate) fn decode_upright(bytes: Vec<u8>) -> Result<image::DynamicImage, String> {
-    let src = prism_core::io::MemorySource {
-        id: prism_core::edit::SourceId(String::new()),
-        bytes: std::sync::Arc::new(bytes),
-    };
-    let preview = {
+/// An upright thumbnail of a photo file's bytes, `long_edge` pixels on its long edge (never
+/// scaled up): a raw file's smallest embedded preview that is big enough, turned by the raw's
+/// orientation, else the decoded image turned by its EXIF orientation. Raws go first: the
+/// `image` crate would read a TIFF-based raw (DNG, NEF, ARW, …) as the small RGB image in its
+/// first IFD and never turn it.
+pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, String> {
+    let src = memory_source(bytes);
+    if raw_signature(&src.bytes) {
         let _one = RAW_DECODE.lock().unwrap_or_else(|p| p.into_inner());
-        prism_core::Engine::embedded_preview(&src)
-    };
-    if let Ok(Some((size, rgba))) = preview {
-        return image::RgbaImage::from_raw(size.w, size.h, rgba)
-            .map(image::DynamicImage::ImageRgba8)
-            .ok_or_else(|| "bad embedded preview".into());
+        if let Ok(Some((size, rgba))) =
+            prism_core::Engine::embedded_preview_at_least(&src, long_edge)
+        {
+            let img =
+                image::RgbaImage::from_raw(size.w, size.h, rgba).ok_or("bad embedded preview")?;
+            return Ok(fit_thumb(image::DynamicImage::ImageRgba8(img), long_edge));
+        }
     }
     let decode = || -> image::ImageResult<image::DynamicImage> {
-        use image::ImageDecoder as _;
-        let mut dec = image::ImageReader::new(std::io::Cursor::new(src.bytes.as_slice()))
-            .with_guessed_format()?
-            .into_decoder()?;
-        let orientation = dec
-            .orientation()
-            .unwrap_or(image::metadata::Orientation::NoTransforms);
+        let (dec, orientation) = decoder(&src.bytes)?;
         let mut img = image::DynamicImage::from_decoder(dec)?;
         img.apply_orientation(orientation);
         Ok(img)
     };
-    decode().map_err(|e| format!("can't decode it: {e}"))
+    let img = decode().map_err(|e| format!("can't decode it: {e}"))?;
+    Ok(fit_thumb(img, long_edge))
+}
+
+fn memory_source(bytes: Vec<u8>) -> prism_core::io::MemorySource {
+    prism_core::io::MemorySource {
+        id: prism_core::edit::SourceId(String::new()),
+        bytes: std::sync::Arc::new(bytes),
+    }
+}
+
+/// An image decoder over `bytes` (headers read, pixels not yet) and its EXIF orientation.
+fn decoder(
+    bytes: &[u8],
+) -> image::ImageResult<(impl image::ImageDecoder + '_, image::metadata::Orientation)> {
+    use image::ImageDecoder as _;
+    let mut dec = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_decoder()?;
+    let orientation = dec
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    Ok((dec, orientation))
+}
+
+/// How much of a file [`header_aspect`] reads first: enough for the headers of a JPEG, PNG or
+/// WebP, EXIF included.
+const HEADER_BYTES: u64 = 512 * 1024;
+/// The smallest embedded preview (long edge, px) a raw's aspect is read from: past the tiny
+/// thumbnails some cameras pad to 4:3.
+const ASPECT_PREVIEW: u32 = 320;
+
+/// A photo's aspect ratio (width / height) as seen upright, from its headers, without decoding
+/// its pixels: an image's size and EXIF orientation, or a raw's embedded preview size (the
+/// preview is decoded, but a small one). An error when neither can be read (a HEIC, say).
+pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
+    use image::ImageDecoder as _;
+    use image::metadata::Orientation as O;
+    use std::io::Read as _;
+    let aspect = |bytes: &[u8]| -> image::ImageResult<f32> {
+        let (dec, o) = decoder(bytes)?;
+        let (w, h) = dec.dimensions();
+        let (w, h) = match o {
+            O::Rotate90 | O::Rotate270 | O::Rotate90FlipH | O::Rotate270FlipH => (h, w),
+            _ => (w, h),
+        };
+        Ok(w as f32 / h.max(1) as f32)
+    };
+    let mut head = Vec::new();
+    handle
+        .reader()
+        .and_then(|r| r.take(HEADER_BYTES).read_to_end(&mut head))
+        .map_err(|e| e.to_string())?;
+    let raw = raw_signature(&head);
+    if !raw && let Ok(a) = aspect(&head) {
+        return Ok(a);
+    }
+    let bytes = if (head.len() as u64) < HEADER_BYTES {
+        head
+    } else {
+        handle.read_bytes().map_err(|e| e.to_string())?
+    };
+    let src = memory_source(bytes);
+    if raw {
+        let _one = RAW_DECODE.lock().unwrap_or_else(|p| p.into_inner());
+        if let Ok(Some((size, _))) =
+            prism_core::Engine::embedded_preview_at_least(&src, ASPECT_PREVIEW)
+        {
+            return Ok(size.w as f32 / size.h.max(1) as f32);
+        }
+    }
+    aspect(&src.bytes).map_err(|e| format!("can't read its size: {e}"))
 }
 
 /// `img` scaled down to `long_edge` pixels on its long edge (never up).
@@ -685,13 +781,13 @@ mod tests {
         ];
         for (what, make) in files {
             for o in [1, 3, 6, 8] {
-                let img = decode_upright(make(o))
-                    .unwrap_or_else(|e| panic!("{what} {o}: {e}"))
-                    .to_rgba8();
+                let t = thumbnail_of(make(o), 1024).unwrap_or_else(|e| panic!("{what} {o}: {e}"));
+                let img = image::RgbaImage::from_raw(t.width, t.height, t.rgba).unwrap();
                 if let Err(e) = test_files::upright_for(&img, o) {
                     panic!("{what} in orientation {o}: {e}");
                 }
-                // The thumbnail keeps it, at its own aspect ratio.
+                // The thumbnail keeps it, at its own aspect ratio; so does the aspect read
+                // from the headers.
                 let handle = FileHandle::from_bytes(format!("p.{what}"), make(o));
                 let t = decode_thumbnail(&handle, 16).unwrap();
                 let swap = matches!(o, 6 | 8);
@@ -702,21 +798,36 @@ mod tests {
                     t.width,
                     t.height
                 );
+                let want = if swap { 0.5 } else { 2.0 };
+                let got = header_aspect(&handle).unwrap();
+                assert!((got - want).abs() < 0.02, "{what} {o}: aspect {got}");
             }
         }
     }
 
     #[test]
-    fn only_raws_skip_the_system_thumbnail() {
-        assert!(!system_thumbnail_upright(MediaKind::Raw));
+    fn raws_are_known_by_kind_or_content() {
+        let jpeg = FileHandle::from_bytes("a.jpg", test_files::jpeg(1));
+        let dng = FileHandle::from_bytes("no-extension", test_files::dng(1));
+        assert!(is_raw(MediaKind::Raw, &jpeg));
+        assert!(
+            is_raw(MediaKind::Other, &dng),
+            "a raw named and typed as nothing is still a raw"
+        );
         for k in [
             MediaKind::Jpeg,
             MediaKind::Png,
             MediaKind::Heif,
             MediaKind::Other,
         ] {
-            assert!(system_thumbnail_upright(k));
+            assert!(!is_raw(k, &jpeg));
         }
+        let mut cr3 = vec![0, 0, 0, 24];
+        cr3.extend_from_slice(b"ftypcrx ");
+        for head in [&b"IIRO\x08\0"[..], b"IIU\0", b"FUJIFILMCCD-RAW 0201", &cr3] {
+            assert!(raw_signature(head), "{head:?}");
+        }
+        assert!(!raw_signature(&test_files::jpeg(1)));
     }
 
     #[test]
