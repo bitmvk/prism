@@ -3,7 +3,8 @@
 `*.svg` in this folder are from [Lucide](https://lucide.dev) `lucide-static@1.84.0`
 (folder-open, download, layers, chevron-up, chevron-down, eye, eye-off, trash-2,
 rotate-ccw, plus, x, sliders-horizontal, pencil, undo-2, redo-2, pipette, contrast, ellipsis-vertical, arrow-left,
-blend, circle-dashed, check, pin, pin-off, layout-grid), used under the ISC License:
+blend, circle-dashed, check, pin, pin-off, layout-grid), and from `lucide@0.564.0` (settings,
+image-plus, funnel, circle-alert, list-checks), used under the ISC License:
 
 ISC License
 

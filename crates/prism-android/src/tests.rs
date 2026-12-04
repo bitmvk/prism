@@ -51,9 +51,12 @@ fn runtime() -> Runtime<State> {
     runtime_at((390.0, 844.0))
 }
 
-/// The app in a window of `size` points.
+/// The app in a window of `size` points, on the editor (the app itself starts on the Library;
+/// its own tests are in `library_tests`).
 fn runtime_at(size: (f32, f32)) -> Runtime<State> {
-    App::new(app()).headless_runtime(size, Env::new(true, 3.0))
+    let mut rt = App::new(app()).headless_runtime(size, Env::new(true, 3.0));
+    rt.state.lib.screen = library_ui::Screen::Editor;
+    rt
 }
 
 pub(super) fn toast_text(s: &State) -> &str {
@@ -2711,7 +2714,7 @@ fn proxied_overcap_raw_opens_cleanly_and_exports_full_res() {
     // Export still produces the full-resolution 1200×1000 JPEG, not the 600×500 proxy.
     let eng = rt.state.engine.clone().unwrap();
     let rec = rt.state.rec.clone().unwrap();
-    let jpeg = export_jpeg(&eng, &rec).expect("full-res export");
+    let jpeg = export_jpeg(&eng, &rec, 92).expect("full-res export");
     let decoded = image::load_from_memory(&jpeg).expect("valid JPEG");
     assert_eq!((decoded.width(), decoded.height()), (1200, 1000));
 }
@@ -11051,7 +11054,7 @@ fn warped_raw(eng: &Engine) -> (EditRecord, InstanceId, InstanceId) {
         ],
     )));
     let mut rec = eng.add_source(img).unwrap();
-    add_default_raw_tools(eng, &mut rec);
+    add_default_raw_tools(eng, &mut rec, &DEFAULT_RAW_TOOLS);
     let geometry = eng
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -11192,7 +11195,7 @@ fn testmaker_raw(eng: &Engine, id: &str) -> EditRecord {
         crop_factor: None,
     }));
     let mut rec = eng.add_source(img).unwrap();
-    add_default_raw_tools(eng, &mut rec);
+    add_default_raw_tools(eng, &mut rec, &DEFAULT_RAW_TOOLS);
     rec
 }
 
@@ -11588,7 +11591,7 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
     assert!(rt.state.chrome_hidden, "the tap hid the controls");
     settle(&mut rt, "controls hidden", idle);
-    for key in ["open", "tools", "tool-row", "undo"] {
+    for key in ["library", "tools", "tool-row", "undo"] {
         assert!(!shown(&rt, key), "`{key}` hidden");
     }
     assert!(!rt.state.zoom.is_zoomed(), "hiding never zooms");
@@ -11625,7 +11628,7 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
     assert!(!rt.state.chrome_hidden, "the tap showed the controls");
     settle(&mut rt, "controls shown", idle);
-    for key in ["open", "tools", "undo"] {
+    for key in ["library", "tools", "undo"] {
         assert!(shown(&rt, key), "`{key}` shown");
     }
     assert_eq!(rt.state.zoom.zoom, zoom, "zoom kept");

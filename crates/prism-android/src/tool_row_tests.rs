@@ -376,6 +376,7 @@ fn a_new_launch_reads_the_stored_settings() {
     let set = crate::settings::Settings {
         photo_drag: crate::settings::PhotoDrag::AdjustWhenNotZoomed,
         pinned_tools: Some(vec!["builtin.hsl".into()]),
+        ..Default::default()
     };
     data.save_settings(&set).unwrap();
     let s = State::with_data(AppData::load(Some(&dir)));

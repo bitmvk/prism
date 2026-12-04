@@ -53,8 +53,9 @@ RUNE_DIR="$(cargo metadata --manifest-path "$ROOT/Cargo.toml" --format-version 1
   | python3 -c 'import json,sys; m=json.load(sys.stdin); print(next(p["manifest_path"] for p in m["packages"] if p["name"]=="rune").rsplit("/",1)[0])')"
 OUT="$ROOT/target/android/$ABI"
 rm -rf "$OUT" && mkdir -p "$OUT/dex" "$OUT/apk/lib/$ABI"
-echo "Compiling Rune's Kotlin host..."
-"$KOTLINC" -cp "$ANDROID_JAR" -jvm-target 11 -nowarn -d "$OUT/classes.jar" "$RUNE_DIR"/android/src/main/java/dev/rune/*.kt
+echo "Compiling Rune's Kotlin host and Prism's activity..."
+"$KOTLINC" -cp "$ANDROID_JAR" -jvm-target 11 -nowarn -d "$OUT/classes.jar" "$RUNE_DIR"/android/src/main/java/dev/rune/*.kt \
+  "$ROOT"/crates/prism-android/android/app/prism/editor/*.kt
 "$BUILD_TOOLS/d8" --release --lib "$ANDROID_JAR" --min-api 26 --output "$OUT/dex" "$OUT/classes.jar" "$KOTLIN_STDLIB"
 
 echo "Packaging..."

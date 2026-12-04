@@ -312,7 +312,7 @@ fn what_is_open_follows_what_is_there() {
     assert_eq!(stack(&rt).len(), 2);
     assert_eq!(rt.state.masks.adjusted(), Some(mask));
     done(&mut rt);
-    element_rect(&rt, "open");
+    element_rect(&rt, "library");
 }
 
 #[test]
@@ -400,7 +400,7 @@ fn the_headers_fit_a_phone() {
             assert!(r[0] >= 0.0 && r[0] + r[2] <= 390.0, "{key} {r:?}");
         }
     };
-    fits(&rt, &["open", "undo", "redo", "export", "stack"]);
+    fits(&rt, &["library", "undo", "redo", "export", "stack"]);
     add(&mut rt, "builtin.mask.radial");
     fits(&rt, &["undo", "redo", "mask-overlay-toggle", "mask-done"]);
     adjust(&mut rt);
