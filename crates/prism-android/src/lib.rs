@@ -220,6 +220,10 @@ pub(crate) struct ZoomView {
     /// [`CROP_FIT_INSET`] while a crop is edited, so its edges and corner handles are not
     /// cut off by the stage's edges, else 0.
     fit_inset: Cell<f32>,
+    /// True in the Crop & Rotate view (updated by `view` and `crop_frame`): the pan may go
+    /// as far as centring any point of the photo, so a framed crop box stays centred up to
+    /// the photo's edges (the crop move keeps the box on the photo).
+    crop_pan: Cell<bool>,
 }
 
 impl Default for ZoomView {
@@ -232,6 +236,7 @@ impl Default for ZoomView {
             stage: Cell::new([370.0, 500.0]),
             dpi_scale: Cell::new(1.0),
             fit_inset: Cell::new(0.0),
+            crop_pan: Cell::new(false),
         }
     }
 }
@@ -275,6 +280,10 @@ impl ZoomView {
         self.fit_inset.set(inset);
     }
 
+    fn set_crop_pan(&self, on: bool) {
+        self.crop_pan.set(on);
+    }
+
     /// [`Self::fit_inset`] as used in a `stage`: at most a quarter of either side.
     fn inset_in(&self, stage: [f32; 2]) -> f32 {
         self.fit_inset
@@ -290,14 +299,19 @@ impl ZoomView {
             .unwrap_or_else(|| self.stage.get())
     }
 
-    /// Clamps `pan` so the zoomed image never exposes more margin past its edges than the
-    /// fit inset (none outside the crop view) when larger than the stage, and stays centred
-    /// along any axis where it still fits inside the stage less that inset. The inset lets
-    /// the crop view centre a crop box that touches the photo's edge.
+    /// Clamps `pan` so the zoomed image never exposes margin past its edges when larger
+    /// than the stage, and stays centred along any axis where it fits inside the stage. In
+    /// the Crop view ([`Self::crop_pan`]) the pan may instead bring any point of the photo
+    /// to the stage centre, so a crop box near the photo's edge can be framed centred.
     fn clamp_pan(&self, stage: [f32; 2], img_w: f32, img_h: f32, pan: [f32; 2]) -> [f32; 2] {
-        let inset = self.inset_in(stage);
-        let max_x = ((img_w - stage[0]) * 0.5 + inset).max(0.0);
-        let max_y = ((img_h - stage[1]) * 0.5 + inset).max(0.0);
+        let (max_x, max_y) = if self.crop_pan.get() {
+            ((img_w * 0.5).max(0.0), (img_h * 0.5).max(0.0))
+        } else {
+            (
+                ((img_w - stage[0]) * 0.5).max(0.0),
+                ((img_h - stage[1]) * 0.5).max(0.0),
+            )
+        };
         [pan[0].clamp(-max_x, max_x), pan[1].clamp(-max_y, max_y)]
     }
 
@@ -912,10 +926,10 @@ pub struct State {
     pub(crate) curve_drag: Option<Curve>,
     pub(crate) canvas_drag: Option<CanvasDrag>,
     /// The Guided Upright panel is open for this instance (Geometry tab): its guides can be
-    /// picked and their endpoints dragged; Add guide arms drawing one (`guide_armed`).
+    /// picked and their endpoints dragged; Add guide arms drawing them (`guide_armed`).
     guided_open: Option<InstanceId>,
-    /// Add guide was pressed in the Guided panel: the next drag on the photo (off the
-    /// guides) draws a new guide, then drawing disarms.
+    /// Add guide is on in the Guided panel: each drag on the photo (off the guides) draws a
+    /// new guide until Add guide is pressed again, Back, or the fourth guide.
     guide_armed: bool,
     /// The guide (index) selected in the Guided panel's list or last touched on the photo;
     /// it is highlighted on the photo.
@@ -967,12 +981,18 @@ pub struct State {
     /// updated when a full-frame answer lands. On-canvas handles are hidden until it matches
     /// the open panel, so they never draw over a preview of the other shape.
     base_crop_view: Option<CropView>,
+    /// The preview record the fit base (`preview`) was rendered from, set where a render
+    /// lands; `None` when unknown (the rough crop). [`Self::show_rough_crop`] cuts the
+    /// base only while it is current.
+    base_rec: Option<EditRecord>,
     /// Last full-frame fit preview request `(preview_record, crop_view, binned, quality)` dispatched,
     /// used to skip redundant GPU renders when an edit (e.g. crop box drag while uncropped)
     /// produces the exact same `preview_record()`.
     last_preview_render: Option<LastPreviewRender>,
-    /// The same for the last zoomed edit that went straight to tiles (`render_inner`): a
-    /// crop drag in the (zoomed) crop view leaves the uncropped preview unchanged.
+    /// The same for the last zoomed edit that went straight to tiles (`render_inner`). It
+    /// only spares the Interactive steps of a drag that leaves the preview unchanged (a crop
+    /// handle drag in the zoomed crop view): the edit still bumps `edit_rev`, so the release
+    /// re-renders the visible tiles at Final as any edit does.
     last_tile_render: Option<LastTileRender>,
     /// Cached input [`Ctx`] for the open tool, keyed by `(open_gen, id, is_pending, prefix_sig)`
     /// where `prefix_sig` covers `source`, `raw`, and every stack entry strictly before `id`.
@@ -1150,6 +1170,7 @@ impl State {
             band_selection: HashMap::new(),
             tabs: HashMap::new(),
             base_crop_view: None,
+            base_rec: None,
             last_preview_render: None,
             last_tile_render: None,
             cached_tool_ctx: RefCell::new(None),
@@ -1375,7 +1396,10 @@ impl State {
         self.curve_selection.clear();
         self.band_selection.clear();
         self.base_crop_view = None;
+        self.base_rec = None;
         self.last_preview_render = None;
+        self.last_tile_render = None;
+        self.crop_framed = None;
         self.cached_tool_ctx.replace(None);
         self.shown_crop_view = None;
     }
@@ -1977,13 +2001,19 @@ impl State {
     }
 
     /// Shows a committed crop at once: when the preview's fit base shows instance `id`
-    /// uncropped (its crop view, at any zoom: the caller returns the view to fit), replaces
-    /// it with the part inside `id`'s crop box, scaled to fit, until the real render lands. Only when that is what the render will show: `id` is in
-    /// the photo's own stack and nothing enabled above it is a mask or depends on the frame
+    /// uncropped (its crop view) as the record is now, replaces it with the part inside
+    /// `id`'s crop box, scaled to fit, until the real render lands. The caller returns the
+    /// view to fit first. Only when that is what the render will show: the base is current
+    /// (an edit in a zoomed crop view renders tiles, not the base), `id` is in the photo's
+    /// own stack, nothing enabled above it is a mask or depends on the frame
     /// ([`frame_sensitive`]), and the cropped frame's size is the box's share of the
     /// uncropped one. Returns whether it did.
     fn show_rough_crop(&mut self, id: InstanceId) -> bool {
-        if self.base_crop_view != Some(CropView::Crop(id)) || !self.has_preview {
+        if self.base_crop_view != Some(CropView::Crop(id))
+            || !self.has_preview
+            || self.base_rec.is_none()
+            || self.base_rec != self.view_record(Some(CropView::Crop(id)))
+        {
             return false;
         }
         let (Some(eng), Some(rec)) = (self.engine.clone(), self.rec.as_ref()) else {
@@ -2053,6 +2083,7 @@ impl State {
         self.frame_px = (frame.w, frame.h);
         self.base_frame_px = self.frame_px;
         self.base_crop_view = None;
+        self.base_rec = None;
         true
     }
 
@@ -2092,6 +2123,7 @@ impl State {
             self.fit_preview_rev = self.edit_rev;
             return;
         }
+        // Zoomed, the same for tiles (see `last_tile_render`): only mid-drag steps benefit.
         if allow_zoom
             && next_crop_view.is_some()
             && self.effective_tile_zoom().is_zoomed()
@@ -2312,8 +2344,13 @@ impl State {
     /// says: without its crop (and, for guides, at 100 % Scale), so the crop box or guides
     /// can be drawn over the whole photo.
     fn preview_record(&self) -> Option<EditRecord> {
+        self.view_record(crop_view(self))
+    }
+
+    /// The record as the preview renders it in crop view `view` ([`CropView::params`]).
+    fn view_record(&self, view: Option<CropView>) -> Option<EditRecord> {
         let mut rec = self.rec.clone()?;
-        if let Some(view) = crop_view(self)
+        if let Some(view) = view
             && let Some(inst) = rec.find_mut(view.id())
             && let Some(p) = view.params(&inst.params)
         {
@@ -2914,6 +2951,8 @@ struct PreviewOut {
     crop_view: Option<CropView>,
     /// Edit revision of the record that produced these pixels.
     edit_rev: u64,
+    /// The preview record that produced these pixels (`None` for a skipped job).
+    rec: Option<EditRecord>,
     /// Open generation (checked for background `original_fit` renders).
     open_gen: u64,
     /// True when rendered from the engine's Stage-2 binned source variant.
@@ -2938,6 +2977,7 @@ impl PreviewOut {
             frame_px: (0, 0),
             crop_view: None,
             edit_rev: 0,
+            rec: None,
             open_gen: 0,
             binned: false,
             elapsed_ms: 0,
@@ -3006,6 +3046,7 @@ fn render_preview_with(
         frame_px: (frame.w, frame.h),
         crop_view,
         edit_rev,
+        rec: Some(rec.clone()),
         open_gen: 0,
         binned,
         elapsed_ms,
@@ -3990,6 +4031,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         // The answer names what it actually rendered uncropped; never infer
                         // that from the newest request, which this answer may have superseded.
                         s.base_crop_view = p.crop_view;
+                        s.base_rec = p.rec;
                     }
                     // When a Quick (~400 px) pass lands, immediately chain the full 1600 px
                     // Final render for the same generation while keeping the Quick pixels on
@@ -4093,6 +4135,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             s.has_preview = true;
                             s.fit_preview_rev = s.fit_preview_rev.max(p.edit_rev);
                             s.base_crop_view = p.crop_view;
+                            s.base_rec = p.rec;
                         }
                         s.last_fit_final_ms = p.stack_ms;
                         s.set_open_stage(OpenStage::Full);
@@ -6643,7 +6686,7 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
 }
 
 /// Opens the Guided panel on geometry instance `id`: its guides can be picked and edited,
-/// and Add guide arms drawing a new one.
+/// and Add guide arms drawing new ones.
 fn open_guided(s: &mut State, id: InstanceId) {
     s.guided_open = Some(id);
     s.guide_armed = false;
@@ -6712,6 +6755,8 @@ fn guided_panel(s: &State, inst: &Instance) -> El {
                 .role("heading"),
         );
     let full = guides.len() >= GUIDE_MAX;
+    // Armed and with room: an undo or redo can reach four guides while armed.
+    let drawing = s.guide_armed && !full;
     let add = row()
         .key(format!("guide-add-{}", id.0))
         .w_full()
@@ -6737,7 +6782,7 @@ fn guided_panel(s: &State, inst: &Instance) -> El {
                 .a11y_hidden()
                 .child(text("Add guide").font(type_::BODY).color(t.text))
                 .child(
-                    text(if s.guide_armed {
+                    text(if drawing {
                         "Drag on the photo along an edge".to_string()
                     } else {
                         format!("{}/{GUIDE_MAX}", guides.len())
@@ -6748,7 +6793,7 @@ fn guided_panel(s: &State, inst: &Instance) -> El {
                 ),
         )
         .on_press(move |s: &mut State| add_guide(s, id));
-    let add = if s.guide_armed {
+    let add = if drawing {
         add.fill(t.control_off)
     } else {
         add
@@ -6842,9 +6887,10 @@ fn guided_panel(s: &State, inst: &Instance) -> El {
     panel_content_transition(list)
 }
 
-/// Add guide: arms drawing on the photo (0.10.115's gesture: press where the guide starts,
-/// drag along the edge, release where it ends), or puts it away when already armed. Does
-/// nothing at [`GUIDE_MAX`].
+/// Add guide: arms drawing on the photo as in 0.10.115 (press where a guide starts, drag
+/// along the edge, release where it ends; it stays armed for the next guide), or puts it
+/// away when already armed. Drawing the fourth guide ([`GUIDE_MAX`]) or Back also puts it
+/// away; at four guides it does not arm.
 fn add_guide(s: &mut State, id: InstanceId) {
     let count = s
         .find_instance(id)
@@ -7148,9 +7194,9 @@ fn toggle_lens_switch(s: &mut State, key: &'static str) {
 
 /// Re-runs the crop-rect path of every constrained Geometry instance (top level or inside a
 /// masked group), so its `on_change` fits Scale to the current corrected frame (see
-/// `geometry_follow_ups`). This only ever raises Scale: when the fit is below the current
-/// Scale (which then still covers the crop) the current Scale and its `scale_manual` stay,
-/// so a Scale the user zoomed in to stays.
+/// `geometry_follow_ups`). An automatic Scale follows the fit both ways; a Scale the user
+/// set by hand (`scale_manual`) is only ever raised, since a Scale above the fit still
+/// covers the crop.
 fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
     fn walk(entries: &[StackEntry], out: &mut Vec<(InstanceId, ParamValue)>) {
         for e in entries {
@@ -7170,29 +7216,24 @@ fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
     let mut ids = Vec::new();
     walk(&rec.stack, &mut ids);
     for (id, rect) in ids {
-        let before = rec
-            .find(id)
-            .and_then(|i| match i.params.get_at("geometry") {
-                Some(ParamValue::Struct(g)) => {
-                    Some((g.get("scale").cloned(), g.get("scale_manual").cloned()))
-                }
-                _ => None,
-            });
-        let old = rec
-            .find(id)
-            .and_then(|i| i.params.get_at_as::<f32>("geometry.scale"));
+        let manual = rec.find(id).and_then(|i| {
+            i.params
+                .get_at_as::<bool>("geometry.scale_manual")
+                .filter(|m| *m)
+                .and_then(|_| i.params.get_at_as::<f32>("geometry.scale"))
+        });
         let _ = eng.set_param(rec, id, &ParamPath::parse("crop.rect"), rect);
-        let new = rec
+        let refit = rec
             .find(id)
             .and_then(|i| i.params.get_at_as::<f32>("geometry.scale"));
-        if let (Some(old), Some(new), Some((Some(scale), Some(manual)))) = (old, new, before)
-            && new < old
+        if let (Some(scale), Some(refit)) = (manual, refit)
+            && refit < scale
             && let Some(ParamValue::Struct(g)) = rec
                 .find_mut(id)
                 .and_then(|i| i.params.0.get_mut("geometry"))
         {
-            g.insert("scale".into(), scale);
-            g.insert("scale_manual".into(), manual);
+            g.insert("scale".into(), ParamValue::Float(scale));
+            g.insert("scale_manual".into(), ParamValue::Bool(true));
         }
     }
 }
@@ -8413,6 +8454,8 @@ fn stage_layout(s: &State, scale: f32) -> StageLayout {
     } else {
         0.0
     });
+    s.zoom
+        .set_crop_pan(matches!(crop_view(s), Some(CropView::Crop(_))));
     let aspect = s.preview_aspect();
     // Auto-bake `(zoom, clamped_pan)` into the normal layout whenever no zoom/pan gesture or
     // zoom animation is running. During active gestures, zoom animations, and stage-resize
@@ -8931,7 +8974,8 @@ fn guide_canvas(
                     }
                     if matches!(cd.target, GuideTarget::New) && cd.created {
                         select_guide(s, id, cd.guides.len().checked_sub(1));
-                        s.guide_armed = false;
+                        // Stays armed for the next guide, as in 0.10.115, while there is room.
+                        s.guide_armed = cd.guides.len() < GUIDE_MAX;
                     }
                 }
             }
@@ -9405,8 +9449,11 @@ fn photo_stage(
     }
     // Compact reset-zoom pill over the photo: 28 dp visual height & smaller text inside a ≥ 44 dp
     // touch target via transparent padding. Label reads `baked_zoom` so `view()` stays invariant.
+    // The Crop view frames its box (`crop_frame`) and has no view zoom to reset; the pill
+    // would also cover the box's bottom-right handle.
     if s.has_preview
         && !s.chrome_hidden
+        && !matches!(crop_view(s), Some(CropView::Crop(_)))
         && (s.zoom.is_zoomed() || s.zoom_anim.is_some_and(|a| !a.to_fit))
         && !s.zoom_anim.is_some_and(|a| a.to_fit)
     {
@@ -9678,6 +9725,7 @@ pub fn scene_photo(s: &mut State) {
     s.base_frame_px = p.frame_px;
     s.fit_preview_rev = s.edit_rev;
     s.base_crop_view = s.shown_crop_view;
+    s.base_rec = p.rec;
     s.has_preview = true;
     if masks_mode.is_some() {
         masks::scene_overlay(s);
@@ -9808,13 +9856,15 @@ pub fn scene_photo(s: &mut State) {
 }
 
 /// Android's Back (and Escape): shows hidden controls, else puts an armed eyedropper away,
-/// else returns from the Guided panel to Geometry, else leaves Mask mode. An open dialog has
+/// else puts Add guide away, else returns from the Guided panel to Geometry, else leaves
+/// Mask mode. An open dialog has
 /// already taken the key.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     let used = ev.key == Key::Escape
         && (std::mem::take(&mut s.chrome_hidden)
             || masks::cancel_first_layer_dialog(s)
             || eyedropper::disarm(s)
+            || std::mem::take(&mut s.guide_armed)
             || leave_guided(s)
             || masks::leave(s));
     if used {

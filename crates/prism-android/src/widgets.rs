@@ -3444,7 +3444,9 @@ pub(crate) fn on_canvas(
                         d.data = 0.0;
                         return;
                     };
-                    if d.clicks >= 2 {
+                    // A double-tap on a handle resets it; in the crop view a double-tap does
+                    // nothing (the press is an ordinary handle drag).
+                    if d.clicks >= 2 && !is_geom_crop {
                         s.canvas_drag = None;
                         set_param_value(
                             s,
@@ -3536,6 +3538,9 @@ pub(crate) fn on_canvas(
                             crate::crop_frame::follow(s, id);
                         } else {
                             set_param_value(s, id, &target.path, new, Quality::Interactive);
+                            if is_geom_crop {
+                                crate::crop_frame::keep_on_stage(s, id);
+                            }
                         }
                     }
                 }
@@ -3563,8 +3568,9 @@ pub(crate) fn on_canvas(
                     let Some(cd) = s.canvas_drag.take() else {
                         return;
                     };
-                    if cd.comp == CROP_MOVE {
-                        // The move's live view pan ends; sharp tiles follow (`poll`).
+                    if is_geom_crop && s.zoom_gesture_active {
+                        // A crop move's live view pan (or a growing resize's zoom-out) ends;
+                        // sharp tiles follow (`poll`).
                         s.zoom_gesture_active = false;
                         tx.instant();
                     }
@@ -3576,8 +3582,11 @@ pub(crate) fn on_canvas(
                     };
                     let moved = current_value(s, id, &target.path) != Some(&cd.start_val);
                     if d.cancelled() {
-                        if moved {
-                            set_param_value(s, id, &target.path, cd.start_val, Quality::Final);
+                        // A second finger (a pinch) cancels the drag: keep what it did as one
+                        // edit (a crop move's commit refits Constrain's Scale) rather than
+                        // snapping back.
+                        if moved && let Some(now) = current_value(s, id, &target.path).cloned() {
+                            set_param_value(s, id, &target.path, now, Quality::Final);
                         }
                         return;
                     }

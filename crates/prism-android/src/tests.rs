@@ -586,6 +586,7 @@ fn stale_render_answers_never_reach_the_preview() {
                 frame_px: (320, 200),
                 crop_view: None,
                 edit_rev: 0,
+                rec: None,
                 open_gen: 0,
                 binned: false,
                 elapsed_ms: 0,
@@ -682,6 +683,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
                 frame_px: (1800, 900),
                 crop_view: None,
                 edit_rev: 0,
+                rec: None,
                 open_gen: 0,
                 binned: false,
                 elapsed_ms: 0,
@@ -6479,14 +6481,31 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
         .tool_ctx(rt.state.rec.as_ref().unwrap(), id)
         .unwrap()
         .frame;
+    rt.frame(0.0);
 
-    // Place the top-left crop corner right at the centre of the image so zooming to 1600%
-    // about the centre puts that handle dead-centre in the viewport.
+    // The crop view frames its box: a box 1/16 of the fit's 1:1 width (and wider than tall,
+    // so its width sets the zoom) is framed at 1600 %.
+    let aspect = rt.state.preview_aspect();
+    let frame_px = rt.state.frame_px;
+    let stage = rt.state.zoom.stage_size();
+    let z1600 = rt.state.zoom.one_to_one_zoom(frame_px) * 16.0;
+    let fit = rt.state.zoom.fit_rect(stage[0], stage[1], aspect);
+    let inset = (stage[0] - fit[2]) * 0.5;
+    let w = (stage[0] - 2.0 * inset) / (fit[2] * z1600) * frame.width();
+    let h = w * 0.4;
+    let c = frame.center();
     let start_rect = Rect::new(
-        Pt::new(frame.width() * 0.5, frame.height() * 0.5),
-        Pt::new(frame.width() * 0.85, frame.height() * 0.85),
+        Pt::new(c.x - w * 0.5, c.y - h * 0.5),
+        Pt::new(c.x + w * 0.5, c.y + h * 0.5),
     );
     rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &[Seg::Key("crop".into()), Seg::Key("aspect".into())],
+            ParamValue::Enum(1),
+            Quality::Final,
+        );
         set_param_value(
             s,
             id,
@@ -6495,23 +6514,10 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
             Quality::Final,
         );
     });
-    settle(&mut rt, "initial crop rect", idle);
+    settle(&mut rt, "1600% crop view", idle);
     rt.frame(0.0);
-
-    let aspect = rt.state.preview_aspect();
-    let frame_px = rt.state.frame_px;
-    let stage = rt.state.zoom.stage_size();
-    rt.update(|s, _| {
-        let z1600 = s.zoom.one_to_one_zoom(frame_px) * 16.0;
-        // From fit (the crop view framed the box), so the image centre is the stage centre.
-        s.zoom.reset();
-        s.zoom
-            .zoom_at(z1600, [stage[0] * 0.5, stage[1] * 0.5], aspect, frame_px);
-        s.render(Quality::Final);
-    });
-    settle(&mut rt, "1600% geometry", idle);
-    rt.frame(0.0);
-    assert_eq!(rt.state.zoom.display_percent(frame_px), 1600);
+    let pct = rt.state.zoom.display_percent(rt.state.frame_px);
+    assert!((1590..=1610).contains(&pct), "framed at {pct}%");
 
     let (pcx, pcy) = rt.find("preview").expect("preview");
     let [ow, oh] = rt.state.zoom.stage_size();
@@ -6520,7 +6526,8 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     let handle_local = widgets::image_to_local(start_rect.min, frame, img);
     let (hx, hy) = (ox + handle_local[0], oy + handle_local[1]);
 
-    // Grab the handle and drag it by (+32, +16) pt: it maps through the 1600 % view.
+    // Grab the top-left handle and drag it inward by (+32, +16) pt: it maps through the
+    // 1600 % view.
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx + 32.0, hy + 16.0);
@@ -6532,8 +6539,9 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     };
     let expected_x = start_rect.min.x + 32.0 / img[2] * frame.width();
     let expected_y = start_rect.min.y + 16.0 / img[3] * frame.height();
+    let tol = 1e-3 * w;
     assert!(
-        (moved.min.x - expected_x).abs() < 1e-4 && (moved.min.y - expected_y).abs() < 1e-4,
+        (moved.min.x - expected_x).abs() < tol && (moved.min.y - expected_y).abs() < tol,
         "handle drag at 1600% mapped accurately: got {:?}, expected ({expected_x}, {expected_y})",
         moved.min
     );
@@ -6997,6 +7005,7 @@ fn fit_layer_and_tiles_stay_consistent() {
                 frame_px,
                 crop_view: crop_v,
                 edit_rev: old_rev + 10,
+                rec: None,
                 open_gen: 0,
                 binned: false,
                 elapsed_ms: 0,
@@ -7855,6 +7864,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
                     frame_px: (1800, 900),
                     crop_view: None,
                     edit_rev: rev,
+                    rec: None,
                     open_gen: 0,
                     binned: false,
                     elapsed_ms: 5,
@@ -11122,9 +11132,13 @@ fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
         150.0,
         "a hand-set Scale is never lowered"
     );
-    // Off again: the fitted Scale still covers, so it stays (Constrain only zooms in).
+    // Off again: the automatic Scale follows the refit back out; the hand-set one stays.
     press(&mut rt, "raw-distortion");
-    assert_eq!(scale(&rt, auto), fitted);
+    assert!(
+        (scale(&rt, auto) - 100.0).abs() < 0.01,
+        "an automatic Scale refits back: {fitted} -> {}",
+        scale(&rt, auto)
+    );
     assert_eq!(scale(&rt, manual), 150.0);
     // The switches still add and remove the tool: vignetting off leaves nothing on.
     let count = |rt: &Runtime<State>| {
@@ -12177,6 +12191,8 @@ fn guided_upright_armed_still_pinches_with_two_fingers() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
     open_guided_panel(&mut rt, id);
+    tap(&mut rt, &format!("guide-add-{}", id.0));
+    assert!(rt.state.guide_armed);
     let (px, py) = rt.find("preview").expect("preview");
 
     rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
@@ -12196,6 +12212,10 @@ fn guided_upright_armed_still_pinches_with_two_fingers() {
         guide_count(&rt, id),
         0,
         "a pinch must not leave a guide behind"
+    );
+    assert!(
+        rt.state.guide_armed,
+        "Add guide stays armed through a pinch"
     );
 }
 
@@ -12258,10 +12278,10 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
     rt.frame(1.0 / 60.0);
     assert!(guides_of(&rt, id).is_empty(), "drawing needs Add guide");
 
-    // Armed, press-drag-release draws a selected guide and disarms; Constrain crop goes on
-    // with the first guide.
+    // Armed, press-drag-release draws a selected guide and stays armed for the next one
+    // (as in 0.10.115); Constrain crop goes on with the first guide.
     draw_guide(&mut rt, id, 0);
-    assert!(!rt.state.guide_armed, "one guide per Add guide");
+    assert!(rt.state.guide_armed, "Add guide stays armed");
     assert_eq!(guides_of(&rt, id).len(), 1);
     assert_eq!(rt.state.guide_selected, Some(0));
     assert_eq!(
@@ -12416,15 +12436,22 @@ fn guided_selection_clears_on_undo_back_and_tab_change() {
     assert_eq!(rt.state.guide_selected, None, "undo cleared the selection");
     assert_eq!(rt.state.guide_flash_until, 0.0);
 
-    // Escape (Android Back) returns to the Geometry controls, disarming Add guide.
+    // Escape (Android Back) first puts Add guide away, then returns to the Geometry
+    // controls.
     draw_guide(&mut rt, id, 0);
     assert!(rt.state.guide_selected.is_some());
-    tap(&mut rt, &format!("guide-add-{}", id.0));
     assert!(rt.state.guide_armed);
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(0.0);
-    assert_eq!(rt.state.guided_open, None, "Back left the Guided panel");
     assert!(!rt.state.guide_armed, "Back disarmed Add guide");
+    assert_eq!(
+        rt.state.guided_open,
+        Some(id),
+        "and stayed in the Guided panel"
+    );
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(0.0);
+    assert_eq!(rt.state.guided_open, None, "Back left the Guided panel");
     assert_eq!(rt.state.guide_selected, None);
     assert_eq!(rt.state.guide_flash_until, 0.0);
     assert!(rt.find(&format!("guides-open-{}", id.0)).is_some());
@@ -12855,6 +12882,282 @@ fn leaving_a_zoomed_crop_view_shows_the_rough_crop() {
     settle(&mut rt, "cropped render", idle);
     assert_eq!(rt.state.preview.size(), (160, 128));
     assert!(rt.state.find_instance(id).is_some());
+}
+
+/// The screen position (window points) of frame point `pt` in the current view.
+fn crop_point_on_screen(rt: &Runtime<State>, pt: Pt) -> [f32; 2] {
+    let stage = element_rect(rt, "preview");
+    let img = rt
+        .state
+        .zoom
+        .image_rect(stage[2], stage[3], rt.state.preview_aspect());
+    let l = widgets::image_to_local(pt, test_frame(), img);
+    [stage[0] + l[0], stage[1] + l[1]]
+}
+
+/// A real two-finger pinch that starts while one finger moves the crop keeps the move (the
+/// second finger cancels the drag, which commits it) and then resizes the crop.
+#[test]
+fn a_second_finger_keeps_a_crop_move_and_pinches() {
+    use rune::TouchPhase;
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
+    let (id, origin, img) = open_crop(&mut rt, crop);
+    let (x, y) = crop_centre_on_screen(origin, img, crop);
+    rt.touch(1, TouchPhase::Started, x, y, 0.0);
+    rt.touch(1, TouchPhase::Moved, x + 15.0, y + 5.0, 0.02);
+    rt.touch(1, TouchPhase::Moved, x + 30.0, y + 10.0, 0.04);
+    rt.frame(1.0 / 60.0);
+    let moved = crop_rect_of(&rt, id);
+    assert!(
+        moved.min.x < crop.min.x - 0.01,
+        "the first finger moved the crop: {moved:?}"
+    );
+    rt.touch(2, TouchPhase::Started, x + 30.0, y + 70.0, 0.06);
+    rt.frame(1.0 / 60.0);
+    rt.touch(1, TouchPhase::Moved, x + 30.0, y - 20.0, 0.08);
+    rt.touch(2, TouchPhase::Moved, x + 30.0, y + 100.0, 0.10);
+    rt.frame(1.0 / 60.0);
+    rt.touch(2, TouchPhase::Ended, x + 30.0, y + 100.0, 0.12);
+    rt.touch(1, TouchPhase::Ended, x + 30.0, y - 20.0, 0.14);
+    settle(&mut rt, "pinched", idle);
+    let r = crop_rect_of(&rt, id);
+    assert!(
+        (r.center().x - moved.center().x).abs() < 0.01
+            && (r.center().y - moved.center().y).abs() < 0.01,
+        "the move was kept: {moved:?} -> {r:?}"
+    );
+    assert!(
+        r.width() < moved.width() - 0.01,
+        "spreading tightened the crop: {moved:?} -> {r:?}"
+    );
+    assert!(
+        (r.width() / r.height() - crop.width() / crop.height()).abs() < 1e-3,
+        "the pinch kept the aspect"
+    );
+    assert_framed(&rt, id, "after the pinch");
+
+    // The same from a corner handle: the resize is kept, then the pinch.
+    let resized_from = r;
+    let [hx, hy] = crop_point_on_screen(&rt, r.min);
+    rt.frame(1.0);
+    rt.touch(3, TouchPhase::Started, hx, hy, 2.0);
+    rt.touch(3, TouchPhase::Moved, hx + 20.0, hy + 10.0, 2.02);
+    rt.touch(3, TouchPhase::Moved, hx + 40.0, hy + 20.0, 2.04);
+    rt.frame(1.0 / 60.0);
+    let resized = crop_rect_of(&rt, id);
+    assert!(
+        resized.min.x > resized_from.min.x + 0.005,
+        "the handle moved the corner: {resized_from:?} -> {resized:?}"
+    );
+    let (cx, cy) = rt.find("preview").expect("preview");
+    rt.touch(4, TouchPhase::Started, cx + 60.0, cy + 60.0, 2.06);
+    rt.frame(1.0 / 60.0);
+    rt.touch(3, TouchPhase::Moved, hx, hy, 2.08);
+    rt.touch(4, TouchPhase::Moved, cx + 100.0, cy + 100.0, 2.10);
+    rt.frame(1.0 / 60.0);
+    rt.touch(4, TouchPhase::Ended, cx + 100.0, cy + 100.0, 2.12);
+    rt.touch(3, TouchPhase::Ended, hx, hy, 2.14);
+    settle(&mut rt, "pinched after resize", idle);
+    let after = crop_rect_of(&rt, id);
+    assert!(
+        after.width() < resized.width() - 0.005,
+        "the resize was kept and the pinch tightened it: {resized:?} -> {after:?}"
+    );
+}
+
+/// Near the photo's top edge a 3:2 box on a tall stage stays centred on screen: the view
+/// pans as far as needed, so the photo slides under the box instead of the box moving.
+#[test]
+fn a_crop_moved_to_the_photo_edge_stays_centred() {
+    let mut rt = opened(); // tall stage
+    let crop = Rect::new(Pt::new(0.275, 0.16), Pt::new(0.725, 0.46));
+    let (id, origin, img) = open_crop(&mut rt, crop);
+    let stage = element_rect(&rt, "preview");
+    let centre = [stage[0] + stage[2] * 0.5, stage[1] + stage[3] * 0.5];
+    let (x, y) = crop_centre_on_screen(origin, img, crop);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    for step in 1..=10 {
+        rt.pointer_move(x, y + 40.0 * step as f32);
+        rt.frame(1.0 / 60.0);
+        let c = crop_point_on_screen(&rt, crop_rect_of(&rt, id).center());
+        assert!(
+            (c[0] - centre[0]).abs() < 1.0 && (c[1] - centre[1]).abs() < 1.0,
+            "step {step}: the box stays centred on screen: {c:?} vs {centre:?}"
+        );
+    }
+    rt.pointer_up(x, y + 400.0);
+    settle(&mut rt, "moved to the edge", idle);
+    let r = crop_rect_of(&rt, id);
+    assert!(r.min.y.abs() < 1e-4, "the crop reached the top edge: {r:?}");
+    let c = crop_point_on_screen(&rt, r.center());
+    assert!(
+        (c[0] - centre[0]).abs() < 1.0 && (c[1] - centre[1]).abs() < 1.0,
+        "framed centred at the edge: {c:?} vs {centre:?}"
+    );
+}
+
+/// The crop view shows no reset-zoom pill (it would cover the bottom-right handle), and a
+/// press on that corner drags it.
+#[test]
+fn the_crop_view_has_no_reset_zoom_and_its_bottom_right_corner_drags() {
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.8, 0.5));
+    let (id, _, _) = open_crop(&mut rt, crop);
+    assert!(rt.state.zoom.is_zoomed());
+    assert!(rt.find("reset-zoom").is_none(), "no reset-zoom pill");
+    let [x, y] = crop_point_on_screen(&rt, crop.max);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x - 20.0, y - 10.0);
+    rt.pointer_move(x - 40.0, y - 20.0);
+    rt.pointer_up(x - 40.0, y - 20.0);
+    settle(&mut rt, "corner drag", idle);
+    let r = crop_rect_of(&rt, id);
+    assert!(
+        r.max.x < crop.max.x - 0.01 && r.min == crop.min,
+        "the bottom-right corner moved: {r:?}"
+    );
+}
+
+/// Entering the crop view on a small crop frames it fully once the uncropped base lands
+/// (the zoom limit comes from the uncropped frame, not the cropped one shown before).
+#[test]
+fn entering_the_crop_view_frames_a_small_crop() {
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.4, 0.2), Pt::new(0.6, 0.4));
+    let (id, _, _) = open_crop(&mut rt, crop);
+    tap(&mut rt, &format!("tab-{}-geometry", id.0));
+    settle(&mut rt, "geometry tab", |s| {
+        idle(s) && s.base_crop_view == crop_view(s)
+    });
+    tap(&mut rt, &format!("tab-{}-crop", id.0));
+    settle(&mut rt, "crop view again", |s| {
+        idle(s) && s.base_crop_view == Some(CropView::Crop(id))
+    });
+    rt.frame(0.0);
+    assert_framed(&rt, id, "a small crop on entry");
+    assert!(
+        rt.state.zoom.zoom > 4.0,
+        "zoomed to the box: {}",
+        rt.state.zoom.zoom
+    );
+}
+
+/// A double-tap on a crop handle does nothing in the crop view.
+#[test]
+fn double_tapping_a_crop_handle_does_nothing() {
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.8, 0.5));
+    let (id, _, _) = open_crop(&mut rt, crop);
+    let undo = rt.state.history.len(history::Dir::Undo);
+    let [x, y] = crop_point_on_screen(&rt, crop.min);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.05);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt, "double-tap", idle);
+    assert_eq!(crop_rect_of(&rt, id), crop, "the crop was not reset");
+    assert_eq!(rt.state.history.len(history::Dir::Undo), undo, "no edit");
+}
+
+/// Growing the box with a corner handle zooms the view out live, so the dragged handle
+/// stays on the stage; the release frames the box again.
+#[test]
+fn growing_the_crop_with_a_corner_keeps_the_handle_on_screen() {
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.4, 0.25), Pt::new(0.6, 0.375));
+    let (id, _, _) = open_crop(&mut rt, crop);
+    let zoom_before = rt.state.zoom.zoom;
+    let stage = element_rect(&rt, "preview");
+    let [x, y] = crop_point_on_screen(&rt, crop.min);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    for step in 1..=4 {
+        let d = -15.0 * step as f32;
+        rt.pointer_move(x + d, y + d * 0.5);
+        rt.frame(1.0 / 60.0);
+        let r = crop_rect_of(&rt, id);
+        let h = crop_point_on_screen(&rt, r.min);
+        assert!(
+            h[0] >= stage[0] - 0.5 && h[1] >= stage[1] - 0.5,
+            "step {step}: the handle {h:?} stays on the stage {stage:?}"
+        );
+    }
+    assert!(
+        rt.state.zoom.zoom < zoom_before - 0.05,
+        "the view zoomed out live: {zoom_before} -> {}",
+        rt.state.zoom.zoom
+    );
+    rt.pointer_up(x - 60.0, y - 30.0);
+    settle(&mut rt, "grown", idle);
+    let r = crop_rect_of(&rt, id);
+    assert!(r.width() > crop.width() + 0.01, "the box grew: {r:?}");
+    assert_framed(&rt, id, "after growing");
+}
+
+/// An edit in the zoomed crop view renders tiles, not the uncropped base, so leaving right
+/// after it shows no rough crop cut from the stale base.
+#[test]
+fn no_rough_crop_from_a_stale_base() {
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.7, 0.5));
+    let (id, _, _) = open_crop(&mut rt, crop);
+    assert!(rt.state.zoom.is_zoomed());
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &[Seg::Key("crop".into()), Seg::Key("straighten".into())],
+            ParamValue::Float(5.0),
+            Quality::Final,
+        );
+        assert!(!s.show_rough_crop(id), "the base predates the Straighten");
+        close_panels(s);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(crop_view(&rt.state), None);
+    assert_eq!(
+        rt.state.base_crop_view,
+        Some(CropView::Crop(id)),
+        "the uncropped base stays until the real render lands"
+    );
+    settle(&mut rt, "cropped render", idle);
+    assert_eq!(rt.state.base_crop_view, None);
+}
+
+/// With four guides after a redo while Add guide is on, the hint shows the count, not the
+/// drawing prompt, and a drag draws nothing.
+#[test]
+fn add_guide_hint_at_four_guides_after_redo() {
+    let mut rt = opened();
+    let id = open_geometry_tab(&mut rt);
+    open_guided_panel(&mut rt, id);
+    for n in 0..GUIDE_MAX {
+        draw_guide(&mut rt, id, n);
+    }
+    assert!(
+        !rt.state.guide_armed,
+        "the fourth guide puts Add guide away"
+    );
+    tap(&mut rt, "undo");
+    settle(&mut rt, "undo", idle);
+    assert_eq!(guide_count(&rt, id), GUIDE_MAX - 1);
+    tap(&mut rt, &format!("guide-add-{}", id.0));
+    assert!(rt.state.guide_armed);
+    tap(&mut rt, "redo");
+    settle(&mut rt, "redo", idle);
+    rt.frame(0.0);
+    assert_eq!(guide_count(&rt, id), GUIDE_MAX);
+    let t = texts(&rt);
+    assert!(
+        t.iter().any(|t| t == &format!("{GUIDE_MAX}/{GUIDE_MAX}"))
+            && !t.iter().any(|t| t == "Drag on the photo along an edge"),
+        "{t:?}"
+    );
 }
 
 /// A box that cannot move (it fills the frame) never starts a move or writes an edit.

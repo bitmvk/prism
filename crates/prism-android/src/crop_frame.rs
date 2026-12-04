@@ -2,7 +2,8 @@
 //! so the crop box fills the stage (less [`crate::CROP_FIT_INSET`]), and gestures act on the
 //! crop, not the view. A one-finger drag slides the photo under the box (`widgets::on_canvas`
 //! moves the crop the other way, see [`follow`]), a pinch zooms the photo under the box
-//! (resizing the crop about its centre, [`pinch`]), and a handle drag resizes the box, after
+//! (resizing the crop about its centre, [`pinch`]), and a handle drag resizes the box (the
+//! view zooming out live while the box would leave the stage, [`keep_on_stage`]), after
 //! which the view animates so the box fills the stage again ([`keep_framed`]).
 
 use crate::{
@@ -73,6 +74,7 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
     };
     let (uv, aspect) = box_uv(rect, frame);
     s.zoom.set_fit_inset(CROP_FIT_INSET);
+    s.zoom.set_crop_pan(true);
     let (z, pan) = framed(s, uv, aspect);
     s.crop_framed = Some((id, uv, s.zoom.stage_size()));
     let from_pan = s.zoom.clamped_pan(aspect);
@@ -110,27 +112,22 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
     true
 }
 
-/// Keeps the crop view framed on its box while no crop gesture runs: on entering the crop
-/// view (at once), and after the box changes, a resize ends or the stage changes size
-/// (animated). Called from `poll`; true when the view changed.
+/// Keeps the crop view framed on its box while no crop gesture runs: once the uncropped
+/// base has landed on entering the crop view (at once: before that, `frame_px` and the
+/// aspect are the cropped frame's), and whenever the view is off the framing after that
+/// (animated): the box changed, a resize ended, the stage changed size, or anything else
+/// moved the view. Called from `poll`; true when the view changed.
 pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
     let Some(CropView::Crop(id)) = crop_view(s) else {
         s.crop_framed = None;
         return false;
     };
-    if s.canvas_drag.is_some()
+    if s.base_crop_view != Some(CropView::Crop(id))
+        || s.canvas_drag.is_some()
         || s.zoom_gesture_active
         || s.zoom_anim.is_some()
         || s.stage_anim.is_some()
     {
-        return false;
-    }
-    let Some((rect, frame)) = crop_box(s, id) else {
-        return false;
-    };
-    let (uv, _) = box_uv(rect, frame);
-    let stage = s.zoom.stage_size();
-    if s.crop_framed == Some((id, uv, stage)) {
         return false;
     }
     let animate = s.crop_framed.is_some_and(|(at, _, _)| at == id);
@@ -157,11 +154,39 @@ pub(crate) fn follow(s: &mut State, id: InstanceId) {
     s.crop_framed = Some((id, uv, s.zoom.stage_size()));
 }
 
+/// During a corner or edge drag that grows the box: when the box would reach past the
+/// stage less the fit inset at the current view, zooms the view out live to frame it, so
+/// the dragged handle stays on screen. A box that still fits leaves the view alone.
+pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
+    let Some((rect, frame)) = crop_box(s, id) else {
+        return;
+    };
+    let (uv, aspect) = box_uv(rect, frame);
+    let stage = s.zoom.stage_size();
+    let inset = s.zoom.inset_in(stage);
+    let img = s.zoom.image_rect(stage[0], stage[1], aspect);
+    let x = |u: f32| img[0] + u * img[2];
+    let y = |v: f32| img[1] + v * img[3];
+    let tol = 0.5;
+    let fits = x(uv[0]) >= inset - tol
+        && y(uv[1]) >= inset - tol
+        && x(uv[2]) <= stage[0] - inset + tol
+        && y(uv[3]) <= stage[1] - inset + tol;
+    if !fits {
+        follow(s, id);
+    }
+}
+
 /// Writes the crop rect of a crop move as it drags, without the tool's `on_change`, so
 /// Constrain crop does not refit Scale under the finger (the move is clamped to what the
 /// current Scale covers). The release is written with [`set_param_value`], which refits.
+///
+/// A pending (not yet added) Geometry has the default full-frame box, which cannot move, so
+/// a move never reaches here for one; should it, the write goes through
+/// [`set_param_value`] (which adds the instance, and refits) rather than being lost.
 pub(crate) fn write_moving_rect(s: &mut State, id: InstanceId, rect: ParamValue) {
     if s.pending.as_ref().is_some_and(|p| p.id == id) {
+        debug_assert!(false, "a pending Geometry's full-frame box cannot move");
         set_param_value(s, id, &rect_path(), rect, Quality::Interactive);
         return;
     }
