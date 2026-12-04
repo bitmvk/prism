@@ -661,14 +661,9 @@ pub(crate) fn toggle(
     })
 }
 
-/// The toggle switch row without an action: the caller adds `on_press` when enabled.
-pub(crate) fn switch_row(
-    key: String,
-    label: &str,
-    checked: bool,
-    disabled: bool,
-    description: Option<&str>,
-) -> El {
+/// A switch's track and knob, keyed under `key`: the accent with the knob at the end while
+/// `checked`. Not pressable itself; the element holding it is the switch.
+pub(crate) fn switch_track(key: &str, checked: bool) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let track_w = 50.0f32;
@@ -698,15 +693,26 @@ pub(crate) fn switch_row(
         })
         .frame_motion(MotionCurve::tween(0.18, Easing::EASE_OUT))
         .a11y_hidden();
-    let track = el()
-        .key(format!("{key}-track"))
+    el().key(format!("{key}-track"))
         .size(track_w, track_h)
         .radius(track_h * 0.5)
         .fill(if checked { accent } else { t.control_off })
         .border(1.0, if checked { accent } else { t.card_border })
         .motion(Spring::new(0.18, 0.0))
         .child(knob)
-        .a11y_hidden();
+        .a11y_hidden()
+}
+
+/// The toggle switch row without an action: the caller adds `on_press` when enabled.
+pub(crate) fn switch_row(
+    key: String,
+    label: &str,
+    checked: bool,
+    disabled: bool,
+    description: Option<&str>,
+) -> El {
+    let t = tok::theme(true);
+    let track = switch_track(&key, checked);
 
     let mut label_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
         text(label.to_string())

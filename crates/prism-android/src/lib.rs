@@ -56,7 +56,7 @@ use std::time::Duration;
 use tool_row::{tool_bar, tool_label};
 
 /// Long edge of the on-screen preview, in pixels.
-const PREVIEW_LONG_EDGE: f32 = 1600.0;
+pub(crate) const PREVIEW_LONG_EDGE: f32 = 1600.0;
 /// Long edge of an interactive frame (while a control is being dragged), in pixels. The
 /// 1600 px preview proxy is developed once and reused: the stack runs on a quarter of the
 /// pixels, and the fit upscales the result until the full frame lands.
@@ -186,6 +186,7 @@ const UI_ICONS: &[(&str, &str)] = &[
         "mask-overlay",
         include_str!("../assets/ui/mask-overlay.svg"),
     ),
+    ("mask-layers", include_str!("../assets/ui/mask-layers.svg")),
     ("more", include_str!("../assets/ui/ellipsis-vertical.svg")),
     ("check", include_str!("../assets/ui/check.svg")),
     ("settings", include_str!("../assets/ui/settings.svg")),
@@ -2826,6 +2827,15 @@ impl State {
         self.open_with(handle, store, None);
     }
 
+    /// The raw tools a new raw photo's record gets ([`DEFAULT_RAW_TOOLS`], as Settings
+    /// leave them).
+    pub(crate) fn raw_tools(&self) -> Vec<&'static str> {
+        DEFAULT_RAW_TOOLS
+            .into_iter()
+            .filter(|&t| t != VIGNETTE_CORRECTION || self.settings.raw_vignette_correction)
+            .collect()
+    }
+
     /// Opens `handle` in the editor as the next photo on a worker thread, releasing the
     /// previous one, with its edits loaded from and saved to `store`. A re-editable export
     /// ([`nd_export`]) opens its original instead, with its edits; `find` finds a linked
@@ -2844,10 +2854,7 @@ impl State {
         // The library photo being edited keeps its edits; the next one opens in the editor.
         library_ui::save_now(self);
         self.lib.screen = library_ui::Screen::Editor;
-        let raw_tools: Vec<&'static str> = DEFAULT_RAW_TOOLS
-            .into_iter()
-            .filter(|&t| t != VIGNETTE_CORRECTION || self.settings.raw_vignette_correction)
-            .collect();
+        let raw_tools = self.raw_tools();
         // Both bumps happen on the UI thread, the moment the picker answered: every
         // in-flight preview is stale from now on (its source is about to be freed), and
         // this open owns the generation the worker must still see to be allowed to
@@ -8231,6 +8238,7 @@ fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> PanelParts {
         PanelView::Raw => raw_panel(s, eng, rec).unwrap_or_else(|| PanelParts::body(col())),
         PanelView::Layer(id) => masks::layer_panel(s, id, k, width, scale),
         PanelView::MaskFeather(id) => masks::feather_panel(s, id, k, width, scale),
+        PanelView::MaskLayers(id) => masks::layers_panel(s, id),
         PanelView::Tools => tool_row::tools_panel(s, eng),
         PanelView::Hidden => PanelParts::body(col()),
     }
@@ -8519,7 +8527,7 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
 }
 
 /// The editor shows its bottom row (the tool row): every view but a selected mask layer, whose
-/// panel takes that room, and Mask mode without a mask, which shows only its strip.
+/// panel takes that room, and Mask mode without a mask, which shows only its bar.
 fn bottom_row_shown(s: &State) -> bool {
     !s.masks.layer_selected() && !(s.masks.open() && s.masks.open_mask().is_none())
 }
@@ -8538,6 +8546,7 @@ fn content_height(s: &State, view: PanelView) -> f32 {
     match view {
         PanelView::Hidden => return 0.0,
         PanelView::Raw => return RAW_PANEL_H,
+        PanelView::MaskLayers(_) => return masks::layers_height(s),
         _ => {}
     }
     match (panel_rows(s, view), view) {
@@ -8591,11 +8600,12 @@ fn chrome_height(s: &State) -> f32 {
     }
 }
 
-/// Which panel the bottom area shows. Precedence: stack, then the tools browser, then the open
+/// Which panel the bottom area shows. Precedence: Mask mode's own panel first
+/// ([`masks::panel_view`]), then the stack, then the tools browser, then the open
 /// tool (committed or pending), then RAW. The stack and a tool are independent (closing the
 /// stack returns to the tool); selecting a tool or RAW clears the others. Mask mode shows its
-/// own while a layer is selected or the feather's is open, and none without a mask
-/// ([`masks::panel_view`]).
+/// own while a layer is selected or the Layers or feather's panel is open, and none without a
+/// mask ([`masks::panel_view`]); opening any other panel closes those.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PanelView {
     Hidden,
@@ -8606,6 +8616,8 @@ enum PanelView {
     Layer(InstanceId),
     /// The selected mask's whole feather (its instance).
     MaskFeather(InstanceId),
+    /// The selected mask's Layers panel (the mask), from the Layers cell.
+    MaskLayers(InstanceId),
     /// The tools browser (the tool row's All).
     Tools,
 }
@@ -9391,9 +9403,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         true => masks::canvas(s, &lay, showing_original),
         false => tool_canvas(s, &lay, showing_original),
     });
-    // The strip floats over the photo: a tap on its background must not reach the photo.
-    if chrome && let Some(strip) = masks::strip(s, lay.size) {
-        photo = photo.child(takes_presses(strip));
+    // The mask bar floats over the photo: a tap on its background must not reach the photo.
+    if chrome && let Some(bar) = masks::top_bar(s) {
+        photo = photo.child(takes_presses(bar));
     }
     if let Some(button) = stack_button(s) {
         photo = photo.child(button);
@@ -9419,7 +9431,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Mask mode has no bottom row while a layer is selected or there is no mask.
     body = match (&s.engine, &s.rec) {
         _ if !chrome => body.pb(bottom),
-        // No mask: nothing but the photo and its strip, so no card in the bottom inset either.
+        // No mask: nothing but the photo and its bar, so no card in the bottom inset either.
         _ if s.masks.open() && s.masks.open_mask().is_none() => body.pb(bottom),
         // The panel's card runs on through the bottom inset, as a bottom row's does.
         _ if !bottom_row_shown(s) => body.child(
@@ -9429,6 +9441,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .fill(t.card)
                 .a11y_hidden(),
         ),
+        // A selected mask's row leads with its Layers cell.
+        (Some(eng), Some(rec)) if mask_mode => {
+            body.child(masks::bottom_bar(s, tool_bar(s, eng, rec, bottom), bottom))
+        }
         (Some(eng), Some(rec)) => body.child(tool_bar(s, eng, rec, bottom)),
         _ => body.pb(bottom),
     };
@@ -10967,7 +10983,8 @@ pub fn scene_photo(s: &mut State) {
 /// Android's Back (and Escape). In the editor: shows hidden controls, else answers the
 /// first-layer warning with Cancel, else closes the mask type dialog, else puts an armed
 /// eyedropper away, else puts Add guide away, else returns from the Guided panel to Geometry,
-/// else from a mask layer to its mask's adjustments, else leaves Mask mode; then (and on the
+/// else from a mask layer or the mask's feather panel to its Layers panel, else leaves Mask mode
+/// (with its Layers panel open too); then (and on the
 /// other screens) closes the open panel or goes back toward the Library
 /// ([`library_ui::on_back`]). Text-entry dialogs take the key themselves.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
@@ -11008,12 +11025,14 @@ pub fn start() {
 rune::android_main!(start);
 
 mod app_data;
+mod bento;
 mod crop_frame;
 mod exif;
 mod eyedropper;
 mod history;
 mod jobs;
 mod library;
+mod library_batch;
 mod library_ui;
 mod masks;
 mod media;

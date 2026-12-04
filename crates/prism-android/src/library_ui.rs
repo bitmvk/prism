@@ -7,9 +7,19 @@
 //! Tapping a Library photo opens it in the editor. Its edits are saved to the library as each
 //! undo step is made (a drag still under way is saved once it rests, see [`poll`]); leaving
 //! the editor refreshes its thumbnail and lets go of the photo.
+//!
+//! The Library lays its photos out as bento bands ([`crate::bento`]), each photo at its own
+//! aspect ratio ([`Photo::aspect`]: read from the file's headers in the background, refined by
+//! its thumbnail), uncropped once that is known; only the bands near the viewport are built.
+//! A long press (or Select) starts selecting: taps then toggle photos, and the action bar
+//! exports them, copies one photo's edits, pastes them onto the others, resets their edits
+//! or removes them from the library (never deleting the user's files). Export, paste and reset
+//! work one photo at a time on a worker ([`crate::library_batch`]) while a progress bar shows.
 
+use crate::bento::{self, Band, Layout};
 use crate::jobs::{Job, Jobs};
 use crate::library::{self, Library, Photo, THUMB_LONG_EDGE, Written};
+use crate::library_batch::{self, Copied, Done, LeftOut};
 use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::settings::{ExportQuality, PhotoDrag};
 use crate::{
@@ -23,6 +33,7 @@ use rune::{
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -36,9 +47,18 @@ pub(crate) enum Screen {
     Editor,
 }
 
-/// Columns of the Library grid and of the picker grid.
-const LIBRARY_COLS: usize = 3;
+/// Columns of the picker grid.
 const PICKER_COLS: usize = 4;
+/// The Library's width until its first layout measures it.
+const LIBRARY_WIDTH: f32 = 390.0;
+/// The aspect ratio a photo is laid out with until it is known.
+const UNKNOWN_ASPECT: f32 = 1.0;
+/// Photos whose aspect ratio one background job reads ([`LibraryUi::read_aspects`]).
+const ASPECT_CHUNK: usize = 64;
+/// Newly known aspect ratios are laid out (and saved) at most this often.
+const ASPECT_COMMIT: Duration = Duration::from_millis(300);
+/// Failures a batch's summary names; the rest are counted.
+const FAILURES_SHOWN: usize = 3;
 const GRID_GAP: f32 = 2.0;
 /// Room under the Library grid's last row, so the Add button doesn't cover it.
 const LIBRARY_GRID_BOTTOM: f32 = 96.0;
@@ -141,6 +161,113 @@ pub(crate) struct Picker {
     pub(crate) copied: Vec<(String, String)>,
     /// The "Import N photos?" dialog is open.
     pub(crate) confirm: bool,
+}
+
+/// The Library's layout: kept between changes ([`Layout`]), and the last one made, keyed by a
+/// hash of the photos, their aspect ratios and the width.
+#[derive(Default)]
+struct Bento {
+    layout: Layout,
+    key: u64,
+    bands: Rc<Vec<Band>>,
+}
+
+/// The selected library photos: in the order tapped, with a set for quick lookups.
+#[derive(Default)]
+pub(crate) struct Selection {
+    order: Vec<u64>,
+    set: HashSet<u64>,
+}
+
+impl Selection {
+    pub(crate) fn ids(&self) -> &[u64] {
+        &self.order
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    pub(crate) fn contains(&self, id: u64) -> bool {
+        self.set.contains(&id)
+    }
+
+    fn insert(&mut self, id: u64) {
+        if self.set.insert(id) {
+            self.order.push(id);
+        }
+    }
+
+    fn toggle(&mut self, id: u64) {
+        if self.set.remove(&id) {
+            self.order.retain(|x| *x != id);
+        } else {
+            self.insert(id);
+        }
+    }
+
+    fn set_all(&mut self, ids: impl IntoIterator<Item = u64>) {
+        self.clear();
+        for id in ids {
+            self.insert(id);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.order.clear();
+        self.set.clear();
+    }
+}
+
+/// A thumbnail's aspect ratio.
+fn aspect_of(w: u32, h: u32) -> f32 {
+    w.max(1) as f32 / h.max(1) as f32
+}
+
+/// What a batch does to each photo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BatchKind {
+    /// Renders each photo and asks where to save it, one photo at a time.
+    Export,
+    /// Pastes [`LibraryUi::copied`] onto each photo.
+    Paste,
+    /// Makes each photo's thumbnail from its original, then removes its edits.
+    Reset,
+}
+
+/// An export, paste or reset on several library photos, one photo at a time on the batch
+/// worker.
+pub(crate) struct Batch {
+    pub(crate) kind: BatchKind,
+    /// Photos not started yet.
+    todo: VecDeque<u64>,
+    pub(crate) total: usize,
+    /// Photos finished, skipped (an export's save dialog cancelled) and failed (with why).
+    pub(crate) done: usize,
+    skipped: usize,
+    failed: Vec<String>,
+    /// Exports saved with something left out.
+    warnings: usize,
+    /// Jobs queued or running, and an export waiting for its save dialog.
+    in_flight: usize,
+    dialog: bool,
+    /// The edits a paste puts on.
+    copied: Option<Arc<Copied>>,
+    /// Stop was pressed: an export still rendering is not saved.
+    stopped: bool,
+    /// Photos a reset reset along with those selected (sharing their record).
+    also_reset: usize,
+}
+
+impl Batch {
+    /// Photos handled so far (finished, skipped or failed).
+    fn handled(&self) -> usize {
+        self.done + self.skipped + self.failed.len()
+    }
 }
 
 /// Background thumbnail loading (library and picker) on a few threads: views ask for
@@ -260,15 +387,18 @@ impl Thumbs {
         retry
     }
 
-    /// Lands finished thumbnails. True when any landed.
-    fn land(&mut self) -> bool {
+    /// Lands finished thumbnails. Returns whether any job finished, and each landed key with
+    /// its size.
+    fn land(&mut self) -> (bool, Vec<(String, u32, u32)>) {
         let done = self.jobs.take_done();
         let any = !done.is_empty();
+        let mut landed = Vec::new();
         for (key, r) in done {
             self.queued.remove(&key);
             match r {
                 Ok(t) => {
                     self.failed.remove(&key);
+                    landed.push((key.clone(), t.width, t.height));
                     let size = t.rgba.len();
                     let mut pixels = self.pixels.borrow_mut();
                     pixels
@@ -297,7 +427,7 @@ impl Thumbs {
             }
         }
         self.evict();
-        any
+        (any, landed)
     }
 
     /// Drops the least recently asked for beyond the memory and key limits.
@@ -366,10 +496,31 @@ pub(crate) struct LibraryUi {
     recheck_wait: f64,
     /// [`Media::access`] and [`Media::resumes`] as of the last check of the originals.
     checked: (Access, u64),
-    /// Library multi-select (for delete): on, and the photos selected.
+    /// Library multi-select: on, and the photos selected.
     pub(crate) selecting: bool,
-    pub(crate) selection: Vec<u64>,
+    pub(crate) selection: Selection,
+    /// The confirm dialogs of Remove and Reset edits are open, and Paste's (with how many
+    /// photos it would replace edits on).
     pub(crate) confirm_delete: bool,
+    pub(crate) confirm_reset: bool,
+    pub(crate) confirm_paste: Option<usize>,
+    /// Edits copied from a library photo, to paste onto others.
+    pub(crate) copied: Option<Arc<Copied>>,
+    /// The export, paste or reset running on the selected photos.
+    pub(crate) batch: Option<Batch>,
+    batch_jobs: Jobs<Done>,
+    /// Photos whose aspect ratio is to be read from their files' headers, oldest wish
+    /// first, and every photo ever queued (each is read once a launch).
+    aspect_todo: VecDeque<u64>,
+    aspect_asked: HashSet<u64>,
+    /// Reads aspect ratios, [`ASPECT_CHUNK`] photos per job, one job at a time.
+    aspect_jobs: Jobs<Vec<(u64, f32)>>,
+    /// Aspect ratios found (read or from thumbnails) and not yet in the library, and when
+    /// the last were put there ([`ASPECT_COMMIT`]).
+    aspect_found: Vec<(u64, f32)>,
+    aspect_committed: Option<Instant>,
+    /// The layout.
+    bento: RefCell<Bento>,
     /// The Library's "Allow photo access" was tapped.
     access_asked: bool,
     /// Files picked with the system's file picker being copied into the library, one job per
@@ -404,8 +555,19 @@ impl LibraryUi {
             recheck_wait: RECHECK,
             checked,
             selecting: false,
-            selection: Vec::new(),
+            selection: Selection::default(),
             confirm_delete: false,
+            confirm_reset: false,
+            confirm_paste: None,
+            copied: None,
+            batch: None,
+            batch_jobs: Jobs::new("prism-batch", 1),
+            aspect_todo: VecDeque::new(),
+            aspect_asked: HashSet::new(),
+            aspect_jobs: Jobs::new("prism-aspects", 1),
+            aspect_found: Vec::new(),
+            aspect_committed: None,
+            bento: RefCell::new(Bento::default()),
             access_asked: false,
             copying: Jobs::new("prism-copy", 1),
             copy_batches: 0,
@@ -422,7 +584,117 @@ impl LibraryUi {
             .map(|p| p.id)
             .collect();
         ui.compute_keys(&unkeyed);
+        let unknown: Vec<u64> = ui
+            .library
+            .photos()
+            .iter()
+            .filter(|p| p.aspect.is_none())
+            .map(|p| p.id)
+            .collect();
+        ui.want_aspects(&unknown, false);
         ui
+    }
+
+    /// Queues photos `ids` whose aspect ratio isn't known for [`LibraryUi::read_aspects`];
+    /// with `first`, ahead of those queued (a new import).
+    fn want_aspects(&mut self, ids: &[u64], first: bool) {
+        let new: Vec<u64> = ids
+            .iter()
+            .copied()
+            .filter(|id| self.aspect_asked.insert(*id))
+            .collect();
+        if first {
+            for id in new.into_iter().rev() {
+                self.aspect_todo.push_front(id);
+            }
+        } else {
+            self.aspect_todo.extend(new);
+        }
+    }
+
+    /// Reads, in the background, the aspect ratios of the next [`ASPECT_CHUNK`] photos
+    /// queued, from their files' headers ([`media::header_aspect`]), when nothing else is
+    /// loading (no other aspect job, no thumbnails, no batch). A photo whose headers can't
+    /// be read gets its aspect ratio from its thumbnail when that is shown.
+    fn read_aspects(&mut self) {
+        if self.aspect_jobs.busy() || self.thumbs.jobs.busy() || self.batch.is_some() {
+            return;
+        }
+        let mut files = Vec::new();
+        while files.len() < ASPECT_CHUNK
+            && let Some(id) = self.aspect_todo.pop_front()
+        {
+            if let Some(p) = self.library.get(id).filter(|p| p.aspect.is_none()) {
+                let file = Original {
+                    media: self.media.clone(),
+                    originals: self.library.originals_dir(),
+                    uri: p.uri.clone(),
+                };
+                files.push((id, FileHandle::from_provider(p.name.clone(), file)));
+            }
+        }
+        if files.is_empty() {
+            return;
+        }
+        self.aspect_jobs.push_back(
+            "aspects".into(),
+            Box::new(move || {
+                Ok(files
+                    .iter()
+                    .filter_map(|(id, f)| Some((*id, media::header_aspect(f).ok()?)))
+                    .collect())
+            }),
+        );
+    }
+
+    /// Puts the aspect ratios found into the library (saved, and laid out at the next view)
+    /// at most every [`ASPECT_COMMIT`], so a stream of them re-lays the bands a few times a
+    /// second at most. True when the view changed.
+    fn commit_aspects(&mut self, tx: &mut Tx) -> bool {
+        if self.aspect_found.is_empty() {
+            return false;
+        }
+        if let Some(at) = self.aspect_committed {
+            let since = at.elapsed();
+            if since < ASPECT_COMMIT {
+                tx.wake_after(ASPECT_COMMIT - since);
+                return false;
+            }
+        }
+        self.library
+            .set_aspects(&std::mem::take(&mut self.aspect_found));
+        self.aspect_committed = Some(Instant::now());
+        true
+    }
+
+    /// The layout made by the last [`LibraryUi::bands`] (the view's rows read it).
+    fn bento_bands(&self) -> Rc<Vec<Band>> {
+        self.bento.borrow().bands.clone()
+    }
+
+    /// The layout of the library at `width`, laid again (from the first band that changed)
+    /// only when a photo, an aspect ratio or the width changed.
+    fn bands(&self, width: f32) -> Rc<Vec<Band>> {
+        let photos = self.library.photos();
+        let aspects: Vec<f32> = photos
+            .iter()
+            .map(|p| p.aspect.unwrap_or(UNKNOWN_ASPECT))
+            .collect();
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            width.to_bits().hash(&mut h);
+            for (p, a) in photos.iter().zip(&aspects) {
+                (p.id, a.to_bits()).hash(&mut h);
+            }
+            h.finish()
+        };
+        let mut b = self.bento.borrow_mut();
+        if b.key != key || (b.bands.is_empty() && !photos.is_empty()) {
+            b.bands = Rc::new(b.layout.update(&aspects, width));
+            b.key = key;
+        }
+        b.bands.clone()
     }
 
     /// Computes, in the background, the content keys of photos `ids`' files that a
@@ -465,6 +737,8 @@ impl LibraryUi {
         self.missing_check.set_waker(waker.clone());
         self.copying.set_waker(waker.clone());
         self.keys.set_waker(waker.clone());
+        self.batch_jobs.set_waker(waker.clone());
+        self.aspect_jobs.set_waker(waker.clone());
         self.picker.loading.set_waker(waker.clone());
         self.thumbs.set_waker(waker);
     }
@@ -514,6 +788,10 @@ impl LibraryUi {
             || self.missing_check.is_pending()
             || self.copying.busy()
             || self.keys.busy()
+            || self.batch_jobs.busy()
+            || self.aspect_jobs.busy()
+            || !self.aspect_todo.is_empty()
+            || !self.aspect_found.is_empty()
             || self.picker.loading.is_pending()
             || self.thumbs.jobs.busy()
     }
@@ -604,11 +882,22 @@ fn now_secs() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// The job loading picker thumbnail `uri` (dated `date`): the system's thumbnail, else one
-/// decoded earlier (kept in `cache`), else decoded now and kept.
-fn pick_thumb_job(media: Arc<dyn Media>, uri: String, cache: Option<PathBuf>) -> Job<Thumb> {
+/// The job loading picker thumbnail `uri` (of `kind`; `listed` when that comes from the
+/// photo's MIME type, else the file is looked at, [`media::is_raw`]): the system's thumbnail
+/// unless it is a raw, else one decoded earlier (kept in `cache`), else decoded now and kept.
+fn pick_thumb_job(
+    media: Arc<dyn Media>,
+    uri: String,
+    kind: MediaKind,
+    listed: bool,
+    cache: Option<PathBuf>,
+) -> Job<Thumb> {
     Box::new(move || {
-        if let Some(t) = media.thumbnail(&uri, PICK_THUMB)? {
+        let raw = match listed {
+            true => kind == MediaKind::Raw,
+            false => media::is_raw(kind, &media.open(&uri, "")?),
+        };
+        if !raw && let Some(t) = media.thumbnail(&uri, PICK_THUMB)? {
             return Ok(t);
         }
         if let Some((width, height, rgba)) = cache.as_deref().and_then(library::read_thumb) {
@@ -628,15 +917,42 @@ fn pick_thumb_job(media: Arc<dyn Media>, uri: String, cache: Option<PathBuf>) ->
     })
 }
 
-/// The job loading library photo `p`'s thumbnail: the one kept on disk, else (the first
-/// time, before any edit) the original's, then kept.
+/// Library photo `p`'s thumbnail made from its original, upright: the system's, unless it is
+/// a raw ([`media::is_raw`], by name and content), else decoded. Blocks: call on a worker.
+fn original_thumb(
+    media: Arc<dyn Media>,
+    originals: Option<PathBuf>,
+    p: &Photo,
+) -> impl FnOnce() -> Result<Thumb, String> + Send + 'static {
+    let (uri, kind) = (p.uri.clone(), MediaKind::of("", &p.name));
+    move || match (Library::copy_name(&uri), &originals) {
+        (Some(name), Some(dir)) => {
+            media::decode_thumbnail(&FileHandle::from_path(dir.join(name)), THUMB_LONG_EDGE)
+        }
+        (Some(_), None) => Err("no copy".into()),
+        (None, _) => {
+            let file = media.open(&uri, "")?;
+            if !media::is_raw(kind, &file)
+                && let Some(t) = media.thumbnail(&uri, THUMB_LONG_EDGE)?
+            {
+                return Ok(t);
+            }
+            media::decode_thumbnail(&file, THUMB_LONG_EDGE)
+        }
+    }
+}
+
+/// The job loading library photo `p`'s thumbnail: the one kept on disk, else (the first time,
+/// before any edit) the original's ([`original_thumb`]), then kept.
 fn library_thumb_job(
     media: Arc<dyn Media>,
     originals: Option<PathBuf>,
     p: &Photo,
     lib: &Library,
 ) -> Job<Thumb> {
-    let (uri, path, writer) = (p.uri.clone(), lib.thumb_path(p.id), lib.thumb_writer(p.id));
+    let path = lib.thumb_path(p.id);
+    let writer = lib.thumb_writer(p.id);
+    let make = original_thumb(media, originals, p);
     Box::new(move || {
         if let Some((width, height, rgba)) = path.as_deref().and_then(library::read_thumb) {
             return Ok(Thumb {
@@ -645,16 +961,7 @@ fn library_thumb_job(
                 rgba,
             });
         }
-        let t = match (Library::copy_name(&uri), &originals) {
-            (Some(name), Some(dir)) => {
-                media::decode_thumbnail(&FileHandle::from_path(dir.join(name)), THUMB_LONG_EDGE)?
-            }
-            (Some(_), None) => return Err("no copy".into()),
-            (None, _) => match media.thumbnail(&uri, THUMB_LONG_EDGE)? {
-                Some(t) => t,
-                None => media::decode_thumbnail(&media.open(&uri, "")?, THUMB_LONG_EDGE)?,
-            },
-        };
+        let t = make()?;
         writer.write(&t)?;
         Ok(t)
     })
@@ -750,6 +1057,13 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
         // Opened once the export is done (`poll`).
         s.lib.pending_open = Some(id);
         s.show_toast("Finishing export…", ToastKind::Info);
+        return;
+    }
+    if let Some(b) = &s.lib.batch {
+        // The batch uses the engine; opened once it is done (`poll`).
+        let what = batch_verb(b.kind);
+        s.lib.pending_open = Some(id);
+        s.show_toast(format!("Opens once {what} is done"), ToastKind::Info);
         return;
     }
     let handle = FileHandle::from_provider(
@@ -895,6 +1209,8 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
     }
     let ids = s.lib.library.import(picked, now_secs());
     s.lib.compute_keys(&ids);
+    // (A single photo opened next gets it from the editor's thumbnail too.)
+    s.lib.want_aspects(&ids, true);
     let skipped = picked.len() - ids.len();
     s.lib.screen = Screen::Library;
     if open_one && picked.len() == 1 {
@@ -913,16 +1229,478 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
     }
 }
 
-/// Library: deletes the selected photos (from the library only).
+/// Library: removes the selected photos from the library (their files stay).
 fn delete_selected(s: &mut State) {
     s.lib.confirm_delete = false;
-    for id in std::mem::take(&mut s.lib.selection) {
+    let n = s.lib.selection.len();
+    let ids = s.lib.selection.ids().to_vec();
+    for id in ids {
         s.lib.library.remove(id);
         s.lib.missing.remove(&id);
         s.lib.unknown.remove(&id);
         s.lib.thumbs.forget(&format!("l:{id}"));
     }
+    stop_selecting(s);
+    s.show_toast(
+        format!("Removed {n} photo{} from the library", plural(n)),
+        ToastKind::Info,
+    );
+}
+
+/// A long press on library photo `id`: starts selecting with it selected (or, already
+/// selecting, adds it).
+fn long_press_photo(s: &mut State, id: u64) {
+    if s.lib.batch.is_some() {
+        return;
+    }
+    if !s.lib.selecting {
+        s.lib.selecting = true;
+        s.lib.selection.clear();
+    }
+    s.lib.selection.insert(id);
+}
+
+fn toggle_selected(s: &mut State, id: u64) {
+    s.lib.selection.toggle(id);
+}
+
+fn select_all(s: &mut State) {
+    let ids = s.lib.library.photos().iter().map(|p| p.id);
+    s.lib.selection.set_all(ids);
+}
+
+fn stop_selecting(s: &mut State) {
     s.lib.selecting = false;
+    s.lib.selection.clear();
+}
+
+/// Copy edits: keeps the one selected photo's edits to paste, and clears the selection so
+/// the photos to paste onto can be picked.
+fn copy_edits(s: &mut State) {
+    let [id] = s.lib.selection.ids()[..] else {
+        return;
+    };
+    let Some(p) = s.lib.library.get(id) else {
+        return;
+    };
+    let name = p.name.clone();
+    let rec = match Library::record_of(p) {
+        Some(key) => s
+            .lib
+            .library
+            .store_for(id)
+            .load(&prism_core::edit::SourceId(key.to_string())),
+        None => Ok(None),
+    };
+    match rec {
+        Ok(rec) => match rec.as_ref().and_then(Copied::of) {
+            Some(c) => {
+                s.lib.copied = Some(Arc::new(c));
+                s.lib.selection.clear();
+                s.show_toast(
+                    format!("Copied the edits of {name}: select photos to paste them on"),
+                    ToastKind::Info,
+                );
+            }
+            None if rec.is_some_and(|r| !r.stack.is_empty()) => s.show_toast(
+                format!("The edits of {name} need their own photo and can't be pasted"),
+                ToastKind::Info,
+            ),
+            None => s.show_toast(format!("{name} has no edits to copy"), ToastKind::Info),
+        },
+        Err(e) => s.show_toast(format!("Can't read the edits: {e}"), ToastKind::Error),
+    }
+}
+
+/// The selected photos a batch can read (not missing), in library order.
+fn batch_targets(s: &State) -> Vec<u64> {
+    s.lib
+        .library
+        .photos()
+        .iter()
+        .map(|p| p.id)
+        .filter(|&id| s.lib.selection.contains(id) && !s.lib.missing.contains(&id))
+        .collect()
+}
+
+/// What a batch is doing, for messages ("the export").
+fn batch_verb(kind: BatchKind) -> &'static str {
+    match kind {
+        BatchKind::Export => "the export",
+        BatchKind::Paste => "pasting",
+        BatchKind::Reset => "the reset",
+    }
+}
+
+/// Paste edits: asks first when it would replace edits ("Replace edits on 3 photos?").
+fn ask_paste(s: &mut State) {
+    if s.lib.selection.is_empty() || s.lib.copied.is_none() {
+        return;
+    }
+    let edited = batch_targets(s)
+        .into_iter()
+        .filter(|&id| s.lib.library.get(id).is_some_and(|p| p.edited))
+        .count();
+    if edited > 0 {
+        s.lib.confirm_paste = Some(edited);
+    } else {
+        start_batch(s, BatchKind::Paste);
+    }
+}
+
+/// Starts exporting, pasting onto or resetting the selected photos, leaving select mode.
+/// Export goes one photo at a time (each asks where to save); the others queue them all.
+fn start_batch(s: &mut State, kind: BatchKind) {
+    s.lib.confirm_paste = None;
+    s.lib.confirm_reset = false;
+    if s.lib.batch.is_some() {
+        return;
+    }
+    if s.engine.is_none() && kind != BatchKind::Reset {
+        s.show_toast(
+            "Prism is still starting, try again in a moment",
+            ToastKind::Info,
+        );
+        return;
+    }
+    if s.finishing_export() {
+        s.show_toast("Finishing export…", ToastKind::Info);
+        return;
+    }
+    let copied = match kind {
+        BatchKind::Paste => match &s.lib.copied {
+            Some(c) => Some(c.clone()),
+            None => return,
+        },
+        BatchKind::Export | BatchKind::Reset => None,
+    };
+    let mut ids = batch_targets(s);
+    let missing = s.lib.selection.len() - ids.len();
+    if kind == BatchKind::Reset {
+        // Nothing to reset, nothing to make again.
+        ids.retain(|&id| s.lib.library.get(id).is_some_and(|p| p.edited));
+    }
+    let selected = s.lib.selection.len();
+    stop_selecting(s);
+    if ids.is_empty() {
+        let msg = if missing == selected {
+            "The selected originals are missing"
+        } else {
+            "The selected photos have no edits"
+        };
+        s.show_toast(msg, ToastKind::Info);
+        return;
+    }
+    if missing > 0 {
+        s.show_toast(
+            format!(
+                "Skipping {missing} photo{} whose original is missing",
+                plural(missing)
+            ),
+            ToastKind::Info,
+        );
+    }
+    s.lib.batch = Some(Batch {
+        kind,
+        total: ids.len(),
+        todo: ids.into(),
+        done: 0,
+        skipped: 0,
+        failed: Vec::new(),
+        warnings: 0,
+        in_flight: 0,
+        dialog: false,
+        copied,
+        stopped: false,
+        also_reset: 0,
+    });
+    match kind {
+        BatchKind::Export => next_export(s),
+        BatchKind::Paste | BatchKind::Reset => while next_job(s) {},
+    }
+}
+
+/// Queues the batch's next photo. False when none is left (or it can't run now).
+fn next_job(s: &mut State) -> bool {
+    let ctx = s.engine.clone().map(|eng| library_batch::Ctx {
+        eng,
+        lock: s.render_lock.clone(),
+        raw_tools: s.raw_tools(),
+        find: Some(find_original(s)),
+    });
+    let (quality, opts) = (
+        s.settings.export_quality.jpeg_quality(),
+        crate::nd_export::Options {
+            reeditable: s.settings.reeditable_export,
+            keep_location: s.settings.keep_location,
+        },
+    );
+    let lib = &mut s.lib;
+    let Some(b) = lib.batch.as_mut() else {
+        return false;
+    };
+    let Some(id) = b.todo.pop_front() else {
+        return false;
+    };
+    let Some(p) = lib.library.get(id) else {
+        b.failed.push("a photo was removed".into());
+        return true;
+    };
+    let handle = FileHandle::from_provider(
+        p.name.clone(),
+        Original {
+            media: lib.media.clone(),
+            originals: lib.library.originals_dir(),
+            uri: p.uri.clone(),
+        },
+    );
+    let store = lib.library.store_for(id);
+    let job = match (b.kind, ctx, &b.copied) {
+        (BatchKind::Export, Some(ctx), _) => {
+            library_batch::export_job(ctx, id, handle, store, quality, opts)
+        }
+        (BatchKind::Paste, Some(ctx), Some(c)) => {
+            library_batch::paste_job(ctx, id, handle, store, c.clone())
+        }
+        (BatchKind::Reset, _, _) => library_batch::unedited_job(
+            id,
+            original_thumb(lib.media.clone(), lib.library.originals_dir(), p),
+        ),
+        _ => return false,
+    };
+    b.in_flight += 1;
+    lib.batch_jobs.push_back(format!("batch:{id}"), job);
+    true
+}
+
+/// Exports the next photo, or finishes the batch.
+fn next_export(s: &mut State) {
+    if !next_job(s) {
+        finish_batch_if_done(s);
+    }
+}
+
+/// Stops the batch: photos not started are dropped (a reset leaves their edits), and an
+/// export under way is not saved.
+fn stop_batch(s: &mut State) {
+    let queued = s.lib.batch_jobs.with_queue(|q| std::mem::take(q).len());
+    let Some(b) = s.lib.batch.as_mut() else {
+        return;
+    };
+    b.stopped = true;
+    b.in_flight = b.in_flight.saturating_sub(queued);
+    b.skipped += queued + b.todo.len();
+    b.todo.clear();
+    finish_batch_if_done(s);
+}
+
+/// `failed` for a message: the first [`FAILURES_SHOWN`], then how many more.
+fn failures(failed: &[String]) -> String {
+    let mut out = failed[..failed.len().min(FAILURES_SHOWN)].join("; ");
+    if failed.len() > FAILURES_SHOWN {
+        out += &format!(" and {} more", failed.len() - FAILURES_SHOWN);
+    }
+    out
+}
+
+/// Ends the batch once nothing is left to do or waiting, with a summary.
+fn finish_batch_if_done(s: &mut State) {
+    let Some(b) = &s.lib.batch else {
+        return;
+    };
+    if !b.todo.is_empty() || b.in_flight > 0 || b.dialog {
+        return;
+    }
+    let b = s.lib.batch.take().expect("checked");
+    let n = b.done;
+    let mut msg = match b.kind {
+        BatchKind::Export => format!("Exported {n} photo{}", plural(n)),
+        BatchKind::Paste => format!("Pasted edits onto {n} photo{}", plural(n)),
+        BatchKind::Reset => {
+            // Once for the whole batch.
+            s.lib.library.save();
+            format!("Reset the edits of {n} photo{}", plural(n))
+        }
+    };
+    if b.also_reset > 0 {
+        let k = b.also_reset;
+        msg += &format!(
+            " and {k} more sharing {} file",
+            if n + k == 2 { "the same" } else { "their" }
+        );
+    }
+    if b.skipped > 0 {
+        msg += &format!(", {} skipped", b.skipped);
+    }
+    if b.warnings > 0 {
+        msg += &format!(
+            ", {} without everything (see Settings › Export)",
+            b.warnings
+        );
+    }
+    let left_out = b
+        .copied
+        .as_ref()
+        .filter(|_| n > 0)
+        .and_then(|c| LeftOut::message(c.left_out));
+    if let Some(l) = left_out {
+        msg += &format!(". {l}");
+    }
+    if b.failed.is_empty() {
+        s.show_toast(msg, ToastKind::Info);
+    } else {
+        let f = b.failed.len();
+        s.show_toast(
+            format!("{msg}; {f} failed: {}", failures(&b.failed)),
+            ToastKind::Error,
+        );
+    }
+}
+
+/// Lands the batch's finished photos: an export asks where to save it, a write moves on to
+/// the next photo, a paste saves the photo's new record and thumbnail, a reset removes the
+/// photo's edits and shows its new thumbnail. True when the view changed.
+fn land_batch(s: &mut State, tx: &mut Tx) -> bool {
+    let done = s.lib.batch_jobs.take_done();
+    if done.is_empty() {
+        return false;
+    }
+    for (key, r) in done {
+        let Some(b) = s.lib.batch.as_mut() else {
+            break;
+        };
+        b.in_flight = b.in_flight.saturating_sub(1);
+        let (kind, stopped) = (b.kind, b.stopped);
+        match r {
+            Ok(Done::Exported { .. }) if stopped => b.skipped += 1,
+            Ok(Done::Exported {
+                id,
+                name,
+                jpeg,
+                warning,
+            }) => {
+                b.warnings += usize::from(warning);
+                b.dialog = true;
+                ask_where_to_save(tx, id, &name, jpeg);
+            }
+            Ok(Done::Wrote) => {
+                b.done += 1;
+                next_export(s);
+            }
+            // Removed meanwhile: nothing to save.
+            Ok(Done::Pasted { id, .. } | Done::Unedited { id, .. })
+                if s.lib.library.get(id).is_none() =>
+            {
+                b.failed.push("a photo was removed".into());
+            }
+            Ok(Done::Pasted {
+                id,
+                key,
+                rec,
+                thumb,
+            }) => {
+                b.done += 1;
+                s.lib.library.note_opened(id, &key, true);
+                s.lib.library.save_record(id, &rec, 0);
+                show_thumb(s, id, thumb);
+            }
+            Ok(Done::Unedited { id, thumb }) => {
+                b.done += 1;
+                let reset = s.lib.library.reset_edits(id);
+                // Entries sharing the record were reset with it; those not in the batch get
+                // their thumbnails made again here.
+                let others: Vec<u64> = reset
+                    .into_iter()
+                    .filter(|x| *x != id && !b.todo.contains(x))
+                    .collect();
+                b.also_reset += others.len();
+                show_thumb(s, id, thumb);
+                for other in others {
+                    if let Some(p) = s.lib.library.get(other) {
+                        let make =
+                            original_thumb(s.lib.media.clone(), s.lib.library.originals_dir(), p);
+                        let writer = s.lib.library.thumb_writer(other);
+                        s.lib.thumbs.push_front(
+                            format!("l:{other}"),
+                            Box::new(move || {
+                                let t = make()?;
+                                writer.write(&t)?;
+                                Ok(t)
+                            }),
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                let id: Option<u64> = key.strip_prefix("batch:").and_then(|k| k.parse().ok());
+                let name = id
+                    .and_then(|id| s.lib.library.get(id))
+                    .map_or_else(|| "a photo".to_string(), |p| p.name.clone());
+                if let Some(b) = s.lib.batch.as_mut() {
+                    b.failed.push(format!("{name}: {e}"));
+                }
+                if kind == BatchKind::Export {
+                    next_export(s);
+                }
+            }
+        }
+    }
+    finish_batch_if_done(s);
+    true
+}
+
+/// Keeps `thumb` as library photo `id`'s thumbnail and shows it.
+fn show_thumb(s: &mut State, id: u64, thumb: Thumb) {
+    let writer = s.lib.library.thumb_writer(id);
+    s.lib.thumbs.push_front(
+        format!("l:{id}"),
+        Box::new(move || {
+            writer.write(&thumb)?;
+            Ok(thumb)
+        }),
+    );
+}
+
+/// The save dialog for export `jpeg` of photo `id` (named after `file`); its answer writes it
+/// on the batch worker, skips it or fails it, and the export goes on.
+fn ask_where_to_save(tx: &mut Tx, id: u64, file: &str, jpeg: Vec<u8>) {
+    let stem = file.rsplit_once('.').map_or(file, |(a, _)| a);
+    let options = FileDialogOptions {
+        title: "Export JPEG".into(),
+        file_name: Some(format!("{stem}-prism.jpg")),
+        ..Default::default()
+    }
+    .filter("JPEG", &["jpg"]);
+    let file = file.to_string();
+    tx.pick_save_file(options, move |s: &mut State, res, _tx: &mut Tx| {
+        let Some(b) = s.lib.batch.as_mut() else {
+            return;
+        };
+        b.dialog = false;
+        match res {
+            Ok(Some(to)) => {
+                b.in_flight += 1;
+                s.lib
+                    .batch_jobs
+                    .push_back(format!("batch:{id}"), library_batch::write_job(to, jpeg));
+            }
+            Ok(None) => {
+                b.skipped += 1;
+                next_export(s);
+            }
+            Err(e) => {
+                b.failed.push(format!("{file}: {e}"));
+                next_export(s);
+            }
+        }
+    });
+}
+
+/// Reset edits (confirmed): removes the selected photos' edits, keeping the photos, one
+/// photo at a time on the batch worker, each once its thumbnail is made again from the
+/// original.
+fn reset_selected(s: &mut State) {
+    start_batch(s, BatchKind::Reset);
 }
 
 /// Android's Back on these screens (and in the editor, once nothing else took it): closes
@@ -931,11 +1709,12 @@ fn delete_selected(s: &mut State) {
 pub(crate) fn on_back(s: &mut State) -> bool {
     match s.lib.screen {
         Screen::Library => {
-            if s.lib.confirm_delete {
+            if s.lib.confirm_delete || s.lib.confirm_reset || s.lib.confirm_paste.is_some() {
                 s.lib.confirm_delete = false;
+                s.lib.confirm_reset = false;
+                s.lib.confirm_paste = None;
             } else if s.lib.selecting {
-                s.lib.selecting = false;
-                s.lib.selection.clear();
+                stop_selecting(s);
             } else {
                 return false;
             }
@@ -966,7 +1745,7 @@ pub(crate) fn on_back(s: &mut State) -> bool {
 /// Background answers, autosave and rechecks. True when the view changed.
 pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
-    if s.lib.pending_open.is_some() && !s.finishing_export() {
+    if s.lib.pending_open.is_some() && !s.finishing_export() && s.lib.batch.is_none() {
         let id = s.lib.pending_open.take().expect("checked");
         open_photo(s, id);
         changed = true;
@@ -1026,19 +1805,32 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     autosave(s, clock, tx);
-    // Thumbnails asked for by the views.
+    // Thumbnails asked for by the views, once those on disk are upright (the views ask
+    // again when that lands).
     let media = s.lib.media.clone();
     let originals = s.lib.library.originals_dir();
     let (lib, picker) = (&s.lib.library, &s.lib.picker);
+    let ready = lib.thumbs_ready();
     let retry = s.lib.thumbs.queue_wanted(|key| {
+        if !ready {
+            return None;
+        }
         if let Some(uri) = key.strip_prefix("m:") {
-            let date = picker
+            let item = picker
                 .by_uri
                 .get(uri)
-                .and_then(|&i| picker.items.as_ref()?.get(i))
-                .map_or(0, |it| it.date);
+                .and_then(|&i| picker.items.as_ref()?.get(i));
+            let date = item.map_or(0, |it| it.date);
+            // An item not listed (yet) is judged by its file.
+            let kind = item.map_or(MediaKind::Other, |it| it.kind);
             let cache = lib.pick_thumb_path(uri, date);
-            return Some(pick_thumb_job(media.clone(), uri.to_string(), cache));
+            return Some(pick_thumb_job(
+                media.clone(),
+                uri.to_string(),
+                kind,
+                item.is_some(),
+                cache,
+            ));
         }
         let id: u64 = key.strip_prefix("l:")?.parse().ok()?;
         let p = lib.get(id)?;
@@ -1047,7 +1839,23 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if let Some(wait) = retry {
         tx.wake_after(wait);
     }
-    changed |= s.lib.thumbs.land();
+    let (any, landed) = s.lib.thumbs.land();
+    changed |= any;
+    // A thumbnail is the photo as shown: its aspect ratio refines the one read from the
+    // file's headers.
+    for (key, w, h) in landed {
+        if let Some(id) = key.strip_prefix("l:").and_then(|k| k.parse::<u64>().ok()) {
+            s.lib.aspect_found.push((id, aspect_of(w, h)));
+        }
+    }
+    for (_, r) in s.lib.aspect_jobs.take_done() {
+        if let Ok(found) = r {
+            s.lib.aspect_found.extend(found);
+        }
+    }
+    changed |= land_batch(s, tx);
+    s.lib.read_aspects();
+    changed |= s.lib.commit_aspects(tx);
     changed
 }
 
@@ -1108,6 +1916,8 @@ fn land_writes(s: &mut State) -> bool {
                     s.lib.saved_rev = s.lib.saved_rev.max(rev);
                 }
             }
+            // The views ask for their thumbnails again.
+            Ok(Written::Upright) => changed = true,
             Ok(_) => {}
             Err(e) if key.starts_with("rec:") => {
                 s.show_toast(format!("Edits not saved: {e}"), ToastKind::Error);
@@ -1245,7 +2055,8 @@ fn accent_button(key: &str, label: &str) -> El {
     value_entry::dialog_button(key, label, true)
 }
 
-/// The Library: the imported photos, a big Add button and Settings.
+/// The Library: the imported photos as bento bands, a big Add button and Settings; while
+/// selecting, the selection's actions; while a batch runs, its progress.
 pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
     let t = tok::theme(true);
     let lib = &s.lib;
@@ -1260,28 +2071,13 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
                 "Stop selecting",
                 false,
             )
-            .on_press(|s: &mut State| {
-                s.lib.selecting = false;
-                s.lib.selection.clear();
-            }),
+            .on_press(stop_selecting),
             title(&format!("{} selected", lib.selection.len())),
             spacer(),
-            header_button(
-                s,
-                "library-delete",
-                "ui:remove",
-                "Remove from library",
-                false,
-            )
-            .opacity(if lib.selection.is_empty() { 0.4 } else { 1.0 })
-            .on_press(|s: &mut State| {
-                if !s.lib.selection.is_empty() {
-                    s.lib.confirm_delete = true;
-                }
-            }),
+            text_button("library-select-all", "Select all").on_press(select_all),
         ];
     } else {
-        if !photos.is_empty() {
+        if !photos.is_empty() && lib.batch.is_none() {
             bar.push(
                 header_button(s, "library-select", "ui:select", "Select photos", false).on_press(
                     |s: &mut State| {
@@ -1316,23 +2112,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
                     .wrap(),
             )
     } else {
-        grid(
-            "library-grid",
-            photos.len(),
-            LIBRARY_COLS,
-            LIBRARY_GRID_BOTTOM,
-            |s: &State, i| {
-                let ps = s.lib.library.photos();
-                let ids: Vec<String> = ps
-                    .iter()
-                    .skip(i * LIBRARY_COLS)
-                    .take(LIBRARY_COLS)
-                    .map(|p| p.id.to_string())
-                    .collect();
-                format!("lib-row-{}", ids.join("-"))
-            },
-            |s: &State, at| library_cell(s, &s.lib.library.photos()[at]),
-        )
+        bands_view(s)
     };
     // The big Add button, bottom right over the grid.
     let add = row()
@@ -1358,7 +2138,11 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
         )
         .on_press(open_picker);
     let mut stack = el().w_full().grow(1.0).min_h(0.0).child(body);
-    if !lib.selecting {
+    if let Some(b) = &lib.batch {
+        stack = stack.child(batch_bar(b));
+    } else if lib.selecting {
+        stack = stack.child(action_bar(s));
+    } else {
         stack = stack.child(add);
     }
     let mut out_body = col().w_full().grow(1.0).min_h(0.0);
@@ -1370,8 +2154,8 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
     }
     let stack = out_body.child(stack);
     let mut out = page(area, top_bar(bar), stack);
+    let n = lib.selection.len();
     if lib.confirm_delete {
-        let n = lib.selection.len();
         let card = dialog(
             "delete-dialog",
             &format!("Remove {n} photo{} from the library?", plural(n)),
@@ -1383,36 +2167,269 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
             delete_selected,
         );
         out = out.children(modal_layers("delete", 0.55, card, [area[0], area[2]]));
+    } else if lib.confirm_reset {
+        let card = dialog(
+            "reset-dialog",
+            &format!("Reset the edits of {n} photo{}?", plural(n)),
+            "Their edits are removed. The photos stay in the library.",
+            "reset-cancel",
+            "reset-ok",
+            "Reset",
+            |s: &mut State| s.lib.confirm_reset = false,
+            reset_selected,
+        );
+        out = out.children(modal_layers("reset", 0.55, card, [area[0], area[2]]));
+    } else if let Some(k) = lib.confirm_paste {
+        let card = dialog(
+            "paste-dialog",
+            &format!("Replace edits on {k} photo{}?", plural(k)),
+            "Their edits are replaced by the copied ones.",
+            "paste-cancel",
+            "paste-ok",
+            "Replace",
+            |s: &mut State| s.lib.confirm_paste = None,
+            |s: &mut State| start_batch(s, BatchKind::Paste),
+        );
+        out = out.children(modal_layers("paste", 0.55, card, [area[0], area[2]]));
     }
     out
+}
+
+/// The library's bands, built only near the viewport. The width comes from the last layout
+/// of the scroll area.
+fn bands_view(s: &State) -> El {
+    let width = rune::memo::layout_size("library-scroll")
+        .map(|sz| sz[0])
+        .filter(|w| *w > 1.0)
+        .unwrap_or(LIBRARY_WIDTH);
+    let bands = s.lib.bands(width);
+    col()
+        .key("library-scroll")
+        .w_full()
+        .h_full()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            col()
+                .key("library-grid")
+                .w_full()
+                .pb(LIBRARY_GRID_BOTTOM)
+                .growth(GrowthSpec::default())
+                .virtual_rows(
+                    bands.len(),
+                    width * 0.6,
+                    move |s: &State, i| {
+                        let bands = s.lib.bento_bands();
+                        let photos = s.lib.library.photos();
+                        let Some(b) = bands.get(i) else {
+                            return format!("lib-band-{i}").into();
+                        };
+                        let ids: Vec<String> = b
+                            .tiles
+                            .iter()
+                            .filter_map(|t| photos.get(t.index))
+                            .map(|p| p.id.to_string())
+                            .collect();
+                        format!("lib-band-{}-{}", ids.join("-"), b.height.round()).into()
+                    },
+                    |s: &State, i| {
+                        let bands = s.lib.bento_bands();
+                        let photos = s.lib.library.photos();
+                        let Some(b) = bands.get(i) else {
+                            return el();
+                        };
+                        let gutter = bento::Limits::default().gutter;
+                        let mut band = el().w_full().h(b.height + gutter);
+                        for t in &b.tiles {
+                            if let Some(p) = photos.get(t.index) {
+                                band = band.child(library_cell(s, p, t));
+                            }
+                        }
+                        band
+                    },
+                ),
+        )
+}
+
+/// A text button of the top bar.
+fn text_button(key: &str, label: &str) -> El {
+    let t = tok::theme(true);
+    el().key(key.to_string())
+        .h(crate::HEADER_H)
+        .px(12.0)
+        .center()
+        .role("button")
+        .label(label.to_string())
+        .press(t.press)
+        .child(
+            text(label.to_string())
+                .font(TextStyle::new(14.0, 600.0))
+                .color(tok::accent(0, true))
+                .a11y_hidden()
+                .nowrap(),
+        )
+}
+
+/// The selection's actions, at the bottom: Export, Copy edits (one photo), Paste edits (once
+/// copied), Reset edits and Remove. A disabled one is dimmed and does nothing.
+fn action_bar(s: &State) -> El {
+    let t = tok::theme(true);
+    let lib = &s.lib;
+    let n = lib.selection.len();
+    let action = |key: &str, icon_id: Option<&str>, label: &str, enabled: bool| {
+        let mut b = col()
+            .key(key.to_string())
+            .grow(1.0)
+            .h(56.0)
+            .gap(2.0)
+            .center()
+            .radius(12.0)
+            .role("button")
+            .label(label.to_string())
+            .opacity(if enabled { 1.0 } else { 0.4 })
+            .press(t.press);
+        if let Some(i) = icon_id {
+            b = b.child(icon(s, i, 20.0).a11y_hidden());
+        }
+        b.child(
+            text(label.to_string())
+                .font(type_::LABEL)
+                .color(t.text)
+                .a11y_hidden()
+                .nowrap(),
+        )
+    };
+    row()
+        .key("library-actions")
+        .pin(Some(12.0), None, Some(12.0), Some(16.0))
+        .px(4.0)
+        .py(4.0)
+        .gap(2.0)
+        .radius(18.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .paint_order(20)
+        .child(
+            action("library-export", Some("ui:export"), "Export", n > 0).on_press(
+                |s: &mut State| {
+                    if !s.lib.selection.is_empty() {
+                        start_batch(s, BatchKind::Export);
+                    }
+                },
+            ),
+        )
+        .child(action("library-copy", None, "Copy edits", n == 1).on_press(copy_edits))
+        .child(
+            action(
+                "library-paste",
+                None,
+                "Paste edits",
+                n > 0 && lib.copied.is_some(),
+            )
+            .on_press(ask_paste),
+        )
+        .child(
+            action("library-reset", Some("ui:reset"), "Reset", n > 0).on_press(|s: &mut State| {
+                if !s.lib.selection.is_empty() {
+                    s.lib.confirm_reset = true;
+                }
+            }),
+        )
+        .child(
+            action("library-delete", Some("ui:remove"), "Remove", n > 0).on_press(
+                |s: &mut State| {
+                    if !s.lib.selection.is_empty() {
+                        s.lib.confirm_delete = true;
+                    }
+                },
+            ),
+        )
+}
+
+/// A running batch's progress, at the bottom, with Stop.
+fn batch_bar(b: &Batch) -> El {
+    let t = tok::theme(true);
+    let what = match b.kind {
+        BatchKind::Export => "Exporting",
+        BatchKind::Paste => "Pasting edits",
+        BatchKind::Reset => "Resetting edits",
+    };
+    let at = (b.handled() + 1).min(b.total);
+    let frac = b.handled() as f32 / b.total.max(1) as f32;
+    col()
+        .key("library-batch")
+        .pin(Some(16.0), None, Some(16.0), Some(20.0))
+        .padding(12.0)
+        .gap(8.0)
+        .radius(16.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .paint_order(20)
+        .role("status")
+        .label(format!("{what} {at} of {}", b.total))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    text(format!("{what} {at} of {}…", b.total))
+                        .font(type_::BODY)
+                        .color(t.text)
+                        .a11y_hidden(),
+                )
+                .child(spacer())
+                .child(
+                    text_button("library-batch-stop", "Stop")
+                        .h(32.0)
+                        .on_press(stop_batch),
+                ),
+        )
+        .child(
+            el().w_full().h(4.0).radius(2.0).fill(t.card_border).child(
+                el().w_frac(frac.clamp(0.0, 1.0))
+                    .h_full()
+                    .radius(2.0)
+                    .fill(tok::accent(0, true)),
+            ),
+        )
 }
 
 fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-fn library_cell(s: &State, p: &Photo) -> El {
+/// Library photo `p` as tile `tile` of its band: its thumbnail at the tile's size (the same
+/// aspect ratio once the photo's is known, so nothing is cropped; until then it fills a
+/// square). A tap opens it, or toggles it while selecting; a long press starts selecting.
+fn library_cell(s: &State, p: &Photo, tile: &bento::Tile) -> El {
     let t = tok::theme(true);
     let id = p.id;
     let px = s.lib.thumbs.get(&format!("l:{id}"));
     let missing = s.lib.missing.contains(&id);
-    let selected = s.lib.selection.contains(&id);
-    let mut c = cell(format!("lib-photo-{id}"), LIBRARY_COLS, &px)
+    let selected = s.lib.selection.contains(id);
+    let mut c = el()
+        .key(format!("lib-photo-{id}"))
+        .pin(Some(tile.x), Some(tile.y), None, None)
+        .size(tile.w, tile.h)
+        .role("button")
         .label(p.name.clone())
         .opacity(if missing { 0.45 } else { 1.0 })
+        .child(
+            el().w_full()
+                .h_full()
+                .fill(t.card)
+                .pixels_fit(&px, SurfaceFit::Fill)
+                .a11y_hidden(),
+        )
         .on_press(move |s: &mut State| {
             if s.lib.selecting {
-                let sel = &mut s.lib.selection;
-                match sel.iter().position(|x| *x == id) {
-                    Some(at) => {
-                        sel.remove(at);
-                    }
-                    None => sel.push(id),
-                }
+                toggle_selected(s, id);
             } else {
                 open_photo(s, id);
             }
-        });
+        })
+        .on_secondary_press(move |s: &mut State, _, _| long_press_photo(s, id));
     if missing {
         c = c.child(
             row()
@@ -1441,6 +2458,9 @@ fn library_cell(s: &State, p: &Photo) -> El {
             .role("checkbox")
             .checked(selected)
             .child(check_mark(s, selected, None));
+        if selected {
+            c = c.border(3.0, tok::accent(0, true));
+        }
     }
     c
 }
@@ -2243,6 +3263,11 @@ fn set(s: &mut State, f: impl FnOnce(&mut crate::settings::Settings)) {
 
 #[cfg(test)]
 impl State {
+    /// The thumbnail loaded under `key` (`l:<id>` or `m:<uri>`).
+    pub(crate) fn lib_thumb_key(&self, key: &str) -> Option<Pixels> {
+        self.lib.thumbs.pixels.borrow().get(key).cloned()
+    }
+
     /// Library photo `id`'s thumbnail, once a view asked for it.
     pub(crate) fn lib_thumb(&self, id: u64) -> Option<Pixels> {
         self.lib

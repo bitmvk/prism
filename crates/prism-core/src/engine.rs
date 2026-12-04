@@ -519,18 +519,37 @@ impl Engine {
     // ── sources & records ───────────────────────────────────────────
 
     /// Extracts the largest embedded preview/thumbnail image from a camera raw source,
-    /// with the RAW's EXIF orientation applied, as RGBA8 sRGB bytes. Returns `Ok(None)`
-    /// for non-raw files or raw files without an embedded preview.
+    /// with the raw's orientation applied, as RGBA8 sRGB bytes. Returns `Ok(None)` for
+    /// non-raw files or raw files without an embedded preview.
     pub fn embedded_preview(src: &dyn SourceIo) -> Result<Option<(Size, Vec<u8>)>> {
-        let bytes: Arc<Vec<u8>> = match src.bytes() {
+        Ok(crate::raw::embedded_preview(Self::source_bytes(src)?)?)
+    }
+
+    /// The smallest embedded image of a camera raw source whose long edge is at least
+    /// `min_px` pixels, else the largest it embeds, with the raw's orientation applied, as
+    /// RGBA8 sRGB bytes: what a thumbnail of about `min_px` needs, without decoding a
+    /// full-size preview when a smaller one will do. Returns `Ok(None)` for non-raw files or
+    /// raw files without an embedded image. `min_px = u32::MAX` is [`Self::embedded_preview`].
+    pub fn embedded_preview_at_least(
+        src: &dyn SourceIo,
+        min_px: u32,
+    ) -> Result<Option<(Size, Vec<u8>)>> {
+        Ok(crate::raw::embedded_preview_at_least(
+            Self::source_bytes(src)?,
+            min_px,
+        )?)
+    }
+
+    /// `src`'s bytes, shared when it holds them, else read.
+    fn source_bytes(src: &dyn SourceIo) -> Result<Arc<Vec<u8>>> {
+        Ok(match src.bytes() {
             Some(b) => b,
             None => {
                 let mut v = Vec::new();
                 src.read()?.read_to_end(&mut v).map_err(IoError::from)?;
                 Arc::new(v)
             }
-        };
-        Ok(crate::raw::embedded_preview(bytes)?)
+        })
     }
 
     /// Decodes `src`, loads its edit record from `store` (or starts a new one) and

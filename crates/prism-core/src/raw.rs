@@ -149,57 +149,61 @@ impl Orient {
 }
 
 /// Extracts the largest embedded preview/thumbnail image from `bytes` (if it is a camera
-/// raw file `rawler` knows), applies the RAW's EXIF orientation, and returns RGBA8 pixels.
-/// Returns `Ok(None)` when `bytes` is not a raw file or has no embedded preview.
+/// raw file `rawler` knows), applies the raw's orientation ([`file_orientation`]), and
+/// returns RGBA8 pixels. Returns `Ok(None)` when `bytes` is not a raw file or has no
+/// embedded preview.
 pub(crate) fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Option<(Size, Vec<u8>)>, IoError> {
+    embedded_preview_at_least(bytes, u32::MAX)
+}
+
+/// The smallest embedded image of `bytes` (a raw file) whose long edge is at least `min_px`,
+/// else the largest there is, turned by the raw's orientation, as RGBA8. Images are tried
+/// from the smallest kind up (thumbnail, preview, full-size), so a small `min_px` never
+/// decodes a full-size preview. `Ok(None)` when `bytes` is not a raw file or embeds none.
+pub(crate) fn embedded_preview_at_least(
+    bytes: Arc<Vec<u8>>,
+    min_px: u32,
+) -> Result<Option<(Size, Vec<u8>)>, IoError> {
     let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let src = RawSource::new_from_shared_vec(bytes);
         let Ok(decoder) = rawler::get_decoder(&src) else {
             return Ok(None);
         };
         let params = RawDecodeParams::default();
+        let long = |img: &image::DynamicImage| img.width().max(img.height());
         let mut best: Option<image::DynamicImage> = None;
-        let consider = |best: &mut Option<image::DynamicImage>, img: image::DynamicImage| {
-            let area = img.width() as u64 * img.height() as u64;
-            if area == 0 {
-                return;
+        // Smallest kind first; stop at the first big enough.
+        for kind in 0..3 {
+            let img = match kind {
+                0 => decoder.thumbnail_image(&src, &params),
+                1 => decoder.preview_image(&src, &params),
+                _ => decoder.full_image(&src, &params),
+            };
+            let Ok(Some(img)) = img else {
+                continue;
+            };
+            if img.width() == 0 || img.height() == 0 {
+                continue;
             }
-            let replace = best
-                .as_ref()
-                .is_none_or(|b| area > b.width() as u64 * b.height() as u64);
-            if replace {
-                *best = Some(img);
+            if long(&img) >= min_px {
+                // Kinds are not always ordered by size: keep the smaller big-enough one.
+                if best
+                    .as_ref()
+                    .is_none_or(|b| long(b) < min_px || long(&img) < long(b))
+                {
+                    best = Some(img);
+                }
+                break;
             }
-        };
-        if let Ok(Some(img)) = decoder.full_image(&src, &params) {
-            consider(&mut best, img);
-        }
-        if let Ok(Some(img)) = decoder.preview_image(&src, &params) {
-            consider(&mut best, img);
-        }
-        // Only inspect the thumbnail if we don't already have a large preview.
-        if best
-            .as_ref()
-            .is_none_or(|b| b.width().max(b.height()) < 1600)
-            && let Ok(Some(img)) = decoder.thumbnail_image(&src, &params)
-        {
-            consider(&mut best, img);
+            if best.as_ref().is_none_or(|b| long(&img) > long(b)) {
+                best = Some(img);
+            }
         }
         let Some(mut img) = best else {
             return Ok(None);
         };
-        let orient_code = decoder
-            .raw_metadata(&src, &params)
-            .ok()
-            .and_then(|m| m.exif.orientation)
-            .or_else(|| {
-                decoder
-                    .raw_image(&src, &params, true)
-                    .ok()
-                    .map(|r| r.orientation.to_u16())
-            });
-        if let Some(code) = orient_code
-            && let Some(ori) = image::metadata::Orientation::from_exif(code as u8)
+        if let Some(ori) = file_orientation(decoder.as_ref(), &src, None)
+            && let Some(ori) = image::metadata::Orientation::from_exif(ori.to_u16() as u8)
         {
             img.apply_orientation(ori);
         }
@@ -212,6 +216,39 @@ pub(crate) fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Option<(Size, Vec<
         Err(_) => Err(IoError::Decode(
             "raw embedded preview decoder panicked on this file".into(),
         )),
+    }
+}
+
+/// The orientation a raw file is meant to be seen in. rawler reports one in the decoded
+/// image only for DNG (its other decoders leave it Normal), so when `decoded` (the decoded
+/// image's, if known) says nothing, the file's EXIF orientation (which rawler reads from the
+/// format's own metadata) decides. `None` when neither says.
+fn file_orientation(
+    decoder: &dyn rawler::decoders::Decoder,
+    src: &RawSource,
+    decoded: Option<Orientation>,
+) -> Option<Orientation> {
+    let exif = || {
+        decoder
+            .raw_metadata(src, &RawDecodeParams::default())
+            .ok()
+            .and_then(|m| m.exif.orientation)
+    };
+    resolve_orientation(decoded, exif)
+}
+
+/// [`file_orientation`]'s rule: a decoded orientation other than Normal/Unknown wins, else
+/// the EXIF code `exif` gives.
+fn resolve_orientation(
+    decoded: Option<Orientation>,
+    exif: impl FnOnce() -> Option<u16>,
+) -> Option<Orientation> {
+    match decoded {
+        Some(o) if !matches!(o, Orientation::Normal | Orientation::Unknown) => Some(o),
+        _ => exif()
+            .map(Orientation::from_u16)
+            .filter(|o| *o != Orientation::Unknown)
+            .or(decoded),
     }
 }
 
@@ -642,7 +679,14 @@ fn over_cap(w: u32, h: u32, max_megapixels: u32) -> bool {
 /// Full decompress; `Ok(None)` means "not a raw file rawler knows".
 fn decode_real(src: &RawSource) -> Result<Option<RawImage>, IoError> {
     let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        rawler::decode(src, &RawDecodeParams::default())
+        let mut raw = rawler::decode(src, &RawDecodeParams::default())?;
+        // rawler sets the orientation for DNG only: other raws take their EXIF one.
+        if let Ok(decoder) = rawler::get_decoder(src)
+            && let Some(o) = file_orientation(decoder.as_ref(), src, Some(raw.orientation))
+        {
+            raw.orientation = o;
+        }
+        Ok::<_, rawler::RawlerError>(raw)
     }));
     match decoded {
         Ok(Ok(r)) => Ok(Some(r)),
@@ -1602,6 +1646,77 @@ mod tests {
             out.extend_from_slice(jpeg);
         }
         out
+    }
+
+    /// Non-DNG raws: rawler leaves the decoded orientation Normal (or Unknown), so the EXIF
+    /// orientation decides; a decoded one other than Normal (DNG) wins.
+    #[test]
+    fn a_raw_takes_its_exif_orientation_when_the_decoder_has_none() {
+        use Orientation::*;
+        for (code, want) in [(1, Normal), (3, Rotate180), (6, Rotate90), (8, Rotate270)] {
+            assert_eq!(resolve_orientation(Some(Normal), || Some(code)), Some(want));
+            assert_eq!(
+                resolve_orientation(Some(Unknown), || Some(code)),
+                Some(want)
+            );
+            assert_eq!(resolve_orientation(None, || Some(code)), Some(want));
+        }
+        assert_eq!(
+            resolve_orientation(Some(Rotate90), || Some(1)),
+            Some(Rotate90)
+        );
+        assert_eq!(resolve_orientation(Some(Normal), || None), Some(Normal));
+        assert_eq!(resolve_orientation(Some(Normal), || Some(0)), Some(Normal));
+        assert_eq!(resolve_orientation(None, || None), None);
+    }
+
+    /// The smallest-sufficient preview is turned like the largest, in every orientation,
+    /// and falls back to the largest when none is big enough.
+    #[test]
+    fn embedded_preview_at_least_is_upright_and_falls_back_to_the_largest() {
+        let img = image::RgbImage::from_fn(64, 32, |x, y| {
+            if x < 32 && y < 16 {
+                image::Rgb([240, 20, 20])
+            } else {
+                image::Rgb([20, 40, 220])
+            }
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .encode_image(&img)
+            .unwrap();
+        // Where the red top-left quadrant lands: (right, bottom).
+        for (o, red_at) in [
+            (1u16, (false, false)),
+            (3, (true, true)),
+            (6, (true, false)),
+            (8, (false, true)),
+        ] {
+            let dng = Arc::new(synthetic_dng(64, 32, o, Some((64, 32, &jpeg))));
+            for min_px in [1, 64, 100_000] {
+                let (size, rgba) = embedded_preview_at_least(dng.clone(), min_px)
+                    .unwrap()
+                    .expect("a preview");
+                let (w, h) = (size.w, size.h);
+                assert_eq!(
+                    (w, h),
+                    if matches!(o, 6 | 8) {
+                        (32, 64)
+                    } else {
+                        (64, 32)
+                    }
+                );
+                let px = |x: u32, y: u32| &rgba[((y * w + x) * 4) as usize..][..3];
+                let x = if red_at.0 { w - 4 } else { 3 };
+                let y = if red_at.1 { h - 4 } else { 3 };
+                assert!(px(x, y)[0] > 180 && px(x, y)[2] < 80, "o {o}, min {min_px}");
+            }
+        }
+        assert!(
+            embedded_preview_at_least(Arc::new(b"not a raw".to_vec()), 1)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
