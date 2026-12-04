@@ -83,7 +83,8 @@ fn vendor_shading_tables_are_plausible_and_used() {
             .unwrap_or_else(|| panic!("{name}: no gain grid"));
         let centre = grid.gain_at(0.5, 0.5);
         assert!((centre - 1.0).abs() < 0.02, "{name}: centre gain {centre}");
-        // A radial correction leaves the centre flat and brightens the edges.
+        // A radial correction leaves the centre flat and never darkens the corners. Some
+        // lenses barely vignette (the RX100 VII's table peaks at 1.0014), so any rise counts.
         let corners = [
             grid.gain_at(0.0, 0.0),
             grid.gain_at(1.0, 0.0),
@@ -91,8 +92,8 @@ fn vendor_shading_tables_are_plausible_and_used() {
             grid.gain_at(1.0, 1.0),
         ];
         assert!(
-            corners.iter().any(|g| *g > 1.02),
-            "{name}: corners {corners:?}"
+            corners.iter().all(|g| *g >= centre - 1e-3) && corners.iter().any(|g| *g > centre),
+            "{name}: centre {centre}, corners {corners:?}"
         );
         let mut last = centre;
         for i in 0..=20 {
