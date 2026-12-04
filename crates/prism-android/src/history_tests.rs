@@ -295,8 +295,8 @@ fn what_is_open_follows_what_is_there() {
     assert!(rt.state.value_entry.is_none() && !rt.state.instance_menu);
     redo(&mut rt);
 
-    // A layer's panel closes with it and its mask is selected; then the mask goes, and no
-    // panel is left.
+    // A layer's panel closes with it and its mask is selected, its Layers panel showing; then
+    // the mask goes, and no panel is left.
     close_panel(&mut rt);
     add(&mut rt, "builtin.mask.radial");
     let mask = rt.state.masks.open_mask().unwrap();
@@ -304,7 +304,7 @@ fn what_is_open_follows_what_is_there() {
     assert_eq!(panel_view(&rt.state), PanelView::Layer(added));
     undo(&mut rt);
     assert_eq!(rt.state.masks.adjusted(), Some(mask));
-    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
+    assert_eq!(panel_view(&rt.state), PanelView::MaskLayers(mask));
     undo(&mut rt);
     assert!(rt.state.masks.open());
     assert_eq!(rt.state.masks.open_mask(), None);

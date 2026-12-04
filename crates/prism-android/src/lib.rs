@@ -184,6 +184,7 @@ const UI_ICONS: &[(&str, &str)] = &[
         "mask-overlay",
         include_str!("../assets/ui/mask-overlay.svg"),
     ),
+    ("mask-layers", include_str!("../assets/ui/mask-layers.svg")),
     ("more", include_str!("../assets/ui/ellipsis-vertical.svg")),
     ("check", include_str!("../assets/ui/check.svg")),
     ("settings", include_str!("../assets/ui/settings.svg")),
@@ -6755,6 +6756,8 @@ fn stack_row(
             masks::enter(s, Some(id));
         } else if let Some(mask) = mask {
             masks::enter(s, Some(mask));
+            // The adjustment's panel in place of the Layers panel.
+            masks::close_panels_of_mode(s);
             s.set_selected(Some(id));
         } else {
             switch_instance(s, id);
@@ -7949,6 +7952,7 @@ fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> PanelParts {
         PanelView::Raw => raw_panel(s, eng, rec).unwrap_or_else(|| PanelParts::body(col())),
         PanelView::Layer(id) => masks::layer_panel(s, id, k, width, scale),
         PanelView::MaskFeather(id) => masks::feather_panel(s, id, k, width, scale),
+        PanelView::MaskLayers(id) => masks::layers_panel(s, id),
         PanelView::Tools => tool_row::tools_panel(s, eng),
         PanelView::Hidden => PanelParts::body(col()),
     }
@@ -8237,7 +8241,7 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
 }
 
 /// The editor shows its bottom row (the tool row): every view but a selected mask layer, whose
-/// panel takes that room, and Mask mode without a mask, which shows only its strip.
+/// panel takes that room, and Mask mode without a mask, which shows only its bar.
 fn bottom_row_shown(s: &State) -> bool {
     !s.masks.layer_selected() && !(s.masks.open() && s.masks.open_mask().is_none())
 }
@@ -8256,6 +8260,7 @@ fn content_height(s: &State, view: PanelView) -> f32 {
     match view {
         PanelView::Hidden => return 0.0,
         PanelView::Raw => return RAW_PANEL_H,
+        PanelView::MaskLayers(_) => return masks::layers_height(s),
         _ => {}
     }
     match (panel_rows(s, view), view) {
@@ -8312,8 +8317,8 @@ fn chrome_height(s: &State) -> f32 {
 /// Which panel the bottom area shows. Precedence: stack, then the tools browser, then the open
 /// tool (committed or pending), then RAW. The stack and a tool are independent (closing the
 /// stack returns to the tool); selecting a tool or RAW clears the others. Mask mode shows its
-/// own while a layer is selected or the feather's is open, and none without a mask
-/// ([`masks::panel_view`]).
+/// own while a layer is selected or the Layers or feather's panel is open, and none without a
+/// mask ([`masks::panel_view`]); opening any other panel closes those.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PanelView {
     Hidden,
@@ -8324,6 +8329,8 @@ enum PanelView {
     Layer(InstanceId),
     /// The selected mask's whole feather (its instance).
     MaskFeather(InstanceId),
+    /// The selected mask's Layers panel (the mask), from the Layers cell.
+    MaskLayers(InstanceId),
     /// The tools browser (the tool row's More).
     Tools,
 }
@@ -9109,9 +9116,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         true => masks::canvas(s, &lay, showing_original),
         false => tool_canvas(s, &lay, showing_original),
     });
-    // The strip floats over the photo: a tap on its background must not reach the photo.
-    if chrome && let Some(strip) = masks::strip(s, lay.size) {
-        photo = photo.child(takes_presses(strip));
+    // The mask bar floats over the photo: a tap on its background must not reach the photo.
+    if chrome && let Some(bar) = masks::top_bar(s) {
+        photo = photo.child(takes_presses(bar));
     }
     let open = chrome && panel_view(s) != PanelView::Hidden;
     let content = open.then(|| panel(s, &k, panel_width(), scale));
@@ -9134,7 +9141,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Mask mode has no bottom row while a layer is selected or there is no mask.
     body = match (&s.engine, &s.rec) {
         _ if !chrome => body.pb(bottom),
-        // No mask: nothing but the photo and its strip, so no card in the bottom inset either.
+        // No mask: nothing but the photo and its bar, so no card in the bottom inset either.
         _ if s.masks.open() && s.masks.open_mask().is_none() => body.pb(bottom),
         // The panel's card runs on through the bottom inset, as a bottom row's does.
         _ if !bottom_row_shown(s) => body.child(
@@ -9144,6 +9151,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .fill(t.card)
                 .a11y_hidden(),
         ),
+        // A selected mask's row leads with its Layers cell.
+        (Some(eng), Some(rec)) if mask_mode => {
+            body.child(masks::bottom_bar(s, tool_bar(s, eng, rec, bottom), bottom))
+        }
         (Some(eng), Some(rec)) => body.child(tool_bar(s, eng, rec, bottom)),
         _ => body.pb(bottom),
     };
