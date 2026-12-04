@@ -4,8 +4,10 @@
 //! horizontal changes the active slider's value (shown centred over the photo); two fingers
 //! still pan and zoom. Picking and changing are separate drags (lift in between), and the
 //! direction is decided after [`AXIS_TRAVEL`] points, not from the first jittery sample. Each
-//! value drag is one undo step, ended when the finger lifts or a second finger lands (the value
-//! reached is kept). [`PhotoDrag::AdjustWhenNotZoomed`] keeps one-finger pans once zoomed in.
+//! value drag is one undo step, ended when the finger lifts. A second finger is ignored until
+//! both lift (the photo drops its two-finger handlers while adjusting); a drag cancelled any
+//! other way keeps the value reached, and undo mid-drag discards it.
+//! [`PhotoDrag::AdjustWhenNotZoomed`] keeps one-finger pans once zoomed in.
 //!
 //! Every float slider takes part unless its schema says `gesture = false` (or its tool does).
 //! Curves, wheels, points, lists, rects, crop, guides, masks and the eyedropper never do, and
@@ -234,7 +236,7 @@ pub(crate) fn drag(s: &mut State, d: &Drag, tx: &mut Tx) {
         }
         Phase::Up => {
             tx.instant();
-            // A cancelled drag (a second finger landed) keeps the value it reached.
+            // A cancelled drag (focus loss, a modal) keeps the value it reached.
             let next = if d.cancelled() {
                 None
             } else {
@@ -245,8 +247,8 @@ pub(crate) fn drag(s: &mut State, d: &Drag, tx: &mut Tx) {
     }
 }
 
-/// Ends a drag under way, keeping the value it reached (a second finger landed for a pinch or
-/// a pan).
+/// Ends a drag under way, keeping the value it reached (a desktop zoom or pan that arrived
+/// before the photo dropped its two-finger handlers).
 pub(crate) fn end(s: &mut State) {
     if let Some(g) = s.photo_adjust.gesture.take() {
         finish(s, g, None);

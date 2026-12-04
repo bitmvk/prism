@@ -144,7 +144,8 @@ const PANEL_PAD_B: f32 = 8.0;
 const SECTION_H: f32 = 16.0;
 /// Panel heights. Content without its own height scrolls inside [`PANEL_H`] (Basic shows four
 /// sliders); panels whose content is shorter shrink to it. Every panel is capped at a third of
-/// the window, its content scrolling ([`panel_height`]).
+/// the window ([`panel_height`]): a list of controls scrolls, while wheel and curve groups
+/// shrink to fit whole ([`panel_room`]).
 const PANEL_H: f32 = 260.0;
 const RAW_PANEL_H: f32 = 250.0;
 const WHEEL_PANEL_H: f32 = 412.0;
@@ -5281,12 +5282,24 @@ impl Ctl<'_> {
         let mut out = Vec::new();
         if wheels.len() >= 2 {
             out.push(widgets::wheel_group(
-                self.state, self.id, parent, &wheels, self.width, self.scale,
+                self.state,
+                self.id,
+                parent,
+                &wheels,
+                self.width,
+                self.scale,
+                panel_room(self.state),
             ));
         }
         if curves.len() >= 2 {
             out.push(widgets::curve_group(
-                self.state, self.id, parent, &curves, self.width, self.scale,
+                self.state,
+                self.id,
+                parent,
+                &curves,
+                self.width,
+                self.scale,
+                panel_room(self.state),
             ));
         }
         // Crop & Rotate combines `crop.aspect` and `crop.orientation` into one compact picker.
@@ -7517,6 +7530,18 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
     }
 }
 
+/// The height the open panel leaves under its header (and any mask chip) for its content: what
+/// a wheel or curve group sizes itself to, so it shows whole without scrolling.
+fn panel_room(s: &State) -> f32 {
+    let view = panel_view(s);
+    let chip = if masks::has_chip(s, view) {
+        masks::CHIP_H
+    } else {
+        0.0
+    };
+    panel_height(s, view) - chip - PANEL_HEADER_H - PANEL_PAD_B
+}
+
 /// The height a panel's content asks for in points: sized to fit wheel groups, curve groups,
 /// band groups and tabs, else [`PANEL_H`] or a shorter content.
 fn content_height(s: &State, view: PanelView) -> f32 {
@@ -7798,6 +7823,8 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 s.cancel_original_speculation();
                 s.photo_last_tap = None;
                 s.zoom.drag_start_pan = None;
+                // Rebuild now: the photo drops its two-finger handlers while adjusting.
+                tx.instant();
                 photo_adjust::drag(s, d, tx);
                 return;
             }
@@ -7930,7 +7957,8 @@ fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, tx: &mut Tx
     let was_ind = s.show_render_indicator;
     let was_anim = s.zoom_anim.is_some();
     let was_holding = s.holding_original;
-    // A second finger ends a drag adjusting the tool, keeping its value.
+    // Not reached while adjusting (the photo drops this handler); a desktop gesture landing
+    // before that rebuild ends the adjustment, keeping its value.
     photo_adjust::end(s);
     s.clear_photo_tap();
     s.cancel_original_speculation();
@@ -7989,7 +8017,7 @@ fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: &mut Tx) ->
         let was_ind = s.show_render_indicator;
         let was_anim = s.zoom_anim.is_some();
         let was_holding = s.holding_original;
-        // A second finger ends a drag adjusting the tool, keeping its value.
+        // As in `handle_photo_magnify`: not reached while adjusting.
         photo_adjust::end(s);
         s.clear_photo_tap();
         s.cancel_original_speculation();
@@ -9061,9 +9089,14 @@ fn photo_stage(
                 if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
                     s.photo_last_tap = None;
                 }
-            })
-            .on_magnify(move |s: &mut State, e, tx| handle_photo_magnify(s, e, aspect, tx))
-            .on_wheel(move |s: &mut State, e, tx| handle_photo_wheel(s, e, aspect, tx));
+            });
+        // While one finger adjusts the open tool, the photo takes no two-finger gestures, so
+        // Rune leaves a second finger out of it (no pinch or pan until both lift).
+        if !s.photo_adjust.active() {
+            p = p
+                .on_magnify(move |s: &mut State, e, tx| handle_photo_magnify(s, e, aspect, tx))
+                .on_wheel(move |s: &mut State, e, tx| handle_photo_wheel(s, e, aspect, tx));
+        }
         // Keep `preview-clip`, `preview-pan`, `preview-scale`, and `preview-fit` mounted across
         // fit <-> zoom and original-hold swaps, with `instant_changes` + `Transition::none()` so
         // Rune never fades the photo out to background or springs its geometry behind gestures.

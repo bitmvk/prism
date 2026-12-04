@@ -51,6 +51,9 @@ pub(crate) const SLIDER_TRACK_H: f32 = 32.0;
 pub(crate) const SLIDER_ROW_H: f32 = CONTROL_LABEL_H + SLIDER_TRACK_H;
 pub(crate) const SLIDER_HIT_H: f32 = 48.0;
 const SLIDER_HIT_OVERHANG: f32 = (SLIDER_HIT_H - SLIDER_TRACK_H) * 0.5;
+/// The shortest track zone of a [`sized_slider`] packed into a short panel (its hit area stays
+/// [`SLIDER_HIT_H`]).
+pub(crate) const SLIDER_TRACK_MIN: f32 = 16.0;
 pub(crate) const SLIDER_KNOB_D: f32 = 20.0;
 pub(crate) const SLIDER_THUMB_HIT_R: f32 = 24.0;
 const SLIDER_BAR_H: f32 = 4.5;
@@ -97,8 +100,8 @@ pub(crate) fn is_on_slider_thumb(x: f32, thumb_x: f32) -> bool {
 
 /// True when a touch at `y` in a [`SLIDER_HIT_H`] control is in its track zone rather than in
 /// the overhang over a neighbouring label line.
-pub(crate) fn in_track_zone(y: f32) -> bool {
-    (y - SLIDER_HIT_H * 0.5).abs() <= SLIDER_TRACK_H * 0.5
+pub(crate) fn in_track_zone(y: f32, track_h: f32) -> bool {
+    (y - SLIDER_HIT_H * 0.5).abs() <= track_h * 0.5
 }
 
 /// The value a single tap on a slider produces: one step up when the tap is right of the
@@ -232,6 +235,44 @@ pub(crate) fn slider_with_track(
     track_style: SliderTrack,
     pick: Option<El>,
 ) -> El {
+    sized_slider(
+        id,
+        path,
+        label,
+        value,
+        default,
+        range,
+        step,
+        value_text,
+        units,
+        width,
+        track_style,
+        pick,
+        SLIDER_TRACK_H,
+    )
+}
+
+/// [`slider_with_track`] with a `track_h` tall track zone (from [`SLIDER_TRACK_MIN`] to
+/// [`SLIDER_TRACK_H`]), so rows pack tighter where a panel is short. The control keeps its
+/// [`SLIDER_HIT_H`] hit area, reaching further past the track zone.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sized_slider(
+    id: InstanceId,
+    path: &[Seg],
+    label: &str,
+    value: f32,
+    default: f32,
+    range: (f32, f32),
+    step: f32,
+    value_text: String,
+    units: Units,
+    width: f32,
+    track_style: SliderTrack,
+    pick: Option<El>,
+    track_h: f32,
+) -> El {
+    let track_h = track_h.clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H);
+    let overhang = (SLIDER_HIT_H - track_h) * 0.5;
     let (lo, hi) = if range.1 > range.0 {
         range
     } else {
@@ -303,8 +344,8 @@ pub(crate) fn slider_with_track(
         .a11y_value(value_text.clone())
         .focusable(true)
         .size(w, SLIDER_HIT_H)
-        .mt(-SLIDER_HIT_OVERHANG)
-        .mb(-SLIDER_HIT_OVERHANG)
+        .mt(-overhang)
+        .mb(-overhang)
         .touch_drag_axis(true);
 
     match track_style {
@@ -377,7 +418,7 @@ pub(crate) fn slider_with_track(
                         d.data = f32::NAN;
                         return;
                     }
-                    if !on_thumb && !in_track_zone(d.y) {
+                    if !on_thumb && !in_track_zone(d.y, track_h) {
                         // Over a neighbouring label line: not this track's touch.
                         s.slider_thumb_tap.remove(&key);
                         d.data = f32::NAN;
@@ -664,6 +705,12 @@ pub(crate) fn switch_row(
 /// Largest wheel disc in points. Sized so a 4-swatch selector, the disc, and the Hue,
 /// Saturation and Luminance sliders all fit in [`crate::WHEEL_PANEL_H`].
 const WHEEL_MAX: f32 = 156.0;
+/// Smallest disc when a wheel group packs into a short panel.
+const WHEEL_MIN: f32 = 88.0;
+/// A wheel group's selector row.
+const WHEEL_TABS_H: f32 = 50.0;
+/// Between the disc and the sliders beside it.
+const WHEEL_SIDE_GAP: f32 = 12.0;
 
 // The reference wheel is HSV-like: the hue is the angle, the value is near 1 at the primaries
 // and dips at the secondaries, and the saturation rises with radius. A 6-harmonic Fourier
@@ -756,7 +803,15 @@ pub(crate) fn wheel(
                 .justify_center()
                 .child(wheel_disc(id, path, label, value, default, size, scale)),
         )
-        .child(hue_slider(id, &hue_path, value, default.hue, width, scale))
+        .child(hue_slider(
+            id,
+            &hue_path,
+            value,
+            default.hue,
+            width,
+            scale,
+            SLIDER_TRACK_H,
+        ))
         .child(percent_slider(
             id,
             &sat_path,
@@ -782,6 +837,11 @@ pub(crate) fn wheel(
 /// the wheel (each tinted with that wheel's current colour, laid out cleanly for 3 or 4 wheels
 /// with Global last as in Lightroom); the selected wheel and its Hue, Saturation and Luminance
 /// sliders follow. Kept in [`State`] per tool instance and group path.
+///
+/// The group fits in `room` points of height: when the disc over the sliders is taller, the
+/// disc goes beside them, both sized from the height left under the selector (slider rows
+/// tighten down to [`SLIDER_TRACK_MIN`] track zones; every hit area stays 48).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn wheel_group(
     state: &State,
     id: InstanceId,
@@ -789,6 +849,7 @@ pub(crate) fn wheel_group(
     wheels: &[WheelEntry],
     width: f32,
     scale: f32,
+    room: f32,
 ) -> El {
     let t = tok::theme(true);
     let group = crate::seg_path(parent);
@@ -826,8 +887,8 @@ pub(crate) fn wheel_group(
         let tab = col()
             .key(el_key)
             .grow(1.0)
-            .min_w(0.0)
-            .min_h(48.0)
+            .min_w(48.0)
+            .h(WHEEL_TABS_H)
             .py(3.0)
             .gap(3.0)
             .radius(10.0)
@@ -856,45 +917,87 @@ pub(crate) fn wheel_group(
     sat_path.push(Seg::Comp(1));
     let mut lum_path = entry.path.clone();
     lum_path.push(Seg::Comp(2));
-    col()
-        .w_full()
-        .child(selector)
-        .child(row().w_full().py(4.0).justify_center().child(wheel_disc(
+    let sliders = |width: f32, track_h: f32| {
+        [
+            hue_slider(
+                id,
+                &hue_path,
+                entry.value,
+                entry.default.hue,
+                width,
+                scale,
+                track_h,
+            ),
+            sized_slider(
+                id,
+                &sat_path,
+                "Saturation",
+                entry.value.sat,
+                entry.default.sat,
+                (0.0, 1.0),
+                0.0,
+                format!("{:.0}%", entry.value.sat * 100.0),
+                Units::PERCENT_OF_ONE,
+                width,
+                SliderTrack::Standard,
+                None,
+                track_h,
+            ),
+            sized_slider(
+                id,
+                &lum_path,
+                "Luminance",
+                entry.value.lum,
+                entry.default.lum,
+                (-1.0, 1.0),
+                0.0,
+                slider_text(entry.value.lum, Unit::None, (-1.0, 1.0), 0.0),
+                Units::of_slider(Unit::None, (-1.0, 1.0), 0.0),
+                width,
+                SliderTrack::Standard,
+                None,
+                track_h,
+            ),
+        ]
+    };
+    let disc = |size: f32| {
+        wheel_disc(
             id,
             &entry.path,
             &entry.label,
             entry.value,
             entry.default,
-            wheel_size(width),
+            size,
             scale,
-        )))
-        .child(hue_slider(
-            id,
-            &hue_path,
-            entry.value,
-            entry.default.hue,
-            width,
-            scale,
-        ))
-        .child(percent_slider(
-            id,
-            &sat_path,
-            "Saturation",
-            entry.value.sat,
-            entry.default.sat,
-            width,
-        ))
-        .child(slider(
-            id,
-            &lum_path,
-            "Luminance",
-            entry.value.lum,
-            entry.default.lum,
-            (-1.0, 1.0),
-            0.0,
-            Unit::None,
-            width,
-        ))
+        )
+    };
+    let group = col().w_full().child(selector);
+    let stacked = WHEEL_TABS_H + 8.0 + wheel_size(width) + 3.0 * SLIDER_ROW_H;
+    if stacked <= room {
+        return group
+            .child(
+                row()
+                    .w_full()
+                    .py(4.0)
+                    .justify_center()
+                    .child(disc(wheel_size(width))),
+            )
+            .children(sliders(width, SLIDER_TRACK_H));
+    }
+    // Side by side: three slider rows share the height under the selector with the disc.
+    let rows_room = room - WHEEL_TABS_H;
+    let track_h = (rows_room / 3.0 - CONTROL_LABEL_H).clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H);
+    let rows_h = 3.0 * (CONTROL_LABEL_H + track_h);
+    let size = rows_h.min(width * 0.42).clamp(WHEEL_MIN, WHEEL_MAX);
+    let slider_w = (width - size - WHEEL_SIDE_GAP).max(SLIDER_KNOB_D);
+    group.child(
+        row()
+            .w_full()
+            .gap(WHEEL_SIDE_GAP)
+            .center_y()
+            .child(disc(size))
+            .child(col().w(slider_w).children(sliders(slider_w, track_h))),
+    )
 }
 
 /// A wheel's Hue slider, in degrees over a track of the wheel's rim colours, so the hue can be
@@ -907,6 +1010,7 @@ fn hue_slider(
     default: f32,
     width: f32,
     scale: f32,
+    track_h: f32,
 ) -> El {
     let range = (0.0, 360.0);
     let hue = value.hue;
@@ -915,7 +1019,7 @@ fn hue_slider(
     } else {
         1.0
     };
-    slider_with_track(
+    sized_slider(
         id,
         path,
         "Hue",
@@ -928,6 +1032,7 @@ fn hue_slider(
         width,
         SliderTrack::Gradient(wheel_hue_track(width, scale)),
         None,
+        track_h,
     )
     .opacity(dim)
 }
@@ -1666,6 +1771,17 @@ pub(crate) fn band_group(
 /// Tallest curve graph in points. Sized so the tab strip, graph and hue strip all fit in
 /// [`crate::CURVE_PANEL_H`].
 const CURVE_GRAPH_MAX_H: f32 = 180.0;
+/// Shortest curve graph when a curve group packs into a short panel.
+const CURVE_GRAPH_MIN_H: f32 = 80.0;
+/// A curve group's height besides its graph: the tab strip and gap, and room for a hue strip
+/// and its gap (kept for every curve so the graph does not jump between tabs).
+const CURVE_GROUP_CHROME: f32 = 48.0 + 4.0 + 4.0 + CURVE_HUE_STRIP_H + 4.0;
+const CURVE_HUE_STRIP_H: f32 = 12.0;
+
+/// A lone curve graph's height for `width`.
+fn curve_graph_h(width: f32) -> f32 {
+    (width * 0.5).clamp(150.0, CURVE_GRAPH_MAX_H)
+}
 
 /// Number of horizontal bins in a curve background histogram.
 pub(crate) const CURVE_HIST_BINS: usize = 128;
@@ -1894,6 +2010,9 @@ pub(crate) fn curve_modified_key(id: InstanceId, parent: &[Seg], index: usize) -
 /// Several curves in one group, shown one at a time via a horizontal tab strip of short
 /// labels and colour swatches (like the colour-grading wheel selector). Selection is
 /// remembered per tool instance and group path in [`State`].
+///
+/// The group fits in `room` points of height: the graph shrinks (down to
+/// [`CURVE_GRAPH_MIN_H`]) and the tab already names the curve, so no heading repeats it.
 pub(crate) fn curve_group(
     state: &State,
     id: InstanceId,
@@ -1901,6 +2020,7 @@ pub(crate) fn curve_group(
     curves: &[CurveEntry],
     width: f32,
     scale: f32,
+    room: f32,
 ) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
@@ -1956,7 +2076,7 @@ pub(crate) fn curve_group(
             );
         let mut tab = el()
             .key(curve_tab_key(id, parent, i))
-            .min_w(44.0)
+            .min_w(48.0)
             .h(48.0)
             .py(7.0)
             .center()
@@ -1987,6 +2107,9 @@ pub(crate) fn curve_group(
     };
     let hist_kind = curve_hist_kind(&entry.key, &entry.label, entry.periodic);
     let hist = state.curve_histogram_for(id);
+    let graph_h = curve_graph_h(width)
+        .min(room - CURVE_GROUP_CHROME)
+        .max(CURVE_GRAPH_MIN_H);
     col()
         .w_full()
         .gap(4.0)
@@ -2003,7 +2126,18 @@ pub(crate) fn curve_group(
             stroke,
             hist,
             hist_kind,
+            CurveFrame {
+                height: graph_h,
+                heading: false,
+            },
         ))
+}
+
+/// How a curve graph is framed: its height, and whether a heading line (name and point count)
+/// sits above it.
+struct CurveFrame {
+    height: f32,
+    heading: bool,
 }
 
 /// If `default` is a flat horizontal curve (e.g. "vs" curves flat at 0.5), returns its neutral Y.
@@ -2069,7 +2203,21 @@ pub(crate) fn curve(
     let hist_kind = curve_hist_kind(key_name, label, periodic);
     let hist = state.curve_histogram_for(id);
     curve_with_style(
-        id, path, label, value, default, periodic, width, scale, t.text, hist, hist_kind,
+        id,
+        path,
+        label,
+        value,
+        default,
+        periodic,
+        width,
+        scale,
+        t.text,
+        hist,
+        hist_kind,
+        CurveFrame {
+            height: curve_graph_h(width),
+            heading: true,
+        },
     )
 }
 
@@ -2086,9 +2234,10 @@ fn curve_with_style(
     stroke: Color,
     histogram: Option<&CurveHistogram>,
     hist_kind: CurveHistKind,
+    frame: CurveFrame,
 ) -> El {
     let t = tok::theme(true);
-    let height = (width * 0.5).clamp(150.0, CURVE_GRAPH_MAX_H);
+    let height = frame.height;
     let path = path.to_vec();
     let default = default.clone();
     let neutral_y = flat_neutral_y(&default);
@@ -2207,24 +2356,24 @@ fn curve_with_style(
         }
     });
 
-    let mut out = col()
-        .w_full()
-        .gap(4.0)
-        .child(control_head(
+    let mut out = col().w_full().gap(4.0);
+    if frame.heading {
+        out = out.child(control_head(
             text(label.to_string())
                 .font(type_::SECTION)
                 .color(t.text_secondary),
             text(format!("{} points", value.points.len()))
                 .font(type_::LABEL)
                 .color(t.text_secondary),
-        ))
-        .child(canvas);
+        ));
+    }
+    out = out.child(canvas);
 
     if periodic {
         // Align the OKLCH hue gradient strip directly beneath the graph's inner box.
         let pad = 14.0;
         let strip_w = (width - pad * 2.0).max(1.0);
-        let strip_h = 12.0;
+        let strip_h = CURVE_HUE_STRIP_H;
         let px_w = (strip_w * scale.clamp(0.5, 4.0)).round() as u32;
         let px_h = (strip_h * scale.clamp(0.5, 4.0)).round() as u32;
         out = out.child(
@@ -2613,7 +2762,7 @@ pub(crate) fn range(
                         d.data = f32::NAN;
                         return;
                     }
-                    if !on_handle && !in_track_zone(d.y) {
+                    if !on_handle && !in_track_zone(d.y, SLIDER_TRACK_H) {
                         // Over a neighbouring label line: not this track's touch.
                         d.data = f32::NAN;
                         return;

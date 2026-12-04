@@ -233,39 +233,51 @@ fn undo_mid_drag_puts_the_value_back() {
 }
 
 #[test]
-fn a_second_finger_keeps_the_value_reached_as_one_step() {
+fn a_second_finger_is_ignored_while_adjusting() {
     use rune::TouchPhase;
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.basic");
     let ((cx, cy), w) = stage(&rt);
+    let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
     rt.frame(0.0);
     rt.touch(1, TouchPhase::Started, cx, cy, 0.0);
     rt.frame(1.0 / 60.0);
     rt.touch(1, TouchPhase::Moved, cx + AXIS_TRAVEL + 1.0, cy, 0.02);
     rt.frame(1.0 / 60.0);
-    rt.touch(1, TouchPhase::Moved, cx + AXIS_TRAVEL + w * 0.2, cy, 0.04);
+    rt.touch(1, TouchPhase::Moved, cx + AXIS_TRAVEL + w * 0.1, cy, 0.04);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.photo_adjust.active());
-    let reached = value(&rt, &tone("exposure"));
-    assert!(reached > 1.5, "exposure {reached}");
 
-    // A second finger for a pinch ends the adjustment where it was.
+    // A second finger lands and spreads as for a pinch; the first keeps adjusting.
     rt.touch(2, TouchPhase::Started, cx - 60.0, cy + 40.0, 0.06);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.photo_adjust.active());
-    assert!(!rt.state.history.in_gesture(), "its undo step is closed");
-    rt.touch(2, TouchPhase::Ended, cx - 60.0, cy + 40.0, 0.08);
-    rt.touch(1, TouchPhase::Ended, cx + AXIS_TRAVEL + w * 0.2, cy, 0.1);
-    settled(&mut rt);
-    assert_eq!(value(&rt, &tone("exposure")), reached, "value kept");
-    assert_eq!(undo_steps(&rt), 1);
-    rt.update(|s, tx| history::step(s, Dir::Undo, tx));
-    settled(&mut rt);
-    assert_eq!(
-        value(&rt, &tone("exposure")),
-        0.0,
-        "undo restores the start"
+    rt.touch(2, TouchPhase::Moved, cx - 140.0, cy + 90.0, 0.08);
+    rt.touch(1, TouchPhase::Moved, cx + AXIS_TRAVEL + w * 0.2, cy, 0.09);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.photo_adjust.active(), "still adjusting");
+    let exposure = value(&rt, &tone("exposure"));
+    assert!(
+        (exposure - 2.0).abs() < 0.05,
+        "follows finger 1: {exposure}"
     );
+    rt.touch(1, TouchPhase::Moved, cx + AXIS_TRAVEL + w * 0.3, cy, 0.1);
+    rt.frame(1.0 / 60.0);
+    rt.touch(1, TouchPhase::Ended, cx + AXIS_TRAVEL + w * 0.3, cy, 0.12);
+    rt.frame(1.0 / 60.0);
+    // The second finger moving on alone pans nothing either.
+    rt.touch(2, TouchPhase::Moved, cx - 40.0, cy, 0.14);
+    rt.frame(1.0 / 60.0);
+    rt.touch(2, TouchPhase::Ended, cx - 40.0, cy, 0.16);
+    settled(&mut rt);
+    let exposure = value(&rt, &tone("exposure"));
+    assert!((exposure - 3.0).abs() < 0.05, "exposure {exposure}");
+    assert_eq!(
+        (rt.state.zoom.zoom, rt.state.zoom.pan),
+        (zoom, pan),
+        "no zoom or pan"
+    );
+    assert_eq!(undo_steps(&rt), 1);
+    assert!(!rt.state.history.in_gesture());
 }
 
 #[test]
