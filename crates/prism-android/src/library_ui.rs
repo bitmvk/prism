@@ -630,9 +630,11 @@ pub(crate) fn show_library(s: &mut State) {
 /// closes it ([`State::close_photo`]).
 fn leave_editor(s: &mut State) {
     save_now(s);
-    if let (Some(id), Some(rec), false) = (s.lib.editing, &s.rec, s.open_in_flight) {
+    if let (Some(id), Some(rec), Some(key), false) =
+        (s.lib.editing, &s.rec, &s.open_key, s.open_in_flight)
+    {
         let edited = !rec.stack.is_empty();
-        s.lib.library.note_opened(id, &rec.source.id, edited);
+        s.lib.library.note_opened(id, key, edited);
         // The fit preview is the current edit, unless a crop tool shows the photo uncropped.
         if s.has_preview
             && s.base_crop_view.is_none()
@@ -709,10 +711,35 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
         },
     );
     let store = s.lib.library.store_for(id);
-    s.open_with_store(handle, store);
+    let find = find_original(s);
+    s.open_with(handle, store, Some(find));
     s.lib.opening = Some((id, s.open_gen.load(Ordering::SeqCst)));
     // The editor needs the memory.
     s.lib.thumbs.clear();
+}
+
+/// Finds a library photo's file by its content key, from the photos as they are now: the
+/// original a re-editable export of a raw links to. Only photos opened before have a known
+/// key.
+fn find_original(s: &State) -> crate::FindOriginal {
+    let mut by_key: HashMap<String, (String, String)> = HashMap::new();
+    for p in s.lib.library.photos() {
+        for key in p.source.iter().chain(&p.opened_as) {
+            by_key.insert(key.clone(), (p.uri.clone(), p.name.clone()));
+        }
+    }
+    let (media, originals) = (s.lib.media.clone(), s.lib.library.originals_dir());
+    Arc::new(move |key| {
+        let (uri, name) = by_key.get(&key.0)?.clone();
+        Some(FileHandle::from_provider(
+            name,
+            Original {
+                media: media.clone(),
+                originals: originals.clone(),
+                uri,
+            },
+        ))
+    })
 }
 
 /// A photo opened in the editor ([`State::open_result`]): it is the library photo being
@@ -726,10 +753,10 @@ pub(crate) fn opened(s: &mut State) {
     s.lib.saved_rev = s.edit_rev;
     s.lib.queued_rev = s.edit_rev;
     s.lib.seen_rev = (s.edit_rev, s.clock);
-    if let (Some(id), Some(rec)) = (s.lib.editing, &s.rec) {
+    if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, &s.rec, &s.open_key) {
         let edited = !rec.stack.is_empty();
         // Only edits made for the old bytes are worth a notice.
-        if s.lib.library.note_opened(id, &rec.source.id, edited) && edited {
+        if s.lib.library.note_opened(id, key, edited) && edited {
             s.show_toast("This photo was changed by another app", ToastKind::Info);
         }
     }
@@ -2098,20 +2125,22 @@ pub(crate) fn settings_view(s: &State, area: [f32; 4]) -> El {
             })
             .collect(),
     );
-    let vignette = crate::segmented_control(vec![
-        crate::segment_button(
-            "setting-vignette-on".into(),
-            "On",
-            st.raw_vignette_correction,
-        )
-        .on_press(|s: &mut State| set(s, |st| st.raw_vignette_correction = true)),
-        crate::segment_button(
-            "setting-vignette-off".into(),
-            "Off",
-            !st.raw_vignette_correction,
-        )
-        .on_press(|s: &mut State| set(s, |st| st.raw_vignette_correction = false)),
-    ]);
+    // An On/Off switch for one setting.
+    let switch = |key: &str, on: bool, f: fn(&mut crate::settings::Settings, bool)| {
+        crate::segmented_control(vec![
+            crate::segment_button(format!("setting-{key}-on"), "On", on)
+                .on_press(move |s: &mut State| set(s, |st| f(st, true))),
+            crate::segment_button(format!("setting-{key}-off"), "Off", !on)
+                .on_press(move |s: &mut State| set(s, |st| f(st, false))),
+        ])
+    };
+    let vignette = switch("vignette", st.raw_vignette_correction, |st, v| {
+        st.raw_vignette_correction = v
+    });
+    let reeditable = switch("reeditable", st.reeditable_export, |st, v| {
+        st.reeditable_export = v
+    });
+    let location = switch("location", st.keep_location, |st, v| st.keep_location = v);
     let body = col()
         .w_full()
         .grow(1.0)
@@ -2131,6 +2160,16 @@ pub(crate) fn settings_view(s: &State, area: [f32; 4]) -> El {
             "Vignette correction for new RAW photos",
             "Turns on lens vignette correction when a RAW photo is opened for the first time.",
             vignette,
+        ))
+        .child(group(
+            "Non-destructive export",
+            "Exported JPEGs keep your edits and the original, so Prism can open them again to keep editing. Files get about twice as large; a RAW original is linked, not copied.",
+            reeditable,
+        ))
+        .child(group(
+            "Keep location",
+            "Exported photos keep the original's GPS location.",
+            location,
         ));
     let mut stack = el().w_full().grow(1.0).min_h(0.0).child(body);
     if let Some(toast) = crate::toast_host(s) {

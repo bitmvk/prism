@@ -18,6 +18,10 @@ resvg = "0.45"
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# zstd for the edit record in re-editable exports (pure Rust, MIT).
+ruzstd = "0.8"
+# Reads the XMP packet of re-editable exports.
+roxmltree = "0.21"
 
 # The photo library's media bridge (MediaStore through `android/PrismMedia.kt`).
 [target.'cfg(target_os = "android")'.dependencies]

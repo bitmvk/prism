@@ -890,3 +890,7 @@ fn wait_for(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) {
     }
     panic!("timed out waiting for {what}");
 }
+
+/// Re-editable exports opened through the library.
+#[path = "nd_export_tests.rs"]
+mod nd_export_tests;

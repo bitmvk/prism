@@ -689,6 +689,26 @@ pub struct Opened {
     /// True when the opened source is large enough to benefit from a Stage-2 binned develop
     /// before building the full-quality preview proxy in the background.
     use_binned_stage: bool,
+    /// The opened file's content key: where the library keeps its edits. The record's own
+    /// source differs when the file is a re-editable export ([`nd_export`]): the record then
+    /// edits the original inside it, or linked by it.
+    key: SourceId,
+    /// The original the record edits, for exports.
+    original: Arc<nd_export::Original>,
+    /// Something to tell the user about the open (a re-editable export opened as a plain
+    /// photo, and why).
+    notice: Option<String>,
+}
+
+/// Finds a library photo's file by its content key (re-editable exports of raws link their
+/// original by it). Called on the open worker.
+pub(crate) type FindOriginal = Arc<dyn Fn(&SourceId) -> Option<FileHandle> + Send + Sync>;
+
+/// The content key of a photo file's bytes: its edit record's source id, and the key the
+/// library keeps its edits under. Identity comes from the bytes, not the display name: two
+/// photos with the same file name are different sources.
+pub(crate) fn content_key(bytes: &[u8]) -> SourceId {
+    SourceId(format!("photo-{:016x}-{}", hash_bytes(bytes), bytes.len()))
 }
 
 /// Stage-1 embedded JPEG preview delivered from the open worker before full RAW decode.
@@ -763,6 +783,8 @@ struct ExportOut {
     name: String,
     engine_epoch: u64,
     jpeg: Vec<u8>,
+    /// What the file could not include ([`nd_export::finish`]).
+    notice: Option<String>,
 }
 
 /// App state (opaque outside this crate).
@@ -1052,6 +1074,13 @@ pub struct State {
     /// The photo of `export_source` was closed ([`State::close_photo`]) while it rendered: the
     /// export still lands as if the photo were open, and then the engine's pixels are freed.
     closed_export: bool,
+    /// What the pending export could not include (see [`nd_export::finish`]), told once it
+    /// is saved.
+    export_notice: Option<String>,
+    /// The open photo's original, for exports ([`Opened::original`]).
+    original: Option<Arc<nd_export::Original>>,
+    /// The open photo's file content key ([`Opened::key`]).
+    pub(crate) open_key: Option<SourceId>,
     /// Bumped on every preview render request and every photo open; jobs and answers
     /// from an older generation never reach the preview.
     generation: Arc<AtomicU64>,
@@ -1229,6 +1258,9 @@ impl State {
             pending_jpeg: None,
             export_source: None,
             closed_export: false,
+            export_notice: None,
+            original: None,
+            open_key: None,
             generation: Arc::new(AtomicU64::new(0)),
             open_gen: Arc::new(AtomicU64::new(0)),
             engine_epoch: 0,
@@ -2660,11 +2692,26 @@ impl State {
         self.open_with_store(handle, Arc::new(SessionStore));
     }
 
-    /// Opens `handle` in the editor as the next photo on a worker thread, releasing the
-    /// previous one, with its edits loaded from and saved to `store`. Concurrent opens are
-    /// latest-wins: the worker of a superseded open bails before touching the engine (see
-    /// `open_photo`), so it can never wipe the newer photo's source out from under it.
+    /// Opens `handle` in the editor as the next photo, with its edits loaded from `store`
+    /// (see [`State::open_with`]); a re-editable export of a raw finds no original. (Tests;
+    /// the app opens library photos.)
+    #[cfg(test)]
     fn open_with_store(&mut self, handle: FileHandle, store: Arc<dyn EditStore>) {
+        self.open_with(handle, store, None);
+    }
+
+    /// Opens `handle` in the editor as the next photo on a worker thread, releasing the
+    /// previous one, with its edits loaded from and saved to `store`. A re-editable export
+    /// ([`nd_export`]) opens its original instead, with its edits; `find` finds a linked
+    /// original. Concurrent opens are latest-wins: the worker of a superseded open bails
+    /// before touching the engine (see `open_photo`), so it can never wipe the newer photo's
+    /// source out from under it.
+    pub(crate) fn open_with(
+        &mut self,
+        handle: FileHandle,
+        store: Arc<dyn EditStore>,
+        find: Option<FindOriginal>,
+    ) {
         let Some(eng) = self.engine.clone() else {
             return;
         };
@@ -2710,6 +2757,7 @@ impl State {
                         &embedded_slot,
                         waker.as_ref(),
                         store.as_ref(),
+                        find.as_ref(),
                         &raw_tools,
                         h,
                     )
@@ -2738,6 +2786,11 @@ impl State {
             self.engine_epoch,
             self.settings.export_quality.jpeg_quality(),
         );
+        let original = self.original.clone();
+        let opts = nd_export::Options {
+            reeditable: self.settings.reeditable_export,
+            keep_location: self.settings.keep_location,
+        };
         let source_id = rec.source.id.clone();
         self.export_source = Some(source_id.clone());
         self.show_toast("Exporting…", ToastKind::Info);
@@ -2748,6 +2801,7 @@ impl State {
                     // at a time.
                     let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
                     let jpeg = export_jpeg(&eng, &rec, quality)?;
+                    let (jpeg, notice) = nd_export::finish(jpeg, original.as_deref(), &rec, opts);
                     // Tag the bytes with what produced them: `poll` drops them if the
                     // active photo or the engine changed while the render ran.
                     Ok(ExportOut {
@@ -2755,6 +2809,7 @@ impl State {
                         name,
                         engine_epoch: epoch,
                         jpeg,
+                        notice,
                     })
                 },
                 |e| e,
@@ -2784,6 +2839,8 @@ impl State {
                 let emb_frame_px = self.frame_px;
                 self.rec = Some(o.rec);
                 self.name = o.name;
+                self.original = Some(o.original);
+                self.open_key = Some(o.key);
                 self.reset_view_state();
                 self.edit_rev += 1;
                 if keep_embedded {
@@ -2797,6 +2854,9 @@ impl State {
                 }
                 self.needs_full_proxy = o.use_binned_stage;
                 self.render(Quality::Final);
+                if let Some(n) = o.notice {
+                    self.show_toast(n, ToastKind::Info);
+                }
                 library_ui::opened(self);
             }
             Err(e) => {
@@ -3524,6 +3584,7 @@ fn open_photo(
         &slot,
         None,
         &SessionStore,
+        None,
         &DEFAULT_RAW_TOOLS,
         handle,
     )
@@ -3538,6 +3599,7 @@ fn open_photo_with(
     embedded_slot: &Mutex<Option<EmbeddedOut>>,
     waker: Option<&Waker>,
     store: &dyn EditStore,
+    find: Option<&FindOriginal>,
     raw_tools: &[&str],
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
@@ -3559,13 +3621,27 @@ fn open_photo_with(
         ));
     }
     let name = handle.name().to_string();
-    // Identity from the bytes, not the display name: two photos with the same file name
-    // are different sources. The name stays for display and the export suggestion.
-    let hash = hash_bytes(&bytes);
+    // The name stays for display and the export suggestion.
+    let key = content_key(&bytes);
+    let (bytes, embedded, notice) = reeditable_original(bytes, find);
     let src = MemorySource {
-        id: SourceId(format!("photo-{hash:016x}-{}", bytes.len())),
+        id: if embedded.is_some() {
+            content_key(&bytes)
+        } else {
+            key.clone()
+        },
         bytes,
     };
+    let original = Arc::new(nd_export::Original::new(src.id.clone(), src.bytes.clone()));
+    // The file's edits are kept under its own key; a re-editable export's own edits come
+    // first only when they were made for its original.
+    let store = OpenStore {
+        inner: store,
+        key: key.clone(),
+        source: src.id.clone(),
+        embedded,
+    };
+    let store: &dyn EditStore = &store;
     // Stale while queued: a newer open (or a GPU reset) superseded this one; touching
     // the engine now could wipe the newer photo's source.
     if gens.load(Ordering::SeqCst) != open_gen {
@@ -3645,7 +3721,72 @@ fn open_photo_with(
         name,
         open_gen,
         use_binned_stage,
+        key,
+        original,
+        notice,
     })
+}
+
+/// The bytes to open for the file `bytes`: a re-editable export's original (embedded, or the
+/// linked library photo `find` finds) with the export's edit record, else the file itself.
+/// The notice says why a re-editable export opens as a plain photo.
+fn reeditable_original(
+    bytes: Arc<Vec<u8>>,
+    find: Option<&FindOriginal>,
+) -> (Arc<Vec<u8>>, Option<EditRecord>, Option<String>) {
+    match nd_export::read(&bytes) {
+        Ok(None) => (bytes, None, None),
+        Ok(Some(nd_export::Found::Embedded { original, record })) => {
+            (Arc::new(bytes[original].to_vec()), Some(record), None)
+        }
+        Ok(Some(nd_export::Found::Linked { source, record })) => {
+            let linked = find
+                .and_then(|f| f(&source))
+                .and_then(|h| h.read_bytes().ok())
+                .filter(|b| content_key(b) == source);
+            match linked {
+                Some(b) => (Arc::new(b), Some(record), None),
+                None => (
+                    bytes,
+                    None,
+                    Some("The original of this photo isn't in the library: opened the JPEG".into()),
+                ),
+            }
+        }
+        Err(e) => (
+            bytes,
+            None,
+            Some(format!(
+                "This photo's Prism edits can't be used ({e}): opened the JPEG"
+            )),
+        ),
+    }
+}
+
+/// The edit store an open reads: the file's record kept under the file's own `key` (a library
+/// entry's store ignores the key and gives the entry's). For a re-editable export (`embedded`
+/// is its record) a kept record counts only if it edits the same original (`source`); else
+/// the export's record does.
+struct OpenStore<'a> {
+    inner: &'a dyn EditStore,
+    key: SourceId,
+    source: SourceId,
+    embedded: Option<EditRecord>,
+}
+
+impl EditStore for OpenStore<'_> {
+    fn load(&self, _id: &SourceId) -> Result<Option<EditRecord>, IoError> {
+        let kept = self.inner.load(&self.key)?;
+        Ok(match (&self.embedded, kept) {
+            (Some(e), Some(k)) if k.source.id != self.source => Some(e.clone()),
+            (Some(e), None) => Some(e.clone()),
+            (_, kept) => kept,
+        })
+    }
+
+    fn save(&self, _id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
+        self.inner.save(&self.key, rec)
+    }
 }
 
 /// Raw block tools a newly opened raw photo starts with (not one with saved edits). The
@@ -4514,6 +4655,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     || closed;
                 if still_active && s.engine_epoch == out.engine_epoch {
                     s.pending_jpeg = Some(out.jpeg);
+                    s.export_notice = out.notice;
                     // The name from export time, not the (possibly changed) current
                     // one: these bytes were rendered for that file.
                     let stem = out
@@ -4566,7 +4708,10 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if let Some(r) = s.saved.take() {
         changed = true;
         match r {
-            Ok(name) => s.show_toast(format!("Exported {name}"), ToastKind::Info),
+            Ok(name) => match s.export_notice.take() {
+                Some(n) => s.show_toast(format!("Exported {name}, {n}"), ToastKind::Error),
+                None => s.show_toast(format!("Exported {name}"), ToastKind::Info),
+            },
             Err(e) => s.show_toast(format!("Export failed: {e}"), ToastKind::Error),
         }
     }
@@ -10086,6 +10231,7 @@ rune::android_main!(start);
 
 mod app_data;
 mod crop_frame;
+mod exif;
 mod eyedropper;
 mod history;
 mod jobs;
@@ -10095,6 +10241,7 @@ mod masks;
 mod media;
 #[cfg(target_os = "android")]
 mod media_android;
+mod nd_export;
 mod photo_adjust;
 mod rename;
 mod settings;
