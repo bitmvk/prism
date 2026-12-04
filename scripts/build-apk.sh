@@ -46,12 +46,13 @@ export "CARGO_TARGET_${TARGET_UPPER}_LINKER=$CC_PATH"
 VERSION="$(awk -F'"' '/android:versionName=/{print $2; exit}' "$ROOT/crates/prism-android/AndroidManifest.xml")"
 echo "Building prism-android $VERSION ($TARGET, release)..."
 cargo build --manifest-path "$ROOT/Cargo.toml" --target "$TARGET" -p prism-android --lib --release
-SO="$ROOT/target/$TARGET/release/libprism_android.so"
+# Cargo builds into $CARGO_TARGET_DIR when it is set (prism-local sets one per worktree).
+SO="${CARGO_TARGET_DIR:-$ROOT/target}/$TARGET/release/libprism_android.so"
 
 # Rune's Kotlin host (RuneActivity / RuneView), from the pinned Rune checkout.
 RUNE_DIR="$(cargo metadata --manifest-path "$ROOT/Cargo.toml" --format-version 1 \
   | python3 -c 'import json,sys; m=json.load(sys.stdin); print(next(p["manifest_path"] for p in m["packages"] if p["name"]=="rune").rsplit("/",1)[0])')"
-OUT="$ROOT/target/android/$ABI"
+OUT="${CARGO_TARGET_DIR:-$ROOT/target}/android/$ABI"
 rm -rf "$OUT" && mkdir -p "$OUT/dex" "$OUT/apk/lib/$ABI"
 echo "Compiling Rune's Kotlin host and Prism's activity..."
 "$KOTLINC" -cp "$ANDROID_JAR" -jvm-target 11 -nowarn -d "$OUT/classes.jar" "$RUNE_DIR"/android/src/main/java/dev/rune/*.kt \
