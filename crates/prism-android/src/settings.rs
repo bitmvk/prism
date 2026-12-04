@@ -14,6 +14,8 @@ pub(crate) const PHOTO_DRAG: &str = "settings.photo_drag";
 const PINNED_TOOLS: &str = "settings.pinned_tools";
 const EXPORT_QUALITY: &str = "settings.export_quality";
 const RAW_VIGNETTE_CORRECTION: &str = "settings.raw_vignette_correction";
+const REEDITABLE_EXPORT: &str = "settings.reeditable_export";
+const KEEP_LOCATION: &str = "settings.keep_location";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
@@ -27,6 +29,13 @@ pub(crate) struct Settings {
     /// A raw photo opened for the first time (no saved edits) starts with Vignette Correction
     /// on.
     pub(crate) raw_vignette_correction: bool,
+    /// Non-destructive export: exported JPEGs carry their edits and original (or a link to a
+    /// raw original), so Prism opens them again with the edits ([`crate::nd_export`]).
+    pub(crate) reeditable_export: bool,
+    /// Exports keep the original's GPS position in their own EXIF. It does not touch the
+    /// original a self-contained re-editable export embeds: that stays byte for byte the
+    /// user's file, GPS included.
+    pub(crate) keep_location: bool,
 }
 
 impl Default for Settings {
@@ -36,6 +45,8 @@ impl Default for Settings {
             pinned_tools: None,
             export_quality: ExportQuality::default(),
             raw_vignette_correction: true,
+            reeditable_export: false,
+            keep_location: false,
         }
     }
 }
@@ -51,6 +62,8 @@ impl Settings {
             raw_vignette_correction: p
                 .get(RAW_VIGNETTE_CORRECTION)
                 .unwrap_or(d.raw_vignette_correction),
+            reeditable_export: p.get(REEDITABLE_EXPORT).unwrap_or(d.reeditable_export),
+            keep_location: p.get(KEEP_LOCATION).unwrap_or(d.keep_location),
         }
     }
 
@@ -66,6 +79,12 @@ impl Settings {
         }
         if self.raw_vignette_correction != stored.raw_vignette_correction {
             p.set(RAW_VIGNETTE_CORRECTION, &self.raw_vignette_correction)?;
+        }
+        if self.reeditable_export != stored.reeditable_export {
+            p.set(REEDITABLE_EXPORT, &self.reeditable_export)?;
+        }
+        if self.keep_location != stored.keep_location {
+            p.set(KEEP_LOCATION, &self.keep_location)?;
         }
         if self.pinned_tools != stored.pinned_tools {
             match &self.pinned_tools {

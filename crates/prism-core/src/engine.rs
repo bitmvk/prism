@@ -937,6 +937,26 @@ impl Engine {
             }
         }
         walk(&rec.stack, false, &mut issues, &check);
+        // Blobs become textures as they are: their shape must match their data and fit the
+        // GPU (a record read from a file may claim anything).
+        let max = self.gpu.device.limits().max_texture_dimension_2d;
+        for (r, b) in &rec.blobs {
+            let len = b.width as u64 * b.height as u64 * b.channels as u64;
+            let fits = (1..=max).contains(&b.width) && (1..=max).contains(&b.height);
+            if !(1..=4).contains(&b.channels) || !fits || b.data.len() as u64 != len {
+                issues.push(err(
+                    None,
+                    format!(
+                        "blob `{}` is malformed ({}×{}×{}, {} values)",
+                        r.0,
+                        b.width,
+                        b.height,
+                        b.channels,
+                        b.data.len()
+                    ),
+                ));
+            }
+        }
         let mosaic = src
             .map(|s| matches!(s.pixels, SourcePixels::Mosaic(_)))
             .unwrap_or(false);

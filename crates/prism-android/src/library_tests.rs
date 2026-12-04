@@ -518,10 +518,14 @@ fn settings_change_and_are_kept() {
     tap(&mut rt, "setting-quality-2");
     tap(&mut rt, "setting-gesture-1");
     tap(&mut rt, "setting-vignette-off");
+    assert!(!rt.state.settings.reeditable_export && !rt.state.settings.keep_location);
+    tap(&mut rt, "setting-reeditable-on");
+    tap(&mut rt, "setting-location-on");
     let st = &rt.state.settings;
     assert_eq!(st.export_quality, settings::ExportQuality::Maximum);
     assert_eq!(st.photo_drag, settings::PhotoDrag::AdjustWhenNotZoomed);
     assert!(!st.raw_vignette_correction);
+    assert!(st.reeditable_export && st.keep_location);
     assert_eq!(
         &app_data::AppData::load(Some(&dir)).settings(),
         st,
@@ -890,3 +894,7 @@ fn wait_for(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) {
     }
     panic!("timed out waiting for {what}");
 }
+
+/// Re-editable exports opened through the library.
+#[path = "nd_export_tests.rs"]
+mod nd_export_tests;

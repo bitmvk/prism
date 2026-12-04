@@ -7,6 +7,7 @@ use prism_core::edit::SourceRef;
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::ParamSpec;
 use prism_core::params::{Curve, RangeVal, WheelVal};
+use prism_core::util::hash_bytes;
 use prism_core::{Blend, Params};
 use rune::{Env, Runtime};
 use std::sync::OnceLock;
@@ -1052,6 +1053,13 @@ fn a_superseded_open_result_is_ignored() {
             name: "stale.png".into(),
             open_gen: stale_gen,
             use_binned_stage: false,
+            key: SourceId("test-key".into()),
+            original: Arc::new(crate::nd_export::Original::new(
+                SourceId("test-key".into()),
+                &[],
+                None,
+            )),
+            notice: None,
         }))
     });
     rt.update(|s, _| s.open_result(Err(OpenErr::cleared("stale", stale_gen))));
@@ -1084,6 +1092,13 @@ fn a_superseded_open_result_is_ignored() {
             name: "fresh.png".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
+            key: SourceId("test-key".into()),
+            original: Arc::new(crate::nd_export::Original::new(
+                SourceId("test-key".into()),
+                &[],
+                None,
+            )),
+            notice: None,
         }))
     });
     settle(&mut rt, "fresh open lands", idle);
@@ -1104,6 +1119,7 @@ fn stale_export_answers_are_dropped() {
                 name: "another.jpg".into(),
                 engine_epoch,
                 jpeg: vec![0xFF, 0xD8, 0xFF],
+                notice: None,
             })
         })
     });
@@ -1127,6 +1143,7 @@ fn stale_export_answers_are_dropped() {
                 name: "out.jpg".into(),
                 engine_epoch: stale_epoch,
                 jpeg: vec![0xFF, 0xD8, 0xFF],
+                notice: None,
             })
         })
     });
@@ -1170,6 +1187,13 @@ fn raw_mosaic_offers_demosaic_choice() {
             name: "raw".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
+            key: SourceId("test-key".into()),
+            original: Arc::new(crate::nd_export::Original::new(
+                SourceId("test-key".into()),
+                &[],
+                None,
+            )),
+            notice: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -1263,6 +1287,13 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
             name: "raw".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
+            key: SourceId("test-key".into()),
+            original: Arc::new(crate::nd_export::Original::new(
+                SourceId("test-key".into()),
+                &[],
+                None,
+            )),
+            notice: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -1336,6 +1367,13 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
             name: "raw".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
+            key: SourceId("test-key".into()),
+            original: Arc::new(crate::nd_export::Original::new(
+                SourceId("test-key".into()),
+                &[],
+                None,
+            )),
+            notice: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -3141,6 +3179,13 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
             name: "raw.dng".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
+            key: SourceId("test-key".into()),
+            original: Arc::new(crate::nd_export::Original::new(
+                SourceId("test-key".into()),
+                &[],
+                None,
+            )),
+            notice: None,
         }))
     });
     settle(&mut rt, "raw preview", |s| s.has_preview && idle(s));
@@ -4846,6 +4891,13 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
             name: "raw.dng".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
+            key: SourceId("test-key".into()),
+            original: Arc::new(crate::nd_export::Original::new(
+                SourceId("test-key".into()),
+                &[],
+                None,
+            )),
+            notice: None,
         }));
     });
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
@@ -5049,6 +5101,13 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
             name: "raw".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
+            key: SourceId("test-key".into()),
+            original: Arc::new(crate::nd_export::Original::new(
+                SourceId("test-key".into()),
+                &[],
+                None,
+            )),
+            notice: None,
         }))
     });
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
@@ -8201,7 +8260,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     }
     let bytes_with_prev = synthetic_dng_with_preview(3600, 2400, 1, true);
     let hash = hash_bytes(&bytes_with_prev);
-    let src_id = SourceId(format!("photo-{hash:016x}-{}", bytes_with_prev.len()));
+    let src_id = content_key(&bytes_with_prev);
     let eng = rt.state.engine.clone().unwrap();
     let mut saved_rec = EditRecord::new(SourceRef {
         id: src_id,
@@ -11102,6 +11161,13 @@ fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
             name: "warped".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
+            key: SourceId("test-key".into()),
+            original: Arc::new(crate::nd_export::Original::new(
+                SourceId("test-key".into()),
+                &[],
+                None,
+            )),
+            notice: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -11295,6 +11361,13 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
             name: "raw".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
+            key: SourceId("test-key".into()),
+            original: Arc::new(crate::nd_export::Original::new(
+                SourceId("test-key".into()),
+                &[],
+                None,
+            )),
+            notice: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
