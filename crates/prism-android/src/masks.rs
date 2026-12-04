@@ -55,7 +55,7 @@ const FEATHER_TOOL: &str = "builtin.mask.feather";
 /// Opacity of the red overlay where the mask is full.
 const OVERLAY_ALPHA: f32 = 0.5;
 const OVERLAY_RGB: [u8; 3] = [235, 40, 40];
-/// How long (seconds) the overlay shows after a mask is selected or adjusted.
+/// How long (seconds) the overlay shows after a mask is selected or what it selects changes.
 pub(crate) const FLASH_SECS: f64 = 0.8;
 /// Screen points a finger moves before its stroke gets another point.
 const STROKE_POINT_GAP: f32 = 1.0;
@@ -187,7 +187,7 @@ pub(crate) enum Picker {
     Join,
 }
 
-/// The overlay's brief showing after a mask is selected or adjusted.
+/// The overlay's brief showing after a mask is selected or what it selects changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Flash {
     Off,
@@ -367,11 +367,21 @@ impl Masks {
         self.drop_answers();
     }
 
-    /// Makes every answer in flight stale.
+    /// Makes every answer in flight stale, and forgets the overlay on screen.
     fn drop_answers(&mut self) {
-        self.epoch.fetch_add(1, Ordering::SeqCst);
-        self.overlay_req.cancel();
+        self.cancel_answers();
         self.shown = None;
+    }
+
+    /// Makes every answer in flight stale, keeping the overlay on screen for the new epoch: its
+    /// key holds the mask's content, so it is reused only while the mask still is that (a
+    /// history step that hid or showed the mask, say).
+    fn cancel_answers(&mut self) {
+        let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        self.overlay_req.cancel();
+        if let Some(k) = &mut self.shown {
+            k.epoch = epoch;
+        }
         self.requested = None;
         self.failed = None;
         self.preview = None;
@@ -660,9 +670,19 @@ fn move_layer(s: &mut State, from: usize, to: usize) {
     change_layers(s, LayerChange::Move { from, to });
 }
 
-/// Deletes layer `id` ([`apply_change`]).
+/// Deletes layer `id` ([`apply_change`]), first asking with the first-layer warning when needed.
 pub(crate) fn delete_layer(s: &mut State, id: InstanceId) {
     change_layers(s, LayerChange::Delete(id));
+}
+
+/// A layer row's ×: deletes layer `id` at once (undo brings it back). When that makes a
+/// Subtract or Intersect layer the first, a toast says it now acts as Add.
+fn delete_layer_now(s: &mut State, id: InstanceId) {
+    let converted = converted_layer(s, LayerChange::Delete(id));
+    apply_change(s, LayerChange::Delete(id));
+    if let Some(name) = converted {
+        s.show_toast(format!("{name} now acts as Add"), ToastKind::Info);
+    }
 }
 
 /// Mask `m`'s whole feather, when it has one.
@@ -676,10 +696,10 @@ fn feather_button(s: &mut State, mask: InstanceId) {
     if s.masks.open_mask() != Some(mask) {
         return;
     }
-    if s.masks.view.as_ref().is_some_and(|v| v.feather) {
+    let has = current(s).and_then(feather_of).is_some();
+    if has && s.masks.view.as_ref().is_some_and(|v| v.feather) {
         return close_panels_of_mode(s);
     }
-    let has = current(s).and_then(feather_of).is_some();
     if !has {
         let Some(eng) = s.engine.clone() else { return };
         let Some(def) = eng.registry().tool(&ToolId::new(FEATHER_TOOL)).cloned() else {
@@ -952,6 +972,7 @@ pub(crate) fn leave(s: &mut State) -> bool {
     cancel_handle(s);
     switch(s);
     s.masks.reset();
+    s.left_mask_mode();
     true
 }
 
@@ -967,7 +988,8 @@ fn switch(s: &mut State) {
 }
 
 /// The record was stepped through the history: the selected mask or layer may be gone. A
-/// gone mask leaves the next one selected, or none when none is left.
+/// gone mask leaves the next one selected, or none when none is left; a gone feather closes
+/// its panel. The overlay on screen stays while the mask's content matches it.
 pub(crate) fn restored(s: &mut State) {
     let Some(v) = &mut s.masks.view else { return };
     v.stroke = None;
@@ -981,7 +1003,11 @@ pub(crate) fn restored(s: &mut State) {
     } else if open.is_some_and(|id| layer(rec, id).is_none()) {
         select_mask(s, mask);
     }
-    s.masks.drop_answers();
+    let feather = current(s).and_then(feather_of).is_some();
+    if let Some(v) = &mut s.masks.view {
+        v.feather &= feather;
+    }
+    s.masks.cancel_answers();
 }
 
 /// A finger is painting or dragging a handle.
@@ -1021,9 +1047,12 @@ pub(crate) fn open_layer(s: &mut State, id: InstanceId) {
 
 // ── overlay ─────────────────────────────────────────────────────────
 
-/// An adjustment is being dragged: the overlay would hide what it does.
+/// An adjustment is being dragged: the overlay would hide what it does. The feather's slider
+/// edits the mask itself, so its overlay stays.
 fn adjusting(s: &State) -> bool {
-    s.masks.adjusted().is_some() && s.history.in_gesture()
+    s.masks.adjusted().is_some()
+        && s.history.in_gesture()
+        && !s.masks.view.as_ref().is_some_and(|v| v.feather)
 }
 
 /// The selected mask, while its overlay belongs on the photo: a layer is selected, the overlay
@@ -1421,6 +1450,8 @@ fn pin_key(eng: &Engine, rec: &EditRecord, m: &MaskStack, open_gen: u64) -> PinK
 fn mask_content(eng: &Engine, rec: &EditRecord, m: &MaskStack) -> u64 {
     let mut h = DefaultHasher::new();
     hash_debug(&mut h, &m.mask);
+    // Where it sits: which geometry runs after it.
+    hash_debug(&mut h, &mask_path(&rec.stack, m.id));
     for e in &rec.stack {
         if let StackEntry::Tool(i) = e
             && eng
@@ -1439,6 +1470,23 @@ fn mask_content(eng: &Engine, rec: &EditRecord, m: &MaskStack) -> u64 {
         }
     }
     h.finish()
+}
+
+/// The indices leading to mask `id` through the stack's entries and the masks holding it.
+fn mask_path(entries: &[StackEntry], id: InstanceId) -> Vec<usize> {
+    for (i, e) in entries.iter().enumerate() {
+        if let StackEntry::Masked(m) = e {
+            if m.id == id {
+                return vec![i];
+            }
+            let mut inner = mask_path(&m.entries, id);
+            if !inner.is_empty() {
+                inner.insert(0, i);
+                return inner;
+            }
+        }
+    }
+    Vec::new()
 }
 
 /// Feeds `v` to `h` as its `Debug` text, which shows every field.
@@ -2505,7 +2553,7 @@ fn layers_card(s: &State, eng: &Engine, rec: &EditRecord, m: &MaskStack) -> El {
                     "ui:close",
                     &format!("Delete {name}"),
                 )
-                .on_press(move |s: &mut State| delete_layer(s, id)),
+                .on_press(move |s: &mut State| delete_layer_now(s, id)),
             );
         list = list.child(reorder_row(drag, id, i, n, r));
     }
@@ -2720,7 +2768,11 @@ fn overlay_shown(s: &State) -> Option<&Pixels> {
         return Some(&s.masks.preview_px);
     }
     let mask = overlay_mask(s).filter(|_| overlay_on(s))?;
-    (s.masks.shown?.mask == mask).then_some(&s.masks.overlay_px)
+    let shown = s.masks.shown.filter(|k| k.mask == mask)?;
+    // A stale image stays only while the overlay was up already (pinned, or for a layer); a
+    // flash shows nothing until the mask as it is now lands, never the mask as it was.
+    let current = wanted_overlay(s).is_some_and(|w| shown.same(w));
+    (current || overlay_up(s)).then_some(&s.masks.overlay_px)
 }
 
 /// [`overlay_shown`] as RGBA.

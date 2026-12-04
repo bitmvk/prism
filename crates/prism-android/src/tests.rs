@@ -95,7 +95,7 @@ pub(super) fn idle(s: &State) -> bool {
 }
 
 /// Returns the visible pyramid tile slots at the current zoom level for `ns`.
-fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<tiles::TileSlot> {
+pub(super) fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<tiles::TileSlot> {
     if !s.zoom.is_zoomed() || s.base_frame_px.0 == 0 || s.base_frame_px.1 == 0 {
         return Vec::new();
     }
@@ -172,7 +172,8 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
 }
 
 /// Expands the mask strip, as a finger would, when it is collapsed to its thumbnails (a layer
-/// is selected) and `key` is not on screen, then scrolls its layer list to `key`.
+/// is selected, or the user collapsed it) and `key` is not on screen, then scrolls its layer
+/// list to `key`.
 pub(super) fn reveal_in_strip(rt: &mut Runtime<State>, key: &str) {
     let collapsed = rt.state.masks.open() && !masks::strip_expanded(&rt.state);
     let shown = |rt: &Runtime<State>, key: &str| {

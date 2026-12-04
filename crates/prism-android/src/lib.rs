@@ -180,7 +180,6 @@ const UI_ICONS: &[(&str, &str)] = &[
     ("redo", include_str!("../assets/ui/redo-2.svg")),
     ("pipette", include_str!("../assets/ui/pipette.svg")),
     ("invert", include_str!("../assets/ui/contrast.svg")),
-    ("overlay", include_str!("../assets/ui/blend.svg")),
     ("mask-overlay", include_str!("../assets/ui/mask-overlay.svg")),
     ("more", include_str!("../assets/ui/ellipsis-vertical.svg")),
     ("check", include_str!("../assets/ui/check.svg")),
@@ -580,8 +579,9 @@ struct DoubleTapDrag {
     active: bool,
 }
 
-/// Cached fit-resolution unedited photo (empty stack, the photo's raw block): valid for the
-/// open photo while its raw block is the one it was rendered with ([`State::original_fit_fresh`]).
+/// Cached fit-resolution image press-and-hold shows: the unedited photo (empty stack, the
+/// photo's raw block), or in Mask mode the edit with the selected mask off (`without`). Valid
+/// for the open photo while its raw block and `without` match ([`State::original_fit_fresh`]).
 struct CachedOriginalFit {
     pixels: Pixels,
     open_gen: u64,
@@ -896,7 +896,7 @@ pub struct State {
     original_gen: Arc<AtomicU64>,
     /// Active original-hold render generation currently in flight.
     original_in_flight: Option<u64>,
-    /// Cached unedited fit preview (empty stack, the photo's raw block).
+    /// Cached fit image press-and-hold shows ([`CachedOriginalFit`]).
     original_fit: Option<CachedOriginalFit>,
     /// The raw block of the original fit render in flight (`original_in_flight`).
     original_raw: Option<RawBlock>,
@@ -904,7 +904,8 @@ pub struct State {
     original_without: Option<(InstanceId, u64)>,
     /// True while a single-finger press on the photo is waiting for the hold threshold.
     hold_armed: bool,
-    /// True while the user is holding the photo to view the original.
+    /// True while the user is holding the photo to view the original (in Mask mode: the edit
+    /// with the selected mask off).
     holding_original: bool,
     /// Latest runtime clock (seconds) observed in `poll`, used by our photo double-tap detector.
     clock: f64,
@@ -2333,7 +2334,7 @@ impl State {
     }
 
     /// What press-and-hold leaves out in Mask mode: the selected mask, as of this `edit_rev`.
-    /// The hold shows the edit without that mask there, and the unedited photo elsewhere.
+    /// The hold then shows the whole edit with only that mask off.
     fn hold_without(&self) -> Option<(InstanceId, u64)> {
         let id = self.masks.open_mask()?;
         masks::find_stack(&self.rec.as_ref()?.stack, id)?;
@@ -2355,7 +2356,7 @@ impl State {
     /// Pre-renders the fit-resolution unedited photo in the background (once per open photo
     /// and raw block, after the edited fit preview lands) so press-and-hold Original at fit
     /// is instant. In Mask mode it renders the edit without the selected mask instead
-    /// ([`State::hold_without`]), when a press starts or the hold begins.
+    /// ([`State::hold_without`]), only once a hold begins.
     fn schedule_original_fit(&mut self) {
         let Some(rec) = self.rec.as_ref() else { return };
         let in_flight = self.original_in_flight.is_some() || self.original_rendered.is_pending();
@@ -2425,10 +2426,25 @@ impl State {
         });
     }
 
-    /// In Mask mode at fit, starts rendering what a hold shows as soon as a press begins, so it
-    /// is ready by the hold mark: it changes with every edit, so it is not pre-rendered.
-    fn speculate_original_fit(&mut self) {
-        if self.has_preview && !self.zoom.is_zoomed() && self.hold_without().is_some() {
+    /// Drops the Mask-mode hold's image ([`State::hold_without`]), cached or in flight: it
+    /// serves one hold, must not keep the render lock from the next edit, and must not stand in
+    /// for the original once Mask mode is left.
+    fn drop_mask_off_original(&mut self) {
+        if self.original_without.take().is_some() {
+            self.original_gen.fetch_add(1, Ordering::SeqCst);
+            self.original_rendered.cancel();
+            self.clear_original_busy();
+        }
+        if self.original_fit.as_ref().is_some_and(|o| o.without.is_some()) {
+            self.original_fit = None;
+        }
+    }
+
+    /// Mask mode was left: its hold's image goes, and the original is pre-rendered again for
+    /// the next hold.
+    pub(crate) fn left_mask_mode(&mut self) {
+        self.drop_mask_off_original();
+        if self.has_preview && !self.needs_full_proxy && !self.original_fit_fresh() {
             self.schedule_original_fit();
         }
     }
@@ -2508,6 +2524,7 @@ impl State {
         self.tile_worker
             .cancel_namespace(tiles::TileNamespace::Original);
         if was_holding {
+            self.drop_mask_off_original();
             self.sync_render_indicator();
         }
     }
@@ -8348,7 +8365,7 @@ fn can_toggle_chrome(s: &State) -> bool {
 /// Photo pan (or, with a tool's sliders open, adjusting them: [`photo_adjust`]), animated
 /// double-tap zoom, double-tap-and-drag continuous zoom (Google Photos style: drag down to
 /// zoom in, drag up to zoom out), a single tap hiding or showing the controls, and
-/// press-and-hold "show original"
+/// press-and-hold "show original" (in Mask mode: the edit with the selected mask off)
 /// (shared by the preview surface and by `widgets::on_canvas` when a press misses all handles).
 pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     if !s.has_preview {
@@ -8395,7 +8412,6 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             s.zoom_anim = None;
             s.hold_armed = true;
             tx.drag_repeat_after(Duration::from_millis(HOLD_ORIGINAL_MS));
-            s.speculate_original_fit();
             if s.zoom.is_zoomed() {
                 s.zoom.reclamp(aspect);
                 s.zoom.drag_start_pan = Some(s.zoom.pan);
@@ -9075,6 +9091,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Mask mode has no bottom row while a layer is selected or there is no mask.
     body = match (&s.engine, &s.rec) {
         _ if !chrome => body.pb(bottom),
+        // No mask: nothing but the photo and its strip, so no card in the bottom inset either.
+        _ if s.masks.open() && s.masks.open_mask().is_none() => body.pb(bottom),
         // The panel's card runs on through the bottom inset, as a bottom row's does.
         _ if !bottom_row_shown(s) => body.child(
             el().key("panel-inset")
@@ -10585,11 +10603,12 @@ pub fn scene_photo(s: &mut State) {
     s.chrome_h_target = chrome_height(s);
 }
 
-/// Android's Back (and Escape). In the editor: shows hidden controls, else puts an armed
-/// eyedropper away, else puts Add guide away, else returns from the Guided panel to
-/// Geometry, else from a mask layer to its mask's adjustments, else leaves Mask mode; then (and
-/// on the other screens) closes the open panel or goes back toward the Library
-/// ([`library_ui::on_back`]). An open dialog has already taken the key.
+/// Android's Back (and Escape). In the editor: shows hidden controls, else answers the
+/// first-layer warning with Cancel, else closes the mask type dialog, else puts an armed
+/// eyedropper away, else puts Add guide away, else returns from the Guided panel to Geometry,
+/// else from a mask layer to its mask's adjustments, else leaves Mask mode; then (and on the
+/// other screens) closes the open panel or goes back toward the Library
+/// ([`library_ui::on_back`]). Text-entry dialogs take the key themselves.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     if ev.key != Key::Escape {
         return false;
