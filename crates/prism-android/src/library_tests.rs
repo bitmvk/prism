@@ -26,6 +26,9 @@ struct FakeMedia {
     exists_unknown: AtomicBool,
     /// The app's private files folder the platform names.
     files: Option<std::path::PathBuf>,
+    /// Gives a system thumbnail of every photo as MediaStore does for raws: the stored image,
+    /// never turned by its orientation.
+    system_thumbs: AtomicBool,
 }
 
 impl FakeMedia {
@@ -70,13 +73,19 @@ impl Media for FakeMedia {
     fn files_dir(&self) -> Option<std::path::PathBuf> {
         self.files.clone()
     }
-    fn thumbnail(&self, _uri: &str, _long_edge: u32) -> Result<Option<Thumb>, String> {
+    fn thumbnail(&self, uri: &str, long_edge: u32) -> Result<Option<Thumb>, String> {
         let left = self.thumb_failures.load(Ordering::SeqCst);
         if left > 0 {
             self.thumb_failures.store(left - 1, Ordering::SeqCst);
             return Err("busy".into());
         }
-        Ok(None)
+        if !self.system_thumbs.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let items = self.items.lock().unwrap();
+        let (_, bytes) = items.iter().find(|(i, _)| i.uri == uri).ok_or("gone")?;
+        let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+        Ok(Some(crate::media::fit_thumb(img, long_edge)))
     }
     fn exists(&self, uris: &[String]) -> Vec<Exists> {
         let items = self.items.lock().unwrap();
@@ -898,3 +907,323 @@ fn wait_for(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) {
 /// Re-editable exports opened through the library.
 #[path = "nd_export_tests.rs"]
 mod nd_export_tests;
+
+/// The size of the thumbnail loaded under `key` (`l:<id>` or `m:<uri>`).
+fn thumb_size(rt: &Rt, key: &str) -> Option<(u32, u32)> {
+    rt.state.lib_thumb_key(key)?.with_rgba(|w, h, _| (w, h))
+}
+
+/// An element's laid-out rectangle.
+fn rect_of(rt: &Rt, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("no element `{key}`"))
+        .rect
+}
+
+/// A finger held on element `key` until it long-presses, then lifted.
+fn long_press(rt: &mut Rt, key: &str) {
+    rt.frame(0.0);
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    for i in 1..=45 {
+        rt.touch(1, rune::TouchPhase::Moved, x, y, i as f64 / 60.0);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn raw_and_jpeg_thumbnails_are_upright_in_the_picker_and_the_library() {
+    use crate::media::test_files::{dng, dng_rgb_first, jpeg};
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    // MediaStore's thumbnails ignore the raws' orientation; the app makes those itself.
+    let mut items = Vec::new();
+    for o in [1u16, 3, 6, 8] {
+        items.push((
+            item(&format!("fake:r{o}"), &format!("r{o}.dng"), "Raw", now),
+            dng(o),
+        ));
+        items.push((
+            item(&format!("fake:t{o}"), &format!("t{o}.nef"), "Raw", now),
+            dng_rgb_first(o),
+        ));
+        items.push((
+            item(&format!("fake:j{o}"), &format!("j{o}.jpg"), "Camera", now),
+            jpeg(o),
+        ));
+    }
+    let media = FakeMedia::with(items.clone());
+    media.system_thumbs.store(true, Ordering::SeqCst);
+    let mut rt = app_on(media, None);
+    open_picker(&mut rt);
+    let uris: Vec<String> = items.iter().map(|(i, _)| i.uri.clone()).collect();
+    wait_for(&mut rt, "picker thumbnails", |rt| {
+        uris.iter()
+            .all(|u| thumb_size(rt, &format!("m:{u}")).is_some_and(|s| s.0 > 0))
+    });
+    let portrait = |name: &str| name.contains('6') || name.contains('8');
+    for (it, _) in &items {
+        let (w, h) = thumb_size(&rt, &format!("m:{}", it.uri)).unwrap();
+        // A JPEG's system thumbnail is the one shown (a phone turns JPEGs itself; here the
+        // fake doesn't, so only raws are checked in the picker).
+        if it.kind == MediaKind::Raw {
+            assert_eq!(h > w, portrait(&it.name), "picker {}: {w}×{h}", it.name);
+        }
+    }
+    // Files picked with the system picker are copies: decoded by the app, JPEGs too.
+    escape(&mut rt);
+    let raws: Vec<&str> = uris
+        .iter()
+        .map(String::as_str)
+        .filter(|u| !u.starts_with("fake:j"))
+        .collect();
+    import(&mut rt, &raws);
+    settle(&mut rt, "imported", quiet);
+    let lib: Vec<(u64, String)> = rt
+        .state
+        .lib
+        .library
+        .photos()
+        .iter()
+        .map(|p| (p.id, p.name.clone()))
+        .collect();
+    wait_for(&mut rt, "aspect ratios", |rt| {
+        lib.iter()
+            .all(|(id, _)| rt.state.lib.aspects.contains_key(id))
+    });
+    for (id, name) in &lib {
+        let a = rt.state.lib.aspects[id];
+        assert_eq!(a < 1.0, portrait(name), "library {name}: aspect {a}");
+        // The tile has the photo's own (upright) shape.
+        let key = format!("lib-photo-{id}");
+        wait_for(&mut rt, &key, |rt| rt.find(&key).is_some());
+        let r = rect_of(&rt, &key);
+        assert!(
+            ((r[2] / r[3]) / a - 1.0).abs() < 0.01,
+            "{name}: tile {r:?}, aspect {a}"
+        );
+    }
+}
+
+#[test]
+fn the_library_lays_photos_out_uncropped_at_their_own_aspect() {
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a", "fake:b", "fake:c", "fake:d"]);
+    settle(&mut rt, "imported", quiet);
+    let ids: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    wait_for(&mut rt, "aspect ratios", |rt| {
+        ids.iter().all(|id| rt.state.lib.aspects.contains_key(id))
+    });
+    rt.frame(1.0 / 60.0);
+    let width = rect_of(&rt, "library-scroll")[2];
+    let want = [
+        ("fake:a", 1.6),
+        ("fake:b", 120.0 / 90.0),
+        ("fake:c", 100.0 / 160.0),
+        ("fake:d", 1.0),
+    ];
+    let mut rects = Vec::new();
+    for (uri, a) in want {
+        let key = format!("lib-photo-{}", photo_id(&rt.state, uri));
+        let r = rect_of(&rt, &key);
+        assert!(((r[2] / r[3]) / a - 1.0).abs() < 0.01, "{uri}: {r:?}");
+        rects.push(r);
+    }
+    // Tiles never overlap, and every row of tiles spans the width.
+    for (i, a) in rects.iter().enumerate() {
+        for b in &rects[i + 1..] {
+            let ox = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+            let oy = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+            assert!(ox <= 0.01 || oy <= 0.01, "{a:?} overlaps {b:?}");
+        }
+    }
+    let right = rects.iter().map(|r| r[0] + r[2]).fold(0.0f32, f32::max);
+    let left = rects.iter().map(|r| r[0]).fold(f32::MAX, f32::min);
+    assert!(
+        (right - left - width).abs() < 1.0,
+        "{left}..{right} of {width}"
+    );
+}
+
+#[test]
+fn a_long_press_starts_selecting_and_select_all_and_back_end_it() {
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
+    settle(&mut rt, "imported", quiet);
+    let ids: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    long_press(&mut rt, &format!("lib-photo-{}", ids[1]));
+    assert!(rt.state.lib.selecting);
+    assert_eq!(rt.state.lib.selection, [ids[1]]);
+    assert_eq!(rt.state.rec, None, "a long press doesn't open");
+    assert!(has(&rt, "library-actions") && !has(&rt, "library-add"));
+    // Taps toggle.
+    tap(&mut rt, &format!("lib-photo-{}", ids[0]));
+    tap(&mut rt, &format!("lib-photo-{}", ids[1]));
+    assert_eq!(rt.state.lib.selection, [ids[0]]);
+    tap(&mut rt, "library-select-all");
+    assert_eq!(rt.state.lib.selection.len(), 3);
+    escape(&mut rt);
+    assert!(!rt.state.lib.selecting && rt.state.lib.selection.is_empty());
+    assert!(has(&rt, "library-add"));
+}
+
+#[test]
+fn edits_are_copied_pasted_and_reset_from_the_library() {
+    let dir = temp_dir("paste");
+    let mut rt = app_on(phone(), Some(&dir));
+    import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
+    settle(&mut rt, "imported", quiet);
+    open_from_library(&mut rt, "fake:a");
+    edit_exposure(&mut rt, 0.8);
+    settle(&mut rt, "edited", quiet);
+    let stack = rt.state.rec.as_ref().unwrap().stack.clone();
+    leave_editor(&mut rt);
+    settle(&mut rt, "left", quiet);
+    let (a, c, d) = (
+        photo_id(&rt.state, "fake:a"),
+        photo_id(&rt.state, "fake:c"),
+        photo_id(&rt.state, "fake:d"),
+    );
+    // Copy needs exactly one photo with edits.
+    long_press(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, "library-copy");
+    assert!(toast_text(&rt.state).contains("no edits"));
+    tap(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, &format!("lib-photo-{a}"));
+    tap(&mut rt, "library-copy");
+    assert!(rt.state.lib.copied.is_some());
+    assert!(rt.state.lib.selecting && rt.state.lib.selection.is_empty());
+    let before = thumb_size(&rt, &format!("l:{c}"));
+    tap(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, &format!("lib-photo-{d}"));
+    tap(&mut rt, "library-paste");
+    assert!(rt.state.lib.batch.is_some() && !rt.state.lib.selecting);
+    assert!(has(&rt, "library-batch"));
+    settle(&mut rt, "pasted", |s| s.lib.batch.is_none() && quiet(s));
+    assert!(
+        toast_text(&rt.state).starts_with("Pasted edits onto 2 photos"),
+        "{}",
+        toast_text(&rt.state)
+    );
+    let tools = |st: &[prism_core::edit::StackEntry]| -> Vec<String> {
+        st.iter()
+            .filter_map(|e| match e {
+                prism_core::edit::StackEntry::Tool(i) => {
+                    Some(format!("{:?}{:?}", i.tool, i.params))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    for id in [c, d] {
+        let p = rt.state.lib.library.get(id).unwrap().clone();
+        assert!(p.edited);
+        let rec = rt
+            .state
+            .lib
+            .library
+            .store_for(id)
+            .load(&SourceId(p.source.clone().unwrap()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(tools(&rec.stack), tools(&stack), "{}", p.name);
+    }
+    // The pasted photo's thumbnail is its new render, kept for the next launch.
+    assert!(thumb_size(&rt, &format!("l:{c}")).is_some() && before.is_some());
+    rt.state.lib.library.flush();
+    assert!(rt.state.lib.library.thumb_path(c).unwrap().exists());
+    // Opening it shows the pasted edits.
+    open_from_library(&mut rt, "fake:c");
+    assert_eq!(tools(&rt.state.rec.as_ref().unwrap().stack), tools(&stack));
+    leave_editor(&mut rt);
+    settle(&mut rt, "left", quiet);
+
+    // Reset asks once, naming the count, then removes the edits and keeps the photos.
+    long_press(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, &format!("lib-photo-{d}"));
+    tap(&mut rt, "library-reset");
+    assert!(has(&rt, "reset-dialog"));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.label.as_deref() == Some("Reset the edits of 2 photos?"))
+    );
+    tap(&mut rt, "reset-ok");
+    settle(&mut rt, "reset", quiet);
+    for id in [c, d] {
+        let p = rt.state.lib.library.get(id).unwrap().clone();
+        assert!(!p.edited);
+        let rec = rt
+            .state
+            .lib
+            .library
+            .store_for(id)
+            .load(&SourceId(p.source.clone().unwrap()))
+            .unwrap();
+        assert!(rec.is_none(), "{}'s record is gone", p.name);
+    }
+    assert_eq!(library_uris(&rt.state).len(), 3, "the photos stay");
+    assert!(
+        rt.state.lib.library.get(a).unwrap().edited,
+        "a keeps its edits"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn selected_photos_export_one_save_dialog_at_a_time() {
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
+    settle(&mut rt, "imported", quiet);
+    let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
+    long_press(&mut rt, &format!("lib-photo-{a}"));
+    tap(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, "library-export");
+    assert!(has(&rt, "library-batch"));
+    // A tap on a photo meanwhile waits for the batch.
+    wait_for(&mut rt, "the first save dialog", |rt| {
+        rt.file_dialog().is_some()
+    });
+    let first = FileHandle::from_bytes("1.jpg", Vec::new());
+    rt.resolve_file_dialog_handle(Some(first.clone())).unwrap();
+    wait_for(&mut rt, "the second save dialog", |rt| {
+        rt.file_dialog().is_some()
+    });
+    // Cancelling one skips it.
+    rt.resolve_file_dialog_handle(None).unwrap();
+    settle(&mut rt, "exported", |s| s.lib.batch.is_none() && quiet(s));
+    assert_eq!(toast_text(&rt.state), "Exported 1 photo, 1 skipped");
+    assert!(first.read_bytes().unwrap().starts_with(&[0xFF, 0xD8]));
+    let eng = rt.state.engine.clone().unwrap();
+    assert_eq!(eng.source_count(), 0, "the batch frees what it decoded");
+}
+
+#[test]
+fn removing_from_the_library_asks_once_and_keeps_the_files() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
+    settle(&mut rt, "imported", quiet);
+    let a = photo_id(&rt.state, "fake:a");
+    long_press(&mut rt, &format!("lib-photo-{a}"));
+    tap(&mut rt, "library-select-all");
+    tap(&mut rt, "library-delete");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.label.as_deref() == Some("Remove 3 photos from the library?"))
+    );
+    tap(&mut rt, "delete-cancel");
+    assert_eq!(library_uris(&rt.state).len(), 3);
+    tap(&mut rt, "library-delete");
+    tap(&mut rt, "delete-ok");
+    assert!(library_uris(&rt.state).is_empty());
+    assert_eq!(media.items().unwrap().len(), 4, "the files stay");
+    assert!(has(&rt, "library-empty"));
+}
