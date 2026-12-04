@@ -7382,10 +7382,18 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
         0.0
     };
     let h = content_height(s, view) + chip;
+    // Without a bottom row the panel also takes its room, so the photo keeps its size.
+    let extra = if bottom_row_shown(s) { 0.0 } else { TOOL_ROW_H };
     match s.window_h.get() {
-        wh if wh > 0.0 => h.min((wh / 3.0).floor()),
+        wh if wh > 0.0 => h.min((wh / 3.0).floor() + extra),
         _ => h,
     }
+}
+
+/// The editor shows a bottom row (the tool row, or Mask mode's own): every view but a
+/// selected mask layer, whose panel takes that room.
+fn bottom_row_shown(s: &State) -> bool {
+    !s.masks.layer_selected()
 }
 
 /// The height the open panel leaves under its header (and any mask chip) for its content: what
@@ -7457,13 +7465,15 @@ fn desired_panel_height(s: &State) -> f32 {
 }
 
 /// How much less room the photo stage has than with only the top bar and bottom row around
-/// it: the panel's height, or minus those bars while the controls are hidden. Its changes
-/// drive the stage resize animation.
+/// it: the panel's height (less the bottom row's when there is none), or minus those bars
+/// while the controls are hidden. Its changes drive the stage resize animation.
 fn chrome_height(s: &State) -> f32 {
     if s.chrome_hidden {
         -(HEADER_H + TOOL_ROW_H)
-    } else {
+    } else if bottom_row_shown(s) {
         desired_panel_height(s)
+    } else {
+        desired_panel_height(s) - TOOL_ROW_H
     }
 }
 
@@ -8256,10 +8266,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         });
     }
     body = body.child(photo).child(panel_shell(s, content));
-    // Mask mode has its own bottom row unless the tool row edits the selected mask.
+    // Mask mode has its own bottom row unless the tool row edits the selected mask, and none
+    // while a layer is selected.
     let mask_row = masks::bottom_row(s, bottom);
     body = match (&s.engine, &s.rec, mask_row) {
-        _ if !chrome => body.pb(bottom),
+        _ if !chrome || !bottom_row_shown(s) => body.pb(bottom),
         (_, _, Some(row)) => body.child(row),
         (Some(eng), Some(rec), None) => body.child(tool_bar(s, eng, rec, bottom)),
         _ => body.pb(bottom),
@@ -9740,14 +9751,15 @@ pub fn scene_photo(s: &mut State) {
 }
 
 /// Android's Back (and Escape): shows hidden controls, else puts an armed eyedropper away,
-/// else returns from the Guided panel to Geometry, else leaves Mask mode. An open dialog has
-/// already taken the key.
+/// else returns from the Guided panel to Geometry, else from a mask layer to its mask's
+/// adjustments, else leaves Mask mode. An open dialog has already taken the key.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     let used = ev.key == Key::Escape
         && (std::mem::take(&mut s.chrome_hidden)
             || masks::cancel_first_layer_dialog(s)
             || eyedropper::disarm(s)
             || leave_guided(s)
+            || masks::back_to_mask(s)
             || masks::leave(s));
     if used {
         s.pending_chrome_toggle = None;

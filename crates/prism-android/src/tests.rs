@@ -149,13 +149,16 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
         PanelView::Raw => "tool-raw".into(),
         PanelView::Tools => "tool-more".into(),
         // Mask mode's picker closes from the button that opened it; a layer's panel goes back
-        // to its mask's adjustments.
+        // to its mask's adjustments from the mask's thumbnail.
         PanelView::MaskTypes => {
             rt.update(|s, _| masks::close_panels_of_mode(s));
             rt.frame(1.0 / 60.0);
             return;
         }
-        PanelView::Layer(_) => "mask-row-adjust".into(),
+        PanelView::Layer(_) => {
+            let mask = s.masks.open_mask().expect("a selected mask");
+            format!("mask-thumb-{}", mask.0)
+        }
         PanelView::MaskFeather(_) => {
             let mask = s.masks.open_mask().expect("a selected mask");
             format!("mask-thumb-{}", mask.0)

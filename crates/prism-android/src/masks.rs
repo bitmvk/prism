@@ -896,6 +896,18 @@ fn confirm_first_layer(s: &mut State) {
     apply_change(s, c.change);
 }
 
+/// Android's Back with a layer selected: returns to its mask's adjustments (Mask mode has no
+/// bottom row then). False otherwise.
+pub(crate) fn back_to_mask(s: &mut State) -> bool {
+    let Some(v) = &s.masks.view else { return false };
+    if v.selected == Selected::Mask || v.mask.is_none() {
+        return false;
+    }
+    let mask = v.mask;
+    select_mask(s, mask);
+    true
+}
+
 /// Back to the photo's editor; whether Mask mode was open.
 pub(crate) fn leave(s: &mut State) -> bool {
     if !s.masks.open() {
@@ -2257,11 +2269,12 @@ pub(crate) fn strip(s: &State, stage: [f32; 2]) -> Option<El> {
         );
     }
     let open = !gesture_live(s) && (!layer || v.expanded);
-    let wide = STRIP_MAX_W.min(stage[0] - 24.0);
+    // The strip spans the photo, so its thumbnails have the whole width.
+    let wide = stage[0] - 24.0;
     let mut card = col()
         .key("mask-strip")
         .absolute(12.0, 8.0)
-        .max_w(wide)
+        .w(wide)
         .max_h((stage[1] * STRIP_MAX_H).max(THUMB + 12.0))
         .clip_soft(16.0)
         .padding(6.0)
@@ -2271,8 +2284,7 @@ pub(crate) fn strip(s: &State, stage: [f32; 2]) -> Option<El> {
         .border(1.0, t.card_border)
         .child(top);
     if open && let Some(m) = current(s) {
-        // As wide as it may be, so the layers' names have room.
-        card = card.w(wide).child(layers_card(s, eng, rec, m));
+        card = card.child(layers_card(s, eng, rec, m));
     }
     Some(card)
 }
@@ -2297,7 +2309,6 @@ fn first_icon(eng: &Engine, m: &MaskStack) -> String {
 
 /// A thumbnail's size in points.
 const THUMB: f32 = 56.0;
-const STRIP_MAX_W: f32 = 340.0;
 
 /// Mask `m`'s thumbnail: its first layer's icon with the mask's colour, and its name. Tapping
 /// it selects the mask (and its adjustments again when a layer of it is selected); a long
@@ -2356,43 +2367,19 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> 
         .on_secondary_press(move |s: &mut State, _, _| set_menu(s, Some(id)))
 }
 
-/// Mask mode's bottom row while the tool row has no mask to edit: with a layer selected, the
-/// way back to its mask's adjustments; with no mask, a hint. `None` while a mask is selected
-/// (the editor's tool row edits it) or outside Mask mode.
+/// Mask mode's bottom row while there is no mask yet: a hint. `None` while a mask is selected
+/// (the editor's tool row edits it), while a layer is selected (no bottom row: its panel takes
+/// the room, and Back or the mask's thumbnail returns to the adjustments), or outside Mask mode.
 pub(crate) fn bottom_row(s: &State, bottom: f32) -> Option<El> {
     let v = s.masks.view.as_ref()?;
     let t = tok::theme(true);
-    let content = match (v.mask, v.selected) {
-        (Some(_), Selected::Mask) => return None,
-        (Some(mask), Selected::Layer(_)) => {
-            let name = mask_title(s.rec.as_ref()?, mask);
-            let label = format!("{name} adjustments");
-            row()
-                .key("mask-row-adjust")
-                .h(48.0)
-                .px(12.0)
-                .gap(8.0)
-                .center_y()
-                .radius(12.0)
-                .hover(t.hover)
-                .press(t.press)
-                .role("button")
-                .label(label.clone())
-                .child(icon(s, "ui:back", 20.0).a11y_hidden())
-                .child(
-                    text(label)
-                        .font(type_::BODY)
-                        .color(t.text)
-                        .truncate()
-                        .a11y_hidden(),
-                )
-                .on_press(move |s: &mut State| select_mask(s, Some(mask)))
-        }
-        (None, _) => text("Pick a type to make a mask")
-            .key("mask-row-hint")
-            .font(type_::BODY)
-            .color(t.text_secondary),
-    };
+    if v.mask.is_some() {
+        return None;
+    }
+    let content = text("Pick a type to make a mask")
+        .key("mask-row-hint")
+        .font(type_::BODY)
+        .color(t.text_secondary);
     let cells = row()
         .w_full()
         .h(crate::TOOL_ROW_H)
