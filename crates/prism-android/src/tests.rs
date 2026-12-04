@@ -2422,12 +2422,10 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
         v => panic!("shadows wheel: {v:?}"),
     };
 
-    // The Hue slider sits under the wheel. Panels are capped at a third of the window, so it
-    // may need scrolling into view.
-    reveal_in_panel(&mut rt, &param_key(id, &hue));
+    // In a phone's panel (a third of the window) the Hue slider sits beside the wheel.
     let h = element_rect(&rt, &param_key(id, &hue));
     let disc = element_rect(&rt, &format!("p{}-shadows-disc", id.0));
-    assert!(h[1] > disc[1] + disc[3], "under the wheel: {h:?} {disc:?}");
+    assert!(h[0] > disc[0] + disc[2], "beside the wheel: {h:?} {disc:?}");
 
     // Its value, in degrees, can be typed exactly; the disc's saturation stays.
     rt.update(|s, _| {
@@ -12807,4 +12805,79 @@ fn committing_a_crop_shows_the_cropped_preview_at_once() {
 
     // A crop that is not the last frame change (here: not shown uncropped) is not guessed.
     rt.update(|s, _| assert!(!s.show_rough_crop(id)));
+}
+
+/// Color Grading's wheel group and Tone Curve's curve group show whole, without scrolling, in a
+/// panel capped at a third of the window, with every touch target at least 48 points.
+#[test]
+fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
+    for size in [(390.0, 844.0), (360.0, 640.0), (320.0, 700.0)] {
+        let mut rt = opened_at(size);
+        let cap = (size.1 / 3.0).floor() + 0.5;
+        let inside = |rt: &Runtime<State>, what: &str, top: f32, bottom: f32| {
+            let shell = element_rect(rt, "panel-shell");
+            assert!(shell[3] <= cap, "{size:?}: panel {} tall", shell[3]);
+            assert!(
+                top >= shell[1] - 0.5 && bottom <= shell[1] + shell[3] + 0.5,
+                "{size:?}: {what} spans {top}..{bottom}, panel {shell:?}"
+            );
+        };
+        let target = |rt: &Runtime<State>, key: &str| {
+            let r = element_rect(rt, key);
+            assert!(r[2] >= 47.5 && r[3] >= 47.5, "{size:?}: {key} is {r:?}");
+            r
+        };
+        let open_id = |rt: &Runtime<State>| match panel_view(&rt.state) {
+            PanelView::Tool(id) => id,
+            v => panic!("{v:?}"),
+        };
+
+        tap(&mut rt, "tool-builtin.color_grading");
+        settle_frames(&mut rt);
+        let id = open_id(&rt);
+        for i in 0..4 {
+            let r = target(&rt, &widgets::wheel_swatch_key(id, &[], i));
+            inside(&rt, "a swatch", r[1], r[1] + r[3]);
+        }
+        let shadows = [Seg::Key("shadows".into())];
+        let disc = element_rect(&rt, &format!("{}-disc", param_key(id, &shadows)));
+        inside(&rt, "the disc", disc[1], disc[1] + disc[3]);
+        for c in 0..3 {
+            let mut path = shadows.to_vec();
+            path.push(Seg::Comp(c));
+            let key = param_key(id, &path);
+            let r = target(&rt, &key);
+            // The control's hit area overhangs its row; its thumb (centred) must show.
+            let mid = r[1] + r[3] * 0.5;
+            let knob = widgets::SLIDER_KNOB_D * 0.5;
+            inside(&rt, &key, mid - knob, mid + knob);
+            let label = element_rect(&rt, &format!("{key}-value"));
+            inside(
+                &rt,
+                "a value label",
+                label[1] + 2.0,
+                label[1] + label[3] - 2.0,
+            );
+        }
+        close_panel(&mut rt);
+
+        tap(&mut rt, "tool-builtin.tone_curve");
+        settle_frames(&mut rt);
+        let id = open_id(&rt);
+        let r = target(&rt, &widgets::curve_tab_key(id, &[], 0));
+        inside(&rt, "a curve tab", r[1], r[1] + r[3]);
+        let graph = element_rect(
+            &rt,
+            &format!("{}-graph", param_key(id, &[Seg::Key("master".into())])),
+        );
+        assert!(graph[3] >= 79.5, "{size:?}: graph {graph:?}");
+        inside(&rt, "the graph", graph[1], graph[1] + graph[3]);
+        close_panel(&mut rt);
+    }
+}
+
+fn settle_frames(rt: &mut Runtime<State>) {
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
 }
