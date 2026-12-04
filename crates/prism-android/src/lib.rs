@@ -144,8 +144,8 @@ const PANEL_PAD_B: f32 = 8.0;
 const SECTION_H: f32 = 16.0;
 /// Panel heights. Panels of plain rows of controls (tool and mask layer panels) are as tall as
 /// their rows ([`Rows`]); content whose height isn't known up front scrolls inside [`PANEL_H`]
-/// (Basic shows four sliders). Every panel is capped at a third of the window
-/// ([`panel_height`]): wheel and curve groups shrink to fit whole and plain rows pack their
+/// (Basic shows four sliders). Every panel is capped at a third of the window, plus the bottom
+/// row's height while there is none (a selected mask layer) ([`panel_height`]): wheel and curve groups shrink to fit whole and plain rows pack their
 /// sliders to fit ([`panel_room`]); what still doesn't fit scrolls.
 const PANEL_H: f32 = 260.0;
 const RAW_PANEL_H: f32 = 250.0;
@@ -7653,7 +7653,8 @@ fn slider_track_h(s: &State) -> f32 {
 }
 
 /// Height of the panel between the photo and the tool row in points: [`content_height`], at
-/// most a third of the window so the photo stays large (the panel's content scrolls).
+/// most a third of the window so the photo stays large (the panel's content scrolls). Without
+/// a bottom row (a selected mask layer) the cap rises by that row's height.
 fn panel_height(s: &State, view: PanelView) -> f32 {
     let chip = if masks::has_chip(s, view) {
         masks::CHIP_H
@@ -7661,7 +7662,8 @@ fn panel_height(s: &State, view: PanelView) -> f32 {
         0.0
     };
     let h = content_height(s, view) + chip;
-    // Without a bottom row the panel also takes its room, so the photo keeps its size.
+    // Without a bottom row the cap rises by its height: a panel at the cap takes the row's
+    // room, so the photo keeps its size.
     let extra = if bottom_row_shown(s) { 0.0 } else { TOOL_ROW_H };
     match s.window_h.get() {
         wh if wh > 0.0 => h.min((wh / 3.0).floor() + extra),
@@ -8546,7 +8548,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // while a layer is selected.
     let mask_row = masks::bottom_row(s, bottom);
     body = match (&s.engine, &s.rec, mask_row) {
-        _ if !chrome || !bottom_row_shown(s) => body.pb(bottom),
+        _ if !chrome => body.pb(bottom),
+        // The panel's card runs on through the bottom inset, as a bottom row's does.
+        _ if !bottom_row_shown(s) => body.child(
+            el().key("panel-inset")
+                .w_full()
+                .h(bottom)
+                .fill(t.card)
+                .a11y_hidden(),
+        ),
         (_, _, Some(row)) => body.child(row),
         (Some(eng), Some(rec), None) => body.child(tool_bar(s, eng, rec, bottom)),
         _ => body.pb(bottom),

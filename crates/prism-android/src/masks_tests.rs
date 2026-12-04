@@ -484,8 +484,8 @@ fn a_long_press_or_the_card_opens_the_actions_rename_duplicate_invert_hide_delet
         .and_then(|e| e.label);
     assert_eq!(
         label.as_deref(),
-        Some("Face"),
-        "the thumbnail shows the name"
+        Some("Face, back to adjustments"),
+        "the thumbnail shows the name (and, with its layer selected, where it leads)"
     );
 
     // Invert and hide are switches of the menu, which stays open.
@@ -2193,13 +2193,9 @@ fn a_selected_layer_has_no_bottom_row_and_back_returns_to_its_mask() {
     rt.frame(1.0);
     assert!(rt.state.masks.layer_selected());
     assert!(!has(&rt, "mask-row") && !has(&rt, "tool-builtin.basic"));
-    let stage = element_rect(&rt, "mask-visuals");
-    let strip = element_rect(&rt, "mask-strip");
-    assert!(
-        (strip[2] - (stage[2] - 24.0)).abs() < 0.5,
-        "{strip:?} in {stage:?}"
-    );
-    // The panel shows its content whole (a third of this window would cut it).
+    assert_strip_spans_the_stage(&rt);
+    // The panel shows its content whole (a third of this window would cut it): its last
+    // control, Layer strength, lies wholly inside it.
     let id = layer_of(&rt.state);
     let cap = (844.0_f32 / 3.0).floor() + crate::TOOL_ROW_H;
     assert!(crate::tests::panel_fits(
@@ -2209,20 +2205,36 @@ fn a_selected_layer_has_no_bottom_row_and_back_returns_to_its_mask() {
         cap
     ));
     let panel = element_rect(&rt, "panel");
+    let strength = element_rect(&rt, &crate::param_key(id, &[Seg::Density]));
+    let knob = widgets::SLIDER_KNOB_D * 0.5;
+    let mid = strength[1] + strength[3] * 0.5;
     assert!(
-        panel[3] <= (844.0_f32 / 3.0).floor() + crate::TOOL_ROW_H + 0.5,
-        "{panel:?}"
+        mid - knob >= panel[1] && mid + knob <= panel[1] + panel[3],
+        "Layer strength {strength:?} in {panel:?}"
     );
+    let strength_label = element_rect(
+        &rt,
+        &format!("{}-value", crate::param_key(id, &[Seg::Density])),
+    );
+    assert!(
+        strength_label[1] >= panel[1],
+        "{strength_label:?} in {panel:?}"
+    );
+    assert!(panel[3] <= cap + 0.5, "{panel:?}");
     // Nothing under it: the panel reaches the window's bottom edge.
     assert!((panel[1] + panel[3] - 844.0).abs() < 0.5, "{panel:?}");
-
+    // The mask's thumbnail says it leads back to the adjustments.
     let mask = rt.state.masks.open_mask().expect("a mask");
+    let thumb = format!("mask-thumb-{}", mask.0);
+    assert!(thumb_label(&rt, &thumb).ends_with(", back to adjustments"));
+
     escape(&mut rt);
     settled(&mut rt);
     rt.frame(1.0);
     assert!(rt.state.masks.open(), "Back stays in Mask mode");
     assert_eq!(rt.state.masks.adjusted(), Some(mask));
     assert!(has(&rt, "tool-builtin.basic"), "the tool row is back");
+    assert!(!thumb_label(&rt, &thumb).contains("back to adjustments"));
     escape(&mut rt);
     assert!(!rt.state.masks.open(), "then Back leaves Mask mode");
 }
@@ -2276,4 +2288,59 @@ fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
             }
         }
     }
+}
+
+/// The accessibility label of element `key`.
+fn thumb_label(rt: &Rt, key: &str) -> String {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .and_then(|e| e.label)
+        .unwrap_or_else(|| panic!("no label on {key}"))
+}
+
+/// The mask strip spans the photo stage, [`STRIP_INSET`] in from both of its sides.
+fn assert_strip_spans_the_stage(rt: &Rt) {
+    let stage = element_rect(rt, "preview-stage");
+    let strip = element_rect(rt, "mask-strip");
+    assert!(
+        (strip[0] - stage[0] - STRIP_INSET).abs() < 0.5
+            && (stage[0] + stage[2] - strip[0] - strip[2] - STRIP_INSET).abs() < 0.5,
+        "{strip:?} in {stage:?}"
+    );
+}
+
+/// On a wide window with many masks the strip still spans the stage, inset alike both sides.
+#[test]
+fn the_mask_strip_spans_a_wide_stage_with_many_masks() {
+    let mut rt = opened_at((1200.0, 800.0));
+    for _ in 0..8 {
+        add(&mut rt, "builtin.mask.radial");
+    }
+    rt.frame(1.0);
+    assert_strip_spans_the_stage(&rt);
+}
+
+/// With a layer selected (no bottom row) the panel's card runs through the bottom safe-area
+/// inset, as the bottom row's does, and the panel's content stays above it.
+#[test]
+fn a_selected_layer_panel_fills_the_bottom_inset() {
+    let mut rt = opened_at((390.0, 844.0));
+    let inset = 24.0;
+    rt.set_safe_area([0.0, 0.0, inset, 0.0]);
+    add(&mut rt, "builtin.mask.brush");
+    settled(&mut rt);
+    rt.frame(1.0);
+    assert!(rt.state.masks.layer_selected());
+    let shell = element_rect(&rt, "panel-shell");
+    let fill = element_rect(&rt, "panel-inset");
+    assert!(
+        (shell[1] + shell[3] - (844.0 - inset)).abs() < 0.5,
+        "{shell:?}"
+    );
+    assert!(
+        (fill[1] - (844.0 - inset)).abs() < 0.5 && (fill[3] - inset).abs() < 0.5,
+        "{fill:?}"
+    );
+    assert!((fill[2] - 390.0).abs() < 0.5, "{fill:?}");
 }

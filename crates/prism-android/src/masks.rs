@@ -2269,12 +2269,11 @@ pub(crate) fn strip(s: &State, stage: [f32; 2]) -> Option<El> {
         );
     }
     let open = !gesture_live(s) && (!layer || v.expanded);
-    // The strip spans the photo, so its thumbnails have the whole width.
-    let wide = stage[0] - 24.0;
+    // The strip spans the stage (pinned 12 pt in from both sides of `preview-stage`), so its
+    // thumbnails have the whole width.
     let mut card = col()
         .key("mask-strip")
-        .absolute(12.0, 8.0)
-        .w(wide)
+        .pin(Some(STRIP_INSET), Some(8.0), Some(STRIP_INSET), None)
         .max_h((stage[1] * STRIP_MAX_H).max(THUMB + 12.0))
         .clip_soft(16.0)
         .padding(6.0)
@@ -2297,6 +2296,8 @@ pub(crate) fn strip_expanded(s: &State) -> bool {
 
 /// The most of the stage's height the strip takes.
 const STRIP_MAX_H: f32 = 0.4;
+/// The strip's inset from each side of the stage.
+pub(crate) const STRIP_INSET: f32 = 12.0;
 
 /// The icon of mask `m`'s first layer's tool.
 fn first_icon(eng: &Engine, m: &MaskStack) -> String {
@@ -2324,6 +2325,12 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> 
         .fill(mask_colour(id))
         .a11y_hidden();
     let hidden = if m.enabled { "" } else { ", hidden" };
+    // While one of its layers is selected, the thumbnail is the way back to its adjustments.
+    let back = if selected && s.masks.layer_selected() {
+        ", back to adjustments"
+    } else {
+        ""
+    };
     col()
         .key(format!("mask-thumb-{}", id.0))
         .size(THUMB, THUMB)
@@ -2347,7 +2354,7 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> 
         .hover(t.hover)
         .press(t.press)
         .role("button")
-        .label(format!("{name}{hidden}"))
+        .label(format!("{name}{hidden}{back}"))
         .opacity(if m.enabled { 1.0 } else { 0.5 })
         .child(
             el().size(24.0, 24.0)
