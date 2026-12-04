@@ -2633,7 +2633,7 @@ fn range_and_on_canvas_math_maps_values() {
 }
 
 /// A minimal uncompressed 16-bit Bayer RGGB DNG of `w × h` photosites.
-fn synthetic_dng(w: u32, h: u32) -> Vec<u8> {
+pub(super) fn synthetic_dng(w: u32, h: u32) -> Vec<u8> {
     let le16 = |v: u16| {
         let mut b = [0u8; 4];
         b[..2].copy_from_slice(&v.to_le_bytes());
@@ -4942,8 +4942,9 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     assert_eq!(rt.state.frame_px, (80, 120), "edited view is rotated 90°");
 
     // Press and hold at fit for > 300ms.
-    let (px, py) = rt.find("preview").expect("preview");
+    // Past the stage's resize, so the photo's centre is where it lands.
     rt.frame(1.0);
+    let (px, py) = rt.find("preview").expect("preview");
     rt.pointer_down(px, py);
     for _ in 0..25 {
         rt.frame(1.0 / 60.0);
@@ -5184,8 +5185,9 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     }
 
     // Double-tap to zoom in to 100%.
-    let (px, py) = rt.find("preview").expect("preview");
+    // Past the stage's resize, so the photo's centre is where it lands.
     rt.frame(1.0);
+    let (px, py) = rt.find("preview").expect("preview");
     for _ in 0..2 {
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
@@ -5786,8 +5788,9 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
     rt.frame(1.0 / 60.0);
 
     // Zoom to 100% and settle.
-    let (px, py) = rt.find("preview").expect("preview");
+    // Past the stage's resize, so the photo's centre is where it lands.
     rt.frame(1.0);
+    let (px, py) = rt.find("preview").expect("preview");
     for _ in 0..2 {
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
@@ -6200,8 +6203,9 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
     assert!(!rt.state.zoom.is_zoomed());
     assert_photo_visible_this_frame(&rt, "after reset from 3200%");
 
-    let (px, py) = rt.find("preview").expect("preview");
+    // Past the stage's resize, so the photo's centre is where it lands.
     rt.frame(1.0);
+    let (px, py) = rt.find("preview").expect("preview");
     for _ in 0..2 {
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
@@ -6801,8 +6805,9 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     rt.frame(1.0 / 60.0);
 
     // Zoom to 100% and settle so multiple visible tiles exist at `old_rev`.
-    let (px, py) = rt.find("preview").expect("preview");
+    // Past the stage's resize, so the photo's centre is where it lands.
     rt.frame(1.0);
+    let (px, py) = rt.find("preview").expect("preview");
     for _ in 0..2 {
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
@@ -7038,8 +7043,9 @@ fn fit_layer_and_tiles_stay_consistent() {
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
 
-    let (px, py) = rt.find("preview").expect("preview");
+    // Past the stage's resize, so the photo's centre is where it lands.
     rt.frame(1.0);
+    let (px, py) = rt.find("preview").expect("preview");
     for _ in 0..2 {
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
@@ -7136,7 +7142,7 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
     settle(&mut rt, "vignette added", idle);
     rt.frame(1.0 / 60.0);
 
-    let (pcx, pcy) = rt.find("preview").expect("preview");
+    let (pcx, mut pcy) = rt.find("preview").expect("preview");
     let stage = rt.state.zoom.stage_size();
     let mut touch_id: u64 = 100;
     let mut touch_t: f64 = 1.0;
@@ -7171,17 +7177,22 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
         let interval = intervals_ms[round % intervals_ms.len()] as f64 / 1000.0;
         let (ox, oy) = offsets[round % offsets.len()];
         let (dx2, dy2) = drifts[round % drifts.len()];
-        let x1 = (pcx + ox).clamp(pcx - stage[0] * 0.4, pcx + stage[0] * 0.4);
-        let y1 = (pcy + oy).clamp(pcy - stage[1] * 0.35, pcy + stage[1] * 0.35);
-        let x2 = x1 + dx2;
-        let y2 = y1 + dy2;
 
         // Exercise transitions right before selected rounds:
         if round == 4 {
             // Prior pan while zoomed? Round 4 starts at fit; close panel so preview is bare too.
             close_panel(&mut rt);
             rt.frame(1.0 / 60.0);
+            // The stage grew: its photo's centre moved down.
+            rt.frame(1.0);
+            pcy = rt.find("preview").expect("preview").1;
         }
+        let x1 = (pcx + ox).clamp(pcx - stage[0] * 0.4, pcx + stage[0] * 0.4);
+        // Both taps land on the 2:1 photo (taps off it neither zoom nor hide the controls),
+        // which at fit is half the stage's width tall.
+        let y1 = pcy + oy * 0.5;
+        let x2 = x1 + dx2;
+        let y2 = y1 + dy2;
         if round == 5 {
             // Round 5 starts zoomed: pan first, then double-tap MUST still return to fit.
             assert!(rt.state.zoom.is_zoomed());
@@ -7385,8 +7396,9 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     rt.frame(1.0 / 60.0);
 
     // Double-tap to 100% and settle.
-    let (px, py) = rt.find("preview").expect("preview");
+    // Past the stage's resize, so the photo's centre is where it lands.
     rt.frame(1.0);
+    let (px, py) = rt.find("preview").expect("preview");
     for _ in 0..2 {
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
@@ -7510,8 +7522,9 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     rt.frame(1.0 / 60.0);
 
     // Zoom to 100% and settle.
-    let (px, py) = rt.find("preview").expect("preview");
+    // Past the stage's resize, so the photo's centre is where it lands.
     rt.frame(1.0);
+    let (px, py) = rt.find("preview").expect("preview");
     for _ in 0..2 {
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
@@ -9421,7 +9434,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();
-            tool_panel(s, eng, InstanceId(9), &k, 350.0, cx.env().scale)
+            tool_panel(s, eng, InstanceId(9), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
         poll: None,
@@ -9544,7 +9557,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();
-            tool_panel(s, eng, InstanceId(10), &k, 350.0, cx.env().scale)
+            tool_panel(s, eng, InstanceId(10), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
         poll: None,
@@ -9596,7 +9609,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();
-            tool_panel(s, eng, InstanceId(9), &k, 350.0, cx.env().scale)
+            tool_panel(s, eng, InstanceId(9), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
         poll: None,
@@ -9686,7 +9699,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();
-            tool_panel(s, eng, InstanceId(9), &k, 350.0, cx.env().scale)
+            tool_panel(s, eng, InstanceId(9), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
         poll: None,
@@ -11841,7 +11854,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();
-            tool_panel(s, eng, InstanceId(11), &k, 350.0, cx.env().scale)
+            tool_panel(s, eng, InstanceId(11), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
         poll: None,
@@ -11879,7 +11892,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
 }
 
 /// Opens Geometry's tab, where Guided Upright's controls and overlay live.
-fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
+pub(super) fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
@@ -11894,7 +11907,7 @@ fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
 
 /// Opens the Guided panel and waits for its uncropped, unscaled view to land (the guide
 /// layer mounts once the preview shows the view it maps through).
-fn open_guided_panel(rt: &mut Runtime<State>, id: InstanceId) {
+pub(super) fn open_guided_panel(rt: &mut Runtime<State>, id: InstanceId) {
     tap(rt, &format!("guides-open-{}", id.0));
     settle(rt, "guided view", |s| {
         idle(s) && s.base_crop_view == Some(CropView::Guided(id))

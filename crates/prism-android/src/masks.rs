@@ -18,10 +18,11 @@
 
 use crate::{
     Ctl, HEADER_H, INTERACTIVE_LONG_EDGE, PANEL_HEADER_H, PHOTO_TOUCH_SLOP, PREVIEW_LONG_EDGE,
-    PanelView, Place, QUICK_LONG_EDGE, Quality, STACK_ROW_GAP, STACK_ROW_H, Seg, StageLayout,
-    State, ToastKind, ZoomView, close_panels, entry_button, entry_row, eyedropper, guard,
-    header_button, history, icon, instance_header, instance_name, modal_layers, reorder_handle,
-    reorder_row, segment_button, segmented_control, tool_cell, tool_label, value_entry, widgets,
+    PanelParts, PanelView, Place, QUICK_LONG_EDGE, Quality, STACK_ROW_GAP, STACK_ROW_H, Seg,
+    StageLayout, State, ToastKind, ZoomView, close_panels, entry_button, entry_row, eyedropper,
+    guard, header_button, history, icon, instance_header, instance_name, modal_layers,
+    reorder_handle, reorder_row, segment_button, segmented_control, tool_cell, tool_label,
+    value_entry, widgets,
 };
 use prism_core::edit::{Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, StackEntry};
 use prism_core::engine::RenderRequest;
@@ -724,7 +725,12 @@ fn feather_button(s: &mut State, mask: InstanceId) {
 /// modifier stays, disabled.
 fn toggle_feather(s: &mut State, mask: InstanceId) {
     edit_mask_of(s, mask, Quality::Final, |m| {
-        if let Some(f) = m.mask.modifiers.iter_mut().find(|i| i.tool.0 == FEATHER_TOOL) {
+        if let Some(f) = m
+            .mask
+            .modifiers
+            .iter_mut()
+            .find(|i| i.tool.0 == FEATHER_TOOL)
+        {
             f.enabled = !f.enabled;
         }
     });
@@ -2271,13 +2277,14 @@ fn mask_colour(id: InstanceId) -> Color {
 }
 
 /// Mask mode's header, in place of the editor's and never like it: an accent fill, "Masks",
-/// undo and redo, the overlay toggle, the selected mask's adjustments, and ✓ to leave.
+/// undo and redo, the overlay toggle, and ✓ to leave (the selected mask's adjustments open from
+/// the tool row's stack cell).
 pub(crate) fn header(s: &State) -> El {
     let t = tok::theme(true);
     let overlay = s.masks.view.as_ref().is_some_and(|v| v.overlay);
     // A selected layer always shows its overlay: the toggle shows that, and does nothing.
     let layer = s.masks.layer_selected();
-    let mut r = row()
+    let r = row()
         .key("mask-header")
         .w_full()
         .px(4.0)
@@ -2323,9 +2330,6 @@ pub(crate) fn header(s: &State) -> El {
                 }
             })
         });
-    if s.masks.adjusted().is_some() {
-        r = r.child(crate::stack_button(s, "Adjustments"));
-    }
     r.child(
         header_button(s, "mask-done", "ui:check", "Done", false).on_press(|s: &mut State| {
             leave(s);
@@ -2572,7 +2576,11 @@ fn layers_card(s: &State, eng: &Engine, rec: &EditRecord, m: &MaskStack) -> El {
             .items_center()
             .justify_center()
             .radius(10.0)
-            .fill(if on { t.control_off } else { Color::TRANSPARENT })
+            .fill(if on {
+                t.control_off
+            } else {
+                Color::TRANSPARENT
+            })
             .hover(t.hover)
             .press(t.press)
             .role("button")
@@ -2976,11 +2984,17 @@ fn invert_button(s: &State, l: &MaskLayer, name: &str) -> El {
     })
 }
 
-/// The panel of the open layer: the editor's tool panel on its source, with how the layer
-/// joins the mask.
-pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale: f32) -> El {
+/// The panel of the open layer: the editor's tool panel on its source (its header pinned),
+/// with how the layer joins the mask.
+pub(crate) fn layer_panel(
+    s: &State,
+    id: InstanceId,
+    k: &Kit,
+    width: f32,
+    scale: f32,
+) -> PanelParts {
     let Some((m, l, def)) = current_layer(s).filter(|(_, l, _)| l.source.id == id) else {
-        return col();
+        return PanelParts::body(col());
     };
     let first = is_first(m, id);
     let ctl = Ctl {
@@ -2991,24 +3005,21 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
         track_h: crate::slider_track_h(s),
         state: s,
     };
-    let mut c = col()
-        .key(format!("panel-layer-{}", id.0))
-        .w_full()
-        .child(instance_header(s, def, &l.source))
-        .child(
-            row()
-                .w_full()
-                .gap(4.0)
-                .child(el().grow(1.0).min_w(0.0).child(combine_control(
-                    &format!("combine-{}", id.0),
-                    l.combine,
-                    first,
-                    move |s, combine| {
-                        edit_layer(s, id, Quality::Final, |l| l.combine = combine);
-                    },
-                )))
-                .child(invert_button(s, l, &def.name)),
-        );
+    let header = instance_header(s, def, &l.source);
+    let mut c = col().key(format!("panel-layer-{}", id.0)).w_full().child(
+        row()
+            .w_full()
+            .gap(4.0)
+            .child(el().grow(1.0).min_w(0.0).child(combine_control(
+                &format!("combine-{}", id.0),
+                l.combine,
+                first,
+                move |s, combine| {
+                    edit_layer(s, id, Quality::Final, |l| l.combine = combine);
+                },
+            )))
+            .child(invert_button(s, l, &def.name)),
+    );
     if first {
         c = c.child(
             row().w_full().h(HINT_H).center_y().child(
@@ -3062,7 +3073,7 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
         width,
         ctl.track_h,
     ));
-    crate::panel_content_transition(c.children(crate::packed_tail(s)))
+    PanelParts::new(header, c.children(crate::packed_tail(s)))
 }
 
 /// The "first layer always adds" line's height.
@@ -3171,13 +3182,20 @@ const DIALOG_PAD: f32 = 12.0;
 
 /// The selected mask's whole feather `id`: a bottom panel like a tool's, so the mask's edge
 /// stays in sight while its radius is dragged, with a switch turning the feather on and off
-/// (off keeps its amount). The Feather button or the mask's thumbnail closes it.
-pub(crate) fn feather_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale: f32) -> El {
+/// (off keeps its amount), pinned in its header. The Feather button or the mask's thumbnail
+/// closes it.
+pub(crate) fn feather_panel(
+    s: &State,
+    id: InstanceId,
+    k: &Kit,
+    width: f32,
+    scale: f32,
+) -> PanelParts {
     let (Some(inst), Some(eng)) = (s.find_instance(id), s.engine.as_ref()) else {
-        return col();
+        return PanelParts::body(col());
     };
     let Some(def) = eng.registry().tool(&inst.tool) else {
-        return col();
+        return PanelParts::body(col());
     };
     let t = tok::theme(true);
     let header = row()
@@ -3218,11 +3236,11 @@ pub(crate) fn feather_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scal
         track_h: crate::slider_track_h(s),
         state: s,
     };
-    crate::panel_content_transition(
+    PanelParts::new(
+        header.key("mask-feather-header"),
         col()
             .key(format!("panel-mask-feather-{}", id.0))
             .w_full()
-            .child(header)
             .children(ctl.tool_params(def, inst))
             .children(crate::packed_tail(s)),
     )

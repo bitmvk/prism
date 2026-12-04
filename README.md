@@ -20,8 +20,11 @@ HEIC and the raw formats it knows, such as DNG and often CR2, NEF or ARW); other
 raw formats it doesn't index, come in through **Other files…** in the album list, which copies
 them into the app. Each edit is saved as it is made (a slider drag once it pauses), so the
 library keeps it even if Android closes the app. In the editor, the tool icons along the bottom add or select
-tools, the stack icon (top right) reorders, hides and removes tools, and the download icon
-exports a full-resolution JPEG. The gear on the Library opens Settings.
+tools, the stack icon (first in that row) reorders, hides and removes tools, More lists every
+tool (its pencil pins tools and lets you long-press and drag the row's icons into another
+order), and the download icon exports a full-resolution JPEG. A tap on the photo hides
+everything but the photo and a double-tap on it zooms; while hidden, a tap anywhere brings the
+controls back. The gear on the Library opens Settings.
 
 ## Workspace
 
