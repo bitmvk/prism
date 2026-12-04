@@ -142,16 +142,107 @@ fn more_opens_the_browser_by_category_and_opens_tools_from_it() {
     assert_eq!(panel_view(&rt.state), PanelView::MaskTypes);
 }
 
+/// Whether the row's cell `key` wiggles: over a few frames it is drawn turned (its upright
+/// bounding box wider than its layout box).
+fn wiggles(rt: &mut Rt, key: &str) -> bool {
+    let mut turned = false;
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+        let e = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("no element `{key}`"));
+        turned |= e.rect[2] > e.target[2] + 0.5;
+    }
+    turned
+}
+
+/// The centre of the element keyed `key`.
+fn centre(rt: &Rt, key: &str) -> (f32, f32) {
+    let r = element_rect(rt, key);
+    (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
+}
+
+/// Scrolls the row back to its start (opening the browser from More may have scrolled it).
+fn scroll_row_home(rt: &mut Rt) {
+    let (x, y) = centre(rt, "tools");
+    rt.wheel_xy(x, y, 2000.0, 0.0);
+    rt.frame(1.0);
+}
+
+/// Steps frames until the row's wiggle has cooled down.
+fn calm(rt: &mut Rt) {
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// Opens the browser in edit mode, the row scrolled to its start.
+fn edit_pins(rt: &mut Rt) {
+    tap(rt, "tool-more");
+    settled(rt);
+    tap(rt, "pins-edit");
+    assert!(rt.state.pins_editing);
+    scroll_row_home(rt);
+}
+
+/// Presses the row's cell `key` and rests until it lifts.
+fn lift(rt: &mut Rt, key: &str) -> (f32, f32) {
+    let (x, y) = centre(rt, key);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.state.pin_drag.is_some_and(|p| p.lifted),
+        "{key} lifted: {:?}",
+        rt.state.pin_drag
+    );
+    // It shows lifted: drawn larger than its slot.
+    let e = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap();
+    assert!(e.rect[2] > e.target[2] * 1.05, "{key} drawn lifted: {e:?}");
+    (x, y)
+}
+
 #[test]
-fn pins_toggle_reorder_and_persist() {
+fn edit_mode_shows_pin_buttons_and_wiggles_the_rows_pins() {
     let dir = temp_dir("edit");
     let mut rt = opened();
     rt.state.app_data = AppData::load(Some(&dir));
     rt.frame(1.0 / 60.0);
 
-    // Unpinning Grain takes it off the row (and keeps it in the browser).
+    // Outside edit mode the browser's tools have no pin buttons, and the row is still.
     tap(&mut rt, "tool-more");
     settled(&mut rt);
+    assert!(has(&rt, "browse-builtin.basic"));
+    assert!(!has(&rt, "pin-builtin.basic"));
+    assert!(!wiggles(&mut rt, "tool-builtin.basic"));
+
+    // The pencil shows them and makes the pinned cells wiggle (not RAW's, the stack's or
+    // More's); there is no separate list of pins.
+    tap(&mut rt, "pins-edit");
+    assert!(has(&rt, "pin-builtin.basic"));
+    assert!(!has(&rt, "pins-list"));
+    for key in ["tool-builtin.basic", "tool-masks"] {
+        assert!(wiggles(&mut rt, key), "{key} wiggles");
+    }
+    for key in ["stack", "tool-more"] {
+        assert!(!wiggles(&mut rt, key), "{key} stays still");
+    }
+
+    // A tap on a wiggling cell opens nothing.
+    tap(&mut rt, "tool-builtin.basic");
+    assert_eq!(panel_view(&rt.state), PanelView::Tools);
+    assert!(rt.state.pins_editing);
+
+    // Unpinning Grain takes it off the row (and keeps it in the browser); pinning it again
+    // puts it at the row's end.
     tap(&mut rt, "tools-tab-Effects");
     tap(&mut rt, "pin-builtin.grain");
     let mut row = default_row();
@@ -160,38 +251,59 @@ fn pins_toggle_reorder_and_persist() {
     assert!(has(&rt, "browse-builtin.grain"));
     let stored = AppData::load(Some(&dir)).settings().pinned_tools.unwrap();
     assert!(!stored.iter().any(|p| p == "builtin.grain"), "{stored:?}");
-
-    // Pinning it again puts it at the row's end.
     tap(&mut rt, "pin-builtin.grain");
     let more = row.pop().unwrap();
     row.extend(["tool-builtin.grain".to_string(), more]);
     assert_eq!(row_keys(&rt), row);
 
-    // Edit mode reorders by dragging: Geometry two rows down.
+    // Done stops the wiggle and hides the pin buttons; so does closing the browser.
     tap(&mut rt, "pins-edit");
-    assert!(has(&rt, "pins-list"));
-    let handle = element_rect(&rt, "drag-pin-0");
-    let (x, y) = (handle[0] + handle[2] * 0.5, handle[1] + handle[3] * 0.5);
-    let pitch = crate::STACK_ROW_PITCH;
-    rt.frame(0.0);
-    rt.pointer_down(x, y);
+    calm(&mut rt);
+    assert!(!rt.state.pins_editing);
+    assert!(!has(&rt, "pin-builtin.basic"));
+    assert!(!wiggles(&mut rt, "tool-builtin.basic"));
+    tap(&mut rt, "pins-edit");
+    tap(&mut rt, "tool-more");
+    calm(&mut rt);
+    assert!(!rt.state.pins_editing);
+    assert!(!wiggles(&mut rt, "tool-builtin.basic"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
+    let dir = temp_dir("drag");
+    let mut rt = opened();
+    rt.state.app_data = AppData::load(Some(&dir));
     rt.frame(1.0 / 60.0);
-    for i in 1..=4 {
-        rt.pointer_move(x, y + pitch * 2.0 * i as f32 / 4.0 + 2.0);
+    edit_pins(&mut rt);
+
+    // Geometry two cells right.
+    let (x, y) = lift(&mut rt, "tool-builtin.geometry");
+    let lifted = element_rect(&rt, "tool-builtin.geometry");
+    let pitch = super::CELL_PITCH;
+    for i in 1..=8 {
+        rt.pointer_move(x + pitch * 2.0 * i as f32 / 8.0, y);
         rt.frame(1.0 / 60.0);
     }
-    rt.pointer_up(x, y + pitch * 2.0 + 2.0);
-    rt.frame(1.0 / 60.0);
+    // It follows the finger over the cells it passes, which make room.
+    let moved = element_rect(&rt, "tool-builtin.geometry");
+    assert!(
+        moved[0] > lifted[0] + pitch * 1.5,
+        "{moved:?} from {lifted:?}"
+    );
+    assert_eq!(rt.state.pin_drag.map(|p| p.to), Some(2));
+    rt.pointer_up(x + pitch * 2.0, y);
+    rt.frame(1.0);
+    let mut row = default_row();
     let geometry = row.remove(0);
     row.insert(2, geometry);
     assert_eq!(row_keys(&rt), row);
+    assert!(rt.state.pin_drag.is_none());
+    assert!(rt.state.pins_editing, "still editing");
 
-    // Unpinning from the list.
-    tap(&mut rt, "unpin-builtin.white_balance");
-    row.retain(|k| k != "tool-builtin.white_balance");
-    assert_eq!(row_keys(&rt), row);
-
-    // A new launch reads the same row back.
+    // The order is saved: a new launch reads it back.
+    tap(&mut rt, "pins-edit");
     let pins = AppData::load(Some(&dir)).settings().pinned_tools.unwrap();
     let want: Vec<String> = row
         .iter()
@@ -200,6 +312,84 @@ fn pins_toggle_reorder_and_persist() {
         .collect();
     assert_eq!(pins, want);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_quick_drag_on_a_pinned_cell_pans_the_row_instead() {
+    let mut rt = opened();
+    edit_pins(&mut rt);
+    let first = element_rect(&rt, "tool-builtin.geometry");
+    let (x, y) = centre(&rt, "tool-builtin.basic");
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    for i in 1..=6 {
+        rt.pointer_move(x - 20.0 * i as f32, y);
+        rt.frame(1.0 / 60.0);
+    }
+    // Resting now doesn't lift it any more.
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!rt.state.pin_drag.is_some_and(|p| p.lifted));
+    rt.pointer_up(x - 120.0, y);
+    rt.frame(1.0);
+    assert_eq!(row_keys(&rt), default_row(), "nothing moved");
+    let panned = element_rect(&rt, "tool-builtin.geometry");
+    assert!(
+        panned[0] < first[0] - 60.0,
+        "the row panned: {panned:?} from {first:?}"
+    );
+}
+
+#[test]
+fn a_lifted_cell_near_an_end_scrolls_the_hidden_cells_into_view() {
+    let mut rt = opened();
+    edit_pins(&mut rt);
+    let tools = element_rect(&rt, "tools");
+    let last = format!("tool-{}", DEFAULT_PINS[DEFAULT_PINS.len() - 1]);
+    let hidden = |rt: &Rt, key: &str| {
+        let r = element_rect(rt, key);
+        r[0] + r[2] > tools[0] + tools[2] + 0.5 || r[0] < tools[0] - 0.5
+    };
+    assert!(hidden(&rt, &last), "the last pin starts out of view");
+
+    // Lift Geometry and hold it at the right end: the row scrolls to its end.
+    let (x, y) = lift(&mut rt, "tool-builtin.geometry");
+    let edge = tools[0] + tools[2] - 10.0;
+    for i in 1..=10 {
+        rt.pointer_move(x + (edge - x) * i as f32 / 10.0, y);
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..240 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!hidden(&rt, &last), "the row scrolled to its end");
+    rt.pointer_up(edge, y);
+    rt.frame(1.0);
+    let row = row_keys(&rt);
+    let at = row
+        .iter()
+        .position(|k| k == "tool-builtin.geometry")
+        .unwrap();
+    assert!(
+        at >= DEFAULT_PINS.len() - 2,
+        "dropped near the end: {row:?}"
+    );
+
+    // Back at the start: holding at the left end scrolls back.
+    let key = format!("tool-{}", DEFAULT_PINS[DEFAULT_PINS.len() - 1]);
+    let (x, y) = lift(&mut rt, &key);
+    let edge = tools[0] + 10.0;
+    for i in 1..=10 {
+        rt.pointer_move(x + (edge - x) * i as f32 / 10.0, y);
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..240 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(edge, y);
+    rt.frame(1.0);
+    assert_eq!(row_keys(&rt)[0], key, "dropped at the start");
 }
 
 #[test]

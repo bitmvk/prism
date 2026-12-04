@@ -1939,8 +1939,8 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
 }
 
 /// Mask mode's header replaces the editor's and looks like it in nothing but its undo and
-/// redo: an accent fill, "Masks", the overlay toggle, the adjustments (with a mask selected)
-/// and ✓.
+/// redo: an accent fill, "Masks", the overlay toggle and ✓ (a selected mask's adjustments
+/// open from the tool row's stack cell).
 #[test]
 fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
     let mut rt = crate::tests::opened_at((320.0, 700.0));
@@ -1994,10 +1994,11 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
             "undo",
             "redo",
             "mask-overlay-toggle",
-            "stack",
             "mask-done",
         ],
     );
+    // The adjustments open from the tool row's first cell, not the header.
+    assert!(has(&rt, "stack"));
     // The strip stays on the photo.
     let [x, _, w, _] = element_rect(&rt, "mask-strip");
     assert!(x >= 0.0 && x + w <= 320.5, "{x} {w}");

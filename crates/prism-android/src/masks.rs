@@ -2150,7 +2150,7 @@ pub(crate) fn header(s: &State) -> El {
     let overlay = s.masks.view.as_ref().is_some_and(|v| v.overlay);
     // A selected layer always shows its overlay: the toggle shows that, and does nothing.
     let layer = s.masks.layer_selected();
-    let mut r = row()
+    let r = row()
         .key("mask-header")
         .w_full()
         .px(4.0)
@@ -2196,9 +2196,6 @@ pub(crate) fn header(s: &State) -> El {
                 }
             })
         });
-    if s.masks.adjusted().is_some() {
-        r = r.child(crate::stack_button(s, "Adjustments"));
-    }
     r.child(
         header_button(s, "mask-done", "ui:check", "Done", false).on_press(|s: &mut State| {
             leave(s);

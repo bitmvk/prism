@@ -320,7 +320,8 @@ pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
     Some(crate::modal_layers("value-entry", 0.55, card, avoid))
 }
 
-/// A dialog's card: `title`, `body` and a row of `buttons` at the bottom right. When the
+/// A dialog's card: `title`, `body` and a row of `buttons` at the bottom right. A tap on its
+/// background stays on it. When the
 /// window is too short for it (a landscape phone with the keyboard up), the card shrinks to the
 /// space [`crate::modal_layers`] leaves and only its body scrolls, so the title and the
 /// buttons stay in view.
@@ -332,7 +333,7 @@ pub(crate) fn dialog_card(
     buttons: Vec<El>,
 ) -> El {
     let t = tok::theme(true);
-    col()
+    crate::takes_presses(col())
         .key(key.to_string())
         .role("dialog")
         .label(label)
