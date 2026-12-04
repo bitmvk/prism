@@ -223,8 +223,10 @@ fn a_mask_adjustments_row_and_browser_leave_out_masks_and_geometry() {
     assert!(!has(&rt, "tools-tab-Masking") && !has(&rt, "tools-tab-Geometry"));
 }
 
+/// Tool-row panels stay within a third of the window (a selected mask layer, which has no bottom
+/// row, may take that row's height too: see the masks tests).
 #[test]
-fn panels_have_no_close_button_and_stay_within_a_third_of_the_window() {
+fn tool_row_panels_have_no_close_button_and_stay_within_a_third_of_the_window() {
     let mut rt = opened();
     let window_h = 844.0;
     for key in [

@@ -39,7 +39,10 @@ pub(crate) const DRAG_SLOP: f32 = 2.0;
 /// A compact slider row in points: the name and value on a [`CONTROL_LABEL_H`] line, then a
 /// [`SLIDER_TRACK_H`] track zone with a [`SLIDER_KNOB_D`] thumb. The control itself is
 /// [`SLIDER_HIT_H`] tall and reaches [`SLIDER_HIT_OVERHANG`] past the track zone on both sides
-/// (through negative margins), so the thumb keeps a 48 dp touch area.
+/// (through negative margins), so the thumb keeps a 48 dp touch area. A row packed into a short
+/// panel has a shorter zone (down to [`SLIDER_TRACK_MIN`]) and reaches `(48 − track) / 2` past
+/// it, at most 16: still inside its own label line above, and below over the next row (which
+/// paints above it, so wins) or, under the last row, over the room the panel keeps for it.
 ///
 /// The overhang lies over this row's label line and the next row's. Who gets a touch there:
 /// 1. a value label ([`VALUE_HIT_H`] tall) always wins: its line paints above its own slider,

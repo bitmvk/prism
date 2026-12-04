@@ -5,8 +5,9 @@
 //!
 //! Editor layout: back to the Library (top left), undo, redo, export and the stack (top right), the photo, then a bar
 //! of the pinned tools with More at its end ([`tool_row`]) and, only while a tool, the RAW
-//! settings, the tools browser or the stack is open, that panel (at most about a
-//! third of the screen; its content scrolls). Tapping a tool icon opens it for editing; a tool
+//! settings, the tools browser or the stack is open, that panel (as tall as its content up to
+//! about a third of the screen, a bit more for a mask layer, which has no bottom row; slider rows
+//! pack tighter to fit, and what still doesn't fit scrolls). Tapping a tool icon opens it for editing; a tool
 //! that is not in the stack yet is added on its first real change, so opening and closing a
 //! panel leaves the stack untouched. Tapping the active icon again closes it; the stack button
 //! lists the stack for reordering, toggling and removing. A single tap on the photo hides or
@@ -143,11 +144,14 @@ const PANEL_PAD_B: f32 = 8.0;
 /// A section heading line inside a panel.
 const SECTION_H: f32 = 16.0;
 /// Panel heights. Panels of plain rows of controls (tool and mask layer panels) are as tall as
-/// their rows ([`Rows`]); content whose height isn't known up front scrolls inside [`PANEL_H`]
-/// (Basic shows four sliders). Every panel is capped at a third of the window, plus the bottom
-/// row's height while there is none (a selected mask layer) ([`panel_height`]): wheel and curve groups shrink to fit whole and plain rows pack their
-/// sliders to fit ([`panel_room`]); what still doesn't fit scrolls.
+/// their rows ([`Rows`]); else [`PANEL_H`] (Basic: its sections aren't modelled, and it has too
+/// many rows to fit anyway, so it shows four sliders and scrolls), or [`LAYER_PANEL_H`] for a
+/// layer whose rows aren't modelled. Every panel is capped at a third of the window; a selected
+/// mask layer has no bottom row, so its cap rises by that row's height ([`panel_height`]).
+/// Under the cap wheel and curve groups shrink to fit whole and plain rows pack their sliders
+/// to fit ([`panel_room`], [`slider_track_h`]); what still doesn't fit scrolls.
 const PANEL_H: f32 = 260.0;
+const LAYER_PANEL_H: f32 = 320.0;
 const RAW_PANEL_H: f32 = 250.0;
 const WHEEL_PANEL_H: f32 = 412.0;
 const CURVE_PANEL_H: f32 = 320.0;
@@ -771,6 +775,9 @@ struct ExportOut {
 /// Cached input [`Ctx`] entry for the currently open tool on the UI thread.
 type CachedToolCtx = (u64, InstanceId, bool, u64, Ctx);
 
+/// [`State::rows_cache`] key: the panel view, its controls' width bits and `edit_rev`.
+type RowsKey = (PanelView, u32, u64);
+
 /// [`State::prefix_sig`] cache entry: `(open_gen, edit_rev, id, pending, tool)` and the
 /// signature computed for it.
 type CachedPrefixSig = ((u64, u64, InstanceId, Option<Place>, ToolId), u64);
@@ -918,6 +925,8 @@ pub struct State {
     /// so returning from zoom to fit skips re-rendering when `preview` is already fresh.
     edit_rev: u64,
     fit_preview_rev: u64,
+    /// [`panel_rows`]' last answer and its [`RowsKey`].
+    rows_cache: Cell<Option<(RowsKey, Option<Rows>)>>,
     /// Transient toast notification shown over the photo for real errors and export results.
     toast: Option<Toast>,
     toast_seq: u64,
@@ -1180,6 +1189,7 @@ impl State {
             base_frame_px: (0, 0),
             edit_rev: 0,
             fit_preview_rev: 0,
+            rows_cache: Cell::new(None),
             toast: None,
             toast_seq: 0,
             selected: None,
@@ -6863,7 +6873,7 @@ fn tool_panel(s: &State, eng: &Engine, id: InstanceId, k: &Kit, width: f32, scal
     for child in ctl.tool_params(def, inst) {
         c = c.child(child);
     }
-    panel_content_transition(c)
+    panel_content_transition(c.children(packed_tail(s)))
 }
 
 /// Opens the Guided panel on geometry instance `id`: its guides can be picked and edited,
@@ -7649,6 +7659,8 @@ fn kind_has_band_group(kind: &ParamKind) -> bool {
 struct Rows {
     fixed: f32,
     sliders: u16,
+    /// The last row is a slider, whose hit area reaches past it ([`Rows::tail`]).
+    last_slider: bool,
 }
 
 impl Rows {
@@ -7656,6 +7668,7 @@ impl Rows {
         Rows {
             fixed: h,
             sliders: 0,
+            last_slider: false,
         }
     }
 
@@ -7663,6 +7676,7 @@ impl Rows {
         Rows {
             fixed: 0.0,
             sliders: n,
+            last_slider: n > 0,
         }
     }
 
@@ -7671,16 +7685,35 @@ impl Rows {
         self.fixed + f32::from(self.sliders) * widgets::SLIDER_ROW_H
     }
 
-    /// The slider track zone that fits these rows into `room`: full size when they fit as they
-    /// are; shrunk evenly when that makes them fit whole; full size again when even
-    /// [`widgets::SLIDER_TRACK_MIN`] zones don't fit, so the panel scrolls rows of the usual size.
+    /// The room kept under the rows when their sliders' track zones are `track_h` tall: a last
+    /// slider's 48 pt hit area reaches `(48 − track_h) / 2` past its row; the panel's bottom pad
+    /// covers that at full size, and this the rest, so the panel's clip never cuts it.
+    fn tail(self, track_h: f32) -> f32 {
+        if self.last_slider {
+            (widgets::SLIDER_TRACK_H - track_h).max(0.0) * 0.5
+        } else {
+            0.0
+        }
+    }
+
+    /// The slider track zone that fits these rows (and their [`Rows::tail`]) into `room`: full
+    /// size when they fit as they are; shrunk evenly when that makes them fit whole; full size
+    /// again when even [`widgets::SLIDER_TRACK_MIN`] zones don't fit, so the panel scrolls rows
+    /// of the usual size.
     fn track_h(self, room: f32) -> f32 {
         if self.sliders == 0 || self.height() <= room {
             return widgets::SLIDER_TRACK_H;
         }
-        let track_h = (room - self.fixed) / f32::from(self.sliders) - widgets::CONTROL_LABEL_H;
+        // room = fixed + n (label + t) + tail(t), with tail(t) = (32 − t) / 2 under a last slider.
+        let n = f32::from(self.sliders);
+        let last = if self.last_slider { 1.0 } else { 0.0 };
+        let track_h = (room
+            - self.fixed
+            - n * widgets::CONTROL_LABEL_H
+            - last * widgets::SLIDER_TRACK_H * 0.5)
+            / (n - last * 0.5);
         if track_h >= widgets::SLIDER_TRACK_MIN {
-            track_h
+            track_h.min(widgets::SLIDER_TRACK_H)
         } else {
             widgets::SLIDER_TRACK_H
         }
@@ -7690,9 +7723,15 @@ impl Rows {
 impl std::ops::Add for Rows {
     type Output = Rows;
     fn add(self, o: Rows) -> Rows {
+        let empty = o.sliders == 0 && o.fixed == 0.0;
         Rows {
             fixed: self.fixed + o.fixed,
             sliders: self.sliders + o.sliders,
+            last_slider: if empty {
+                self.last_slider
+            } else {
+                o.last_slider
+            },
         }
     }
 }
@@ -7713,9 +7752,22 @@ fn control_rows(kind: &ParamKind, width: f32) -> Option<Rows> {
 
 /// The plain rows under the header of panel `view` (a tool's, a mask feather's or a mask
 /// layer's), White Balance's own rows included; `None` for other panels and for tools with
-/// groups, tabs or controls of unknown height.
+/// groups, tabs or controls of unknown height. Several callers ask each frame, so the answer is
+/// kept until the view, the panel's width or the record changes ([`State::rows_cache`]).
 fn panel_rows(s: &State, view: PanelView) -> Option<Rows> {
-    let width = panel_width();
+    let key = (view, panel_width().to_bits(), s.edit_rev);
+    if let Some((k, rows)) = s.rows_cache.get()
+        && k == key
+    {
+        return rows;
+    }
+    let rows = model_rows(s, view, panel_width());
+    s.rows_cache.set(Some((key, rows)));
+    rows
+}
+
+/// [`panel_rows`] computed afresh for controls `width` wide.
+fn model_rows(s: &State, view: PanelView, width: f32) -> Option<Rows> {
     let id = match view {
         PanelView::Layer(id) => return masks::layer_rows(s, id, width),
         PanelView::Tool(id) | PanelView::MaskFeather(id) => id,
@@ -7746,15 +7798,28 @@ fn shown_kinds(def: &ToolDef) -> Vec<&ParamKind> {
         .collect()
 }
 
-/// The track zone of the open panel's slider rows: packed to fit [`panel_room`] when its plain
-/// rows ([`panel_rows`]) need it, else full size.
+/// The open panel's plain rows ([`panel_rows`]) and their track zone: packed to fit
+/// [`panel_room`] when they need it, else full size.
+fn packed_rows(s: &State) -> Option<(Rows, f32)> {
+    let rows = panel_rows(s, panel_view(s))?;
+    Some((rows, rows.track_h(panel_room(s))))
+}
+
+/// The track zone of the open panel's slider rows ([`packed_rows`]).
 fn slider_track_h(s: &State) -> f32 {
-    panel_rows(s, panel_view(s)).map_or(widgets::SLIDER_TRACK_H, |rows| rows.track_h(panel_room(s)))
+    packed_rows(s).map_or(widgets::SLIDER_TRACK_H, |(_, track_h)| track_h)
+}
+
+/// The room a packed panel keeps under its rows ([`Rows::tail`]), when it needs any.
+fn packed_tail(s: &State) -> Option<El> {
+    let h = packed_rows(s).map_or(0.0, |(rows, track_h)| rows.tail(track_h));
+    (h > 0.0).then(|| el().key("panel-tail").w_full().h(h).a11y_hidden())
 }
 
 /// Height of the panel between the photo and the tool row in points: [`content_height`], at
-/// most a third of the window so the photo stays large (the panel's content scrolls). Without
-/// a bottom row (a selected mask layer) the cap rises by that row's height.
+/// most a third of the window so the photo stays large (wheel and curve groups shrink, plain
+/// rows pack, [`slider_track_h`]; what still doesn't fit scrolls). Without a bottom row (a
+/// selected mask layer) the cap rises by that row's height.
 fn panel_height(s: &State, view: PanelView) -> f32 {
     let chip = if masks::has_chip(s, view) {
         masks::CHIP_H
@@ -7800,8 +7865,10 @@ fn content_height(s: &State, view: PanelView) -> f32 {
         PanelView::MaskTypes => return masks::PICKER_PANEL_H,
         _ => {}
     }
-    if let Some(rows) = panel_rows(s, view) {
-        return PANEL_HEADER_H + rows.height() + PANEL_PAD_B;
+    match (panel_rows(s, view), view) {
+        (Some(rows), _) => return PANEL_HEADER_H + rows.height() + PANEL_PAD_B,
+        (None, PanelView::Layer(_)) => return LAYER_PANEL_H,
+        _ => {}
     }
     if let PanelView::Tool(id) | PanelView::MaskFeather(id) = view
         && let Some(inst) = s.find_instance(id)

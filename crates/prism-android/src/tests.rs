@@ -197,7 +197,8 @@ pub(super) fn reveal_in_strip(rt: &mut Runtime<State>, key: &str) {
 }
 
 /// Scrolls the bottom panel, as a finger would, until its element `key` is wholly in view
-/// (panels are at most a third of the window, so tall content scrolls).
+/// (panels are capped at a third of the window, a bit more for a mask layer, and content that
+/// doesn't fit even with packed slider rows scrolls).
 pub(super) fn reveal_in_panel(rt: &mut Runtime<State>, key: &str) {
     reveal_in(rt, "panel", key, PANEL_PAD_B);
 }
@@ -13389,6 +13390,27 @@ pub(super) fn panel_fits(rt: &Runtime<State>, content: &str, sliders: &[String],
     if natural <= cap {
         assert_eq!(track_h, widgets::SLIDER_TRACK_H, "{content} fits as it is");
     }
+    // The row model matches the render: a modelled panel at its natural height, or packed,
+    // ends exactly at its content (no empty band, nothing cut).
+    if packed_rows(s).is_some() && (natural <= cap || track_h < widgets::SLIDER_TRACK_H) {
+        assert!(
+            (c[1] + c[3] - (panel[1] + panel[3] - PANEL_PAD_B)).abs() < 0.5,
+            "{content} {c:?} in {panel:?}"
+        );
+    }
+    // A last slider keeps its whole 48 pt hit area: the panel's clip doesn't cut it.
+    if fits && packed_rows(s).is_some_and(|(rows, _)| rows.last_slider) {
+        let key = sliders.last().unwrap();
+        let r = element_rect(rt, key);
+        let x = r[0] + r[2] * 0.5;
+        for y in [r[1] + 0.5, r[1] + r[3] - 0.5] {
+            assert_eq!(
+                hit_key(rt, x, y).as_deref(),
+                Some(key.as_str()),
+                "{content}: {key} {r:?} at y {y}"
+            );
+        }
+    }
     eprintln!(
         "{content}: panel {} (content {natural}, cap {cap}), track {track_h}, fits {fits}",
         shell[3]
@@ -13396,8 +13418,28 @@ pub(super) fn panel_fits(rt: &Runtime<State>, content: &str, sliders: &[String],
     fits
 }
 
-/// The keys of tool `id`'s shown slider parameters.
+/// The key of the element an interactive press at window point (`x`, `y`) lands on.
+pub(super) fn hit_key(rt: &Runtime<State>, x: f32, y: f32) -> Option<String> {
+    rt.element_at_with(x, y, rune::Pick::new().interactive(true))
+        .and_then(|p| p.key().map(String::from))
+}
+
+/// The keys of tool `id`'s shown slider parameters (Float, Int and Angle, in structs too), in
+/// panel order.
 fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {
+    fn walk(id: InstanceId, specs: &[ParamSpec], path: &[Seg], out: &mut Vec<String>) {
+        for p in specs.iter().filter(|p| !p.hidden) {
+            let mut at = path.to_vec();
+            at.push(Seg::Key(p.key.clone()));
+            match &p.kind {
+                ParamKind::Float { .. } | ParamKind::Int { .. } | ParamKind::Angle { .. } => {
+                    out.push(param_key(id, &at))
+                }
+                ParamKind::Struct { fields } => walk(id, fields, &at, out),
+                _ => {}
+            }
+        }
+    }
     let inst = s.find_instance(id).unwrap();
     let def = s
         .engine
@@ -13406,15 +13448,14 @@ fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {
         .registry()
         .tool(&inst.tool)
         .unwrap();
-    def.params
-        .iter()
-        .filter(|p| !p.hidden && matches!(p.kind, ParamKind::Float { .. }))
-        .map(|p| param_key(id, &[Seg::Key(p.key.clone())]))
-        .collect()
+    let mut out = Vec::new();
+    walk(id, &def.params, &[], &mut out);
+    out
 }
 
 /// Plain slider panels are as tall as their rows, up to a third of the window; slider rows pack
-/// to fit when that makes them fit whole, else (Basic) the panel scrolls full-size rows.
+/// to fit when that makes them fit whole, else the panel scrolls full-size rows. Basic stays at
+/// `PANEL_H` and scrolls (accepted: its sections aren't modelled and it has too many rows).
 #[test]
 fn plain_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     for size in [(390.0, 844.0), (360.0, 640.0), (320.0, 700.0)] {
@@ -13427,14 +13468,8 @@ fn plain_panels_size_to_their_rows_and_pack_sliders_to_fit() {
                 panic!("{tool}: {:?}", panel_view(&rt.state));
             };
             let content = format!("panel-tool-{}", id.0);
-            let mut keys = slider_keys(&rt.state, id);
-            if tool == "builtin.basic" {
-                keys = vec![param_key(
-                    id,
-                    &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
-                )];
-            }
-            let fits = panel_fits(&rt, &content, &keys[..keys.len().min(4)], cap);
+            let keys = slider_keys(&rt.state, id);
+            let fits = panel_fits(&rt, &content, &keys, cap);
             assert_eq!(fits, tool != "builtin.basic", "{size:?}: {tool}");
         }
     }

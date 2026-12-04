@@ -2259,8 +2259,9 @@ fn layer_sliders(s: &State, id: InstanceId) -> Vec<String> {
 
 /// A layer's panel is as tall as its rows, up to its cap (a third of the window and the bottom
 /// row's room). On a tall phone the Brush, Radial and Linear panels show whole (packing their
-/// sliders where needed); Color Range's picker keeps its height, so its panel scrolls. On
-/// shorter windows what can't fit whole scrolls full-size rows; every hit area stays 48.
+/// sliders where needed); Color Range's picker keeps its height, so its panel scrolls (accepted:
+/// a few panels may scroll). On shorter windows what can't fit whole scrolls full-size rows;
+/// every hit area stays 48.
 #[test]
 fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0), (320.0, 700.0)] {
@@ -2285,6 +2286,81 @@ fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
             }
             if tool == "builtin.mask.linear" {
                 assert!(fits, "{size:?}: {tool}");
+            }
+        }
+    }
+}
+
+/// A layer that isn't its mask's first has no hint line, so its rows pack less (or not at all).
+#[test]
+fn later_layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
+    for size in [(390.0_f32, 844.0_f32), (360.0, 640.0)] {
+        let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
+        let mut rt = opened_at(size);
+        add(&mut rt, "builtin.mask.linear");
+        for tool in ["builtin.mask.brush", "builtin.mask.radial"] {
+            let id = add_layer_of(&mut rt, tool);
+            rt.frame(1.0);
+            assert_ne!(layer_ids(&rt.state)[0], id, "not the first layer");
+            let fits = crate::tests::panel_fits(
+                &rt,
+                &format!("panel-layer-{}", id.0),
+                &layer_sliders(&rt.state, id),
+                cap,
+            );
+            if size.1 == 844.0 {
+                assert!(fits, "{size:?}: {tool}");
+            }
+            adjust(&mut rt);
+        }
+    }
+}
+
+/// A packed slider's hit area reaches past its track zone but never takes a touch from the
+/// control above it: the centre of the Erase switch and of each combine button, and a point
+/// 2 pt above each one's bottom edge, land on that control, in packed panels and full-size ones.
+#[test]
+fn packed_sliders_leave_the_controls_above_them_their_touches() {
+    for size in [(390.0_f32, 844.0_f32), (360.0, 640.0)] {
+        let mut rt = opened_at(size);
+        let first = add(&mut rt, "builtin.mask.brush");
+        rt.frame(1.0);
+        let mut layers = vec![(first, true)];
+        for tool in ["builtin.mask.brush", "builtin.mask.radial"] {
+            adjust(&mut rt);
+            layers.push((add_layer_of(&mut rt, tool), false));
+        }
+        for (id, is_first) in layers {
+            rt.update(|s, _| select_layer(s, id));
+            settled(&mut rt);
+            rt.frame(1.0);
+            assert_eq!(rt.state.masks.open_layer(), Some(id));
+            let track_h = crate::slider_track_h(&rt.state);
+            let mut keys = Vec::new();
+            let erase = crate::param_key(id, &[Seg::Key("erase".into())]);
+            if has(&rt, &erase) {
+                keys.push(erase);
+            }
+            if !is_first {
+                keys.extend(
+                    ["Add", "Subtract", "Intersect"].map(|c| format!("combine-{}-{c}", id.0)),
+                );
+            }
+            for key in keys {
+                let r = element_rect(&rt, &key);
+                let x = r[0] + r[2] * 0.5;
+                for y in [r[1] + r[3] * 0.5, r[1] + r[3] - 2.0] {
+                    let hit = crate::tests::hit_key(&rt, x, y);
+                    eprintln!(
+                        "{size:?} layer {} track {track_h}: {key} at {y} -> {hit:?}",
+                        id.0
+                    );
+                    assert_eq!(
+                        hit.as_deref(),
+                        Some(key.as_str()),
+                        "{size:?} track {track_h}"
+                    );
+                }
             }
         }
     }

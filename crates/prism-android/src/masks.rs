@@ -2978,7 +2978,7 @@ pub(crate) fn layer_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scale:
         width,
         ctl.track_h,
     ));
-    crate::panel_content_transition(c)
+    crate::panel_content_transition(c.children(crate::packed_tail(s)))
 }
 
 /// The "first layer always adds" line's height.
@@ -3121,7 +3121,8 @@ pub(crate) fn feather_panel(s: &State, id: InstanceId, k: &Kit, width: f32, scal
             .key(format!("panel-mask-feather-{}", id.0))
             .w_full()
             .child(header)
-            .children(ctl.tool_params(def, inst)),
+            .children(ctl.tool_params(def, inst))
+            .children(crate::packed_tail(s)),
     )
 }
 
