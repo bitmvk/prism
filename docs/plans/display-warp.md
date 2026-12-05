@@ -1,0 +1,89 @@
+# Plan: the screen moves the photo, renders only change its content
+
+Status: agreed direction, not started (2026-12-06, after 0.10.120+tone-presence).
+Background:
+- [zoom-and-geometry-feedback.md](../research/zoom-and-geometry-feedback.md) covers how
+  darktable, vkdt, RawTherapee, Adobe's patent and others handle this.
+- [crop-zoom-render-path.md](../research/crop-zoom-render-path.md) is Prism's current render
+  path, with root causes, read at d2f18c5.
+
+## Problems this solves
+
+1. **Crop view zoom.**
+   - The view shifts when the sharp render lands.
+   - Zooming back out shows a stale image, e.g. without the constrained crop.
+   - The crop view can get stuck until the app is backgrounded.
+2. **Geometry and zoom lag.** Every geometry slider tick runs a render job before the
+   photo can change:
+   - queue the job;
+   - render geometry and every tool above it;
+   - encode, read back to the CPU and copy;
+   - upload to Rune.
+
+   So the guides and crop box, which are drawn from live params, run ahead of the photo.
+
+## The mechanism
+
+Rune draws an image Prism already holds on the GPU, through the current geometry and zoom,
+every frame. A render is needed only when the photo's content changes, never because it
+moved.
+
+1. **Present GPU textures directly.** No readback, CPU copy or re-upload.
+   - Either Prism renders with Rune's wgpu device and a Rune element samples an external
+     texture, or Rune gains an Android `AHardwareBuffer` path.
+   - Every remaining render gets cheaper, and this is the base for 2 and 3.
+2. **Every displayed layer is tagged with its placement:**
+   - the region of the source it covers;
+   - the geometry it was rendered with;
+   - the record revision.
+
+   Each frame the display shader maps it through the current geometry and zoom (a 3×3
+   matrix; a mesh for lens distortion). A stale layer can be stale in content, never in
+   position. A coarse whole-photo layer always sits underneath, and sharp tiles are
+   requested only where coverage is missing (darktable's model).
+3. **Geometry drags don't render.** This covers rotate, X/Y offset, scale, perspective,
+   crop and pinch zoom.
+   - At drag start, take the **post-stack image rendered with the dragged geometry instance
+     at identity**.
+   - Warp it at display time every frame, using the same matrix the guides and crop box
+     use.
+   - **Tools above geometry (vignette, grain, sharpen, or whatever the user stacked
+     there): option 2, decided by Vivek.** They are in that image and ride along with
+     the warp. During the drag the vignette turns with the photo instead of staying centred
+     on the frame, and grain is slightly resampled.
+   - One Final render on release corrects them. Nothing blinks.
+   - This is a general rule for any tool above the dragged geometry instance, not a list
+     of named tools.
+4. **Other sliders keep rendering while dragging.**
+   - They use the Interactive proxy tier, resuming from the cached prefix below the edited
+     tool, as today.
+   - A render that is already stale is abandoned between stack entries.
+   - One Final render runs on release.
+5. **A frame counts as current only once it has landed.** Tiles of the Final render fade
+   in over the coarse layer, in the same place.
+
+## First step: the bug fixes for the stuck/stale crop zoom
+
+These stand on their own and can ship before the mechanism; see §6 of
+`crop-zoom-render-path.md`.
+- The fit layer is marked current only when its render lands (`fit_requested_rev`
+  vs `fit_preview_rev`).
+- `finish_unzoom` and `schedule_zoom_tiles` never drop the only fit render without
+  re-requesting it.
+- `poll` re-requests a Final when the shown base doesn't match the current crop view or
+  record.
+- A regression test: crop view, Constrain plus keystone, release, zoom-in framing before
+  the fit lands, then zoom out.
+
+## Open decisions (Vivek)
+
+- Does crop-view geometry write to the edit on every tick, or only on release, as
+  darktable and vkdt do? The recommendation is on release, with Constrain refitting once
+  then.
+- Should the Rune texture input share the wgpu device or use `AHardwareBuffer`? This is a
+  Rune API change.
+
+## Unrelated, still open
+
+The DNG crop crash (`IMG_20261201_154523.dng`) doesn't reproduce on the host, even with
+phone GPU limits. It needs a device log (bug report or logcat).
