@@ -19,7 +19,7 @@
 use crate::{
     Ctl, HEADER_H, INTERACTIVE_LONG_EDGE, PANEL_HEADER_H, PHOTO_TOUCH_SLOP, PREVIEW_LONG_EDGE,
     PanelParts, PanelView, Place, QUICK_LONG_EDGE, Quality, STACK_ROW_GAP, STACK_ROW_H, Seg,
-    StageLayout, State, ToastKind, ZoomView, close_panels, entry_button, entry_row, eyedropper,
+    StageLayout, State, ToastKind, close_panels, entry_button, entry_row, eyedropper,
     guard, header_button, history, icon, instance_header, instance_name, modal_layers,
     reorder_handle, reorder_row, segment_button, segmented_control, tool_cell, tool_label,
     value_entry, widgets,
@@ -2270,6 +2270,7 @@ fn cancel_handle(s: &mut State) {
 
 /// Draws a gradient from its mapped handles, so it follows the photo's geometry: the radial's
 /// edge and inner (full effect) ellipse, or the linear's ends and the line between them.
+/// The handle dots are separate elements ([`gradient_layer`]).
 fn gradient_shape(handles: &[(String, [f32; 2])], reach: f32) -> Shape {
     let at = |id: &str| handles.iter().find(|(h, _)| h == id).map(|(_, p)| *p);
     let line = |s: Shape, pts: Vec<[f32; 2]>, alpha: f32| {
@@ -2313,14 +2314,7 @@ fn gradient_shape(handles: &[(String, [f32; 2])], reach: f32) -> Shape {
             }
         }
     }
-    // The center is drawn last: at 100 % feather it covers the feather handle it beats.
-    for (_, p) in handles.iter().filter(|(id, _)| id != "center") {
-        s = widgets::handle_dot(s, *p);
-    }
-    match at("center") {
-        Some(c) => widgets::handle_dot(s, c),
-        None => s,
-    }
+    s
 }
 
 // ── view ────────────────────────────────────────────────────────────
@@ -2866,7 +2860,7 @@ fn layer_canvas(
             && let Some(map) = layer_mapping(s)
             && let Some(eng) = &s.engine
         {
-            visuals = visuals.child(gradient_layer(map, eng.clone(), lay.baked.clone(), aspect));
+            visuals = visuals.child(gradient_layer(s, map, eng.clone(), lay));
         }
         input.on_drag(move |s: &mut State, d: &mut Drag, tx| drag_handles(s, d, aspect, tx))
     } else {
@@ -2974,22 +2968,38 @@ fn overlay_layer(s: &State, lay: &StageLayout) -> El {
     )
 }
 
-fn gradient_layer(map: Mapping, eng: Arc<Engine>, baked: ZoomView, aspect: f32) -> El {
+/// A gradient's lines (a shape) and its handles ([`widgets::handle_el`], which keep their size
+/// while the photo scales live), laid out for `lay`.
+fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) -> El {
+    let (baked, aspect) = (lay.baked.clone(), lay.aspect);
     // Mapped once: only the stage size can change between rebuilds of the view.
     let unit = map.handles(&eng, [0.0, 0.0, 1.0, 1.0]);
-    full(el().key("mask-handles"))
+    let place = move |img: [f32; 4]| -> Vec<(String, [f32; 2])> {
+        unit.iter()
+            .map(|(id, p)| {
+                let at = [img[0] + p[0] * img[2], img[1] + p[1] * img[3]];
+                (id.clone(), at)
+            })
+            .collect()
+    };
+    let img = baked.image_rect(lay.size[0], lay.size[1], aspect);
+    let mut dots = place(img);
+    // The center is drawn last: at 100 % feather it covers the feather handle it beats.
+    dots.sort_by_key(|(id, _)| id == "center");
+    let mut layer = full(el().key("mask-handles"))
         .shape_with(move |[w, h], _| {
             let img = baked.image_rect(w, h, aspect);
-            let handles: Vec<(String, [f32; 2])> = unit
-                .iter()
-                .map(|(id, p)| {
-                    let at = [img[0] + p[0] * img[2], img[1] + p[1] * img[3]];
-                    (id.clone(), at)
-                })
-                .collect();
-            gradient_shape(&handles, img[2].hypot(img[3]))
+            gradient_shape(&place(img), img[2].hypot(img[3]))
         })
-        .a11y_hidden()
+        .a11y_hidden();
+    for (id, at) in dots {
+        layer = layer.child(widgets::handle_el(
+            format!("mask-handle-{id}"),
+            at,
+            &s.handle_live_scale,
+        ));
+    }
+    layer
 }
 
 /// The brush's size: at the finger while painting, in the middle while Size is changed.

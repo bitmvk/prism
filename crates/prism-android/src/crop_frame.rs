@@ -4,7 +4,9 @@
 //! moves the crop the other way, see [`follow`]), a pinch zooms the photo under the box
 //! (resizing the crop about its centre, [`pinch`]), and a handle drag resizes the box (the
 //! view zooming out live while the box would leave the stage, [`keep_on_stage`]), after
-//! which the view animates so the box fills the stage again ([`keep_framed`]).
+//! which the view animates so the box fills the stage again ([`keep_framed`]). While a
+//! gesture runs, and for a moment after it ends, the zoomed view shows tiles a level coarser;
+//! the sharp ones render once it settles (`State::crop_settle`).
 
 use crate::{
     CROP_FIT_INSET, CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Pt, Quality,
@@ -229,6 +231,12 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
         Pt::new(cx + nw * 0.5, cy + nh * 0.5),
     );
     let ended = e.wheel || matches!(e.phase, GesturePhase::Ended);
+    // Sharp tiles wait until the pinch ends and the view has stayed untouched a moment.
+    if ended {
+        s.release_crop_tiles();
+    } else {
+        s.hold_crop_tiles();
+    }
     let quality = if ended {
         Quality::Final
     } else {
@@ -247,7 +255,8 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
     true
 }
 
-/// Ends a pinch: the view takes the framed zoom at once and sharp tiles follow.
+/// Ends a pinch: the view takes the framed zoom at once; coarser tiles follow, and the sharp
+/// ones once the crop view settles ([`State::crop_settle`]).
 fn frame_after_pinch(s: &mut State, id: InstanceId, tx: &mut Tx) {
     frame_box(s, id, false, tx);
     tx.instant();

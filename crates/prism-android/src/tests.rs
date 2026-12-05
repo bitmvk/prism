@@ -92,6 +92,7 @@ pub(super) fn idle(s: &State) -> bool {
         && !s.settle.is_pending()
         && s.zoom_anim.is_none()
         && s.stage_anim.is_none()
+        && s.crop_settle.is_none()
 }
 
 /// Returns the visible pyramid tile slots at the current zoom level for `ns`.
@@ -1784,6 +1785,8 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
         frame,
         1.0,
         ZoomView::default(),
+        [200.0, 200.0],
+        &s.handle_live_scale,
         false,
     )
     .unwrap();
@@ -1833,6 +1836,8 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
             Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0)),
             1.0,
             ZoomView::default(),
+            [200.0, 200.0],
+            &s.handle_live_scale,
             false,
         )
     {
@@ -12470,10 +12475,10 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
     rt.frame(1.0 / 60.0);
     assert!(guides_of(&rt, id).is_empty(), "drawing needs Add guide");
 
-    // Armed, press-drag-release draws a selected guide and stays armed for the next one
-    // (as in 0.10.115); Constrain crop goes on with the first guide.
+    // Armed, press-drag-release draws one selected guide and puts drawing away; Constrain
+    // crop goes on with the first guide.
     draw_guide(&mut rt, id, 0);
-    assert!(rt.state.guide_armed, "Add guide stays armed");
+    assert!(!rt.state.guide_armed, "drawing a guide disarms Add guide");
     assert_eq!(guides_of(&rt, id).len(), 1);
     assert_eq!(rt.state.guide_selected, Some(0));
     assert_eq!(
@@ -12638,6 +12643,7 @@ fn guided_selection_clears_on_undo_back_and_tab_change() {
     // controls.
     draw_guide(&mut rt, id, 0);
     assert!(rt.state.guide_selected.is_some());
+    tap(&mut rt, &format!("guide-add-{}", id.0));
     assert!(rt.state.guide_armed);
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(0.0);
@@ -12933,6 +12939,122 @@ fn a_pinch_in_the_crop_view_resizes_the_crop() {
         "pinching in grows the crop back: {r:?} -> {back:?}"
     );
     assert_framed(&rt, id, "after the second pinch");
+}
+
+/// The drawn size of element `key` (its width; handles are round).
+fn drawn_w(rt: &Runtime<State>, key: &str) -> f32 {
+    rt.presented(key)
+        .unwrap_or_else(|| panic!("no element `{key}`"))
+        .0[2]
+}
+
+/// On-photo handles keep their size on screen while a pinch scales the photo under them:
+/// the crop view's corner handles, and Guided Upright's guide endpoints.
+#[test]
+fn on_photo_handles_keep_their_size_during_a_pinch() {
+    let size = 2.0 * (widgets::HANDLE_R + 1.0);
+    let check = |rt: &mut Runtime<State>, handle: &str, at: (f32, f32), what: &str| {
+        assert!((drawn_w(rt, handle) - size).abs() < 0.5, "{what}: at rest");
+        let photo = drawn_w(rt, "preview-fit");
+        rt.frame(1.0);
+        rt.magnify_event(MagnifyEvent::new(0.3).at(at.0, at.1).phase(GesturePhase::Began));
+        rt.frame(1.0 / 60.0);
+        rt.magnify_event(MagnifyEvent::new(0.2).at(at.0, at.1).phase(GesturePhase::Moved));
+        rt.frame(1.0 / 60.0);
+        let k = rt.state.zoom_live_scale.get();
+        assert!(k > 1.2, "{what}: the photo scales live ({k})");
+        assert!(
+            drawn_w(rt, "preview-fit") > photo * 1.2,
+            "{what}: the drawn sizes include the live scale"
+        );
+        let w = drawn_w(rt, handle);
+        assert!(
+            (w - size).abs() < 0.5,
+            "{what}: the handle is {w} wide mid-pinch, {size} at rest"
+        );
+        rt.magnify_event(MagnifyEvent::new(0.0).at(at.0, at.1).phase(GesturePhase::Ended));
+        settle(rt, "pinch", idle);
+        rt.frame(0.0);
+        assert!((drawn_w(rt, handle) - size).abs() < 0.5, "{what}: after");
+    };
+
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
+    let (id, _, _) = open_crop(&mut rt, crop);
+    let at = rt.find("preview").expect("preview");
+    check(&mut rt, &format!("handle-{}-0", id.0), at, "crop corner");
+
+    let mut rt = opened();
+    let id = open_geometry_tab(&mut rt);
+    open_guided_panel(&mut rt, id);
+    draw_guide(&mut rt, id, 0);
+    settle(&mut rt, "guide", idle);
+    rt.frame(0.0);
+    let at = rt.find("preview").expect("preview");
+    check(&mut rt, "guide-handle-0", at, "guide endpoint");
+}
+
+/// Zoomed in the crop view, the sharp (target-level) tiles render only once the user is
+/// done: after a crop move ends plus a short pause, and not while a new touch holds the
+/// view. Coarser tiles show in the meantime.
+#[test]
+fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
+    let mut rt = big_opened(); // 1800×900: frame 1 × 0.5
+    let crop = Rect::new(Pt::new(0.42, 0.2), Pt::new(0.52, 0.25));
+    let (id, origin, img) = open_crop(&mut rt, crop);
+    settle(&mut rt, "sharp tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    let aspect = rt.state.preview_aspect();
+    let pyramid = tiles::Pyramid::new(rt.state.base_frame_px);
+    assert!(
+        pyramid.target_level(rt.state.zoom.displayed_width_px(aspect)) > 0,
+        "zoomed past the coarsest tile level"
+    );
+    let (cx, cy) = crop_centre_on_screen(origin, img, crop);
+    let wait = |rt: &mut Runtime<State>, secs: f64| {
+        let mut t = 0.0;
+        while t < secs {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            t += 1.0 / 60.0;
+        }
+    };
+
+    // A crop move: once it ends, only coarser tiles render until the view has settled.
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    rt.pointer_move(cx + 30.0, cy + 10.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.crop_settle, Some(f64::INFINITY), "held while touching");
+    rt.pointer_up(cx + 30.0, cy + 10.0);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.crop_settle.is_some_and(f64::is_finite),
+        "settling after the release"
+    );
+    wait(&mut rt, CROP_SETTLE_SECS * 0.6);
+    assert!(
+        !rt.state.visible_tiles_fresh(tiles::TileNamespace::Edited),
+        "no sharp tiles before the pause ends"
+    );
+
+    // Touching again before then holds them back for as long as the finger stays down.
+    let (cx, cy) = crop_centre_on_screen(origin, img, crop_rect_of(&rt, id));
+    rt.pointer_down(cx, cy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.crop_settle, Some(f64::INFINITY), "a touch holds again");
+    wait(&mut rt, CROP_SETTLE_SECS * 3.0);
+    assert!(
+        !rt.state.visible_tiles_fresh(tiles::TileNamespace::Edited),
+        "no sharp tiles while touching"
+    );
+    rt.pointer_up(cx, cy);
+    settle(&mut rt, "settled", idle);
+    assert!(
+        rt.state.visible_tiles_fresh(tiles::TileNamespace::Edited),
+        "sharp tiles once settled"
+    );
 }
 
 /// After a corner drag resizes the box, the view animates so the box fills the stage again.
@@ -13337,10 +13459,7 @@ fn add_guide_hint_at_four_guides_after_redo() {
     for n in 0..GUIDE_MAX {
         draw_guide(&mut rt, id, n);
     }
-    assert!(
-        !rt.state.guide_armed,
-        "the fourth guide puts Add guide away"
-    );
+    assert!(!rt.state.guide_armed, "each guide puts Add guide away");
     tap(&mut rt, "undo");
     settle(&mut rt, "undo", idle);
     assert_eq!(guide_count(&rt, id), GUIDE_MAX - 1);
@@ -13356,6 +13475,101 @@ fn add_guide_hint_at_four_guides_after_redo() {
             && !t.iter().any(|t| t == "Drag on the photo along an edge"),
         "{t:?}"
     );
+}
+
+/// The Guided panel ends with the Geometry tab's Constrain crop switch, the same setting.
+/// Guided Upright honours it: on, Scale fits so the kept part has no empty corners (dimmed
+/// around in the Guided view); off, Scale is 100 % and the corners may be empty.
+#[test]
+fn guided_panel_constrain_crop_toggle() {
+    let mut rt = opened();
+    let id = open_geometry_tab(&mut rt);
+    open_guided_panel(&mut rt, id);
+    // A strongly tilted guide: correcting it leaves empty corners at 100 %.
+    draw_guide_from(&mut rt, id, 0.2, 0.32);
+    settle(&mut rt, "guide", idle);
+    rt.frame(0.0);
+    let path = [Seg::Key("geometry".into()), Seg::Key("constrain".into())];
+    let toggle = param_key(id, &path);
+    let get = |rt: &Runtime<State>| {
+        let p = &rt.state.find_instance(id).unwrap().params;
+        (
+            p.get_at_as::<bool>("geometry.constrain").unwrap(),
+            p.get_at_as::<f32>("geometry.scale").unwrap(),
+        )
+    };
+    // Last in the panel, under the guide rows.
+    let t = element_rect(&rt, &toggle);
+    let last_row = element_rect(&rt, "guide-row-0");
+    assert!(t[1] > last_row[1], "the switch {t:?} follows the guides {last_row:?}");
+    let panel = element_rect(&rt, &format!("panel-guided-{}", id.0));
+    assert!(
+        (t[1] + t[3] - (panel[1] + panel[3])).abs() < 1.0,
+        "the switch {t:?} ends the panel {panel:?}"
+    );
+    let kept = |rt: &Runtime<State>| {
+        let eng = rt.state.engine.clone().unwrap();
+        let rec = rt.state.rec.as_ref().unwrap();
+        let inst = rec.find(id).unwrap();
+        let def = eng.registry().tool(&inst.tool).unwrap();
+        let ctx = eng.tool_ctx(rec, id).unwrap();
+        let view = guide_map_params(&rt.state, inst);
+        let r = def.callbacks.bounds.as_ref().unwrap()(&view, &ctx, ctx.frame);
+        let frame = Rect::from_size(r.width(), r.height());
+        guided_kept_rect(def, &inst.params, &view, &ctx, frame).map(|k| (k, frame))
+    };
+
+    let (on, fit) = get(&rt);
+    assert!(on && fit > 100.5, "the first guide constrains: Scale {fit}");
+    let (k, frame) = kept(&rt).expect("the Guided view dims what Constrain crops away");
+    assert!(
+        k.min.x > frame.min.x && k.max.x < frame.max.x && k.min.y > frame.min.y,
+        "the kept part {k:?} lies inside the uncropped view {frame:?}"
+    );
+
+    tap(&mut rt, &toggle);
+    settle(&mut rt, "constrain off", idle);
+    assert_eq!(get(&rt), (false, 100.0), "off: 100 %, empty corners allowed");
+    assert!(kept(&rt).is_none(), "off: the whole photo is kept");
+
+    tap(&mut rt, &toggle);
+    settle(&mut rt, "constrain on", idle);
+    assert_eq!(get(&rt), (true, fit), "on again: the same fit");
+
+    // The Geometry tab's switch is the same setting.
+    tap(&mut rt, &format!("guided-back-{}", id.0));
+    settle(&mut rt, "geometry tab", idle);
+    tap(&mut rt, &toggle);
+    settle(&mut rt, "constrain off from the tab", idle);
+    assert_eq!(get(&rt), (false, 100.0));
+}
+
+/// Add guide arms one guide: drawing it disarms, a further drag draws nothing until Add
+/// guide is tapped again, and each tap then draws exactly one more.
+#[test]
+fn add_guide_arms_one_guide_per_tap() {
+    let mut rt = opened();
+    let id = open_geometry_tab(&mut rt);
+    open_guided_panel(&mut rt, id);
+    let add = format!("guide-add-{}", id.0);
+    let drag = |rt: &mut Runtime<State>, x: f32| {
+        let r = element_rect(rt, &format!("guide-canvas-{}", id.0));
+        rt.frame(1.0);
+        rt.pointer_down(r[0] + r[2] * x, r[1] + r[3] * 0.2);
+        rt.pointer_move(r[0] + r[2] * (x + 0.02), r[1] + r[3] * 0.8);
+        rt.pointer_up(r[0] + r[2] * (x + 0.02), r[1] + r[3] * 0.8);
+        rt.frame(1.0 / 60.0);
+    };
+    for n in 0..2 {
+        tap(&mut rt, &add);
+        assert!(rt.state.guide_armed, "tap {n} arms drawing");
+        drag(&mut rt, 0.2 + 0.3 * n as f32);
+        assert_eq!(guide_count(&rt, id), n + 1, "one guide per tap");
+        assert!(!rt.state.guide_armed, "guide {n} puts drawing away");
+        // Without another tap, a drag off the guides draws nothing.
+        drag(&mut rt, 0.35 + 0.3 * n as f32);
+        assert_eq!(guide_count(&rt, id), n + 1, "drawing needs another tap");
+    }
 }
 
 /// A box that cannot move (it fills the frame) never starts a move or writes an edit.

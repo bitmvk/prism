@@ -21,7 +21,7 @@ use prism_core::tool::{Ctx, DragFn, HandleShape, ToolDef};
 use prism_core::{Params, WorkingSpace};
 use rune::{
     Color, Curve as MotionCurve, Direction, Drag, Easing, El, LineCap, Phase, Pixels, Shadow,
-    Shape, Spring, TextStyle, canvas_with, col, el, row, text, tok, tok::type_,
+    Live, Shape, Spring, TextStyle, canvas_with, col, el, row, text, tok, tok::type_,
 };
 use rune_kit::{ColorPicker, Hsv, Kit};
 use std::collections::HashMap;
@@ -3390,8 +3390,10 @@ fn collect_kind(kind: &ParamKind, value: &ParamValue, path: &[Seg], out: &mut Ve
 /// image. `visual_overlay` mounts inside `preview-scale` so handles and crop dimming follow the
 /// single GPU parent transform during zoom/pan gestures and animations with zero `Shape` rebuilds;
 /// `input_overlay` stays unscaled on the preview stage for exact stage-space hit-testing.
-/// Presses that miss all handles delegate to photo zoom/pan gestures.
+/// The handles are [`handle_el`]s laid out for a `stage`-sized overlay and counter-scaled
+/// by `counter`. Presses that miss all handles delegate to photo zoom/pan gestures.
 /// `specs` are the parameters the panel shows (the open tab), so only their handles appear.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn on_canvas(
     inst: &Instance,
     def: &ToolDef,
@@ -3399,6 +3401,8 @@ pub(crate) fn on_canvas(
     frame: Rect,
     aspect: f32,
     zoom: ZoomView,
+    stage: [f32; 2],
+    counter: &Live<f32>,
     hide_visuals: bool,
 ) -> Option<(El, El)> {
     let id = inst.id;
@@ -3447,7 +3451,12 @@ pub(crate) fn on_canvas(
     };
     let draw = targets.clone();
     let drag_targets = targets;
-    let visuals = el()
+    let handles = if hide_visuals {
+        Vec::new()
+    } else {
+        target_handle_points(&draw, stage, aspect, display_frame, &zoom)
+    };
+    let mut visuals = el()
         .key(format!("on-canvas-vis-{}", id.0))
         .absolute(0.0, 0.0)
         .w_full()
@@ -3461,6 +3470,9 @@ pub(crate) fn on_canvas(
         })
         .transition(rune::Transition::none())
         .a11y_hidden();
+    for (i, at) in handles.into_iter().enumerate() {
+        visuals = visuals.child(handle_el(format!("handle-{}-{i}", id.0), at, counter));
+    }
     let input = el()
         .key(format!("on-canvas-{}", id.0))
         .absolute(0.0, 0.0)
@@ -3484,6 +3496,7 @@ pub(crate) fn on_canvas(
                         // and a hold or double-tap does nothing.
                         s.clear_photo_tap();
                         s.cancel_original_speculation();
+                        s.hold_crop_tiles();
                         d.data = 0.0;
                         if let Some(hit) = crop_move_grab(&drag_targets, display_frame, d.x, d.y)
                             && let Some(start_val) =
@@ -3504,6 +3517,9 @@ pub(crate) fn on_canvas(
                     // Pressing a handle breaks any pending photo double-tap / Original hold.
                     s.clear_photo_tap();
                     s.cancel_original_speculation();
+                    if is_geom_crop {
+                        s.hold_crop_tiles();
+                    }
                     let hit = &hits[hit_idx];
                     let Some(target) = drag_targets.get(hit.target) else {
                         d.data = 0.0;
@@ -3610,6 +3626,10 @@ pub(crate) fn on_canvas(
                     }
                 }
                 Phase::Up => {
+                    if is_geom_crop {
+                        // Sharp tiles wait a moment after the crop view's last touch.
+                        s.release_crop_tiles();
+                    }
                     if d.data == -2.0 {
                         d.data = 0.0;
                         return;
@@ -3844,8 +3864,9 @@ fn nearest_hit(hits: &[Hit], x: f32, y: f32) -> Option<usize> {
         .map(|(idx, _)| idx)
 }
 
-/// Draws the handles; with `dim_outside` (a crop box), the image outside each Rect is
-/// darkened so the kept part stands out.
+/// Draws the Rect outlines (the handles are separate elements, see [`handle_el`]); with
+/// `dim_outside` (a crop box), the image outside each Rect is darkened so the kept part
+/// stands out.
 fn targets_shape(
     targets: &[Target],
     [w, h]: [f32; 2],
@@ -3883,19 +3904,48 @@ fn targets_shape(
             ];
             s = s.stroke(corners.to_vec(), 2.0, Color::WHITE);
         }
-        for (_, p) in target.handles(frame, img) {
-            let at = image_to_local(p, frame, img);
-            s = handle_dot(s, at);
-        }
     }
     s
 }
 
+/// Where [`targets_shape`]'s handles go, in overlay points ([`handle_el`] draws them).
+fn target_handle_points(
+    targets: &[Target],
+    [w, h]: [f32; 2],
+    aspect: f32,
+    frame: Rect,
+    zoom: &ZoomView,
+) -> Vec<[f32; 2]> {
+    let img = zoom.image_rect(w, h, aspect);
+    targets
+        .iter()
+        .flat_map(|t| t.handles(frame, img))
+        .map(|(_, p)| image_to_local(p, frame, img))
+        .collect()
+}
+
 /// Draws one round on-canvas handle.
-pub(crate) fn handle_dot(s: Shape, at: [f32; 2]) -> Shape {
+fn handle_dot(s: Shape, at: [f32; 2]) -> Shape {
     s.fill(disc(at, HANDLE_R + 1.0), Color::BLACK.alpha(0.5))
         .fill(disc(at, HANDLE_R), Color::WHITE)
         .fill(disc(at, HANDLE_R - 3.0), tok::accent(0, true))
+}
+
+/// One round on-photo handle centred on `at` (overlay points), for overlays mounted inside
+/// `preview-scale`. Every such handle (crop corners, tool points, guide endpoints, mask
+/// gradient handles) is its own element scaled by `counter` (`State::handle_live_scale`,
+/// the inverse of the photo's live scale) about its centre: the centre rides the photo's
+/// pinch or zoom animation while the dot keeps its size on screen. Drawn into the overlay's
+/// own shape, a handle would grow and shrink with the photo until the gesture ended.
+pub(crate) fn handle_el(key: String, at: [f32; 2], counter: &Live<f32>) -> El {
+    let r = HANDLE_R + 1.0;
+    el().key(key)
+        .absolute(at[0] - r, at[1] - r)
+        .size(r * 2.0, r * 2.0)
+        .live_scale(counter)
+        .shape_with(move |_, _| handle_dot(Shape::new(), [r, r]))
+        .transition(rune::Transition::none())
+        .a11y_hidden()
 }
 
 fn clamp_point(p: Pt, frame: Rect) -> Pt {
