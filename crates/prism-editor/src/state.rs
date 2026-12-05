@@ -50,6 +50,9 @@ impl Platform {
 /// `fn() -> State`, which can't carry it.
 pub(crate) static PLATFORM: std::sync::OnceLock<Platform> = std::sync::OnceLock::new();
 
+/// A photo histogram and the signature of the preview it counts.
+pub(crate) type CachedHistogram = ((u64, u64), Arc<editor::Histogram>);
+
 pub struct State {
     pub(crate) engine: Option<Arc<Engine>>,
     pub(crate) startup: Latest<Result<Arc<Engine>, String>>,
@@ -407,7 +410,7 @@ pub struct State {
     pub(crate) expanded: HashSet<String>,
     /// The photo histogram of the last fit preview, by the preview's signature
     /// ([`crate::editor::photo_histogram`]).
-    pub(crate) photo_histogram: RefCell<Option<((u64, u64), Arc<editor::Histogram>)>>,
+    pub(crate) photo_histogram: RefCell<Option<CachedHistogram>>,
 }
 
 impl State {

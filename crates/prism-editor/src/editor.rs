@@ -210,8 +210,7 @@ pub(crate) fn histogram_of(rgba: &[u8]) -> Histogram {
         blue: [0; 256],
         luma: [0; 256],
     };
-    for p in rgba.chunks_exact(4) {
-        let (r, g, b) = (p[0], p[1], p[2]);
+    for &[r, g, b, _] in rgba.as_chunks::<4>().0 {
         h.red[r as usize] += 1;
         h.green[g as usize] += 1;
         h.blue[b as usize] += 1;

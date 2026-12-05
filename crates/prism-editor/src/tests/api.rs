@@ -46,8 +46,8 @@ fn history_steps_are_named_by_what_they_changed() {
     assert!(h.undone.is_empty());
 
     // Undone steps keep their names, the next redo first.
-    rt.update(|s, tx| api::undo(s, tx));
-    rt.update(|s, tx| api::undo(s, tx));
+    rt.update(api::undo);
+    rt.update(api::undo);
     settle(&mut rt, "undone", idle);
     let h = api::history(&rt.state);
     assert_eq!(h.done.len(), 3);
