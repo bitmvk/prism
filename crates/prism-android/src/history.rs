@@ -144,7 +144,7 @@ fn stroke_bytes(entries: &[StackEntry]) -> usize {
 }
 
 /// A finger is mid-gesture on a control or on the photo.
-fn gesture_live(s: &State) -> bool {
+pub(crate) fn gesture_live(s: &State) -> bool {
     !s.drag_moved.is_empty()
         || s.wheel_drag.is_some()
         || s.curve_drag.is_some()

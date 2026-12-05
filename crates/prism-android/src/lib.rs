@@ -91,6 +91,9 @@ const DOUBLE_TAP_SLOP: f32 = 64.0;
 const DOUBLE_TAP_FIT_TOLERANCE: f32 = 0.01;
 /// Duration of smooth double-tap and reset-zoom ease-out animations (seconds).
 const ZOOM_ANIM_SECS: f64 = 0.22;
+/// How long the crop view stays untouched after a crop gesture or edit before its sharp
+/// (target-level) tiles render (seconds); see [`State::crop_settle`].
+const CROP_SETTLE_SECS: f64 = 0.35;
 /// Duration of smooth photo stage / panel height ease-out animation (seconds).
 const PANEL_ANIM_SECS: f64 = 0.22;
 /// Duration of stack drag-and-drop sibling shift and drop-glide ease-out animation (seconds).
@@ -647,7 +650,9 @@ struct GuideDrag {
     params: Params,
     /// Where a new guide started, in input-frame coordinates.
     anchor: Pt,
-    /// Whether the new guide has been added to `guides` (slop crossed).
+    /// Whether the drag crossed the touch slop: the new guide has been added to `guides`,
+    /// or the dragged endpoint follows the finger. A tap on an endpoint handle (which may
+    /// sit where its guide leaves the screen) leaves the guide as it is.
     created: bool,
     /// The displayed image rect `[x, y, w, h]` and output frame the drag maps through.
     img: [f32; 4],
@@ -965,6 +970,17 @@ pub struct State {
     zoom_live_scale: Live<f32>,
     /// Live GPU translation (`live_pan - baked_pan * scale`) applied to `preview-pan`.
     zoom_live_offset: Live<[f32; 2]>,
+    /// `1 / zoom_live_scale`: on-photo handles ([`widgets::handle_el`]) mount inside
+    /// `preview-scale` and scale by this about their own centre, so they keep their size on
+    /// screen while a pinch or animation scales the photo. Set only by [`State::set_live_scale`].
+    handle_live_scale: Live<f32>,
+    /// Where on-photo lines draw ([`widgets::photo_lines`]): the stage the photo layers are
+    /// laid out in (`overlay_stage`, set by the view) scaled by `zoom_live_scale` about its
+    /// centre, as `[x, y, w, h]` in that stage. A line layer bound to it, and counter-scaled
+    /// by `handle_live_scale`, is redrawn at this size while the photo scales live, so its
+    /// strokes keep their width on screen. Set with [`State::set_live_scale`].
+    overlay_live_rect: Live<[f32; 4]>,
+    overlay_stage: Cell<[f32; 2]>,
     /// True while a pinch, pan, or double-tap-drag gesture is actively transforming the photo layer.
     zoom_gesture_active: bool,
     /// Tiled zoom pyramid cache (LRU byte-budgeted; namespaces for edited and original views).
@@ -1033,8 +1049,8 @@ pub struct State {
     /// The Guided Upright panel is open for this instance (Geometry tab): its guides can be
     /// picked and their endpoints dragged; Add guide arms drawing them (`guide_armed`).
     guided_open: Option<InstanceId>,
-    /// Add guide is on in the Guided panel: each drag on the photo (off the guides) draws a
-    /// new guide until Add guide is pressed again, Back, or the fourth guide.
+    /// Add guide is on in the Guided panel: the next drag on the photo (off the guides) draws
+    /// one new guide, which turns this off again, as do Add guide pressed again and Back.
     guide_armed: bool,
     /// The guide (index) selected in the Guided panel's list or last touched on the photo;
     /// it is highlighted on the photo.
@@ -1126,6 +1142,13 @@ pub struct State {
     /// The crop box the crop view was last framed on `(instance, box as fractions of the
     /// uncropped photo, stage size)`: [`crop_frame::keep_framed`] re-frames when it differs.
     crop_framed: Option<(InstanceId, [f32; 4], [f32; 2])>,
+    /// Zoomed in the crop view, the sharp tiles wait until the user is done: set to infinity
+    /// while a crop gesture runs ([`State::hold_crop_tiles`]) and to a clock time
+    /// [`CROP_SETTLE_SECS`] after it ends or after any crop-view edit. While set, tiles
+    /// render a pyramid level coarser ([`State::schedule_tiles`]); once the time passes
+    /// with no gesture running, `poll` clears it and the usual zoom refresh renders the
+    /// sharp tiles. A new touch sets it back to infinity and cancels tile work in flight.
+    crop_settle: Option<f64>,
     /// JPEG bytes rendered but not yet written: the output file is only ever created
     /// after these exist, so a failed export never leaves a 0-byte file behind.
     pending_jpeg: Option<Vec<u8>>,
@@ -1262,6 +1285,9 @@ impl State {
             zoom_baked: Cell::new((1.0, [0.0, 0.0])),
             zoom_live_scale: Live::new(1.0),
             zoom_live_offset: Live::new([0.0, 0.0]),
+            handle_live_scale: Live::new(1.0),
+            overlay_live_rect: Live::new([0.0; 4]),
+            overlay_stage: Cell::new([0.0; 2]),
             zoom_gesture_active: false,
             tile_cache: tiles::TileCache::default(),
             tile_worker: tiles::TileWorker::default(),
@@ -1323,6 +1349,7 @@ impl State {
             prefix_sig_cache: RefCell::new(None),
             shown_crop_view: None,
             crop_framed: None,
+            crop_settle: None,
             pending_jpeg: None,
             export_source: None,
             closed_export: false,
@@ -1520,7 +1547,7 @@ impl State {
         self.zoom.reset();
         self.zoom_gesture_active = false;
         self.zoom_baked.set((1.0, [0.0, 0.0]));
-        self.zoom_live_scale.set(1.0);
+        self.set_live_scale(1.0);
         self.zoom_live_offset.set([0.0, 0.0]);
         self.tile_cache.clear();
         self.tile_worker.cancel();
@@ -1560,6 +1587,7 @@ impl State {
         self.last_preview_render = None;
         self.last_tile_render = None;
         self.crop_framed = None;
+        self.crop_settle = None;
         self.cached_tool_ctx.replace(None);
         self.shown_crop_view = None;
     }
@@ -1858,7 +1886,16 @@ impl State {
         let pyramid = tiles::Pyramid::new(frame_px);
         let aspect = frame_px.0 as f32 / frame_px.1.max(1) as f32;
         let visible_uv = z.visible_uv(aspect);
-        let level = pyramid.target_level(z.displayed_width_px(aspect));
+        let target = pyramid.target_level(z.displayed_width_px(aspect));
+        // A crop view the user is still working in gets the level below as a coarse pass
+        // (so it neither sets off the gesture-end fallback nor stands in for the sharp
+        // render's timing) and no margin ring: the sharp tiles follow once it settles.
+        let unsettled = ns == tiles::TileNamespace::Edited && self.crop_unsettled();
+        let level = if unsettled {
+            target.saturating_sub(1)
+        } else {
+            target
+        };
         let (gx, gy) = pyramid.grid_dims(level);
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, visible_uv);
         let open_gen = self.open_gen.load(Ordering::SeqCst);
@@ -1939,6 +1976,7 @@ impl State {
         // 0. Adaptive quick coarser pass when the last zoomed render was slow (> 100 ms):
         //    re-render the visible area at `level - 1` first, then `level`.
         if ns == tiles::TileNamespace::Edited
+            && !unsettled
             && level > 0
             && self.last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS
             && target_missing.is_some()
@@ -1961,11 +1999,11 @@ impl State {
 
         // 1. Visible region at target level.
         if let Some((vx0, vx1, vy0, vy1)) = target_missing {
-            jobs.push(make_batch(level, vx0, vx1, vy0, vy1, true, false, quality));
+            jobs.push(make_batch(level, vx0, vx1, vy0, vy1, true, unsettled, quality));
         }
 
         // 2. Margin ring (1 tile around visible) on `Edited + Final`: batched per ring side.
-        if ns == tiles::TileNamespace::Edited && quality == Quality::Final {
+        if ns == tiles::TileNamespace::Edited && quality == Quality::Final && !unsettled {
             let mx0 = tx0.saturating_sub(1);
             let mx1 = tx1.saturating_add(1).min(gx - 1);
             if ty0 > 0
@@ -2556,10 +2594,9 @@ impl State {
         }
     }
 
-    /// What the preview renders: the record, except that while a crop is being edited or the
-    /// Guided panel is open ([`crop_view`]) that instance renders as [`CropView::params`]
-    /// says: without its crop (and, for guides, at 100 % Scale), so the crop box or guides
-    /// can be drawn over the whole photo.
+    /// What the preview renders: the record, except that while a crop is being edited
+    /// ([`crop_view`]) that instance renders as [`CropView::params`] says: without its crop,
+    /// so the crop box can be drawn over the whole photo.
     fn preview_record(&self) -> Option<EditRecord> {
         self.view_record(crop_view(self))
     }
@@ -2638,9 +2675,57 @@ impl State {
         let ox = lp[0] - bp[0] * k_zoom;
         let oy = lp[1] - bp[1] * k_zoom;
         let (stage_s, stage_dy) = self.stage_anim_transform();
-        self.zoom_live_scale.set(k_zoom * stage_s);
+        self.set_live_scale(k_zoom * stage_s);
         self.zoom_live_offset
             .set([ox * stage_s, oy * stage_s + stage_dy]);
+    }
+
+    /// Whether the crop view is open and still settling ([`State::crop_settle`]).
+    fn crop_unsettled(&self) -> bool {
+        self.crop_settle.is_some() && matches!(crop_view(self), Some(CropView::Crop(_)))
+    }
+
+    /// A touch on the crop view (a press on the box or photo, a pinch): sharp tiles wait for
+    /// it to end, and any in flight are dropped.
+    pub(crate) fn hold_crop_tiles(&mut self) {
+        if matches!(crop_view(self), Some(CropView::Crop(_))) {
+            if self.crop_settle != Some(f64::INFINITY) {
+                self.tile_worker.cancel();
+            }
+            self.crop_settle = Some(f64::INFINITY);
+        }
+    }
+
+    /// A crop-view touch ended: sharp tiles render [`CROP_SETTLE_SECS`] from now unless
+    /// another touch or edit comes first.
+    pub(crate) fn release_crop_tiles(&mut self) {
+        if matches!(crop_view(self), Some(CropView::Crop(_))) {
+            self.crop_settle = Some(self.clock + CROP_SETTLE_SECS);
+        }
+    }
+
+    /// Sets the photo layers' live scale, and the handles' counter-scale and the line
+    /// layers' rect with it.
+    fn set_live_scale(&self, k: f32) {
+        let k = k.max(1e-4);
+        self.zoom_live_scale.set(k);
+        self.handle_live_scale.set(1.0 / k);
+        self.overlay_live_rect
+            .set(overlay_rect(self.overlay_stage.get(), k));
+    }
+
+    /// The line layers' geometry for the photo stage `lay` ([`widgets::LineLayer`]). Called
+    /// by the view, which also records the stage size the layers' live rect follows.
+    fn line_layer(&self, lay: &StageLayout) -> widgets::LineLayer {
+        self.overlay_stage.set(lay.size);
+        self.overlay_live_rect
+            .set(overlay_rect(lay.size, self.zoom_live_scale.get()));
+        widgets::LineLayer {
+            stage: lay.size,
+            img: lay.baked.image_rect(lay.size[0], lay.size[1], lay.aspect),
+            rect: self.overlay_live_rect.clone(),
+            counter: self.handle_live_scale.clone(),
+        }
     }
 
     /// Marks the start of a live GPU zoom/pan gesture and cancels obsolete in-flight tile work
@@ -2692,7 +2777,7 @@ impl State {
         self.zoom_anim = None;
         self.zoom.reset();
         self.zoom_baked.set((1.0, [0.0, 0.0]));
-        self.zoom_live_scale.set(1.0);
+        self.set_live_scale(1.0);
         self.zoom_live_offset.set([0.0, 0.0]);
         self.tile_worker.cancel();
     }
@@ -2809,6 +2894,14 @@ impl State {
             f(rec);
             self.history.after_edit(rec, quality);
             self.edit_rev += 1;
+            // Zoomed in the crop view, an edit (a slider, a box change) renders sharp tiles
+            // only once things settle; a touch still running keeps them held.
+            if matches!(crop_view(self), Some(CropView::Crop(_)))
+                && self.effective_tile_zoom().is_zoomed()
+                && self.crop_settle != Some(f64::INFINITY)
+            {
+                self.crop_settle = Some(self.clock + CROP_SETTLE_SECS);
+            }
             self.render(quality);
         }
     }
@@ -4362,6 +4455,23 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if s.has_preview && crop_frame::keep_framed(s, tx) {
         changed = true;
     }
+    // The crop view settled (no photo touch or panel control still held): clear the hold
+    // so the zoom refresh below renders sharp tiles.
+    if let Some(at) = s.crop_settle {
+        if !matches!(crop_view(s), Some(CropView::Crop(_))) {
+            s.crop_settle = None;
+        } else if at.is_finite()
+            && clock >= at
+            && !history::gesture_live(s)
+            && !s.zoom_gesture_active
+            && s.zoom_anim.is_none()
+        {
+            s.crop_settle = None;
+            changed = true;
+        } else if at.is_finite() {
+            tx.wake_after(Duration::from_secs_f64((at - clock).max(0.0)));
+        }
+    }
     // A zoomed view keeps its pan and visible tiles valid through stage changes (the panel
     // opening or closing) and frame changes. Re-clamp every frame; if any visible tile at
     // the current level is missing (and nothing is already rendering), schedule tiles.
@@ -4370,6 +4480,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let mut zoom_refresh = false;
     if s.has_preview
         && s.zoom.is_zoomed()
+        && s.crop_settle.is_none()
         && !s.zoom_gesture_active
         && s.zoom_anim.is_none()
         && s.stage_anim.is_none()
@@ -5420,8 +5531,13 @@ fn split_path(path: &[Seg]) -> (ParamPath, &[Seg]) {
 ///   once, but `on_change` cannot rewrite the changed value. Re-running the unchanged
 ///   crop-rect path lets effective Constrain write the fit.
 /// - The first guide (list empty → non-empty) zeroes manual Vertical, Horizontal and Rotate
-///   (Straighten follows Rotate), Lightroom-style, and turns Constrain crop on. `on_change`
-///   cannot see the previous list. Clearing guides does not restore them; Undo does.
+///   (Straighten follows Rotate), Lightroom-style. `on_change` cannot see the previous list.
+///   Clearing guides does not restore them; Undo does.
+/// - The first Geometry edit (untouched → touched, [`prism_tools::geometry_is_untouched`])
+///   turns Constrain crop on unless even the maximum Scale cannot cover the crop. An
+///   untouched Geometry is always constrained and its switch shows on, so the switch never
+///   flips by itself; the user turns it off afterwards. A Scale set by hand is written again
+///   after the fit, so it stays (lowering it below the fit then turns Constrain off as usual).
 fn geometry_follow_ups(
     def: &ToolDef,
     before: &Params,
@@ -5451,12 +5567,22 @@ fn geometry_follow_ups(
         ] {
             apply(params, key, ParamValue::Float(0.0));
         }
-        // Guided Upright crops to the corrected photo: Constrain crop goes on with the
-        // first guide (unless even the maximum Scale cannot cover the crop).
-        if params.get_at_as::<bool>("geometry.constrain") != Some(true)
-            && prism_tools::geometry_can_constrain(params, ctx)
-        {
-            apply(params, "geometry.constrain", ParamValue::Bool(true));
+    }
+    let first_touch = prism_tools::geometry_is_untouched(before)
+        && !prism_tools::geometry_is_untouched(params)
+        && !schema.is("geometry")
+        && !schema.is("geometry.constrain");
+    if first_touch
+        && params.get_at_as::<bool>("geometry.constrain") != Some(true)
+        && prism_tools::geometry_can_constrain(params, ctx)
+    {
+        let by_hand = schema
+            .is("geometry.scale")
+            .then(|| params.get_at("geometry.scale").cloned())
+            .flatten();
+        apply(params, "geometry.constrain", ParamValue::Bool(true));
+        if let Some(v) = by_hand {
+            apply(params, "geometry.scale", v);
         }
     }
 }
@@ -5984,32 +6110,11 @@ impl Ctl<'_> {
                 // Constrain crop cannot be turned on when even the maximum Scale leaves part
                 // of the crop uncovered. Disable it there rather than let a true toggle lie;
                 // a toggle that is somehow already on stays enabled so it can be turned off.
-                let is_constrain = !*b
-                    && matches!(
-                        path.as_slice(),
-                        [Seg::Key(k0), Seg::Key(k1)] if k0 == "geometry" && k1 == "constrain"
-                    );
-                let cannot_cover = is_constrain
-                    && self
-                        .state
-                        .engine
-                        .as_ref()
-                        .zip(self.state.rec.as_ref())
-                        .and_then(|(eng, rec)| {
-                            let inst = self.state.find_instance(id)?;
-                            let pending = self.state.pending_place(id);
-                            let ctx = self.state.tool_ctx_cached(eng, rec, inst, pending)?;
-                            Some(!prism_tools::geometry_can_constrain(&inst.params, &ctx))
-                        })
-                        .unwrap_or(false);
-                widgets::toggle(
-                    id,
-                    &path,
-                    label,
-                    *b,
-                    cannot_cover,
-                    cannot_cover.then_some("Can't fill the crop at these settings"),
-                )
+                if path == constrain_path() {
+                    constrain_toggle(self.state, id, label)
+                } else {
+                    widgets::toggle(id, &path, label, *b, false, None)
+                }
             }
             (K::Enum { options, .. }, V::Enum(i)) => {
                 let compact_bar = options.len() <= 4 && options.iter().all(|o| o.len() <= 12);
@@ -6227,10 +6332,10 @@ fn frame_sensitive(def: &ToolDef) -> bool {
         }
 }
 
-/// The geometry instance the preview shows differently from the edit, and how: its crop
-/// is being edited (its panel is open on parameters that hold its crop rect, the Crop &
-/// Rotate tab), so it shows uncropped with every transform kept, under the crop box; or its
-/// Guided panel is open, so it shows uncropped at 100 % Scale, under the guides.
+/// The geometry instance the preview shows differently from the edit: its crop is being
+/// edited (its panel is open on parameters that hold its crop rect, the Crop & Rotate tab),
+/// so it shows uncropped with every transform kept, under the crop box. (The Guided panel
+/// shows the edit itself, cropped, under the guides.)
 fn crop_view(s: &State) -> Option<CropView> {
     let PanelView::Tool(id) = panel_view(s) else {
         return None;
@@ -6240,31 +6345,11 @@ fn crop_view(s: &State) -> Option<CropView> {
         return None;
     }
     let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
-    if s.guided_open == Some(id)
-        && active_tab(s, id, def).is_some_and(|t| t.key == "geometry")
-        && guided_view_params(&inst.params).is_some()
-    {
-        return Some(CropView::Guided(id));
-    }
     let shows_rect = visible_specs(s, id, def)
         .iter()
         .any(|p| !p.hidden && kind_has_rect(&p.kind));
     (def.changes_frame() && shows_rect && prism_tools::geometry_uncropped(&inst.params).is_some())
         .then_some(CropView::Crop(id))
-}
-
-/// Geometry params `p` as the Guided panel shows them: no crop
-/// ([`prism_tools::geometry_uncropped`]) and Scale at 100 %, so every guide endpoint lies on
-/// the photo even when Constrain crop zooms in. `None` if `p` is not a geometry instance.
-fn guided_view_params(p: &Params) -> Option<Params> {
-    let mut out = prism_tools::geometry_uncropped(p)?;
-    match out.0.get_mut("geometry") {
-        Some(ParamValue::Struct(g)) => {
-            g.insert("scale".into(), ParamValue::Float(100.0));
-            Some(out)
-        }
-        _ => None,
-    }
 }
 
 /// A view in which the preview shows one geometry instance differently from the edit, so
@@ -6273,9 +6358,6 @@ fn guided_view_params(p: &Params) -> Option<Params> {
 pub(crate) enum CropView {
     /// Crop & Rotate: every transform, no crop, so the crop box can be drawn over it.
     Crop(InstanceId),
-    /// The Guided panel: no crop and Scale at 100 %, so every guide endpoint is on the
-    /// photo even when Constrain crop zooms in.
-    Guided(InstanceId),
 }
 
 impl CropView {
@@ -6283,13 +6365,12 @@ impl CropView {
     fn params(self, p: &Params) -> Option<Params> {
         match self {
             CropView::Crop(_) => prism_tools::geometry_uncropped(p),
-            CropView::Guided(_) => guided_view_params(p),
         }
     }
 
     fn id(self) -> InstanceId {
         match self {
-            CropView::Crop(id) | CropView::Guided(id) => id,
+            CropView::Crop(id) => id,
         }
     }
 }
@@ -7547,6 +7628,43 @@ fn tool_panel(
     PanelParts::new(instance_header(s, def, inst), c.children(packed_tail(s)))
 }
 
+/// Geometry's Constrain crop: one setting, shown on the Geometry tab and last in the Guided
+/// panel.
+fn constrain_path() -> Vec<Seg> {
+    vec![Seg::Key("geometry".into()), Seg::Key("constrain".into())]
+}
+
+/// The Constrain crop switch of geometry instance `id`. It shows the effective state
+/// ([`prism_tools::geometry_effective_constrain`]), so it never changes behind the user's
+/// back: while Geometry is untouched the crop is always constrained, so the switch is on
+/// and disabled, and the first Geometry edit keeps it on ([`geometry_follow_ups`]). It
+/// cannot be turned on when even the maximum Scale leaves part of the crop uncovered: it is
+/// disabled there rather than let a true toggle lie; a toggle that is somehow already on
+/// stays enabled so it can be turned off.
+fn constrain_toggle(s: &State, id: InstanceId, label: &str) -> El {
+    let Some(inst) = s.find_instance(id) else {
+        return el();
+    };
+    let p = &inst.params;
+    let untouched = prism_tools::geometry_is_untouched(p);
+    let on = prism_tools::geometry_effective_constrain(p);
+    let cannot_cover = !on
+        && s.engine
+            .as_ref()
+            .zip(s.rec.as_ref())
+            .and_then(|(eng, rec)| {
+                let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
+                Some(!prism_tools::geometry_can_constrain(p, &ctx))
+            })
+            .unwrap_or(false);
+    let hint = if untouched {
+        Some("Always on until Geometry is changed")
+    } else {
+        cannot_cover.then_some("Can't fill the crop at these settings")
+    };
+    widgets::toggle(id, &constrain_path(), label, on, untouched || cannot_cover, hint)
+}
+
 /// Opens the Guided panel on geometry instance `id`: its guides can be picked and edited,
 /// and Add guide arms drawing new ones.
 fn open_guided(s: &mut State, id: InstanceId) {
@@ -7581,10 +7699,11 @@ fn select_guide(s: &mut State, id: InstanceId, index: Option<usize>) {
 }
 
 /// Guided Upright's own panel, opened from the Geometry tab: Back to Geometry, a full-width
-/// Add guide row, and one stack-style row per guide with show/hide and delete. Picking a
-/// row selects its guide, which is highlighted (and briefly flashes) on the photo. While it
-/// is open, dragging an endpoint edits that guide; after Add guide, a drag on the photo
-/// draws a new one.
+/// Add guide row, one stack-style row per guide with show/hide and delete, and last the
+/// Geometry tab's Constrain crop switch (the same setting). Picking a row selects its
+/// guide, which is highlighted (and briefly flashes) on the photo. While it is open,
+/// dragging an endpoint edits that guide; after Add guide, a drag on the photo draws a new
+/// one.
 fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
     let t = tok::theme(true);
     let id = inst.id;
@@ -7675,7 +7794,7 @@ fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         .and_then(|(eng, rec)| {
             let forward = eng.registry().tool(&inst.tool)?.callbacks.forward.clone()?;
             let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
-            Some((forward, ctx, guide_map_params(s, inst)))
+            Some((forward, ctx, inst.params.clone()))
         });
     for (i, guide) in guides.iter().enumerate() {
         let (a, b) = match &map {
@@ -7746,13 +7865,14 @@ fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
                 ),
         );
     }
+    list = list.child(constrain_toggle(s, id, "Constrain crop"));
     PanelParts::new(header, list)
 }
 
-/// Add guide: arms drawing on the photo as in 0.10.115 (press where a guide starts, drag
-/// along the edge, release where it ends; it stays armed for the next guide), or puts it
-/// away when already armed. Drawing the fourth guide ([`GUIDE_MAX`]) or Back also puts it
-/// away; at four guides it does not arm.
+/// Add guide: arms drawing one guide on the photo (press where it starts, drag along the
+/// edge, release where it ends), or puts it away when already armed. Drawing that guide
+/// puts it away, so each further guide takes another tap; Back puts it away too. At four
+/// guides ([`GUIDE_MAX`]) it does not arm.
 fn add_guide(s: &mut State, id: InstanceId) {
     let count = s
         .find_instance(id)
@@ -8942,6 +9062,11 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
     }
 }
 
+/// `stage` (`[w, h]`) scaled by `k` about its centre, as `[x, y, w, h]` in the stage.
+fn overlay_rect([w, h]: [f32; 2], k: f32) -> [f32; 4] {
+    [w * (1.0 - k) * 0.5, h * (1.0 - k) * 0.5, w * k, h * k]
+}
+
 /// The size of the stage a photo drag `d` runs on.
 fn drag_stage(s: &State, d: &Drag) -> [f32; 2] {
     if d.w > 0.0 && d.h > 0.0 {
@@ -9542,8 +9667,6 @@ pub(crate) fn takes_presses(e: El) -> El {
 struct StageLayout {
     /// Stage size in points.
     size: [f32; 2],
-    /// Physical pixels per point.
-    scale: f32,
     aspect: f32,
     /// The zoom and pan the photo layers are laid out at; live gestures transform on top.
     baked: ZoomView,
@@ -9577,7 +9700,6 @@ fn stage_layout(s: &State, scale: f32) -> StageLayout {
     let (bz, bp) = s.zoom_baked.get();
     StageLayout {
         size,
-        scale,
         aspect,
         baked: s.zoom.with_zoom_pan(bz, bp),
     }
@@ -9661,6 +9783,52 @@ fn guide_screen_segments(
         .collect()
 }
 
+/// Liang–Barsky: the parameter range `(t0, t1)` of the infinite line through `a` (t = 0) and
+/// `b` (t = 1) inside the rect `r` (`[x, y, w, h]`); `None` when it misses the rect or the
+/// ends coincide.
+fn line_range(a: [f32; 2], b: [f32; 2], r: [f32; 4]) -> Option<(f32, f32)> {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    if d[0].hypot(d[1]) < 1e-3 || r[2] <= 0.0 || r[3] <= 0.0 {
+        return None;
+    }
+    let (mut t0, mut t1) = (f32::NEG_INFINITY, f32::INFINITY);
+    for (p, q) in [
+        (-d[0], a[0] - r[0]),
+        (d[0], r[0] + r[2] - a[0]),
+        (-d[1], a[1] - r[1]),
+        (d[1], r[1] + r[3] - a[1]),
+    ] {
+        if p.abs() < 1e-9 {
+            if q < 0.0 {
+                return None;
+            }
+        } else if p < 0.0 {
+            t0 = t0.max(q / p);
+        } else {
+            t1 = t1.min(q / p);
+        }
+    }
+    (t0 <= t1).then_some((t0, t1))
+}
+
+/// Where guide segments' endpoint handles show and are grabbed: each endpoint where it is
+/// when it lies inside `visible` (the photo on screen), else moved along its guide to where
+/// the guide leaves `visible`. The Guided panel shows the cropped result, so an endpoint can
+/// lie outside it; its guide keeps its true position until that handle is dragged. A guide
+/// with nothing on screen has no handles.
+fn visible_handles(segments: &[Option<GuideSegment>], visible: [f32; 4]) -> Vec<Option<GuideSegment>> {
+    segments
+        .iter()
+        .map(|seg| {
+            let (a, b) = (*seg)?;
+            let (t0, t1) = line_range(a, b, visible)?;
+            let (t0, t1) = (t0.max(0.0), t1.min(1.0));
+            let at = |t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            (t0 <= t1).then(|| (at(t0), at(t1)))
+        })
+        .collect()
+}
+
 /// The intersection of two `[x, y, w, h]` rects (zero-sized when they do not overlap).
 fn clip_rect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let x0 = a[0].max(b[0]);
@@ -9674,31 +9842,10 @@ fn clip_rect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 /// (`[x, y, w, h]`) beyond each end: `(edge, a)` and `(b, edge)`, each only as far as it
 /// stays inside. Empty when the line misses the rect or the ends coincide.
 fn guide_extensions(a: [f32; 2], b: [f32; 2], img: [f32; 4]) -> Vec<GuideSegment> {
+    let Some((t0, t1)) = line_range(a, b, img) else {
+        return Vec::new();
+    };
     let d = [b[0] - a[0], b[1] - a[1]];
-    if d[0].hypot(d[1]) < 1e-3 || img[2] <= 0.0 || img[3] <= 0.0 {
-        return Vec::new();
-    }
-    // Liang–Barsky: the line's parameter range inside the rect (t = 0 at a, 1 at b).
-    let (mut t0, mut t1) = (f32::NEG_INFINITY, f32::INFINITY);
-    for (p, q) in [
-        (-d[0], a[0] - img[0]),
-        (d[0], img[0] + img[2] - a[0]),
-        (-d[1], a[1] - img[1]),
-        (d[1], img[1] + img[3] - a[1]),
-    ] {
-        if p.abs() < 1e-9 {
-            if q < 0.0 {
-                return Vec::new();
-            }
-        } else if p < 0.0 {
-            t0 = t0.max(q / p);
-        } else {
-            t1 = t1.min(q / p);
-        }
-    }
-    if t0 > t1 {
-        return Vec::new();
-    }
     let at = |t: f32| [a[0] + d[0] * t, a[1] + d[1] * t];
     let mut out = Vec::new();
     if t0 < 0.0 {
@@ -9793,16 +9940,6 @@ fn clamp_to_frame(p: Pt, frame: Rect) -> Pt {
     )
 }
 
-/// The params guides are drawn and dragged through for `inst`: those the preview renders it
-/// with ([`CropView::Guided`] while the Guided panel shows it, else its own).
-fn guide_map_params(s: &State, inst: &Instance) -> Params {
-    match s.base_crop_view {
-        Some(view @ CropView::Guided(id)) if id == inst.id => view.params(&inst.params),
-        _ => None,
-    }
-    .unwrap_or_else(|| inst.params.clone())
-}
-
 /// Guided Upright over the previewed output: guide lines and endpoint handles, plus
 /// the input layer that draws new guides and drags endpoints.
 fn guide_canvas(
@@ -9815,7 +9952,6 @@ fn guide_canvas(
     hide_visuals: bool,
 ) -> Option<(El, El)> {
     let aspect = lay.aspect;
-    let zoom = lay.baked.clone();
     let guides = instance_guides(inst);
     let armed = s.guided_open == Some(id);
     if guides.is_empty() && !armed {
@@ -9832,7 +9968,7 @@ fn guide_canvas(
     let drag = s.guide_drag.as_ref().filter(|cd| cd.instance == id);
     let (draw_guides, draw_params) = match drag {
         Some(cd) => (cd.guides.clone(), cd.params.clone()),
-        None => (guides.clone(), guide_map_params(s, inst)),
+        None => (guides.clone(), inst.params.clone()),
     };
     // `forward` returns coordinates in the final output (crop undone and re-origined), so
     // the display frame is the effective crop's size, not its position in the pre-crop frame.
@@ -9845,19 +9981,32 @@ fn guide_canvas(
             Rect::from_size(r.width().max(1e-4), r.height().max(1e-4))
         })
         .unwrap_or(ctx.frame);
+    // Endpoint handles of the shown guides: separate elements that keep their size while
+    // the photo scales live ([`widgets::handle_el`]).
+    let lines = s.line_layer(lay);
+    let handles: Vec<[f32; 2]> = if hide_visuals {
+        Vec::new()
+    } else {
+        let img = lines.img;
+        let segments =
+            guide_screen_segments(&draw_guides, &draw_params, &ctx, out_frame, img, &forward);
+        let visible = clip_rect(img, [0.0, 0.0, lay.size[0], lay.size[1]]);
+        visible_handles(&segments, visible)
+            .into_iter()
+            .flatten()
+            .flat_map(|(a, b)| [a, b])
+            .filter(|p| p[0].is_finite() && p[1].is_finite())
+            .collect()
+    };
     let draw_forward = forward.clone();
     let draw_ctx = ctx.clone();
-    let draw_zoom = zoom.clone();
-    let visuals = el()
-        .key(format!("guide-canvas-vis-{}", id.0))
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .shape_with(move |[w, h], _| {
+    let guide_lines = widgets::photo_lines(
+        format!("guide-lines-{}", id.0),
+        &lines,
+        move |img, [w, h], _| {
             if hide_visuals || w <= 0.0 || h <= 0.0 {
                 return Shape::new();
             }
-            let img = draw_zoom.image_rect(w, h, aspect);
             let mut shape = Shape::new();
             let accent = tok::accent(0, true);
             for (i, guide) in draw_guides.iter().enumerate() {
@@ -9900,13 +10049,25 @@ fn guide_canvas(
                 shape = shape
                     .stroke(vec![a, b], 4.0, Color::BLACK.alpha(0.55))
                     .stroke(vec![a, b], if is_selected { 3.0 } else { 2.0 }, line);
-                shape = widgets::handle_dot(shape, a);
-                shape = widgets::handle_dot(shape, b);
             }
             shape
-        })
+        },
+    );
+    let mut visuals = el()
+        .key(format!("guide-canvas-vis-{}", id.0))
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
         .transition(Transition::none())
-        .a11y_hidden();
+        .a11y_hidden()
+        .child(guide_lines);
+    for (i, at) in handles.into_iter().enumerate() {
+        visuals = visuals.child(widgets::handle_el(
+            format!("guide-handle-{i}"),
+            at,
+            &lines.counter,
+        ));
+    }
     let drag_inverse = inverse.clone();
     let drag_ctx = ctx.clone();
     let input = el()
@@ -9923,7 +10084,7 @@ fn guide_canvas(
                     let Some(inst) = s.find_instance(id) else {
                         return;
                     };
-                    let params = guide_map_params(s, inst);
+                    let params = inst.params.clone();
                     let committed = instance_guides(inst);
                     let segments = guide_screen_segments(
                         &committed, &params, &drag_ctx, out_frame, img, &forward,
@@ -9943,7 +10104,10 @@ fn guide_canvas(
                         }
                         return;
                     }
-                    if let Some((index, endpoint)) = nearest_guide_endpoint(&segments, d.x, d.y) {
+                    let visible = clip_rect(img, [0.0, 0.0, d.w, d.h]);
+                    if let Some((index, endpoint)) =
+                        nearest_guide_endpoint(&visible_handles(&segments, visible), d.x, d.y)
+                    {
                         s.clear_photo_tap();
                         s.cancel_original_speculation();
                         select_guide(s, id, Some(index));
@@ -9953,7 +10117,7 @@ fn guide_canvas(
                             guides: committed,
                             params,
                             anchor: Pt::default(),
-                            created: true,
+                            created: false,
                             img,
                             out_frame,
                         });
@@ -10004,6 +10168,12 @@ fn guide_canvas(
                         clamp_to_frame(drag_inverse(&cd.params, &drag_ctx, out), drag_ctx.frame);
                     match cd.target {
                         GuideTarget::Endpoint(index, endpoint) => {
+                            if !cd.created {
+                                if d.dx.hypot(d.dy) < widgets::DRAG_SLOP {
+                                    return;
+                                }
+                                cd.created = true;
+                            }
                             if let Some(guide) = cd.guides.get_mut(index) {
                                 if endpoint == 0 {
                                     guide.start = at;
@@ -10052,7 +10222,7 @@ fn guide_canvas(
                             drag_ctx.frame,
                         );
                         match cd.target {
-                            GuideTarget::Endpoint(index, endpoint) => {
+                            GuideTarget::Endpoint(index, endpoint) if cd.created => {
                                 if let Some(guide) = cd.guides.get_mut(index) {
                                     if endpoint == 0 {
                                         guide.start = at;
@@ -10066,14 +10236,10 @@ fn guide_canvas(
                                     guide.end = at;
                                 }
                             }
-                            GuideTarget::New => {}
+                            GuideTarget::Endpoint(..) | GuideTarget::New => {}
                         }
                     }
-                    let write = match cd.target {
-                        GuideTarget::Endpoint(..) => true,
-                        GuideTarget::New => cd.created,
-                    };
-                    if write
+                    if cd.created
                         && s.find_instance(id)
                             .is_some_and(|inst| instance_guides(inst) != cd.guides)
                     {
@@ -10081,8 +10247,8 @@ fn guide_canvas(
                     }
                     if matches!(cd.target, GuideTarget::New) && cd.created {
                         select_guide(s, id, cd.guides.len().checked_sub(1));
-                        // Stays armed for the next guide, as in 0.10.115, while there is room.
-                        s.guide_armed = cd.guides.len() < GUIDE_MAX;
+                        // One guide per Add guide tap: drawing it puts drawing away.
+                        s.guide_armed = false;
                     }
                 }
             }
@@ -10122,7 +10288,7 @@ fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> Option<(El, 
         specs,
         ctx.frame,
         lay.aspect,
-        lay.baked.clone(),
+        &s.line_layer(lay),
         hide_visuals,
     )
 }
@@ -10141,7 +10307,6 @@ fn photo_stage(
     let stage_motion = MotionCurve::tween(PANEL_ANIM_SECS as f32, Easing::EASE_OUT);
     let StageLayout {
         size: stage_size,
-        scale,
         aspect,
         baked: ref baked_zoom,
     } = *lay;
@@ -10307,23 +10472,18 @@ fn photo_stage(
                     );
                 }
                 // Photoshop-style pixel-boundary grid at >= 600% magnification (one Shape with
-                // only the visible 1-physical-px lines). Mounted inside `preview-scale` so it
-                // rides the GPU transform during gestures and re-bakes crisp lines on release.
+                // only the visible 1-physical-px lines). A line layer inside `preview-scale`
+                // ([`widgets::photo_lines`]): it rides the photo during gestures and its lines
+                // stay 1 physical px wide.
                 if baked_zoom.shows_pixel_grid(display_frame) {
-                    let zoom_for_grid = baked_zoom.clone();
-                    scale_layer = scale_layer.child(
-                        el().key("pixel-grid")
-                            .absolute(0.0, 0.0)
-                            .w_full()
-                            .h_full()
-                            .shape_with(move |[w, h], _| {
-                                let img = zoom_for_grid.image_rect(w, h, aspect);
-                                let grid = tiles::pixel_grid_lines([w, h], img, display_frame);
-                                tiles::pixel_grid_shape(&grid, scale)
-                            })
-                            .transition(Transition::none())
-                            .a11y_hidden(),
-                    );
+                    scale_layer = scale_layer.child(widgets::photo_lines(
+                        "pixel-grid".into(),
+                        &s.line_layer(lay),
+                        move |img, size, dpr| {
+                            let grid = tiles::pixel_grid_lines(size, img, display_frame);
+                            tiles::pixel_grid_shape(&grid, dpr)
+                        },
+                    ));
                 }
             }
         } else {
