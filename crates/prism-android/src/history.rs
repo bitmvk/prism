@@ -163,8 +163,15 @@ pub(crate) fn gesture_settled(s: &mut State) {
     }
 }
 
-/// Undoes or redoes one step. A gesture under way is cancelled first.
+/// Undoes or redoes one step. A gesture under way is cancelled first. Unapplied guides
+/// ([`crate::pending_guides`]) are the newest change: Undo drops them, and Redo waits.
 pub(crate) fn step(s: &mut State, dir: Dir, tx: &mut Tx) {
+    if s.guides_pending.is_some() {
+        if dir == Dir::Undo {
+            crate::pending_guides::discard(s);
+        }
+        return;
+    }
     if gesture_live(s) {
         masks::cancel_gesture(s);
         s.stack_drag = None;
@@ -268,7 +275,12 @@ fn restore(s: &mut State, step: Step) {
 pub(crate) fn buttons(s: &State) -> [El; 2] {
     let button = |key, icon, label, dir| {
         let b = header_button(s, key, icon, label, false);
-        if s.history.steps(dir).is_empty() {
+        let pending = s.guides_pending.is_some();
+        let none = match dir {
+            Dir::Undo => s.history.steps(dir).is_empty() && !pending,
+            Dir::Redo => s.history.steps(dir).is_empty() || pending,
+        };
+        if none {
             b.disabled(true).opacity(0.4)
         } else {
             b.on_press_tx(move |s: &mut State, tx| step(s, dir, tx))

@@ -972,6 +972,9 @@ fn library_thumb_job(
 /// Shows the Library (from the editor, the picker or Settings). Leaving the editor saves the
 /// photo's edits, refreshes its thumbnail and lets go of the photo.
 pub(crate) fn show_library(s: &mut State) {
+    if s.lib.screen == Screen::Editor && crate::pending_guides::hold(s, show_library) {
+        return;
+    }
     if s.lib.screen == Screen::Editor {
         leave_editor(s);
     }
@@ -3218,6 +3221,20 @@ pub(crate) fn settings_view(s: &State, area: [f32; 4]) -> El {
         st.reeditable_export = v
     });
     let location = switch("location", st.keep_location, |st, v| st.keep_location = v);
+    let guides = crate::segmented_control(
+        crate::settings::UnappliedGuides::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &g)| {
+                crate::segment_button(
+                    format!("setting-guides-{i}"),
+                    g.label(),
+                    st.unapplied_guides == g,
+                )
+                .on_press(move |s: &mut State| set(s, |st| st.unapplied_guides = g))
+            })
+            .collect(),
+    );
     let body = col()
         .w_full()
         .grow(1.0)
@@ -3247,6 +3264,11 @@ pub(crate) fn settings_view(s: &State, area: [f32; 4]) -> El {
             "Keep location",
             "Exported photos keep the original's GPS location. A non-destructive export always carries its original unchanged, location included.",
             location,
+        ))
+        .child(group(
+            "Unapplied guides when leaving",
+            "Guided Upright aligns the photo when you tap Done. Leaving its panel before that can ask, or always apply or discard the new guides.",
+            guides,
         ));
     let mut stack = el().w_full().grow(1.0).min_h(0.0).child(body);
     if let Some(toast) = crate::toast_host(s) {

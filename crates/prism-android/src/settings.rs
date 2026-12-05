@@ -16,6 +16,7 @@ const EXPORT_QUALITY: &str = "settings.export_quality";
 const RAW_VIGNETTE_CORRECTION: &str = "settings.raw_vignette_correction";
 const REEDITABLE_EXPORT: &str = "settings.reeditable_export";
 const KEEP_LOCATION: &str = "settings.keep_location";
+const UNAPPLIED_GUIDES: &str = "settings.unapplied_guides";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
@@ -36,6 +37,9 @@ pub(crate) struct Settings {
     /// original a self-contained re-editable export embeds: that stays byte for byte the
     /// user's file, GPS included.
     pub(crate) keep_location: bool,
+    /// What leaving the Guided panel does with guides added or moved since its last Done
+    /// ([`crate::pending_guides`]).
+    pub(crate) unapplied_guides: UnappliedGuides,
 }
 
 impl Default for Settings {
@@ -47,6 +51,7 @@ impl Default for Settings {
             raw_vignette_correction: true,
             reeditable_export: false,
             keep_location: false,
+            unapplied_guides: UnappliedGuides::default(),
         }
     }
 }
@@ -64,6 +69,7 @@ impl Settings {
                 .unwrap_or(d.raw_vignette_correction),
             reeditable_export: p.get(REEDITABLE_EXPORT).unwrap_or(d.reeditable_export),
             keep_location: p.get(KEEP_LOCATION).unwrap_or(d.keep_location),
+            unapplied_guides: p.get(UNAPPLIED_GUIDES).unwrap_or(d.unapplied_guides),
         }
     }
 
@@ -85,6 +91,9 @@ impl Settings {
         }
         if self.keep_location != stored.keep_location {
             p.set(KEEP_LOCATION, &self.keep_location)?;
+        }
+        if self.unapplied_guides != stored.unapplied_guides {
+            p.set(UNAPPLIED_GUIDES, &self.unapplied_guides)?;
         }
         if self.pinned_tools != stored.pinned_tools {
             match &self.pinned_tools {
@@ -152,6 +161,31 @@ impl ExportQuality {
     }
 }
 
+/// What leaving the Guided panel does with guides not applied with Done yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UnappliedGuides {
+    /// Asks: Apply, Discard or Cancel, with "Remember my choice".
+    #[default]
+    Ask,
+    /// Applies them, as Done would.
+    Apply,
+    /// Discards them: the guides stay as they were at the last Done.
+    Discard,
+}
+
+impl UnappliedGuides {
+    pub(crate) const ALL: [UnappliedGuides; 3] = [Self::Ask, Self::Apply, Self::Discard];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Ask => "Ask",
+            Self::Apply => "Apply",
+            Self::Discard => "Discard",
+        }
+    }
+}
+
 /// Stores `s.settings`. A failure is shown; the settings still apply until the app closes.
 pub(crate) fn save(s: &mut State) {
     if let Err(e) = s.app_data.save_settings(&s.settings) {
@@ -175,7 +209,9 @@ mod tests {
         let mut changed = s.clone();
         changed.raw_vignette_correction = false;
         changed.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
+        changed.unapplied_guides = UnappliedGuides::Discard;
         changed.store(&mut p).unwrap();
+        assert_eq!(p.get::<String>(UNAPPLIED_GUIDES).as_deref(), Some("discard"));
         assert_eq!(Settings::load(&p), changed);
 
         // A value this app can't read and the user didn't change here is kept as it was.

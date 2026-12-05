@@ -530,7 +530,14 @@ fn settings_change_and_are_kept() {
     assert!(!rt.state.settings.reeditable_export && !rt.state.settings.keep_location);
     tap(&mut rt, "setting-reeditable-on");
     tap(&mut rt, "setting-location-on");
+    assert_eq!(
+        rt.state.settings.unapplied_guides,
+        settings::UnappliedGuides::Ask,
+        "unapplied guides ask by default"
+    );
+    tap(&mut rt, "setting-guides-2");
     let st = &rt.state.settings;
+    assert_eq!(st.unapplied_guides, settings::UnappliedGuides::Discard);
     assert_eq!(st.export_quality, settings::ExportQuality::Maximum);
     assert_eq!(st.photo_drag, settings::PhotoDrag::AdjustWhenNotZoomed);
     assert!(!st.raw_vignette_correction);

@@ -661,6 +661,9 @@ fn unpinned_tool_open(s: &State) -> bool {
 /// All: opens or closes the tools browser, or closes an open tool that is not pinned (All
 /// stands for it while it is open).
 fn tap_all(s: &mut State) {
+    if crate::pending_guides::hold(s, tap_all) {
+        return;
+    }
     let open = !s.tools_open && !unpinned_tool_open(s);
     close_panels(s);
     s.tools_open = open;
