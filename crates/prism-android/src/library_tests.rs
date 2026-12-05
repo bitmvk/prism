@@ -1385,3 +1385,173 @@ fn reset_makes_the_thumbnail_again_and_skips_photos_without_edits() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An Olympus raw: rawler's ORF decoder extracts no embedded image (`test_files::orf`).
+fn orf_item(uri: &str, o: u16) -> (MediaItem, Vec<u8>) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    (
+        item(uri, &format!("P{o}.ORF"), "Camera", now - 5),
+        crate::media::test_files::orf(o),
+    )
+}
+
+/// Library photo `id`'s thumbnail as shown, once loaded.
+fn shown_thumb(rt: &Rt, id: u64) -> Option<image::RgbaImage> {
+    rt.state
+        .lib_thumb(id)?
+        .with_rgba(|w, h, px| image::RgbaImage::from_raw(w, h, px.to_vec()))?
+}
+
+/// A raw whose decoder extracts no embedded image (an Olympus ORF) is shown at import, from
+/// the preview in its maker note, upright and at its aspect ratio (it used to stay grey until
+/// opened in the editor).
+#[test]
+fn raw_tiles_show_previews_their_decoder_does_not_extract() {
+    let dir = temp_dir("orf-tiles");
+    let phone = phone();
+    phone.items.lock().unwrap().push(orf_item("fake:o", 6));
+    let mut rt = app_on(phone, Some(&dir));
+    import(&mut rt, &["fake:a", "fake:o"]);
+    settle(&mut rt, "imported", quiet);
+    let o = photo_id(&rt.state, "fake:o");
+    wait_for(&mut rt, "the raw's thumbnail", |rt| shown_thumb(rt, o).is_some());
+    let img = shown_thumb(&rt, o).unwrap();
+    crate::media::test_files::upright_for(&img, 6).unwrap();
+    wait_for(&mut rt, "its aspect", |rt| aspect(rt, o).is_some());
+    assert!((aspect(&rt, o).unwrap() - 0.5).abs() < 0.02, "a portrait tile");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Library photo `id` takes `rec` as its edits, as an open and an edit in the editor leave it
+/// (for a photo the test can't develop, like the synthetic ORF).
+fn give_edits(rt: &mut Rt, id: u64, rec: &prism_core::edit::EditRecord) {
+    let rec = rec.clone();
+    rt.update(move |s, _| {
+        let key = SourceId(format!("test-source-{id}"));
+        s.lib.library.note_opened(id, &key, true);
+        s.lib.library.save_record(id, &rec, 1);
+    });
+    settle(rt, "saved", quiet);
+}
+
+/// Reset edits on photos whose stack holds a mask (with a layer and adjustments under it) and
+/// Basic: a JPEG-like photo edited in the editor and a raw whose decoder extracts no embedded
+/// image (an Olympus ORF, whose reset used to fail: its thumbnail couldn't be made from the
+/// original). Both lose their edits and get their originals' thumbnails.
+#[test]
+fn reset_removes_masks_and_basic_from_photos_and_raws() {
+    use crate::masks::tests as mask_ui;
+    let dir = temp_dir("reset-masks");
+    let phone = phone();
+    phone.items.lock().unwrap().push(orf_item("fake:o", 6));
+    let mut rt = app_on(phone, Some(&dir));
+    import(&mut rt, &["fake:a", "fake:c", "fake:o"]);
+    settle(&mut rt, "imported", quiet);
+    open_from_library(&mut rt, "fake:a");
+    edit_exposure(&mut rt, 0.8);
+    settle(&mut rt, "edited", quiet);
+    mask_ui::new_mask(&mut rt);
+    mask_ui::add_layer_of(&mut rt, "builtin.mask.linear");
+    mask_ui::adjust(&mut rt);
+    // Basic under the mask, too.
+    edit_exposure(&mut rt, -0.5);
+    mask_ui::settled(&mut rt);
+    mask_ui::done(&mut rt);
+    settle(&mut rt, "mask done", quiet);
+    let rec = rt.state.rec.clone().unwrap();
+    let masked = |rec: &prism_core::edit::EditRecord| {
+        rec.stack.iter().any(|e| match e {
+            prism_core::edit::StackEntry::Masked(m) => {
+                !m.mask.layers.is_empty() && !m.entries.is_empty()
+            }
+            prism_core::edit::StackEntry::Tool(_) => false,
+        })
+    };
+    let basic = |rec: &prism_core::edit::EditRecord| {
+        rec.stack
+            .iter()
+            .any(|e| matches!(e, prism_core::edit::StackEntry::Tool(i) if i.tool.0 == "builtin.basic"))
+    };
+    let shape: Vec<String> = rec
+        .stack
+        .iter()
+        .map(|e| match e {
+            prism_core::edit::StackEntry::Tool(i) => i.tool.0.clone(),
+            prism_core::edit::StackEntry::Masked(m) => {
+                format!("mask({} layers, {} entries)", m.mask.layers.len(), m.entries.len())
+            }
+        })
+        .collect();
+    assert!(
+        masked(&rec) && basic(&rec),
+        "a mask with a layer and adjustments, and Basic: {shape:?}"
+    );
+    leave_editor(&mut rt);
+    settle(&mut rt, "left", quiet);
+    let [a, o] = ["fake:a", "fake:o"].map(|u| photo_id(&rt.state, u));
+    give_edits(&mut rt, o, &rec);
+    for id in [a, o] {
+        let rec = saved(&rt, id).expect("edits saved");
+        assert!(masked(&rec) && basic(&rec), "photo {id}");
+        assert!(rt.state.lib.library.get(id).unwrap().edited);
+    }
+
+    long_press(&mut rt, &format!("lib-photo-{a}"));
+    tap(&mut rt, &format!("lib-photo-{o}"));
+    tap(&mut rt, "library-reset");
+    tap(&mut rt, "reset-ok");
+    settle(&mut rt, "reset", |s| s.lib.batch.is_none() && quiet(s));
+    assert_eq!(toast_text(&rt.state), "Reset the edits of 2 photos");
+    for id in [a, o] {
+        assert!(!rt.state.lib.library.get(id).unwrap().edited, "photo {id}");
+        assert!(saved(&rt, id).is_none(), "photo {id}'s record is gone");
+    }
+    wait_for(&mut rt, "the raw's new thumbnail", |rt| {
+        shown_thumb(rt, o).is_some_and(|img| img.width() < img.height())
+    });
+    crate::media::test_files::upright_for(&shown_thumb(&rt, o).unwrap(), 6).unwrap();
+    rt.state.lib.library.flush();
+    assert!(rt.state.lib.library.thumb_path(o).unwrap().exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A reset whose photo's thumbnail can't be made from its original still removes the edits,
+/// and drops the edited thumbnail rather than keep showing it.
+#[test]
+fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
+    let dir = temp_dir("reset-no-thumb");
+    let media = phone();
+    let mut rt = app_on(media.clone(), Some(&dir));
+    import(&mut rt, &["fake:a", "fake:d"]);
+    settle(&mut rt, "imported", quiet);
+    open_from_library(&mut rt, "fake:a");
+    edit_exposure(&mut rt, 0.8);
+    settle(&mut rt, "edited", quiet);
+    let rec = rt.state.rec.clone().unwrap();
+    leave_editor(&mut rt);
+    settle(&mut rt, "left", quiet);
+    let d = photo_id(&rt.state, "fake:d");
+    give_edits(&mut rt, d, &rec);
+    // The edited thumbnail, on disk and shown.
+    wait_for(&mut rt, "d shown", |rt| shown_thumb(rt, d).is_some());
+    rt.state.lib.library.flush();
+    let path = rt.state.lib.library.thumb_path(d).unwrap();
+    assert!(path.exists());
+    // Another app leaves the file unreadable as a picture.
+    media.rewrite("fake:d", |b| *b = b"not a picture".to_vec());
+
+    long_press(&mut rt, &format!("lib-photo-{d}"));
+    tap(&mut rt, "library-reset");
+    tap(&mut rt, "reset-ok");
+    settle(&mut rt, "reset", |s| s.lib.batch.is_none() && quiet(s));
+    assert_eq!(toast_text(&rt.state), "Reset the edits of 1 photo");
+    assert!(!rt.state.lib.library.get(d).unwrap().edited);
+    assert!(saved(&rt, d).is_none());
+    assert!(shown_thumb(&rt, d).is_none(), "the edited thumbnail isn't shown");
+    rt.state.lib.library.flush();
+    assert!(!path.exists(), "nor kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}

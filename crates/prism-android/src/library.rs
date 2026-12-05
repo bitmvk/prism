@@ -233,6 +233,14 @@ impl ThumbWriter {
         }
         write_atomic(path, &jpeg).map_err(|e| e.to_string())
     }
+
+    /// Deletes the thumbnail, so it is made again from the original when next shown.
+    pub(crate) fn remove(&self) {
+        if let Some(path) = &self.path {
+            let _live = lock(&self.live);
+            remove_file(path);
+        }
+    }
 }
 
 pub(crate) struct Library {

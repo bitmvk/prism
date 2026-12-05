@@ -212,8 +212,12 @@ pub(crate) enum Done {
         rec: Box<EditRecord>,
         thumb: Thumb,
     },
-    /// Photo `id`'s thumbnail made from its original, for a reset.
-    Unedited { id: u64, thumb: Thumb },
+    /// Photo `id`'s thumbnail made from its original, for a reset; the reset happens even
+    /// when it can't be made (the error).
+    Unedited {
+        id: u64,
+        thumb: Result<Thumb, String>,
+    },
 }
 
 /// A photo decoded into the engine: its file's content key, its record and the original
@@ -327,17 +331,13 @@ pub(crate) fn paste_job(
     })
 }
 
-/// Makes photo `id`'s thumbnail from its original with `thumb` (a reset).
+/// Makes photo `id`'s thumbnail from its original with `thumb` (a reset). Never fails: a
+/// thumbnail that can't be made doesn't stop the reset.
 pub(crate) fn unedited_job(
     id: u64,
     thumb: impl FnOnce() -> Result<Thumb, String> + Send + 'static,
 ) -> Job<Done> {
-    Box::new(move || {
-        Ok(Done::Unedited {
-            id,
-            thumb: thumb()?,
-        })
-    })
+    Box::new(move || Ok(Done::Unedited { id, thumb: thumb() }))
 }
 
 /// A library thumbnail of `rec` (its photo decoded in `eng`), developed from the same fit-size

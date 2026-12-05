@@ -159,13 +159,16 @@ pub(crate) fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Option<(Size, Vec<
 /// The smallest embedded image of `bytes` (a raw file) whose long edge is at least `min_px`,
 /// else the largest there is, turned by the raw's orientation, as RGBA8. Images are tried
 /// from the smallest kind up (thumbnail, preview, full-size), so a small `min_px` never
-/// decodes a full-size preview. `Ok(None)` when `bytes` is not a raw file or embeds none.
+/// decodes a full-size preview. When rawler extracts none big enough (its ORF, SRW, IIQ, …
+/// decoders extract none at all), the JPEGs the file embeds are looked for too
+/// ([`embedded_jpeg_at_least`]): an Olympus raw keeps its preview in its maker note.
+/// `Ok(None)` when `bytes` is not a raw file or embeds none.
 pub(crate) fn embedded_preview_at_least(
     bytes: Arc<Vec<u8>>,
     min_px: u32,
 ) -> Result<Option<(Size, Vec<u8>)>, IoError> {
     let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let src = RawSource::new_from_shared_vec(bytes);
+        let src = RawSource::new_from_shared_vec(bytes.clone());
         let Ok(decoder) = rawler::get_decoder(&src) else {
             return Ok(None);
         };
@@ -199,6 +202,14 @@ pub(crate) fn embedded_preview_at_least(
                 best = Some(img);
             }
         }
+        if best.as_ref().is_none_or(|b| long(b) < min_px)
+            && let Some(img) = embedded_jpeg_at_least(&bytes, min_px)
+            && best
+                .as_ref()
+                .is_none_or(|b| long(&img) >= min_px || long(&img) > long(b))
+        {
+            best = Some(img);
+        }
         let Some(mut img) = best else {
             return Ok(None);
         };
@@ -216,6 +227,74 @@ pub(crate) fn embedded_preview_at_least(
         Err(_) => Err(IoError::Decode(
             "raw embedded preview decoder panicked on this file".into(),
         )),
+    }
+}
+
+/// The smallest JPEG embedded anywhere in `bytes` whose long edge is at least `min_px`, else
+/// the largest, decoded (unturned). Every JPEG start in the file is a candidate; sizes come
+/// from frame headers ([`jpeg_size`]), so only the one chosen is decoded (if it fails, the
+/// next best is tried). For raws whose decoder extracts no embedded image.
+fn embedded_jpeg_at_least(bytes: &[u8], min_px: u32) -> Option<image::DynamicImage> {
+    let mut found: Vec<(usize, u32)> = Vec::new();
+    let mut at = 0;
+    while let Some(i) = bytes
+        .get(at..)?
+        .windows(3)
+        .position(|w| w == [0xFF, 0xD8, 0xFF])
+    {
+        let start = at + i;
+        if let Some((w, h)) = jpeg_size(&bytes[start..]) {
+            found.push((start, w.max(h)));
+        }
+        at = start + 3;
+    }
+    // Big enough ones smallest first, then the rest largest first.
+    found.sort_by_key(|&(_, long)| {
+        if long >= min_px {
+            (0, long)
+        } else {
+            (1, u32::MAX - long)
+        }
+    });
+    found.into_iter().find_map(|(start, _)| {
+        image::load_from_memory_with_format(&bytes[start..], image::ImageFormat::Jpeg).ok()
+    })
+}
+
+/// The size (width, height) of the JPEG at the start of `b`, from its frame header, without
+/// decoding it. `None` unless its markers lead to a baseline, extended or progressive frame:
+/// a lossless JPEG (how raws store sensor data) is not an image to show, and random bytes that
+/// happen to start like a JPEG rarely chain valid segments that far.
+fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
+    let be16 = |at: usize| Some(u16::from_be_bytes([*b.get(at)?, *b.get(at + 1)?]));
+    if b.get(..2)? != [0xFF, 0xD8] {
+        return None;
+    }
+    let mut at = 2;
+    loop {
+        if *b.get(at)? != 0xFF {
+            return None;
+        }
+        // Fill bytes may precede a marker.
+        while *b.get(at + 1)? == 0xFF {
+            at += 1;
+        }
+        let marker = *b.get(at + 1)?;
+        let len = be16(at + 2)? as usize;
+        match marker {
+            0xC0..=0xC2 => {
+                let (h, w) = (be16(at + 5)?, be16(at + 7)?);
+                return (w > 0 && h > 0).then_some((w as u32, h as u32));
+            }
+            // Other frames (lossless, arithmetic), a scan, an end, a second start or a marker
+            // without a length before any frame: nothing to show. (DHT, JPG and DAC, 0xC4,
+            // 0xC8 and 0xCC, are ordinary segments.)
+            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xD0..=0xDA | 0x00 | 0x01 => {
+                return None;
+            }
+            _ if len < 2 => return None,
+            _ => at += 2 + len,
+        }
     }
 }
 
@@ -1717,6 +1796,115 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// A JPEG of `w × h` whose top-left quadrant is red and the rest blue.
+    fn quadrant_jpeg(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            if x < w / 2 && y < h / 2 {
+                image::Rgb([240, 20, 20])
+            } else {
+                image::Rgb([20, 40, 220])
+            }
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .encode_image(&img)
+            .unwrap();
+        jpeg
+    }
+
+    /// A minimal ORF rawler takes (a supported Olympus body with an Olympus maker note) in
+    /// `orientation`, whose maker note holds `jpegs`, as Olympus bodies keep their thumbnail
+    /// and preview. rawler's ORF decoder extracts no embedded image.
+    fn synthetic_orf(orientation: u16, jpegs: &[&[u8]]) -> Vec<u8> {
+        let mut note = b"OLYMPUS\0II\x03\0".to_vec();
+        // An empty maker note IFD (rawler reads it), then the images.
+        note.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        for j in jpegs {
+            note.extend_from_slice(j);
+        }
+        let make = b"OLYMPUS CORPORATION\0".to_vec();
+        let model = b"E-M10MarkII\0".to_vec();
+        // IFD0 at 8 (4 entries), then its values, the Exif IFD (1 entry), the maker note.
+        let ifd0_len = 2 + 4 * 12 + 4;
+        let make_at = 8 + ifd0_len;
+        let model_at = make_at + make.len();
+        let exif_at = model_at + model.len();
+        let note_at = exif_at + 2 + 12 + 4;
+        let mut f = b"IIRO".to_vec();
+        f.extend_from_slice(&8u32.to_le_bytes());
+        let entry = |f: &mut Vec<u8>, tag: u16, typ: u16, count: u32, value: [u8; 4]| {
+            f.extend_from_slice(&tag.to_le_bytes());
+            f.extend_from_slice(&typ.to_le_bytes());
+            f.extend_from_slice(&count.to_le_bytes());
+            f.extend_from_slice(&value);
+        };
+        let at = |v: usize| (v as u32).to_le_bytes();
+        f.extend_from_slice(&4u16.to_le_bytes());
+        entry(&mut f, 0x010F, 2, make.len() as u32, at(make_at));
+        entry(&mut f, 0x0110, 2, model.len() as u32, at(model_at));
+        let o = orientation.to_le_bytes();
+        entry(&mut f, 0x0112, 3, 1, [o[0], o[1], 0, 0]);
+        entry(&mut f, 0x8769, 4, 1, at(exif_at));
+        f.extend_from_slice(&0u32.to_le_bytes());
+        f.extend_from_slice(&make);
+        f.extend_from_slice(&model);
+        assert_eq!(f.len(), exif_at);
+        f.extend_from_slice(&1u16.to_le_bytes());
+        entry(&mut f, 0x927C, 7, note.len() as u32, at(note_at));
+        f.extend_from_slice(&0u32.to_le_bytes());
+        assert_eq!(f.len(), note_at);
+        f.extend_from_slice(&note);
+        f
+    }
+
+    /// A raw whose decoder extracts no embedded image (rawler's ORF decoder) still gives the
+    /// JPEGs it embeds: the smallest big enough, else the largest, turned by its orientation.
+    #[test]
+    fn embedded_jpegs_rawler_does_not_extract_are_found_and_turned() {
+        let thumb = quadrant_jpeg(16, 12);
+        let preview = quadrant_jpeg(64, 32);
+        for (o, red_at) in [
+            (1u16, (false, false)),
+            (3, (true, true)),
+            (6, (true, false)),
+            (8, (false, true)),
+        ] {
+            let orf = Arc::new(synthetic_orf(o, &[&thumb, &preview]));
+            assert!(
+                rawler::get_decoder(&RawSource::new_from_shared_vec(orf.clone())).is_ok(),
+                "rawler takes the synthetic ORF"
+            );
+            for (min_px, long) in [(1, 16), (16, 16), (17, 64), (100_000, 64)] {
+                let (size, rgba) = embedded_preview_at_least(orf.clone(), min_px)
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("o {o}, min {min_px}: no preview"));
+                let (w, h) = (size.w, size.h);
+                assert_eq!(w.max(h), long, "o {o}, min {min_px}");
+                assert_eq!(w > h, !matches!(o, 6 | 8), "o {o}, min {min_px}: turned");
+                let px = |x: u32, y: u32| &rgba[((y * w + x) * 4) as usize..][..3];
+                let x = if red_at.0 { w - 2 } else { 1 };
+                let y = if red_at.1 { h - 2 } else { 1 };
+                assert!(px(x, y)[0] > 150 && px(x, y)[2] < 100, "o {o}, min {min_px}");
+            }
+        }
+        // Nothing embedded: still none.
+        let bare = Arc::new(synthetic_orf(1, &[]));
+        assert!(embedded_preview_at_least(bare, 1).unwrap().is_none());
+    }
+
+    /// The JPEG walk reads frame sizes from headers and skips what isn't a JPEG to show.
+    #[test]
+    fn jpeg_size_reads_the_frame_header_and_rejects_the_rest() {
+        let j = quadrant_jpeg(40, 24);
+        assert_eq!(jpeg_size(&j), Some((40, 24)));
+        assert_eq!(jpeg_size(&j[..20]), None, "cut off before its frame");
+        assert_eq!(jpeg_size(b"\xFF\xD8\xFF\xE0\x00"), None);
+        assert_eq!(jpeg_size(b"not a jpeg"), None);
+        // A lossless JPEG (SOF3, as raws store sensor data) is not an image to show.
+        let lossless = [0xFF, 0xD8, 0xFF, 0xC3, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0];
+        assert_eq!(jpeg_size(&lossless), None);
     }
 
     #[test]

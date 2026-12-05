@@ -540,8 +540,9 @@ pub(crate) fn platform() -> std::sync::Arc<dyn Media> {
 
 /// Synthetic photo files in each EXIF orientation, for tests: a 64×32 picture whose top-left
 /// quadrant is red and the rest blue, as a JPEG with an EXIF orientation, a DNG with a JPEG
-/// preview, and a DNG whose first IFD is an uncompressed RGB preview (the layout of many
-/// TIFF-based raws, which the `image` crate reads as a plain TIFF).
+/// preview, a DNG whose first IFD is an uncompressed RGB preview (the layout of many
+/// TIFF-based raws, which the `image` crate reads as a plain TIFF) and an ORF with the
+/// picture as a preview in its maker note.
 #[cfg(test)]
 pub(crate) mod test_files {
     pub(crate) const W: u32 = 64;
@@ -655,6 +656,46 @@ pub(crate) mod test_files {
             out.append(&mut extra);
             out.extend_from_slice(&data);
         }
+        out
+    }
+
+    /// An Olympus ORF in orientation `o` that rawler takes (a supported body, an Olympus maker
+    /// note) and whose decoder extracts no embedded image: the picture is a JPEG preview in its
+    /// maker note, as Olympus bodies keep it. No sensor data: it can't be developed.
+    pub(crate) fn orf(o: u16) -> Vec<u8> {
+        let mut note = b"OLYMPUS\0II\x03\0".to_vec();
+        // An empty maker note IFD, then the preview.
+        note.extend_from_slice(&[0; 6]);
+        note.extend_from_slice(&jpeg_bytes());
+        let make = b"OLYMPUS CORPORATION\0".to_vec();
+        let model = b"E-M10MarkII\0".to_vec();
+        let make_at = 8 + 2 + 4 * 12 + 4;
+        let model_at = make_at + make.len();
+        let exif_at = model_at + model.len();
+        let note_at = exif_at + 2 + 12 + 4;
+        let entry = |out: &mut Vec<u8>, tag: u16, typ: u16, count: usize, value: [u8; 4]| {
+            out.extend_from_slice(&tag.to_le_bytes());
+            out.extend_from_slice(&typ.to_le_bytes());
+            out.extend_from_slice(&(count as u32).to_le_bytes());
+            out.extend_from_slice(&value);
+        };
+        let at = |v: usize| (v as u32).to_le_bytes();
+        let mut out = b"IIRO".to_vec();
+        out.extend_from_slice(&8u32.to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        entry(&mut out, 0x010F, 2, make.len(), at(make_at));
+        entry(&mut out, 0x0110, 2, model.len(), at(model_at));
+        let [a, b] = o.to_le_bytes();
+        entry(&mut out, 0x0112, 3, 1, [a, b, 0, 0]);
+        entry(&mut out, 0x8769, 4, 1, at(exif_at));
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&make);
+        out.extend_from_slice(&model);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        entry(&mut out, 0x927C, 7, note.len(), at(note_at));
+        out.extend_from_slice(&0u32.to_le_bytes());
+        assert_eq!(out.len(), note_at);
+        out.extend_from_slice(&note);
         out
     }
 
@@ -774,10 +815,12 @@ mod tests {
     #[test]
     fn thumbnails_are_upright_for_jpegs_and_raws_in_every_orientation() {
         type Make = fn(u16) -> Vec<u8>;
-        let files: [(&str, Make); 3] = [
+        let files: [(&str, Make); 4] = [
             ("jpeg", test_files::jpeg),
             ("dng", test_files::dng),
             ("dng with an rgb ifd0", test_files::dng_rgb_first),
+            // rawler extracts no embedded image from an ORF: its maker note preview is found.
+            ("orf", test_files::orf),
         ];
         for (what, make) in files {
             for o in [1, 3, 6, 8] {

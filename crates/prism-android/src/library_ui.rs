@@ -451,6 +451,15 @@ impl Thumbs {
         self.failed.remove(key);
     }
 
+    /// Stops showing `key`'s image (its view goes blank) and forgets it, so it is loaded again
+    /// into the same view when next asked for.
+    fn blank(&mut self, key: &str) {
+        self.forget(key);
+        if let Some(px) = self.pixels.borrow().get(key) {
+            px.set(0, 0, Vec::new());
+        }
+    }
+
     /// Lets go of every thumbnail and drops the queued jobs (the editor needs the memory).
     fn clear(&mut self) {
         self.jobs.clear();
@@ -1614,7 +1623,13 @@ fn land_batch(s: &mut State, tx: &mut Tx) -> bool {
                     .filter(|x| *x != id && !b.todo.contains(x))
                     .collect();
                 b.also_reset += others.len();
-                show_thumb(s, id, thumb);
+                match thumb {
+                    Ok(thumb) => show_thumb(s, id, thumb),
+                    Err(e) => {
+                        eprintln!("prism: no thumbnail of photo {id} after its reset: {e}");
+                        drop_thumb(s, id, e);
+                    }
+                }
                 for other in others {
                     if let Some(p) = s.lib.library.get(other) {
                         let make =
@@ -1622,10 +1637,15 @@ fn land_batch(s: &mut State, tx: &mut Tx) -> bool {
                         let writer = s.lib.library.thumb_writer(other);
                         s.lib.thumbs.push_front(
                             format!("l:{other}"),
-                            Box::new(move || {
-                                let t = make()?;
-                                writer.write(&t)?;
-                                Ok(t)
+                            Box::new(move || match make() {
+                                Ok(t) => {
+                                    writer.write(&t)?;
+                                    Ok(t)
+                                }
+                                Err(e) => {
+                                    writer.remove();
+                                    Err(e)
+                                }
                             }),
                         );
                     }
@@ -1647,6 +1667,21 @@ fn land_batch(s: &mut State, tx: &mut Tx) -> bool {
     }
     finish_batch_if_done(s);
     true
+}
+
+/// Library photo `id`'s edits were reset but no thumbnail could be made from its original
+/// (`e`): the edited one is deleted and no longer shown; the tile asks for it again later.
+fn drop_thumb(s: &mut State, id: u64, e: String) {
+    let key = format!("l:{id}");
+    s.lib.thumbs.blank(&key);
+    let writer = s.lib.library.thumb_writer(id);
+    s.lib.thumbs.push_front(
+        key,
+        Box::new(move || {
+            writer.remove();
+            Err(e)
+        }),
+    );
 }
 
 /// Keeps `thumb` as library photo `id`'s thumbnail and shows it.
