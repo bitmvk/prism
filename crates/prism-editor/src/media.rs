@@ -1,12 +1,14 @@
 //! The phone's photos, as the library and its import picker see them ([`Media`]): Android's
-//! MediaStore on a phone (`media_android.rs`), the Pictures folder on desktop ([`FolderMedia`])
+//! MediaStore on a phone (the Android shell's `media_android.rs`, handed over through
+//! [`crate::Shell::media`]), the Pictures folder on desktop ([`FolderMedia`])
 //! and a fake in tests. A photo is named by a URI the same media source can open again later,
 //! so the library keeps that reference instead of a copy.
 //!
 //! [`Media`] is the only way app code reaches the platform's photos (and, on Android, its
 //! files folder, the export location and the HEIC encoder). The Android side is a stopgap
 //! bridge of Prism's own until Rune offers media access; switching to Rune's API then only
-//! replaces `media_android.rs` behind this trait.
+//! replaces `media_android.rs` behind this trait. Shells implement it through
+//! [`crate::editor::platform`].
 
 use crate::export::ExportLocation;
 use rune::FileHandle;
@@ -15,29 +17,27 @@ use std::path::{Path, PathBuf};
 
 /// Whether the app may read the phone's photos.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Access {
+pub enum Access {
     /// Every photo.
     Full,
     /// Only the photos the user picked in the system dialog (Android 14+'s "Select photos").
     /// Asking again lets the user pick more.
-    #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
     Partial,
     /// None: asking may show the system dialog (or, once the user chose "Don't allow" for
     /// good, nothing; then only the app's system settings can grant it).
-    #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
     None,
 }
 
 impl Access {
     /// Some photos can be read.
-    pub(crate) fn any(self) -> bool {
+    pub fn any(self) -> bool {
         self != Self::None
     }
 }
 
 /// Whether a photo's original is still there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Exists {
+pub enum Exists {
     Present,
     /// Deleted (or moved): it can't be opened again.
     Gone,
@@ -48,7 +48,7 @@ pub(crate) enum Exists {
 
 /// A photo's file type, for the picker's type filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) enum MediaKind {
+pub enum MediaKind {
     Jpeg,
     Png,
     Heif,
@@ -57,10 +57,10 @@ pub(crate) enum MediaKind {
 }
 
 impl MediaKind {
-    pub(crate) const ALL: [MediaKind; 5] =
+    pub const ALL: [MediaKind; 5] =
         [Self::Jpeg, Self::Png, Self::Heif, Self::Raw, Self::Other];
 
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Jpeg => "JPEG",
             Self::Png => "PNG",
@@ -71,7 +71,7 @@ impl MediaKind {
     }
 
     /// The kind of a file from its MIME type (when known) and its name.
-    pub(crate) fn of(mime: &str, name: &str) -> MediaKind {
+    pub fn of(mime: &str, name: &str) -> MediaKind {
         let ext = name
             .rsplit_once('.')
             .map(|(_, e)| e.to_ascii_lowercase())
@@ -100,17 +100,17 @@ const RAW_EXTENSIONS: &[&str] = &[
 
 /// One photo on the phone.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct MediaItem {
+pub struct MediaItem {
     /// What [`Media::open`] opens it by (a `content://` URI on Android, a path on desktop).
-    pub(crate) uri: String,
+    pub uri: String,
     /// Display file name.
-    pub(crate) name: String,
+    pub name: String,
     /// The album (folder) it is in: an id and a display name.
-    pub(crate) album_id: String,
-    pub(crate) album: String,
-    pub(crate) kind: MediaKind,
+    pub album_id: String,
+    pub album: String,
+    pub kind: MediaKind,
     /// When it was taken (or last modified), in seconds since 1970.
-    pub(crate) date: i64,
+    pub date: i64,
 }
 
 /// One album (folder) of photos, for the picker's location panel.
@@ -155,8 +155,7 @@ const RECORD: char = '\u{1e}';
 
 /// Parses Android's `PrismMedia.query()` answer: per image the fields URI, file name, album
 /// id, album name, MIME type and date, each ended by [`FIELD`], then [`RECORD`].
-#[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
-pub(crate) fn parse_media_store(text: &str) -> Vec<MediaItem> {
+pub fn parse_media_store(text: &str) -> Vec<MediaItem> {
     text.split(RECORD)
         .filter_map(|rec| {
             let mut f = rec.split(FIELD);
@@ -186,8 +185,7 @@ pub(crate) fn parse_media_store(text: &str) -> Vec<MediaItem> {
 }
 
 /// MediaStore's `_ID` in a content URI (`content://media/<volume>/images/media/<id>`).
-#[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
-pub(crate) fn media_store_id(uri: &str) -> Option<i64> {
+pub fn media_store_id(uri: &str) -> Option<i64> {
     uri.strip_prefix("content://media/")?
         .rsplit('/')
         .next()?
@@ -197,17 +195,17 @@ pub(crate) fn media_store_id(uri: &str) -> Option<i64> {
 
 /// A thumbnail: `width × height` RGBA.
 #[derive(Clone)]
-pub(crate) struct Thumb {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) rgba: Vec<u8>,
+pub struct Thumb {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 /// Where the library finds photos: the import picker's list, reading originals, thumbnails and
 /// whether originals still exist. Every call may block (disk, MediaStore): call them from
 /// worker threads, except [`Media::access`], [`Media::request_access`],
 /// [`Media::open_app_settings`] and [`Media::resumes`].
-pub(crate) trait Media: Send + Sync {
+pub trait Media: Send + Sync {
     fn access(&self) -> Access;
     /// Asks for access (the system dialog on Android); the answer shows in a later
     /// [`Media::access`].
@@ -298,24 +296,24 @@ pub(crate) trait Media: Send + Sync {
 /// One file a test export wrote.
 #[cfg(test)]
 #[derive(Clone, Debug)]
-pub(crate) struct ExportedFile {
-    pub(crate) to: ExportLocation,
-    pub(crate) name: String,
-    pub(crate) mime: String,
-    pub(crate) bytes: Vec<u8>,
+pub struct ExportedFile {
+    pub to: ExportLocation,
+    pub name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
 }
 
 /// Test media's export location, in memory: the files written, whether HEIC encodes, and the
 /// folder picker's next answer.
 #[cfg(test)]
 #[derive(Default)]
-pub(crate) struct ExportSink {
-    pub(crate) files: std::sync::Mutex<Vec<ExportedFile>>,
-    pub(crate) heic: std::sync::atomic::AtomicBool,
+pub struct ExportSink {
+    pub files: std::sync::Mutex<Vec<ExportedFile>>,
+    pub heic: std::sync::atomic::AtomicBool,
     /// What the platform folder picker answers; `None` for no platform picker.
-    pub(crate) folder: std::sync::Mutex<Option<Option<ExportLocation>>>,
+    pub folder: std::sync::Mutex<Option<Option<ExportLocation>>>,
     /// Folders given up ([`Media::release_export_folder`]).
-    pub(crate) released: std::sync::Mutex<Vec<ExportLocation>>,
+    pub released: std::sync::Mutex<Vec<ExportLocation>>,
     /// The picker is open: its answer shows once.
     picking: std::sync::atomic::AtomicBool,
 }
@@ -423,7 +421,7 @@ pub(crate) fn write_into_folder(dir: &Path, name: &str, bytes: &[u8]) -> Result<
 }
 
 /// Sorts `items` newest first (by [`MediaItem::date`]), ties by URI so the order is stable.
-pub(crate) fn sort_newest_first(items: &mut [MediaItem]) {
+pub fn sort_newest_first(items: &mut [MediaItem]) {
     items.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.uri.cmp(&b.uri)));
 }
 
@@ -818,11 +816,12 @@ pub(crate) fn for_tests() -> std::sync::Arc<dyn Media> {
     }
 }
 
-/// The platform's media source.
-pub(crate) fn platform() -> std::sync::Arc<dyn Media> {
+/// This computer's media source: the Pictures folder (none on Android, whose shell brings its
+/// own, [`crate::Shell::media`]).
+pub fn host() -> std::sync::Arc<dyn Media> {
     #[cfg(target_os = "android")]
     {
-        std::sync::Arc::new(crate::media_android::MediaStore)
+        std::sync::Arc::new(NoMedia)
     }
     #[cfg(not(target_os = "android"))]
     {

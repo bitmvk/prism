@@ -13,7 +13,7 @@ use prism_core::{
 };
 use std::time::Instant;
 
-/// The app's preview constants (`crates/prism-android/src/lib.rs`).
+/// The app's preview constants (`crates/prism-editor/src/render.rs`).
 const PREVIEW_LONG_EDGE: f32 = 1600.0;
 const INTERACTIVE_LONG_EDGE: f32 = PREVIEW_LONG_EDGE / 2.0;
 

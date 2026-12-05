@@ -138,8 +138,12 @@ fn target(s: &State) -> Option<(InstanceId, Vec<Slider>)> {
 }
 
 /// Starts adjusting when a one-finger drag on the photo crossed the touch slop and the open
-/// tool takes part; true when it did (the drag no longer pans). Its direction is decided later.
+/// tool takes part, in the phone layout; true when it did (the drag no longer pans). Its
+/// direction is decided later.
 pub(crate) fn start(s: &mut State) -> bool {
+    if !s.phone() {
+        return false;
+    }
     let Some((id, sliders)) = target(s) else {
         return false;
     };

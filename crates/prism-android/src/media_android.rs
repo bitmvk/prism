@@ -7,12 +7,14 @@
 
 #![allow(unsafe_code)]
 
-use crate::export::ExportLocation;
-use crate::media::{Access, Exists, Media, MediaItem, Thumb, media_store_id, parse_media_store};
 use jni::objects::{
     GlobalRef, JByteArray, JByteBuffer, JClass, JLongArray, JObject, JObjectArray, JString, JValue,
 };
 use jni::{JNIEnv, JavaVM};
+use prism_editor::editor::platform::{
+    Access, Exists, ExportImage, ExportLocation, Media, MediaItem, Thumb, i420, media_store_id,
+    parse_media_store, sort_newest_first, unique_name,
+};
 use rune::{FileHandle, FileHandleProvider};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -121,7 +123,11 @@ fn bridge_pixels(b: &[u8]) -> Result<Thumb, String> {
     let be = |at: usize| -> Option<usize> {
         Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize)
     };
-    let (width, height, stride) = (be(0).ok_or_else(bad)?, be(4).ok_or_else(bad)?, be(8).ok_or_else(bad)?);
+    let (width, height, stride) = (
+        be(0).ok_or_else(bad)?,
+        be(4).ok_or_else(bad)?,
+        be(8).ok_or_else(bad)?,
+    );
     let rows = b.get(12..).ok_or_else(bad)?;
     if stride < width * 4 || rows.len() < stride * height {
         return Err(bad());
@@ -205,7 +211,7 @@ impl Media for MediaStore {
         })?
         .ok_or("the photos can't be listed")?;
         let mut items = parse_media_store(&String::from_utf8_lossy(&bytes));
-        crate::media::sort_newest_first(&mut items);
+        sort_newest_first(&mut items);
         Ok(items)
     }
 
@@ -251,7 +257,8 @@ impl Media for MediaStore {
     ) -> Result<Option<Thumb>, String> {
         with_bridge(|env, c| {
             // SAFETY: the buffer lives for this call only, and Kotlin only reads it.
-            let file = unsafe { env.new_direct_byte_buffer(bytes.as_ptr().cast_mut(), bytes.len()) }?;
+            let file =
+                unsafe { env.new_direct_byte_buffer(bytes.as_ptr().cast_mut(), bytes.len()) }?;
             let obj = env
                 .call_static_method(
                     c,
@@ -292,7 +299,7 @@ impl Media for MediaStore {
             Some(_) => format!("{e}: pick it again in Settings › Export location"),
             None => e,
         })?;
-        let name = crate::export::unique_name(name, &taken);
+        let name = unique_name(name, &taken);
         let uri = with_bridge(|env, c| {
             let jtree = match tree {
                 Some(t) => JObject::from(env.new_string(t)?),
@@ -346,10 +353,14 @@ impl Media for MediaStore {
             Ok(Some(String::from(env.get_string(&JString::from(obj))?)))
         })
         .ok()??;
-        Some(answer.split_once('\u{1f}').map(|(uri, name)| ExportLocation::Folder {
-            uri: uri.to_string(),
-            name: name.to_string(),
-        }))
+        Some(
+            answer
+                .split_once('\u{1f}')
+                .map(|(uri, name)| ExportLocation::Folder {
+                    uri: uri.to_string(),
+                    name: name.to_string(),
+                }),
+        )
     }
 
     /// Asked once per process: walking the codec list is slow, and views ask on every build.
@@ -379,13 +390,13 @@ impl Media for MediaStore {
 
     fn encode_heic(
         &self,
-        img: &prism_core::ExportImage,
+        img: &ExportImage,
         quality: u8,
         exif: Option<&[u8]>,
     ) -> Result<Vec<u8>, String> {
         let dir = files_dir().ok_or("no app folder for the HEIC encoder")?;
         let path = dir.join("export.heic.tmp");
-        let yuv = crate::export::i420(img);
+        let yuv = i420(img);
         let (w, h) = (img.size.w as i32, img.size.h as i32);
         let path_s = path.to_string_lossy().into_owned();
         let err = with_bridge(|env, c| {

@@ -9,7 +9,7 @@ Related code (read at the time of writing):
 [engine.rs](../../../crates/prism-core/src/engine.rs),
 [exec.rs](../../../crates/prism-core/src/exec.rs),
 [gpu.rs](../../../crates/prism-core/src/gpu.rs),
-[lib.rs (app)](../../../crates/prism-android/src/lib.rs).
+[render.rs (app)](../../crates/prism-editor/src/render.rs).
 
 ---
 
@@ -25,7 +25,7 @@ Verified from the code:
 | Base caching: the source→working base image (raw upload + mosaic tools + white balance + demosaic + resample to render scale) is cached per `(content, working space, raw block, scale, region)` — top-level tone/color edits do **not** re-run the demosaic | [exec.rs:934–1022](../../../crates/prism-core/src/exec.rs) |
 | Byte-budgeted LRU caches for cached stack prefixes (64 MB on Android) and uploaded source regions (48 MB on Android); exports run with caching off so they never evict interactive entries | [engine.rs:133–135, 949–983](../../../crates/prism-core/src/engine.rs), [util.rs:25–117](../../../crates/prism-core/src/util.rs) |
 | Shader fusion: up to 8 consecutive Pixel tools compile into one WGSL unit; consecutive Geometry tools compose into one resample; filter graphs multi-pass | [exec.rs:1131–1204](../../../crates/prism-core/src/exec.rs), [wgsl/assemble.rs](../../../crates/prism-core/src/wgsl/assemble.rs) |
-| Stale-render skipping in the app: a generation counter is bumped on every edit/open; queued workers re-check it before **and** after acquiring the render lock; `poll` drops answers whose generation no longer matches. One GPU render at a time via `render_lock` | [lib.rs:138–143, 187–212, 541–544, 596–618](../../../crates/prism-android/src/lib.rs) |
+| Stale-render skipping in the app: a generation counter is bumped on every edit/open; queued workers re-check it before **and** after acquiring the render lock; `poll` drops answers whose generation no longer matches. One GPU render at a time via `render_lock` | [render.rs](../../crates/prism-editor/src/render.rs) |
 | Disabled tools are skipped and excluded from work (though their hash still changes cache keys of entries above them) | [exec.rs:1135](../../../crates/prism-core/src/exec.rs) |
 | Export paths avoid materializing full-resolution f32 images (`render_cpu_bytes` converts tiles to 8/16-bit as they finish) | [engine.rs:1200–1358](../../../crates/prism-core/src/engine.rs) |
 | Output encode (tone map + gamut + dither) runs as a render pass into a color-renderable texture — including directly into an app-provided target via `render(rec, req, into)` with a scissor per tile | [engine.rs:1121–1144, 1694–1782](../../../crates/prism-core/src/engine.rs) |
@@ -33,9 +33,9 @@ Verified from the code:
 ### The gaps that hurt interaction speed
 
 1. **One preview scale, always full work.** The app renders a fixed 1600 px-long-edge preview
-   (`PREVIEW_LONG_EDGE`, [lib.rs:31](../../../crates/prism-android/src/lib.rs)) for every
+   (`PREVIEW_LONG_EDGE`, [render.rs](../../crates/prism-editor/src/render.rs)) for every
    parameter change, no matter how small the change or whether the user is mid-drag
-   (`render_preview`, [lib.rs:479–500](../../../crates/prism-android/src/lib.rs)).
+   (`render_preview`, [render.rs](../../crates/prism-editor/src/render.rs)).
 2. **The raw pipeline runs at full source resolution inside preview renders.** `base()`
    uploads the needed source region at native resolution (R32Float mosaic ≈ 4 B/px — a 48 MP
    raw ≈ 192 MB of GPU memory), runs mosaic tools, white balance and the demosaic at scale
@@ -54,7 +54,7 @@ Verified from the code:
    ([wgsl/mod.rs:14](../../../crates/prism-core/src/wgsl/mod.rs)) — 2× the bandwidth and
    cache bytes of half float, on GPUs where bandwidth is the bottleneck.
 5. **No progressive/deferred rendering.** Rune's slider callback already receives a
-   `done: bool`, and it is ignored (`_done`, [lib.rs:883](../../../crates/prism-android/src/lib.rs))
+   `done: bool`, and it is ignored (`_done`, [render.rs](../../crates/prism-editor/src/render.rs))
    — there is no "cheap frame while dragging, quality frame on release".
 6. **Tools at default parameters still execute.** Only disabled tools are skipped; a tool
    whose params are exactly the defaults (a no-op) still consumes a dispatch and a cache-key
@@ -252,7 +252,7 @@ update cadence.
 - **Prism already coalesces**: generation bumps + pre/post-lock staleness checks + one
   answer per slot mean a drag that emits 30 parameter changes produces at most one GPU
   render per render-lock interval, and queued jobs bail before doing GPU work
-  ([lib.rs:187–212](../../../crates/prism-android/src/lib.rs)).
+  ([render.rs](../../crates/prism-editor/src/render.rs)).
 - **darktable** adds scheduling knobs for the same goal (asynchronous OpenCL mode "runs the
   pixelpipe asynchronously and tries to use as few interrupts/events as possible"; micro-nap
   for GUI smoothness; GPU/CPU advantage hint to avoid pathological fallbacks)

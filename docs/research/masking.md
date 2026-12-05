@@ -44,9 +44,9 @@ Code line references and the state described here are from before the mask engin
 | `Engine::freeze_mask` can bake a ministack's mask into an `R32Float` blob and replace it with `core.bitmap_mask`; this is destructive and full-resolution | [engine.rs:2107-2150](../../crates/prism-core/src/engine.rs) |
 | `Engine::probe` can sample the image immediately before an instance, including a mask stack | [engine.rs:166-170](../../crates/prism-core/src/engine.rs), [engine.rs:2004-2030](../../crates/prism-core/src/engine.rs) |
 | `Engine::handles` / `screen_to_tool` map a tool's handles through later geometry to the final frame | [engine.rs:187-198](../../crates/prism-core/src/engine.rs), [engine.rs:2189-2225](../../crates/prism-core/src/engine.rs) |
-| The Android app has **no mask UI yet**: no `MaskStack` construction in the app, mask tools are filtered out by `addable` (they output `Mask`, not `Image`) | [lib.rs:4505-4513](../../crates/prism-android/src/lib.rs) |
-| The Android on-canvas overlay only collects `Point` and `Rect` params; it does not use `Engine::handles` or `HandleShape::Ellipse/Line` | [widgets.rs:2930-3006](../../crates/prism-android/src/widgets.rs), [widgets.rs:3008-3025](../../crates/prism-android/src/widgets.rs) |
-| There is no undo/history system in core or app | no `undo` in `crates/prism-core` or `crates/prism-android` |
+| The Android app has **no mask UI yet**: no `MaskStack` construction in the app, mask tools are filtered out by `addable` (they output `Mask`, not `Image`) | [stack.rs](../../crates/prism-editor/src/stack.rs) |
+| The Android on-canvas overlay only collects `Point` and `Rect` params; it does not use `Engine::handles` or `HandleShape::Ellipse/Line` | [widgets.rs](../../crates/prism-editor/src/widgets.rs), [widgets.rs](../../crates/prism-editor/src/widgets.rs) |
+| There is no undo/history system in core or app | no `undo` in `crates/prism-core` or `crates/prism-editor` |
 
 Changed since this table was written (2026-12-02): mask layers are cached and brush dabs are
 rasterized in chunks on top of the cached result, `MaskLayer.invert` and `Engine::render_mask`
@@ -386,7 +386,7 @@ The core already has the right abstraction: `Handle { id, shape, at }` with `Poi
 later geometry node to the final output frame ([tool.rs:193-208](../../crates/prism-core/src/tool.rs),
 [engine.rs:2189-2225](../../crates/prism-core/src/engine.rs)). The Android overlay, however,
 does not use it for masks. `on_canvas` builds targets only from `Point` and `Rect` params,
-and `TargetKind` has only those two variants ([widgets.rs:2930-3006](../../crates/prism-android/src/widgets.rs)).
+and `TargetKind` has only those two variants ([widgets.rs](../../crates/prism-editor/src/widgets.rs)).
 So today:
 
 - Linear: `start` and `end` are Points, so both can be dragged; the `Line` shape is not drawn,
@@ -395,7 +395,7 @@ So today:
   have no handles at all. The `Ellipse` shape is ignored.
 - The overlay's hit radius is 24 dp and the visual radius is 9 dp, both in screen space, and
   the visual layer is inside the zoom transform while input is unscaled
-  ([widgets.rs:31-32](../../crates/prism-android/src/widgets.rs), [widgets.rs:3008-3025](../../crates/prism-android/src/widgets.rs)).
+  ([widgets.rs](../../crates/prism-editor/src/widgets.rs), [widgets.rs](../../crates/prism-editor/src/widgets.rs)).
   That is exactly the right pattern for a phone: handles stay the same physical size at any
   zoom, and hit-testing uses the unscaled stage.
 
@@ -417,7 +417,7 @@ So today:
   way to place a handle without covering it; Prism has no loupe yet. **[unverified]** as a
   requirement, but it follows from the 24 dp finger size.
 - **Double-tap resets a handle**; the app already treats double-tap on a canvas handle as
-  reset ([widgets.rs:3116-3126](../../crates/prism-android/src/widgets.rs)).
+  reset ([widgets.rs](../../crates/prism-editor/src/widgets.rs)).
 
 For linear, Prism's current gradient has no independent feather: the whole start→end interval
 is the transition. Lightroom's linear gradient has a separate feather band (the outer line
@@ -521,7 +521,7 @@ What the docs do support as the mask-mode chrome:
 - an **Options** entry for overlay mode, color, opacity and `Show always`.
 
 For Prism, the existing app shell already has the right slots: a top header
-([lib.rs:6762-6774](../../crates/prism-android/src/lib.rs)), a horizontal tool bar, and a
+([chrome.rs](../../crates/prism-editor/src/chrome.rs)), a horizontal tool bar, and a
 bottom panel with a scrollable parameter area. A mask mode can reuse them:
 
 - **Top:** back/close, mask name, overlay eye, Done.

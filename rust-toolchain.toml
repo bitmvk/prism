@@ -1,0 +1,6 @@
+# The toolchain Prism is built and gated with, and the Android targets the APK needs.
+[toolchain]
+channel = "1.99.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["aarch64-linux-android", "x86_64-linux-android"]

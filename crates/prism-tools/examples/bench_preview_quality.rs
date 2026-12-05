@@ -2,7 +2,7 @@
 //! exists: an interactive frame (half the preview long edge, from the same proxy) and the
 //! final frame on release (the full preview, from the same proxy).
 //!
-//! This mirrors `render_preview` in `crates/prism-android/src/lib.rs`: each sample pays the
+//! This mirrors `render_preview` in `crates/prism-editor/src/render.rs`: each sample pays the
 //! `render_size` plan pass, then `render_pixels_native` at the quality's scale
 //! with the 1600 px proxy scale. Exposure changes between samples so the stack actually
 //! runs. Env: BENCH_N samples (default 30), BENCH_W/BENCH_H source size, BENCH_CROP the

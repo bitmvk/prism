@@ -223,7 +223,7 @@ fn app_on(media: Arc<FakeMedia>, dir: Option<&std::path::Path>) -> Rt {
 
 /// [`app_on`] at `scale` physical pixels per point.
 fn app_at(media: Arc<FakeMedia>, dir: Option<&std::path::Path>, scale: f32) -> Rt {
-    let mut rt = App::new(app()).headless_runtime((390.0, 844.0), Env::new(true, scale));
+    let mut rt = rune::App::new(crate::tests::phone_app()).headless_runtime((390.0, 844.0), Env::new(true, scale));
     rt.update(|s, _| {
         if let Some(dir) = dir {
             s.app_data = app_data::AppData::load(Some(dir));

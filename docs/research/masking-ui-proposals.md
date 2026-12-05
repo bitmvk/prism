@@ -19,8 +19,8 @@ from secondary sources or memory of the app. Adobe's help pages refuse automated
 
 ### 1.1 How the screens work
 
-Code: [masks.rs](../../crates/prism-android/src/masks.rs), wired into
-[lib.rs `view`](../../crates/prism-android/src/lib.rs) (`fn view`, around line 7380).
+Code: [masks.rs](../../crates/prism-editor/src/masks.rs), wired into
+[lib.rs `view`](../../crates/prism-editor/src/lib.rs) (`fn view`).
 
 - **Editor → Masks panel.** The Masks cell in the bottom row opens the Masks list
   (`list_panel`). Each mask row has five controls: the name and layer count, show/hide,
