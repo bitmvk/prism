@@ -328,7 +328,7 @@ fn name_step(eng: &Engine, step: &mut Step, after: &EditRecord) -> String {
     let before = EditRecord {
         format_version: after.format_version,
         source: after.source.clone(),
-        working: after.working.clone(),
+        working: after.working,
         raw: step.raw.take(),
         stack: std::mem::take(&mut step.stack),
         output: after.output.clone(),
