@@ -161,10 +161,10 @@ fn find_ndk(target: &str) -> Option<PathBuf> {
     }
     let cc_var = format!("CC_{}", target.replace('-', "_"));
     println!("cargo:rerun-if-env-changed={cc_var}");
-    if let Some(cc) = env::var_os(&cc_var).map(PathBuf::from) {
-        if let Some(p) = cc.ancestors().find(|a| is_ndk(a)) {
-            return Some(p.to_path_buf());
-        }
+    if let Some(cc) = env::var_os(&cc_var).map(PathBuf::from)
+        && let Some(p) = cc.ancestors().find(|a| is_ndk(a))
+    {
+        return Some(p.to_path_buf());
     }
     let sdk = env::var_os("ANDROID_HOME")
         .map(PathBuf::from)

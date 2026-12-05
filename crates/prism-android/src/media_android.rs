@@ -7,8 +7,9 @@
 
 #![allow(unsafe_code)]
 
+use crate::export::ExportLocation;
 use crate::media::{Access, Exists, Media, MediaItem, Thumb, media_store_id, parse_media_store};
-use jni::objects::{GlobalRef, JByteArray, JClass, JLongArray, JObject, JString, JValue};
+use jni::objects::{GlobalRef, JByteArray, JClass, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 use rune::{FileHandle, FileHandleProvider};
 use std::collections::HashSet;
@@ -202,6 +203,125 @@ impl Media for MediaStore {
         }))
     }
 
+    fn write_export(
+        &self,
+        to: &ExportLocation,
+        name: &str,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
+        let tree = match to {
+            ExportLocation::PrismAlbum => None,
+            ExportLocation::Folder { uri, .. } => Some(uri.as_str()),
+        };
+        let taken = export_names(tree)?;
+        let name = crate::export::unique_name(name, &taken);
+        let uri = with_bridge(|env, c| {
+            let jtree = match tree {
+                Some(t) => JObject::from(env.new_string(t)?),
+                None => JObject::null(),
+            };
+            let (jname, jmime) = (env.new_string(&name)?, env.new_string(mime)?);
+            let obj = env
+                .call_static_method(
+                    c,
+                    "createExport",
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                    &[
+                        JValue::Object(&jtree),
+                        JValue::Object(&JObject::from(jname)),
+                        JValue::Object(&JObject::from(jmime)),
+                    ],
+                )?
+                .l()?;
+            Ok(String::from(env.get_string(&JString::from(obj))?))
+        })?;
+        if let Some(e) = uri.strip_prefix('!') {
+            return Err(e.to_string());
+        }
+        let written = write_fd(&uri, bytes);
+        let finished = finish_export(&uri, mime, written.is_ok());
+        written?;
+        // The name the storage gave it (MediaStore renames a name another app holds).
+        Ok(finished.unwrap_or(name))
+    }
+
+    fn pick_export_folder(&self) -> bool {
+        with_bridge(|env, c| {
+            env.call_static_method(c, "pickExportFolder", "()Z", &[])?
+                .z()
+        })
+        .unwrap_or(false)
+    }
+
+    fn picked_export_folder(&self) -> Option<Option<ExportLocation>> {
+        let answer = with_bridge(|env, c| {
+            let obj = env
+                .call_static_method(c, "takePickedFolder", "()Ljava/lang/String;", &[])?
+                .l()?;
+            if obj.is_null() {
+                return Ok(None);
+            }
+            Ok(Some(String::from(env.get_string(&JString::from(obj))?)))
+        })
+        .ok()??;
+        Some(answer.split_once('\u{1f}').map(|(uri, name)| ExportLocation::Folder {
+            uri: uri.to_string(),
+            name: name.to_string(),
+        }))
+    }
+
+    fn heic_supported(&self) -> bool {
+        with_bridge(|env, c| env.call_static_method(c, "heicSupported", "()Z", &[])?.z())
+            .unwrap_or(false)
+    }
+
+    fn encode_heic(
+        &self,
+        img: &prism_core::ExportImage,
+        quality: u8,
+        exif: Option<&[u8]>,
+    ) -> Result<Vec<u8>, String> {
+        let dir = files_dir().ok_or("no app folder for the HEIC encoder")?;
+        let path = dir.join("export.heic.tmp");
+        let yuv = crate::export::i420(img);
+        let (w, h) = (img.size.w as i32, img.size.h as i32);
+        let path_s = path.to_string_lossy().into_owned();
+        let err = with_bridge(|env, c| {
+            let jyuv = env.byte_array_from_slice(&yuv)?;
+            let jexif = match exif {
+                Some(e) => JObject::from(env.byte_array_from_slice(e)?),
+                None => JObject::null(),
+            };
+            let jpath = env.new_string(&path_s)?;
+            let obj = env
+                .call_static_method(
+                    c,
+                    "encodeHeic",
+                    "([BIII[BLjava/lang/String;)Ljava/lang/String;",
+                    &[
+                        JValue::Object(&JObject::from(jyuv)),
+                        JValue::Int(w),
+                        JValue::Int(h),
+                        JValue::Int(quality as i32),
+                        JValue::Object(&jexif),
+                        JValue::Object(&JObject::from(jpath)),
+                    ],
+                )?
+                .l()?;
+            if obj.is_null() {
+                return Ok(None);
+            }
+            Ok(Some(String::from(env.get_string(&JString::from(obj))?)))
+        })?;
+        let r = match err {
+            Some(e) => Err(format!("HEIC: {e}")),
+            None => std::fs::read(&path).map_err(|e| format!("HEIC: {e}")),
+        };
+        let _ = std::fs::remove_file(&path);
+        r
+    }
+
     /// One query of every image's `_ID`. Only with full access: with none, or only the
     /// selected photos, a photo missing from the list may just be one the app can't see.
     fn exists(&self, uris: &[String]) -> Vec<Exists> {
@@ -234,6 +354,86 @@ impl Media for MediaStore {
             })
             .collect()
     }
+}
+
+/// The names in the export location (`tree`, or the Prism album).
+fn export_names(tree: Option<&str>) -> Result<Vec<String>, String> {
+    with_bridge(|env, c| {
+        let jtree = match tree {
+            Some(t) => JObject::from(env.new_string(t)?),
+            None => JObject::null(),
+        };
+        let obj = env
+            .call_static_method(
+                c,
+                "exportNames",
+                "(Ljava/lang/String;)[Ljava/lang/String;",
+                &[JValue::Object(&jtree)],
+            )?
+            .l()?;
+        if obj.is_null() {
+            return Ok(None);
+        }
+        let arr = JObjectArray::from(obj);
+        let mut names = Vec::new();
+        for i in 0..env.get_array_length(&arr)? {
+            let s = JString::from(env.get_object_array_element(&arr, i)?);
+            names.push(String::from(env.get_string(&s)?));
+            // A folder may hold more names than the local frame has room for.
+            env.delete_local_ref(s)?;
+        }
+        Ok(Some(names))
+    })?
+    .ok_or_else(|| "the export location can't be read".into())
+}
+
+/// Writes `bytes` to the export file `uri`.
+fn write_fd(uri: &str, bytes: &[u8]) -> Result<(), String> {
+    let fd = with_bridge(|env, c| {
+        let juri = env.new_string(uri)?;
+        env.call_static_method(
+            c,
+            "openExportFd",
+            "(Ljava/lang/String;)I",
+            &[JValue::Object(&JObject::from(juri))],
+        )?
+        .i()
+    })?;
+    if fd < 0 {
+        return Err("the export file can't be opened".into());
+    }
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
+    // SAFETY: `detachFd()` handed this process sole ownership of the open descriptor.
+    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    f.write_all(bytes)
+        .and_then(|_| f.sync_all())
+        .map_err(|e| format!("write failed: {e}"))
+}
+
+/// Publishes (or, when not `ok`, deletes) the export file `uri`; its name when published.
+fn finish_export(uri: &str, mime: &str, ok: bool) -> Option<String> {
+    with_bridge(|env, c| {
+        let (juri, jmime) = (env.new_string(uri)?, env.new_string(mime)?);
+        let obj = env
+            .call_static_method(
+                c,
+                "finishExport",
+                "(Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;",
+                &[
+                    JValue::Object(&JObject::from(juri)),
+                    JValue::Object(&JObject::from(jmime)),
+                    JValue::Bool(ok as u8),
+                ],
+            )?
+            .l()?;
+        if obj.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(String::from(env.get_string(&JString::from(obj))?)))
+    })
+    .ok()
+    .flatten()
 }
 
 enum OpenFdError {

@@ -11,12 +11,12 @@ use prism_core::tool::{Blob, ToolId};
 fn export(rt: &mut Rt, reeditable: bool) -> Vec<u8> {
     rt.state.settings.reeditable_export = reeditable;
     rt.state.toast = None;
-    tap(rt, "export");
-    wait_for(rt, "the save dialog", |rt| rt.file_dialog().is_some());
-    let target = FileHandle::from_bytes("out.jpg", Vec::new());
-    rt.resolve_file_dialog_handle(Some(target.clone())).unwrap();
+    let before = crate::tests::exports_of(&rt.state).len();
+    crate::tests::export_now(rt);
     settle(rt, "written", |s| toast_text(s).starts_with("Exported"));
-    target.read_bytes().unwrap()
+    let files = crate::tests::exports_of(&rt.state);
+    assert_eq!(files.len(), before + 1);
+    files.last().unwrap().bytes.clone()
 }
 
 /// A phone JPEG with EXIF (orientation 6, a maker note, GPS, a thumbnail).
@@ -71,7 +71,7 @@ fn a_jpeg_export_carries_its_original_and_reopens_with_the_edits() {
     let file = export(&mut rt, true);
     assert_eq!(
         toast_text(&rt.state),
-        "Exported out.jpg. The embedded original keeps its location."
+        "Exported o.jpg to Prism album. The embedded original keeps its location."
     );
 
     // A plain JPEG to any viewer, upright at the edited size, with the original's EXIF
@@ -272,7 +272,7 @@ fn without_the_setting_exports_only_gain_exif() {
     let file = export(&mut rt, false);
     assert!(nd_export::read(&file).unwrap().is_none());
     assert!(crate::exif::jpeg_exif(&file).is_some());
-    assert_eq!(toast_text(&rt.state), "Exported out.jpg");
+    assert_eq!(toast_text(&rt.state), "Exported o.jpg to Prism album");
 }
 
 #[test]

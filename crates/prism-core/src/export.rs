@@ -675,7 +675,6 @@ fn tiff(
     } else {
         write_image!(colortype::RGB8, &img.to_rgb8());
     }
-    drop(enc);
     Ok(cursor.into_inner())
 }
 
