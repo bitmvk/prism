@@ -1234,9 +1234,10 @@ fn fit_scale(p: &Params, ctx: &Ctx) -> (f32, bool) {
 
 /// Whether every Geometry-section field except `constrain` is untouched (all warp fields at
 /// default, no guides, shown or hidden, and `scale` was not set by hand). `geometry.rotate` is linked to Crop
-/// & Rotate's Straighten and does not count as a Geometry edit. While true, cropping is
-/// always constrained regardless of `geometry.constrain`.
-pub fn geometry_is_untouched(p: &Params) -> bool {
+/// & Rotate's Straighten and does not count as a Geometry edit. Up to v5, cropping was
+/// always constrained while this held; the v6 migration uses it to keep those records
+/// constrained.
+fn geometry_is_untouched(p: &Params) -> bool {
     let g = GeomParams::from_params(p);
     geometry_warps_default(&g) && !has_guides(p) && !g.scale_manual
 }
@@ -1250,10 +1251,9 @@ fn geometry_warps_default(g: &GeomParams) -> bool {
         && g.offset_y == 0.0
 }
 
-/// Effective Constrain crop state: always true while Geometry is untouched, otherwise
-/// `geometry.constrain`.
-pub fn geometry_effective_constrain(p: &Params) -> bool {
-    geometry_is_untouched(p) || p.get_at_as::<bool>("geometry.constrain").unwrap_or(false)
+/// Constrain crop state: `geometry.constrain` (default true).
+pub fn geometry_constrain(p: &Params) -> bool {
+    p.get_at_as::<bool>("geometry.constrain").unwrap_or(true)
 }
 
 /// Whether Constrain crop can fill the effective crop at the maximum Scale (400 %). The app
@@ -1282,10 +1282,9 @@ fn set_struct_field(p: &mut Params, group: &str, key: &str, v: ParamValue) -> bo
 ///   struct writes to `crop` or `geometry`.
 /// - Rotate 90° resets the crop rect (it lived in the old orientation).
 /// - Flips mirror the crop rect in the pre-crop frame, so the same content stays framed.
-/// - Effective Constrain crop (always on while Geometry is untouched, else
-///   `geometry.constrain`): any change that can uncover the cropped output sets
-///   `geometry.scale` to [`fit_scale`]; switching `geometry.constrain` on fits, switching it
-///   off (when Geometry is touched) returns to 100 %. Lowering Scale below the fit by hand
+/// - Constrain crop (`geometry.constrain`): while on, any change that can uncover the cropped
+///   output sets `geometry.scale` to [`fit_scale`]; switching it on fits, switching it off
+///   returns to 100 % (Crop & Rotate and the warps may then leave empty corners). Lowering Scale below the fit by hand
 ///   turns `geometry.constrain` off when it was on. If the crop cannot be covered even at the
 ///   maximum scale, Scale stays at the maximum and `geometry.constrain` is turned off.
 /// - Guided Upright solves the hidden `guide_*` offsets (added to the manual sliders for
@@ -1363,8 +1362,7 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
         ctx,
         changed.is("geometry.guides") || changed.is("geometry.distortion"),
     );
-    let switch_on = p.get_at_as::<bool>("geometry.constrain").unwrap_or(false);
-    let constrain = geometry_effective_constrain(p);
+    let constrain = geometry_constrain(p);
     let uncovers = [
         "crop",
         "crop.straighten",
@@ -1402,14 +1400,14 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
         // A reset to 100 cannot write the fitted Scale here: the core restores the value at
         // `changed`. The app re-runs the unchanged crop-rect path after a reset so this
         // `constrain && uncovers` branch writes the fit in the same edit.
-        if manual && switch_on && sc < fit_scale(p, ctx).0 {
+        if manual && constrain && sc < fit_scale(p, ctx).0 {
             set(p, "geometry.constrain", ParamValue::Bool(false));
         }
     } else if constrain && uncovers {
         let (scale, covered) = fit_scale(p, ctx);
         set(p, "geometry.scale", ParamValue::Float(scale));
         set(p, "geometry.scale_manual", ParamValue::Bool(false));
-        if !covered && switch_on {
+        if !covered {
             set(p, "geometry.constrain", ParamValue::Bool(false));
         }
     }
@@ -1508,7 +1506,7 @@ fn crop_move(p: &Params, ctx: &Ctx, r: Rect, pos: Pt) -> Rect {
         g.crop_rect = b;
         covers_crop(&g, in_frame, ctx.lens_warp.as_deref())
     };
-    if !geometry_effective_constrain(p) || covers(target) || !covers(start) {
+    if !geometry_constrain(p) || covers(target) || !covers(start) {
         return target;
     }
     // Furthest covered point from `from` toward `to`. Covered positions of a box inside the
@@ -1539,7 +1537,7 @@ fn crop_move(p: &Params, ctx: &Ctx, r: Rect, pos: Pt) -> Rect {
     reach(b, at(b.min.x, target.min.y))
 }
 
-/// Geometry v1 → v2 → v3 → v4 → v5.
+/// Geometry v1 → v2 → v3 → v4 → v5 → v6.
 /// - v1 → v2: v1 had `crop.{rect, aspect, portrait}`, `rotate.{straighten, rotate90,
 ///   flip_h, flip_v}` and `perspective.{vertical, horizontal, rotate, aspect, scale, offset_*}`,
 ///   and straighten shrank the frame. v2 keeps the frame, so every migrated v1 record starts
@@ -1550,6 +1548,10 @@ fn crop_move(p: &Params, ctx: &Ctx, r: Rect, pos: Pt) -> Rect {
 /// - v3 → v4: adds the hidden fields at their defaults: `scale_manual` false, no guides or
 ///   solved offsets (no saved user edits existed).
 /// - v4 → v5: each guide gets `enabled` true (all v4 guides were shown and solved).
+/// - v5 → v6: `constrain` defaults to true and is the only source of truth. v5 constrained
+///   while Geometry was untouched whatever `constrain` said, so such a record gets true; any
+///   other record keeps its stored value (missing meant v5's default, false), written out so
+///   the new default does not change it. Scale was already fitted, so renders are unchanged.
 fn migrate_geometry(from: u32, mut p: Params) -> Params {
     if from < 2 {
         let f = |k: &str, d: f32| p.get_at_as::<f32>(k).unwrap_or(d);
@@ -1632,6 +1634,11 @@ fn migrate_geometry(from: u32, mut p: Params) -> Params {
                     .or_insert(ParamValue::Bool(true));
             }
         }
+    }
+    if from < 6 {
+        let constrain = geometry_is_untouched(&p)
+            || p.get_at_as::<bool>("geometry.constrain").unwrap_or(false);
+        set_struct_field(&mut p, "geometry", "constrain", ParamValue::Bool(constrain));
     }
     p
 }

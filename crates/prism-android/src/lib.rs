@@ -1123,6 +1123,10 @@ pub struct State {
     guide_selected_len: usize,
     /// Active Guided Upright guide drawing / endpoint drag.
     guide_drag: Option<GuideDrag>,
+    /// Guides added or moved in the Guided panel since its last Done ([`pending_guides`]).
+    guides_pending: Option<pending_guides::Pending>,
+    /// The dialog asking what to do with them on leaving the Guided panel.
+    guides_leave: Option<pending_guides::LeaveDialog>,
     /// The current one-finger gesture was delegated to the photo (pan/hold/double-tap).
     guide_photo_drag: Option<InstanceId>,
     /// Widget keys whose current pointer gesture ever crossed the drag slop. A slider or
@@ -1385,6 +1389,8 @@ impl State {
             guide_flash_until: 0.0,
             guide_selected_len: 0,
             guide_drag: None,
+            guides_pending: None,
+            guides_leave: None,
             guide_photo_drag: None,
             drag_moved: HashSet::new(),
             axis_lock: HashMap::new(),
@@ -1606,6 +1612,8 @@ impl State {
         self.close_other_panels();
         self.stack_drag = None;
         self.clear_drags();
+        self.guides_pending = None;
+        self.guides_leave = None;
         self.clear_photo_tap();
         self.zoom.reset();
         self.zoom_gesture_active = false;
@@ -3065,7 +3073,7 @@ impl State {
     /// Opens the export panel: the Settings defaults and the photo's name, changed for this
     /// export only.
     pub(crate) fn open_export_panel(&mut self) {
-        if self.rec.is_none() {
+        if self.rec.is_none() || pending_guides::hold(self, |s| s.open_export_panel()) {
             return;
         }
         let stem = export::stem(&self.name).to_string();
@@ -3251,7 +3259,8 @@ impl State {
     /// A lost GPU device: drop the engine, clear everything derived from it and start a
     /// fresh one. The photo must be reopened on the new engine.
     fn engine_lost(&mut self) {
-        // The photo is dropped below: keep its edits first.
+        // The photo is dropped below: keep its edits first, unapplied guides settled.
+        pending_guides::settle(self);
         library_ui::save_now(self);
         self.lib.editing = None;
         self.generation.fetch_add(1, Ordering::SeqCst);
@@ -4312,6 +4321,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= library_ui::poll(s, clock, tx);
+    pending_guides::poll(s);
     // A matrix cell tap that no second tap turned into a reset opens the value dialog.
     if s.matrix_last_tap
         .as_ref()
@@ -4460,7 +4470,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if s.guide_selected.is_some()
         && s.guided_open
             .and_then(|id| s.find_instance(id))
-            .is_none_or(|i| instance_guides(i).len() != s.guide_selected_len)
+            .is_none_or(|i| pending_guides::shown(s, i).len() != s.guide_selected_len)
     {
         s.guide_selected = None;
         s.guide_flash_until = 0.0;
@@ -5139,6 +5149,10 @@ fn topmost(s: &State, tool: &ToolId) -> Option<InstanceId> {
 /// its panel if it already owns the open panel, or opens a pending (not-yet-added) instance at
 /// defaults. A pending tool is only inserted on its first real parameter change.
 fn tap_tool(s: &mut State, tool: &ToolId) {
+    let again = tool.clone();
+    if pending_guides::hold(s, move |s| tap_tool(s, &again)) {
+        return;
+    }
     let open = match panel_view(s) {
         PanelView::Tool(id) => Some(id),
         _ => None,
@@ -5531,15 +5545,12 @@ fn split_path(path: &[Seg]) -> (ParamPath, &[Seg]) {
 /// same params so they land in the same edit (one undo step):
 /// - A Scale reset to 100 (double-tap; a drag through 100 is not a reset) must refit at
 ///   once, but `on_change` cannot rewrite the changed value. Re-running the unchanged
-///   crop-rect path lets effective Constrain write the fit.
+///   crop-rect path lets Constrain write the fit.
 /// - The first guide (list empty → non-empty) zeroes manual Vertical, Horizontal and Rotate
 ///   (Straighten follows Rotate), Lightroom-style. `on_change` cannot see the previous list.
 ///   Clearing guides does not restore them; Undo does.
-/// - The first Geometry edit (untouched → touched, [`prism_tools::geometry_is_untouched`])
-///   turns Constrain crop on unless even the maximum Scale cannot cover the crop. An
-///   untouched Geometry is always constrained and its switch shows on, so the switch never
-///   flips by itself; the user turns it off afterwards. A Scale set by hand is written again
-///   after the fit, so it stays (lowering it below the fit then turns Constrain off as usual).
+///
+/// Constrain crop is never turned on here: it follows its switch alone.
 fn geometry_follow_ups(
     def: &ToolDef,
     before: &Params,
@@ -5570,23 +5581,6 @@ fn geometry_follow_ups(
             apply(params, key, ParamValue::Float(0.0));
         }
     }
-    let first_touch = prism_tools::geometry_is_untouched(before)
-        && !prism_tools::geometry_is_untouched(params)
-        && !schema.is("geometry")
-        && !schema.is("geometry.constrain");
-    if first_touch
-        && params.get_at_as::<bool>("geometry.constrain") != Some(true)
-        && prism_tools::geometry_can_constrain(params, ctx)
-    {
-        let by_hand = schema
-            .is("geometry.scale")
-            .then(|| params.get_at("geometry.scale").cloned())
-            .flatten();
-        apply(params, "geometry.constrain", ParamValue::Bool(true));
-        if let Some(v) = by_hand {
-            apply(params, "geometry.scale", v);
-        }
-    }
 }
 
 /// The one way the app changes a tool value: `edit` gets a copy of the value at `path`'s
@@ -5603,6 +5597,12 @@ fn write_param(
     quality: Quality,
     edit: impl FnOnce(&mut ParamValue),
 ) {
+    // Unapplied guides stay the newest change: another value change (in the Guided panel,
+    // Constrain crop) applies them first, as their own undo step ([`pending_guides`]).
+    // Applying takes them before it writes, so this does not recurse.
+    if let Some(p) = s.guides_pending.take() {
+        pending_guides::apply(s, p.instance, &p.guides);
+    }
     let (schema, _) = split_path(path);
     let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
         return;
@@ -5825,7 +5825,8 @@ impl Ctl<'_> {
     }
 
     /// The Geometry tab's entry to Guided Upright: a full-width row, like the RAW panel's
-    /// Lens profiles row, that opens the Guided panel ([`guided_panel`]).
+    /// Lens profiles row, that opens the Guided panel ([`guided_panel`]). While the instance
+    /// has guides, a dot like the tool row's in-use dot sits beside its name.
     fn guided_row(&self, inst: &Instance) -> El {
         let id = self.id;
         let t = tok::theme(true);
@@ -5855,7 +5856,18 @@ impl Ctl<'_> {
                     .grow(1.0)
                     .min_w(0.0)
                     .a11y_hidden()
-                    .child(text("Guided Upright").font(type_::BODY).color(t.text))
+                    .child(
+                        row()
+                            .gap(6.0)
+                            .center_y()
+                            .child(text("Guided Upright").font(type_::BODY).color(t.text))
+                            .children((!guides.is_empty()).then(|| {
+                                el().key(format!("guides-dot-{}", id.0))
+                                    .size(8.0, 8.0)
+                                    .radius(4.0)
+                                    .fill(tok::accent(0, true))
+                            })),
+                    )
                     .child(
                         text(detail)
                             .font(type_::LABEL)
@@ -6670,6 +6682,9 @@ fn bottom_row(key: &str, content: El, bottom: f32) -> El {
 
 /// Opens or closes the RAW settings panel as its own tool-bar entry.
 fn tap_raw(s: &mut State) {
+    if pending_guides::hold(s, tap_raw) {
+        return;
+    }
     if s.rec.as_ref().is_some_and(|r| r.raw.is_some()) {
         let open = panel_view(s) != PanelView::Raw;
         close_panels(s);
@@ -6680,6 +6695,9 @@ fn tap_raw(s: &mut State) {
 
 /// Enters Mask mode ([`masks::enter`]).
 fn tap_masks(s: &mut State) {
+    if pending_guides::hold(s, tap_masks) {
+        return;
+    }
     masks::enter(s, None);
 }
 
@@ -7643,8 +7661,10 @@ fn tool_panel(
                 let selected = open.as_deref() == Some(spec.key.as_str());
                 segment_button(format!("tab-{}-{}", id.0, spec.key), &spec.label, selected)
                     .on_press(move |s: &mut State| {
-                        s.tabs.insert(id, n);
-                        leave_guided(s);
+                        pending_guides::then(s, move |s| {
+                            s.tabs.insert(id, n);
+                            leave_guided(s);
+                        });
                     })
             })
             .collect();
@@ -7662,20 +7682,16 @@ fn constrain_path() -> Vec<Seg> {
     vec![Seg::Key("geometry".into()), Seg::Key("constrain".into())]
 }
 
-/// The Constrain crop switch of geometry instance `id`. It shows the effective state
-/// ([`prism_tools::geometry_effective_constrain`]), so it never changes behind the user's
-/// back: while Geometry is untouched the crop is always constrained, so the switch is on
-/// and disabled, and the first Geometry edit keeps it on ([`geometry_follow_ups`]). It
-/// cannot be turned on when even the maximum Scale leaves part of the crop uncovered: it is
-/// disabled there rather than let a true toggle lie; a toggle that is somehow already on
-/// stays enabled so it can be turned off.
+/// The Constrain crop switch of geometry instance `id`, always switchable. It cannot be
+/// turned on when even the maximum Scale leaves part of the crop uncovered: it is disabled
+/// there rather than let a true toggle lie; a toggle that is somehow already on stays
+/// enabled so it can be turned off.
 fn constrain_toggle(s: &State, id: InstanceId, label: &str) -> El {
     let Some(inst) = s.find_instance(id) else {
         return el();
     };
     let p = &inst.params;
-    let untouched = prism_tools::geometry_is_untouched(p);
-    let on = prism_tools::geometry_effective_constrain(p);
+    let on = prism_tools::geometry_constrain(p);
     let cannot_cover = !on
         && s.engine
             .as_ref()
@@ -7685,12 +7701,8 @@ fn constrain_toggle(s: &State, id: InstanceId, label: &str) -> El {
                 Some(!prism_tools::geometry_can_constrain(p, &ctx))
             })
             .unwrap_or(false);
-    let hint = if untouched {
-        Some("Always on until Geometry is changed")
-    } else {
-        cannot_cover.then_some("Can't fill the crop at these settings")
-    };
-    widgets::toggle(id, &constrain_path(), label, on, untouched || cannot_cover, hint)
+    let hint = cannot_cover.then_some("Can't fill the crop at these settings");
+    widgets::toggle(id, &constrain_path(), label, on, cannot_cover, hint)
 }
 
 /// Opens the Guided panel on geometry instance `id`: its guides can be picked and edited,
@@ -7719,11 +7731,25 @@ fn leave_guided(s: &mut State) -> bool {
     true
 }
 
+/// Back from the Guided panel, once its unapplied guides are settled
+/// ([`pending_guides::then`]). Returns whether it was open.
+fn back_from_guided(s: &mut State) -> bool {
+    if s.guided_open.is_none() {
+        return false;
+    }
+    pending_guides::then(s, |s| {
+        leave_guided(s);
+    });
+    true
+}
+
 /// Selects guide `index` of instance `id` (or none), remembering the list's length so an
 /// undo or redo that changes it clears the selection (`State::guide_selected_len`).
 fn select_guide(s: &mut State, id: InstanceId, index: Option<usize>) {
     s.guide_selected = index;
-    s.guide_selected_len = s.find_instance(id).map_or(0, |i| instance_guides(i).len());
+    s.guide_selected_len = s
+        .find_instance(id)
+        .map_or(0, |i| pending_guides::shown(s, i).len());
 }
 
 /// Guided Upright's own panel, opened from the Geometry tab: Back to Geometry, a full-width
@@ -7731,11 +7757,12 @@ fn select_guide(s: &mut State, id: InstanceId, index: Option<usize>) {
 /// Geometry tab's Constrain crop switch (the same setting). Picking a row selects its
 /// guide, which is highlighted (and briefly flashes) on the photo. While it is open,
 /// dragging an endpoint edits that guide; after Add guide, a drag on the photo draws a new
-/// one.
+/// one. Those two wait for Done, pinned under the rows while any are unapplied
+/// ([`pending_guides`]); hide, show and delete apply at once, with whatever was pending.
 fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
     let t = tok::theme(true);
     let id = inst.id;
-    let guides = instance_guides(inst);
+    let guides = pending_guides::shown(s, inst);
     let header = row()
         .key("guided-header")
         .w_full()
@@ -7749,7 +7776,9 @@ fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
                 "Back to Geometry",
             )
             .on_press(|s: &mut State| {
-                leave_guided(s);
+                pending_guides::then(s, |s| {
+                    leave_guided(s);
+                });
             }),
         )
         .child(
@@ -7864,19 +7893,23 @@ fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
                         },
                     )
                     .on_press(move |s: &mut State| {
-                        let Some(mut guides) = s.find_instance(id).map(instance_guides) else {
+                        let Some(mut guides) =
+                            s.find_instance(id).map(|i| pending_guides::shown(s, i))
+                        else {
                             return;
                         };
                         if let Some(g) = guides.get_mut(i) {
                             g.enabled = !g.enabled;
-                            write_guides(s, id, &guides, Quality::Final);
+                            pending_guides::apply(s, id, &guides);
                         }
                     }),
                 )
                 .child(
                     entry_button(s, format!("guide-delete-{i}"), "ui:remove", "Delete guide")
                         .on_press(move |s: &mut State| {
-                            let Some(mut guides) = s.find_instance(id).map(instance_guides) else {
+                            let Some(mut guides) =
+                                s.find_instance(id).map(|i| pending_guides::shown(s, i))
+                            else {
                                 return;
                             };
                             if i < guides.len() {
@@ -7886,7 +7919,7 @@ fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
                                     Some(sel) if sel > i => Some(sel - 1),
                                     other => other,
                                 };
-                                write_guides(s, id, &guides, Quality::Final);
+                                pending_guides::apply(s, id, &guides);
                                 select_guide(s, id, selected);
                             }
                         }),
@@ -7894,7 +7927,7 @@ fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         );
     }
     list = list.child(constrain_toggle(s, id, "Constrain crop"));
-    PanelParts::new(header, list)
+    PanelParts::new(header, list).with_footer(pending_guides::done_button(s, id))
 }
 
 /// Add guide: arms drawing one guide on the photo (press where it starts, drag along the
@@ -7904,7 +7937,7 @@ fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
 fn add_guide(s: &mut State, id: InstanceId) {
     let count = s
         .find_instance(id)
-        .map_or(GUIDE_MAX, |i| instance_guides(i).len());
+        .map_or(GUIDE_MAX, |i| pending_guides::shown(s, i).len());
     s.guide_armed = !s.guide_armed && count < GUIDE_MAX;
     s.clear_photo_tap();
 }
@@ -8214,7 +8247,7 @@ fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
                 StackEntry::Tool(i)
                     if i.enabled
                         && i.tool.0 == "builtin.geometry"
-                        && prism_tools::geometry_effective_constrain(&i.params) =>
+                        && prism_tools::geometry_constrain(&i.params) =>
                 {
                     out.extend(i.params.get_at("crop.rect").map(|r| (i.id, r.clone())));
                 }
@@ -8398,6 +8431,8 @@ fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> PanelParts {
 pub(crate) struct PanelParts {
     header: Option<El>,
     body: El,
+    /// Pinned under the scrolling body, just above the bottom row.
+    footer: Option<El>,
 }
 
 impl PanelParts {
@@ -8406,18 +8441,33 @@ impl PanelParts {
         Self {
             header: Some(panel_content_transition(header)),
             body: panel_content_transition(body),
+            footer: None,
         }
+    }
+
+    /// Pins `footer` under the scrolling body.
+    pub(crate) fn with_footer(mut self, footer: Option<El>) -> Self {
+        self.footer = footer;
+        self
     }
 
     /// A panel that scrolls whole: `body` already carries its header and transition.
     pub(crate) fn body(body: El) -> Self {
-        Self { header: None, body }
+        Self {
+            header: None,
+            body,
+            footer: None,
+        }
     }
 
     /// The header over the body in one column, scrolling together.
     #[cfg(test)]
     pub(crate) fn whole(self) -> El {
-        col().w_full().children(self.header).child(self.body)
+        col()
+            .w_full()
+            .children(self.header)
+            .child(self.body)
+            .children(self.footer)
     }
 }
 
@@ -8664,8 +8714,14 @@ fn packed_tail(s: &State) -> Option<El> {
 /// rows pack, [`slider_track_h`]; what still doesn't fit scrolls).
 fn panel_height(s: &State, view: PanelView) -> f32 {
     let h = content_height(s, view);
-    match s.window_h.get() {
+    let h = match s.window_h.get() {
         wh if wh > 0.0 => h.min((wh / 3.0).floor()),
+        _ => h,
+    };
+    // The Guided panel's Done footer comes on top of the cap, so its rows keep their room
+    // (in landscape the cap alone would leave almost none).
+    match view {
+        PanelView::Tool(id) => h + pending_guides::footer_height(s, id),
         _ => h,
     }
 }
@@ -9114,6 +9170,10 @@ fn tap_closes_panel(s: &State) -> bool {
 /// Closes the open bottom panel, whichever it is: a selected mask layer's goes with it (its
 /// mask is selected again).
 fn close_open_panel(s: &mut State) {
+    // Unapplied guides ask first; a swipe that opens the dialog springs the panel back.
+    if pending_guides::hold(s, close_open_panel) {
+        return;
+    }
     leave_guided(s);
     close_panels(s);
 }
@@ -9595,6 +9655,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let content = open.then(|| panel(s, &k, panel_width(), scale));
     let mut body = col()
         .key("app")
+        .on_window_focus(pending_guides::on_window_focus)
         .w_full()
         .h_full()
         .pt(top)
@@ -9641,6 +9702,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         rename::dialog(s, avoid),
         export_ui::panel(s, avoid),
         masks::first_layer_dialog(s),
+        pending_guides::dialog(s),
     ];
     for layer in layers.into_iter().flatten() {
         body = body.children(layer);
@@ -9739,7 +9801,12 @@ fn panel_shell(s: &State, content: Option<PanelParts>) -> El {
             .frame_motion(MotionCurve::tween(PANEL_ANIM_SECS as f32, Easing::EASE_OUT)),
     )
     .on_any_press(|s: &mut State, _, _: rune::PointerEvent, _: &mut Tx| s.panel_fling.stop());
-    if let Some(PanelParts { header, body }) = content {
+    if let Some(PanelParts {
+        header,
+        body,
+        footer,
+    }) = content
+    {
         let header = header.map(|h| {
             col()
                 .key("panel-header")
@@ -9747,6 +9814,14 @@ fn panel_shell(s: &State, content: Option<PanelParts>) -> El {
                 .px(PANEL_PAD_X)
                 .child(h)
                 .on_drag(swipe_panel)
+        });
+        let footer = footer.map(|f| {
+            col()
+                .key("panel-footer")
+                .w_full()
+                .px(PANEL_PAD_X)
+                .pb(PANEL_PAD_B)
+                .child(f)
         });
         // While the header is pulled, the panel follows the finger at once; let go short, it
         // eases back. When the panel closes (a swipe's included), its content carries on down
@@ -9792,7 +9867,8 @@ fn panel_shell(s: &State, content: Option<PanelParts>) -> El {
                                 max: at.max[1],
                             })
                         }),
-                ),
+                )
+                .children(footer),
         );
     }
     shell
@@ -10100,7 +10176,8 @@ fn guide_canvas(
     hide_visuals: bool,
 ) -> Option<(El, El)> {
     let aspect = lay.aspect;
-    let guides = instance_guides(inst);
+    // Unapplied guides draw through the applied transform the photo still shows.
+    let guides = pending_guides::shown(s, inst);
     let armed = s.guided_open == Some(id);
     if guides.is_empty() && !armed {
         return None;
@@ -10233,7 +10310,7 @@ fn guide_canvas(
                         return;
                     };
                     let params = inst.params.clone();
-                    let committed = instance_guides(inst);
+                    let committed = pending_guides::shown(s, inst);
                     let segments = guide_screen_segments(
                         &committed, &params, &drag_ctx, out_frame, img, &forward,
                     );
@@ -10247,7 +10324,7 @@ fn guide_canvas(
                         if i < committed.len() {
                             let mut guides = committed;
                             guides.remove(i);
-                            write_guides(s, id, &guides, Quality::Final);
+                            pending_guides::apply(s, id, &guides);
                             select_guide(s, id, None);
                         }
                         return;
@@ -10387,11 +10464,9 @@ fn guide_canvas(
                             GuideTarget::Endpoint(..) | GuideTarget::New => {}
                         }
                     }
-                    if cd.created
-                        && s.find_instance(id)
-                            .is_some_and(|inst| instance_guides(inst) != cd.guides)
-                    {
-                        write_guides(s, id, &cd.guides, Quality::Final);
+                    // Added or moved guides wait for Done.
+                    if cd.created {
+                        pending_guides::stage(s, id, cd.guides.clone());
                     }
                     if matches!(cd.target, GuideTarget::New) && cd.created {
                         select_guide(s, id, cd.guides.len().checked_sub(1));
@@ -11312,10 +11387,11 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
         && (export_ui::close(s)
             || std::mem::take(&mut s.chrome_hidden)
             || masks::cancel_first_layer_dialog(s)
+            || pending_guides::cancel_dialog(s)
             || masks::close_picker(s)
             || eyedropper::disarm(s)
             || std::mem::take(&mut s.guide_armed)
-            || leave_guided(s)
+            || back_from_guided(s)
             || masks::back_to_mask(s)
             || masks::leave(s))
     {
@@ -11359,6 +11435,7 @@ mod media_android;
 mod export;
 mod export_ui;
 mod nd_export;
+mod pending_guides;
 mod photo_adjust;
 mod rename;
 mod settings;

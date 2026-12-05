@@ -248,7 +248,7 @@ fn constrained_geometry_crops_out_the_blank_corners() {
         |_| {},
     );
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    // Untouched Geometry is always constrained: rewriting the crop refits the scale.
+    // Constrain crop is on by default: rewriting the crop refits the scale.
     let rect = ParamValue::Rect(prism_core::geom::Rect::new(
         prism_core::Pt::new(0.0, 0.0),
         prism_core::Pt::new(100.0, 100.0),

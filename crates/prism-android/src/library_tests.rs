@@ -532,7 +532,14 @@ fn settings_change_and_are_kept() {
     assert!(!rt.state.settings.reeditable_export && !rt.state.settings.keep_location);
     tap(&mut rt, "setting-export-reeditable-on");
     tap(&mut rt, "setting-export-location-on");
+    assert_eq!(
+        rt.state.settings.unapplied_guides,
+        settings::UnappliedGuides::Ask,
+        "unapplied guides ask by default"
+    );
+    tap(&mut rt, "setting-guides-2");
     let st = &rt.state.settings;
+    assert_eq!(st.unapplied_guides, settings::UnappliedGuides::Discard);
     assert_eq!(st.export_quality, crate::export::ExportQuality::Maximum);
     assert_eq!(st.photo_drag, settings::PhotoDrag::AdjustWhenNotZoomed);
     assert!(!st.raw_vignette_correction);
@@ -1538,4 +1545,58 @@ fn reset_makes_the_thumbnail_again_and_skips_photos_without_edits() {
         "its new thumbnail stays"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Guides waiting for Done when the app goes to the background (Android's pause arrives as
+/// the window losing focus) or the GPU is lost are settled by the setting before the edits
+/// are saved: applied at Ask (no one to ask) and Apply, dropped at Discard.
+#[test]
+fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
+    use crate::settings::UnappliedGuides;
+    for (setting, gpu_lost) in [
+        (UnappliedGuides::Ask, false),
+        (UnappliedGuides::Discard, false),
+        (UnappliedGuides::Ask, true),
+        (UnappliedGuides::Discard, true),
+    ] {
+        let mut rt = app_on(phone(), None);
+        import(&mut rt, &["fake:a"]);
+        settle(&mut rt, "open", |s| s.has_preview && quiet(s));
+        let photo = rt.state.lib.editing.expect("editing");
+        rt.state.settings.unapplied_guides = setting;
+        tap(&mut rt, "tool-builtin.geometry");
+        let id = rt.state.pending.as_ref().map(|p| p.id).or(rt.state.selected).unwrap();
+        rt.update(|s, _| {
+            crate::open_guided(s, id);
+            crate::pending_guides::stage(
+                s,
+                id,
+                vec![crate::Guide {
+                    start: prism_core::Pt::new(0.2, 0.15),
+                    end: prism_core::Pt::new(0.24, 0.6),
+                    enabled: true,
+                }],
+            );
+        });
+        assert!(rt.state.guides_pending.is_some());
+        if gpu_lost {
+            rt.update(|s, _| s.engine_lost());
+        } else {
+            rt.window_focus(false);
+        }
+        settle(&mut rt, "saved", quiet);
+        assert!(rt.state.guides_pending.is_none());
+        let guides = saved(&rt, photo)
+            .and_then(|rec| {
+                rec.stack.iter().find_map(|e| match e {
+                    prism_core::edit::StackEntry::Tool(i) if i.id == id => {
+                        Some(crate::instance_guides(i).len())
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or(0);
+        let want = usize::from(setting == UnappliedGuides::Ask);
+        assert_eq!(guides, want, "{setting:?}, GPU lost {gpu_lost}");
+    }
 }

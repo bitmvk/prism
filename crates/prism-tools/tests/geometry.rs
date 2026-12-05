@@ -100,14 +100,15 @@ fn level_one_edits_write_level_two_values_through_set_param() {
         "a bigger tilt zooms more"
     );
 
-    // Perspective is unconstrained by default (`geometry.constrain` starts false), and
-    // zooms to cover once `geometry.constrain` is turned on.
+    // With `geometry.constrain` switched off, perspective leaves the frame unzoomed, and
+    // zooms to cover once it is turned back on.
     set(&mut rec, "geometry.rotate", ParamValue::Float(0.0));
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
     set(&mut rec, "geometry.vertical", ParamValue::Float(60.0));
     assert_eq!(
         geom_f(&rec, id, "geometry.scale"),
         100.0,
-        "geometry.constrain defaults to false"
+        "switched off: no auto-zoom"
     );
     set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
     let fit_v = geom_f(&rec, id, "geometry.scale");
@@ -210,13 +211,12 @@ fn constrain_off_keeps_the_frame_with_white_corners_and_a_fixed_centre() {
     let base = render(&eng, &pattern_record(&eng, "geom-off"));
     let mut rec = pattern_record(&eng, "geom-off");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    // Touch a Geometry field (tiny offset) with `geometry.constrain` off (its default) so
-    // the tilt stays unconstrained.
+    // Switch `geometry.constrain` off so the tilt stays unconstrained.
     eng.set_param(
         &mut rec,
         id,
-        &"geometry.offset_x".into(),
-        ParamValue::Float(0.01),
+        &"geometry.constrain".into(),
+        ParamValue::Bool(false),
     )
     .unwrap();
     eng.set_param(
@@ -1214,7 +1214,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
     }
     eng.upgrade(&mut rec);
     let i = rec.find(id).unwrap();
-    assert_eq!(i.tool_version, 5);
+    assert_eq!(i.tool_version, 6);
     let def = eng
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -1276,7 +1276,7 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
         }
         eng.upgrade(&mut rec);
         let i = rec.find(id).unwrap();
-        assert_eq!(i.tool_version, 5);
+        assert_eq!(i.tool_version, 6);
         assert!(
             def.params
                 .iter()
@@ -1285,9 +1285,10 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
             i.params
         );
         assert!(i.params.get_at("crop.constrain").is_none());
+        // Geometry is untouched here, which v2-v5 always constrained: v6 says so explicitly.
         assert_eq!(
             i.params.get_at_as::<bool>("geometry.constrain"),
-            Some(old_constrain.unwrap_or(false))
+            Some(true)
         );
         assert_eq!(
             i.params.get_at_as::<bool>("geometry.scale_manual"),
@@ -1306,74 +1307,62 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
     }
 }
 
+/// `geometry.constrain` alone decides whether Scale auto-fits: on by default, and once
+/// switched off, Crop & Rotate leaves empty corners even with Geometry untouched.
 #[test]
-fn effective_constrain_rule_untouched_touched_on_and_reset() {
+fn constrain_switch_is_the_only_rule() {
     let eng = engine();
-    let mut rec = flat_record(&eng, "geom-eff-constrain", 0.5);
+    let mut rec = flat_record(&eng, "geom-constrain-switch", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
         eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
     };
-    let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
+    let constrain = |rec: &prism_core::EditRecord| {
+        rec.find(id)
+            .unwrap()
+            .params
+            .get_at_as::<bool>("geometry.constrain")
+    };
 
-    // 1. Untouched Geometry: geometry.constrain is false, yet effective constrain is true.
-    assert_eq!(
-        params(&rec).get_at_as::<bool>("geometry.constrain"),
-        Some(false)
-    );
-    assert!(prism_tools::geometry_is_untouched(&params(&rec)));
-    assert!(prism_tools::geometry_effective_constrain(&params(&rec)));
-
-    // Straightening in Crop & Rotate auto-zooms to cover (and keeps constraining across ticks).
+    // 1. On by default: straightening auto-zooms to cover, across ticks.
+    assert_eq!(constrain(&rec), Some(true));
     set(&mut rec, "crop.straighten", ParamValue::Float(10.0));
     let fit10 = geom_f(&rec, id, "geometry.scale");
-    assert!(fit10 > 100.0, "untouched straighten zooms: {fit10}");
+    assert!(fit10 > 100.0, "straighten zooms: {fit10}");
     set(&mut rec, "crop.straighten", ParamValue::Float(15.0));
     let fit15 = geom_f(&rec, id, "geometry.scale");
-    assert!(
-        fit15 > fit10,
-        "second tick keeps constraining: {fit15} > {fit10}"
-    );
-    set(&mut rec, "crop.straighten", ParamValue::Float(0.0));
-    assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
+    assert!(fit15 > fit10, "second tick keeps constraining: {fit15} > {fit10}");
 
-    // 2. Geometry change with switch off -> unconstrained, including back in Crop & Rotate.
+    // 2. A Geometry edit keeps it on and refits.
     set(&mut rec, "geometry.vertical", ParamValue::Float(30.0));
-    assert!(!prism_tools::geometry_is_untouched(&params(&rec)));
-    assert!(!prism_tools::geometry_effective_constrain(&params(&rec)));
+    assert_eq!(constrain(&rec), Some(true));
+    let fit_both = geom_f(&rec, id, "geometry.scale");
+    assert!(fit_both > fit15, "vertical + straighten fits: {fit_both}");
+
+    // 3. Off without touching a slider: back to 100 %, and Crop & Rotate stays unconstrained
+    //    even after Geometry is back at its defaults.
+    set(&mut rec, "geometry.vertical", ParamValue::Float(0.0));
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
     assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
-    set(&mut rec, "crop.straighten", ParamValue::Float(15.0));
+    set(&mut rec, "crop.straighten", ParamValue::Float(20.0));
+    assert_eq!(constrain(&rec), Some(false));
     assert_eq!(
         geom_f(&rec, id, "geometry.scale"),
         100.0,
-        "going back to Crop & Rotate stays unconstrained while Geometry is touched with switch off"
+        "switched off, straighten leaves empty corners"
     );
+    set(&mut rec, "geometry.vertical", ParamValue::Float(30.0));
+    assert_eq!(constrain(&rec), Some(false), "nothing turns it back on");
 
-    // 3. Turning geometry.constrain ON -> constrained.
+    // 4. On again fits the current settings.
     set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
-    assert!(prism_tools::geometry_effective_constrain(&params(&rec)));
-    let fit_both = geom_f(&rec, id, "geometry.scale");
-    assert!(
-        fit_both > fit15,
-        "switch on fits vertical + straighten: {fit_both}"
-    );
-    set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
-    assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
-
-    // 4. Resetting every Geometry field to default -> constrained again!
-    set(&mut rec, "geometry.vertical", ParamValue::Float(0.0));
-    assert!(prism_tools::geometry_is_untouched(&params(&rec)));
-    assert!(prism_tools::geometry_effective_constrain(&params(&rec)));
-    // `fit_scale` seeds its bisection from the current Scale, so the fit can differ by 0.01.
-    let refit = geom_f(&rec, id, "geometry.scale");
-    assert!(
-        (refit - fit15).abs() <= 0.011,
-        "resetting Geometry to default re-constrains existing straighten: {refit} vs {fit15}"
-    );
+    assert!(geom_f(&rec, id, "geometry.scale") > fit_both);
 }
 
+/// A Scale set by hand with Constrain off survives crop and straighten changes; with
+/// Constrain on, a reset to 100 refits at once and later changes keep fitting.
 #[test]
-fn hand_set_scale_while_straightened_survives_crop_change_and_reset_reenables_autofit() {
+fn hand_set_scale_survives_crop_changes_while_off_and_reset_refits_while_on() {
     let eng = engine();
     let mut rec = flat_record(&eng, "geom-scale-manual", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
@@ -1382,7 +1371,8 @@ fn hand_set_scale_while_straightened_survives_crop_change_and_reset_reenables_au
     };
     let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
 
-    // Straighten while Geometry is untouched -> auto-fit raises Scale above 100, scale_manual stays false.
+    // Straighten with Constrain on (the default) -> auto-fit raises Scale above 100,
+    // scale_manual stays false.
     set(&mut rec, "crop.straighten", ParamValue::Float(10.0));
     let fit10 = geom_f(&rec, id, "geometry.scale");
     assert!(fit10 > 100.0);
@@ -1390,17 +1380,15 @@ fn hand_set_scale_while_straightened_survives_crop_change_and_reset_reenables_au
         params(&rec).get_at_as::<bool>("geometry.scale_manual"),
         Some(false)
     );
-    assert!(prism_tools::geometry_is_untouched(&params(&rec)));
 
-    // User sets Scale by hand (above 100) while straightened -> marks scale_manual = true.
+    // Constrain off, then Scale by hand -> marks scale_manual = true.
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
     let manual = fit10 + 40.0;
     set(&mut rec, "geometry.scale", ParamValue::Float(manual));
     assert_eq!(
         params(&rec).get_at_as::<bool>("geometry.scale_manual"),
         Some(true)
     );
-    assert!(!prism_tools::geometry_is_untouched(&params(&rec)));
-    assert!(!prism_tools::geometry_effective_constrain(&params(&rec)));
 
     // A later crop rect change and straighten change must NOT overwrite the hand-set Scale.
     set(
@@ -1420,14 +1408,15 @@ fn hand_set_scale_while_straightened_survives_crop_change_and_reset_reenables_au
         "hand-set Scale must survive a straighten change"
     );
 
-    // Resetting Scale back to 100 clears scale_manual and re-enables auto-fit immediately.
+    // Constrain on, Scale by hand above the fit, then reset to 100: scale_manual clears and
+    // the fit is written in the same edit.
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
+    set(&mut rec, "geometry.scale", ParamValue::Float(manual + 20.0));
     set(&mut rec, "geometry.scale", ParamValue::Float(100.0));
     assert_eq!(
         params(&rec).get_at_as::<bool>("geometry.scale_manual"),
         Some(false)
     );
-    assert!(prism_tools::geometry_is_untouched(&params(&rec)));
-    assert!(prism_tools::geometry_effective_constrain(&params(&rec)));
     // The app re-runs the unchanged crop-rect path after a Scale reset because the core
     // restores the changed scale; that lets Constrain write the fit in the same app edit.
     let rect = params(&rec).get_at("crop.rect").cloned().unwrap();
@@ -1476,6 +1465,15 @@ fn hidden_guides_are_left_out_of_the_solve() {
     let eng = engine();
     let mut rec = flat_record(&eng, "geom-guided-hidden", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    // Constrain off keeps Scale at 100 %: the solve depends slightly on Scale, which a fit
+    // would change with every guide set.
+    eng.set_param(
+        &mut rec,
+        id,
+        &ParamPath::parse("geometry.constrain"),
+        ParamValue::Bool(false),
+    )
+    .unwrap();
     let set = |rec: &mut prism_core::EditRecord, v: ParamValue| {
         eng.set_param(rec, id, &ParamPath::parse("geometry.guides"), v)
             .unwrap();
@@ -1505,10 +1503,6 @@ fn hidden_guides_are_left_out_of_the_solve() {
         guides_value_shown(&[(a.0, a.1, false), (b.0, b.1, false)]),
     );
     assert_eq!(solved(&rec), [0.0; 3], "all hidden: no correction");
-    assert!(
-        !prism_tools::geometry_is_untouched(&rec.find(id).unwrap().params),
-        "hidden guides still count as a Geometry edit"
-    );
 }
 
 /// v4 guides (no `enabled`) migrate to shown guides and keep their solve.
@@ -1540,7 +1534,7 @@ fn v4_guides_migrate_to_shown_v5_guides() {
     }
     eng.upgrade(&mut rec);
     let i = rec.find(id).unwrap();
-    assert_eq!(i.tool_version, 5);
+    assert_eq!(i.tool_version, 6);
     assert_eq!(i.params, want, "the v4 guide migrates to a shown v5 guide");
     assert!(eng.validate(&rec).is_empty(), "{:?}", eng.validate(&rec));
 }
@@ -1771,6 +1765,7 @@ fn guided_upright_solves_hidden_offsets_and_respects_constrain() {
         eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
     };
     let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
 
     // One tilted near-vertical guide: Guided Upright solves rotation only. The visible
     // sliders stay at the manual values (0), the hidden solved value does the work.
@@ -1789,10 +1784,10 @@ fn guided_upright_solves_hidden_offsets_and_respects_constrain() {
         (2.0..7.0).contains(&solved),
         "a tilted guide solves rotation: {solved}"
     );
-    assert!(!prism_tools::geometry_is_untouched(&p));
-    assert!(
-        !prism_tools::geometry_effective_constrain(&p),
-        "guides count as a Geometry edit; Constrain follows its switch"
+    assert_eq!(
+        (p.get_at_as::<bool>("geometry.constrain"), geom_f(&rec, id, "geometry.scale")),
+        (Some(false), 100.0),
+        "a guide leaves Constrain off: it follows its switch"
     );
     // Non-empty guides also exercise the hidden list/uniform serialization and the shader's
     // manual + solved sums.
@@ -1816,7 +1811,6 @@ fn guided_upright_solves_hidden_offsets_and_respects_constrain() {
     assert_eq!(p.get_at_as::<f32>("geometry.guide_vertical"), Some(0.0));
     assert_eq!(p.get_at_as::<f32>("geometry.guide_horizontal"), Some(0.0));
     assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
-    assert!(prism_tools::geometry_is_untouched(&p));
 }
 
 #[test]
@@ -2094,4 +2088,92 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
         )
         .unwrap();
     assert!(roi_stats.dispatches >= 1, "{roi_stats:?}");
+}
+
+/// v5 → v6: `geometry.constrain` becomes the only rule (default true). The records are
+/// written as v5 saved them: v5 constrained an untouched Geometry whatever the switch said
+/// (so its Scale is fitted), and a touched one (a warp, a guide, shown or hidden, or a Scale
+/// set by hand) only with the switch on. Untouched records get true; touched ones keep their
+/// stored value (missing was v5's default, false). Only `constrain` is rewritten, and no
+/// render reads it, so each renders as before; the next crop change fits exactly when v5's
+/// would have (later edits follow v6's single rule).
+#[test]
+fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
+    use prism_core::params::ParamValue as V;
+    let eng = engine();
+    let mut fitted = flat_record(&eng, "geom-v5-fit", 0.5);
+    let fid = push(&eng, &mut fitted, "builtin.geometry", |_| {});
+    eng.set_param(&mut fitted, fid, &ParamPath::parse("crop.straighten"), V::Float(10.0))
+        .unwrap();
+    let fit = geom_f(&fitted, fid, "geometry.scale");
+    assert!(fit > 100.0);
+    let hidden = guides_value_shown(&[(Pt::new(0.2, 0.15), Pt::new(0.24, 0.6), false)]);
+    // (case, geometry fields as v5 saved them besides Straighten 10, stored constrain, want)
+    type Case<'a> = (&'a str, Vec<(&'a str, V)>, Option<bool>, bool);
+    let cases: Vec<Case> = vec![
+        ("untouched", vec![("scale", V::Float(fit))], None, true),
+        ("untouched, off", vec![("scale", V::Float(fit))], Some(false), true),
+        ("untouched, on", vec![("scale", V::Float(fit))], Some(true), true),
+        ("vertical", vec![("vertical", V::Float(20.0))], None, false),
+        ("vertical, off", vec![("vertical", V::Float(20.0))], Some(false), false),
+        ("hidden guide", vec![("guides", hidden.clone())], None, false),
+        (
+            "hand scale",
+            vec![("scale", V::Float(150.0)), ("scale_manual", V::Bool(true))],
+            Some(false),
+            false,
+        ),
+    ];
+    for (case, fields, stored, want) in cases {
+        let mut rec = flat_record(&eng, "geom-v5-constrain", 0.5);
+        let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+        let inst = rec.find_mut(id).unwrap();
+        inst.tool_version = 5;
+        if let Some(V::Struct(c)) = inst.params.0.get_mut("crop") {
+            c.insert("straighten".into(), V::Float(10.0));
+        }
+        if let Some(V::Struct(g)) = inst.params.0.get_mut("geometry") {
+            g.insert("rotate".into(), V::Float(10.0));
+            for (k, v) in fields {
+                g.insert(k.into(), v);
+            }
+            match stored {
+                Some(b) => g.insert("constrain".into(), V::Bool(b)),
+                None => g.remove("constrain"),
+            };
+        }
+        let before = inst.params.clone();
+
+        eng.upgrade(&mut rec);
+        let i = rec.find(id).unwrap();
+        assert_eq!(i.tool_version, 6);
+        assert_eq!(
+            i.params.get_at_as::<bool>("geometry.constrain"),
+            Some(want),
+            "{case}"
+        );
+        let mut rest = i.params.clone();
+        let mut old = before.clone();
+        for p in [&mut rest, &mut old] {
+            if let Some(V::Struct(g)) = p.0.get_mut("geometry") {
+                g.remove("constrain");
+            }
+        }
+        assert_eq!(rest, old, "only constrain is rewritten: {case}");
+        assert!(eng.validate(&rec).is_empty(), "{case}");
+
+        // The crop-rect path (what a crop change and the lens-warp refit run) fits exactly
+        // when v5 would have: an untouched record keeps its fit, a touched one with the
+        // switch off keeps its Scale.
+        let scale = geom_f(&rec, id, "geometry.scale");
+        let rect = rec.find(id).unwrap().params.get_at("crop.rect").cloned().unwrap();
+        eng.set_param(&mut rec, id, &ParamPath::parse("crop.rect"), rect)
+            .unwrap();
+        let after = geom_f(&rec, id, "geometry.scale");
+        if want {
+            assert!((after - fit).abs() <= 0.011, "{case}: refit {after} vs {fit}");
+        } else {
+            assert_eq!(after, scale, "{case}: no refit");
+        }
+    }
 }
