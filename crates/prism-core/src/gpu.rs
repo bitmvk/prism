@@ -1,5 +1,6 @@
 //! GPU context, images, pipeline building and readback.
 
+use crate::util::LockExt;
 use crate::geom::Size;
 use crate::wgsl::assemble::{Bind, Unit};
 use std::collections::HashMap;
@@ -479,12 +480,12 @@ impl PipelineCache {
     /// Compiled pipelines so far (a diagnostic counter).
     #[cfg(feature = "test-util")]
     pub(crate) fn len(&self) -> usize {
-        self.map.lock().unwrap().len()
+        self.map.lock_ok().len()
     }
 
     pub fn get(&self, gpu: &GpuContext, unit: &Unit) -> Arc<Compiled> {
         let key = crate::util::hash_bytes(unit.src.as_bytes());
-        if let Some(c) = self.map.lock().unwrap().get(&key) {
+        if let Some(c) = self.map.lock_ok().get(&key) {
             return c.clone();
         }
         let d = &gpu.device;
@@ -529,7 +530,7 @@ impl PipelineCache {
             layouts,
             workgroup: unit.workgroup,
         });
-        self.map.lock().unwrap().insert(key, c.clone());
+        self.map.lock_ok().insert(key, c.clone());
         c
     }
 }

@@ -2269,7 +2269,7 @@ fn a_touch_pan_over_the_sliders_scrolls_the_panel() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     let id = rt.state.selected.unwrap();
     let exposure = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
-    settle(&mut rt, "basic", idle);
+    settle(&mut rt, "tone", idle);
     rt.frame(0.5);
     let key = param_key(id, &exposure);
     let track = element_rect(&rt, &key);
@@ -2692,6 +2692,55 @@ fn a_pinch_in_the_crop_view_resizes_the_crop() {
         "pinching in grows the crop back: {r:?} -> {back:?}"
     );
     assert_framed(&rt, id, "after the second pinch");
+}
+
+/// Pinching out with the crop already at the full frame changes nothing, so it writes no
+/// edit and starts no render (each used to re-render the whole photo, on top of any tile
+/// batch still running). A pinch that tightens the crop and then opens it back to the full
+/// frame still writes its end.
+#[test]
+fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
+    let mut rt = opened();
+    let (id, _, _) = open_crop(&mut rt, test_frame());
+    let (x, y) = rt.find("preview").expect("preview");
+    // Whether a preview render was requested on any frame of the pinch.
+    let pinch = |rt: &mut Runtime<State>, deltas: &[f32]| -> bool {
+        let mut rendered = false;
+        rt.frame(1.0);
+        rt.magnify_event(MagnifyEvent::new(deltas[0]).at(x, y).phase(GesturePhase::Began));
+        for d in &deltas[1..] {
+            rt.frame(1.0 / 60.0);
+            rendered |= rt.state.render_in_flight.is_some();
+            rt.magnify_event(MagnifyEvent::new(*d).at(x, y).phase(GesturePhase::Moved));
+        }
+        rt.frame(1.0 / 60.0);
+        rendered |= rt.state.render_in_flight.is_some();
+        rt.magnify_event(MagnifyEvent::new(0.0).at(x, y).phase(GesturePhase::Ended));
+        for _ in 0..3000 {
+            rt.frame(1.0 / 60.0);
+            rendered |= rt.state.render_in_flight.is_some();
+            if idle(&rt.state) {
+                break;
+            }
+        }
+        rendered
+    };
+    let edits = |rt: &Runtime<State>| {
+        (
+            rt.state.edit_rev,
+            crate::editor::history(&rt.state).done.len(),
+        )
+    };
+    let before = edits(&rt);
+    for _ in 0..3 {
+        assert!(!pinch(&mut rt, &[-0.3, -0.3, -0.3]), "no render");
+    }
+    assert_eq!(edits(&rt), before, "nothing written");
+    assert_eq!(crop_rect_of(&rt, id), test_frame());
+
+    // In and back out: the end commits (and renders) what the pinch changed.
+    assert!(pinch(&mut rt, &[0.3, 0.3, -0.9]), "the change renders");
+    assert!(edits(&rt).0 > before.0, "the end was written");
 }
 
 /// The drawn size of element `key` (its width; handles are round).

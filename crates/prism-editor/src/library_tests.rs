@@ -40,6 +40,8 @@ struct FakeMedia {
     gate: Mutex<HashSet<String>>,
     gate_opened: std::sync::Condvar,
     held: Mutex<Vec<String>>,
+    /// Opens of these uris panic (a broken media source), failing the job reading them.
+    panics: Mutex<HashSet<String>>,
 }
 
 impl FakeMedia {
@@ -142,6 +144,9 @@ impl Media for FakeMedia {
             .collect())
     }
     fn open(&self, uri: &str, name: &str) -> Result<FileHandle, String> {
+        if self.panics.lock().unwrap().contains(uri) {
+            panic!("the media source broke reading {uri}");
+        }
         let mut gate = self.gate.lock().unwrap();
         if gate.contains(uri) {
             self.held.lock().unwrap().push(uri.to_string());
@@ -1670,7 +1675,7 @@ fn give_edits(rt: &mut Rt, id: u64, rec: &prism_core::edit::EditRecord) {
 /// image (an Olympus ORF, whose reset used to fail: its thumbnail couldn't be made from the
 /// original). Both lose their edits and get their originals' thumbnails.
 #[test]
-fn reset_removes_masks_and_basic_from_photos_and_raws() {
+fn reset_removes_masks_and_tone_from_photos_and_raws() {
     use crate::masks::tests as mask_ui;
     let dir = temp_dir("reset-masks");
     let phone = phone();
@@ -1698,7 +1703,7 @@ fn reset_removes_masks_and_basic_from_photos_and_raws() {
             prism_core::edit::StackEntry::Tool(_) => false,
         })
     };
-    let basic = |rec: &prism_core::edit::EditRecord| {
+    let tone = |rec: &prism_core::edit::EditRecord| {
         rec.stack
             .iter()
             .any(|e| matches!(e, prism_core::edit::StackEntry::Tool(i) if i.tool.0 == "builtin.tone"))
@@ -1714,7 +1719,7 @@ fn reset_removes_masks_and_basic_from_photos_and_raws() {
         })
         .collect();
     assert!(
-        masked(&rec) && basic(&rec),
+        masked(&rec) && tone(&rec),
         "a mask with a layer and adjustments, and Tone: {shape:?}"
     );
     leave_editor(&mut rt);
@@ -1723,7 +1728,7 @@ fn reset_removes_masks_and_basic_from_photos_and_raws() {
     give_edits(&mut rt, o, &rec);
     for id in [a, o] {
         let rec = saved(&rt, id).expect("edits saved");
-        assert!(masked(&rec) && basic(&rec), "photo {id}");
+        assert!(masked(&rec) && tone(&rec), "photo {id}");
         assert!(rt.state.lib.library.get(id).unwrap().edited);
     }
 
@@ -2152,4 +2157,104 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
         let want = usize::from(setting == UnappliedGuides::Ask);
         assert_eq!(guides, want, "{setting:?}, GPU lost {gpu_lost}");
     }
+}
+
+/// Picks `uris` in the open picker, in this order, and taps Done.
+fn pick_and_import(rt: &mut Rt, uris: &[String]) {
+    open_picker(rt);
+    rt.update(|s, _| s.lib.picker.selected = uris.to_vec());
+    tap(rt, "picker-done");
+}
+
+/// Steps frames until `done` holds, returning every toast shown meanwhile.
+fn wait_with_toasts(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) -> Vec<String> {
+    let mut toasts: Vec<String> = Vec::new();
+    for _ in 0..3000 {
+        rt.frame(1.0 / 60.0);
+        let t = toast_text(&rt.state);
+        if !t.is_empty() && toasts.last().map(String::as_str) != Some(t) {
+            toasts.push(t.to_string());
+        }
+        if done(rt) {
+            return toasts;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// The tile of library photo `uri`, when shown.
+fn tile_of(rt: &Rt, uri: &str) -> Option<[f32; 4]> {
+    let id = rt.state.lib.library.photos().iter().find(|p| p.uri == uri)?.id;
+    let key = format!("lib-photo-{id}");
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+        .map(|e| e.rect)
+}
+
+/// An import's photos stay out of the layout until every header is read, across aspect
+/// jobs: the tiles already there don't move while it loads, then the import appears in one
+/// relayout, with its toast.
+#[test]
+fn an_import_joins_the_library_at_once_when_its_last_header_is_read() {
+    let media = phone();
+    let many: Vec<String> = (0..70).map(|i| format!("fake:n{i}")).collect();
+    media.items.lock().unwrap().extend(many.iter().enumerate().map(|(i, uri)| {
+        (item(uri, &format!("n{i}.png"), "Many", 1000 - i as i64), png(8, 6, i as u8))
+    }));
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:b"]);
+    settle(&mut rt, "imported", quiet);
+    let old: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    wait_for(&mut rt, "aspect ratios", |rt| old.iter().all(|id| aspect(rt, *id).is_some()));
+    rt.frame(1.0);
+    let before = [tile_of(&rt, "fake:a"), tile_of(&rt, "fake:b")];
+    assert!(before.iter().all(Option::is_some), "{before:?}");
+
+    // The 66th photo's header is in the second aspect job; it waits.
+    media.hold(&["fake:n65"]);
+    pick_and_import(&mut rt, &many);
+    wait_for(&mut rt, "the first job read", |rt| {
+        !media.held.lock().unwrap().is_empty() && aspect(rt, photo_id(&rt.state, "fake:n0")).is_some()
+    });
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+        assert!(
+            many.iter().all(|u| tile_of(&rt, u).is_none()),
+            "nothing of the import shows yet"
+        );
+        assert_eq!([tile_of(&rt, "fake:a"), tile_of(&rt, "fake:b")], before, "still");
+    }
+    assert!(!toast_text(&rt.state).contains("70"), "{}", toast_text(&rt.state));
+
+    media.release();
+    let shown = |rt: &Rt| many.iter().any(|u| tile_of(rt, u).is_some());
+    let toasts = wait_with_toasts(&mut rt, "the import shown", shown);
+    let ids: Vec<u64> = many.iter().map(|u| photo_id(&rt.state, u)).collect();
+    assert!(ids.iter().all(|id| aspect(&rt, *id).is_some()), "every shape was read first");
+    assert_eq!(toasts.last().map(String::as_str), Some("Imported 70 photos"));
+}
+
+/// Photos whose headers can't be read, or whose aspect job fails outright, still join the
+/// library (at the square guess until their thumbnails tell).
+#[test]
+fn unreadable_headers_and_failed_reads_still_show_the_photos() {
+    let media = phone();
+    media.items.lock().unwrap().extend([
+        (item("fake:bad", "bad.jpg", "Broken", 5), b"not an image".to_vec()),
+        (item("fake:boom", "boom.png", "Broken", 4), png(30, 20, 7)),
+    ]);
+    let mut rt = app_on(media.clone(), None);
+    pick_and_import(&mut rt, &["fake:bad".into(), "fake:c".into()]);
+    let toasts = wait_with_toasts(&mut rt, "an unreadable photo shown", |rt| {
+        tile_of(rt, "fake:bad").is_some() && tile_of(rt, "fake:c").is_some()
+    });
+    assert!(toasts.iter().any(|t| t == "Imported 2 photos"), "{toasts:?}");
+
+    media.panics.lock().unwrap().insert("fake:boom".into());
+    pick_and_import(&mut rt, &["fake:boom".into(), "fake:d".into()]);
+    wait_for(&mut rt, "a failed read's photos shown", |rt| {
+        tile_of(rt, "fake:boom").is_some() && tile_of(rt, "fake:d").is_some()
+    });
 }

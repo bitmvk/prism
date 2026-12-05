@@ -1511,7 +1511,8 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
 /// A double-tap on a slider's thumb resets it however the first tap went: with the finger
 /// wobbling a few points (which used to nudge the value and break Rune's click run), or held
 /// a moment before lifting. The first tap never changes the value; two taps too far apart in
-/// time are two taps.
+/// time are two taps, a long hold is not a double-tap's first tap, and a nudge past the tap
+/// slop moves the value.
 #[test]
 fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let id = InstanceId(1);
@@ -1557,15 +1558,15 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     };
     let value = |rt: &Runtime<State>| current_scalar(&rt.state, id, &fp).unwrap();
 
-    // 1. A first tap that wobbles 6 pt sideways (past the drag slop, short of a value drag).
+    // 1. A first tap that wobbles 5 pt sideways (past the drag slop, inside the tap slop).
     rt.frame(1.0);
     rt.pointer_down(thumb_x, cy);
     rt.frame(1.0 / 60.0);
     rt.pointer_move(thumb_x + 3.0, cy + 1.0);
     rt.frame(1.0 / 60.0);
-    rt.pointer_move(thumb_x + 6.0, cy);
+    rt.pointer_move(thumb_x + 5.0, cy);
     rt.frame(1.0 / 60.0);
-    rt.pointer_up(thumb_x + 6.0, cy);
+    rt.pointer_up(thumb_x + 5.0, cy);
     rt.frame(1.0 / 60.0);
     assert_eq!(value(&rt), 4.0, "the wobbly first tap left the value alone");
     rt.pointer_down(thumb_x + 2.0, cy);
@@ -1573,10 +1574,11 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     rt.frame(1.0 / 60.0);
     assert_eq!(value(&rt), 2.5, "the second tap reset the slider");
 
-    // 2. A first tap held 0.6 s before lifting, then a quick second tap.
+    // 2. A first tap held 0.3 s before lifting, then a quick second tap.
     reset_to_4(&mut rt);
     rt.pointer_down(thumb_x, cy);
-    rt.frame(0.6);
+    rt.frame(1.0 / 60.0);
+    rt.frame(0.3);
     rt.pointer_up(thumb_x, cy);
     rt.frame(1.0 / 60.0);
     assert_eq!(value(&rt), 4.0, "the held first tap left the value alone");
@@ -1584,6 +1586,31 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     rt.pointer_up(thumb_x, cy);
     rt.frame(1.0 / 60.0);
     assert_eq!(value(&rt), 2.5, "a quick second tap after a held first one resets");
+
+    // 2b. A long hold (reading the value), then a tap, is not a double-tap.
+    reset_to_4(&mut rt);
+    rt.pointer_down(thumb_x, cy);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.5);
+    rt.pointer_up(thumb_x, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_down(thumb_x, cy);
+    rt.pointer_up(thumb_x, cy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(value(&rt), 4.0, "a hold then a tap does not reset");
+
+    // 2c. A deliberate 8 pt nudge from the thumb (past the tap slop, short of the axis
+    // decision) moves the value.
+    reset_to_4(&mut rt);
+    rt.pointer_down(thumb_x, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(thumb_x + 4.0, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(thumb_x + 8.0, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(thumb_x + 8.0, cy);
+    rt.frame(1.0 / 60.0);
+    assert!(value(&rt) > 4.0, "the nudge applied: {}", value(&rt));
 
     // 3. Two thumb taps further apart than the double-tap window are two plain taps.
     reset_to_4(&mut rt);
@@ -2626,7 +2653,7 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
         set_param(s, id, &exposure, 5.0, Quality::Final);
         set_param(s, id, &contrast, 100.0, Quality::Final);
     });
-    settle(&mut rt, "basic", idle);
+    settle(&mut rt, "tone", idle);
     rt.frame(0.5);
     let track = element_rect(&rt, &param_key(id, &exposure));
     let next = element_rect(&rt, &param_key(id, &contrast));

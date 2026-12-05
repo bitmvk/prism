@@ -84,18 +84,18 @@ fn the_tool_row_follows_its_list() {
 }
 
 #[test]
-fn panel_header_icon_does_not_morph_when_switching_from_stack_to_basic() {
+fn panel_header_icon_does_not_morph_when_switching_from_stack_to_tone() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    settle(&mut rt, "basic added", idle);
-    let basic_id = rt.state.selected.expect("basic id");
+    settle(&mut rt, "tone added", idle);
+    let tone_id = rt.state.selected.expect("tone id");
 
     // Open Stack panel (no header icon, wide title text), settle, then switch to Tone.
     toggle_stack(&mut rt);
     settle(&mut rt, "stack open", idle);
-    tap(&mut rt, &format!("stack-edit-{}", basic_id.0));
+    tap(&mut rt, &format!("stack-edit-{}", tone_id.0));
 
-    let icon_key = format!("tool-header-icon-{}", basic_id.0);
+    let icon_key = format!("tool-header-icon-{}", tone_id.0);
     for frame in 0..20 {
         rt.frame(1.0 / 60.0);
         if let Some(el) = rt

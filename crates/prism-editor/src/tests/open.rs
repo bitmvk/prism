@@ -480,7 +480,7 @@ fn opening_a_panel_never_clips_the_shrinking_photo() {
     // Tap by hand so the tap's own frame is checked too.
     rt.frame(0.0);
     let mut prev_h = photo(&rt).expect("photo drawn before the tap").rect[3];
-    let (x, y) = rt.find("tool-builtin.tone").expect("basic tool button");
+    let (x, y) = rt.find("tool-builtin.tone").expect("tone tool button");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     let mut checked = 0;
@@ -584,13 +584,13 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
         (node["role"].as_str().unwrap_or("").to_string(), states)
     };
     let mut rt = opened();
-    let basic = ToolId::new("builtin.tone");
-    rt.update(|s, _| add_tool(s, &basic));
-    settle(&mut rt, "basic 1 added", idle);
-    let id1 = rt.state.selected.expect("basic 1");
+    let tone = ToolId::new("builtin.tone");
+    rt.update(|s, _| add_tool(s, &tone));
+    settle(&mut rt, "tone 1 added", idle);
+    let id1 = rt.state.selected.expect("tone 1");
     tap(&mut rt, &format!("add-instance-{}", id1.0));
-    settle(&mut rt, "basic 2 added", idle);
-    let id2 = rt.state.selected.expect("basic 2");
+    settle(&mut rt, "tone 2 added", idle);
+    let id2 = rt.state.selected.expect("tone 2");
 
     let (role, st) = states(&rt, "instance-dropdown-builtin.tone");
     assert_eq!(role, "button");

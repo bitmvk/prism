@@ -45,6 +45,11 @@ pub(crate) const DRAG_SLOP: f32 = 2.0;
 /// sideways, so deciding there would always pick the value, even for a thumb swiping up.
 const AXIS_DECIDE: f32 = 12.0;
 
+/// How far a press on a slider's thumb may wander sideways and still be a tap (which leaves
+/// the value alone and may start a double-tap). Past it, the release applies the travel even
+/// if the drag never reached [`AXIS_DECIDE`].
+pub(crate) const THUMB_TAP_SLOP: f32 = 6.0;
+
 /// What a drag on a horizontal control (a slider, range bar or matrix cell) is: not decided
 /// yet, changing the value (by all the sideways travel since the press, so once it latches the
 /// value sits under the finger with no lag), or scrolling the bottom panel (from its scroll
@@ -113,7 +118,8 @@ pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -
 /// applies to the value, as [`axis_move`] does: `None` when the drag scrolled the panel (which
 /// flings on at the finger's speed, [`PanelFling`]) or, still undecided, went more up or down
 /// than sideways (past [`DRAG_SLOP`]). A short drag that never decided applies all its travel;
-/// a tap's wobble keeps it a tap.
+/// a tap's wobble keeps it a tap. (The slider treats a press on its thumb that stays within
+/// [`THUMB_TAP_SLOP`] as a tap, whatever this returns.)
 pub(crate) fn axis_up(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> Option<f32> {
     match s.axis_lock.remove(key).unwrap_or(AxisLock::Undecided) {
         AxisLock::Value => Some(d.dx),
@@ -353,8 +359,9 @@ pub(crate) enum SliderTrack {
 /// - Dragging anywhere on the track moves the value relatively by the drag delta.
 /// - Double-tapping restores `default` ONLY when both taps land on the thumb (within
 ///   [`SLIDER_THUMB_HIT_R`]); double-tapping elsewhere on the track produces two step-taps.
-///   A press on the thumb that never becomes a value drag (a wobble under [`AXIS_DECIDE`])
-///   is a tap and leaves the value alone ([`is_thumb_double_tap`]).
+///   A press on the thumb that stays within [`THUMB_TAP_SLOP`] sideways (and never latched
+///   a value drag) is a tap and leaves the value alone; it starts a double-tap only if it
+///   was released within [`DOUBLE_TAP_WINDOW_SECS`] of the press ([`is_thumb_double_tap`]).
 /// - `step` of zero means continuous dragging.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn slider(
@@ -608,6 +615,7 @@ pub(crate) fn slider_with_track(
                     // Save the starting value; Up decides between a tap and a drag.
                     // A double-tap off the thumb falls through as a second step-tap.
                     d.data = cur;
+                    s.slider_press_at = now;
                     axis_down(s, &key);
                 }
                 Phase::Move => {
@@ -647,12 +655,15 @@ pub(crate) fn slider_with_track(
                         restore(s);
                         return;
                     };
-                    if on_thumb && !(latched && dragged) {
+                    if on_thumb && !(latched && dragged) && dx.abs() < THUMB_TAP_SLOP {
                         // A press on the thumb that never became a value drag is a tap, even
-                        // if the finger wobbled: it leaves the value alone and may start a
-                        // double-tap.
+                        // if the finger wobbled: it leaves the value alone. A short one may
+                        // start a double-tap; a long hold (reading the value) does not.
                         restore(s);
-                        s.slider_thumb_tap = Some((key.clone(), tx.clock().max(s.clock), press_x));
+                        let now = tx.clock().max(s.clock);
+                        if now - s.slider_press_at <= DOUBLE_TAP_WINDOW_SECS {
+                            s.slider_thumb_tap = Some((key.clone(), now, press_x));
+                        }
                         return;
                     }
                     if !dragged {

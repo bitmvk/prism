@@ -3125,7 +3125,7 @@ fn measure_zoom_and_geometry_latency() {
     let sharp_pan1_ms = pan_end_t0.elapsed().as_secs_f64() * 1000.0;
     settle(&mut rt, "margin idle after pan1", idle);
 
-    // 3. Pinch ~400% -> 3200% (24 move ticks) + pan at 3200% (pixel grid active!).
+    // 3. Pinch ~400% -> 3200% (24 move ticks) + pan at 3200%.
     let mut pinch2_event = Vec::new();
     let mut pinch2_frame = Vec::new();
     let gen_p2 = rt.state.generation.load(Ordering::SeqCst);
@@ -3288,7 +3288,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         idle(s) && s.curve_hist_renders == 1
     });
     let curve_id = rt.state.selected.expect("tone curve selected");
-    let basic_id = rt
+    let tone_id = rt
         .state
         .rec
         .as_ref()
@@ -3299,7 +3299,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
             StackEntry::Tool(i) if i.tool.0 == "builtin.tone" => Some(i.id),
             _ => None,
         })
-        .expect("basic id");
+        .expect("tone id");
     let vig_id = rt
         .state
         .rec
@@ -3372,13 +3372,13 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
     rt.update(|s, _| {
         set_param(
             s,
-            basic_id,
+            tone_id,
             &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
             2.0,
             Quality::Final,
         );
     });
-    settle(&mut rt, "upstream basic edit refreshes histogram", |s| {
+    settle(&mut rt, "upstream tone edit refreshes histogram", |s| {
         idle(s) && s.curve_hist_renders == 2
     });
     let hist_after = rt

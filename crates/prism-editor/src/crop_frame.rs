@@ -242,9 +242,18 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
     } else {
         Quality::Interactive
     };
-    if next != r || ended {
+    // A change under float noise (the box already clamped to the full frame) is none.
+    let tol = 1e-5 * frame.width().max(frame.height());
+    let changed = (next.min.x - r.min.x).abs() > tol
+        || (next.min.y - r.min.y).abs() > tol
+        || (next.max.x - r.max.x).abs() > tol
+        || (next.max.y - r.max.y).abs() > tol;
+    // The end writes the Final value only when the pinch changed the crop: pinching out at
+    // the full frame changes nothing, and must not re-render the whole photo.
+    if changed || (ended && s.crop_pinch_changed) {
         set_param_value(s, id, &rect_path(), ParamValue::Rect(next), quality);
     }
+    s.crop_pinch_changed = !ended && (s.crop_pinch_changed || changed);
     if ended {
         s.zoom_gesture_active = false;
         frame_after_pinch(s, id, tx);

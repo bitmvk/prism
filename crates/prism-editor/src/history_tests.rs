@@ -40,7 +40,7 @@ fn pixels(rt: &Rt) -> Vec<u8> {
 }
 
 /// Opens Tone and sets its exposure: the pending instance joins the stack.
-fn basic(rt: &mut Rt, ev: f32) -> InstanceId {
+fn tone(rt: &mut Rt, ev: f32) -> InstanceId {
     if rt.state.pending.is_none() && rt.state.selected.is_none() {
         tap(rt, "tool-builtin.tone");
     }
@@ -65,7 +65,7 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
         states.push((stack(rt), pixels(rt)));
         assert_eq!(counts(rt), (states.len() - 1, 0));
     };
-    let id = basic(&mut rt, 1.0);
+    let id = tone(&mut rt, 1.0);
     note(&mut rt, &mut states);
     tap(&mut rt, &format!("toggle-tool-{}", id.0));
     note(&mut rt, &mut states);
@@ -123,7 +123,7 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
 #[test]
 fn a_gesture_is_one_step_and_changing_nothing_is_none() {
     let mut rt = opened();
-    let id = basic(&mut rt, 0.5);
+    let id = tone(&mut rt, 0.5);
     assert_eq!(counts(&rt), (1, 0));
     rt.update(|s, _| {
         for x in [0.6, 0.8, 1.0] {
@@ -165,7 +165,7 @@ fn a_gesture_is_one_step_and_changing_nothing_is_none() {
 #[test]
 fn undo_is_bounded_in_steps_and_stroke_memory() {
     let mut rt = opened();
-    let id = basic(&mut rt, 0.0 + 0.5);
+    let id = tone(&mut rt, 0.0 + 0.5);
     rt.update(|s, _| {
         for i in 0..STEP_LIMIT + 5 {
             set_param(s, id, &exposure(), i as f32 * 0.01, Quality::Final);
@@ -208,7 +208,7 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
 #[test]
 fn undo_during_a_live_drag_cancels_it_first() {
     let mut rt = opened();
-    let id = basic(&mut rt, 0.5);
+    let id = tone(&mut rt, 0.5);
     rt.update(|s, _| set_param(s, id, &exposure(), 0.8, Quality::Final));
     settled(&mut rt);
     let key = crate::param_key(id, &exposure());
@@ -264,7 +264,7 @@ fn undo_during_a_live_drag_cancels_it_first() {
 #[test]
 fn what_is_open_follows_what_is_there() {
     let mut rt = opened();
-    let id = basic(&mut rt, 1.0);
+    let id = tone(&mut rt, 1.0);
     // The panel of a tool that goes shows it before its first change, and follows it back.
     undo(&mut rt);
     assert!(stack(&rt).is_empty());
@@ -342,7 +342,7 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
     assert!(stack(&rt).is_empty());
 
     // Zoomed: the visible tiles are of the restored record.
-    let id = basic(&mut rt, 1.0);
+    let id = tone(&mut rt, 1.0);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         s.zoom.zoom_at(3.0, [180.0, 180.0], aspect, s.frame_px);
@@ -378,9 +378,9 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
 #[test]
 fn another_photo_has_a_history_of_its_own() {
     let mut rt = opened();
-    basic(&mut rt, 1.0);
+    tone(&mut rt, 1.0);
     undo(&mut rt);
-    basic(&mut rt, 0.7);
+    tone(&mut rt, 0.7);
     undo(&mut rt);
     assert_eq!(counts(&rt), (0, 1));
     open_via(&mut rt, "other.png", photo_png2());
@@ -420,7 +420,7 @@ fn the_headers_fit_a_phone() {
 #[test]
 fn a_control_without_a_gesture_end_steps_after_a_pause() {
     let mut rt = opened();
-    let id = basic(&mut rt, 1.0);
+    let id = tone(&mut rt, 1.0);
     let before = counts(&rt).0;
     let drag = |rt: &mut Rt, x: f32| {
         rt.update(|s, _| set_param(s, id, &exposure(), x, Quality::Interactive));

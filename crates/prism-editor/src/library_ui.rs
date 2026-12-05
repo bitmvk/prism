@@ -172,6 +172,18 @@ pub(crate) struct Picker {
     pub(crate) copied: Vec<(String, String)>,
 }
 
+/// The photos of one import, held out of the layout until every one's aspect ratio is read
+/// (or turns out unreadable), so they join it in one relayout at their own shapes instead
+/// of reflowing the Library as each header or thumbnail lands.
+struct Placing {
+    /// Its photos, shown together once `waiting` is empty.
+    ids: Vec<u64>,
+    /// Those whose aspect ratio is neither read nor known yet.
+    waiting: HashSet<u64>,
+    /// Shown when the photos appear.
+    toast: Option<String>,
+}
+
 /// The Library's layout: kept between changes ([`Layout`]), and the last one made, keyed by a
 /// hash of the photos, their aspect ratios and the width. A tile's `index` is into `ids`, the
 /// photos laid out (the library's, less those being placed).
@@ -762,12 +774,12 @@ pub(crate) struct LibraryUi {
     /// Reads aspect ratios, [`ASPECT_CHUNK`] photos per job, one job at a time: each photo
     /// read, with its aspect ratio unless its headers couldn't tell.
     aspect_jobs: Jobs<Vec<(u64, Option<f32>)>>,
-    /// Photos just imported, held out of the layout until their aspect ratios are read
-    /// (or turn out unreadable), so they join it all at once, at their own shapes, instead
-    /// of reflowing the Library as each one's thumbnail lands.
-    placing: HashSet<u64>,
-    /// Photos left [`LibraryUi::placing`] since the last view.
-    placing_changed: bool,
+    /// The photos the aspect job in flight reads.
+    aspect_reading: Vec<u64>,
+    /// Imports held out of the layout ([`Placing`]).
+    placing: Vec<Placing>,
+    /// Toasts of imports that just joined the layout, for `poll` to show.
+    placed_toasts: Vec<String>,
     /// Aspect ratios found (read or from thumbnails) and not yet in the library, and when
     /// the last were put there ([`ASPECT_COMMIT`]).
     aspect_found: Vec<(u64, f32)>,
@@ -827,8 +839,9 @@ impl LibraryUi {
             aspect_jobs: Jobs::new("prism-aspects", 1),
             aspect_found: Vec::new(),
             aspect_committed: None,
-            placing: HashSet::new(),
-            placing_changed: false,
+            aspect_reading: Vec::new(),
+            placing: Vec::new(),
+            placed_toasts: Vec::new(),
             bento: RefCell::new(Bento::default()),
             access_asked: false,
             copying: Jobs::new("prism-copy", 1),
@@ -903,6 +916,7 @@ impl LibraryUi {
         if files.is_empty() {
             return;
         }
+        self.aspect_reading = files.iter().map(|(id, _)| *id).collect();
         self.aspect_jobs.push_back(
             "aspects".into(),
             Box::new(move || {
@@ -914,25 +928,73 @@ impl LibraryUi {
         );
     }
 
-    /// Holds just imported photos `ids` whose aspect ratio isn't known out of the layout
-    /// until it is read ([`LibraryUi::placing`]).
-    fn place(&mut self, ids: &[u64]) {
+    /// Holds the just imported photos `ids` out of the layout until all their aspect ratios
+    /// are read ([`Placing`]); `toast` is shown when they appear. Returns `toast` back when
+    /// nothing needs reading, to show now.
+    fn place(&mut self, ids: &[u64], toast: Option<String>) -> Option<String> {
         let library = &self.library;
-        self.placing.extend(
-            ids.iter()
-                .filter(|id| library.get(**id).is_some_and(|p| p.aspect.is_none())),
-        );
+        let waiting: HashSet<u64> = ids
+            .iter()
+            .copied()
+            .filter(|id| library.get(*id).is_some_and(|p| p.aspect.is_none()))
+            .collect();
+        if waiting.is_empty() {
+            return toast;
+        }
+        self.placing.push(Placing {
+            ids: ids.to_vec(),
+            waiting,
+            toast,
+        });
+        None
     }
 
-    /// Lands an aspect job's answers: the ratios found, and the photos read leave
-    /// [`LibraryUi::placing`].
+    /// Lands an aspect job's answers: the ratios found, and the photos read stop waiting
+    /// ([`Placing::waiting`]).
     fn land_aspects(&mut self, read: Vec<(u64, Option<f32>)>) {
+        self.aspect_reading.clear();
         for (id, aspect) in read {
-            self.placing_changed |= self.placing.remove(&id);
+            for p in &mut self.placing {
+                p.waiting.remove(&id);
+            }
             if let Some(a) = aspect {
                 self.aspect_found.push((id, a));
             }
         }
+    }
+
+    /// Lands a failed aspect job: none of its photos were read, and they stop waiting.
+    fn fail_aspects(&mut self) {
+        let read = std::mem::take(&mut self.aspect_reading);
+        self.land_aspects(read.into_iter().map(|id| (id, None)).collect());
+    }
+
+    /// Releases the imports whose photos are all read into the layout, queueing their
+    /// toasts. True when any was released.
+    fn release_placed(&mut self) -> bool {
+        // Photos removed meanwhile, or whose aspect ratio came another way (a thumbnail,
+        // the editor), stop waiting.
+        let library = &self.library;
+        for p in &mut self.placing {
+            p.ids.retain(|id| library.get(*id).is_some());
+            p.waiting
+                .retain(|id| library.get(*id).is_some_and(|p| p.aspect.is_none()));
+        }
+        let before = self.placing.len();
+        let toasts = &mut self.placed_toasts;
+        self.placing.retain_mut(|p| {
+            if !p.waiting.is_empty() {
+                return true;
+            }
+            toasts.extend(p.toast.take());
+            false
+        });
+        self.placing.len() != before
+    }
+
+    /// Photos held out of the layout ([`Placing`]).
+    fn held(&self) -> HashSet<u64> {
+        self.placing.iter().flat_map(|p| p.ids.iter().copied()).collect()
     }
 
     /// Puts the aspect ratios found into the library (saved, and laid out at the next view)
@@ -940,11 +1002,7 @@ impl LibraryUi {
     /// second at most; photos that were being placed join it at once, with theirs. True when
     /// the view changed.
     fn commit_aspects(&mut self, tx: &mut Tx) -> bool {
-        // Photos removed from the library meanwhile are never read.
-        let library = &self.library;
-        self.placing
-            .retain(|id| library.get(*id).is_some_and(|p| p.aspect.is_none()));
-        let placed = std::mem::take(&mut self.placing_changed);
+        let placed = self.release_placed();
         if self.aspect_found.is_empty() {
             return placed;
         }
@@ -975,11 +1033,12 @@ impl LibraryUi {
     /// only when a photo, an aspect ratio or the width changed. Photos being placed are left
     /// out ([`LibraryUi::placing`]).
     fn bands(&self, width: f32) -> Rc<Vec<Band>> {
+        let held = self.held();
         let photos: Vec<&Photo> = self
             .library
             .photos()
             .iter()
-            .filter(|p| !self.placing.contains(&p.id))
+            .filter(|p| !held.contains(&p.id))
             .collect();
         let aspects: Vec<f32> = photos
             .iter()
@@ -1705,10 +1764,10 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
     s.lib.compute_keys(&ids);
     // (A single photo opened next gets it from the editor's thumbnail too.)
     s.lib.want_aspects(&ids, true);
-    s.lib.place(&ids);
     let skipped = picked.len() - ids.len();
     s.lib.screen = Screen::Library;
     if open_one && picked.len() == 1 {
+        s.lib.place(&ids, None);
         // A single photo goes straight to the editor, even when it was imported before.
         if let Some(id) = s.lib.library.id_of(&picked[0].0) {
             s.lib.missing.remove(&id);
@@ -1716,11 +1775,17 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
         }
         return;
     }
+    // "Imported" shows when the photos appear (they wait for their shapes); "already
+    // there" at once.
+    let toast = (skipped == 0).then(|| {
+        let n = ids.len();
+        format!("Imported {n} photo{}", plural(n))
+    });
+    if let Some(t) = s.lib.place(&ids, toast) {
+        s.show_toast(t, ToastKind::Info);
+    }
     if skipped > 0 {
         s.show_toast(format!("{skipped} already in the library"), ToastKind::Info);
-    } else if !open_one {
-        let n = ids.len();
-        s.show_toast(format!("Imported {n} photo{}", plural(n)), ToastKind::Info);
     }
 }
 
@@ -2379,16 +2444,16 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         match r {
             Ok(read) => s.lib.land_aspects(read),
             // A job that failed read none of its photos: they join the layout unread.
-            Err(_) => {
-                s.lib.placing.clear();
-                s.lib.placing_changed = true;
-            }
+            Err(_) => s.lib.fail_aspects(),
         }
     }
     changed |= land_batch(s);
     changed |= land_folder_pick(s, tx);
     s.lib.read_aspects();
     changed |= s.lib.commit_aspects(tx);
+    for t in std::mem::take(&mut s.lib.placed_toasts) {
+        s.show_toast(t, ToastKind::Info);
+    }
     changed
 }
 

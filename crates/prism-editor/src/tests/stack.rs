@@ -118,21 +118,21 @@ fn tool_ids(s: &State, tool: &str) -> Vec<InstanceId> {
 #[test]
 fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     let mut rt = opened();
-    let basic = ToolId::new("builtin.tone");
+    let tone = ToolId::new("builtin.tone");
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
 
     // Add Tone #1 and edit it. Even a single instance shows the dropdown (for Delete).
-    rt.update(|s, _| add_tool(s, &basic));
-    settle(&mut rt, "basic 1 added", idle);
-    let id1 = rt.state.selected.expect("basic 1 selected");
+    rt.update(|s, _| add_tool(s, &tone));
+    settle(&mut rt, "tone 1 added", idle);
+    let id1 = rt.state.selected.expect("tone 1 selected");
     rt.update(|s, _| set_param(s, id1, &exp_path, 1.0, Quality::Final));
-    settle(&mut rt, "basic 1 edited", idle);
+    settle(&mut rt, "tone 1 edited", idle);
     rt.frame(0.0);
     assert!(rt.find("instance-dropdown-builtin.tone").is_some());
 
     // '+' commits a default Tone #2 right away (above #1, per `insert_index`) and opens it.
     tap(&mut rt, &format!("add-instance-{}", id1.0));
-    settle(&mut rt, "basic 2 added", idle);
+    settle(&mut rt, "tone 2 added", idle);
     assert!(
         rt.state.pending.is_none(),
         "'+' does not leave a pending instance"
@@ -206,10 +206,10 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
 #[test]
 fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
     let mut rt = opened();
-    let basic = ToolId::new("builtin.tone");
+    let tone = ToolId::new("builtin.tone");
     for _ in 0..3 {
-        rt.update(|s, _| add_tool(s, &basic));
-        settle(&mut rt, "basic added", idle);
+        rt.update(|s, _| add_tool(s, &tone));
+        settle(&mut rt, "tone added", idle);
     }
     let [a, b, c] = tool_ids(&rt.state, "builtin.tone")[..] else {
         panic!("three Tone instances");
@@ -240,7 +240,7 @@ fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
     settle(&mut rt, "a deleted", idle);
     assert!(tool_ids(&rt.state, "builtin.tone").is_empty());
     let pending = rt.state.pending.as_ref().expect("a fresh pending Tone");
-    assert_eq!(pending.tool, basic);
+    assert_eq!(pending.tool, tone);
     assert!(!rt.state.instance_menu);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(pending.id));
     rt.frame(0.0);

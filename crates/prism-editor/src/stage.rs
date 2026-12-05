@@ -698,6 +698,8 @@ impl State {
             return;
         }
         if self.fit_preview_rev != self.edit_rev || !self.has_preview {
+            // The batch in flight (cancelled above, its result dropped) holds
+            // `render_lock`, so this render waits for it rather than developing alongside.
             self.render(Quality::Final);
         } else {
             // Cancel any superseded zoomed render cleanly.

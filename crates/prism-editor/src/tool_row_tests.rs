@@ -428,7 +428,7 @@ fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
     // Geometry two cells right.
     let (x, y) = lift(&mut rt, "tool-builtin.geometry");
     let pitch = super::CELL_PITCH;
-    let basic = element_rect(&rt, "tool-builtin.tone");
+    let tone = element_rect(&rt, "tool-builtin.tone");
     glide(&mut rt, (x, y), (x + pitch * 2.0, y), 8);
     // It follows the finger over the cells it passes, which make room.
     let g = ghost(&rt).unwrap();
@@ -442,7 +442,7 @@ fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
     }
     let moved = element_rect(&rt, "tool-builtin.tone");
     assert!(
-        moved[0] < basic[0] - pitch * 0.9,
+        moved[0] < tone[0] - pitch * 0.9,
         "Tone moved aside: {moved:?}"
     );
     rt.pointer_up(x + pitch * 2.0, y);

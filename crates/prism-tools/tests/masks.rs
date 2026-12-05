@@ -621,8 +621,8 @@ fn incremental_brush_equals_a_full_rebuild() {
     assert!(dabs(check(&rec, FULL, "parameter change")) >= 3);
     // The brush ignores the image, so edits to it below the mask keep the raster.
     let first = rec.stack[0].clone();
-    let basic = exposure(&eng, &mut rec);
-    rec.stack.insert(1, basic);
+    let tone = exposure(&eng, &mut rec);
+    rec.stack.insert(1, tone);
     let s = check(&rec, FULL, "image below edited");
     assert!(s.dispatches <= 5, "{s:?}");
     rec.stack.remove(1);

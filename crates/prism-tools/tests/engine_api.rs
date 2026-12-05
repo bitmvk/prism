@@ -1103,7 +1103,7 @@ fn a_missing_graph_texture_returns_an_error_instead_of_panicking() {
 fn renaming_reuses_every_cached_result() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "rename-cache");
-    let basic = push(&eng, &mut rec, "builtin.tone", |p| {
+    let tone = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     let source = inst(&eng, &mut rec, "builtin.mask.radial", |_| {});
@@ -1124,7 +1124,7 @@ fn renaming_reuses_every_cached_result() {
         p.set("amount", -30.0f32)
     });
     let (before, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
-    for id in [basic, source_id, adjustment_id] {
+    for id in [tone, source_id, adjustment_id] {
         rec.find_mut(id).unwrap().name = Some(format!("Named {}", id.0));
     }
     rec.find_mask_stack_mut(mask_id).unwrap().name = Some("Sky".into());
@@ -1143,7 +1143,7 @@ fn a_version_1_record_opens_renames_and_saves_as_version_2() {
     image::save_buffer(&path, &bytes, W, H, image::ExtendedColorType::Rgba8).unwrap();
     let src = PathSource(path.clone());
     let (img, mut rec) = eng.open(&src, &SidecarStore).unwrap();
-    let basic = push(&eng, &mut rec, "builtin.tone", |_| {});
+    let tone = push(&eng, &mut rec, "builtin.tone", |_| {});
     let ms = masked(&mut rec, "Sky", vec![], vec![]);
     let mask_id = ms.id;
     rec.stack.push(StackEntry::Masked(ms));
@@ -1170,10 +1170,10 @@ fn a_version_1_record_opens_renames_and_saves_as_version_2() {
         opened.find_mask_stack_mut(mask_id).unwrap().name.as_deref(),
         Some("Sky")
     );
-    opened.find_mut(basic).unwrap().name = Some("Warm".into());
+    opened.find_mut(tone).unwrap().name = Some("Warm".into());
     SidecarStore.save(&img.id, &opened).unwrap();
     let (_, reopened) = eng.open(&src, &SidecarStore).unwrap();
     assert_eq!(reopened.format_version, 2);
-    assert_eq!(reopened.find(basic).unwrap().name.as_deref(), Some("Warm"));
+    assert_eq!(reopened.find(tone).unwrap().name.as_deref(), Some("Warm"));
     assert_eq!(reopened, opened);
 }

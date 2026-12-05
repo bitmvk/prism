@@ -907,7 +907,7 @@ fn a_second_finger_on_another_control_leaves_the_first_fingers_scroll_alone() {
 /// Tone, the mask and HSL.
 fn stack_with_a_mask(rt: &mut Rt) -> (InstanceId, InstanceId, InstanceId) {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    settle(rt, "basic", idle);
+    settle(rt, "tone", idle);
     close_panels(&mut rt.state);
     let mask = crate::masks::tests::new_mask(rt);
     crate::masks::tests::adjust(rt);
@@ -920,14 +920,14 @@ fn stack_with_a_mask(rt: &mut Rt) -> (InstanceId, InstanceId, InstanceId) {
     toggle_stack(rt);
     settled(rt);
     let rec = rt.state.rec.as_ref().unwrap();
-    let basic = rec
+    let tone = rec
         .stack
         .iter()
         .find(|e| matches!(e, StackEntry::Tool(_)))
         .unwrap()
         .id();
     let hsl = crate::masks::find_stack(&rec.stack, mask).unwrap().entries[0].id();
-    (basic, mask, hsl)
+    (tone, mask, hsl)
 }
 
 /// The window y of the middle of stack panel row `id`.
@@ -967,17 +967,17 @@ fn lists(rt: &Rt, mask: InstanceId) -> (Vec<InstanceId>, Vec<InstanceId>) {
 #[test]
 fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
     let mut rt = opened();
-    let (basic, mask, hsl) = stack_with_a_mask(&mut rt);
+    let (tone, mask, hsl) = stack_with_a_mask(&mut rt);
     let mask_row = element_rect(&rt, &format!("entry-{}", mask.0));
 
     // Tone held over the mask's row: it will land inside, shown indented.
-    let at = hold_row_at(&mut rt, basic, mask_row[1] + mask_row[3] * 0.8);
+    let at = hold_row_at(&mut rt, tone, mask_row[1] + mask_row[3] * 0.8);
     assert!(
         matches!(rt.state.stack_drag.and_then(|d| d.cross), Some(stack_move::Cross::Into { mask: m, .. }) if m == mask),
         "{:?}",
         rt.state.stack_drag
     );
-    let held = element(&rt, &format!("entry-{}", basic.0));
+    let held = element(&rt, &format!("entry-{}", tone.0));
     assert!(
         held.rect[0] > held.target[0] + SUB_STACK_INDENT * 0.8,
         "indented: {held:?}"
@@ -987,7 +987,7 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
     // It flies from where it was let go to its slot in the mask, as a drop within a list glides.
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    let flying = element(&rt, &format!("entry-{}", basic.0));
+    let flying = element(&rt, &format!("entry-{}", tone.0));
     assert!(
         (flying.rect[1] - flying.target[1]).abs() > 2.0
             && (flying.rect[1] - held_at).abs() < (flying.target[1] - held_at).abs(),
@@ -995,16 +995,16 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
     );
     settled(&mut rt);
     let (top, inner) = lists(&rt, mask);
-    assert!(!top.contains(&basic), "inside: {top:?} {inner:?}");
+    assert!(!top.contains(&tone), "inside: {top:?} {inner:?}");
     // At the top of the mask's adjustments as listed: applied last.
-    assert_eq!(inner, [hsl, basic]);
+    assert_eq!(inner, [hsl, tone]);
 
     // One undo puts it back.
     tap(&mut rt, "undo");
     settled(&mut rt);
     let (top, inner) = lists(&rt, mask);
     assert!(
-        top.contains(&basic) && !inner.contains(&basic),
+        top.contains(&tone) && !inner.contains(&tone),
         "back: {top:?} {inner:?}"
     );
 
@@ -1015,14 +1015,14 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
     }
     settled(&mut rt);
     let hsl_row = element_rect(&rt, &format!("entry-{}", hsl.0));
-    let at = hold_row_at(&mut rt, basic, hsl_row[1] + hsl_row[3] * 0.8);
+    let at = hold_row_at(&mut rt, tone, hsl_row[1] + hsl_row[3] * 0.8);
     assert_eq!(
         rt.state.stack_drag.and_then(|d| d.cross),
         Some(stack_move::Cross::Into { mask, at: 1 })
     );
     rt.pointer_up(at.0, at.1);
     settled(&mut rt);
-    assert_eq!(lists(&rt, mask).1, [basic, hsl]);
+    assert_eq!(lists(&rt, mask).1, [tone, hsl]);
     tap(&mut rt, "undo");
     settled(&mut rt);
 
@@ -1294,9 +1294,9 @@ fn a_mask_layers_panel_sits_above_the_bottom_bar() {
 fn a_tool_tapped_under_a_layers_panel_edits_the_open_mask() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    settle(&mut rt, "basic", idle);
+    settle(&mut rt, "tone", idle);
     close_panels(&mut rt.state);
-    let main_basic = rt.state.rec.as_ref().unwrap().stack[0].id();
+    let main_tone = rt.state.rec.as_ref().unwrap().stack[0].id();
     let layer = crate::masks::tests::add(&mut rt, "builtin.mask.radial");
     let mask = rt.state.masks.open_mask().unwrap();
     assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
@@ -1309,7 +1309,7 @@ fn a_tool_tapped_under_a_layers_panel_edits_the_open_mask() {
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!("{:?}", panel_view(&rt.state))
     };
-    assert_ne!(id, main_basic, "the main stack's Tone stays shut");
+    assert_ne!(id, main_tone, "the main stack's Tone stays shut");
     assert_eq!(rt.state.pending_place(id), Some(Place::Mask(mask)));
     assert_eq!(rt.state.masks.open_mask(), Some(mask));
     assert!(!rt.state.masks.layer_selected());
@@ -1318,17 +1318,17 @@ fn a_tool_tapped_under_a_layers_panel_edits_the_open_mask() {
 #[test]
 fn a_row_dragged_into_a_mask_eases_to_its_indent() {
     let mut rt = opened();
-    let (basic, mask, _) = stack_with_a_mask(&mut rt);
+    let (tone, mask, _) = stack_with_a_mask(&mut rt);
     let mask_row = element_rect(&rt, &format!("entry-{}", mask.0));
-    let (hx, hy) = rt.find(&format!("drag-{}", basic.0)).expect("drag handle");
+    let (hx, hy) = rt.find(&format!("drag-{}", tone.0)).expect("drag handle");
     let to = mask_row[1] + mask_row[3] * 0.8;
-    let dy = to - row_mid(&rt, basic);
+    let dy = to - row_mid(&rt, tone);
     rt.pointer_down(hx, hy);
     let mut xs = Vec::new();
     for i in 1..=24 {
         rt.pointer_move(hx, hy + dy * (i.min(6) as f32) / 6.0);
         rt.frame(1.0 / 60.0);
-        let e = element(&rt, &format!("entry-{}", basic.0));
+        let e = element(&rt, &format!("entry-{}", tone.0));
         if rt
             .state
             .stack_drag
@@ -1480,7 +1480,7 @@ fn a_panel_swiped_down_by_its_header_closes() {
 /// Opens Tone in a short window and swipes up fast on its Exposure slider with a touch,
 /// starting sideways so the slider takes the finger (as a thumb's swipe does): 360 pt/s at
 /// the lift. Returns Tone and the slider's key.
-fn fling_basic_up(rt: &mut Rt) -> (InstanceId, String) {
+fn fling_tone_up(rt: &mut Rt) -> (InstanceId, String) {
     use rune::TouchPhase;
     tap(rt, "tool-builtin.tone");
     settled(rt);
@@ -1509,7 +1509,7 @@ fn fling_basic_up(rt: &mut Rt) -> (InstanceId, String) {
 fn a_fling_stops_once_its_panel_changes_or_closes() {
     let mut rt = opened_at((390.0, 600.0));
     // Another tool opened from the row: its panel stays at the top.
-    fling_basic_up(&mut rt);
+    fling_tone_up(&mut rt);
     assert!(rt.state.panel_fling.running());
     tap(&mut rt, "tool-builtin.tone_curve");
     for _ in 0..30 {
@@ -1521,7 +1521,7 @@ fn a_fling_stops_once_its_panel_changes_or_closes() {
     // The panel closed, here by a tap on the photo; one opened right after stays put too.
     tap(&mut rt, "tool-builtin.tone_curve");
     settled(&mut rt);
-    fling_basic_up(&mut rt);
+    fling_tone_up(&mut rt);
     assert!(rt.state.panel_fling.running());
     let (on, _) = on_and_off_the_photo(&mut rt);
     tap_xy(&mut rt, on);
@@ -1533,7 +1533,7 @@ fn a_fling_stops_once_its_panel_changes_or_closes() {
 fn a_swipe_up_on_a_slider_flings_the_panel_on() {
     use rune::TouchPhase;
     let mut rt = opened_at((390.0, 600.0));
-    let (id, key) = fling_basic_up(&mut rt);
+    let (id, key) = fling_tone_up(&mut rt);
     // The helper's touches ended at about 10.2 s.
     let t = 10.2;
     let at_lift = rt.state.panel_scroll.get().offset;

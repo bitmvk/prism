@@ -182,7 +182,7 @@ fn no_adjustment_without_a_slider_panel_or_while_the_photo_takes_input() {
     assert!(!start(&mut rt.state));
 
     // Hidden controls: one finger pans and zooms only.
-    close_panel_and_open_basic(&mut rt);
+    close_panel_and_open_tone(&mut rt);
     rt.state.chrome_hidden = true;
     assert!(!start(&mut rt.state));
     rt.state.chrome_hidden = false;
@@ -195,7 +195,7 @@ fn no_adjustment_without_a_slider_panel_or_while_the_photo_takes_input() {
     assert!(!start(&mut rt.state));
 }
 
-fn close_panel_and_open_basic(rt: &mut Rt) {
+fn close_panel_and_open_tone(rt: &mut Rt) {
     close_panel(rt);
     tap(rt, "tool-builtin.tone");
     // Let any pending tap toggle run out.

@@ -37,11 +37,11 @@ impl Pair {
         } else {
             self.tone
         };
-        set_basic(eng, rec, id, path, v);
+        set_path(eng, rec, id, path, v);
     }
 }
 
-fn set_basic(eng: &Engine, rec: &mut EditRecord, id: prism_core::InstanceId, path: &str, v: f32) {
+fn set_path(eng: &Engine, rec: &mut EditRecord, id: prism_core::InstanceId, path: &str, v: f32) {
     eng.set_param(rec, id, &ParamPath::parse(path), ParamValue::Float(v))
         .unwrap_or_else(|e| panic!("set {path} = {v}: {e}"));
 }
@@ -130,14 +130,14 @@ fn raw_scene(eng: &Engine, name: &str) -> EditRecord {
 /// neutral white balance at 6500 K (the White Balance tool), OKLCH presence, and clarity as
 /// local contrast.
 #[test]
-fn basic_stages_match_their_known_math() {
+fn tone_presence_stages_match_their_known_math() {
     let eng = engine();
 
     // 1. Exposure: +ev stops multiply working-space linear light by 2^ev.
     for ev in [-1.75f32, 0.65, 2.25] {
-        let mut rec = flat_record(&eng, "basic-exp", 0.18);
+        let mut rec = flat_record(&eng, "tp-exp", 0.18);
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
-        set_basic(&eng, &mut rec, id, "tone.exposure", ev);
+        set_path(&eng, &mut rec, id, "tone.exposure", ev);
         for c in 0..3 {
             let got = ratio(&eng, &rec, id, c);
             let want = ev.exp2();
@@ -152,7 +152,7 @@ fn basic_stages_match_their_known_math() {
     let tone = |name: &str, value: f32, path: &str, slider: f32, want: f32| {
         let mut rec = flat_record(&eng, name, value);
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
-        set_basic(&eng, &mut rec, id, path, slider);
+        set_path(&eng, &mut rec, id, path, slider);
         for c in 0..3 {
             let got = ratio(&eng, &rec, id, c);
             assert!(
@@ -162,25 +162,25 @@ fn basic_stages_match_their_known_math() {
         }
     };
     // Contrast +100 doubles the distance from middle gray (+2 EV → +1 stop, -2 EV → -1).
-    tone("basic-contrast-hi", 0.18 * 4.0, "tone.contrast", 100.0, 2.0);
-    tone("basic-contrast-lo", 0.18 / 4.0, "tone.contrast", 100.0, 0.5);
+    tone("tp-contrast-hi", 0.18 * 4.0, "tone.contrast", 100.0, 2.0);
+    tone("tp-contrast-lo", 0.18 / 4.0, "tone.contrast", 100.0, 0.5);
     // Highlights -100 pulls a +4 EV pixel down one stop; shadows +100 lifts -4 EV.
     tone(
-        "basic-highlights",
+        "tp-highlights",
         0.18 * 16.0,
         "tone.highlights",
         -100.0,
         0.5,
     );
-    tone("basic-shadows", 0.18 / 16.0, "tone.shadows", 100.0, 2.0);
+    tone("tp-shadows", 0.18 / 16.0, "tone.shadows", 100.0, 2.0);
     // Whites +100 lifts +4 EV one stop; blacks -100 crushes -6 EV one stop.
-    tone("basic-whites", 0.18 * 16.0, "tone.whites", 100.0, 2.0);
-    tone("basic-blacks", 0.18 / 64.0, "tone.blacks", -100.0, 0.5);
+    tone("tp-whites", 0.18 * 16.0, "tone.whites", 100.0, 2.0);
+    tone("tp-blacks", 0.18 / 64.0, "tone.blacks", -100.0, 0.5);
 
     // 3. White balance: neutral at 6500 K, and the slider direction is the physical one
     // (a lower scene temperature cools the corrected image, positive tint goes magenta).
     {
-        let mut rec = flat_record(&eng, "basic-wb-neutral", 0.3);
+        let mut rec = flat_record(&eng, "tp-wb-neutral", 0.3);
         let id = push(&eng, &mut rec, "builtin.white_balance", |_| {});
         let before = eng
             .probe(&rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
@@ -193,25 +193,25 @@ fn basic_stages_match_their_known_math() {
         assert_eq!(before, after, "6500 K / 0 tint must be neutral");
     }
     {
-        let mut cool = flat_record(&eng, "basic-wb-cool", 0.3);
+        let mut cool = flat_record(&eng, "tp-wb-cool", 0.3);
         let id = push(&eng, &mut cool, "builtin.white_balance", |_| {});
-        set_basic(&eng, &mut cool, id, "temperature", 4000.0);
+        set_path(&eng, &mut cool, id, "temperature", 4000.0);
         assert!(
             ratio(&eng, &cool, id, 2) > ratio(&eng, &cool, id, 0),
             "a lower scene temperature must make the corrected image bluer"
         );
 
-        let mut warm = flat_record(&eng, "basic-wb-warm", 0.3);
+        let mut warm = flat_record(&eng, "tp-wb-warm", 0.3);
         let id = push(&eng, &mut warm, "builtin.white_balance", |_| {});
-        set_basic(&eng, &mut warm, id, "temperature", 9000.0);
+        set_path(&eng, &mut warm, id, "temperature", 9000.0);
         assert!(
             ratio(&eng, &warm, id, 2) < ratio(&eng, &warm, id, 0),
             "a higher scene temperature must make the corrected image warmer"
         );
 
-        let mut green = flat_record(&eng, "basic-wb-tint", 0.3);
+        let mut green = flat_record(&eng, "tp-wb-tint", 0.3);
         let id = push(&eng, &mut green, "builtin.white_balance", |_| {});
-        set_basic(&eng, &mut green, id, "tint", 18.0);
+        set_path(&eng, &mut green, id, "tint", 18.0);
         assert!(
             ratio(&eng, &green, id, 1) < ratio(&eng, &green, id, 0),
             "positive (Lightroom) tint names a green light: the image turns magenta"
@@ -219,20 +219,20 @@ fn basic_stages_match_their_known_math() {
     }
     // The same stage on a raw mosaic (the raw block develops first, then the tool runs).
     {
-        let base = raw_scene(&eng, "basic-wb-raw");
-        let mut rec = raw_scene(&eng, "basic-wb-raw");
+        let base = raw_scene(&eng, "tp-wb-raw");
+        let mut rec = raw_scene(&eng, "tp-wb-raw");
         let id = push(&eng, &mut rec, "builtin.white_balance", |_| {});
-        set_basic(&eng, &mut rec, id, "temperature", 4200.0);
-        set_basic(&eng, &mut rec, id, "tint", 30.0);
+        set_path(&eng, &mut rec, id, "temperature", 4200.0);
+        set_path(&eng, &mut rec, id, "tint", 30.0);
         let d = max_diff(&render(&eng, &base), &render(&eng, &rec));
         assert!(d > 0.01, "raw White Balance changed nothing: {d}");
     }
 
     // 4. Presence: saturation -100 is grey; vibrance lifts low chroma more than high chroma.
     {
-        let mut rec = rich_scene(&eng, "basic-grey", 96, 64);
+        let mut rec = rich_scene(&eng, "tp-grey", 96, 64);
         let id = push(&eng, &mut rec, "builtin.presence", |_| {});
-        set_basic(&eng, &mut rec, id, "presence.saturation", -100.0);
+        set_path(&eng, &mut rec, id, "presence.saturation", -100.0);
         for (x, y) in [(8, 8), (48, 32), (90, 60)] {
             let c = eng
                 .probe(
@@ -263,7 +263,7 @@ fn basic_stages_match_their_known_math() {
             ))
             .unwrap();
         let id = push(&eng, &mut rec, "builtin.presence", |_| {});
-        set_basic(&eng, &mut rec, id, "presence.vibrance", vibrance);
+        set_path(&eng, &mut rec, id, "presence.vibrance", vibrance);
         let before = eng
             .probe(&rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
             .unwrap()
@@ -275,8 +275,8 @@ fn basic_stages_match_their_known_math() {
         let s = |c: [f32; 4]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
         s(after) / s(before).max(1e-6)
     };
-    let low = spread("basic-vib-low", [0.30, 0.34, 0.30], 100.0);
-    let high = spread("basic-vib-high", [0.80, 0.02, 0.02], 100.0);
+    let low = spread("tp-vib-low", [0.30, 0.34, 0.30], 100.0);
+    let high = spread("tp-vib-high", [0.80, 0.02, 0.02], 100.0);
     assert!(
         low > 1.2 && high < 1.05,
         "vibrance must favour low chroma: low {low:.3}, high {high:.3}"
@@ -284,9 +284,9 @@ fn basic_stages_match_their_known_math() {
 
     // 5. Clarity is local contrast: a flat frame is untouched, structure is boosted.
     {
-        let mut flat = flat_record(&eng, "basic-clarity-flat", 0.18);
+        let mut flat = flat_record(&eng, "tp-clarity-flat", 0.18);
         let id = push(&eng, &mut flat, "builtin.presence", |_| {});
-        set_basic(&eng, &mut flat, id, "presence.clarity", 70.0);
+        set_path(&eng, &mut flat, id, "presence.clarity", 70.0);
         let before = eng
             .render_pixels(&flat, RenderRequest::full(1.0))
             .unwrap()
@@ -300,11 +300,11 @@ fn basic_stages_match_their_known_math() {
         let d = max_diff(&before, &plain);
         assert!(d < 1e-6, "clarity must not change a flat frame: {d}");
 
-        let mut rec = rich_scene(&eng, "basic-clarity", 128, 96);
+        let mut rec = rich_scene(&eng, "tp-clarity", 128, 96);
         let id = push(&eng, &mut rec, "builtin.presence", |_| {});
-        set_basic(&eng, &mut rec, id, "presence.clarity", 70.0);
+        set_path(&eng, &mut rec, id, "presence.clarity", 70.0);
         let after = render(&eng, &rec);
-        let base = rich_scene(&eng, "basic-clarity", 128, 96);
+        let base = rich_scene(&eng, "tp-clarity", 128, 96);
         let d = max_diff(&render(&eng, &base), &after);
         assert!(d > 0.01, "clarity must change structured content: {d}");
     }
@@ -332,12 +332,12 @@ fn presence_post_path_matches_one_instance_per_stage() {
         let mut rec = rich_scene(eng, name, 256, 192);
         let tone = push(eng, &mut rec, "builtin.tone", |_| {});
         for (k, v) in PRE {
-            set_basic(eng, &mut rec, tone, k, v);
+            set_path(eng, &mut rec, tone, k, v);
         }
         for group in effects {
             let id = push(eng, &mut rec, "builtin.presence", |_| {});
             for &(k, v) in *group {
-                set_basic(eng, &mut rec, id, k, v);
+                set_path(eng, &mut rec, id, k, v);
             }
         }
         rec
@@ -364,7 +364,7 @@ fn presence_post_path_matches_one_instance_per_stage() {
 /// Levels-style Black/White Point: linear remap before Tone, in scene-referred working
 /// space. Defaults are an exact no-op; a closed gap stays finite and non-negative.
 #[test]
-fn basic_black_and_white_points_remap_before_tone() {
+fn tone_presence_black_and_white_points_remap_before_tone() {
     let eng = engine();
     let remap = |black: f32, white: f32, v: f32| -> f32 {
         ((v - black / 100.0) / ((white - black) / 100.0).max(1e-3)).max(0.0)
@@ -389,7 +389,7 @@ fn basic_black_and_white_points_remap_before_tone() {
     {
         let mut rec = flat_record(&eng, "levels-remap", 0.6);
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
-        set_basic(&eng, &mut rec, id, "levels.black_point", 20.0);
+        set_path(&eng, &mut rec, id, "levels.black_point", 20.0);
         let after = eng
             .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
             .unwrap()
@@ -404,7 +404,7 @@ fn basic_black_and_white_points_remap_before_tone() {
 
         let mut rec = flat_record(&eng, "levels-white", 0.3);
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
-        set_basic(&eng, &mut rec, id, "levels.white_point", 50.0);
+        set_path(&eng, &mut rec, id, "levels.white_point", 50.0);
         let after = eng
             .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
             .unwrap()
@@ -422,8 +422,8 @@ fn basic_black_and_white_points_remap_before_tone() {
     for (black, white) in [(100.0f32, 0.0f32), (100.0, 100.0), (0.0, 0.0)] {
         let mut rec = pattern_record(&eng, "levels-extreme");
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
-        set_basic(&eng, &mut rec, id, "levels.black_point", black);
-        set_basic(&eng, &mut rec, id, "levels.white_point", white);
+        set_path(&eng, &mut rec, id, "levels.black_point", black);
+        set_path(&eng, &mut rec, id, "levels.white_point", white);
         let a = eng
             .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
             .unwrap()
@@ -544,7 +544,7 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
 
     // Tone and a pixel-only Presence fuse with adjacent Pixel tools (White Balance below,
     // Vignette above) into a single fused pixel unit.
-    let mut rec = rich_scene(&eng, "basic-fuse", 96, 64);
+    let mut rec = rich_scene(&eng, "tp-fuse", 96, 64);
     push(&eng, &mut rec, "builtin.white_balance", |p| {
         p.set("mode", ParamValue::Enum(1));
         p.set("temperature", 5500.0f32);
@@ -564,18 +564,18 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
 
     // Filter passes only run when non-zero: compare dispatch counts for Texture alone vs
     // Texture + Clarity + Dehaze.
-    let mut tex_only = rich_scene(&eng, "basic-tex-only", 96, 64);
+    let mut tex_only = rich_scene(&eng, "tp-tex-only", 96, 64);
     let id = push(&eng, &mut tex_only, "builtin.presence", |_| {});
-    set_basic(&eng, &mut tex_only, id, "presence.texture", 40.0);
+    set_path(&eng, &mut tex_only, id, "presence.texture", 40.0);
     let (_, s_tex) = eng
         .render_pixels(&tex_only, RenderRequest::full(1.0))
         .unwrap();
 
-    let mut all_fx = rich_scene(&eng, "basic-all-fx", 96, 64);
+    let mut all_fx = rich_scene(&eng, "tp-all-fx", 96, 64);
     let id = push(&eng, &mut all_fx, "builtin.presence", |_| {});
-    set_basic(&eng, &mut all_fx, id, "presence.texture", 40.0);
-    set_basic(&eng, &mut all_fx, id, "presence.clarity", 40.0);
-    set_basic(&eng, &mut all_fx, id, "presence.dehaze", 40.0);
+    set_path(&eng, &mut all_fx, id, "presence.texture", 40.0);
+    set_path(&eng, &mut all_fx, id, "presence.clarity", 40.0);
+    set_path(&eng, &mut all_fx, id, "presence.dehaze", 40.0);
     let (_, s_all) = eng
         .render_pixels(&all_fx, RenderRequest::full(1.0))
         .unwrap();
@@ -656,7 +656,7 @@ fn presence_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
     eng.set_proxy_enabled(false);
     let mut rec = rich_scene(&eng, "dehaze-roi", TW, TH);
     let id = push(&eng, &mut rec, "builtin.presence", |_| {});
-    set_basic(&eng, &mut rec, id, "presence.dehaze", 60.0);
+    set_path(&eng, &mut rec, id, "presence.dehaze", 60.0);
     let (full, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     let roi = Rect::new(Pt::new(0.25, 0.15), Pt::new(0.75, 0.55));
     let (part, _) = eng
@@ -766,12 +766,12 @@ fn dehaze_reduces_haze_and_negative_dehaze_adds_it() {
 
     let mut pos_rec = make("hazy-pos");
     let pid = push(&eng, &mut pos_rec, "builtin.presence", |_| {});
-    set_basic(&eng, &mut pos_rec, pid, "presence.dehaze", 80.0);
+    set_path(&eng, &mut pos_rec, pid, "presence.dehaze", 80.0);
     let dehazed = render(&eng, &pos_rec);
 
     let mut neg_rec = make("hazy-neg");
     let nid = push(&eng, &mut neg_rec, "builtin.presence", |_| {});
-    set_basic(&eng, &mut neg_rec, nid, "presence.dehaze", -70.0);
+    set_path(&eng, &mut neg_rec, nid, "presence.dehaze", -70.0);
     let hazier = render(&eng, &neg_rec);
 
     let dc_base = mean_dark_channel(&base);
@@ -830,7 +830,7 @@ fn texture_changes_mid_frequencies_more_than_high_or_low() {
         rec.output.bit_depth = BitDepth::F16;
         let before = render(&eng, &rec);
         let id = push(&eng, &mut rec, "builtin.presence", |_| {});
-        set_basic(&eng, &mut rec, id, "presence.texture", texture);
+        set_path(&eng, &mut rec, id, "presence.texture", texture);
         let after = render(&eng, &rec);
 
         // Interior strip away from borders (x in 32..w-32, y in 16..h-16).
@@ -885,7 +885,7 @@ fn texture_changes_mid_frequencies_more_than_high_or_low() {
 /// Optional visual artifact generator (set `PRISM_BASIC_DEMO_DIR` to write a synthetic hazy
 /// mountain landscape input plus side-by-side before/after crops for Dehaze and Texture).
 #[test]
-fn render_basic_visual_crops() {
+fn render_tone_presence_visual_crops() {
     let Ok(out_dir) = std::env::var("PRISM_BASIC_DEMO_DIR") else {
         return;
     };
@@ -1002,13 +1002,13 @@ fn render_basic_visual_crops() {
     // Dehaze +75 vs Before (crop across sky + distant/mid mountain ridges).
     let mut dz_rec = make("demo-dehaze");
     let did = push(&eng, &mut dz_rec, "builtin.presence", |_| {});
-    set_basic(&eng, &mut dz_rec, did, "presence.dehaze", 75.0);
+    set_path(&eng, &mut dz_rec, did, "presence.dehaze", 75.0);
     let dz_px = render(&eng, &dz_rec);
 
     // Texture +85 vs Before (crop across textured foreground meadow + mid foliage).
     let mut tx_rec = make("demo-texture");
     let tid = push(&eng, &mut tx_rec, "builtin.presence", |_| {});
-    set_basic(&eng, &mut tx_rec, tid, "presence.texture", 85.0);
+    set_path(&eng, &mut tx_rec, tid, "presence.texture", 85.0);
     let tx_px = render(&eng, &tx_rec);
 
     let save_split =

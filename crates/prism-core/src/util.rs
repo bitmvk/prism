@@ -195,3 +195,38 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
         }
     }
 }
+
+/// Locks a mutex even when a thread panicked while holding it. The engine catches panics
+/// from renders (a tile batch, a background job) and goes on; its locks guard caches and
+/// counters that stay usable, so a later lock must not turn one caught panic into a crash
+/// (`lock().unwrap()` would panic on the poisoned mutex, on whatever thread is next).
+pub trait LockExt<T: ?Sized> {
+    fn lock_ok(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T: ?Sized> LockExt<T> for std::sync::Mutex<T> {
+    fn lock_ok(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::LockExt;
+    use std::sync::{Arc, Mutex};
+
+    /// A panic while a lock is held (a render the engine caught) leaves the lock usable.
+    #[test]
+    fn a_lock_poisoned_by_a_caught_panic_still_locks() {
+        let m = Arc::new(Mutex::new(1));
+        let m2 = m.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = m2.lock_ok();
+            panic!("a render panicked under the lock");
+        })
+        .join();
+        assert!(m.is_poisoned());
+        *m.lock_ok() += 1;
+        assert_eq!(*m.lock_ok(), 2);
+    }
+}
