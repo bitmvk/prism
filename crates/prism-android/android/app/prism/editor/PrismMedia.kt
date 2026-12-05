@@ -279,6 +279,111 @@ object PrismMedia {
     }
 
     /**
+     * Image file [bytes] (a direct buffer over Rust's memory, read only during the call)
+     * decoded by the platform, for what Rust can't decode itself (HEIC/HEIF; a raw it can't
+     * read): upright, sRGB, scaled down to [size] pixels on its long edge (0: full size). Laid
+     * out in a direct buffer (native memory, as the bitmap's pixels are: a large photo never
+     * sits on the Java heap) as width, height and row bytes (big-endian 32-bit) then the rows
+     * of premultiplied RGBA. Null when the platform can't decode it, or when it is larger than
+     * [maxPixels] (checked from its header, before its pixels are decoded).
+     */
+    @JvmStatic
+    fun decodeImage(bytes: ByteBuffer, size: Int, maxPixels: Long): ByteBuffer? = try {
+        val bmp = if (Build.VERSION.SDK_INT >= 28) {
+            decodeNew(bytes, size, maxPixels)
+        } else {
+            val copy = ByteArray(bytes.remaining())
+            bytes.duplicate().get(copy)
+            decodeOld(copy, size, maxPixels)
+        }
+        bmp?.let {
+            try {
+                pixelBuffer(it)
+            } finally {
+                it.recycle()
+            }
+        }
+    } catch (e: Exception) {
+        null
+    } catch (e: OutOfMemoryError) {
+        null
+    }
+
+    /** Refuses a decode larger than allowed ([decodeImage]'s `maxPixels`). */
+    private class TooLarge : Exception()
+
+    /** [decodeImage] on API 28+: ImageDecoder scales while decoding and turns by the EXIF orientation. */
+    @android.annotation.TargetApi(28)
+    private fun decodeNew(bytes: ByteBuffer, size: Int, maxPixels: Long): Bitmap {
+        val src = android.graphics.ImageDecoder.createSource(bytes)
+        return android.graphics.ImageDecoder.decodeBitmap(src) { d, info, _ ->
+            d.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+            d.setTargetColorSpace(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB))
+            val w = info.size.width
+            val h = info.size.height
+            val long = maxOf(w, h)
+            if (size in 1 until long) {
+                val k = size.toDouble() / long
+                d.setTargetSize(maxOf(1, Math.round(w * k).toInt()), maxOf(1, Math.round(h * k).toInt()))
+            } else if (w.toLong() * h > maxPixels) {
+                throw TooLarge()
+            }
+        }
+    }
+
+    /**
+     * [decodeImage] before API 28 (anything BitmapFactory reads: not HEIF, which needs API 28):
+     * BitmapFactory subsampled by powers of two, then scaled and turned by EXIF.
+     */
+    private fun decodeOld(bytes: ByteArray, size: Int, maxPixels: Long): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val long = maxOf(bounds.outWidth, bounds.outHeight)
+        if (long <= 0) return null
+        var sample = 1
+        while (size > 0 && long / (sample * 2) >= size) sample *= 2
+        if (bounds.outWidth.toLong() * bounds.outHeight / (sample.toLong() * sample) > maxPixels) return null
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        var bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        val got = maxOf(bmp.width, bmp.height)
+        if (size in 1 until got) {
+            val k = size.toDouble() / got
+            val w = maxOf(1, Math.round(bmp.width * k).toInt())
+            val h = maxOf(1, Math.round(bmp.height * k).toInt())
+            val scaled = Bitmap.createScaledBitmap(bmp, w, h, true)
+            if (scaled !== bmp) bmp.recycle()
+            bmp = scaled
+        }
+        val exif = android.media.ExifInterface(java.io.ByteArrayInputStream(bytes))
+        val degrees = when (exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            else -> 0
+        }
+        return upright(bmp, degrees)
+    }
+
+    /** [bmp]'s pixels as [decodeImage] lays them out; null when they don't fit one buffer. */
+    private fun pixelBuffer(bmp: Bitmap): ByteBuffer? {
+        var b = bmp
+        if (b.config != Bitmap.Config.ARGB_8888) {
+            b = bmp.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+        }
+        try {
+            val bytes = b.rowBytes.toLong() * b.height
+            if (bytes + 12 > Int.MAX_VALUE) return null
+            val out = ByteBuffer.allocateDirect(12 + bytes.toInt())
+            out.putInt(b.width).putInt(b.height).putInt(b.rowBytes)
+            b.copyPixelsToBuffer(out)
+            out.rewind()
+            return out
+        } finally {
+            if (b !== bmp) b.recycle()
+        }
+    }
+
+    /**
      * A file descriptor for reading [uri] (the caller owns and closes it); -1 when the photo is
      * gone, -2 for any other failure (no permission, I/O).
      */

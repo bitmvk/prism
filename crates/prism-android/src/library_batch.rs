@@ -1,5 +1,6 @@
-//! The Library's actions on photos that aren't open: exporting them, pasting edits onto them
-//! and making their thumbnails again after a reset. Each photo is one job on the Library's
+//! The Library's actions on photos that aren't open: exporting them, pasting edits onto them,
+//! making their thumbnails again after a reset, and developing a thumbnail of a raw whose
+//! embedded previews are too small ([`develop_thumb`]). Each photo is one job on the Library's
 //! batch worker (one thread, so photos never overlap): export and paste decode the photo into
 //! the engine as an open does (under the render lock, after freeing whatever the engine
 //! held), do their work and free the photo again.
@@ -38,6 +39,8 @@ pub(crate) struct Ctx {
     /// Raw tools a new record gets (as an open adds them).
     pub(crate) raw_tools: Vec<&'static str>,
     pub(crate) find: Option<FindOriginal>,
+    /// Decodes what the engine can't (a HEIC, [`crate::media::Media::decode_image`]).
+    pub(crate) platform: Option<Arc<dyn crate::media::Media>>,
 }
 
 /// Edits copied from a library photo.
@@ -209,8 +212,12 @@ pub(crate) enum Done {
         rec: Box<EditRecord>,
         thumb: Thumb,
     },
-    /// Photo `id`'s thumbnail made from its original, for a reset.
-    Unedited { id: u64, thumb: Thumb },
+    /// Photo `id`'s thumbnail made from its original, for a reset; the reset happens even
+    /// when it can't be made (the error).
+    Unedited {
+        id: u64,
+        thumb: Result<Thumb, String>,
+    },
 }
 
 /// A photo decoded into the engine: its file's content key, its record and the original
@@ -235,7 +242,8 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, St
     let key = content_key(&bytes);
     let plan = reeditable_original(bytes, key.clone(), ctx.find.as_ref());
     ctx.eng.clear_sources();
-    let (_, rec) = open_plan(&ctx.eng, &plan, store, &key, &ctx.raw_tools)?;
+    let platform = ctx.platform.as_deref();
+    let (_, rec) = open_plan(&ctx.eng, &plan, store, &key, &ctx.raw_tools, platform)?;
     let file = Some(plan.linked.clone().unwrap_or(handle));
     let original = nd_export::Original::new(plan.id.clone(), &plan.bytes, file);
     Ok(Open { key, rec, original })
@@ -302,7 +310,7 @@ pub(crate) fn paste_job(
             if !errors.is_empty() {
                 return Err(errors.join("; "));
             }
-            let thumb = render_thumb(eng, &o.rec)?;
+            let thumb = render_thumb(eng, &o.rec, THUMB_LONG_EDGE)?;
             Ok(Done::Pasted {
                 id,
                 key: o.key,
@@ -313,28 +321,47 @@ pub(crate) fn paste_job(
     })
 }
 
-/// Makes photo `id`'s thumbnail from its original with `thumb` (a reset).
+/// Makes photo `id`'s thumbnail from its original with `thumb` (a reset). Never fails: a
+/// thumbnail that can't be made doesn't stop the reset.
 pub(crate) fn unedited_job(
     id: u64,
     thumb: impl FnOnce() -> Result<Thumb, String> + Send + 'static,
 ) -> Job<Done> {
-    Box::new(move || {
-        Ok(Done::Unedited {
-            id,
-            thumb: thumb()?,
-        })
-    })
+    Box::new(move || Ok(Done::Unedited { id, thumb: thumb() }))
 }
 
-/// A library thumbnail of `rec` (its photo decoded in `eng`), developed from the same fit-size
-/// proxy the editor's preview uses rather than the full-size photo.
-fn render_thumb(eng: &Engine, rec: &EditRecord) -> Result<Thumb, String> {
+/// Photo `handle` developed in the engine with its edits in `store` (none: as shot), as a
+/// thumbnail `long_edge` pixels on its long edge ([`render_thumb`]). `Ok(None)` when `free`,
+/// asked under the render lock, says the engine is the editor's now (its photo must stay).
+pub(crate) fn develop_thumb(
+    ctx: &Ctx,
+    handle: FileHandle,
+    store: &dyn EditStore,
+    long_edge: u32,
+    free: impl FnOnce() -> bool,
+) -> Result<Option<Thumb>, String> {
+    let _held = ctx.lock.lock().unwrap_or_else(|p| p.into_inner());
+    if !free() {
+        return Ok(None);
+    }
+    let r = guard(
+        || open(ctx, handle, store).and_then(|o| render_thumb(&ctx.eng, &o.rec, long_edge)),
+        |p| format!("it crashed ({p})"),
+    );
+    ctx.eng.clear_sources();
+    r.map(Some)
+}
+
+/// A library thumbnail of `rec` (its photo decoded in `eng`), `long_edge` pixels on its long
+/// edge, developed from the same fit-size proxy the editor's preview uses rather than the
+/// full-size photo.
+fn render_thumb(eng: &Engine, rec: &EditRecord, long_edge: u32) -> Result<Thumb, String> {
     let frame = eng
         .render_size(rec, RenderRequest::full(1.0))
         .map_err(|e| e.to_string())?;
     let long = frame.w.max(frame.h).max(1) as f32;
     let fit_proxy_scale = (PREVIEW_LONG_EDGE / long).min(1.0);
-    let scale = (THUMB_LONG_EDGE as f32 / long).min(1.0);
+    let scale = (long_edge as f32 / long).min(1.0);
     let req = RenderRequest::full(scale)
         .develop_at(fit_proxy_scale)
         .binned();

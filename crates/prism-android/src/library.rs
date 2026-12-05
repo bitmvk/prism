@@ -3,7 +3,9 @@
 //! the app's private storage:
 //!
 //! - `library/library.json`: `{"version": 1, "next_id": …, "photos": [Photo, …]}`
-//! - `library/thumbs/<id>.jpg`: each photo's thumbnail
+//! - `library/thumbs/<id>-<bucket>.jpg`: each photo's thumbnails, one per size bucket
+//!   ([`THUMB_BUCKETS`], [`ThumbWriter`]); larger buckets are trimmed past
+//!   [`THUMB_DISK_BYTES`]. Older builds kept a single `<id>.jpg`, read until a bucket is written
 //! - `library/edits/`: the photos' edit records, named as [`CatalogStore`] names them after
 //!   the content key the photo had when first opened ([`Photo::source`]). A photo's edits follow
 //!   its entry: if another app later changes the file, the photo still opens with that record
@@ -11,7 +13,8 @@
 //! - `library/originals/`: copies of photos picked as files (the system file picker's access
 //!   ends with the session, so those are copied; a photo's URI is then `copy:<file name>`)
 //! - `library/picks/`: thumbnails the picker had to decode itself (photos without an upright
-//!   system thumbnail, such as raw files), kept so they are decoded once
+//!   system thumbnail, such as raw files), kept so they are decoded once; `library/picks-bucketed`
+//!   marks that those from before buckets (no longer found) were deleted
 //! - `library/thumbs-upright`: an empty file marking that the thumbnails are upright. Builds
 //!   before it could keep raw and JPEG thumbnails unturned (without their EXIF or raw
 //!   orientation); [`Library::load`] of a library without it drops, on the writer thread and
@@ -21,7 +24,8 @@
 //!
 //! Every file is written on one background writer thread ([`Jobs`]), in the order asked, each
 //! through a temporary file that is synced before it replaces the old one. A write for a photo
-//! that was removed meanwhile is dropped, and [`Library::load`] sweeps thumbnails and copies
+//! that was removed meanwhile is dropped (as is a thumbnail write older than the photo's last
+//! edit or reset, [`Library::renew_thumbs`]), and [`Library::load`] sweeps thumbnails and copies
 //! no photo refers to.
 //!
 //! A missing `library.json` starts an empty library. One that can't be read is set aside as
@@ -37,7 +41,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Version of `library.json`; bump it when a field changes meaning.
@@ -52,12 +56,36 @@ const ORIGINALS_DIR: &str = "originals";
 const PICKS_DIR: &str = "picks";
 /// Marks thumbnails as upright (see the module docs).
 const UPRIGHT_MARK: &str = "thumbs-upright";
+/// Marks the picker's cache as keyed by thumbnail bucket: older files, keyed without it, are
+/// deleted once.
+const PICKS_MARK: &str = "picks-bucketed";
+/// Disk the library's thumbnails may take: past it, larger buckets go, least recently used
+/// first ([`trim_thumbs`]); the smallest is always kept.
+const THUMB_DISK_BYTES: u64 = 500 << 20;
+/// Thumbnails written between checks of [`THUMB_DISK_BYTES`].
+const TRIM_EVERY: usize = 64;
 /// Past this many cached picker thumbnails, [`Library::load`] empties the cache.
 const MAX_PICKS: usize = 4000;
 /// URI prefix of a photo copied into [`ORIGINALS_DIR`].
 const COPY_SCHEME: &str = "copy:";
-/// Long edge of a library thumbnail, in pixels.
-pub(crate) const THUMB_LONG_EDGE: u32 = 384;
+/// Thumbnail sizes kept (long edge, px), on disk and in memory: a tile asks for the smallest at
+/// least its size on screen ([`thumb_bucket`]), so it is sharp on any screen and no more is
+/// decoded than it shows.
+pub(crate) const THUMB_BUCKETS: [u32; 3] = [512, 1024, 2048];
+/// How much smaller than its tile on screen a thumbnail may be and still count as sharp: a
+/// 1080 px tile takes the 1024 bucket, and a 1616 px raw preview serves a 1900 px tile.
+pub(crate) const THUMB_SLACK: f32 = 0.85;
+/// Long edge of a thumbnail rendered before a tile asks for one (a paste's), in pixels.
+pub(crate) const THUMB_LONG_EDGE: u32 = 1024;
+
+/// The thumbnail bucket for an image shown `px` physical pixels on its long edge: the smallest
+/// at least [`THUMB_SLACK`] of that, else the largest.
+pub(crate) fn thumb_bucket(px: f32) -> u32 {
+    THUMB_BUCKETS
+        .into_iter()
+        .find(|&b| b as f32 >= px * THUMB_SLACK)
+        .unwrap_or(THUMB_BUCKETS[THUMB_BUCKETS.len() - 1])
+}
 
 /// One imported photo.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -210,29 +238,196 @@ impl EditStore for EntryStore {
     }
 }
 
-/// Writes a thumbnail for one library photo, unless the photo was removed meanwhile. Cheap to
-/// clone into a worker.
+/// Reads and writes one library photo's thumbnails, one file per bucket ([`THUMB_BUCKETS`]),
+/// as of one thumbnail generation: once the photo is removed, or its thumbnails are renewed
+/// ([`Library::renew_thumbs`], an edit or a reset), its writes are dropped. Cheap to clone
+/// into a worker.
 #[derive(Clone)]
 pub(crate) struct ThumbWriter {
     id: u64,
-    path: Option<PathBuf>,
-    live: Arc<Mutex<HashSet<u64>>>,
+    generation: u64,
+    /// The thumbnails folder, when the library is on disk.
+    dir: Option<PathBuf>,
+    live: Arc<Mutex<HashMap<u64, u64>>>,
+    /// Thumbnails written, for [`TRIM_EVERY`].
+    written: Arc<AtomicUsize>,
 }
 
 impl ThumbWriter {
-    /// Writes `t` (nothing without a folder, or once the photo is gone).
-    pub(crate) fn write(&self, t: &crate::media::Thumb) -> Result<(), String> {
-        let Some(path) = &self.path else {
+    /// The file of the thumbnail at `bucket`.
+    fn path(&self, bucket: u32) -> Option<PathBuf> {
+        Some(thumb_file(self.dir.as_ref()?, self.id, Some(bucket)))
+    }
+
+    /// Whether this writer's generation is the photo's (it is still there, and its thumbnails
+    /// weren't renewed since). Call with `live` held.
+    fn current(&self, live: &HashMap<u64, u64>) -> bool {
+        live.get(&self.id) == Some(&self.generation)
+    }
+
+    /// Writes `t` as the thumbnail at `bucket` (nothing without a folder, or once out of date).
+    pub(crate) fn write(&self, t: &crate::media::Thumb, bucket: u32) -> Result<(), String> {
+        self.store(t, bucket, false)
+    }
+
+    /// Makes `t` the photo's only thumbnail, at `bucket` (the photo changed: those of other
+    /// buckets are deleted, and made again from this one when asked for).
+    pub(crate) fn replace(&self, t: &crate::media::Thumb, bucket: u32) -> Result<(), String> {
+        self.store(t, bucket, true)
+    }
+
+    /// [`Self::write`], deleting the other buckets first when `only`. The generation check,
+    /// the deletion and the write happen under one hold of `live`: a write of an older
+    /// generation (a job started before a reset) can't land after the reset's.
+    fn store(&self, t: &crate::media::Thumb, bucket: u32, only: bool) -> Result<(), String> {
+        let (Some(dir), Some(path)) = (&self.dir, self.path(bucket)) else {
             return Ok(());
         };
         let jpeg = encode_thumb(t.width, t.height, &t.rgba)?;
-        // Held while writing: a removal waits, then deletes what was written.
-        let live = lock(&self.live);
-        if !live.contains(&self.id) {
-            return Ok(());
+        {
+            // Held while writing: a removal waits, then deletes what was written.
+            let live = lock(&self.live);
+            if !self.current(&live) {
+                return Ok(());
+            }
+            if only {
+                for p in thumb_files(dir, self.id) {
+                    remove_file(&p);
+                }
+            } else {
+                // An older version's single file is out of date once a bucket is written.
+                remove_file(&thumb_file(dir, self.id, None));
+            }
+            write_atomic(&path, &jpeg).map_err(|e| e.to_string())?;
         }
-        write_atomic(path, &jpeg).map_err(|e| e.to_string())
+        if self.written.fetch_add(1, Ordering::Relaxed) % TRIM_EVERY == TRIM_EVERY - 1 {
+            trim_thumbs(dir, THUMB_DISK_BYTES);
+        }
+        Ok(())
     }
+
+    /// Deletes every thumbnail, so they are made again from the original when next shown
+    /// (nothing once out of date).
+    pub(crate) fn remove(&self) {
+        if let Some(dir) = &self.dir {
+            let live = lock(&self.live);
+            if self.current(&live) {
+                for path in thumb_files(dir, self.id) {
+                    remove_file(&path);
+                }
+            }
+        }
+    }
+
+    /// The thumbnail at `bucket`, else one made from a larger bucket's (and kept). Blocks.
+    pub(crate) fn read_at_least(&self, bucket: u32) -> Option<crate::media::Thumb> {
+        let thumb = |(width, height, rgba)| crate::media::Thumb {
+            width,
+            height,
+            rgba,
+        };
+        if let Some(t) = self.path(bucket).as_deref().and_then(read_used) {
+            return Some(thumb(t));
+        }
+        let larger = THUMB_BUCKETS.into_iter().filter(|&b| b > bucket);
+        let (w, h, rgba) = larger
+            .filter_map(|b| self.path(b))
+            .find_map(|p| read_used(&p))?;
+        let img = image::RgbaImage::from_raw(w, h, rgba)?;
+        let t = crate::media::fit_thumb(image::DynamicImage::ImageRgba8(img), bucket);
+        if let Err(e) = self.write(&t, bucket) {
+            eprintln!("prism: can't keep a thumbnail: {e}");
+        }
+        Some(t)
+    }
+
+    /// The largest thumbnail smaller than `bucket` (an older version's single size included),
+    /// for an edited photo nothing sharper can be made of yet. Blocks.
+    pub(crate) fn read_below(&self, bucket: u32) -> Option<crate::media::Thumb> {
+        let dir = self.dir.as_ref()?;
+        let smaller = THUMB_BUCKETS.into_iter().rev().filter(|&b| b < bucket);
+        let (width, height, rgba) = smaller
+            .map(Some)
+            .chain([None])
+            .find_map(|b| read_thumb(&thumb_file(dir, self.id, b)))?;
+        Some(crate::media::Thumb {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
+/// Photo `id`'s thumbnail file in `dir` at `bucket`; `None`: the single size older versions
+/// kept (384 px).
+fn thumb_file(dir: &Path, id: u64, bucket: Option<u32>) -> PathBuf {
+    match bucket {
+        Some(b) => dir.join(format!("{id}-{b}.jpg")),
+        None => dir.join(format!("{id}.jpg")),
+    }
+}
+
+/// [`read_thumb`], marking the file as just used (its modification time), for
+/// [`trim_thumbs`].
+fn read_used(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    let t = read_thumb(path)?;
+    if let Ok(f) = std::fs::File::options().write(true).open(path) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+    Some(t)
+}
+
+/// Deletes thumbnails above the smallest bucket, least recently used first, until every file
+/// in `dir` takes no more than `cap` bytes. The smallest bucket stays: it shows a photo
+/// anywhere, and the larger ones are made from the original or the edit again.
+fn trim_thumbs(dir: &Path, cap: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut total = 0;
+    let mut large = Vec::new();
+    for e in entries.flatten() {
+        let Ok(meta) = e.metadata() else { continue };
+        total += meta.len();
+        let name = e.file_name().to_string_lossy().into_owned();
+        let bucket = name
+            .strip_suffix(".jpg")
+            .and_then(|n| n.split_once('-'))
+            .and_then(|(_, b)| b.parse::<u32>().ok());
+        if bucket.is_some_and(|b| b > THUMB_BUCKETS[0]) {
+            let used = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            large.push((used, meta.len(), e.path()));
+        }
+    }
+    large.sort();
+    for (_, len, path) in large {
+        if total <= cap {
+            break;
+        }
+        remove_file(&path);
+        total -= len;
+    }
+}
+
+/// Every thumbnail file photo `id` may have in `dir`.
+fn thumb_files(dir: &Path, id: u64) -> Vec<PathBuf> {
+    THUMB_BUCKETS
+        .into_iter()
+        .map(Some)
+        .chain([None])
+        .map(|b| thumb_file(dir, id, b))
+        .collect()
+}
+
+/// The photo id a thumbnail file is named after ([`thumb_file`]).
+fn thumb_file_id(name: &str) -> Option<u64> {
+    let stem = name.strip_suffix(".jpg")?;
+    let id = match stem.split_once('-') {
+        Some((id, b)) if THUMB_BUCKETS.iter().any(|x| x.to_string() == b) => id,
+        Some(_) => return None,
+        None => stem,
+    };
+    id.parse().ok()
 }
 
 pub(crate) struct Library {
@@ -247,7 +442,10 @@ pub(crate) struct Library {
     store: Arc<LibraryStore>,
     /// The ids in `photos`, shared with the writers: a write for a photo no longer here is
     /// dropped, and file writes hold this lock so a removal can't interleave with one.
-    live: Arc<Mutex<HashSet<u64>>>,
+    /// The ids in `photos`, each with its thumbnail generation ([`Library::renew_thumbs`]).
+    live: Arc<Mutex<HashMap<u64, u64>>>,
+    /// Thumbnails written ([`ThumbWriter`]).
+    thumbs_written: Arc<AtomicUsize>,
     writer: Jobs<Written>,
     /// The thumbnails on disk are upright ([`Library::thumbs_ready`]).
     upright: Arc<AtomicBool>,
@@ -337,7 +535,8 @@ impl Library {
             by_id: HashMap::new(),
             by_uri: HashMap::new(),
             store: Arc::new(LibraryStore::new(disk)),
-            live: Arc::new(Mutex::new(HashSet::new())),
+            live: Arc::new(Mutex::new(HashMap::new())),
+            thumbs_written: Arc::new(AtomicUsize::new(0)),
             writer: Jobs::new("prism-library-writer", 1),
             upright: Arc::new(AtomicBool::new(true)),
             warning,
@@ -364,7 +563,11 @@ impl Library {
             .map(|(i, p)| (p.id, i))
             .collect();
         self.by_uri = self.photos.iter().map(|p| (p.uri.clone(), p.id)).collect();
-        *lock(&self.live) = self.by_id.keys().copied().collect();
+        let mut live = lock(&self.live);
+        live.retain(|id, _| self.by_id.contains_key(id));
+        for id in self.by_id.keys() {
+            live.entry(*id).or_insert(0);
+        }
     }
 
     pub(crate) fn photos(&self) -> &[Photo] {
@@ -402,26 +605,44 @@ impl Library {
             .filter(|n| !n.is_empty() && !n.contains(['/', '\\']) && *n != ".." && *n != ".")
     }
 
-    /// Photo `id`'s thumbnail file, when the library is on disk.
-    pub(crate) fn thumb_path(&self, id: u64) -> Option<PathBuf> {
-        self.dir
-            .as_ref()
-            .map(|d| d.join(THUMBS_DIR).join(format!("{id}.jpg")))
+    /// Photo `id`'s thumbnail file at `bucket`, when the library is on disk.
+    #[cfg(test)]
+    pub(crate) fn thumb_path(&self, id: u64, bucket: u32) -> Option<PathBuf> {
+        Some(thumb_file(&self.dir.as_ref()?.join(THUMBS_DIR), id, Some(bucket)))
     }
 
-    /// Writes photo `id`'s thumbnail from any thread.
+    /// Whether photo `id` has a thumbnail on disk, at any bucket.
+    #[cfg(test)]
+    pub(crate) fn has_thumb(&self, id: u64) -> bool {
+        let dir = self.dir.as_ref().unwrap().join(THUMBS_DIR);
+        thumb_files(&dir, id).iter().any(|p| p.exists())
+    }
+
+    /// Reads and writes photo `id`'s thumbnails from any thread, as of their current
+    /// generation.
     pub(crate) fn thumb_writer(&self, id: u64) -> ThumbWriter {
         ThumbWriter {
             id,
-            path: self.thumb_path(id),
+            generation: lock(&self.live).get(&id).copied().unwrap_or(0),
+            dir: self.dir.as_ref().map(|d| d.join(THUMBS_DIR)),
             live: self.live.clone(),
+            written: self.thumbs_written.clone(),
         }
+    }
+
+    /// Starts a new generation of photo `id`'s thumbnails (it was edited or reset) and returns
+    /// its writer: writers of older generations, still held by running jobs, write nothing.
+    pub(crate) fn renew_thumbs(&self, id: u64) -> ThumbWriter {
+        if let Some(g) = lock(&self.live).get_mut(&id) {
+            *g += 1;
+        }
+        self.thumb_writer(id)
     }
 
     /// Where the picker keeps the thumbnail it decoded of `uri` (dated `date`, so a new photo
     /// under a reused URI isn't shown with an old one's thumbnail).
-    pub(crate) fn pick_thumb_path(&self, uri: &str, date: i64) -> Option<PathBuf> {
-        let key = prism_core::util::hash_bytes(format!("{date}:{uri}").as_bytes());
+    pub(crate) fn pick_thumb_path(&self, uri: &str, date: i64, bucket: u32) -> Option<PathBuf> {
+        let key = prism_core::util::hash_bytes(format!("{date}:{bucket}:{uri}").as_bytes());
         self.dir
             .as_ref()
             .map(|d| d.join(PICKS_DIR).join(format!("{key:016x}.jpg")))
@@ -477,8 +698,11 @@ impl Library {
         if let Some(source) = &record {
             self.store.forget(source);
         }
-        let (thumb, copy) = (
-            self.thumb_path(id),
+        let (thumbs, copy) = (
+            self.dir
+                .as_ref()
+                .map(|d| thumb_files(&d.join(THUMBS_DIR), id))
+                .unwrap_or_default(),
             Self::copy_name(&photo.uri)
                 .map(str::to_string)
                 .zip(self.originals_dir()),
@@ -493,8 +717,8 @@ impl Library {
                 if let Some((source, dir)) = record {
                     remove_file(&CatalogStore { dir }.path_for(&SourceId(source)));
                 }
-                if let Some(thumb) = thumb {
-                    remove_file(&thumb);
+                for thumb in &thumbs {
+                    remove_file(thumb);
                 }
                 // A copy is the app's own; the user's original stays where it was.
                 if let Some((name, dir)) = copy {
@@ -631,7 +855,7 @@ impl Library {
             format!("rec:{}", key.0),
             Box::new(move || {
                 let live = lock(&live);
-                if live.contains(&photo) {
+                if live.contains_key(&photo) {
                     store.write(&key, &rec)?;
                 }
                 drop(live);
@@ -688,7 +912,7 @@ impl Library {
             .photos
             .iter()
             .filter(|p| !p.edited)
-            .filter_map(|p| self.thumb_path(p.id))
+            .flat_map(|p| thumb_files(&dir.join(THUMBS_DIR), p.id))
             .collect();
         let done = self.upright.clone();
         done.store(false, Ordering::SeqCst);
@@ -747,14 +971,13 @@ impl Library {
                     let live = lock(&live);
                     for e in entries(&dir.join(THUMBS_DIR)) {
                         let name = e.file_name().to_string_lossy().into_owned();
-                        let id = name
-                            .strip_suffix(".jpg")
-                            .and_then(|n| n.parse::<u64>().ok());
-                        if id.is_none_or(|id| !live.contains(&id)) {
+                        let id = thumb_file_id(&name);
+                        if id.is_none_or(|id| !live.contains_key(&id)) {
                             remove_file(&e.path());
                         }
                     }
                 }
+                trim_thumbs(&dir.join(THUMBS_DIR), THUMB_DISK_BYTES);
                 // Only copies older than this launch: a copy made since may be about to be
                 // imported.
                 for e in entries(&dir.join(ORIGINALS_DIR)) {
@@ -765,6 +988,18 @@ impl Library {
                         .is_ok_and(|t| t < started);
                     if old && !copies.contains(&name) {
                         remove_file(&e.path());
+                    }
+                }
+                let mark = dir.join(PICKS_MARK);
+                if !mark.exists() {
+                    // Keyed without the bucket: no longer found.
+                    if let Err(e) = std::fs::remove_dir_all(dir.join(PICKS_DIR))
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        eprintln!("prism: can't empty the picker's thumbnails: {e}");
+                    }
+                    if let Err(e) = write_atomic(&mark, b"") {
+                        eprintln!("prism: can't mark the picker's thumbnails: {e}");
                     }
                 }
                 let picks = entries(&dir.join(PICKS_DIR));
@@ -971,13 +1206,13 @@ mod tests {
         let rec = record("photo-a");
         lib.save_record(1, &rec, 1);
         lib.note_opened(1, &rec.source.id, false);
-        let thumb = lib.thumb_path(1).unwrap();
+        let thumb = lib.thumb_path(1, 512).unwrap();
         let t = crate::media::Thumb {
             width: 2,
             height: 2,
             rgba: vec![255; 16],
         };
-        lib.thumb_writer(1).write(&t).unwrap();
+        lib.thumb_writer(1).write(&t, 512).unwrap();
         lib.flush();
         assert!(read_thumb(&thumb).is_some());
         assert!(
@@ -998,6 +1233,147 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A thumbnail is kept per bucket: one asked for at a smaller bucket is made from a larger
+    /// one kept (and kept too), a replaced one leaves no other bucket behind, and an edited
+    /// photo's older single-size file is still found. Strays of every bucket are swept.
+    #[test]
+    fn thumbnails_are_kept_per_bucket_and_made_from_larger_ones() {
+        let dir = temp_dir("buckets");
+        let mut lib = Library::load(Some(&dir));
+        lib.import(&[pair("a"), pair("b")], 0);
+        lib.flush();
+        let w = lib.thumb_writer(1);
+        let big = crate::media::Thumb {
+            width: 1600,
+            height: 800,
+            rgba: vec![200; 1600 * 800 * 4],
+        };
+        assert!(w.read_at_least(512).is_none(), "nothing kept yet");
+        w.replace(&big, thumb_bucket(1600.0)).unwrap();
+        assert!(lib.thumb_path(1, 2048).unwrap().exists(), "1600 px goes in 2048's");
+        let small = w.read_at_least(512).expect("made from the larger one");
+        assert_eq!((small.width, small.height), (512, 256));
+        assert!(lib.thumb_path(1, 512).unwrap().exists(), "and kept");
+        assert_eq!(w.read_below(2048).map(|t| t.width), Some(512));
+        w.replace(&small, 512).unwrap();
+        assert!(!lib.thumb_path(1, 2048).unwrap().exists(), "replaced: no other bucket");
+        assert!(w.read_at_least(1024).is_none());
+
+        // An older version's single file.
+        let thumbs = dir.join(LIBRARY_DIR).join(THUMBS_DIR);
+        w.remove();
+        write_thumb(&thumbs.join("1.jpg"), 384, 192, &[9; 384 * 192 * 4]).unwrap();
+        assert_eq!(w.read_below(512).map(|t| t.width), Some(384));
+        assert!(w.read_at_least(512).is_none());
+
+        // Strays (a removed photo's, at any bucket) are swept; the live photo's stay.
+        write_thumb(&thumbs.join("7-1024.jpg"), 1, 1, &[0; 4]).unwrap();
+        write_thumb(&thumbs.join("7.jpg"), 1, 1, &[0; 4]).unwrap();
+        write_thumb(&thumbs.join("2-512.jpg"), 1, 1, &[0; 4]).unwrap();
+        let again = Library::load(Some(&dir));
+        again.flush();
+        assert!(!thumbs.join("7-1024.jpg").exists() && !thumbs.join("7.jpg").exists());
+        assert!(thumbs.join("2-512.jpg").exists() && thumbs.join("1.jpg").exists());
+        assert_eq!(thumb_file_id("12-2048.jpg"), Some(12));
+        assert_eq!(thumb_file_id("12.jpg"), Some(12));
+        assert_eq!(thumb_file_id("12-300.jpg"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A job started before a reset still holds the old writer: once the reset renewed the
+    /// photo's thumbnails, that writer's writes and removals do nothing, even when it finishes
+    /// after the reset's own write (review finding 6).
+    #[test]
+    fn a_writer_older_than_a_reset_writes_nothing() {
+        let dir = temp_dir("stale-writer");
+        let mut lib = Library::load(Some(&dir));
+        lib.import(&[pair("a"), pair("b")], 0);
+        lib.flush();
+        let thumb = |v: u8| crate::media::Thumb {
+            width: 512,
+            height: 256,
+            rgba: vec![v; 512 * 256 * 4],
+        };
+        let old = lib.thumb_writer(1);
+        let reset = lib.renew_thumbs(1);
+        reset.replace(&thumb(40), 512).unwrap();
+        old.write(&thumb(220), 512).unwrap();
+        old.write(&thumb(220), 1024).unwrap();
+        old.replace(&thumb(220), 2048).unwrap();
+        old.remove();
+        let kept = lib.thumb_writer(1).read_at_least(512).expect("the reset's thumbnail");
+        assert!(kept.rgba[0] < 100, "the edited one never comes back");
+        assert!(!lib.thumb_path(1, 1024).unwrap().exists());
+        assert!(!lib.thumb_path(1, 2048).unwrap().exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Past the disk cap, thumbnails above the smallest bucket go, least recently read first;
+    /// the smallest bucket always stays. An older version's picker cache is emptied once.
+    #[test]
+    fn thumbnails_over_the_disk_cap_lose_their_least_used_large_buckets() {
+        let dir = temp_dir("disk-cap");
+        let thumbs = dir.join("thumbs");
+        std::fs::create_dir_all(&thumbs).unwrap();
+        let file = |name: &str, len: usize, age: u64| {
+            let p = thumbs.join(name);
+            std::fs::write(&p, vec![0u8; len]).unwrap();
+            let at = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(at).unwrap();
+        };
+        file("1-512.jpg", 100, 500);
+        file("1-2048.jpg", 400, 300);
+        file("2-1024.jpg", 300, 200);
+        file("3-2048.jpg", 400, 100);
+        file("2-512.jpg", 100, 900);
+        // 1300 bytes, capped at 1000: the oldest large one (1-2048) goes, then 2-1024.
+        trim_thumbs(&thumbs, 1000);
+        let left = |n: &str| thumbs.join(n).exists();
+        assert!(!left("1-2048.jpg"));
+        assert!(left("2-1024.jpg") && left("3-2048.jpg"), "under the cap after one");
+        trim_thumbs(&thumbs, 300);
+        assert!(!left("2-1024.jpg") && !left("3-2048.jpg"));
+        assert!(left("1-512.jpg") && left("2-512.jpg"), "the smallest bucket stays");
+
+        // Reading one marks it used.
+        let lib_dir = temp_dir("disk-cap-lib");
+        let mut lib = Library::load(Some(&lib_dir));
+        lib.import(&[pair("a"), pair("b")], 0);
+        lib.flush();
+        let t = crate::media::Thumb {
+            width: 1024,
+            height: 512,
+            rgba: vec![9; 1024 * 512 * 4],
+        };
+        let (a, b) = (lib.thumb_writer(1), lib.thumb_writer(2));
+        a.write(&t, 1024).unwrap();
+        b.write(&t, 1024).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(1000);
+        for id in [1, 2] {
+            let p = lib.thumb_path(id, 1024).unwrap();
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
+        }
+        assert!(a.read_at_least(1024).is_some());
+        let size = std::fs::metadata(lib.thumb_path(1, 1024).unwrap()).unwrap().len();
+        trim_thumbs(lib.thumb_path(1, 1024).unwrap().parent().unwrap(), size + 10);
+        assert!(lib.thumb_path(1, 1024).unwrap().exists(), "just read: kept");
+        assert!(!lib.thumb_path(2, 1024).unwrap().exists());
+
+        // The picker's cache from before buckets is emptied once.
+        let picks = lib_dir.join(LIBRARY_DIR).join(PICKS_DIR);
+        std::fs::create_dir_all(&picks).unwrap();
+        std::fs::write(picks.join("old.jpg"), b"x").unwrap();
+        let _ = std::fs::remove_file(lib_dir.join(LIBRARY_DIR).join(PICKS_MARK));
+        Library::load(Some(&lib_dir)).flush();
+        assert!(!picks.join("old.jpg").exists());
+        std::fs::create_dir_all(&picks).unwrap();
+        std::fs::write(picks.join("new.jpg"), b"x").unwrap();
+        Library::load(Some(&lib_dir)).flush();
+        assert!(picks.join("new.jpg").exists(), "only once");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&lib_dir);
+    }
+
     #[test]
     fn writes_for_a_removed_photo_are_dropped_and_strays_swept() {
         let dir = temp_dir("late");
@@ -1013,24 +1389,24 @@ mod tests {
             height: 1,
             rgba: vec![9; 4],
         };
-        writer.write(&t).unwrap();
+        writer.write(&t, 512).unwrap();
         lib.save_record(1, &rec, 7);
         let done = lib.flush();
         assert!(done.contains(&(
             format!("rec:{}", rec.source.id.0),
             Ok(Written::Record { photo: 1, rev: 7 })
         )));
-        assert!(!lib.thumb_path(1).unwrap().exists());
+        assert!(!lib.thumb_path(1, 512).unwrap().exists());
         let edits = CatalogStore {
             dir: dir.join("library/edits"),
         };
         assert!(edits.load(&rec.source.id).unwrap().is_none());
 
         // A stray thumbnail (as from a crash mid-removal) is swept on the next load.
-        write_thumb(&lib.thumb_path(1).unwrap(), 1, 1, &[0; 4]).unwrap();
+        write_thumb(&lib.thumb_path(1, 512).unwrap(), 1, 1, &[0; 4]).unwrap();
         let again = Library::load(Some(&dir));
         again.flush();
-        assert!(!again.thumb_path(1).unwrap().exists());
+        assert!(!again.thumb_path(1, 512).unwrap().exists());
         assert_eq!(uris(&again), ["b"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1097,9 +1473,9 @@ mod tests {
         };
         lib.flush();
         assert!(lib.thumbs_ready());
-        lib.thumb_writer(1).write(&t).unwrap();
-        lib.thumb_writer(2).write(&t).unwrap();
-        let pick = lib.pick_thumb_path("m", 0).unwrap();
+        lib.thumb_writer(1).write(&t, 512).unwrap();
+        lib.thumb_writer(2).write(&t, 512).unwrap();
+        let pick = lib.pick_thumb_path("m", 0, 512).unwrap();
         write_thumb(&pick, 1, 1, &[0; 4]).unwrap();
         lib.flush();
         let mark = dir.join(LIBRARY_DIR).join(UPRIGHT_MARK);
@@ -1110,29 +1486,29 @@ mod tests {
         again.flush();
         assert!(again.thumbs_ready());
         assert!(
-            again.thumb_path(1).unwrap().exists(),
+            again.thumb_path(1, 512).unwrap().exists(),
             "an edited photo's stays"
         );
         assert!(
-            !again.thumb_path(2).unwrap().exists(),
+            !again.thumb_path(2, 512).unwrap().exists(),
             "made again from the original"
         );
         assert!(!pick.exists());
         assert!(mark.exists());
 
         // Interrupted before the mark was written: the next launch cleans up again.
-        again.thumb_writer(2).write(&t).unwrap();
+        again.thumb_writer(2).write(&t, 512).unwrap();
         std::fs::remove_file(&mark).unwrap();
         let third = Library::load(Some(&dir));
         third.flush();
-        assert!(!third.thumb_path(2).unwrap().exists());
+        assert!(!third.thumb_path(2, 512).unwrap().exists());
         assert!(mark.exists());
 
         // Once marked, thumbnails made since stay.
-        third.thumb_writer(2).write(&t).unwrap();
+        third.thumb_writer(2).write(&t, 512).unwrap();
         let fourth = Library::load(Some(&dir));
         fourth.flush();
-        assert!(fourth.thumb_path(2).unwrap().exists());
+        assert!(fourth.thumb_path(2, 512).unwrap().exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

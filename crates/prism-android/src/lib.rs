@@ -3041,6 +3041,7 @@ impl State {
             self.embedded_slot.clone(),
             self.waker.clone(),
         );
+        let platform = self.lib.media.clone();
         self.opened.request(handle, move |h| {
             // A panicked open leaves the engine in an unknown state: assume the worst
             // (the previous photo was already released) and report it as such.
@@ -3056,6 +3057,7 @@ impl State {
                         store.as_ref(),
                         find.as_ref(),
                         &raw_tools,
+                        Some(platform.as_ref()),
                         h,
                     )
                 },
@@ -3897,6 +3899,7 @@ fn open_photo(
         &SessionStore,
         None,
         &DEFAULT_RAW_TOOLS,
+        None,
         handle,
     )
 }
@@ -3912,6 +3915,7 @@ fn open_photo_with(
     store: &dyn EditStore,
     find: Option<&FindOriginal>,
     raw_tools: &[&str],
+    platform: Option<&dyn media::Media>,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
     // One read into memory, moved once into the shared buffer `MemorySource` hands the
@@ -3985,7 +3989,7 @@ fn open_photo_with(
     // never in RAM at once. From here on a failed open leaves the app without a photo
     // rather than with one whose pixels are gone.
     eng.clear_sources();
-    let (img, rec) = match open_plan(eng, &plan, store, &key, raw_tools) {
+    let (size, rec) = match open_plan(eng, &plan, store, &key, raw_tools, platform) {
         Ok(r) => r,
         // A re-editable export whose original or edits the engine can't use opens as the
         // JPEG it is.
@@ -3996,13 +4000,13 @@ fn open_photo_with(
                 key.clone(),
                 format!("This photo's Prism edits can't be used ({e}): opened the JPEG"),
             );
-            open_plan(eng, &plan, store, &key, raw_tools)
+            open_plan(eng, &plan, store, &key, raw_tools, platform)
                 .map_err(|e| OpenErr::cleared(e, open_gen))?
         }
         Err(e) => return Err(OpenErr::cleared(e, open_gen)),
     };
     drop(bytes);
-    let use_binned_stage = should_use_binned_stage(eng, &rec, img.size);
+    let use_binned_stage = should_use_binned_stage(eng, &rec, size);
     // The file can be read again for an export that embeds the original; its bytes are not
     // kept.
     let file = Some(plan.linked.clone().unwrap_or(handle));
@@ -4019,33 +4023,80 @@ fn open_photo_with(
 }
 
 /// Opens `plan`'s bytes in the engine with the record [`Plan::store`] gives, then fits the
-/// record to the source (see below). A record from a re-editable export must also pass the
-/// engine's validation: it comes from a file, not from Prism's own store.
+/// record to the source (see below). Bytes the engine can't decode (a HEIC) are decoded by
+/// `platform` when given ([`platform_source`]). A record from a re-editable export must also
+/// pass the engine's validation: it comes from a file, not from Prism's own store.
 fn open_plan(
     eng: &Engine,
     plan: &Plan,
     store: &dyn EditStore,
     key: &SourceId,
     raw_tools: &[&str],
-) -> Result<(Arc<prism_core::io::SourceImage>, EditRecord), String> {
+    platform: Option<&dyn media::Media>,
+) -> Result<(prism_core::Size, EditRecord), String> {
     let src = MemorySource {
         id: plan.id.clone(),
         bytes: plan.bytes.clone(),
     };
     let store = plan.store(store, key);
     let saved = store.load(&src.id).map_err(|e| e.to_string())?.is_some();
-    let (img, mut rec) = eng.open(&src, &store).map_err(|e| e.to_string())?;
+    // What the record is fitted to: the source's size, reference and mosaic (a raw's).
+    let (size, source, cfa, mut rec) = match eng.open(&src, &store) {
+        Ok((img, rec)) => {
+            let cfa = match &img.pixels {
+                SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
+                SourcePixels::Rgb(_) => None,
+            };
+            let source = SourceRef {
+                id: img.id.clone(),
+                content_hash: img.content_hash,
+            };
+            (img.size, source, cfa, rec)
+        }
+        // Only a HEIF goes to the platform: any other error (over the size limit, a raw the
+        // engine doesn't support) stands.
+        Err(e) if !media::is_heif(&src.bytes) => return Err(e.to_string()),
+        Err(e) => {
+            let max = eng.max_megapixels();
+            let max_pixels = match max {
+                0 => u64::MAX,
+                m => m as u64 * 1_000_000,
+            };
+            // Checked before decoding, as the engine checks the formats it decodes.
+            if let Some((width, height)) = media::heif_size(&src.bytes)
+                && width as u64 * height as u64 > max_pixels
+            {
+                let max_megapixels = max;
+                return Err(IoError::TooLarge { width, height, max_megapixels }.to_string());
+            }
+            let decoded = platform.map(|m| platform_source(m, &src.id, &src.bytes, max_pixels));
+            let Some(img) = decoded.transpose()?.flatten() else {
+                return Err(e.to_string());
+            };
+            let (size, source) = (
+                img.size,
+                SourceRef {
+                    id: img.id.clone(),
+                    content_hash: img.content_hash,
+                },
+            );
+            let fresh = eng.add_source(img).map_err(|e| e.to_string())?;
+            let mut rec = store
+                .load(&src.id)
+                .map_err(|e| e.to_string())?
+                .unwrap_or(fresh);
+            eng.upgrade(&mut rec);
+            (size, source, None, rec)
+        }
+    };
     // A library photo's record follows its entry, so it may have been made from the file's
     // bytes before another app changed them: it now edits these bytes, with a raw block only
     // if they are a raw mosaic (another app may have replaced the file with another format).
-    if rec.source.id != img.id {
-        rec.source = SourceRef {
-            id: img.id.clone(),
-            content_hash: img.content_hash,
-        };
-        match &img.pixels {
-            SourcePixels::Mosaic(m) if rec.raw.is_none() => {
-                if let Some(def) = eng.demosaic_tools(&m.cfa).first().copied() {
+    if rec.source.id != source.id {
+        rec.source = source;
+        match &cfa {
+            Some(cfa) if rec.raw.is_none() => {
+                if let Some(def) = eng.demosaic_tools(cfa).first().copied() {
                     rec.raw = Some(RawBlock {
                         demosaic: rec.instance(def),
                         tools: vec![],
@@ -4053,8 +4104,8 @@ fn open_plan(
                     add_default_raw_tools(eng, &mut rec, raw_tools);
                 }
             }
-            SourcePixels::Mosaic(_) => {}
-            SourcePixels::Rgb(_) => rec.raw = None,
+            Some(_) => {}
+            None => rec.raw = None,
         }
     }
     if !saved {
@@ -4073,7 +4124,42 @@ fn open_plan(
             return Err(errors.join("; "));
         }
     }
-    Ok((img, rec))
+    Ok((size, rec))
+}
+
+/// Photo bytes the engine can't decode (a HEIC) decoded by `platform` at full size
+/// ([`media::Media::decode_image`], at most `max_pixels`) as an sRGB source `id`; `None` when
+/// it can't either.
+fn platform_source(
+    platform: &dyn media::Media,
+    id: &SourceId,
+    bytes: &[u8],
+    max_pixels: u64,
+) -> Result<Option<prism_core::io::SourceImage>, String> {
+    let Some(t) = platform.decode_image(bytes, None, max_pixels)? else {
+        return Ok(None);
+    };
+    let space = prism_core::ColorSpace::builtin("srgb").ok_or("no sRGB")?;
+    let lut: Vec<f32> = (0..=255u8)
+        .map(|v| space.transfer.decode(v as f64 / 255.0) as f32)
+        .collect();
+    let px = t
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| {
+            let c = |v: u8| lut[v as usize];
+            [c(p[0]), c(p[1]), c(p[2]), p[3] as f32 / 255.0]
+        })
+        .collect();
+    Ok(Some(prism_core::io::SourceImage::new(
+        id.clone(),
+        prism_core::util::hash_bytes(bytes),
+        prism_core::Size::new(t.width, t.height),
+        space.primaries,
+        SourcePixels::Rgb(px),
+    )))
 }
 
 /// What an open decodes, and with which record.
@@ -9620,6 +9706,7 @@ impl State {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    s.lib.scale.set(cx.env().scale.max(0.5));
     match s.lib.screen {
         library_ui::Screen::Library => return library_ui::library_view(s, cx.safe_area()),
         library_ui::Screen::Picker => return library_ui::picker_view(s, cx.safe_area()),

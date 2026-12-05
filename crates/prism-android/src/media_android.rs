@@ -10,7 +10,7 @@
 use crate::export::ExportLocation;
 use crate::media::{Access, Exists, Media, MediaItem, Thumb, media_store_id, parse_media_store};
 use jni::objects::{
-    GlobalRef, JByteArray, JClass, JLongArray, JObject, JObjectArray, JString, JValue,
+    GlobalRef, JByteArray, JByteBuffer, JClass, JLongArray, JObject, JObjectArray, JString, JValue,
 };
 use jni::{JNIEnv, JavaVM};
 use rune::{FileHandle, FileHandleProvider};
@@ -114,6 +114,55 @@ fn bridge_files_dir() -> Option<PathBuf> {
 
 pub(crate) struct MediaStore;
 
+/// A decoded image as `PrismMedia.decodeImage` lays it out: width, height and row bytes
+/// (big-endian), then rows of premultiplied RGBA, made straight RGBA.
+fn bridge_pixels(b: &[u8]) -> Result<Thumb, String> {
+    let bad = || "bad image from the platform".to_string();
+    let be = |at: usize| -> Option<usize> {
+        Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize)
+    };
+    let (width, height, stride) = (be(0).ok_or_else(bad)?, be(4).ok_or_else(bad)?, be(8).ok_or_else(bad)?);
+    let rows = b.get(12..).ok_or_else(bad)?;
+    if stride < width * 4 || rows.len() < stride * height {
+        return Err(bad());
+    }
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for row in rows.chunks_exact(stride).take(height) {
+        for p in row[..width * 4].as_chunks::<4>().0 {
+            let a = p[3];
+            let un = |c: u8| match a {
+                255 => c,
+                0 => 0,
+                _ => ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8,
+            };
+            rgba.extend([un(p[0]), un(p[1]), un(p[2]), a]);
+        }
+    }
+    Ok(Thumb {
+        width: width as u32,
+        height: height as u32,
+        rgba,
+    })
+}
+
+/// An image the Kotlin side returned (`PrismMedia.rgba`): width and height (big-endian u32),
+/// then RGBA.
+fn bridge_rgba(b: &[u8]) -> Result<Thumb, String> {
+    let (Some(w), Some(h), Some(rgba)) = (b.get(0..4), b.get(4..8), b.get(8..)) else {
+        return Err("bad image from the platform".into());
+    };
+    let width = u32::from_be_bytes(w.try_into().expect("4 bytes"));
+    let height = u32::from_be_bytes(h.try_into().expect("4 bytes"));
+    if rgba.len() as u64 != width as u64 * height as u64 * 4 {
+        return Err("bad image from the platform".into());
+    }
+    Ok(Thumb {
+        width,
+        height,
+        rgba: rgba.to_vec(),
+    })
+}
+
 impl Media for MediaStore {
     fn access(&self) -> Access {
         match with_bridge(|env, c| env.call_static_method(c, "access", "()I", &[])?.i()) {
@@ -189,20 +238,43 @@ impl Media for MediaStore {
             }
             env.convert_byte_array(JByteArray::from(obj)).map(Some)
         })?;
-        let Some(b) = bytes.filter(|b| b.len() >= 8) else {
-            return Ok(None);
-        };
-        let width = u32::from_be_bytes(b[0..4].try_into().expect("4 bytes"));
-        let height = u32::from_be_bytes(b[4..8].try_into().expect("4 bytes"));
-        let rgba = b[8..].to_vec();
-        if rgba.len() as u64 != width as u64 * height as u64 * 4 {
-            return Err("bad thumbnail".into());
-        }
-        Ok(Some(Thumb {
-            width,
-            height,
-            rgba,
-        }))
+        bytes.map(|b| bridge_rgba(&b)).transpose()
+    }
+
+    /// The file goes to Kotlin as a direct buffer over `bytes` and the pixels come back in
+    /// one (`PrismMedia.decodeImage`): neither is copied onto the Java heap.
+    fn decode_image(
+        &self,
+        bytes: &[u8],
+        long_edge: Option<u32>,
+        max_pixels: u64,
+    ) -> Result<Option<Thumb>, String> {
+        with_bridge(|env, c| {
+            // SAFETY: the buffer lives for this call only, and Kotlin only reads it.
+            let file = unsafe { env.new_direct_byte_buffer(bytes.as_ptr().cast_mut(), bytes.len()) }?;
+            let obj = env
+                .call_static_method(
+                    c,
+                    "decodeImage",
+                    "(Ljava/nio/ByteBuffer;IJ)Ljava/nio/ByteBuffer;",
+                    &[
+                        JValue::Object(&file),
+                        JValue::Int(long_edge.map_or(0, |l| l.min(i32::MAX as u32) as i32)),
+                        JValue::Long(max_pixels.min(i64::MAX as u64) as i64),
+                    ],
+                )?
+                .l()?;
+            if obj.is_null() {
+                return Ok(None);
+            }
+            let out = JByteBuffer::from(obj);
+            let at = env.get_direct_buffer_address(&out)?;
+            let len = env.get_direct_buffer_capacity(&out)?;
+            // SAFETY: the buffer is Kotlin's, alive (referenced from this local frame).
+            let px = unsafe { std::slice::from_raw_parts(at, len) };
+            Ok(Some(bridge_pixels(px)))
+        })?
+        .transpose()
     }
 
     fn write_export(
