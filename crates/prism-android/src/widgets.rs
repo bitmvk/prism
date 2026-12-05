@@ -43,55 +43,59 @@ pub(crate) const DRAG_SLOP: f32 = 2.0;
 const AXIS_DECIDE: f32 = 12.0;
 
 /// What a drag on a horizontal control (a slider, range bar or matrix cell) is: not decided
-/// yet, changing the value (less the sideways travel `dx0` it took to decide, so the value
-/// starts from where it was rather than jumping by the threshold), or
-/// scrolling the bottom panel (from its scroll offset `from` and the vertical travel `dy0` at
-/// the decision). A decision holds until the finger lifts.
+/// yet, changing the value (by all the sideways travel since the press, so once it latches the
+/// value sits under the finger with no lag), or scrolling the bottom panel (from its scroll
+/// offset `from` and the vertical travel `dy0` at the decision). A decision holds until the
+/// finger lifts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum AxisLock {
     Undecided,
-    Value { dx0: f32 },
+    Value,
     Pan { from: f32, dy0: f32 },
 }
 
 /// Starts a drag on the horizontal control `key` ([`axis_move`]). Each control keeps its own
-/// lock, so a second finger on another control leaves this one's alone.
+/// lock, so a second finger on another control leaves this one's alone. A fling of the panel
+/// still running stops, as a finger on a scrolling list stops it.
 pub(crate) fn axis_down(s: &mut State, key: &str) {
     s.axis_lock.insert(key.to_string(), AxisLock::Undecided);
+    s.panel_fling.stop();
 }
 
 /// Decides what a move of a drag on the horizontal control `key` does, and returns the
-/// sideways travel to apply to the value: `Some` once the drag changes the value, measured
-/// from where it decided so the value never jumps, `None` while undecided or scrolling.
+/// sideways travel to apply to the value: `Some` once the drag changes the value (all the
+/// travel since the press, so the value tracks the finger), `None` while undecided or
+/// scrolling.
 ///
 /// Rune hands such a control (`touch_drag_axis(true)`) every finger whose first 8 points went
 /// mostly sideways, which a thumb swiping up often does; its later sideways drift would then
 /// change the value. So the control only changes its value once the finger has gone
 /// [`AXIS_DECIDE`] points mostly sideways; a finger that goes that far mostly up or down
-/// scrolls the panel instead. Either decision holds for the rest of the drag.
+/// scrolls the panel instead ([`PanelFling`] carries it on after the lift). Either decision
+/// holds for the rest of the drag.
 pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> Option<f32> {
     let lock = s.axis_lock.get(key).copied().unwrap_or(AxisLock::Undecided);
     let lock = match lock {
         AxisLock::Undecided if d.dy.abs() > d.dx.abs() && d.dy.abs() >= AXIS_DECIDE => {
+            s.panel_fling.stop();
             AxisLock::Pan {
                 from: s.panel_scroll.get().offset,
                 dy0: d.dy,
             }
         }
         AxisLock::Undecided if d.dx.abs() >= d.dy.abs() && d.dx.abs() >= AXIS_DECIDE => {
-            // At most the threshold: a quick finger's first move past it still counts.
-            AxisLock::Value {
-                dx0: d.dx.clamp(-AXIS_DECIDE, AXIS_DECIDE),
-            }
+            AxisLock::Value
         }
         l => l,
     };
     s.axis_lock.insert(key.to_string(), lock);
     match lock {
-        AxisLock::Value { dx0 } => return Some(d.dx - dx0),
+        AxisLock::Value => return Some(d.dx),
         AxisLock::Pan { from, dy0 } => {
             let max = s.panel_scroll.get().max;
-            tx.scroll_to_y("panel", (from - (d.dy - dy0)).clamp(0.0, max));
+            let to = (from - (d.dy - dy0)).clamp(0.0, max);
+            tx.scroll_to_y("panel", to);
+            s.panel_fling.track(tx.clock(), to);
         }
         AxisLock::Undecided => {}
     }
@@ -101,16 +105,112 @@ pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -
 }
 
 /// Ends a drag on the horizontal control `key`, and returns the sideways travel the release
-/// applies to the value, as [`axis_move`] does: `None` when the drag scrolled the panel or,
-/// still undecided, went more up or down than sideways (past [`DRAG_SLOP`]). A short drag that
-/// never decided applies all its travel; a tap's wobble keeps it a tap. The panel gets no fling
-/// on release: Rune's `Tx` has no fling request and `Drag` carries no velocity.
-pub(crate) fn axis_up(s: &mut State, key: &str, d: &Drag) -> Option<f32> {
+/// applies to the value, as [`axis_move`] does: `None` when the drag scrolled the panel (which
+/// flings on at the finger's speed, [`PanelFling`]) or, still undecided, went more up or down
+/// than sideways (past [`DRAG_SLOP`]). A short drag that never decided applies all its travel;
+/// a tap's wobble keeps it a tap.
+pub(crate) fn axis_up(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> Option<f32> {
     match s.axis_lock.remove(key).unwrap_or(AxisLock::Undecided) {
-        AxisLock::Value { dx0 } => Some(d.dx - dx0),
-        AxisLock::Pan { .. } => None,
+        AxisLock::Value => Some(d.dx),
+        AxisLock::Pan { from, dy0 } => {
+            if !d.cancelled() {
+                let max = s.panel_scroll.get().max;
+                let to = (from - (d.dy - dy0)).clamp(0.0, max);
+                let of = crate::panel_view(s);
+                s.panel_fling.release(tx.clock(), to, max, of);
+                if s.panel_fling.running() {
+                    tx.wake_after(std::time::Duration::ZERO);
+                }
+            }
+            None
+        }
         AxisLock::Undecided if d.dy.abs() > d.dx.abs() && d.dy.abs() >= DRAG_SLOP => None,
         AxisLock::Undecided => Some(d.dx),
+    }
+}
+
+/// How far back from the lift a fling measures the finger's speed, in seconds.
+const FLING_WINDOW: f64 = 0.1;
+/// A fling's speed decays by `e` every this many seconds.
+const FLING_DECAY: f64 = 0.325;
+/// Below this speed (points per second) a fling stops, and a release this slow doesn't start
+/// one.
+const FLING_MIN_SPEED: f32 = 40.0;
+
+/// The bottom panel's scroll carried on after a finger that scrolled it through a horizontal
+/// control lifts ([`axis_up`]): it starts at the finger's speed over the last
+/// [`FLING_WINDOW`] and slows exponentially, a step per frame ([`PanelFling::step`], from
+/// `poll`), until it stops or reaches an end. Rune scrolls the panel itself under a finger
+/// that lands off the controls, with its own fling.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PanelFling {
+    /// The scroll offsets the drag reached and when, newest last, back to [`FLING_WINDOW`].
+    samples: Vec<(f64, f32)>,
+    /// The running fling: offset, speed (points per second, positive scrolls down), the
+    /// clock it was last stepped at, and the panel's scroll range.
+    run: Option<(f32, f32, f64, f32)>,
+    /// The panel it scrolls: once another shows, or none, the fling stops.
+    of: Option<crate::PanelView>,
+}
+
+impl PanelFling {
+    /// Records the drag's scroll offset `at` clock `t`.
+    pub(crate) fn track(&mut self, t: f64, at: f32) {
+        self.samples.push((t, at));
+        // Keep one sample older than the window, so the speed spans all of it.
+        while self.samples.len() > 2 && self.samples[1].0 < t - FLING_WINDOW {
+            self.samples.remove(0);
+        }
+    }
+
+    /// The finger lifted at clock `t` with panel `of` at `at` (of `0..=max`): starts a fling
+    /// at its speed over the last [`FLING_WINDOW`], if it was moving.
+    pub(crate) fn release(&mut self, t: f64, at: f32, max: f32, of: crate::PanelView) {
+        self.track(t, at);
+        let samples = std::mem::take(&mut self.samples);
+        self.run = None;
+        self.of = Some(of);
+        let Some(&(t0, p0)) = samples.iter().find(|(st, _)| *st >= t - FLING_WINDOW - 1e-9)
+        else {
+            return;
+        };
+        let dt = (t - t0) as f32;
+        if dt <= 1e-4 {
+            return;
+        }
+        let v = (at - p0) / dt;
+        if v.abs() >= FLING_MIN_SPEED {
+            self.run = Some((at, v, t, max));
+        }
+    }
+
+    pub(crate) fn running(&self) -> bool {
+        self.run.is_some()
+    }
+
+    /// Stops a running fling and forgets the drag's samples.
+    pub(crate) fn stop(&mut self) {
+        self.run = None;
+        self.samples.clear();
+    }
+
+    /// Advances a running fling to clock `t`, with panel `now` showing: the offset to scroll
+    /// the panel to, or `None` when no fling runs. The fling ends at an end of the range, once
+    /// slow, or once its panel has changed or closed, whatever changed it.
+    pub(crate) fn step(&mut self, t: f64, now: crate::PanelView) -> Option<f32> {
+        let (at, v, t0, max) = self.run?;
+        if self.of != Some(now) {
+            self.stop();
+            return None;
+        }
+        let dt = (t - t0).max(0.0);
+        // Exact for speed `v·e^(−t/τ)`: the distance it covers over `dt`.
+        let k = (-dt / FLING_DECAY).exp();
+        let next = (at + v * (FLING_DECAY * (1.0 - k)) as f32).clamp(0.0, max);
+        let v = v * k as f32;
+        let ended = v.abs() < FLING_MIN_SPEED || next <= 0.0 || next >= max;
+        self.run = (!ended).then_some((next, v, t, max));
+        Some(next)
     }
 }
 
@@ -512,7 +612,7 @@ pub(crate) fn slider_with_track(
                         return;
                     }
                     let start = d.data;
-                    let travel = axis_up(s, &key, d);
+                    let travel = axis_up(s, &key, d, tx);
                     let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
                     let moved = (live_val(s) - start).abs() > 1e-6;
                     let Some(dx) = travel.filter(|_| !d.cancelled()) else {
@@ -2859,7 +2959,7 @@ pub(crate) fn range(
                     let is_lo = d.data > 0.0;
                     let start = d.data.abs() - 1.0;
                     let cur = if is_lo { r.lo } else { r.hi };
-                    let travel = axis_up(s, &key, d);
+                    let travel = axis_up(s, &key, d, tx);
                     let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
                     let moved = (cur - start).abs() > 1e-6;
                     let Some(dx) = travel.filter(|_| !d.cancelled()) else {
@@ -3221,7 +3321,7 @@ pub(crate) fn matrix3(
                                 return;
                             }
                             let cur = m.0[row_i][col_i] as f32;
-                            let travel = axis_up(s, &cell_key, d);
+                            let travel = axis_up(s, &cell_key, d, tx);
                             let dragged = s.drag_moved.remove(&cell_key) || d.dx.abs() >= DRAG_SLOP;
                             let moved = (cur - d.data).abs() > 1e-6;
                             let Some(dx) = travel.filter(|_| !d.cancelled()) else {
