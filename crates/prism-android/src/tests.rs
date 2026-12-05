@@ -3847,12 +3847,10 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
         "the disabled toggle stays off"
     );
 
-    // Once the transform is coverable again, the same switch is enabled. (A small Vertical
-    // keeps Geometry touched: untouched, Constrain is always on and its switch fixed.)
+    // Once the transform is coverable again, the same switch is enabled.
     rt.update(|s, _| {
         for (key, _) in extremes {
-            let v = if key == "vertical" { 10.0 } else { 0.0 };
-            set_param(s, id, &path(key), v, Quality::Final);
+            set_param(s, id, &path(key), 0.0, Quality::Final);
         }
     });
     settle(&mut rt, "coverable again", idle);
@@ -11203,7 +11201,7 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
 
 /// A raw photo whose file carries a pincushion correction with lateral CA, with two
 /// Geometry instances: `manual` zoomed in by hand to 150 % with Constrain on, `auto`
-/// untouched (always constrained) at 100 %.
+/// at its defaults (Constrain on) at 100 %.
 fn warped_raw(eng: &Engine) -> (EditRecord, InstanceId, InstanceId) {
     use prism_core::io::{Cfa, LensWarp, Mosaic, SourceImage, SourcePixels};
     let mut img = SourceImage::new(
@@ -11301,14 +11299,14 @@ fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
         settle(rt, key, idle);
     };
     assert_eq!(scale(&rt, auto), 100.0);
-    // Chromatic aberration does not refit (the untouched Geometry would zoom in).
+    // Chromatic aberration does not refit (the default, constrained Geometry would zoom in).
     press(&mut rt, "raw-chromatic-aberration");
     assert_eq!(scale(&rt, auto), 100.0, "CA toggles never refit");
     // Distortion off: the uncorrected frame is covered at the current Scales.
     press(&mut rt, "raw-distortion");
     assert_eq!(scale(&rt, auto), 100.0);
     assert_eq!(scale(&rt, manual), 150.0);
-    // Distortion on: the corrected frame has blank corners; the untouched Geometry zooms
+    // Distortion on: the corrected frame has blank corners; the default Geometry zooms
     // in to crop them out, the hand-set 150 % already does and stays.
     press(&mut rt, "raw-distortion");
     let fitted = scale(&rt, auto);
@@ -11610,7 +11608,7 @@ fn constrain_switch_appears_only_in_geometry_section() {
         "Crop & Rotate has no Constrain crop switch"
     );
 
-    // Geometry tab: Constrain crop switch appears here and defaults to OFF.
+    // Geometry tab: Constrain crop switch appears here and defaults to ON.
     tap(&mut rt, &format!("tab-{}-geometry", id.0));
     rt.frame(1.0 / 60.0);
     assert!(
@@ -11618,8 +11616,8 @@ fn constrain_switch_appears_only_in_geometry_section() {
         "Constrain switch appears on Geometry tab"
     );
     assert!(
-        !current_bool(&rt.state, id, &constrain_path),
-        "Constrain switch defaults to off"
+        current_bool(&rt.state, id, &constrain_path),
+        "Constrain switch defaults to on"
     );
 }
 
@@ -12288,7 +12286,7 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
             .params
             .get_at_as::<bool>("geometry.constrain"),
         Some(true),
-        "Constrain crop stays on (the first Geometry edit, Vertical, kept it on)"
+        "Constrain crop stays as it was (on, its default): a guide never changes it"
     );
 
     // One undo restores the guide list and the manual correction.
@@ -13581,10 +13579,10 @@ fn switch_on(rt: &mut Runtime<State>, key: &str) -> bool {
     knob[0] + knob[2] * 0.5 > row[0] + row[2] - 25.0
 }
 
-/// The Guided panel ends with the Geometry tab's Constrain crop switch, the same setting,
-/// showing the effective state: on (and fixed) while Geometry is untouched, still on after
-/// the first guide, so it never flips by itself. Guided Upright honours it: on, Scale fits
-/// so no corners are empty; off, Scale is 100 %. The panel shows the edit itself, cropped.
+/// The Guided panel ends with the Geometry tab's Constrain crop switch, the same setting:
+/// on by default, switchable before any guide, and a guide never changes it. Guided Upright
+/// honours it: on, Scale fits so no corners are empty; off, Scale is 100 %. The panel shows
+/// the edit itself, cropped.
 #[test]
 fn guided_panel_constrain_crop_toggle() {
     let mut rt = opened();
@@ -13600,14 +13598,14 @@ fn guided_panel_constrain_crop_toggle() {
             p.get_at_as::<f32>("geometry.scale").unwrap_or(100.0),
         )
     };
-    // Untouched: always constrained, and the switch says so; pressing it changes nothing.
-    assert!(switch_on(&mut rt, &toggle), "on before the first guide");
-    assert!(texts(&rt).iter().any(|t| t == "Always on until Geometry is changed"));
+    // On by default, and switchable before the first guide.
+    assert!(switch_on(&mut rt, &toggle), "on by default");
     tap(&mut rt, &toggle);
-    settle(&mut rt, "pressed", idle);
-    assert!(switch_on(&mut rt, &toggle) && guide_count(&rt, id) == 0);
+    settle(&mut rt, "off before a guide", idle);
+    assert!(!switch_on(&mut rt, &toggle) && guide_count(&rt, id) == 0);
 
-    // A strongly tilted guide: correcting it leaves empty corners at 100 %.
+    // A strongly tilted guide: correcting it leaves empty corners at 100 %, and the guide
+    // leaves the switch off.
     draw_guide_from(&mut rt, id, 0.2, 0.32);
     settle(&mut rt, "guide", idle);
     rt.frame(0.0);
@@ -13620,16 +13618,19 @@ fn guided_panel_constrain_crop_toggle() {
         (t[1] + t[3] - (panel[1] + panel[3])).abs() < 1.0,
         "the switch {t:?} ends the panel {panel:?}"
     );
-    let (on, fit) = get(&rt);
-    assert!(on && fit > 100.5, "the first guide keeps it on: Scale {fit}");
-    assert!(switch_on(&mut rt, &toggle), "still on: it did not flip");
+    assert_eq!(get(&rt), (false, 100.0), "off: 100 %, empty corners allowed");
+    assert!(!switch_on(&mut rt, &toggle), "the guide did not turn it on");
 
     tap(&mut rt, &toggle);
-    settle(&mut rt, "constrain off", idle);
-    assert_eq!(get(&rt), (false, 100.0), "off: 100 %, empty corners allowed");
-    assert!(!switch_on(&mut rt, &toggle));
-    tap(&mut rt, &toggle);
     settle(&mut rt, "constrain on", idle);
+    let (on, fit) = get(&rt);
+    assert!(on && fit > 100.5, "on: Scale fits {fit}");
+    assert!(switch_on(&mut rt, &toggle));
+    tap(&mut rt, &toggle);
+    settle(&mut rt, "constrain off", idle);
+    assert_eq!(get(&rt), (false, 100.0), "off again: 100 %");
+    tap(&mut rt, &toggle);
+    settle(&mut rt, "constrain on again", idle);
     assert_eq!(get(&rt), (true, fit), "on again: the same fit");
 
     // The Geometry tab's switch is the same setting.
@@ -13641,14 +13642,31 @@ fn guided_panel_constrain_crop_toggle() {
     assert_eq!(get(&rt), (false, 100.0));
 }
 
-/// The first Geometry slider edit keeps Constrain crop on (the switch showed it on while
-/// Geometry was untouched), so the switch never flips by itself.
+/// Constrain crop switches off on the Geometry tab without touching a slider; Crop &
+/// Rotate then straightens without zooming, and a later Geometry edit leaves it off.
 #[test]
-fn the_first_geometry_edit_keeps_constrain_on() {
+fn constrain_switches_off_before_any_geometry_edit_and_stays_off() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
     let toggle = param_key(id, &[Seg::Key("geometry".into()), Seg::Key("constrain".into())]);
-    assert!(switch_on(&mut rt, &toggle), "untouched: on");
+    assert!(switch_on(&mut rt, &toggle), "on by default");
+    tap(&mut rt, &toggle);
+    settle(&mut rt, "off", idle);
+    assert!(!switch_on(&mut rt, &toggle));
+    rt.update(|s, _| {
+        let straighten = [Seg::Key("crop".into()), Seg::Key("straighten".into())];
+        set_param(s, id, &straighten, 10.0, Quality::Final);
+    });
+    settle(&mut rt, "straighten", idle);
+    let scale = |rt: &Runtime<State>| {
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .params
+            .get_at_as::<f32>("geometry.scale")
+            .unwrap()
+    };
+    assert_eq!(scale(&rt), 100.0, "straighten leaves empty corners");
     let vertical = [Seg::Key("geometry".into()), Seg::Key("vertical".into())];
     reveal_in_panel(&mut rt, &param_key(id, &vertical));
     rt.frame(0.0);
@@ -13664,9 +13682,9 @@ fn the_first_geometry_edit_keeps_constrain_on() {
     rt.frame(0.0);
     let p = &rt.state.find_instance(id).unwrap().params;
     assert_ne!(p.get_at_as::<f32>("geometry.vertical"), Some(0.0), "Vertical moved");
-    assert_eq!(p.get_at_as::<bool>("geometry.constrain"), Some(true));
-    assert!(p.get_at_as::<f32>("geometry.scale").unwrap() > 100.0, "the fit applies");
-    assert!(switch_on(&mut rt, &toggle), "still on");
+    assert_eq!(p.get_at_as::<bool>("geometry.constrain"), Some(false));
+    assert_eq!(scale(&rt), 100.0);
+    assert!(!switch_on(&mut rt, &toggle), "still off");
 }
 
 /// In the Guided panel (the cropped result) an endpoint off screen gets its handle where

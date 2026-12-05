@@ -5529,15 +5529,12 @@ fn split_path(path: &[Seg]) -> (ParamPath, &[Seg]) {
 /// same params so they land in the same edit (one undo step):
 /// - A Scale reset to 100 (double-tap; a drag through 100 is not a reset) must refit at
 ///   once, but `on_change` cannot rewrite the changed value. Re-running the unchanged
-///   crop-rect path lets effective Constrain write the fit.
+///   crop-rect path lets Constrain write the fit.
 /// - The first guide (list empty → non-empty) zeroes manual Vertical, Horizontal and Rotate
 ///   (Straighten follows Rotate), Lightroom-style. `on_change` cannot see the previous list.
 ///   Clearing guides does not restore them; Undo does.
-/// - The first Geometry edit (untouched → touched, [`prism_tools::geometry_is_untouched`])
-///   turns Constrain crop on unless even the maximum Scale cannot cover the crop. An
-///   untouched Geometry is always constrained and its switch shows on, so the switch never
-///   flips by itself; the user turns it off afterwards. A Scale set by hand is written again
-///   after the fit, so it stays (lowering it below the fit then turns Constrain off as usual).
+///
+/// Constrain crop is never turned on here: it follows its switch alone.
 fn geometry_follow_ups(
     def: &ToolDef,
     before: &Params,
@@ -5566,23 +5563,6 @@ fn geometry_follow_ups(
             "geometry.rotate",
         ] {
             apply(params, key, ParamValue::Float(0.0));
-        }
-    }
-    let first_touch = prism_tools::geometry_is_untouched(before)
-        && !prism_tools::geometry_is_untouched(params)
-        && !schema.is("geometry")
-        && !schema.is("geometry.constrain");
-    if first_touch
-        && params.get_at_as::<bool>("geometry.constrain") != Some(true)
-        && prism_tools::geometry_can_constrain(params, ctx)
-    {
-        let by_hand = schema
-            .is("geometry.scale")
-            .then(|| params.get_at("geometry.scale").cloned())
-            .flatten();
-        apply(params, "geometry.constrain", ParamValue::Bool(true));
-        if let Some(v) = by_hand {
-            apply(params, "geometry.scale", v);
         }
     }
 }
@@ -7634,20 +7614,16 @@ fn constrain_path() -> Vec<Seg> {
     vec![Seg::Key("geometry".into()), Seg::Key("constrain".into())]
 }
 
-/// The Constrain crop switch of geometry instance `id`. It shows the effective state
-/// ([`prism_tools::geometry_effective_constrain`]), so it never changes behind the user's
-/// back: while Geometry is untouched the crop is always constrained, so the switch is on
-/// and disabled, and the first Geometry edit keeps it on ([`geometry_follow_ups`]). It
-/// cannot be turned on when even the maximum Scale leaves part of the crop uncovered: it is
-/// disabled there rather than let a true toggle lie; a toggle that is somehow already on
-/// stays enabled so it can be turned off.
+/// The Constrain crop switch of geometry instance `id`, always switchable. It cannot be
+/// turned on when even the maximum Scale leaves part of the crop uncovered: it is disabled
+/// there rather than let a true toggle lie; a toggle that is somehow already on stays
+/// enabled so it can be turned off.
 fn constrain_toggle(s: &State, id: InstanceId, label: &str) -> El {
     let Some(inst) = s.find_instance(id) else {
         return el();
     };
     let p = &inst.params;
-    let untouched = prism_tools::geometry_is_untouched(p);
-    let on = prism_tools::geometry_effective_constrain(p);
+    let on = prism_tools::geometry_constrain(p);
     let cannot_cover = !on
         && s.engine
             .as_ref()
@@ -7657,12 +7633,8 @@ fn constrain_toggle(s: &State, id: InstanceId, label: &str) -> El {
                 Some(!prism_tools::geometry_can_constrain(p, &ctx))
             })
             .unwrap_or(false);
-    let hint = if untouched {
-        Some("Always on until Geometry is changed")
-    } else {
-        cannot_cover.then_some("Can't fill the crop at these settings")
-    };
-    widgets::toggle(id, &constrain_path(), label, on, untouched || cannot_cover, hint)
+    let hint = cannot_cover.then_some("Can't fill the crop at these settings");
+    widgets::toggle(id, &constrain_path(), label, on, cannot_cover, hint)
 }
 
 /// Opens the Guided panel on geometry instance `id`: its guides can be picked and edited,
@@ -8186,7 +8158,7 @@ fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
                 StackEntry::Tool(i)
                     if i.enabled
                         && i.tool.0 == "builtin.geometry"
-                        && prism_tools::geometry_effective_constrain(&i.params) =>
+                        && prism_tools::geometry_constrain(&i.params) =>
                 {
                     out.extend(i.params.get_at("crop.rect").map(|r| (i.id, r.clone())));
                 }
