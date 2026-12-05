@@ -75,10 +75,12 @@ pub(crate) fn axis_down(s: &mut State, key: &str) {
 /// change the value. So the control only changes its value once the finger has gone
 /// [`AXIS_DECIDE`] points mostly sideways; a finger that goes that far mostly up or down
 /// scrolls the panel instead ([`PanelFling`] carries it on after the lift). Either decision
-/// holds for the rest of the drag.
+/// holds for the rest of the drag. Outside the phone layout the value follows at once.
 pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> Option<f32> {
     let lock = s.axis_lock.get(key).copied().unwrap_or(AxisLock::Undecided);
     let lock = match lock {
+        // A desktop's pointer drags the value at once: its panels scroll by wheel.
+        AxisLock::Undecided if !s.phone() => AxisLock::Value,
         AxisLock::Undecided if d.dy.abs() > d.dx.abs() && d.dy.abs() >= AXIS_DECIDE => {
             s.panel_fling.stop();
             AxisLock::Pan {

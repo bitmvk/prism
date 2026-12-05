@@ -251,7 +251,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
         view: canvas_switch_view,
         setup: None,
         poll: None,
-        ..app()
+        ..phone_app()
     };
     let mut rt = App::new(spec).headless_runtime((390.0, 400.0), Env::new(true, 1.0));
     let eng = engine_with(vec![
@@ -333,7 +333,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         view: every_kind_view,
         setup: None,
         poll: None,
-        ..app()
+        ..phone_app()
     };
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = engine_with(vec![every_kind_tool()]);
@@ -1276,7 +1276,7 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
         view: every_kind_view,
         setup: None,
         poll: None,
-        ..app()
+        ..phone_app()
     };
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = engine_with(vec![every_kind_tool()]);
@@ -1328,7 +1328,7 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
         view: every_kind_view,
         setup: None,
         poll: None,
-        ..app()
+        ..phone_app()
     };
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = engine_with(vec![every_kind_tool()]);
@@ -1534,7 +1534,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         view: every_kind_view,
         setup: None,
         poll: None,
-        ..app()
+        ..phone_app()
     };
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = engine_with(vec![every_kind_tool()]);
@@ -1983,7 +1983,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
         },
         setup: None,
         poll: None,
-        ..app()
+        ..phone_app()
     };
     let mut crt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     crt.update(|s, _| {
@@ -2106,7 +2106,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
         },
         setup: None,
         poll: None,
-        ..app()
+        ..phone_app()
     };
     let mut brt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     brt.update(|s, _| {
@@ -2158,7 +2158,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
         },
         setup: None,
         poll: None,
-        ..app()
+        ..phone_app()
     };
     let mut crt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     crt.update(|s, _| {
@@ -2248,7 +2248,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
         },
         setup: None,
         poll: None,
-        ..app()
+        ..phone_app()
     };
     let mut crt = App::new(app_spec).headless_runtime((390.0, 900.0), Env::new(true, 1.0));
     crt.update(|s, _| {
@@ -2830,7 +2830,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
         },
         setup: None,
         poll: None,
-        ..app()
+        ..phone_app()
     };
     let mut rt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     rt.update(|s, _| {

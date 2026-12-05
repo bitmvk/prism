@@ -306,7 +306,7 @@ impl SharpenChoice {
 /// Where exports are written.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ExportLocation {
+pub enum ExportLocation {
     /// The "Prism" album: Pictures/Prism.
     #[default]
     PrismAlbum,
@@ -316,7 +316,7 @@ pub(crate) enum ExportLocation {
 }
 
 impl ExportLocation {
-    pub(crate) fn label(&self) -> String {
+    pub fn label(&self) -> String {
         match self {
             Self::PrismAlbum => "Prism album".into(),
             Self::Folder { name, .. } => name.clone(),
@@ -461,8 +461,7 @@ fn exif_for(
 /// the BT.709 colour standard the HEVC encoder tags it with: the Y plane, then U and V at half
 /// size, each chroma sample the average of its 2×2 pixels. What the HEVC encoder takes
 /// ([`Media::encode_heic`]).
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(crate) fn i420(img: &ExportImage) -> Vec<u8> {
+pub fn i420(img: &ExportImage) -> Vec<u8> {
     let (w, h) = (img.size.w as usize, img.size.h as usize);
     let rgb = img.to_rgb8();
     let px = |x: usize, y: usize| {
@@ -537,7 +536,7 @@ pub(crate) fn stem(name: &str) -> &str {
 
 /// `name`, or the first of `stem (1).ext`, `stem (2).ext`, … that `taken` doesn't hold
 /// (compared without case, as Android's storage does).
-pub(crate) fn unique_name(name: &str, taken: &[String]) -> String {
+pub fn unique_name(name: &str, taken: &[String]) -> String {
     let is_taken = |n: &str| taken.iter().any(|t| t.eq_ignore_ascii_case(n));
     if !is_taken(name) {
         return name.to_string();

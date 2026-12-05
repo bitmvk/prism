@@ -12,6 +12,44 @@ pub(crate) struct ExportOut {
     pub(crate) notice: Option<nd_export::Notice>,
 }
 
+/// How the editor lays itself out, chosen by the shell ([`crate::editor::set_layout`]): the
+/// phone's touch layout, or a desktop shell's own. Interactions only a phone has check it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    /// The touch layout: a bottom panel over the tool row, which shrinks the photo, is capped
+    /// at a third of the window and swipes down to close; a tap on the photo hides the
+    /// controls (or closes the panel); dragging on the photo adjusts the open tool's sliders;
+    /// a floating button opens the stack; slider drags lock to an axis.
+    #[default]
+    Phone,
+    /// A desktop shell lays out panels itself: none of the phone-only interactions apply.
+    Desktop,
+}
+
+/// What a shell gives the editor ([`crate::app`]).
+#[derive(Clone, Copy)]
+pub struct Platform {
+    /// Makes the platform's media source (its photos, files folder, export location, folder
+    /// picker and the HEIC encoder and decoder); called once, when the app's state is made.
+    pub media: fn() -> Arc<dyn media::Media>,
+    /// The layout the editor starts in.
+    pub layout: Layout,
+}
+
+impl Platform {
+    /// This computer's: the Pictures folder as media, no HEIC.
+    pub fn host(layout: Layout) -> Self {
+        Self {
+            media: media::host,
+            layout,
+        }
+    }
+}
+
+/// The shell's [`Platform`], set once by [`crate::app`]: Rune makes the state through a plain
+/// `fn() -> State`, which can't carry it.
+pub(crate) static PLATFORM: std::sync::OnceLock<Platform> = std::sync::OnceLock::new();
+
 pub struct State {
     pub(crate) engine: Option<Arc<Engine>>,
     pub(crate) startup: Latest<Result<Arc<Engine>, String>>,
@@ -363,22 +401,40 @@ pub struct State {
     /// The window's height in points from the last layout (0 before the first), which caps
     /// the panel's height ([`panel_height`]).
     pub(crate) window_h: Cell<f32>,
+    /// The layout the shell asked for ([`Layout`]).
+    pub(crate) layout: Layout,
+    /// Which collapsible sections are open, by the shell's keys ([`crate::editor::expanded`]).
+    pub(crate) expanded: HashSet<String>,
+    /// The photo histogram of the last fit preview, by the preview's signature
+    /// ([`crate::editor::photo_histogram`]).
+    pub(crate) photo_histogram: RefCell<Option<((u64, u64), Arc<editor::Histogram>)>>,
 }
 
 impl State {
     pub(crate) fn new() -> Self {
+        let platform = PLATFORM
+            .get()
+            .copied()
+            .unwrap_or(Platform::host(Layout::Phone));
         // Tests keep everything in memory; they load a temporary folder when they need one.
         let media = if cfg!(test) {
             media::for_tests()
         } else {
-            media::platform()
+            (platform.media)()
         };
         let dir = if cfg!(test) {
             None
         } else {
             app_data::default_dir(media.as_ref())
         };
-        Self::with_media(app_data::AppData::load(dir.as_deref()), media)
+        let mut s = Self::with_media(app_data::AppData::load(dir.as_deref()), media);
+        s.layout = platform.layout;
+        s
+    }
+
+    /// The phone's touch layout ([`Layout::Phone`]): the phone-only interactions apply.
+    pub(crate) fn phone(&self) -> bool {
+        self.layout == Layout::Phone
     }
 
     /// A fresh state over the app's stored data (its settings read from it), without the
@@ -546,6 +602,9 @@ impl State {
             render_lock: Arc::new(Mutex::new(())),
             icons,
             window_h: Cell::new(0.0),
+            layout: Layout::Phone,
+            expanded: HashSet::new(),
+            photo_histogram: RefCell::new(None),
         };
         if no_storage {
             s.show_toast(

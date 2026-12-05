@@ -27,7 +27,7 @@ fn tint(w: CoreWheel) -> vec2f {
 
 Thus the stored parameter `hue` (`0..360°`) is currently an **OKLab hue angle** (where sRGB red sits near `29°`, yellow near `110°`, green near `142°`, and blue near `264°`).
 
-Meanwhile, the UI wheel in [`crates/prism-android/src/widgets.rs`](file:///home/vivek/.t3/scratch/2026-11-28-i-was-thinking-about-making-5424d2a7/crates/prism-android/src/widgets.rs#L114-L132) aims for a Lightroom-style, smooth, evenly spaced HSV appearance (`reference_srgb`). To maintain the invariant *"colour drawn under the puck = OKLab tint direction applied"*, [`wheel_tables()`](file:///home/vivek/.t3/scratch/2026-11-28-i-was-thinking-about-making-5424d2a7/crates/prism-android/src/widgets.rs#L552-L612) builds a 1024-entry inverse lookup table warping HSV hues onto OKLab angles (by up to ~51°). Because OKLab compresses green into ~30° while stretching red→yellow across ~80°, warping an HSV disc onto OKLab angles produces visibly uneven sectors and perceptible seams.
+Meanwhile, the UI wheel in [`crates/prism-editor/src/widgets.rs`](file:///home/vivek/.t3/scratch/2026-11-28-i-was-thinking-about-making-5424d2a7/crates/prism-editor/src/widgets.rs#L114-L132) aims for a Lightroom-style, smooth, evenly spaced HSV appearance (`reference_srgb`). To maintain the invariant *"colour drawn under the puck = OKLab tint direction applied"*, [`wheel_tables()`](file:///home/vivek/.t3/scratch/2026-11-28-i-was-thinking-about-making-5424d2a7/crates/prism-editor/src/widgets.rs#L552-L612) builds a 1024-entry inverse lookup table warping HSV hues onto OKLab angles (by up to ~51°). Because OKLab compresses green into ~30° while stretching red→yellow across ~80°, warping an HSV disc onto OKLab angles produces visibly uneven sectors and perceptible seams.
 
 ---
 
@@ -157,7 +157,7 @@ Among mature tools with **circular color-grading wheels**, the **overwhelming ma
 
 ### Option 1 (Recommended): Define `hue` in the wheel's HSV space; convert to OKLab tint direction in the shader
 - **How it works:**
-  - Remove the OKLab warp table (`warp`, `warp_lookup`) from [`crates/prism-android/src/widgets.rs`](file:///home/vivek/.t3/scratch/2026-11-28-i-was-thinking-about-making-5424d2a7/crates/prism-android/src/widgets.rs#L552-L634). Draw `reference_srgb` (even, smooth, Lightroom-like HSV with the fitted saturation/value curve) directly at angle `hue`.
+  - Remove the OKLab warp table (`warp`, `warp_lookup`) from [`crates/prism-editor/src/widgets.rs`](file:///home/vivek/.t3/scratch/2026-11-28-i-was-thinking-about-making-5424d2a7/crates/prism-editor/src/widgets.rs#L552-L634). Draw `reference_srgb` (even, smooth, Lightroom-like HSV with the fitted saturation/value curve) directly at angle `hue`.
   - In [`crates/prism-tools/tools/color_grading/shader.wgsl`](file:///home/vivek/.t3/scratch/2026-11-28-i-was-thinking-about-making-5424d2a7/crates/prism-tools/tools/color_grading/shader.wgsl#L1-L4), map `w.hue` (standard HSV degrees: `0°` red, `60°` yellow, `120°` green, `180°` cyan, `240°` blue, `300°` magenta) to an OKLab unit direction:
     ```wgsl
     // Convert w.hue -> pure sRGB rim color -> linear RGB -> core_to_oklab -> normalize(lab.yz)

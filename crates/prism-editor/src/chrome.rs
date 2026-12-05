@@ -384,9 +384,11 @@ pub(crate) const STACK_BUTTON_INSET: f32 = 12.0;
 /// The round button floating over the photo stage's bottom-right corner that opens the panel
 /// listing the tools of the place being edited (the photo's stack, or in Mask mode the open
 /// mask's adjustments). It exists only while the tool row shows, no bottom panel is open and
-/// the controls aren't hidden: otherwise it is removed, fading in and out as it comes and goes.
+/// the controls aren't hidden, in the phone layout: otherwise it is removed, fading in and out
+/// as it comes and goes.
 pub(crate) fn stack_button(s: &State) -> Option<El> {
-    if s.rec.is_none()
+    if !s.phone()
+        || s.rec.is_none()
         || !s.has_preview
         || s.chrome_hidden
         || !bottom_row_shown(s)
@@ -592,12 +594,12 @@ impl PanelParts {
 }
 
 /// Height of the panel between the photo and the tool row in points: [`content_height`], at
-/// most a third of the window so the photo stays large (wheel and curve groups shrink, plain
-/// rows pack, [`slider_track_h`]; what still doesn't fit scrolls).
+/// most a third of the window on a phone so the photo stays large (wheel and curve groups
+/// shrink, plain rows pack, [`slider_track_h`]; what still doesn't fit scrolls).
 pub(crate) fn panel_height(s: &State, view: PanelView) -> f32 {
     let h = content_height(s, view);
     let h = match s.window_h.get() {
-        wh if wh > 0.0 => h.min((wh / 3.0).floor()),
+        wh if wh > 0.0 && s.phone() => h.min((wh / 3.0).floor()),
         _ => h,
     };
     // The Guided panel's Done footer comes on top of the cap, so its rows keep their room
@@ -672,9 +674,13 @@ pub(crate) fn desired_panel_height(s: &State) -> f32 {
 
 /// How much less room the photo stage has than with only the top bar and bottom row around
 /// it: the panel's height (less the bottom row's when there is none), or minus those bars
-/// while the controls are hidden. Its changes drive the stage resize animation.
+/// while the controls are hidden. Its changes drive the stage resize animation. Zero outside
+/// the phone layout, whose photo no panel shrinks.
 pub(crate) fn chrome_height(s: &State) -> f32 {
-    if s.chrome_hidden {
+    // Only the phone's bottom panel and bars shrink the photo.
+    if !s.phone() {
+        0.0
+    } else if s.chrome_hidden {
         -(HEADER_H + TOOL_ROW_H)
     } else if bottom_row_shown(s) {
         desired_panel_height(s)
@@ -732,11 +738,12 @@ pub(crate) fn panel_view(s: &State) -> PanelView {
     PanelView::Hidden
 }
 
-/// Whether a clean single tap on the photo hides or shows the controls: there is a photo, and
+/// Whether a clean single tap on the photo hides or shows the controls: in the phone layout,
+/// there is a photo, and
 /// no interactive canvas mode owns taps on it (a selected mask layer, an armed eyedropper, the
 /// crop view, or an open tool with on-canvas handles or armed guide drawing).
 pub(crate) fn can_toggle_chrome(s: &State) -> bool {
-    if s.rec.is_none() || !s.has_preview {
+    if !s.phone() || s.rec.is_none() || !s.has_preview {
         return false;
     }
     if s.masks.layer_selected() {
@@ -794,8 +801,12 @@ pub(crate) const SWIPE_FLICK_MIN: f32 = 24.0;
 
 /// A drag on the bottom panel's header: the panel follows the finger down, and the lift
 /// closes it when the finger went far enough or flicked down fast enough; otherwise it springs
-/// back. A press on a header button that doesn't move stays that button's tap.
+/// back. A press on a header button that doesn't move stays that button's tap. Only in the
+/// phone layout.
 pub(crate) fn swipe_panel(s: &mut State, d: &mut Drag, tx: &mut Tx) {
+    if !s.phone() {
+        return;
+    }
     let now = tx.clock();
     match d.phase {
         Phase::Down => {

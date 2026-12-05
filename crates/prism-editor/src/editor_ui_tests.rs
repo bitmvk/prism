@@ -1675,3 +1675,70 @@ fn in_mask_mode_the_photo_pans_out_from_under_the_mask_bar() {
         "the top edge stops at the bar's bottom: {photo:?} {bar:?}"
     );
 }
+
+/// The desktop layout turns off what only the phone's touch layout does: the floating stack
+/// button, a tap on the photo hiding the controls or closing the panel, the panel shrinking
+/// the photo and its cap at a third of the window, swiping the panel shut, dragging on the
+/// photo to adjust the open tool, and slider drags locking to an axis.
+#[test]
+fn the_desktop_layout_turns_off_the_phone_only_interactions() {
+    let mut rt = opened();
+    settled(&mut rt);
+    assert!(has(&rt, "stack"), "the phone shows the stack button");
+    rt.update(|s, _| crate::editor::set_layout(s, Layout::Desktop));
+    rt.frame(1.0);
+    settled(&mut rt);
+    assert!(!has(&rt, "stack"), "no floating stack button");
+
+    let p = element_rect(&rt, "preview");
+    let (cx, cy) = (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5);
+    let tap_photo = |rt: &mut Rt| {
+        rt.frame(1.0);
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
+        settled(rt);
+    };
+    tap_photo(&mut rt);
+    assert!(!rt.state.chrome_hidden, "a tap hides nothing");
+
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    let PanelView::Tool(id) = panel_view(&rt.state) else {
+        panic!("Basic opens")
+    };
+    assert_eq!(chrome_height(&rt.state), 0.0, "no panel shrinks the photo");
+    assert!(rt.state.stage_anim.is_none());
+    rt.state.window_h.set(300.0);
+    assert!(
+        panel_height(&rt.state, PanelView::Tool(id)) > 100.0,
+        "no cap at a third of the window"
+    );
+    rt.state.window_h.set(0.0);
+
+    tap_photo(&mut rt);
+    assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "a tap leaves the panel");
+    pull_header(&mut rt, &[40.0, 120.0, 200.0]);
+    settled(&mut rt);
+    assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "no swipe closes it");
+
+    // Dragging on the photo adjusts nothing.
+    let stack = rt.state.rec.as_ref().unwrap().stack.clone();
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    for i in 1..=6 {
+        rt.pointer_move(cx + 20.0 * i as f32, cy);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!rt.state.photo_adjust.active(), "no adjustment");
+    rt.pointer_up(cx + 120.0, cy);
+    settled(&mut rt);
+    assert_eq!(rt.state.rec.as_ref().unwrap().stack, stack, "nothing written");
+
+    // A slider follows a drag at once, even one going mostly up.
+    let path = [Seg::Key("tone".into()), Seg::Key("contrast".into())];
+    let key = param_key(id, &path);
+    let before = current_scalar(&rt.state, id, &path);
+    finger_drag(&mut rt, &key, 20.0, &THUMB_SWIPE_UP);
+    assert_ne!(current_scalar(&rt.state, id, &path), before, "the value follows");
+}

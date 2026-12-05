@@ -1,12 +1,14 @@
 //! Undo and redo over the whole edit record: one history per open photo, shared by the editor
 //! and Mask mode. [`State::edit`] takes the steps, one per gesture; this module steps
-//! through them and puts the screen back in order around what came or went.
+//! through them and puts the screen back in order around what came or went. Each step is
+//! named by what it changed ([`labels`]), for a History list.
 
 use crate::{Quality, State, eyedropper, header_button, masks, open_tool, value_entry};
-use prism_core::Instance;
-use prism_core::edit::{EditRecord, RawBlock, StackEntry};
-use prism_core::params::ParamValue;
+use prism_core::edit::{EditRecord, InstanceId, MaskStack, RawBlock, StackEntry};
+use prism_core::params::{ParamKind, ParamSpec, ParamValue};
+use prism_core::{Engine, Instance};
 use rune::{El, Tx};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// Undo steps kept per photo.
@@ -276,16 +278,220 @@ fn restore(s: &mut State, step: Step) {
     s.render(Quality::Final);
 }
 
+/// There is a step to take in `dir` (as the header's undo and redo buttons enable).
+pub(crate) fn can_step(s: &State, dir: Dir) -> bool {
+    let pending = s.guides_pending.is_some();
+    match dir {
+        Dir::Undo => !s.history.steps(dir).is_empty() || pending,
+        Dir::Redo => !s.history.steps(dir).is_empty() && !pending,
+    }
+}
+
+/// The names of the history's steps: those done (oldest first), then those undone (the next
+/// redo first). A step is named by what changed between the records around it ([`label`]).
+pub(crate) fn labels(s: &State) -> (Vec<String>, Vec<String>) {
+    let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
+        return (Vec::new(), Vec::new());
+    };
+    let h = &s.history;
+    // Every state in order: the undo steps, the record, then the redo steps newest last.
+    let mut states: Vec<Step> = h.undo.clone();
+    states.push(Step::of(rec));
+    states.extend(h.redo.iter().rev().cloned());
+    let records: Vec<EditRecord> = states
+        .into_iter()
+        .map(|st| {
+            let mut r = rec.clone();
+            st.restore(&mut r);
+            r
+        })
+        .collect();
+    let mut names = records.windows(2).map(|w| label(eng, &w[0], &w[1]));
+    let done = names.by_ref().take(h.undo.len()).collect();
+    (done, names.collect())
+}
+
+/// Where an entry sits: under the raw block, in the stack, or in a mask's adjustments.
+#[derive(Clone, Copy, PartialEq)]
+enum Parent {
+    Raw,
+    Stack,
+    Mask(InstanceId),
+}
+
+/// An entry of a record, and where.
+struct Item<'a> {
+    parent: Parent,
+    index: usize,
+    tool: Option<&'a Instance>,
+    mask: Option<&'a MaskStack>,
+}
+
+impl Item<'_> {
+    fn enabled(&self) -> bool {
+        self.tool
+            .map(|i| i.enabled)
+            .or(self.mask.map(|m| m.enabled))
+            == Some(true)
+    }
+}
+
+/// Every entry of `rec` by id: the raw block's tools, the stack's, and nested masks'.
+fn items(rec: &EditRecord) -> Vec<(InstanceId, Item<'_>)> {
+    fn walk<'a>(entries: &'a [StackEntry], parent: Parent, out: &mut Vec<(InstanceId, Item<'a>)>) {
+        for (index, e) in entries.iter().enumerate() {
+            match e {
+                StackEntry::Tool(i) => out.push((
+                    i.id,
+                    Item {
+                        parent,
+                        index,
+                        tool: Some(i),
+                        mask: None,
+                    },
+                )),
+                StackEntry::Masked(m) => {
+                    out.push((
+                        m.id,
+                        Item {
+                            parent,
+                            index,
+                            tool: None,
+                            mask: Some(m),
+                        },
+                    ));
+                    walk(&m.entries, Parent::Mask(m.id), out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(raw) = &rec.raw {
+        for (index, i) in std::iter::once(&raw.demosaic).chain(&raw.tools).enumerate() {
+            out.push((
+                i.id,
+                Item {
+                    parent: Parent::Raw,
+                    index,
+                    tool: Some(i),
+                    mask: None,
+                },
+            ));
+        }
+    }
+    walk(&rec.stack, Parent::Stack, &mut out);
+    out
+}
+
+/// What changed from `before` to `after`, as a History list names it: "Add Basic", "Delete
+/// Mask 1", "Move to Mask 1", "Hide Basic", "Exposure" (the one parameter changed, else the
+/// tool's name), "Edit Mask 1" (its layers), or "Edit".
+pub(crate) fn label(eng: &Engine, before: &EditRecord, after: &EditRecord) -> String {
+    let (old, new) = (items(before), items(after));
+    let find = |list: &[(InstanceId, Item<'_>)], id| list.iter().position(|(i, _)| *i == id);
+    let name = |rec: &EditRecord, it: &Item<'_>| match (it.tool, it.mask) {
+        (Some(i), _) => tool_name(eng, i),
+        (_, Some(m)) => masks::mask_title(rec, m.id),
+        _ => String::new(),
+    };
+    if let Some((_, it)) = new.iter().find(|(id, _)| find(&old, *id).is_none()) {
+        return format!("Add {}", name(after, it));
+    }
+    if let Some((_, it)) = old.iter().find(|(id, _)| find(&new, *id).is_none()) {
+        return format!("Delete {}", name(before, it));
+    }
+    for (id, b) in &old {
+        let a = &new[find(&new, *id).expect("no entry was added or removed")].1;
+        if a.parent != b.parent {
+            return match a.parent {
+                Parent::Mask(m) => format!("Move to {}", masks::mask_title(after, m)),
+                _ => "Move to the stack".into(),
+            };
+        }
+    }
+    for (id, b) in &old {
+        let a = &new[find(&new, *id).expect("no entry was added or removed")].1;
+        if a.enabled() != b.enabled() {
+            let verb = if a.enabled() { "Show" } else { "Hide" };
+            return format!("{verb} {}", name(after, a));
+        }
+        match (b.tool, a.tool, b.mask, a.mask) {
+            (Some(x), Some(y), ..) if x != y => return instance_label(eng, x, y),
+            (.., Some(x), Some(y)) if x.mask != y.mask || x.opacity != y.opacity => {
+                return format!("Edit {}", masks::mask_title(after, y.id));
+            }
+            (.., Some(x), Some(y)) if x.name != y.name => {
+                return format!("Rename {}", masks::mask_title(after, y.id));
+            }
+            _ => {}
+        }
+    }
+    if old
+        .iter()
+        .any(|(id, b)| new[find(&new, *id).unwrap()].1.index != b.index)
+    {
+        return "Reorder".into();
+    }
+    "Edit".into()
+}
+
+/// A tool instance's name: the user's, else its tool's.
+fn tool_name(eng: &Engine, inst: &Instance) -> String {
+    match inst
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        Some(n) => n.to_string(),
+        None => eng
+            .registry()
+            .tool(&inst.tool)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| inst.tool.0.clone()),
+    }
+}
+
+/// What changed in one tool instance: its one changed parameter's label (the innermost
+/// field's, in a group), else its name.
+fn instance_label(eng: &Engine, before: &Instance, after: &Instance) -> String {
+    if before.name != after.name {
+        return format!("Rename {}", tool_name(eng, after));
+    }
+    eng.registry()
+        .tool(&after.tool)
+        .and_then(|d| changed_label(&d.params, &before.params.0, &after.params.0))
+        .unwrap_or_else(|| tool_name(eng, after))
+}
+
+/// The label of the one parameter of `specs` that differs between `before` and `after`,
+/// descending into groups (struct parameters); `None` when several changed.
+fn changed_label(
+    specs: &[ParamSpec],
+    before: &BTreeMap<String, ParamValue>,
+    after: &BTreeMap<String, ParamValue>,
+) -> Option<String> {
+    let mut changed = specs
+        .iter()
+        .filter(|p| before.get(&p.key) != after.get(&p.key));
+    let (spec, None) = (changed.next()?, changed.next()) else {
+        return None;
+    };
+    match (&spec.kind, before.get(&spec.key), after.get(&spec.key)) {
+        (
+            ParamKind::Struct { fields, .. },
+            Some(ParamValue::Struct(b)),
+            Some(ParamValue::Struct(a)),
+        ) => changed_label(fields, b, a).or_else(|| Some(spec.label.clone())),
+        _ => Some(spec.label.clone()),
+    }
+}
+
 /// The undo and redo buttons of a screen's header.
 pub(crate) fn buttons(s: &State) -> [El; 2] {
     let button = |key, icon, label, dir| {
         let b = header_button(s, key, icon, label, false);
-        let pending = s.guides_pending.is_some();
-        let none = match dir {
-            Dir::Undo => s.history.steps(dir).is_empty() && !pending,
-            Dir::Redo => s.history.steps(dir).is_empty() || pending,
-        };
-        if none {
+        if !can_step(s, dir) {
             b.disabled(true).opacity(0.4)
         } else {
             b.on_press_tx(move |s: &mut State, tx| step(s, dir, tx))

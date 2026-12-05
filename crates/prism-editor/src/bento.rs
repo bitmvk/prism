@@ -950,7 +950,7 @@ mod tests {
 
     /// The density report: template frequencies over 5,000 mixed photos at 390 pt and the
     /// average photos per band, and a picture of 60 of them at `BENTO_PNG` (if set).
-    /// `cargo test -p prism-android bento::tests::density_report -- --ignored --nocapture`
+    /// `cargo test -p prism-editor bento::tests::density_report -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn density_report() {

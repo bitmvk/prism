@@ -1039,12 +1039,14 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
     }
 }
 
-/// Whether a tap reaching the photo closes the open bottom panel: one is open and showing,
+/// Whether a tap reaching the photo closes the open bottom panel: in the phone layout, one is
+/// open and showing,
 /// and no tool takes taps on the photo as input. A brush painting and a gradient being placed
 /// never hand their taps to the photo; an armed eyedropper and the Guided Upright panel
 /// (picking, deleting and drawing guides) hand some on, which stay theirs.
 pub(crate) fn tap_closes_panel(s: &State) -> bool {
-    !s.chrome_hidden
+    s.phone()
+        && !s.chrome_hidden
         && !eyedropper::any_armed(s)
         && s.guided_open.is_none()
         && panel_view(s) != PanelView::Hidden

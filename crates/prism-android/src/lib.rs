@@ -1,281 +1,30 @@
+//! Prism for Android: a thin shell over [`prism_editor`]. It brings the Android entry point
+//! and the platform's services: the photo library, files folder, export folders and the HEIC
+//! encoder and decoder through MediaStore and Prism's Kotlin bridge (`media_android.rs`,
+//! `android/app/prism/editor/PrismMedia.kt`). The editor runs in its phone layout.
 
-//! Prism for Android (phone-first). The app starts on the Library of imported photos
-//! ([`library_ui`]): Add imports photos from the phone's albums, and tapping one opens it in the
-//! editor, where its edits are saved to the library as they are made. In the editor: stack the
-//! built-in tools (camera raw, JPEG, PNG, TIFF) and export a JPEG.
-//!
-//! Editor layout: back to the Library (top left), undo, redo and export (top right), the photo,
-//! then a bar of the pinned tools and All at its end ([`tool_row`]) and, only while a tool, the RAW
-//! settings, the tools browser or the stack is open, that panel (as tall as its content up to
-//! about a third of the screen; slider rows
-//! pack tighter to fit, and what still doesn't fit scrolls). Tapping a tool icon opens it for editing; a tool
-//! that is not in the stack yet is added on its first real change, so opening and closing a
-//! panel leaves the stack untouched. Tapping the active icon again closes it; the round stack
-//! button floating over the photo's bottom-right corner while no panel is open lists the stack
-//! for reordering (adjustments also drag into and out of masks, [`stack_move`]), toggling and
-//! deleting. With a panel open, a tap on the photo or the stage around it closes the panel, as
-//! does swiping the panel's header down; with none open, a single tap on the photo hides
-//! everything but the photo, and a tap anywhere on it shows them again. Dragging on it adjusts
-//! the open tool's sliders ([`photo_adjust`]). Mask mode ([`masks`]) swaps the header for its own and floats the masks
-//! over the photo: with a mask selected, the tool row and panels edit its adjustments (another
-//! list of tools, [`Place`]); with one of its layers selected, that layer's panel shows over
-//! the same row. Undo
-//! and redo span both ([`history`]), and an eyedropper button stands by every control that
-//! takes a color or tone from the photo ([`eyedropper`]). Controls are generated from each tool's parameter schema, so
-//! tools added later as packages get controls without app changes. Rendering runs on worker
-//! threads (`rune::Latest`) through the Prism core on its own wgpu device; the preview shows
-//! exactly the sRGB pixels the export encodes.
+#[cfg(target_os = "android")]
+mod media_android;
 
-use prism_core::color::{BitDepth, OutputTarget};
-use prism_core::edit::{
-    EditRecord, InstanceId, MaskStack, RawBlock, SourceId, SourceRef, StackEntry,
-};
-use prism_core::engine::{Issue, RenderRequest, RenderedPixels};
-use prism_core::geom::{Pt, Rect};
-use prism_core::io::{EditStore, IoError, MemorySource, SourcePixels};
-use prism_core::params::{
-    Curve, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathSeg, Unit, WheelVal,
-};
-use prism_core::tool::{
-    Category, Ctx, Icon, InputKind, MapFn, ToolDef, ToolId, ToolKind, ToolOutput,
-};
-use prism_core::{Blend, DeviceLimits, Engine, GpuContext, Instance, Registry};
-use prism_tools::GUIDE_MAX;
-use rune::tok::{self, TextStyle, type_};
-use rune::{
-    Anim, App, AppSpec, Color, Curve as MotionCurve, Cx, Drag, Easing, El, FileDialogOptions,
-    FileHandle, GesturePhase, GrowthSpec, HasPopup, ImageFilter, Key, KeyEvent, Latest, Live,
-    MagnifyEvent, Phase, Pixels, ScrollSpec, Shadow, Shape, SurfaceFit, TextEdit, Transition, Tx,
-    Waker, WheelEvent, col, el, row, text,
-};
-use rune_kit::{Kit, Loader};
-use std::any::Any;
-use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tool_row::{tool_bar, tool_label};
-
-fn setup(s: &mut State, waker: Waker) {
-    s.waker = Some(waker.clone());
-    s.startup.set_waker(waker.clone());
-    s.opened.set_waker(waker.clone());
-    s.rendered.set_waker(waker.clone());
-    s.proxy_upgrade.set_waker(waker.clone());
-    s.tile_worker.set_waker(waker.clone());
-    s.settle.set_waker(waker.clone());
-    s.slow_render.set_waker(waker.clone());
-    s.original_rendered.set_waker(waker.clone());
-    s.curve_hist_req.set_waker(waker.clone());
-    s.masks.set_waker(waker.clone());
-    eyedropper::set_waker(s, waker.clone());
-    s.exported.set_waker(waker.clone());
-    s.lib.set_waker(waker);
-    // A desktop scene may already have opened a photo on its own engine before setup runs;
-    // starting a second one here would replace it out from under the photo.
-    if s.engine.is_none() {
-        s.startup.request((), |_| guard(make_engine, |e| e));
-    }
-}
-
-fn view(s: &State, cx: &mut Cx<State>) -> El {
-    s.lib.scale.set(cx.env().scale.max(0.5));
-    match s.lib.screen {
-        library_ui::Screen::Library => return library_ui::library_view(s, cx.safe_area()),
-        library_ui::Screen::Picker => return library_ui::picker_view(s, cx.safe_area()),
-        library_ui::Screen::Settings => return library_ui::settings_view(s, cx.safe_area()),
-        library_ui::Screen::Editor => {}
-    }
-    let t = tok::theme(true);
-    let k = Kit::neutral(true);
-    // Physical pixels per point: baked widgets (the wheel disc) and zoomed ROI renders need it.
-    let scale = cx.env().scale.max(0.5);
-    // Rune exposes the window's size only through layout, so this is the last frame's: a
-    // rotation caps the panel by the old height for one frame.
-    if let Some([_, h]) = rune::memo::layout_size("app") {
-        s.window_h.set(h);
-    }
-    let [top, right, bottom, left] = cx.safe_area();
-    let lay = stage_layout(s, scale);
-    let mask_mode = s.masks.open();
-    let chrome = !s.chrome_hidden;
-    let mut photo = photo_stage(s, &k, &lay, |showing_original| match mask_mode {
-        _ if !chrome => None,
-        true => masks::canvas(s, &lay, showing_original),
-        false => tool_canvas(s, &lay, showing_original),
-    });
-    // The mask bar floats over the photo: a tap on its background must not reach the photo.
-    if chrome && let Some(bar) = masks::top_bar(s) {
-        photo = photo.child(takes_presses(bar));
-    }
-    if let Some(button) = stack_button(s) {
-        photo = photo.child(button);
-    }
-    let open = chrome && panel_view(s) != PanelView::Hidden;
-    let content = open.then(|| panel(s, &k, panel_width(), scale));
-    let mut body = col()
-        .key("app")
-        .on_window_focus(pending_guides::on_window_focus)
-        .w_full()
-        .h_full()
-        .pt(top)
-        .pr(right)
-        .pl(left)
-        .fill(t.bg);
-    if chrome {
-        body = body.child(if mask_mode {
-            masks::header(s)
-        } else {
-            header(s)
-        });
-    }
-    body = body.child(photo).child(panel_shell(s, content));
-    // Mask mode has no bottom row while there is no mask.
-    body = match (&s.engine, &s.rec) {
-        _ if !chrome => body.pb(bottom),
-        // No mask: nothing but the photo and its bar, so no card in the bottom inset either.
-        _ if !bottom_row_shown(s) => body.pb(bottom),
-        // A selected mask's row leads with its Layers cell.
-        (Some(eng), Some(rec)) if mask_mode => {
-            body.child(masks::bottom_bar(s, tool_bar(s, eng, rec, bottom), bottom))
-        }
-        (Some(eng), Some(rec)) => body.child(tool_bar(s, eng, rec, bottom)),
-        _ => body.pb(bottom),
-    };
-    // Dialogs with a text field stay clear of the system bars and the on-screen keyboard.
-    let keyboard = cx.keyboard_inset();
-    let keyboard = if keyboard.is_finite() {
-        keyboard.max(0.0)
-    } else {
-        0.0
-    };
-    let avoid = [top, bottom.max(keyboard)];
-    // A tool cell lifted in the tools browser's edit mode floats over everything.
-    if chrome && let Some(eng) = &s.engine {
-        body = body.children(tool_row::drag_ghost(s, eng));
-    }
-    let layers = [
-        masks::menu(s),
-        masks::picker_dialog(s),
-        instance_menu(s),
-        value_entry::dialog(s, avoid),
-        rename::dialog(s, avoid),
-        export_ui::panel(s, avoid),
-        masks::first_layer_dialog(s),
-        pending_guides::dialog(s),
-    ];
-    for layer in layers.into_iter().flatten() {
-        body = body.children(layer);
-    }
-    body
-}
-
-/// Android's Back (and Escape). In the editor: closes the export panel, else shows hidden
-/// controls, else answers the first-layer warning with Cancel, else closes the mask type
-/// dialog, else puts an armed eyedropper away, else puts Add guide away, else returns from the
-/// Guided panel to Geometry, else from a mask layer or the mask's feather panel to its Layers
-/// panel, else leaves Mask mode (with its Layers panel open too); then (and on the other
-/// screens) closes the open panel or goes back toward the Library ([`library_ui::on_back`]).
-/// Text-entry dialogs take the key themselves.
-fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
-    if ev.key != Key::Escape {
-        return false;
-    }
-    if s.lib.screen == library_ui::Screen::Editor
-        && (export_ui::close(s)
-            || std::mem::take(&mut s.chrome_hidden)
-            || masks::cancel_first_layer_dialog(s)
-            || pending_guides::cancel_dialog(s)
-            || masks::close_picker(s)
-            || eyedropper::disarm(s)
-            || std::mem::take(&mut s.guide_armed)
-            || back_from_guided(s)
-            || masks::back_to_mask(s)
-            || masks::leave(s))
+/// What this shell gives the editor: MediaStore on a phone (elsewhere, as when the workspace
+/// builds on a desktop, that computer's Pictures folder), in the phone layout.
+pub fn platform() -> prism_editor::Platform {
+    #[cfg(target_os = "android")]
     {
-        s.pending_chrome_toggle = None;
-        s.photo_last_tap = None;
-        return true;
+        prism_editor::Platform {
+            media: || std::sync::Arc::new(media_android::MediaStore),
+            layout: prism_editor::Layout::Phone,
+        }
     }
-    library_ui::on_back(s)
-}
-
-/// The app definition (shared by the Android entry point and desktop development runs).
-pub fn app() -> AppSpec<State> {
-    AppSpec {
-        setup: Some(setup),
-        poll: Some(poll),
-        on_key: Some(on_key),
-        ..AppSpec::new("Prism", (390.0, 844.0), State::new, view)
+    #[cfg(not(target_os = "android"))]
+    {
+        prism_editor::Platform::host(prism_editor::Layout::Phone)
     }
 }
 
+/// The Android entry point's body: runs the editor app.
 pub fn start() {
-    App::new(app()).run();
+    rune::App::new(prism_editor::app(platform())).run();
 }
 
 rune::android_main!(start);
-
-// The editor's areas. Their items are glob-imported here, so `crate::` paths (and `use super::*`
-// in every module) reach them as before the split; `pub` items stay public.
-mod chrome;
-mod guided;
-mod open;
-mod params;
-mod raw_panel;
-mod render;
-mod scenes;
-mod stack;
-mod stack_panel;
-mod stage;
-mod state;
-mod tool_panel;
-pub use open::*;
-pub use scenes::*;
-pub use state::*;
-use chrome::*;
-use guided::*;
-use params::*;
-use raw_panel::*;
-use render::*;
-use stack::*;
-use stack_panel::*;
-use stage::*;
-use tool_panel::*;
-
-mod app_data;
-mod bento;
-mod crop_frame;
-mod exif;
-mod eyedropper;
-mod history;
-mod jobs;
-mod library;
-mod library_batch;
-mod library_ui;
-mod masks;
-mod media;
-#[cfg(target_os = "android")]
-mod media_android;
-mod export;
-mod export_ui;
-mod nd_export;
-mod pending_guides;
-mod photo_adjust;
-mod rename;
-mod settings;
-mod stack_move;
-mod tiles;
-mod tool_row;
-mod value_entry;
-mod white_balance;
-mod widgets;
-
-#[cfg(test)]
-mod editor_ui_tests;
-#[cfg(test)]
-mod library_tests;
-#[cfg(test)]
-mod tests;

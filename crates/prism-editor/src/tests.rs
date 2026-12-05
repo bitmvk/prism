@@ -9,7 +9,7 @@ use prism_core::params::ParamSpec;
 use prism_core::params::{Curve, RangeVal, WheelVal};
 use prism_core::util::hash_bytes;
 use prism_core::{Blend, Params};
-use rune::{Env, Runtime};
+use rune::{App, Env, Runtime};
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
@@ -21,6 +21,11 @@ pub(super) fn gpu_context() -> Result<GpuContext, String> {
     static GPU: OnceLock<Result<GpuContext, String>> = OnceLock::new();
     GPU.get_or_init(|| GpuContext::headless().map_err(|e| e.to_string()))
         .clone()
+}
+
+/// The app as the Android shell runs it: the phone layout.
+pub(crate) fn phone_app() -> AppSpec<State> {
+    app(Platform::host(Layout::Phone))
 }
 
 /// A 320×200 sRGB test photo with gradients and detail, as PNG bytes.
@@ -55,7 +60,7 @@ fn runtime() -> Runtime<State> {
 /// The app in a window of `size` points, on the editor (the app itself starts on the Library;
 /// its own tests are in `library_tests`).
 fn runtime_at(size: (f32, f32)) -> Runtime<State> {
-    let mut rt = App::new(app()).headless_runtime(size, Env::new(true, 3.0));
+    let mut rt = App::new(phone_app()).headless_runtime(size, Env::new(true, 3.0));
     rt.state.lib.screen = library_ui::Screen::Editor;
     rt
 }
@@ -864,6 +869,7 @@ fn left(s: &State, how: Leave) -> bool {
     }
 }
 
+mod api;
 mod chrome;
 mod guided;
 mod open;

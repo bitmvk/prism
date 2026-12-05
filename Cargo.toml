@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/prism-core", "crates/prism-tools", "crates/prism-android", "crates/prism-jxl"]
+members = ["crates/prism-core", "crates/prism-tools", "crates/prism-editor", "crates/prism-android", "crates/prism-jxl"]
 
 [workspace.package]
 edition = "2024"
