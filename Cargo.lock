@@ -3272,7 +3272,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
 name = "prism-android"
-version = "0.10.118+bento-library"
+version = "0.10.119+export-panel"
 dependencies = [
  "image",
  "jni 0.21.1",
@@ -3290,7 +3290,7 @@ dependencies = [
 
 [[package]]
 name = "prism-core"
-version = "0.10.118+bento-library"
+version = "0.10.119+export-panel"
 dependencies = [
  "avif-serialize",
  "bytemuck",
@@ -3315,11 +3315,11 @@ dependencies = [
 
 [[package]]
 name = "prism-jxl"
-version = "0.10.118+bento-library"
+version = "0.10.119+export-panel"
 
 [[package]]
 name = "prism-tools"
-version = "0.10.118+bento-library"
+version = "0.10.119+export-panel"
 dependencies = [
  "half",
  "image",

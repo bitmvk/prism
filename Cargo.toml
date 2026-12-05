@@ -5,7 +5,7 @@ members = ["crates/prism-core", "crates/prism-tools", "crates/prism-android", "c
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "0.10.118+bento-library"
+version = "0.10.119+export-panel"
 
 [workspace.dependencies]
 # Pinned to the wgpu Rune ships (its vendored wgpu-hal / naga are 30.0.1).
