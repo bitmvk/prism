@@ -5,102 +5,12 @@ use prism_core::Engine;
 use prism_core::edit::EditRecord;
 use prism_core::engine::{RenderRequest, RenderedPixels};
 use prism_core::geom::{Pt, Rect};
-use rune::{Color, Pixels, Shape, Waker};
+use rune::{Pixels, Waker};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::{CropView, PREVIEW_LONG_EDGE, Quality, guard};
-
-/// Subtle neutral pixel-grid line colour (visible over both dark and bright pixels).
-const PIXEL_GRID_COLOR: Color = Color {
-    r: 0.5,
-    g: 0.5,
-    b: 0.5,
-    a: 0.35,
-};
-
-/// Visible image-pixel boundary lines inside the preview stage (in stage points).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct PixelGrid {
-    /// Stage X coordinates of visible vertical integer image-pixel boundaries.
-    pub xs: Vec<f32>,
-    /// Stage Y coordinates of visible horizontal integer image-pixel boundaries.
-    pub ys: Vec<f32>,
-    /// Clipped visible image rect `[x0, y0, x1, y1]` inside the stage.
-    pub clip: [f32; 4],
-}
-
-/// Computes only the visible integer image-pixel boundary lines inside `stage` for an image of
-/// full pixel size `frame_px` drawn at `img = [ix, iy, iw, ih]` (in stage points).
-pub(crate) fn pixel_grid_lines(stage: [f32; 2], img: [f32; 4], frame_px: (u32, u32)) -> PixelGrid {
-    let [sw, sh] = stage;
-    let [ix, iy, iw, ih] = img;
-    let (fw, fh) = frame_px;
-    if sw <= 0.0 || sh <= 0.0 || iw <= 0.0 || ih <= 0.0 || fw == 0 || fh == 0 {
-        return PixelGrid::default();
-    }
-    let x0 = ix.max(0.0);
-    let y0 = iy.max(0.0);
-    let x1 = (ix + iw).min(sw);
-    let y1 = (iy + ih).min(sh);
-    if x1 <= x0 || y1 <= y0 {
-        return PixelGrid::default();
-    }
-    let step_x = iw / fw as f32;
-    let step_y = ih / fh as f32;
-    let mut xs = Vec::new();
-    if fw > 1 && step_x > 0.0 {
-        let kx0_f = ((x0 - ix) / step_x).ceil().max(1.0);
-        let kx1_f = ((x1 - ix) / step_x).floor().min((fw - 1) as f32);
-        if kx0_f <= kx1_f {
-            let kx0 = kx0_f as u32;
-            let kx1 = kx1_f as u32;
-            xs.reserve((kx1 - kx0 + 1) as usize);
-            for k in kx0..=kx1 {
-                xs.push(ix + k as f32 * step_x);
-            }
-        }
-    }
-    let mut ys = Vec::new();
-    if fh > 1 && step_y > 0.0 {
-        let ky0_f = ((y0 - iy) / step_y).ceil().max(1.0);
-        let ky1_f = ((y1 - iy) / step_y).floor().min((fh - 1) as f32);
-        if ky0_f <= ky1_f {
-            let ky0 = ky0_f as u32;
-            let ky1 = ky1_f as u32;
-            ys.reserve((ky1 - ky0 + 1) as usize);
-            for j in ky0..=ky1 {
-                ys.push(iy + j as f32 * step_y);
-            }
-        }
-    }
-    PixelGrid {
-        xs,
-        ys,
-        clip: [x0, y0, x1, y1],
-    }
-}
-
-/// Builds a single Rune [`Shape`] containing 1-physical-px axis-aligned lines for `grid`.
-pub(crate) fn pixel_grid_shape(grid: &PixelGrid, dpi_scale: f32) -> Shape {
-    let one_px = 1.0 / dpi_scale.max(0.5);
-    let [x0, y0, x1, y1] = grid.clip;
-    let span_w = (x1 - x0).max(0.0);
-    let span_h = (y1 - y0).max(0.0);
-    let mut s = Shape::new();
-    if span_h > 0.0 {
-        for &x in &grid.xs {
-            s = s.rect([x, y0, one_px, span_h], PIXEL_GRID_COLOR);
-        }
-    }
-    if span_w > 0.0 {
-        for &y in &grid.ys {
-            s = s.rect([x0, y, span_w, one_px], PIXEL_GRID_COLOR);
-        }
-    }
-    s
-}
 
 /// Side length of one pyramid tile in its level's pixel space.
 /// 256 px tiles pack 16 per 1024×1024 Rune image atlas page and align cleanly to integer

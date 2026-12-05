@@ -115,16 +115,17 @@ fn main() {
     );
     let mut rec = eng.add_source(img).unwrap();
 
-    // A realistic edit stack: Basic with a few non-default stages, a tone curve, then
-    // geometry (late) like the app.
-    let basic = add_tool(&eng, &mut rec, "builtin.basic");
-    for (path, v) in [
-        ("tone.exposure", 0.35f32),
-        ("tone.contrast", 22.0),
-        ("presence.texture", 30.0),
-        ("presence.vibrance", 20.0),
+    // A realistic edit stack: Tone and Presence with a few non-default stages, a tone curve,
+    // then geometry (late) like the app.
+    let tone = add_tool(&eng, &mut rec, "builtin.tone");
+    let presence = add_tool(&eng, &mut rec, "builtin.presence");
+    for (id, path, v) in [
+        (tone, "tone.exposure", 0.35f32),
+        (tone, "tone.contrast", 22.0),
+        (presence, "presence.texture", 30.0),
+        (presence, "presence.vibrance", 20.0),
     ] {
-        set(&eng, &mut rec, basic, path, ParamValue::Float(v));
+        set(&eng, &mut rec, id, path, ParamValue::Float(v));
     }
     let curve = add_tool(&eng, &mut rec, "builtin.tone_curve");
     let master = prism_core::params::Curve {

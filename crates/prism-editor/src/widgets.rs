@@ -286,6 +286,23 @@ pub(crate) fn is_on_slider_thumb(x: f32, thumb_x: f32) -> bool {
     (x - thumb_x).abs() <= SLIDER_THUMB_HIT_R
 }
 
+/// Whether a press at `x` on slider `key`'s thumb at clock `now` is the second tap of a
+/// double-tap after the thumb tap `last` (see `State::slider_thumb_tap`): the same slider,
+/// within [`DOUBLE_TAP_WINDOW_SECS`] of the first tap's release and [`SLIDER_THUMB_HIT_R`]
+/// of where it landed.
+pub(crate) fn is_thumb_double_tap(
+    last: Option<&(String, f64, f32)>,
+    key: &str,
+    now: f64,
+    x: f32,
+) -> bool {
+    last.is_some_and(|(k, at, x0)| {
+        k == key
+            && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - at))
+            && (x - x0).abs() <= SLIDER_THUMB_HIT_R
+    })
+}
+
 /// True when a touch at `y` in a [`SLIDER_HIT_H`] control is in its track zone rather than in
 /// the overhang over a neighbouring label line.
 pub(crate) fn in_track_zone(y: f32, track_h: f32) -> bool {
@@ -334,8 +351,10 @@ pub(crate) enum SliderTrack {
 ///   inside the thumb hit area does nothing. The step is `step` when the schema declares one,
 ///   else 1 % of the range (Int sliders pass step 1).
 /// - Dragging anywhere on the track moves the value relatively by the drag delta.
-/// - Double-tapping restores `default` ONLY when the double-tap lands on the thumb (within
+/// - Double-tapping restores `default` ONLY when both taps land on the thumb (within
 ///   [`SLIDER_THUMB_HIT_R`]); double-tapping elsewhere on the track produces two step-taps.
+///   A press on the thumb that never becomes a value drag (a wobble under [`AXIS_DECIDE`])
+///   is a tap and leaves the value alone ([`is_thumb_double_tap`]).
 /// - `step` of zero means continuous dragging.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn slider(
@@ -571,25 +590,20 @@ pub(crate) fn slider_with_track(
                     let cur = live_val(s);
                     let thumb_x = thumb_x_for(cur, d.w);
                     let on_thumb = is_on_slider_thumb(d.x, thumb_x);
-                    if d.clicks >= 2 && on_thumb && s.slider_thumb_tap.contains(&key) {
-                        // Double-tap resets ONLY when both taps landed on the thumb. A
-                        // first tap just off it may step and move the thumb under the
-                        // pointer; that second tap must step again, not reset.
+                    let now = tx.clock().max(s.clock);
+                    let last = s.slider_thumb_tap.take();
+                    if on_thumb && is_thumb_double_tap(last.as_ref(), &key, now, d.x) {
+                        // The second tap of a double-tap on the thumb resets. Both taps must
+                        // land on it: a first tap just off it steps and may move the thumb
+                        // under the pointer; that second tap must step again, not reset.
                         set_param(s, id, &drag_path, default, Quality::Final);
-                        s.slider_thumb_tap.remove(&key);
                         d.data = f32::NAN;
                         return;
                     }
                     if !on_thumb && !in_track_zone(d.y, track_h) {
                         // Over a neighbouring label line: not this track's touch.
-                        s.slider_thumb_tap.remove(&key);
                         d.data = f32::NAN;
                         return;
-                    }
-                    if on_thumb {
-                        s.slider_thumb_tap.insert(key.clone());
-                    } else {
-                        s.slider_thumb_tap.remove(&key);
                     }
                     // Save the starting value; Up decides between a tap and a drag.
                     // A double-tap off the thumb falls through as a second step-tap.
@@ -617,15 +631,30 @@ pub(crate) fn slider_with_track(
                         return;
                     }
                     let start = d.data;
+                    // Where the press landed, against the thumb where it was then.
+                    let press_x = d.x - d.dx;
+                    let on_thumb = is_on_slider_thumb(press_x, thumb_x_for(start, d.w));
+                    let latched = matches!(s.axis_lock.get(&key), Some(AxisLock::Value));
                     let travel = axis_up(s, &key, d, tx);
                     let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
                     let moved = (live_val(s) - start).abs() > 1e-6;
-                    let Some(dx) = travel.filter(|_| !d.cancelled()) else {
+                    let restore = |s: &mut State| {
                         if moved {
                             set_param(s, id, &drag_path, start, Quality::Final);
                         }
+                    };
+                    let Some(dx) = travel.filter(|_| !d.cancelled()) else {
+                        restore(s);
                         return;
                     };
+                    if on_thumb && !(latched && dragged) {
+                        // A press on the thumb that never became a value drag is a tap, even
+                        // if the finger wobbled: it leaves the value alone and may start a
+                        // double-tap.
+                        restore(s);
+                        s.slider_thumb_tap = Some((key.clone(), tx.clock().max(s.clock), press_x));
+                        return;
+                    }
                     if !dragged {
                         // A single tap steps one notch: left of the thumb down, right up.
                         let cur = live_val(s);

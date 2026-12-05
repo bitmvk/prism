@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn stack_panel_reorders_hides_and_removes() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
     settle(&mut rt, "render", idle);
     assert_eq!(
@@ -13,7 +13,7 @@ fn stack_panel_reorders_hides_and_removes() {
             .iter()
             .map(|i| i.0.as_str())
             .collect::<Vec<_>>(),
-        ["builtin.basic", "builtin.vignette"]
+        ["builtin.tone", "builtin.vignette"]
     );
     toggle_stack(&mut rt);
     assert!(rt.state.show_stack);
@@ -99,10 +99,10 @@ fn reorder_advisories_are_allowed_without_warning_ui() {
 fn lazy_tool_insertion_and_in_stack_dot() {
     let mut rt = opened();
     rt.frame(0.0);
-    assert!(rt.find("in-stack-builtin.basic").is_none());
+    assert!(rt.find("in-stack-builtin.tone").is_none());
 
     // Opening a tool creates a pending panel without adding it to the stack.
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     assert!(instances(&rt.state).is_empty());
     let pending_id = rt.state.pending.as_ref().expect("pending exposure").id;
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
@@ -128,12 +128,12 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     assert!(instances(&rt.state).is_empty());
     rt.frame(0.0);
     assert!(
-        rt.find("in-stack-builtin.basic").is_none(),
+        rt.find("in-stack-builtin.tone").is_none(),
         "closed unedited tool gets no in-stack dot"
     );
 
     // Reopen and drag the slider: first real change inserts at Engine::insert_index.
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     let id = rt.state.pending.as_ref().expect("pending exposure").id;
     rt.frame(1.0);
     let (sx, sy) = rt.find(&param_key(id, &exp_path)).expect("slider");
@@ -141,7 +141,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     rt.pointer_move(sx + 40.0, sy);
     rt.pointer_up(sx + 40.0, sy);
     settle(&mut rt, "pending promoted", idle);
-    assert_eq!(instances(&rt.state), [("builtin.basic".to_string(), true)]);
+    assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
     assert_eq!(rt.state.selected, Some(id));
     assert!(rt.state.pending.is_none());
 
@@ -149,12 +149,12 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     close_panel(&mut rt);
     rt.frame(0.0);
     assert!(
-        rt.find("in-stack-builtin.basic").is_some(),
+        rt.find("in-stack-builtin.tone").is_some(),
         "committed tool shows in-stack dot when not active"
     );
 
     // Double-tapping ON the thumb back to default does NOT remove an already-added instance.
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     rt.frame(1.0);
     let exp_k = param_key(id, &exp_path);
     let r = rt
@@ -208,7 +208,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     let order: Vec<String> = instances(&rt.state).into_iter().map(|(t, _)| t).collect();
     assert_eq!(
         order,
-        ["builtin.basic", "builtin.color_grading", "builtin.vignette"],
+        ["builtin.tone", "builtin.color_grading", "builtin.vignette"],
         "pending tools insert at Engine::insert_index"
     );
 }
@@ -216,7 +216,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
 #[test]
 fn stack_drag_reordering_validates_rules_and_renders_once() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
     settle(&mut rt, "three tools", idle);
@@ -277,7 +277,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     let order: Vec<String> = instances(&rt.state).into_iter().map(|(t, _)| t).collect();
     assert_eq!(
         order,
-        ["builtin.color_grading", "builtin.vignette", "builtin.basic"]
+        ["builtin.color_grading", "builtin.vignette", "builtin.tone"]
     );
 
     // Engine::validate rule: an invalid mosaic entry in the RGB stack causes reorder refusal.
@@ -344,7 +344,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
         }))
     });
     settle(&mut rt, "raw preview", |s| s.has_preview && idle(s));
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure", idle);
     let exp_id = rt.state.selected.unwrap();
 
@@ -379,7 +379,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
 fn stack_drag_animates_siblings_and_glides_on_drop() {
     let mut rt = opened();
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.tone"));
         add_tool(s, &ToolId::new("builtin.color_grading"));
         add_tool(s, &ToolId::new("builtin.vignette"));
     });

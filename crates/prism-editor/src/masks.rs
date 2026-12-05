@@ -2337,7 +2337,7 @@ fn gradient_shape(handles: &[(String, [f32; 2])], reach: f32) -> Shape {
 /// [`crate::scene_photo`]'s Mask mode states (`PRISM_SNAP_MASKS`): the bar of a photo
 /// without masks (`empty`); a layer selected, of two (`brush`) or one (`radial`, `linear`,
 /// `color`); the mask of two layers selected (`layers`), with its actions (`menu`), beside a
-/// second mask (`list`), or adjusting it with Basic (`adjust`). The caller renders the preview,
+/// second mask (`list`), or adjusting it with Tone (`adjust`). The caller renders the preview,
 /// then [`scene_overlay`] the overlay.
 pub(crate) fn scene(s: &mut State, mode: &str) {
     enter(s, None);
@@ -2409,7 +2409,7 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
         }
         "adjust" => {
             select_mask(s, Some(mask));
-            crate::add_tool(s, &ToolId::new("builtin.basic"));
+            crate::add_tool(s, &ToolId::new("builtin.tone"));
         }
         _ => {}
     }

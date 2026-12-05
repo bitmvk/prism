@@ -1,50 +1,29 @@
-id = "builtin.basic"
-# v3: reorganises the Light / Color / Effects sections into Lightroom's White Balance, Tone
-# and Presence groups, plus a final Levels section for the clipping points.
-# v4: White Balance moves out into its own tool, `builtin.white_balance`, which runs just below
-# Basic in the stack (where it ran first inside Basic before).
-version = 4
-name = "Basic"
+id = "builtin.presence"
+version = 1
+name = "Presence"
 icon = "icon.svg"
 input = "rgb"
 output = "image"
 placement = "early"
 category = "light"
+# A new Presence goes right after Tone: Exposure -> Levels -> Tone, then Presence.
+advisories = [{ after = "builtin.tone" }]
 
 identity_at_default = true
 
-# Panel order follows Lightroom's Basic panel: Tone -> Presence, with Levels (Black/White
-# Point clipping points, which Lightroom has no equivalent for) as a final section.
-# Processing order: Exposure -> Levels -> Tone -> Dehaze -> Texture -> Clarity -> Vibrance &
-# Saturation. White Balance is the separate `builtin.white_balance` tool below Basic.
-# When Texture, Clarity and Dehaze are all 0, `pixel_wgsl` runs as a single fusable pixel pass
-# (fusing with adjacent Pixel tools in the stack). Otherwise only the non-default stages dispatch.
+# Lightroom's Presence group. Processing order: Dehaze -> Texture -> Clarity -> Vibrance &
+# Saturation. When Texture, Clarity and Dehaze are all 0, `pixel_wgsl` runs as a single
+# fusable pixel pass (fusing with adjacent Pixel tools in the stack, Tone among them).
+# Otherwise only the non-default stages dispatch.
 [kind]
 type = "filter"
 pixel_wgsl = "pixel.wgsl"
 pixel_when_default = ["presence.texture", "presence.clarity", "presence.dehaze"]
 
 [[kind.passes]]
-name = "pre"
-wgsl = "pre.wgsl"
-reads = ["input"]
-writes = { name = "s0", format = "rgba32f" }
-when = [
-    "tone.exposure",
-    "levels.black_point",
-    "levels.white_point",
-    "tone.contrast",
-    "tone.highlights",
-    "tone.shadows",
-    "tone.whites",
-    "tone.blacks",
-]
-fallback = "input"
-
-[[kind.passes]]
 name = "dehaze_down"
 wgsl = "dehaze_down.wgsl"
-reads = ["s0"]
+reads = ["input"]
 writes = { name = "dz_down", scale = 0.25, format = "rgba32f" }
 when = ["presence.dehaze"]
 
@@ -93,10 +72,10 @@ when = ["presence.dehaze"]
 [[kind.passes]]
 name = "dehaze_apply"
 wgsl = "dehaze_apply.wgsl"
-reads = ["s0", "dz_ab_blur"]
+reads = ["input", "dz_ab_blur"]
 writes = { name = "s1", format = "rgba32f" }
 when = ["presence.dehaze"]
-fallback = "s0"
+fallback = "input"
 
 [[kind.passes]]
 name = "texture_h"
@@ -158,40 +137,6 @@ when = ["presence.vibrance", "presence.saturation"]
 fallback = "s3"
 
 [[params]]
-key = "tone"
-label = "Tone"
-[params.kind.struct]
-[[params.kind.struct.fields]]
-key = "exposure"
-label = "Exposure"
-kind = { float = { default = 0.0, min = -5.0, max = 5.0, unit = "stops" } }
-
-[[params.kind.struct.fields]]
-key = "contrast"
-label = "Contrast"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
-
-[[params.kind.struct.fields]]
-key = "highlights"
-label = "Highlights"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
-
-[[params.kind.struct.fields]]
-key = "shadows"
-label = "Shadows"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
-
-[[params.kind.struct.fields]]
-key = "whites"
-label = "Whites"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
-
-[[params.kind.struct.fields]]
-key = "blacks"
-label = "Blacks"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
-
-[[params]]
 key = "presence"
 label = "Presence"
 [params.kind.struct]
@@ -219,21 +164,3 @@ kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
 key = "saturation"
 label = "Saturation"
 kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
-
-# Levels-style input clipping points (percent of the scene-referred linear 0..1 range),
-# separate from Whites/Blacks (tonal sliders). Black point maps to 0, white point maps to
-# 1, linearly before Tone. 0 / 100 is an exact no-op; a closed gap is widened so it stays
-# finite. Values above the white point are not clipped, so highlight recovery still works.
-[[params]]
-key = "levels"
-label = "Levels"
-[params.kind.struct]
-[[params.kind.struct.fields]]
-key = "black_point"
-label = "Black Point"
-kind = { float = { default = 0.0, min = 0.0, max = 100.0, unit = "percent" } }
-
-[[params.kind.struct.fields]]
-key = "white_point"
-label = "White Point"
-kind = { float = { default = 100.0, min = 0.0, max = 100.0, unit = "percent" } }

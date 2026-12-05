@@ -183,7 +183,7 @@ fn a_geometry_drag_reuses_the_proxy() {
 #[test]
 fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
     let eng = rt.state.engine.clone().unwrap();
@@ -222,7 +222,7 @@ fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
 #[test]
 fn a_slider_drag_renders_coarse_and_its_release_renders_final() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure", idle);
     let id = rt.state.selected.expect("exposure selected");
     rt.frame(0.0);
@@ -564,7 +564,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
     // Fast render (< SLOW_RENDER_MS): indicator must never appear before the delay elapses,
     // and must be absent once idle.
     let fast_start = std::time::Instant::now();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle_checking(&mut rt, "fast render", idle, |rt, _| {
         if fast_start.elapsed() < Duration::from_millis(SLOW_RENDER_MS.saturating_sub(50)) {
             assert!(
@@ -688,7 +688,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
             ParamValue::Enum(1),
             Quality::Final,
         );
-        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.tone"));
         let exp_id = s.selected.unwrap();
         set_param(
             s,
@@ -1059,12 +1059,10 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
 
     // Add scale-dependent and spatial-halo tools: Exposure, Clarity, Sharpen, Grain.
     for (tool_id, params) in [
+        ("builtin.tone", vec![("tone.exposure", ParamValue::Float(0.4))]),
         (
-            "builtin.basic",
-            vec![
-                ("tone.exposure", ParamValue::Float(0.4)),
-                ("presence.clarity", ParamValue::Float(45.0)),
-            ],
+            "builtin.presence",
+            vec![("presence.clarity", ParamValue::Float(45.0))],
         ),
         (
             "builtin.sharpen",
@@ -1337,7 +1335,7 @@ fn pyramid_shows_coarser_level_placeholders_while_finer_level_loads() {
 #[test]
 fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
@@ -1635,7 +1633,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
 
     // 2b. After a slider edit (+0.85 EV exposure): per-tile (before) vs batched (after).
     let mut edited_rec = rec;
-    let exp_tid = ToolId::new("builtin.basic");
+    let exp_tid = ToolId::new("builtin.tone");
     let exp_def = eng.registry().tool(&exp_tid).unwrap().clone();
     let idx = eng.insert_index(&edited_rec, &exp_tid);
     let exp_inst = edited_rec.instance(&exp_def);
@@ -1674,7 +1672,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
 #[test]
 fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     let mut rt = big_opened(); // 1800×900
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
@@ -1824,7 +1822,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
 #[test]
 fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     let mut rt = big_opened(); // 1800×900: level 0 = 0.889, level 1 = 1.0
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
@@ -1913,7 +1911,7 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
 #[test]
 fn fit_layer_and_tiles_stay_consistent() {
     let mut rt = big_opened(); // 1800×900
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
@@ -2013,7 +2011,7 @@ fn fit_layer_and_tiles_stay_consistent() {
 fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
     let mut rt = opened(); // 320×200
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         set_param(
             s,
@@ -2079,7 +2077,7 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
 fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold() {
     let mut rt = big_opened(); // 1800×900
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         set_param(
             s,
@@ -2205,7 +2203,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
 
     let mut rt = big_opened(); // 1800×900
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         set_param(
             s,
@@ -2422,7 +2420,7 @@ fn synthetic_dng_with_preview(w: u32, h: u32, orientation: u16, embed_preview: b
 #[test]
 fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
     let eng = rt.state.engine.clone().unwrap();
@@ -2540,7 +2538,7 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
 #[test]
 fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
 
@@ -2605,7 +2603,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
 #[test]
 fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
 
@@ -2690,7 +2688,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
 #[test]
 fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
     close_panel(&mut rt);
@@ -2873,7 +2871,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
 
     // Edit exposure during Stage 2 (while full proxy has not been built yet).
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         set_param(
             s,
@@ -2982,7 +2980,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     });
     let exp_def = eng
         .registry()
-        .tool(&ToolId::new("builtin.basic"))
+        .tool(&ToolId::new("builtin.tone"))
         .unwrap()
         .clone();
     let exp_inst = saved_rec.instance(&exp_def);
@@ -3165,11 +3163,11 @@ fn measure_zoom_and_geometry_latency() {
         "ZOOM_BENCH_50MP:\n  pinch fit->{pct1}%: event mean={e1m:.2}ms p95={e1p:.2}ms max={e1x:.2}ms | frame mean={f1m:.2}ms p95={f1p:.2}ms max={f1x:.2}ms | gens_mid={gens_during_pinch1} | sharp={sharp1_ms:.1}ms\n  pan @{pct1}%: event mean={pe1m:.2}ms p95={pe1p:.2}ms max={pe1x:.2}ms | frame mean={pf1m:.2}ms p95={pf1p:.2}ms max={pf1x:.2}ms | gens_mid={gens_during_pan1} | sharp={sharp_pan1_ms:.1}ms\n  pinch {pct1}%->{pct2}%: event mean={e2m:.2}ms p95={e2p:.2}ms max={e2x:.2}ms | frame mean={f2m:.2}ms p95={f2p:.2}ms max={f2x:.2}ms | gens_mid={gens_during_pinch2} | sharp={sharp2_ms:.1}ms"
     );
 
-    // 4. Geometry slider latency (at fit, with Basic + Tone Curve + Geometry in stack).
+    // 4. Geometry slider latency (at fit, with Tone + Presence + Geometry in stack).
     rt.update(|s, _| s.reset_zoom());
     settle(&mut rt, "back to fit", idle);
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.tone"));
         let bid = s.selected.unwrap();
         set_param(
             s,
@@ -3178,6 +3176,8 @@ fn measure_zoom_and_geometry_latency() {
             0.35,
             Quality::Final,
         );
+        add_tool(s, &ToolId::new("builtin.presence"));
+        let bid = s.selected.unwrap();
         set_param(
             s,
             bid,
@@ -3277,10 +3277,10 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
     );
 
     // 2. End-to-end caching & upstream-only refresh in the app:
-    //    Stack: Basic (early) -> Tone Curve (middle) -> Vignette (late).
+    //    Stack: Tone (early) -> Tone Curve (middle) -> Vignette (late).
     let mut rt = opened();
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.tone"));
         add_tool(s, &ToolId::new("builtin.vignette"));
         add_tool(s, &ToolId::new("builtin.tone_curve"));
     });
@@ -3296,7 +3296,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         .stack
         .iter()
         .find_map(|e| match e {
-            StackEntry::Tool(i) if i.tool.0 == "builtin.basic" => Some(i.id),
+            StackEntry::Tool(i) if i.tool.0 == "builtin.tone" => Some(i.id),
             _ => None,
         })
         .expect("basic id");
@@ -3368,7 +3368,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         "editing a tool above Tone Curve must not re-render its histogram"
     );
 
-    // Editing Basic (BELOW Tone Curve, +2.0 EV) MUST refresh the histogram and shift luma brighter.
+    // Editing Tone (BELOW Tone Curve, +2.0 EV) MUST refresh the histogram and shift luma brighter.
     rt.update(|s, _| {
         set_param(
             s,
@@ -3388,7 +3388,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
     let c_after = luma_centroid(hist_after);
     assert!(
         c_after > c_before + 10.0,
-        "brightening Basic below Tone Curve shifts histogram brighter: {c_before:.1} -> {c_after:.1}"
+        "brightening Tone below Tone Curve shifts histogram brighter: {c_before:.1} -> {c_after:.1}"
     );
 }
 
@@ -3431,7 +3431,7 @@ fn rough_crop_declines_with_a_mask_or_frame_tool_above() {
         .clone();
     let exposure = eng
         .registry()
-        .tool(&ToolId::new("builtin.basic"))
+        .tool(&ToolId::new("builtin.tone"))
         .unwrap()
         .clone();
     let curve = eng

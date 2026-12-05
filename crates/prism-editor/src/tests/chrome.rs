@@ -6,7 +6,7 @@ use super::*;
 fn the_panel_appears_and_disappears_from_real_taps() {
     let mut rt = opened();
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     let id = rt
         .state
         .pending
@@ -15,9 +15,9 @@ fn the_panel_appears_and_disappears_from_real_taps() {
         .id;
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
     tap(&mut rt, &format!("reset-{}", id.0)); // a second tap on the icon is not needed
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "icon closes");
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
     close_panel(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "× closes");
@@ -51,7 +51,8 @@ fn the_tool_row_follows_its_list() {
     let row = [
         "geometry",
         "white_balance",
-        "basic",
+        "tone",
+        "presence",
         "tone_curve",
         "hsl",
         "color_grading",
@@ -85,11 +86,11 @@ fn the_tool_row_follows_its_list() {
 #[test]
 fn panel_header_icon_does_not_morph_when_switching_from_stack_to_basic() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "basic added", idle);
     let basic_id = rt.state.selected.expect("basic id");
 
-    // Open Stack panel (no header icon, wide title text), settle, then switch to Basic.
+    // Open Stack panel (no header icon, wide title text), settle, then switch to Tone.
     toggle_stack(&mut rt);
     settle(&mut rt, "stack open", idle);
     tap(&mut rt, &format!("stack-edit-{}", basic_id.0));
@@ -226,4 +227,49 @@ fn tool_row_labels_fit_their_cells() {
             label.rect
         );
     }
+}
+
+/// Switching from one tool's panel to another's never makes the photo jump: when the two
+/// panels differ in height the photo eases to its new place, as when a panel opens.
+/// Switching between tools whose panels differ in height (White Balance's modelled rows,
+/// Tone's full panel) eases the drawn photo to its new place: no frame jumps it. A tool
+/// switch runs more than one view pass before `poll` starts the stage animation, and the
+/// animation used to start from the already-shrunk stage, snapping the photo there, easing
+/// it past its place by the same amount, then snapping back.
+#[test]
+fn switching_tools_moves_the_photo_smoothly() {
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.white_balance");
+    settle(&mut rt, "white balance open", idle);
+    rt.frame(0.5);
+    // The drawn photo (its GPU image instance), in points.
+    let photo = |rt: &Runtime<State>| {
+        let sc = rt.window_scale();
+        rt.instances
+            .iter()
+            .find(|i| i.params[1] == rune::render::KIND_IMAGE && i.rect[2] > 100.0 * sc)
+            .map(|i| i.rect.map(|v| v / sc))
+            .expect("the photo is drawn")
+    };
+    let panel = |rt: &Runtime<State>| element_rect(rt, "panel-shell")[3];
+    let (start, wb_panel) = (photo(&rt), panel(&rt));
+    tap(&mut rt, "tool-builtin.tone");
+    let mut last = start;
+    for step in 0..30 {
+        rt.frame(1.0 / 60.0);
+        let r = photo(&rt);
+        assert!(
+            (r[1] - last[1]).abs() < 3.0 && (r[3] - last[3]).abs() < 3.0,
+            "frame {step}: the photo jumped from {last:?} to {r:?}"
+        );
+        last = r;
+    }
+    let moved = panel(&rt) - wb_panel;
+    assert!(moved.abs() > 10.0, "the panels differ in height: {moved}");
+    assert!(rt.state.stage_anim.is_none(), "the animation finished");
+    // A width-limited photo stays centred in the stage: it moves by half the panel change.
+    assert!(
+        ((start[1] - last[1]) - moved * 0.5).abs() < 1.0,
+        "{start:?} -> {last:?} for a {moved} pt taller panel"
+    );
 }

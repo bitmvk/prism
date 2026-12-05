@@ -35,7 +35,7 @@ fn validation_rules() {
     // Mask tool in the main stack, unknown param.
     let mut rec = pattern_record(&eng, "val");
     push(&eng, &mut rec, "builtin.mask.radial", |_| {});
-    push(&eng, &mut rec, "builtin.basic", |p| p.set("bogus", 1.0f32));
+    push(&eng, &mut rec, "builtin.tone", |p| p.set("bogus", 1.0f32));
     assert_eq!(errors(&eng.validate(&rec)), 2, "{:?}", eng.validate(&rec));
 
     // Frame-changing geometry inside a ministack.
@@ -74,11 +74,11 @@ fn validation_rules() {
 fn insert_index_follows_placement() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "ins");
-    push(&eng, &mut rec, "builtin.basic", |_| {});
+    push(&eng, &mut rec, "builtin.tone", |_| {});
     push(&eng, &mut rec, "builtin.sharpen", |_| {});
     let at =
         |rec: &prism_core::EditRecord, t: &str| eng.insert_index(rec, &prism_core::ToolId::new(t));
-    assert_eq!(at(&rec, "builtin.basic"), 1);
+    assert_eq!(at(&rec, "builtin.tone"), 1);
     assert_eq!(at(&rec, "builtin.tone_curve"), 1);
     assert_eq!(at(&rec, "builtin.geometry"), 2);
 
@@ -90,7 +90,7 @@ fn insert_index_follows_placement() {
     assert_eq!(at(&rec, "builtin.vignette"), 1);
 
     let mut rec = pattern_record(&eng, "ins-adv2");
-    push(&eng, &mut rec, "builtin.basic", |_| {});
+    push(&eng, &mut rec, "builtin.tone", |_| {});
     push(&eng, &mut rec, "builtin.vignette", |_| {});
     assert_eq!(at(&rec, "builtin.geometry"), 1);
 }
@@ -154,7 +154,7 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
     // An RGB tool in the raw block is rejected.
     let ex = rec.instance(
         eng.registry()
-            .tool(&prism_core::ToolId::new("builtin.basic"))
+            .tool(&prism_core::ToolId::new("builtin.tone"))
             .unwrap(),
     );
     rec.raw.as_mut().unwrap().tools.push(ex);
@@ -229,7 +229,7 @@ fn srgb_encode(l: f32) -> f32 {
 fn export_matches_screen_and_embeds_icc() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "export");
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
     push(&eng, &mut rec, "builtin.vignette", |p| {
@@ -330,7 +330,7 @@ fn export_image_sizes_to_the_long_edge_without_upscaling() {
 fn cache_resumes_from_the_deepest_unchanged_entry() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "cache");
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     push(&eng, &mut rec, "builtin.sharpen", |p| {
@@ -393,7 +393,7 @@ fn handles_map_through_geometry_above_and_back() {
         p.set("end", Pt::new(0.6, 0.3));
     });
     let src_id = src.id;
-    let exp = inst(&eng, &mut rec, "builtin.basic", |_| {});
+    let exp = inst(&eng, &mut rec, "builtin.tone", |_| {});
     let ms = masked(
         &mut rec,
         "m",
@@ -508,7 +508,7 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
     let base = render(&eng, &rec);
     let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
     let src_id = src.id;
-    let exp = inst(&eng, &mut rec, "builtin.basic", |p| {
+    let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", -2.0f32)
     });
     let ms = masked(
@@ -557,7 +557,7 @@ fn mask_modifier_feathers_edges() {
         p.set("center", Pt::new(0.5, 0.375));
         p.set("feather", 0.0f32);
     });
-    let exp = inst(&eng, &mut rec, "builtin.basic", |_| {});
+    let exp = inst(&eng, &mut rec, "builtin.tone", |_| {});
     let ms = masked(
         &mut rec,
         "hard",
@@ -842,7 +842,7 @@ fn open_from_path_and_stores_roundtrip() {
     assert_eq!(img.size, Size::new(W, H));
     let out = render(&eng, &rec);
     assert_eq!((px(&out, 63, 47)[0] * 255.0).round() as u8, 255);
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
     SidecarStore.save(&img.id, &rec).unwrap();
@@ -1103,12 +1103,12 @@ fn a_missing_graph_texture_returns_an_error_instead_of_panicking() {
 fn renaming_reuses_every_cached_result() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "rename-cache");
-    let basic = push(&eng, &mut rec, "builtin.basic", |p| {
+    let basic = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     let source = inst(&eng, &mut rec, "builtin.mask.radial", |_| {});
     let source_id = source.id;
-    let adjustment = inst(&eng, &mut rec, "builtin.basic", |p| {
+    let adjustment = inst(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", -0.5f32)
     });
     let adjustment_id = adjustment.id;
@@ -1143,7 +1143,7 @@ fn a_version_1_record_opens_renames_and_saves_as_version_2() {
     image::save_buffer(&path, &bytes, W, H, image::ExtendedColorType::Rgba8).unwrap();
     let src = PathSource(path.clone());
     let (img, mut rec) = eng.open(&src, &SidecarStore).unwrap();
-    let basic = push(&eng, &mut rec, "builtin.basic", |_| {});
+    let basic = push(&eng, &mut rec, "builtin.tone", |_| {});
     let ms = masked(&mut rec, "Sky", vec![], vec![]);
     let mask_id = ms.id;
     rec.stack.push(StackEntry::Masked(ms));

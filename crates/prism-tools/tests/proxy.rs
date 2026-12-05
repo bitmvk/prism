@@ -38,7 +38,7 @@ fn mosaiced(eng: &Engine, name: &str) -> EditRecord {
 
 /// A stack with a pixel tool, a filter with a halo, and a filter with a pyramid.
 fn stack(eng: &Engine, rec: &mut EditRecord) {
-    push(eng, rec, "builtin.basic", |p| {
+    push(eng, rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.4f32);
         set_field(p, "tone", "contrast", 15.0f32);
     });
@@ -46,7 +46,7 @@ fn stack(eng: &Engine, rec: &mut EditRecord) {
         p.set("amount", 80.0f32);
         p.set("radius", 1.5f32);
     });
-    push(eng, rec, "builtin.basic", |p| {
+    push(eng, rec, "builtin.presence", |p| {
         set_field(p, "presence", "clarity", 40.0f32)
     });
 }
@@ -199,7 +199,7 @@ fn native_u8_readback_matches_f32_path() {
 /// A stack with a halo, for the tiling tests.
 fn tiling_record(eng: &Engine, name: &str) -> EditRecord {
     let mut rec = mosaiced(eng, name);
-    push(eng, &mut rec, "builtin.basic", |p| {
+    push(eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
     push(eng, &mut rec, "builtin.sharpen", |p| {
@@ -268,7 +268,7 @@ fn android_50mp(name: &str, keep: f32) -> (Engine, EditRecord, f32) {
             }),
         ))
         .unwrap();
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
     push(&eng, &mut rec, "builtin.geometry", |p| {
@@ -687,7 +687,7 @@ fn native_wide_readback_matches_f32_path() {
 fn proxy_matches_direct_with_geometry() {
     let eng = engine();
     let mut rec = mosaiced(&eng, "proxy-geom");
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.2f32)
     });
     push(&eng, &mut rec, "builtin.geometry", |p| {
@@ -743,14 +743,14 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
             }),
         ))
         .unwrap();
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.35f32)
     });
     push(&eng, &mut rec, "builtin.sharpen", |p| {
         p.set("amount", 80.0f32);
         p.set("radius", 2.0f32);
     });
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.presence", |p| {
         set_field(p, "presence", "clarity", 35.0f32)
     });
 

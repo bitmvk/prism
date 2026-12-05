@@ -1,7 +1,7 @@
-//! End-to-end tests for `builtin.basic`: the Tone/Presence/Levels stages (Basic is their
-//! only home), `builtin.white_balance` (Basic's first stage up to v3), pixel fusion,
-//! conditional filter execution, tiling invariance, Dehaze physics and Texture frequency
-//! selectivity.
+//! End-to-end tests for `builtin.tone` (Exposure, Levels, Tone) and `builtin.presence`
+//! (Dehaze, Texture, Clarity, Vibrance, Saturation), and `builtin.white_balance`: the stage
+//! math, pixel fusion, conditional filter execution, tiling invariance, Dehaze physics and
+//! Texture frequency selectivity. (`tone_presence.rs` checks them against the old Basic.)
 
 mod common;
 use common::*;
@@ -14,6 +14,32 @@ use prism_core::{
 
 const TW: u32 = 384;
 const TH: u32 = 240;
+
+/// A Tone instance followed by a Presence instance, as the editor adds them.
+#[derive(Clone, Copy)]
+struct Pair {
+    tone: prism_core::InstanceId,
+    presence: prism_core::InstanceId,
+}
+
+impl Pair {
+    fn push(eng: &Engine, rec: &mut EditRecord) -> Self {
+        Self {
+            tone: push(eng, rec, "builtin.tone", |_| {}),
+            presence: push(eng, rec, "builtin.presence", |_| {}),
+        }
+    }
+
+    /// Writes `path` on the tool that owns it (`presence.*` on Presence, else Tone).
+    fn set(self, eng: &Engine, rec: &mut EditRecord, path: &str, v: f32) {
+        let id = if path.starts_with("presence.") {
+            self.presence
+        } else {
+            self.tone
+        };
+        set_basic(eng, rec, id, path, v);
+    }
+}
 
 fn set_basic(eng: &Engine, rec: &mut EditRecord, id: prism_core::InstanceId, path: &str, v: f32) {
     eng.set_param(rec, id, &ParamPath::parse(path), ParamValue::Float(v))
@@ -99,7 +125,7 @@ fn raw_scene(eng: &Engine, name: &str) -> EditRecord {
     rec
 }
 
-/// Basic is the only home of the Tone/Presence/Levels stages, so these check the stage math
+/// Tone and Presence are the only home of these stages, so these check the stage math
 /// against its documented definition: exposure in stops, the log-luminance tone response,
 /// neutral white balance at 6500 K (the White Balance tool), OKLCH presence, and clarity as
 /// local contrast.
@@ -110,7 +136,7 @@ fn basic_stages_match_their_known_math() {
     // 1. Exposure: +ev stops multiply working-space linear light by 2^ev.
     for ev in [-1.75f32, 0.65, 2.25] {
         let mut rec = flat_record(&eng, "basic-exp", 0.18);
-        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
         set_basic(&eng, &mut rec, id, "tone.exposure", ev);
         for c in 0..3 {
             let got = ratio(&eng, &rec, id, c);
@@ -125,7 +151,7 @@ fn basic_stages_match_their_known_math() {
     // 2. Tone: works in stops around middle gray (0.18).
     let tone = |name: &str, value: f32, path: &str, slider: f32, want: f32| {
         let mut rec = flat_record(&eng, name, value);
-        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
         set_basic(&eng, &mut rec, id, path, slider);
         for c in 0..3 {
             let got = ratio(&eng, &rec, id, c);
@@ -205,7 +231,7 @@ fn basic_stages_match_their_known_math() {
     // 4. Presence: saturation -100 is grey; vibrance lifts low chroma more than high chroma.
     {
         let mut rec = rich_scene(&eng, "basic-grey", 96, 64);
-        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        let id = push(&eng, &mut rec, "builtin.presence", |_| {});
         set_basic(&eng, &mut rec, id, "presence.saturation", -100.0);
         for (x, y) in [(8, 8), (48, 32), (90, 60)] {
             let c = eng
@@ -236,7 +262,7 @@ fn basic_stages_match_their_known_math() {
                 SourcePixels::Rgb(data),
             ))
             .unwrap();
-        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        let id = push(&eng, &mut rec, "builtin.presence", |_| {});
         set_basic(&eng, &mut rec, id, "presence.vibrance", vibrance);
         let before = eng
             .probe(&rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
@@ -259,7 +285,7 @@ fn basic_stages_match_their_known_math() {
     // 5. Clarity is local contrast: a flat frame is untouched, structure is boosted.
     {
         let mut flat = flat_record(&eng, "basic-clarity-flat", 0.18);
-        let id = push(&eng, &mut flat, "builtin.basic", |_| {});
+        let id = push(&eng, &mut flat, "builtin.presence", |_| {});
         set_basic(&eng, &mut flat, id, "presence.clarity", 70.0);
         let before = eng
             .render_pixels(&flat, RenderRequest::full(1.0))
@@ -275,7 +301,7 @@ fn basic_stages_match_their_known_math() {
         assert!(d < 1e-6, "clarity must not change a flat frame: {d}");
 
         let mut rec = rich_scene(&eng, "basic-clarity", 128, 96);
-        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        let id = push(&eng, &mut rec, "builtin.presence", |_| {});
         set_basic(&eng, &mut rec, id, "presence.clarity", 70.0);
         let after = render(&eng, &rec);
         let base = rich_scene(&eng, "basic-clarity", 128, 96);
@@ -284,11 +310,12 @@ fn basic_stages_match_their_known_math() {
     }
 }
 
-/// Basic's stage order is Exposure → Levels → Tone → Dehaze → Texture → Clarity → Presence. With a spatial effect active the pre stages move from the fused pixel pass into
-/// `pre.wgsl` and Vibrance/Saturation into `post.wgsl`. Running one Basic instance per stage
-/// must produce the identical image, so both paths hold the same math.
+/// The stage order is Exposure → Levels → Tone (Tone), then Dehaze → Texture → Clarity →
+/// Vibrance & Saturation (Presence). With a spatial effect active Vibrance/Saturation move from
+/// Presence's fused pixel pass into `post.wgsl`. Running one Presence per stage must produce
+/// the identical image, so both paths hold the same math.
 #[test]
-fn basic_pre_and_post_paths_match_one_instance_per_stage() {
+fn presence_post_path_matches_one_instance_per_stage() {
     const PRE: [(&str, f32); 8] = [
         ("tone.exposure", 0.6),
         ("levels.black_point", 2.0),
@@ -300,62 +327,37 @@ fn basic_pre_and_post_paths_match_one_instance_per_stage() {
         ("tone.blacks", -20.0),
     ];
 
-    fn basic_record(eng: &Engine, name: &str, edits: &[(&str, f32)]) -> EditRecord {
+    /// Tone with the PRE stages, then one Presence per group of `effects`.
+    fn record(eng: &Engine, name: &str, effects: &[&[(&str, f32)]]) -> EditRecord {
         let mut rec = rich_scene(eng, name, 256, 192);
-        let id = push(eng, &mut rec, "builtin.basic", |_| {});
-        for &(k, v) in edits {
-            set_basic(eng, &mut rec, id, k, v);
+        let tone = push(eng, &mut rec, "builtin.tone", |_| {});
+        for (k, v) in PRE {
+            set_basic(eng, &mut rec, tone, k, v);
+        }
+        for group in effects {
+            let id = push(eng, &mut rec, "builtin.presence", |_| {});
+            for &(k, v) in *group {
+                set_basic(eng, &mut rec, id, k, v);
+            }
         }
         rec
     }
-    /// The PRE stages in one Basic, then one Basic per extra stage.
-    fn chain_record(eng: &Engine, name: &str, effects: &[(&str, f32)]) -> EditRecord {
-        let mut rec = basic_record(eng, name, &PRE);
-        for &(k, v) in effects {
-            let id = push(eng, &mut rec, "builtin.basic", |_| {});
-            set_basic(eng, &mut rec, id, k, v);
-        }
-        rec
-    }
 
-    // Pre + Texture + Post: covers pre.wgsl and post.wgsl.
-    {
-        let eng = engine();
-        let mut edits = PRE.to_vec();
-        edits.push(("presence.texture", 60.0));
-        edits.push(("presence.vibrance", 35.0));
-        edits.push(("presence.saturation", -15.0));
-        let a = basic_record(&eng, "eq-chain-all", &edits);
-        let mut b = chain_record(&eng, "eq-chain-all", &[("presence.texture", 60.0)]);
-        // Vibrance and saturation are one OKLCH round trip in `apply_presence`: keep them on
-        // one instance so the comparison is about the pre/post passes, not float re-rounding.
-        let id = push(&eng, &mut b, "builtin.basic", |_| {});
-        set_basic(&eng, &mut b, id, "presence.vibrance", 35.0);
-        set_basic(&eng, &mut b, id, "presence.saturation", -15.0);
+    let eng = engine();
+    // Vibrance and saturation are one OKLCH round trip in `apply_presence`: keep them on one
+    // instance so the comparison is about the post pass, not float re-rounding.
+    let vib: &[(&str, f32)] = &[("presence.vibrance", 35.0), ("presence.saturation", -15.0)];
+    for effect in [
+        ("presence.texture", 60.0),
+        ("presence.clarity", 50.0),
+        ("presence.dehaze", 55.0),
+    ] {
+        let mut all = vec![effect];
+        all.extend_from_slice(vib);
+        let a = record(&eng, "eq-chain", &[&all]);
+        let b = record(&eng, "eq-chain", &[&[effect], vib]);
         let d = max_diff(&render(&eng, &a), &render(&eng, &b));
-        assert!(d <= 1e-6, "pre+texture+post chain: diff {d}");
-    }
-
-    // Pre + Dehaze: the airlight CPU port must match the GPU pre stages.
-    {
-        let eng = engine();
-        let mut edits = PRE.to_vec();
-        edits.push(("presence.dehaze", 55.0));
-        let a = basic_record(&eng, "eq-chain-dehaze", &edits);
-        let b = chain_record(&eng, "eq-chain-dehaze", &[("presence.dehaze", 55.0)]);
-        let d = max_diff(&render(&eng, &a), &render(&eng, &b));
-        assert!(d <= 2e-5, "pre+dehaze chain: diff {d}");
-    }
-
-    // Pre + Clarity.
-    {
-        let eng = engine();
-        let mut edits = PRE.to_vec();
-        edits.push(("presence.clarity", 50.0));
-        let a = basic_record(&eng, "eq-chain-clarity", &edits);
-        let b = chain_record(&eng, "eq-chain-clarity", &[("presence.clarity", 50.0)]);
-        let d = max_diff(&render(&eng, &a), &render(&eng, &b));
-        assert!(d <= 1e-6, "pre+clarity chain: diff {d}");
+        assert!(d <= 1e-6, "{}: one Presence vs one per stage: diff {d}", effect.0);
     }
 }
 
@@ -371,7 +373,7 @@ fn basic_black_and_white_points_remap_before_tone() {
     // Default is exact identity.
     {
         let mut rec = flat_record(&eng, "levels-default", 0.3);
-        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
         let before = eng
             .probe(&rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
             .unwrap()
@@ -386,7 +388,7 @@ fn basic_black_and_white_points_remap_before_tone() {
     // Remap correctness: black 20 % / white 100 % maps 0.2 → 0.0 and 0.6 → 0.5.
     {
         let mut rec = flat_record(&eng, "levels-remap", 0.6);
-        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
         set_basic(&eng, &mut rec, id, "levels.black_point", 20.0);
         let after = eng
             .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
@@ -401,7 +403,7 @@ fn basic_black_and_white_points_remap_before_tone() {
         }
 
         let mut rec = flat_record(&eng, "levels-white", 0.3);
-        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
         set_basic(&eng, &mut rec, id, "levels.white_point", 50.0);
         let after = eng
             .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
@@ -419,7 +421,7 @@ fn basic_black_and_white_points_remap_before_tone() {
     // Extremes and a closed gap: finite, non-negative, no NaN in the rendered output.
     for (black, white) in [(100.0f32, 0.0f32), (100.0, 100.0), (0.0, 0.0)] {
         let mut rec = pattern_record(&eng, "levels-extreme");
-        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
         set_basic(&eng, &mut rec, id, "levels.black_point", black);
         set_basic(&eng, &mut rec, id, "levels.white_point", white);
         let a = eng
@@ -444,18 +446,18 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
     // A 512 px long edge has a 0.25 probe scale, so a 0.5 fit proxy is fine enough for the
     // old probe path to have reused it.
     let mut rec = rich_scene(&eng, "dehaze-airlight", 512, 384);
-    // White Balance below Basic is part of the probe input, as it was inside Basic v3.
+    // White Balance and Tone below Presence are part of the probe input.
     push(&eng, &mut rec, "builtin.white_balance", |p| {
         p.set("mode", ParamValue::Enum(1));
         p.set("temperature", 7000.0f32);
     });
-    let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+    let pair = Pair::push(&eng, &mut rec);
     for (k, v) in [
         ("tone.exposure", 0.4),
         ("tone.contrast", 20.0),
         ("presence.dehaze", 65.0),
     ] {
-        set_basic(&eng, &mut rec, id, k, v);
+        pair.set(&eng, &mut rec, k, v);
     }
     let fit = RenderRequest::full(0.5);
 
@@ -537,40 +539,40 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
 }
 
 #[test]
-fn basic_fuses_pixel_parts_and_skips_inactive_effects() {
+fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
     let eng = engine();
 
-    // Pixel-only Basic fuses with adjacent Pixel tools (White Balance below, Vignette above)
-    // into a single fused pixel unit.
+    // Tone and a pixel-only Presence fuse with adjacent Pixel tools (White Balance below,
+    // Vignette above) into a single fused pixel unit.
     let mut rec = rich_scene(&eng, "basic-fuse", 96, 64);
     push(&eng, &mut rec, "builtin.white_balance", |p| {
         p.set("mode", ParamValue::Enum(1));
         p.set("temperature", 5500.0f32);
     });
-    let id = push(&eng, &mut rec, "builtin.basic", |_| {});
-    set_basic(&eng, &mut rec, id, "tone.exposure", 0.5);
-    set_basic(&eng, &mut rec, id, "tone.contrast", 20.0);
-    set_basic(&eng, &mut rec, id, "presence.vibrance", 25.0);
+    let pair = Pair::push(&eng, &mut rec);
+    pair.set(&eng, &mut rec, "tone.exposure", 0.5);
+    pair.set(&eng, &mut rec, "tone.contrast", 20.0);
+    pair.set(&eng, &mut rec, "presence.vibrance", 25.0);
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
     });
     let (_, stats) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!(
         stats.pixel_units, 1,
-        "White Balance + pixel-only Basic + Vignette must fuse into 1 pixel unit: {stats:?}"
+        "White Balance + Tone + pixel-only Presence + Vignette must fuse into 1 pixel unit: {stats:?}"
     );
 
     // Filter passes only run when non-zero: compare dispatch counts for Texture alone vs
     // Texture + Clarity + Dehaze.
     let mut tex_only = rich_scene(&eng, "basic-tex-only", 96, 64);
-    let id = push(&eng, &mut tex_only, "builtin.basic", |_| {});
+    let id = push(&eng, &mut tex_only, "builtin.presence", |_| {});
     set_basic(&eng, &mut tex_only, id, "presence.texture", 40.0);
     let (_, s_tex) = eng
         .render_pixels(&tex_only, RenderRequest::full(1.0))
         .unwrap();
 
     let mut all_fx = rich_scene(&eng, "basic-all-fx", 96, 64);
-    let id = push(&eng, &mut all_fx, "builtin.basic", |_| {});
+    let id = push(&eng, &mut all_fx, "builtin.presence", |_| {});
     set_basic(&eng, &mut all_fx, id, "presence.texture", 40.0);
     set_basic(&eng, &mut all_fx, id, "presence.clarity", 40.0);
     set_basic(&eng, &mut all_fx, id, "presence.dehaze", 40.0);
@@ -581,7 +583,7 @@ fn basic_fuses_pixel_parts_and_skips_inactive_effects() {
     // Base resample (1) + texture_h + texture_v + texture_combine (3) = 4 dispatches.
     assert_eq!(
         s_tex.dispatches, 4,
-        "texture-only Basic must skip pre, dehaze, clarity, post and filter_blend: {s_tex:?}"
+        "texture-only Presence must skip dehaze, clarity, post and filter_blend: {s_tex:?}"
     );
     assert!(
         s_all.dispatches > s_tex.dispatches + 8,
@@ -590,7 +592,7 @@ fn basic_fuses_pixel_parts_and_skips_inactive_effects() {
 }
 
 #[test]
-fn basic_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
+fn presence_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
     type TileCase<'a> = (&'a str, &'a [(&'a str, f32)], u32, Option<u32>);
     let cases: &[TileCase] = &[
         ("texture+", &[("presence.texture", 70.0)], 240, Some(320)),
@@ -626,9 +628,9 @@ fn basic_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
                 }
                 eng.set_proxy_enabled(false);
                 let mut rec = rich_scene(&eng, &format!("tile-{label}-{scale}"), TW, TH);
-                let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+                let pair = Pair::push(&eng, &mut rec);
                 for &(k, v) in *edits {
-                    set_basic(&eng, &mut rec, id, k, v);
+                    pair.set(&eng, &mut rec, k, v);
                 }
                 eng.render_pixels(&rec, RenderRequest::full(scale)).unwrap()
             };
@@ -653,7 +655,7 @@ fn basic_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
     let eng = engine();
     eng.set_proxy_enabled(false);
     let mut rec = rich_scene(&eng, "dehaze-roi", TW, TH);
-    let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+    let id = push(&eng, &mut rec, "builtin.presence", |_| {});
     set_basic(&eng, &mut rec, id, "presence.dehaze", 60.0);
     let (full, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     let roi = Rect::new(Pt::new(0.25, 0.15), Pt::new(0.75, 0.55));
@@ -763,12 +765,12 @@ fn dehaze_reduces_haze_and_negative_dehaze_adds_it() {
     let base = render(&eng, &base_rec);
 
     let mut pos_rec = make("hazy-pos");
-    let pid = push(&eng, &mut pos_rec, "builtin.basic", |_| {});
+    let pid = push(&eng, &mut pos_rec, "builtin.presence", |_| {});
     set_basic(&eng, &mut pos_rec, pid, "presence.dehaze", 80.0);
     let dehazed = render(&eng, &pos_rec);
 
     let mut neg_rec = make("hazy-neg");
-    let nid = push(&eng, &mut neg_rec, "builtin.basic", |_| {});
+    let nid = push(&eng, &mut neg_rec, "builtin.presence", |_| {});
     set_basic(&eng, &mut neg_rec, nid, "presence.dehaze", -70.0);
     let hazier = render(&eng, &neg_rec);
 
@@ -827,7 +829,7 @@ fn texture_changes_mid_frequencies_more_than_high_or_low() {
             .unwrap();
         rec.output.bit_depth = BitDepth::F16;
         let before = render(&eng, &rec);
-        let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+        let id = push(&eng, &mut rec, "builtin.presence", |_| {});
         set_basic(&eng, &mut rec, id, "presence.texture", texture);
         let after = render(&eng, &rec);
 
@@ -999,13 +1001,13 @@ fn render_basic_visual_crops() {
 
     // Dehaze +75 vs Before (crop across sky + distant/mid mountain ridges).
     let mut dz_rec = make("demo-dehaze");
-    let did = push(&eng, &mut dz_rec, "builtin.basic", |_| {});
+    let did = push(&eng, &mut dz_rec, "builtin.presence", |_| {});
     set_basic(&eng, &mut dz_rec, did, "presence.dehaze", 75.0);
     let dz_px = render(&eng, &dz_rec);
 
     // Texture +85 vs Before (crop across textured foreground meadow + mid foliage).
     let mut tx_rec = make("demo-texture");
-    let tid = push(&eng, &mut tx_rec, "builtin.basic", |_| {});
+    let tid = push(&eng, &mut tx_rec, "builtin.presence", |_| {});
     set_basic(&eng, &mut tx_rec, tid, "presence.texture", 85.0);
     let tx_px = render(&eng, &tx_rec);
 
@@ -1051,280 +1053,45 @@ fn render_basic_visual_crops() {
     );
 }
 
-/// A Struct param from `(field, value)` pairs, for building pre-v3 Basic layouts.
-fn float_struct(fields: &[(&str, f32)]) -> ParamValue {
-    ParamValue::Struct(
-        fields
-            .iter()
-            .map(|(k, v)| (k.to_string(), ParamValue::Float(*v)))
-            .collect(),
-    )
-}
-
+/// The panel schemas follow Lightroom's Basic panel: Tone (with Levels as a final extra
+/// section), then Presence.
 #[test]
-fn v1_records_get_the_levels_points_on_upgrade() {
-    use prism_core::edit::StackEntry;
-    use prism_core::tool::ToolId;
-    let eng = engine();
-    let mut rec = flat_record(&eng, "basic-upgrade", 0.3);
-    let def = eng
-        .registry()
-        .tool(&ToolId::new("builtin.basic"))
-        .unwrap()
-        .clone();
-    let mut inst = rec.instance(&def);
-    // v1 had no Levels points; the chained v1 → … → v4 migration must still supply them.
-    inst.params = prism_core::Params::default()
-        .with(
-            "light",
-            float_struct(&[
-                ("exposure", 0.8),
-                ("contrast", 10.0),
-                ("highlights", -5.0),
-                ("shadows", 6.0),
-                ("whites", 7.0),
-                ("blacks", -8.0),
-            ]),
-        )
-        .with(
-            "color",
-            float_struct(&[("temperature", 5100.0), ("tint", 12.0)]),
-        )
-        .with(
-            "effects",
-            float_struct(&[("texture", 20.0), ("clarity", 10.0)]),
-        );
-    inst.tool_version = 1;
-    let id = inst.id;
-    rec.stack.push(StackEntry::Tool(inst));
-
-    eng.upgrade(&mut rec);
-    let inst = rec.find(id).unwrap();
-    assert_eq!(inst.tool_version, 4);
-    let p = &inst.params;
-    assert_eq!(p.get_at_as::<f32>("tone.exposure"), Some(0.8));
-    assert_eq!(p.get_at_as::<f32>("tone.blacks"), Some(-8.0));
-    assert!(
-        p.value("white_balance").is_none(),
-        "v4 Basic has no White Balance section"
-    );
-    assert_eq!(p.get_at_as::<f32>("presence.texture"), Some(20.0));
-    assert_eq!(p.get_at_as::<f32>("levels.black_point"), Some(0.0));
-    assert_eq!(p.get_at_as::<f32>("levels.white_point"), Some(100.0));
-    let def = eng.registry().tool(&ToolId::new("builtin.basic")).unwrap();
-    assert!(
-        def.params
-            .iter()
-            .all(|s| s.kind.accepts(p.value(&s.key).unwrap())),
-        "migrated params match the v4 schema"
-    );
-}
-
-/// The panel schema follows Lightroom's Basic order, with Levels as the final extra section.
-#[test]
-fn basic_schema_matches_lightroom_section_order() {
+fn tone_and_presence_schemas_match_lightroom_section_order() {
     use prism_core::params::ParamKind;
     use prism_core::tool::ToolId;
     let eng = engine();
-    let def = eng.registry().tool(&ToolId::new("builtin.basic")).unwrap();
-    assert_eq!(def.version, 4);
-    let sections: Vec<(&str, &str)> = def
-        .params
-        .iter()
-        .map(|p| (p.key.as_str(), p.label.as_str()))
-        .collect();
-    assert_eq!(
-        sections,
-        [
-            ("tone", "Tone"),
-            ("presence", "Presence"),
-            ("levels", "Levels"),
-        ]
-    );
-    let fields = |i: usize| -> Vec<&str> {
-        let ParamKind::Struct { fields } = &def.params[i].kind else {
-            panic!("{} is not a struct", def.params[i].key);
-        };
-        fields.iter().map(|f| f.key.as_str()).collect()
+    let sections = |id: &str| -> Vec<(String, Vec<String>)> {
+        let def = eng.registry().tool(&ToolId::new(id)).unwrap();
+        def.params
+            .iter()
+            .map(|p| {
+                let ParamKind::Struct { fields } = &p.kind else {
+                    panic!("{} is not a struct", p.key);
+                };
+                (p.key.clone(), fields.iter().map(|f| f.key.clone()).collect())
+            })
+            .collect()
+    };
+    let own = |v: &[(&str, &[&str])]| -> Vec<(String, Vec<String>)> {
+        v.iter()
+            .map(|(k, f)| (k.to_string(), f.iter().map(|x| x.to_string()).collect()))
+            .collect()
     };
     assert_eq!(
-        fields(0),
-        vec![
-            "exposure",
-            "contrast",
-            "highlights",
-            "shadows",
-            "whites",
-            "blacks"
-        ]
+        sections("builtin.tone"),
+        own(&[
+            (
+                "tone",
+                &["exposure", "contrast", "highlights", "shadows", "whites", "blacks"]
+            ),
+            ("levels", &["black_point", "white_point"]),
+        ])
     );
     assert_eq!(
-        fields(1),
-        vec!["texture", "clarity", "dehaze", "vibrance", "saturation"]
+        sections("builtin.presence"),
+        own(&[(
+            "presence",
+            &["texture", "clarity", "dehaze", "vibrance", "saturation"]
+        )])
     );
-    assert_eq!(fields(2), vec!["black_point", "white_point"]);
-}
-
-/// Every v2 value moves to its v3 key (then on through v4), the old sections disappear, and
-/// the migrated record renders exactly like the same values written through the v4 schema.
-/// White Balance is the exception: v4 moved it out of Basic (see `migrate_basic`).
-#[test]
-fn v2_records_migrate_every_value_into_the_v3_sections() {
-    use prism_core::edit::StackEntry;
-    use prism_core::tool::ToolId;
-    let eng = engine();
-    let mut rec = rich_scene(&eng, "basic-v2-migrate", 96, 64);
-    let def = eng
-        .registry()
-        .tool(&ToolId::new("builtin.basic"))
-        .unwrap()
-        .clone();
-    let mut inst = rec.instance(&def);
-    inst.params = prism_core::Params::default()
-        .with(
-            "light",
-            float_struct(&[
-                ("exposure", 0.55),
-                ("contrast", 18.0),
-                ("highlights", -22.0),
-                ("shadows", 31.0),
-                ("whites", 9.0),
-                ("blacks", -14.0),
-                ("black_point", 6.0),
-                ("white_point", 94.0),
-            ]),
-        )
-        .with(
-            "color",
-            float_struct(&[
-                ("temperature", 4800.0),
-                ("tint", 27.0),
-                ("vibrance", 33.0),
-                ("saturation", -11.0),
-            ]),
-        )
-        .with(
-            "effects",
-            float_struct(&[("texture", 41.0), ("clarity", 22.0), ("dehaze", 13.0)]),
-        );
-    inst.tool_version = 2;
-    let id = inst.id;
-    rec.stack.push(StackEntry::Tool(inst));
-
-    eng.upgrade(&mut rec);
-    let inst = rec.find(id).unwrap();
-    assert_eq!(inst.tool_version, 4);
-    let p = &inst.params;
-    let moved = [
-        ("tone.exposure", 0.55),
-        ("tone.contrast", 18.0),
-        ("tone.highlights", -22.0),
-        ("tone.shadows", 31.0),
-        ("tone.whites", 9.0),
-        ("tone.blacks", -14.0),
-        ("presence.texture", 41.0),
-        ("presence.clarity", 22.0),
-        ("presence.dehaze", 13.0),
-        ("presence.vibrance", 33.0),
-        ("presence.saturation", -11.0),
-        ("levels.black_point", 6.0),
-        ("levels.white_point", 94.0),
-    ];
-    for (path, want) in moved {
-        assert_eq!(p.get_at_as::<f32>(path), Some(want), "{path}");
-    }
-    for old in ["light", "color", "effects", "white_balance"] {
-        assert!(p.value(old).is_none(), "old section `{old}` must be gone");
-    }
-
-    // Same values through the v4 schema must render identically: the migration is a move.
-    let mut rewritten = rich_scene(&eng, "basic-v2-migrate", 96, 64);
-    let rid = push(&eng, &mut rewritten, "builtin.basic", |_| {});
-    for (path, want) in moved {
-        set_basic(&eng, &mut rewritten, rid, path, want);
-    }
-    let migrated = render(&eng, &rec);
-    let native = render(&eng, &rewritten);
-    assert_eq!(migrated.data, native.data, "migrated record changed pixels");
-}
-
-/// Basic v3 ran White Balance as its first stage. A White Balance instance directly below
-/// Basic v4 must reproduce it: the v3 package (kept as a test fixture) with WB set renders
-/// like `builtin.white_balance` followed by `builtin.basic` v4 with the same values, on both
-/// the fused pixel path and the spatial filter path.
-///
-/// Dehaze is left out: the fixture has no airlight probe of its own, and v4's probe already
-/// reads the White Balance tool's output as its input (see `dehaze_airlight_is_identical_...`).
-#[test]
-fn white_balance_below_basic_v4_matches_basic_v3() {
-    use prism_core::ToolDef;
-    use prism_core::tool::ToolId;
-    let fixture = |name: &str| -> Option<Vec<u8>> {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/");
-        [
-            format!("{dir}tests/fixtures/basic_v3/{name}"),
-            format!("{dir}tools/basic/{name}"),
-            format!("{dir}tools/{name}"),
-        ]
-        .iter()
-        .find_map(|p| std::fs::read(p).ok())
-    };
-    // The fixture's manifest, pre-dehaze shaders and v1 (relative) White Balance math,
-    // everything else from today's packages.
-    let mut v3 = ToolDef::from_files(&fixture).expect("Basic v3 fixture");
-    // Texture and Clarity need Basic's halo to tile; the v4 callback reads the same keys.
-    let v4 = registry()
-        .tool(&ToolId::new("builtin.basic"))
-        .unwrap()
-        .clone();
-    v3.callbacks.halo = v4.callbacks.halo.clone();
-    let mut reg = registry();
-    reg.add_tool(v3).unwrap();
-    let eng = Engine::new(gpu(), reg);
-
-    // Basic v3's Tint counted 1e-4 Δuv toward magenta; White Balance v2's is Lightroom's
-    // (3000 × Δuv toward green): the same light is -0.3 times the v3 value.
-    const WB_V3: [(&str, f32); 2] = [("temperature", 4600.0), ("tint", 24.0)];
-    const WB: [(&str, f32); 2] = [("temperature", 4600.0), ("tint", 24.0 * -0.3)];
-    let fused: &[(&str, f32)] = &[
-        ("tone.exposure", 0.45),
-        ("tone.contrast", 22.0),
-        ("tone.shadows", 30.0),
-        ("levels.black_point", 2.0),
-        ("presence.vibrance", 20.0),
-    ];
-    let spatial: &[(&str, f32)] = &[
-        ("tone.exposure", -0.3),
-        ("tone.highlights", -40.0),
-        ("presence.texture", 35.0),
-        ("presence.clarity", 25.0),
-        ("presence.saturation", 15.0),
-    ];
-    for (label, edits) in [("fused", fused), ("spatial", spatial)] {
-        let name = format!("wb-split-{label}");
-        let mut old = rich_scene(&eng, &name, 128, 96);
-        let id = push(&eng, &mut old, "test.basic_v3", |_| {});
-        for (k, v) in WB_V3 {
-            set_basic(&eng, &mut old, id, &format!("white_balance.{k}"), v);
-        }
-        for &(k, v) in edits {
-            set_basic(&eng, &mut old, id, k, v);
-        }
-
-        let mut new = rich_scene(&eng, &name, 128, 96);
-        let wb = push(&eng, &mut new, "builtin.white_balance", |_| {});
-        for (k, v) in WB {
-            set_basic(&eng, &mut new, wb, k, v);
-        }
-        let id = push(&eng, &mut new, "builtin.basic", |_| {});
-        for &(k, v) in edits {
-            set_basic(&eng, &mut new, id, k, v);
-        }
-
-        let d = max_diff(&render(&eng, &old), &render(&eng, &new));
-        assert!(
-            d < 1e-4,
-            "{label}: v3 Basic vs White Balance + v4 Basic differ by {d}"
-        );
-    }
 }

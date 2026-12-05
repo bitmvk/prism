@@ -48,7 +48,7 @@ fn has(rt: &Rt, key: &str) -> bool {
 #[test]
 fn a_horizontal_drag_changes_the_first_slider_in_one_undo_step() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     let ((cx, cy), w) = stage(&rt);
     let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
 
@@ -96,7 +96,7 @@ fn a_horizontal_drag_changes_the_first_slider_in_one_undo_step() {
 #[test]
 fn a_vertical_drag_picks_the_slider_the_next_drag_changes() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     let ((cx, cy), w) = stage(&rt);
 
     // Two slider rows down: Exposure → Contrast → Highlights.
@@ -133,7 +133,7 @@ fn a_vertical_drag_picks_the_slider_the_next_drag_changes() {
 #[test]
 fn zoomed_drags_adjust_or_pan_by_the_setting() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom.stage_size();
@@ -197,7 +197,7 @@ fn no_adjustment_without_a_slider_panel_or_while_the_photo_takes_input() {
 
 fn close_panel_and_open_basic(rt: &mut Rt) {
     close_panel(rt);
-    tap(rt, "tool-builtin.basic");
+    tap(rt, "tool-builtin.tone");
     // Let any pending tap toggle run out.
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
 }
@@ -205,7 +205,7 @@ fn close_panel_and_open_basic(rt: &mut Rt) {
 #[test]
 fn undo_mid_drag_puts_the_value_back() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     let ((cx, cy), w) = stage(&rt);
     drag_on(&mut rt, (cx, cy), (cx + w * 0.2, cy));
     settled(&mut rt);
@@ -236,7 +236,7 @@ fn undo_mid_drag_puts_the_value_back() {
 fn a_second_finger_is_ignored_while_adjusting() {
     use rune::TouchPhase;
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     let ((cx, cy), w) = stage(&rt);
     let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
     rt.frame(0.0);
@@ -283,7 +283,7 @@ fn a_second_finger_is_ignored_while_adjusting() {
 #[test]
 fn a_drag_back_to_its_start_still_closes_its_undo_step() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     let ((cx, cy), w) = stage(&rt);
     rt.frame(0.0);
     rt.pointer_down(cx, cy);
@@ -315,7 +315,7 @@ fn a_drag_back_to_its_start_still_closes_its_undo_step() {
 #[test]
 fn a_slightly_diagonal_horizontal_drag_changes_the_value() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     let ((cx, cy), w) = stage(&rt);
     rt.frame(0.0);
     rt.pointer_down(cx, cy);

@@ -290,7 +290,7 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
         .map(StackEntry::id)
         .expect("the mask in the stack");
     crate::masks::tests::adjust(&mut rt);
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settled(&mut rt);
     tap(&mut rt, "mask-done");
     settled(&mut rt);
@@ -562,13 +562,13 @@ fn a_double_tap_needs_both_taps_on_the_photo() {
 
 #[test]
 fn a_panel_header_stays_pinned_while_its_rows_scroll_under_it() {
-    // Short enough that Basic's rows scroll.
+    // Short enough that Tone's rows scroll.
     let mut rt = opened_at((390.0, 600.0));
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     let id = match panel_view(&rt.state) {
         PanelView::Tool(id) => id,
-        v => panic!("Basic's panel, not {v:?}"),
+        v => panic!("Tone's panel, not {v:?}"),
     };
     let header_key = format!("tool-header-{}", id.0);
     let shell = element_rect(&rt, "panel-shell");
@@ -777,7 +777,7 @@ fn a_swipe_up_on_a_channel_mixer_cell_scrolls_the_panel_and_leaves_the_value() {
 #[test]
 fn a_swipe_up_on_a_slider_leaves_its_value() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     let id = match panel_view(&rt.state) {
         PanelView::Tool(id) => id,
@@ -847,7 +847,7 @@ fn a_sideways_drag_that_turns_up_keeps_changing_the_value_not_the_scroll() {
 #[test]
 fn a_short_release_that_went_more_up_than_sideways_neither_drags_nor_steps() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!()
@@ -903,10 +903,10 @@ fn a_second_finger_on_another_control_leaves_the_first_fingers_scroll_alone() {
 }
 
 /// A photo whose stack (as the panel lists it, top to bottom) holds a radial mask with an HSL
-/// adjustment inside, and the top-level Basic, and the stack panel open. Returns the ids of
-/// Basic, the mask and HSL.
+/// adjustment inside, and the top-level Tone, and the stack panel open. Returns the ids of
+/// Tone, the mask and HSL.
 fn stack_with_a_mask(rt: &mut Rt) -> (InstanceId, InstanceId, InstanceId) {
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(rt, "basic", idle);
     close_panels(&mut rt.state);
     let mask = crate::masks::tests::new_mask(rt);
@@ -970,7 +970,7 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
     let (basic, mask, hsl) = stack_with_a_mask(&mut rt);
     let mask_row = element_rect(&rt, &format!("entry-{}", mask.0));
 
-    // Basic held over the mask's row: it will land inside, shown indented.
+    // Tone held over the mask's row: it will land inside, shown indented.
     let at = hold_row_at(&mut rt, basic, mask_row[1] + mask_row[3] * 0.8);
     assert!(
         matches!(rt.state.stack_drag.and_then(|d| d.cross), Some(stack_move::Cross::Into { mask: m, .. }) if m == mask),
@@ -1133,7 +1133,7 @@ fn the_floating_stack_button_shows_only_while_no_panel_is_open() {
     }
     settled(&mut rt);
     assert!(!has(&rt, "stack"));
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(!has(&rt, "stack"));
     close_panels(&mut rt.state);
@@ -1170,7 +1170,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
     let (on, _) = on_and_off_the_photo(&mut rt);
     // A tool's panel: a tap on the photo (above the panel) closes it, and the controls
     // stay, however long no second tap follows.
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)));
     let (on_above, _) = on_and_off_the_photo(&mut rt);
@@ -1182,7 +1182,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
 
     // A double-tap with a panel open: the first tap closes it, the second zooms as any
     // double-tap does, and the controls never hide.
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     rt.frame(1.0);
     rt.pointer_down(on_above.0, on_above.1);
@@ -1293,7 +1293,7 @@ fn a_mask_layers_panel_sits_above_the_bottom_bar() {
 #[test]
 fn a_tool_tapped_under_a_layers_panel_edits_the_open_mask() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "basic", idle);
     close_panels(&mut rt.state);
     let main_basic = rt.state.rec.as_ref().unwrap().stack[0].id();
@@ -1304,12 +1304,12 @@ fn a_tool_tapped_under_a_layers_panel_edits_the_open_mask() {
     for key in ["tool-masks", "tool-builtin.geometry", "tool-raw"] {
         assert!(rt.find(key).is_none(), "{key}");
     }
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!("{:?}", panel_view(&rt.state))
     };
-    assert_ne!(id, main_basic, "the main stack's Basic stays shut");
+    assert_ne!(id, main_basic, "the main stack's Tone stays shut");
     assert_eq!(rt.state.pending_place(id), Some(Place::Mask(mask)));
     assert_eq!(rt.state.masks.open_mask(), Some(mask));
     assert!(!rt.state.masks.layer_selected());
@@ -1393,7 +1393,7 @@ fn touch_flick_down(rt: &mut Rt, key: &str, t: &mut f64) {
 #[test]
 fn a_touch_swipe_on_a_header_button_never_presses_it() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!()
@@ -1414,7 +1414,7 @@ fn a_touch_swipe_on_a_header_button_never_presses_it() {
 #[test]
 fn a_panel_swiped_down_by_its_header_closes() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     let frame = element_rect(&rt, "panel-frame");
     // While pulled, the panel follows the finger.
@@ -1477,12 +1477,12 @@ fn a_panel_swiped_down_by_its_header_closes() {
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
 }
 
-/// Opens Basic in a short window and swipes up fast on its Exposure slider with a touch,
+/// Opens Tone in a short window and swipes up fast on its Exposure slider with a touch,
 /// starting sideways so the slider takes the finger (as a thumb's swipe does): 360 pt/s at
-/// the lift. Returns Basic and the slider's key.
+/// the lift. Returns Tone and the slider's key.
 fn fling_basic_up(rt: &mut Rt) -> (InstanceId, String) {
     use rune::TouchPhase;
-    tap(rt, "tool-builtin.basic");
+    tap(rt, "tool-builtin.tone");
     settled(rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!()
@@ -1574,7 +1574,7 @@ fn a_swipe_up_on_a_slider_flings_the_panel_on() {
 #[test]
 fn a_slider_drag_tracks_the_finger_from_the_press_once_it_latches() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!()
@@ -1703,10 +1703,10 @@ fn the_desktop_layout_turns_off_the_phone_only_interactions() {
     tap_photo(&mut rt);
     assert!(!rt.state.chrome_hidden, "a tap hides nothing");
 
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
-        panic!("Basic opens")
+        panic!("Tone opens")
     };
     assert_eq!(chrome_height(&rt.state), 0.0, "no panel shrinks the photo");
     assert!(rt.state.stage_anim.is_none());
@@ -1772,10 +1772,10 @@ fn switching_layouts_mid_gesture_leaves_nothing_stuck() {
 
     // A half-swiped panel springs back and stays open.
     set(&mut rt, Layout::Phone);
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
-        panic!("Basic opens")
+        panic!("Tone opens")
     };
     let h = element_rect(&rt, "panel-header");
     let (hx, hy) = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
@@ -1792,7 +1792,7 @@ fn switching_layouts_mid_gesture_leaves_nothing_stuck() {
     settled(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "the panel stays");
 
-    // A photo drag adjusting Basic ends; the rest of the drag adjusts nothing.
+    // A photo drag adjusting Tone ends; the rest of the drag adjusts nothing.
     set(&mut rt, Layout::Phone);
     settled(&mut rt);
     let (cx, cy) = photo_centre(&rt);

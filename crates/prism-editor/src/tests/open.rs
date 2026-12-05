@@ -33,7 +33,7 @@ fn same_named_photos_get_distinct_ids_and_release_the_previous_source() {
 #[test]
 fn export_writes_the_file_straight_to_the_export_location() {
     let mut rt = opened();
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "render", idle);
     export_now(&mut rt);
     settle(&mut rt, "written", |s| {
@@ -78,7 +78,7 @@ fn a_failed_export_never_creates_the_output_file() {
 fn early_open_failures_keep_the_current_photo_and_its_edits() {
     let mut rt = opened();
     // An edit on the current photo, landed.
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "render", idle);
     let id = rt.state.selected.expect("exposure selected");
     rt.update(|s, _| {
@@ -292,7 +292,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     let id = InstanceId(7);
     let mut s = State::new::<PhoneTest>();
     assert_eq!(panel_view(&s), PanelView::Hidden, "nothing to show");
-    s.rec = Some(record_with(id, "builtin.basic"));
+    s.rec = Some(record_with(id, "builtin.tone"));
     assert_eq!(
         panel_view(&s),
         PanelView::Hidden,
@@ -480,7 +480,7 @@ fn opening_a_panel_never_clips_the_shrinking_photo() {
     // Tap by hand so the tap's own frame is checked too.
     rt.frame(0.0);
     let mut prev_h = photo(&rt).expect("photo drawn before the tap").rect[3];
-    let (x, y) = rt.find("tool-builtin.basic").expect("basic tool button");
+    let (x, y) = rt.find("tool-builtin.tone").expect("basic tool button");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     let mut checked = 0;
@@ -584,7 +584,7 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
         (node["role"].as_str().unwrap_or("").to_string(), states)
     };
     let mut rt = opened();
-    let basic = ToolId::new("builtin.basic");
+    let basic = ToolId::new("builtin.tone");
     rt.update(|s, _| add_tool(s, &basic));
     settle(&mut rt, "basic 1 added", idle);
     let id1 = rt.state.selected.expect("basic 1");
@@ -592,11 +592,11 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
     settle(&mut rt, "basic 2 added", idle);
     let id2 = rt.state.selected.expect("basic 2");
 
-    let (role, st) = states(&rt, "instance-dropdown-builtin.basic");
+    let (role, st) = states(&rt, "instance-dropdown-builtin.tone");
     assert_eq!(role, "button");
     assert!(st.contains(&"collapsed".to_string()), "{st:?}");
     // Opening the list makes the panel inert (a modal), so the list is what remains.
-    tap(&mut rt, "instance-dropdown-builtin.basic");
+    tap(&mut rt, "instance-dropdown-builtin.tone");
     let (role, _) = states(&rt, "instance-list");
     assert_eq!(role, "radio-group");
 
@@ -612,7 +612,7 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
     // panel-header control, which is 40 dp tall.
     for (key, min_h) in [
         (
-            "instance-dropdown-builtin.basic".to_string(),
+            "instance-dropdown-builtin.tone".to_string(),
             PANEL_HEADER_H,
         ),
         (format!("instance-option-{}", id1.0), 48.0),
@@ -628,10 +628,10 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     let mut rt = opened();
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
 
-    // Basic opens pending; its Exposure label opens the dialog prefilled with the label value.
-    tap(&mut rt, "tool-builtin.basic");
+    // Tone opens pending; its Exposure label opens the dialog prefilled with the label value.
+    tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.5);
-    let id = rt.state.pending.as_ref().expect("pending Basic").id;
+    let id = rt.state.pending.as_ref().expect("pending Tone").id;
     tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
     let field = rt.state.value_entry.clone().expect("dialog open");
     assert_eq!(field.label, "Exposure");
@@ -665,7 +665,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     assert!(rt.state.value_entry.is_some());
     assert!(rt.state.pending.is_some(), "nothing was written");
 
-    // A valid value applies through set_param: the pending Basic commits to the stack.
+    // A valid value applies through set_param: the pending Tone commits to the stack.
     type_value(&mut rt, "+1.5 EV");
     assert_eq!(error(&rt), None);
     tap(&mut rt, "value-entry-ok");
@@ -675,7 +675,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
         rt.state.pending.is_none(),
         "the first change commits the instance"
     );
-    assert_eq!(instances(&rt.state), [("builtin.basic".to_string(), true)]);
+    assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
     assert_eq!(current_scalar(&rt.state, id, &exp_path), Some(1.5));
 
     // OK on the untouched, rounded prefill keeps the exact stored value.
@@ -739,7 +739,7 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
         844.0,
         "the row fills down to the window edge"
     );
-    let cell = element_rect(&rt, "tool-builtin.basic");
+    let cell = element_rect(&rt, "tool-builtin.tone");
     assert!(
         cell[1] + cell[3] <= 844.0 - bottom_inset,
         "its cells stay above the safe area: {cell:?}"
@@ -773,8 +773,8 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
             "{what}"
         );
     };
-    tap(&mut rt, "tool-builtin.basic");
-    check(&mut rt, "open Basic", PANEL_H);
+    tap(&mut rt, "tool-builtin.tone");
+    check(&mut rt, "open Tone", PANEL_H);
     tap(&mut rt, "tool-builtin.color_grading");
     // At most a third of the window.
     check(

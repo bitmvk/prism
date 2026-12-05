@@ -43,8 +43,8 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
     id
 }
 
-/// Sets one field of a Basic struct param (`tone`, `presence`, `levels`).
-fn set_basic(rec: &mut EditRecord, id: InstanceId, group: &str, key: &str, v: f32) {
+/// Sets one field of a Tone or Presence struct param (`tone`, `levels`, `presence`).
+fn set_group(rec: &mut EditRecord, id: InstanceId, group: &str, key: &str, v: f32) {
     let Some(prism_core::ParamValue::Struct(m)) = rec.find_mut(id).unwrap().params.0.get_mut(group)
     else {
         panic!("missing struct `{group}`");
@@ -265,11 +265,12 @@ fn main() {
     );
 
     // ── Edit latency benchmark (with vs without quick pass) ─────────
-    // Heavy realistic stack: Basic (exposure, contrast, clarity, dehaze) + sharpen.
-    let exp_id = add_tool(&eng, &mut rec, "builtin.basic");
-    set_basic(&mut rec, exp_id, "tone", "contrast", 25.0);
-    set_basic(&mut rec, exp_id, "presence", "clarity", 45.0);
-    set_basic(&mut rec, exp_id, "presence", "dehaze", 20.0);
+    // Heavy realistic stack: Tone (exposure, contrast), Presence (clarity, dehaze) + sharpen.
+    let exp_id = add_tool(&eng, &mut rec, "builtin.tone");
+    set_group(&mut rec, exp_id, "tone", "contrast", 25.0);
+    let presence_id = add_tool(&eng, &mut rec, "builtin.presence");
+    set_group(&mut rec, presence_id, "presence", "clarity", 45.0);
+    set_group(&mut rec, presence_id, "presence", "dehaze", 20.0);
     let sharpen_id = add_tool(&eng, &mut rec, "builtin.sharpen");
     rec.find_mut(sharpen_id)
         .unwrap()
@@ -294,7 +295,7 @@ fn main() {
     let mut fit_final_ms = Vec::new();
     for i in 0..10 {
         let v = -1.0 + 0.25 * i as f32;
-        set_basic(&mut rec, exp_id, "tone", "exposure", v);
+        set_group(&mut rec, exp_id, "tone", "exposure", v);
         let t = Instant::now();
         let _ = eng
             .render_pixels_native(&rec, RenderRequest::full(quick_scale).develop_at(fit_scale))
@@ -330,7 +331,7 @@ fn main() {
     let mut zoom_target_ms = Vec::new();
     for i in 0..10 {
         let v = -0.8 + 0.2 * i as f32;
-        set_basic(&mut rec, exp_id, "tone", "exposure", v);
+        set_group(&mut rec, exp_id, "tone", "exposure", v);
         let t = Instant::now();
         let _ = eng.render_pixels_native(&rec, coarse_req).unwrap();
         zoom_coarse_ms.push(t.elapsed().as_secs_f64() * 1000.0);

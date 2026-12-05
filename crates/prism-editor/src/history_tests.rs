@@ -39,10 +39,10 @@ fn pixels(rt: &Rt) -> Vec<u8> {
     rt.state.preview.with_rgba(|_, _, px| px.to_vec()).unwrap()
 }
 
-/// Opens Basic and sets its exposure: the pending instance joins the stack.
+/// Opens Tone and sets its exposure: the pending instance joins the stack.
 fn basic(rt: &mut Rt, ev: f32) -> InstanceId {
     if rt.state.pending.is_none() && rt.state.selected.is_none() {
-        tap(rt, "tool-builtin.basic");
+        tap(rt, "tool-builtin.tone");
     }
     let open = rt
         .state
@@ -50,7 +50,7 @@ fn basic(rt: &mut Rt, ev: f32) -> InstanceId {
         .as_ref()
         .map(|p| p.id)
         .or(rt.state.selected);
-    let id = open.expect("Basic is open");
+    let id = open.expect("Tone is open");
     rt.update(|s, _| set_param(s, id, &exposure(), ev, Quality::Final));
     settled(rt);
     id
@@ -91,7 +91,7 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
     add_layer_of(&mut rt, "builtin.mask.linear");
     note(&mut rt, &mut states);
     adjust(&mut rt);
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     let inner = rt.state.pending.as_ref().unwrap().id;
     rt.update(|s, _| set_param(s, inner, &exposure(), 1.5, Quality::Final));
     note(&mut rt, &mut states);
@@ -269,7 +269,7 @@ fn what_is_open_follows_what_is_there() {
     undo(&mut rt);
     assert!(stack(&rt).is_empty());
     let pending = rt.state.pending.as_ref().expect("still open");
-    assert_eq!(pending.tool.0, "builtin.basic");
+    assert_eq!(pending.tool.0, "builtin.tone");
     assert!(pending.id.0 > id.0, "its id was used");
     redo(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));

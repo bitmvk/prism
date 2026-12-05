@@ -354,7 +354,7 @@ pub(super) fn opened_at(size: (f32, f32)) -> Runtime<State> {
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
     assert!(
-        rt.state.icons.contains_key("builtin.basic"),
+        rt.state.icons.contains_key("builtin.tone"),
         "tool icons rasterized"
     );
     assert!(
@@ -471,7 +471,7 @@ pub(super) fn engine_with(extra: Vec<ToolDef>) -> Arc<Engine> {
 pub(super) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
     let mut def = prism_tools::tools()
         .into_iter()
-        .find(|d| d.id.0 == "builtin.basic")
+        .find(|d| d.id.0 == "builtin.tone")
         .unwrap();
     def.id = ToolId::new(id);
     def.kind = ToolKind::Pixel {

@@ -227,7 +227,7 @@ pub(crate) fn rotate_photo(rt: &mut Rt) {
     settled(rt);
 }
 
-/// The exposure of Basic `id`.
+/// The exposure of Tone `id`.
 fn exposure() -> [Seg; 2] {
     [Seg::Key("tone".into()), Seg::Key("exposure".into())]
 }
@@ -235,7 +235,7 @@ fn exposure() -> [Seg; 2] {
 #[test]
 fn entering_without_masks_shows_only_the_bar_and_its_plus_makes_a_mask_from_the_dialog() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     tap(&mut rt, "tool-masks");
     settled(&mut rt);
     assert!(rt.state.masks.open());
@@ -245,7 +245,7 @@ fn entering_without_masks_shows_only_the_bar_and_its_plus_makes_a_mask_from_the_
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
     assert!(!crate::bottom_row_shown(&rt.state));
     for key in [
-        "tool-builtin.basic",
+        "tool-builtin.tone",
         "mask-row",
         "mask-row-hint",
         "mask-expand",
@@ -299,7 +299,7 @@ fn entering_without_masks_shows_only_the_bar_and_its_plus_makes_a_mask_from_the_
     // With a mask, its tools are there: the tool row edits its adjustments.
     adjust(&mut rt);
     assert!(crate::bottom_row_shown(&rt.state));
-    element_rect(&rt, "tool-builtin.basic");
+    element_rect(&rt, "tool-builtin.tone");
 
     // With masks, entering selects the newest and opens no dialog.
     done(&mut rt);
@@ -511,7 +511,7 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     // The Layers panel's ⋯ opens it too. Hide, Invert and Feather are the Layers panel's, not
     // the menu's: it holds only what is nowhere else.
     adjust(&mut rt);
-    rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone")));
     tap(&mut rt, "mask-actions");
     assert_eq!(view_of(&rt.state).menu, Some(original));
     let menu = rt
@@ -789,7 +789,7 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     assert!(!has(&rt, "mask-overlay"), "then fades");
 
     // Adjusting the mask never shows its overlay: not a slider's drag, nor its end.
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(!has(&rt, "mask-overlay"), "opening a tool is no edit");
     let id = rt.state.pending.as_ref().unwrap().id;
@@ -844,9 +844,9 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
         assert!(!has(&rt, "mask-overlay"), "{key}: then it fades");
     }
 
-    // The toggle pins it on, except while a slider is dragged. (The Layers panel took Basic's
-    // place: open Basic again.)
-    tap(&mut rt, "tool-builtin.basic");
+    // The toggle pins it on, except while a slider is dragged. (The Layers panel took Tone's
+    // place: open Tone again.)
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     let k = element_rect(&rt, &key);
     let y = k[1] + k[3] * 0.5;
@@ -900,7 +900,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
     // A layer selected: its panel, over the mask's bottom row.
-    assert!(has(&rt, "tool-builtin.basic") && has(&rt, "tool-layers"));
+    assert!(has(&rt, "tool-builtin.tone") && has(&rt, "tool-layers"));
     let mask = rt.state.masks.open_mask().expect("a mask");
     tap(&mut rt, &format!("mask-thumb-{}", mask.0));
     settled(&mut rt);
@@ -917,10 +917,10 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     assert_eq!(crate::place(&rt.state), Place::Mask(mask));
 
     // Pending until its first change, which lands in the mask.
-    tap(&mut rt, "tool-builtin.basic");
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-builtin.tone");
     assert!(entries(&rt).is_empty() && rt.state.pending.is_none());
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     let id = rt.state.pending.as_ref().unwrap().id;
     rt.update(|s, _| crate::set_param(s, id, &exposure(), 1.0, Quality::Final));
     settled(&mut rt);
@@ -928,7 +928,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     assert_eq!(rt.state.rec.as_ref().unwrap().stack.len(), 1);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Tool(id));
 
-    // No "Mask 1 ▸ Basic" label over the panel: the bar and the header say where edits land.
+    // No "Mask 1 ▸ Tone" label over the panel: the bar and the header say where edits land.
     assert!(!has(&rt, "mask-chip") && !has(&rt, "mask-chip-text"));
     element_rect(&rt, &format!("tool-header-{}", id.0));
 
@@ -943,9 +943,9 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     );
     assert_eq!(
         instance_name(&eng, &rec, rec.find(second).unwrap()),
-        "Basic · 2"
+        "Tone · 2"
     );
-    tap(&mut rt, "instance-dropdown-builtin.basic");
+    tap(&mut rt, "instance-dropdown-builtin.tone");
     settled(&mut rt);
     tap(&mut rt, &format!("instance-option-{}", id.0));
     assert_eq!(rt.state.selected, Some(id));
@@ -1020,12 +1020,12 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     element_rect(&rt, "mask-bar");
 
     // Deleting the last instance leaves the panel on a pending one, as in the editor.
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     rt.update(|s, _| crate::delete_instance(s, id));
     assert!(entries(&rt).is_empty());
-    assert_eq!(rt.state.pending.as_ref().unwrap().tool.0, "builtin.basic");
+    assert_eq!(rt.state.pending.as_ref().unwrap().tool.0, "builtin.tone");
     done(&mut rt);
     assert!(rt.state.pending.is_none());
 }
@@ -1239,7 +1239,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
             .collect()
     };
     rt.update(|s, _| {
-        crate::add_tool(s, &ToolId::new("builtin.basic"));
+        crate::add_tool(s, &ToolId::new("builtin.tone"));
         crate::add_tool(s, &ToolId::new("builtin.vignette"));
         s.set_selected(None);
     });
@@ -1247,7 +1247,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
         panic!("two adjustments")
     };
     done(&mut rt);
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     let id = rt.state.pending.as_ref().unwrap().id;
     rt.update(|s, _| crate::set_param(s, id, &exposure(), 0.5, Quality::Final));
     settled(&mut rt);
@@ -1605,7 +1605,7 @@ fn exports_include_the_mask() {
     adjust(&mut rt);
     rt.update(|s, _| {
         let eng = s.engine.clone().unwrap();
-        crate::add_tool(s, &ToolId::new("builtin.basic"));
+        crate::add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         s.edit(Quality::Final, |rec| {
             eng.set_param(
@@ -2180,7 +2180,7 @@ fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
-        crate::add_tool(s, &ToolId::new("builtin.basic"));
+        crate::add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         crate::set_param(s, id, &exposure(), 2.0, Quality::Final);
     });
@@ -2233,7 +2233,7 @@ fn a_selected_layer_keeps_the_bottom_row_and_back_returns_to_its_mask() {
     // Past the panel's height animation.
     rt.frame(1.0);
     assert!(rt.state.masks.layer_selected());
-    assert!(has(&rt, "tool-layers") && has(&rt, "tool-builtin.basic"));
+    assert!(has(&rt, "tool-layers") && has(&rt, "tool-builtin.tone"));
     assert_bar_spans_the_stage(&rt);
     // The panel is capped like any (a third of the window) and ends where the row starts.
     let id = layer_of(&rt.state);
@@ -2253,7 +2253,7 @@ fn a_selected_layer_keeps_the_bottom_row_and_back_returns_to_its_mask() {
     rt.frame(1.0);
     assert!(rt.state.masks.open(), "Back stays in Mask mode");
     assert_eq!(rt.state.masks.adjusted(), Some(mask));
-    assert!(has(&rt, "tool-builtin.basic"), "the tool row is back");
+    assert!(has(&rt, "tool-builtin.tone"), "the tool row is back");
     assert!(!thumb_label(&rt, &thumb).contains("back to adjustments"));
     escape(&mut rt);
     assert!(!rt.state.masks.open(), "then Back leaves Mask mode");
@@ -2558,7 +2558,7 @@ fn holding_the_photo_in_mask_mode_turns_only_the_selected_mask_off() {
     let mut rt = opened();
     // An edit outside the mask, which the hold keeps.
     rt.update(|s, _| {
-        crate::add_tool(s, &ToolId::new("builtin.basic"));
+        crate::add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         crate::set_param(s, id, &exposure(), -1.0, Quality::Final);
     });
@@ -2566,7 +2566,7 @@ fn holding_the_photo_in_mask_mode_turns_only_the_selected_mask_off() {
     add(&mut rt, "builtin.mask.radial");
     let mask = adjust(&mut rt);
     rt.update(|s, _| {
-        crate::add_tool(s, &ToolId::new("builtin.basic"));
+        crate::add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         crate::set_param(s, id, &exposure(), 2.0, Quality::Final);
         crate::close_panels(s);
@@ -2743,7 +2743,7 @@ fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
     settled(&mut rt);
     let shown = rt.state.masks.shown;
     rt.update(|s, _| {
-        crate::add_tool(s, &ToolId::new("builtin.basic"));
+        crate::add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         crate::set_param(s, id, &exposure(), 1.0, Quality::Final);
     });
@@ -2878,7 +2878,7 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
-        crate::add_tool(s, &ToolId::new("builtin.basic"));
+        crate::add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         crate::set_param(s, id, &exposure(), 2.0, Quality::Final);
         crate::close_panels(s);
@@ -2996,7 +2996,7 @@ fn only_one_panel_shows_at_a_time_and_the_layers_cell_toggles_its_panel() {
     assert!(layers_open(&rt.state));
     assert!(!has(&rt, "mask-expand"), "no expansion left");
 
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     assert!(!layers_open(&rt.state) && !has(&rt, "mask-layers-header"));
@@ -3027,7 +3027,7 @@ fn only_one_panel_shows_at_a_time_and_the_layers_cell_toggles_its_panel() {
         crate::panel_view(&rt.state),
         PanelView::MaskFeather(_)
     ));
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     assert!(!layers_open(&rt.state));

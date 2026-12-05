@@ -42,7 +42,7 @@ fn tiled_cache_survives_toggling_a_tool_back_and_forth() {
     // the old fixed 24-entry cache. Large RAW previews need the same headroom.
     eng.set_max_tile(20);
     let mut rec = big_record(&eng, "lru-tiles");
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32);
         set_field(p, "tone", "contrast", 10.0f32);
     });
@@ -152,7 +152,7 @@ fn megapixel_limit_rejects_before_full_decode() {
 fn low_memory_jpeg_export_is_valid_and_does_not_pollute_the_cache() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "export-mem");
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
     let _ = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();

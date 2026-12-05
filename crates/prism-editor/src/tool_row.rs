@@ -59,10 +59,11 @@ const WIGGLE_MIRRORED: &[Beat] = &[
 /// The tool row's cells until the user changes them, by tool id; [`MASKS_CELL`] stands for
 /// the Masks cell. Also the browser's order: tools not listed (extensions) follow, by
 /// placement then name.
-pub(crate) const DEFAULT_PINS: [&str; 13] = [
+pub(crate) const DEFAULT_PINS: [&str; 14] = [
     "builtin.geometry",
     "builtin.white_balance",
-    "builtin.basic",
+    "builtin.tone",
+    "builtin.presence",
     "builtin.tone_curve",
     "builtin.hsl",
     "builtin.color_grading",

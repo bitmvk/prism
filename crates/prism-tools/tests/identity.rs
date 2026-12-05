@@ -13,7 +13,6 @@ type FlaggedTool = (&'static str, &'static str, fn() -> ParamValue);
 
 /// Every built-in flagged `identity_at_default`, in registry (id) order.
 const FLAGGED: &[FlaggedTool] = &[
-    ("builtin.basic", "tone", basic_exposure),
     ("builtin.channel_mixer", "matrix", || {
         ParamValue::Matrix3(Mat3::diag([1.2, 1.0, 1.0]))
     }),
@@ -30,7 +29,9 @@ const FLAGGED: &[FlaggedTool] = &[
     ("builtin.lut", "lut", || {
         ParamValue::Lut3d(Some(BlobRef("missing".into())))
     }),
+    ("builtin.presence", "presence", presence_clarity),
     ("builtin.sharpen", "amount", || ParamValue::Float(80.0)),
+    ("builtin.tone", "tone", tone_exposure),
     ("builtin.tone_curve", "master", || {
         ParamValue::Curve(Curve {
             points: vec![
@@ -46,8 +47,24 @@ const FLAGGED: &[FlaggedTool] = &[
     }),
 ];
 
-/// The `tone` struct of `builtin.basic` with only exposure off its default.
-fn basic_exposure() -> ParamValue {
+/// The `presence` struct of `builtin.presence` with only clarity off its default.
+fn presence_clarity() -> ParamValue {
+    ParamValue::Struct(
+        [
+            ("texture", 0.0f32),
+            ("clarity", 30.0),
+            ("dehaze", 0.0),
+            ("vibrance", 0.0),
+            ("saturation", 0.0),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
+        .collect(),
+    )
+}
+
+/// The `tone` struct of `builtin.tone` with only exposure off its default.
+fn tone_exposure() -> ParamValue {
     ParamValue::Struct(
         [
             ("exposure", 1.0f32),
@@ -194,7 +211,7 @@ fn untouched_tool_does_not_run() {
 fn resetting_a_tool_reuses_the_cache_below_it() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "reset");
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     let sharpen = push(&eng, &mut rec, "builtin.sharpen", |p| {
@@ -222,7 +239,7 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
 
     // Same pixels as a stack that never had the tool.
     let mut plain = pattern_record(&eng, "reset-plain");
-    push(&eng, &mut plain, "builtin.basic", |p| {
+    push(&eng, &mut plain, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     let (plain_out, _) = eng.render_pixels(&plain, RenderRequest::full(1.0)).unwrap();
@@ -243,7 +260,7 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
 fn unchanged_entries_are_not_cached_twice() {
     let eng = engine();
     let mut plain = pattern_record(&eng, "once");
-    push(&eng, &mut plain, "builtin.basic", |p| {
+    push(&eng, &mut plain, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     let (plain_out, _) = eng.render_pixels(&plain, RenderRequest::full(1.0)).unwrap();
@@ -252,15 +269,15 @@ fn unchanged_entries_are_not_cached_twice() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "once");
     push(&eng, &mut rec, "builtin.sharpen", |_| {});
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     push(&eng, &mut rec, "builtin.sharpen", |_| {});
-    let disabled = push(&eng, &mut rec, "builtin.basic", |p| {
+    let disabled = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
     rec.find_mut(disabled).unwrap().enabled = false;
-    let untouched = inst(&eng, &mut rec, "builtin.basic", |_| {});
+    let untouched = inst(&eng, &mut rec, "builtin.tone", |_| {});
     let ms = masked(&mut rec, "noop", vec![], vec![StackEntry::Tool(untouched)]);
     rec.stack.push(StackEntry::Masked(ms));
     push(&eng, &mut rec, "builtin.grain", |_| {});
@@ -316,7 +333,7 @@ fn noop_ministack_skips_the_mask_and_mix() {
     let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
         p.set("feather", 10.0f32)
     });
-    let exposure = inst(&eng, &mut rec, "builtin.basic", |_| {});
+    let exposure = inst(&eng, &mut rec, "builtin.tone", |_| {});
     let exposure_id = exposure.id;
     let mut ms = masked(
         &mut rec,
@@ -354,7 +371,7 @@ fn noop_ministack_skips_the_mask_and_mix() {
 fn opacity_and_blend_keep_an_untouched_tool_running() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "opacity");
-    let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+    let id = push(&eng, &mut rec, "builtin.tone", |_| {});
     let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!(s.pixel_units, 0, "flat default must be skipped: {s:?}");
 
@@ -417,7 +434,7 @@ fn skipped_tools_do_not_break_fusion() {
     );
 
     let mut rec = pattern_record(&eng, "fuse-pixel");
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     push(&eng, &mut rec, "builtin.tone_curve", |_| {}); // skipped
@@ -444,14 +461,14 @@ fn skipped_tool_inside_a_ministack_runs_nothing() {
             entries.push(StackEntry::Tool(inst(
                 &eng,
                 &mut rec,
-                "builtin.basic",
+                "builtin.tone",
                 |_| {},
             )));
         }
         entries.push(StackEntry::Tool(inst(
             &eng,
             &mut rec,
-            "builtin.basic",
+            "builtin.tone",
             |p| set_field(p, "tone", "contrast", 20.0f32),
         )));
         let ms = masked(&mut rec, "m", vec![layer(src, Combine::Add)], entries);
@@ -476,7 +493,7 @@ fn skipped_tool_inside_a_ministack_runs_nothing() {
 fn probes_see_a_skipped_tool_as_a_noop() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "probe-skip");
-    let id = push(&eng, &mut rec, "builtin.basic", |_| {});
+    let id = push(&eng, &mut rec, "builtin.tone", |_| {});
     let at = prism_core::Pt::new(0.4, 0.3);
     let before = eng
         .probe(&rec, prism_core::ProbePoint::Before(id), at)

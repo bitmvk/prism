@@ -35,10 +35,6 @@ pub(crate) const DOUBLE_TAP_ZOOM_PTS_PER_DOUBLING: f32 = 140.0;
 /// Maximum magnification in physical display pixels per image pixel (3200%).
 pub(crate) const MAX_ZOOM_PIXEL_SCALE: f32 = 32.0;
 
-/// Magnification threshold in physical display pixels per image pixel (600%) at which the
-/// pixel-boundary grid appears.
-pub(crate) const PIXEL_GRID_MIN_SCALE: f32 = 6.0;
-
 /// Margin kept around the photo while a crop or guides are edited, so the crop box's edges
 /// and corner handles, with their whole touch area ([`widgets::HIT_R`]), stay inside the
 /// photo stage.
@@ -257,14 +253,6 @@ impl ZoomView {
         }
         let aspect = frame_px.0 as f32 / frame_px.1 as f32;
         self.displayed_width_px(aspect) / frame_px.0 as f32
-    }
-
-    /// True when zoomed to at least 600% of image pixels, where the pixel-boundary grid shows.
-    pub(crate) fn shows_pixel_grid(&self, frame_px: (u32, u32)) -> bool {
-        self.is_zoomed()
-            && frame_px.0 > 0
-            && frame_px.1 > 0
-            && self.pixel_scale(frame_px) >= PIXEL_GRID_MIN_SCALE - 1e-3
     }
 
     /// Computes `(next_zoom, next_pan)` that zooms to `next_zoom` keeping the image point
@@ -1268,6 +1256,11 @@ pub(crate) struct StageLayout {
 pub(crate) fn stage_layout(s: &State, scale: f32) -> StageLayout {
     let size = if let Some(anim) = s.stage_anim {
         [anim.stage_w, anim.to_stage_h]
+    } else if s.stage_resize_pending() {
+        // Until `poll` starts the animation, keep the stage the photo was last laid out at:
+        // the layout may already have landed at the new panel height (a tool switch can run
+        // more than one view pass first), and `poll` animates from this size.
+        s.zoom.stage.get()
     } else {
         rune::memo::layout_size("preview").unwrap_or_else(|| s.zoom.stage.get())
     };
@@ -1518,20 +1511,6 @@ pub(crate) fn photo_stage(
                         s.fit_preview_rev,
                         false,
                     );
-                }
-                // Photoshop-style pixel-boundary grid at >= 600% magnification (one Shape with
-                // only the visible 1-physical-px lines). A line layer inside `preview-scale`
-                // ([`widgets::photo_lines`]): it rides the photo during gestures and its lines
-                // stay 1 physical px wide.
-                if baked_zoom.shows_pixel_grid(display_frame) {
-                    scale_layer = scale_layer.child(widgets::photo_lines(
-                        "pixel-grid".into(),
-                        &s.line_layer(lay),
-                        move |img, size, dpr| {
-                            let grid = tiles::pixel_grid_lines(size, img, display_frame);
-                            tiles::pixel_grid_shape(&grid, dpr)
-                        },
-                    ));
                 }
             }
         } else {

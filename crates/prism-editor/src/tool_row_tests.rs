@@ -154,7 +154,7 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
     tap(&mut rt, "tools-tab-Masking");
     assert_eq!(grid_keys(&rt), [MASKS_CELL]);
     tap(&mut rt, "tools-tab-Light");
-    assert_eq!(grid_keys(&rt), ["builtin.basic", "builtin.tone_curve"]);
+    assert_eq!(grid_keys(&rt), ["builtin.tone", "builtin.presence", "builtin.tone_curve"]);
 
     // Opening a tool closes the browser and opens its panel.
     tap(&mut rt, "browse-builtin.tone_curve");
@@ -349,7 +349,7 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
     let dir = temp_dir("edit");
     let mut rt = opened();
     rt.state.app_data = AppData::load(Some(&dir));
-    for id in ["builtin.vignette", "builtin.grain", "builtin.basic"] {
+    for id in ["builtin.vignette", "builtin.grain", "builtin.tone"] {
         rt.update(|s, _| toggle_pin(s, id));
     }
     rt.frame(1.0 / 60.0);
@@ -367,7 +367,7 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
     assert!(!has(&rt, "tools-tabs"));
     assert_eq!(
         grid_keys(&rt),
-        ["builtin.basic", "builtin.grain", "builtin.vignette"]
+        ["builtin.grain", "builtin.tone", "builtin.vignette"]
     );
     for key in ["tool-builtin.hsl", "tool-masks"] {
         assert!(wiggles(&mut rt, key), "{key} wiggles");
@@ -386,12 +386,12 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
     // A tap on a listed tool pins it at the row's end, and takes it off the list.
     tap(&mut rt, "browse-builtin.grain");
     let mut row = default_row();
-    row.retain(|k| !["tool-builtin.vignette", "tool-builtin.basic"].contains(&k.as_str()));
+    row.retain(|k| !["tool-builtin.vignette", "tool-builtin.tone"].contains(&k.as_str()));
     let all = row.pop().unwrap();
     row.retain(|k| k != "tool-builtin.grain");
     row.extend(["tool-builtin.grain".to_string(), all]);
     assert_eq!(row_keys(&rt), row);
-    assert_eq!(grid_keys(&rt), ["builtin.basic", "builtin.vignette"]);
+    assert_eq!(grid_keys(&rt), ["builtin.tone", "builtin.vignette"]);
     let stored = AppData::load(Some(&dir)).settings().pinned_tools.unwrap();
     assert_eq!(stored.last().map(String::as_str), Some("builtin.grain"));
 
@@ -428,7 +428,7 @@ fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
     // Geometry two cells right.
     let (x, y) = lift(&mut rt, "tool-builtin.geometry");
     let pitch = super::CELL_PITCH;
-    let basic = element_rect(&rt, "tool-builtin.basic");
+    let basic = element_rect(&rt, "tool-builtin.tone");
     glide(&mut rt, (x, y), (x + pitch * 2.0, y), 8);
     // It follows the finger over the cells it passes, which make room.
     let g = ghost(&rt).unwrap();
@@ -440,10 +440,10 @@ fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let moved = element_rect(&rt, "tool-builtin.basic");
+    let moved = element_rect(&rt, "tool-builtin.tone");
     assert!(
         moved[0] < basic[0] - pitch * 0.9,
-        "Basic moved aside: {moved:?}"
+        "Tone moved aside: {moved:?}"
     );
     rt.pointer_up(x + pitch * 2.0, y);
     rt.frame(1.0);
@@ -558,7 +558,7 @@ fn a_listed_tool_dragged_onto_the_row_is_pinned_where_it_lands() {
         Some(Source::List)
     );
     // Over the row, between its second and third cells: they part to make room.
-    let hsl = element_rect(&rt, "tool-builtin.basic");
+    let hsl = element_rect(&rt, "tool-builtin.tone");
     let at = (
         hsl[0] + 4.0 + super::TOOL_CELL_W * 0.5,
         hsl[1] + hsl[3] * 0.5,
@@ -568,7 +568,7 @@ fn a_listed_tool_dragged_onto_the_row_is_pinned_where_it_lands() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let parted = element_rect(&rt, "tool-builtin.basic");
+    let parted = element_rect(&rt, "tool-builtin.tone");
     assert!(
         parted[0] > hsl[0] + super::CELL_PITCH * 0.9,
         "{parted:?} from {hsl:?}"
@@ -595,7 +595,7 @@ fn a_quick_drag_on_a_pinned_cell_pans_the_row_instead() {
     let mut rt = opened();
     edit_pins(&mut rt);
     let first = element_rect(&rt, "tool-builtin.geometry");
-    let (x, y) = centre(&rt, "tool-builtin.basic");
+    let (x, y) = centre(&rt, "tool-builtin.tone");
     rt.frame(1.0);
     rt.pointer_down(x, y);
     for i in 1..=6 {
@@ -765,7 +765,7 @@ fn tool_row_panels_have_no_close_button_and_stay_within_a_third_of_the_window() 
     for key in [
         "tool-builtin.color_grading",
         "tool-builtin.tone_curve",
-        "tool-builtin.basic",
+        "tool-builtin.tone",
         "tool-all",
     ] {
         tap(&mut rt, key);
@@ -805,7 +805,7 @@ fn all_closes_an_open_tool_that_is_not_pinned() {
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "All closed Grain");
 
     // With a pinned tool open, All opens the browser.
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     tap(&mut rt, "tool-all");
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
 }
@@ -829,25 +829,25 @@ fn unknown_pins_survive_edits_and_duplicates_collapse() {
             "builtin.geometry",
             "test.gone",
             "builtin.geometry",
-            "builtin.basic",
+            "builtin.tone",
         ]
         .map(String::from)
         .to_vec(),
     );
     assert_eq!(
         pins(&rt.state),
-        ["builtin.geometry", "test.gone", "builtin.basic"]
+        ["builtin.geometry", "test.gone", "builtin.tone"]
     );
     rt.update(|s, _| move_pin(s, 0, 1));
     assert_eq!(
         rt.state.settings.pinned_tools.as_deref().unwrap(),
-        ["builtin.basic", "test.gone", "builtin.geometry"]
+        ["builtin.tone", "test.gone", "builtin.geometry"]
     );
     rt.update(|s, _| toggle_pin(s, "builtin.hsl"));
     assert_eq!(
         rt.state.settings.pinned_tools.as_deref().unwrap(),
         [
-            "builtin.basic",
+            "builtin.tone",
             "test.gone",
             "builtin.geometry",
             "builtin.hsl"
@@ -857,7 +857,7 @@ fn unknown_pins_survive_edits_and_duplicates_collapse() {
     assert_eq!(
         row_keys(&rt),
         [
-            "tool-builtin.basic",
+            "tool-builtin.tone",
             "tool-builtin.geometry",
             "tool-builtin.hsl",
             "tool-all"
@@ -992,8 +992,8 @@ fn a_listed_tool_held_and_let_go_in_place_stays_listed() {
 #[test]
 fn a_listed_tool_over_the_rows_end_opens_a_slot_there() {
     let mut rt = opened();
-    // A row short enough to show whole: Basic and HSL.
-    let keep = ["builtin.basic", "builtin.hsl"];
+    // A row short enough to show whole: Tone and HSL.
+    let keep = ["builtin.tone", "builtin.hsl"];
     for id in DEFAULT_PINS.iter().filter(|p| !keep.contains(p)) {
         rt.update(|s, _| toggle_pin(s, id));
     }
@@ -1034,11 +1034,11 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
     edit_pins(&mut rt);
     let pitch = super::CELL_PITCH;
 
-    // Geometry lifted two cells right: Basic eases a cell left, not at once.
+    // Geometry lifted two cells right: Tone eases a cell left, not at once.
     let (x, y) = lift(&mut rt, "tool-builtin.geometry");
-    let from = element(&rt, "tool-builtin.basic").rect[0];
+    let from = element(&rt, "tool-builtin.tone").rect[0];
     rt.pointer_move(x + pitch * 2.0, y);
-    let path = xs(&mut rt, "tool-builtin.basic", 30);
+    let path = xs(&mut rt, "tool-builtin.tone", 30);
     assert!(
         path[0] > from - pitch * 0.5,
         "eases rather than jumps: {path:?}"
@@ -1051,7 +1051,7 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
     assert!((aside - (from - pitch)).abs() < 3.0, "{path:?}");
     // Dropped there, the cells already show the new order: nothing moves.
     rt.pointer_up(x + pitch * 2.0, y);
-    let path = xs(&mut rt, "tool-builtin.basic", 20);
+    let path = xs(&mut rt, "tool-builtin.tone", 20);
     assert!(
         path.iter().all(|x| (*x - aside).abs() < 3.0),
         "stays put: {aside} then {path:?}"

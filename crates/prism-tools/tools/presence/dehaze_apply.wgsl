@@ -7,7 +7,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
     if (id.x >= dims.x || id.y >= dims.y) { return; }
     let px = vec2i(id.xy);
-    let c = textureLoad(tex_s0, px, 0);
+    let c = textureLoad(core_input, px, 0);
     let s = params.presence.dehaze / 100.0;
     if (s == 0.0) {
         textureStore(core_out, px, c);

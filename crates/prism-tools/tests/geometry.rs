@@ -712,7 +712,7 @@ fn radial_mask_after_geometry_uses_post_geometry_frame() {
         p.set("radius_y", side_pt * 0.25);
         p.set("feather", 20.0f32);
     });
-    let exp = inst(&eng, &mut rec, "builtin.basic", |p| {
+    let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 2.0f32)
     });
     let ms = masked(
@@ -2026,7 +2026,7 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
             prism_core::io::SourcePixels::Rgb(vec![[0.3, 0.2, 0.12, 1.0]; 256 * 192]),
         ))
         .unwrap();
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
     let geom = push(&eng, &mut rec, "builtin.geometry", |p| {

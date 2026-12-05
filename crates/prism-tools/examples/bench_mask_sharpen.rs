@@ -76,7 +76,7 @@ fn main() {
         rec.instance(&def)
     };
     let color = tool(&mut rec, "builtin.mask.color");
-    let basic = tool(&mut rec, "builtin.basic");
+    let basic = tool(&mut rec, "builtin.tone");
     let basic_id = basic.id;
     let mut ms = rec.mask_stack(
         "mask 1",

@@ -42,7 +42,7 @@ fn gray(eng: &Engine, name: &str, size: Size, v: f32) -> EditRecord {
 }
 
 fn exposure(eng: &Engine, rec: &mut EditRecord) -> StackEntry {
-    StackEntry::Tool(inst(eng, rec, "builtin.basic", |p| {
+    StackEntry::Tool(inst(eng, rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     }))
 }
@@ -962,7 +962,7 @@ fn probing_before_the_stack_gives_the_color_the_range_masks_see() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "eyedropper");
     // The picked color must be the one after this, before the mask's own exposure.
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.7f32)
     });
     let pick = Pt::new(20.5 / W as f32, 30.5 / W as f32);
