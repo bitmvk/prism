@@ -55,8 +55,21 @@ fn apply_panel(s: &mut State, f: &dyn Fn(&mut ExportChoice)) {
     }
 }
 
-/// The panel's Export: takes a typed custom size, then exports and closes.
+/// Why the panel's Export can't run now: an export still running, or a custom size that
+/// isn't a size.
+fn blocked(s: &State) -> Option<&'static str> {
+    if s.export_running() {
+        return Some("An export is still running");
+    }
+    s.export_edge.as_ref().and_then(|e| edge_error(&e.text))
+}
+
+/// The panel's Export: takes a typed custom size, then exports and closes. Nothing happens
+/// while [`blocked`] (the panel says why).
 fn export(s: &mut State) {
+    if blocked(s).is_some() {
+        return;
+    }
     commit_edge(s, apply_panel);
     let Some(p) = s.export_panel.take() else {
         return;
@@ -66,18 +79,31 @@ fn export(s: &mut State) {
     s.export(p.choice, &name);
 }
 
-/// Takes the custom long edge typed in [`State::export_edge`], if it is a number: kept within
-/// [`SizeChoice::MIN_EDGE`]..=[`SizeChoice::MAX_EDGE`]. Anything else leaves the size as it was.
-/// Return in the field takes it, and so do the panel's Export and leaving Settings.
+/// What is wrong with the typed custom long edge `text`, if anything.
+fn edge_error(text: &str) -> Option<&'static str> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Some("Type the long edge in pixels");
+    }
+    match t.parse::<u32>() {
+        Ok(px) if (SizeChoice::MIN_EDGE..=SizeChoice::MAX_EDGE).contains(&px) => None,
+        Ok(_) => Some("The long edge is 16 to 65535 pixels"),
+        Err(_) => Some("Whole pixels only, like 3000"),
+    }
+}
+
+/// Takes the custom long edge typed in [`State::export_edge`] when it is valid ([`edge_error`]
+/// says why not, under the field). Return in the field takes it, and so do the panel's Export
+/// and leaving Settings; text that isn't a size leaves the size as it was.
 pub(crate) fn commit_edge(s: &mut State, apply: Apply) {
     let Some(px) = s
         .export_edge
         .as_ref()
+        .filter(|e| edge_error(&e.text).is_none())
         .and_then(|e| e.text.trim().parse::<u32>().ok())
     else {
         return;
     };
-    let px = px.clamp(SizeChoice::MIN_EDGE, SizeChoice::MAX_EDGE);
     apply(s, &|c| c.size = SizeChoice::LongEdge(px));
     if let Some(e) = s.export_edge.as_mut() {
         *e = TextEdit::new(px.to_string());
@@ -242,14 +268,15 @@ pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, app
         Ok(col()
             .w_full()
             .gap(4.0)
-            .child(segmented_control(mediums))
+            // Two mediums a row: "Matte paper" and "Glossy paper" don't fit four abreast.
+            .child(segments(mediums, 2))
             .children(amounts)),
     );
 
     let location = group(
         k("location"),
         "Keep location",
-        Some("Keep the original's GPS position in the file.".into()),
+        Some("Keep the original's GPS position in the file. A re-editable export always carries its original unchanged, location included.".into()),
         Ok(switch(k("location"), c.keep_location, move |s, on| {
             apply(s, &|c| c.keep_location = on)
         })),
@@ -312,8 +339,9 @@ fn size_control(s: &State, c: &ExportChoice, prefix: &str, apply: Apply) -> El {
             }
         }),
     );
+    let error = s.export_edge.as_ref().and_then(|e| edge_error(&e.text));
     let field = s.export_edge.as_ref().map(|edge| {
-        let valid = edge.text.trim().is_empty() || edge.text.trim().parse::<u32>().is_ok();
+        let valid = error.is_none();
         let input = text_input(edge, TextStyle::new(17.0, 500.0))
             .key(format!("{prefix}-size-field"))
             .single_line()
@@ -327,11 +355,20 @@ fn size_control(s: &State, c: &ExportChoice, prefix: &str, apply: Apply) -> El {
             .on_submit(move |s: &mut State, _| commit_edge(s, apply));
         dialog_field(input, valid)
     });
+    let error = error.map(|e| {
+        text(e)
+            .key(format!("{prefix}-size-error"))
+            .font(type_::LABEL)
+            .color(crate::value_entry::DANGER)
+            .role("alert")
+            .wrap()
+    });
     col()
         .w_full()
         .gap(6.0)
-        .child(segments(buttons, 5))
+        .child(segments(buttons, 3))
         .children(field)
+        .children(error)
 }
 
 /// An On/Off switch.
@@ -377,8 +414,8 @@ fn amount_key(a: Amount) -> &'static str {
     }
 }
 
-/// The panel's layers while it is open: a scrim (a tap on it closes the panel) and the panel hanging
-/// from the top. `avoid` is what covers the window's top and bottom (system bars, the
+/// The panel's layers while it is open: a scrim (a tap on it closes the panel) and the panel
+/// hanging from the top. `avoid` is what covers the window's top and bottom (system bars, the
 /// on-screen keyboard); the panel stays between.
 pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
     let p = s.export_panel.as_ref()?;
@@ -460,11 +497,29 @@ pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
+    let why = blocked(s);
+    let go = dialog_button("export-go", "Export", true);
+    let go = match why {
+        Some(_) => go.disabled(true).opacity(0.38),
+        None => go.on_press(export),
+    };
     let footer = row()
         .w_full()
         .pt(8.0)
-        .justify_end()
-        .child(dialog_button("export-go", "Export", true).on_press(export));
+        .gap(8.0)
+        .center_y()
+        .children(why.map(|w| {
+            text(w)
+                .key("export-blocked")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .role("status")
+                .wrap()
+                .grow(1.0)
+                .shrink()
+        }))
+        .child(el().grow(1.0))
+        .child(go);
     let card = takes_presses(col())
         .key("export-panel")
         .role("dialog")

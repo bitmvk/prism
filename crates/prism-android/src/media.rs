@@ -4,8 +4,9 @@
 //! so the library keeps that reference instead of a copy.
 //!
 //! [`Media`] is the only way app code reaches the platform's photos (and, on Android, its
-//! files folder, the export location and the HEIC encoder). The Android side is a stopgap bridge of Prism's own until Rune offers media
-//! access; switching to Rune's API then only replaces `media_android.rs` behind this trait.
+//! files folder, the export location and the HEIC encoder). The Android side is a stopgap
+//! bridge of Prism's own until Rune offers media access; switching to Rune's API then only
+//! replaces `media_android.rs` behind this trait.
 
 use crate::export::ExportLocation;
 use rune::FileHandle;
@@ -257,6 +258,9 @@ pub(crate) trait Media: Send + Sync {
     fn picked_export_folder(&self) -> Option<Option<ExportLocation>> {
         None
     }
+    /// `to` is no longer the export location: gives up what the platform kept for it (a
+    /// folder's persisted permission).
+    fn release_export_folder(&self, _to: &ExportLocation) {}
     /// The platform can write HEIC ([`Media::encode_heic`]).
     fn heic_supported(&self) -> bool {
         false
@@ -297,6 +301,8 @@ pub(crate) struct ExportSink {
     pub(crate) heic: std::sync::atomic::AtomicBool,
     /// What the platform folder picker answers; `None` for no platform picker.
     pub(crate) folder: std::sync::Mutex<Option<Option<ExportLocation>>>,
+    /// Folders given up ([`Media::release_export_folder`]).
+    pub(crate) released: std::sync::Mutex<Vec<ExportLocation>>,
     /// The picker is open: its answer shows once.
     picking: std::sync::atomic::AtomicBool,
 }
@@ -360,6 +366,9 @@ macro_rules! export_sink_media {
         }
         fn heic_supported(&self) -> bool {
             self.$sink.heic.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn release_export_folder(&self, to: &crate::export::ExportLocation) {
+            self.$sink.released.lock().unwrap().push(to.clone());
         }
         fn encode_heic(
             &self,

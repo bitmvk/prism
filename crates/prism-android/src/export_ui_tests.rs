@@ -183,3 +183,95 @@ fn keep_location_and_re_editable_are_per_export() {
         "the re-editable JPEG carries its edits and original"
     );
 }
+
+#[test]
+fn a_second_export_waits_for_the_first_and_says_so() {
+    let mut rt = opened();
+    // Holding the render lock keeps the first export running.
+    let lock = rt.state.render_lock.clone();
+    let held = lock.lock().unwrap();
+    crate::tests::export_now(&mut rt);
+    assert!(rt.state.export_running());
+    tap(&mut rt, "export");
+    assert!(shown(&rt, "export-blocked"), "the panel says an export is running");
+    assert!(
+        crate::tests::texts(&rt).iter().any(|t| t == "An export is still running")
+    );
+    tap(&mut rt, "export-go");
+    assert!(rt.state.export_panel.is_some(), "Export did nothing: the panel stays");
+    drop(held);
+    settle(&mut rt, "the first lands", |s| !s.export_running());
+    rt.frame(0.0);
+    assert!(!shown(&rt, "export-blocked"));
+    let f = press_export(&mut rt);
+    assert_eq!(exported_files(&rt).len(), 2, "{}", f.name);
+}
+
+#[test]
+fn a_custom_size_that_isnt_one_says_why_and_blocks_export() {
+    let mut rt = opened();
+    tap(&mut rt, "export");
+    tap(&mut rt, "export-size-custom");
+    rt.update(|s, _| s.export_edge = Some(TextEdit::new("12a")));
+    rt.frame(0.0);
+    assert!(shown(&rt, "export-size-error"));
+    assert!(shown(&rt, "export-blocked"));
+    tap(&mut rt, "export-go");
+    assert!(rt.state.export_panel.is_some(), "nothing exported");
+    rt.update(|s, _| s.export_edge = Some(TextEdit::new("")));
+    rt.frame(0.0);
+    assert!(shown(&rt, "export-size-error"), "empty is no size either");
+    rt.update(|s, _| s.export_edge = Some(TextEdit::new("9")));
+    rt.frame(0.0);
+    assert!(shown(&rt, "export-size-error"), "below 16 px");
+    rt.update(|s, _| s.export_edge = Some(TextEdit::new("100")));
+    rt.frame(0.0);
+    assert!(!shown(&rt, "export-size-error") && !shown(&rt, "export-blocked"));
+    let f = press_export(&mut rt);
+    let img = image::load_from_memory(&f.bytes).unwrap();
+    assert_eq!(img.width(), 100);
+}
+
+#[test]
+fn a_typed_extension_is_not_doubled() {
+    let mut rt = opened();
+    tap(&mut rt, "export");
+    tap(&mut rt, "export-format-png");
+    rt.update(|s, _| s.export_name = TextEdit::new("beach.jpg"));
+    assert_eq!(press_export(&mut rt).name, "beach.png");
+}
+
+#[test]
+fn the_panel_fits_a_320_point_window() {
+    let mut rt = crate::tests::opened_at((320.0, 640.0));
+    rt.state.lib.media.exports().unwrap().heic.store(true, std::sync::atomic::Ordering::SeqCst);
+    tap(&mut rt, "export");
+    // Every option shown at once: sharpening amounts, the custom field and its error.
+    tap(&mut rt, "export-sharpen-glossy");
+    tap(&mut rt, "export-size-custom");
+    rt.frame(0.0);
+    let panel = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("export-panel"))
+        .unwrap();
+    assert!(panel.rect[0] >= 0.0 && panel.rect[0] + panel.rect[2] <= 320.0, "{:?}", panel.rect);
+    for e in rt.elements() {
+        if !e.path.starts_with(&panel.path) || e.exiting {
+            continue;
+        }
+        let r = e.rect;
+        assert!(
+            r[0] >= panel.rect[0] - 0.5 && r[0] + r[2] <= panel.rect[0] + panel.rect[2] + 0.5,
+            "{:?} ({:?}) sticks out of the panel: {r:?}",
+            e.key,
+            e.text
+        );
+        assert!(!e.text_cut, "{:?} is cut", e.text);
+        if let (Some(t), false) = (e.text_size, e.wrap) {
+            // A selected segment's label is bolder than the width it was laid out at for a
+            // frame: allow that sub-point difference, not an overflow.
+            assert!(t[0] <= r[2] + 1.5, "{:?} is wider than its box: {t:?} in {r:?}", e.text);
+        }
+    }
+}

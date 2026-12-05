@@ -12,7 +12,7 @@ use rune::tok::{self, TextStyle, type_};
 use rune::{Color, El, InputMode, ScrollSpec, TextEdit, col, el, row, text, text_input};
 
 /// Error ink, as the error toast's dot.
-const DANGER: Color = Color {
+pub(crate) const DANGER: Color = Color {
     r: 0.90,
     g: 0.30,
     b: 0.28,

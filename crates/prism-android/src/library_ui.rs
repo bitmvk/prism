@@ -260,6 +260,8 @@ pub(crate) struct Batch {
     copied: Option<Arc<Copied>>,
     /// Photos a reset reset along with those selected (sharing their record).
     also_reset: usize,
+    /// An export whose HEIC default this phone can't write, done as JPEG instead.
+    heic_as_jpeg: bool,
 }
 
 impl Batch {
@@ -1353,6 +1355,23 @@ fn ask_paste(s: &mut State) {
 
 /// Starts exporting, pasting onto or resetting the selected photos, leaving select mode.
 /// Export goes one photo at a time (each asks where to save); the others queue them all.
+/// What a batch exports: the Settings defaults, with a HEIC default as JPEG where the phone
+/// can't write HEIC (true then).
+fn batch_choice(s: &State) -> (crate::export::ExportChoice, bool) {
+    let mut c = s.settings.export_choice();
+    let fallback =
+        c.format == crate::export::FileFormat::Heic && !s.lib.media.heic_supported();
+    if fallback {
+        c.format = crate::export::FileFormat::Jpeg;
+    }
+    (c, fallback)
+}
+
+/// A Library batch export is under way.
+pub(crate) fn exporting(s: &State) -> bool {
+    s.lib.batch.as_ref().is_some_and(|b| b.kind == BatchKind::Export)
+}
+
 fn start_batch(s: &mut State, kind: BatchKind) {
     s.lib.confirm_paste = None;
     s.lib.confirm_reset = false;
@@ -1364,6 +1383,10 @@ fn start_batch(s: &mut State, kind: BatchKind) {
             "Prism is still starting, try again in a moment",
             ToastKind::Info,
         );
+        return;
+    }
+    if kind == BatchKind::Export && s.export_running() {
+        s.show_toast("An export is still running", ToastKind::Info);
         return;
     }
     if s.finishing_export() {
@@ -1414,6 +1437,7 @@ fn start_batch(s: &mut State, kind: BatchKind) {
         in_flight: 0,
         copied,
         also_reset: 0,
+        heic_as_jpeg: kind == BatchKind::Export && batch_choice(s).1,
     });
     while next_job(s) {}
     finish_batch_if_done(s);
@@ -1427,10 +1451,7 @@ fn next_job(s: &mut State) -> bool {
         raw_tools: s.raw_tools(),
         find: Some(find_original(s)),
     });
-    let (choice, location) = (
-        s.settings.export_choice(),
-        s.settings.export_location.clone(),
-    );
+    let (choice, location) = (batch_choice(s).0, s.settings.export_location.clone());
     let lib = &mut s.lib;
     let Some(b) = lib.batch.as_mut() else {
         return false;
@@ -1517,6 +1538,9 @@ fn finish_batch_if_done(s: &mut State) {
             if n + k == 2 { "the same" } else { "their" }
         );
     }
+    if b.heic_as_jpeg && n > 0 {
+        msg += " as JPEG (this phone can't write HEIC)";
+    }
     if b.skipped > 0 {
         msg += &format!(", {} skipped", b.skipped);
     }
@@ -1545,8 +1569,9 @@ fn finish_batch_if_done(s: &mut State) {
     }
 }
 
-/// Lands the batch's finished photos: an export counts, a paste saves the photo's new record and thumbnail, a reset removes the
-/// photo's edits and shows its new thumbnail. True when the view changed.
+/// Lands the batch's finished photos: an export counts, a paste saves the photo's new record
+/// and thumbnail, a reset removes the photo's edits and shows its new thumbnail. True when the
+/// view changed.
 fn land_batch(s: &mut State) -> bool {
     let done = s.lib.batch_jobs.take_done();
     if done.is_empty() {
@@ -1667,7 +1692,7 @@ pub(crate) fn on_back(s: &mut State) -> bool {
                 show_library(s);
             }
         }
-        Screen::Settings => show_library(s),
+        Screen::Settings => leave_settings(s),
         Screen::Editor => {
             if crate::panel_view(s) != crate::PanelView::Hidden {
                 crate::close_panels(s);
@@ -2249,13 +2274,17 @@ fn action_bar(s: &State) -> El {
         .border(1.0, t.card_border)
         .paint_order(20)
         .child(
-            action("library-export", Some("ui:export"), "Export", n > 0).on_press(
-                |s: &mut State| {
-                    if !s.lib.selection.is_empty() {
-                        start_batch(s, BatchKind::Export);
-                    }
-                },
-            ),
+            action(
+                "library-export",
+                Some("ui:export"),
+                "Export",
+                n > 0 && !s.export_running(),
+            )
+            .on_press(|s: &mut State| {
+                if !s.lib.selection.is_empty() {
+                    start_batch(s, BatchKind::Export);
+                }
+            }),
         )
         .child(action("library-copy", None, "Copy edits", n == 1).on_press(copy_edits))
         .child(
@@ -3094,12 +3123,7 @@ pub(crate) fn settings_view(s: &State, area: [f32; 4]) -> El {
     let t = tok::theme(true);
     let st = &s.settings;
     let bar = top_bar(vec![
-        header_button(s, "settings-back", "ui:back", "Back", false).on_press(|s: &mut State| {
-            // A custom export size typed but not yet taken.
-            export_ui::commit_edge(s, apply_export);
-            s.export_edge = None;
-            show_library(s)
-        }),
+        header_button(s, "settings-back", "ui:back", "Back", false).on_press(leave_settings),
         title("Settings"),
         spacer(),
     ]);
@@ -3188,6 +3212,14 @@ pub(crate) fn settings_view(s: &State, area: [f32; 4]) -> El {
     page(area, bar, stack)
 }
 
+/// Leaves Settings for the Library (its Back button, the system Back): a custom export size
+/// typed but not yet taken is taken first.
+fn leave_settings(s: &mut State) {
+    export_ui::commit_edge(s, apply_export);
+    s.export_edge = None;
+    show_library(s);
+}
+
 /// Changes the export defaults and keeps them.
 fn apply_export(s: &mut State, f: &dyn Fn(&mut crate::export::ExportChoice)) {
     let mut c = s.settings.export_choice();
@@ -3203,9 +3235,8 @@ fn export_location(s: &State) -> El {
     let choose = crate::segment_button("setting-export-folder".into(), "Choose folder", false)
         .on_press_tx(choose_export_folder);
     let album = (*loc != ExportLocation::PrismAlbum).then(|| {
-        crate::segment_button("setting-export-album".into(), "Use Prism album", false).on_press(
-            |s: &mut State| set(s, |st| st.export_location = ExportLocation::PrismAlbum),
-        )
+        crate::segment_button("setting-export-album".into(), "Use Prism album", false)
+            .on_press(|s: &mut State| set_location(s, ExportLocation::PrismAlbum))
     });
     col()
         .key("setting-export-where")
@@ -3251,7 +3282,7 @@ fn choose_export_folder(s: &mut State, tx: &mut Tx) {
                 .file_name()
                 .map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into());
             let uri = dir.to_string_lossy().into_owned();
-            set(s, |st| st.export_location = ExportLocation::Folder { uri, name });
+            set_location(s, ExportLocation::Folder { uri, name });
         }
         Ok(None) => {}
         Err(e) => s.show_toast(format!("Couldn't choose a folder: {e}"), ToastKind::Error),
@@ -3273,9 +3304,18 @@ fn land_folder_pick(s: &mut State, tx: &mut Tx) -> bool {
     };
     s.lib.picking_folder = false;
     if let Some(loc) = answer {
-        set(s, |st| st.export_location = loc);
+        set_location(s, loc);
     }
     true
+}
+
+/// Makes `loc` the export location, giving up the kept permission on the folder it replaces.
+fn set_location(s: &mut State, loc: ExportLocation) {
+    let old = std::mem::replace(&mut s.settings.export_location, loc);
+    if matches!(old, ExportLocation::Folder { .. }) && old != s.settings.export_location {
+        s.lib.media.release_export_folder(&old);
+    }
+    crate::settings::save(s);
 }
 
 /// Changes a setting and keeps it.

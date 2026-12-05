@@ -1234,6 +1234,11 @@ fn settings_choose_the_export_folder_and_go_back_to_the_album() {
         rt.state.settings.export_location,
         crate::export::ExportLocation::PrismAlbum
     );
+    assert_eq!(
+        *media.exports.released.lock().unwrap(),
+        std::slice::from_ref(&folder),
+        "the folder's kept permission is given up"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1264,6 +1269,65 @@ fn settings_hold_the_export_defaults() {
     assert_eq!(st.export_location, ExportLocation::PrismAlbum);
     // Re-editable is JPEG only here too.
     assert!(has(&rt, "setting-export-reeditable-na"));
+}
+
+#[test]
+fn leaving_settings_with_the_system_back_takes_a_typed_size() {
+    let mut rt = app_on(phone(), None);
+    tap(&mut rt, "library-settings");
+    tap(&mut rt, "setting-export-size-custom");
+    rt.update(|s, _| s.export_edge = Some(rune::TextEdit::new("3000")));
+    escape(&mut rt);
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(
+        rt.state.settings.export_size,
+        crate::export::SizeChoice::LongEdge(3000)
+    );
+    assert!(rt.state.export_edge.is_none(), "the field doesn't come back");
+}
+
+#[test]
+fn a_library_export_waits_for_the_editors() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", quiet);
+    open_from_library(&mut rt, "fake:a");
+    let lock = rt.state.render_lock.clone();
+    let held = lock.lock().unwrap();
+    crate::tests::export_now(&mut rt);
+    leave_editor(&mut rt);
+    let c = photo_id(&rt.state, "fake:c");
+    long_press(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, "library-export");
+    assert!(rt.state.lib.batch.is_none(), "no batch while the editor's export runs");
+    assert_eq!(toast_text(&rt.state), "An export is still running");
+    drop(held);
+    settle(&mut rt, "the editor's export lands", |s| {
+        !s.export_running() && quiet(s)
+    });
+    tap(&mut rt, "library-export");
+    settle(&mut rt, "exported", |s| s.lib.batch.is_none() && quiet(s));
+    assert_eq!(media.exports.files.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_heic_default_exports_as_jpeg_where_the_phone_cant_write_heic() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", quiet);
+    rt.state.settings.export_format = crate::export::FileFormat::Heic;
+    let a = photo_id(&rt.state, "fake:a");
+    long_press(&mut rt, &format!("lib-photo-{a}"));
+    tap(&mut rt, "library-export");
+    settle(&mut rt, "exported", |s| s.lib.batch.is_none() && quiet(s));
+    assert_eq!(
+        toast_text(&rt.state),
+        "Exported 1 photo as JPEG (this phone can't write HEIC)"
+    );
+    let files = media.exports.files.lock().unwrap().clone();
+    assert_eq!(files[0].name, "a.jpg");
 }
 
 #[test]

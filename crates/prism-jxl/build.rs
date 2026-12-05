@@ -3,14 +3,20 @@
 //!
 //! Needs `cmake` (3.16+; `$CMAKE` overrides the binary) and a C/C++ compiler. Ninja is used
 //! when it is on the PATH. For Android the NDK is found from `$ANDROID_NDK_HOME`,
-//! `$ANDROID_NDK_ROOT`, the `CC_<target>` compiler's path, or the newest NDK in
-//! `$ANDROID_HOME/ndk` (default `~/Android/Sdk/ndk`).
+//! `$ANDROID_NDK_ROOT`, the `CC_<target>` compiler's path, or else [`NDK_VERSION`] in
+//! `$ANDROID_HOME/ndk` (default `~/Android/Sdk/ndk`), so two machines build the same library.
 //!
-//! The build is always Release: a debug libjxl would make every test export crawl.
+//! The build is always Release: a debug libjxl would make every test export crawl. Being the
+//! same for every Cargo profile variant, it is kept beside the profile's output
+//! (`target/[<triple>/]<profile>/prism-jxl-cmake`) rather than in `OUT_DIR`, so a check, a test
+//! and a clippy build of one target share one libjxl build instead of each making their own.
 
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// The NDK used when the environment names none (as `scripts/build-apk.sh`).
+const NDK_VERSION: &str = "29.0.14206865";
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -32,7 +38,11 @@ fn main() {
     }
 
     let cmake = env::var("CMAKE").unwrap_or_else(|_| "cmake".into());
-    let build = out.join("build");
+    // `OUT_DIR` is `<profile dir>/build/prism-jxl-<hash>/out`.
+    let build = out
+        .ancestors()
+        .nth(3)
+        .map_or_else(|| out.join("build"), |p| p.join("prism-jxl-cmake"));
     std::fs::create_dir_all(&build).unwrap();
 
     let mut cfg = Command::new(&cmake);
@@ -79,7 +89,10 @@ fn main() {
     }
     if os == "android" {
         let ndk = find_ndk(&target).unwrap_or_else(|| {
-            panic!("prism-jxl: no Android NDK found for {target}; set ANDROID_NDK_HOME")
+            panic!(
+                "prism-jxl: no Android NDK found for {target}: set ANDROID_NDK_HOME or install \
+                 NDK {NDK_VERSION}"
+            )
         });
         let abi = match arch.as_str() {
             "aarch64" => "arm64-v8a",
@@ -151,7 +164,7 @@ fn which(bin: &str) -> Option<PathBuf> {
 }
 
 /// The NDK root: from the environment, the target's C compiler path
-/// (`<ndk>/toolchains/llvm/prebuilt/<host>/bin/...`), or the SDK's newest NDK.
+/// (`<ndk>/toolchains/llvm/prebuilt/<host>/bin/...`), or the SDK's [`NDK_VERSION`].
 fn find_ndk(target: &str) -> Option<PathBuf> {
     let is_ndk = |p: &Path| p.join("build/cmake/android.toolchain.cmake").is_file();
     for v in ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"] {
@@ -169,12 +182,5 @@ fn find_ndk(target: &str) -> Option<PathBuf> {
     let sdk = env::var_os("ANDROID_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join("Android/Sdk")))?;
-    let mut ndks: Vec<PathBuf> = std::fs::read_dir(sdk.join("ndk"))
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| is_ndk(p))
-        .collect();
-    ndks.sort();
-    ndks.pop()
+    Some(sdk.join("ndk").join(NDK_VERSION)).filter(|p| is_ndk(p))
 }

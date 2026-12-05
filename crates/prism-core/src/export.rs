@@ -14,6 +14,7 @@
 use crate::color::{ColorSpace, IccParametric, Primaries, TransferFn};
 use crate::engine::{EngineError, Result};
 use crate::geom::Size;
+use std::borrow::Cow;
 
 /// The file format of an export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,19 +177,21 @@ pub struct ExportImage {
 }
 
 impl ExportImage {
-    /// The pixels at 8 bits (16-bit samples rounded).
-    pub fn to_rgb8(&self) -> Vec<u8> {
+    /// The pixels at 8 bits: borrowed when they are 8-bit, else a copy (16-bit samples
+    /// rounded).
+    pub fn to_rgb8(&self) -> Cow<'_, [u8]> {
         match &self.pixels {
-            ExportPixels::Rgb8(p) => p.clone(),
+            ExportPixels::Rgb8(p) => Cow::Borrowed(p),
             ExportPixels::Rgb16(p) => p.iter().map(|&v| u16_to_u8(v)).collect(),
         }
     }
 
-    /// The pixels at 16 bits (8-bit samples scaled by 257).
-    pub fn to_rgb16(&self) -> Vec<u16> {
+    /// The pixels at 16 bits: borrowed when they are 16-bit, else a copy (8-bit samples scaled
+    /// by 257).
+    pub fn to_rgb16(&self) -> Cow<'_, [u16]> {
         match &self.pixels {
             ExportPixels::Rgb8(p) => p.iter().map(|&v| v as u16 * 257).collect(),
-            ExportPixels::Rgb16(p) => p.clone(),
+            ExportPixels::Rgb16(p) => Cow::Borrowed(p),
         }
     }
 
@@ -315,6 +318,10 @@ fn fail(what: &str, e: impl std::fmt::Display) -> EngineError {
 /// Writes `img` as a file in `fmt`, with `img.space`'s colour description and, when given,
 /// `exif` (a TIFF block without the `Exif\0\0` header, already stating the export's size).
 /// 16-bit pixels are rounded for 8-bit formats and 8-bit ones widened for 16-bit formats.
+///
+/// Memory: pixels already at the format's depth are borrowed, so an export holds the render, at
+/// most one converted full-size copy (only when the depths differ) and the encoder's own
+/// buffers (libjxl's planes, rav1e's YCbCr frame) besides the output file.
 pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Result<Vec<u8>> {
     let (w, h) = (img.size.w, img.size.h);
     if w == 0 || h == 0 {
@@ -326,12 +333,17 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
     match fmt {
         ExportFormat::Png8 | ExportFormat::Png16 | ExportFormat::Jpeg { .. } => {
             use image::ImageEncoder;
-            let (bytes, color) = match fmt {
-                ExportFormat::Png16 => (
-                    img.to_rgb16().iter().flat_map(|v| v.to_ne_bytes()).collect(),
-                    image::ExtendedColorType::Rgb16,
-                ),
-                _ => (img.to_rgb8(), image::ExtendedColorType::Rgb8),
+            // PNG16 takes native-endian 16-bit samples as bytes: a view of the same buffer.
+            let (p16, p8);
+            let (bytes, color): (&[u8], _) = match fmt {
+                ExportFormat::Png16 => {
+                    p16 = img.to_rgb16();
+                    (bytemuck::cast_slice(&p16), image::ExtendedColorType::Rgb16)
+                }
+                _ => {
+                    p8 = img.to_rgb8();
+                    (&p8, image::ExtendedColorType::Rgb8)
+                }
             };
             let mut out = Vec::new();
             // One of the `image` crate's encoders, with the metadata.
@@ -345,7 +357,7 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
                         enc.set_exif_metadata(exif.to_vec())
                             .map_err(|e| fail("EXIF", e))?;
                     }
-                    enc.write_image(&bytes, w, h, color)
+                    enc.write_image(bytes, w, h, color)
                         .map_err(|e| fail("encode", e))?;
                 }};
             }
@@ -906,10 +918,10 @@ mod tests {
                     | ExportFormat::Tiff8
                     | ExportFormat::WebP { quality: None }
             ) {
-                assert_eq!(dec.to_rgb8().into_raw(), img.to_rgb8(), "{fmt:?}");
+                assert_eq!(dec.to_rgb8().into_raw(), &img.to_rgb8()[..], "{fmt:?}");
             }
             if matches!(fmt, ExportFormat::Png16 | ExportFormat::Tiff16) {
-                assert_eq!(dec.to_rgb16().into_raw(), img.to_rgb16(), "{fmt:?}");
+                assert_eq!(dec.to_rgb16().into_raw(), &img.to_rgb16()[..], "{fmt:?}");
             }
         }
     }
@@ -1022,7 +1034,7 @@ mod tests {
     #[test]
     fn crop_even_drops_the_odd_column_and_row() {
         let mut img = gradient(5, 3, ExportDepth::Eight);
-        let before = img.to_rgb8();
+        let before = img.to_rgb8().into_owned();
         img.crop_even();
         assert_eq!(img.size, Size::new(4, 2));
         assert_eq!(img.to_rgb8()[..12], before[..12]);

@@ -2897,6 +2897,12 @@ impl State {
         });
     }
 
+    /// An export is under way: the editor's, or a Library batch's. Another waits for it (the
+    /// panel's Export and the Library's are disabled meanwhile).
+    pub(crate) fn export_running(&self) -> bool {
+        self.export_source.is_some() || library_ui::exporting(self)
+    }
+
     /// Opens the export panel: the Settings defaults and the photo's name, changed for this
     /// export only.
     pub(crate) fn open_export_panel(&mut self) {
@@ -2911,7 +2917,11 @@ impl State {
     /// export location on a worker thread. The file is created only once its bytes exist, so a
     /// failed render never leaves one behind.
     pub(crate) fn export(&mut self, choice: export::ExportChoice, stem: &str) {
-        if self.rec.is_none() || self.export_source.is_some() {
+        if self.rec.is_none() {
+            return;
+        }
+        if self.export_running() {
+            self.show_toast("An export is still running", ToastKind::Info);
             return;
         }
         let (Some(eng), Some(rec)) = (self.engine.clone(), self.rec.clone()) else {
@@ -10901,13 +10911,12 @@ pub fn scene_photo(s: &mut State) {
 }
 
 /// Android's Back (and Escape). In the editor: closes the export panel, else shows hidden
-/// controls, else answers the
-/// first-layer warning with Cancel, else closes the mask type dialog, else puts an armed
-/// eyedropper away, else puts Add guide away, else returns from the Guided panel to Geometry,
-/// else from a mask layer or the mask's feather panel to its Layers panel, else leaves Mask mode
-/// (with its Layers panel open too); then (and on the
-/// other screens) closes the open panel or goes back toward the Library
-/// ([`library_ui::on_back`]). Text-entry dialogs take the key themselves.
+/// controls, else answers the first-layer warning with Cancel, else closes the mask type
+/// dialog, else puts an armed eyedropper away, else puts Add guide away, else returns from the
+/// Guided panel to Geometry, else from a mask layer or the mask's feather panel to its Layers
+/// panel, else leaves Mask mode (with its Layers panel open too); then (and on the other
+/// screens) closes the open panel or goes back toward the Library ([`library_ui::on_back`]).
+/// Text-entry dialogs take the key themselves.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     if ev.key != Key::Escape {
         return false;

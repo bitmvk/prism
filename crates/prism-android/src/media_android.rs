@@ -9,7 +9,9 @@
 
 use crate::export::ExportLocation;
 use crate::media::{Access, Exists, Media, MediaItem, Thumb, media_store_id, parse_media_store};
-use jni::objects::{GlobalRef, JByteArray, JClass, JLongArray, JObject, JObjectArray, JString, JValue};
+use jni::objects::{
+    GlobalRef, JByteArray, JClass, JLongArray, JObject, JObjectArray, JString, JValue,
+};
 use jni::{JNIEnv, JavaVM};
 use rune::{FileHandle, FileHandleProvider};
 use std::collections::HashSet;
@@ -214,7 +216,10 @@ impl Media for MediaStore {
             ExportLocation::PrismAlbum => None,
             ExportLocation::Folder { uri, .. } => Some(uri.as_str()),
         };
-        let taken = export_names(tree)?;
+        let taken = export_names(tree).map_err(|e| match tree {
+            Some(_) => format!("{e}: pick it again in Settings › Export location"),
+            None => e,
+        })?;
         let name = crate::export::unique_name(name, &taken);
         let uri = with_bridge(|env, c| {
             let jtree = match tree {
@@ -242,8 +247,12 @@ impl Media for MediaStore {
         let written = write_fd(&uri, bytes);
         let finished = finish_export(&uri, mime, written.is_ok());
         written?;
-        // The name the storage gave it (MediaStore renames a name another app holds).
-        Ok(finished.unwrap_or(name))
+        // The name the storage gave it (MediaStore renames a name another app holds), or ours
+        // when it can't tell.
+        match finished? {
+            Some(n) if !n.is_empty() => Ok(n),
+            _ => Ok(name),
+        }
     }
 
     fn pick_export_folder(&self) -> bool {
@@ -271,9 +280,29 @@ impl Media for MediaStore {
         }))
     }
 
+    /// Asked once per process: walking the codec list is slow, and views ask on every build.
     fn heic_supported(&self) -> bool {
-        with_bridge(|env, c| env.call_static_method(c, "heicSupported", "()Z", &[])?.z())
-            .unwrap_or(false)
+        static HEIC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *HEIC.get_or_init(|| {
+            with_bridge(|env, c| env.call_static_method(c, "heicSupported", "()Z", &[])?.z())
+                .unwrap_or(false)
+        })
+    }
+
+    fn release_export_folder(&self, to: &ExportLocation) {
+        let ExportLocation::Folder { uri, .. } = to else {
+            return;
+        };
+        let _ = with_bridge(|env, c| {
+            let juri = env.new_string(uri)?;
+            env.call_static_method(
+                c,
+                "releaseExportFolder",
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&JObject::from(juri))],
+            )?;
+            Ok(())
+        });
     }
 
     fn encode_heic(
@@ -412,7 +441,9 @@ fn write_fd(uri: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Publishes (or, when not `ok`, deletes) the export file `uri`; its name when published.
-fn finish_export(uri: &str, mime: &str, ok: bool) -> Option<String> {
+/// Ends the export `uri` ([`PrismMedia.finishExport`]): when `ok`, publishes it and gives its
+/// name (`Some("")` when that can't be read) or why it couldn't be published; else deletes it.
+fn finish_export(uri: &str, mime: &str, ok: bool) -> Result<Option<String>, String> {
     with_bridge(|env, c| {
         let (juri, jmime) = (env.new_string(uri)?, env.new_string(mime)?);
         let obj = env
@@ -431,9 +462,11 @@ fn finish_export(uri: &str, mime: &str, ok: bool) -> Option<String> {
             return Ok(None);
         }
         Ok(Some(String::from(env.get_string(&JString::from(obj))?)))
+    })?
+    .map_or(Ok(None), |n| match n.strip_prefix('!') {
+        Some(e) => Err(e.to_string()),
+        None => Ok(Some(n)),
     })
-    .ok()
-    .flatten()
 }
 
 enum OpenFdError {

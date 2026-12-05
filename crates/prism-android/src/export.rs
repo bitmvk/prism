@@ -457,9 +457,10 @@ fn exif_for(
     }
 }
 
-/// `img` (8-bit sRGB, even sides) as full-range BT.601 I420 (JFIF's YCbCr): the Y plane, then
-/// U and V at half size, each chroma sample the average of its 2×2 pixels. What the HEVC
-/// encoder takes ([`Media::encode_heic`]).
+/// `img` (8-bit sRGB, even sides) as full-range I420 with BT.709 matrix coefficients, matching
+/// the BT.709 colour standard the HEVC encoder tags it with: the Y plane, then U and V at half
+/// size, each chroma sample the average of its 2×2 pixels. What the HEVC encoder takes
+/// ([`Media::encode_heic`]).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn i420(img: &ExportImage) -> Vec<u8> {
     let (w, h) = (img.size.w as usize, img.size.h as usize);
@@ -472,7 +473,7 @@ pub(crate) fn i420(img: &ExportImage) -> Vec<u8> {
     for y in 0..h {
         for x in 0..w {
             let [r, g, b] = px(x, y);
-            out[y * w + x] = (0.299 * r + 0.587 * g + 0.114 * b).round().clamp(0.0, 255.0) as u8;
+            out[y * w + x] = luma(r, g, b).round().clamp(0.0, 255.0) as u8;
         }
     }
     let (cw, ch) = (w / 2, h / 2);
@@ -484,8 +485,9 @@ pub(crate) fn i420(img: &ExportImage) -> Vec<u8> {
                 (0..3).for_each(|c| s[c] += p[c] / 4.0);
             }
             let [r, g, b] = s;
-            let u = -0.168_736 * r - 0.331_264 * g + 0.5 * b + 128.0;
-            let v = 0.5 * r - 0.418_688 * g - 0.081_312 * b + 128.0;
+            let l = luma(r, g, b);
+            let u = (b - l) / 1.8556 + 128.0;
+            let v = (r - l) / 1.5748 + 128.0;
             out[w * h + y * cw + x] = u.round().clamp(0.0, 255.0) as u8;
             out[w * h + cw * ch + y * cw + x] = v.round().clamp(0.0, 255.0) as u8;
         }
@@ -493,8 +495,24 @@ pub(crate) fn i420(img: &ExportImage) -> Vec<u8> {
     out
 }
 
-/// The export's file name: `stem` (or "photo" when empty) made safe, with `ext`.
+/// BT.709 luma.
+fn luma(r: f32, g: f32, b: f32) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Image extensions a typed name may end with: dropped before the format's own is added.
+const IMAGE_EXTENSIONS: [&str; 10] = [
+    "jpg", "jpeg", "png", "webp", "tif", "tiff", "jxl", "avif", "heic", "heif",
+];
+
+/// The export's file name: `stem` (or "photo" when empty) made safe, with `ext`. A typed image
+/// extension ("beach.jpg") is dropped, so it isn't doubled.
 pub(crate) fn file_name(stem: &str, ext: &str) -> String {
+    let stem = stem.trim();
+    let stem = match stem.rsplit_once('.') {
+        Some((s, e)) if IMAGE_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)) => s,
+        _ => stem,
+    };
     let clean: String = stem
         .trim()
         .chars()
@@ -551,6 +569,10 @@ mod tests {
         assert_eq!(file_name(" IMG/01:x ", "jpg"), "IMG_01_x.jpg");
         assert_eq!(file_name("", "png"), "photo.png");
         assert_eq!(file_name("..hidden", "png"), "hidden.png");
+        // A typed image extension isn't doubled; other dots stay.
+        assert_eq!(file_name("beach.JPG", "png"), "beach.png");
+        assert_eq!(file_name("beach.tiff", "tif"), "beach.tif");
+        assert_eq!(file_name("v1.2", "png"), "v1.2.png");
         assert_eq!(stem("IMG_1.dng"), "IMG_1");
         assert_eq!(stem(".x"), ".x");
     }
@@ -583,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn i420_has_full_range_luma_and_neutral_grey_chroma() {
+    fn i420_has_full_range_bt709_luma_and_neutral_grey_chroma() {
         let img = ExportImage {
             size: prism_core::Size::new(2, 2),
             pixels: prism_core::ExportPixels::Rgb8(vec![255, 255, 255, 0, 0, 0, 128, 128, 128, 255, 0, 0]),
@@ -592,7 +614,7 @@ mod tests {
         let yuv = i420(&img);
         assert_eq!(yuv.len(), 6);
         assert_eq!(&yuv[..3], &[255, 0, 128]);
-        assert_eq!(yuv[3], 76, "red's luma");
+        assert_eq!(yuv[3], 54, "red's BT.709 luma (0.2126)");
         // The 2×2 average is reddish: V above neutral, U below.
         assert!(yuv[5] > 128 && yuv[4] < 128);
     }

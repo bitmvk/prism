@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -39,6 +40,13 @@ object PrismMedia {
     @Volatile
     private var activity: Activity? = null
 
+    /**
+     * The application context, kept past the activity: exports (a Library batch) go on while
+     * the activity is recreated.
+     */
+    @Volatile
+    private var app: Context? = null
+
     /** Hands this class to the native side (it keeps the JavaVM and a reference to the class). */
     @JvmStatic
     private external fun nativeAttach()
@@ -49,6 +57,7 @@ object PrismMedia {
 
     fun attach(a: Activity) {
         activity = a
+        app = a.applicationContext
         nativeAttach()
     }
 
@@ -305,7 +314,7 @@ object PrismMedia {
      */
     @JvmStatic
     fun exportNames(treeUri: String?): Array<String>? {
-        val a = activity ?: return null
+        val a = app ?: return null
         return try {
             val names = ArrayList<String>()
             if (treeUri != null) {
@@ -340,7 +349,7 @@ object PrismMedia {
      */
     @JvmStatic
     fun createExport(treeUri: String?, name: String, mime: String): String {
-        val a = activity ?: return "!the app isn't ready"
+        val a = app ?: return "!the app isn't ready"
         return try {
             if (treeUri != null) {
                 DocumentsContract.createDocument(
@@ -356,7 +365,9 @@ object PrismMedia {
                 a.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                     ?.toString() ?: "!the Prism album refused the file"
             } else {
-                if (!granted(a, Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
+                if (a.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
                     requestAccess()
                     return "!Prism needs permission to save photos: allow it and export again"
                 }
@@ -374,7 +385,7 @@ object PrismMedia {
     /** A file descriptor for writing the export [uri] (the caller owns and closes it), or -1. */
     @JvmStatic
     fun openExportFd(uri: String): Int {
-        val a = activity ?: return -1
+        val a = app ?: return -1
         return try {
             val u = Uri.parse(uri)
             val pfd = if (u.scheme == "file") {
@@ -393,11 +404,12 @@ object PrismMedia {
 
     /**
      * Ends an export: when [ok], publishes it (MediaStore's pending flag cleared, or the
-     * media scanner told) and returns its file name; else deletes it and returns null.
+     * media scanner told) and returns its file name, or "!" and why it couldn't be published;
+     * else deletes it and returns null.
      */
     @JvmStatic
     fun finishExport(uri: String, mime: String, ok: Boolean): String? {
-        val a = activity ?: return null
+        val a = app ?: return if (ok) "!the app isn't ready" else null
         val u = Uri.parse(uri)
         return try {
             if (u.scheme == "file") {
@@ -416,12 +428,20 @@ object PrismMedia {
             }
             if (u.authority == MediaStore.AUTHORITY && Build.VERSION.SDK_INT >= 29) {
                 val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                a.contentResolver.update(u, values, null, null)
+                // A row left pending stays hidden and is deleted after a week: an error.
+                if (a.contentResolver.update(u, values, null, null) != 1) {
+                    return "!the Prism album didn't publish the file"
+                }
             }
-            a.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            // The name the storage gave it; the caller keeps its own when this can't be read.
+            try {
+                a.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: ""
+            } catch (e: Exception) {
+                ""
+            }
         } catch (e: Exception) {
-            null
+            if (ok) "!" + (e.message ?: e.toString()) else null
         }
     }
 
@@ -479,6 +499,20 @@ object PrismMedia {
         return true
     }
 
+    /** Gives up the kept permission on the folder [treeUri] (no longer the export location). */
+    @JvmStatic
+    fun releaseExportFolder(treeUri: String) {
+        val a = app ?: return
+        try {
+            a.contentResolver.releasePersistableUriPermission(
+                Uri.parse(treeUri),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (e: Exception) {
+            // Not held (already released, or revoked by the user): nothing to give up.
+        }
+    }
+
     /**
      * The folder picker's answer, once: the tree URI and its name separated by [FIELD], "" when
      * cancelled, null while there is none.
@@ -513,15 +547,20 @@ object PrismMedia {
         null
     }
 
-    /** HEIC can be written: Android 9+ (MediaMuxer's HEIF output) with an HEVC encoder. */
+    /**
+     * HEIC can be written: Android 9+ (MediaMuxer's HEIF output) with an HEVC encoder. It walks
+     * the codec list; the native side asks once per process.
+     */
     @JvmStatic
     fun heicSupported(): Boolean = Build.VERSION.SDK_INT >= 28 && hevcEncoder() != null
 
     /**
-     * Encodes a HEIC file at [outPath] from [yuv]: 8-bit full-range BT.601 I420 (Y, then U,
-     * then V, each row-major) of an even [width] × [height] image, at [quality] 0–100, with
-     * [exif] (a TIFF block) when given. Large images are encoded as a grid of [TILE] tiles.
-     * Returns null, or what went wrong.
+     * Encodes a HEIC file at [outPath] from [yuv]: 8-bit full-range BT.709-matrix I420 (Y,
+     * then U, then V, each row-major) of an even [width] × [height] sRGB image, at [quality]
+     * 0–100, with [exif] (a TIFF block) when given. An image larger than a [TILE] on either side
+     * is encoded as a grid of [TILE] tiles (the grid's size crops the edge tiles); a smaller one
+     * as one frame of exactly its size, as androidx's HeifWriter does, so no padding reaches
+     * the file. Returns null, or what went wrong.
      */
     @JvmStatic
     fun encodeHeic(yuv: ByteArray, width: Int, height: Int, quality: Int, exif: ByteArray?, outPath: String): String? {
@@ -530,7 +569,7 @@ object PrismMedia {
         val mime = MediaFormat.MIMETYPE_VIDEO_HEVC
         val caps = info.getCapabilitiesForType(mime)
         val grid = width > TILE || height > TILE
-        val tw = if (grid) TILE else (width + 15) / 16 * 16
+        val tw = if (grid) TILE else width
         val th = if (grid) TILE else height
         val cols = (width + tw - 1) / tw
         val rows = (height + th - 1) / th
@@ -544,7 +583,10 @@ object PrismMedia {
         }
         fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 0)
         fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-        fmt.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT601_NTSC)
+        // The pixels are sRGB, so BT.709 primaries and (in `i420`) BT.709 matrix coefficients,
+        // full range. MediaFormat has no sRGB transfer: SDR_VIDEO (BT.709's curve) is the
+        // closest it offers, and what the muxer's nclx box will say.
+        fmt.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
         fmt.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
         fmt.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
         fmt.setInteger(MediaFormat.KEY_FRAME_RATE, tiles)
@@ -582,8 +624,9 @@ object PrismMedia {
                         if (queued < tiles) {
                             val image = codec.getInputImage(i) ?: return "the HEVC encoder gave no input image"
                             copyTile(yuv, width, height, image, (queued % cols) * tw, (queued / cols) * th, tw, th)
-                            val size = codec.getInputBuffer(i)?.capacity() ?: 0
-                            codec.queueInputBuffer(i, 0, size, queued * 1_000_000L / tiles, 0)
+                            // One frame's I420 size: fetching the input buffer again would
+                            // invalidate the image just filled.
+                            codec.queueInputBuffer(i, 0, tw * th * 3 / 2, queued * 1_000_000L / tiles, 0)
                             queued++
                         } else {
                             codec.queueInputBuffer(i, 0, 0, 1_000_000L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
