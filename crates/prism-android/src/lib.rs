@@ -6,17 +6,19 @@
 //! Editor layout: back to the Library (top left), undo, redo and export (top right), the photo,
 //! then a bar of the pinned tools and All at its end ([`tool_row`]) and, only while a tool, the RAW
 //! settings, the tools browser or the stack is open, that panel (as tall as its content up to
-//! about a third of the screen, a bit more for a mask layer, which has no bottom row; slider rows
+//! about a third of the screen; slider rows
 //! pack tighter to fit, and what still doesn't fit scrolls). Tapping a tool icon opens it for editing; a tool
 //! that is not in the stack yet is added on its first real change, so opening and closing a
 //! panel leaves the stack untouched. Tapping the active icon again closes it; the round stack
-//! button floating over the photo's bottom-left corner while no panel is open lists the stack
+//! button floating over the photo's bottom-right corner while no panel is open lists the stack
 //! for reordering (adjustments also drag into and out of masks, [`stack_move`]), toggling and
-//! deleting. A single tap on
-//! the photo hides everything but the photo, and a tap anywhere on it shows them again; dragging on it adjusts the open tool's sliders
-//! ([`photo_adjust`]). Mask mode ([`masks`]) swaps the header for its own and floats the masks
+//! deleting. With a panel open, a tap on the photo or the stage around it closes the panel, as
+//! does swiping the panel's header down; with none open, a single tap on the photo hides
+//! everything but the photo, and a tap anywhere on it shows them again. Dragging on it adjusts
+//! the open tool's sliders ([`photo_adjust`]). Mask mode ([`masks`]) swaps the header for its own and floats the masks
 //! over the photo: with a mask selected, the tool row and panels edit its adjustments (another
-//! list of tools, [`Place`]); with one of its layers selected, that layer's controls show. Undo
+//! list of tools, [`Place`]); with one of its layers selected, that layer's panel shows over
+//! the same row. Undo
 //! and redo span both ([`history`]), and an eyedropper button stands by every control that
 //! takes a color or tone from the photo ([`eyedropper`]). Controls are generated from each tool's parameter schema, so
 //! tools added later as packages get controls without app changes. Rendering runs on worker
@@ -147,8 +149,8 @@ const SECTION_H: f32 = 16.0;
 /// Panel heights. Panels of plain rows of controls (tool and mask layer panels) are as tall as
 /// their rows ([`Rows`]); else [`PANEL_H`] (Basic: its sections aren't modelled, and it has too
 /// many rows to fit anyway, so it shows four sliders and scrolls), or [`LAYER_PANEL_H`] for a
-/// layer whose rows aren't modelled. Every panel is capped at a third of the window; a selected
-/// mask layer has no bottom row, so its cap rises by that row's height ([`panel_height`]).
+/// layer whose rows aren't modelled. Every panel is capped at a third of the window
+/// ([`panel_height`]).
 /// Under the cap wheel and curve groups shrink to fit whole and plain rows pack their sliders
 /// to fit ([`panel_room`], [`slider_track_h`]); what still doesn't fit scrolls.
 const PANEL_H: f32 = 260.0;
@@ -241,6 +243,10 @@ pub(crate) struct ZoomView {
     /// [`CROP_FIT_INSET`] while a crop is edited, so its edges and corner handles are not
     /// cut off by the stage's edges, else 0.
     fit_inset: Cell<f32>,
+    /// Points of the stage's `[top, right, bottom, left]` edges that bars floating over the
+    /// photo cover (updated by `view`): Mask mode's mask bar over the top. The photo fits in,
+    /// and pans to every edge of, the rest of the stage, as it does in an uncovered stage.
+    covers: Cell<[f32; 4]>,
     /// True in the Crop & Rotate view (updated by `view` and `crop_frame`): the pan may go
     /// as far as centring any point of the photo, so a framed crop box stays centred up to
     /// the photo's edges (the crop move keeps the box on the photo).
@@ -257,6 +263,7 @@ impl Default for ZoomView {
             stage: Cell::new([370.0, 500.0]),
             dpi_scale: Cell::new(1.0),
             fit_inset: Cell::new(0.0),
+            covers: Cell::new([0.0; 4]),
             crop_pan: Cell::new(false),
         }
     }
@@ -290,11 +297,33 @@ impl ZoomView {
     }
 
     /// The photo's rect `[x, y, w, h]` at fit in a `stage_w × stage_h` stage: fit inside
-    /// the stage less [`Self::fit_inset`] on every side.
+    /// the part of the stage no bar covers ([`Self::covers`]) less [`Self::fit_inset`] on
+    /// every side.
     pub(crate) fn fit_rect(&self, stage_w: f32, stage_h: f32, aspect: f32) -> [f32; 4] {
         let inset = self.inset_in([stage_w, stage_h]);
-        let fit = widgets::image_fit_rect(stage_w - 2.0 * inset, stage_h - 2.0 * inset, aspect);
-        [fit[0] + inset, fit[1] + inset, fit[2], fit[3]]
+        let [t, r, b, l] = self.covers_in([stage_w, stage_h]);
+        let fit = widgets::image_fit_rect(
+            stage_w - 2.0 * inset - l - r,
+            stage_h - 2.0 * inset - t - b,
+            aspect,
+        );
+        [fit[0] + inset + l, fit[1] + inset + t, fit[2], fit[3]]
+    }
+
+    fn set_covers(&self, covers: [f32; 4]) {
+        self.covers.set(covers);
+    }
+
+    /// [`Self::covers`] as used in a `stage`: each at most a quarter of the stage across it.
+    fn covers_in(&self, stage: [f32; 2]) -> [f32; 4] {
+        let [t, r, b, l] = self.covers.get();
+        let cap = |v: f32, side: f32| v.min(side * 0.25).max(0.0);
+        [
+            cap(t, stage[1]),
+            cap(r, stage[0]),
+            cap(b, stage[1]),
+            cap(l, stage[0]),
+        ]
     }
 
     fn set_fit_inset(&self, inset: f32) {
@@ -321,19 +350,31 @@ impl ZoomView {
     }
 
     /// Clamps `pan` so the zoomed image never exposes margin past its edges when larger
-    /// than the stage, and stays centred along any axis where it fits inside the stage. In
-    /// the Crop view ([`Self::crop_pan`]) the pan may instead bring any point of the photo
-    /// to the stage centre, so a crop box near the photo's edge can be framed centred.
+    /// than the stage, and stays centred along any axis where it fits inside the stage. Both
+    /// go by the part of the stage no bar covers ([`Self::covers`]): each edge of the photo
+    /// can be brought out from under a bar, and a photo that fits is centred in that part
+    /// (so the pan is not zero at fit while a bar covers one side only). In the Crop view
+    /// ([`Self::crop_pan`]) the pan may instead bring any point of the photo to the centre,
+    /// so a crop box near the photo's edge can be framed centred.
     fn clamp_pan(&self, stage: [f32; 2], img_w: f32, img_h: f32, pan: [f32; 2]) -> [f32; 2] {
-        let (max_x, max_y) = if self.crop_pan.get() {
-            ((img_w * 0.5).max(0.0), (img_h * 0.5).max(0.0))
-        } else {
-            (
-                ((img_w - stage[0]) * 0.5).max(0.0),
-                ((img_h - stage[1]) * 0.5).max(0.0),
-            )
+        let [t, r, b, l] = self.covers_in(stage);
+        let axis = |pan: f32, img: f32, side: f32, lo: f32, hi: f32| {
+            let centre = (lo - hi) * 0.5;
+            let reach = if self.crop_pan.get() {
+                img * 0.5
+            } else {
+                (img - (side - lo - hi)) * 0.5
+            };
+            if reach > 0.0 {
+                pan.clamp(centre - reach, centre + reach)
+            } else {
+                centre
+            }
         };
-        [pan[0].clamp(-max_x, max_x), pan[1].clamp(-max_y, max_y)]
+        [
+            axis(pan[0], img_w, stage[0], l, r),
+            axis(pan[1], img_h, stage[1], t, b),
+        ]
     }
 
     /// Displayed image rect `[x, y, w, h]` inside a stage of `stage_w × stage_h` points.
@@ -459,6 +500,7 @@ impl ZoomView {
 
     pub(crate) fn set_pan(&mut self, pan: [f32; 2], aspect: f32) {
         if !self.is_zoomed() {
+            // At fit the photo stays centred in the uncovered stage ([`Self::clamp_pan`]).
             self.pan = [0.0, 0.0];
             return;
         }
@@ -467,14 +509,13 @@ impl ZoomView {
         self.pan = self.clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, pan);
     }
 
-    /// The current pan clamped for the current stage and image aspect.
+    /// The current pan clamped for the current stage and image aspect (at fit: where the
+    /// photo is centred, [`Self::clamp_pan`]).
     fn clamped_pan(&self, aspect: f32) -> [f32; 2] {
-        if !self.is_zoomed() {
-            return [0.0, 0.0];
-        }
         let stage = self.stage_size();
         let fit = self.fit_rect(stage[0], stage[1], aspect);
-        self.clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, self.pan)
+        let zoom = self.zoom.max(1.0);
+        self.clamp_pan(stage, fit[2] * zoom, fit[3] * zoom, self.pan)
     }
 
     /// Re-clamps `pan` in place for the current stage and `aspect` (called when a frame or
@@ -1021,6 +1062,9 @@ pub struct State {
     /// is released without moving far, and that press is not a tap to pin it
     /// ([`tool_row::pin_drag`]).
     pin_press_skip: Option<String>,
+    /// The last lifted cell landed in a new place: the row's cells, already showing the new
+    /// order, take it at once rather than easing ([`tool_row`]).
+    pin_landed: bool,
     /// Where the tool row's scrolling cells are, from the last layout ([`tool_row::RowGeom`]).
     row_geom: Cell<tool_row::RowGeom>,
     /// Undo and redo of the open photo's record.
@@ -1055,6 +1099,10 @@ pub struct State {
     /// The horizontal controls (by key) fingers are dragging, and whether each drag changes
     /// its value or scrolls the panel ([`widgets::axis_move`]).
     pub(crate) axis_lock: HashMap<String, widgets::AxisLock>,
+    /// The bottom panel's scroll carried on after such a vertical swipe lifts.
+    pub(crate) panel_fling: widgets::PanelFling,
+    /// A finger on the bottom panel's header pulling the panel down ([`swipe_panel`]).
+    panel_swipe: Option<PanelSwipe>,
     /// How far the bottom panel is scrolled, from its last layout: a horizontal control whose
     /// drag turns vertical, or a finger panning the pins list, scrolls it on from there.
     pub(crate) panel_scroll: std::rc::Rc<Cell<PanelScroll>>,
@@ -1285,6 +1333,7 @@ impl State {
             pins_editing: false,
             pin_drag: None,
             pin_press_skip: None,
+            pin_landed: false,
             row_geom: Cell::new(tool_row::RowGeom::default()),
             history: history::History::default(),
             eyedropper: eyedropper::Eyedropper::default(),
@@ -1300,6 +1349,8 @@ impl State {
             guide_photo_drag: None,
             drag_moved: HashSet::new(),
             axis_lock: HashMap::new(),
+            panel_fling: widgets::PanelFling::default(),
+            panel_swipe: None,
             panel_scroll: std::rc::Rc::new(Cell::new(PanelScroll::default())),
             slider_thumb_tap: HashSet::new(),
             matrix_last_tap: None,
@@ -1359,6 +1410,7 @@ impl State {
         self.guide_photo_drag = None;
         self.drag_moved.clear();
         self.axis_lock.clear();
+        self.panel_fling.stop();
         self.slider_thumb_tap.clear();
         self.matrix_last_tap = None;
         self.photo_adjust.clear();
@@ -4159,6 +4211,13 @@ fn setup(s: &mut State, waker: Waker) {
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     s.clock = clock;
     let mut changed = history::poll(s, tx);
+    // A panel fling steps once a frame until it stops.
+    if let Some(to) = s.panel_fling.step(clock) {
+        tx.scroll_to_y("panel", to);
+        if s.panel_fling.running() {
+            tx.wake_after(Duration::ZERO);
+        }
+    }
     changed |= library_ui::poll(s, clock, tx);
     // A matrix cell tap that no second tap turned into a reset opens the value dialog.
     if s.matrix_last_tap
@@ -6498,11 +6557,11 @@ fn header(s: &State) -> El {
         .child(export)
 }
 
-/// The floating stack button's size, and its inset from the photo stage's bottom-left corner.
+/// The floating stack button's size, and its inset from the photo stage's bottom-right corner.
 const STACK_BUTTON: f32 = 48.0;
 const STACK_BUTTON_INSET: f32 = 12.0;
 
-/// The round button floating over the photo's bottom-left corner, above the tool row, that
+/// The round button floating over the photo's bottom-right corner, above the tool row, that
 /// opens the panel listing the tools of the place being edited (the photo's stack, or in Mask
 /// mode the selected mask's adjustments). It shows only while the tool row shows and no bottom
 /// panel is open, and fades out while one is.
@@ -6523,9 +6582,9 @@ fn stack_button(s: &State) -> Option<El> {
     Some(
         el().key("stack")
             .pin(
+                None,
+                None,
                 Some(STACK_BUTTON_INSET),
-                None,
-                None,
                 Some(STACK_BUTTON_INSET),
             )
             .size(STACK_BUTTON, STACK_BUTTON)
@@ -6709,16 +6768,33 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelParts {
         r.matched(format!("stack-entry-{}", id.0))
             .matched_motion(MotionCurve::tween(STACK_DRAG_ANIM_SECS, Easing::EASE_OUT))
     };
-    // The dragged row, `parent` points below where its list puts it: indented while it would
-    // land inside a mask, out-dented while it would leave one, dimmed where it is refused.
-    let held = |r: El, d: StackDrag, c: stack_move::Cross, sub: bool, parent: f32| {
-        let x = match c {
-            stack_move::Cross::Into { .. } if !sub => SUB_STACK_INDENT,
-            stack_move::Cross::Out { .. } => -SUB_STACK_INDENT,
-            _ => 0.0,
+    // How far row `id` sits from its list's indent while held: indented while it would land
+    // inside a mask, out-dented while it would leave one.
+    let indent = |id: InstanceId, sub: bool| match cross {
+        Some((d, stack_move::Cross::Into { .. })) if d.id == id && !sub => SUB_STACK_INDENT,
+        Some((d, stack_move::Cross::Out { .. })) if d.id == id => -SUB_STACK_INDENT,
+        _ => 0.0,
+    };
+    // A row's look inside its slot: lifted while held across lists (dimmed where it is
+    // refused), and shifted sideways by its indent. The indent eases while the finger moves it up and
+    // down at once, so the look carries the sideways offset and the slot the vertical one.
+    let look = |r: El, id: InstanceId, sub: bool| {
+        let r = match cross {
+            Some((d, c)) if d.id == id => {
+                let refused = matches!(c, stack_move::Cross::Refused { .. });
+                lift(r).opacity(if refused { 0.6 } else { 1.0 })
+            }
+            _ => r,
         };
-        let refused = matches!(c, stack_move::Cross::Refused { .. });
-        lifted_row(r, x, d.dy - parent).opacity(if refused { 0.6 } else { 1.0 })
+        r.offset(indent(id, sub), 0.0)
+            .offset_motion(MotionCurve::tween(STACK_DRAG_ANIM_SECS, Easing::EASE_OUT))
+    };
+    // The held row's slot, `parent` points below where its list puts it: it follows the
+    // finger.
+    let held = |r: El, d: StackDrag, parent: f32| {
+        r.offset(0.0, d.dy - parent)
+            .offset_motion(Anim::INSTANT)
+            .paint_order(10)
     };
     let accent = tok::accent(0, true);
     // A mask's row under a held adjustment shows it will take it, or that it can't.
@@ -6749,11 +6825,16 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelParts {
         );
         let r = target(stack_row(s, eng, rec, entry, place, handle), id);
         let place_top = |r: El| match cross {
-            Some((d, c)) if d.id == id => held(r, d, c, false, 0.0),
+            Some((d, _)) if d.id == id => held(r, d, 0.0),
             Some(_) => glide(r, shift(id)),
             None => reorder_row(top_drag, id, display_idx, n, r),
         };
         if sub.is_empty() {
+            // Its slot stays the same element while it is held, so the indent eases.
+            let r = row()
+                .key(format!("entry-top-{}", id.0))
+                .w_full()
+                .child(look(r, id, false));
             rows = rows.child(flies(place_top(r), id));
             continue;
         }
@@ -6796,9 +6877,9 @@ fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelParts {
                 .key(format!("entry-sub-{}", sub_id.0))
                 .w_full()
                 .pl(SUB_STACK_INDENT)
-                .child(r);
+                .child(look(r, sub_id, true));
             let r = match cross {
-                Some((d, c)) if d.id == sub_id => held(r, d, c, true, base),
+                Some((d, _)) if d.id == sub_id => held(r, d, base),
                 Some(_) => glide(r, shift(sub_id) - base),
                 None => reorder_row(sub_drag, sub_id, i, m, r),
             };
@@ -7091,16 +7172,20 @@ fn reorder_row(drag: Option<StackDrag>, id: InstanceId, index: usize, n: usize, 
 
 /// A dragged row, lifted and following the finger `(x, y)` points from its place.
 fn lifted_row(r: El, x: f32, y: f32) -> El {
-    // Opaque elevated surface so a lifted row never bleeds sibling text through it.
+    lift(r)
+        .offset(x, y)
+        .offset_motion(Anim::INSTANT)
+        .paint_order(10)
+}
+
+/// A dragged row's look: an opaque elevated surface, so it never bleeds sibling text through it.
+fn lift(r: El) -> El {
     r.fill(Color {
         r: 0.052,
         g: 0.056,
         b: 0.068,
         a: 1.0,
     })
-    .offset(x, y)
-    .offset_motion(Anim::INSTANT)
-    .paint_order(10)
     .box_shadow(Shadow {
         blur: 14.0,
         y: 6.0,
@@ -8513,23 +8598,20 @@ fn packed_tail(s: &State) -> Option<El> {
 
 /// Height of the panel between the photo and the tool row in points: [`content_height`], at
 /// most a third of the window so the photo stays large (wheel and curve groups shrink, plain
-/// rows pack, [`slider_track_h`]; what still doesn't fit scrolls). Without a bottom row (a
-/// selected mask layer) the cap rises by that row's height.
+/// rows pack, [`slider_track_h`]; what still doesn't fit scrolls).
 fn panel_height(s: &State, view: PanelView) -> f32 {
     let h = content_height(s, view);
-    // Without a bottom row the cap rises by its height: a panel at the cap takes the row's
-    // room, so the photo keeps its size.
-    let extra = if bottom_row_shown(s) { 0.0 } else { TOOL_ROW_H };
     match s.window_h.get() {
-        wh if wh > 0.0 => h.min((wh / 3.0).floor() + extra),
+        wh if wh > 0.0 => h.min((wh / 3.0).floor()),
         _ => h,
     }
 }
 
-/// The editor shows its bottom row (the tool row): every view but a selected mask layer, whose
-/// panel takes that room, and Mask mode without a mask, which shows only its bar.
+/// The editor shows its bottom row (the tool row, in Mask mode led by the Layers cell) under
+/// every panel, a selected mask layer's included; only Mask mode without a mask shows just its
+/// bar.
 fn bottom_row_shown(s: &State) -> bool {
-    !s.masks.layer_selected() && !(s.masks.open() && s.masks.open_mask().is_none())
+    !(s.masks.open() && s.masks.open_mask().is_none())
 }
 
 /// The height the open panel leaves under its header for its content: what a wheel or curve
@@ -8925,11 +9007,20 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 }
                 return;
             }
-            // Clean single tap (no hold, no pan, within touch slop). On the photo itself it
-            // arms for double-tap, and on a plain photo surface toggles the controls once no
-            // second tap follows. On the empty stage around the photo it only shows hidden
-            // controls: hiding them, and zooming, take a tap on the photo.
+            // Clean single tap (no hold, no pan, within touch slop). With a bottom panel open,
+            // a tap on the photo or the empty stage closes the panel, and does nothing else.
+            // Otherwise, on the photo itself it arms for double-tap, and on a plain photo
+            // surface toggles the controls once no second tap follows. On the empty stage
+            // around the photo it only shows hidden controls: hiding them, and zooming, take a
+            // tap on the photo.
             let tap = d.dx.hypot(d.dy) < PHOTO_TOUCH_SLOP;
+            if tap && tap_closes_panel(s) {
+                s.photo_last_tap = None;
+                s.pending_chrome_toggle = None;
+                close_open_panel(s);
+                tx.animated();
+                return;
+            }
             let photo = on_photo(&s.zoom, drag_stage(s, d), aspect, [d.start_x, d.start_y]);
             s.photo_last_tap = (tap && photo).then_some((now, [d.start_x, d.start_y]));
             if tap && (photo || s.chrome_hidden) && can_toggle_chrome(s) {
@@ -8940,6 +9031,24 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             }
         }
     }
+}
+
+/// Whether a tap reaching the photo closes the open bottom panel: one is open and showing,
+/// and no tool takes taps on the photo as input. A brush painting and a gradient being placed
+/// never hand their taps to the photo; an armed eyedropper and the Guided Upright panel
+/// (picking, deleting and drawing guides) hand some on, which stay theirs.
+fn tap_closes_panel(s: &State) -> bool {
+    !s.chrome_hidden
+        && !eyedropper::any_armed(s)
+        && s.guided_open.is_none()
+        && panel_view(s) != PanelView::Hidden
+}
+
+/// Closes the open bottom panel, whichever it is: a selected mask layer's goes with it (its
+/// mask is selected again).
+fn close_open_panel(s: &mut State) {
+    leave_guided(s);
+    close_panels(s);
 }
 
 /// The size of the stage a photo drag `d` runs on.
@@ -9428,19 +9537,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         });
     }
     body = body.child(photo).child(panel_shell(s, content));
-    // Mask mode has no bottom row while a layer is selected or there is no mask.
+    // Mask mode has no bottom row while there is no mask.
     body = match (&s.engine, &s.rec) {
         _ if !chrome => body.pb(bottom),
         // No mask: nothing but the photo and its bar, so no card in the bottom inset either.
-        _ if s.masks.open() && s.masks.open_mask().is_none() => body.pb(bottom),
-        // The panel's card runs on through the bottom inset, as a bottom row's does.
-        _ if !bottom_row_shown(s) => body.child(
-            el().key("panel-inset")
-                .w_full()
-                .h(bottom)
-                .fill(t.card)
-                .a11y_hidden(),
-        ),
+        _ if !bottom_row_shown(s) => body.pb(bottom),
         // A selected mask's row leads with its Layers cell.
         (Some(eng), Some(rec)) if mask_mode => {
             body.child(masks::bottom_bar(s, tool_bar(s, eng, rec, bottom), bottom))
@@ -9483,11 +9584,75 @@ fn panel_width() -> f32 {
         .max(200.0)
 }
 
+/// A finger on the bottom panel's header pulling the panel down: how far, and where it was
+/// over the last [`SWIPE_WINDOW`] (clock, travel), for its speed.
+#[derive(Clone, Debug, Default)]
+struct PanelSwipe {
+    dy: f32,
+    samples: Vec<(f64, f32)>,
+}
+
+/// How far back from the lift a panel swipe measures the finger's speed, in seconds.
+const SWIPE_WINDOW: f64 = 0.1;
+/// A panel swipe closes the panel past this share of its height (at most [`SWIPE_CLOSE_MAX`]
+/// points), or when it lifts this fast (points per second) past [`SWIPE_FLICK_MIN`] points.
+const SWIPE_CLOSE_SHARE: f32 = 0.3;
+const SWIPE_CLOSE_MAX: f32 = 120.0;
+const SWIPE_FLICK_SPEED: f32 = 700.0;
+const SWIPE_FLICK_MIN: f32 = 24.0;
+
+/// A drag on the bottom panel's header: the panel follows the finger down, and the lift
+/// closes it when the finger went far enough or flicked down fast enough; otherwise it springs
+/// back. A press on a header button that doesn't move stays that button's tap.
+fn swipe_panel(s: &mut State, d: &mut Drag, tx: &mut Tx) {
+    let now = tx.clock();
+    match d.phase {
+        Phase::Down => {
+            s.panel_swipe = Some(PanelSwipe {
+                dy: 0.0,
+                samples: vec![(now, 0.0)],
+            });
+        }
+        Phase::Move => {
+            let Some(p) = &mut s.panel_swipe else { return };
+            p.dy = d.dy.max(0.0);
+            p.samples.push((now, p.dy));
+            while p.samples.len() > 2 && p.samples[1].0 < now - SWIPE_WINDOW {
+                p.samples.remove(0);
+            }
+        }
+        Phase::Up => {
+            tx.animated();
+            let Some(p) = s.panel_swipe.take() else { return };
+            if d.cancelled() {
+                return;
+            }
+            let dy = d.dy.max(0.0);
+            // The speed over the window up to the last move: the lift may come a frame
+            // later, and a finger that rested longer than the window flicks nothing.
+            let speed = match p.samples.last() {
+                Some(&(t1, y1)) if now - t1 <= SWIPE_WINDOW => p
+                    .samples
+                    .iter()
+                    .find(|(t, _)| *t >= t1 - SWIPE_WINDOW - 1e-9)
+                    .filter(|(t, _)| t1 - t > 1e-4)
+                    .map_or(0.0, |(t, y)| (y1 - y) / (t1 - t) as f32),
+                _ => 0.0,
+            };
+            let far = (desired_panel_height(s) * SWIPE_CLOSE_SHARE).min(SWIPE_CLOSE_MAX);
+            if dy >= far || (speed >= SWIPE_FLICK_SPEED && dy >= SWIPE_FLICK_MIN) {
+                close_open_panel(s);
+            }
+        }
+    }
+}
+
 /// Always-mounted panel shell between the photo and the bottom row: it animates its height
 /// smoothly (0 ↔ panel height, or between panel heights) in lockstep with `preview-stage` over
 /// `PANEL_ANIM_SECS`, while the bottom row stays put. The panel's header stays pinned at its
-/// top; its rows scroll (`panel`) under the header, clipped below it. The shell takes every
-/// press inside it ([`takes_presses`]).
+/// top; its rows scroll (`panel`) under the header, clipped below it. Swiping the header down
+/// pulls the panel down and closes it ([`swipe_panel`]). The shell takes every press inside it
+/// ([`takes_presses`]), and any press in it stops a fling of its rows ([`widgets::PanelFling`]).
 fn panel_shell(s: &State, content: Option<PanelParts>) -> El {
     let panel_h = desired_panel_height(s);
     let scroll = s.panel_scroll.clone();
@@ -9499,14 +9664,33 @@ fn panel_shell(s: &State, content: Option<PanelParts>) -> El {
             .clip_soft(0.0)
             .fill(tok::theme(true).card)
             .frame_motion(MotionCurve::tween(PANEL_ANIM_SECS as f32, Easing::EASE_OUT)),
-    );
+    )
+    .on_any_press(|s: &mut State, _, _: rune::PointerEvent, _: &mut Tx| s.panel_fling.stop());
     if let Some(PanelParts { header, body }) = content {
-        let header = header.map(|h| col().key("panel-header").w_full().px(PANEL_PAD_X).child(h));
+        let header = header.map(|h| {
+            col()
+                .key("panel-header")
+                .w_full()
+                .px(PANEL_PAD_X)
+                .child(h)
+                .on_drag(swipe_panel)
+        });
+        // While the header is pulled, the panel follows the finger at once; let go short, it
+        // eases back.
+        let (pull, motion) = match &s.panel_swipe {
+            Some(p) => (p.dy, Anim::INSTANT),
+            None => (
+                0.0,
+                MotionCurve::tween(PANEL_ANIM_SECS as f32, Easing::EASE_OUT).into(),
+            ),
+        };
         shell = shell.child(
             col()
                 .key("panel-frame")
                 .w_full()
                 .h(panel_h)
+                .offset(0.0, pull)
+                .offset_motion(motion)
                 .children(header)
                 .child(
                     col()
@@ -9563,6 +9747,13 @@ fn stage_layout(s: &State, scale: f32) -> StageLayout {
     });
     s.zoom
         .set_crop_pan(matches!(crop_view(s), Some(CropView::Crop(_))));
+    // Mask mode's bar floats over the top of the photo ([`masks::top_bar`]).
+    let bar = if s.masks.open() && !s.chrome_hidden {
+        masks::BAR_H
+    } else {
+        0.0
+    };
+    s.zoom.set_covers([bar, 0.0, 0.0, 0.0]);
     let aspect = s.preview_aspect();
     // Auto-bake `(zoom, clamped_pan)` into the normal layout whenever no zoom/pan gesture or
     // zoom animation is running. During active gestures, zoom animations, and stage-resize
@@ -10337,9 +10528,10 @@ fn photo_stage(
             } else {
                 &s.preview
             };
-            // Fit inside the stage less the fit inset (`ZoomView::fit_rect`).
+            // Fit inside the stage less the fit inset and what bars cover (`ZoomView::fit_rect`).
             let inset = baked_zoom.fit_inset.get();
-            let fit = if inset > 0.0 {
+            let covered = baked_zoom.covers.get().iter().any(|c| *c > 0.0);
+            let fit = if inset > 0.0 || covered {
                 let [x, y, w, h] = baked_zoom.fit_rect(stage_size[0], stage_size[1], aspect);
                 let (r, b) = (stage_size[0] - x - w, stage_size[1] - y - h);
                 el().pin(Some(x), Some(y), Some(r), Some(b))
@@ -10504,8 +10696,9 @@ fn photo_stage(
     }
     // Compact reset-zoom pill over the photo: 28 dp visual height & smaller text inside a ≥ 44 dp
     // touch target via transparent padding. Label reads `baked_zoom` so `view()` stays invariant.
-    // The Crop view frames its box (`crop_frame`) and has no view zoom to reset; the pill
-    // would also cover the box's bottom-right handle.
+    // It sits in the bottom-left corner, clear of the stack button in the bottom-right. The
+    // Crop view frames its box (`crop_frame`) and has no view zoom to reset; the pill would
+    // also cover one of the box's corner handles.
     if s.has_preview
         && !s.chrome_hidden
         && !matches!(crop_view(s), Some(CropView::Crop(_)))
@@ -10542,7 +10735,7 @@ fn photo_stage(
             );
         let reset_btn = el()
             .key("reset-zoom")
-            .pin(None, None, Some(2.0), Some(4.0))
+            .pin(Some(2.0), None, None, Some(4.0))
             .min_w(44.0)
             .min_h(44.0)
             .py(8.0)

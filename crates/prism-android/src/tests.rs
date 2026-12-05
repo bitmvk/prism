@@ -3872,9 +3872,9 @@ fn slider_drag_back_to_its_start_does_not_step_on_release() {
     let (cx, cy) = rt.find(&param_key(id, &path)).expect("exposure slider");
     let start_x = cx - 80.0; // off the thumb, so the press is a drag, not a tap on it
 
-    // The value follows the finger less the 12 pt it took to decide the drag is sideways
-    // (`widgets::axis_move`), so 12 pt right of the press is where it is back at its start.
-    let back = start_x + 12.0;
+    // The value follows the finger from the press (`widgets::axis_move`), so the press is
+    // where it is back at its start.
+    let back = start_x;
     rt.frame(1.0);
     rt.pointer_down(start_x, cy);
     rt.pointer_move(start_x + 40.0, cy);
@@ -3923,8 +3923,8 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
     // release there without the drag would step it like a tap.
     let hi_x = cx + 91.0 + 20.0;
 
-    // Back where the value started: 12 pt right of the press (`widgets::axis_move`).
-    let back = hi_x + 12.0;
+    // Back where the value started: at the press (`widgets::axis_move`).
+    let back = hi_x;
     rt.frame(1.0);
     rt.pointer_down(hi_x, cy);
     rt.pointer_move(hi_x + 40.0, cy);
@@ -7231,12 +7231,15 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
     use rune::TouchPhase;
 
     let mut rt = big_opened(); // 1800×900
-    // Also open Vignette (has on-canvas Point handle at centre) so handle-free areas are tested.
+    // Vignette in the stack, its panel closed: with a panel open a tap on the photo closes it
+    // instead (`tap_closes_panel`).
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
     settle(&mut rt, "vignette added", idle);
+    close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
+    rt.frame(1.0);
 
-    let (pcx, mut pcy) = rt.find("preview").expect("preview");
+    let (pcx, pcy) = rt.find("preview").expect("preview");
     let stage = rt.state.zoom.stage_size();
     let mut touch_id: u64 = 100;
     let mut touch_t: f64 = 1.0;
@@ -7273,14 +7276,6 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
         let (dx2, dy2) = drifts[round % drifts.len()];
 
         // Exercise transitions right before selected rounds:
-        if round == 4 {
-            // Prior pan while zoomed? Round 4 starts at fit; close panel so preview is bare too.
-            close_panel(&mut rt);
-            rt.frame(1.0 / 60.0);
-            // The stage grew: its photo's centre moved down.
-            rt.frame(1.0);
-            pcy = rt.find("preview").expect("preview").1;
-        }
         let x1 = (pcx + ox).clamp(pcx - stage[0] * 0.4, pcx + stage[0] * 0.4);
         // Both taps land on the 2:1 photo (taps off it neither zoom nor hide the controls),
         // which at fit is half the stage's width tall.
@@ -9891,9 +9886,9 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
         Some(ParamValue::Matrix3(m)) => m.0[0][0],
         _ => panic!("expected Matrix3"),
     };
-    // 0.01 a point, past the 12 pt that decided the drag is sideways.
+    // 0.01 a point, all 25 since the press.
     assert!(
-        (dragged_val - 1.53).abs() < 0.05,
+        (dragged_val - 1.65).abs() < 0.05,
         "dragged cell 0: {dragged_val}"
     );
 

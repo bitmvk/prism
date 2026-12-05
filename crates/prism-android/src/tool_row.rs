@@ -429,6 +429,7 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
     match d.phase {
         Phase::Down => {
             s.pin_press_skip = None;
+            s.pin_landed = false;
             let scroll = match from {
                 Source::Row(_) => geom.scroll,
                 Source::List => s.panel_scroll.get().offset,
@@ -537,11 +538,13 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
             }
             // Rune presses a lifted cell released without moving far: not a tap.
             s.pin_press_skip = Some(id.to_string());
+            s.pin_landed = true;
             match (from, p.over) {
                 (Source::Row(i), Over::Row(to)) if to != i => move_pin(s, i, to),
                 (Source::Row(_), Over::Panel) => toggle_pin(s, id),
                 (Source::List, Over::Row(to)) => pin_at(s, id, to),
-                _ => {}
+                // Back where it was: the others ease back.
+                _ => s.pin_landed = false,
             }
         }
     }
@@ -610,10 +613,24 @@ fn editable_pin(s: &State, look: El, name: &str, id: &str, index: usize, n: usiz
     } else {
         WIGGLE_MIRRORED
     };
-    cell.sequence(Sequence::new(beats).repeating())
+    // The wiggle's sequence owns the cell's own transform, so its slot carries the shift.
+    // While a cell is dragged the others ease aside; a drop that lands lands at once, as the
+    // cells already show the new order (their layout and their shift change together).
+    let motion: Anim = if s.pin_landed {
+        Anim::INSTANT
+    } else {
+        MotionCurve::tween(SHIFT_SECS, Easing::EASE_OUT).into()
+    };
+    el().key(format!("pin-slot-{id}"))
+        .size(TOOL_CELL_W, TOOL_CELL_H)
         .offset(shift, 0.0)
-        .offset_motion(MotionCurve::tween(0.18, Easing::EASE_OUT))
+        .offset_motion(motion)
+        .frame_motion(motion)
+        .child(cell.sequence(Sequence::new(beats).repeating()))
 }
+
+/// How long a pinned cell takes to move aside for a lifted one, or back.
+const SHIFT_SECS: f32 = 0.18;
 
 /// The lifted cell, floating over everything under the finger while a drag in edit mode holds
 /// it ([`pin_drag`]); `None` otherwise.

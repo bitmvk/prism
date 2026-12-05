@@ -1,5 +1,6 @@
 //! Headless tests of the editor's chrome: the floating stack button, panels, bars and
-//! dialogs taking every press inside them, deleting stack entries, photo taps, panel headers
+//! dialogs taking every press inside them, deleting stack entries, photo taps (closing an open
+//! panel first), swiping panels shut by their header, panel flings, panel headers
 //! pinned over scrolling rows, horizontal controls leaving vertical swipes to the panel, and
 //! dragging adjustments into and out of masks in the stack panel.
 
@@ -763,11 +764,11 @@ fn a_swipe_up_on_a_channel_mixer_cell_scrolls_the_panel_and_leaves_the_value() {
     );
     rt.frame(1.0);
 
-    // Sideways, the cell still drags: 0.01 a point past the 12 that decided it.
+    // Sideways, the cell still drags: 0.01 a point, all the travel since the press.
     let moves: Vec<(f32, f32)> = (1..=6).map(|i| (6.0 * i as f32, 1.0)).collect();
     finger_drag(&mut rt, &key, 20.0, &moves);
     assert!(
-        (cell(&rt, 0) - 1.24).abs() < 0.02,
+        (cell(&rt, 0) - 1.36).abs() < 0.02,
         "dragged: {}",
         cell(&rt, 0)
     );
@@ -838,8 +839,8 @@ fn a_sideways_drag_that_turns_up_keeps_changing_the_value_not_the_scroll() {
         (14.0, -40.0),
     ];
     finger_drag(&mut rt, &key, 10.0, &moves);
-    // 0.01 a point past the 12 that decided it, kept on release.
-    assert!((cell(&rt, 0) - 1.02).abs() < 1e-4, "{}", cell(&rt, 0));
+    // 0.01 a point for all 14 points since the press, kept on release.
+    assert!((cell(&rt, 0) - 1.14).abs() < 1e-4, "{}", cell(&rt, 0));
     assert_eq!(element_rect(&rt, &key), before, "the panel did not scroll");
 }
 
@@ -1101,7 +1102,7 @@ fn rows_that_cant_go_inside_a_mask_are_refused_there() {
 #[test]
 fn the_floating_stack_button_shows_only_while_no_panel_is_open() {
     let mut rt = opened();
-    // Over the photo's bottom-left corner, above the tool row, out of the row.
+    // Over the photo's bottom-right corner, above the tool row, out of the row.
     let stage = element_rect(&rt, "preview-stage");
     let b = element_rect(&rt, "stack");
     let row = element_rect(&rt, "tool-row");
@@ -1109,7 +1110,10 @@ fn the_floating_stack_button_shows_only_while_no_panel_is_open() {
         b[1] + b[3] <= row[1] && b[1] + b[3] > stage[1] + stage[3] - 40.0,
         "{b:?}"
     );
-    assert!(b[0] < stage[0] + 40.0, "at the left: {b:?}");
+    assert!(
+        b[0] + b[2] > stage[0] + stage[2] - 40.0,
+        "at the right: {b:?}"
+    );
     assert!((b[2] - b[3]).abs() < 0.5, "round");
     assert!(
         !row_cells(&rt).iter().any(|(_, k)| k == "stack"),
@@ -1157,5 +1161,365 @@ fn the_stack_button_is_named_and_whole_in_a_narrow_window() {
     assert!(
         b.rect[0] >= 0.0 && b.rect[0] + b.rect[2] <= 320.0 && b.rect[2] >= 48.0,
         "{b:?}"
+    );
+}
+
+#[test]
+fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
+    let mut rt = opened();
+    let (on, _) = on_and_off_the_photo(&mut rt);
+    // A tool's panel: a tap on the photo closes it, neither hiding the controls nor arming a
+    // double-tap (a second tap right after is a tap of its own).
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)));
+    rt.frame(1.0);
+    rt.pointer_down(on.0, on.1);
+    rt.pointer_up(on.0, on.1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
+    assert!(rt.state.pending_chrome_toggle.is_none() && rt.state.photo_last_tap.is_none());
+    // Once the panel has slid away, but within a double-tap's window.
+    rt.frame(0.3);
+    rt.pointer_down(on.0, on.1);
+    rt.pointer_up(on.0, on.1);
+    rt.frame(1.0 / 60.0);
+    rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.zoom.is_zoomed(), "no double-tap zoom");
+    // With no panel open, that second tap hid the controls, as before; one off the photo
+    // shows them again.
+    assert!(rt.state.chrome_hidden);
+    let (_, off) = on_and_off_the_photo(&mut rt);
+    tap_xy(&mut rt, off);
+    assert!(!rt.state.chrome_hidden);
+    settled(&mut rt);
+
+    // The stack, the tools browser and RAW-less panels close the same way, from the empty
+    // stage beside the photo too.
+    for open in ["stack", "tool-all"] {
+        tap(&mut rt, open);
+        settled(&mut rt);
+        assert_ne!(panel_view(&rt.state), PanelView::Hidden, "{open}");
+        let (_, off) = on_and_off_the_photo(&mut rt);
+        tap_xy(&mut rt, off);
+        assert_eq!(panel_view(&rt.state), PanelView::Hidden, "{open}");
+        assert!(!rt.state.chrome_hidden, "{open}");
+        settled(&mut rt);
+    }
+
+    // Mask mode: the Layers panel closes; so does a gradient layer's once placed (a tap while
+    // it waits to be placed places it), the mask selected again.
+    let layer = crate::masks::tests::add(&mut rt, "builtin.mask.radial");
+    assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
+    let (_, off) = on_and_off_the_photo(&mut rt);
+    tap_xy(&mut rt, off);
+    assert_eq!(panel_view(&rt.state), PanelView::Layer(layer), "a tap places it");
+    let a = crate::masks::tests::on_photo(&rt, [0.4, 0.5]);
+    crate::masks::tests::drag(&mut rt, a, (a.0 + 30.0, a.1));
+    settled(&mut rt);
+    assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
+    tap_xy(&mut rt, off);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
+    assert!(!rt.state.masks.layer_selected() && !rt.state.chrome_hidden);
+    tap(&mut rt, "tool-layers");
+    assert!(matches!(panel_view(&rt.state), PanelView::MaskLayers(_)));
+    let (_, off) = on_and_off_the_photo(&mut rt);
+    tap_xy(&mut rt, off);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
+}
+
+#[test]
+fn a_brush_layer_keeps_its_taps() {
+    let mut rt = opened();
+    let layer = crate::masks::tests::add(&mut rt, "builtin.mask.brush");
+    let p = crate::masks::tests::on_photo(&rt, [0.5, 0.5]);
+    crate::masks::tests::tap_at(&mut rt, p);
+    settled(&mut rt);
+    assert_eq!(panel_view(&rt.state), PanelView::Layer(layer), "still open");
+    let strokes = crate::masks::find_stack(
+        &rt.state.rec.as_ref().unwrap().stack,
+        rt.state.masks.open_mask().unwrap(),
+    )
+    .unwrap()
+    .mask
+    .layers[0]
+        .source
+        .params
+        .get_at("strokes")
+        .cloned();
+    assert!(
+        matches!(strokes, Some(ParamValue::Strokes(ref l)) if l.len() == 1),
+        "the tap painted: {strokes:?}"
+    );
+}
+
+#[test]
+fn a_mask_layers_panel_sits_above_the_bottom_bar() {
+    let mut rt = opened();
+    for tool in ["builtin.mask.brush", "builtin.mask.radial", "builtin.mask.linear"] {
+        let layer = crate::masks::tests::add(&mut rt, tool);
+        settled(&mut rt);
+        assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
+        let shell = element_rect(&rt, "panel-shell");
+        let bar = element_rect(&rt, "mask-tool-row");
+        assert!(
+            (shell[1] + shell[3] - bar[1]).abs() < 1.0,
+            "{tool}: the panel {shell:?} ends where the bar {bar:?} starts"
+        );
+        // The Layers cell brings the Layers panel back in place of the layer's.
+        tap(&mut rt, "tool-layers");
+        assert!(matches!(panel_view(&rt.state), PanelView::MaskLayers(_)), "{tool}");
+        assert!(!rt.state.masks.layer_selected());
+    }
+}
+
+#[test]
+fn a_row_dragged_into_a_mask_eases_to_its_indent() {
+    let mut rt = opened();
+    let (basic, mask, _) = stack_with_a_mask(&mut rt);
+    let mask_row = element_rect(&rt, &format!("entry-{}", mask.0));
+    let (hx, hy) = rt.find(&format!("drag-{}", basic.0)).expect("drag handle");
+    let to = mask_row[1] + mask_row[3] * 0.8;
+    let dy = to - row_mid(&rt, basic);
+    rt.pointer_down(hx, hy);
+    let mut xs = Vec::new();
+    for i in 1..=24 {
+        rt.pointer_move(hx, hy + dy * (i.min(6) as f32) / 6.0);
+        rt.frame(1.0 / 60.0);
+        let e = element(&rt, &format!("entry-{}", basic.0));
+        if rt
+            .state
+            .stack_drag
+            .is_some_and(|d| matches!(d.cross, Some(stack_move::Cross::Into { .. })))
+        {
+            xs.push(e.rect[0] - e.target[0]);
+        }
+    }
+    assert!(xs.len() > 4, "{xs:?}");
+    assert!(
+        xs[0] < SUB_STACK_INDENT * 0.8,
+        "it eases in, not jumps: {xs:?}"
+    );
+    assert!(
+        xs.iter()
+            .any(|x| *x > SUB_STACK_INDENT * 0.2 && *x < SUB_STACK_INDENT * 0.8),
+        "on its way: {xs:?}"
+    );
+    assert!(
+        (xs.last().unwrap() - SUB_STACK_INDENT).abs() < 1.0,
+        "indented: {xs:?}"
+    );
+    rt.pointer_up(hx, hy + dy);
+    settled(&mut rt);
+}
+
+/// Drags the open panel's header down by `moves` (each the travel since the press, a frame
+/// apart), and lifts.
+fn pull_header(rt: &mut Rt, moves: &[f32]) {
+    let h = element_rect(rt, "panel-header");
+    // Its middle: on the header's title or buttons, which a swipe still pulls.
+    let (x, y) = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    for dy in moves {
+        rt.pointer_move(x, y + dy);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(x, y + moves.last().copied().unwrap_or(0.0));
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn a_panel_swiped_down_by_its_header_closes() {
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    let frame = element_rect(&rt, "panel-frame");
+    // While pulled, the panel follows the finger.
+    let h = element_rect(&rt, "panel-header");
+    let (x, y) = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    for i in 1..=10 {
+        rt.pointer_move(x, y + 3.0 * i as f32);
+        rt.frame(1.0 / 60.0);
+    }
+    let pulled = element_rect(&rt, "panel-frame");
+    assert!(
+        (pulled[1] - frame[1] - 30.0).abs() < 9.0,
+        "follows: {pulled:?} from {frame:?}"
+    );
+    // A short, slow pull springs back.
+    rt.frame(0.3);
+    rt.pointer_up(x, y + 30.0);
+    rt.frame(1.0 / 60.0);
+    assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)), "stays");
+    settled(&mut rt);
+    rt.frame(1.0);
+    assert!((element_rect(&rt, "panel-frame")[1] - frame[1]).abs() < 0.5);
+
+    // Far enough, slowly, it closes.
+    let far: Vec<f32> = (1..=20).map(|i| 8.0 * i as f32).collect();
+    pull_header(&mut rt, &far);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
+    settled(&mut rt);
+
+    // A quick flick closes it too, though short.
+    tap(&mut rt, "stack");
+    settled(&mut rt);
+    pull_header(&mut rt, &[12.0, 24.0, 40.0]);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
+    settled(&mut rt);
+
+    // A tap on a header button is still that button's: the browser's edit pencil.
+    tap(&mut rt, "tool-all");
+    settled(&mut rt);
+    tap(&mut rt, "pins-edit");
+    assert!(rt.state.pins_editing);
+    assert_eq!(panel_view(&rt.state), PanelView::Tools);
+}
+
+#[test]
+fn a_swipe_up_on_a_slider_flings_the_panel_on() {
+    use rune::TouchPhase;
+    let mut rt = opened_at((390.0, 600.0));
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    let PanelView::Tool(id) = panel_view(&rt.state) else {
+        panic!()
+    };
+    let key = param_key(id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())]);
+    let (x, y) = rt.find(&key).unwrap();
+    rt.frame(1.0);
+    let mut t = 10.0;
+    rt.touch(1, TouchPhase::Started, x, y, t);
+    // Its first points go sideways, so the slider takes the finger (as a thumb's swipe does);
+    // then 6 pt a frame up: 360 pt/s.
+    t += 1.0 / 60.0;
+    rt.touch(1, TouchPhase::Moved, x + 9.0, y - 2.0, t);
+    rt.frame(1.0 / 60.0);
+    for i in 1..=8 {
+        t += 1.0 / 60.0;
+        rt.touch(1, TouchPhase::Moved, x + 10.0, y - 2.0 - 6.0 * i as f32, t);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.touch(1, TouchPhase::Ended, x + 10.0, y - 50.0, t + 0.005);
+    rt.frame(1.0 / 60.0);
+    let at_lift = rt.state.panel_scroll.get().offset;
+    assert!(at_lift > 20.0, "it scrolled: {at_lift}");
+    // It carries on after the lift, slowing, then stops.
+    let mut offsets = Vec::new();
+    for _ in 0..90 {
+        rt.frame(1.0 / 60.0);
+        offsets.push(rt.state.panel_scroll.get().offset);
+    }
+    assert!(offsets[2] > at_lift + 4.0, "flings on: {at_lift} {offsets:?}");
+    let steps: Vec<f32> = offsets.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(steps[1] > steps[12] && steps[12] >= 0.0, "slows: {steps:?}");
+    assert!(steps[80..].iter().all(|d| d.abs() < 0.01), "stops: {steps:?}");
+    assert!(!rt.state.panel_fling.running());
+    assert_eq!(
+        current_scalar(&rt.state, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())]),
+        Some(0.0),
+        "the value stays"
+    );
+
+    // A slow swipe that stops before lifting doesn't fling.
+    rt.frame(1.0);
+    let (x, y) = rt.find(&key).unwrap();
+    rt.touch(1, TouchPhase::Started, x, y, t + 2.0);
+    rt.touch(1, TouchPhase::Moved, x + 9.0, y + 2.0, t + 2.01);
+    rt.frame(1.0 / 60.0);
+    for i in 1..=8 {
+        rt.touch(1, TouchPhase::Moved, x + 10.0, y + 2.0 + 4.0 * i as f32, t + 2.0 + i as f64 / 60.0);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.frame(0.3);
+    rt.touch(1, TouchPhase::Ended, x + 10.0, y + 34.0, t + 2.5);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.panel_fling.running(), "no fling");
+}
+
+#[test]
+fn a_slider_drag_tracks_the_finger_from_the_press_once_it_latches() {
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    let PanelView::Tool(id) = panel_view(&rt.state) else {
+        panic!()
+    };
+    let path = [Seg::Key("tone".into()), Seg::Key("contrast".into())];
+    let key = param_key(id, &path);
+    let r = element_rect(&rt, &key);
+    let (x, y) = (r[0] + r[2] * 0.25, r[1] + r[3] * 0.5);
+    // Undecided until 12 pt, then the value is where all the points since the press put it:
+    // 32 pt move it twice as far as 16 (not 20 against 4, less the 12 it took to decide).
+    let drag = |rt: &mut Rt, to: f32, t: f64| {
+        rt.update(|s, _| set_param(s, id, &path, 0.0, Quality::Final));
+        settled(rt);
+        let moves: Vec<(f32, f32)> = (1..=8).map(|i| (to * i as f32 / 8.0, 0.0)).collect();
+        finger_drag_at(rt, (x, y), t, &moves);
+        current_scalar(&rt.state, id, &path).unwrap()
+    };
+    let short = drag(&mut rt, 16.0, 10.0);
+    let long = drag(&mut rt, 32.0, 20.0);
+    assert!(short > 0.0, "{short}");
+    assert!(
+        (long / short - 2.0).abs() < 0.2,
+        "{short} for 16 pt, {long} for 32 pt"
+    );
+}
+
+#[test]
+fn a_bar_over_the_photo_moves_its_fit_and_pan_limits_to_the_rest_of_the_stage() {
+    // A 1:2 photo in a 400×400 stage with 56 pt covered at the top.
+    let zoom = ZoomView::default();
+    zoom.set_covers([56.0, 0.0, 0.0, 0.0]);
+    let stage = [400.0, 400.0];
+    let fit = zoom.fit_rect(stage[0], stage[1], 0.5);
+    assert!((fit[1] - 56.0).abs() < 0.01 && (fit[3] - 344.0).abs() < 0.01, "{fit:?}");
+    assert_eq!(zoom.image_rect(stage[0], stage[1], 0.5), fit, "fit is that rect");
+    // Zoomed, the photo pans until its top edge clears the bar, and its bottom the stage's.
+    let mut z = zoom.with_zoom_pan(3.0, [0.0, 0.0]);
+    z.pan = [0.0, 10_000.0];
+    let down = z.image_rect(stage[0], stage[1], 0.5);
+    assert!((down[1] - 56.0).abs() < 0.01, "top at the bar: {down:?}");
+    z.pan = [0.0, -10_000.0];
+    let up = z.image_rect(stage[0], stage[1], 0.5);
+    assert!((up[1] + up[3] - 400.0).abs() < 0.01, "bottom at the edge: {up:?}");
+    // Without the bar, as before: centred at fit, edges at the stage's.
+    zoom.set_covers([0.0; 4]);
+    let fit = zoom.fit_rect(stage[0], stage[1], 0.5);
+    assert_eq!(fit, [100.0, 0.0, 200.0, 400.0]);
+}
+
+#[test]
+fn in_mask_mode_the_photo_pans_out_from_under_the_mask_bar() {
+    let mut rt = opened();
+    crate::masks::tests::new_mask(&mut rt);
+    crate::masks::tests::adjust(&mut rt);
+    close_panels(&mut rt.state);
+    settled(&mut rt);
+    let bar = element_rect(&rt, "mask-bar");
+    let (photo, _) = photo_rect(&mut rt);
+    assert!(photo[1] >= bar[1] + bar[3] - 0.5, "at fit, below the bar: {photo:?} {bar:?}");
+    // Zoomed and dragged down as far as it goes, the photo's top shows under the bar.
+    zoom_in(&mut rt, 3.0);
+    let on = (photo[0] + photo[2] * 0.5, photo[1] + photo[3] * 0.5);
+    rt.frame(1.0);
+    rt.pointer_down(on.0, on.1);
+    for i in 1..=20 {
+        rt.pointer_move(on.0, on.1 + 30.0 * i as f32);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(on.0, on.1 + 600.0);
+    settled(&mut rt);
+    let (photo, _) = photo_rect(&mut rt);
+    assert!(
+        (photo[1] - (bar[1] + bar[3])).abs() < 1.0,
+        "the top edge stops at the bar's bottom: {photo:?} {bar:?}"
     );
 }
