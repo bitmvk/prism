@@ -862,16 +862,13 @@ impl OpenErr {
     }
 }
 
-/// One finished export: JPEG bytes plus what produced them. `poll` drops the bytes when
-/// the active photo or the engine changed while the render ran, so an old photo's
-/// export can never pop a save dialog after a switch or a GPU reset.
+/// One finished export: the file written to the export location.
 struct ExportOut {
-    source_id: SourceId,
-    /// Display name at export time; also the save dialog's filename suggestion.
+    /// The file's name there (a taken name gets a numeric suffix).
     name: String,
-    engine_epoch: u64,
-    jpeg: Vec<u8>,
-    /// What to tell about the file ([`nd_export::finish`]).
+    /// The export location's name, for the toast.
+    location: String,
+    /// What to tell about the file ([`export::render_file`]).
     notice: Option<nd_export::Notice>,
 }
 
@@ -1006,10 +1003,16 @@ pub struct State {
     curve_histograms: HashMap<(InstanceId, bool), CachedCurveHist>,
     #[cfg(test)]
     curve_hist_renders: usize,
-    /// Export render: produces the JPEG bytes, before any output file is touched.
+    /// An export: rendered, encoded and written to the export location on a worker. The
+    /// output file is only created once the bytes exist, so a failed render leaves none.
     exported: Latest<Result<ExportOut, String>>,
-    /// Export write: the save dialog answered with a handle.
-    saved: Latest<Result<String, String>>,
+    /// The export panel, while it is open.
+    pub(crate) export_panel: Option<export_ui::Panel>,
+    /// The export panel's file name field (without the extension).
+    pub(crate) export_name: TextEdit,
+    /// The custom long edge field of the export options (the panel's or Settings'), while it
+    /// shows.
+    pub(crate) export_edge: Option<TextEdit>,
     rec: Option<EditRecord>,
     name: String,
     preview: Pixels,
@@ -1211,18 +1214,12 @@ pub struct State {
     /// with no gesture running, `poll` clears it and the usual zoom refresh renders the
     /// sharp tiles. A new touch sets it back to infinity and cancels tile work in flight.
     crop_settle: Option<f64>,
-    /// JPEG bytes rendered but not yet written: the output file is only ever created
-    /// after these exist, so a failed export never leaves a 0-byte file behind.
-    pending_jpeg: Option<Vec<u8>>,
     /// The photo of the export requested and not yet taken by `poll` (`exported.is_pending()`
     /// turns false as soon as the answer is ready, before `poll` sees it).
     export_source: Option<SourceId>,
     /// The photo of `export_source` was closed ([`State::close_photo`]) while it rendered: the
     /// export still lands as if the photo were open, and then the engine's pixels are freed.
     closed_export: bool,
-    /// What the pending export could not include (see [`nd_export::finish`]), told once it
-    /// is saved.
-    export_notice: Option<nd_export::Notice>,
     /// The open photo's original, for exports ([`Opened::original`]).
     original: Option<Arc<nd_export::Original>>,
     /// The open photo's file content key ([`Opened::key`]).
@@ -1251,8 +1248,8 @@ pub struct State {
 impl State {
     fn new() -> Self {
         // Tests keep everything in memory; they load a temporary folder when they need one.
-        let media: Arc<dyn media::Media> = if cfg!(test) {
-            Arc::new(media::NoMedia)
+        let media = if cfg!(test) {
+            media::for_tests()
         } else {
             media::platform()
         };
@@ -1268,7 +1265,7 @@ impl State {
     /// phone's photos (tests).
     #[cfg(test)]
     fn with_data(app_data: app_data::AppData) -> Self {
-        Self::with_media(app_data, Arc::new(media::NoMedia))
+        Self::with_media(app_data, media::for_tests())
     }
 
     /// A fresh state over the app's stored data (its settings read from it) and the phone's
@@ -1338,7 +1335,9 @@ impl State {
             #[cfg(test)]
             curve_hist_renders: 0,
             exported: Latest::default(),
-            saved: Latest::default(),
+            export_panel: None,
+            export_name: TextEdit::default(),
+            export_edge: None,
             rec: None,
             name: String::new(),
             preview: Pixels::new(),
@@ -1415,10 +1414,8 @@ impl State {
             shown_crop_view: None,
             crop_framed: None,
             crop_settle: None,
-            pending_jpeg: None,
             export_source: None,
             closed_export: false,
-            export_notice: None,
             original: None,
             open_key: None,
             generation: Arc::new(AtomicU64::new(0)),
@@ -1710,7 +1707,7 @@ impl State {
 
     /// Work the user waits on without a render behind it: an open or an export.
     fn waiting_on_open_or_export(&self) -> bool {
-        self.open_in_flight || self.exported.is_pending() || self.saved.is_pending()
+        self.open_in_flight || self.exported.is_pending()
     }
 
     fn any_render_in_flight(&self) -> bool {
@@ -3059,50 +3056,57 @@ impl State {
         });
     }
 
-    /// Renders the current photo to JPEG bytes on a worker thread. The save dialog only
-    /// opens once the bytes exist, so a failed render never creates the output file.
-    fn export(&mut self) {
-        if self.rec.is_none()
-            || self.export_source.is_some()
-            || self.saved.is_pending()
-            || self.pending_jpeg.is_some()
-        {
+    /// An export is under way: the editor's, or a Library batch's. Another waits for it (the
+    /// panel's Export and the Library's are disabled meanwhile).
+    pub(crate) fn export_running(&self) -> bool {
+        self.export_source.is_some() || library_ui::exporting(self)
+    }
+
+    /// Opens the export panel: the Settings defaults and the photo's name, changed for this
+    /// export only.
+    pub(crate) fn open_export_panel(&mut self) {
+        if self.rec.is_none() {
+            return;
+        }
+        let stem = export::stem(&self.name).to_string();
+        export_ui::open(self, self.settings.export_choice(), &stem);
+    }
+
+    /// Exports the open photo as `choice`, named `stem`: rendered, encoded and written to the
+    /// export location on a worker thread. The file is created only once its bytes exist, so a
+    /// failed render never leaves one behind.
+    pub(crate) fn export(&mut self, choice: export::ExportChoice, stem: &str) {
+        if self.rec.is_none() {
+            return;
+        }
+        if self.export_running() {
+            self.show_toast("An export is still running", ToastKind::Info);
             return;
         }
         let (Some(eng), Some(rec)) = (self.engine.clone(), self.rec.clone()) else {
             return;
         };
-        let (lock, name, epoch, quality) = (
-            self.render_lock.clone(),
-            self.name.clone(),
-            self.engine_epoch,
-            self.settings.export_quality.jpeg_quality(),
-        );
+        let lock = self.render_lock.clone();
         let original = self.original.clone();
-        let opts = nd_export::Options {
-            reeditable: self.settings.reeditable_export,
-            keep_location: self.settings.keep_location,
-        };
-        let source_id = rec.source.id.clone();
-        self.export_source = Some(source_id.clone());
-        self.export_notice = None;
+        let media = self.lib.media.clone();
+        let location = self.settings.export_location.clone();
+        let name = export::file_name(stem, choice.format.extension());
+        self.export_source = Some(rec.source.id.clone());
         self.show_toast("Exporting…", ToastKind::Info);
         self.exported.request((), move |_| {
             guard(
                 move || {
-                    // Shares the render lock with previews and opens: one GPU render
-                    // at a time.
-                    let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
-                    let jpeg = export_jpeg(&eng, &rec, quality)?;
-                    let (jpeg, notice) = nd_export::finish(jpeg, original.as_deref(), &rec, opts);
-                    // Tag the bytes with what produced them: `poll` drops them if the
-                    // active photo or the engine changed while the render ran.
+                    let file = {
+                        // Shares the render lock with previews and opens: one GPU render
+                        // at a time.
+                        let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
+                        export::render_file(&eng, &rec, original.as_deref(), &choice, &*media)?
+                    };
+                    let name = media.write_export(&location, &name, choice.mime(), &file.bytes)?;
                     Ok(ExportOut {
-                        source_id,
                         name,
-                        engine_epoch: epoch,
-                        jpeg,
-                        notice,
+                        location: location.label(),
+                        notice: file.notice,
                     })
                 },
                 |e| e,
@@ -3203,10 +3207,7 @@ impl State {
         self.name.clear();
         self.original = None;
         self.open_key = None;
-        // An export of this photo still finishing tells its notice once saved.
-        if !self.closed_export {
-            self.export_notice = None;
-        }
+        self.export_panel = None;
         self.reset_view_state();
         self.has_preview = false;
         // The Library's thumbnail job already copied it.
@@ -3216,10 +3217,10 @@ impl State {
         }
     }
 
-    /// An export of a closed photo is still rendering, or its save dialog is still to be
-    /// answered: an open now could free its pixels, so the Library waits.
+    /// An export of a closed photo is still rendering: an open now could free its pixels,
+    /// so the Library waits.
     pub(crate) fn finishing_export(&self) -> bool {
-        self.rec.is_none() && (self.export_source.is_some() || self.pending_jpeg.is_some())
+        self.rec.is_none() && self.export_source.is_some()
     }
 
     /// Frees the engine's decoded photos on a worker, under the render lock, unless an open
@@ -3275,10 +3276,9 @@ impl State {
         self.name.clear();
         self.reset_view_state();
         self.has_preview = false;
-        self.pending_jpeg = None;
         self.original = None;
         self.open_key = None;
-        self.export_notice = None;
+        self.export_panel = None;
         self.show_toast("GPU reset — reopen the photo", ToastKind::Error);
         self.startup.request((), |_| guard(make_engine, |e| e));
     }
@@ -4234,19 +4234,6 @@ fn add_default_raw_tools(eng: &Engine, rec: &mut EditRecord, tools: &[&str]) {
     }
 }
 
-/// Renders the full-resolution JPEG into memory (no file is touched yet).
-fn export_jpeg(eng: &Engine, rec: &EditRecord, quality: u8) -> Result<Vec<u8>, String> {
-    eng.export_jpeg_bytes(rec, quality)
-        .map_err(|e| e.to_string())
-}
-
-/// Writes finished JPEG bytes to the chosen file.
-fn write_jpeg(handle: &FileHandle, jpeg: &[u8]) -> Result<String, String> {
-    handle
-        .write_bytes(jpeg)
-        .map_err(|e| format!("write failed: {e}"))?;
-    Ok(handle.name().to_string())
-}
 
 /// Unedited record for press-and-hold "show original" at fit: an empty stack on the photo's
 /// own raw block. The raw block stays as edited (demosaic and raw tools with their params):
@@ -4306,8 +4293,7 @@ fn setup(s: &mut State, waker: Waker) {
     s.masks.set_waker(waker.clone());
     eyedropper::set_waker(s, waker.clone());
     s.exported.set_waker(waker.clone());
-    s.lib.set_waker(waker.clone());
-    s.saved.set_waker(waker);
+    s.lib.set_waker(waker);
     // A desktop scene may already have opened a photo on its own engine before setup runs;
     // starting a second one here would replace it out from under the photo.
     if s.engine.is_none() {
@@ -5103,60 +5089,23 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         let closed = std::mem::take(&mut s.closed_export);
         match r {
             Ok(out) => {
-                // The bytes exist, but only now that they are still the active photo's
-                // (rendered on the current engine) may the dialog ask where they go. A
-                // photo switch or GPU reset since the request makes them stale: no save
-                // dialog (and so no file) for them.
-                let still_active = s
-                    .rec
-                    .as_ref()
-                    .is_some_and(|rec| rec.source.id == out.source_id)
-                    || closed;
-                if still_active && s.engine_epoch == out.engine_epoch {
-                    s.pending_jpeg = Some(out.jpeg);
-                    s.export_notice = out.notice;
-                    // The name from export time, not the (possibly changed) current
-                    // one: these bytes were rendered for that file.
-                    let stem = out
-                        .name
-                        .rsplit_once('.')
-                        .map(|(a, _)| a)
-                        .unwrap_or(&out.name)
-                        .to_string();
-                    let options = FileDialogOptions {
-                        title: "Export JPEG".into(),
-                        file_name: Some(format!("{stem}-prism.jpg")),
-                        ..Default::default()
+                let saved = format!("Exported {} to {}", out.name, out.location);
+                match out.notice {
+                    Some(n) => {
+                        let kind = if n.warning {
+                            ToastKind::Error
+                        } else {
+                            ToastKind::Info
+                        };
+                        s.show_toast(format!("{saved}. {}", n.text), kind)
                     }
-                    .filter("JPEG", &["jpg"]);
-                    tx.pick_save_file(options, |s: &mut State, res, _tx: &mut Tx| match res {
-                        Ok(Some(handle)) => {
-                            let Some(jpeg) = s.pending_jpeg.take() else {
-                                return;
-                            };
-                            s.saved.request((handle, jpeg), move |(h, b)| {
-                                guard(move || write_jpeg(&h, &b), |e| e)
-                            });
-                        }
-                        Ok(None) => {
-                            s.pending_jpeg = None;
-                            s.export_notice = None;
-                            s.show_toast("Export cancelled", ToastKind::Info);
-                        }
-                        Err(e) => {
-                            s.pending_jpeg = None;
-                            s.export_notice = None;
-                            s.show_toast(format!("Picker failed: {e}"), ToastKind::Error);
-                        }
-                    });
+                    None => s.show_toast(saved, ToastKind::Info),
                 }
-                // Stale export: dropped silently.
             }
             Err(e) => {
                 if s.gpu_lost() {
                     s.engine_lost();
                 } else if s.engine.is_some() {
-                    s.export_notice = None;
                     s.show_toast(format!("Export failed: {e}"), ToastKind::Error);
                 }
                 // No engine: it was already lost and dropped; this error is stale.
@@ -5165,26 +5114,6 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         // Unless a photo opened since (its open released these pixels) or one is opening.
         if closed && s.rec.is_none() && !s.open_in_flight {
             s.free_sources(s.open_gen.load(Ordering::SeqCst));
-        }
-    }
-    if let Some(r) = s.saved.take() {
-        changed = true;
-        match r {
-            Ok(name) => match s.export_notice.take() {
-                Some(n) => {
-                    let kind = if n.warning {
-                        ToastKind::Error
-                    } else {
-                        ToastKind::Info
-                    };
-                    s.show_toast(format!("Exported {name}. {}", n.text), kind)
-                }
-                None => s.show_toast(format!("Exported {name}"), ToastKind::Info),
-            },
-            Err(e) => {
-                s.export_notice = None;
-                s.show_toast(format!("Export failed: {e}"), ToastKind::Error)
-            }
         }
     }
     if zoom_refresh && !s.rendered.is_pending() && !s.tile_worker.is_busy() {
@@ -6450,7 +6379,7 @@ impl CropView {
 
 // ── view ────────────────────────────────────────────────────────────
 
-fn icon(s: &State, id: &str, size: f32) -> El {
+pub(crate) fn icon(s: &State, id: &str, size: f32) -> El {
     let e = el().size(size, size);
     match s.icons.get(id) {
         Some(px) => e.pixels(px),
@@ -6528,7 +6457,7 @@ fn panel_button(s: &State, key: String, icon_id: &str, label: &str) -> El {
 
 /// Compact 2–4 option segmented control: ~36 dp visual dark trough with ≥ 48 dp touch targets
 /// achieved via transparent vertical hit padding.
-fn segmented_control(buttons: Vec<El>) -> El {
+pub(crate) fn segmented_control(buttons: Vec<El>) -> El {
     let t = tok::theme(true);
     let trough = el()
         .absolute(0.0, 6.0)
@@ -6546,7 +6475,7 @@ fn segmented_control(buttons: Vec<El>) -> El {
 }
 
 /// One segment inside [`segmented_control`]: 48 dp touch target wrapping a 30 dp visual pill.
-fn segment_button(key: String, label: &str, selected: bool) -> El {
+pub(crate) fn segment_button(key: String, label: &str, selected: bool) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let visual = el()
@@ -6637,9 +6566,9 @@ fn header(s: &State) -> El {
     let has_photo = s.rec.is_some();
     let open =
         header_button(s, "library", "ui:back", "Library", false).on_press(library_ui::show_library);
-    let export = header_button(s, "export", "ui:export", "Export JPEG", false)
+    let export = header_button(s, "export", "ui:export", "Export", false)
         .opacity(if has_photo { 1.0 } else { 0.4 })
-        .on_press(|s: &mut State| s.export());
+        .on_press(|s: &mut State| s.open_export_panel());
     takes_presses(row())
         .key("header")
         .w_full()
@@ -9710,6 +9639,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         instance_menu(s),
         value_entry::dialog(s, avoid),
         rename::dialog(s, avoid),
+        export_ui::panel(s, avoid),
         masks::first_layer_dialog(s),
     ];
     for layer in layers.into_iter().flatten() {
@@ -11367,19 +11297,20 @@ pub fn scene_photo(s: &mut State) {
     s.chrome_h_target = chrome_height(s);
 }
 
-/// Android's Back (and Escape). In the editor: shows hidden controls, else answers the
-/// first-layer warning with Cancel, else closes the mask type dialog, else puts an armed
-/// eyedropper away, else puts Add guide away, else returns from the Guided panel to Geometry,
-/// else from a mask layer or the mask's feather panel to its Layers panel, else leaves Mask mode
-/// (with its Layers panel open too); then (and on the
-/// other screens) closes the open panel or goes back toward the Library
-/// ([`library_ui::on_back`]). Text-entry dialogs take the key themselves.
+/// Android's Back (and Escape). In the editor: closes the export panel, else shows hidden
+/// controls, else answers the first-layer warning with Cancel, else closes the mask type
+/// dialog, else puts an armed eyedropper away, else puts Add guide away, else returns from the
+/// Guided panel to Geometry, else from a mask layer or the mask's feather panel to its Layers
+/// panel, else leaves Mask mode (with its Layers panel open too); then (and on the other
+/// screens) closes the open panel or goes back toward the Library ([`library_ui::on_back`]).
+/// Text-entry dialogs take the key themselves.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     if ev.key != Key::Escape {
         return false;
     }
     if s.lib.screen == library_ui::Screen::Editor
-        && (std::mem::take(&mut s.chrome_hidden)
+        && (export_ui::close(s)
+            || std::mem::take(&mut s.chrome_hidden)
             || masks::cancel_first_layer_dialog(s)
             || masks::close_picker(s)
             || eyedropper::disarm(s)
@@ -11425,6 +11356,8 @@ mod masks;
 mod media;
 #[cfg(target_os = "android")]
 mod media_android;
+mod export;
+mod export_ui;
 mod nd_export;
 mod photo_adjust;
 mod rename;

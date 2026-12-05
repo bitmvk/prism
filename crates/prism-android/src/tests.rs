@@ -88,7 +88,6 @@ pub(super) fn idle(s: &State) -> bool {
         && !s.opened.is_pending()
         && !s.open_in_flight
         && !s.exported.is_pending()
-        && !s.saved.is_pending()
         && !s.settle.is_pending()
         && s.zoom_anim.is_none()
         && s.stage_anim.is_none()
@@ -135,6 +134,9 @@ pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
     reveal_tool_cell(rt, key);
     reveal_in_panel(rt, key);
     reveal_in_layers(rt, key);
+    reveal_in(rt, "export-options", key, 0.0);
+    // Settings' page reaches under the system bar at the bottom.
+    reveal_in(rt, "settings-body", key, 80.0);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -881,57 +883,66 @@ fn a_panicking_worker_surfaces_an_error_instead_of_hanging() {
     assert!(!rt.state.rendered.is_pending(), "the slot settled");
 }
 
+/// The files the test media's export location holds.
+pub(super) fn exported_files(rt: &Runtime<State>) -> Vec<crate::media::ExportedFile> {
+    exports_of(&rt.state)
+}
+
+pub(super) fn exports_of(s: &State) -> Vec<crate::media::ExportedFile> {
+    let sink = s.lib.media.exports().expect("test media");
+    sink.files.lock().unwrap().clone()
+}
+
+/// Opens the export panel and presses its Export.
+pub(super) fn export_now(rt: &mut Runtime<State>) {
+    tap(rt, "export");
+    assert!(rt.state.export_panel.is_some(), "the export panel opened");
+    tap(rt, "export-go");
+    assert!(rt.state.export_panel.is_none(), "Export closes the panel");
+}
+
 #[test]
-fn export_renders_jpeg_bytes_before_touching_any_file() {
+fn export_writes_the_file_straight_to_the_export_location() {
     let mut rt = opened();
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.basic")));
     settle(&mut rt, "render", idle);
-    tap(&mut rt, "export");
-    // The full-resolution render finishes before any dialog or file exists.
-    settle(&mut rt, "jpeg rendered", |s| s.pending_jpeg.is_some());
-    let jpeg = rt.state.pending_jpeg.clone().unwrap();
-    assert!(
-        jpeg.starts_with(&[0xFF, 0xD8]) && jpeg.len() > 100,
-        "a real JPEG, not an empty file"
-    );
-    // Only now does the save dialog open.
-    for _ in 0..200 {
-        rt.frame(1.0 / 60.0);
-        if rt.file_dialog().is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(rt.file_dialog().is_some(), "the save dialog is pending");
-    let target = FileHandle::from_bytes("out.jpg", Vec::new());
-    rt.resolve_file_dialog_handle(Some(target.clone())).unwrap();
+    export_now(&mut rt);
     settle(&mut rt, "written", |s| {
         toast_text(s).starts_with("Exported")
     });
-    assert_eq!(toast_text(&rt.state), "Exported out.jpg");
-    assert!(rt.state.pending_jpeg.is_none());
-    let saved = image::load_from_memory(&target.read_bytes().unwrap()).unwrap();
+    let files = exported_files(&rt);
+    assert_eq!(files.len(), 1, "one file, no save dialog");
+    assert!(rt.file_dialog().is_none());
+    let f = &files[0];
+    let stem = crate::export::stem(&rt.state.name).to_string();
+    assert_eq!(f.name, format!("{stem}.jpg"), "named after the photo");
+    assert_eq!(f.to, crate::export::ExportLocation::PrismAlbum);
+    assert_eq!(f.mime, "image/jpeg");
+    assert_eq!(
+        toast_text(&rt.state),
+        format!("Exported {stem}.jpg to Prism album")
+    );
+    let saved = image::load_from_memory(&f.bytes).unwrap();
     assert_eq!((saved.width(), saved.height()), (320, 200));
+
+    // Again: the name is taken, so it gets a number.
+    export_now(&mut rt);
+    settle(&mut rt, "written again", |s| exports_of(s).len() == 2);
+    assert_eq!(exported_files(&rt)[1].name, format!("{stem} (1).jpg"));
 }
 
 #[test]
 fn a_failed_export_never_creates_the_output_file() {
     let mut rt = opened();
     settle(&mut rt, "render", idle);
-    // Take the photo's pixels away from the engine: the export render fails, but
-    // nothing is ever written because the JPEG bytes are never produced.
+    // Take the photo's pixels away from the engine: the export render fails, and nothing
+    // is written because the file is only created once its bytes exist.
     rt.state.engine.as_ref().unwrap().clear_sources();
-    tap(&mut rt, "export");
+    export_now(&mut rt);
     settle(&mut rt, "export failure", |s| {
         toast_text(s).starts_with("Export failed")
     });
-    assert!(rt.state.pending_jpeg.is_none(), "no JPEG was produced");
-    assert!(!rt.state.saved.is_pending());
-    rt.frame(0.0);
-    assert!(
-        rt.file_dialog().is_none(),
-        "no save dialog (and so no file) was ever created"
-    );
+    assert!(exported_files(&rt).is_empty(), "no file was created");
 }
 
 #[test]
@@ -1145,56 +1156,6 @@ fn a_superseded_open_result_is_ignored() {
     settle(&mut rt, "fresh open lands", idle);
     assert_eq!(rt.state.name, "fresh.png");
     assert_eq!(rt.state.frame_px, (320, 200));
-}
-
-#[test]
-fn stale_export_answers_are_dropped() {
-    let mut rt = opened();
-
-    // Bytes from another photo: never the active photo's, so no save dialog.
-    rt.update(|s, _| {
-        let engine_epoch = s.engine_epoch;
-        s.exported.request((), move |_| {
-            Ok(ExportOut {
-                source_id: SourceId("another-photo".into()),
-                name: "another.jpg".into(),
-                engine_epoch,
-                jpeg: vec![0xFF, 0xD8, 0xFF],
-                notice: None,
-            })
-        })
-    });
-    settle(&mut rt, "stale export lands", |s| !s.exported.is_pending());
-    for _ in 0..10 {
-        rt.frame(1.0 / 60.0);
-    }
-    assert!(rt.state.pending_jpeg.is_none(), "no JPEG is held");
-    rt.frame(0.0);
-    assert!(rt.file_dialog().is_none(), "no save dialog opened");
-
-    // Same photo, but the engine was reset after the render: the epoch no longer
-    // matches, so the bytes are still dropped.
-    rt.update(|s, _| {
-        let source_id = s.rec.as_ref().unwrap().source.id.clone();
-        let stale_epoch = s.engine_epoch;
-        s.engine_epoch += 1;
-        s.exported.request((), move |_| {
-            Ok(ExportOut {
-                source_id,
-                name: "out.jpg".into(),
-                engine_epoch: stale_epoch,
-                jpeg: vec![0xFF, 0xD8, 0xFF],
-                notice: None,
-            })
-        })
-    });
-    settle(&mut rt, "stale export lands", |s| !s.exported.is_pending());
-    for _ in 0..10 {
-        rt.frame(1.0 / 60.0);
-    }
-    assert!(rt.state.pending_jpeg.is_none(), "no JPEG is held");
-    rt.frame(0.0);
-    assert!(rt.file_dialog().is_none(), "no save dialog opened");
 }
 
 #[test]
@@ -2800,7 +2761,7 @@ fn proxied_overcap_raw_opens_cleanly_and_exports_full_res() {
     // Export still produces the full-resolution 1200×1000 JPEG, not the 600×500 proxy.
     let eng = rt.state.engine.clone().unwrap();
     let rec = rt.state.rec.clone().unwrap();
-    let jpeg = export_jpeg(&eng, &rec, 92).expect("full-res export");
+    let jpeg = eng.export_jpeg_bytes(&rec, 92).expect("full-res export");
     let decoded = image::load_from_memory(&jpeg).expect("valid JPEG");
     assert_eq!((decoded.width(), decoded.height()), (1200, 1000));
 }
@@ -10510,7 +10471,7 @@ fn a_failing_curve_histogram_render_is_requested_once() {
     assert_eq!(rt.state.curve_hist_renders, 0, "no histogram landed");
 }
 
-fn texts(rt: &Runtime<State>) -> Vec<String> {
+pub(super) fn texts(rt: &Runtime<State>) -> Vec<String> {
     rt.elements()
         .into_iter()
         .filter(|e| !e.exiting)
@@ -10552,7 +10513,7 @@ fn an_export_shows_progress_until_its_bytes_land() {
     // Holding the render lock keeps the export worker from finishing.
     let lock = rt.state.render_lock.clone();
     let held = lock.lock().unwrap();
-    tap(&mut rt, "export");
+    export_now(&mut rt);
     for _ in 0..5 {
         rt.frame(1.0 / 60.0);
     }
@@ -10563,11 +10524,11 @@ fn an_export_shows_progress_until_its_bytes_land() {
     );
     assert_eq!(toast_text(&rt.state), "Exporting…");
     drop(held);
-    settle(&mut rt, "jpeg rendered", |s| s.pending_jpeg.is_some());
+    settle(&mut rt, "exported", |s| !s.exported.is_pending());
     rt.frame(0.0);
     assert!(
         rt.find("render-indicator").is_none(),
-        "the loader goes once the save dialog takes over"
+        "the loader goes once the file is written"
     );
 }
 

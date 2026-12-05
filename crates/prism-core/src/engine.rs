@@ -9,6 +9,7 @@
 //! preview proxy is bounded separately, see `ProxyEntry`).
 
 use crate::color::{BitDepth, OutputTarget, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
+use crate::export::{ExportDepth, ExportImage, ExportPixels, ExportSize, Sharpening};
 use crate::edit::{
     Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, RawBlock, SourceRef, StackEntry,
 };
@@ -206,12 +207,7 @@ pub struct ScreenHandle {
     pub at: Pt,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExportFormat {
-    Png8,
-    Png16,
-    Jpeg { quality: u8 },
-}
+pub use crate::export::ExportFormat;
 
 /// Final encoded pixels (identical to what the screen receives).
 #[derive(Clone, Debug)]
@@ -2180,20 +2176,21 @@ impl Engine {
         self.render_cpu_bytes_from(rec, src, req, caching, convert)
     }
 
-    fn render_cpu_bytes_from<const N: usize>(
+    /// [`Engine::render_cpu_bytes`] from a resolved source, into samples of any type.
+    fn render_cpu_bytes_from<T: Copy + Default, const N: usize>(
         &self,
         rec: &EditRecord,
         src: Arc<SourceImage>,
         req: RenderRequest,
         caching: bool,
-        convert: impl Fn([f32; 4]) -> [u8; N],
-    ) -> Result<(Size, Vec<u8>, RenderStats)> {
+        convert: impl Fn([f32; 4]) -> [T; N],
+    ) -> Result<(Size, Vec<T>, RenderStats)> {
         self.gpu.with_error_scopes(|| {
             let mut ex = self.executor_with(rec, src, req, None, caching)?;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
             let size = out.size();
             let stride = size.w as usize;
-            let mut data = vec![0u8; stride * size.h as usize * N];
+            let mut data = vec![T::default(); stride * size.h as usize * N];
             let stats = self.render_tiles_from(&mut ex, out, |frm, rect, out, core| {
                 let tex = self.tile_texture(rect.size(), wgpu::TextureFormat::Rgba32Float);
                 let view = tex.create_view(&Default::default());
@@ -2348,7 +2345,7 @@ impl Engine {
         let src = self.export_source(rec)?;
         match fmt {
             ExportFormat::Png8 => {
-                let (size, data, _) = self.render_cpu_bytes_from::<4>(
+                let (size, data, _) = self.render_cpu_bytes_from::<_, 4>(
                     rec,
                     src,
                     RenderRequest::full(1.0),
@@ -2363,7 +2360,7 @@ impl Engine {
                     .map_err(fail)?;
             }
             ExportFormat::Png16 => {
-                let (size, data, _) = self.render_cpu_bytes_from::<8>(
+                let (size, data, _) = self.render_cpu_bytes_from::<_, 8>(
                     rec,
                     src,
                     RenderRequest::full(1.0),
@@ -2384,7 +2381,7 @@ impl Engine {
                     .map_err(fail)?;
             }
             ExportFormat::Jpeg { quality } => {
-                let (size, data, _) = self.render_cpu_bytes_from::<3>(
+                let (size, data, _) = self.render_cpu_bytes_from::<_, 3>(
                     rec,
                     src,
                     RenderRequest::full(1.0),
@@ -2398,8 +2395,96 @@ impl Engine {
                 enc.write_image(&data, size.w, size.h, image::ExtendedColorType::Rgb8)
                     .map_err(fail)?;
             }
+            // The newer formats go through the two-step export path, at full size.
+            _ => {
+                let img = self.export_image_from(rec, src, fmt.depth(), ExportSize::Original, None)?;
+                let file = crate::export::encode(&img, fmt, None)?;
+                std::io::Write::write_all(out, &file).map_err(IoError::from)?;
+            }
         }
         Ok(())
+    }
+
+    /// Renders `rec` for an export ([`crate::export`]): at `size` (never larger than full
+    /// resolution), in `rec.output`'s colour space at `depth`, then `sharpening`. Like
+    /// [`Engine::export`] it renders from the full-resolution source, keeps nothing in the
+    /// interactive caches and clears source uploads afterward.
+    pub fn export_image(
+        &self,
+        rec: &EditRecord,
+        depth: ExportDepth,
+        size: ExportSize,
+        sharpening: Option<Sharpening>,
+    ) -> Result<ExportImage> {
+        let result = self
+            .export_source(rec)
+            .and_then(|src| self.export_image_from(rec, src, depth, size, sharpening));
+        self.clear_uploads();
+        result
+    }
+
+    fn export_image_from(
+        &self,
+        rec: &EditRecord,
+        src: Arc<SourceImage>,
+        depth: ExportDepth,
+        size: ExportSize,
+        sharpening: Option<Sharpening>,
+    ) -> Result<ExportImage> {
+        let mut rec = rec.clone();
+        rec.output.bit_depth = match depth {
+            ExportDepth::Eight => BitDepth::U8,
+            ExportDepth::Sixteen => BitDepth::U16,
+        };
+        let size_at = |scale: f32| -> Result<Size> {
+            let plan = self.plan_for(&rec, &src, scale, self.tool_data())?;
+            let long = src.size.long_edge() as f32;
+            Ok(self.out_region(&plan, long, RenderRequest::full(scale)).size())
+        };
+        let scale = match size {
+            ExportSize::LongEdge(target) if target > 0 => {
+                let full = size_at(1.0)?.long_edge();
+                let mut s = 1.0;
+                if target < full {
+                    // The frame rounds to whole pixels: correct the scale until the long
+                    // edge lands on `target`.
+                    s = target as f32 / full as f32;
+                    for _ in 0..4 {
+                        let got = size_at(s)?.long_edge();
+                        if got == target {
+                            break;
+                        }
+                        s *= (target as f32 + 0.25) / got as f32;
+                    }
+                }
+                s
+            }
+            _ => 1.0,
+        };
+        let req = RenderRequest::full(scale);
+        let (size, pixels) = match depth {
+            ExportDepth::Eight => {
+                let (size, data, _) = self.render_cpu_bytes_from(&rec, src, req, false, |p| {
+                    [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])]
+                })?;
+                (size, ExportPixels::Rgb8(data))
+            }
+            ExportDepth::Sixteen => {
+                let (size, data, _) = self.render_cpu_bytes_from(&rec, src, req, false, |p| {
+                    [to_u16(p[0]), to_u16(p[1]), to_u16(p[2])]
+                })?;
+                (size, ExportPixels::Rgb16(data))
+            }
+        };
+        let mut img = ExportImage {
+            size,
+            pixels,
+            space: rec.output.space.clone(),
+        };
+        if let Some(s) = sharpening {
+            img.sharpen(s);
+        }
+        Ok(img)
     }
 
     /// Encodes a full-resolution JPEG in memory without building a full f32 image.
@@ -2409,7 +2494,7 @@ impl Engine {
             use image::ImageEncoder;
             let src = self.export_source(rec)?;
             let (size, data, _) =
-                self.render_cpu_bytes_from::<3>(rec, src, RenderRequest::full(1.0), false, |p| {
+                self.render_cpu_bytes_from::<_, 3>(rec, src, RenderRequest::full(1.0), false, |p| {
                     [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])]
                 })?;
             let mut out = Vec::new();

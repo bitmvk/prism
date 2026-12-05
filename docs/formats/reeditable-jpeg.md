@@ -1,6 +1,7 @@
 # Re-editable JPEG (non-destructive export), format version 1
 
-With Settings → "Non-destructive export" on, Prism's exported JPEG carries the edit record
+With "Re-editable" on (a Settings → Export default, or in the export panel), Prism's exported
+JPEG carries the edit record
 and either the original file (JPEG, PNG, HEIC/AVIF, WebP originals) or a link to it (camera
 raws and anything else). Any viewer shows the exported image. Prism opens the original with
 the edits. Code: `crates/prism-android/src/nd_export.rs` (container) and `exif.rs` (EXIF).
@@ -132,7 +133,8 @@ user had edited the export in Prism) still applies.
 
 ## EXIF
 
-Every export copies the original's EXIF, whether this setting is on or off:
+Every JPEG export copies the original's EXIF, whether this setting is on or off (the other
+formats copy it too, through `crates/prism-android/src/export.rs`):
 
 The EXIF is taken from: a JPEG's APP1 `Exif` segment, a TIFF-based raw's own header, a CR3's
 `CMT1/2/4` boxes, a PNG `eXIf` chunk, a WebP `EXIF` chunk (bare TIFF, an `Exif\0\0` prefix

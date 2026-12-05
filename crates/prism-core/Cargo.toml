@@ -22,3 +22,16 @@ regex.workspace = true
 pollster.workspace = true
 thiserror.workspace = true
 rawler = "0.8"
+# Export encoders (see src/export.rs). JPEG XL through Prism's own libjxl binding.
+prism-jxl = { path = "../prism-jxl" }
+# libwebp (BSD-3) built from its bundled sources; the binding is MIT.
+libwebp-sys = "0.14"
+tiff = "0.11"
+avif-serialize = "0.8.9"
+
+# AVIF's AV1 encoder (BSD-2). Its NEON assembly needs only a C compiler, so phones get it;
+# the x86 assembly would need nasm and only speeds up the desktop and tests.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+rav1e = { version = "0.8", default-features = false, features = ["threading", "asm"] }
+[target.'cfg(not(target_arch = "aarch64"))'.dependencies]
+rav1e = { version = "0.8", default-features = false, features = ["threading"] }
