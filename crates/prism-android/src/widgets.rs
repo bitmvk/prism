@@ -11,7 +11,7 @@
 
 use crate::value_entry::{self, Units, ValueField};
 use crate::{
-    CanvasDrag, DOUBLE_TAP_WINDOW_SECS, Quality, Seg, State, ZoomView, current_bool,
+    CanvasDrag, DOUBLE_TAP_WINDOW_SECS, Quality, Seg, State, current_bool,
     current_scalar, current_value, param_key, set_param, set_param_value, slider_text,
 };
 use prism_core::edit::{Instance, InstanceId};
@@ -3390,19 +3390,17 @@ fn collect_kind(kind: &ParamKind, value: &ParamValue, path: &[Seg], out: &mut Ve
 /// image. `visual_overlay` mounts inside `preview-scale` so handles and crop dimming follow the
 /// single GPU parent transform during zoom/pan gestures and animations with zero `Shape` rebuilds;
 /// `input_overlay` stays unscaled on the preview stage for exact stage-space hit-testing.
-/// The handles are [`handle_el`]s laid out for a `stage`-sized overlay and counter-scaled
-/// by `counter`. Presses that miss all handles delegate to photo zoom/pan gestures.
-/// `specs` are the parameters the panel shows (the open tab), so only their handles appear.
-#[allow(clippy::too_many_arguments)]
+/// The outlines are [`photo_lines`] and the handles [`handle_el`]s, laid out by `lines`, so
+/// neither grows while the photo scales live. Presses that miss all handles delegate to
+/// photo zoom/pan gestures. `specs` are the parameters the panel shows (the open tab), so
+/// only their handles appear.
 pub(crate) fn on_canvas(
     inst: &Instance,
     def: &ToolDef,
     specs: &[ParamSpec],
     frame: Rect,
     aspect: f32,
-    zoom: ZoomView,
-    stage: [f32; 2],
-    counter: &Live<f32>,
+    lines: &LineLayer,
     hide_visuals: bool,
 ) -> Option<(El, El)> {
     let id = inst.id;
@@ -3451,27 +3449,27 @@ pub(crate) fn on_canvas(
     };
     let draw = targets.clone();
     let drag_targets = targets;
-    let handles = if hide_visuals {
-        Vec::new()
-    } else {
-        target_handle_points(&draw, stage, aspect, display_frame, &zoom)
-    };
     let mut visuals = el()
         .key(format!("on-canvas-vis-{}", id.0))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .shape_with(move |[w, h], _| {
-            if hide_visuals {
-                Shape::new()
-            } else {
-                targets_shape(&draw, [w, h], aspect, display_frame, &zoom, is_geom_crop)
-            }
-        })
         .transition(rune::Transition::none())
         .a11y_hidden();
-    for (i, at) in handles.into_iter().enumerate() {
-        visuals = visuals.child(handle_el(format!("handle-{}-{i}", id.0), at, counter));
+    if !hide_visuals {
+        let handles = target_handle_points(&draw, lines.img, display_frame);
+        visuals = visuals.child(photo_lines(
+            format!("on-canvas-lines-{}", id.0),
+            lines,
+            move |img, _, _| targets_shape(&draw, img, display_frame, is_geom_crop),
+        ));
+        for (i, at) in handles.into_iter().enumerate() {
+            visuals = visuals.child(handle_el(
+                format!("handle-{}-{i}", id.0),
+                at,
+                &lines.counter,
+            ));
+        }
     }
     let input = el()
         .key(format!("on-canvas-{}", id.0))
@@ -3864,18 +3862,11 @@ fn nearest_hit(hits: &[Hit], x: f32, y: f32) -> Option<usize> {
         .map(|(idx, _)| idx)
 }
 
-/// Draws the Rect outlines (the handles are separate elements, see [`handle_el`]); with
+/// Draws the Rect outlines for the photo at `img` (the handles are separate elements, see
+/// [`handle_el`]); with
 /// `dim_outside` (a crop box), the image outside each Rect is darkened so the kept part
 /// stands out.
-fn targets_shape(
-    targets: &[Target],
-    [w, h]: [f32; 2],
-    aspect: f32,
-    frame: Rect,
-    zoom: &ZoomView,
-    dim_outside: bool,
-) -> Shape {
-    let img = zoom.image_rect(w, h, aspect);
+fn targets_shape(targets: &[Target], img: [f32; 4], frame: Rect, dim_outside: bool) -> Shape {
     let mut s = Shape::new();
     for target in targets {
         if let (TargetKind::Rect, ParamValue::Rect(r)) = (&target.kind, &target.value) {
@@ -3908,15 +3899,9 @@ fn targets_shape(
     s
 }
 
-/// Where [`targets_shape`]'s handles go, in overlay points ([`handle_el`] draws them).
-fn target_handle_points(
-    targets: &[Target],
-    [w, h]: [f32; 2],
-    aspect: f32,
-    frame: Rect,
-    zoom: &ZoomView,
-) -> Vec<[f32; 2]> {
-    let img = zoom.image_rect(w, h, aspect);
+/// Where [`targets_shape`]'s handles go, in overlay points for the photo at `img`
+/// ([`handle_el`] draws them).
+fn target_handle_points(targets: &[Target], img: [f32; 4], frame: Rect) -> Vec<[f32; 2]> {
     targets
         .iter()
         .flat_map(|t| t.handles(frame, img))
@@ -3929,6 +3914,58 @@ fn handle_dot(s: Shape, at: [f32; 2]) -> Shape {
     s.fill(disc(at, HANDLE_R + 1.0), Color::BLACK.alpha(0.5))
         .fill(disc(at, HANDLE_R), Color::WHITE)
         .fill(disc(at, HANDLE_R - 3.0), tok::accent(0, true))
+}
+
+/// Where the photo stage's overlays draw: the stage they are laid out in, the photo's rect
+/// there, and the live values that follow a pinch or zoom animation
+/// (`State::overlay_live_rect` and `State::handle_live_scale`). Made by `State::line_layer`.
+#[derive(Clone)]
+pub(crate) struct LineLayer {
+    pub stage: [f32; 2],
+    /// The displayed photo `[x, y, w, h]` in `stage` at the baked zoom.
+    pub img: [f32; 4],
+    pub rect: Live<[f32; 4]>,
+    pub counter: Live<f32>,
+}
+
+impl LineLayer {
+    /// A layer that never scales live, for overlays outside the photo stage (tests).
+    #[cfg(test)]
+    pub(crate) fn at_rest(stage: [f32; 2], img: [f32; 4]) -> Self {
+        Self {
+            stage,
+            img,
+            rect: Live::new([0.0, 0.0, stage[0], stage[1]]),
+            counter: Live::new(1.0),
+        }
+    }
+}
+
+/// On-photo lines (outlines, guides, gradient shapes, the pixel grid) for an overlay mounted
+/// inside `preview-scale`, keeping their width on screen while the photo scales live. The
+/// layer is bound to `lines.rect` (the stage scaled by the photo's live scale about its
+/// centre) and counter-scaled by `lines.counter`, so it sits where the scaled photo is but
+/// is not itself scaled: Rune rebuilds its shape at the scaled size, and `build` draws
+/// at nominal stroke widths. `build` gets the photo's rect in the layer, the layer's size
+/// and the device scale. Strokes in a shape scaled with the photo would thicken with it.
+pub(crate) fn photo_lines(
+    key: String,
+    lines: &LineLayer,
+    build: impl Fn([f32; 4], [f32; 2], f32) -> Shape + 'static,
+) -> El {
+    let (stage, img) = (lines.stage, lines.img);
+    el().key(key)
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .live_rect(&lines.rect)
+        .live_scale(&lines.counter)
+        .shape_with(move |[w, h], dpr| {
+            let f = if stage[0] > 0.0 { w / stage[0] } else { 1.0 };
+            build(img.map(|v| v * f), [w, h], dpr)
+        })
+        .transition(rune::Transition::none())
+        .a11y_hidden()
 }
 
 /// One round on-photo handle centred on `at` (overlay points), for overlays mounted inside

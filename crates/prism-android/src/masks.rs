@@ -2968,11 +2968,10 @@ fn overlay_layer(s: &State, lay: &StageLayout) -> El {
     )
 }
 
-/// A gradient's lines (a shape) and its handles ([`widgets::handle_el`], which keep their size
-/// while the photo scales live), laid out for `lay`.
+/// A gradient's lines ([`widgets::photo_lines`]) and its handles ([`widgets::handle_el`]),
+/// both laid out for `lay` and keeping their size on screen while the photo scales live.
 fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) -> El {
-    let (baked, aspect) = (lay.baked.clone(), lay.aspect);
-    // Mapped once: only the stage size can change between rebuilds of the view.
+    let lines = s.line_layer(lay);
     let unit = map.handles(&eng, [0.0, 0.0, 1.0, 1.0]);
     let place = move |img: [f32; 4]| -> Vec<(String, [f32; 2])> {
         unit.iter()
@@ -2982,21 +2981,21 @@ fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) 
             })
             .collect()
     };
-    let img = baked.image_rect(lay.size[0], lay.size[1], aspect);
-    let mut dots = place(img);
+    let mut dots = place(lines.img);
     // The center is drawn last: at 100 % feather it covers the feather handle it beats.
     dots.sort_by_key(|(id, _)| id == "center");
     let mut layer = full(el().key("mask-handles"))
-        .shape_with(move |[w, h], _| {
-            let img = baked.image_rect(w, h, aspect);
-            gradient_shape(&place(img), img[2].hypot(img[3]))
-        })
-        .a11y_hidden();
+        .a11y_hidden()
+        .child(widgets::photo_lines(
+            "mask-gradient-lines".into(),
+            &lines,
+            move |img, _, _| gradient_shape(&place(img), img[2].hypot(img[3])),
+        ));
     for (id, at) in dots {
         layer = layer.child(widgets::handle_el(
             format!("mask-handle-{id}"),
             at,
-            &s.handle_live_scale,
+            &lines.counter,
         ));
     }
     layer
