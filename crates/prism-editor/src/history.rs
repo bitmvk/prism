@@ -28,6 +28,9 @@ const CANCEL_POLLS: u8 = 3;
 struct Step {
     raw: Option<RawBlock>,
     stack: Vec<StackEntry>,
+    /// The name of the change from this state to the next one ([`label`]), given once when
+    /// its gesture ends; `None` while that gesture runs.
+    label: Option<String>,
 }
 
 impl Step {
@@ -35,6 +38,7 @@ impl Step {
         Self {
             raw: rec.raw.clone(),
             stack: rec.stack.clone(),
+            label: None,
         }
     }
 
@@ -95,21 +99,29 @@ impl History {
     }
 
     /// After an edit: any but an Interactive one ends its gesture.
-    pub(crate) fn after_edit(&mut self, rec: &EditRecord, quality: Quality) {
+    pub(crate) fn after_edit(&mut self, rec: &EditRecord, quality: Quality, eng: Option<&Engine>) {
         if quality != Quality::Interactive {
-            self.end_gesture(rec);
+            self.end_gesture(rec, eng);
         }
     }
 
-    /// Ends the gesture, dropping its step when it changed nothing (a cancelled drag).
-    fn end_gesture(&mut self, rec: &EditRecord) {
+    /// Ends the gesture, dropping its step when it changed nothing (a cancelled drag), else
+    /// naming it ([`label`]).
+    fn end_gesture(&mut self, rec: &EditRecord, eng: Option<&Engine>) {
         if !std::mem::take(&mut self.in_gesture) {
             return;
         }
-        if self.undo.last().is_some_and(|step| step.is(rec)) {
+        let Some(step) = self.undo.last_mut() else {
+            return;
+        };
+        if step.is(rec) {
             self.undo.pop();
             return;
         }
+        step.label = Some(match eng {
+            Some(eng) => name_step(eng, step, rec),
+            None => "Edit".into(),
+        });
         self.redo.clear();
         let mut bytes: usize = self.undo.iter().map(|s| stroke_bytes(&s.stack)).sum();
         while self.undo.len() > STEP_LIMIT || (bytes > STEP_BYTES && self.undo.len() > 1) {
@@ -161,7 +173,7 @@ pub(crate) fn gesture_settled(s: &mut State) {
     if !gesture_live(s)
         && let Some(rec) = &s.rec
     {
-        s.history.end_gesture(rec);
+        s.history.end_gesture(rec, s.engine.as_deref());
     }
 }
 
@@ -238,7 +250,11 @@ fn take_step(s: &mut State, dir: Dir) {
         Dir::Redo => (&mut s.history.redo, &mut s.history.undo),
     };
     if let Some(step) = from.pop() {
-        to.push(now);
+        // The same change, seen from the other side.
+        to.push(Step {
+            label: step.label.clone(),
+            ..now
+        });
         restore(s, step);
     }
 }
@@ -288,27 +304,41 @@ pub(crate) fn can_step(s: &State, dir: Dir) -> bool {
 }
 
 /// The names of the history's steps: those done (oldest first), then those undone (the next
-/// redo first). A step is named by what changed between the records around it ([`label`]).
+/// redo first). Each was named when its gesture ended, so this only copies names; a gesture
+/// still running is left out. Guides drawn but not applied yet ([`crate::pending_guides`])
+/// are the newest done step: Undo drops them.
 pub(crate) fn labels(s: &State) -> (Vec<String>, Vec<String>) {
-    let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
-        return (Vec::new(), Vec::new());
-    };
     let h = &s.history;
-    // Every state in order: the undo steps, the record, then the redo steps newest last.
-    let mut states: Vec<Step> = h.undo.clone();
-    states.push(Step::of(rec));
-    states.extend(h.redo.iter().rev().cloned());
-    let records: Vec<EditRecord> = states
-        .into_iter()
-        .map(|st| {
-            let mut r = rec.clone();
-            st.restore(&mut r);
-            r
-        })
+    let mut done: Vec<String> = h.undo.iter().filter_map(|st| st.label.clone()).collect();
+    if s.guides_pending.is_some() {
+        done.push("Guides".into());
+    }
+    let undone = h
+        .redo
+        .iter()
+        .rev()
+        .filter_map(|st| st.label.clone())
         .collect();
-    let mut names = records.windows(2).map(|w| label(eng, &w[0], &w[1]));
-    let done = names.by_ref().take(h.undo.len()).collect();
-    (done, names.collect())
+    (done, undone)
+}
+
+/// Names the change from `step` to `after` ([`label`]). The step's record is borrowed for it,
+/// not copied: its stack moves into a record beside `after` and back.
+fn name_step(eng: &Engine, step: &mut Step, after: &EditRecord) -> String {
+    let before = EditRecord {
+        format_version: after.format_version,
+        source: after.source.clone(),
+        working: after.working.clone(),
+        raw: step.raw.take(),
+        stack: std::mem::take(&mut step.stack),
+        output: after.output.clone(),
+        blobs: Default::default(),
+        next_id: after.next_id,
+    };
+    let name = label(eng, &before, after);
+    step.raw = before.raw;
+    step.stack = before.stack;
+    name
 }
 
 /// Where an entry sits: under the raw block, in the stack, or in a mask's adjustments.
@@ -386,14 +416,25 @@ fn items(rec: &EditRecord) -> Vec<(InstanceId, Item<'_>)> {
 /// What changed from `before` to `after`, as a History list names it: "Add Basic", "Delete
 /// Mask 1", "Move to Mask 1", "Hide Basic", "Exposure" (the one parameter changed, else the
 /// tool's name), "Edit Mask 1" (its layers), or "Edit".
-pub(crate) fn label(eng: &Engine, before: &EditRecord, after: &EditRecord) -> String {
+fn label(eng: &Engine, before: &EditRecord, after: &EditRecord) -> String {
     let (old, new) = (items(before), items(after));
     let find = |list: &[(InstanceId, Item<'_>)], id| list.iter().position(|(i, _)| *i == id);
     let name = |rec: &EditRecord, it: &Item<'_>| match (it.tool, it.mask) {
-        (Some(i), _) => tool_name(eng, i),
+        (Some(i), _) => crate::instance_name(eng, rec, i),
         (_, Some(m)) => masks::mask_title(rec, m.id),
         _ => String::new(),
     };
+    // A move first: moving an entry into a new mask also adds the mask.
+    for (id, b) in &old {
+        if let Some(i) = find(&new, *id)
+            && new[i].1.parent != b.parent
+        {
+            return match new[i].1.parent {
+                Parent::Mask(m) => format!("Move to {}", masks::mask_title(after, m)),
+                _ => "Move to the stack".into(),
+            };
+        }
+    }
     if let Some((_, it)) = new.iter().find(|(id, _)| find(&old, *id).is_none()) {
         return format!("Add {}", name(after, it));
     }
@@ -402,21 +443,12 @@ pub(crate) fn label(eng: &Engine, before: &EditRecord, after: &EditRecord) -> St
     }
     for (id, b) in &old {
         let a = &new[find(&new, *id).expect("no entry was added or removed")].1;
-        if a.parent != b.parent {
-            return match a.parent {
-                Parent::Mask(m) => format!("Move to {}", masks::mask_title(after, m)),
-                _ => "Move to the stack".into(),
-            };
-        }
-    }
-    for (id, b) in &old {
-        let a = &new[find(&new, *id).expect("no entry was added or removed")].1;
         if a.enabled() != b.enabled() {
             let verb = if a.enabled() { "Show" } else { "Hide" };
             return format!("{verb} {}", name(after, a));
         }
         match (b.tool, a.tool, b.mask, a.mask) {
-            (Some(x), Some(y), ..) if x != y => return instance_label(eng, x, y),
+            (Some(x), Some(y), ..) if x != y => return instance_label(eng, after, x, y),
             (.., Some(x), Some(y)) if x.mask != y.mask || x.opacity != y.opacity => {
                 return format!("Edit {}", masks::mask_title(after, y.id));
             }
@@ -435,33 +467,17 @@ pub(crate) fn label(eng: &Engine, before: &EditRecord, after: &EditRecord) -> St
     "Edit".into()
 }
 
-/// A tool instance's name: the user's, else its tool's.
-fn tool_name(eng: &Engine, inst: &Instance) -> String {
-    match inst
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
-        Some(n) => n.to_string(),
-        None => eng
-            .registry()
-            .tool(&inst.tool)
-            .map(|d| d.name.clone())
-            .unwrap_or_else(|| inst.tool.0.clone()),
-    }
-}
-
 /// What changed in one tool instance: its one changed parameter's label (the innermost
-/// field's, in a group), else its name.
-fn instance_label(eng: &Engine, before: &Instance, after: &Instance) -> String {
+/// field's, in a group), else its name as the editor shows it (in `rec`).
+fn instance_label(eng: &Engine, rec: &EditRecord, before: &Instance, after: &Instance) -> String {
+    let name = || crate::instance_name(eng, rec, after);
     if before.name != after.name {
-        return format!("Rename {}", tool_name(eng, after));
+        return format!("Rename {}", name());
     }
     eng.registry()
         .tool(&after.tool)
         .and_then(|d| changed_label(&d.params, &before.params.0, &after.params.0))
-        .unwrap_or_else(|| tool_name(eng, after))
+        .unwrap_or_else(name)
 }
 
 /// The label of the one parameter of `specs` that differs between `before` and `after`,

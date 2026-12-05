@@ -753,7 +753,7 @@ impl State {
         let Some((cw, ch, out)) = cropped.filter(|(cw, ch, _)| *cw > 0 && *ch > 0) else {
             return false;
         };
-        self.preview.set(cw, ch, out);
+        self.set_preview(cw, ch, out);
         self.frame_px = (frame.w, frame.h);
         self.base_frame_px = self.frame_px;
         self.base_crop_view = None;
@@ -1741,7 +1741,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             && !emb.rgba.is_empty()
         {
             changed = true;
-            s.preview.set(emb.w, emb.h, emb.rgba);
+            s.set_preview(emb.w, emb.h, emb.rgba);
             s.has_preview = true;
             s.frame_px = (emb.w, emb.h);
             s.base_frame_px = (emb.w, emb.h);
@@ -1924,7 +1924,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             s.frame_px = p.frame_px;
                             s.base_frame_px = p.frame_px;
                         }
-                        s.preview.set(p.w, p.h, p.rgba);
+                        s.set_preview(p.w, p.h, p.rgba);
                         s.has_preview = true;
                         s.applied_preview_tag = (p.generation, p.quality);
                         #[cfg(test)]
@@ -2054,7 +2054,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                                 s.frame_px = p.frame_px;
                                 s.base_frame_px = p.frame_px;
                             }
-                            s.preview.set(p.w, p.h, p.rgba);
+                            s.set_preview(p.w, p.h, p.rgba);
                             s.has_preview = true;
                             s.fit_preview_rev = s.fit_preview_rev.max(p.edit_rev);
                             s.base_crop_view = p.crop_view;

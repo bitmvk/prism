@@ -196,7 +196,7 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
                 let params = &mut rec.find_mut(brush).unwrap().params;
                 params.set("strokes", strokes);
                 params.set("hardness", i as f32 * 0.1);
-                s.history.after_edit(rec, Quality::Final);
+                s.history.after_edit(rec, Quality::Final, None);
             }
         }
         let kept: usize = s.history.undo.iter().map(|u| stroke_bytes(&u.stack)).sum();

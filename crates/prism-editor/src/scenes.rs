@@ -205,7 +205,7 @@ pub fn scene_photo(s: &mut State) {
         s.edit_rev,
     )
     .expect("render");
-    s.preview.set(p.w, p.h, p.rgba);
+    s.set_preview(p.w, p.h, p.rgba);
     s.frame_px = p.frame_px;
     s.base_frame_px = p.frame_px;
     s.fit_preview_rev = s.edit_rev;

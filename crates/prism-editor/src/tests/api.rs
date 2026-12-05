@@ -22,6 +22,12 @@ fn history_steps_are_named_by_what_they_changed() {
     settle(&mut rt, "exposure set", idle);
     rt.update(|s, _| toggle_entry(s, id));
     settle(&mut rt, "Basic hidden", idle);
+    // A second Basic is named as the editor names it.
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    let second = rt.state.selected.expect("the second Basic is open");
+    settle(&mut rt, "second Basic", idle);
+    let second_name = api::instance_name(&rt.state, second).unwrap();
+    assert_ne!(second_name, "Basic", "numbered");
     let mask = new_mask(&mut rt);
     rt.update(|s, _| {
         masks::leave(s);
@@ -31,7 +37,29 @@ fn history_steps_are_named_by_what_they_changed() {
         );
     });
     settle(&mut rt, "moved", idle);
-    let title = masks::mask_title(rt.state.rec.as_ref().unwrap(), mask);
+    // Moving into a new mask in one step is a move.
+    rt.update(|s, _| {
+        s.edit(Quality::Final, |rec| {
+            let i = rec.stack.iter().position(|e| e.id() == second).unwrap();
+            let entry = rec.stack.remove(i);
+            let id = rec.alloc_id();
+            rec.stack.push(StackEntry::Masked(MaskStack {
+                id,
+                name: None,
+                enabled: true,
+                mask: Default::default(),
+                opacity: 1.0,
+                entries: vec![entry],
+            }));
+        })
+    });
+    settle(&mut rt, "moved into a new mask", idle);
+    let rec = rt.state.rec.as_ref().unwrap();
+    let title = masks::mask_title(rec, mask);
+    let new_title = match rec.stack.last() {
+        Some(StackEntry::Masked(m)) => masks::mask_title(rec, m.id),
+        e => panic!("{e:?}"),
+    };
     let h = api::history(&rt.state);
     assert_eq!(
         h.done,
@@ -39,28 +67,57 @@ fn history_steps_are_named_by_what_they_changed() {
             "Add Basic".to_string(),
             "Exposure".into(),
             "Hide Basic".into(),
+            format!("Add {second_name}"),
             format!("Add {title}"),
             format!("Move to {title}"),
+            format!("Move to {new_title}"),
         ]
     );
     assert!(h.undone.is_empty());
+
+    // A gesture still running isn't a step yet.
+    rt.update(|s, _| set_param(s, id, &exposure(), 1.7, Quality::Interactive));
+    assert_eq!(api::history(&rt.state).done.len(), 7, "the drag runs");
+    rt.update(|s, _| set_param(s, id, &exposure(), 1.8, Quality::Final));
+    settle(&mut rt, "drag released", idle);
+    assert_eq!(api::history(&rt.state).done.last().unwrap(), "Exposure");
 
     // Undone steps keep their names, the next redo first.
     rt.update(api::undo);
     rt.update(api::undo);
     settle(&mut rt, "undone", idle);
     let h = api::history(&rt.state);
-    assert_eq!(h.done.len(), 3);
+    assert_eq!(h.done.len(), 6);
     assert_eq!(
         h.undone,
-        [format!("Add {title}"), format!("Move to {title}")]
+        [format!("Move to {new_title}"), "Exposure".into()]
     );
     assert!(api::can_undo(&rt.state) && api::can_redo(&rt.state));
+    rt.update(api::redo);
+    settle(&mut rt, "redone", idle);
+    assert_eq!(api::history(&rt.state).undone, ["Exposure"]);
+}
+
+#[test]
+fn unapplied_guides_are_the_newest_step() {
+    let mut rt = opened();
+    let id = open_geometry_tab(&mut rt);
+    open_guided_panel(&mut rt, id);
+    let before = api::history(&rt.state).done;
+    sketch_guide_from(&mut rt, id, 0.2, 0.32);
+    settle(&mut rt, "sketched", idle);
+    let done = api::history(&rt.state).done;
+    assert_eq!(done[..before.len()], before[..]);
+    assert_eq!(done[before.len()..], ["Guides"]);
+    // Undo drops them, and the list with them.
+    rt.update(api::undo);
+    settle(&mut rt, "dropped", idle);
+    assert_eq!(api::history(&rt.state).done, before);
 }
 
 #[test]
 fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
-    let h = crate::editor::histogram_of(&[255, 0, 0, 255, 0, 0, 0, 255]);
+    let h = crate::editor::histogram_of(2, 1, &[255, 0, 0, 255, 0, 0, 0, 255]);
     assert_eq!((h.red[255], h.red[0], h.green[0], h.blue[0]), (1, 1, 2, 2));
     assert_eq!(
         (h.luma[54], h.luma[0]),
@@ -70,8 +127,9 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
 
     let mut rt = opened();
     let a = api::photo_histogram(&rt.state).expect("a preview");
-    let (w, h) = rt.state.preview.size();
-    assert_eq!(a.luma.iter().sum::<u32>(), w * h, "every pixel counted");
+    // 320×200, sampled every 2nd pixel to stay within 256 along the long edge.
+    assert_eq!(rt.state.preview.size(), (320, 200));
+    assert_eq!(a.luma.iter().sum::<u32>(), 160 * 100, "a grid of samples");
     let again = api::photo_histogram(&rt.state).unwrap();
     assert!(Arc::ptr_eq(&a, &again), "computed once per preview");
 
@@ -81,6 +139,7 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
     rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Quality::Final));
     settle(&mut rt, "brighter", idle);
     let b = api::photo_histogram(&rt.state).unwrap();
+    assert!(!Arc::ptr_eq(&a, &b), "a new preview, a new histogram");
     let mean = |h: &api::Histogram| {
         h.luma
             .iter()

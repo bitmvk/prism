@@ -1696,6 +1696,7 @@ fn the_desktop_layout_turns_off_the_phone_only_interactions() {
         rt.frame(1.0);
         rt.pointer_down(cx, cy);
         rt.pointer_up(cx, cy);
+        rt.frame(1.0 / 60.0);
         rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
         settled(rt);
     };
@@ -1741,4 +1742,82 @@ fn the_desktop_layout_turns_off_the_phone_only_interactions() {
     let before = current_scalar(&rt.state, id, &path);
     finger_drag(&mut rt, &key, 20.0, &THUMB_SWIPE_UP);
     assert_ne!(current_scalar(&rt.state, id, &path), before, "the value follows");
+}
+
+/// A layout switch in the middle of what only the phone does lets it go: hidden controls show
+/// again, a half-swiped panel springs back, and a photo drag adjusting a tool and a slider's
+/// axis lock end.
+#[test]
+fn switching_layouts_mid_gesture_leaves_nothing_stuck() {
+    let mut rt = opened();
+    settled(&mut rt);
+    let set = |rt: &mut Rt, layout| rt.update(|s, _| crate::editor::set_layout(s, layout));
+    let photo_centre = |rt: &Rt| {
+        let p = element_rect(rt, "preview");
+        (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5)
+    };
+
+    // Hidden controls show again.
+    let (cx, cy) = photo_centre(&rt);
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1.0 / 60.0);
+    rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
+    assert!(rt.state.chrome_hidden, "the phone's tap hid the controls");
+    set(&mut rt, Layout::Desktop);
+    settled(&mut rt);
+    assert!(!rt.state.chrome_hidden, "shown again");
+    assert!(has(&rt, "undo"));
+
+    // A half-swiped panel springs back and stays open.
+    set(&mut rt, Layout::Phone);
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    let PanelView::Tool(id) = panel_view(&rt.state) else {
+        panic!("Basic opens")
+    };
+    let h = element_rect(&rt, "panel-header");
+    let (hx, hy) = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
+    rt.frame(1.0);
+    rt.pointer_down(hx, hy);
+    for dy in [20.0, 40.0, 60.0] {
+        rt.pointer_move(hx, hy + dy);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.panel_swipe.is_some(), "mid-swipe");
+    set(&mut rt, Layout::Desktop);
+    assert!(rt.state.panel_swipe.is_none(), "the swipe is let go");
+    rt.pointer_up(hx, hy + 200.0);
+    settled(&mut rt);
+    assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "the panel stays");
+
+    // A photo drag adjusting Basic ends; the rest of the drag adjusts nothing.
+    set(&mut rt, Layout::Phone);
+    settled(&mut rt);
+    let (cx, cy) = photo_centre(&rt);
+    rt.frame(1.0);
+    rt.pointer_down(cx, cy);
+    for i in 1..=3 {
+        rt.pointer_move(cx + 20.0 * i as f32, cy);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.photo_adjust.active(), "the phone adjusts");
+    set(&mut rt, Layout::Desktop);
+    assert!(!rt.state.photo_adjust.active(), "let go");
+    let stack = rt.state.rec.as_ref().unwrap().stack.clone();
+    for i in 4..=6 {
+        rt.pointer_move(cx + 20.0 * i as f32, cy);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(cx + 120.0, cy);
+    settled(&mut rt);
+    assert_eq!(rt.state.rec.as_ref().unwrap().stack, stack, "nothing more written");
+
+    // Slider axis locks are dropped.
+    set(&mut rt, Layout::Phone);
+    rt.update(|s, _| crate::widgets::axis_down(s, "some-slider"));
+    assert!(!rt.state.axis_lock.is_empty());
+    set(&mut rt, Layout::Desktop);
+    assert!(rt.state.axis_lock.is_empty());
 }

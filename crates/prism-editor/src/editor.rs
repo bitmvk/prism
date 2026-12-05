@@ -36,9 +36,21 @@ pub mod platform {
     pub use prism_core::ExportImage;
 }
 
-/// Switches the layout ([`Layout`]), e.g. when a window crosses a size.
+/// Switches the layout ([`Layout`]), e.g. when a window crosses a size. What only the phone's
+/// touch layout starts it also ends, so a switch drops it: hidden controls show again, and a
+/// panel swipe, a photo drag adjusting a tool, a pending tap toggle and slider axis locks are
+/// let go (a drag's edits so far stay).
 pub fn set_layout(s: &mut State, layout: Layout) {
+    if s.layout == layout {
+        return;
+    }
     s.layout = layout;
+    s.chrome_hidden = false;
+    s.pending_chrome_toggle = None;
+    s.panel_swipe = None;
+    s.axis_lock.clear();
+    s.panel_fling.stop();
+    s.photo_adjust.clear();
 }
 
 /// The layout the editor is in.
@@ -175,7 +187,8 @@ pub fn history(s: &State) -> History {
     History { done, undone }
 }
 
-/// A histogram of the photo as shown (the fit preview, sRGB): 256 bins per channel and for
+/// A histogram of the photo as shown (the fit preview, sRGB, sampled at most
+/// [`crate::HISTOGRAM_LONG_EDGE`] pixels along its long edge): 256 bins per channel and for
 /// luma (Rec. 709 weights).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Histogram {
@@ -185,39 +198,48 @@ pub struct Histogram {
     pub luma: [u32; 256],
 }
 
-/// The photo's histogram, from the preview it shows; computed once per preview. `None`
-/// before a preview.
+/// The photo's histogram, from the preview it shows; computed once per preview (a few
+/// tens of thousands of pixels, so cheap to ask for from `view`). `None` before a preview.
 pub fn photo_histogram(s: &State) -> Option<Arc<Histogram>> {
     if !s.has_preview {
         return None;
     }
-    let sig = s.preview.signature();
-    if let Some((at, h)) = &*s.photo_histogram.borrow()
-        && *at == sig
+    if let Some((rev, h)) = &*s.photo_histogram.borrow()
+        && *rev == s.preview_rev
     {
         return Some(h.clone());
     }
-    let h = Arc::new(s.preview.with_rgba(|_, _, rgba| histogram_of(rgba))?);
-    *s.photo_histogram.borrow_mut() = Some((sig, h.clone()));
+    let h = Arc::new(s.preview.with_rgba(histogram_of)?);
+    *s.photo_histogram.borrow_mut() = Some((s.preview_rev, h.clone()));
     Some(h)
 }
 
-/// The histogram of RGBA8 pixels (alpha ignored).
-pub(crate) fn histogram_of(rgba: &[u8]) -> Histogram {
-    let mut h = Histogram {
+/// The histogram of `w × h` RGBA8 pixels (alpha ignored), sampled on a grid of at most
+/// [`crate::HISTOGRAM_LONG_EDGE`] pixels along the long edge.
+pub(crate) fn histogram_of(w: u32, h: u32, rgba: &[u8]) -> Histogram {
+    let mut hist = Histogram {
         red: [0; 256],
         green: [0; 256],
         blue: [0; 256],
         luma: [0; 256],
     };
-    for &[r, g, b, _] in rgba.as_chunks::<4>().0 {
-        h.red[r as usize] += 1;
-        h.green[g as usize] += 1;
-        h.blue[b as usize] += 1;
+    let step = (w.max(h) as f32 / crate::HISTOGRAM_LONG_EDGE)
+        .ceil()
+        .max(1.0) as usize;
+    let px = rgba.as_chunks::<4>().0;
+    let samples = (0..h as usize).step_by(step).flat_map(|y| {
+        (0..w as usize)
+            .step_by(step)
+            .map(move |x| y * w as usize + x)
+    });
+    for &[r, g, b, _] in samples.filter_map(|i| px.get(i)) {
+        hist.red[r as usize] += 1;
+        hist.green[g as usize] += 1;
+        hist.blue[b as usize] += 1;
         let y = 0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32;
-        h.luma[(y.round() as usize).min(255)] += 1;
+        hist.luma[(y.round() as usize).min(255)] += 1;
     }
-    h
+    hist
 }
 
 // ── actions ─────────────────────────────────────────────────────────

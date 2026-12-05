@@ -29,7 +29,7 @@ impl EditStore for SessionStore {
     }
 }
 
-pub struct Opened {
+pub(crate) struct Opened {
     pub(crate) rec: EditRecord,
     pub(crate) name: String,
     /// The open generation this answer belongs to. `open_result` ignores answers whose

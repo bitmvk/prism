@@ -50,8 +50,8 @@ impl Platform {
 /// `fn() -> State`, which can't carry it.
 pub(crate) static PLATFORM: std::sync::OnceLock<Platform> = std::sync::OnceLock::new();
 
-/// A photo histogram and the signature of the preview it counts.
-pub(crate) type CachedHistogram = ((u64, u64), Arc<editor::Histogram>);
+/// A photo histogram and the [`State::preview_rev`] of the preview it counts.
+pub(crate) type CachedHistogram = (u64, Arc<editor::Histogram>);
 
 pub struct State {
     pub(crate) engine: Option<Arc<Engine>>,
@@ -173,6 +173,8 @@ pub struct State {
     pub(crate) rec: Option<EditRecord>,
     pub(crate) name: String,
     pub(crate) preview: Pixels,
+    /// Bumped whenever `preview`'s pixels change ([`State::set_preview`]).
+    pub(crate) preview_rev: u64,
     pub(crate) has_preview: bool,
     /// Photo viewport zoom/pan state (`zoom == 1.0` is fit).
     pub(crate) zoom: ZoomView,
@@ -408,7 +410,7 @@ pub struct State {
     pub(crate) layout: Layout,
     /// Which collapsible sections are open, by the shell's keys ([`crate::editor::expanded`]).
     pub(crate) expanded: HashSet<String>,
-    /// The photo histogram of the last fit preview, by the preview's signature
+    /// The photo histogram of the fit preview, by [`State::preview_rev`]
     /// ([`crate::editor::photo_histogram`]).
     pub(crate) photo_histogram: RefCell<Option<CachedHistogram>>,
 }
@@ -433,6 +435,12 @@ impl State {
         let mut s = Self::with_media(app_data::AppData::load(dir.as_deref()), media);
         s.layout = platform.layout;
         s
+    }
+
+    /// Shows `rgba` (`w × h`) as the fit preview.
+    pub(crate) fn set_preview(&mut self, w: u32, h: u32, rgba: Vec<u8>) {
+        self.preview.set(w, h, rgba);
+        self.preview_rev += 1;
     }
 
     /// The phone's touch layout ([`Layout::Phone`]): the phone-only interactions apply.
@@ -520,6 +528,7 @@ impl State {
             rec: None,
             name: String::new(),
             preview: Pixels::new(),
+            preview_rev: 0,
             has_preview: false,
             zoom: ZoomView::default(),
             zoom_baked: Cell::new((1.0, [0.0, 0.0])),
@@ -798,7 +807,7 @@ impl State {
         if let Some(rec) = &mut self.rec {
             self.history.before_edit(rec);
             f(rec);
-            self.history.after_edit(rec, quality);
+            self.history.after_edit(rec, quality, self.engine.as_deref());
             self.edit_rev += 1;
             // Zoomed in the crop view, an edit (a slider, a box change) renders sharp tiles
             // only once things settle; a touch still running keeps them held.
