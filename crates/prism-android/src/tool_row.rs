@@ -271,10 +271,11 @@ fn move_pin(s: &mut State, from: usize, to: usize) {
     save_pins(s, p);
 }
 
-/// Leaves the browser's edit mode: the row's cells stop wiggling, and a drag in progress is
-/// dropped (pins are saved as each drop lands).
+/// Leaves the browser's edit mode: the row's cells stop wiggling, a drag in progress is
+/// dropped (pins are saved as each drop lands), and the next edit mode's cells ease again.
 pub(crate) fn end_pins_editing(s: &mut State) {
     s.pins_editing = false;
+    s.pin_landed = false;
     s.pin_drag = None;
     s.pin_press_skip = None;
 }

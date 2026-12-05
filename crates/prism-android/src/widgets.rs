@@ -116,7 +116,8 @@ pub(crate) fn axis_up(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> 
             if !d.cancelled() {
                 let max = s.panel_scroll.get().max;
                 let to = (from - (d.dy - dy0)).clamp(0.0, max);
-                s.panel_fling.release(tx.clock(), to, max);
+                let of = crate::panel_view(s);
+                s.panel_fling.release(tx.clock(), to, max, of);
                 if s.panel_fling.running() {
                     tx.wake_after(std::time::Duration::ZERO);
                 }
@@ -148,6 +149,8 @@ pub(crate) struct PanelFling {
     /// The running fling: offset, speed (points per second, positive scrolls down), the
     /// clock it was last stepped at, and the panel's scroll range.
     run: Option<(f32, f32, f64, f32)>,
+    /// The panel it scrolls: once another shows, or none, the fling stops.
+    of: Option<crate::PanelView>,
 }
 
 impl PanelFling {
@@ -160,12 +163,13 @@ impl PanelFling {
         }
     }
 
-    /// The finger lifted at clock `t` with the panel at `at` (of `0..=max`): starts a fling at
-    /// its speed over the last [`FLING_WINDOW`], if it was moving.
-    pub(crate) fn release(&mut self, t: f64, at: f32, max: f32) {
+    /// The finger lifted at clock `t` with panel `of` at `at` (of `0..=max`): starts a fling
+    /// at its speed over the last [`FLING_WINDOW`], if it was moving.
+    pub(crate) fn release(&mut self, t: f64, at: f32, max: f32, of: crate::PanelView) {
         self.track(t, at);
         let samples = std::mem::take(&mut self.samples);
         self.run = None;
+        self.of = Some(of);
         let Some(&(t0, p0)) = samples.iter().find(|(st, _)| *st >= t - FLING_WINDOW - 1e-9)
         else {
             return;
@@ -190,10 +194,15 @@ impl PanelFling {
         self.samples.clear();
     }
 
-    /// Advances a running fling to clock `t`: the offset to scroll the panel to, or `None`
-    /// when no fling runs. The fling ends at an end of the range or once slow.
-    pub(crate) fn step(&mut self, t: f64) -> Option<f32> {
+    /// Advances a running fling to clock `t`, with panel `now` showing: the offset to scroll
+    /// the panel to, or `None` when no fling runs. The fling ends at an end of the range, once
+    /// slow, or once its panel has changed or closed, whatever changed it.
+    pub(crate) fn step(&mut self, t: f64, now: crate::PanelView) -> Option<f32> {
         let (at, v, t0, max) = self.run?;
+        if self.of != Some(now) {
+            self.stop();
+            return None;
+        }
         let dt = (t - t0).max(0.0);
         // Exact for speed `v·e^(−t/τ)`: the distance it covers over `dt`.
         let k = (-dt / FLING_DECAY).exp();

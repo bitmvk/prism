@@ -247,6 +247,9 @@ pub(crate) struct ZoomView {
     /// photo cover (updated by `view`): Mask mode's mask bar over the top. The photo fits in,
     /// and pans to every edge of, the rest of the stage, as it does in an uncovered stage.
     covers: Cell<[f32; 4]>,
+    /// The clock at which [`Self::covers`] last changed: for [`PANEL_ANIM_SECS`] after, the
+    /// photo at fit eases to its new place instead of jumping.
+    covers_changed: Cell<f64>,
     /// True in the Crop & Rotate view (updated by `view` and `crop_frame`): the pan may go
     /// as far as centring any point of the photo, so a framed crop box stays centred up to
     /// the photo's edges (the crop move keeps the box on the photo).
@@ -264,6 +267,7 @@ impl Default for ZoomView {
             dpi_scale: Cell::new(1.0),
             fit_inset: Cell::new(0.0),
             covers: Cell::new([0.0; 4]),
+            covers_changed: Cell::new(f64::NEG_INFINITY),
             crop_pan: Cell::new(false),
         }
     }
@@ -310,8 +314,16 @@ impl ZoomView {
         [fit[0] + inset + l, fit[1] + inset + t, fit[2], fit[3]]
     }
 
-    fn set_covers(&self, covers: [f32; 4]) {
-        self.covers.set(covers);
+    /// Sets [`Self::covers`] at clock `now`, noting when they change.
+    fn set_covers(&self, covers: [f32; 4], now: f64) {
+        if self.covers.replace(covers) != covers {
+            self.covers_changed.set(now);
+        }
+    }
+
+    /// Whether the covers changed within the last [`PANEL_ANIM_SECS`] before `now`.
+    fn covers_moving(&self, now: f64) -> bool {
+        now - self.covers_changed.get() < PANEL_ANIM_SECS
     }
 
     /// [`Self::covers`] as used in a `stage`: each at most a quarter of the stage across it.
@@ -951,9 +963,11 @@ pub struct State {
     holding_original: bool,
     /// Latest runtime clock (seconds) observed in `poll`, used by our photo double-tap detector.
     clock: f64,
-    /// Last clean single tap on the photo `(clock_secs, [stage_x, stage_y])` eligible to pair
-    /// with a second tap into a double-tap. Cleared on double-tap, pan, pinch, hold, or handle hit.
-    photo_last_tap: Option<(f64, [f32; 2])>,
+    /// Last clean single tap on the photo `(clock_secs, [stage_x, stage_y], closed_panel)`
+    /// eligible to pair with a second tap into a double-tap; `closed_panel` when that tap closed
+    /// the bottom panel (so the photo grew under the finger). Cleared on double-tap, pan, pinch,
+    /// hold, or handle hit.
+    photo_last_tap: Option<(f64, [f32; 2], bool)>,
     /// Timestamp of a clean single tap on the photo waiting past [`DOUBLE_TAP_WINDOW_SECS`]
     /// to hide or show the editor's controls (cancelled by a second tap, drag, pinch, hold,
     /// or entering an interactive canvas mode).
@@ -3492,10 +3506,10 @@ impl Place {
     }
 }
 
-/// The place whose tools the tool row and panels edit: the selected mask's adjustments in Mask
-/// mode, else the photo's stack.
+/// The place whose tools the tool row and panels edit: the open mask's adjustments in Mask
+/// mode (whether the mask or one of its layers is selected), else the photo's stack.
 fn place(s: &State) -> Place {
-    s.masks.adjusted().map_or(Place::Stack, Place::Mask)
+    s.masks.open_mask().map_or(Place::Stack, Place::Mask)
 }
 
 /// The stack entries whose result `inst` sees: those before it and, when it is in a mask,
@@ -4211,8 +4225,8 @@ fn setup(s: &mut State, waker: Waker) {
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     s.clock = clock;
     let mut changed = history::poll(s, tx);
-    // A panel fling steps once a frame until it stops.
-    if let Some(to) = s.panel_fling.step(clock) {
+    // A panel fling steps once a frame until it stops, or its panel changes or closes.
+    if let Some(to) = s.panel_fling.step(clock, panel_view(s)) {
         tx.scroll_to_y("panel", to);
         if s.panel_fling.running() {
             tx.wake_after(Duration::ZERO);
@@ -6561,10 +6575,10 @@ fn header(s: &State) -> El {
 const STACK_BUTTON: f32 = 48.0;
 const STACK_BUTTON_INSET: f32 = 12.0;
 
-/// The round button floating over the photo's bottom-right corner, above the tool row, that
-/// opens the panel listing the tools of the place being edited (the photo's stack, or in Mask
-/// mode the selected mask's adjustments). It shows only while the tool row shows and no bottom
-/// panel is open, and fades out while one is.
+/// The round button floating over the photo stage's bottom-right corner that opens the panel
+/// listing the tools of the place being edited (the photo's stack, or in Mask mode the open
+/// mask's adjustments). It exists only while the tool row shows, no bottom panel is open and
+/// the controls aren't hidden: otherwise it is removed, fading in and out as it comes and goes.
 fn stack_button(s: &State) -> Option<El> {
     if s.rec.is_none()
         || !s.has_preview
@@ -6986,7 +7000,7 @@ fn stack_row(
     // Within the place being edited an adjustment opens in place; under a mask of the photo's
     // stack it opens in Mask mode on that mask.
     let mask = match place {
-        Place::Mask(mask) if s.masks.adjusted() != Some(mask) => Some(mask),
+        Place::Mask(mask) if s.masks.open_mask() != Some(mask) => Some(mask),
         _ => None,
     };
     let row_btn =
@@ -8689,7 +8703,7 @@ fn chrome_height(s: &State) -> f32 {
 /// own while a layer is selected or the Layers or feather's panel is open, and none without a
 /// mask ([`masks::panel_view`]); opening any other panel closes those.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PanelView {
+pub(crate) enum PanelView {
     Hidden,
     Tool(InstanceId),
     Stack,
@@ -8780,12 +8794,15 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
         Phase::Down => {
             s.pending_chrome_toggle = None;
             // Both taps of a double-tap land on the photo (the first one arms `photo_last_tap`
-            // only there), so a second tap off it neither zooms nor starts a drag-zoom.
-            let is_double_tap = s.photo_last_tap.is_some_and(|(t0, p0)| {
+            // only there), so a second tap off it neither zooms nor starts a drag-zoom. After a
+            // first tap that closed the panel, the photo has grown and moved under the finger:
+            // the second tap only has to land near the first.
+            let is_double_tap = s.photo_last_tap.is_some_and(|(t0, p0, closed_panel)| {
                 let dt = now - t0;
                 (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&dt)
                     && (d.x - p0[0]).hypot(d.y - p0[1]) <= DOUBLE_TAP_SLOP
-            }) && on_photo(&s.zoom, drag_stage(s, d), aspect, [d.x, d.y]);
+                    && (closed_panel || on_photo(&s.zoom, drag_stage(s, d), aspect, [d.x, d.y]))
+            });
             if is_double_tap {
                 // Defer toggle vs continuous drag until Move or Up:
                 // - Lifting without moving toggles fit <-> 100% with ease-out animation.
@@ -9008,21 +9025,22 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 return;
             }
             // Clean single tap (no hold, no pan, within touch slop). With a bottom panel open,
-            // a tap on the photo or the empty stage closes the panel, and does nothing else.
+            // a tap on the photo or the empty stage closes the panel and never toggles the
+            // controls; one on the photo still arms a double-tap, so a second tap zooms.
             // Otherwise, on the photo itself it arms for double-tap, and on a plain photo
             // surface toggles the controls once no second tap follows. On the empty stage
             // around the photo it only shows hidden controls: hiding them, and zooming, take a
             // tap on the photo.
             let tap = d.dx.hypot(d.dy) < PHOTO_TOUCH_SLOP;
+            let photo = on_photo(&s.zoom, drag_stage(s, d), aspect, [d.start_x, d.start_y]);
             if tap && tap_closes_panel(s) {
-                s.photo_last_tap = None;
-                s.pending_chrome_toggle = None;
                 close_open_panel(s);
+                s.pending_chrome_toggle = None;
+                s.photo_last_tap = photo.then_some((now, [d.start_x, d.start_y], true));
                 tx.animated();
                 return;
             }
-            let photo = on_photo(&s.zoom, drag_stage(s, d), aspect, [d.start_x, d.start_y]);
-            s.photo_last_tap = (tap && photo).then_some((now, [d.start_x, d.start_y]));
+            s.photo_last_tap = (tap && photo).then_some((now, [d.start_x, d.start_y], false));
             if tap && (photo || s.chrome_hidden) && can_toggle_chrome(s) {
                 s.pending_chrome_toggle = Some(now);
                 tx.wake_after(Duration::from_secs_f64(DOUBLE_TAP_WINDOW_SECS + 0.02));
@@ -9676,7 +9694,8 @@ fn panel_shell(s: &State, content: Option<PanelParts>) -> El {
                 .on_drag(swipe_panel)
         });
         // While the header is pulled, the panel follows the finger at once; let go short, it
-        // eases back.
+        // eases back. When the panel closes (a swipe's included), its content carries on down
+        // out of the shrinking shell rather than fading where it is.
         let (pull, motion) = match &s.panel_swipe {
             Some(p) => (p.dy, Anim::INSTANT),
             None => (
@@ -9691,6 +9710,14 @@ fn panel_shell(s: &State, content: Option<PanelParts>) -> El {
                 .h(panel_h)
                 .offset(0.0, pull)
                 .offset_motion(motion)
+                .transition(Transition::asymmetric(
+                    Transition::opacity(),
+                    Transition::offset(0.0, panel_h).fade_last(0.01),
+                ))
+                .transition_motion(
+                    MotionCurve::tween(PANEL_ANIM_SECS as f32, Easing::EASE_OUT),
+                    MotionCurve::tween(PANEL_ANIM_SECS as f32, Easing::EASE_OUT),
+                )
                 .children(header)
                 .child(
                     col()
@@ -9753,7 +9780,7 @@ fn stage_layout(s: &State, scale: f32) -> StageLayout {
     } else {
         0.0
     };
-    s.zoom.set_covers([bar, 0.0, 0.0, 0.0]);
+    s.zoom.set_covers([bar, 0.0, 0.0, 0.0], s.clock);
     let aspect = s.preview_aspect();
     // Auto-bake `(zoom, clamped_pan)` into the normal layout whenever no zoom/pan gesture or
     // zoom animation is running. During active gestures, zoom animations, and stage-resize
@@ -10529,6 +10556,8 @@ fn photo_stage(
                 &s.preview
             };
             // Fit inside the stage less the fit inset and what bars cover (`ZoomView::fit_rect`).
+            // When a bar comes or goes (Mask mode's, with the controls), the photo eases to
+            // its new place, alongside the stage's own resize.
             let inset = baked_zoom.fit_inset.get();
             let covered = baked_zoom.covers.get().iter().any(|c| *c > 0.0);
             let fit = if inset > 0.0 || covered {
@@ -10537,6 +10566,11 @@ fn photo_stage(
                 el().pin(Some(x), Some(y), Some(r), Some(b))
             } else {
                 el().absolute(0.0, 0.0).w_full().h_full()
+            };
+            let fit = if baked_zoom.covers_moving(s.clock) {
+                fit.frame_motion(MotionCurve::tween(PANEL_ANIM_SECS as f32, Easing::EASE_OUT))
+            } else {
+                fit
             };
             scale_layer = scale_layer.child(
                 fit.key("preview-fit")

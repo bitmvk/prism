@@ -1079,4 +1079,8 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
         path.iter().all(|x| (*x - shut).abs() < 3.0),
         "stays put: {shut} then {path:?}"
     );
+    // Done leaves edit mode, and the next one's cells ease from the start.
+    assert!(rt.state.pin_landed);
+    tap(&mut rt, "pins-edit");
+    assert!(!rt.state.pins_editing && !rt.state.pin_landed);
 }

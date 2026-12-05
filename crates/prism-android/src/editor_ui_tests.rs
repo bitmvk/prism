@@ -1168,27 +1168,43 @@ fn the_stack_button_is_named_and_whole_in_a_narrow_window() {
 fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
     let mut rt = opened();
     let (on, _) = on_and_off_the_photo(&mut rt);
-    // A tool's panel: a tap on the photo closes it, neither hiding the controls nor arming a
-    // double-tap (a second tap right after is a tap of its own).
+    // A tool's panel: a tap on the photo (above the panel) closes it, and the controls
+    // stay, however long no second tap follows.
     tap(&mut rt, "tool-builtin.basic");
     settled(&mut rt);
     assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)));
+    let (on_above, _) = on_and_off_the_photo(&mut rt);
     rt.frame(1.0);
-    rt.pointer_down(on.0, on.1);
-    rt.pointer_up(on.0, on.1);
+    tap_xy(&mut rt, on_above);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
+    assert!(!rt.state.chrome_hidden && !rt.state.zoom.is_zoomed());
+    settled(&mut rt);
+
+    // A double-tap with a panel open: the first tap closes it, the second zooms as any
+    // double-tap does, and the controls never hide.
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    rt.frame(1.0);
+    rt.pointer_down(on_above.0, on_above.1);
+    rt.pointer_up(on_above.0, on_above.1);
     rt.frame(1.0 / 60.0);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    assert!(rt.state.pending_chrome_toggle.is_none() && rt.state.photo_last_tap.is_none());
-    // Once the panel has slid away, but within a double-tap's window.
-    rt.frame(0.3);
-    rt.pointer_down(on.0, on.1);
-    rt.pointer_up(on.0, on.1);
+    assert!(rt.state.pending_chrome_toggle.is_none() && rt.state.photo_last_tap.is_some());
+    rt.frame(0.1);
+    rt.pointer_down(on_above.0, on_above.1);
+    rt.pointer_up(on_above.0, on_above.1);
     rt.frame(1.0 / 60.0);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
-    rt.frame(1.0 / 60.0);
-    assert!(!rt.state.zoom.is_zoomed(), "no double-tap zoom");
-    // With no panel open, that second tap hid the controls, as before; one off the photo
-    // shows them again.
+    settled(&mut rt);
+    assert!(rt.state.zoom.is_zoomed(), "double-tap zoom");
+    assert!(!rt.state.chrome_hidden);
+    rt.update(|s, _| s.reset_zoom());
+    settled(&mut rt);
+
+    // With no panel open, a tap on the photo hides the controls, as before; one off the
+    // photo shows them again.
+    rt.frame(1.0);
+    tap_xy(&mut rt, on);
     assert!(rt.state.chrome_hidden);
     let (_, off) = on_and_off_the_photo(&mut rt);
     tap_xy(&mut rt, off);
@@ -1275,6 +1291,31 @@ fn a_mask_layers_panel_sits_above_the_bottom_bar() {
 }
 
 #[test]
+fn a_tool_tapped_under_a_layers_panel_edits_the_open_mask() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    settle(&mut rt, "basic", idle);
+    close_panels(&mut rt.state);
+    let main_basic = rt.state.rec.as_ref().unwrap().stack[0].id();
+    let layer = crate::masks::tests::add(&mut rt, "builtin.mask.radial");
+    let mask = rt.state.masks.open_mask().unwrap();
+    assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
+    // The row under the layer's panel is the mask's: no Masks, Crop or RAW cells.
+    for key in ["tool-masks", "tool-builtin.geometry", "tool-raw"] {
+        assert!(rt.find(key).is_none(), "{key}");
+    }
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    let PanelView::Tool(id) = panel_view(&rt.state) else {
+        panic!("{:?}", panel_view(&rt.state))
+    };
+    assert_ne!(id, main_basic, "the main stack's Basic stays shut");
+    assert_eq!(rt.state.pending_place(id), Some(Place::Mask(mask)));
+    assert_eq!(rt.state.masks.open_mask(), Some(mask));
+    assert!(!rt.state.masks.layer_selected());
+}
+
+#[test]
 fn a_row_dragged_into_a_mask_eases_to_its_indent() {
     let mut rt = opened();
     let (basic, mask, _) = stack_with_a_mask(&mut rt);
@@ -1331,6 +1372,45 @@ fn pull_header(rt: &mut Rt, moves: &[f32]) {
     rt.frame(1.0 / 60.0);
 }
 
+/// Flicks a finger down 72 pt at 1080 pt/s from the middle of element `key`.
+fn touch_flick_down(rt: &mut Rt, key: &str, t: &mut f64) {
+    use rune::TouchPhase;
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no `{key}`"));
+    rt.frame(1.0);
+    *t += 2.0;
+    rt.touch(1, TouchPhase::Started, x, y, *t);
+    rt.frame(1.0 / 60.0);
+    for i in 1..=4 {
+        *t += 1.0 / 60.0;
+        rt.touch(1, TouchPhase::Moved, x, y + 18.0 * i as f32, *t);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.touch(1, TouchPhase::Ended, x, y + 72.0, *t + 0.005);
+    rt.frame(1.0 / 60.0);
+    settled(rt);
+}
+
+#[test]
+fn a_touch_swipe_on_a_header_button_never_presses_it() {
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    let PanelView::Tool(id) = panel_view(&rt.state) else {
+        panic!()
+    };
+    let stack = rt.state.rec.as_ref().unwrap().stack.len();
+    let mut t = 10.0;
+    // From the header's + button: the button keeps the finger and lets it go without a
+    // press, so nothing is added (and the panel stays: the header's swipe needs the finger).
+    touch_flick_down(&mut rt, &format!("add-instance-{}", id.0), &mut t);
+    assert_eq!(rt.state.rec.as_ref().unwrap().stack.len(), stack, "no instance added");
+    assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
+    // From the header's title, the same touch flick closes the panel.
+    touch_flick_down(&mut rt, &format!("tool-header-title-{}", id.0), &mut t);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden, "the swipe closed it");
+    assert_eq!(rt.state.rec.as_ref().unwrap().stack.len(), stack);
+}
+
 #[test]
 fn a_panel_swiped_down_by_its_header_closes() {
     let mut rt = opened();
@@ -1361,10 +1441,25 @@ fn a_panel_swiped_down_by_its_header_closes() {
     rt.frame(1.0);
     assert!((element_rect(&rt, "panel-frame")[1] - frame[1]).abs() < 0.5);
 
-    // Far enough, slowly, it closes.
+    // Far enough, slowly, it closes, its content carrying on down as it leaves.
     let far: Vec<f32> = (1..=20).map(|i| 8.0 * i as f32).collect();
     pull_header(&mut rt, &far);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
+    let mut ys = Vec::new();
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+        if let Some(e) = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("panel-frame") && e.exiting)
+        {
+            ys.push(e.rect[1]);
+        }
+    }
+    assert!(ys.len() >= 2, "it leaves over frames: {ys:?}");
+    assert!(ys[0] > frame[1] + 100.0, "from where it was pulled to: {ys:?}");
+    assert!(ys.windows(2).all(|w| w[1] >= w[0] - 0.5), "never back up: {ys:?}");
+    assert!(ys.last().unwrap() > &(ys[0] + 10.0), "on down: {ys:?}");
     settled(&mut rt);
 
     // A quick flick closes it too, though short.
@@ -1382,12 +1477,13 @@ fn a_panel_swiped_down_by_its_header_closes() {
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
 }
 
-#[test]
-fn a_swipe_up_on_a_slider_flings_the_panel_on() {
+/// Opens Basic in a short window and swipes up fast on its Exposure slider with a touch,
+/// starting sideways so the slider takes the finger (as a thumb's swipe does): 360 pt/s at
+/// the lift. Returns Basic and the slider's key.
+fn fling_basic_up(rt: &mut Rt) -> (InstanceId, String) {
     use rune::TouchPhase;
-    let mut rt = opened_at((390.0, 600.0));
-    tap(&mut rt, "tool-builtin.basic");
-    settled(&mut rt);
+    tap(rt, "tool-builtin.basic");
+    settled(rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!()
     };
@@ -1396,8 +1492,6 @@ fn a_swipe_up_on_a_slider_flings_the_panel_on() {
     rt.frame(1.0);
     let mut t = 10.0;
     rt.touch(1, TouchPhase::Started, x, y, t);
-    // Its first points go sideways, so the slider takes the finger (as a thumb's swipe does);
-    // then 6 pt a frame up: 360 pt/s.
     t += 1.0 / 60.0;
     rt.touch(1, TouchPhase::Moved, x + 9.0, y - 2.0, t);
     rt.frame(1.0 / 60.0);
@@ -1408,6 +1502,40 @@ fn a_swipe_up_on_a_slider_flings_the_panel_on() {
     }
     rt.touch(1, TouchPhase::Ended, x + 10.0, y - 50.0, t + 0.005);
     rt.frame(1.0 / 60.0);
+    (id, key)
+}
+
+#[test]
+fn a_fling_stops_once_its_panel_changes_or_closes() {
+    let mut rt = opened_at((390.0, 600.0));
+    // Another tool opened from the row: its panel stays at the top.
+    fling_basic_up(&mut rt);
+    assert!(rt.state.panel_fling.running());
+    tap(&mut rt, "tool-builtin.tone_curve");
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)));
+    assert!(!rt.state.panel_fling.running());
+    assert_eq!(rt.state.panel_scroll.get().offset, 0.0);
+    // The panel closed, here by a tap on the photo; one opened right after stays put too.
+    tap(&mut rt, "tool-builtin.tone_curve");
+    settled(&mut rt);
+    fling_basic_up(&mut rt);
+    assert!(rt.state.panel_fling.running());
+    let (on, _) = on_and_off_the_photo(&mut rt);
+    tap_xy(&mut rt, on);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
+    assert!(!rt.state.panel_fling.running());
+}
+
+#[test]
+fn a_swipe_up_on_a_slider_flings_the_panel_on() {
+    use rune::TouchPhase;
+    let mut rt = opened_at((390.0, 600.0));
+    let (id, key) = fling_basic_up(&mut rt);
+    // The helper's touches ended at about 10.2 s.
+    let t = 10.2;
     let at_lift = rt.state.panel_scroll.get().offset;
     assert!(at_lift > 20.0, "it scrolled: {at_lift}");
     // It carries on after the lift, slowing, then stops.
@@ -1477,7 +1605,7 @@ fn a_slider_drag_tracks_the_finger_from_the_press_once_it_latches() {
 fn a_bar_over_the_photo_moves_its_fit_and_pan_limits_to_the_rest_of_the_stage() {
     // A 1:2 photo in a 400×400 stage with 56 pt covered at the top.
     let zoom = ZoomView::default();
-    zoom.set_covers([56.0, 0.0, 0.0, 0.0]);
+    zoom.set_covers([56.0, 0.0, 0.0, 0.0], 0.0);
     let stage = [400.0, 400.0];
     let fit = zoom.fit_rect(stage[0], stage[1], 0.5);
     assert!((fit[1] - 56.0).abs() < 0.01 && (fit[3] - 344.0).abs() < 0.01, "{fit:?}");
@@ -1491,9 +1619,33 @@ fn a_bar_over_the_photo_moves_its_fit_and_pan_limits_to_the_rest_of_the_stage() 
     let up = z.image_rect(stage[0], stage[1], 0.5);
     assert!((up[1] + up[3] - 400.0).abs() < 0.01, "bottom at the edge: {up:?}");
     // Without the bar, as before: centred at fit, edges at the stage's.
-    zoom.set_covers([0.0; 4]);
+    zoom.set_covers([0.0; 4], 0.0);
     let fit = zoom.fit_rect(stage[0], stage[1], 0.5);
     assert_eq!(fit, [100.0, 0.0, 200.0, 400.0]);
+}
+
+#[test]
+fn in_mask_mode_the_photo_at_fit_eases_when_the_bar_comes_and_goes() {
+    let mut rt = opened();
+    crate::masks::tests::new_mask(&mut rt);
+    crate::masks::tests::adjust(&mut rt);
+    close_panels(&mut rt.state);
+    settled(&mut rt);
+    for hide in [true, false] {
+        rt.frame(1.0);
+        rt.update(|s, _| s.chrome_hidden = hide);
+        let mut eased = 0;
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+            let f = element(&rt, "preview-fit");
+            if (f.rect[1] - f.target[1]).abs() > 0.5 {
+                eased += 1;
+            }
+        }
+        assert!(eased >= 3, "hide {hide}: the fit eased over {eased} frames");
+        let f = element(&rt, "preview-fit");
+        assert!((f.rect[1] - f.target[1]).abs() < 0.5, "and landed: {f:?}");
+    }
 }
 
 #[test]
