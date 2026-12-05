@@ -15,6 +15,11 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <!-- Exports go to the "Prism" album: before Android 10 that is the public Pictures/Prism
+         folder, which needs this. Later versions write through MediaStore without it. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <!-- Prism renders with Vulkan compute (wgpu). -->
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003" android:required="true" />

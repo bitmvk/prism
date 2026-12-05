@@ -4,9 +4,11 @@
 //! With no mask, the bar is all there is: no bottom row, no panel.
 //! With a mask selected, the bottom is the editor's tool row and panels writing to that mask's
 //! adjustments ([`crate::Place::Mask`]), led by the Layers cell: its panel holds the mask's
-//! Hide / Show, Invert and Feather switch over its layer list. Only one panel shows at a time.
-//! With a layer selected (its row's edit button), the bottom is that layer's panel and the layer
-//! takes the photo's one-finger input. A new mask is always made with its first layer, and a new
+//! Hide / Show, Invert and Feather (which opens the feather's panel, with its on / off switch)
+//! over its layer list. Only one panel shows at a time. With a layer selected (its row's edit
+//! button), that layer's panel shows above the same row, and the layer takes the photo's
+//! one-finger input. The bar floats over the photo, which fits and pans in the rest of the
+//! stage ([`crate::ZoomView`]). A new mask is always made with its first layer, and a new
 //! layer always adds; both pick their type in the type dialog. The mask shows in red over the
 //! photo: briefly after it is selected or what it selects changes (not its adjustments), always
 //! while a layer is selected or the overlay is pinned on. While a mask is selected, a pin on the
@@ -19,7 +21,7 @@
 use crate::{
     Ctl, HEADER_H, INTERACTIVE_LONG_EDGE, PANEL_HEADER_H, PHOTO_TOUCH_SLOP, PREVIEW_LONG_EDGE,
     PanelParts, PanelView, Place, QUICK_LONG_EDGE, Quality, STACK_ROW_GAP, STACK_ROW_H, Seg,
-    StageLayout, State, ToastKind, ZoomView, close_panels, entry_button, entry_row, eyedropper,
+    StageLayout, State, ToastKind, close_panels, entry_button, entry_row, eyedropper,
     guard, header_button, history, icon, instance_header, instance_name, modal_layers,
     reorder_handle, reorder_row, segment_button, segmented_control, tool_cell, tool_label,
     value_entry, widgets,
@@ -691,7 +693,7 @@ fn feather_of(m: &MaskStack) -> Option<&Instance> {
     m.mask.modifiers.iter().find(|i| i.tool.0 == FEATHER_TOOL)
 }
 
-/// The Layers panel's Feather row of mask `mask` (the selected one): opens its feather's panel
+/// The Layers panel's Feather button of mask `mask` (the selected one): opens its feather's panel
 /// in place of the Layers panel, first adding the feather (on) as one step when the mask has
 /// none.
 fn open_feather(s: &mut State, mask: InstanceId) {
@@ -731,7 +733,7 @@ fn feather_back(s: &mut State) {
     }
 }
 
-/// Turns mask `mask`'s feather on or off (the Feather switch). Off keeps its amount: the
+/// Turns mask `mask`'s feather on or off (the feather panel's switch). Off keeps its amount: the
 /// modifier stays, disabled. A mask without a feather gets one, on.
 fn toggle_feather(s: &mut State, mask: InstanceId) {
     let has = s
@@ -928,19 +930,29 @@ pub(crate) fn close_picker(s: &mut State) -> bool {
         .is_some_and(|v| v.picker.take().is_some())
 }
 
-/// Puts Mask mode's own panels away: the Layers panel and the feather's.
+/// Puts Mask mode's own panels away: the Layers panel, the feather's and a selected layer's
+/// (selecting its mask again).
 pub(crate) fn close_panels_of_mode(s: &mut State) {
+    // A selected layer's panel is one of them: the mask is selected again.
+    if s.masks.layer_selected() {
+        end_stroke(s);
+        cancel_handle(s);
+    }
     if let Some(v) = &mut s.masks.view {
         v.layers = false;
         v.feather = false;
+        if v.selected != Selected::Mask {
+            v.selected = Selected::Mask;
+            v.place = None;
+        }
     }
 }
 
-/// The Layers cell: opens the Layers panel in place of whatever panel was open, or closes it
-/// (and the feather's, reached from it) when it is open.
+/// The Layers cell: opens the Layers panel in place of whatever panel was open (a selected
+/// layer's too), or closes it (and the feather's, reached from it) when it is open.
 pub(crate) fn tap_layers(s: &mut State) {
     let Some(v) = &s.masks.view else { return };
-    if v.mask.is_none() || v.selected != Selected::Mask {
+    if v.mask.is_none() {
         return;
     }
     if layers_open(s) {
@@ -2270,6 +2282,7 @@ fn cancel_handle(s: &mut State) {
 
 /// Draws a gradient from its mapped handles, so it follows the photo's geometry: the radial's
 /// edge and inner (full effect) ellipse, or the linear's ends and the line between them.
+/// The handle dots are separate elements ([`gradient_layer`]).
 fn gradient_shape(handles: &[(String, [f32; 2])], reach: f32) -> Shape {
     let at = |id: &str| handles.iter().find(|(h, _)| h == id).map(|(_, p)| *p);
     let line = |s: Shape, pts: Vec<[f32; 2]>, alpha: f32| {
@@ -2313,14 +2326,7 @@ fn gradient_shape(handles: &[(String, [f32; 2])], reach: f32) -> Shape {
             }
         }
     }
-    // The center is drawn last: at 100 % feather it covers the feather handle it beats.
-    for (_, p) in handles.iter().filter(|(id, _)| id != "center") {
-        s = widgets::handle_dot(s, *p);
-    }
-    match at("center") {
-        Some(c) => widgets::handle_dot(s, c),
-        None => s,
-    }
+    s
 }
 
 // ── view ────────────────────────────────────────────────────────────
@@ -2576,9 +2582,9 @@ pub(crate) fn bottom_bar(s: &State, row_: El, bottom: f32) -> El {
         .child(row_.grow(1.0).min_w(0.0))
 }
 
-/// The Layers panel's header: the selected mask's Hide / Show and Invert, its Feather (the
-/// name and amount open the feather's panel; the switch turns it on and off, keeping the
-/// amount) and its actions.
+/// The Layers panel's header: the selected mask's Hide / Show, Invert and Feather (filled
+/// while the feather is on; it opens the feather's panel, whose switch turns it on and off),
+/// and its actions.
 fn layers_header(s: &State, m: &MaskStack) -> El {
     let t = tok::theme(true);
     let mask = m.id;
@@ -2616,41 +2622,7 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
     } else {
         ("ui:off", "Show")
     };
-    // No feather: "Add" (tapping adds one). Off: its kept amount, dimmed. On: its amount.
-    let feather = feather_of(m);
-    let on = feather.is_some_and(|f| f.enabled);
-    let radius = feather.map(|f| f.params.get::<f32>("radius").unwrap_or_default());
-    let (amount, amount_color) = match radius {
-        None => ("Add".to_string(), t.text_secondary),
-        Some(r) if on => (format!("{r:.0} px"), t.text_secondary),
-        Some(r) => (format!("{r:.0} px \u{b7} off"), t.text_secondary.alpha(0.6)),
-    };
-    let amount_button = col()
-        .key("mask-feather")
-        .h(LAYERS_HEADER_H)
-        .px(8.0)
-        .justify_center()
-        .radius(10.0)
-        .hover(t.hover)
-        .press(t.press)
-        .role("button")
-        .label(format!("Feather amount, {amount}"))
-        .child(
-            text("Feather")
-                .font(type_::BODY)
-                .color(t.text)
-                .nowrap()
-                .a11y_hidden(),
-        )
-        .child(
-            text(amount)
-                .key("mask-feather-amount")
-                .font(type_::LABEL)
-                .color(amount_color)
-                .nowrap()
-                .a11y_hidden(),
-        )
-        .on_press(move |s: &mut State| open_feather(s, mask));
+    let feather = feather_of(m).is_some_and(|f| f.enabled);
     row()
         .key("mask-layers-header")
         .w_full()
@@ -2669,9 +2641,12 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
                     edit_mask_of(s, mask, Quality::Final, |m| m.mask.invert = !m.mask.invert);
                 }),
         )
+        .child(
+            button("mask-feather", "ui:mask", "Feather", feather)
+                .has_popup(HasPopup::Dialog)
+                .on_press(move |s: &mut State| open_feather(s, mask)),
+        )
         .child(el().grow(1.0))
-        .child(amount_button)
-        .child(feather_switch(on).on_press(move |s: &mut State| toggle_feather(s, mask)))
         .child(
             entry_button(s, "mask-actions".into(), "ui:more", "Mask actions")
                 .has_popup(HasPopup::Menu)
@@ -2866,7 +2841,7 @@ fn layer_canvas(
             && let Some(map) = layer_mapping(s)
             && let Some(eng) = &s.engine
         {
-            visuals = visuals.child(gradient_layer(map, eng.clone(), lay.baked.clone(), aspect));
+            visuals = visuals.child(gradient_layer(s, map, eng.clone(), lay));
         }
         input.on_drag(move |s: &mut State, d: &mut Drag, tx| drag_handles(s, d, aspect, tx))
     } else {
@@ -2974,22 +2949,37 @@ fn overlay_layer(s: &State, lay: &StageLayout) -> El {
     )
 }
 
-fn gradient_layer(map: Mapping, eng: Arc<Engine>, baked: ZoomView, aspect: f32) -> El {
-    // Mapped once: only the stage size can change between rebuilds of the view.
+/// A gradient's lines ([`widgets::photo_lines`]) and its handles ([`widgets::handle_el`]),
+/// both laid out for `lay` and keeping their size on screen while the photo scales live.
+fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) -> El {
+    let lines = s.line_layer(lay);
     let unit = map.handles(&eng, [0.0, 0.0, 1.0, 1.0]);
-    full(el().key("mask-handles"))
-        .shape_with(move |[w, h], _| {
-            let img = baked.image_rect(w, h, aspect);
-            let handles: Vec<(String, [f32; 2])> = unit
-                .iter()
-                .map(|(id, p)| {
-                    let at = [img[0] + p[0] * img[2], img[1] + p[1] * img[3]];
-                    (id.clone(), at)
-                })
-                .collect();
-            gradient_shape(&handles, img[2].hypot(img[3]))
-        })
+    let place = move |img: [f32; 4]| -> Vec<(String, [f32; 2])> {
+        unit.iter()
+            .map(|(id, p)| {
+                let at = [img[0] + p[0] * img[2], img[1] + p[1] * img[3]];
+                (id.clone(), at)
+            })
+            .collect()
+    };
+    let mut dots = place(lines.img);
+    // The center is drawn last: at 100 % feather it covers the feather handle it beats.
+    dots.sort_by_key(|(id, _)| id == "center");
+    let mut layer = full(el().key("mask-handles"))
         .a11y_hidden()
+        .child(widgets::photo_lines(
+            "mask-gradient-lines".into(),
+            &lines,
+            move |img, _, _| gradient_shape(&place(img), img[2].hypot(img[3])),
+        ));
+    for (id, at) in dots {
+        layer = layer.child(widgets::handle_el(
+            format!("mask-handle-{id}"),
+            at,
+            &lines.counter,
+        ));
+    }
+    layer
 }
 
 /// The brush's size: at the finger while painting, in the middle while Size is changed.

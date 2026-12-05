@@ -17,9 +17,11 @@ use crate::jobs::Job;
 use crate::library::THUMB_LONG_EDGE;
 use crate::media::Thumb;
 use crate::{
-    FindOriginal, PREVIEW_LONG_EDGE, content_key, export_jpeg, guard, nd_export, open_plan,
+    FindOriginal, PREVIEW_LONG_EDGE, content_key, export, guard, nd_export, open_plan,
     reeditable_original,
 };
+use crate::export::{ExportChoice, ExportLocation};
+use crate::media::Media;
 use prism_core::Engine;
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::engine::RenderRequest;
@@ -197,16 +199,11 @@ fn renumber(e: &mut StackEntry, base: u64) {
 
 /// What one batch job did.
 pub(crate) enum Done {
-    /// Photo `id` rendered for export, to be saved as `name`.
+    /// A photo exported to the export location.
     Exported {
-        id: u64,
-        name: String,
-        jpeg: Vec<u8>,
-        /// Something was left out of the file (see [`nd_export::finish`]).
+        /// Something was left out of the file (see [`export::render_file`]).
         warning: bool,
     },
-    /// An export was written.
-    Wrote,
     /// Photo `id` with the pasted edits: its file's content key, the record to save and its
     /// new thumbnail.
     Pasted {
@@ -268,36 +265,25 @@ fn with_photo<T>(
     r
 }
 
-/// Renders photo `id` (`handle`, edits in `store`) to the export's JPEG.
+/// Exports a photo (`handle`, edits in `store`) as `choice` into `location`, named after its
+/// file (a taken name gets a numeric suffix).
 pub(crate) fn export_job(
     ctx: Ctx,
-    id: u64,
     handle: FileHandle,
     store: Arc<dyn EditStore>,
-    quality: u8,
-    opts: nd_export::Options,
+    choice: ExportChoice,
+    media: Arc<dyn Media>,
+    location: ExportLocation,
 ) -> Job<Done> {
     Box::new(move || {
-        let name = handle.name().to_string();
-        with_photo(&ctx, handle, store.as_ref(), |eng, o| {
-            let jpeg = export_jpeg(eng, &o.rec, quality)?;
-            let (jpeg, notice) = nd_export::finish(jpeg, Some(&o.original), &o.rec, opts);
-            Ok(Done::Exported {
-                id,
-                name,
-                jpeg,
-                warning: notice.is_some_and(|n| n.warning),
-            })
+        let name = export::file_name(export::stem(handle.name()), choice.format.extension());
+        let file = with_photo(&ctx, handle, store.as_ref(), |eng, o| {
+            export::render_file(eng, &o.rec, Some(&o.original), &choice, media.as_ref())
+        })?;
+        media.write_export(&location, &name, choice.mime(), &file.bytes)?;
+        Ok(Done::Exported {
+            warning: file.notice.is_some_and(|n| n.warning),
         })
-    })
-}
-
-/// Writes an export's bytes to the file the user chose.
-pub(crate) fn write_job(to: FileHandle, jpeg: Vec<u8>) -> Job<Done> {
-    Box::new(move || {
-        to.write_bytes(&jpeg)
-            .map_err(|e| format!("write failed: {e}"))?;
-        Ok(Done::Wrote)
     })
 }
 

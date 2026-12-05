@@ -6,7 +6,9 @@ id = "builtin.geometry"
 # `guides` (input-frame point pairs) and the solved `guide_*` offsets. The lens focal is
 # read at render time from the source metadata, not saved in params.
 # v5: each guide gets `enabled` (default true); a hidden guide is left out of the solve.
-version = 5
+# v6: `constrain` defaults to true and alone decides whether `geometry.scale` auto-fits
+# (no more "always constrained while untouched"); v5 records migrate to render the same.
+version = 6
 name = "Geometry"
 icon = "icon.svg"
 input = "rgb"
@@ -114,7 +116,7 @@ kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
 [[params.kind.struct.fields]]
 key = "constrain"
 label = "Constrain crop"
-kind = { bool = { default = false } }
+kind = { bool = { default = true } }
 
 [[params.kind.struct.fields]]
 key = "scale_manual"

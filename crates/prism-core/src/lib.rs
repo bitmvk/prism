@@ -6,6 +6,7 @@ mod dng;
 pub mod edit;
 pub mod engine;
 mod exec;
+pub mod export;
 pub mod geom;
 pub mod gpu;
 pub mod icc;
@@ -28,6 +29,10 @@ pub use edit::{
 };
 #[cfg(feature = "test-util")]
 pub use engine::DebugStats;
+pub use export::{
+    ExportDepth, ExportImage, ExportPixels, ExportSize, ExportSpace, SharpenAmount, SharpenMedium,
+    Sharpening,
+};
 pub use engine::{
     Engine, ExportFormat, Issue, ProbePoint, RenderRequest, RenderStats, RenderedPixels,
 };

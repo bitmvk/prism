@@ -25,7 +25,10 @@ case "$ABI" in
 esac
 
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
-NDK="${ANDROID_NDK_HOME:-$(ls -1d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -n 1)}"
+# A pinned NDK, so two machines build the same app (crates/prism-jxl/build.rs pins the same).
+NDK_VERSION=29.0.14206865
+NDK="${ANDROID_NDK_HOME:-$SDK/ndk/$NDK_VERSION}"
+[ -d "$NDK" ] || { echo "no NDK at $NDK: install NDK $NDK_VERSION or set ANDROID_NDK_HOME" >&2; exit 2; }
 PLATFORM_DIR="$(ls -1d "$SDK"/platforms/android-* | sort -V | tail -n 1)"
 BUILD_TOOLS="$(ls -1d "$SDK"/build-tools/* | sort -V | tail -n 1)"
 ANDROID_JAR="$PLATFORM_DIR/android.jar"

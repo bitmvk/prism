@@ -4,9 +4,11 @@
 //! so the library keeps that reference instead of a copy.
 //!
 //! [`Media`] is the only way app code reaches the platform's photos (and, on Android, its
-//! files folder). The Android side is a stopgap bridge of Prism's own until Rune offers media
-//! access; switching to Rune's API then only replaces `media_android.rs` behind this trait.
+//! files folder, the export location and the HEIC encoder). The Android side is a stopgap
+//! bridge of Prism's own until Rune offers media access; switching to Rune's API then only
+//! replaces `media_android.rs` behind this trait.
 
+use crate::export::ExportLocation;
 use rune::FileHandle;
 #[cfg(not(target_os = "android"))]
 use std::path::{Path, PathBuf};
@@ -241,6 +243,176 @@ pub(crate) trait Media: Send + Sync {
     fn decode_image(&self, _bytes: &[u8], _long_edge: Option<u32>) -> Result<Option<Thumb>, String> {
         Ok(None)
     }
+    /// Writes an export file into `to` as `name` (MIME type `mime`), or, when that name is
+    /// taken, as the first free [`crate::export::unique_name`]. Returns the name written.
+    fn write_export(
+        &self,
+        _to: &ExportLocation,
+        _name: &str,
+        _mime: &str,
+        _bytes: &[u8],
+    ) -> Result<String, String> {
+        Err("exports can't be saved here".into())
+    }
+    /// Opens the platform's folder picker for the export location; its answer shows in a
+    /// later [`Media::picked_export_folder`]. False when the platform has none (the app then
+    /// asks with Rune's folder dialog).
+    fn pick_export_folder(&self) -> bool {
+        false
+    }
+    /// The folder picker's answer, once: `Some(None)` when it was cancelled.
+    fn picked_export_folder(&self) -> Option<Option<ExportLocation>> {
+        None
+    }
+    /// `to` is no longer the export location: gives up what the platform kept for it (a
+    /// folder's persisted permission).
+    fn release_export_folder(&self, _to: &ExportLocation) {}
+    /// The platform can write HEIC ([`Media::encode_heic`]).
+    fn heic_supported(&self) -> bool {
+        false
+    }
+    /// A HEIC file of `img` (8-bit, even sides, sRGB) at quality 0–100, with `exif` (a TIFF
+    /// block) when given.
+    fn encode_heic(
+        &self,
+        _img: &prism_core::ExportImage,
+        _quality: u8,
+        _exif: Option<&[u8]>,
+    ) -> Result<Vec<u8>, String> {
+        Err("HEIC isn't available on this device".into())
+    }
+    /// The test media's export sink.
+    #[cfg(test)]
+    fn exports(&self) -> Option<&ExportSink> {
+        None
+    }
+}
+
+/// One file a test export wrote.
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct ExportedFile {
+    pub(crate) to: ExportLocation,
+    pub(crate) name: String,
+    pub(crate) mime: String,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// Test media's export location, in memory: the files written, whether HEIC encodes, and the
+/// folder picker's next answer.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct ExportSink {
+    pub(crate) files: std::sync::Mutex<Vec<ExportedFile>>,
+    pub(crate) heic: std::sync::atomic::AtomicBool,
+    /// What the platform folder picker answers; `None` for no platform picker.
+    pub(crate) folder: std::sync::Mutex<Option<Option<ExportLocation>>>,
+    /// Folders given up ([`Media::release_export_folder`]).
+    pub(crate) released: std::sync::Mutex<Vec<ExportLocation>>,
+    /// The picker is open: its answer shows once.
+    picking: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl ExportSink {
+    pub(crate) fn write(&self, to: &ExportLocation, name: &str, mime: &str, bytes: &[u8]) -> Result<String, String> {
+        let mut files = self.files.lock().unwrap();
+        let taken: Vec<String> = files.iter().filter(|f| f.to == *to).map(|f| f.name.clone()).collect();
+        let name = crate::export::unique_name(name, &taken);
+        files.push(ExportedFile {
+            to: to.clone(),
+            name: name.clone(),
+            mime: mime.into(),
+            bytes: bytes.to_vec(),
+        });
+        Ok(name)
+    }
+
+    pub(crate) fn pick(&self) -> bool {
+        let has = self.folder.lock().unwrap().is_some();
+        self.picking.store(has, std::sync::atomic::Ordering::SeqCst);
+        has
+    }
+
+    pub(crate) fn picked(&self) -> Option<Option<ExportLocation>> {
+        if !self.picking.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        self.folder.lock().unwrap().clone()
+    }
+
+    /// A stand-in HEIC: its brand and the I420 pixels' size.
+    pub(crate) fn heic(&self, img: &prism_core::ExportImage) -> Result<Vec<u8>, String> {
+        if !self.heic.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("HEIC isn't available on this device".into());
+        }
+        let yuv = crate::export::i420(img);
+        Ok([&b"\0\0\0\x18ftypheic"[..], &(yuv.len() as u32).to_le_bytes()].concat())
+    }
+}
+
+/// Implements the export half of [`Media`] with an [`ExportSink`] (tests).
+#[cfg(test)]
+macro_rules! export_sink_media {
+    ($sink:ident) => {
+        fn write_export(
+            &self,
+            to: &crate::export::ExportLocation,
+            name: &str,
+            mime: &str,
+            bytes: &[u8],
+        ) -> Result<String, String> {
+            self.$sink.write(to, name, mime, bytes)
+        }
+        fn pick_export_folder(&self) -> bool {
+            self.$sink.pick()
+        }
+        fn picked_export_folder(&self) -> Option<Option<crate::export::ExportLocation>> {
+            self.$sink.picked()
+        }
+        fn heic_supported(&self) -> bool {
+            self.$sink.heic.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn release_export_folder(&self, to: &crate::export::ExportLocation) {
+            self.$sink.released.lock().unwrap().push(to.clone());
+        }
+        fn encode_heic(
+            &self,
+            img: &prism_core::ExportImage,
+            _quality: u8,
+            _exif: Option<&[u8]>,
+        ) -> Result<Vec<u8>, String> {
+            self.$sink.heic(img)
+        }
+        fn exports(&self) -> Option<&crate::media::ExportSink> {
+            Some(&self.$sink)
+        }
+    };
+}
+#[cfg(test)]
+pub(crate) use export_sink_media;
+
+/// Writes `bytes` into folder `dir` as `name` or the first free name after it (desktop).
+#[cfg(not(target_os = "android"))]
+pub(crate) fn write_into_folder(dir: &Path, name: &str, bytes: &[u8]) -> Result<String, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let taken: Vec<String> = std::fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let name = crate::export::unique_name(name, &taken);
+    let path = dir.join(&name);
+    // `create_new`: never overwrite a file that appeared meanwhile.
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| format!("can't write {}: {e}", path.display()))?;
+    use std::io::Write;
+    f.write_all(bytes)
+        .map_err(|e| format!("can't write {}: {e}", path.display()))?;
+    Ok(name)
 }
 
 /// Sorts `items` newest first (by [`MediaItem::date`]), ties by URI so the order is stable.
@@ -520,6 +692,21 @@ impl Media for FolderMedia {
     fn exists(&self, uris: &[String]) -> Vec<Exists> {
         uris.iter().map(|u| file_exists(Path::new(u))).collect()
     }
+
+    /// The Prism album is `Pictures/Prism`; a picked folder is a path.
+    fn write_export(
+        &self,
+        to: &ExportLocation,
+        name: &str,
+        _mime: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
+        let dir = match to {
+            ExportLocation::PrismAlbum => self.root.join("Prism"),
+            ExportLocation::Folder { uri, .. } => PathBuf::from(uri),
+        };
+        write_into_folder(&dir, name, bytes)
+    }
 }
 
 /// No photos at all (a platform without a media source).
@@ -537,6 +724,42 @@ impl Media for NoMedia {
     }
     fn exists(&self, uris: &[String]) -> Vec<Exists> {
         vec![Exists::Unknown; uris.len()]
+    }
+}
+
+/// No photos, exports kept in memory (tests).
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestMedia {
+    pub(crate) exports: ExportSink,
+}
+
+#[cfg(test)]
+impl Media for TestMedia {
+    fn access(&self) -> Access {
+        Access::Full
+    }
+    fn items(&self) -> Result<Vec<MediaItem>, String> {
+        Ok(Vec::new())
+    }
+    fn open(&self, _: &str, _: &str) -> Result<FileHandle, String> {
+        Err("the photo is no longer there".into())
+    }
+    fn exists(&self, uris: &[String]) -> Vec<Exists> {
+        vec![Exists::Unknown; uris.len()]
+    }
+    export_sink_media!(exports);
+}
+
+/// What tests run on: no photos, exports kept in memory ([`TestMedia`]).
+pub(crate) fn for_tests() -> std::sync::Arc<dyn Media> {
+    #[cfg(test)]
+    {
+        std::sync::Arc::new(TestMedia::default())
+    }
+    #[cfg(not(test))]
+    {
+        std::sync::Arc::new(NoMedia)
     }
 }
 

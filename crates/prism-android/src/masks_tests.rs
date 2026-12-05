@@ -899,8 +899,8 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
 fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
-    // A layer selected: its panel, and no bottom row at all.
-    assert!(!has(&rt, "tool-builtin.basic") && !has(&rt, "mask-row"));
+    // A layer selected: its panel, over the mask's bottom row.
+    assert!(has(&rt, "tool-builtin.basic") && has(&rt, "tool-layers"));
     let mask = rt.state.masks.open_mask().expect("a mask");
     tap(&mut rt, &format!("mask-thumb-{}", mask.0));
     settled(&mut rt);
@@ -990,12 +990,21 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     });
     settled(&mut rt);
     let pan = rt.state.zoom.pan;
-    drag(&mut rt, c, (c.0 + 30.0, c.1));
+    // Away from the mask's pin, which the zoom brought near `c`.
+    let off_pin = (p[0] + p[2] * 0.3, c.1);
+    drag(&mut rt, off_pin, (off_pin.0 + 30.0, off_pin.1));
     settled(&mut rt);
     assert_ne!(rt.state.zoom.pan, pan);
 
-    // A single tap on the photo hides the controls, the bar and the pins too.
+    // A single tap on the photo closes the adjustment's panel; with none open, the next hides
+    // the controls, the bar and the pins too.
     rt.state.settings.photo_drag = crate::settings::PhotoDrag::Adjust;
+    rt.frame(1.0);
+    tap_at(&mut rt, c);
+    rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
+    assert!(!rt.state.chrome_hidden);
+    settled(&mut rt);
     rt.frame(1.0);
     tap_at(&mut rt, c);
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);
@@ -1011,6 +1020,9 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     element_rect(&rt, "mask-bar");
 
     // Deleting the last instance leaves the panel on a pending one, as in the editor.
+    tap(&mut rt, "tool-builtin.basic");
+    settled(&mut rt);
+    assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     rt.update(|s, _| crate::delete_instance(s, id));
     assert!(entries(&rt).is_empty());
     assert_eq!(rt.state.pending.as_ref().unwrap().tool.0, "builtin.basic");
@@ -1176,7 +1188,9 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
     done(&mut rt);
     assert!(!rt.state.masks.open());
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
-    assert_eq!((rt.state.zoom.zoom, rt.state.zoom.pan), zoom);
+    // The same zoom and sideways pan; vertically the photo re-centres in the stage the mask
+    // bar no longer covers.
+    assert_eq!((rt.state.zoom.zoom, rt.state.zoom.pan[0]), (zoom.0, zoom.1[0]));
     element_rect(&rt, "library");
 
     // Back leaves too, after closing an open menu.
@@ -1586,7 +1600,7 @@ fn another_photo_leaves_mask_mode() {
 fn exports_include_the_mask() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let plain = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
+    let plain = eng.export_jpeg_bytes(rt.state.rec.as_ref().unwrap(), 92).unwrap();
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
@@ -1603,7 +1617,7 @@ fn exports_include_the_mask() {
             .unwrap();
         });
     });
-    let masked = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
+    let masked = eng.export_jpeg_bytes(rt.state.rec.as_ref().unwrap(), 92).unwrap();
     let px = |jpeg: &[u8], x, y| {
         image::load_from_memory(jpeg)
             .unwrap()
@@ -2063,7 +2077,6 @@ fn the_top_bar_stays_a_slim_picker_and_the_layers_panel_fits_a_narrow_phone() {
             "mask-hide",
             "mask-invert",
             "mask-feather",
-            "mask-feather-switch",
             "mask-actions",
         ] {
             let r = element_rect(&rt, key);
@@ -2163,7 +2176,7 @@ fn the_selected_thumbnails_ring_is_inset_evenly_and_names_show_whole() {
 fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let plain = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
+    let plain = eng.export_jpeg_bytes(rt.state.rec.as_ref().unwrap(), 92).unwrap();
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
@@ -2179,11 +2192,11 @@ fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
             .get_pixel(160, 105)
             .0
     };
-    let masked = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
+    let masked = eng.export_jpeg_bytes(rt.state.rec.as_ref().unwrap(), 92).unwrap();
     assert!(px(&masked)[1] > px(&plain)[1] + 30);
     tap(&mut rt, "mask-hide");
     settled(&mut rt);
-    let hidden = crate::export_jpeg(&eng, rt.state.rec.as_ref().unwrap(), 92).unwrap();
+    let hidden = eng.export_jpeg_bytes(rt.state.rec.as_ref().unwrap(), 92).unwrap();
     let (a, b) = (px(&plain), px(&hidden));
     assert!(
         a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 6),
@@ -2209,48 +2222,27 @@ fn the_type_dialog_fits_a_narrow_phone() {
     }
 }
 
-/// With a layer selected Mask mode has no bottom row: the layer's panel takes its room (its
-/// controls show whole on a phone), Back returns to the mask's adjustments, and the bar spans
-/// the photo.
+/// With a layer selected Mask mode keeps its bottom row, the layer's panel above it as every
+/// panel is (capped like them, scrolling beyond), Back returns to the mask's adjustments, and
+/// the bar spans the photo.
 #[test]
-fn a_selected_layer_has_no_bottom_row_and_back_returns_to_its_mask() {
+fn a_selected_layer_keeps_the_bottom_row_and_back_returns_to_its_mask() {
     let mut rt = opened_at((390.0, 844.0));
     add(&mut rt, "builtin.mask.brush");
     settled(&mut rt);
     // Past the panel's height animation.
     rt.frame(1.0);
     assert!(rt.state.masks.layer_selected());
-    assert!(!has(&rt, "mask-row") && !has(&rt, "tool-builtin.basic"));
+    assert!(has(&rt, "tool-layers") && has(&rt, "tool-builtin.basic"));
     assert_bar_spans_the_stage(&rt);
-    // The panel shows its content whole (a third of this window would cut it): its last
-    // control, Layer strength, lies wholly inside it.
+    // The panel is capped like any (a third of the window) and ends where the row starts.
     let id = layer_of(&rt.state);
-    let cap = (844.0_f32 / 3.0).floor() + crate::TOOL_ROW_H;
-    assert!(crate::tests::panel_fits(
-        &rt,
-        &format!("panel-layer-{}", id.0),
-        &layer_sliders(&rt.state, id),
-        cap
-    ));
-    let panel = element_rect(&rt, "panel");
-    let strength = element_rect(&rt, &crate::param_key(id, &[Seg::Density]));
-    let knob = widgets::SLIDER_KNOB_D * 0.5;
-    let mid = strength[1] + strength[3] * 0.5;
-    assert!(
-        mid - knob >= panel[1] && mid + knob <= panel[1] + panel[3],
-        "Layer strength {strength:?} in {panel:?}"
-    );
-    let strength_label = element_rect(
-        &rt,
-        &format!("{}-value", crate::param_key(id, &[Seg::Density])),
-    );
-    assert!(
-        strength_label[1] >= panel[1],
-        "{strength_label:?} in {panel:?}"
-    );
-    assert!(panel[3] <= cap + 0.5, "{panel:?}");
-    // Nothing under it: the panel reaches the window's bottom edge.
-    assert!((panel[1] + panel[3] - 844.0).abs() < 0.5, "{panel:?}");
+    let panel = element_rect(&rt, &format!("panel-layer-{}", id.0));
+    let shell = element_rect(&rt, "panel-shell");
+    let row = element_rect(&rt, "mask-tool-row");
+    assert!(shell[3] <= (844.0_f32 / 3.0).floor() + 0.5, "{shell:?}");
+    assert!((shell[1] + shell[3] - row[1]).abs() < 0.5, "{shell:?} {row:?}");
+    assert!(panel[2] > 0.0);
     // The mask's thumbnail says it leads back to the adjustments.
     let mask = rt.state.masks.open_mask().expect("a mask");
     let thumb = format!("mask-thumb-{}", mask.0);
@@ -2285,15 +2277,14 @@ fn layer_sliders(s: &State, id: InstanceId) -> Vec<String> {
         .collect()
 }
 
-/// A layer's panel is as tall as its rows, up to its cap (a third of the window and the bottom
-/// row's room). On a tall phone the Brush, Radial and Linear panels show whole (packing their
-/// sliders where needed); Color Range's picker keeps its height, so its panel scrolls (accepted:
-/// a few panels may scroll). On shorter windows what can't fit whole scrolls full-size rows;
-/// every hit area stays 48.
+/// A layer's panel is as tall as its rows, up to its cap (a third of the window, as every
+/// panel's). On a tall phone Linear's panel shows whole (packing its sliders where needed); what
+/// doesn't fit scrolls full-size rows (accepted: a few panels may scroll). Every hit area stays
+/// 48.
 #[test]
 fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0), (320.0, 700.0)] {
-        let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
+        let cap = (size.1 / 3.0).floor();
         for tool in [
             "builtin.mask.brush",
             "builtin.mask.radial",
@@ -2309,36 +2300,34 @@ fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
                 &layer_sliders(&rt.state, id),
                 cap,
             );
-            if size.1 == 844.0 {
-                assert_eq!(fits, tool != "builtin.mask.color", "{size:?}: {tool}");
-            }
-            if tool == "builtin.mask.linear" {
+            // Capped at a third of the window over the bottom row, Linear's panel shows whole
+            // on a tall phone; the others may scroll.
+            if size.1 == 844.0 && tool == "builtin.mask.linear" {
                 assert!(fits, "{size:?}: {tool}");
             }
         }
     }
 }
 
-/// A layer that isn't its mask's first has no hint line, so its rows pack less (or not at all).
+/// A layer that isn't its mask's first has no hint line, so its rows pack less (or not at all);
+/// its panel is sized as modelled.
 #[test]
 fn later_layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0)] {
-        let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
+        let cap = (size.1 / 3.0).floor();
         let mut rt = opened_at(size);
         add(&mut rt, "builtin.mask.linear");
         for tool in ["builtin.mask.brush", "builtin.mask.radial"] {
             let id = add_layer_of(&mut rt, tool);
             rt.frame(1.0);
             assert_ne!(layer_ids(&rt.state)[0], id, "not the first layer");
-            let fits = crate::tests::panel_fits(
+            // Sized and packed as modelled, scrolling what doesn't fit.
+            crate::tests::panel_fits(
                 &rt,
                 &format!("panel-layer-{}", id.0),
                 &layer_sliders(&rt.state, id),
                 cap,
             );
-            if size.1 == 844.0 {
-                assert!(fits, "{size:?}: {tool}");
-            }
             adjust(&mut rt);
         }
     }
@@ -2426,10 +2415,10 @@ fn the_mask_bar_spans_a_wide_stage_with_many_masks() {
     assert_bar_spans_the_stage(&rt);
 }
 
-/// With a layer selected (no bottom row) the panel's card runs through the bottom safe-area
-/// inset, as the bottom row's does, and the panel's content stays above it.
+/// With a layer selected the bottom row stays, running through the bottom safe-area inset,
+/// and the panel sits above it.
 #[test]
-fn a_selected_layer_panel_fills_the_bottom_inset() {
+fn a_selected_layer_panel_sits_above_the_row_in_the_bottom_inset() {
     let mut rt = opened_at((390.0, 844.0));
     let inset = 24.0;
     rt.set_safe_area([0.0, 0.0, inset, 0.0]);
@@ -2438,16 +2427,9 @@ fn a_selected_layer_panel_fills_the_bottom_inset() {
     rt.frame(1.0);
     assert!(rt.state.masks.layer_selected());
     let shell = element_rect(&rt, "panel-shell");
-    let fill = element_rect(&rt, "panel-inset");
-    assert!(
-        (shell[1] + shell[3] - (844.0 - inset)).abs() < 0.5,
-        "{shell:?}"
-    );
-    assert!(
-        (fill[1] - (844.0 - inset)).abs() < 0.5 && (fill[3] - inset).abs() < 0.5,
-        "{fill:?}"
-    );
-    assert!((fill[2] - 390.0).abs() < 0.5, "{fill:?}");
+    let row = element_rect(&rt, "mask-tool-row");
+    assert!((shell[1] + shell[3] - row[1]).abs() < 0.5, "{shell:?} {row:?}");
+    assert!((row[1] + row[3] - 844.0).abs() < 0.5, "{row:?}");
 }
 
 /// Each layer row in the Layers panel has its own ×: one step, undone like any other, and
@@ -2504,36 +2486,20 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     tap(&mut rt, "mask-invert");
     assert!(!mask_of(&rt.state).mask.invert);
 
-    // The switch: on adds the feather as one step, staying in the Layers panel.
-    // The switch's knob sits at its track's start while off, at its end while on.
-    let switch_on = |rt: &Rt| {
-        let track = element_rect(rt, "mask-feather-switch-track");
-        let knob = element_rect(rt, "mask-feather-switch-knob");
-        knob[0] + knob[2] * 0.5 > track[0] + track[2] * 0.5
-    };
-    rt.frame(1.0);
-    assert!(!switch_on(&rt));
-    assert_eq!(label(&rt, "mask-feather-amount"), "Add", "no feather yet");
+    // Feather is a plain button here: no switch in the Layers panel. It opens the feather's
+    // panel, adding the feather (on) as one step when the mask has none.
+    assert!(!has(&rt, "mask-feather-switch"), "the switch is the feather panel's");
     let before = steps(&rt.state);
-    tap(&mut rt, "mask-feather-switch");
+    tap(&mut rt, "mask-feather");
     settled(&mut rt);
     assert_eq!(steps(&rt.state), before + 1);
     assert_eq!(mask_of(&rt.state).mask.modifiers.len(), 1);
     let feather = mask_of(&rt.state).mask.modifiers[0].id;
     assert!(mask_of(&rt.state).mask.modifiers[0].enabled);
-    assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
-    rt.frame(1.0);
-    assert!(switch_on(&rt));
-    assert_eq!(label(&rt, "mask-feather-amount"), "20 px");
-
-    // The name and amount open the feather's panel, where the amount is set.
-    tap(&mut rt, "mask-feather");
-    settled(&mut rt);
     assert_eq!(
         crate::panel_view(&rt.state),
         PanelView::MaskFeather(feather)
     );
-    assert_eq!(mask_of(&rt.state).mask.modifiers.len(), 1, "no second");
     let radius = crate::param_key(feather, &[Seg::Key("radius".into())]);
     element_rect(&rt, &radius);
     rt.update(|s, _| {
@@ -2553,30 +2519,30 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     };
     let (on, params) = amount(&rt);
     assert!(on);
-    // Back: the Layers panel again, showing the amount.
+    // The feather panel's switch turns it off and on; the amount stays.
+    let switch_on = |rt: &Rt| {
+        let track = element_rect(rt, "mask-feather-switch-track");
+        let knob = element_rect(rt, "mask-feather-switch-knob");
+        knob[0] + knob[2] * 0.5 > track[0] + track[2] * 0.5
+    };
+    rt.frame(1.0);
+    assert!(switch_on(&rt));
+    tap(&mut rt, "mask-feather-switch");
+    rt.frame(1.0);
+    assert!(!switch_on(&rt));
+    assert_eq!(amount(&rt), (false, params.clone()), "its amount kept");
+    tap(&mut rt, "mask-feather-switch");
+    assert_eq!(amount(&rt), (true, params.clone()));
+    // Back: the Layers panel again, where Feather opens the same feather (no second).
     tap(&mut rt, "mask-feather-back");
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
-    let shown = label(&rt, "mask-feather-amount");
-    assert!(shown.ends_with(" px") && shown != "20 px", "{shown}");
-    // The switch turns it off and on; the amount stays.
-    tap(&mut rt, "mask-feather-switch");
-    let (on, after) = amount(&rt);
-    assert!(!on, "off");
-    assert_eq!(after, params, "its amount kept");
-    assert_eq!(
-        label(&rt, "mask-feather-amount"),
-        format!("{shown} \u{b7} off"),
-        "the kept amount, off"
-    );
-    assert_eq!(mask_of(&rt.state).mask.modifiers.len(), 1);
-    tap(&mut rt, "mask-feather-switch");
-    assert_eq!(amount(&rt), (true, params));
-    assert_eq!(label(&rt, "mask-feather-amount"), shown);
-    // The feather panel's own switch is the same one.
+    assert!(!has(&rt, "mask-feather-switch"));
     tap(&mut rt, "mask-feather");
-    tap(&mut rt, "mask-feather-switch");
-    assert!(!amount(&rt).0);
-    tap(&mut rt, "mask-feather-switch");
+    assert_eq!(
+        crate::panel_view(&rt.state),
+        PanelView::MaskFeather(feather)
+    );
+    assert_eq!(mask_of(&rt.state).mask.modifiers.len(), 1, "no second");
     // The Layers cell, lit for both, closes the feather's panel and Layers together.
     assert!(layers_open(&rt.state));
     tap(&mut rt, "tool-layers");
@@ -2971,7 +2937,7 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
 
 /// With a mask selected, Mask mode's bottom row leads with the Layers cell, before every cell
 /// of the editor's own row and level with it. With no mask there is no bottom row, so no
-/// Layers cell; with a layer selected its panel takes the row.
+/// Layers cell; with a layer selected the row stays under its panel.
 #[test]
 fn layers_is_the_first_cell_of_a_masks_bottom_row() {
     let mut rt = opened_at((390.0, 844.0));
@@ -2981,7 +2947,7 @@ fn layers_is_the_first_cell_of_a_masks_bottom_row() {
         assert!(!has(&rt, key), "no mask: no {key}");
     }
     add(&mut rt, "builtin.mask.radial");
-    assert!(!has(&rt, "tool-layers"), "a layer's panel takes the row");
+    assert!(has(&rt, "tool-layers"), "a layer's panel sits above the row");
     adjust(&mut rt);
     rt.frame(1.0);
     let layers = element_rect(&rt, "tool-layers");
@@ -3066,8 +3032,15 @@ fn only_one_panel_shows_at_a_time_and_the_layers_cell_toggles_its_panel() {
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     assert!(!layers_open(&rt.state));
 
-    // A tap on the photo, away from the pins, hides the controls and the open panel.
+    // A tap on the photo, away from the pins, closes the open panel; with none open, the
+    // next hides the controls.
     tap(&mut rt, "tool-layers");
+    settled(&mut rt);
+    let p = on_photo(&rt, [0.1, 0.9]);
+    tap_at(&mut rt, p);
+    rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.05);
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
+    assert!(!rt.state.chrome_hidden);
     settled(&mut rt);
     let p = on_photo(&rt, [0.1, 0.9]);
     tap_at(&mut rt, p);
@@ -3090,7 +3063,7 @@ fn a_layer_rows_edit_button_opens_its_panel_and_back_returns_to_layers() {
     tap(&mut rt, &format!("mask-layer-edit-{}", first.0));
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(first));
     assert_eq!(rt.state.masks.open_layer(), Some(first));
-    assert!(!has(&rt, "tool-layers"), "the layer's panel takes the row");
+    assert!(has(&rt, "tool-layers"), "the layer's panel sits above the row");
     tap(&mut rt, &format!("mask-thumb-{}", mask.0));
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
     tap(&mut rt, &format!("mask-layer-edit-{}", second.0));

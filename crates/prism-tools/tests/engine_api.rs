@@ -294,6 +294,38 @@ fn export_matches_screen_and_embeds_icc() {
     assert_eq!(image::open(dir.join("out.jpg")).unwrap().width(), W);
 }
 
+/// `export_image` scales to the asked long edge exactly, never enlarges, renders 16-bit when
+/// asked, and the new formats export through `export` too.
+#[test]
+fn export_image_sizes_to_the_long_edge_without_upscaling() {
+    use prism_core::{ExportDepth, ExportPixels, ExportSize};
+    let eng = engine();
+    let rec = pattern_record(&eng, "export-size");
+    // W x H = 64 x 48: a 32 px long edge halves it.
+    let half = eng
+        .export_image(&rec, ExportDepth::Eight, ExportSize::LongEdge(32), None)
+        .unwrap();
+    assert_eq!(half.size, prism_core::Size::new(32, 24));
+    assert!(matches!(half.pixels, ExportPixels::Rgb8(ref p) if p.len() == 32 * 24 * 3));
+    let big = eng
+        .export_image(&rec, ExportDepth::Sixteen, ExportSize::LongEdge(4096), None)
+        .unwrap();
+    assert_eq!(big.size, prism_core::Size::new(W, H));
+    assert!(matches!(big.pixels, ExportPixels::Rgb16(_)));
+
+    let dir = tmp("export-formats");
+    for (name, fmt) in [
+        ("out.webp", ExportFormat::WebP { quality: None }),
+        ("out.tif", ExportFormat::Tiff16),
+        ("out.jxl", ExportFormat::Jxl { quality: Some(90), sixteen_bit: false }),
+        ("out.avif", ExportFormat::Avif { quality: 80, ten_bit: true }),
+    ] {
+        eng.export(&rec, &dir.join(name), fmt).unwrap();
+        assert!(std::fs::metadata(dir.join(name)).unwrap().len() > 0, "{name}");
+    }
+    assert_eq!(image::open(dir.join("out.tif")).unwrap().width(), W);
+}
+
 #[test]
 fn cache_resumes_from_the_deepest_unchanged_entry() {
     let eng = engine();
