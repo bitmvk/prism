@@ -1,5 +1,6 @@
 package app.prism.editor
 
+import android.content.Intent
 import android.os.Bundle
 import dev.rune.RuneActivity
 
@@ -16,6 +17,14 @@ class PrismActivity : RuneActivity() {
     override fun onResume() {
         super.onResume()
         PrismMedia.resumed()
+    }
+
+    /** The export folder picker answers through [PrismMedia]; everything else is Rune's. */
+    @Deprecated("Activity result API of the platform")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (!PrismMedia.onActivityResult(requestCode, resultCode, data)) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
     }
 
     override fun onDestroy() {

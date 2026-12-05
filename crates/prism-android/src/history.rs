@@ -164,8 +164,13 @@ pub(crate) fn gesture_settled(s: &mut State) {
 }
 
 /// Undoes or redoes one step. A gesture under way is cancelled first. Unapplied guides
-/// ([`crate::pending_guides`]) are the newest change: Undo drops them, and Redo waits.
+/// ([`crate::pending_guides`]) are always the newest change (any other value change
+/// applies them first): Undo drops them, and Redo waits. A guide drag under way ends first, so its
+/// release cannot stage the dropped guides again.
 pub(crate) fn step(s: &mut State, dir: Dir, tx: &mut Tx) {
+    if s.guide_drag.take().is_some() {
+        tx.cancel_pointer();
+    }
     if s.guides_pending.is_some() {
         if dir == Dir::Undo {
             crate::pending_guides::discard(s);

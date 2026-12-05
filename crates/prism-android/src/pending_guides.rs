@@ -5,11 +5,16 @@
 //! frame). Done writes the list as one edit (one undo step); deleting, hiding or showing a
 //! guide writes at once, together with whatever was pending.
 //!
-//! Leaving the panel with unapplied guides (Back, a tab, the tool row, the Library) asks
-//! Apply, Discard or Cancel ([`dialog`]), unless the "Unapplied guides when leaving"
-//! setting ([`UnappliedGuides`]) already answers. Any other way out applies them, or
-//! discards them when that is the setting ([`poll`]). While guides are pending, Undo drops
-//! them and Redo waits, as after any new change.
+//! Leaving the panel with unapplied guides (Back, a swipe or tap that closes it, the tool
+//! row, Export, the Library) asks Apply, Discard or Cancel ([`dialog`]), unless the
+//! "Unapplied guides when leaving" setting ([`UnappliedGuides`]) already answers. A teardown
+//! with no one to ask (the app paused, the GPU lost) settles them by the setting, applying
+//! at Ask ([`settle`]); any other way the panel closes does the same ([`poll`]).
+//!
+//! Unapplied guides are always the newest change: any other value change applies them
+//! first, as their own undo step (`write_param`; in the panel that is Constrain crop, and
+//! every way out settles them). So Undo drops them, and Redo waits while there are any, as
+//! after any new change.
 
 use std::rc::Rc;
 
@@ -137,20 +142,50 @@ pub(crate) fn cancel_dialog(s: &mut State) -> bool {
 }
 
 /// Pending guides whose panel closed some other way (a path that does not [`hold`]) are
-/// applied, or discarded when that is the setting, so they never linger unseen.
+/// settled ([`settle`]), so they never linger unseen.
 pub(crate) fn poll(s: &mut State) {
     let Some(id) = s.guides_pending.as_ref().map(|p| p.instance) else {
         return;
     };
-    if s.guides_leave.is_some() || s.guided_open == Some(id) {
-        return;
+    if s.guides_leave.is_none() && s.guided_open != Some(id) {
+        settle(s);
     }
+}
+
+/// Settles pending guides with no one to ask: discards them when the setting is Discard
+/// (or their instance is gone), else applies them. An open leave dialog is dropped. Returns
+/// whether anything was pending.
+pub(crate) fn settle(s: &mut State) -> bool {
+    s.guides_leave = None;
+    let Some(id) = s.guides_pending.as_ref().map(|p| p.instance) else {
+        return false;
+    };
     if s.find_instance(id).is_none() || s.settings.unapplied_guides == UnappliedGuides::Discard {
         discard(s);
     } else {
         done(s);
     }
+    true
 }
+
+/// The app went to the background (Android's pause or stop arrives as the window losing
+/// focus): settle pending guides and keep the edits, since the process may not come back.
+pub(crate) fn on_window_focus(s: &mut State, focused: bool, _: &mut Tx) {
+    if !focused && settle(s) {
+        crate::library_ui::save_now(s);
+    }
+}
+
+/// The Done footer's height (its button and bottom padding) while instance `id` shows it.
+pub(crate) fn footer_height(s: &State, id: InstanceId) -> f32 {
+    if s.guided_open == Some(id) && pending(s, id) {
+        DONE_H + crate::PANEL_PAD_B
+    } else {
+        0.0
+    }
+}
+
+const DONE_H: f32 = 48.0;
 
 /// The Guided panel's full-width Done button, while instance `id` has unapplied guides.
 pub(crate) fn done_button(s: &State, id: InstanceId) -> Option<El> {
@@ -162,7 +197,7 @@ pub(crate) fn done_button(s: &State, id: InstanceId) -> Option<El> {
         row()
             .key(format!("guides-done-{}", id.0))
             .w_full()
-            .h(48.0)
+            .h(DONE_H)
             .center()
             .radius(12.0)
             .fill(tok::accent(0, true))

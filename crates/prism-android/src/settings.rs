@@ -5,6 +5,10 @@
 //! and [`Settings::store`]. Changed on the Settings screen
 //! ([`crate::library_ui::settings_view`]) and, for the pins, the tool row.
 
+use crate::export::{
+    BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, ExportQuality, FileFormat,
+    SharpenChoice, SizeChoice,
+};
 use crate::{State, ToastKind};
 use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
@@ -16,6 +20,12 @@ const EXPORT_QUALITY: &str = "settings.export_quality";
 const RAW_VIGNETTE_CORRECTION: &str = "settings.raw_vignette_correction";
 const REEDITABLE_EXPORT: &str = "settings.reeditable_export";
 const KEEP_LOCATION: &str = "settings.keep_location";
+const EXPORT_FORMAT: &str = "settings.export_format";
+const EXPORT_BIT_DEPTH: &str = "settings.export_bit_depth";
+const EXPORT_SIZE: &str = "settings.export_size";
+const EXPORT_COLOR_SPACE: &str = "settings.export_color_space";
+const EXPORT_SHARPENING: &str = "settings.export_sharpening";
+const EXPORT_LOCATION: &str = "settings.export_location";
 const UNAPPLIED_GUIDES: &str = "settings.unapplied_guides";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -25,8 +35,16 @@ pub(crate) struct Settings {
     /// The tool row's pinned cells, in order: tool ids, or the Masks cell's id. `None` until
     /// the user changes them: the row then shows [`crate::tool_row::DEFAULT_PINS`].
     pub(crate) pinned_tools: Option<Vec<String>>,
-    /// JPEG quality of exports.
+    /// Export defaults (the export panel starts from these; see [`Settings::export_choice`]).
+    pub(crate) export_format: FileFormat,
+    /// Quality of lossy exports (per format, [`ExportQuality::for_format`]).
     pub(crate) export_quality: ExportQuality,
+    pub(crate) export_bit_depth: BitDepthChoice,
+    pub(crate) export_size: SizeChoice,
+    pub(crate) export_color_space: ColorSpaceChoice,
+    pub(crate) export_sharpening: SharpenChoice,
+    /// Where exports are written.
+    pub(crate) export_location: ExportLocation,
     /// A raw photo opened for the first time (no saved edits) starts with Vignette Correction
     /// on.
     pub(crate) raw_vignette_correction: bool,
@@ -47,7 +65,13 @@ impl Default for Settings {
         Self {
             photo_drag: PhotoDrag::default(),
             pinned_tools: None,
+            export_format: FileFormat::default(),
             export_quality: ExportQuality::default(),
+            export_bit_depth: BitDepthChoice::default(),
+            export_size: SizeChoice::default(),
+            export_color_space: ColorSpaceChoice::default(),
+            export_sharpening: SharpenChoice::default(),
+            export_location: ExportLocation::default(),
             raw_vignette_correction: true,
             reeditable_export: false,
             keep_location: false,
@@ -63,7 +87,13 @@ impl Settings {
         Self {
             photo_drag: p.get(PHOTO_DRAG).unwrap_or(d.photo_drag),
             pinned_tools: p.get(PINNED_TOOLS),
+            export_format: p.get(EXPORT_FORMAT).unwrap_or(d.export_format),
             export_quality: p.get(EXPORT_QUALITY).unwrap_or(d.export_quality),
+            export_bit_depth: p.get(EXPORT_BIT_DEPTH).unwrap_or(d.export_bit_depth),
+            export_size: p.get(EXPORT_SIZE).unwrap_or(d.export_size),
+            export_color_space: p.get(EXPORT_COLOR_SPACE).unwrap_or(d.export_color_space),
+            export_sharpening: p.get(EXPORT_SHARPENING).unwrap_or(d.export_sharpening),
+            export_location: p.get(EXPORT_LOCATION).unwrap_or(d.export_location),
             raw_vignette_correction: p
                 .get(RAW_VIGNETTE_CORRECTION)
                 .unwrap_or(d.raw_vignette_correction),
@@ -80,8 +110,26 @@ impl Settings {
         if self.photo_drag != stored.photo_drag {
             p.set(PHOTO_DRAG, &self.photo_drag)?;
         }
+        if self.export_format != stored.export_format {
+            p.set(EXPORT_FORMAT, &self.export_format)?;
+        }
         if self.export_quality != stored.export_quality {
             p.set(EXPORT_QUALITY, &self.export_quality)?;
+        }
+        if self.export_bit_depth != stored.export_bit_depth {
+            p.set(EXPORT_BIT_DEPTH, &self.export_bit_depth)?;
+        }
+        if self.export_size != stored.export_size {
+            p.set(EXPORT_SIZE, &self.export_size)?;
+        }
+        if self.export_color_space != stored.export_color_space {
+            p.set(EXPORT_COLOR_SPACE, &self.export_color_space)?;
+        }
+        if self.export_sharpening != stored.export_sharpening {
+            p.set(EXPORT_SHARPENING, &self.export_sharpening)?;
+        }
+        if self.export_location != stored.export_location {
+            p.set(EXPORT_LOCATION, &self.export_location)?;
         }
         if self.raw_vignette_correction != stored.raw_vignette_correction {
             p.set(RAW_VIGNETTE_CORRECTION, &self.raw_vignette_correction)?;
@@ -103,6 +151,32 @@ impl Settings {
         }
         Ok(())
     }
+
+    /// The export defaults as one export's choice.
+    pub(crate) fn export_choice(&self) -> ExportChoice {
+        ExportChoice {
+            format: self.export_format,
+            quality: self.export_quality,
+            depth: self.export_bit_depth,
+            size: self.export_size,
+            space: self.export_color_space,
+            sharpen: self.export_sharpening,
+            keep_location: self.keep_location,
+            reeditable: self.reeditable_export,
+        }
+    }
+
+    /// Makes `c` the export defaults.
+    pub(crate) fn set_export_choice(&mut self, c: ExportChoice) {
+        self.export_format = c.format;
+        self.export_quality = c.quality;
+        self.export_bit_depth = c.depth;
+        self.export_size = c.size;
+        self.export_color_space = c.space;
+        self.export_sharpening = c.sharpen;
+        self.keep_location = c.keep_location;
+        self.reeditable_export = c.reeditable;
+    }
 }
 
 /// What a one-finger drag on the photo does while a tool with sliders is open.
@@ -123,40 +197,6 @@ impl PhotoDrag {
         match self {
             Self::Adjust => "Always adjust",
             Self::AdjustWhenNotZoomed => "Only when not zoomed",
-        }
-    }
-}
-
-/// JPEG quality of exports.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ExportQuality {
-    /// Quality 80: smaller files.
-    Smaller,
-    /// Quality 92 (what exports used before this setting).
-    #[default]
-    High,
-    /// Quality 100.
-    Maximum,
-}
-
-impl ExportQuality {
-    pub(crate) const ALL: [ExportQuality; 3] = [Self::Smaller, Self::High, Self::Maximum];
-
-    /// The JPEG encoder's quality, 1–100.
-    pub(crate) fn jpeg_quality(self) -> u8 {
-        match self {
-            Self::Smaller => 80,
-            Self::High => 92,
-            Self::Maximum => 100,
-        }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Smaller => "Smaller",
-            Self::High => "High",
-            Self::Maximum => "Maximum",
         }
     }
 }
@@ -221,5 +261,27 @@ mod tests {
         s.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
         s.store(&mut p).unwrap();
         assert_eq!(p.get::<String>(EXPORT_QUALITY).as_deref(), Some("newer"));
+    }
+
+    #[test]
+    fn export_defaults_round_trip_under_their_own_keys() {
+        let mut p = Prefs::memory();
+        let mut s = Settings::load(&p);
+        assert_eq!(s.export_choice(), ExportChoice::default());
+        s.export_format = FileFormat::Jxl;
+        s.export_quality = ExportQuality::Lossless;
+        s.export_bit_depth = BitDepthChoice::High;
+        s.export_size = SizeChoice::LongEdge(3000);
+        s.export_color_space = ColorSpaceChoice::DisplayP3;
+        s.export_sharpening =
+            SharpenChoice::On(crate::export::Medium::Screen, crate::export::Amount::Low);
+        s.export_location = ExportLocation::Folder {
+            uri: "content://tree/x".into(),
+            name: "Exports".into(),
+        };
+        s.store(&mut p).unwrap();
+        assert_eq!(Settings::load(&p), s);
+        assert_eq!(p.get::<String>(EXPORT_FORMAT).as_deref(), Some("jxl"));
+        assert_eq!(p.get::<String>(EXPORT_QUALITY).as_deref(), Some("lossless"));
     }
 }

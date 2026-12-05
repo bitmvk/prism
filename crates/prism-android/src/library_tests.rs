@@ -29,6 +29,7 @@ struct FakeMedia {
     /// Gives a system thumbnail of every photo as MediaStore does for raws: the stored image,
     /// never turned by its orientation.
     system_thumbs: AtomicBool,
+    exports: crate::media::ExportSink,
 }
 
 impl FakeMedia {
@@ -58,6 +59,7 @@ impl FakeMedia {
 }
 
 impl Media for FakeMedia {
+    crate::media::export_sink_media!(exports);
     fn access(&self) -> Access {
         self.access.lock().unwrap().unwrap_or(Access::Full)
     }
@@ -524,12 +526,12 @@ fn settings_change_and_are_kept() {
     let mut rt = app_on(phone(), Some(&dir));
     tap(&mut rt, "library-settings");
     assert_eq!(rt.state.lib.screen, Screen::Settings);
-    tap(&mut rt, "setting-quality-2");
+    tap(&mut rt, "setting-export-quality-maximum");
     tap(&mut rt, "setting-gesture-1");
     tap(&mut rt, "setting-vignette-off");
     assert!(!rt.state.settings.reeditable_export && !rt.state.settings.keep_location);
-    tap(&mut rt, "setting-reeditable-on");
-    tap(&mut rt, "setting-location-on");
+    tap(&mut rt, "setting-export-reeditable-on");
+    tap(&mut rt, "setting-export-location-on");
     assert_eq!(
         rt.state.settings.unapplied_guides,
         settings::UnappliedGuides::Ask,
@@ -538,7 +540,7 @@ fn settings_change_and_are_kept() {
     tap(&mut rt, "setting-guides-2");
     let st = &rt.state.settings;
     assert_eq!(st.unapplied_guides, settings::UnappliedGuides::Discard);
-    assert_eq!(st.export_quality, settings::ExportQuality::Maximum);
+    assert_eq!(st.export_quality, crate::export::ExportQuality::Maximum);
     assert_eq!(st.photo_drag, settings::PhotoDrag::AdjustWhenNotZoomed);
     assert!(!st.raw_vignette_correction);
     assert!(st.reeditable_export && st.keep_location);
@@ -823,27 +825,26 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
 
 #[test]
 fn an_export_still_rendering_when_the_editor_is_left_finishes() {
-    let mut rt = app_on(phone(), None);
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a"]);
     settle(&mut rt, "open", |s| s.has_preview && quiet(s));
     // Holding the render lock keeps the export from finishing before the editor is left.
     let lock = rt.state.render_lock.clone();
     let held = lock.lock().unwrap();
-    tap(&mut rt, "export");
+    crate::tests::export_now(&mut rt);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.exported.is_pending());
     escape(&mut rt);
     assert_eq!(rt.state.lib.screen, Screen::Library);
     assert!(rt.state.rec.is_none());
     drop(held);
-    // A full-resolution render: give a loaded machine time (as `settle` does).
-    wait_for(&mut rt, "the save dialog", |rt| rt.file_dialog().is_some());
-    let target = FileHandle::from_bytes("out.jpg", Vec::new());
-    rt.resolve_file_dialog_handle(Some(target.clone())).unwrap();
     settle(&mut rt, "written", |s| {
         toast_text(s).starts_with("Exported")
     });
-    assert!(target.read_bytes().unwrap().starts_with(&[0xFF, 0xD8]));
+    let files = media.exports.files.lock().unwrap().clone();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].bytes.starts_with(&[0xFF, 0xD8]));
     assert!(!rt.state.closed_export);
     // Then its pixels are freed (on a worker, under the render lock).
     let eng = rt.state.engine.clone().unwrap();
@@ -864,7 +865,7 @@ fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     assert!(!rt.state.rec.as_ref().unwrap().stack.is_empty());
     let lock = rt.state.render_lock.clone();
     let held = lock.lock().unwrap();
-    tap(&mut rt, "export");
+    crate::tests::export_now(&mut rt);
     rt.frame(1.0 / 60.0);
     leave_editor(&mut rt);
     // Opening another photo would free the exported one's pixels: it waits.
@@ -874,14 +875,11 @@ fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     assert_eq!(toast_text(&rt.state), "Finishing export…");
     assert!(!rt.state.open_in_flight);
     drop(held);
-    wait_for(&mut rt, "the save dialog", |rt| rt.file_dialog().is_some());
-    assert!(rt.state.rec.is_none() && !rt.state.open_in_flight);
-    let target = FileHandle::from_bytes("out.jpg", Vec::new());
-    rt.resolve_file_dialog_handle(Some(target.clone())).unwrap();
     settle(&mut rt, "written and opened", |s| {
         s.lib.editing == Some(c) && s.has_preview && quiet(s)
     });
-    assert!(target.read_bytes().unwrap().starts_with(&[0xFF, 0xD8]));
+    let files = crate::tests::exports_of(&rt.state);
+    assert!(files[0].bytes.starts_with(&[0xFF, 0xD8]));
     assert_eq!(rt.state.lib.screen, Screen::Editor);
     assert!(
         rt.state.rec.as_ref().unwrap().stack.is_empty(),
@@ -1178,31 +1176,187 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
 }
 
 #[test]
-fn selected_photos_export_one_save_dialog_at_a_time() {
-    let mut rt = app_on(phone(), None);
+fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
     settle(&mut rt, "imported", quiet);
+    // Defaults: 16-bit TIFF, a custom 80 px long edge.
+    tap(&mut rt, "library-settings");
+    tap(&mut rt, "setting-export-format-tif");
+    tap(&mut rt, "setting-export-depth-high");
+    tap(&mut rt, "setting-export-size-custom");
+    rt.update(|s, _| s.export_edge = Some(rune::TextEdit::new("80")));
+    tap(&mut rt, "settings-back");
+    assert_eq!(
+        rt.state.settings.export_size,
+        crate::export::SizeChoice::LongEdge(80),
+        "leaving Settings takes the typed size"
+    );
     let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
     long_press(&mut rt, &format!("lib-photo-{a}"));
     tap(&mut rt, &format!("lib-photo-{c}"));
     tap(&mut rt, "library-export");
     assert!(has(&rt, "library-batch"));
-    // A tap on a photo meanwhile waits for the batch.
-    wait_for(&mut rt, "the first save dialog", |rt| {
-        rt.file_dialog().is_some()
-    });
-    let first = FileHandle::from_bytes("1.jpg", Vec::new());
-    rt.resolve_file_dialog_handle(Some(first.clone())).unwrap();
-    wait_for(&mut rt, "the second save dialog", |rt| {
-        rt.file_dialog().is_some()
-    });
-    // Cancelling one skips it.
-    rt.resolve_file_dialog_handle(None).unwrap();
     settle(&mut rt, "exported", |s| s.lib.batch.is_none() && quiet(s));
-    assert_eq!(toast_text(&rt.state), "Exported 1 photo, 1 skipped");
-    assert!(first.read_bytes().unwrap().starts_with(&[0xFF, 0xD8]));
+    assert!(rt.file_dialog().is_none(), "no save dialog");
+    assert_eq!(toast_text(&rt.state), "Exported 2 photos");
+    let files = media.exports.files.lock().unwrap().clone();
+    let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["a.tif", "c.tif"]);
+    for (f, size) in files.iter().zip([(80, 50), (50, 80)]) {
+        assert_eq!(f.to, crate::export::ExportLocation::PrismAlbum);
+        assert_eq!(f.mime, "image/tiff");
+        let img = image::load_from_memory(&f.bytes).unwrap();
+        assert_eq!((img.width(), img.height()), size, "{}", f.name);
+        assert_eq!(img.color(), image::ColorType::Rgb16);
+    }
     let eng = rt.state.engine.clone().unwrap();
     assert_eq!(eng.source_count(), 0, "the batch frees what it decoded");
+}
+
+#[test]
+fn settings_choose_the_export_folder_and_go_back_to_the_album() {
+    let media = phone();
+    let folder = crate::export::ExportLocation::Folder {
+        uri: "content://tree/exports".into(),
+        name: "Exports".into(),
+    };
+    *media.exports.folder.lock().unwrap() = Some(Some(folder.clone()));
+    let dir = temp_dir("export-folder");
+    let mut rt = app_on(media.clone(), Some(&dir));
+    tap(&mut rt, "library-settings");
+    assert!(!has(&rt, "setting-export-album"), "already the album");
+    tap(&mut rt, "setting-export-folder");
+    settle(&mut rt, "the picked folder", |s| {
+        s.settings.export_location == folder
+    });
+    rt.frame(0.0);
+    assert!(crate::tests::texts(&rt).iter().any(|t| t.starts_with("Exports.")));
+    // Kept across launches.
+    let reloaded = app_on(phone(), Some(&dir));
+    assert_eq!(reloaded.state.settings.export_location, folder);
+    tap(&mut rt, "setting-export-album");
+    assert_eq!(
+        rt.state.settings.export_location,
+        crate::export::ExportLocation::PrismAlbum
+    );
+    assert_eq!(
+        *media.exports.released.lock().unwrap(),
+        std::slice::from_ref(&folder),
+        "the folder's kept permission is given up"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_hold_the_export_defaults() {
+    let mut rt = app_on(phone(), None);
+    tap(&mut rt, "library-settings");
+    tap(&mut rt, "setting-export-format-jxl");
+    tap(&mut rt, "setting-export-quality-lossless");
+    tap(&mut rt, "setting-export-depth-high");
+    tap(&mut rt, "setting-export-size-2048");
+    tap(&mut rt, "setting-export-space-rec2020");
+    tap(&mut rt, "setting-export-sharpen-glossy");
+    tap(&mut rt, "setting-export-amount-low");
+    tap(&mut rt, "setting-export-location-on");
+    use crate::export::*;
+    let st = &rt.state.settings;
+    assert_eq!(st.export_format, FileFormat::Jxl);
+    assert_eq!(st.export_quality, ExportQuality::Lossless);
+    assert_eq!(st.export_bit_depth, BitDepthChoice::High);
+    assert_eq!(st.export_size, SizeChoice::LongEdge(2048));
+    assert_eq!(st.export_color_space, ColorSpaceChoice::Rec2020);
+    assert_eq!(
+        st.export_sharpening,
+        SharpenChoice::On(Medium::GlossyPaper, Amount::Low)
+    );
+    assert!(st.keep_location);
+    assert_eq!(st.export_location, ExportLocation::PrismAlbum);
+    // Re-editable is JPEG only here too.
+    assert!(has(&rt, "setting-export-reeditable-na"));
+}
+
+#[test]
+fn leaving_settings_with_the_system_back_takes_a_typed_size() {
+    let mut rt = app_on(phone(), None);
+    tap(&mut rt, "library-settings");
+    tap(&mut rt, "setting-export-size-custom");
+    rt.update(|s, _| s.export_edge = Some(rune::TextEdit::new("3000")));
+    escape(&mut rt);
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(
+        rt.state.settings.export_size,
+        crate::export::SizeChoice::LongEdge(3000)
+    );
+    assert!(rt.state.export_edge.is_none(), "the field doesn't come back");
+}
+
+#[test]
+fn a_library_export_waits_for_the_editors() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", quiet);
+    open_from_library(&mut rt, "fake:a");
+    let lock = rt.state.render_lock.clone();
+    let held = lock.lock().unwrap();
+    crate::tests::export_now(&mut rt);
+    leave_editor(&mut rt);
+    let c = photo_id(&rt.state, "fake:c");
+    long_press(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, "library-export");
+    assert!(rt.state.lib.batch.is_none(), "no batch while the editor's export runs");
+    assert_eq!(toast_text(&rt.state), "An export is still running");
+    drop(held);
+    settle(&mut rt, "the editor's export lands", |s| {
+        !s.export_running() && quiet(s)
+    });
+    tap(&mut rt, "library-export");
+    settle(&mut rt, "exported", |s| s.lib.batch.is_none() && quiet(s));
+    assert_eq!(media.exports.files.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_heic_default_exports_as_jpeg_where_the_phone_cant_write_heic() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", quiet);
+    rt.state.settings.export_format = crate::export::FileFormat::Heic;
+    let a = photo_id(&rt.state, "fake:a");
+    long_press(&mut rt, &format!("lib-photo-{a}"));
+    tap(&mut rt, "library-export");
+    settle(&mut rt, "exported", |s| s.lib.batch.is_none() && quiet(s));
+    assert_eq!(
+        toast_text(&rt.state),
+        "Exported 1 photo as JPEG (this phone can't write HEIC)"
+    );
+    let files = media.exports.files.lock().unwrap().clone();
+    assert_eq!(files[0].name, "a.jpg");
+}
+
+#[test]
+fn without_a_platform_picker_the_export_folder_is_asked_with_a_folder_dialog() {
+    let media = phone();
+    let mut rt = app_on(media, None);
+    tap(&mut rt, "library-settings");
+    tap(&mut rt, "setting-export-folder");
+    rt.frame(0.0);
+    assert!(matches!(
+        rt.file_dialog(),
+        Some((rune::FileDialogKind::Folder, _))
+    ));
+    rt.resolve_file_dialog(Some("/tmp/prism-out".into())).unwrap();
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.settings.export_location,
+        crate::export::ExportLocation::Folder {
+            uri: "/tmp/prism-out".into(),
+            name: "prism-out".into()
+        }
+    );
 }
 
 #[test]
@@ -1391,4 +1545,58 @@ fn reset_makes_the_thumbnail_again_and_skips_photos_without_edits() {
         "its new thumbnail stays"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Guides waiting for Done when the app goes to the background (Android's pause arrives as
+/// the window losing focus) or the GPU is lost are settled by the setting before the edits
+/// are saved: applied at Ask (no one to ask) and Apply, dropped at Discard.
+#[test]
+fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
+    use crate::settings::UnappliedGuides;
+    for (setting, gpu_lost) in [
+        (UnappliedGuides::Ask, false),
+        (UnappliedGuides::Discard, false),
+        (UnappliedGuides::Ask, true),
+        (UnappliedGuides::Discard, true),
+    ] {
+        let mut rt = app_on(phone(), None);
+        import(&mut rt, &["fake:a"]);
+        settle(&mut rt, "open", |s| s.has_preview && quiet(s));
+        let photo = rt.state.lib.editing.expect("editing");
+        rt.state.settings.unapplied_guides = setting;
+        tap(&mut rt, "tool-builtin.geometry");
+        let id = rt.state.pending.as_ref().map(|p| p.id).or(rt.state.selected).unwrap();
+        rt.update(|s, _| {
+            crate::open_guided(s, id);
+            crate::pending_guides::stage(
+                s,
+                id,
+                vec![crate::Guide {
+                    start: prism_core::Pt::new(0.2, 0.15),
+                    end: prism_core::Pt::new(0.24, 0.6),
+                    enabled: true,
+                }],
+            );
+        });
+        assert!(rt.state.guides_pending.is_some());
+        if gpu_lost {
+            rt.update(|s, _| s.engine_lost());
+        } else {
+            rt.window_focus(false);
+        }
+        settle(&mut rt, "saved", quiet);
+        assert!(rt.state.guides_pending.is_none());
+        let guides = saved(&rt, photo)
+            .and_then(|rec| {
+                rec.stack.iter().find_map(|e| match e {
+                    prism_core::edit::StackEntry::Tool(i) if i.id == id => {
+                        Some(crate::instance_guides(i).len())
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or(0);
+        let want = usize::from(setting == UnappliedGuides::Ask);
+        assert_eq!(guides, want, "{setting:?}, GPU lost {gpu_lost}");
+    }
 }

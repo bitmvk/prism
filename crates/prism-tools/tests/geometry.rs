@@ -2090,60 +2090,90 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
     assert!(roi_stats.dispatches >= 1, "{roi_stats:?}");
 }
 
-/// v5 → v6: `geometry.constrain` becomes the only rule (default true). v5 constrained
-/// untouched Geometry whatever the switch said, so those records get true; touched records
-/// keep their stored value (missing was v5's default, false). Nothing else changes, so every
-/// record renders as before and keeps fitting (or not) on the next edit as it did in v5.
+/// v5 → v6: `geometry.constrain` becomes the only rule (default true). The records are
+/// written as v5 saved them: v5 constrained an untouched Geometry whatever the switch said
+/// (so its Scale is fitted), and a touched one (a warp, a guide, shown or hidden, or a Scale
+/// set by hand) only with the switch on. Untouched records get true; touched ones keep their
+/// stored value (missing was v5's default, false). Only `constrain` is rewritten, and no
+/// render reads it, so each renders as before; the next crop change fits exactly when v5's
+/// would have (later edits follow v6's single rule).
 #[test]
 fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
     use prism_core::params::ParamValue as V;
     let eng = engine();
-    for touched in [false, true] {
-        for stored in [None, Some(false), Some(true)] {
-            let mut rec = flat_record(&eng, "geom-v5-constrain", 0.5);
-            let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-            let set = |rec: &mut prism_core::EditRecord, path: &str, v: V| {
-                eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
+    let mut fitted = flat_record(&eng, "geom-v5-fit", 0.5);
+    let fid = push(&eng, &mut fitted, "builtin.geometry", |_| {});
+    eng.set_param(&mut fitted, fid, &ParamPath::parse("crop.straighten"), V::Float(10.0))
+        .unwrap();
+    let fit = geom_f(&fitted, fid, "geometry.scale");
+    assert!(fit > 100.0);
+    let hidden = guides_value_shown(&[(Pt::new(0.2, 0.15), Pt::new(0.24, 0.6), false)]);
+    // (case, geometry fields as v5 saved them besides Straighten 10, stored constrain, want)
+    type Case<'a> = (&'a str, Vec<(&'a str, V)>, Option<bool>, bool);
+    let cases: Vec<Case> = vec![
+        ("untouched", vec![("scale", V::Float(fit))], None, true),
+        ("untouched, off", vec![("scale", V::Float(fit))], Some(false), true),
+        ("untouched, on", vec![("scale", V::Float(fit))], Some(true), true),
+        ("vertical", vec![("vertical", V::Float(20.0))], None, false),
+        ("vertical, off", vec![("vertical", V::Float(20.0))], Some(false), false),
+        ("hidden guide", vec![("guides", hidden.clone())], None, false),
+        (
+            "hand scale",
+            vec![("scale", V::Float(150.0)), ("scale_manual", V::Bool(true))],
+            Some(false),
+            false,
+        ),
+    ];
+    for (case, fields, stored, want) in cases {
+        let mut rec = flat_record(&eng, "geom-v5-constrain", 0.5);
+        let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+        let inst = rec.find_mut(id).unwrap();
+        inst.tool_version = 5;
+        if let Some(V::Struct(c)) = inst.params.0.get_mut("crop") {
+            c.insert("straighten".into(), V::Float(10.0));
+        }
+        if let Some(V::Struct(g)) = inst.params.0.get_mut("geometry") {
+            g.insert("rotate".into(), V::Float(10.0));
+            for (k, v) in fields {
+                g.insert(k.into(), v);
+            }
+            match stored {
+                Some(b) => g.insert("constrain".into(), V::Bool(b)),
+                None => g.remove("constrain"),
             };
-            set(&mut rec, "geometry.constrain", V::Bool(false));
-            set(&mut rec, "crop.straighten", V::Float(10.0));
-            if touched {
-                set(&mut rec, "geometry.vertical", V::Float(20.0));
-            }
-            let inst = rec.find_mut(id).unwrap();
-            inst.tool_version = 5;
-            if let Some(V::Struct(g)) = inst.params.0.get_mut("geometry") {
-                match stored {
-                    Some(b) => g.insert("constrain".into(), V::Bool(b)),
-                    None => g.remove("constrain"),
-                };
-            }
-            let before = inst.params.clone();
-            let case = format!("touched {touched}, stored {stored:?}");
+        }
+        let before = inst.params.clone();
 
-            eng.upgrade(&mut rec);
-            let i = rec.find(id).unwrap();
-            assert_eq!(i.tool_version, 6);
-            let want = !touched || stored == Some(true);
-            assert_eq!(
-                i.params.get_at_as::<bool>("geometry.constrain"),
-                Some(want),
-                "{case}"
-            );
-            let mut rest = i.params.clone();
-            let mut old = before.clone();
-            for p in [&mut rest, &mut old] {
-                if let Some(V::Struct(g)) = p.0.get_mut("geometry") {
-                    g.remove("constrain");
-                }
+        eng.upgrade(&mut rec);
+        let i = rec.find(id).unwrap();
+        assert_eq!(i.tool_version, 6);
+        assert_eq!(
+            i.params.get_at_as::<bool>("geometry.constrain"),
+            Some(want),
+            "{case}"
+        );
+        let mut rest = i.params.clone();
+        let mut old = before.clone();
+        for p in [&mut rest, &mut old] {
+            if let Some(V::Struct(g)) = p.0.get_mut("geometry") {
+                g.remove("constrain");
             }
-            assert_eq!(rest, old, "only constrain is rewritten: {case}");
-            assert!(eng.validate(&rec).is_empty(), "{case}");
+        }
+        assert_eq!(rest, old, "only constrain is rewritten: {case}");
+        assert!(eng.validate(&rec).is_empty(), "{case}");
 
-            // The next straighten tick fits exactly when v5 would have.
-            set(&mut rec, "crop.straighten", V::Float(15.0));
-            let scale = geom_f(&rec, id, "geometry.scale");
-            assert_eq!(scale > 100.0, want, "{case}: scale {scale}");
+        // The crop-rect path (what a crop change and the lens-warp refit run) fits exactly
+        // when v5 would have: an untouched record keeps its fit, a touched one with the
+        // switch off keeps its Scale.
+        let scale = geom_f(&rec, id, "geometry.scale");
+        let rect = rec.find(id).unwrap().params.get_at("crop.rect").cloned().unwrap();
+        eng.set_param(&mut rec, id, &ParamPath::parse("crop.rect"), rect)
+            .unwrap();
+        let after = geom_f(&rec, id, "geometry.scale");
+        if want {
+            assert!((after - fit).abs() <= 0.011, "{case}: refit {after} vs {fit}");
+        } else {
+            assert_eq!(after, scale, "{case}: no refit");
         }
     }
 }
