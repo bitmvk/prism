@@ -1,6 +1,7 @@
 //! Headless tests of the Library, the import picker and Settings, on a fake media source.
 
 use super::*;
+use crate::library::THUMB_BUCKETS;
 use crate::library_ui::{LibraryUi, Screen};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::tests::{idle, settle, tap, toast_text};
@@ -123,6 +124,22 @@ impl Media for FakeMedia {
         let name = if name.is_empty() { &item.name } else { name };
         Ok(FileHandle::from_bytes(name.to_string(), bytes.clone()))
     }
+    /// The platform reads [`heic`] files (which the app can't), as Android's ImageDecoder does.
+    fn decode_image(&self, bytes: &[u8], long_edge: Option<u32>) -> Result<Option<Thumb>, String> {
+        let Some(inner) = bytes.strip_prefix(HEIC_BOX) else {
+            return Ok(None);
+        };
+        let img = image::load_from_memory(inner).map_err(|e| e.to_string())?;
+        Ok(Some(crate::media::fit_thumb(img, long_edge.unwrap_or(u32::MAX))))
+    }
+}
+
+/// The `ftyp` box a HEIC file starts with.
+const HEIC_BOX: &[u8] = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
+
+/// A "HEIC" only [`FakeMedia::decode_image`] reads: `png` behind a HEIC's first box.
+fn heic(png: &[u8]) -> Vec<u8> {
+    [HEIC_BOX, png].concat()
 }
 
 fn png(w: u32, h: u32, tint: u8) -> Vec<u8> {
@@ -414,7 +431,7 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
     assert_eq!(rt.state.lib.screen, Screen::Library);
     settle(&mut rt, "thumbnail saved", quiet);
     assert!(rt.state.lib.library.get(id).unwrap().edited);
-    assert!(rt.state.lib.library.thumb_path(id).unwrap().is_file());
+    assert!(rt.state.lib.library.has_thumb(id));
     drop(rt);
 
     // A new launch: the library and the edits are still there.
@@ -555,7 +572,7 @@ fn a_failed_open_after_another_photo_leaves_both_untouched() {
     rt.frame(1.0 / 60.0);
     settle(&mut rt, "thumbnails", quiet);
     let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
-    let c_thumb = rt.state.lib.library.thumb_path(c).unwrap();
+    let c_thumb = rt.state.lib.library.thumb_path(c, THUMB_BUCKETS[0]).unwrap();
     let c_before = std::fs::read(&c_thumb).expect("c's thumbnail kept");
 
     tap(&mut rt, &format!("lib-photo-{a}"));
@@ -801,15 +818,14 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
         dir: dir.join("library/edits"),
     }
     .path_for(&key);
-    let thumb = rt.state.lib.library.thumb_path(id).unwrap();
-    settle(&mut rt, "thumbnail kept", |s| quiet(s) && thumb.is_file());
+    settle(&mut rt, "thumbnail kept", |s| quiet(s) && s.lib.library.has_thumb(id));
     assert!(record.is_file());
     tap(&mut rt, "library-select");
     tap(&mut rt, &format!("lib-photo-{id}"));
     tap(&mut rt, "library-delete");
     tap(&mut rt, "delete-ok");
     settle(&mut rt, "removed", quiet);
-    assert!(!record.exists() && !thumb.exists());
+    assert!(!record.exists() && !rt.state.lib.library.has_thumb(id));
     assert!(media.open("fake:a", "").is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1131,7 +1147,7 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
     // The pasted photo's thumbnail is its new render, kept for the next launch.
     assert!(thumb_size(&rt, &format!("l:{c}")).is_some() && before.is_some());
     rt.state.lib.library.flush();
-    assert!(rt.state.lib.library.thumb_path(c).unwrap().exists());
+    assert!(rt.state.lib.library.has_thumb(c));
     // Opening it shows the pasted edits.
     open_from_library(&mut rt, "fake:c");
     assert_eq!(tools(&rt.state.rec.as_ref().unwrap().stack), tools(&stack));
@@ -1380,7 +1396,7 @@ fn reset_makes_the_thumbnail_again_and_skips_photos_without_edits() {
     assert!(saved(&rt, a).is_none());
     rt.state.lib.library.flush();
     assert!(
-        rt.state.lib.library.thumb_path(a).unwrap().exists(),
+        rt.state.lib.library.has_thumb(a),
         "its new thumbnail stays"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1514,7 +1530,7 @@ fn reset_removes_masks_and_basic_from_photos_and_raws() {
     });
     crate::media::test_files::upright_for(&shown_thumb(&rt, o).unwrap(), 6).unwrap();
     rt.state.lib.library.flush();
-    assert!(rt.state.lib.library.thumb_path(o).unwrap().exists());
+    assert!(rt.state.lib.library.has_thumb(o));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1538,8 +1554,7 @@ fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
     // The edited thumbnail, on disk and shown.
     wait_for(&mut rt, "d shown", |rt| shown_thumb(rt, d).is_some());
     rt.state.lib.library.flush();
-    let path = rt.state.lib.library.thumb_path(d).unwrap();
-    assert!(path.exists());
+    assert!(rt.state.lib.library.has_thumb(d));
     // Another app leaves the file unreadable as a picture.
     media.rewrite("fake:d", |b| *b = b"not a picture".to_vec());
 
@@ -1552,6 +1567,186 @@ fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
     assert!(saved(&rt, d).is_none());
     assert!(shown_thumb(&rt, d).is_none(), "the edited thumbnail isn't shown");
     rt.state.lib.library.flush();
-    assert!(!path.exists(), "nor kept");
+    assert!(!rt.state.lib.library.has_thumb(d), "nor kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The bucket a library tile asks for: the photo filling the tile (cropped to it), in physical
+/// pixels on its long edge, as `library_ui::tile_px` works it out.
+fn tile_bucket(rt: &Rt, id: u64, aspect: f32) -> u32 {
+    let [_, _, w, h] = rect_of(rt, &format!("lib-photo-{id}"));
+    let px = w.max(h * aspect).max(h.max(w / aspect)) * 3.0;
+    crate::library::thumb_bucket(px)
+}
+
+/// A tile's thumbnail is as sharp as the tile is large on screen: the photo is decoded at the
+/// bucket the tile needs (here 3 pixels per point), shown first at the smallest bucket and then
+/// sharpened in place, and both are kept on disk.
+#[test]
+fn library_tiles_are_as_sharp_as_they_are_large_on_screen() {
+    let dir = temp_dir("sharp-tiles");
+    let phone = phone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    phone
+        .items
+        .lock()
+        .unwrap()
+        .push((item("fake:big", "big.png", "Camera", now + 5), png(2400, 1600, 70)));
+    let mut rt = app_on(phone, Some(&dir));
+    // Two photos: one alone opens in the editor.
+    import(&mut rt, &["fake:big", "fake:a"]);
+    settle(&mut rt, "imported", quiet);
+    let id = photo_id(&rt.state, "fake:big");
+    wait_for(&mut rt, "its aspect", |rt| aspect(rt, id).is_some());
+    let key = format!("l:{id}");
+    wait_for(&mut rt, "a thumbnail", |rt| thumb_size(rt, &key).is_some());
+    let bucket = tile_bucket(&rt, id, 1.5);
+    assert!(bucket > THUMB_BUCKETS[0], "a large tile: {bucket}");
+    let shown = rt.state.lib_thumb_key(&key).unwrap();
+    wait_for(&mut rt, "the sharp thumbnail", |rt| {
+        rt.state.lib_thumb_bucket(&key) == Some(bucket)
+    });
+    let (w, h) = shown.with_rgba(|w, h, _| (w, h)).unwrap();
+    assert!(
+        w == bucket && h.abs_diff(bucket * 2 / 3) <= 1,
+        "the image shown from the start, sharpened: {w}×{h}"
+    );
+    rt.state.lib.library.flush();
+    for b in [THUMB_BUCKETS[0], bucket] {
+        assert!(rt.state.lib.library.thumb_path(id, b).unwrap().exists(), "{b} kept");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A HEIC (which the app can't decode) is shown in the picker and the Library and opens in the
+/// editor, decoded by the platform (`Media::decode_image`, ImageDecoder on Android).
+#[test]
+fn heic_photos_are_decoded_by_the_platform_for_thumbnails_and_the_editor() {
+    let dir = temp_dir("heic");
+    let phone = phone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    phone
+        .items
+        .lock()
+        .unwrap()
+        .push((item("fake:h", "h.heic", "Camera", now + 5), heic(&png(90, 60, 30))));
+    let mut rt = app_on(phone, Some(&dir));
+    open_picker(&mut rt);
+    wait_for(&mut rt, "its picker thumbnail", |rt| {
+        thumb_size(rt, "m:fake:h") == Some((90, 60))
+    });
+    escape(&mut rt);
+    import(&mut rt, &["fake:h", "fake:a"]);
+    settle(&mut rt, "imported", quiet);
+    let id = photo_id(&rt.state, "fake:h");
+    wait_for(&mut rt, "its library thumbnail", |rt| {
+        thumb_size(rt, &format!("l:{id}")) == Some((90, 60))
+    });
+    open_from_library(&mut rt, "fake:h");
+    let size = rt
+        .state
+        .engine
+        .as_ref()
+        .unwrap()
+        .source_size(rt.state.rec.as_ref().unwrap())
+        .unwrap();
+    assert_eq!((size.w, size.h), (90, 60), "opened at full size");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Real DNGs (from raw.pixls.us, kept outside the repository in
+/// `~/.cache/prism-samples/dng-r6`; skipped without them) that embed no preview, as Samsung
+/// and OnePlus phones write them: their tiles used to stay grey and their resets fail. Their
+/// thumbnails are developed by the engine, and a reset makes them again.
+#[test]
+fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let samples = std::path::Path::new(&home).join(".cache/prism-samples/dng-r6");
+    let files = ["samsung-g973f.dng", "oneplus-a6003.dng"];
+    let Ok(bytes) = files
+        .iter()
+        .map(|f| std::fs::read(samples.join(f)))
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        eprintln!("no sample DNGs in {}: skipped", samples.display());
+        return;
+    };
+    let dir = temp_dir("dng-develop");
+    let phone = phone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let uris: Vec<String> = files.iter().map(|f| format!("fake:{f}")).collect();
+    for ((f, uri), b) in files.iter().zip(&uris).zip(bytes) {
+        phone
+            .items
+            .lock()
+            .unwrap()
+            .push((item(uri, f, "Raw", now + 5), b));
+    }
+    let mut rt = app_on(phone, Some(&dir));
+    let started = std::time::Instant::now();
+    open_picker(&mut rt);
+    for uri in &uris {
+        let key = format!("m:{uri}");
+        wait_for(&mut rt, "a developed picker thumbnail", |rt| {
+            thumb_size(rt, &key).is_some_and(|(w, h)| w.max(h) >= THUMB_BUCKETS[0])
+        });
+    }
+    eprintln!("picker thumbnails developed in {:?}", started.elapsed());
+    escape(&mut rt);
+    let mut all: Vec<&str> = uris.iter().map(String::as_str).collect();
+    all.push("fake:a");
+    let started = std::time::Instant::now();
+    import(&mut rt, &all);
+    settle(&mut rt, "imported", quiet);
+    let ids: Vec<u64> = uris.iter().map(|u| photo_id(&rt.state, u)).collect();
+    let developed = |rt: &Rt, id: u64| {
+        let key = format!("l:{id}");
+        rt.state.lib_thumb_bucket(&key).is_some_and(|b| b > 0)
+            && thumb_size(rt, &key).is_some_and(|(w, h)| w.max(h) >= THUMB_BUCKETS[0])
+    };
+    for &id in &ids {
+        wait_for(&mut rt, "a developed thumbnail", |rt| developed(rt, id));
+        let img = shown_thumb(&rt, id).unwrap();
+        let lum: Vec<u32> = img.pixels().map(|p| p[0] as u32 + p[1] as u32 + p[2] as u32).collect();
+        let (lo, hi) = (lum.iter().min().unwrap(), lum.iter().max().unwrap());
+        assert!(hi - lo > 100, "photo {id} shows a picture, not a flat tile");
+    }
+    eprintln!("library thumbnails developed in {:?}", started.elapsed());
+
+    // Edited (as the editor leaves a photo), then reset: the thumbnail is made again.
+    open_from_library(&mut rt, "fake:a");
+    edit_exposure(&mut rt, 0.5);
+    settle(&mut rt, "edited", quiet);
+    let rec = rt.state.rec.clone().unwrap();
+    leave_editor(&mut rt);
+    settle(&mut rt, "left", quiet);
+    for &id in &ids {
+        give_edits(&mut rt, id, &rec);
+    }
+    long_press(&mut rt, &format!("lib-photo-{}", ids[0]));
+    for &id in &ids[1..] {
+        tap(&mut rt, &format!("lib-photo-{id}"));
+    }
+    tap(&mut rt, "library-reset");
+    tap(&mut rt, "reset-ok");
+    settle(&mut rt, "reset", |s| s.lib.batch.is_none() && quiet(s));
+    assert_eq!(toast_text(&rt.state), format!("Reset the edits of {} photos", ids.len()));
+    for &id in &ids {
+        assert!(!rt.state.lib.library.get(id).unwrap().edited);
+        wait_for(&mut rt, "its thumbnail again", |rt| developed(rt, id));
+    }
+    rt.state.lib.library.flush();
+    assert!(ids.iter().all(|&id| rt.state.lib.library.has_thumb(id)));
     let _ = std::fs::remove_dir_all(&dir);
 }

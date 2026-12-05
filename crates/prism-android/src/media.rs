@@ -235,6 +235,12 @@ pub(crate) trait Media: Send + Sync {
     }
     /// Whether each of `uris` is still there, in order.
     fn exists(&self, uris: &[String]) -> Vec<Exists>;
+    /// Image file `bytes` decoded by the platform, upright, scaled down to `long_edge` pixels on
+    /// its long edge (`None`: full size): for formats the app can't decode itself (HEIC/HEIF).
+    /// `Ok(None)` when the platform can't either.
+    fn decode_image(&self, _bytes: &[u8], _long_edge: Option<u32>) -> Result<Option<Thumb>, String> {
+        Ok(None)
+    }
 }
 
 /// Sorts `items` newest first (by [`MediaItem::date`]), ties by URI so the order is stable.
@@ -302,10 +308,12 @@ pub(crate) fn decode_thumbnail(handle: &FileHandle, long_edge: u32) -> Result<Th
 }
 
 /// An upright thumbnail of a photo file's bytes, `long_edge` pixels on its long edge (never
-/// scaled up): a raw file's smallest embedded preview that is big enough, turned by the raw's
-/// orientation, else the decoded image turned by its EXIF orientation. Raws go first: the
-/// `image` crate would read a TIFF-based raw (DNG, NEF, ARW, …) as the small RGB image in its
-/// first IFD and never turn it.
+/// scaled up): a raw file's smallest embedded preview that is big enough (decoded at a reduced
+/// JPEG scale when it is much larger, [`prism_core::Engine::embedded_preview_at_least`]), else
+/// its largest, turned by the raw's orientation; else the decoded image turned by its EXIF
+/// orientation. A raw's thumbnail is smaller than `long_edge` when its previews are: the caller
+/// may develop it instead. Raws go first: the `image` crate would read a TIFF-based raw (DNG,
+/// NEF, ARW, …) as the small RGB image in its first IFD and never turn it.
 pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, String> {
     let src = memory_source(bytes);
     if raw_signature(&src.bytes) {
@@ -398,10 +406,19 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     aspect(&src.bytes).map_err(|e| format!("can't read its size: {e}"))
 }
 
-/// `img` scaled down to `long_edge` pixels on its long edge (never up).
+/// `img` scaled down to `long_edge` pixels on its long edge (never up): averaged down by area
+/// to about twice that (fast, the `image` crate's thumbnail filter), then Lanczos for the last
+/// step, which a box filter would alias when the sizes are close.
 pub(crate) fn fit_thumb(img: image::DynamicImage, long_edge: u32) -> Thumb {
-    let img = if img.width().max(img.height()) > long_edge {
-        img.thumbnail(long_edge, long_edge)
+    let long = img.width().max(img.height());
+    let img = if long > long_edge {
+        let near = long_edge.saturating_mul(2);
+        let img = if long > near {
+            img.thumbnail(near, near)
+        } else {
+            img
+        };
+        img.resize(long_edge, long_edge, image::imageops::FilterType::Lanczos3)
     } else {
         img
     };
@@ -659,44 +676,11 @@ pub(crate) mod test_files {
         out
     }
 
-    /// An Olympus ORF in orientation `o` that rawler takes (a supported body, an Olympus maker
-    /// note) and whose decoder extracts no embedded image: the picture is a JPEG preview in its
-    /// maker note, as Olympus bodies keep it. No sensor data: it can't be developed.
+    /// An Olympus ORF in orientation `o` whose decoder extracts no embedded image: the picture
+    /// is a JPEG preview in its maker note, as Olympus bodies keep it. No sensor data: it can't
+    /// be developed.
     pub(crate) fn orf(o: u16) -> Vec<u8> {
-        let mut note = b"OLYMPUS\0II\x03\0".to_vec();
-        // An empty maker note IFD, then the preview.
-        note.extend_from_slice(&[0; 6]);
-        note.extend_from_slice(&jpeg_bytes());
-        let make = b"OLYMPUS CORPORATION\0".to_vec();
-        let model = b"E-M10MarkII\0".to_vec();
-        let make_at = 8 + 2 + 4 * 12 + 4;
-        let model_at = make_at + make.len();
-        let exif_at = model_at + model.len();
-        let note_at = exif_at + 2 + 12 + 4;
-        let entry = |out: &mut Vec<u8>, tag: u16, typ: u16, count: usize, value: [u8; 4]| {
-            out.extend_from_slice(&tag.to_le_bytes());
-            out.extend_from_slice(&typ.to_le_bytes());
-            out.extend_from_slice(&(count as u32).to_le_bytes());
-            out.extend_from_slice(&value);
-        };
-        let at = |v: usize| (v as u32).to_le_bytes();
-        let mut out = b"IIRO".to_vec();
-        out.extend_from_slice(&8u32.to_le_bytes());
-        out.extend_from_slice(&4u16.to_le_bytes());
-        entry(&mut out, 0x010F, 2, make.len(), at(make_at));
-        entry(&mut out, 0x0110, 2, model.len(), at(model_at));
-        let [a, b] = o.to_le_bytes();
-        entry(&mut out, 0x0112, 3, 1, [a, b, 0, 0]);
-        entry(&mut out, 0x8769, 4, 1, at(exif_at));
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&make);
-        out.extend_from_slice(&model);
-        out.extend_from_slice(&1u16.to_le_bytes());
-        entry(&mut out, 0x927C, 7, note.len(), at(note_at));
-        out.extend_from_slice(&0u32.to_le_bytes());
-        assert_eq!(out.len(), note_at);
-        out.extend_from_slice(&note);
-        out
+        prism_core::raw::test_files::orf(o, &[&jpeg_bytes()])
     }
 
     /// Tags of a DNG's raw image (16-bit RGGB CFA, `w × h`).

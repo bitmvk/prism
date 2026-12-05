@@ -157,12 +157,21 @@ pub(crate) fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Option<(Size, Vec<
 }
 
 /// The smallest embedded image of `bytes` (a raw file) whose long edge is at least `min_px`,
-/// else the largest there is, turned by the raw's orientation, as RGBA8. Images are tried
-/// from the smallest kind up (thumbnail, preview, full-size), so a small `min_px` never
-/// decodes a full-size preview. When rawler extracts none big enough (its ORF, SRW, IIQ, …
-/// decoders extract none at all), the JPEGs the file embeds are looked for too
-/// ([`embedded_jpeg_at_least`]): an Olympus raw keeps its preview in its maker note.
-/// `Ok(None)` when `bytes` is not a raw file or embeds none.
+/// else the largest, turned by the raw's orientation, as RGBA8. In order:
+///
+/// 1. The JPEGs the file embeds are ranked by their frame headers ([`embedded_jpegs`]), and
+///    the smallest one at least `min_px` is decoded at the smallest JPEG (DCT) scale that keeps
+///    it at least `min_px` ([`decode_jpeg_at_least`]): a 512 px thumbnail of a raw with a
+///    6000 px preview decodes it at 1/8 scale.
+/// 2. Else rawler's thumbnail and preview (which may be uncompressed), smallest kind first.
+/// 3. Else, if rawler's best is smaller than `min_px`, the largest JPEG whose header beats it
+///    (a raw whose decoder extracts none, like rawler's ORF: Olympus keeps its preview in its
+///    maker note). Nothing is decoded that can't win, so `min_px = u32::MAX` (the editor's
+///    [`embedded_preview`]) decodes one image.
+///
+/// `Ok(None)` when `bytes` is not a raw rawler takes or embeds no image. A body rawler doesn't
+/// list (a camera newer than it) is skipped even if it embeds a JPEG: its orientation is not
+/// known, and it can't be developed either.
 pub(crate) fn embedded_preview_at_least(
     bytes: Arc<Vec<u8>>,
     min_px: u32,
@@ -172,41 +181,51 @@ pub(crate) fn embedded_preview_at_least(
         let Ok(decoder) = rawler::get_decoder(&src) else {
             return Ok(None);
         };
-        let params = RawDecodeParams::default();
         let long = |img: &image::DynamicImage| img.width().max(img.height());
-        let mut best: Option<image::DynamicImage> = None;
-        // Smallest kind first; stop at the first big enough.
-        for kind in 0..3 {
-            let img = match kind {
-                0 => decoder.thumbnail_image(&src, &params),
-                1 => decoder.preview_image(&src, &params),
-                _ => decoder.full_image(&src, &params),
-            };
-            let Ok(Some(img)) = img else {
-                continue;
-            };
-            if img.width() == 0 || img.height() == 0 {
-                continue;
-            }
-            if long(&img) >= min_px {
-                // Kinds are not always ordered by size: keep the smaller big-enough one.
-                if best
-                    .as_ref()
-                    .is_none_or(|b| long(b) < min_px || long(&img) < long(b))
-                {
+        let jpegs = embedded_jpegs(&bytes);
+        // 1. The smallest JPEG big enough (if one fails to decode, the next).
+        let mut best = jpegs
+            .iter()
+            .filter(|j| j.long >= min_px)
+            .find_map(|j| decode_jpeg_at_least(&bytes[j.start..], min_px));
+        // 2. rawler's, smallest kind first; stop at the first big enough.
+        if best.is_none() {
+            let params = RawDecodeParams::default();
+            for kind in 0..3 {
+                let img = match kind {
+                    0 => decoder.thumbnail_image(&src, &params),
+                    1 => decoder.preview_image(&src, &params),
+                    _ => decoder.full_image(&src, &params),
+                };
+                let Ok(Some(img)) = img else {
+                    continue;
+                };
+                if img.width() == 0 || img.height() == 0 {
+                    continue;
+                }
+                if long(&img) >= min_px {
+                    // Kinds are not always ordered by size: keep the smaller big-enough one.
+                    if best
+                        .as_ref()
+                        .is_none_or(|b| long(b) < min_px || long(&img) < long(b))
+                    {
+                        best = Some(img);
+                    }
+                    break;
+                }
+                if best.as_ref().is_none_or(|b| long(&img) > long(b)) {
                     best = Some(img);
                 }
-                break;
-            }
-            if best.as_ref().is_none_or(|b| long(&img) > long(b)) {
-                best = Some(img);
             }
         }
-        if best.as_ref().is_none_or(|b| long(b) < min_px)
-            && let Some(img) = embedded_jpeg_at_least(&bytes, min_px)
-            && best
-                .as_ref()
-                .is_none_or(|b| long(&img) >= min_px || long(&img) > long(b))
+        // 3. A larger JPEG than rawler's best, when that is too small.
+        let best_long = best.as_ref().map_or(0, long);
+        if best_long < min_px
+            && let Some(img) = jpegs
+                .iter()
+                .rev()
+                .filter(|j| j.long > best_long)
+                .find_map(|j| decode_jpeg_at_least(&bytes[j.start..], min_px))
         {
             best = Some(img);
         }
@@ -230,41 +249,79 @@ pub(crate) fn embedded_preview_at_least(
     }
 }
 
-/// The smallest JPEG embedded anywhere in `bytes` whose long edge is at least `min_px`, else
-/// the largest, decoded (unturned). Every JPEG start in the file is a candidate; sizes come
-/// from frame headers ([`jpeg_size`]), so only the one chosen is decoded (if it fails, the
-/// next best is tried). For raws whose decoder extracts no embedded image.
-fn embedded_jpeg_at_least(bytes: &[u8], min_px: u32) -> Option<image::DynamicImage> {
-    let mut found: Vec<(usize, u32)> = Vec::new();
-    let mut at = 0;
-    while let Some(i) = bytes
-        .get(at..)?
-        .windows(3)
-        .position(|w| w == [0xFF, 0xD8, 0xFF])
-    {
-        let start = at + i;
-        if let Some((w, h)) = jpeg_size(&bytes[start..]) {
-            found.push((start, w.max(h)));
-        }
-        at = start + 3;
+/// A JPEG embedded in a raw file: where it starts and its long edge (from its header).
+struct EmbeddedJpeg {
+    start: usize,
+    long: u32,
+}
+
+/// The JPEGs embedded anywhere in `bytes`, smallest first, found by their start markers and
+/// sized by their frame headers ([`jpeg_size`]) without decoding any. A size seen three times
+/// or more is a tiling (a lossy DNG stores its sensor data as JPEG tiles), not a picture.
+fn embedded_jpegs(bytes: &[u8]) -> Vec<EmbeddedJpeg> {
+    let mut found: Vec<(usize, (u32, u32))> = memchr::memmem::find_iter(bytes, b"\xFF\xD8\xFF")
+        .filter_map(|start| Some((start, jpeg_size(&bytes[start..])?)))
+        .collect();
+    let mut seen = std::collections::HashMap::<(u32, u32), usize>::new();
+    for (_, size) in &found {
+        *seen.entry(*size).or_default() += 1;
     }
-    // Big enough ones smallest first, then the rest largest first.
-    found.sort_by_key(|&(_, long)| {
-        if long >= min_px {
-            (0, long)
-        } else {
-            (1, u32::MAX - long)
+    found.retain(|(_, size)| seen[size] < 3);
+    let mut jpegs: Vec<EmbeddedJpeg> = found
+        .into_iter()
+        .map(|(start, (w, h))| EmbeddedJpeg {
+            start,
+            long: w.max(h),
+        })
+        .collect();
+    jpegs.sort_by_key(|j| j.long);
+    jpegs
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many embedded JPEGs this thread decoded (tests check nothing is decoded twice).
+    static JPEG_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Decodes the JPEG at the start of `b` at the smallest DCT scale (1, 1/2, 1/4 or 1/8) whose
+/// long edge is still at least `min_px`, so a large preview costs a fraction of a full decode.
+/// Pixel formats the scaling decoder can't give as RGB (CMYK, 16-bit) are decoded in full by
+/// the image crate. Unturned; `None` if it doesn't decode.
+fn decode_jpeg_at_least(b: &[u8], min_px: u32) -> Option<image::DynamicImage> {
+    #[cfg(test)]
+    JPEG_DECODES.with(|n| n.set(n.get() + 1));
+    let scaled = || {
+        let mut d = jpeg_decoder::Decoder::new(b);
+        // As the image crate's default limit: a false header can't ask for gigabytes.
+        d.set_max_decoding_buffer_size(512 << 20);
+        d.read_info().ok()?;
+        let info = d.info()?;
+        let (w, h) = (info.width as u32, info.height as u32);
+        // The requested size keeps the aspect; the decoder picks the smallest scale at least it.
+        let fit = |v: u32| (v as u64 * min_px as u64).div_ceil(w.max(h) as u64) as u32;
+        let (rw, rh) = (fit(w).clamp(1, w), fit(h).clamp(1, h));
+        let (w, h) = d.scale(rw as u16, rh as u16).ok()?;
+        let px = d.decode().ok()?;
+        let (w, h) = (w as u32, h as u32);
+        match info.pixel_format {
+            jpeg_decoder::PixelFormat::RGB24 => {
+                image::RgbImage::from_raw(w, h, px).map(image::DynamicImage::ImageRgb8)
+            }
+            jpeg_decoder::PixelFormat::L8 => {
+                image::GrayImage::from_raw(w, h, px).map(image::DynamicImage::ImageLuma8)
+            }
+            _ => None,
         }
-    });
-    found.into_iter().find_map(|(start, _)| {
-        image::load_from_memory_with_format(&bytes[start..], image::ImageFormat::Jpeg).ok()
-    })
+    };
+    scaled().or_else(|| image::load_from_memory_with_format(b, image::ImageFormat::Jpeg).ok())
 }
 
 /// The size (width, height) of the JPEG at the start of `b`, from its frame header, without
-/// decoding it. `None` unless its markers lead to a baseline, extended or progressive frame:
-/// a lossless JPEG (how raws store sensor data) is not an image to show, and random bytes that
-/// happen to start like a JPEG rarely chain valid segments that far.
+/// decoding it. `None` unless its markers lead to a baseline, extended or progressive colour
+/// frame (three components): a lossless JPEG (how raws store sensor data) or a greyscale one
+/// (an iPhone ProRAW's semantic maps) is not a picture to show, and random bytes that happen to
+/// start like a JPEG rarely chain valid segments that far.
 fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
     let be16 = |at: usize| Some(u16::from_be_bytes([*b.get(at)?, *b.get(at + 1)?]));
     if b.get(..2)? != [0xFF, 0xD8] {
@@ -283,8 +340,8 @@ fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
         let len = be16(at + 2)? as usize;
         match marker {
             0xC0..=0xC2 => {
-                let (h, w) = (be16(at + 5)?, be16(at + 7)?);
-                return (w > 0 && h > 0).then_some((w as u32, h as u32));
+                let (h, w, components) = (be16(at + 5)?, be16(at + 7)?, *b.get(at + 9)?);
+                return (w > 0 && h > 0 && components == 3).then_some((w as u32, h as u32));
             }
             // Other frames (lossless, arithmetic), a scan, an end, a second start or a marker
             // without a length before any frame: nothing to show. (DHT, JPG and DAC, 0xC4,
@@ -1369,6 +1426,56 @@ fn white_level(raw: &RawImage, c: usize) -> f32 {
     *wl.get(c).or(wl.first()).unwrap_or(&65535) as f32
 }
 
+/// Synthetic raw files for tests here and in other crates (the `test-util` feature).
+#[cfg(any(test, feature = "test-util"))]
+#[doc(hidden)]
+pub mod test_files {
+    /// A minimal ORF rawler takes (a supported Olympus body with an Olympus maker note) in
+    /// `orientation`, whose maker note holds `jpegs`, as Olympus bodies keep their thumbnail
+    /// and preview. rawler's ORF decoder extracts no embedded image.
+    pub fn orf(orientation: u16, jpegs: &[&[u8]]) -> Vec<u8> {
+        let mut note = b"OLYMPUS\0II\x03\0".to_vec();
+        // An empty maker note IFD (rawler reads it), then the images.
+        note.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        for j in jpegs {
+            note.extend_from_slice(j);
+        }
+        let make = b"OLYMPUS CORPORATION\0".to_vec();
+        let model = b"E-M10MarkII\0".to_vec();
+        // IFD0 at 8 (4 entries), then its values, the Exif IFD (1 entry), the maker note.
+        let ifd0_len = 2 + 4 * 12 + 4;
+        let make_at = 8 + ifd0_len;
+        let model_at = make_at + make.len();
+        let exif_at = model_at + model.len();
+        let note_at = exif_at + 2 + 12 + 4;
+        let mut f = b"IIRO".to_vec();
+        f.extend_from_slice(&8u32.to_le_bytes());
+        let entry = |f: &mut Vec<u8>, tag: u16, typ: u16, count: u32, value: [u8; 4]| {
+            f.extend_from_slice(&tag.to_le_bytes());
+            f.extend_from_slice(&typ.to_le_bytes());
+            f.extend_from_slice(&count.to_le_bytes());
+            f.extend_from_slice(&value);
+        };
+        let at = |v: usize| (v as u32).to_le_bytes();
+        f.extend_from_slice(&4u16.to_le_bytes());
+        entry(&mut f, 0x010F, 2, make.len() as u32, at(make_at));
+        entry(&mut f, 0x0110, 2, model.len() as u32, at(model_at));
+        let o = orientation.to_le_bytes();
+        entry(&mut f, 0x0112, 3, 1, [o[0], o[1], 0, 0]);
+        entry(&mut f, 0x8769, 4, 1, at(exif_at));
+        f.extend_from_slice(&0u32.to_le_bytes());
+        f.extend_from_slice(&make);
+        f.extend_from_slice(&model);
+        assert_eq!(f.len(), exif_at);
+        f.extend_from_slice(&1u16.to_le_bytes());
+        entry(&mut f, 0x927C, 7, note.len() as u32, at(note_at));
+        f.extend_from_slice(&0u32.to_le_bytes());
+        assert_eq!(f.len(), note_at);
+        f.extend_from_slice(&note);
+        f
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1772,7 +1879,8 @@ mod tests {
             (8, (false, true)),
         ] {
             let dng = Arc::new(synthetic_dng(64, 32, o, Some((64, 32, &jpeg))));
-            for min_px in [1, 64, 100_000] {
+            // 32 decodes the 64 px preview at half scale.
+            for (min_px, long) in [(32, 32), (64, 64), (100_000, 64)] {
                 let (size, rgba) = embedded_preview_at_least(dng.clone(), min_px)
                     .unwrap()
                     .expect("a preview");
@@ -1780,9 +1888,9 @@ mod tests {
                 assert_eq!(
                     (w, h),
                     if matches!(o, 6 | 8) {
-                        (32, 64)
+                        (long / 2, long)
                     } else {
-                        (64, 32)
+                        (long, long / 2)
                     }
                 );
                 let px = |x: u32, y: u32| &rgba[((y * w + x) * 4) as usize..][..3];
@@ -1814,51 +1922,6 @@ mod tests {
         jpeg
     }
 
-    /// A minimal ORF rawler takes (a supported Olympus body with an Olympus maker note) in
-    /// `orientation`, whose maker note holds `jpegs`, as Olympus bodies keep their thumbnail
-    /// and preview. rawler's ORF decoder extracts no embedded image.
-    fn synthetic_orf(orientation: u16, jpegs: &[&[u8]]) -> Vec<u8> {
-        let mut note = b"OLYMPUS\0II\x03\0".to_vec();
-        // An empty maker note IFD (rawler reads it), then the images.
-        note.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
-        for j in jpegs {
-            note.extend_from_slice(j);
-        }
-        let make = b"OLYMPUS CORPORATION\0".to_vec();
-        let model = b"E-M10MarkII\0".to_vec();
-        // IFD0 at 8 (4 entries), then its values, the Exif IFD (1 entry), the maker note.
-        let ifd0_len = 2 + 4 * 12 + 4;
-        let make_at = 8 + ifd0_len;
-        let model_at = make_at + make.len();
-        let exif_at = model_at + model.len();
-        let note_at = exif_at + 2 + 12 + 4;
-        let mut f = b"IIRO".to_vec();
-        f.extend_from_slice(&8u32.to_le_bytes());
-        let entry = |f: &mut Vec<u8>, tag: u16, typ: u16, count: u32, value: [u8; 4]| {
-            f.extend_from_slice(&tag.to_le_bytes());
-            f.extend_from_slice(&typ.to_le_bytes());
-            f.extend_from_slice(&count.to_le_bytes());
-            f.extend_from_slice(&value);
-        };
-        let at = |v: usize| (v as u32).to_le_bytes();
-        f.extend_from_slice(&4u16.to_le_bytes());
-        entry(&mut f, 0x010F, 2, make.len() as u32, at(make_at));
-        entry(&mut f, 0x0110, 2, model.len() as u32, at(model_at));
-        let o = orientation.to_le_bytes();
-        entry(&mut f, 0x0112, 3, 1, [o[0], o[1], 0, 0]);
-        entry(&mut f, 0x8769, 4, 1, at(exif_at));
-        f.extend_from_slice(&0u32.to_le_bytes());
-        f.extend_from_slice(&make);
-        f.extend_from_slice(&model);
-        assert_eq!(f.len(), exif_at);
-        f.extend_from_slice(&1u16.to_le_bytes());
-        entry(&mut f, 0x927C, 7, note.len() as u32, at(note_at));
-        f.extend_from_slice(&0u32.to_le_bytes());
-        assert_eq!(f.len(), note_at);
-        f.extend_from_slice(&note);
-        f
-    }
-
     /// A raw whose decoder extracts no embedded image (rawler's ORF decoder) still gives the
     /// JPEGs it embeds: the smallest big enough, else the largest, turned by its orientation.
     #[test]
@@ -1871,12 +1934,14 @@ mod tests {
             (6, (true, false)),
             (8, (false, true)),
         ] {
-            let orf = Arc::new(synthetic_orf(o, &[&thumb, &preview]));
+            let orf = Arc::new(test_files::orf(o, &[&thumb, &preview]));
             assert!(
                 rawler::get_decoder(&RawSource::new_from_shared_vec(orf.clone())).is_ok(),
                 "rawler takes the synthetic ORF"
             );
-            for (min_px, long) in [(1, 16), (16, 16), (17, 64), (100_000, 64)] {
+            // The smallest big enough, at the smallest DCT scale still big enough (64 at 1/2
+            // for 17..=32), else the largest.
+            for (min_px, long) in [(16, 16), (17, 32), (33, 64), (100_000, 64)] {
                 let (size, rgba) = embedded_preview_at_least(orf.clone(), min_px)
                     .unwrap()
                     .unwrap_or_else(|| panic!("o {o}, min {min_px}: no preview"));
@@ -1890,8 +1955,163 @@ mod tests {
             }
         }
         // Nothing embedded: still none.
-        let bare = Arc::new(synthetic_orf(1, &[]));
+        let bare = Arc::new(test_files::orf(1, &[]));
         assert!(embedded_preview_at_least(bare, 1).unwrap().is_none());
+    }
+
+    /// A minimal DNG whose IFD0 is a `w × h` uncompressed RGB thumbnail of `rgb` (what rawler's
+    /// DNG decoder extracts), followed by `jpegs` (which only the JPEG scan finds).
+    fn dng_with_thumbnail(w: u32, h: u32, rgb: [u8; 3], jpegs: &[&[u8]]) -> Vec<u8> {
+        let n = 12u16;
+        let px_at = 8 + 2 + n as usize * 12 + 4;
+        let px_len = (w * h * 3) as usize;
+        let mut f = b"II*\0".to_vec();
+        f.extend_from_slice(&8u32.to_le_bytes());
+        f.extend_from_slice(&n.to_le_bytes());
+        let mut entry = |tag: u16, typ: u16, value: u32| {
+            f.extend_from_slice(&tag.to_le_bytes());
+            f.extend_from_slice(&typ.to_le_bytes());
+            let count = if tag == 50706 { 4u32 } else { 1 };
+            f.extend_from_slice(&count.to_le_bytes());
+            f.extend_from_slice(&value.to_le_bytes());
+        };
+        let (short, long) = (3, 4);
+        entry(254, long, 1); // NewSubFileType: a reduced image
+        entry(256, long, w);
+        entry(257, long, h);
+        entry(258, short, 8);
+        entry(259, short, 1);
+        entry(262, short, 2);
+        entry(273, long, px_at as u32);
+        entry(274, short, 1);
+        entry(277, short, 3);
+        entry(278, long, h);
+        entry(279, long, px_len as u32);
+        entry(50706, 1, u32::from_le_bytes([1, 4, 0, 0])); // DNGVersion
+        f.extend_from_slice(&0u32.to_le_bytes());
+        assert_eq!(f.len(), px_at);
+        f.extend(std::iter::repeat_n(rgb, (w * h) as usize).flatten());
+        for j in jpegs {
+            f.extend_from_slice(j);
+        }
+        f
+    }
+
+    /// Only an embedded JPEG that can win is decoded, and once (review finding 1): the editor's
+    /// `u32::MAX` takes rawler's image without decoding an equal JPEG, a larger JPEG is decoded
+    /// once, and a thumbnail decodes only the smallest JPEG big enough, scaled down.
+    #[test]
+    fn only_an_embedded_jpeg_that_wins_is_decoded() {
+        let green = [20, 200, 20];
+        let decodes = |bytes: &Arc<Vec<u8>>, min_px: u32| {
+            JPEG_DECODES.with(|n| n.set(0));
+            let (size, rgba) = embedded_preview_at_least(bytes.clone(), min_px)
+                .unwrap()
+                .expect("a preview");
+            let red = rgba[(size.w as usize + 1) * 4] > 150;
+            (JPEG_DECODES.with(|n| n.get()), size.w, size.h, red)
+        };
+        let same = Arc::new(dng_with_thumbnail(40, 20, green, &[&quadrant_jpeg(40, 20)]));
+        assert!(rawler::get_decoder(&RawSource::new_from_shared_vec(same.clone())).is_ok());
+        assert_eq!(decodes(&same, u32::MAX), (0, 40, 20, false), "rawler's, no decode");
+        let more = Arc::new(dng_with_thumbnail(
+            40,
+            20,
+            green,
+            &[&quadrant_jpeg(16, 8), &quadrant_jpeg(80, 40)],
+        ));
+        assert_eq!(decodes(&more, u32::MAX), (1, 80, 40, true), "the larger JPEG");
+        assert_eq!(decodes(&more, 10), (1, 16, 8, true), "the smallest big enough");
+        assert_eq!(decodes(&more, 30), (1, 40, 20, true), "80 at 1/2 scale");
+    }
+
+    /// The embedded image the previous version picked (rawler's kinds, smallest first, the
+    /// first big enough), for comparison: its size, unturned.
+    fn rawler_preview_at_least(bytes: &Arc<Vec<u8>>, min_px: u32) -> Option<(u32, u32)> {
+        let src = RawSource::new_from_shared_vec(bytes.clone());
+        let decoder = rawler::get_decoder(&src).ok()?;
+        let params = RawDecodeParams::default();
+        let mut best: Option<(u32, u32)> = None;
+        for kind in 0..3 {
+            let img = match kind {
+                0 => decoder.thumbnail_image(&src, &params),
+                1 => decoder.preview_image(&src, &params),
+                _ => decoder.full_image(&src, &params),
+            };
+            let Ok(Some(img)) = img else { continue };
+            let size = (img.width(), img.height());
+            if best.is_none_or(|b| size.0.max(size.1) > b.0.max(b.1)) {
+                best = Some(size);
+            }
+            if size.0.max(size.1) >= min_px {
+                return Some(size);
+            }
+        }
+        best
+    }
+
+    /// Real DNGs (from raw.pixls.us, kept outside the repository in
+    /// `~/.cache/prism-samples/dng-r6`; skipped without them): a thumbnail of each decodes one
+    /// embedded image, the smallest big enough at a reduced DCT scale (else the largest), and
+    /// none when the file embeds none (Samsung's, OnePlus's: the app develops those). Prints
+    /// the previous version's pick and this one's, with times (`--nocapture`).
+    #[test]
+    fn sample_dngs_decode_the_smallest_preview_big_enough() {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let dir = std::path::Path::new(&home).join(".cache/prism-samples/dng-r6");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            eprintln!("no sample DNGs in {}: skipped", dir.display());
+            return;
+        };
+        let mut files: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "dng"))
+            .collect();
+        files.sort();
+        for path in files {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let bytes = Arc::new(std::fs::read(&path).unwrap());
+            let jpegs = embedded_jpegs(&bytes);
+            for min_px in [512, 1024, 2048] {
+                let t = std::time::Instant::now();
+                let before = rawler_preview_at_least(&bytes, min_px);
+                let before_t = t.elapsed();
+                JPEG_DECODES.with(|n| n.set(0));
+                let t = std::time::Instant::now();
+                let after = embedded_preview_at_least(bytes.clone(), min_px).unwrap();
+                let after_t = t.elapsed();
+                let decodes = JPEG_DECODES.with(|n| n.get());
+                let mb = |(w, h): (u32, u32)| (w * h * 4) as f32 / 1e6;
+                let (size, rgba) = match after {
+                    Some((s, px)) => ((s.w, s.h), px),
+                    None => {
+                        eprintln!("{name} @{min_px}: none (before {before:?})");
+                        assert!(before.is_none(), "{name}: rawler extracts one");
+                        assert!(jpegs.is_empty(), "{name}: a JPEG not taken");
+                        continue;
+                    }
+                };
+                let mean = rgba.chunks(4).map(|p| p[1] as u64).sum::<u64>() / (rgba.len() / 4) as u64;
+                eprintln!(
+                    "{name} @{min_px}: before {before:?} {before_t:.0?} {:.1} MB; \
+                     after {size:?} {after_t:.0?} {:.1} MB, {decodes} JPEG decode(s), mean G {mean}",
+                    before.map_or(0.0, mb),
+                    mb(size),
+                );
+                assert!(decodes <= 1, "{name}: one decode at most");
+                assert!(mean > 40, "{name}: a picture, not sensor data or a mask");
+                let long = size.0.max(size.1);
+                let biggest = jpegs.last().map_or(0, |j| j.long);
+                let rawler_long = before.map_or(0, |b| b.0.max(b.1));
+                assert!(
+                    long >= min_px || long >= biggest.max(rawler_long),
+                    "{name} @{min_px}: big enough, else the largest ({long})"
+                );
+            }
+        }
     }
 
     /// The JPEG walk reads frame sizes from headers and skips what isn't a JPEG to show.
@@ -1905,6 +2125,12 @@ mod tests {
         // A lossless JPEG (SOF3, as raws store sensor data) is not an image to show.
         let lossless = [0xFF, 0xD8, 0xFF, 0xC3, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0];
         assert_eq!(jpeg_size(&lossless), None);
+        // Nor a greyscale one (an iPhone ProRAW's semantic maps).
+        let mut grey = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut grey)
+            .encode_image(&image::GrayImage::new(40, 24))
+            .unwrap();
+        assert_eq!(jpeg_size(&grey), None);
     }
 
     #[test]

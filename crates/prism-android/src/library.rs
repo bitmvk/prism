@@ -56,8 +56,21 @@ const UPRIGHT_MARK: &str = "thumbs-upright";
 const MAX_PICKS: usize = 4000;
 /// URI prefix of a photo copied into [`ORIGINALS_DIR`].
 const COPY_SCHEME: &str = "copy:";
-/// Long edge of a library thumbnail, in pixels.
-pub(crate) const THUMB_LONG_EDGE: u32 = 384;
+/// Thumbnail sizes kept (long edge, px), on disk and in memory: a tile asks for the smallest at
+/// least its size on screen ([`thumb_bucket`]), so it is sharp on any screen and no more is
+/// decoded than it shows.
+pub(crate) const THUMB_BUCKETS: [u32; 3] = [512, 1024, 2048];
+/// Long edge of a thumbnail rendered before a tile asks for one (a paste's), in pixels.
+pub(crate) const THUMB_LONG_EDGE: u32 = 1024;
+
+/// The thumbnail bucket for an image shown `px` physical pixels on its long edge: the smallest
+/// at least that, else the largest.
+pub(crate) fn thumb_bucket(px: f32) -> u32 {
+    THUMB_BUCKETS
+        .into_iter()
+        .find(|&b| b as f32 >= px)
+        .unwrap_or(THUMB_BUCKETS[THUMB_BUCKETS.len() - 1])
+}
 
 /// One imported photo.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -210,19 +223,26 @@ impl EditStore for EntryStore {
     }
 }
 
-/// Writes a thumbnail for one library photo, unless the photo was removed meanwhile. Cheap to
-/// clone into a worker.
+/// Reads and writes one library photo's thumbnails, one file per bucket ([`THUMB_BUCKETS`]),
+/// unless the photo was removed meanwhile. Cheap to clone into a worker.
 #[derive(Clone)]
 pub(crate) struct ThumbWriter {
     id: u64,
-    path: Option<PathBuf>,
+    /// The thumbnails folder, when the library is on disk.
+    dir: Option<PathBuf>,
     live: Arc<Mutex<HashSet<u64>>>,
 }
 
 impl ThumbWriter {
-    /// Writes `t` (nothing without a folder, or once the photo is gone).
-    pub(crate) fn write(&self, t: &crate::media::Thumb) -> Result<(), String> {
-        let Some(path) = &self.path else {
+    /// The file of the thumbnail at `bucket`.
+    fn path(&self, bucket: u32) -> Option<PathBuf> {
+        Some(thumb_file(self.dir.as_ref()?, self.id, Some(bucket)))
+    }
+
+    /// Writes `t` as the thumbnail at `bucket` (nothing without a folder, or once the photo is
+    /// gone).
+    pub(crate) fn write(&self, t: &crate::media::Thumb, bucket: u32) -> Result<(), String> {
+        let Some(path) = self.path(bucket) else {
             return Ok(());
         };
         let jpeg = encode_thumb(t.width, t.height, &t.rgba)?;
@@ -231,16 +251,93 @@ impl ThumbWriter {
         if !live.contains(&self.id) {
             return Ok(());
         }
-        write_atomic(path, &jpeg).map_err(|e| e.to_string())
+        write_atomic(&path, &jpeg).map_err(|e| e.to_string())
     }
 
-    /// Deletes the thumbnail, so it is made again from the original when next shown.
+    /// Makes `t` the photo's only thumbnail, at `bucket` (the photo changed: those of other
+    /// buckets are deleted, and made again from this one when asked for).
+    pub(crate) fn replace(&self, t: &crate::media::Thumb, bucket: u32) -> Result<(), String> {
+        self.remove();
+        self.write(t, bucket)
+    }
+
+    /// Deletes every thumbnail, so they are made again from the original when next shown.
     pub(crate) fn remove(&self) {
-        if let Some(path) = &self.path {
+        if let Some(dir) = &self.dir {
             let _live = lock(&self.live);
-            remove_file(path);
+            for path in thumb_files(dir, self.id) {
+                remove_file(&path);
+            }
         }
     }
+
+    /// The thumbnail at `bucket`, else one made from a larger bucket's (and kept). Blocks.
+    pub(crate) fn read_at_least(&self, bucket: u32) -> Option<crate::media::Thumb> {
+        let thumb = |(width, height, rgba)| crate::media::Thumb {
+            width,
+            height,
+            rgba,
+        };
+        if let Some(t) = self.path(bucket).as_deref().and_then(read_thumb) {
+            return Some(thumb(t));
+        }
+        let larger = THUMB_BUCKETS.into_iter().filter(|&b| b > bucket);
+        let (w, h, rgba) = larger
+            .filter_map(|b| self.path(b))
+            .find_map(|p| read_thumb(&p))?;
+        let img = image::RgbaImage::from_raw(w, h, rgba)?;
+        let t = crate::media::fit_thumb(image::DynamicImage::ImageRgba8(img), bucket);
+        if let Err(e) = self.write(&t, bucket) {
+            eprintln!("prism: can't keep a thumbnail: {e}");
+        }
+        Some(t)
+    }
+
+    /// The largest thumbnail smaller than `bucket` (an older version's single size included),
+    /// for an edited photo nothing sharper can be made of yet. Blocks.
+    pub(crate) fn read_below(&self, bucket: u32) -> Option<crate::media::Thumb> {
+        let dir = self.dir.as_ref()?;
+        let smaller = THUMB_BUCKETS.into_iter().rev().filter(|&b| b < bucket);
+        let (width, height, rgba) = smaller
+            .map(Some)
+            .chain([None])
+            .find_map(|b| read_thumb(&thumb_file(dir, self.id, b)))?;
+        Some(crate::media::Thumb {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
+/// Photo `id`'s thumbnail file in `dir` at `bucket`; `None`: the single size older versions
+/// kept (384 px).
+fn thumb_file(dir: &Path, id: u64, bucket: Option<u32>) -> PathBuf {
+    match bucket {
+        Some(b) => dir.join(format!("{id}-{b}.jpg")),
+        None => dir.join(format!("{id}.jpg")),
+    }
+}
+
+/// Every thumbnail file photo `id` may have in `dir`.
+fn thumb_files(dir: &Path, id: u64) -> Vec<PathBuf> {
+    THUMB_BUCKETS
+        .into_iter()
+        .map(Some)
+        .chain([None])
+        .map(|b| thumb_file(dir, id, b))
+        .collect()
+}
+
+/// The photo id a thumbnail file is named after ([`thumb_file`]).
+fn thumb_file_id(name: &str) -> Option<u64> {
+    let stem = name.strip_suffix(".jpg")?;
+    let id = match stem.split_once('-') {
+        Some((id, b)) if THUMB_BUCKETS.iter().any(|x| x.to_string() == b) => id,
+        Some(_) => return None,
+        None => stem,
+    };
+    id.parse().ok()
 }
 
 pub(crate) struct Library {
@@ -410,26 +507,32 @@ impl Library {
             .filter(|n| !n.is_empty() && !n.contains(['/', '\\']) && *n != ".." && *n != ".")
     }
 
-    /// Photo `id`'s thumbnail file, when the library is on disk.
-    pub(crate) fn thumb_path(&self, id: u64) -> Option<PathBuf> {
-        self.dir
-            .as_ref()
-            .map(|d| d.join(THUMBS_DIR).join(format!("{id}.jpg")))
+    /// Photo `id`'s thumbnail file at `bucket`, when the library is on disk.
+    #[cfg(test)]
+    pub(crate) fn thumb_path(&self, id: u64, bucket: u32) -> Option<PathBuf> {
+        Some(thumb_file(&self.dir.as_ref()?.join(THUMBS_DIR), id, Some(bucket)))
     }
 
-    /// Writes photo `id`'s thumbnail from any thread.
+    /// Whether photo `id` has a thumbnail on disk, at any bucket.
+    #[cfg(test)]
+    pub(crate) fn has_thumb(&self, id: u64) -> bool {
+        let dir = self.dir.as_ref().unwrap().join(THUMBS_DIR);
+        thumb_files(&dir, id).iter().any(|p| p.exists())
+    }
+
+    /// Reads and writes photo `id`'s thumbnails from any thread.
     pub(crate) fn thumb_writer(&self, id: u64) -> ThumbWriter {
         ThumbWriter {
             id,
-            path: self.thumb_path(id),
+            dir: self.dir.as_ref().map(|d| d.join(THUMBS_DIR)),
             live: self.live.clone(),
         }
     }
 
     /// Where the picker keeps the thumbnail it decoded of `uri` (dated `date`, so a new photo
     /// under a reused URI isn't shown with an old one's thumbnail).
-    pub(crate) fn pick_thumb_path(&self, uri: &str, date: i64) -> Option<PathBuf> {
-        let key = prism_core::util::hash_bytes(format!("{date}:{uri}").as_bytes());
+    pub(crate) fn pick_thumb_path(&self, uri: &str, date: i64, bucket: u32) -> Option<PathBuf> {
+        let key = prism_core::util::hash_bytes(format!("{date}:{bucket}:{uri}").as_bytes());
         self.dir
             .as_ref()
             .map(|d| d.join(PICKS_DIR).join(format!("{key:016x}.jpg")))
@@ -485,8 +588,11 @@ impl Library {
         if let Some(source) = &record {
             self.store.forget(source);
         }
-        let (thumb, copy) = (
-            self.thumb_path(id),
+        let (thumbs, copy) = (
+            self.dir
+                .as_ref()
+                .map(|d| thumb_files(&d.join(THUMBS_DIR), id))
+                .unwrap_or_default(),
             Self::copy_name(&photo.uri)
                 .map(str::to_string)
                 .zip(self.originals_dir()),
@@ -501,8 +607,8 @@ impl Library {
                 if let Some((source, dir)) = record {
                     remove_file(&CatalogStore { dir }.path_for(&SourceId(source)));
                 }
-                if let Some(thumb) = thumb {
-                    remove_file(&thumb);
+                for thumb in &thumbs {
+                    remove_file(thumb);
                 }
                 // A copy is the app's own; the user's original stays where it was.
                 if let Some((name, dir)) = copy {
@@ -696,7 +802,7 @@ impl Library {
             .photos
             .iter()
             .filter(|p| !p.edited)
-            .filter_map(|p| self.thumb_path(p.id))
+            .flat_map(|p| thumb_files(&dir.join(THUMBS_DIR), p.id))
             .collect();
         let done = self.upright.clone();
         done.store(false, Ordering::SeqCst);
@@ -755,9 +861,7 @@ impl Library {
                     let live = lock(&live);
                     for e in entries(&dir.join(THUMBS_DIR)) {
                         let name = e.file_name().to_string_lossy().into_owned();
-                        let id = name
-                            .strip_suffix(".jpg")
-                            .and_then(|n| n.parse::<u64>().ok());
+                        let id = thumb_file_id(&name);
                         if id.is_none_or(|id| !live.contains(&id)) {
                             remove_file(&e.path());
                         }
@@ -979,13 +1083,13 @@ mod tests {
         let rec = record("photo-a");
         lib.save_record(1, &rec, 1);
         lib.note_opened(1, &rec.source.id, false);
-        let thumb = lib.thumb_path(1).unwrap();
+        let thumb = lib.thumb_path(1, 512).unwrap();
         let t = crate::media::Thumb {
             width: 2,
             height: 2,
             rgba: vec![255; 16],
         };
-        lib.thumb_writer(1).write(&t).unwrap();
+        lib.thumb_writer(1).write(&t, 512).unwrap();
         lib.flush();
         assert!(read_thumb(&thumb).is_some());
         assert!(
@@ -1006,6 +1110,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A thumbnail is kept per bucket: one asked for at a smaller bucket is made from a larger
+    /// one kept (and kept too), a replaced one leaves no other bucket behind, and an edited
+    /// photo's older single-size file is still found. Strays of every bucket are swept.
+    #[test]
+    fn thumbnails_are_kept_per_bucket_and_made_from_larger_ones() {
+        let dir = temp_dir("buckets");
+        let mut lib = Library::load(Some(&dir));
+        lib.import(&[pair("a"), pair("b")], 0);
+        lib.flush();
+        let w = lib.thumb_writer(1);
+        let big = crate::media::Thumb {
+            width: 1600,
+            height: 800,
+            rgba: vec![200; 1600 * 800 * 4],
+        };
+        assert!(w.read_at_least(512).is_none(), "nothing kept yet");
+        w.replace(&big, thumb_bucket(1600.0)).unwrap();
+        assert!(lib.thumb_path(1, 2048).unwrap().exists(), "1600 px goes in 2048's");
+        let small = w.read_at_least(512).expect("made from the larger one");
+        assert_eq!((small.width, small.height), (512, 256));
+        assert!(lib.thumb_path(1, 512).unwrap().exists(), "and kept");
+        assert_eq!(w.read_below(2048).map(|t| t.width), Some(512));
+        w.replace(&small, 512).unwrap();
+        assert!(!lib.thumb_path(1, 2048).unwrap().exists(), "replaced: no other bucket");
+        assert!(w.read_at_least(1024).is_none());
+
+        // An older version's single file.
+        let thumbs = dir.join(LIBRARY_DIR).join(THUMBS_DIR);
+        w.remove();
+        write_thumb(&thumbs.join("1.jpg"), 384, 192, &[9; 384 * 192 * 4]).unwrap();
+        assert_eq!(w.read_below(512).map(|t| t.width), Some(384));
+        assert!(w.read_at_least(512).is_none());
+
+        // Strays (a removed photo's, at any bucket) are swept; the live photo's stay.
+        write_thumb(&thumbs.join("7-1024.jpg"), 1, 1, &[0; 4]).unwrap();
+        write_thumb(&thumbs.join("7.jpg"), 1, 1, &[0; 4]).unwrap();
+        write_thumb(&thumbs.join("2-512.jpg"), 1, 1, &[0; 4]).unwrap();
+        let again = Library::load(Some(&dir));
+        again.flush();
+        assert!(!thumbs.join("7-1024.jpg").exists() && !thumbs.join("7.jpg").exists());
+        assert!(thumbs.join("2-512.jpg").exists() && thumbs.join("1.jpg").exists());
+        assert_eq!(thumb_file_id("12-2048.jpg"), Some(12));
+        assert_eq!(thumb_file_id("12.jpg"), Some(12));
+        assert_eq!(thumb_file_id("12-300.jpg"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn writes_for_a_removed_photo_are_dropped_and_strays_swept() {
         let dir = temp_dir("late");
@@ -1021,24 +1172,24 @@ mod tests {
             height: 1,
             rgba: vec![9; 4],
         };
-        writer.write(&t).unwrap();
+        writer.write(&t, 512).unwrap();
         lib.save_record(1, &rec, 7);
         let done = lib.flush();
         assert!(done.contains(&(
             format!("rec:{}", rec.source.id.0),
             Ok(Written::Record { photo: 1, rev: 7 })
         )));
-        assert!(!lib.thumb_path(1).unwrap().exists());
+        assert!(!lib.thumb_path(1, 512).unwrap().exists());
         let edits = CatalogStore {
             dir: dir.join("library/edits"),
         };
         assert!(edits.load(&rec.source.id).unwrap().is_none());
 
         // A stray thumbnail (as from a crash mid-removal) is swept on the next load.
-        write_thumb(&lib.thumb_path(1).unwrap(), 1, 1, &[0; 4]).unwrap();
+        write_thumb(&lib.thumb_path(1, 512).unwrap(), 1, 1, &[0; 4]).unwrap();
         let again = Library::load(Some(&dir));
         again.flush();
-        assert!(!again.thumb_path(1).unwrap().exists());
+        assert!(!again.thumb_path(1, 512).unwrap().exists());
         assert_eq!(uris(&again), ["b"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1105,9 +1256,9 @@ mod tests {
         };
         lib.flush();
         assert!(lib.thumbs_ready());
-        lib.thumb_writer(1).write(&t).unwrap();
-        lib.thumb_writer(2).write(&t).unwrap();
-        let pick = lib.pick_thumb_path("m", 0).unwrap();
+        lib.thumb_writer(1).write(&t, 512).unwrap();
+        lib.thumb_writer(2).write(&t, 512).unwrap();
+        let pick = lib.pick_thumb_path("m", 0, 512).unwrap();
         write_thumb(&pick, 1, 1, &[0; 4]).unwrap();
         lib.flush();
         let mark = dir.join(LIBRARY_DIR).join(UPRIGHT_MARK);
@@ -1118,29 +1269,29 @@ mod tests {
         again.flush();
         assert!(again.thumbs_ready());
         assert!(
-            again.thumb_path(1).unwrap().exists(),
+            again.thumb_path(1, 512).unwrap().exists(),
             "an edited photo's stays"
         );
         assert!(
-            !again.thumb_path(2).unwrap().exists(),
+            !again.thumb_path(2, 512).unwrap().exists(),
             "made again from the original"
         );
         assert!(!pick.exists());
         assert!(mark.exists());
 
         // Interrupted before the mark was written: the next launch cleans up again.
-        again.thumb_writer(2).write(&t).unwrap();
+        again.thumb_writer(2).write(&t, 512).unwrap();
         std::fs::remove_file(&mark).unwrap();
         let third = Library::load(Some(&dir));
         third.flush();
-        assert!(!third.thumb_path(2).unwrap().exists());
+        assert!(!third.thumb_path(2, 512).unwrap().exists());
         assert!(mark.exists());
 
         // Once marked, thumbnails made since stay.
-        third.thumb_writer(2).write(&t).unwrap();
+        third.thumb_writer(2).write(&t, 512).unwrap();
         let fourth = Library::load(Some(&dir));
         fourth.flush();
-        assert!(fourth.thumb_path(2).unwrap().exists());
+        assert!(fourth.thumb_path(2, 512).unwrap().exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

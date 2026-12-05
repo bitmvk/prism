@@ -22,3 +22,6 @@ regex.workspace = true
 pollster.workspace = true
 thiserror.workspace = true
 rawler = "0.8"
+# Embedded JPEG previews: header scan (memchr) and DCT-scaled decode (jpeg-decoder).
+memchr = "2"
+jpeg-decoder = { version = "0.3", default-features = false }

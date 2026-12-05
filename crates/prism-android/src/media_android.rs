@@ -111,6 +111,24 @@ fn bridge_files_dir() -> Option<PathBuf> {
 
 pub(crate) struct MediaStore;
 
+/// An image the Kotlin side returned (`PrismMedia.rgba`): width and height (big-endian u32),
+/// then RGBA.
+fn bridge_rgba(b: &[u8]) -> Result<Thumb, String> {
+    let (Some(w), Some(h), Some(rgba)) = (b.get(0..4), b.get(4..8), b.get(8..)) else {
+        return Err("bad image from the platform".into());
+    };
+    let width = u32::from_be_bytes(w.try_into().expect("4 bytes"));
+    let height = u32::from_be_bytes(h.try_into().expect("4 bytes"));
+    if rgba.len() as u64 != width as u64 * height as u64 * 4 {
+        return Err("bad image from the platform".into());
+    }
+    Ok(Thumb {
+        width,
+        height,
+        rgba: rgba.to_vec(),
+    })
+}
+
 impl Media for MediaStore {
     fn access(&self) -> Access {
         match with_bridge(|env, c| env.call_static_method(c, "access", "()I", &[])?.i()) {
@@ -186,20 +204,29 @@ impl Media for MediaStore {
             }
             env.convert_byte_array(JByteArray::from(obj)).map(Some)
         })?;
-        let Some(b) = bytes.filter(|b| b.len() >= 8) else {
-            return Ok(None);
-        };
-        let width = u32::from_be_bytes(b[0..4].try_into().expect("4 bytes"));
-        let height = u32::from_be_bytes(b[4..8].try_into().expect("4 bytes"));
-        let rgba = b[8..].to_vec();
-        if rgba.len() as u64 != width as u64 * height as u64 * 4 {
-            return Err("bad thumbnail".into());
-        }
-        Ok(Some(Thumb {
-            width,
-            height,
-            rgba,
-        }))
+        bytes.map(|b| bridge_rgba(&b)).transpose()
+    }
+
+    fn decode_image(&self, bytes: &[u8], long_edge: Option<u32>) -> Result<Option<Thumb>, String> {
+        let out = with_bridge(|env, c| {
+            let jbytes = env.byte_array_from_slice(bytes)?;
+            let obj = env
+                .call_static_method(
+                    c,
+                    "decodeImage",
+                    "([BI)[B",
+                    &[
+                        JValue::Object(&JObject::from(jbytes)),
+                        JValue::Int(long_edge.map_or(0, |l| l.min(i32::MAX as u32) as i32)),
+                    ],
+                )?
+                .l()?;
+            if obj.is_null() {
+                return Ok(None);
+            }
+            env.convert_byte_array(JByteArray::from(obj)).map(Some)
+        })?;
+        out.map(|b| bridge_rgba(&b)).transpose()
     }
 
     /// One query of every image's `_ID`. Only with full access: with none, or only the

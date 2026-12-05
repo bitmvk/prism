@@ -18,7 +18,7 @@
 
 use crate::bento::{self, Band, Layout};
 use crate::jobs::{Job, Jobs};
-use crate::library::{self, Library, Photo, THUMB_LONG_EDGE, Written};
+use crate::library::{self, Library, Photo, THUMB_BUCKETS, Written};
 use crate::library_batch::{self, Copied, Done, LeftOut};
 use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::settings::{ExportQuality, PhotoDrag};
@@ -35,7 +35,9 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use prism_core::edit::{EditRecord, SourceId};
+use prism_core::io::{EditStore, IoError};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Which screen is showing.
@@ -62,10 +64,9 @@ const FAILURES_SHOWN: usize = 3;
 const GRID_GAP: f32 = 2.0;
 /// Room under the Library grid's last row, so the Add button doesn't cover it.
 const LIBRARY_GRID_BOTTOM: f32 = 96.0;
-/// Long edge of a picker thumbnail, in pixels.
-const PICK_THUMB: u32 = 256;
-/// Memory the loaded thumbnails may take; the least recently shown go first.
-const THUMB_BYTES: usize = 40 << 20;
+/// Memory the loaded thumbnails may take; the least recently shown go first. A thumbnail of a
+/// full-width tile on a phone (the 1024 bucket) is about 3 MB.
+const THUMB_BYTES: usize = 96 << 20;
 /// Thumbnails remembered at all (loaded or asked for), for the same order.
 const THUMB_KEYS: usize = 4000;
 /// Thumbnail jobs waiting at most; the longest-waiting (rows long scrolled past) are dropped.
@@ -270,23 +271,51 @@ impl Batch {
     }
 }
 
+/// A loaded thumbnail, as a thumbnail job gives it.
+pub(crate) struct Loaded {
+    thumb: Thumb,
+    /// Smaller than its bucket for now (a raw's small preview while the engine couldn't
+    /// develop it): shown, not kept on disk, and asked for again later.
+    interim: bool,
+}
+
+impl Loaded {
+    fn done(thumb: Thumb) -> Self {
+        Self {
+            thumb,
+            interim: false,
+        }
+    }
+}
+
 /// Background thumbnail loading (library and picker) on a few threads: views ask for
-/// thumbnails as their rows are built ([`Thumbs::get`]); `poll` queues what was asked for
-/// and lands what is done. Loaded ones stay within [`THUMB_BYTES`]; a failed one is tried
-/// again, later each time.
+/// thumbnails as their rows are built ([`Thumbs::get`]), each at the bucket its tile needs
+/// ([`library::THUMB_BUCKETS`]); `poll` queues what was asked for and lands what is done. A
+/// thumbnail asked for above the smallest bucket loads the smallest first, then the sharp one
+/// into the same image (the view doesn't jump). Loaded ones stay within [`THUMB_BYTES`]; a
+/// failed one is tried again, later each time.
+///
+/// Jobs are keyed `key`, generation and bucket ([`job_key`]): [`Thumbs::push_front`] starts a
+/// new generation of a key, and a job of an older one (started before an edit or a reset) is
+/// dropped when it lands.
 pub(crate) struct Thumbs {
-    jobs: Jobs<Thumb>,
+    jobs: Jobs<Loaded>,
     pixels: RefCell<HashMap<String, Pixels>>,
-    wanted: RefCell<Vec<String>>,
-    /// Keys queued or loading.
-    queued: HashSet<String>,
-    /// Bytes of each loaded key, and their sum.
-    sizes: HashMap<String, usize>,
+    /// Keys asked for since the last [`Thumbs::queue_wanted`], with the bucket each needs.
+    wanted: RefCell<Vec<(String, u32)>>,
+    /// The bucket each key was last asked at.
+    want: HashMap<String, u32>,
+    /// Keys queued or loading, with the bucket.
+    queued: HashMap<String, u32>,
+    /// Loaded keys: their bytes and bucket; and the bytes' sum.
+    sizes: HashMap<String, (usize, u32)>,
     bytes: usize,
     /// Least recently asked for first.
     order: VecDeque<String>,
     /// Failed keys: failures so far and when to try again.
     failed: HashMap<String, (u32, Instant)>,
+    /// Each key's generation (0 until [`Thumbs::push_front`]).
+    gens: HashMap<String, u64>,
 }
 
 impl Default for Thumbs {
@@ -295,20 +324,43 @@ impl Default for Thumbs {
             jobs: Jobs::new("prism-thumbs", THUMB_THREADS),
             pixels: RefCell::new(HashMap::new()),
             wanted: RefCell::new(Vec::new()),
-            queued: HashSet::new(),
+            want: HashMap::new(),
+            queued: HashMap::new(),
             sizes: HashMap::new(),
             bytes: 0,
             order: VecDeque::new(),
             failed: HashMap::new(),
+            gens: HashMap::new(),
         }
     }
 }
 
+/// A thumbnail job's key: the thumbnail's key, generation and bucket.
+fn job_key(key: &str, generation: u64, bucket: u32) -> String {
+    format!("{key}\u{1f}{generation}\u{1f}{bucket}")
+}
+
+/// The parts of a [`job_key`].
+fn split_job_key(job: &str) -> Option<(&str, u64, u32)> {
+    let mut parts = job.rsplitn(3, '\u{1f}');
+    let bucket = parts.next()?.parse().ok()?;
+    let generation = parts.next()?.parse().ok()?;
+    Some((parts.next()?, generation, bucket))
+}
+
+/// Whether job key `job` is one of thumbnail `key`.
+fn is_job_of(job: &str, key: &str) -> bool {
+    split_job_key(job).is_some_and(|(k, ..)| k == key)
+}
+
 impl Thumbs {
-    /// The image for `key`, asking for it to be loaded. It fills in when it lands, without
-    /// the view running again.
-    fn get(&self, key: &str) -> Pixels {
-        self.wanted.borrow_mut().push(key.to_string());
+    /// The image for `key`, asking for it to be loaded for `px` physical pixels on its long
+    /// edge (at the smallest bucket at least that). It fills in when it lands, and sharpens if
+    /// it first lands smaller, without the view running again.
+    fn get(&self, key: &str, px: f32) -> Pixels {
+        self.wanted
+            .borrow_mut()
+            .push((key.to_string(), library::thumb_bucket(px)));
         self.pixels
             .borrow_mut()
             .entry(key.to_string())
@@ -316,39 +368,61 @@ impl Thumbs {
             .clone()
     }
 
-    /// Queues `job` for `key` ahead of everything else, replacing any queued one.
-    fn push_front(&mut self, key: String, job: Job<Thumb>) {
-        self.queued.insert(key.clone());
+    /// The bucket `key` was last asked at (the smallest when never).
+    fn bucket(&self, key: &str) -> u32 {
+        self.want.get(key).copied().unwrap_or(THUMB_BUCKETS[0])
+    }
+
+    /// Queues `job` for `key` at `bucket` ahead of everything else, replacing any queued one
+    /// and starting a new generation: a job of `key` already running is dropped when it lands.
+    fn push_front(&mut self, key: String, bucket: u32, job: Job<Thumb>) {
+        let generation = self.gens.entry(key.clone()).or_default();
+        *generation += 1;
+        let job_key = job_key(&key, *generation, bucket);
+        self.queued.insert(key.clone(), bucket);
         self.failed.remove(&key);
         self.jobs.with_queue(|q| {
-            q.retain(|(k, _)| *k != key);
-            q.push_front((key, job));
+            q.retain(|(k, _)| !is_job_of(k, &key));
+            q.push_front((job_key, Box::new(move || job().map(Loaded::done))));
         });
     }
 
-    /// Queues the thumbnails asked for since the last call, building each new one's job with
-    /// `job`. The newest asks go first (rows just scrolled into view). Returns how soon a
-    /// failed one asked for may be tried again.
-    fn queue_wanted(&mut self, job: impl Fn(&str) -> Option<Job<Thumb>>) -> Option<Duration> {
+    /// Queues the thumbnails asked for since the last call, building each new one's job at a
+    /// bucket with `job`. The newest asks go first (rows just scrolled into view). Returns how
+    /// soon a failed one asked for may be tried again.
+    fn queue_wanted(
+        &mut self,
+        job: impl Fn(&str, u32) -> Option<Job<Loaded>>,
+    ) -> Option<Duration> {
         let wanted = std::mem::take(&mut *self.wanted.borrow_mut());
         if wanted.is_empty() {
             return None;
         }
+        // Each key once, at the largest bucket asked, in the order last asked.
+        let mut asked: HashMap<String, u32> = HashMap::new();
+        let mut keys: Vec<String> = Vec::new();
+        for (key, bucket) in wanted.into_iter().rev() {
+            let b = asked.entry(key.clone()).or_insert_with(|| {
+                keys.push(key.clone());
+                bucket
+            });
+            *b = (*b).max(bucket);
+        }
+        keys.reverse();
         let now = Instant::now();
         let mut retry: Option<Duration> = None;
         let mut front: Vec<String> = Vec::new();
-        let mut new: Vec<(String, Job<Thumb>)> = Vec::new();
-        let mut seen = HashSet::new();
-        for key in wanted {
-            if !seen.insert(key.clone()) {
-                continue;
-            }
+        let mut new: Vec<(String, Job<Loaded>)> = Vec::new();
+        for key in keys {
+            let bucket = asked[&key];
+            self.want.insert(key.clone(), bucket);
             self.order.retain(|k| *k != key);
             self.order.push_back(key.clone());
-            if self.sizes.contains_key(&key) {
+            let loaded = self.sizes.get(&key).map(|&(_, b)| b);
+            if loaded.is_some_and(|b| b >= bucket) {
                 continue;
             }
-            if self.queued.contains(&key) {
+            if self.queued.contains_key(&key) {
                 front.push(key);
                 continue;
             }
@@ -359,15 +433,22 @@ impl Thumbs {
                 retry = Some(retry.map_or(wait, |r| r.min(wait)));
                 continue;
             }
-            if let Some(j) = job(&key) {
-                self.queued.insert(key.clone());
-                new.push((key, j));
+            // Nothing shown yet: the smallest first (quick), then this bucket.
+            let b = if loaded.is_none() {
+                THUMB_BUCKETS[0]
+            } else {
+                bucket
+            };
+            if let Some(j) = job(&key, b) {
+                self.queued.insert(key.clone(), b);
+                let generation = self.gens.get(&key).copied().unwrap_or(0);
+                new.push((job_key(&key, generation, b), j));
             }
         }
         let dropped = self.jobs.with_queue(|q| {
             let mut moved = Vec::new();
             for key in &front {
-                if let Some(at) = q.iter().position(|(k, _)| k == key) {
+                if let Some(at) = q.iter().position(|(k, _)| is_job_of(k, key)) {
                     moved.extend(q.remove(at));
                 }
             }
@@ -381,23 +462,33 @@ impl Thumbs {
             dropped
         });
         for k in dropped {
-            self.queued.remove(&k);
+            if let Some((key, ..)) = split_job_key(&k) {
+                self.queued.remove(key);
+            }
         }
         self.evict();
         retry
     }
 
     /// Lands finished thumbnails. Returns whether any job finished, and each landed key with
-    /// its size.
+    /// its size. One landed below the bucket last asked for is asked for again (at that
+    /// bucket, by the next [`Thumbs::queue_wanted`]).
     fn land(&mut self) -> (bool, Vec<(String, u32, u32)>) {
         let done = self.jobs.take_done();
         let any = !done.is_empty();
         let mut landed = Vec::new();
-        for (key, r) in done {
+        for (job, r) in done {
+            let Some((key, generation, bucket)) = split_job_key(&job) else {
+                continue;
+            };
+            let key = key.to_string();
+            if generation != self.gens.get(&key).copied().unwrap_or(0) {
+                // Started before an edit or reset: what it read is out of date.
+                continue;
+            }
             self.queued.remove(&key);
             match r {
-                Ok(t) => {
-                    self.failed.remove(&key);
+                Ok(Loaded { thumb: t, interim }) => {
                     landed.push((key.clone(), t.width, t.height));
                     let size = t.rgba.len();
                     let mut pixels = self.pixels.borrow_mut();
@@ -407,27 +498,42 @@ impl Thumbs {
                         .set(t.width, t.height, t.rgba);
                     drop(pixels);
                     self.bytes += size;
-                    if let Some(old) = self.sizes.insert(key.clone(), size) {
+                    // An interim one counts as below every bucket, so it is asked for again.
+                    let loaded = if interim { 0 } else { bucket };
+                    if let Some((old, _)) = self.sizes.insert(key.clone(), (size, loaded)) {
                         self.bytes -= old;
                     }
+                    if interim {
+                        self.note_failure(&key, "its raw can't be developed yet");
+                    } else {
+                        self.failed.remove(&key);
+                    }
                     if !self.order.contains(&key) {
-                        self.order.push_back(key);
+                        self.order.push_back(key.clone());
+                    }
+                    if self.bucket(&key) > loaded {
+                        let b = self.bucket(&key);
+                        self.wanted.borrow_mut().push((key, b));
                     }
                 }
-                Err(e) => {
-                    let tries = self.failed.get(&key).map_or(0, |f| f.0) + 1;
-                    let wait = THUMB_RETRY
-                        .saturating_mul(1 << (tries - 1).min(16))
-                        .min(THUMB_RETRY_MAX);
-                    if tries == 1 {
-                        eprintln!("prism: no thumbnail for {key} yet: {e}");
-                    }
-                    self.failed.insert(key, (tries, Instant::now() + wait));
-                }
+                Err(e) => self.note_failure(&key, &e),
             }
         }
         self.evict();
         (any, landed)
+    }
+
+    /// Notes that `key` failed (`e`): it is tried again later each time.
+    fn note_failure(&mut self, key: &str, e: &str) {
+        let tries = self.failed.get(key).map_or(0, |f| f.0) + 1;
+        let wait = THUMB_RETRY
+            .saturating_mul(1 << (tries - 1).min(16))
+            .min(THUMB_RETRY_MAX);
+        if tries == 1 {
+            eprintln!("prism: no thumbnail for {key} yet: {e}");
+        }
+        self.failed
+            .insert(key.to_string(), (tries, Instant::now() + wait));
     }
 
     /// Drops the least recently asked for beyond the memory and key limits.
@@ -437,7 +543,8 @@ impl Thumbs {
                 break;
             };
             self.pixels.borrow_mut().remove(&k);
-            if let Some(size) = self.sizes.remove(&k) {
+            self.want.remove(&k);
+            if let Some((size, _)) = self.sizes.remove(&k) {
                 self.bytes -= size;
             }
         }
@@ -445,7 +552,7 @@ impl Thumbs {
 
     /// Forgets `key` so it is loaded again when next asked for.
     fn forget(&mut self, key: &str) {
-        if let Some(size) = self.sizes.remove(key) {
+        if let Some((size, _)) = self.sizes.remove(key) {
             self.bytes -= size;
         }
         self.failed.remove(key);
@@ -461,14 +568,22 @@ impl Thumbs {
     }
 
     /// Lets go of every thumbnail and drops the queued jobs (the editor needs the memory).
+    /// Generations stay: a job still running is of the current one, and may land.
     fn clear(&mut self) {
         self.jobs.clear();
         self.pixels.borrow_mut().clear();
         self.wanted.borrow_mut().clear();
+        self.want.clear();
         self.queued.clear();
         self.sizes.clear();
         self.bytes = 0;
         self.order.clear();
+        self.failed.clear();
+    }
+
+    /// Whether any thumbnail was asked for since the last [`Thumbs::queue_wanted`].
+    fn has_wanted(&self) -> bool {
+        !self.wanted.borrow().is_empty()
     }
 
     fn set_waker(&self, waker: Waker) {
@@ -542,6 +657,9 @@ pub(crate) struct LibraryUi {
     keys: Jobs<(u64, Option<String>)>,
     pub(crate) picker: Picker,
     thumbs: Thumbs,
+    /// The window's physical pixels per point (set by the app's view): thumbnails are loaded
+    /// at the size their tiles take on screen.
+    pub(crate) scale: std::cell::Cell<f32>,
 }
 
 impl LibraryUi {
@@ -583,6 +701,7 @@ impl LibraryUi {
             keys: Jobs::new("prism-keys", 1),
             picker: Picker::default(),
             thumbs: Thumbs::default(),
+            scale: std::cell::Cell::new(1.0),
         };
         ui.check_originals();
         let unkeyed: Vec<u64> = ui
@@ -892,87 +1011,226 @@ fn now_secs() -> i64 {
 }
 
 /// The job loading picker thumbnail `uri` (of `kind`; `listed` when that comes from the
-/// photo's MIME type, else the file is looked at, [`media::is_raw`]): the system's thumbnail
-/// unless it is a raw, else one decoded earlier (kept in `cache`), else decoded now and kept.
+/// photo's MIME type, else the file is looked at, [`media::is_raw`]) at `bucket`: the system's
+/// thumbnail unless it is a raw, else one decoded earlier (kept in `cache`), else decoded now
+/// (by the platform when the app can't: a HEIC; developed by `develop` for a raw embedding no
+/// preview) and kept.
 fn pick_thumb_job(
     media: Arc<dyn Media>,
     uri: String,
     kind: MediaKind,
     listed: bool,
     cache: Option<PathBuf>,
-) -> Job<Thumb> {
+    bucket: u32,
+    develop: Option<Develop>,
+) -> Job<Loaded> {
     Box::new(move || {
         let raw = match listed {
             true => kind == MediaKind::Raw,
             false => media::is_raw(kind, &media.open(&uri, "")?),
         };
-        if !raw && let Some(t) = media.thumbnail(&uri, PICK_THUMB)? {
-            return Ok(t);
+        if !raw && let Some(t) = media.thumbnail(&uri, bucket)? {
+            return Ok(Loaded::done(t));
         }
         if let Some((width, height, rgba)) = cache.as_deref().and_then(library::read_thumb) {
-            return Ok(Thumb {
+            return Ok(Loaded::done(Thumb {
                 width,
                 height,
                 rgba,
-            });
+            }));
         }
-        let t = media::decode_thumbnail(&media.open(&uri, "")?, PICK_THUMB)?;
+        let file = media.open(&uri, "")?;
+        let t = match media::decode_thumbnail(&file, bucket) {
+            Ok(t) => t,
+            Err(e) if raw => match &develop {
+                Some(d) => d
+                    .develop(file, &AsShot, bucket)?
+                    .ok_or_else(|| format!("{e}; it can't be developed yet"))?,
+                None => return Err(e),
+            },
+            Err(e) => platform_decode(media.as_ref(), &file, bucket)?.ok_or(e)?,
+        };
         if let Some(path) = &cache
             && let Err(e) = library::write_thumb(path, t.width, t.height, &t.rgba)
         {
             eprintln!("prism: can't keep a picker thumbnail: {e}");
         }
-        Ok(t)
+        Ok(Loaded::done(t))
     })
 }
 
-/// Library photo `p`'s thumbnail made from its original, upright: the system's, unless it is
-/// a raw ([`media::is_raw`], by name and content), else decoded. Blocks: call on a worker.
+/// `file` decoded by the platform ([`Media::decode_image`]) as a thumbnail `long_edge` pixels
+/// on its long edge: for formats the app can't decode itself (HEIC).
+fn platform_decode(
+    media: &dyn Media,
+    file: &FileHandle,
+    long_edge: u32,
+) -> Result<Option<Thumb>, String> {
+    let bytes = file.read_bytes().map_err(|e| e.to_string())?;
+    media.decode_image(&bytes, Some(long_edge))
+}
+
+/// No edits: a photo developed as shot.
+struct AsShot;
+
+impl EditStore for AsShot {
+    fn load(&self, _: &SourceId) -> Result<Option<EditRecord>, IoError> {
+        Ok(None)
+    }
+    fn save(&self, _: &SourceId, _: &EditRecord) -> Result<(), IoError> {
+        Ok(())
+    }
+}
+
+/// What a thumbnail job needs to develop a raw in the engine when its embedded previews are too
+/// small ([`library_batch::develop_thumb`]).
+#[derive(Clone)]
+pub(crate) struct Develop {
+    ctx: library_batch::Ctx,
+    /// The editor's open generation, and its value when the job was made: once it moves, the
+    /// engine holds the editor's photo, which a develop must not free.
+    open_gen: Arc<AtomicU64>,
+    at: u64,
+}
+
+impl Develop {
+    /// The engine and render lock of `s`, `None` until the engine is up.
+    fn of(s: &State) -> Option<Self> {
+        Some(Self {
+            ctx: library_batch::Ctx {
+                eng: s.engine.clone()?,
+                lock: s.render_lock.clone(),
+                raw_tools: s.raw_tools(),
+                // A raw opens as itself (only a re-editable export, a JPEG, links another).
+                find: None,
+                platform: None,
+            },
+            open_gen: s.open_gen.clone(),
+            at: s.open_gen.load(Ordering::SeqCst),
+        })
+    }
+
+    /// `file` developed with the edits in `store` at `long_edge`; `Ok(None)` while the engine
+    /// is the editor's.
+    fn develop(
+        &self,
+        file: FileHandle,
+        store: &dyn EditStore,
+        long_edge: u32,
+    ) -> Result<Option<Thumb>, String> {
+        library_batch::develop_thumb(&self.ctx, file, store, long_edge, || {
+            self.open_gen.load(Ordering::SeqCst) == self.at
+        })
+    }
+}
+
+/// Library photo `p`'s thumbnail made from its original, upright, `long_edge` pixels on its
+/// long edge: the system's, unless it is a raw ([`media::is_raw`], by name and content); else
+/// decoded here; else decoded by the platform (a HEIC, [`Media::decode_image`]). A raw whose
+/// embedded previews are all smaller than `long_edge`, or which embeds none, is developed as
+/// shot in the engine (`develop`, `None` until the engine is up); while it can't be, its
+/// preview is an interim thumbnail. Blocks: call on a worker.
 fn original_thumb(
     media: Arc<dyn Media>,
     originals: Option<PathBuf>,
     p: &Photo,
-) -> impl FnOnce() -> Result<Thumb, String> + Send + 'static {
+    long_edge: u32,
+    develop: Option<Develop>,
+) -> impl FnOnce() -> Result<Loaded, String> + Send + 'static {
     let (uri, kind) = (p.uri.clone(), MediaKind::of("", &p.name));
-    move || match (Library::copy_name(&uri), &originals) {
-        (Some(name), Some(dir)) => {
-            media::decode_thumbnail(&FileHandle::from_path(dir.join(name)), THUMB_LONG_EDGE)
+    move || {
+        let copy = Library::copy_name(&uri);
+        let file = match (copy, &originals) {
+            (Some(name), Some(dir)) => FileHandle::from_path(dir.join(name)),
+            (Some(_), None) => return Err("no copy".into()),
+            (None, _) => media.open(&uri, "")?,
+        };
+        let raw = media::is_raw(kind, &file);
+        if !raw
+            && copy.is_none()
+            && let Some(t) = media.thumbnail(&uri, long_edge)?
+        {
+            return Ok(Loaded::done(t));
         }
-        (Some(_), None) => Err("no copy".into()),
-        (None, _) => {
-            let file = media.open(&uri, "")?;
-            if !media::is_raw(kind, &file)
-                && let Some(t) = media.thumbnail(&uri, THUMB_LONG_EDGE)?
-            {
-                return Ok(t);
-            }
-            media::decode_thumbnail(&file, THUMB_LONG_EDGE)
+        let decoded = media::decode_thumbnail(&file, long_edge);
+        if !raw {
+            return match decoded {
+                Ok(t) => Ok(Loaded::done(t)),
+                Err(e) => Ok(Loaded::done(
+                    platform_decode(media.as_ref(), &file, long_edge)?.ok_or(e)?,
+                )),
+            };
+        }
+        if decoded
+            .as_ref()
+            .is_ok_and(|t| t.width.max(t.height) >= long_edge)
+        {
+            return decoded.map(Loaded::done);
+        }
+        let developed = match &develop {
+            Some(d) => d.develop(file, &AsShot, long_edge),
+            None => Ok(None),
+        };
+        match (developed, decoded) {
+            (Ok(Some(t)), _) => Ok(Loaded::done(t)),
+            (Ok(None), Ok(t)) => Ok(Loaded { thumb: t, interim: true }),
+            (Ok(None), Err(e)) => Err(format!("{e}; it can't be developed yet")),
+            // It can't be developed: its preview is the best there is.
+            (Err(_), Ok(t)) => Ok(Loaded::done(t)),
+            (Err(d), Err(e)) => Err(format!("{e}; developing it failed: {d}")),
         }
     }
 }
 
-/// The job loading library photo `p`'s thumbnail: the one kept on disk, else (the first time,
-/// before any edit) the original's ([`original_thumb`]), then kept.
+/// The job loading library photo `p`'s thumbnail at `bucket`: the one kept on disk (or made
+/// from a larger one kept); else, unedited, the original's ([`original_thumb`]); else, edited,
+/// its edit developed in the engine, or while it can't be, the largest kept (an interim one
+/// when that is smaller). What is made is kept.
 fn library_thumb_job(
     media: Arc<dyn Media>,
     originals: Option<PathBuf>,
     p: &Photo,
     lib: &Library,
-) -> Job<Thumb> {
-    let path = lib.thumb_path(p.id);
+    bucket: u32,
+    develop: Option<Develop>,
+) -> Job<Loaded> {
     let writer = lib.thumb_writer(p.id);
-    let make = original_thumb(media, originals, p);
+    let store = lib.store_for(p.id);
+    let handle = FileHandle::from_provider(
+        p.name.clone(),
+        Original {
+            media: media.clone(),
+            originals: originals.clone(),
+            uri: p.uri.clone(),
+        },
+    );
+    let edited = p.edited;
+    let make = original_thumb(media, originals, p, bucket, develop.clone());
     Box::new(move || {
-        if let Some((width, height, rgba)) = path.as_deref().and_then(library::read_thumb) {
-            return Ok(Thumb {
-                width,
-                height,
-                rgba,
-            });
+        if let Some(t) = writer.read_at_least(bucket) {
+            return Ok(Loaded::done(t));
         }
-        let t = make()?;
-        writer.write(&t)?;
-        Ok(t)
+        if edited {
+            let developed = match &develop {
+                Some(d) => d.develop(handle, store.as_ref(), bucket),
+                None => Ok(None),
+            };
+            match (developed, writer.read_below(bucket)) {
+                (Ok(Some(t)), _) => {
+                    writer.write(&t, bucket)?;
+                    return Ok(Loaded::done(t));
+                }
+                (Ok(None), Some(t)) => return Ok(Loaded { thumb: t, interim: true }),
+                (Err(_), Some(t)) => return Ok(Loaded::done(t)),
+                // Nothing kept: the original's, as before the edit was ever shown.
+                (_, None) => {}
+            }
+        }
+        let made = make()?;
+        if !made.interim {
+            writer.write(&made.thumb, bucket)?;
+        }
+        Ok(made)
     })
 }
 
@@ -1006,14 +1264,22 @@ fn leave_editor(s: &mut State) {
             && s.base_crop_view.is_none()
             && let Some(px) = s.preview.to_rgba()
         {
+            // Kept at the preview's size (the bucket above it: 1600 px goes in 2048's), shown
+            // at the tile's.
             let writer = s.lib.library.thumb_writer(id);
+            let key = format!("l:{id}");
+            let bucket = s.lib.thumbs.bucket(&key);
             s.lib.thumbs.push_front(
-                format!("l:{id}"),
+                key,
+                bucket,
                 Box::new(move || {
                     let img = image::RgbaImage::from_raw(px.0, px.1, px.2).ok_or("bad preview")?;
-                    let t = media::fit_thumb(image::DynamicImage::ImageRgba8(img), THUMB_LONG_EDGE);
-                    writer.write(&t)?;
-                    Ok(t)
+                    let full = media::fit_thumb(image::DynamicImage::ImageRgba8(img), u32::MAX);
+                    let kept = library::thumb_bucket(full.width.max(full.height) as f32);
+                    writer.replace(&full, kept)?;
+                    let img = image::RgbaImage::from_raw(full.width, full.height, full.rgba)
+                        .ok_or("bad preview")?;
+                    Ok(media::fit_thumb(image::DynamicImage::ImageRgba8(img), bucket))
                 }),
             );
         }
@@ -1436,7 +1702,9 @@ fn next_job(s: &mut State) -> bool {
         lock: s.render_lock.clone(),
         raw_tools: s.raw_tools(),
         find: Some(find_original(s)),
+        platform: Some(s.lib.media.clone()),
     });
+    let develop = Develop::of(s);
     let (quality, opts) = (
         s.settings.export_quality.jpeg_quality(),
         crate::nd_export::Options {
@@ -1471,10 +1739,24 @@ fn next_job(s: &mut State) -> bool {
         (BatchKind::Paste, Some(ctx), Some(c)) => {
             library_batch::paste_job(ctx, id, handle, store, c.clone())
         }
-        (BatchKind::Reset, _, _) => library_batch::unedited_job(
-            id,
-            original_thumb(lib.media.clone(), lib.library.originals_dir(), p),
-        ),
+        (BatchKind::Reset, _, _) => {
+            let bucket = lib.thumbs.bucket(&format!("l:{id}"));
+            let make = original_thumb(
+                lib.media.clone(),
+                lib.library.originals_dir(),
+                p,
+                bucket,
+                develop,
+            );
+            // An interim thumbnail isn't kept: the tile makes a sharp one when it can.
+            library_batch::unedited_job(id, move || {
+                let made = make()?;
+                match made.interim {
+                    false => Ok(made.thumb),
+                    true => Err("its raw can't be developed yet".into()),
+                }
+            })
+        }
         _ => return false,
     };
     b.in_flight += 1;
@@ -1632,20 +1914,28 @@ fn land_batch(s: &mut State, tx: &mut Tx) -> bool {
                 }
                 for other in others {
                     if let Some(p) = s.lib.library.get(other) {
-                        let make =
-                            original_thumb(s.lib.media.clone(), s.lib.library.originals_dir(), p);
+                        let key = format!("l:{other}");
+                        let bucket = s.lib.thumbs.bucket(&key);
+                        let make = original_thumb(
+                            s.lib.media.clone(),
+                            s.lib.library.originals_dir(),
+                            p,
+                            bucket,
+                            Develop::of(s),
+                        );
                         let writer = s.lib.library.thumb_writer(other);
                         s.lib.thumbs.push_front(
-                            format!("l:{other}"),
-                            Box::new(move || match make() {
-                                Ok(t) => {
-                                    writer.write(&t)?;
-                                    Ok(t)
+                            key,
+                            bucket,
+                            Box::new(move || {
+                                // Its edited thumbnails go whatever happens.
+                                writer.remove();
+                                let made = make()?;
+                                if made.interim {
+                                    return Err("its raw can't be developed yet".into());
                                 }
-                                Err(e) => {
-                                    writer.remove();
-                                    Err(e)
-                                }
+                                writer.write(&made.thumb, bucket)?;
+                                Ok(made.thumb)
                             }),
                         );
                     }
@@ -1675,8 +1965,10 @@ fn drop_thumb(s: &mut State, id: u64, e: String) {
     let key = format!("l:{id}");
     s.lib.thumbs.blank(&key);
     let writer = s.lib.library.thumb_writer(id);
+    let bucket = s.lib.thumbs.bucket(&key);
     s.lib.thumbs.push_front(
         key,
+        bucket,
         Box::new(move || {
             writer.remove();
             Err(e)
@@ -1684,13 +1976,17 @@ fn drop_thumb(s: &mut State, id: u64, e: String) {
     );
 }
 
-/// Keeps `thumb` as library photo `id`'s thumbnail and shows it.
+/// Keeps `thumb` as library photo `id`'s only thumbnail (its others are of what it was) and
+/// shows it.
 fn show_thumb(s: &mut State, id: u64, thumb: Thumb) {
     let writer = s.lib.library.thumb_writer(id);
+    let key = format!("l:{id}");
+    let kept = library::thumb_bucket(thumb.width.max(thumb.height) as f32);
     s.lib.thumbs.push_front(
-        format!("l:{id}"),
+        key,
+        kept,
         Box::new(move || {
-            writer.write(&thumb)?;
+            writer.replace(&thumb, kept)?;
             Ok(thumb)
         }),
     );
@@ -1842,11 +2138,15 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     autosave(s, clock, tx);
     // Thumbnails asked for by the views, once those on disk are upright (the views ask
     // again when that lands).
+    // Landed first: one landed below the bucket its tile needs is asked for again here.
+    let (any, landed) = s.lib.thumbs.land();
+    changed |= any;
     let media = s.lib.media.clone();
     let originals = s.lib.library.originals_dir();
+    let develop = s.lib.thumbs.has_wanted().then(|| Develop::of(s)).flatten();
     let (lib, picker) = (&s.lib.library, &s.lib.picker);
     let ready = lib.thumbs_ready();
-    let retry = s.lib.thumbs.queue_wanted(|key| {
+    let retry = s.lib.thumbs.queue_wanted(|key, bucket| {
         if !ready {
             return None;
         }
@@ -1858,24 +2158,31 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             let date = item.map_or(0, |it| it.date);
             // An item not listed (yet) is judged by its file.
             let kind = item.map_or(MediaKind::Other, |it| it.kind);
-            let cache = lib.pick_thumb_path(uri, date);
+            let cache = lib.pick_thumb_path(uri, date, bucket);
             return Some(pick_thumb_job(
                 media.clone(),
                 uri.to_string(),
                 kind,
                 item.is_some(),
                 cache,
+                bucket,
+                develop.clone(),
             ));
         }
         let id: u64 = key.strip_prefix("l:")?.parse().ok()?;
         let p = lib.get(id)?;
-        Some(library_thumb_job(media.clone(), originals.clone(), p, lib))
+        Some(library_thumb_job(
+            media.clone(),
+            originals.clone(),
+            p,
+            lib,
+            bucket,
+            develop.clone(),
+        ))
     });
     if let Some(wait) = retry {
         tx.wake_after(wait);
     }
-    let (any, landed) = s.lib.thumbs.land();
-    changed |= any;
     // A thumbnail is the photo as shown: its aspect ratio refines the one read from the
     // file's headers.
     for (key, w, h) in landed {
@@ -2437,10 +2744,19 @@ fn plural(n: usize) -> &'static str {
 /// Library photo `p` as tile `tile` of its band: its thumbnail at the tile's size (the same
 /// aspect ratio once the photo's is known, so nothing is cropped; until then it fills a
 /// square). A tap opens it, or toggles it while selecting; a long press starts selecting.
+/// How many physical pixels photo `p`'s long edge spans filling `tile` (cropped to it, as
+/// [`SurfaceFit::Fill`] shows it).
+fn tile_px(s: &State, p: &Photo, tile: &bento::Tile) -> f32 {
+    let a = p.aspect.unwrap_or(tile.w / tile.h.max(1.0));
+    // Covering the tile: the photo's height is at least the tile's, and its width too.
+    let (w, h) = (tile.w.max(tile.h * a), tile.h.max(tile.w / a));
+    w.max(h) * s.lib.scale.get()
+}
+
 fn library_cell(s: &State, p: &Photo, tile: &bento::Tile) -> El {
     let t = tok::theme(true);
     let id = p.id;
-    let px = s.lib.thumbs.get(&format!("l:{id}"));
+    let px = s.lib.thumbs.get(&format!("l:{id}"), tile_px(s, p, tile));
     let missing = s.lib.missing.contains(&id);
     let selected = s.lib.selection.contains(id);
     let mut c = el()
@@ -2741,7 +3057,8 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
 }
 
 fn pick_cell(s: &State, item: &MediaItem) -> El {
-    let px = s.lib.thumbs.get(&format!("m:{}", item.uri));
+    // Picker cells and album covers are small: the smallest bucket.
+    let px = s.lib.thumbs.get(&format!("m:{}", item.uri), 0.0);
     let order = s.lib.picker.selected.iter().position(|u| *u == item.uri);
     let uri = item.uri.clone();
     let imported = s.lib.library.contains_uri(&item.uri);
@@ -3062,7 +3379,7 @@ fn album_row(
     let t = tok::theme(true);
     let mut thumb = el().size(44.0, 44.0).radius(8.0).fill(t.bg).a11y_hidden();
     if let Some(uri) = cover {
-        thumb = thumb.pixels_fit(&s.lib.thumbs.get(&format!("m:{uri}")), SurfaceFit::Fill);
+        thumb = thumb.pixels_fit(&s.lib.thumbs.get(&format!("m:{uri}"), 0.0), SurfaceFit::Fill);
     }
     row()
         .key(key)
@@ -3298,6 +3615,11 @@ fn set(s: &mut State, f: impl FnOnce(&mut crate::settings::Settings)) {
 
 #[cfg(test)]
 impl State {
+    /// The bucket the thumbnail under `key` is loaded at (0: an interim one).
+    pub(crate) fn lib_thumb_bucket(&self, key: &str) -> Option<u32> {
+        self.lib.thumbs.sizes.get(key).map(|&(_, b)| b)
+    }
+
     /// The thumbnail loaded under `key` (`l:<id>` or `m:<uri>`).
     pub(crate) fn lib_thumb_key(&self, key: &str) -> Option<Pixels> {
         self.lib.thumbs.pixels.borrow().get(key).cloned()
@@ -3323,4 +3645,96 @@ pub(crate) fn source_of(s: &State, id: u64) -> Option<prism_core::edit::SourceId
         .source
         .clone()
         .map(prism_core::edit::SourceId)
+}
+
+#[cfg(test)]
+mod thumbs_tests {
+    use super::*;
+
+    fn thumb(v: u8) -> Thumb {
+        Thumb {
+            width: 1,
+            height: 1,
+            rgba: vec![v, v, v, 255],
+        }
+    }
+
+    /// The red of `key`'s image, once loaded.
+    fn shown(t: &Thumbs, key: &str) -> Option<u8> {
+        let px = t.pixels.borrow().get(key)?.clone();
+        px.with_rgba(|_, _, rgba| rgba.first().copied()).flatten()
+    }
+
+    /// Lands jobs until `done` holds of the thumbnails.
+    fn land_until(t: &mut Thumbs, what: &str, done: impl Fn(&Thumbs, bool) -> bool) {
+        for _ in 0..2000 {
+            let (any, _) = t.land();
+            if done(t, any) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    /// A job still running when its key is pushed again (an edit or reset made a newer
+    /// thumbnail) is dropped when it lands: what it read is out of date (review finding 3).
+    #[test]
+    fn a_job_older_than_a_push_front_is_dropped_when_it_lands() {
+        let mut t = Thumbs::default();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(Some(wait));
+        let _ = t.get("l:1", 0.0);
+        t.queue_wanted(|_, _| {
+            let wait = wait.lock().unwrap().take()?;
+            Some(Box::new(move || {
+                let _ = wait.recv();
+                Ok(Loaded::done(thumb(10)))
+            }))
+        });
+        land_until(&mut t, "the old job to start", |t, _| {
+            t.jobs.with_queue(|q| q.is_empty())
+        });
+        t.push_front("l:1".into(), 512, Box::new(|| Ok(thumb(200))));
+        // The old job finishes first (the new one waits for its thread), and is dropped.
+        go.send(()).unwrap();
+        land_until(&mut t, "the new thumbnail", |t, _| {
+            assert_ne!(shown(t, "l:1"), Some(10), "the stale one is never shown");
+            shown(t, "l:1") == Some(200)
+        });
+        assert!(t.queued.is_empty());
+    }
+
+    /// Asked for at a large bucket with nothing shown, a thumbnail loads the smallest first,
+    /// then the one asked for into the same image; asked again at the same size, nothing more.
+    #[test]
+    fn a_large_thumbnail_loads_small_first_then_sharp() {
+        let mut t = Thumbs::default();
+        let px = t.get("l:1", 1500.0);
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let job = |asked: &std::sync::Arc<std::sync::Mutex<Vec<u32>>>| {
+            let asked = asked.clone();
+            move |_: &str, b: u32| -> Option<Job<Loaded>> {
+                asked.lock().unwrap().push(b);
+                Some(Box::new(move || {
+                    Ok(Loaded::done(Thumb {
+                        width: b,
+                        height: b / 2,
+                        rgba: vec![0; (b * b / 2 * 4) as usize],
+                    }))
+                }))
+            }
+        };
+        t.queue_wanted(job(&asked));
+        land_until(&mut t, "the small one", |t, _| t.sizes.contains_key("l:1"));
+        assert_eq!(px.with_rgba(|w, _, _| w), Some(512));
+        t.queue_wanted(job(&asked));
+        land_until(&mut t, "the sharp one", |t, _| {
+            t.sizes.get("l:1").is_some_and(|&(_, b)| b == 2048)
+        });
+        assert_eq!(px.with_rgba(|w, _, _| w), Some(2048), "the same image, sharper");
+        let _ = t.get("l:1", 1500.0);
+        t.queue_wanted(job(&asked));
+        assert_eq!(*asked.lock().unwrap(), [512, 2048]);
+    }
 }
