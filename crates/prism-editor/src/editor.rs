@@ -1,8 +1,8 @@
 //! The editor's API for shells: what a desktop shell needs to lay the editor out its own way
 //! (the phone layout is [`crate::app`]'s own view). Everything else in the crate is private.
 //!
-//! - Setup: [`crate::app`] over a [`Platform`] (the shell's media, [`platform`]) and a
-//!   [`Layout`]; [`set_layout`] switches it live.
+//! - Setup: [`crate::app`] for a [`Shell`] type (its media, [`platform`], and starting
+//!   [`Layout`]); [`set_layout`] switches the layout live.
 //! - Panel builders, each a [`Panel`]: [`tool_panel`], [`geometry_panel`], [`stack_panel`],
 //!   [`raw_panel`], [`mask_layers_panel`], [`mask_layer_panel`], [`mask_feather_panel`],
 //!   [`export_panel`].
@@ -23,12 +23,14 @@ use rune::{El, FileHandle, Tx};
 use rune_kit::Kit;
 use std::sync::Arc;
 
-pub use crate::{Layout, Platform, app};
+pub use crate::{Layout, Shell, app};
 
-/// What a shell implements to give the editor its platform ([`Platform::media`]): the
-/// [`Media`](platform::Media) trait and the types its calls take and return.
+/// What a shell implements to give the editor its platform ([`Shell::media`]): the
+/// [`Media`](platform::Media) trait and the types its calls take and return, and this
+/// computer's media source ([`platform::host_media`]).
 pub mod platform {
     pub use crate::export::{ExportLocation, i420, unique_name};
+    pub use crate::media::host as host_media;
     pub use crate::media::{
         Access, Exists, Media, MediaItem, MediaKind, Thumb, media_store_id, parse_media_store,
         sort_newest_first,

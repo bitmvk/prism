@@ -23,9 +23,28 @@ pub(super) fn gpu_context() -> Result<GpuContext, String> {
         .clone()
 }
 
+/// The shells tests run: this computer's media (in-memory under test, [`State::new`]), in
+/// the phone or the desktop layout.
+pub(crate) struct PhoneTest;
+pub(crate) struct DesktopTest;
+
+impl Shell for PhoneTest {
+    const LAYOUT: Layout = Layout::Phone;
+    fn media() -> Arc<dyn media::Media> {
+        media::host()
+    }
+}
+
+impl Shell for DesktopTest {
+    const LAYOUT: Layout = Layout::Desktop;
+    fn media() -> Arc<dyn media::Media> {
+        media::host()
+    }
+}
+
 /// The app as the Android shell runs it: the phone layout.
 pub(crate) fn phone_app() -> AppSpec<State> {
-    app(Platform::host(Layout::Phone))
+    app::<PhoneTest>()
 }
 
 /// A 320×200 sRGB test photo with gradients and detail, as PNG bytes.

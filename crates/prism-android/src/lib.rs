@@ -6,25 +6,31 @@
 #[cfg(target_os = "android")]
 mod media_android;
 
-/// What this shell gives the editor: MediaStore on a phone (elsewhere, as when the workspace
-/// builds on a desktop, that computer's Pictures folder), in the phone layout.
-pub fn platform() -> prism_editor::Platform {
-    #[cfg(target_os = "android")]
-    {
-        prism_editor::Platform {
-            media: || std::sync::Arc::new(media_android::MediaStore),
-            layout: prism_editor::Layout::Phone,
+use prism_editor::editor::platform::Media;
+use prism_editor::{Layout, Shell};
+use std::sync::Arc;
+
+/// The Android app as the editor's shell: MediaStore on a phone (elsewhere, as when the
+/// workspace builds on a desktop, that computer's Pictures folder), in the phone layout.
+pub struct Android;
+
+impl Shell for Android {
+    const LAYOUT: Layout = Layout::Phone;
+    fn media() -> Arc<dyn Media> {
+        #[cfg(target_os = "android")]
+        {
+            Arc::new(media_android::MediaStore)
         }
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        prism_editor::Platform::host(prism_editor::Layout::Phone)
+        #[cfg(not(target_os = "android"))]
+        {
+            prism_editor::editor::platform::host_media()
+        }
     }
 }
 
 /// The Android entry point's body: runs the editor app.
 pub fn start() {
-    rune::App::new(prism_editor::app(platform())).run();
+    rune::App::new(prism_editor::app::<Android>()).run();
 }
 
 rune::android_main!(start);

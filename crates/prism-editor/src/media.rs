@@ -1,6 +1,6 @@
 //! The phone's photos, as the library and its import picker see them ([`Media`]): Android's
 //! MediaStore on a phone (the Android shell's `media_android.rs`, handed over through
-//! [`crate::Platform`]), the Pictures folder on desktop ([`FolderMedia`])
+//! [`crate::Shell::media`]), the Pictures folder on desktop ([`FolderMedia`])
 //! and a fake in tests. A photo is named by a URI the same media source can open again later,
 //! so the library keeps that reference instead of a copy.
 //!
@@ -817,8 +817,8 @@ pub(crate) fn for_tests() -> std::sync::Arc<dyn Media> {
 }
 
 /// This computer's media source: the Pictures folder (none on Android, whose shell brings its
-/// own, [`crate::Platform`]).
-pub(crate) fn host() -> std::sync::Arc<dyn Media> {
+/// own, [`crate::Shell::media`]).
+pub fn host() -> std::sync::Arc<dyn Media> {
     #[cfg(target_os = "android")]
     {
         std::sync::Arc::new(NoMedia)

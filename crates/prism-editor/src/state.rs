@@ -26,29 +26,17 @@ pub enum Layout {
     Desktop,
 }
 
-/// What a shell gives the editor ([`crate::app`]).
-#[derive(Clone, Copy)]
-pub struct Platform {
-    /// Makes the platform's media source (its photos, files folder, export location, folder
-    /// picker and the HEIC encoder and decoder); called once, when the app's state is made.
-    pub media: fn() -> Arc<dyn media::Media>,
+/// A shell over the editor (the Android app, `prism-phone`, a desktop app): what it gives the
+/// editor, as a type. [`crate::app`] is generic over it, so Rune's plain `fn() -> State`
+/// carries it with nothing global.
+pub trait Shell: 'static {
     /// The layout the editor starts in.
-    pub layout: Layout,
+    const LAYOUT: Layout;
+    /// The platform's media source (its photos, files folder, export location, folder picker
+    /// and the HEIC encoder and decoder); called once, when the app's state is made.
+    /// [`crate::editor::platform::host_media`] is this computer's.
+    fn media() -> Arc<dyn media::Media>;
 }
-
-impl Platform {
-    /// This computer's: the Pictures folder as media, no HEIC.
-    pub fn host(layout: Layout) -> Self {
-        Self {
-            media: media::host,
-            layout,
-        }
-    }
-}
-
-/// The shell's [`Platform`], set once by [`crate::app`]: Rune makes the state through a plain
-/// `fn() -> State`, which can't carry it.
-pub(crate) static PLATFORM: std::sync::OnceLock<Platform> = std::sync::OnceLock::new();
 
 /// A photo histogram and the [`State::preview_rev`] of the preview it counts.
 pub(crate) type CachedHistogram = (u64, Arc<editor::Histogram>);
@@ -416,16 +404,13 @@ pub struct State {
 }
 
 impl State {
-    pub(crate) fn new() -> Self {
-        let platform = PLATFORM
-            .get()
-            .copied()
-            .unwrap_or(Platform::host(Layout::Phone));
+    /// The app's state for shell `S` ([`crate::app`]).
+    pub(crate) fn new<S: Shell>() -> Self {
         // Tests keep everything in memory; they load a temporary folder when they need one.
         let media = if cfg!(test) {
             media::for_tests()
         } else {
-            (platform.media)()
+            S::media()
         };
         let dir = if cfg!(test) {
             None
@@ -433,7 +418,7 @@ impl State {
             app_data::default_dir(media.as_ref())
         };
         let mut s = Self::with_media(app_data::AppData::load(dir.as_deref()), media);
-        s.layout = platform.layout;
+        s.layout = S::LAYOUT;
         s
     }
 

@@ -290,7 +290,7 @@ fn a_superseded_open_result_is_ignored() {
 #[test]
 fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     let id = InstanceId(7);
-    let mut s = State::new();
+    let mut s = State::new::<PhoneTest>();
     assert_eq!(panel_view(&s), PanelView::Hidden, "nothing to show");
     s.rec = Some(record_with(id, "builtin.basic"));
     assert_eq!(

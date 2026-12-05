@@ -287,7 +287,7 @@ fn a_late_startup_engine_does_not_reset_an_open_photo() {
 
 #[test]
 fn an_roi_is_never_requested_from_a_stale_fit_base() {
-    let mut s = State::new();
+    let mut s = State::new::<PhoneTest>();
     s.zoom.zoom = 2.0;
     s.frame_px = (400, 600);
     s.base_frame_px = (600, 400);

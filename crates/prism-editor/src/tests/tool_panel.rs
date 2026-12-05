@@ -247,7 +247,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
     put(b, "test.canvas_b", &[("p1", Pt::new(50.0, 50.0))]);
 
     let spec = AppSpec {
-        init: State::new,
+        init: State::new::<PhoneTest>,
         view: canvas_switch_view,
         setup: None,
         poll: None,
@@ -329,7 +329,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         .with("point", V::Point(point))
         .with("rect", V::Rect(rect));
     let spec = AppSpec {
-        init: State::new,
+        init: State::new::<PhoneTest>,
         view: every_kind_view,
         setup: None,
         poll: None,
@@ -1272,7 +1272,7 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
         }),
     );
     let spec = AppSpec {
-        init: State::new,
+        init: State::new::<PhoneTest>,
         view: every_kind_view,
         setup: None,
         poll: None,
@@ -1324,7 +1324,7 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
         }),
     );
     let spec = AppSpec {
-        init: State::new,
+        init: State::new::<PhoneTest>,
         view: every_kind_view,
         setup: None,
         poll: None,
@@ -1530,7 +1530,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
             V::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))),
         );
     let spec = AppSpec {
-        init: State::new,
+        init: State::new::<PhoneTest>,
         view: every_kind_view,
         setup: None,
         poll: None,
@@ -1975,7 +1975,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     let cid = InstanceId(9);
     let rec = record_with(cid, "test.custom_curves");
     let app_spec = AppSpec {
-        init: State::new,
+        init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();
@@ -2098,7 +2098,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
     let cid = InstanceId(10);
     let rec = record_with(cid, "test.custom_bands");
     let app_spec = AppSpec {
-        init: State::new,
+        init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();
@@ -2150,7 +2150,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
         )
         .with("short", ParamValue::Curve(Curve::identity()));
     let app_spec = AppSpec {
-        init: State::new,
+        init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();
@@ -2240,7 +2240,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
     );
 
     let app_spec = AppSpec {
-        init: State::new,
+        init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();
@@ -2822,7 +2822,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
     let cid = InstanceId(11);
     let rec = record_with(cid, "test.hidden_ui");
     let app_spec = AppSpec {
-        init: State::new,
+        init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();

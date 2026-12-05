@@ -1,6 +1,6 @@
 
 //! Prism's editor app, shared by the Android shell (`crates/prism-android`, which brings the
-//! platform's media through [`Platform`]) and desktop shells, which build their own layout from
+//! platform's media as a [`Shell`]) and desktop shells, which build their own layout from
 //! the [`editor`] API. `prism-phone` (`src/bin`) runs the phone layout on a desktop.
 //!
 //! The app starts on the Library of imported photos ([`library_ui`]): Add imports photos from the phone's albums, and tapping one opens it in the
@@ -205,15 +205,13 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     library_ui::on_back(s)
 }
 
-/// The app definition over the shell's `platform` (the Android shell, `prism-phone` and a
-/// desktop shell). The first call's `platform` is the one the app's state is made with.
-pub fn app(platform: Platform) -> AppSpec<State> {
-    let _ = PLATFORM.set(platform);
+/// The app definition for shell `S` ([`Shell`]: the Android app, `prism-phone`, a desktop app).
+pub fn app<S: Shell>() -> AppSpec<State> {
     AppSpec {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("Prism", (390.0, 844.0), State::new, view)
+        ..AppSpec::new("Prism", (390.0, 844.0), State::new::<S>, view)
     }
 }
 

@@ -209,3 +209,15 @@ fn shells_build_panels_and_act_through_the_editor_api() {
     rt.update(|s, _| api::set_expanded(s, "basic.tone", false));
     assert!(!api::expanded(&rt.state, "basic.tone"));
 }
+
+#[test]
+fn each_shell_starts_its_app_in_its_own_layout() {
+    // Alternating, in one process: nothing global carries one shell into the next app.
+    for _ in 0..2 {
+        let rt =
+            App::new(app::<DesktopTest>()).headless_runtime((1200.0, 800.0), Env::new(true, 2.0));
+        assert_eq!(api::layout(&rt.state), Layout::Desktop);
+        let rt = App::new(app::<PhoneTest>()).headless_runtime((390.0, 844.0), Env::new(true, 3.0));
+        assert_eq!(api::layout(&rt.state), Layout::Phone);
+    }
+}
