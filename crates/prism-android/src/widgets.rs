@@ -11,7 +11,7 @@
 
 use crate::value_entry::{self, Units, ValueField};
 use crate::{
-    CanvasDrag, DOUBLE_TAP_WINDOW_SECS, Quality, Seg, State, ZoomView, current_bool,
+    CanvasDrag, DOUBLE_TAP_WINDOW_SECS, Quality, Seg, State, current_bool,
     current_scalar, current_value, param_key, set_param, set_param_value, slider_text,
 };
 use prism_core::edit::{Instance, InstanceId};
@@ -21,7 +21,7 @@ use prism_core::tool::{Ctx, DragFn, HandleShape, ToolDef};
 use prism_core::{Params, WorkingSpace};
 use rune::{
     Color, Curve as MotionCurve, Direction, Drag, Easing, El, LineCap, Phase, Pixels, Shadow,
-    Shape, Spring, TextStyle, canvas_with, col, el, row, text, tok, tok::type_,
+    Live, Shape, Spring, TextStyle, canvas_with, col, el, row, text, tok, tok::type_,
 };
 use rune_kit::{ColorPicker, Hsv, Kit};
 use std::collections::HashMap;
@@ -43,55 +43,59 @@ pub(crate) const DRAG_SLOP: f32 = 2.0;
 const AXIS_DECIDE: f32 = 12.0;
 
 /// What a drag on a horizontal control (a slider, range bar or matrix cell) is: not decided
-/// yet, changing the value (less the sideways travel `dx0` it took to decide, so the value
-/// starts from where it was rather than jumping by the threshold), or
-/// scrolling the bottom panel (from its scroll offset `from` and the vertical travel `dy0` at
-/// the decision). A decision holds until the finger lifts.
+/// yet, changing the value (by all the sideways travel since the press, so once it latches the
+/// value sits under the finger with no lag), or scrolling the bottom panel (from its scroll
+/// offset `from` and the vertical travel `dy0` at the decision). A decision holds until the
+/// finger lifts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum AxisLock {
     Undecided,
-    Value { dx0: f32 },
+    Value,
     Pan { from: f32, dy0: f32 },
 }
 
 /// Starts a drag on the horizontal control `key` ([`axis_move`]). Each control keeps its own
-/// lock, so a second finger on another control leaves this one's alone.
+/// lock, so a second finger on another control leaves this one's alone. A fling of the panel
+/// still running stops, as a finger on a scrolling list stops it.
 pub(crate) fn axis_down(s: &mut State, key: &str) {
     s.axis_lock.insert(key.to_string(), AxisLock::Undecided);
+    s.panel_fling.stop();
 }
 
 /// Decides what a move of a drag on the horizontal control `key` does, and returns the
-/// sideways travel to apply to the value: `Some` once the drag changes the value, measured
-/// from where it decided so the value never jumps, `None` while undecided or scrolling.
+/// sideways travel to apply to the value: `Some` once the drag changes the value (all the
+/// travel since the press, so the value tracks the finger), `None` while undecided or
+/// scrolling.
 ///
 /// Rune hands such a control (`touch_drag_axis(true)`) every finger whose first 8 points went
 /// mostly sideways, which a thumb swiping up often does; its later sideways drift would then
 /// change the value. So the control only changes its value once the finger has gone
 /// [`AXIS_DECIDE`] points mostly sideways; a finger that goes that far mostly up or down
-/// scrolls the panel instead. Either decision holds for the rest of the drag.
+/// scrolls the panel instead ([`PanelFling`] carries it on after the lift). Either decision
+/// holds for the rest of the drag.
 pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> Option<f32> {
     let lock = s.axis_lock.get(key).copied().unwrap_or(AxisLock::Undecided);
     let lock = match lock {
         AxisLock::Undecided if d.dy.abs() > d.dx.abs() && d.dy.abs() >= AXIS_DECIDE => {
+            s.panel_fling.stop();
             AxisLock::Pan {
                 from: s.panel_scroll.get().offset,
                 dy0: d.dy,
             }
         }
         AxisLock::Undecided if d.dx.abs() >= d.dy.abs() && d.dx.abs() >= AXIS_DECIDE => {
-            // At most the threshold: a quick finger's first move past it still counts.
-            AxisLock::Value {
-                dx0: d.dx.clamp(-AXIS_DECIDE, AXIS_DECIDE),
-            }
+            AxisLock::Value
         }
         l => l,
     };
     s.axis_lock.insert(key.to_string(), lock);
     match lock {
-        AxisLock::Value { dx0 } => return Some(d.dx - dx0),
+        AxisLock::Value => return Some(d.dx),
         AxisLock::Pan { from, dy0 } => {
             let max = s.panel_scroll.get().max;
-            tx.scroll_to_y("panel", (from - (d.dy - dy0)).clamp(0.0, max));
+            let to = (from - (d.dy - dy0)).clamp(0.0, max);
+            tx.scroll_to_y("panel", to);
+            s.panel_fling.track(tx.clock(), to);
         }
         AxisLock::Undecided => {}
     }
@@ -101,16 +105,112 @@ pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -
 }
 
 /// Ends a drag on the horizontal control `key`, and returns the sideways travel the release
-/// applies to the value, as [`axis_move`] does: `None` when the drag scrolled the panel or,
-/// still undecided, went more up or down than sideways (past [`DRAG_SLOP`]). A short drag that
-/// never decided applies all its travel; a tap's wobble keeps it a tap. The panel gets no fling
-/// on release: Rune's `Tx` has no fling request and `Drag` carries no velocity.
-pub(crate) fn axis_up(s: &mut State, key: &str, d: &Drag) -> Option<f32> {
+/// applies to the value, as [`axis_move`] does: `None` when the drag scrolled the panel (which
+/// flings on at the finger's speed, [`PanelFling`]) or, still undecided, went more up or down
+/// than sideways (past [`DRAG_SLOP`]). A short drag that never decided applies all its travel;
+/// a tap's wobble keeps it a tap.
+pub(crate) fn axis_up(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> Option<f32> {
     match s.axis_lock.remove(key).unwrap_or(AxisLock::Undecided) {
-        AxisLock::Value { dx0 } => Some(d.dx - dx0),
-        AxisLock::Pan { .. } => None,
+        AxisLock::Value => Some(d.dx),
+        AxisLock::Pan { from, dy0 } => {
+            if !d.cancelled() {
+                let max = s.panel_scroll.get().max;
+                let to = (from - (d.dy - dy0)).clamp(0.0, max);
+                let of = crate::panel_view(s);
+                s.panel_fling.release(tx.clock(), to, max, of);
+                if s.panel_fling.running() {
+                    tx.wake_after(std::time::Duration::ZERO);
+                }
+            }
+            None
+        }
         AxisLock::Undecided if d.dy.abs() > d.dx.abs() && d.dy.abs() >= DRAG_SLOP => None,
         AxisLock::Undecided => Some(d.dx),
+    }
+}
+
+/// How far back from the lift a fling measures the finger's speed, in seconds.
+const FLING_WINDOW: f64 = 0.1;
+/// A fling's speed decays by `e` every this many seconds.
+const FLING_DECAY: f64 = 0.325;
+/// Below this speed (points per second) a fling stops, and a release this slow doesn't start
+/// one.
+const FLING_MIN_SPEED: f32 = 40.0;
+
+/// The bottom panel's scroll carried on after a finger that scrolled it through a horizontal
+/// control lifts ([`axis_up`]): it starts at the finger's speed over the last
+/// [`FLING_WINDOW`] and slows exponentially, a step per frame ([`PanelFling::step`], from
+/// `poll`), until it stops or reaches an end. Rune scrolls the panel itself under a finger
+/// that lands off the controls, with its own fling.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PanelFling {
+    /// The scroll offsets the drag reached and when, newest last, back to [`FLING_WINDOW`].
+    samples: Vec<(f64, f32)>,
+    /// The running fling: offset, speed (points per second, positive scrolls down), the
+    /// clock it was last stepped at, and the panel's scroll range.
+    run: Option<(f32, f32, f64, f32)>,
+    /// The panel it scrolls: once another shows, or none, the fling stops.
+    of: Option<crate::PanelView>,
+}
+
+impl PanelFling {
+    /// Records the drag's scroll offset `at` clock `t`.
+    pub(crate) fn track(&mut self, t: f64, at: f32) {
+        self.samples.push((t, at));
+        // Keep one sample older than the window, so the speed spans all of it.
+        while self.samples.len() > 2 && self.samples[1].0 < t - FLING_WINDOW {
+            self.samples.remove(0);
+        }
+    }
+
+    /// The finger lifted at clock `t` with panel `of` at `at` (of `0..=max`): starts a fling
+    /// at its speed over the last [`FLING_WINDOW`], if it was moving.
+    pub(crate) fn release(&mut self, t: f64, at: f32, max: f32, of: crate::PanelView) {
+        self.track(t, at);
+        let samples = std::mem::take(&mut self.samples);
+        self.run = None;
+        self.of = Some(of);
+        let Some(&(t0, p0)) = samples.iter().find(|(st, _)| *st >= t - FLING_WINDOW - 1e-9)
+        else {
+            return;
+        };
+        let dt = (t - t0) as f32;
+        if dt <= 1e-4 {
+            return;
+        }
+        let v = (at - p0) / dt;
+        if v.abs() >= FLING_MIN_SPEED {
+            self.run = Some((at, v, t, max));
+        }
+    }
+
+    pub(crate) fn running(&self) -> bool {
+        self.run.is_some()
+    }
+
+    /// Stops a running fling and forgets the drag's samples.
+    pub(crate) fn stop(&mut self) {
+        self.run = None;
+        self.samples.clear();
+    }
+
+    /// Advances a running fling to clock `t`, with panel `now` showing: the offset to scroll
+    /// the panel to, or `None` when no fling runs. The fling ends at an end of the range, once
+    /// slow, or once its panel has changed or closed, whatever changed it.
+    pub(crate) fn step(&mut self, t: f64, now: crate::PanelView) -> Option<f32> {
+        let (at, v, t0, max) = self.run?;
+        if self.of != Some(now) {
+            self.stop();
+            return None;
+        }
+        let dt = (t - t0).max(0.0);
+        // Exact for speed `v·e^(−t/τ)`: the distance it covers over `dt`.
+        let k = (-dt / FLING_DECAY).exp();
+        let next = (at + v * (FLING_DECAY * (1.0 - k)) as f32).clamp(0.0, max);
+        let v = v * k as f32;
+        let ended = v.abs() < FLING_MIN_SPEED || next <= 0.0 || next >= max;
+        self.run = (!ended).then_some((next, v, t, max));
+        Some(next)
     }
 }
 
@@ -512,7 +612,7 @@ pub(crate) fn slider_with_track(
                         return;
                     }
                     let start = d.data;
-                    let travel = axis_up(s, &key, d);
+                    let travel = axis_up(s, &key, d, tx);
                     let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
                     let moved = (live_val(s) - start).abs() > 1e-6;
                     let Some(dx) = travel.filter(|_| !d.cancelled()) else {
@@ -2859,7 +2959,7 @@ pub(crate) fn range(
                     let is_lo = d.data > 0.0;
                     let start = d.data.abs() - 1.0;
                     let cur = if is_lo { r.lo } else { r.hi };
-                    let travel = axis_up(s, &key, d);
+                    let travel = axis_up(s, &key, d, tx);
                     let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
                     let moved = (cur - start).abs() > 1e-6;
                     let Some(dx) = travel.filter(|_| !d.cancelled()) else {
@@ -3221,7 +3321,7 @@ pub(crate) fn matrix3(
                                 return;
                             }
                             let cur = m.0[row_i][col_i] as f32;
-                            let travel = axis_up(s, &cell_key, d);
+                            let travel = axis_up(s, &cell_key, d, tx);
                             let dragged = s.drag_moved.remove(&cell_key) || d.dx.abs() >= DRAG_SLOP;
                             let moved = (cur - d.data).abs() > 1e-6;
                             let Some(dx) = travel.filter(|_| !d.cancelled()) else {
@@ -3390,15 +3490,17 @@ fn collect_kind(kind: &ParamKind, value: &ParamValue, path: &[Seg], out: &mut Ve
 /// image. `visual_overlay` mounts inside `preview-scale` so handles and crop dimming follow the
 /// single GPU parent transform during zoom/pan gestures and animations with zero `Shape` rebuilds;
 /// `input_overlay` stays unscaled on the preview stage for exact stage-space hit-testing.
-/// Presses that miss all handles delegate to photo zoom/pan gestures.
-/// `specs` are the parameters the panel shows (the open tab), so only their handles appear.
+/// The outlines are [`photo_lines`] and the handles [`handle_el`]s, laid out by `lines`, so
+/// neither grows while the photo scales live. Presses that miss all handles delegate to
+/// photo zoom/pan gestures. `specs` are the parameters the panel shows (the open tab), so
+/// only their handles appear.
 pub(crate) fn on_canvas(
     inst: &Instance,
     def: &ToolDef,
     specs: &[ParamSpec],
     frame: Rect,
     aspect: f32,
-    zoom: ZoomView,
+    lines: &LineLayer,
     hide_visuals: bool,
 ) -> Option<(El, El)> {
     let id = inst.id;
@@ -3447,20 +3549,28 @@ pub(crate) fn on_canvas(
     };
     let draw = targets.clone();
     let drag_targets = targets;
-    let visuals = el()
+    let mut visuals = el()
         .key(format!("on-canvas-vis-{}", id.0))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .shape_with(move |[w, h], _| {
-            if hide_visuals {
-                Shape::new()
-            } else {
-                targets_shape(&draw, [w, h], aspect, display_frame, &zoom, is_geom_crop)
-            }
-        })
         .transition(rune::Transition::none())
         .a11y_hidden();
+    if !hide_visuals {
+        let handles = target_handle_points(&draw, lines.img, display_frame);
+        visuals = visuals.child(photo_lines(
+            format!("on-canvas-lines-{}", id.0),
+            lines,
+            move |img, _, _| targets_shape(&draw, img, display_frame, is_geom_crop),
+        ));
+        for (i, at) in handles.into_iter().enumerate() {
+            visuals = visuals.child(handle_el(
+                format!("handle-{}-{i}", id.0),
+                at,
+                &lines.counter,
+            ));
+        }
+    }
     let input = el()
         .key(format!("on-canvas-{}", id.0))
         .absolute(0.0, 0.0)
@@ -3484,6 +3594,7 @@ pub(crate) fn on_canvas(
                         // and a hold or double-tap does nothing.
                         s.clear_photo_tap();
                         s.cancel_original_speculation();
+                        s.hold_crop_tiles();
                         d.data = 0.0;
                         if let Some(hit) = crop_move_grab(&drag_targets, display_frame, d.x, d.y)
                             && let Some(start_val) =
@@ -3504,6 +3615,9 @@ pub(crate) fn on_canvas(
                     // Pressing a handle breaks any pending photo double-tap / Original hold.
                     s.clear_photo_tap();
                     s.cancel_original_speculation();
+                    if is_geom_crop {
+                        s.hold_crop_tiles();
+                    }
                     let hit = &hits[hit_idx];
                     let Some(target) = drag_targets.get(hit.target) else {
                         d.data = 0.0;
@@ -3610,6 +3724,10 @@ pub(crate) fn on_canvas(
                     }
                 }
                 Phase::Up => {
+                    if is_geom_crop {
+                        // Sharp tiles wait a moment after the crop view's last touch.
+                        s.release_crop_tiles();
+                    }
                     if d.data == -2.0 {
                         d.data = 0.0;
                         return;
@@ -3844,17 +3962,11 @@ fn nearest_hit(hits: &[Hit], x: f32, y: f32) -> Option<usize> {
         .map(|(idx, _)| idx)
 }
 
-/// Draws the handles; with `dim_outside` (a crop box), the image outside each Rect is
-/// darkened so the kept part stands out.
-fn targets_shape(
-    targets: &[Target],
-    [w, h]: [f32; 2],
-    aspect: f32,
-    frame: Rect,
-    zoom: &ZoomView,
-    dim_outside: bool,
-) -> Shape {
-    let img = zoom.image_rect(w, h, aspect);
+/// Draws the Rect outlines for the photo at `img` (the handles are separate elements, see
+/// [`handle_el`]); with
+/// `dim_outside` (a crop box), the image outside each Rect is darkened so the kept part
+/// stands out.
+fn targets_shape(targets: &[Target], img: [f32; 4], frame: Rect, dim_outside: bool) -> Shape {
     let mut s = Shape::new();
     for target in targets {
         if let (TargetKind::Rect, ParamValue::Rect(r)) = (&target.kind, &target.value) {
@@ -3883,19 +3995,94 @@ fn targets_shape(
             ];
             s = s.stroke(corners.to_vec(), 2.0, Color::WHITE);
         }
-        for (_, p) in target.handles(frame, img) {
-            let at = image_to_local(p, frame, img);
-            s = handle_dot(s, at);
-        }
     }
     s
 }
 
+/// Where [`targets_shape`]'s handles go, in overlay points for the photo at `img`
+/// ([`handle_el`] draws them).
+fn target_handle_points(targets: &[Target], img: [f32; 4], frame: Rect) -> Vec<[f32; 2]> {
+    targets
+        .iter()
+        .flat_map(|t| t.handles(frame, img))
+        .map(|(_, p)| image_to_local(p, frame, img))
+        .collect()
+}
+
 /// Draws one round on-canvas handle.
-pub(crate) fn handle_dot(s: Shape, at: [f32; 2]) -> Shape {
+fn handle_dot(s: Shape, at: [f32; 2]) -> Shape {
     s.fill(disc(at, HANDLE_R + 1.0), Color::BLACK.alpha(0.5))
         .fill(disc(at, HANDLE_R), Color::WHITE)
         .fill(disc(at, HANDLE_R - 3.0), tok::accent(0, true))
+}
+
+/// Where the photo stage's overlays draw: the stage they are laid out in, the photo's rect
+/// there, and the live values that follow a pinch or zoom animation
+/// (`State::overlay_live_rect` and `State::handle_live_scale`). Made by `State::line_layer`.
+#[derive(Clone)]
+pub(crate) struct LineLayer {
+    pub stage: [f32; 2],
+    /// The displayed photo `[x, y, w, h]` in `stage` at the baked zoom.
+    pub img: [f32; 4],
+    pub rect: Live<[f32; 4]>,
+    pub counter: Live<f32>,
+}
+
+impl LineLayer {
+    /// A layer that never scales live, for overlays outside the photo stage (tests).
+    #[cfg(test)]
+    pub(crate) fn at_rest(stage: [f32; 2], img: [f32; 4]) -> Self {
+        Self {
+            stage,
+            img,
+            rect: Live::new([0.0, 0.0, stage[0], stage[1]]),
+            counter: Live::new(1.0),
+        }
+    }
+}
+
+/// On-photo lines (outlines, guides, gradient shapes, the pixel grid) for an overlay mounted
+/// inside `preview-scale`, keeping their width on screen while the photo scales live. The
+/// layer is bound to `lines.rect` (the stage scaled by the photo's live scale about its
+/// centre) and counter-scaled by `lines.counter`, so it sits where the scaled photo is but
+/// is not itself scaled: Rune rebuilds its shape at the scaled size, and `build` draws
+/// at nominal stroke widths. `build` gets the photo's rect in the layer, the layer's size
+/// and the device scale. Strokes in a shape scaled with the photo would thicken with it.
+pub(crate) fn photo_lines(
+    key: String,
+    lines: &LineLayer,
+    build: impl Fn([f32; 4], [f32; 2], f32) -> Shape + 'static,
+) -> El {
+    let (stage, img) = (lines.stage, lines.img);
+    el().key(key)
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .live_rect(&lines.rect)
+        .live_scale(&lines.counter)
+        .shape_with(move |[w, h], dpr| {
+            let f = if stage[0] > 0.0 { w / stage[0] } else { 1.0 };
+            build(img.map(|v| v * f), [w, h], dpr)
+        })
+        .transition(rune::Transition::none())
+        .a11y_hidden()
+}
+
+/// One round on-photo handle centred on `at` (overlay points), for overlays mounted inside
+/// `preview-scale`. Every such handle (crop corners, tool points, guide endpoints, mask
+/// gradient handles) is its own element scaled by `counter` (`State::handle_live_scale`,
+/// the inverse of the photo's live scale) about its centre: the centre rides the photo's
+/// pinch or zoom animation while the dot keeps its size on screen. Drawn into the overlay's
+/// own shape, a handle would grow and shrink with the photo until the gesture ended.
+pub(crate) fn handle_el(key: String, at: [f32; 2], counter: &Live<f32>) -> El {
+    let r = HANDLE_R + 1.0;
+    el().key(key)
+        .absolute(at[0] - r, at[1] - r)
+        .size(r * 2.0, r * 2.0)
+        .live_scale(counter)
+        .shape_with(move |_, _| handle_dot(Shape::new(), [r, r]))
+        .transition(rune::Transition::none())
+        .a11y_hidden()
 }
 
 fn clamp_point(p: Pt, frame: Rect) -> Pt {

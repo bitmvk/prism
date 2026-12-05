@@ -20,15 +20,15 @@ HEIC and the raw formats it knows, such as DNG and often CR2, NEF or ARW); other
 raw formats it doesn't index, come in through **Other files…** in the album list, which copies
 them into the app. Each edit is saved as it is made (a slider drag once it pauses), so the
 library keeps it even if Android closes the app. In the editor, the tool icons along the bottom add or select
-tools, the round stack button over the photo's corner reorders, hides and removes tools (and
+tools, the round stack button over the photo's bottom-right corner reorders, hides and removes tools (and
 drags adjustments into and out of masks), All lists every tool by category (its pencil lists
 the unpinned tools: long-press and drag one onto the row to pin it there, a row icon along
 the row to reorder it, or up into the list to unpin it), and the download icon opens
 the export panel (JPEG, PNG, WebP, TIFF, JPEG XL, AVIF or, where the phone encodes it, HEIC; size,
 colour space, output sharpening and file name), which writes to the "Prism" album or a folder
-chosen in Settings. A tap on the photo hides
-everything but the photo and a double-tap on it zooms; while hidden, a tap anywhere brings the
-controls back. The gear on the Library opens Settings.
+chosen in Settings. With a panel open, a tap on the photo or around it closes the panel,
+as does swiping its header down; otherwise a tap on the photo hides everything but the photo
+and a double-tap on it zooms; while hidden, a tap anywhere brings the controls back. The gear on the Library opens Settings.
 
 ## Workspace
 

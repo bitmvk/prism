@@ -1017,3 +1017,70 @@ fn a_listed_tool_over_the_rows_end_opens_a_slot_there() {
     assert!(!has(&rt, "pin-gap"));
     assert_eq!(row_keys(&rt)[2], "tool-builtin.grain");
 }
+
+/// Steps `frames` frames, returning the drawn x of the element keyed `key` after each.
+fn xs(rt: &mut Rt, key: &str, frames: usize) -> Vec<f32> {
+    (0..frames)
+        .map(|_| {
+            rt.frame(1.0 / 60.0);
+            element(rt, key).rect[0]
+        })
+        .collect()
+}
+
+#[test]
+fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
+    let mut rt = opened();
+    edit_pins(&mut rt);
+    let pitch = super::CELL_PITCH;
+
+    // Geometry lifted two cells right: Basic eases a cell left, not at once.
+    let (x, y) = lift(&mut rt, "tool-builtin.geometry");
+    let from = element(&rt, "tool-builtin.basic").rect[0];
+    rt.pointer_move(x + pitch * 2.0, y);
+    let path = xs(&mut rt, "tool-builtin.basic", 30);
+    assert!(
+        path[0] > from - pitch * 0.5,
+        "eases rather than jumps: {path:?}"
+    );
+    assert!(
+        path.iter().any(|x| (*x - (from - pitch * 0.5)).abs() < pitch * 0.3),
+        "passes through the middle: {path:?}"
+    );
+    let aside = *path.last().unwrap();
+    assert!((aside - (from - pitch)).abs() < 3.0, "{path:?}");
+    // Dropped there, the cells already show the new order: nothing moves.
+    rt.pointer_up(x + pitch * 2.0, y);
+    let path = xs(&mut rt, "tool-builtin.basic", 20);
+    assert!(
+        path.iter().all(|x| (*x - aside).abs() < 3.0),
+        "stays put: {aside} then {path:?}"
+    );
+
+    // A cell dragged up into the browser: the cells after it ease shut, and stay when it is
+    // unpinned. Geometry now sits third, Tone Curve after it.
+    let curve = element(&rt, "tool-builtin.tone_curve").rect[0];
+    let (x, _) = lift(&mut rt, "tool-builtin.geometry");
+    assert!(!rt.state.pin_landed, "a new lift eases again");
+    assert!(
+        (element(&rt, "tool-builtin.tone_curve").rect[0] - curve).abs() < 3.0,
+        "not moved yet: {curve}"
+    );
+    let panel = element_rect(&rt, "panel-tools");
+    rt.pointer_move(x + 40.0, panel[1] + 40.0);
+    let path = xs(&mut rt, "tool-builtin.tone_curve", 30);
+    assert_eq!(over(&rt), Some(Over::Panel));
+    assert!(path[0] > curve - pitch * 0.9, "eases shut: {path:?}");
+    let shut = *path.last().unwrap();
+    assert!((shut - (curve - pitch)).abs() < 3.0, "{path:?}");
+    rt.pointer_up(x + 40.0, panel[1] + 40.0);
+    let path = xs(&mut rt, "tool-builtin.tone_curve", 20);
+    assert!(
+        path.iter().all(|x| (*x - shut).abs() < 3.0),
+        "stays put: {shut} then {path:?}"
+    );
+    // Done leaves edit mode, and the next one's cells ease from the start.
+    assert!(rt.state.pin_landed);
+    tap(&mut rt, "pins-edit");
+    assert!(!rt.state.pins_editing && !rt.state.pin_landed);
+}
