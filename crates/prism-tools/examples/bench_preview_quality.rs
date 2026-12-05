@@ -90,7 +90,7 @@ fn main() {
         }),
     );
     let mut rec = eng.add_source(img).unwrap();
-    for id in ["builtin.basic", "builtin.sharpen"] {
+    for id in ["builtin.tone", "builtin.sharpen"] {
         add_tool(&eng, &mut rec, id);
     }
 
@@ -137,10 +137,10 @@ fn main() {
         .stack
         .iter()
         .find_map(|e| match e {
-            StackEntry::Tool(i) if i.tool == prism_core::ToolId::new("builtin.basic") => Some(i.id),
+            StackEntry::Tool(i) if i.tool == prism_core::ToolId::new("builtin.tone") => Some(i.id),
             _ => None,
         })
-        .expect("basic in the stack");
+        .expect("tone in the stack");
     let mut inter = Vec::new();
     let mut fin = Vec::new();
     for i in 0..n {

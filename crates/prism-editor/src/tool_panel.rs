@@ -555,8 +555,8 @@ pub(crate) fn addable(def: &ToolDef) -> bool {
 }
 
 /// Tools with the geometry two-level struct structure (Crop & Rotate + Geometry) show one tab
-/// per struct. Other tools whose top-level parameters are structs (such as Basic's Tone,
-/// Presence and Levels) render as a single scrolling list of sections separated by dividers.
+/// per struct. Other tools whose top-level parameters are structs (such as Tone's Tone
+/// and Levels) render as a single scrolling list of sections separated by dividers.
 pub(crate) fn tabbed(def: &ToolDef) -> bool {
     if !matches!(def.kind, ToolKind::Geometry(_)) {
         return false;

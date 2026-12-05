@@ -104,7 +104,7 @@ fn range_layer(eng: &Engine, rec: &mut EditRecord, lo: f32, hi: f32) -> MaskLaye
 }
 
 fn push_range(eng: &Engine, rec: &mut EditRecord, layers: Vec<MaskLayer>) -> InstanceId {
-    let exp = inst(eng, rec, "builtin.basic", |p| {
+    let exp = inst(eng, rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
     let ms = masked(rec, "range", layers, vec![StackEntry::Tool(exp)]);
@@ -234,7 +234,7 @@ fn tiled_and_untiled_exports_are_identical() {
             eng.set_max_tile(t);
         }
         let mut rec = step_record(&eng, "tiles");
-        push(&eng, &mut rec, "builtin.basic", |p| {
+        push(&eng, &mut rec, "builtin.tone", |p| {
             set_field(p, "tone", "exposure", 0.2f32)
         });
         let l = range_layer(&eng, &mut rec, 0.3, 0.7);
@@ -261,7 +261,7 @@ fn unrelated_edits_reuse_the_analysis_and_only_the_edited_layer_reruns() {
     let first_id = first.source.id;
     let second = range_layer(&eng, &mut rec, 0.0, 1.0);
     let id = push_range(&eng, &mut rec, vec![first, second]);
-    let above = push(&eng, &mut rec, "builtin.basic", |p| {
+    let above = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.2f32)
     });
 
@@ -470,7 +470,7 @@ fn nested_mask_prefix_includes_outer_entries_before_it() {
     let eng = engine();
     let mut rec = step_record(&eng, "nested-range");
     // The outer entry brightens the dark side into the range before the inner mask runs.
-    let bright = inst(&eng, &mut rec, "builtin.basic", |p| {
+    let bright = inst(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 2.0f32)
     });
     let inner_layer = range_layer(&eng, &mut rec, 0.3, 0.7);
@@ -502,7 +502,7 @@ fn nested_mask_prefix_includes_outer_entries_before_it() {
 fn editing_below_invalidates_the_analysis_and_changes_the_mask() {
     let eng = engine();
     let mut rec = step_record(&eng, "below");
-    let below = push(&eng, &mut rec, "builtin.basic", |_| {});
+    let below = push(&eng, &mut rec, "builtin.tone", |_| {});
     let l = range_layer(&eng, &mut rec, 0.6, 0.75);
     let id = push_range(&eng, &mut rec, vec![l]);
     let before = mask(&eng, &rec, id, RenderRequest::full(0.5)).2;
@@ -584,7 +584,7 @@ fn small_result_cache_budget_does_not_thrash_the_analysis() {
     let first = range_layer(&eng, &mut rec, 0.3, 0.7);
     let second = range_layer(&eng, &mut rec, 0.0, 1.0);
     push_range(&eng, &mut rec, vec![first, second]);
-    let above = push(&eng, &mut rec, "builtin.basic", |p| {
+    let above = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.2f32)
     });
     eng.render_pixels(&rec, RenderRequest::full(0.5)).unwrap();

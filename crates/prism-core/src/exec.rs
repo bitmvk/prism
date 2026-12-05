@@ -9,6 +9,7 @@
 //! required region. Regions are aligned to `ALIGN` px, so scaled intermediates line up
 //! with a global grid and tiled renders equal untiled ones.
 
+use crate::util::LockExt;
 use crate::color::{Cct, Chromaticity, bradford, rgb_matrix};
 use crate::edit::{Combine, EditRecord, Instance, InstanceId, Mask, MaskStack, StackEntry};
 use crate::engine::{
@@ -1564,7 +1565,7 @@ impl<'a> Exec<'a> {
         }
         let key = input_key.map(|k| mix(k, inst.render_key()));
         if let Some(k) = key
-            && let Some(hit) = self.eng.mask_layers.lock().unwrap().get(&k)
+            && let Some(hit) = self.eng.mask_layers.lock_ok().get(&k)
         {
             return Ok(hit.img);
         }
@@ -1585,7 +1586,7 @@ impl<'a> Exec<'a> {
             img: img.clone(),
             dabs,
         };
-        self.eng.mask_layers.lock().unwrap().put(key, raster, bytes);
+        self.eng.mask_layers.lock_ok().put(key, raster, bytes);
     }
 
     /// Rasterizes the dabs of `param` (see `ToolDef::dab_param`), a chunk at a time over
@@ -1627,7 +1628,7 @@ impl<'a> Exec<'a> {
         );
         let cached = self
             .caching
-            .then(|| self.eng.mask_layers.lock().unwrap().get(&key))
+            .then(|| self.eng.mask_layers.lock_ok().get(&key))
             .flatten()
             .filter(|c| dabs.starts_with(&c.dabs));
         if let Some(c) = &cached
@@ -1753,7 +1754,7 @@ impl<'a> Exec<'a> {
             return Ok(i.clone());
         }
         let canon = self.canonical();
-        let cached = { self.eng.range_input_cache.lock().unwrap().get(&key) };
+        let cached = { self.eng.range_input_cache.lock_ok().get(&key) };
         let input = if let Some(i) = cached {
             i
         } else {
@@ -1849,7 +1850,7 @@ impl<'a> Exec<'a> {
         // force a redevelop when every layer mask is still cached.
         let mask = if let Some(m) = self.range_masks.get(&inst.id).cloned() {
             m
-        } else if let Some(m) = { self.eng.range_mask_cache.lock().unwrap().get(&analysis_key) } {
+        } else if let Some(m) = { self.eng.range_mask_cache.lock_ok().get(&analysis_key) } {
             self.range_masks.insert(inst.id, m.clone());
             m
         } else {
@@ -2140,7 +2141,7 @@ impl<'a> Exec<'a> {
             src.id.0.clone(),
             mix(src.content_hash, hash_of(&(src.size, region))),
         );
-        if let Some(i) = self.eng.uploads.lock().unwrap().get(&key) {
+        if let Some(i) = self.eng.uploads.lock_ok().get(&key) {
             return i;
         }
         let (w, sw) = (region.w as usize, src.size.w as usize);
@@ -2356,7 +2357,7 @@ impl<'a> Exec<'a> {
         let key = self.proxy_key();
         let data_gen = self.plan.tool_data.generation();
         let content_key = proxy_content_key(&self.src, self.rec, data_gen);
-        let denser = match self.eng.proxy.lock().unwrap().get(&slot) {
+        let denser = match self.eng.proxy.lock_ok().get(&slot) {
             Some(e) if e.key == key => return Ok(e.img.clone()),
             Some(e) if e.content_key == content_key && e.scale > self.proxy_scale => {
                 Some((e.img.clone(), e.scale))
@@ -2383,9 +2384,9 @@ impl<'a> Exec<'a> {
         }
         // Lock `tool_data` before `proxy` (same order as `Engine::set_tool_data`) so an
         // interleaving `set_tool_data` cannot clear `proxy` before we insert a stale one.
-        let current = self.eng.tool_data.lock().unwrap();
+        let current = self.eng.tool_data.lock_ok();
         if current.generation() == data_gen {
-            let mut map = self.eng.proxy.lock().unwrap();
+            let mut map = self.eng.proxy.lock_ok();
             map.insert(
                 slot,
                 crate::engine::ProxyEntry {
@@ -2451,7 +2452,7 @@ impl<'a> Exec<'a> {
         let scale = self.scale;
         let content_key = proxy_content_key(&self.src, self.rec, self.plan.tool_data.generation());
         let key = mix(content_key, scale.to_bits() as u64);
-        if let Some(e) = self.eng.analysis_bases.lock().unwrap().get(&id)
+        if let Some(e) = self.eng.analysis_bases.lock_ok().get(&id)
             && e.key == key
         {
             return Ok(e.img.clone());
@@ -2469,7 +2470,7 @@ impl<'a> Exec<'a> {
             let b = self.base(tile, sreg, scale)?;
             self.stamp_to_proxy(&b, &base, tile.origin())?;
         }
-        self.eng.analysis_bases.lock().unwrap().insert(
+        self.eng.analysis_bases.lock_ok().insert(
             id,
             crate::engine::ProxyEntry {
                 key,
@@ -2571,7 +2572,7 @@ impl<'a> Exec<'a> {
         let mut start = 0;
         let mut img = None;
         if caching {
-            let mut cache = self.eng.cache.lock().unwrap();
+            let mut cache = self.eng.cache.lock_ok();
             let hit = (0..usable).rev().find_map(|i| {
                 self.stats.cache_queries += 1;
                 cache.get(&keys[i]).map(|(t, pt, o)| {

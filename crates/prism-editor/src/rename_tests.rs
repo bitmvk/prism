@@ -68,19 +68,19 @@ fn rename_to(rt: &mut Rt, name: &str) {
 #[test]
 fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "render", idle);
     let id = rec(&rt).stack[0].id();
     toggle_stack(&mut rt);
     assert_eq!(
         shown_text(&rt, &format!("rename-{}", id.0)).as_deref(),
-        Some("Basic")
+        Some("Tone")
     );
 
     // Tapping the name opens the dialog, empty, with the default as its placeholder.
     open_rename(&mut rt, id);
     assert_eq!(rt.state.rename_text.text, "");
-    assert_eq!(rt.state.rename.as_ref().unwrap().default_name(), "Basic");
+    assert_eq!(rt.state.rename.as_ref().unwrap().default_name(), "Tone");
     let before = steps(&rt);
     rename_to(&mut rt, "  Warm look ");
     assert_eq!(name_of(&rt, id).as_deref(), Some("Warm look"), "trimmed");
@@ -128,7 +128,7 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     open_rename(&mut rt, id);
     rename_to(&mut rt, "");
     open_rename(&mut rt, id);
-    rename_to(&mut rt, "Basic");
+    rename_to(&mut rt, "Tone");
     assert_eq!(name_of(&rt, id), None);
     assert_eq!(steps(&rt), before, "no undo steps");
 
@@ -136,7 +136,7 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     open_rename(&mut rt, id);
     rename_to(&mut rt, "Warm");
     open_rename(&mut rt, id);
-    rename_to(&mut rt, "Basic");
+    rename_to(&mut rt, "Tone");
     assert_eq!(name_of(&rt, id), None);
 
     // Names are cut to their longest.
@@ -150,29 +150,29 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
 fn the_blank_part_of_a_stack_row_opens_the_tool() {
     let mut rt = opened();
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.tone"));
         add_tool(s, &ToolId::new("builtin.vignette"));
         s.set_selected(None);
     });
     settle(&mut rt, "render", idle);
-    let basic = rec(&rt).stack[0].id();
+    let tone = rec(&rt).stack[0].id();
     toggle_stack(&mut rt);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let name = element_rect(&rt, &format!("rename-{}", basic.0));
-    let blank = element_rect(&rt, &format!("entry-open-{}", basic.0));
+    let name = element_rect(&rt, &format!("rename-{}", tone.0));
+    let blank = element_rect(&rt, &format!("entry-open-{}", tone.0));
     assert!(blank[0] >= name[0] + name[2] - 0.5, "{name:?} {blank:?}");
     assert!(blank[2] > 48.0, "the rest of the row: {blank:?}");
-    tap(&mut rt, &format!("entry-open-{}", basic.0));
+    tap(&mut rt, &format!("entry-open-{}", tone.0));
     assert_eq!(renaming(&rt), None);
-    assert_eq!(rt.state.selected, Some(basic), "it opened the tool");
+    assert_eq!(rt.state.selected, Some(tone), "it opened the tool");
 }
 
 #[test]
 fn a_double_tap_on_a_name_leaves_the_dialog_open() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "render", idle);
     let id = rec(&rt).stack[0].id();
     toggle_stack(&mut rt);
@@ -199,7 +199,7 @@ fn a_double_tap_on_a_name_leaves_the_dialog_open() {
 #[test]
 fn a_saved_record_without_names_reads_and_upgrades() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     let mask = new_mask(&mut rt);
     settle(&mut rt, "render", idle);
     // A version 1 record: no instance names, and a mask's name a plain string.
@@ -273,7 +273,7 @@ fn an_adjustment_inside_a_mask_renames_from_the_stack() {
     add(&mut rt, "builtin.mask.radial");
     let mask = adjust(&mut rt);
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.tone"));
         s.set_selected(None);
     });
     settled(&mut rt);
@@ -375,7 +375,7 @@ fn assert_clear_of(rt: &Rt, keys: &[&str], window_h: f32, inset: f32) {
 #[test]
 fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "render", idle);
     let id = rec(&rt).stack[0].id();
     let window_h = 844.0;
@@ -423,7 +423,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
 fn a_short_landscape_window_keeps_the_buttons_and_title_in_view() {
     let (w, h) = (640.0, 360.0);
     let mut rt = opened_at((w, h));
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "render", idle);
     let id = rec(&rt).stack[0].id();
     let keyboard = 200.0;

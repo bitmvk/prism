@@ -65,7 +65,7 @@ fn set_exposure(rec: &mut EditRecord, id: InstanceId, v: f32) {
 
 fn set_exposure_params(p: &mut prism_core::Params, v: f32) {
     let Some(prism_core::ParamValue::Struct(tone)) = p.0.get_mut("tone") else {
-        panic!("basic has no tone group");
+        panic!("tone has no tone group");
     };
     tone.insert("exposure".into(), prism_core::ParamValue::Float(v));
 }
@@ -160,7 +160,7 @@ fn main() {
         if rgb { "rgb" } else { "raw mosaic" }
     );
 
-    let below = add_tool(&eng, &mut rec, "builtin.basic");
+    let below = add_tool(&eng, &mut rec, "builtin.tone");
     set_exposure(&mut rec, below, 0.2);
 
     let def = eng
@@ -178,7 +178,7 @@ fn main() {
         },
     );
     let source_id = source.id;
-    let mut inside = new_tool(&eng, &mut rec, "builtin.basic");
+    let mut inside = new_tool(&eng, &mut rec, "builtin.tone");
     set_exposure_params(&mut inside.params, 1.0);
     let mut ms = rec.mask_stack(
         "range",
@@ -197,7 +197,7 @@ fn main() {
     let ms_id = ms.id;
     rec.stack.push(StackEntry::Masked(ms));
 
-    let above = add_tool(&eng, &mut rec, "builtin.basic");
+    let above = add_tool(&eng, &mut rec, "builtin.tone");
     set_exposure(&mut rec, above, 0.3);
 
     let full = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();

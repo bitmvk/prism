@@ -48,10 +48,9 @@ fn all_builtins_register_and_validate() {
     if let Err(e) = reg.install(&prism_tools::Builtins) {
         panic!("{e}");
     }
-    // 23 = 22 built-in packages + the core bitmap mask. The standalone exposure, tone,
-    // presence and clarity tools were folded into Basic; White Balance is its own tool again
-    // since Basic v4; Vignette Correction joined the raw block.
-    assert_eq!(reg.tools().count(), 23);
+    // 24 = 23 built-in packages + the core bitmap mask. Basic is split into Tone and
+    // Presence; Vignette Correction joined the raw block.
+    assert_eq!(reg.tools().count(), 24);
 }
 
 #[test]
@@ -159,7 +158,7 @@ writes = { name = "out", format = "rgba32f" }
 fn every_builtin_has_its_category() {
     use prism_core::tool::Category as C;
     let expected = |id: &str| match id {
-        "builtin.basic" | "builtin.tone_curve" | "builtin.raw.highlight_clip" => C::Light,
+        "builtin.tone" | "builtin.presence" | "builtin.tone_curve" | "builtin.raw.highlight_clip" => C::Light,
         "builtin.white_balance"
         | "builtin.hsl"
         | "builtin.color_grading"

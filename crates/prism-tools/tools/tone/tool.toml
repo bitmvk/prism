@@ -1,0 +1,69 @@
+id = "builtin.tone"
+version = 1
+name = "Tone"
+icon = "icon.svg"
+input = "rgb"
+output = "image"
+placement = "early"
+category = "light"
+
+identity_at_default = true
+
+# Lightroom's Tone group plus Levels (Black/White Point clipping points, which Lightroom has
+# no equivalent for). Processing order: Exposure -> Levels -> Tone, one fusable pixel pass.
+# Its Presence partner is `builtin.presence`, which runs right after it.
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "tone"
+label = "Tone"
+[params.kind.struct]
+[[params.kind.struct.fields]]
+key = "exposure"
+label = "Exposure"
+kind = { float = { default = 0.0, min = -5.0, max = 5.0, unit = "stops" } }
+
+[[params.kind.struct.fields]]
+key = "contrast"
+label = "Contrast"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "highlights"
+label = "Highlights"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "shadows"
+label = "Shadows"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "whites"
+label = "Whites"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+[[params.kind.struct.fields]]
+key = "blacks"
+label = "Blacks"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+# Levels-style input clipping points (percent of the scene-referred linear 0..1 range),
+# separate from Whites/Blacks (tonal sliders). Black point maps to 0, white point maps to
+# 1, linearly before Tone. 0 / 100 is an exact no-op; a closed gap is widened so it stays
+# finite. Values above the white point are not clipped, so highlight recovery still works.
+[[params]]
+key = "levels"
+label = "Levels"
+[params.kind.struct]
+[[params.kind.struct.fields]]
+key = "black_point"
+label = "Black Point"
+kind = { float = { default = 0.0, min = 0.0, max = 100.0, unit = "percent" } }
+
+[[params.kind.struct.fields]]
+key = "white_point"
+label = "White Point"
+kind = { float = { default = 100.0, min = 0.0, max = 100.0, unit = "percent" } }

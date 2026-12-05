@@ -22,7 +22,7 @@ fn exporting_a_tight_crop_does_not_upload_the_whole_input_frame() {
             prism_core::io::SourcePixels::Rgb(vec![[0.3, 0.2, 0.12, 1.0]; (w * h) as usize]),
         ))
         .unwrap();
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
     push(&eng, &mut rec, "builtin.geometry", |p| {

@@ -381,7 +381,7 @@ fn halos_scale_with_the_proxy_bin() {
     let (full_eng, mut full) = open_capped("oc-halo-full", 64, &sensor);
     let (proxy_eng, mut proxy) = open_capped("oc-halo-proxy", 1, &sensor);
     for (eng, rec) in [(&full_eng, &mut full), (&proxy_eng, &mut proxy)] {
-        push(eng, rec, "builtin.basic", |p| {
+        push(eng, rec, "builtin.presence", |p| {
             set_field(p, "presence", "clarity", 60.0f32)
         });
     }
@@ -465,7 +465,7 @@ fn range_mask_export_matches_the_proxy_preview() {
         };
         p.set("range", range)
     });
-    let darken = inst(&eng, &mut rec, "builtin.basic", |p| {
+    let darken = inst(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", -2.0f32)
     });
     let base = rec.clone();

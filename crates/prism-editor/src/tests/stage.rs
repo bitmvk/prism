@@ -15,7 +15,7 @@ fn max_pan(s: &State) -> [f32; 2] {
 #[test]
 fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
     let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
@@ -509,7 +509,7 @@ fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
 #[test]
 fn pan_stays_clamped_when_the_panel_toggles() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "panel open", idle);
     let open_stage = rt.state.zoom.stage_size();
 
@@ -934,7 +934,7 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
     };
 
     // Edits (interactive + final) never raise a toast or status line.
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     check_clean(&rt, "immediately after add_tool");
     settle_checking(&mut rt, "exposure added", idle, |rt, i| {
         check_clean(rt, &format!("add_tool frame {i}"));
@@ -1015,7 +1015,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
             ParamValue::Enum(1),
             Quality::Final,
         );
-        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.tone"));
         let exp_id = s.selected.unwrap();
         set_param(
             s,
@@ -1330,7 +1330,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     const IMAGE_FLAG_NEAREST: u32 = 4;
 
     let mut rt = big_opened(); // 1800×900
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
     rt.update(|s, _| {
@@ -1496,8 +1496,10 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     );
 }
 
+/// Zoomed far in, the photo shows its magnified pixels and nothing over them: no pixel grid
+/// (no 1-physical-px lines over the photo) at 600 %, 1600 % or 3200 %.
 #[test]
-fn pixel_grid_appears_only_at_600_percent_and_aligns_to_integer_image_pixels() {
+fn high_zoom_draws_no_pixel_grid() {
     use rune::render::KIND_RECT;
 
     let mut rt = big_opened(); // 1800×900
@@ -1506,136 +1508,30 @@ fn pixel_grid_appears_only_at_600_percent_and_aligns_to_integer_image_pixels() {
     let frame_px = rt.state.frame_px;
     let stage = rt.state.zoom.stage_size();
     let centre = [stage[0] * 0.5, stage[1] * 0.5];
-
-    // 1. No grid at fit, 100%, 500%, or 595%.
-    assert!(!rt.state.zoom.shows_pixel_grid(frame_px));
-    assert!(rt.find("pixel-grid").is_none());
-    for mult in [1.0f32, 5.0, 5.95] {
+    for mult in [6.0f32, 16.0, 32.0] {
         rt.update(|s, _| {
             let z = s.zoom.one_to_one_zoom(frame_px) * mult;
             s.zoom.zoom_at(z, centre, aspect, frame_px);
             s.render(Quality::Final);
         });
+        settle(&mut rt, "zoom settle", idle);
         rt.frame(1.0 / 60.0);
-        assert!(
-            !rt.state.zoom.shows_pixel_grid(frame_px),
-            "grid must be off at {}%",
-            (mult * 100.0) as u32
-        );
-        assert!(
-            rt.find("pixel-grid").is_none(),
-            "no pixel-grid element below 600% ({}%)",
-            (mult * 100.0) as u32
-        );
-    }
-
-    // 2. Grid appears at 600%, 1600%, and 3200% (including panned), with every line aligned to
-    //    exact integer image-pixel boundaries and 1-physical-px thickness.
-    for (mult, pan) in [
-        (6.0f32, [0.0f32, 0.0f32]),
-        (16.0, [47.3, -29.7]),
-        (32.0, [-81.5, 63.2]),
-    ] {
-        rt.update(|s, _| {
-            let z = s.zoom.one_to_one_zoom(frame_px) * mult;
-            s.zoom.zoom_at(z, centre, aspect, frame_px);
-            s.zoom.pan_by(pan[0], pan[1], aspect);
-            s.render(Quality::Final);
-        });
-        settle(&mut rt, "grid zoom settle", idle);
-        rt.frame(1.0 / 60.0);
-        assert!(
-            rt.state.zoom.shows_pixel_grid(frame_px),
-            "grid must show at {}%",
-            (mult * 100.0) as u32
-        );
-        let grid_el = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("pixel-grid"))
-            .expect("pixel-grid element mounted at >= 600%");
-        assert!(!grid_el.exiting && grid_el.opacity >= 0.99);
-
-        let cur_stage = rt.state.zoom.stage_size();
-        let img = rt.state.zoom.image_rect(cur_stage[0], cur_stage[1], aspect);
-        let grid = tiles::pixel_grid_lines(cur_stage, img, frame_px);
-        assert!(
-            !grid.xs.is_empty(),
-            "visible vertical grid lines at {}%",
-            mult * 100.0
-        );
-        assert!(
-            !grid.ys.is_empty(),
-            "visible horizontal grid lines at {}%",
-            mult * 100.0
-        );
-
-        let step_x = img[2] / frame_px.0 as f32;
-        let step_y = img[3] / frame_px.1 as f32;
-        for (idx, &x) in grid.xs.iter().enumerate() {
-            assert!(
-                x >= grid.clip[0] - 1e-3 && x <= grid.clip[2] + 1e-3,
-                "vertical line {x} within visible image span {:?}",
-                grid.clip
-            );
-            let k = (x - img[0]) / step_x;
-            assert!(
-                (k - k.round()).abs() < 1e-3 && k.round() >= 1.0 && k.round() < frame_px.0 as f32,
-                "vertical line {x} lands on integer image column (got k={k})"
-            );
-            if idx > 0 {
-                let dx = x - grid.xs[idx - 1];
-                assert!(
-                    (dx - step_x).abs() < 1e-3,
-                    "adjacent vertical lines spaced by 1 image pixel ({dx} vs {step_x})"
-                );
-            }
-        }
-        for (idx, &y) in grid.ys.iter().enumerate() {
-            assert!(
-                y >= grid.clip[1] - 1e-3 && y <= grid.clip[3] + 1e-3,
-                "horizontal line {y} within visible image span {:?}",
-                grid.clip
-            );
-            let j = (y - img[1]) / step_y;
-            assert!(
-                (j - j.round()).abs() < 1e-3 && j.round() >= 1.0 && j.round() < frame_px.1 as f32,
-                "horizontal line {y} lands on integer image row (got j={j})"
-            );
-            if idx > 0 {
-                let dy = y - grid.ys[idx - 1];
-                assert!(
-                    (dy - step_y).abs() < 1e-3,
-                    "adjacent horizontal lines spaced by 1 image pixel ({dy} vs {step_y})"
-                );
-            }
-        }
-
-        // Verify the GPU emits 1-physical-px KIND_RECT instances matching the line count.
-        let s = rt.window_scale();
-        let pr = grid_el.rect.map(|v| v * s);
-        let one_px_lines = rt
+        let ws = rt.window_scale();
+        let pr = element_rect(&rt, "preview").map(|v| v * ws);
+        let lines = rt
             .instances
             .iter()
             .filter(|inst| {
-                if inst.params[1] != KIND_RECT {
-                    return false;
-                }
                 let r = inst.rect;
-                let inside = r[0] >= pr[0] - 1.0
+                inst.params[1] == KIND_RECT
+                    && r[0] >= pr[0] - 1.0
                     && r[1] >= pr[1] - 1.0
                     && r[0] + r[2] <= pr[0] + pr[2] + 1.0
-                    && r[1] + r[3] <= pr[1] + pr[3] + 1.0;
-                inside && ((r[2] - 1.0).abs() < 0.01 || (r[3] - 1.0).abs() < 0.01)
+                    && r[1] + r[3] <= pr[1] + pr[3] + 1.0
+                    && ((r[2] - 1.0).abs() < 0.01 || (r[3] - 1.0).abs() < 0.01)
             })
             .count();
-        assert_eq!(
-            one_px_lines,
-            grid.xs.len() + grid.ys.len(),
-            "expected exactly {} 1-physical-px grid line instances at {}%",
-            grid.xs.len() + grid.ys.len(),
-            mult * 100.0
-        );
+        assert_eq!(lines, 0, "no grid lines over the photo at {}%", mult * 100.0);
     }
 }
 
@@ -2334,8 +2230,8 @@ fn photo_stage_resize_animates_smoothly_without_per_frame_renders() {
     rt.frame(0.5);
     let gen_before = rt.state.generation.load(Ordering::SeqCst);
 
-    // Open Basic (0 -> PANEL_H panel): stage animates smoothly over ~220ms with zero renders.
-    tap(&mut rt, "tool-builtin.basic");
+    // Open Tone (0 -> PANEL_H panel): stage animates smoothly over ~220ms with zero renders.
+    tap(&mut rt, "tool-builtin.tone");
     assert!(
         rt.state.stage_anim.is_some(),
         "opening panel starts stage resize animation"
@@ -2370,10 +2266,10 @@ fn photo_stage_resize_animates_smoothly_without_per_frame_renders() {
 fn a_touch_pan_over_the_sliders_scrolls_the_panel() {
     use rune::TouchPhase;
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     let id = rt.state.selected.unwrap();
     let exposure = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
-    settle(&mut rt, "basic", idle);
+    settle(&mut rt, "tone", idle);
     rt.frame(0.5);
     let key = param_key(id, &exposure);
     let track = element_rect(&rt, &key);
@@ -2796,6 +2692,55 @@ fn a_pinch_in_the_crop_view_resizes_the_crop() {
         "pinching in grows the crop back: {r:?} -> {back:?}"
     );
     assert_framed(&rt, id, "after the second pinch");
+}
+
+/// Pinching out with the crop already at the full frame changes nothing, so it writes no
+/// edit and starts no render (each used to re-render the whole photo, on top of any tile
+/// batch still running). A pinch that tightens the crop and then opens it back to the full
+/// frame still writes its end.
+#[test]
+fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
+    let mut rt = opened();
+    let (id, _, _) = open_crop(&mut rt, test_frame());
+    let (x, y) = rt.find("preview").expect("preview");
+    // Whether a preview render was requested on any frame of the pinch.
+    let pinch = |rt: &mut Runtime<State>, deltas: &[f32]| -> bool {
+        let mut rendered = false;
+        rt.frame(1.0);
+        rt.magnify_event(MagnifyEvent::new(deltas[0]).at(x, y).phase(GesturePhase::Began));
+        for d in &deltas[1..] {
+            rt.frame(1.0 / 60.0);
+            rendered |= rt.state.render_in_flight.is_some();
+            rt.magnify_event(MagnifyEvent::new(*d).at(x, y).phase(GesturePhase::Moved));
+        }
+        rt.frame(1.0 / 60.0);
+        rendered |= rt.state.render_in_flight.is_some();
+        rt.magnify_event(MagnifyEvent::new(0.0).at(x, y).phase(GesturePhase::Ended));
+        for _ in 0..3000 {
+            rt.frame(1.0 / 60.0);
+            rendered |= rt.state.render_in_flight.is_some();
+            if idle(&rt.state) {
+                break;
+            }
+        }
+        rendered
+    };
+    let edits = |rt: &Runtime<State>| {
+        (
+            rt.state.edit_rev,
+            crate::editor::history(&rt.state).done.len(),
+        )
+    };
+    let before = edits(&rt);
+    for _ in 0..3 {
+        assert!(!pinch(&mut rt, &[-0.3, -0.3, -0.3]), "no render");
+    }
+    assert_eq!(edits(&rt), before, "nothing written");
+    assert_eq!(crop_rect_of(&rt, id), test_frame());
+
+    // In and back out: the end commits (and renders) what the pinch changed.
+    assert!(pinch(&mut rt, &[0.3, 0.3, -0.9]), "the change renders");
+    assert!(edits(&rt).0 > before.0, "the end was written");
 }
 
 /// The drawn size of element `key` (its width; handles are round).

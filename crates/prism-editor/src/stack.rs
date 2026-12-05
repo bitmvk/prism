@@ -440,7 +440,7 @@ pub(crate) fn instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> 
     }
 }
 
-/// The name an instance shows without one of its own: the tool name, numbered "Basic · 2" (in
+/// The name an instance shows without one of its own: the tool name, numbered "Tone · 2" (in
 /// the order they apply) when the stack (or the mask it is in) holds several instances of the
 /// tool.
 pub(crate) fn default_instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {

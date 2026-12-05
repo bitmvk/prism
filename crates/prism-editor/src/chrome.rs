@@ -44,8 +44,8 @@ pub(crate) const PANEL_PAD_B: f32 = 8.0;
 pub(crate) const SECTION_H: f32 = 16.0;
 
 /// Panel heights. Panels of plain rows of controls (tool and mask layer panels) are as tall as
-/// their rows ([`Rows`]); else [`PANEL_H`] (Basic: its sections aren't modelled, and it has too
-/// many rows to fit anyway, so it shows four sliders and scrolls), or [`LAYER_PANEL_H`] for a
+/// their rows ([`Rows`]); else [`PANEL_H`] (Tone, Presence: their sections aren't modelled, and
+/// they have too many rows to fit anyway, so they show four sliders and scroll), or [`LAYER_PANEL_H`] for a
 /// layer whose rows aren't modelled. Every panel is capped at a third of the window
 /// ([`panel_height`]).
 /// Under the cap wheel and curve groups shrink to fit whole and plain rows pack their sliders

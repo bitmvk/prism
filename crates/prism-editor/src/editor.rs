@@ -176,7 +176,7 @@ pub fn can_redo(s: &State) -> bool {
     crate::history::can_step(s, Dir::Redo)
 }
 
-/// The undo history's step names, for a History list ("Exposure", "Add Basic", "Move to
+/// The undo history's step names, for a History list ("Exposure", "Add Tone", "Move to
 /// Mask 1"): `done` oldest first, then `undone`, the next redo first.
 pub struct History {
     pub done: Vec<String>,

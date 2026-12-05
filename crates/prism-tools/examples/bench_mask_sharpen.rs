@@ -76,8 +76,8 @@ fn main() {
         rec.instance(&def)
     };
     let color = tool(&mut rec, "builtin.mask.color");
-    let basic = tool(&mut rec, "builtin.basic");
-    let basic_id = basic.id;
+    let tone = tool(&mut rec, "builtin.tone");
+    let tone_id = tone.id;
     let mut ms = rec.mask_stack(
         "mask 1",
         Mask {
@@ -91,11 +91,11 @@ fn main() {
         },
     );
     let mask_id = ms.id;
-    ms.entries.push(StackEntry::Tool(basic));
+    ms.entries.push(StackEntry::Tool(tone));
     rec.stack.push(StackEntry::Masked(ms));
     eng.set_param(
         &mut rec,
-        basic_id,
+        tone_id,
         &ParamPath::parse("tone.exposure"),
         ParamValue::Float(0.7),
     )

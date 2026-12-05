@@ -2,8 +2,8 @@
 //! newest first, each showing its current edit), the import picker (the phone's photos by
 //! album, with filters and multi-select) and Settings.
 //!
-//! Flow: Library → Add → picker → select → Done → "Import N photos?" → OK imports them without
-//! edits and returns to the Library; a single photo opens straight in the editor instead.
+//! Flow: Library → Add → picker → select → Done imports them without edits and returns to the
+//! Library; a single photo opens straight in the editor instead.
 //! Tapping a Library photo opens it in the editor. Its edits are saved to the library as each
 //! undo step is made (a drag still under way is saved once it rests, see [`poll`]); leaving
 //! the editor refreshes its thumbnail and lets go of the photo.
@@ -170,17 +170,29 @@ pub(crate) struct Picker {
     /// Files picked with the system's file picker, already copied into the library's
     /// originals: `(copy URI, name)`, imported along with `selected`.
     pub(crate) copied: Vec<(String, String)>,
-    /// The "Import N photos?" dialog is open.
-    pub(crate) confirm: bool,
+}
+
+/// The photos of one import, held out of the layout until every one's aspect ratio is read
+/// (or turns out unreadable), so they join it in one relayout at their own shapes instead
+/// of reflowing the Library as each header or thumbnail lands.
+struct Placing {
+    /// Its photos, shown together once `waiting` is empty.
+    ids: Vec<u64>,
+    /// Those whose aspect ratio is neither read nor known yet.
+    waiting: HashSet<u64>,
+    /// Shown when the photos appear.
+    toast: Option<String>,
 }
 
 /// The Library's layout: kept between changes ([`Layout`]), and the last one made, keyed by a
-/// hash of the photos, their aspect ratios and the width.
+/// hash of the photos, their aspect ratios and the width. A tile's `index` is into `ids`, the
+/// photos laid out (the library's, less those being placed).
 #[derive(Default)]
 struct Bento {
     layout: Layout,
     key: u64,
     bands: Rc<Vec<Band>>,
+    ids: Rc<Vec<u64>>,
 }
 
 /// The selected library photos: in the order tapped, with a set for quick lookups.
@@ -759,8 +771,15 @@ pub(crate) struct LibraryUi {
     /// first, and every photo ever queued (each is read once a launch).
     aspect_todo: VecDeque<u64>,
     aspect_asked: HashSet<u64>,
-    /// Reads aspect ratios, [`ASPECT_CHUNK`] photos per job, one job at a time.
-    aspect_jobs: Jobs<Vec<(u64, f32)>>,
+    /// Reads aspect ratios, [`ASPECT_CHUNK`] photos per job, one job at a time: each photo
+    /// read, with its aspect ratio unless its headers couldn't tell.
+    aspect_jobs: Jobs<Vec<(u64, Option<f32>)>>,
+    /// The photos the aspect job in flight reads.
+    aspect_reading: Vec<u64>,
+    /// Imports held out of the layout ([`Placing`]).
+    placing: Vec<Placing>,
+    /// Toasts of imports that just joined the layout, for `poll` to show.
+    placed_toasts: Vec<String>,
     /// Aspect ratios found (read or from thumbnails) and not yet in the library, and when
     /// the last were put there ([`ASPECT_COMMIT`]).
     aspect_found: Vec<(u64, f32)>,
@@ -820,6 +839,9 @@ impl LibraryUi {
             aspect_jobs: Jobs::new("prism-aspects", 1),
             aspect_found: Vec::new(),
             aspect_committed: None,
+            aspect_reading: Vec::new(),
+            placing: Vec::new(),
+            placed_toasts: Vec::new(),
             bento: RefCell::new(Bento::default()),
             access_asked: false,
             copying: Jobs::new("prism-copy", 1),
@@ -870,10 +892,12 @@ impl LibraryUi {
 
     /// Reads, in the background, the aspect ratios of the next [`ASPECT_CHUNK`] photos
     /// queued, from their files' headers ([`media::header_aspect`]), when nothing else is
-    /// loading (no other aspect job, no thumbnails, no batch). A photo whose headers can't
-    /// be read gets its aspect ratio from its thumbnail when that is shown.
+    /// loading (no other aspect job, no thumbnails, no batch); photos being placed are read
+    /// at once. A photo whose headers can't be read gets its aspect ratio from its thumbnail
+    /// when that is shown.
     fn read_aspects(&mut self) {
-        if self.aspect_jobs.busy() || self.thumbs.jobs.busy() || self.batch.is_some() {
+        let busy = self.thumbs.jobs.busy() || self.batch.is_some();
+        if self.aspect_jobs.busy() || (busy && self.placing.is_empty()) {
             return;
         }
         let mut files = Vec::new();
@@ -892,25 +916,100 @@ impl LibraryUi {
         if files.is_empty() {
             return;
         }
+        self.aspect_reading = files.iter().map(|(id, _)| *id).collect();
         self.aspect_jobs.push_back(
             "aspects".into(),
             Box::new(move || {
                 Ok(files
                     .iter()
-                    .filter_map(|(id, f)| Some((*id, media::header_aspect(f).ok()?)))
+                    .map(|(id, f)| (*id, media::header_aspect(f).ok()))
                     .collect())
             }),
         );
     }
 
+    /// Holds the just imported photos `ids` out of the layout until all their aspect ratios
+    /// are read ([`Placing`]); `toast` is shown when they appear. Returns `toast` back when
+    /// nothing needs reading, to show now.
+    fn place(&mut self, ids: &[u64], toast: Option<String>) -> Option<String> {
+        let library = &self.library;
+        let waiting: HashSet<u64> = ids
+            .iter()
+            .copied()
+            .filter(|id| library.get(*id).is_some_and(|p| p.aspect.is_none()))
+            .collect();
+        if waiting.is_empty() {
+            return toast;
+        }
+        self.placing.push(Placing {
+            ids: ids.to_vec(),
+            waiting,
+            toast,
+        });
+        None
+    }
+
+    /// Lands an aspect job's answers: the ratios found, and the photos read stop waiting
+    /// ([`Placing::waiting`]).
+    fn land_aspects(&mut self, read: Vec<(u64, Option<f32>)>) {
+        self.aspect_reading.clear();
+        for (id, aspect) in read {
+            for p in &mut self.placing {
+                p.waiting.remove(&id);
+            }
+            if let Some(a) = aspect {
+                self.aspect_found.push((id, a));
+            }
+        }
+    }
+
+    /// Lands a failed aspect job: none of its photos were read, and they stop waiting.
+    fn fail_aspects(&mut self) {
+        let read = std::mem::take(&mut self.aspect_reading);
+        self.land_aspects(read.into_iter().map(|id| (id, None)).collect());
+    }
+
+    /// Releases the imports whose photos are all read into the layout, queueing their
+    /// toasts. True when any was released.
+    fn release_placed(&mut self) -> bool {
+        // Photos removed meanwhile, or whose aspect ratio came another way (a thumbnail,
+        // the editor), stop waiting.
+        let library = &self.library;
+        for p in &mut self.placing {
+            p.ids.retain(|id| library.get(*id).is_some());
+            p.waiting
+                .retain(|id| library.get(*id).is_some_and(|p| p.aspect.is_none()));
+        }
+        let before = self.placing.len();
+        let toasts = &mut self.placed_toasts;
+        self.placing.retain_mut(|p| {
+            if !p.waiting.is_empty() {
+                return true;
+            }
+            toasts.extend(p.toast.take());
+            false
+        });
+        self.placing.len() != before
+    }
+
+    /// Photos held out of the layout ([`Placing`]).
+    fn held(&self) -> HashSet<u64> {
+        self.placing.iter().flat_map(|p| p.ids.iter().copied()).collect()
+    }
+
     /// Puts the aspect ratios found into the library (saved, and laid out at the next view)
     /// at most every [`ASPECT_COMMIT`], so a stream of them re-lays the bands a few times a
-    /// second at most. True when the view changed.
+    /// second at most; photos that were being placed join it at once, with theirs. True when
+    /// the view changed.
     fn commit_aspects(&mut self, tx: &mut Tx) -> bool {
+        let placed = self.release_placed();
         if self.aspect_found.is_empty() {
-            return false;
+            return placed;
         }
-        if let Some(at) = self.aspect_committed {
+        // Photos that just left `placing` join the layout now, with their aspect ratios.
+        if let Some(at) = self.aspect_committed
+            && !placed
+        {
             let since = at.elapsed();
             if since < ASPECT_COMMIT {
                 tx.wake_after(ASPECT_COMMIT - since);
@@ -923,15 +1022,24 @@ impl LibraryUi {
         true
     }
 
-    /// The layout made by the last [`LibraryUi::bands`] (the view's rows read it).
-    fn bento_bands(&self) -> Rc<Vec<Band>> {
-        self.bento.borrow().bands.clone()
+    /// The layout made by the last [`LibraryUi::bands`] (the view's rows read it), and the
+    /// photos its tiles index.
+    fn bento_bands(&self) -> (Rc<Vec<Band>>, Rc<Vec<u64>>) {
+        let b = self.bento.borrow();
+        (b.bands.clone(), b.ids.clone())
     }
 
     /// The layout of the library at `width`, laid again (from the first band that changed)
-    /// only when a photo, an aspect ratio or the width changed.
+    /// only when a photo, an aspect ratio or the width changed. Photos being placed are left
+    /// out ([`LibraryUi::placing`]).
     fn bands(&self, width: f32) -> Rc<Vec<Band>> {
-        let photos = self.library.photos();
+        let held = self.held();
+        let photos: Vec<&Photo> = self
+            .library
+            .photos()
+            .iter()
+            .filter(|p| !held.contains(&p.id))
+            .collect();
         let aspects: Vec<f32> = photos
             .iter()
             .map(|p| p.aspect.unwrap_or(UNKNOWN_ASPECT))
@@ -948,6 +1056,7 @@ impl LibraryUi {
         let mut b = self.bento.borrow_mut();
         if b.key != key || (b.bands.is_empty() && !photos.is_empty()) {
             b.bands = Rc::new(b.layout.update(&aspects, width));
+            b.ids = Rc::new(photos.iter().map(|p| p.id).collect());
             b.key = key;
         }
         b.bands.clone()
@@ -1418,7 +1527,6 @@ pub(crate) fn show_library(s: &mut State) {
     s.lib.screen = Screen::Library;
     s.lib.picker.albums_open = false;
     s.lib.picker.filter_open = false;
-    s.lib.picker.confirm = false;
     // Copies never imported are swept at the next launch.
     s.lib.picker.copied.clear();
 }
@@ -1594,7 +1702,6 @@ pub(crate) fn open_picker(s: &mut State) {
     let p = &mut s.lib.picker;
     p.selected.clear();
     p.copied.clear();
-    p.confirm = false;
     p.albums_open = false;
     p.filter_open = false;
     p.asked = false;
@@ -1623,15 +1730,15 @@ fn toggle_pick(s: &mut State, uri: &str) {
     }
 }
 
-/// How many photos the import dialog imports.
+/// How many photos Done imports.
 fn import_count(p: &Picker) -> usize {
     p.selected.len() + p.copied.len()
 }
 
-/// OK in the import dialog: imports the selection and the copied files without edits. One
-/// photo opens in the editor; more return to the Library.
-fn confirm_import(s: &mut State) {
-    s.lib.picker.confirm = false;
+/// Done in the picker, or files copied in by the system's file picker: imports the selection
+/// and the copied files without edits, at once. One photo opens in the editor; more return
+/// to the Library.
+fn import_picked(s: &mut State) {
     let p = &mut s.lib.picker;
     let mut picked: Vec<(String, String)> = p
         .selected
@@ -1660,6 +1767,7 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
     let skipped = picked.len() - ids.len();
     s.lib.screen = Screen::Library;
     if open_one && picked.len() == 1 {
+        s.lib.place(&ids, None);
         // A single photo goes straight to the editor, even when it was imported before.
         if let Some(id) = s.lib.library.id_of(&picked[0].0) {
             s.lib.missing.remove(&id);
@@ -1667,11 +1775,17 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
         }
         return;
     }
+    // "Imported" shows when the photos appear (they wait for their shapes); "already
+    // there" at once.
+    let toast = (skipped == 0).then(|| {
+        let n = ids.len();
+        format!("Imported {n} photo{}", plural(n))
+    });
+    if let Some(t) = s.lib.place(&ids, toast) {
+        s.show_toast(t, ToastKind::Info);
+    }
     if skipped > 0 {
         s.show_toast(format!("{skipped} already in the library"), ToastKind::Info);
-    } else if !open_one {
-        let n = ids.len();
-        s.show_toast(format!("Imported {n} photo{}", plural(n)), ToastKind::Info);
     }
 }
 
@@ -2190,9 +2304,7 @@ pub(crate) fn on_back(s: &mut State) -> bool {
         }
         Screen::Picker => {
             let p = &mut s.lib.picker;
-            if p.confirm {
-                p.confirm = false;
-            } else if p.albums_open || p.filter_open {
+            if p.albums_open || p.filter_open {
                 p.albums_open = false;
                 p.filter_open = false;
             } else {
@@ -2254,7 +2366,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         match r {
             Ok(picked) if s.lib.screen == Screen::Picker => {
                 s.lib.picker.copied.extend(picked);
-                s.lib.picker.confirm = true;
+                import_picked(s);
             }
             // The picker was left meanwhile: the user still asked for these.
             Ok(picked) => import(s, &picked, false),
@@ -2329,14 +2441,19 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     for (_, r) in s.lib.aspect_jobs.take_done() {
-        if let Ok(found) = r {
-            s.lib.aspect_found.extend(found);
+        match r {
+            Ok(read) => s.lib.land_aspects(read),
+            // A job that failed read none of its photos: they join the layout unread.
+            Err(_) => s.lib.fail_aspects(),
         }
     }
     changed |= land_batch(s);
     changed |= land_folder_pick(s, tx);
     s.lib.read_aspects();
     changed |= s.lib.commit_aspects(tx);
+    for t in std::mem::take(&mut s.lib.placed_toasts) {
+        s.show_toast(t, ToastKind::Info);
+    }
     changed
 }
 
@@ -2701,29 +2818,27 @@ fn bands_view(s: &State) -> El {
                     bands.len(),
                     width * 0.6,
                     move |s: &State, i| {
-                        let bands = s.lib.bento_bands();
-                        let photos = s.lib.library.photos();
+                        let (bands, ids) = s.lib.bento_bands();
                         let Some(b) = bands.get(i) else {
                             return format!("lib-band-{i}").into();
                         };
                         let ids: Vec<String> = b
                             .tiles
                             .iter()
-                            .filter_map(|t| photos.get(t.index))
-                            .map(|p| p.id.to_string())
+                            .filter_map(|t| ids.get(t.index))
+                            .map(|id| id.to_string())
                             .collect();
                         format!("lib-band-{}-{}", ids.join("-"), b.height.round()).into()
                     },
                     |s: &State, i| {
-                        let bands = s.lib.bento_bands();
-                        let photos = s.lib.library.photos();
+                        let (bands, ids) = s.lib.bento_bands();
                         let Some(b) = bands.get(i) else {
                             return el();
                         };
                         let gutter = bento::Limits::default().gutter;
                         let mut band = el().w_full().h(b.height + gutter);
                         for t in &b.tiles {
-                            if let Some(p) = photos.get(t.index) {
+                            if let Some(p) = ids.get(t.index).and_then(|id| s.lib.library.get(*id)) {
                                 band = band.child(library_cell(s, p, t));
                             }
                         }
@@ -3160,7 +3275,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
                 .opacity(if n == 0 { 0.4 } else { 1.0 })
                 .on_press(|s: &mut State| {
                     if import_count(&s.lib.picker) > 0 {
-                        s.lib.picker.confirm = true;
+                        import_picked(s);
                     }
                 }),
         );
@@ -3177,24 +3292,6 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
         out = out.children(sheet("albums", albums_sheet(s), area[2]));
     } else if p.filter_open {
         out = out.children(sheet("filters", filter_sheet(s), area[2]));
-    }
-    if p.confirm {
-        let n = import_count(p);
-        let card = dialog(
-            "import-dialog",
-            &format!("Import {n} photo{}?", plural(n)),
-            if n == 1 {
-                "It is added to your library without edits and opens in the editor."
-            } else {
-                "They are added to your library without edits."
-            },
-            "import-cancel",
-            "import-ok",
-            "OK",
-            |s: &mut State| s.lib.picker.confirm = false,
-            confirm_import,
-        );
-        out = out.children(modal_layers("import", 0.55, card, [area[0], area[2]]));
     }
     out
 }

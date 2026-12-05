@@ -53,7 +53,7 @@ fn close(a: [f32; 3], b: [f32; 3]) -> bool {
 fn expose(rt: &mut Rt, ev: f32) {
     rt.update(|s, _| {
         let eng = s.engine.clone().unwrap();
-        crate::add_tool(s, &ToolId::new("builtin.basic"));
+        crate::add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         s.edit(Quality::Final, |rec| {
             let path = ParamPath::parse("tone.exposure");
@@ -124,7 +124,7 @@ fn it_arms_and_disarms() {
     rt.frame(1.0 / 60.0);
     assert!(!is_on(&rt), "Back");
     tap(&mut rt, &button);
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     assert!(!is_on(&rt), "another tool");
     tap(&mut rt, "tool-builtin.white_balance");
     rt.frame(1.0 / 60.0);
@@ -135,7 +135,7 @@ fn it_arms_and_disarms() {
     assert!(!is_on(&rt), "its panel closed");
     assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
     // Other controls have no button: an ordinary color is mixed, an ordinary slider dragged.
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(!rt.elements().iter().any(|e| {
         e.key
@@ -688,7 +688,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
         s.find_instance(id).unwrap(),
         s.pending_place(id),
     );
-    // White Balance goes below Basic there; the photo's own one is below the mask.
+    // White Balance goes below Tone there; the photo's own one is below the mask.
     assert!(before.iter().all(|e| e.id() != mask));
     assert_eq!(before.len(), 1, "{before:?}");
     tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));

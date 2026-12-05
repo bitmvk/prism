@@ -654,7 +654,7 @@ impl LineLayer {
     }
 }
 
-/// On-photo lines (outlines, guides, gradient shapes, the pixel grid) for an overlay mounted
+/// On-photo lines (outlines, guides, gradient shapes) for an overlay mounted
 /// inside `preview-scale`, keeping their width on screen while the photo scales live. The
 /// layer is bound to `lines.rect` (the stage scaled by the photo's live scale about its
 /// centre) and counter-scaled by `lines.counter`, so it sits where the scaled photo is but

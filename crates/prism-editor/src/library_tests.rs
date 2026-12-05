@@ -35,6 +35,13 @@ struct FakeMedia {
     /// Full-size decodes by [`Media::decode_image`] (for the editor).
     platform_opens: AtomicU64,
     exports: crate::media::ExportSink,
+    /// Opens of these uris wait until [`FakeMedia::release`] (a photo whose read is under
+    /// way); each one that waited is in `held`.
+    gate: Mutex<HashSet<String>>,
+    gate_opened: std::sync::Condvar,
+    held: Mutex<Vec<String>>,
+    /// Opens of these uris panic (a broken media source), failing the job reading them.
+    panics: Mutex<HashSet<String>>,
 }
 
 impl FakeMedia {
@@ -45,6 +52,17 @@ impl FakeMedia {
             items: Mutex::new(items),
             ..Default::default()
         })
+    }
+
+    /// Holds opens of `uris` until [`FakeMedia::release`].
+    fn hold(&self, uris: &[&str]) {
+        let mut gate = self.gate.lock().unwrap();
+        gate.extend(uris.iter().map(|u| u.to_string()));
+    }
+
+    fn release(&self) {
+        self.gate.lock().unwrap().clear();
+        self.gate_opened.notify_all();
     }
 
     fn set_access(&self, a: Access) {
@@ -126,6 +144,17 @@ impl Media for FakeMedia {
             .collect())
     }
     fn open(&self, uri: &str, name: &str) -> Result<FileHandle, String> {
+        if self.panics.lock().unwrap().contains(uri) {
+            panic!("the media source broke reading {uri}");
+        }
+        let mut gate = self.gate.lock().unwrap();
+        if gate.contains(uri) {
+            self.held.lock().unwrap().push(uri.to_string());
+            while gate.contains(uri) {
+                gate = self.gate_opened.wait(gate).unwrap();
+            }
+        }
+        drop(gate);
         let items = self.items.lock().unwrap();
         let (item, bytes) = items
             .iter()
@@ -294,8 +323,6 @@ fn import(rt: &mut Rt, uris: &[&str]) {
         tap(rt, &format!("pick-{uri}"));
     }
     tap(rt, "picker-done");
-    assert!(has(rt, "import-dialog"));
-    tap(rt, "import-ok");
 }
 
 #[test]
@@ -359,22 +386,17 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
     );
     assert_eq!(rt.state.lib.screen, Screen::Picker);
 
-    // Multi-select in tap order; Done asks first.
+    // Multi-select in tap order; Done imports them at once.
     tap(&mut rt, "pick-fake:c");
     tap(&mut rt, "pick-fake:a");
     tap(&mut rt, "pick-fake:b");
     tap(&mut rt, "pick-fake:b");
     assert_eq!(rt.state.lib.picker.selected, ["fake:c", "fake:a"]);
-    tap(&mut rt, "picker-done");
-    assert!(has(&rt, "import-dialog"));
-    tap(&mut rt, "import-cancel");
-    assert!(!has(&rt, "import-dialog"));
     assert!(
         rt.state.lib.library.photos().is_empty(),
-        "Cancel imports nothing"
+        "selecting imports nothing"
     );
     tap(&mut rt, "picker-done");
-    tap(&mut rt, "import-ok");
     assert_eq!(rt.state.lib.screen, Screen::Library);
     assert_eq!(library_uris(&rt.state), ["fake:c", "fake:a"]);
     assert!(
@@ -430,7 +452,7 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
     assert_eq!(source, rt.state.rec.as_ref().unwrap().source.id);
 
     // An edit is saved once it rests, without leaving the editor.
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     let tool = rt.state.pending.as_ref().unwrap().id;
     rt.update(|s, _| {
         set_param(
@@ -645,7 +667,7 @@ fn a_finished_edit_is_saved_at_once_and_a_drag_once_it_rests() {
     let source = rt.state.rec.as_ref().unwrap().source.id.clone();
     // The record a reopen would load is the one in the editor.
     let saved = |s: &State| s.lib.library.store().load(&source).ok().flatten() == s.rec;
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     let tool = rt.state.pending.as_ref().unwrap().id;
     let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
 
@@ -740,10 +762,7 @@ fn files_picked_while_photos_are_selected_join_the_import() {
             vec![FileHandle::from_bytes("x.png".to_string(), png(20, 20, 3))],
         )
     });
-    settle(&mut rt, "copied", |s| s.lib.picker.confirm && quiet(s));
-    rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "import-dialog"));
-    tap(&mut rt, "import-ok");
+    settle(&mut rt, "copied", |s| s.lib.screen == Screen::Library && quiet(s));
     let uris = library_uris(&rt.state);
     assert_eq!(uris.len(), 2, "{uris:?}");
     assert!(uris.contains(&"fake:a".to_string()));
@@ -761,9 +780,9 @@ fn open_from_library(rt: &mut Rt, uri: &str) {
     settle(rt, "open", |s| s.has_preview && quiet(s));
 }
 
-/// Sets Basic's exposure as one finished step (adding Basic, or editing the one there).
+/// Sets Tone's exposure as one finished step (adding Tone, or editing the one there).
 fn edit_exposure(rt: &mut Rt, x: f32) {
-    tap(rt, "tool-builtin.basic");
+    tap(rt, "tool-builtin.tone");
     let tool = rt
         .state
         .pending
@@ -1443,15 +1462,20 @@ fn saved(rt: &Rt, id: u64) -> Option<prism_core::edit::EditRecord> {
 /// The library on `phone()` with a, c and d imported and a's exposure edited; their ids.
 fn edited_library(dir: &std::path::Path) -> (Rt, [u64; 3]) {
     let mut rt = app_on(phone(), Some(dir));
-    import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
-    settle(&mut rt, "imported", quiet);
-    open_from_library(&mut rt, "fake:a");
-    edit_exposure(&mut rt, 0.8);
-    settle(&mut rt, "edited", quiet);
-    leave_editor(&mut rt);
-    settle(&mut rt, "left", quiet);
-    let ids = ["fake:a", "fake:c", "fake:d"].map(|u| photo_id(&rt.state, u));
+    let ids = edited_library_on(&mut rt);
     (rt, ids)
+}
+
+/// [`edited_library`] in app `rt`.
+fn edited_library_on(rt: &mut Rt) -> [u64; 3] {
+    import(rt, &["fake:a", "fake:c", "fake:d"]);
+    settle(rt, "imported", quiet);
+    open_from_library(rt, "fake:a");
+    edit_exposure(rt, 0.8);
+    settle(rt, "edited", quiet);
+    leave_editor(rt);
+    settle(rt, "left", quiet);
+    ["fake:a", "fake:c", "fake:d"].map(|u| photo_id(&rt.state, u))
 }
 
 /// Copies photo `from`'s edits and selects `to` for pasting.
@@ -1524,25 +1548,33 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
     }
 }
 
+/// Stop drops the photos not started and lets the one under way finish. The test media holds
+/// the first photo's read until Stop is tapped, so the batch is always mid-photo then.
 #[test]
 fn stopping_a_batch_leaves_the_photos_not_started() {
     let dir = temp_dir("paste-stop");
-    let (mut rt, [a, c, d]) = edited_library(&dir);
+    let media = phone();
+    let mut rt = app_on(media.clone(), Some(&dir));
+    let [a, c, d] = edited_library_on(&mut rt);
     copy_and_select(&mut rt, a, &[c, d]);
+    media.hold(&["fake:c", "fake:d"]);
     tap(&mut rt, "library-paste");
-    // Both are queued on the one worker: the second hasn't started.
+    settle(&mut rt, "the first photo under way", |_| {
+        !media.held.lock().unwrap().is_empty()
+    });
     tap(&mut rt, "library-batch-stop");
+    media.release();
     settle(&mut rt, "stopped", |s| s.lib.batch.is_none() && quiet(s));
     let msg = toast_text(&rt.state);
     assert!(msg.contains("skipped"), "{msg}");
-    let pasted = [c, d]
-        .iter()
-        .filter(|id| rt.state.lib.library.get(**id).unwrap().edited)
-        .count();
-    assert!(pasted <= 1, "{msg}");
+    assert_eq!(*media.held.lock().unwrap(), ["fake:c"], "only the first photo started");
+    assert!(
+        rt.state.lib.library.get(c).unwrap().edited,
+        "the one under way finished: {msg}"
+    );
     assert!(
         !rt.state.lib.library.get(d).unwrap().edited,
-        "the last one never started"
+        "the last one never started: {msg}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1639,11 +1671,11 @@ fn give_edits(rt: &mut Rt, id: u64, rec: &prism_core::edit::EditRecord) {
 }
 
 /// Reset edits on photos whose stack holds a mask (with a layer and adjustments under it) and
-/// Basic: a JPEG-like photo edited in the editor and a raw whose decoder extracts no embedded
+/// Tone: a JPEG-like photo edited in the editor and a raw whose decoder extracts no embedded
 /// image (an Olympus ORF, whose reset used to fail: its thumbnail couldn't be made from the
 /// original). Both lose their edits and get their originals' thumbnails.
 #[test]
-fn reset_removes_masks_and_basic_from_photos_and_raws() {
+fn reset_removes_masks_and_tone_from_photos_and_raws() {
     use crate::masks::tests as mask_ui;
     let dir = temp_dir("reset-masks");
     let phone = phone();
@@ -1657,7 +1689,7 @@ fn reset_removes_masks_and_basic_from_photos_and_raws() {
     mask_ui::new_mask(&mut rt);
     mask_ui::add_layer_of(&mut rt, "builtin.mask.linear");
     mask_ui::adjust(&mut rt);
-    // Basic under the mask, too.
+    // Tone under the mask, too.
     edit_exposure(&mut rt, -0.5);
     mask_ui::settled(&mut rt);
     mask_ui::done(&mut rt);
@@ -1671,10 +1703,10 @@ fn reset_removes_masks_and_basic_from_photos_and_raws() {
             prism_core::edit::StackEntry::Tool(_) => false,
         })
     };
-    let basic = |rec: &prism_core::edit::EditRecord| {
+    let tone = |rec: &prism_core::edit::EditRecord| {
         rec.stack
             .iter()
-            .any(|e| matches!(e, prism_core::edit::StackEntry::Tool(i) if i.tool.0 == "builtin.basic"))
+            .any(|e| matches!(e, prism_core::edit::StackEntry::Tool(i) if i.tool.0 == "builtin.tone"))
     };
     let shape: Vec<String> = rec
         .stack
@@ -1687,8 +1719,8 @@ fn reset_removes_masks_and_basic_from_photos_and_raws() {
         })
         .collect();
     assert!(
-        masked(&rec) && basic(&rec),
-        "a mask with a layer and adjustments, and Basic: {shape:?}"
+        masked(&rec) && tone(&rec),
+        "a mask with a layer and adjustments, and Tone: {shape:?}"
     );
     leave_editor(&mut rt);
     settle(&mut rt, "left", quiet);
@@ -1696,7 +1728,7 @@ fn reset_removes_masks_and_basic_from_photos_and_raws() {
     give_edits(&mut rt, o, &rec);
     for id in [a, o] {
         let rec = saved(&rt, id).expect("edits saved");
-        assert!(masked(&rec) && basic(&rec), "photo {id}");
+        assert!(masked(&rec) && tone(&rec), "photo {id}");
         assert!(rt.state.lib.library.get(id).unwrap().edited);
     }
 
@@ -2125,4 +2157,104 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
         let want = usize::from(setting == UnappliedGuides::Ask);
         assert_eq!(guides, want, "{setting:?}, GPU lost {gpu_lost}");
     }
+}
+
+/// Picks `uris` in the open picker, in this order, and taps Done.
+fn pick_and_import(rt: &mut Rt, uris: &[String]) {
+    open_picker(rt);
+    rt.update(|s, _| s.lib.picker.selected = uris.to_vec());
+    tap(rt, "picker-done");
+}
+
+/// Steps frames until `done` holds, returning every toast shown meanwhile.
+fn wait_with_toasts(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) -> Vec<String> {
+    let mut toasts: Vec<String> = Vec::new();
+    for _ in 0..3000 {
+        rt.frame(1.0 / 60.0);
+        let t = toast_text(&rt.state);
+        if !t.is_empty() && toasts.last().map(String::as_str) != Some(t) {
+            toasts.push(t.to_string());
+        }
+        if done(rt) {
+            return toasts;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// The tile of library photo `uri`, when shown.
+fn tile_of(rt: &Rt, uri: &str) -> Option<[f32; 4]> {
+    let id = rt.state.lib.library.photos().iter().find(|p| p.uri == uri)?.id;
+    let key = format!("lib-photo-{id}");
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+        .map(|e| e.rect)
+}
+
+/// An import's photos stay out of the layout until every header is read, across aspect
+/// jobs: the tiles already there don't move while it loads, then the import appears in one
+/// relayout, with its toast.
+#[test]
+fn an_import_joins_the_library_at_once_when_its_last_header_is_read() {
+    let media = phone();
+    let many: Vec<String> = (0..70).map(|i| format!("fake:n{i}")).collect();
+    media.items.lock().unwrap().extend(many.iter().enumerate().map(|(i, uri)| {
+        (item(uri, &format!("n{i}.png"), "Many", 1000 - i as i64), png(8, 6, i as u8))
+    }));
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:b"]);
+    settle(&mut rt, "imported", quiet);
+    let old: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    wait_for(&mut rt, "aspect ratios", |rt| old.iter().all(|id| aspect(rt, *id).is_some()));
+    rt.frame(1.0);
+    let before = [tile_of(&rt, "fake:a"), tile_of(&rt, "fake:b")];
+    assert!(before.iter().all(Option::is_some), "{before:?}");
+
+    // The 66th photo's header is in the second aspect job; it waits.
+    media.hold(&["fake:n65"]);
+    pick_and_import(&mut rt, &many);
+    wait_for(&mut rt, "the first job read", |rt| {
+        !media.held.lock().unwrap().is_empty() && aspect(rt, photo_id(&rt.state, "fake:n0")).is_some()
+    });
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+        assert!(
+            many.iter().all(|u| tile_of(&rt, u).is_none()),
+            "nothing of the import shows yet"
+        );
+        assert_eq!([tile_of(&rt, "fake:a"), tile_of(&rt, "fake:b")], before, "still");
+    }
+    assert!(!toast_text(&rt.state).contains("70"), "{}", toast_text(&rt.state));
+
+    media.release();
+    let shown = |rt: &Rt| many.iter().any(|u| tile_of(rt, u).is_some());
+    let toasts = wait_with_toasts(&mut rt, "the import shown", shown);
+    let ids: Vec<u64> = many.iter().map(|u| photo_id(&rt.state, u)).collect();
+    assert!(ids.iter().all(|id| aspect(&rt, *id).is_some()), "every shape was read first");
+    assert_eq!(toasts.last().map(String::as_str), Some("Imported 70 photos"));
+}
+
+/// Photos whose headers can't be read, or whose aspect job fails outright, still join the
+/// library (at the square guess until their thumbnails tell).
+#[test]
+fn unreadable_headers_and_failed_reads_still_show_the_photos() {
+    let media = phone();
+    media.items.lock().unwrap().extend([
+        (item("fake:bad", "bad.jpg", "Broken", 5), b"not an image".to_vec()),
+        (item("fake:boom", "boom.png", "Broken", 4), png(30, 20, 7)),
+    ]);
+    let mut rt = app_on(media.clone(), None);
+    pick_and_import(&mut rt, &["fake:bad".into(), "fake:c".into()]);
+    let toasts = wait_with_toasts(&mut rt, "an unreadable photo shown", |rt| {
+        tile_of(rt, "fake:bad").is_some() && tile_of(rt, "fake:c").is_some()
+    });
+    assert!(toasts.iter().any(|t| t == "Imported 2 photos"), "{toasts:?}");
+
+    media.panics.lock().unwrap().insert("fake:boom".into());
+    pick_and_import(&mut rt, &["fake:boom".into(), "fake:d".into()]);
+    wait_for(&mut rt, "a failed read's photos shown", |rt| {
+        tile_of(rt, "fake:boom").is_some() && tile_of(rt, "fake:d").is_some()
+    });
 }

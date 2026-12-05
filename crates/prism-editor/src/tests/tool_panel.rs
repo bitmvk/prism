@@ -7,8 +7,7 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
     let tools: Vec<ToolId> = tool_order(&eng).iter().map(|d| d.id.clone()).collect();
-    // The standalone exposure / tone / presence / clarity tools were folded into Basic, and
-    // White Balance was split back out of it, leaving 12 offered image tools.
+    // White Balance, Tone and Presence among them: at least 12 offered image tools.
     assert!(tools.len() >= 12, "{tools:?}");
     assert!(tools.contains(&ToolId::new("builtin.white_balance")));
     for t in &tools {
@@ -998,7 +997,7 @@ fn range_and_on_canvas_math_maps_values() {
 #[test]
 fn slider_tap_on_the_thumb_does_nothing() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
     let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
@@ -1230,7 +1229,7 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
 #[test]
 fn slider_drag_back_to_its_start_does_not_step_on_release() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
     let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
@@ -1382,35 +1381,27 @@ fn slider_labels_are_whole_for_whole_unitless_ranges() {
     );
 }
 
+/// Tone and Presence are separate tools: Tone shows its Tone and Levels sections as one
+/// scrolling list (no tabs), Presence its five sliders; each edits only its own instance.
 #[test]
-fn basic_shows_three_sections_and_edits_via_set_param() {
+fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     let mut rt = opened();
 
-    // Tapping Basic opens it pending as one scrolling list with divided sections (NO tabs).
-    tap(&mut rt, "tool-builtin.basic");
+    // Tapping Tone opens it pending as one scrolling list with divided sections (NO tabs).
+    tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.0);
-    let id = rt.state.pending.as_ref().expect("basic opens pending").id;
+    let id = rt.state.pending.as_ref().expect("tone opens pending").id;
     assert!(instances(&rt.state).is_empty());
-
-    for section in ["tone", "presence", "levels"] {
+    for section in ["tone", "levels"] {
         assert!(
             rt.find(&format!("tab-{}-{section}", id.0)).is_none(),
             "no {section} tab"
         );
     }
     assert!(rt.find(&format!("divider-{}-tone", id.0)).is_none());
-    for section in ["presence", "levels"] {
-        assert!(
-            rt.find(&format!("divider-{}-{section}", id.0)).is_some(),
-            "thin divider before {section} section"
-        );
-    }
-
-    // Tone, Presence and Levels are mounted together in the single scrolling list without
-    // switching tabs; White Balance is its own tool now.
     assert!(
-        rt.find(&format!("p{}-white_balance.temperature", id.0))
-            .is_none()
+        rt.find(&format!("divider-{}-levels", id.0)).is_some(),
+        "thin divider before the Levels section"
     );
     for k in [
         "tone.exposure",
@@ -1419,21 +1410,17 @@ fn basic_shows_three_sections_and_edits_via_set_param() {
         "tone.shadows",
         "tone.whites",
         "tone.blacks",
-        "presence.texture",
-        "presence.clarity",
-        "presence.dehaze",
-        "presence.vibrance",
-        "presence.saturation",
         "levels.black_point",
         "levels.white_point",
     ] {
         assert!(
             rt.find(&format!("p{}-{k}", id.0)).is_some(),
-            "Basic scrolling list must mount {k}"
+            "Tone's list must mount {k}"
         );
     }
+    assert!(rt.find(&format!("p{}-presence.texture", id.0)).is_none());
 
-    // Editing through set_param promotes Basic into rec.stack and updates the preview.
+    // Editing through set_param promotes Tone into rec.stack and updates the preview.
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     rt.update(|s, _| {
         set_param(
@@ -1444,14 +1431,14 @@ fn basic_shows_three_sections_and_edits_via_set_param() {
             Quality::Final,
         )
     });
-    settle(&mut rt, "basic tone edit", idle);
-    assert_eq!(instances(&rt.state), [("builtin.basic".to_string(), true)]);
+    settle(&mut rt, "tone edit", idle);
+    assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
     assert_eq!(rt.state.selected, Some(id));
     assert!(rt.state.pending.is_none());
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
-    assert_ne!(after, before, "Basic exposure changed preview");
+    assert_ne!(after, before, "Tone's exposure changed the preview");
 
-    // Double-tap on Exposure thumb resets Exposure back to 0.0 (visible at top of Basic).
+    // Double-tap on Exposure thumb resets Exposure back to 0.0 (at the top of Tone).
     let exp_key = format!("p{}-tone.exposure", id.0);
     let exp_rect = rt
         .elements()
@@ -1467,7 +1454,7 @@ fn basic_shows_three_sections_and_edits_via_set_param() {
         rt.pointer_up(thumb_x, thumb_y);
         rt.frame(1.0 / 60.0);
     }
-    settle(&mut rt, "basic exposure reset", idle);
+    settle(&mut rt, "exposure reset", idle);
     assert_eq!(
         rt.state
             .rec
@@ -1480,35 +1467,178 @@ fn basic_shows_three_sections_and_edits_via_set_param() {
         Some(0.0)
     );
 
-    // Presence edits work directly from the same scrolling list.
+    // Presence is its own layer, added right after Tone.
+    tap(&mut rt, "tool-builtin.presence");
+    rt.frame(0.0);
+    let pid = rt.state.pending.as_ref().expect("presence opens pending").id;
+    for k in [
+        "presence.texture",
+        "presence.clarity",
+        "presence.dehaze",
+        "presence.vibrance",
+        "presence.saturation",
+    ] {
+        assert!(
+            rt.find(&format!("p{}-{k}", pid.0)).is_some(),
+            "Presence's list must mount {k}"
+        );
+    }
     rt.update(|s, _| {
-        set_param(
-            s,
-            id,
-            &[Seg::Key("presence".into()), Seg::Key("texture".into())],
-            35.0,
-            Quality::Final,
-        );
-        set_param(
-            s,
-            id,
-            &[Seg::Key("presence".into()), Seg::Key("clarity".into())],
-            20.0,
-            Quality::Final,
-        );
-        set_param(
-            s,
-            id,
-            &[Seg::Key("presence".into()), Seg::Key("dehaze".into())],
-            40.0,
-            Quality::Final,
-        );
+        for (k, v) in [("texture", 35.0), ("clarity", 20.0), ("dehaze", 40.0)] {
+            set_param(
+                s,
+                pid,
+                &[Seg::Key("presence".into()), Seg::Key(k.into())],
+                v,
+                Quality::Final,
+            );
+        }
     });
-    settle(&mut rt, "basic presence edit", idle);
-    let params = &rt.state.rec.as_ref().unwrap().find(id).unwrap().params;
+    settle(&mut rt, "presence edit", idle);
+    assert_eq!(
+        instances(&rt.state),
+        [
+            ("builtin.tone".to_string(), true),
+            ("builtin.presence".to_string(), true)
+        ]
+    );
+    let params = &rt.state.rec.as_ref().unwrap().find(pid).unwrap().params;
     assert_eq!(params.get_at_as::<f32>("presence.texture"), Some(35.0));
     assert_eq!(params.get_at_as::<f32>("presence.clarity"), Some(20.0));
     assert_eq!(params.get_at_as::<f32>("presence.dehaze"), Some(40.0));
+}
+
+/// A double-tap on a slider's thumb resets it however the first tap went: with the finger
+/// wobbling a few points (which used to nudge the value and break Rune's click run), or held
+/// a moment before lifting. The first tap never changes the value; two taps too far apart in
+/// time are two taps, a long hold is not a double-tap's first tap, and a nudge past the tap
+/// slop moves the value.
+#[test]
+fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
+    let id = InstanceId(1);
+    let fp = [Seg::Key("float".into())];
+    let mut rec = record_with(id, "test.every_kind");
+    // The on-canvas handles need their point and rect.
+    rec.find_mut(id).unwrap().params = Params::default()
+        .with("float", ParamValue::Float(4.0)) // default 2.5, range -10..10
+        .with("point", ParamValue::Point(Pt::new(50.0, 50.0)))
+        .with(
+            "rect",
+            ParamValue::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))),
+        );
+    let spec = AppSpec {
+        init: State::new::<PhoneTest>,
+        view: every_kind_view,
+        setup: None,
+        poll: None,
+        ..phone_app()
+    };
+    let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
+    let eng = engine_with(vec![every_kind_tool()]);
+    rt.update(|s, _| {
+        s.engine = Some(eng);
+        s.rec = Some(rec);
+    });
+    rt.frame(0.0);
+    let fk = param_key(id, &fp);
+    let fr = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(fk.as_str()))
+        .unwrap()
+        .rect;
+    let cy = fr[1] + fr[3] * 0.5;
+    // Value 4.0 of -10..10: the thumb is at t = 0.7.
+    let thumb_x = fr[0] + 0.7 * (fr[2] - widgets::SLIDER_KNOB_D) + widgets::SLIDER_KNOB_D * 0.5;
+    let reset_to_4 = |rt: &mut Runtime<State>| {
+        rt.update(|s, _| {
+            s.rec.as_mut().unwrap().find_mut(id).unwrap().params.set("float", 4.0f32)
+        });
+        rt.frame(1.0);
+    };
+    let value = |rt: &Runtime<State>| current_scalar(&rt.state, id, &fp).unwrap();
+
+    // 1. A first tap that wobbles 5 pt sideways (past the drag slop, inside the tap slop).
+    rt.frame(1.0);
+    rt.pointer_down(thumb_x, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(thumb_x + 3.0, cy + 1.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(thumb_x + 5.0, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(thumb_x + 5.0, cy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(value(&rt), 4.0, "the wobbly first tap left the value alone");
+    rt.pointer_down(thumb_x + 2.0, cy);
+    rt.pointer_up(thumb_x + 2.0, cy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(value(&rt), 2.5, "the second tap reset the slider");
+
+    // 2. A first tap held 0.3 s before lifting, then a quick second tap.
+    reset_to_4(&mut rt);
+    rt.pointer_down(thumb_x, cy);
+    rt.frame(1.0 / 60.0);
+    rt.frame(0.3);
+    rt.pointer_up(thumb_x, cy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(value(&rt), 4.0, "the held first tap left the value alone");
+    rt.pointer_down(thumb_x, cy);
+    rt.pointer_up(thumb_x, cy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(value(&rt), 2.5, "a quick second tap after a held first one resets");
+
+    // 2b. A long hold (reading the value), then a tap, is not a double-tap.
+    reset_to_4(&mut rt);
+    rt.pointer_down(thumb_x, cy);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.5);
+    rt.pointer_up(thumb_x, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_down(thumb_x, cy);
+    rt.pointer_up(thumb_x, cy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(value(&rt), 4.0, "a hold then a tap does not reset");
+
+    // 2c. A deliberate 8 pt nudge from the thumb (past the tap slop, short of the axis
+    // decision) moves the value.
+    reset_to_4(&mut rt);
+    rt.pointer_down(thumb_x, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(thumb_x + 4.0, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(thumb_x + 8.0, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(thumb_x + 8.0, cy);
+    rt.frame(1.0 / 60.0);
+    assert!(value(&rt) > 4.0, "the nudge applied: {}", value(&rt));
+
+    // 3. Two thumb taps further apart than the double-tap window are two plain taps.
+    reset_to_4(&mut rt);
+    rt.pointer_down(thumb_x, cy);
+    rt.pointer_up(thumb_x, cy);
+    rt.frame(1.0 / 60.0);
+    rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.2);
+    rt.pointer_down(thumb_x, cy);
+    rt.pointer_up(thumb_x, cy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(value(&rt), 4.0, "slow taps do not reset");
+
+    // 4. A real drag from the thumb still moves the value, and is not a double-tap's first tap.
+    reset_to_4(&mut rt);
+    rt.pointer_down(thumb_x, cy);
+    rt.pointer_move(thumb_x + 20.0, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(thumb_x + 40.0, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(thumb_x + 40.0, cy);
+    rt.frame(1.0 / 60.0);
+    let dragged = value(&rt);
+    assert!(dragged > 4.5, "the drag moved the value: {dragged}");
+    let new_thumb = thumb_x + 40.0;
+    rt.pointer_down(new_thumb, cy);
+    rt.pointer_up(new_thumb, cy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(value(&rt), dragged, "a tap right after a drag is a single tap");
 }
 
 #[test]
@@ -2488,16 +2618,17 @@ fn check_slider_heads(rt: &Runtime<State>) -> usize {
 fn slider_values_share_the_right_edge_and_the_names_line() {
     let mut rt = opened();
     // Plain sliders, short ("22") and long ("+0.35 EV") values.
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     let id = rt.state.selected.unwrap();
     let tone = |k: &str| [Seg::Key("tone".into()), Seg::Key(k.into())];
     rt.update(|s, _| {
         set_param(s, id, &tone("exposure"), 0.35, Quality::Final);
         set_param(s, id, &tone("contrast"), 22.0, Quality::Final);
     });
-    settle(&mut rt, "basic", idle);
+    settle(&mut rt, "tone", idle);
     rt.frame(0.5);
-    assert_eq!(check_slider_heads(&rt), 13);
+    // Tone's six sliders and Levels' two.
+    assert_eq!(check_slider_heads(&rt), 8);
     // Percent and wheel sliders, then gradient tracks.
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
@@ -2513,7 +2644,7 @@ fn slider_values_share_the_right_edge_and_the_names_line() {
 #[test]
 fn taps_between_adjacent_sliders_reach_the_right_control() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     let id = rt.state.selected.unwrap();
     let exposure = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
     let contrast = [Seg::Key("tone".into()), Seg::Key("contrast".into())];
@@ -2522,7 +2653,7 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
         set_param(s, id, &exposure, 5.0, Quality::Final);
         set_param(s, id, &contrast, 100.0, Quality::Final);
     });
-    settle(&mut rt, "basic", idle);
+    settle(&mut rt, "tone", idle);
     rt.frame(0.5);
     let track = element_rect(&rt, &param_key(id, &exposure));
     let next = element_rect(&rt, &param_key(id, &contrast));
@@ -3007,14 +3138,14 @@ fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {
 }
 
 /// Plain slider panels are as tall as their rows, up to a third of the window; slider rows pack
-/// to fit when that makes them fit whole, else the panel scrolls full-size rows. Basic stays at
+/// to fit when that makes them fit whole, else the panel scrolls full-size rows. Tone stays at
 /// `PANEL_H` and scrolls (accepted: its sections aren't modelled and it has too many rows).
 #[test]
 fn plain_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     for size in [(390.0, 844.0), (360.0, 640.0), (320.0, 700.0)] {
         let mut rt = opened_at(size);
         let cap = (size.1 / 3.0).floor();
-        for tool in ["builtin.vignette", "builtin.white_balance", "builtin.basic"] {
+        for tool in ["builtin.vignette", "builtin.white_balance", "builtin.tone"] {
             rt.update(|s, _| add_tool(s, &ToolId::new(tool)));
             settle_frames(&mut rt);
             let PanelView::Tool(id) = panel_view(&rt.state) else {
@@ -3023,7 +3154,7 @@ fn plain_panels_size_to_their_rows_and_pack_sliders_to_fit() {
             let content = format!("panel-tool-{}", id.0);
             let keys = slider_keys(&rt.state, id);
             let fits = panel_fits(&rt, &content, &keys, cap);
-            assert_eq!(fits, tool != "builtin.basic", "{size:?}: {tool}");
+            assert_eq!(fits, tool != "builtin.tone", "{size:?}: {tool}");
         }
     }
 }

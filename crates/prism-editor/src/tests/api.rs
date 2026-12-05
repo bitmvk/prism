@@ -14,26 +14,26 @@ fn exposure() -> Vec<Seg> {
 #[test]
 fn history_steps_are_named_by_what_they_changed() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.basic");
-    let id = rt.state.pending.as_ref().expect("Basic opens pending").id;
+    tap(&mut rt, "tool-builtin.tone");
+    let id = rt.state.pending.as_ref().expect("Tone opens pending").id;
     rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Quality::Final));
-    settle(&mut rt, "Basic added", idle);
+    settle(&mut rt, "Tone added", idle);
     rt.update(|s, _| set_param(s, id, &exposure(), 1.5, Quality::Final));
     settle(&mut rt, "exposure set", idle);
     rt.update(|s, _| toggle_entry(s, id));
-    settle(&mut rt, "Basic hidden", idle);
-    // A second Basic is named as the editor names it.
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.basic")));
-    let second = rt.state.selected.expect("the second Basic is open");
-    settle(&mut rt, "second Basic", idle);
+    settle(&mut rt, "Tone hidden", idle);
+    // A second Tone is named as the editor names it.
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    let second = rt.state.selected.expect("the second Tone is open");
+    settle(&mut rt, "second Tone", idle);
     let second_name = api::instance_name(&rt.state, second).unwrap();
-    assert_ne!(second_name, "Basic", "numbered");
+    assert_ne!(second_name, "Tone", "numbered");
     let mask = new_mask(&mut rt);
     rt.update(|s, _| {
         masks::leave(s);
         assert!(
             move_entry(s, id, Place::Mask(mask), 0),
-            "Basic moves into the mask"
+            "Tone moves into the mask"
         );
     });
     settle(&mut rt, "moved", idle);
@@ -64,9 +64,9 @@ fn history_steps_are_named_by_what_they_changed() {
     assert_eq!(
         h.done,
         [
-            "Add Basic".to_string(),
+            "Add Tone".to_string(),
             "Exposure".into(),
-            "Hide Basic".into(),
+            "Hide Tone".into(),
             format!("Add {second_name}"),
             format!("Add {title}"),
             format!("Move to {title}"),
@@ -134,7 +134,7 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
     assert!(Arc::ptr_eq(&a, &again), "computed once per preview");
 
     // A brighter photo moves the histogram.
-    tap(&mut rt, "tool-builtin.basic");
+    tap(&mut rt, "tool-builtin.tone");
     let id = rt.state.pending.as_ref().unwrap().id;
     rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Quality::Final));
     settle(&mut rt, "brighter", idle);
@@ -176,17 +176,17 @@ fn shells_build_panels_and_act_through_the_editor_api() {
     rt.update(|s, _| api::close_panel(s));
     assert_eq!(api::open_instance(&rt.state), None);
 
-    rt.update(|s, _| api::select_tool(s, &ToolId::new("builtin.basic")));
-    let basic = api::open_instance(&rt.state).unwrap();
-    rt.update(|s, _| set_param(s, basic, &exposure(), 0.5, Quality::Final));
-    settle(&mut rt, "Basic added", idle);
+    rt.update(|s, _| api::select_tool(s, &ToolId::new("builtin.tone")));
+    let tone = api::open_instance(&rt.state).unwrap();
+    rt.update(|s, _| set_param(s, tone, &exposure(), 0.5, Quality::Final));
+    settle(&mut rt, "Tone added", idle);
     assert_eq!(
-        api::instance_name(&rt.state, basic).as_deref(),
-        Some("Basic")
+        api::instance_name(&rt.state, tone).as_deref(),
+        Some("Tone")
     );
     rt.update(|s, _| api::close_panel(s));
-    rt.update(|s, _| api::select_instance(s, basic));
-    assert_eq!(api::open_instance(&rt.state), Some(basic));
+    rt.update(|s, _| api::select_instance(s, tone));
+    assert_eq!(api::open_instance(&rt.state), Some(tone));
 
     rt.update(|s, _| api::enter_masks(s, None));
     assert!(api::in_mask_mode(&rt.state));
@@ -203,11 +203,11 @@ fn shells_build_panels_and_act_through_the_editor_api() {
     settle(&mut rt, "exported", |s| !s.export_running() && idle(s));
     assert_eq!(exported_files(&rt).len(), 1, "{:?}", toast_text(&rt.state));
 
-    assert!(!api::expanded(&rt.state, "basic.tone"));
-    rt.update(|s, _| assert!(api::toggle_expanded(s, "basic.tone")));
-    assert!(api::expanded(&rt.state, "basic.tone"));
-    rt.update(|s, _| api::set_expanded(s, "basic.tone", false));
-    assert!(!api::expanded(&rt.state, "basic.tone"));
+    assert!(!api::expanded(&rt.state, "tone.tone"));
+    rt.update(|s, _| assert!(api::toggle_expanded(s, "tone.tone")));
+    assert!(api::expanded(&rt.state, "tone.tone"));
+    rt.update(|s, _| api::set_expanded(s, "tone.tone", false));
+    assert!(!api::expanded(&rt.state, "tone.tone"));
 }
 
 #[test]

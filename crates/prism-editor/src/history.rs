@@ -413,8 +413,8 @@ fn items(rec: &EditRecord) -> Vec<(InstanceId, Item<'_>)> {
     out
 }
 
-/// What changed from `before` to `after`, as a History list names it: "Add Basic", "Delete
-/// Mask 1", "Move to Mask 1", "Hide Basic", "Exposure" (the one parameter changed, else the
+/// What changed from `before` to `after`, as a History list names it: "Add Tone", "Delete
+/// Mask 1", "Move to Mask 1", "Hide Tone", "Exposure" (the one parameter changed, else the
 /// tool's name), "Edit Mask 1" (its layers), or "Edit".
 fn label(eng: &Engine, before: &EditRecord, after: &EditRecord) -> String {
     let (old, new) = (items(before), items(after));

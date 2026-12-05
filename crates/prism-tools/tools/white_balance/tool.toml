@@ -8,9 +8,8 @@ input = "rgb"
 output = "image"
 placement = "early"
 category = "color"
-# Basic v3 ran White Balance as its first stage. A new instance goes below Basic so the split
-# pair renders like the old single tool.
-advisories = [{ before = "builtin.basic" }]
+# White Balance runs before the tonal tools: a new instance goes below Tone.
+advisories = [{ before = "builtin.tone" }]
 
 identity_at_default = true
 

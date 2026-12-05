@@ -42,7 +42,7 @@ fn gray(eng: &Engine, name: &str, size: Size, v: f32) -> EditRecord {
 }
 
 fn exposure(eng: &Engine, rec: &mut EditRecord) -> StackEntry {
-    StackEntry::Tool(inst(eng, rec, "builtin.basic", |p| {
+    StackEntry::Tool(inst(eng, rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     }))
 }
@@ -621,8 +621,8 @@ fn incremental_brush_equals_a_full_rebuild() {
     assert!(dabs(check(&rec, FULL, "parameter change")) >= 3);
     // The brush ignores the image, so edits to it below the mask keep the raster.
     let first = rec.stack[0].clone();
-    let basic = exposure(&eng, &mut rec);
-    rec.stack.insert(1, basic);
+    let tone = exposure(&eng, &mut rec);
+    rec.stack.insert(1, tone);
     let s = check(&rec, FULL, "image below edited");
     assert!(s.dispatches <= 5, "{s:?}");
     rec.stack.remove(1);
@@ -962,7 +962,7 @@ fn probing_before_the_stack_gives_the_color_the_range_masks_see() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "eyedropper");
     // The picked color must be the one after this, before the mask's own exposure.
-    push(&eng, &mut rec, "builtin.basic", |p| {
+    push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.7f32)
     });
     let pick = Pt::new(20.5 / W as f32, 30.5 / W as f32);

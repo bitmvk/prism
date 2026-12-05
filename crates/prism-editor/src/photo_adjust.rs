@@ -92,7 +92,7 @@ impl PhotoAdjust {
 }
 
 /// The sliders of `specs` that take part, in panel order: floats, also inside structs
-/// (Basic's sections, a tab's fields), never inside lists.
+/// (Tone's sections, a tab's fields), never inside lists.
 fn collect(specs: &[ParamSpec], base: &[Seg], out: &mut Vec<Slider>) {
     for spec in specs.iter().filter(|p| !p.hidden && p.gesture) {
         let mut path = base.to_vec();

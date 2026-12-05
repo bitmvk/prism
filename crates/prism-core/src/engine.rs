@@ -8,6 +8,7 @@
 //! Output is split into tiles whenever any tile texture would exceed `max_tile` px (the
 //! preview proxy is bounded separately, see `ProxyEntry`).
 
+use crate::util::LockExt;
 use crate::color::{BitDepth, OutputTarget, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
 use crate::export::{ExportDepth, ExportImage, ExportPixels, ExportSize, Sharpening};
 use crate::edit::{
@@ -596,20 +597,20 @@ impl Engine {
             .is_some();
         if replaced {
             // Old pixels and stack prefixes are unreachable now: free them promptly.
-            self.binned_sources.lock().unwrap().remove(&id);
+            self.binned_sources.lock_ok().remove(&id);
             self.uploads
                 .lock()
                 .unwrap()
                 .retain(|(source, _)| source != &id);
-            self.cache.lock().unwrap().clear();
-            self.mask_layers.lock().unwrap().clear();
-            self.range_input_cache.lock().unwrap().clear();
-            self.range_mask_cache.lock().unwrap().clear();
-            self.probe_cache.lock().unwrap().clear();
-            self.probe_stats.lock().unwrap().clear();
-            self.blob_tex.lock().unwrap().clear();
-            self.analysis_bases.lock().unwrap().remove(&id);
-            let mut proxy = self.proxy.lock().unwrap();
+            self.cache.lock_ok().clear();
+            self.mask_layers.lock_ok().clear();
+            self.range_input_cache.lock_ok().clear();
+            self.range_mask_cache.lock_ok().clear();
+            self.probe_cache.lock_ok().clear();
+            self.probe_stats.lock_ok().clear();
+            self.blob_tex.lock_ok().clear();
+            self.analysis_bases.lock_ok().remove(&id);
+            let mut proxy = self.proxy.lock_ok();
             proxy.remove(&(id.clone(), false));
             proxy.remove(&(id, true));
         }
@@ -617,47 +618,47 @@ impl Engine {
 
     /// Releases a source and every GPU/CPU cache entry derived from it.
     pub fn remove_source(&self, id: &str) {
-        if self.sources.lock().unwrap().remove(id).is_none() {
+        if self.sources.lock_ok().remove(id).is_none() {
             return;
         }
-        self.binned_sources.lock().unwrap().remove(id);
+        self.binned_sources.lock_ok().remove(id);
         self.uploads
             .lock()
             .unwrap()
             .retain(|(source, _)| source != id);
         // Result keys hash the content but not the id; dropping the whole cache is the only
         // way to guarantee this source's textures are gone.
-        self.cache.lock().unwrap().clear();
-        self.mask_layers.lock().unwrap().clear();
-        self.range_input_cache.lock().unwrap().clear();
-        self.range_mask_cache.lock().unwrap().clear();
-        self.probe_cache.lock().unwrap().clear();
-        self.probe_stats.lock().unwrap().clear();
-        self.blob_tex.lock().unwrap().clear();
-        self.analysis_bases.lock().unwrap().remove(id);
-        let mut proxy = self.proxy.lock().unwrap();
+        self.cache.lock_ok().clear();
+        self.mask_layers.lock_ok().clear();
+        self.range_input_cache.lock_ok().clear();
+        self.range_mask_cache.lock_ok().clear();
+        self.probe_cache.lock_ok().clear();
+        self.probe_stats.lock_ok().clear();
+        self.blob_tex.lock_ok().clear();
+        self.analysis_bases.lock_ok().remove(id);
+        let mut proxy = self.proxy.lock_ok();
         proxy.remove(&(id.to_string(), false));
         proxy.remove(&(id.to_string(), true));
     }
 
     /// Releases every opened source and all cached uploads/results.
     pub fn clear_sources(&self) {
-        self.sources.lock().unwrap().clear();
-        self.binned_sources.lock().unwrap().clear();
-        self.uploads.lock().unwrap().clear();
-        self.cache.lock().unwrap().clear();
-        self.mask_layers.lock().unwrap().clear();
-        self.range_input_cache.lock().unwrap().clear();
-        self.range_mask_cache.lock().unwrap().clear();
-        self.probe_cache.lock().unwrap().clear();
-        self.probe_stats.lock().unwrap().clear();
-        self.blob_tex.lock().unwrap().clear();
-        self.analysis_bases.lock().unwrap().clear();
-        self.proxy.lock().unwrap().clear();
+        self.sources.lock_ok().clear();
+        self.binned_sources.lock_ok().clear();
+        self.uploads.lock_ok().clear();
+        self.cache.lock_ok().clear();
+        self.mask_layers.lock_ok().clear();
+        self.range_input_cache.lock_ok().clear();
+        self.range_mask_cache.lock_ok().clear();
+        self.probe_cache.lock_ok().clear();
+        self.probe_stats.lock_ok().clear();
+        self.blob_tex.lock_ok().clear();
+        self.analysis_bases.lock_ok().clear();
+        self.proxy.lock_ok().clear();
     }
 
     pub fn source_count(&self) -> usize {
-        self.sources.lock().unwrap().len()
+        self.sources.lock_ok().len()
     }
 
     /// Mosaic sources get a raw block with the best demosaic tool for their CFA.
@@ -997,7 +998,7 @@ impl Engine {
     /// when `full` is already small enough that binning is skipped.
     fn binned_source(&self, full: &SourceImage) -> Option<Arc<SourceImage>> {
         let id = &full.id.0;
-        if let Some(entry) = self.binned_sources.lock().unwrap().get(id) {
+        if let Some(entry) = self.binned_sources.lock_ok().get(id) {
             return entry.clone();
         }
         let built = crate::raw::quick_bin_factor(full.size, full.cfa_period())
@@ -1105,16 +1106,16 @@ impl Engine {
     /// [`Ctx::tool_data`] (e.g. user lens profiles). Callbacks may compute anything from
     /// it, so every cached result is dropped: renders after this pick up the change.
     pub fn set_tool_data<T: std::any::Any + Send + Sync>(&self, value: T) {
-        let mut data = self.tool_data.lock().unwrap();
+        let mut data = self.tool_data.lock_ok();
         *data = data.with(value);
         self.clear_caches();
-        self.analysis_bases.lock().unwrap().clear();
-        self.proxy.lock().unwrap().clear();
+        self.analysis_bases.lock_ok().clear();
+        self.proxy.lock_ok().clear();
     }
 
     /// The current tool data snapshot ([`Self::set_tool_data`]).
     pub(crate) fn tool_data(&self) -> ToolData {
-        self.tool_data.lock().unwrap().clone()
+        self.tool_data.lock_ok().clone()
     }
 
     // ── planning ────────────────────────────────────────────────────
@@ -1299,11 +1300,11 @@ impl Engine {
         key: String,
         build: impl FnOnce() -> std::result::Result<Unit, ShaderError>,
     ) -> Result<Arc<Unit>> {
-        if let Some(u) = self.units.lock().unwrap().get(&key) {
+        if let Some(u) = self.units.lock_ok().get(&key) {
             return Ok(u.clone());
         }
         let u = Arc::new(build()?);
-        self.units.lock().unwrap().insert(key, u.clone());
+        self.units.lock_ok().insert(key, u.clone());
         Ok(u)
     }
 
@@ -1311,7 +1312,7 @@ impl Engine {
         let Some(r) = r else {
             return self.zero_tex.clone();
         };
-        if let Some(t) = self.blob_tex.lock().unwrap().get(r) {
+        if let Some(t) = self.blob_tex.lock_ok().get(r) {
             return t.clone();
         }
         let Some(b) = rec.blobs.get(r) else {
@@ -1340,7 +1341,7 @@ impl Engine {
             &px,
             "blob",
         );
-        self.blob_tex.lock().unwrap().insert(r.clone(), img.clone());
+        self.blob_tex.lock_ok().insert(r.clone(), img.clone());
         img
     }
 
@@ -1385,10 +1386,11 @@ impl Engine {
     /// on the render's scale, or on `caching`. Instances at or past `stop` are skipped; their
     /// results are never read.
     ///
-    /// Inside a masked stack a probe sees only the outer, unmasked stack before the group:
-    /// masked siblings are excluded, because their blended contribution needs the mask and a
-    /// whole-frame statistic is mask-independent. (The mask's own effect is likewise not
-    /// part of the probe input.)
+    /// Inside a masked stack a probe sees the outer stack before the group, then the group's
+    /// entries before it applied unmasked: a probe measures the pixels its tool's input has
+    /// where the mask is full (a masked Tone before a masked Presence brightens what Dehaze
+    /// measures). The whole-frame statistic stays mask-independent: the mask's own coverage
+    /// is not part of the probe input.
     fn compute_probes(
         &self,
         rec: &EditRecord,
@@ -1405,7 +1407,7 @@ impl Engine {
         };
         self.collect_raw_probes(rec, src, &mut walk)?;
         let mut prefix: Vec<StackEntry> = Vec::new();
-        self.collect_probes(rec, src, &rec.stack, &mut prefix, stop, false, &mut walk)
+        self.collect_probes(rec, src, &rec.stack, &mut prefix, stop, &mut walk)
             .map(|_| ())
     }
 
@@ -1452,10 +1454,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Walks `entries`, computing probes until `stop` is reached. Returns true when the
-    /// stack stop was hit, so the caller stops walking. `frozen` keeps `prefix` at the
-    /// outer stack for entries inside a masked group (see `compute_probes`).
-    #[allow(clippy::too_many_arguments)]
+    /// Walks `entries`, computing probes until `stop` is reached, with `prefix` the stack
+    /// before them (each entry joins it after its own probe). Returns true when the stack
+    /// stop was hit, so the caller stops walking.
     fn collect_probes(
         &self,
         rec: &EditRecord,
@@ -1463,7 +1464,6 @@ impl Engine {
         entries: &[StackEntry],
         prefix: &mut Vec<StackEntry>,
         stop: Option<Stop>,
-        frozen: bool,
         walk: &mut ProbeWalk,
     ) -> Result<bool> {
         for e in entries {
@@ -1489,27 +1489,25 @@ impl Engine {
                             return Ok(true);
                         }
                     }
-                    if !frozen {
-                        prefix.push(e.clone());
-                    }
+                    prefix.push(e.clone());
                 }
                 StackEntry::Masked(ms) => {
                     if ms.enabled || asks_mask_in(stop, ms) {
                         if stop == Some(Stop::Before(ms.id)) || stop == Some(Stop::MaskOf(ms.id)) {
                             return Ok(true);
                         }
-                        // `frozen` means the inner walk cannot push masked siblings into the
-                        // prefix, so passing it through is enough to exclude them.
-                        if self.collect_probes(rec, src, &ms.entries, prefix, stop, true, walk)? {
+                        // The group's entries see the outer stack, then their earlier
+                        // siblings unmasked (see `compute_probes`); outside it, the group
+                        // joins the prefix whole, masked.
+                        let mut inner = prefix.clone();
+                        if self.collect_probes(rec, src, &ms.entries, &mut inner, stop, walk)? {
                             return Ok(true);
                         }
                         if stop == Some(Stop::After(ms.id)) {
                             return Ok(true);
                         }
                     }
-                    if !frozen {
-                        prefix.push(e.clone());
-                    }
+                    prefix.push(e.clone());
                 }
             }
         }
@@ -1534,7 +1532,7 @@ impl Engine {
         let stat_key = mix(key, hash_of(&inst.params));
         let value = match walk.mode {
             ProbeMode::Lookup(id) if id != inst.id => return Ok(()),
-            ProbeMode::Lookup(_) => match self.probe_stats.lock().unwrap().get(&stat_key) {
+            ProbeMode::Lookup(_) => match self.probe_stats.lock_ok().get(&stat_key) {
                 Some(v) => v,
                 None => return Ok(()),
             },
@@ -1574,7 +1572,7 @@ impl Engine {
     ) -> Result<Arc<ProbeValue>> {
         let key = Self::probe_input_key(src, input_rec, prefix, ctx.data.generation());
         let stat_key = mix(key, hash_of(&inst.params));
-        if let Some(v) = self.probe_stats.lock().unwrap().get(&stat_key) {
+        if let Some(v) = self.probe_stats.lock_ok().get(&stat_key) {
             return Ok(v);
         }
         let input = if (fp.needed)(&inst.params, &ctx) {
@@ -1689,7 +1687,7 @@ impl Engine {
         key: u64,
         tool_data: &ToolData,
     ) -> Result<Arc<CpuImage>> {
-        if let Some(hit) = self.probe_cache.lock().unwrap().get(&key) {
+        if let Some(hit) = self.probe_cache.lock_ok().get(&key) {
             return Ok(hit);
         }
         self.probe_inputs.fetch_add(1, Ordering::Relaxed);
@@ -1797,32 +1795,32 @@ impl Engine {
     /// GPU byte budget for cached rendered stack prefixes (evicts least-recently-used). It
     /// also caps the preview proxy's bytes (see [`RenderRequest::proxy_scale`]).
     pub fn set_cache_budget(&self, bytes: u64) {
-        self.cache.lock().unwrap().set_budget(bytes);
+        self.cache.lock_ok().set_budget(bytes);
         // The mask layers follow, up to half of it. Range analysis has its own fixed
         // budget: two whole-frame inputs plus their layer masks must coexist.
         let layers = (bytes / 2).min(MASK_LAYER_BUDGET);
-        self.mask_layers.lock().unwrap().set_budget(layers);
+        self.mask_layers.lock_ok().set_budget(layers);
     }
 
     pub fn cache_budget(&self) -> u64 {
-        self.cache.lock().unwrap().budget()
+        self.cache.lock_ok().budget()
     }
 
     /// GPU byte budget for uploaded source regions.
     pub fn set_upload_budget(&self, bytes: u64) {
-        self.uploads.lock().unwrap().set_budget(bytes);
+        self.uploads.lock_ok().set_budget(bytes);
     }
 
     pub fn upload_budget(&self) -> u64 {
-        self.uploads.lock().unwrap().budget()
+        self.uploads.lock_ok().budget()
     }
 
     pub fn cache_bytes(&self) -> u64 {
-        self.cache.lock().unwrap().bytes()
+        self.cache.lock_ok().bytes()
     }
 
     pub fn upload_bytes(&self) -> u64 {
-        self.uploads.lock().unwrap().bytes()
+        self.uploads.lock_ok().bytes()
     }
 
     /// Enables/disables the developed preview proxy (scale < 1). Disabling makes those
@@ -1847,8 +1845,8 @@ impl Engine {
             .values()
             .map(|e| crate::exec::img_bytes(&e.img))
             .sum();
-        let cache = self.cache.lock().unwrap();
-        let uploads = self.uploads.lock().unwrap();
+        let cache = self.cache.lock_ok();
+        let uploads = self.uploads.lock_ok();
         DebugStats {
             cache_entries: cache.len(),
             cache_bytes: cache.bytes(),
@@ -1860,7 +1858,7 @@ impl Engine {
             range_inputs: self.range_inputs.load(Ordering::Relaxed),
             range_masks: self.range_masks.load(Ordering::Relaxed),
             range_guided: self.range_guided.load(Ordering::Relaxed),
-            units: self.units.lock().unwrap().len(),
+            units: self.units.lock_ok().len(),
             pipelines: self.pipelines.len(),
             uploaded_bytes: crate::gpu::uploaded_bytes(),
         }
@@ -1868,17 +1866,17 @@ impl Engine {
 
     /// Drops cached render results (keeps opened sources and uploaded pixels).
     pub fn clear_caches(&self) {
-        self.cache.lock().unwrap().clear();
-        self.mask_layers.lock().unwrap().clear();
-        self.range_input_cache.lock().unwrap().clear();
-        self.range_mask_cache.lock().unwrap().clear();
-        self.probe_cache.lock().unwrap().clear();
-        self.probe_stats.lock().unwrap().clear();
+        self.cache.lock_ok().clear();
+        self.mask_layers.lock_ok().clear();
+        self.range_input_cache.lock_ok().clear();
+        self.range_mask_cache.lock_ok().clear();
+        self.probe_cache.lock_ok().clear();
+        self.probe_stats.lock_ok().clear();
     }
 
     /// Drops uploaded source pixels (keeps cached render results).
     pub fn clear_uploads(&self) {
-        self.uploads.lock().unwrap().clear();
+        self.uploads.lock_ok().clear();
     }
 
     /// True after the GPU device was lost; the engine must be recreated.
@@ -2797,7 +2795,6 @@ impl Engine {
                 &rec.stack,
                 &mut prefix,
                 Some(Stop::After(inst)),
-                false,
                 &mut walk,
             )?;
             if let Some(p) = probes.remove(&inst) {
@@ -2961,7 +2958,7 @@ impl Engine {
     // ── output encode ───────────────────────────────────────────────
 
     fn encoder(&self, format: wgpu::TextureFormat) -> Arc<Encoder> {
-        if let Some(e) = self.encoders.lock().unwrap().get(&format) {
+        if let Some(e) = self.encoders.lock_ok().get(&format) {
             return e.clone();
         }
         let d = &self.gpu.device;
@@ -3034,7 +3031,7 @@ impl Engine {
             cache: None,
         });
         let e = Arc::new((pipeline, [g0, g1]));
-        self.encoders.lock().unwrap().insert(format, e.clone());
+        self.encoders.lock_ok().insert(format, e.clone());
         e
     }
 
@@ -3285,7 +3282,7 @@ mod tests {
 
         // Proxy must not have been populated by the stale G1 render.
         assert!(
-            eng.proxy.lock().unwrap().is_empty(),
+            eng.proxy.lock_ok().is_empty(),
             "stale render must not insert into engine proxy cache"
         );
         // Probe lookup at G2 must not hit G1's cached probe value.

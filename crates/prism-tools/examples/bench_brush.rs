@@ -94,7 +94,7 @@ fn main() {
         rec.instance(&def)
     };
     let brush = tool(&mut rec, "builtin.mask.brush");
-    let exposure = tool(&mut rec, "builtin.basic");
+    let exposure = tool(&mut rec, "builtin.tone");
     let (brush_id, exposure_id) = (brush.id, exposure.id);
     let layer = MaskLayer {
         source: brush,

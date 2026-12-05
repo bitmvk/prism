@@ -3,7 +3,7 @@
 use super::*;
 
 /// Desktop development scene: preloads `$PRISM_SNAP_FILE` synchronously (for `--snap`),
-/// adds Basic and Vignette, and selects Basic. Optional env vars configure specific screenshot states:
+/// adds Vignette and Tone, and selects Tone. Optional env vars configure specific screenshot states:
 /// - `PRISM_SNAP_STACK=1`: open the stack panel (with `PRISM_SNAP_STACK_DRAG=1` for mid-drag).
 /// - `PRISM_SNAP_COLOR_GRADING=1`: open the colour-grading panel with a tinted wheel.
 /// - `PRISM_SNAP_CURVES=<index|key>`: open the Tone Curve panel on the requested curve tab.
@@ -12,8 +12,7 @@ use super::*;
 /// - `PRISM_SNAP_GEOMETRY=crop|tilt|geometry|guided`: open the geometry tool on Crop & Rotate with a
 ///   crop box over the straightened photo, a Constrain-off tilt (white corners), the
 ///   Geometry tab, or the Guided panel with three guides (one selected, one hidden).
-/// - `PRISM_SNAP_BASIC=1`: add a White Balance instance and open the Basic tool (divided
-///   Tone / Presence / Levels sections).
+/// - `PRISM_SNAP_TONE=1`: add White Balance, Tone and Presence, and open Presence.
 /// - `PRISM_SNAP_TOOL=<tool id>`: open that tool at its defaults.
 /// - `PRISM_SNAP_MASKS=list|empty|brush|radial|linear|color|layers|adjust|menu`: Mask mode in
 ///   one of its states ([`masks::scene`]).
@@ -54,21 +53,22 @@ pub fn scene_photo(s: &mut State) {
             s.edit_rev += 1;
         }
     };
-    if std::env::var("PRISM_SNAP_BASIC").is_ok() {
+    if std::env::var("PRISM_SNAP_TONE").is_ok() {
         add_tool(s, &ToolId::new("builtin.white_balance"));
         set(s, "temperature", ParamValue::Float(6850.0));
-        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.tone"));
         set(s, "tone.exposure", ParamValue::Float(0.35));
         set(s, "tone.contrast", ParamValue::Float(22.0));
         set(s, "tone.highlights", ParamValue::Float(-30.0));
         set(s, "tone.shadows", ParamValue::Float(25.0));
+        add_tool(s, &ToolId::new("builtin.presence"));
         set(s, "presence.vibrance", ParamValue::Float(20.0));
         set(s, "presence.texture", ParamValue::Float(25.0));
         set(s, "presence.clarity", ParamValue::Float(15.0));
         set(s, "presence.dehaze", ParamValue::Float(30.0));
     } else {
         add_tool(s, &ToolId::new("builtin.vignette"));
-        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.tone"));
         set(s, "tone.exposure", ParamValue::Float(0.45));
     }
     if std::env::var("PRISM_SNAP_COLOR_GRADING").is_ok() {
@@ -237,10 +237,10 @@ pub fn scene_photo(s: &mut State) {
         }
     }
     if std::env::var("PRISM_SNAP_INSTANCES").is_ok() {
-        add_tool(s, &ToolId::new("builtin.basic"));
+        add_tool(s, &ToolId::new("builtin.tone"));
         set(s, "tone.contrast", ParamValue::Float(18.0));
-        add_tool(s, &ToolId::new("builtin.basic"));
-        set(s, "presence.vibrance", ParamValue::Float(24.0));
+        add_tool(s, &ToolId::new("builtin.tone"));
+        set(s, "tone.exposure", ParamValue::Float(0.3));
     }
     if std::env::var("PRISM_SNAP_STACK").is_ok() {
         if std::env::var("PRISM_SNAP_COLOR_GRADING").is_err() {

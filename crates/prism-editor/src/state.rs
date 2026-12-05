@@ -290,10 +290,14 @@ pub struct State {
     /// How far the bottom panel is scrolled, from its last layout: a horizontal control whose
     /// drag turns vertical, or a finger panning the pins list, scrolls it on from there.
     pub(crate) panel_scroll: std::rc::Rc<Cell<PanelScroll>>,
-    /// Slider keys whose preceding tap in the current click run landed on the thumb.
-    /// A double-tap resets only when both taps do, so a step that moves the thumb under
-    /// the pointer cannot turn the second tap into an unintended reset.
-    pub(crate) slider_thumb_tap: HashSet<String>,
+    /// The last tap on a slider's thumb `(slider key, clock secs at its release, x in the
+    /// control's points)`. A press on the same thumb within [`DOUBLE_TAP_WINDOW_SECS`] and
+    /// [`crate::widgets::SLIDER_THUMB_HIT_R`] of it is a double-tap and resets the slider.
+    /// The slider counts its own double-taps rather than Rune's click run, which a finger's
+    /// wobble or a slow first tap silently breaks.
+    pub(crate) slider_thumb_tap: Option<(String, f64, f32)>,
+    /// Clock secs of the last press on a slider, to tell a tap from a long hold.
+    pub(crate) slider_press_at: f64,
     /// Last clean single tap on a matrix3 cell `(cell_key, clock_secs, field)` for
     /// touch-friendly per-cell double-tap reset (tolerates natural finger offset inside the
     /// cell). When no second tap follows within [`DOUBLE_TAP_WINDOW_SECS`], `poll` opens the
@@ -365,6 +369,10 @@ pub struct State {
     /// with no gesture running, `poll` clears it and the usual zoom refresh renders the
     /// sharp tiles. A new touch sets it back to infinity and cancels tile work in flight.
     pub(crate) crop_settle: Option<f64>,
+    /// A crop-view pinch has changed the crop since it began, so its end writes the Final
+    /// value. A pinch that changed nothing (pinching out at the full frame) writes nothing
+    /// and renders nothing.
+    pub(crate) crop_pinch_changed: bool,
     /// The photo of the export requested and not yet taken by `poll` (`exported.is_pending()`
     /// turns false as soon as the answer is ready, before `poll` sees it).
     pub(crate) export_source: Option<SourceId>,
@@ -566,7 +574,8 @@ impl State {
             panel_fling: widgets::PanelFling::default(),
             panel_swipe: None,
             panel_scroll: std::rc::Rc::new(Cell::new(PanelScroll::default())),
-            slider_thumb_tap: HashSet::new(),
+            slider_thumb_tap: None,
+            slider_press_at: 0.0,
             matrix_last_tap: None,
             value_entry_opened: 0.0,
             value_entry: None,
@@ -589,6 +598,7 @@ impl State {
             shown_crop_view: None,
             crop_framed: None,
             crop_settle: None,
+            crop_pinch_changed: false,
             export_source: None,
             closed_export: false,
             original: None,
@@ -627,7 +637,7 @@ impl State {
         self.drag_moved.clear();
         self.axis_lock.clear();
         self.panel_fling.stop();
-        self.slider_thumb_tap.clear();
+        self.slider_thumb_tap = None;
         self.matrix_last_tap = None;
         self.photo_adjust.clear();
     }

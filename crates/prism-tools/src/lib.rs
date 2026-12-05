@@ -17,10 +17,8 @@ use std::sync::Arc;
 pub mod lensfun;
 pub mod vignette_correction;
 
-/// Shared WGSL snippets included by multiple built-in tools (`#include "shared/..."`).
-/// Basic is the only place the Tone/Presence/Levels stages live, and White Balance (Basic's
-/// first stage up to v3) is its own tool; the shared files keep Basic's spatial (filter-pass)
-/// and fused (pixel-pass) paths on the exact same math.
+/// Shared WGSL snippets included by multiple built-in tools (`#include "shared/..."`). They
+/// keep Presence's spatial (filter-pass) and fused (pixel-pass) paths on the exact same math.
 const SHARED_WGSL: &[(&str, &[u8])] = &[
     (
         "shared/exposure.wgsl",
@@ -65,13 +63,13 @@ macro_rules! package {
 /// Every built-in package, without callbacks attached.
 fn packages() -> Vec<ToolDef> {
     vec![
+        package!("tone", ["tool.toml", "icon.svg", "shader.wgsl"]),
         package!(
-            "basic",
+            "presence",
             [
                 "tool.toml",
                 "icon.svg",
                 "pixel.wgsl",
-                "pre.wgsl",
                 "post.wgsl",
                 "dehaze_common.wgsl",
                 "dehaze_down.wgsl",
@@ -152,87 +150,6 @@ fn migrate_tone_curve(from: u32, mut p: Params) -> Params {
     for key in ["lum_sat", "hue_hue", "hue_sat", "hue_lum"] {
         p.0.entry(key.into())
             .or_insert_with(|| ParamValue::Curve(Curve::flat(0.5)));
-    }
-    p
-}
-
-// ── basic migration ────────────────────────────────────────────────
-
-/// Basic v1 → v4, applied in order:
-/// - v1 → v2: fills Light › Black Point / White Point at their defaults (0 / 100 %). Both
-///   are exact no-ops, so a v1 record renders exactly as before.
-/// - v2 → v3: splits the Light / Color / Effects groups into White Balance, Tone, Presence
-///   and Levels. This is a schema reorganisation only; every value moves to its new key
-///   and the shader stage order is unchanged, so the record renders exactly as before.
-/// - v3 → v4: removes the White Balance section, which is now `builtin.white_balance`.
-fn migrate_basic(from: u32, mut p: Params) -> Params {
-    if from < 2
-        && let Some(ParamValue::Struct(light)) = p.0.get_mut("light")
-    {
-        light
-            .entry("black_point".to_string())
-            .or_insert(ParamValue::Float(0.0));
-        light
-            .entry("white_point".to_string())
-            .or_insert(ParamValue::Float(100.0));
-    }
-    if from < 3 {
-        // Removes one old field; a missing or non-float value falls back to its new default.
-        fn take(p: &mut Params, section: &str, key: &str, default: f32) -> f32 {
-            p.0.get_mut(section)
-                .and_then(|v| match v {
-                    ParamValue::Struct(m) => m.remove(key),
-                    _ => None,
-                })
-                .and_then(|v| match v {
-                    ParamValue::Float(x) => Some(x),
-                    _ => None,
-                })
-                .unwrap_or(default)
-        }
-        fn group(fields: &[(&str, f32)]) -> ParamValue {
-            ParamValue::Struct(
-                fields
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), ParamValue::Float(*v)))
-                    .collect(),
-            )
-        }
-        let white_balance = [
-            ("temperature", take(&mut p, "color", "temperature", 6500.0)),
-            ("tint", take(&mut p, "color", "tint", 0.0)),
-        ];
-        let tone = [
-            ("exposure", take(&mut p, "light", "exposure", 0.0)),
-            ("contrast", take(&mut p, "light", "contrast", 0.0)),
-            ("highlights", take(&mut p, "light", "highlights", 0.0)),
-            ("shadows", take(&mut p, "light", "shadows", 0.0)),
-            ("whites", take(&mut p, "light", "whites", 0.0)),
-            ("blacks", take(&mut p, "light", "blacks", 0.0)),
-        ];
-        let presence = [
-            ("texture", take(&mut p, "effects", "texture", 0.0)),
-            ("clarity", take(&mut p, "effects", "clarity", 0.0)),
-            ("dehaze", take(&mut p, "effects", "dehaze", 0.0)),
-            ("vibrance", take(&mut p, "color", "vibrance", 0.0)),
-            ("saturation", take(&mut p, "color", "saturation", 0.0)),
-        ];
-        let levels = [
-            ("black_point", take(&mut p, "light", "black_point", 0.0)),
-            ("white_point", take(&mut p, "light", "white_point", 100.0)),
-        ];
-        p.set("white_balance", group(&white_balance));
-        p.set("tone", group(&tone));
-        p.set("presence", group(&presence));
-        p.set("levels", group(&levels));
-        p.0.remove("light");
-        p.0.remove("color");
-        p.0.remove("effects");
-    }
-    if from < 4 {
-        // The section moved to `builtin.white_balance`. A params-only migration cannot add
-        // that instance to the stack, so Temp/Tint is dropped (no saved edits had it).
-        p.0.remove("white_balance");
     }
     p
 }
@@ -1715,16 +1632,11 @@ fn migrate_color_grading(from: u32, mut p: Params) -> Params {
     p
 }
 
-// ── basic (halo + dark-channel airlight probe) ──────────────────────
-
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
+// ── presence (halo + dark-channel airlight probe) ──────────────────────
 
 /// Halo in render pixels needed around each tile for the currently active spatial stages of
-/// `builtin.basic`. Sequential stages sum their halos; inactive (zero) stages contribute 0.
-fn basic_halo(p: &Params, ctx: &Ctx) -> u32 {
+/// `builtin.presence`. Sequential stages sum their halos; inactive (zero) stages contribute 0.
+fn presence_halo(p: &Params, ctx: &Ctx) -> u32 {
     let f = |k: &str| p.get_at_as::<f32>(k).unwrap_or(0.0);
     let mut halo = 0u32;
     if f("presence.dehaze") != 0.0 {
@@ -1743,82 +1655,14 @@ fn basic_halo(p: &Params, ctx: &Ctx) -> u32 {
     halo
 }
 
-/// Basic's pre-Dehaze pixel stages (Exposure → Levels → Tone), mirroring
-/// `shared/{exposure,levels,tone}.wgsl` stage for stage.
-struct BasicPre {
-    exposure: f32,
-    exp_mul: f32,
-    /// `(black, white - black)` in working-space linear units, when Levels is active.
-    levels: Option<(f32, f32)>,
-    tone: Option<[f32; 5]>,
-    luma: [f32; 3],
-}
-
-impl BasicPre {
-    fn new(p: &Params, working: prism_core::WorkingSpace) -> Self {
-        let get = |k: &str, d: f32| p.get_at_as::<f32>(k).unwrap_or(d);
-        let exposure = get("tone.exposure", 0.0);
-        let black_point = get("levels.black_point", 0.0);
-        let white_point = get("levels.white_point", 100.0);
-        let tone = [
-            get("tone.contrast", 0.0),
-            get("tone.highlights", 0.0),
-            get("tone.shadows", 0.0),
-            get("tone.whites", 0.0),
-            get("tone.blacks", 0.0),
-        ];
-        let to_xyz = working.to_xyz();
-        Self {
-            exposure,
-            exp_mul: if exposure != 0.0 {
-                exposure.exp2()
-            } else {
-                1.0
-            },
-            levels: (black_point != 0.0 || white_point != 100.0).then(|| {
-                let lo = black_point / 100.0;
-                let hi = white_point / 100.0;
-                (lo, (hi - lo).max(1e-3))
-            }),
-            tone: tone.iter().any(|&v| v != 0.0).then_some(tone),
-            luma: to_xyz.0[1].map(|v| v as f32),
-        }
-    }
-
-    fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
-        let mut c = rgb;
-        if self.exposure != 0.0 {
-            c = c.map(|v| v * self.exp_mul);
-        }
-        if let Some((lo, gap)) = self.levels {
-            c = c.map(|v| ((v - lo) / gap).max(0.0));
-        }
-        if let Some([contrast, highlights, shadows, whites, blacks]) = self.tone {
-            let l = self.luma[0] * c[0] + self.luma[1] * c[1] + self.luma[2] * c[2];
-            if l > 1e-7 {
-                let ev = (l / 0.18).log2();
-                let mut e = ev * (1.0 + contrast / 200.0);
-                e += highlights / 100.0 * smoothstep(0.0, 3.0, ev);
-                e += shadows / 100.0 * (1.0 - smoothstep(-4.0, 0.0, ev));
-                e += whites / 100.0 * smoothstep(1.0, 4.0, ev);
-                e += blacks / 100.0 * (1.0 - smoothstep(-6.0, -2.0, ev));
-                let s = (e - ev).exp2();
-                c = c.map(|v| v * s);
-            }
-        }
-        c
-    }
-}
-
-/// Tile-consistent atmospheric light (airlight) estimate for `builtin.basic`'s Dehaze stage
-/// (He et al. / darktable dark-channel prior):
-/// 1. Applies Basic's pre-dehaze pixel stages (Exposure -> Levels -> Tone) to the low-res
-///    whole-frame working-space probe image (the stack below Basic, so a White Balance
-///    instance there is already applied) so airlight matches the pixels entering Dehaze.
+/// Tile-consistent atmospheric light (airlight) estimate for `builtin.presence`'s Dehaze
+/// stage (He et al. / darktable dark-channel prior):
+/// 1. Reads the low-res whole-frame working-space probe image: the stack below Presence, so
+///    Tone (and White Balance) there are already applied, as in the pixels entering Dehaze.
 /// 2. Computes the dark channel `min_{patch} min(r, g, b)` via a separable 2D min filter.
 /// 3. Averages the RGB values of the brightest 0.1% dark-channel pixels (clamped >= 0.02 per
 ///    channel to avoid division by zero on near-black frames).
-fn basic_airlight_probe(p: &Params, probe: &ProbeCtx) -> [f32; 4] {
+fn presence_airlight_probe(probe: &ProbeCtx) -> [f32; 4] {
     let w = probe.input.size.w as usize;
     let h = probe.input.size.h as usize;
     let n = w * h;
@@ -1826,14 +1670,14 @@ fn basic_airlight_probe(p: &Params, probe: &ProbeCtx) -> [f32; 4] {
         return [1.0, 1.0, 1.0, 1.0];
     }
 
-    let pre = BasicPre::new(p, probe.working);
-    let mut rgb_img: Vec<[f32; 3]> = Vec::with_capacity(n);
-    let mut dc0: Vec<f32> = Vec::with_capacity(n);
-    for px in &probe.input.data[..n] {
-        let c = pre.apply([px[0], px[1], px[2]]);
-        dc0.push(c[0].min(c[1]).min(c[2]).max(0.0));
-        rgb_img.push(c);
-    }
+    let rgb_img: Vec<[f32; 3]> = probe.input.data[..n]
+        .iter()
+        .map(|px| [px[0], px[1], px[2]])
+        .collect();
+    let dc0: Vec<f32> = rgb_img
+        .iter()
+        .map(|c| c[0].min(c[1]).min(c[2]).max(0.0))
+        .collect();
 
     let r = ((w.max(h) as f32 * 0.015).round() as isize).clamp(1, 3);
     let mut min_h = vec![0.0f32; n];
@@ -2033,15 +1877,14 @@ fn attach_callbacks(def: &mut ToolDef) {
     }
     let cb = &mut def.callbacks;
     match def.id.0.as_str() {
-        "builtin.basic" => {
-            cb.halo = Some(Arc::new(basic_halo));
+        "builtin.presence" => {
+            cb.halo = Some(Arc::new(presence_halo));
             cb.frame_probe = Some(FrameProbe {
                 needed: Arc::new(|p, _| {
                     p.get_at_as::<f32>("presence.dehaze").unwrap_or(0.0) != 0.0
                 }),
-                compute: Arc::new(|p, probe| basic_airlight_probe(p, probe).into()),
+                compute: Arc::new(|_, probe| presence_airlight_probe(probe).into()),
             });
-            cb.migrate = Some(Arc::new(migrate_basic));
         }
         "builtin.color_grading" => cb.migrate = Some(Arc::new(migrate_color_grading)),
         "builtin.tone_curve" => cb.migrate = Some(Arc::new(migrate_tone_curve)),
@@ -2157,13 +2000,7 @@ impl Extension for Builtins {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use prism_core::edit::{SourceId, StackEntry};
-    use prism_core::engine::ProbePoint;
-    use prism_core::io::{SourceImage, SourcePixels};
-    use prism_core::{
-        DeviceLimits, Engine, GpuContext, ParamPath, ParamValue, Primaries, Pt, Registry, Size,
-        ToolId,
-    };
+    use prism_core::{Pt, Size};
 
     /// [`v1_light_on`] keeps v1's render on a photo with an as-shot white: Custom at the
     /// converted light scales the Bradford cones like v1's light did (up to one factor for
@@ -2223,74 +2060,6 @@ mod tests {
                 Some(Cct::NEUTRAL.tint as f32)
             )
         );
-    }
-
-    /// The CPU port of Basic's pre-Dehaze stages must agree with the GPU `pre`/fused pixel
-    /// stages: if `shared/{exposure,levels,tone}.wgsl` changes, the airlight would
-    /// otherwise silently come from different pixels than the ones Dehaze receives.
-    #[test]
-    fn cpu_airlight_pre_transform_matches_the_gpu_pre_stages() {
-        let (w, h) = (16u32, 12u32);
-        let data: Vec<[f32; 4]> = (0..h)
-            .flat_map(|y| {
-                (0..w).map(move |x| {
-                    let fx = x as f32 / (w - 1) as f32;
-                    let fy = y as f32 / (h - 1) as f32;
-                    [0.02 + 0.8 * fx, 0.03 + 0.6 * fy, 0.9 - 0.7 * fx, 1.0]
-                })
-            })
-            .collect();
-        let gpu = GpuContext::headless().expect("a GPU adapter");
-        let mut reg = Registry::new(DeviceLimits::MOBILE);
-        reg.install(&Builtins).unwrap();
-        let eng = Engine::new(gpu, reg);
-        let mut rec = eng
-            .add_source(SourceImage::new(
-                SourceId("pre-gpu".into()),
-                7,
-                Size::new(w, h),
-                Primaries::REC709,
-                SourcePixels::Rgb(data),
-            ))
-            .unwrap();
-        let def = eng
-            .registry()
-            .tool(&ToolId::new("builtin.basic"))
-            .unwrap()
-            .clone();
-        let inst = rec.instance(&def);
-        let id = inst.id;
-        rec.stack.push(StackEntry::Tool(inst));
-        for (path, v) in [
-            ("tone.exposure", 0.7f32),
-            ("levels.black_point", 3.0),
-            ("levels.white_point", 92.0),
-            ("tone.contrast", 25.0),
-            ("tone.highlights", -30.0),
-            ("tone.shadows", 40.0),
-            ("tone.whites", 12.0),
-            ("tone.blacks", -18.0),
-        ] {
-            eng.set_param(&mut rec, id, &ParamPath::parse(path), ParamValue::Float(v))
-                .unwrap();
-        }
-
-        let pre = BasicPre::new(&rec.find(id).unwrap().params, rec.working);
-        let long = w.max(h) as f32;
-        for (x, y) in [(0, 0), (3, 2), (8, 7), (13, 10)] {
-            let pos = Pt::new(x as f32 / long, y as f32 / long);
-            let before = eng.probe(&rec, ProbePoint::Before(id), pos).unwrap().rgba;
-            let after = eng.probe(&rec, ProbePoint::After(id), pos).unwrap().rgba;
-            let cpu = pre.apply([before[0], before[1], before[2]]);
-            for c in 0..3 {
-                assert!(
-                    (cpu[c] - after[c]).abs() <= 1e-4,
-                    "({x},{y}) channel {c}: cpu {} vs gpu {}",
-                    cpu[c],
-                    after[c]
-                );
-            }
-        }
     }
 
     const GUIDE_FRAME: [f32; 2] = [1.0, 0.75];

@@ -69,14 +69,14 @@ fn mosaiced(eng: &Engine, name: &str, cfa: Cfa) -> EditRecord {
 /// A stack touching every executor path: fused pixels, filters with halos (one with a
 /// quarter-res pyramid), geometry, a feathered ministack with a nested local edit.
 fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
-    push(eng, rec, "builtin.basic", |p| {
+    push(eng, rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.4f32)
     });
     push(eng, rec, "builtin.sharpen", |p| {
         p.set("amount", 150.0f32);
         p.set("radius", 2.0f32);
     });
-    push(eng, rec, "builtin.basic", |p| {
+    push(eng, rec, "builtin.presence", |p| {
         set_field(p, "presence", "clarity", 60.0f32)
     });
     push(eng, rec, "builtin.geometry", |p| {
@@ -153,7 +153,7 @@ fn tiled_renders_equal_untiled_renders() {
         busy_stack(eng, &mut rec);
         rec
     };
-    // max_tile bounds every texture, including the halo around each tile. Basic's clarity
+    // max_tile bounds every texture, including the halo around each tile. Presence's clarity
     // stage is a fixed 40-source-px local contrast (76 px halo at scale 1.0), so the caps
     // below are larger than a small-radius clarity would need.
     for (scale, tiles) in [(1.0, [336, 320]), (0.5, [384, 352])] {
