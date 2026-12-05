@@ -4053,8 +4053,23 @@ fn open_plan(
             };
             (img.size, source, cfa, rec)
         }
+        // Only a HEIF goes to the platform: any other error (over the size limit, a raw the
+        // engine doesn't support) stands.
+        Err(e) if !media::is_heif(&src.bytes) => return Err(e.to_string()),
         Err(e) => {
-            let decoded = platform.map(|m| platform_source(m, &src.id, &src.bytes));
+            let max = eng.max_megapixels();
+            let max_pixels = match max {
+                0 => u64::MAX,
+                m => m as u64 * 1_000_000,
+            };
+            // Checked before decoding, as the engine checks the formats it decodes.
+            if let Some((width, height)) = media::heif_size(&src.bytes)
+                && width as u64 * height as u64 > max_pixels
+            {
+                let max_megapixels = max;
+                return Err(IoError::TooLarge { width, height, max_megapixels }.to_string());
+            }
+            let decoded = platform.map(|m| platform_source(m, &src.id, &src.bytes, max_pixels));
             let Some(img) = decoded.transpose()?.flatten() else {
                 return Err(e.to_string());
             };
@@ -4112,14 +4127,16 @@ fn open_plan(
     Ok((size, rec))
 }
 
-/// Photo bytes the engine can't decode (a HEIC) decoded by `platform`
-/// ([`media::Media::decode_image`]) as an sRGB source `id`; `None` when it can't either.
+/// Photo bytes the engine can't decode (a HEIC) decoded by `platform` at full size
+/// ([`media::Media::decode_image`], at most `max_pixels`) as an sRGB source `id`; `None` when
+/// it can't either.
 fn platform_source(
     platform: &dyn media::Media,
     id: &SourceId,
     bytes: &[u8],
+    max_pixels: u64,
 ) -> Result<Option<prism_core::io::SourceImage>, String> {
-    let Some(t) = platform.decode_image(bytes, None)? else {
+    let Some(t) = platform.decode_image(bytes, None, max_pixels)? else {
         return Ok(None);
     };
     let space = prism_core::ColorSpace::builtin("srgb").ok_or("no sRGB")?;

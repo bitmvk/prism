@@ -30,6 +30,10 @@ struct FakeMedia {
     /// Gives a system thumbnail of every photo as MediaStore does for raws: the stored image,
     /// never turned by its orientation.
     system_thumbs: AtomicBool,
+    /// System thumbnails of photos the app can't read (as MediaStore has of raws it can't).
+    system_only: Mutex<HashMap<String, Vec<u8>>>,
+    /// Full-size decodes by [`Media::decode_image`] (for the editor).
+    platform_opens: AtomicU64,
     exports: crate::media::ExportSink,
 }
 
@@ -82,6 +86,10 @@ impl Media for FakeMedia {
             self.thumb_failures.store(left - 1, Ordering::SeqCst);
             return Err("busy".into());
         }
+        if let Some(png) = self.system_only.lock().unwrap().get(uri) {
+            let img = image::load_from_memory(png).map_err(|e| e.to_string())?;
+            return Ok(Some(crate::media::fit_thumb(img, long_edge)));
+        }
         if !self.system_thumbs.load(Ordering::SeqCst) {
             return Ok(None);
         }
@@ -127,11 +135,22 @@ impl Media for FakeMedia {
         Ok(FileHandle::from_bytes(name.to_string(), bytes.clone()))
     }
     /// The platform reads [`heic`] files (which the app can't), as Android's ImageDecoder does.
-    fn decode_image(&self, bytes: &[u8], long_edge: Option<u32>) -> Result<Option<Thumb>, String> {
+    fn decode_image(
+        &self,
+        bytes: &[u8],
+        long_edge: Option<u32>,
+        max_pixels: u64,
+    ) -> Result<Option<Thumb>, String> {
+        if long_edge.is_none() {
+            self.platform_opens.fetch_add(1, Ordering::SeqCst);
+        }
         let Some(inner) = bytes.strip_prefix(HEIC_BOX) else {
             return Ok(None);
         };
         let img = image::load_from_memory(inner).map_err(|e| e.to_string())?;
+        if long_edge.is_none() && img.width() as u64 * img.height() as u64 > max_pixels {
+            return Ok(None);
+        }
         Ok(Some(crate::media::fit_thumb(img, long_edge.unwrap_or(u32::MAX))))
     }
 }
@@ -199,7 +218,12 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 
 /// The app on `media`, its library kept in `dir` (in memory without one), with its engine.
 fn app_on(media: Arc<FakeMedia>, dir: Option<&std::path::Path>) -> Rt {
-    let mut rt = App::new(app()).headless_runtime((390.0, 844.0), Env::new(true, 3.0));
+    app_at(media, dir, 3.0)
+}
+
+/// [`app_on`] at `scale` physical pixels per point.
+fn app_at(media: Arc<FakeMedia>, dir: Option<&std::path::Path>, scale: f32) -> Rt {
+    let mut rt = App::new(app()).headless_runtime((390.0, 844.0), Env::new(true, scale));
     rt.update(|s, _| {
         if let Some(dir) = dir {
             s.app_data = app_data::AppData::load(Some(dir));
@@ -1733,15 +1757,15 @@ fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
 }
 
 /// The bucket a library tile asks for: the photo filling the tile (cropped to it), in physical
-/// pixels on its long edge, as `library_ui::tile_px` works it out.
-fn tile_bucket(rt: &Rt, id: u64, aspect: f32) -> u32 {
+/// pixels on its long edge (at `scale` pixels per point), as `library_ui::tile_px` works it out.
+fn tile_bucket(rt: &Rt, id: u64, aspect: f32, scale: f32) -> u32 {
     let [_, _, w, h] = rect_of(rt, &format!("lib-photo-{id}"));
-    let px = w.max(h * aspect).max(h.max(w / aspect)) * 3.0;
+    let px = w.max(h * aspect).max(h.max(w / aspect)) * scale;
     crate::library::thumb_bucket(px)
 }
 
 /// A tile's thumbnail is as sharp as the tile is large on screen: the photo is decoded at the
-/// bucket the tile needs (here 3 pixels per point), shown first at the smallest bucket and then
+/// bucket the tile needs (here 4 pixels per point, a large tile), shown first at the smallest bucket and then
 /// sharpened in place, and both are kept on disk.
 #[test]
 fn library_tiles_are_as_sharp_as_they_are_large_on_screen() {
@@ -1756,7 +1780,7 @@ fn library_tiles_are_as_sharp_as_they_are_large_on_screen() {
         .lock()
         .unwrap()
         .push((item("fake:big", "big.png", "Camera", now + 5), png(2400, 1600, 70)));
-    let mut rt = app_on(phone, Some(&dir));
+    let mut rt = app_at(phone, Some(&dir), 4.0);
     // Two photos: one alone opens in the editor.
     import(&mut rt, &["fake:big", "fake:a"]);
     settle(&mut rt, "imported", quiet);
@@ -1764,7 +1788,7 @@ fn library_tiles_are_as_sharp_as_they_are_large_on_screen() {
     wait_for(&mut rt, "its aspect", |rt| aspect(rt, id).is_some());
     let key = format!("l:{id}");
     wait_for(&mut rt, "a thumbnail", |rt| thumb_size(rt, &key).is_some());
-    let bucket = tile_bucket(&rt, id, 1.5);
+    let bucket = tile_bucket(&rt, id, 1.5, 4.0);
     assert!(bucket > THUMB_BUCKETS[0], "a large tile: {bucket}");
     let shown = rt.state.lib_thumb_key(&key).unwrap();
     wait_for(&mut rt, "the sharp thumbnail", |rt| {
@@ -1855,15 +1879,19 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
             .push((item(uri, f, "Raw", now + 5), b));
     }
     let mut rt = app_on(phone, Some(&dir));
-    let started = std::time::Instant::now();
+    let develops = Arc::new(AtomicU64::new(0));
+    let counted = develops.clone();
+    rt.state.lib.develop_started = Some(Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    }));
+    // The picker never develops (photos merely scrolled past would hold the engine): these
+    // show a placeholder there.
     open_picker(&mut rt);
-    for uri in &uris {
-        let key = format!("m:{uri}");
-        wait_for(&mut rt, "a developed picker thumbnail", |rt| {
-            thumb_size(rt, &key).is_some_and(|(w, h)| w.max(h) >= THUMB_BUCKETS[0])
-        });
-    }
-    eprintln!("picker thumbnails developed in {:?}", started.elapsed());
+    wait_for(&mut rt, "the picker's thumbnails", |rt| {
+        thumb_size(rt, "m:fake:a").is_some()
+    });
+    settle(&mut rt, "the picker's thumbnails", quiet);
+    assert_eq!(develops.load(Ordering::SeqCst), 0, "the picker developed a raw");
     escape(&mut rt);
     let mut all: Vec<&str> = uris.iter().map(String::as_str).collect();
     all.push("fake:a");
@@ -1884,6 +1912,7 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
         assert!(hi - lo > 100, "photo {id} shows a picture, not a flat tile");
     }
     eprintln!("library thumbnails developed in {:?}", started.elapsed());
+    assert_eq!(develops.load(Ordering::SeqCst), ids.len() as u64, "each developed once");
 
     // Edited (as the editor leaves a photo), then reset: the thumbnail is made again.
     open_from_library(&mut rt, "fake:a");
@@ -1910,6 +1939,138 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     rt.state.lib.library.flush();
     assert!(ids.iter().all(|&id| rt.state.lib.library.has_thumb(id)));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Junk behind a TIFF header, named .dng: a raw nothing reads (neither rawler nor the engine
+/// nor the platform), as an iPhone ProRAW in JPEG XL is to older code.
+fn unreadable_raw() -> Vec<u8> {
+    [b"II*\0".as_slice(), &[7u8; 4000]].concat()
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// A raw whose previews and develop all fail shows the system's thumbnail of it (MediaStore
+/// has one) instead of a grey tile, in the picker and the Library; once its develop failed
+/// for good, that stays (review finding 7).
+#[test]
+fn a_raw_nothing_can_read_shows_the_system_thumbnail() {
+    let phone = phone();
+    phone
+        .items
+        .lock()
+        .unwrap()
+        .push((item("fake:x", "x.dng", "Raw", now_secs() + 5), unreadable_raw()));
+    phone
+        .system_only
+        .lock()
+        .unwrap()
+        .insert("fake:x".into(), png(80, 60, 10));
+    let mut rt = app_on(phone, None);
+    open_picker(&mut rt);
+    wait_for(&mut rt, "its picker thumbnail", |rt| {
+        thumb_size(rt, "m:fake:x") == Some((80, 60))
+    });
+    escape(&mut rt);
+    import(&mut rt, &["fake:x", "fake:a"]);
+    let id = photo_id(&rt.state, "fake:x");
+    let key = format!("l:{id}");
+    wait_for(&mut rt, "its system thumbnail, for good", |rt| {
+        thumb_size(rt, &key) == Some((80, 60))
+            && rt.state.lib_thumb_bucket(&key).is_some_and(|b| b > 0)
+    });
+    settle(&mut rt, "settled", quiet);
+    assert_eq!(thumb_size(&rt, &key), Some((80, 60)));
+}
+
+/// Opening a photo while a thumbnail is being developed waits for that develop only: the
+/// develops queued behind it are dropped, and one already taken sees the open and stops
+/// before touching the engine (review finding 3).
+#[test]
+fn opening_a_photo_waits_for_at_most_one_thumbnail_develop() {
+    let phone = phone();
+    for i in 0..4 {
+        phone.items.lock().unwrap().push((
+            item(&format!("fake:x{i}"), &format!("x{i}.dng"), "Raw", now_secs() + 5 + i),
+            unreadable_raw(),
+        ));
+    }
+    let mut rt = app_on(phone, None);
+    let (started, first) = std::sync::mpsc::channel::<()>();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let started = Mutex::new(started);
+    let develops = Arc::new(AtomicU64::new(0));
+    let counted = develops.clone();
+    rt.state.lib.develop_started = Some(Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let _ = started.lock().unwrap().send(());
+        // Holds the engine until the editor asks for it.
+        let _ = wait
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(20));
+    }));
+    import(&mut rt, &["fake:x0", "fake:x1", "fake:x2", "fake:x3", "fake:a"]);
+    wait_for(&mut rt, "a develop under way", |_| first.try_recv().is_ok());
+    let id = photo_id(&rt.state, "fake:a");
+    tap(&mut rt, &format!("lib-photo-{id}"));
+    assert_eq!(rt.state.lib.screen, Screen::Editor);
+    go.send(()).unwrap();
+    settle(&mut rt, "open", |s| s.has_preview && quiet(s));
+    assert_eq!(rt.state.lib.editing, Some(id));
+    assert_eq!(develops.load(Ordering::SeqCst), 1, "only the develop under way ran");
+}
+
+/// Only a HEIF goes to the platform when the engine can't open a photo: another unreadable
+/// file keeps the engine's error without a platform decode, and a HEIC over the size limit is
+/// refused before its pixels are decoded, with the engine's message (review finding 1).
+#[test]
+fn only_heif_photos_are_opened_by_the_platform_within_the_size_limit() {
+    let phone = phone();
+    // 4000×3000 by its `ispe` property (the PNG inside is what the fake platform decodes).
+    let ispe = [
+        &20u32.to_be_bytes()[..],
+        b"ispe",
+        &[0; 4],
+        &4000u32.to_be_bytes(),
+        &3000u32.to_be_bytes(),
+    ]
+    .concat();
+    let big = [heic(&png(90, 60, 30)), ispe].concat();
+    let now = now_secs();
+    phone.items.lock().unwrap().extend([
+        (item("fake:x", "x.dng", "Raw", now + 5), unreadable_raw()),
+        (item("fake:h", "h.heic", "Camera", now + 6), big),
+    ]);
+    let mut rt = app_on(phone.clone(), None);
+    rt.state.engine.as_ref().unwrap().set_max_megapixels(10);
+    import(&mut rt, &["fake:x", "fake:h", "fake:a"]);
+    settle(&mut rt, "imported", quiet);
+    for uri in ["fake:x", "fake:h"] {
+        let id = photo_id(&rt.state, uri);
+        let key = format!("lib-photo-{id}");
+        wait_for(&mut rt, &key, |rt| rt.find(&key).is_some());
+        tap(&mut rt, &key);
+        settle(&mut rt, "open failed", |s| s.lib.screen == Screen::Library && quiet(s));
+        assert!(rt.state.rec.is_none(), "{uri} opened");
+        if uri == "fake:h" {
+            assert!(
+                toast_text(&rt.state).contains("4000×3000 exceeds the"),
+                "{}",
+                toast_text(&rt.state)
+            );
+        }
+    }
+    assert_eq!(phone.platform_opens.load(Ordering::SeqCst), 0);
+    // Within the limit, the same HEIC opens through the platform.
+    rt.state.engine.as_ref().unwrap().set_max_megapixels(20);
+    open_from_library(&mut rt, "fake:h");
+    assert_eq!(phone.platform_opens.load(Ordering::SeqCst), 1);
 }
 
 /// Guides waiting for Done when the app goes to the background (Android's pause arrives as

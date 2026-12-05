@@ -286,8 +286,8 @@ thread_local! {
 
 /// Decodes the JPEG at the start of `b` at the smallest DCT scale (1, 1/2, 1/4 or 1/8) whose
 /// long edge is still at least `min_px`, so a large preview costs a fraction of a full decode.
-/// Pixel formats the scaling decoder can't give as RGB (CMYK, 16-bit) are decoded in full by
-/// the image crate. Unturned; `None` if it doesn't decode.
+/// Only colour JPEGs come here ([`jpeg_size`]); one the scaling decoder fails on is decoded in
+/// full by the image crate. Unturned; `None` if it doesn't decode.
 fn decode_jpeg_at_least(b: &[u8], min_px: u32) -> Option<image::DynamicImage> {
     #[cfg(test)]
     JPEG_DECODES.with(|n| n.set(n.get() + 1));

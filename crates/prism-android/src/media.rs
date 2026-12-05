@@ -196,6 +196,7 @@ pub(crate) fn media_store_id(uri: &str) -> Option<i64> {
 }
 
 /// A thumbnail: `width × height` RGBA.
+#[derive(Clone)]
 pub(crate) struct Thumb {
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -237,10 +238,16 @@ pub(crate) trait Media: Send + Sync {
     }
     /// Whether each of `uris` is still there, in order.
     fn exists(&self, uris: &[String]) -> Vec<Exists>;
-    /// Image file `bytes` decoded by the platform, upright, scaled down to `long_edge` pixels on
-    /// its long edge (`None`: full size): for formats the app can't decode itself (HEIC/HEIF).
-    /// `Ok(None)` when the platform can't either.
-    fn decode_image(&self, _bytes: &[u8], _long_edge: Option<u32>) -> Result<Option<Thumb>, String> {
+    /// Image file `bytes` decoded by the platform, upright and sRGB, scaled down to `long_edge`
+    /// pixels on its long edge (`None`: full size, refused when over `max_pixels`): for what
+    /// the app can't decode itself (a HEIC/HEIF, [`is_heif`]; a raw it can't read, for its
+    /// thumbnail). `Ok(None)` when the platform can't either, or refuses.
+    fn decode_image(
+        &self,
+        _bytes: &[u8],
+        _long_edge: Option<u32>,
+        _max_pixels: u64,
+    ) -> Result<Option<Thumb>, String> {
         Ok(None)
     }
     /// Writes an export file into `to` as `name` (MIME type `mime`), or, when that name is
@@ -576,6 +583,54 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
         }
     }
     aspect(&src.bytes).map_err(|e| format!("can't read its size: {e}"))
+}
+
+/// HEIF brands (HEIC, its image sequences, AVIF) an `ftyp` box names.
+const HEIF_BRANDS: [&[u8; 4]; 12] = [
+    b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs", b"mif1", b"msf1",
+    b"avif", b"avis",
+];
+
+/// Whether `bytes` are a HEIF file (HEIC, AVIF): an ISO-BMFF `ftyp` box first, naming a HEIF
+/// brand as its major or a compatible brand. Only these are decoded by the platform for the
+/// editor ([`Media::decode_image`]).
+pub(crate) fn is_heif(bytes: &[u8]) -> bool {
+    let Some(size) = bytes.get(0..4).map(|b| u32::from_be_bytes(b.try_into().expect("4")))
+    else {
+        return false;
+    };
+    if bytes.get(4..8) != Some(b"ftyp") {
+        return false;
+    }
+    let end = (size as usize).clamp(8, bytes.len());
+    let major = bytes.get(8..12).into_iter();
+    // Then the minor version, then compatible brands to the box's end.
+    let compatible = bytes.get(16..end).unwrap_or_default().as_chunks::<4>().0;
+    major
+        .chain(compatible.iter().map(|b| b.as_slice()))
+        .any(|b| HEIF_BRANDS.iter().any(|h| h.as_slice() == b))
+}
+
+/// The largest image size (width, height) a HEIF file's `ispe` properties name: the photo's
+/// (its grid's), as tiles and thumbnails are smaller. Read from the first MB, where the `meta`
+/// box is; `None` when none is found there.
+pub(crate) fn heif_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let head = &bytes[..bytes.len().min(1 << 20)];
+    let be = |at: usize| Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    head.windows(4)
+        .enumerate()
+        .filter(|(_, w)| *w == b"ispe")
+        // Box type, then version and flags, width, height.
+        .filter_map(|(at, _)| Some((be(at + 8)?, be(at + 12)?)))
+        .max_by_key(|&(w, h)| w as u64 * h as u64)
+}
+
+/// Thumbnail `t` scaled down to `long_edge` pixels on its long edge (never up, [`fit_thumb`]).
+pub(crate) fn shrink_thumb(t: &Thumb, long_edge: u32) -> Thumb {
+    match image::RgbaImage::from_raw(t.width, t.height, t.rgba.clone()) {
+        Some(img) => fit_thumb(image::DynamicImage::ImageRgba8(img), long_edge),
+        None => t.clone(),
+    }
 }
 
 /// `img` scaled down to `long_edge` pixels on its long edge (never up): averaged down by area
@@ -1018,6 +1073,31 @@ pub(crate) mod test_files {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// HEIF files are told by their `ftyp` brands, major or compatible; their size by the
+    /// largest `ispe` property (the grid's, not a tile's).
+    #[test]
+    fn heif_files_are_told_by_their_brands_and_sized_by_ispe() {
+        let ftyp = |major: &[u8; 4], compatible: &[&[u8; 4]]| {
+            let size = 16 + 4 * compatible.len() as u32;
+            let mut b = [&size.to_be_bytes()[..], b"ftyp", major, &[0; 4]].concat();
+            compatible.iter().for_each(|c| b.extend_from_slice(*c));
+            b
+        };
+        assert!(is_heif(&ftyp(b"heic", &[b"mif1"])));
+        assert!(is_heif(&ftyp(b"isom", &[b"mif1", b"miaf"])), "a compatible brand");
+        assert!(is_heif(&ftyp(b"avif", &[])));
+        assert!(!is_heif(&ftyp(b"isom", &[b"mp41"])), "a video");
+        assert!(!is_heif(b"II*\0junk"));
+        assert!(!is_heif(&test_files::jpeg(1)));
+        let ispe = |w: u32, h: u32| {
+            [&20u32.to_be_bytes()[..], b"ispe", &[0; 4], &w.to_be_bytes(), &h.to_be_bytes()]
+                .concat()
+        };
+        let file = [ftyp(b"heic", &[]), ispe(512, 512), ispe(4032, 3024), ispe(320, 240)].concat();
+        assert_eq!(heif_size(&file), Some((4032, 3024)));
+        assert_eq!(heif_size(&ftyp(b"heic", &[])), None);
+    }
 
     #[test]
     fn thumbnails_are_upright_for_jpegs_and_raws_in_every_orientation() {
