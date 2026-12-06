@@ -2696,8 +2696,8 @@ fn a_pinch_in_the_crop_view_resizes_the_crop() {
 
 /// Pinching out with the crop already at the full frame changes nothing, so it writes no
 /// edit and starts no render (each used to re-render the whole photo, on top of any tile
-/// batch still running). A pinch that tightens the crop and then opens it back to the full
-/// frame still writes its end.
+/// batch still running). Neither does a pinch that tightens the crop and then opens it
+/// back to the full frame: the box ends where the edit has it.
 #[test]
 fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
     let mut rt = opened();
@@ -2738,9 +2738,10 @@ fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
     assert_eq!(edits(&rt), before, "nothing written");
     assert_eq!(crop_rect_of(&rt, id), test_frame());
 
-    // In and back out: the end commits (and renders) what the pinch changed.
-    assert!(pinch(&mut rt, &[0.3, 0.3, -0.9]), "the change renders");
-    assert!(edits(&rt).0 > before.0, "the end was written");
+    // In and back out: nothing to commit at the end.
+    assert!(!pinch(&mut rt, &[0.3, 0.3, -0.9]), "no render");
+    assert_eq!(edits(&rt), before, "nothing written");
+    assert_eq!(crop_rect_of(&rt, id), test_frame());
 }
 
 /// The drawn size of element `key` (its width; handles are round).
@@ -3082,7 +3083,8 @@ fn crop_point_on_screen(rt: &Runtime<State>, pt: Pt) -> [f32; 2] {
 }
 
 /// A real two-finger pinch that starts while one finger moves the crop keeps the move (the
-/// second finger cancels the drag, which commits it) and then resizes the crop.
+/// second finger cancels the drag, whose draft the pinch takes over) and then resizes the
+/// crop, all as one edit written when the pinch ends.
 #[test]
 fn a_second_finger_keeps_a_crop_move_and_pinches() {
     use rune::TouchPhase;
@@ -3099,14 +3101,19 @@ fn a_second_finger_keeps_a_crop_move_and_pinches() {
         moved.min.x < crop.min.x - 0.01,
         "the first finger moved the crop: {moved:?}"
     );
+    let done = |rt: &Runtime<State>| crate::editor::history(&rt.state).done.len();
+    let before = done(&rt);
     rt.touch(2, TouchPhase::Started, x + 30.0, y + 70.0, 0.06);
     rt.frame(1.0 / 60.0);
+    assert_eq!(done(&rt), before, "the second finger commits nothing yet");
+    assert!(!rt.state.rendered.is_pending(), "nor renders");
     rt.touch(1, TouchPhase::Moved, x + 30.0, y - 20.0, 0.08);
     rt.touch(2, TouchPhase::Moved, x + 30.0, y + 100.0, 0.10);
     rt.frame(1.0 / 60.0);
     rt.touch(2, TouchPhase::Ended, x + 30.0, y + 100.0, 0.12);
     rt.touch(1, TouchPhase::Ended, x + 30.0, y - 20.0, 0.14);
     settle(&mut rt, "pinched", idle);
+    assert_eq!(done(&rt), before + 1, "the move and the pinch are one edit");
     let r = crop_rect_of(&rt, id);
     assert!(
         (r.center().x - moved.center().x).abs() < 0.01
@@ -3466,6 +3473,7 @@ fn a_crop_gesture_edits_the_record_once_on_release() {
         rt.state.rec.as_ref().unwrap().find(id).unwrap().params.get_at("crop.rect").cloned()
     };
     let (rev, before) = (rt.state.edit_rev, stored(&rt));
+    let done_before = crate::editor::history(&rt.state).done.len();
     let (x, y) = crop_centre_on_screen(origin, img, crop);
     rt.frame(1.0);
     rt.pointer_down(x, y);
@@ -3483,5 +3491,100 @@ fn a_crop_gesture_edits_the_record_once_on_release() {
     settle(&mut rt, "released", idle);
     assert!(rt.state.crop_draft.is_none());
     assert!(rt.state.edit_rev > rev, "the release edits");
+    assert_eq!(
+        crate::editor::history(&rt.state).done.len(),
+        done_before + 1,
+        "as one undo step"
+    );
     assert_eq!(stored(&rt), Some(ParamValue::Rect(crop_rect_of(&rt, id))));
+}
+
+/// A second finger that lands and lifts without moving cancels the crop drag but starts
+/// no pinch: the drag's box is still committed, once, a moment later.
+#[test]
+fn a_second_finger_that_never_pinches_still_commits_the_drag() {
+    use rune::TouchPhase;
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
+    let (id, origin, img) = open_crop(&mut rt, crop);
+    let (x, y) = crop_centre_on_screen(origin, img, crop);
+    let done = |rt: &Runtime<State>| crate::editor::history(&rt.state).done.len();
+    let before = done(&rt);
+    rt.touch(1, TouchPhase::Started, x, y, 0.0);
+    rt.touch(1, TouchPhase::Moved, x + 15.0, y + 5.0, 0.02);
+    rt.touch(1, TouchPhase::Moved, x + 30.0, y + 10.0, 0.04);
+    rt.frame(1.0 / 60.0);
+    let moved = crop_rect_of(&rt, id);
+    rt.touch(2, TouchPhase::Started, x + 30.0, y + 70.0, 0.06);
+    rt.frame(1.0 / 60.0);
+    rt.touch(2, TouchPhase::Ended, x + 30.0, y + 70.0, 0.08);
+    rt.touch(1, TouchPhase::Ended, x + 30.0, y + 10.0, 0.10);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0);
+    settle(&mut rt, "committed", |s| idle(s) && s.crop_draft.is_none());
+    assert_eq!(done(&rt), before + 1, "one edit");
+    let stored = rt.state.rec.as_ref().unwrap().find(id).unwrap().params.get_at("crop.rect").cloned();
+    assert_eq!(stored, Some(ParamValue::Rect(moved)), "the drag's box was kept");
+}
+
+/// Under Constrain, a corner drag leaves Scale (and so the photo under the box) as it is
+/// while the finger is down; the release refits it once.
+#[test]
+fn a_constrained_corner_drag_refits_scale_only_on_release() {
+    let mut rt = opened();
+    let h = test_frame().height();
+    // Near the top-left corner, so the tilt needs zoom to cover it.
+    let m = 0.02 * h;
+    let crop = Rect::new(Pt::new(m, m), Pt::new(m + 0.4 * h, m + 0.4 * h));
+    let (id, _, _) = open_crop(&mut rt, crop);
+    let path = |a: &str, b: &str| [Seg::Key(a.into()), Seg::Key(b.into())];
+    rt.update(|s, _| {
+        set_param_value(s, id, &path("crop", "straighten"), ParamValue::Float(10.0), Quality::Final);
+        set_param_value(s, id, &path("geometry", "constrain"), ParamValue::Bool(true), Quality::Final);
+        set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(crop), Quality::Final);
+    });
+    settle(&mut rt, "constrained", idle);
+    rt.frame(0.0);
+    let scale = geometry_scale(&rt, id);
+    assert!(scale > 100.0, "Constrain zoomed in for the tilt: {scale}");
+    let r = crop_rect_of(&rt, id);
+    // Drag the top-left corner inward, off the photo's corner: the box needs less zoom.
+    let [hx, hy] = crop_point_on_screen(&rt, r.min);
+    rt.frame(1.0);
+    rt.pointer_down(hx, hy);
+    for step in 1..=5 {
+        rt.pointer_move(hx + 10.0 * step as f32, hy + 6.0 * step as f32);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(geometry_scale(&rt, id), scale, "Scale holds during the drag");
+    }
+    assert!(crop_rect_of(&rt, id).width() < r.width(), "the box shrank");
+    rt.pointer_up(hx + 50.0, hy + 30.0);
+    settle(&mut rt, "released", idle);
+    let after = geometry_scale(&rt, id);
+    assert!((after - scale).abs() > 0.1, "the release refits Scale: {scale} -> {after}");
+}
+
+/// A crop view whose fit base was rendered for another view (its render was lost) heals
+/// itself: `poll` renders the fit again, so the handles and framing come back without an
+/// edit, and only once for the same revision and view.
+#[test]
+fn a_crop_view_with_a_lost_base_render_heals() {
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
+    let (id, _, _) = open_crop(&mut rt, crop);
+    // Lose the base: it now claims the cropped view, with nothing rendering.
+    rt.update(|s, _| {
+        s.base_crop_view = None;
+        s.fit_heal_rev = None;
+    });
+    assert!(!rt.state.rendered.is_pending());
+    let landed = rt.state.applied_fit_log.len();
+    settle(&mut rt, "healed", |s| {
+        idle(s) && s.base_crop_view == Some(CropView::Crop(id))
+    });
+    assert!(rt.state.applied_fit_log.len() > landed, "poll re-rendered the fit");
+    assert_eq!(
+        rt.state.fit_heal_rev,
+        Some((rt.state.edit_rev, Some(CropView::Crop(id))))
+    );
 }

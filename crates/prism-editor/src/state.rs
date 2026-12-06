@@ -209,10 +209,10 @@ pub struct State {
     /// while the fit render of `generation` was in flight. When that render's Final lands,
     /// the fit layer is current up to this `edit_rev` too.
     pub(crate) fit_requested: (u64, u64),
-    /// The `edit_rev` `poll` last re-requested a fit render for because the fit base did not
-    /// match the crop view ([`render::heal_fit_base`]): once per revision, so a render that keeps
-    /// failing is not retried every frame.
-    pub(crate) fit_heal_rev: Option<u64>,
+    /// The `(edit_rev, crop view)` `poll` last re-requested a fit render for because the fit
+    /// base did not match the crop view ([`render::heal_fit_base`]): once each, so a render
+    /// that keeps failing is not retried every frame.
+    pub(crate) fit_heal_rev: Option<(u64, Option<CropView>)>,
     /// [`panel_rows`]' last answer and its [`RowsKey`].
     pub(crate) rows_cache: Cell<Option<(RowsKey, Option<Rows>)>>,
     /// Transient toast notification shown over the photo for real errors and export results.
@@ -386,6 +386,11 @@ pub struct State {
     /// then). `None` while no gesture has changed the box, so a pinch out at the full frame
     /// writes and renders nothing. See [`crate::crop_frame`].
     pub(crate) crop_draft: Option<(InstanceId, ParamValue)>,
+    /// When a second finger cancelled the crop drag that holds `crop_draft` (clock time).
+    /// The pinch that follows takes the draft over; one that never comes (the finger lifts
+    /// without moving) leaves it to `poll`, which commits it [`crate::crop_frame::CROP_ORPHAN_SECS`]
+    /// later ([`crate::crop_frame::commit_orphaned_draft`]).
+    pub(crate) crop_draft_orphan: Option<f64>,
     /// The photo of the export requested and not yet taken by `poll` (`exported.is_pending()`
     /// turns false as soon as the answer is ready, before `poll` sees it).
     pub(crate) export_source: Option<SourceId>,
@@ -614,6 +619,7 @@ impl State {
             crop_framed: None,
             crop_settle: None,
             crop_draft: None,
+            crop_draft_orphan: None,
             export_source: None,
             closed_export: false,
             original: None,
@@ -644,6 +650,7 @@ impl State {
         self.curve_drag = None;
         self.canvas_drag = None;
         self.crop_draft = None;
+        self.crop_draft_orphan = None;
         self.guided_open = None;
         self.guide_armed = false;
         self.guide_selected = None;

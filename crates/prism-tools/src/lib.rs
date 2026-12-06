@@ -1425,7 +1425,7 @@ fn geometry_drag(p: &mut Params, ctx: &Ctx, id: &str, pos: Pt) {
 /// inside the frame. Under Constrain crop it also stays inside the transformed image at the
 /// Scale in `p` (the [`covers_crop`] test [`fit_scale`] uses): the box goes as far along
 /// the drag as stays covered, then slides along x or y alone. The app keeps Scale as it was
-/// while a move drags (it writes the box without `on_change`) and commits the release
+/// while a move drags (the box is view state until the release) and commits the release
 /// normally, which refits. A box the Scale does not cover to begin with moves inside the
 /// frame only.
 fn crop_move(p: &Params, ctx: &Ctx, r: Rect, pos: Pt) -> Rect {

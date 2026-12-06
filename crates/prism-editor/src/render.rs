@@ -782,6 +782,9 @@ impl State {
             && !self.effective_tile_zoom().is_zoomed()
             && self.has_preview
             && self.base_crop_view == next_crop_view
+            // The render it matches is still coming, or has landed: one a generation bump
+            // dropped can't stand in for this edit.
+            && (self.rendered.is_pending() || self.applied_preview_tag.0 == current_gen)
             && self.last_preview_render.as_ref().is_some_and(
                 |(prev_gen, prev_rec, prev_cv, prev_binned, prev_q)| {
                     *prev_gen == current_gen
@@ -1683,6 +1686,9 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    if crop_frame::commit_orphaned_draft(s, clock, tx) {
+        changed = true;
+    }
     if heal_fit_base(s) {
         changed = true;
     }
@@ -2316,13 +2322,13 @@ pub(crate) fn heal_fit_base(s: &mut State) -> bool {
         || s.engine.is_none()
         || s.rendered.is_pending()
         || s.holding_original
-        || s.fit_heal_rev == Some(s.edit_rev)
+        || s.fit_heal_rev == Some((s.edit_rev, crop_view(s)))
         || crop_view(s) != s.shown_crop_view
         || s.base_crop_view == crop_view(s)
     {
         return false;
     }
-    s.fit_heal_rev = Some(s.edit_rev);
+    s.fit_heal_rev = Some((s.edit_rev, crop_view(s)));
     s.render_fit(Quality::Final);
     true
 }

@@ -301,6 +301,7 @@ pub(crate) fn on_canvas(
                     };
                     if cd.instance != id {
                         s.canvas_drag = None;
+                        s.crop_draft = None;
                         return;
                     }
                     let Some(target) = drag_targets.get(cd.target) else {
@@ -376,17 +377,22 @@ pub(crate) fn on_canvas(
                         return;
                     }
                     let Some(target) = drag_targets.get(cd.target) else {
-                        s.crop_draft = None;
+                        crate::crop_frame::commit_crop_draft(s);
                         return;
                     };
                     let moved = current_value(s, id, &target.path) != Some(&cd.start_val);
+                    if d.cancelled() && is_geom_crop && s.crop_draft.is_some() {
+                        // A second finger cancels the drag before its pinch begins: the
+                        // pinch takes the draft over and commits it once at its end, or
+                        // `poll` does if no pinch follows.
+                        crate::crop_frame::orphan_crop_draft(s, tx.clock().max(s.clock));
+                        return;
+                    }
                     // The drag's box (view state while it ran) is committed below, if at all.
                     let draft = s.crop_draft.take().map(|(_, rect)| rect);
                     if d.cancelled() {
-                        // A cancelled drag keeps what it did as one edit (a crop box's commit
-                        // refits Constrain's Scale) rather than snapping back. (A pinch that
-                        // takes over clears `canvas_drag` first, so this is not reached: the
-                        // pinch carries the draft on and commits it when it ends.)
+                        // A cancelled drag keeps what it did as one edit rather than
+                        // snapping back.
                         if moved
                             && let Some(now) =
                                 draft.or_else(|| current_value(s, id, &target.path).cloned())

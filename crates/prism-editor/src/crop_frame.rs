@@ -51,13 +51,58 @@ pub(crate) fn set_crop_draft(s: &mut State, id: InstanceId, rect: ParamValue) {
 }
 
 /// Ends a crop gesture: the box it moved goes into the edit as one Final step (Constrain
-/// crop refits Scale, and the uncropped photo renders once). False when the gesture never
-/// moved the box.
+/// crop refits Scale, and the uncropped photo renders once). False when there was nothing
+/// to write: no draft, or one back where the stored box is (pinched in and out again).
 pub(crate) fn commit_crop_draft(s: &mut State) -> bool {
+    s.crop_draft_orphan = None;
     let Some((id, rect)) = s.crop_draft.take() else {
         return false;
     };
+    let stored = s
+        .find_instance(id)
+        .and_then(|i| i.params.get_at("crop.rect"));
+    // Equal up to float noise: a pinch clamped back to the frame recomputes its corners.
+    let same = match (stored, &rect) {
+        (Some(ParamValue::Rect(a)), ParamValue::Rect(b)) => {
+            let close = |x: f32, y: f32| (x - y).abs() <= 1e-5 * x.abs().max(y.abs()).max(1.0);
+            close(a.min.x, b.min.x)
+                && close(a.min.y, b.min.y)
+                && close(a.max.x, b.max.x)
+                && close(a.max.y, b.max.y)
+        }
+        (stored, rect) => stored == Some(rect),
+    };
+    if same {
+        return false;
+    }
     set_param_value(s, id, &rect_path(), rect, Quality::Final);
+    true
+}
+
+/// How long (seconds) the draft of a crop drag a second finger cancelled waits for the
+/// pinch to take it over before `poll` commits it on its own.
+pub(crate) const CROP_ORPHAN_SECS: f64 = 0.3;
+
+/// A second finger cancelled the crop drag: its draft waits for the pinch, which takes it
+/// over and commits it once at its end ([`pinch`]). Committing here would refit and render
+/// mid-pinch, then commit again.
+pub(crate) fn orphan_crop_draft(s: &mut State, clock: f64) {
+    if s.crop_draft.is_some() {
+        s.crop_draft_orphan = Some(clock);
+    }
+}
+
+/// Commits a cancelled drag's draft that no pinch took over within [`CROP_ORPHAN_SECS`]
+/// (the second finger lifted without moving). Called from `poll`; true when it did.
+pub(crate) fn commit_orphaned_draft(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    let Some(at) = s.crop_draft_orphan else {
+        return false;
+    };
+    if s.zoom_gesture_active || clock < at + CROP_ORPHAN_SECS {
+        tx.wake_after(Duration::from_secs_f64((at + CROP_ORPHAN_SECS - clock).max(0.0)));
+        return false;
+    }
+    commit_crop_draft(s);
     true
 }
 
@@ -237,9 +282,15 @@ fn rect_path() -> [Seg; 2] {
 /// so the box keeps filling the stage. The ticks move the draft box only; the end commits it
 /// ([`commit_crop_draft`]), and Constrain crop refits Scale then, as for any resize.
 pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx) -> bool {
-    // A pinch takes over from a one-finger crop drag that started it.
+    // A pinch takes over from a one-finger crop drag that started it, and its draft.
     s.canvas_drag = None;
+    s.crop_draft_orphan = None;
+    let ended = e.wheel || matches!(e.phase, GesturePhase::Ended);
     let Some((r, frame)) = crop_box(s, id) else {
+        if ended {
+            commit_crop_draft(s);
+            s.zoom_gesture_active = false;
+        }
         return true;
     };
     let factor = (1.0 + e.delta).clamp(0.1, 10.0);
@@ -257,7 +308,6 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
         Pt::new(cx - nw * 0.5, cy - nh * 0.5),
         Pt::new(cx + nw * 0.5, cy + nh * 0.5),
     );
-    let ended = e.wheel || matches!(e.phase, GesturePhase::Ended);
     // Sharp tiles wait until the pinch ends and the view has stayed untouched a moment.
     if ended {
         s.release_crop_tiles();
