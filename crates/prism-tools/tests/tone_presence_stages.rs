@@ -684,8 +684,10 @@ fn presence_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
             }
         }
     }
+    // Bit exact on most drivers; Mesa 26.2's lavapipe differs by 0.0014. A probe that
+    // missed the ROI would move the airlight, and the whole region, by far more.
     assert!(
-        worst < 1e-5,
+        worst < DRIVER_TOL,
         "dehaze ROI differs from full render by {worst}"
     );
 }
