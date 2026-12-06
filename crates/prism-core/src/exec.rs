@@ -543,6 +543,9 @@ pub(crate) struct Exec<'a> {
     pub long_edge: f32,
     /// Off for one-off renders (exports) so they don't evict the interactive cache.
     pub caching: bool,
+    /// Asked between top-level stack entries: true abandons the render
+    /// ([`crate::engine::EngineError::Abandoned`]).
+    pub stale: Option<&'a (dyn Fn() -> bool + Sync)>,
     reqs: Option<Reqs>,
     /// Analysis inputs of mask stacks, memoized across this render's tiles.
     range_inputs: HashMap<InstanceId, RangeInput>,
@@ -721,6 +724,7 @@ impl<'a> Exec<'a> {
             stats: RenderStats::default(),
             long_edge,
             caching: true,
+            stale: None,
             reqs: None,
             range_inputs: HashMap::new(),
             range_masks: HashMap::new(),
@@ -2755,6 +2759,9 @@ impl<'a> Exec<'a> {
         let mut i = start;
         let fuse = self.plain_steps();
         while i < n {
+            if top && self.stale.is_some_and(|stale| stale()) {
+                return Err(crate::engine::EngineError::Abandoned);
+            }
             let first = i;
             let before = img.img.tex.clone();
             match &entries[i] {

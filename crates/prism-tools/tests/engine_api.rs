@@ -385,6 +385,27 @@ fn probe_histogram_roi_and_scale() {
 }
 
 #[test]
+fn a_stale_render_is_abandoned_between_stack_entries() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "abandon");
+    push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 1.0f32));
+    push(&eng, &mut rec, "builtin.geometry", |p| set_field(p, "crop", "rotate90", 1usize));
+    // First, before anything is cached (a cached result has nothing left to abandon).
+    let err = eng
+        .render_texture_unless(&rec, RenderRequest::full(1.0), &|| true)
+        .unwrap_err();
+    assert!(matches!(err, prism_core::engine::EngineError::Abandoned), "{err}");
+    let asked = AtomicU32::new(0);
+    let fresh = || {
+        asked.fetch_add(1, Ordering::SeqCst);
+        false
+    };
+    assert!(eng.render_texture_unless(&rec, RenderRequest::full(1.0), &fresh).is_ok());
+    assert!(asked.load(Ordering::SeqCst) >= 2, "asked before each entry");
+}
+
+#[test]
 fn output_map_lines_up_two_records_through_their_geometry() {
     let eng = engine();
     let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;

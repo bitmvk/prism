@@ -577,6 +577,7 @@ impl State {
                     if gens.load(Ordering::SeqCst) != generation {
                         return Ok(PreviewOut::skip(generation, quality));
                     }
+                    // An edit while it runs makes it stale: abandoned between stack entries.
                     render_preview_with(
                         &eng,
                         &rec,
@@ -585,6 +586,7 @@ impl State {
                         next_crop_view,
                         edit_rev,
                         binned,
+                        &|| gens.load(Ordering::SeqCst) != generation,
                     )
                 },
                 |e| e,
@@ -637,6 +639,7 @@ impl State {
                         next_crop_view,
                         edit_rev,
                         false,
+                        &|| open_gens.load(Ordering::SeqCst) != open_gen,
                     )?;
                     Ok(ProxyUpgradeOut {
                         open_gen,
@@ -788,12 +791,14 @@ impl State {
         // along with the warp until the release's Final render corrects them.
         if quality == Quality::Final {
             self.geometry_drag = None;
+        } else if self.geometry_drag.as_ref() == Some(&rec) {
+            // The drag crossed its own identity: its render shows exactly this.
+            return;
         } else if let Some(base) = self.geometry_drag_base(&eng, &rec) {
             if self.geometry_drag.as_ref() != Some(&base) {
                 let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
                 self.settle.cancel();
                 self.tile_worker.cancel();
-                // A release that lands back on identity matches it and renders nothing.
                 self.last_preview_render =
                     Some((generation, base.clone(), next_crop_view, binned, Quality::Final));
                 self.geometry_drag = Some(base.clone());
@@ -919,7 +924,9 @@ impl State {
     /// During a geometry drag, the record to render for it: `rec` with the dragged
     /// instance at identity. The dragged instance is the one top-level geometry instance
     /// whose params alone set `rec` apart from the running drag's record or, at its start,
-    /// from the shown fit base. `None` for any other edit.
+    /// from the shown fit base. `None` for any other edit, or when the display can't warp
+    /// a render of the base to `rec` (a geometry tool with no CPU inverse): every step of
+    /// that drag renders.
     fn geometry_drag_base(&self, eng: &Engine, rec: &EditRecord) -> Option<EditRecord> {
         let id = [self.geometry_drag.as_ref(), self.base_rec.as_ref()]
             .into_iter()
@@ -928,6 +935,7 @@ impl State {
         let mut base = rec.clone();
         let inst = base.find_mut(id)?;
         inst.params = eng.registry().tool(&inst.tool)?.default_params();
+        eng.output_map(&base, rec).ok().flatten()?;
         Some(base)
     }
 
@@ -1015,6 +1023,10 @@ impl State {
                         None,
                         edit_rev,
                         binned,
+                        &|| {
+                            gens.load(Ordering::SeqCst) != generation
+                                || open_gens.load(Ordering::SeqCst) != open_gen
+                        },
                     )?;
                     out.open_gen = open_gen;
                     Ok(out)
@@ -1369,9 +1381,12 @@ pub(crate) fn render_preview(
     crop_view: Option<CropView>,
     edit_rev: u64,
 ) -> Result<PreviewOut, String> {
-    render_preview_with(eng, rec, generation, quality, crop_view, edit_rev, false)
+    render_preview_with(eng, rec, generation, quality, crop_view, edit_rev, false, &|| false)
 }
 
+/// [`render_preview`], abandoned (answering [`PreviewOut::skip`]) once `stale` says a newer
+/// request superseded it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_preview_with(
     eng: &Engine,
     rec: &EditRecord,
@@ -1380,6 +1395,7 @@ pub(crate) fn render_preview_with(
     crop_view: Option<CropView>,
     edit_rev: u64,
     binned: bool,
+    stale: &(dyn Fn() -> bool + Sync),
 ) -> Result<PreviewOut, String> {
     // The frame at scale 1 sets the preview density.
     let frame = eng
@@ -1398,7 +1414,13 @@ pub(crate) fn render_preview_with(
 
     // Straight into a texture Rune samples: no readback, CPU copy or upload.
     let t0 = std::time::Instant::now();
-    let (tex, stats) = eng.render_texture(rec, req).map_err(|e| e.to_string())?;
+    let (tex, stats) = match eng.render_texture_unless(rec, req, stale) {
+        Ok(r) => r,
+        Err(prism_core::engine::EngineError::Abandoned) => {
+            return Ok(PreviewOut::skip(generation, quality));
+        }
+        Err(e) => return Err(e.to_string()),
+    };
     let elapsed_ms = t0.elapsed().as_millis() as u64;
     let stack_ms = elapsed_ms.saturating_sub(stats.base_micros / 1000);
     Ok(PreviewOut {
@@ -1806,8 +1828,10 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     {
         let aspect = s.preview_aspect();
         s.zoom.reclamp(aspect);
+        // A geometry drag's base is not the edit's frame: its tiles wait for the release.
         if !s.holding_original
             && !s.hold_armed
+            && s.geometry_drag.is_none()
             && !s.rendered.is_pending()
             && !s.tile_worker.is_busy()
             && s.base_is_current(crop_view(s))
@@ -1977,6 +2001,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             }
         }
         if need_bg_fit_refresh
+            && s.geometry_drag.is_none()
             && s.zoom.is_zoomed()
             && !s.holding_original
             && !s.rendered.is_pending()
@@ -2098,6 +2123,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         if p.quality != Quality::Quick
                             && !s.holding_original
                             && !s.hold_armed
+                            && s.geometry_drag.is_none()
                             && (!same_geometry
                                 || !s.visible_tiles_fresh(tiles::TileNamespace::Edited))
                         {
@@ -2172,10 +2198,11 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         {
                             s.schedule_original_fit();
                         }
-                    } else {
+                    } else if s.geometry_drag.is_none() {
                         // Edits landed while Stage 3 built the full-quality proxy: do NOT
                         // overwrite the screen with stale unedited pixels. The full proxy is
                         // now warm, so re-render the current edited record onto it cleanly.
+                        // (A geometry drag renders on its release.)
                         s.render(Quality::Final);
                     }
                 }

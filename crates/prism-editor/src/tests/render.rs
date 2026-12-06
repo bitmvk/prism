@@ -3584,7 +3584,8 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
         .default_params();
     assert_eq!(base.find(id).unwrap().params, geometry_default, "rendered at identity");
 
-    for step in 2..8 {
+    // Steps 2…7, crossing identity (0) on the way.
+    for step in [2, 0, 3, 4, 5, 6, 7] {
         rt.update(|s, _| set_param(s, id, &rotate, step as f32, Quality::Interactive));
         assert_eq!(generation(&rt.state), started, "step {step} renders nothing");
         rt.frame(1.0 / 60.0);
@@ -3599,4 +3600,37 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     settle(&mut rt, "release", idle);
     assert_eq!(rt.state.base_rec, rt.state.preview_record());
     assert!(preview_warp(&rt.state).is_none());
+}
+
+/// A tile fades in over the coarser layers only where it brings new coverage: one replacing
+/// a tile in the same slot (an edit while zoomed) swaps in at once.
+#[test]
+fn only_new_tile_coverage_fades_in() {
+    let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
+    let mut cache = tiles::TileCache::with_budget(tile_bytes * 8);
+    let slot = tiles::TileSlot {
+        ns: tiles::TileNamespace::Edited,
+        crop_view: None,
+        frame_px: (4000, 3000),
+        level: 2,
+        tx: 0,
+        ty: 0,
+    };
+    let put = |cache: &mut tiles::TileCache, rev| {
+        cache.insert(
+            slot,
+            rev,
+            gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
+            [0.0, 0.0, 0.1, 0.1],
+            [0, 0, tiles::TILE_PX, tiles::TILE_PX],
+            &HashSet::new(),
+            None,
+            (4000, 3000),
+            rev,
+        );
+    };
+    put(&mut cache, 1);
+    assert!(cache.get(&slot).unwrap().fades, "new coverage fades in");
+    put(&mut cache, 2);
+    assert!(!cache.get(&slot).unwrap().fades, "a replacement swaps in at once");
 }

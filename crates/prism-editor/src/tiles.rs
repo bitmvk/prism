@@ -65,6 +65,9 @@ pub(crate) struct CachedTile {
     pub px_rect: [u32; 4],
     pub bytes: usize,
     pub last_used: u64,
+    /// It covered ground that showed only coarser layers, so it fades in over them; a
+    /// tile replacing one in the same slot (an edit while zoomed) swaps in at once.
+    pub fades: bool,
 }
 
 /// One newly rendered tile waiting in [`TileCache`]'s staging buffer until the entire visible
@@ -517,6 +520,7 @@ impl TileCache {
             existing.px_rect = px_rect;
             existing.bytes = bytes;
             existing.last_used = now;
+            existing.fades = false;
         } else {
             let pixels = image;
             self.total_bytes = self.total_bytes.saturating_add(bytes);
@@ -530,6 +534,7 @@ impl TileCache {
                     px_rect,
                     bytes,
                     last_used: now,
+                    fades: true,
                 },
             );
         }

@@ -2,7 +2,8 @@
 
 Status: in progress on branch `display-warp` (2026-12-06). Vivek picked B, the whole plan
 below. Done: the crop-view commit model (below), the first-step bug fixes and step 1
-(photos drawn from GPU textures) step 2 (placed layers) and step 3 (geometry drags don't render). Next: step 4.
+(photos drawn from GPU textures) step 2 (placed layers), step 3 (geometry drags don't render) and step 4 (landed frames,
+fade-in, stale renders abandoned). Next: checks on the phone.
 Background:
 - [zoom-and-geometry-feedback.md](../research/zoom-and-geometry-feedback.md) covers how
   darktable, vkdt, RawTherapee, Adobe's patent and others handle this.
@@ -158,14 +159,40 @@ at its defaults (identity), once, at Final fit quality, and keeps it in
 `State::geometry_drag`. Every later step renders nothing: step 2's warp draws that render
 where the live params put it, so the photo moves with the guides and crop box. Tools above
 the instance ride along (option 2). The release's Final render clears the drag and renders
-the edit; a release back at identity matches the drag's render and renders nothing.
+the edit. While a drag runs, nothing else renders for it either: no zoomed tiles (the base
+is not the edit's frame), no background fit refresh, no re-render after the full-quality
+proxy lands. A geometry tool the display can't warp (no CPU inverse, as in packages)
+renders every step, as before.
+
+The base drops the whole instance to identity, crop included, so a straighten on a tightly
+cropped photo draws a magnified fit render of the uncropped photo during the drag (soft;
+4× for a 25 % crop). Rendering the base denser for a crop is an option.
 
 A geometry control must report its release (all of them do; the colour picker, which
 doesn't, is not geometry): with no Final, the warped render stays until the next edit.
 
+## Step 4: a frame is current once it lands (done)
+
+- A frame only replaces what is shown when it lands (already so: pixels swap in `poll`,
+  tiles by uniform revision).
+- Tiles fade in over the coarser layers under them (0.15 s, `PhotoCompositor`), only
+  where they bring new coverage (`CachedTile::fades`): a tile replacing one in the same
+  slot, as an edit while zoomed does, swaps in at once, so slider ticks don't pulse to the
+  coarse layer.
+- `Engine::render_texture_unless(rec, req, stale)` asks `stale` before each top-level stack
+  entry and stops with `EngineError::Abandoned`. The fit preview, the held original and the
+  full-quality proxy upgrade pass their generation checks, so a render an edit superseded
+  stops early. Tile batches still run to the end (their worker cancels between batches).
+
+## Phone checks still to do
+
+GPU sharing on the device, background and resume, drag smoothness (geometry sliders, crop
+handles, perspective), the fade-in, and the soft base on a tightly cropped photo.
+
 ## Open decisions (Vivek)
 
-- None open for steps 1–3. Decided (Vivek, 2026-12-06): `prism_editor::app::<S>()` returns a
+- Whether a geometry drag's base should render denser on a cropped photo (step 3); none
+  otherwise. Decided (Vivek, 2026-12-06): `prism_editor::app::<S>()` returns a
   ready `rune::App` with the compositor attached, so shells just `.run()` it; it registers
   the `photo` snapshot scene itself; tests use the crate-private `app_spec()`.
 

@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
 
 use prism_core::engine::display_texture;
 use prism_core::{EditRecord, GpuContext, OutputMap, Size};
@@ -159,7 +160,12 @@ pub(crate) struct ShownImage {
     uv: [f32; 4],
     /// How to draw it where the view's current geometry puts it; `None` draws it as laid out.
     warp: Option<Arc<Warp>>,
+    /// It fades in over what is under it the first time it shows ([`FADE_SECS`]).
+    fades: bool,
 }
+
+/// How long a new tile takes to fade in over the coarser layers under it.
+const FADE_SECS: f32 = 0.15;
 
 impl ShownImage {
     /// The texture's `(width, height)`.
@@ -173,7 +179,7 @@ impl ShownImage {
 /// cached pyramid tiles. A mark the view doesn't use is simply never drawn.
 pub(crate) fn shown_images(s: &State) -> HashMap<u32, ShownImage> {
     let mut out = HashMap::new();
-    let mut add = |img: &GpuImage, uv: [f32; 4]| {
+    let mut add = |img: &GpuImage, uv: [f32; 4], fades: bool| {
         if let Some(sh) = &img.0 {
             let warp = sh.placed.as_ref().and_then(|r| s.warp_for(r));
             out.insert(
@@ -182,16 +188,17 @@ pub(crate) fn shown_images(s: &State) -> HashMap<u32, ShownImage> {
                     tex: sh.tex.clone(),
                     uv,
                     warp,
+                    fades,
                 },
             );
         }
     };
-    add(&s.preview, [0.0, 0.0, 1.0, 1.0]);
+    add(&s.preview, [0.0, 0.0, 1.0, 1.0], false);
     if let Some(o) = &s.original_fit {
-        add(&o.pixels, [0.0, 0.0, 1.0, 1.0]);
+        add(&o.pixels, [0.0, 0.0, 1.0, 1.0], false);
     }
     for tile in s.tile_cache.tiles() {
-        add(&tile.pixels, tile.uv);
+        add(&tile.pixels, tile.uv, tile.fades);
     }
     out
 }
@@ -271,6 +278,7 @@ impl Warp {
 }
 
 const SHADER: &str = "
+// flags: srgb blend, nearest, opacity (a fade-in).
 // part: the image's part of its own frame, [x, y, w, h]; `q` positions are in that frame.
 struct U { rect: vec4f, clip: vec4f, fade: vec4<u32>, frame: vec4f, flags: vec4f, part: vec4f }
 @group(0) @binding(0) var<uniform> u: U;
@@ -319,7 +327,8 @@ fn texel(p: vec2i, size: vec2i) -> vec3f {
         let bottom = mix(texel(i + vec2i(0, 1), size), texel(i + vec2i(1, 1), size), f.x);
         rgb = mix(top, bottom, f.y);
     }
-    return vec4f(rgb * a, a);
+    let o = a * u.flags.z;
+    return vec4f(rgb * o, o);
 }
 ";
 
@@ -335,6 +344,17 @@ pub(crate) struct PhotoCompositor {
     /// The device as handed to the app: marked lost in `release_gpu`, so the engine stops
     /// and `poll` drops everything made on it ([`State::engine_lost`]).
     shared: Option<GpuContext>,
+    /// When each fading image ([`ShownImage::fades`]) first showed.
+    born: HashMap<u32, Instant>,
+}
+
+impl PhotoCompositor {
+    /// How far image `mark` has faded in, 0 to 1.
+    fn opacity(&self, mark: u32, now: Instant) -> f32 {
+        self.born.get(&mark).map_or(1.0, |t| {
+            (now.duration_since(*t).as_secs_f32() / FADE_SECS).min(1.0)
+        })
+    }
 }
 
 /// What the compositor made on one device.
@@ -463,6 +483,7 @@ impl Gpu {
         pass: &mut wgpu::RenderPass<'_>,
         site: &EffectSite<'_>,
         image: &ShownImage,
+        opacity: f32,
     ) {
         let tex = &image.tex;
         let layout = &self.layout;
@@ -554,6 +575,7 @@ impl Gpu {
         data[15] = site.size[1] as f32;
         data[16] = if site.srgb_blend { 1.0 } else { 0.0 };
         data[17] = site.data[0]; // nearest
+        data[18] = opacity;
         data[20..24].copy_from_slice(&part);
         queue.write_buffer(&slot.uniforms, 0, bytemuck::cast_slice(&data));
         let group = slot.group.clone();
@@ -601,6 +623,18 @@ impl Compositor<State> for PhotoCompositor {
                 .gpu_arrived(shared, vulkan || !cfg!(target_os = "android"));
         }
         let shown = shown_images(&f.rt.state);
+        let now = Instant::now();
+        self.born.retain(|mark, _| shown.contains_key(mark));
+        for (mark, image) in &shown {
+            if image.fades {
+                self.born.entry(*mark).or_insert(now);
+            }
+        }
+        let fades: HashMap<u32, f32> = self
+            .born
+            .keys()
+            .map(|m| (*m, self.opacity(*m, now)))
+            .collect();
         let gpu = self.gpu.as_mut().expect("made above");
         // A slot's bind group holds its texture: forget marks that left the stage.
         gpu.slots.retain(|mark, _| shown.contains_key(mark));
@@ -613,9 +647,15 @@ impl Compositor<State> for PhotoCompositor {
             if let Some(image) = shown.get(&site.mark)
                 && seen.insert(site.mark)
             {
-                gpu.draw(device, queue, pass, site, image);
+                let opacity = fades.get(&site.mark).copied().unwrap_or(1.0);
+                gpu.draw(device, queue, pass, site, image, opacity);
             }
         });
+    }
+
+    fn animating(&self) -> bool {
+        let now = Instant::now();
+        self.born.keys().any(|m| self.opacity(*m, now) < 1.0)
     }
 
     fn release_gpu(&mut self) {

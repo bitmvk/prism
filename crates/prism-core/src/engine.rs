@@ -60,6 +60,10 @@ pub enum EngineError {
     Param(#[from] crate::params::ParamError),
     #[error("{0}")]
     Other(String),
+    /// The caller's `stale` check said the render was no longer wanted
+    /// ([`Engine::render_texture_unless`]).
+    #[error("render abandoned: no longer wanted")]
+    Abandoned,
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -2098,9 +2102,22 @@ impl Engine {
         rec: &EditRecord,
         req: RenderRequest,
     ) -> Result<(wgpu::Texture, RenderStats)> {
+        self.render_texture_unless(rec, req, &|| false)
+    }
+
+    /// [`Self::render_texture`], abandoned with [`EngineError::Abandoned`] as soon as
+    /// `stale` says it is no longer wanted: it is asked between stack entries, so a render
+    /// an edit has already superseded stops early instead of running the whole stack.
+    pub fn render_texture_unless(
+        &self,
+        rec: &EditRecord,
+        req: RenderRequest,
+        stale: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(wgpu::Texture, RenderStats)> {
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
             let mut ex = self.executor_with(rec, src, req, None, true)?;
+            ex.stale = Some(stale);
             let out = self.out_region(&ex.plan, ex.long_edge, req);
             if out.size().w == 0 || out.size().h == 0 {
                 return Err(EngineError::Other("render: empty output".into()));
