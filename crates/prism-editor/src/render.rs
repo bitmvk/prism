@@ -10,11 +10,11 @@ pub(crate) const PREVIEW_LONG_EDGE: f32 = 1600.0;
 /// dragged) renders at, per side: at fit, of the fitted photo; zoomed, of the visible tiles.
 /// The view shows it soft until the gesture's Final render lands, so every step is cheap
 /// enough to keep the UI's frames from queueing behind it on the GPU.
-pub(crate) const DRAG_SCREEN_SHARE: f32 = 0.25;
+pub(crate) const DRAG_SCREEN_SHARE: f32 = 1.0 / 3.0;
 
 /// Pyramid levels between a zoomed view's sharp tiles and its drag tiles: each level is
-/// √2 per side, so four levels make [`DRAG_SCREEN_SHARE`].
-pub(crate) const DRAG_LEVEL_DROP: u8 = 4;
+/// √2 per side, so three levels make 1/2.83, the nearest to [`DRAG_SCREEN_SHARE`].
+pub(crate) const DRAG_LEVEL_DROP: u8 = 3;
 
 /// Long edge of the quick low-res pass before a slow Final fit render, in pixels.
 pub(crate) const QUICK_LONG_EDGE: f32 = 400.0;

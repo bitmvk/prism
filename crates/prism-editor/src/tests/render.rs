@@ -65,7 +65,7 @@ fn interactive_frames_are_smaller_and_reuse_the_proxy() {
     assert!(before.proxy_builds >= 1, "the first preview built a proxy");
     assert!(before.proxy_bytes > 0);
 
-    // Every interactive frame renders at a quarter of the on-screen size, from the same proxy:
+    // Every interactive frame renders at a third of the on-screen size, from the same proxy:
     // no new develop, so the expensive raw path is paid once.
     for i in 0..3 {
         rt.update(|s, _| s.edit(Quality::Interactive, |_| {}));
@@ -2751,7 +2751,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     );
 
     // 2. An Interactive drag edit while zoomed renders straight at the drag level, a
-    //    quarter of the screen per side, even when the last Final was slow: no coarse
+    //    third of the screen per side, even when the last Final was slow: no coarse
     //    pass first.
     rt.update(|s, _| {
         s.last_zoom_final_ms = PROGRESSIVE_THRESHOLD_MS + 150;
