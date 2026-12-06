@@ -2005,7 +2005,7 @@ fn double_tap_drag_zooms_about_the_tap_point() {
 
     rt.pointer_up(anchor[0], anchor[1] + 16.0 * 22.0);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.zoom_anim.is_some_and(|a| a.settle), "the release eases back");
+    assert!(rt.state.zoom_anim.is_some_and(|a| a.free), "the release eases back");
     assert!(rt.state.zoom.free_pan.get());
     // A press mid-ease stops it in bounds: a pan from there moves the photo at once.
     rt.frame(0.05);
@@ -2036,6 +2036,94 @@ fn double_tap_drag_zooms_about_the_tap_point() {
     let p = rt.state.zoom.pan;
     let c = rt.state.zoom.clamped_pan(aspect);
     assert!((p[0] - c[0]).abs() < 0.5 && (p[1] - c[1]).abs() < 0.5, "in bounds: {p:?} vs {c:?}");
+}
+
+#[test]
+fn a_double_tap_zooms_about_the_tap_point_without_stopping_at_an_edge() {
+    let mut rt = big_opened(); // 1800×900: wide photo on a tall stage
+    rt.frame(1.0 / 60.0);
+    let stage = element_rect(&rt, "preview");
+    let (px, py) = rt.find("preview").expect("preview");
+    let anchor = [px + 40.0, py - 50.0];
+    let under = |rt: &Runtime<State>| {
+        let img = rt.state.zoom.image_rect(stage[2], stage[3], rt.state.preview_aspect());
+        [
+            (anchor[0] - stage[0] - img[0]) / img[2],
+            (anchor[1] - stage[1] - img[1]) / img[3],
+        ]
+    };
+    let start = under(&rt);
+    rt.frame(1.0);
+    rt.pointer_down(anchor[0], anchor[1]);
+    rt.pointer_up(anchor[0], anchor[1]);
+    rt.frame(0.1);
+    rt.pointer_down(anchor[0], anchor[1]);
+    rt.pointer_up(anchor[0], anchor[1]);
+    rt.frame(1.0 / 60.0);
+    let anim = rt.state.zoom_anim.expect("the double tap animates");
+    assert!(anim.free && anim.anchor.is_some(), "{anim:?}");
+    // Through the animation the zoom only grows and the point under the tap drifts
+    // steadily to where it ends, with no part held at an edge.
+    let (mut last_zoom, mut last_drift) = (rt.state.zoom.zoom, 0.0f32);
+    let mut path = Vec::new();
+    while rt.state.zoom_anim.is_some() {
+        rt.frame(1.0 / 60.0);
+        path.push((rt.state.zoom.zoom, under(&rt)));
+    }
+    let end = under(&rt);
+    let total = (end[0] - start[0]).hypot(end[1] - start[1]);
+    for (z, p) in path {
+        assert!(z >= last_zoom - 1e-4, "the zoom went back: {last_zoom} -> {z}");
+        let drift = (p[0] - start[0]).hypot(p[1] - start[1]);
+        assert!(drift + 1e-4 >= last_drift && drift <= total + 1e-3, "{drift} after {last_drift} of {total}");
+        (last_zoom, last_drift) = (z, drift);
+    }
+    assert!(rt.state.zoom.is_zoomed() && !rt.state.zoom.free_pan.get());
+    let aspect = rt.state.preview_aspect();
+    let (p, c) = (rt.state.zoom.pan, rt.state.zoom.clamped_pan(aspect));
+    assert!((p[0] - c[0]).abs() < 0.5 && (p[1] - c[1]).abs() < 0.5, "in bounds: {p:?} vs {c:?}");
+}
+
+#[test]
+fn a_double_tap_drag_back_to_fit_centres_the_photo_only_after_the_release() {
+    let mut rt = big_opened(); // 1800×900
+    rt.frame(1.0 / 60.0);
+    let (px, py) = rt.find("preview").expect("preview");
+    let anchor = [px + 40.0, py - 50.0];
+    // Zoomed in by a double tap first, so the drag starts off-centre.
+    rt.frame(1.0);
+    rt.pointer_down(anchor[0], anchor[1]);
+    rt.pointer_up(anchor[0], anchor[1]);
+    rt.frame(0.1);
+    rt.pointer_down(anchor[0], anchor[1]);
+    rt.pointer_up(anchor[0], anchor[1]);
+    settle(&mut rt, "zoomed in", |s| s.zoom_anim.is_none() && idle(s));
+    assert!(rt.state.zoom.is_zoomed());
+    // A second tap held, dragged up past fit.
+    let at = [px - 60.0, py + 80.0];
+    rt.frame(1.0);
+    rt.pointer_down(at[0], at[1]);
+    rt.pointer_up(at[0], at[1]);
+    rt.frame(0.1);
+    rt.pointer_down(at[0], at[1]);
+    for step in 1..=20 {
+        rt.pointer_move(at[0], at[1] - step as f32 * 30.0);
+        rt.frame(0.03);
+    }
+    assert!(!rt.state.zoom.is_zoomed(), "zoom {}", rt.state.zoom.zoom);
+    let fit = rt.state.zoom.fit_pan();
+    let p = rt.state.zoom.pan;
+    assert!(
+        (p[0] - fit[0]).hypot(p[1] - fit[1]) > 5.0,
+        "held off-centre while the finger is down: {p:?} vs {fit:?}"
+    );
+    rt.pointer_up(at[0], at[1] - 600.0);
+    rt.frame(1.0 / 60.0);
+    let anim = rt.state.zoom_anim.expect("the release eases it back");
+    assert!(anim.free && anim.to_fit, "{anim:?}");
+    settle(&mut rt, "centred", |s| s.zoom_anim.is_none() && idle(s));
+    assert!(!rt.state.zoom.is_zoomed() && !rt.state.zoom.free_pan.get());
+    assert_eq!(rt.state.zoom.pan, [0.0, 0.0]);
 }
 
 #[test]
@@ -2534,7 +2622,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
 /// inside the photo stage:
 /// the fit leaves room around the photo while a crop is edited.
 #[test]
-fn crop_handles_are_fully_inside_the_photo_stage() {
+fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
     for size in [(390.0, 844.0), (1200.0, 800.0)] {
         let mut rt = opened_at(size);
         rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
@@ -2551,8 +2639,8 @@ fn crop_handles_are_fully_inside_the_photo_stage() {
             .state
             .zoom
             .image_rect(stage[2], stage[3], rt.state.preview_aspect());
-        // The whole touch area of each corner, not only the drawn handle.
-        let r = widgets::HIT_R - 0.01;
+        // At least half the touch area of each corner, not only the drawn handle.
+        let r = CROP_FIT_INSET - 0.01;
         for [x, y] in [
             [img[0], img[1]],
             [img[0] + img[2], img[1]],

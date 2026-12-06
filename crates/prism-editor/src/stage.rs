@@ -36,9 +36,9 @@ pub(crate) const DOUBLE_TAP_ZOOM_PTS_PER_DOUBLING: f32 = 140.0;
 pub(crate) const MAX_ZOOM_PIXEL_SCALE: f32 = 32.0;
 
 /// Margin kept around the photo while a crop or guides are edited, so the crop box's edges
-/// and corner handles, with their whole touch area ([`widgets::HIT_R`]), stay inside the
+/// and corner handles keep at least half their touch area ([`widgets::HIT_R`]) inside the
 /// photo stage.
-pub(crate) const CROP_FIT_INSET: f32 = widgets::HIT_R;
+pub(crate) const CROP_FIT_INSET: f32 = widgets::HIT_R / 2.0;
 
 /// Photo viewport zoom and pan state: `zoom == 1.0` is fit-to-stage, `pan` is the offset
 /// (in stage points) of the zoomed image's centre from the stage centre.
@@ -346,6 +346,12 @@ impl ZoomView {
 
     /// Re-clamps `pan` in place for the current stage and `aspect` (called when a frame or
     /// the stage size changes).
+    /// The pan at fit: the photo centred in the part of the stage no bar covers.
+    pub(crate) fn fit_pan(&self) -> [f32; 2] {
+        let [t, r, b, l] = self.covers_in(self.stage_size());
+        [(l - r) * 0.5, (t - b) * 0.5]
+    }
+
     pub(crate) fn reclamp(&mut self, aspect: f32) {
         if self.is_zoomed() {
             self.pan = self.clamped_pan(aspect);
@@ -405,8 +411,12 @@ pub(crate) struct ZoomAnim {
     pub(crate) from_pan: [f32; 2],
     pub(crate) to_pan: [f32; 2],
     pub(crate) to_fit: bool,
-    /// Eases a double-tap drag's free pan back in bounds ([`ZoomView::free_pan`]).
-    pub(crate) settle: bool,
+    /// The pan runs free of the bounds while it plays ([`ZoomView::free_pan`]), ending in
+    /// bounds at `to_pan`: double-tap zooms, and easing a double-tap drag's free pan back.
+    pub(crate) free: bool,
+    /// A stage point the zoom holds still (a double tap's): the pan follows it, blending
+    /// into `to_pan` by the end, instead of moving in a straight line.
+    pub(crate) anchor: Option<[f32; 2]>,
 }
 
 /// Smooth ease-out photo stage & panel resize animation: transforms the photo layers via GPU
@@ -462,7 +472,7 @@ impl State {
     /// or its release eases the pan back in bounds.
     pub(crate) fn sync_free_pan(&self) {
         let on = self.double_tap_drag.is_some_and(|d| d.active)
-            || self.zoom_anim.is_some_and(|a| a.settle);
+            || self.zoom_anim.is_some_and(|a| a.free);
         self.zoom.free_pan.set(on);
     }
 
@@ -683,9 +693,10 @@ impl State {
             from_zoom: self.zoom.zoom,
             to_zoom: 1.0,
             from_pan: self.zoom.clamped_pan(aspect),
-            to_pan: [0.0, 0.0],
+            to_pan: self.zoom.fit_pan(),
             to_fit: true,
-            settle: false,
+            free: true,
+            anchor: None,
         });
         self.sync_zoom_live();
         if self.rec.is_some() && (self.fit_preview_rev != self.edit_rev || !self.has_preview) {
@@ -735,7 +746,8 @@ impl State {
             from_pan,
             to_pan,
             to_fit: false,
-            settle: false,
+            free: true,
+            anchor: Some(anchor),
         });
         self.sync_zoom_live();
         // Schedule tiles ONCE for the target view while the animation runs.
@@ -745,17 +757,28 @@ impl State {
     }
 
     /// Ends a double-tap drag's free pan ([`ZoomView::free_pan`]): eases the pan back in
-    /// bounds at the same zoom, or puts it there at once when it already is.
+    /// bounds at the same zoom (back to the centre at fit, then unzooms), or puts it there
+    /// at once when it already is.
     fn settle_free_pan(&mut self, aspect: f32, now: f64) {
         self.zoom.free_pan.set(false);
-        let to_pan = self.zoom.clamped_pan(aspect);
+        let to_fit = !self.zoom.is_zoomed();
+        let to_pan = if to_fit {
+            self.zoom.fit_pan()
+        } else {
+            self.zoom.clamped_pan(aspect)
+        };
         let from_pan = self.zoom.pan;
-        self.zoom.pan = to_pan;
         if (to_pan[0] - from_pan[0]).hypot(to_pan[1] - from_pan[1]) < 0.5 {
-            self.sync_zoom_live();
+            if to_fit {
+                self.zoom.reset();
+                self.sync_zoom_live();
+                self.finish_unzoom();
+            } else {
+                self.zoom.pan = to_pan;
+                self.sync_zoom_live();
+            }
             return;
         }
-        self.zoom.pan = from_pan;
         self.zoom_anim = Some(ZoomAnim {
             start_clock: now,
             duration: ZOOM_ANIM_SECS,
@@ -763,8 +786,9 @@ impl State {
             to_zoom: self.zoom.zoom,
             from_pan,
             to_pan,
-            to_fit: false,
-            settle: true,
+            to_fit,
+            free: true,
+            anchor: None,
         });
         self.sync_zoom_live();
     }
@@ -930,11 +954,16 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 let (next_zoom, next_pan) =
                     base.compute_zoom_at(dtd.start_zoom * factor, dtd.anchor, aspect, s.frame_px);
                 if next_zoom <= 1.001 {
-                    // At fit, centred as when clamped (the pan is free here).
-                    s.zoom.reset();
-                    s.zoom.free_pan.set(false);
-                    s.zoom.pan = s.zoom.clamped_pan(aspect);
-                    s.sync_free_pan();
+                    // At fit the photo stays where the tap point took it; the release eases
+                    // it back to the centre.
+                    let stage = s.zoom.stage_size();
+                    let a = [dtd.anchor[0] - stage[0] * 0.5, dtd.anchor[1] - stage[1] * 0.5];
+                    let k = 1.0 / dtd.start_zoom.max(1e-4);
+                    s.zoom.zoom = 1.0;
+                    s.zoom.pan = [
+                        a[0] - (a[0] - dtd.start_pan[0]) * k,
+                        a[1] - (a[1] - dtd.start_pan[1]) * k,
+                    ];
                 } else {
                     s.zoom.zoom = next_zoom;
                     s.zoom.pan = next_pan;
@@ -1035,13 +1064,12 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                     return;
                 }
                 if dtd.active {
-                    if s.zoom.is_zoomed() {
-                        s.settle_free_pan(aspect, tx.clock().max(s.clock));
+                    let zoomed = s.zoom.is_zoomed();
+                    s.settle_free_pan(aspect, tx.clock().max(s.clock));
+                    if zoomed {
                         s.schedule_zoom_tiles(Quality::Final);
-                        tx.wake_after(Duration::ZERO);
-                    } else {
-                        s.finish_unzoom();
                     }
+                    tx.wake_after(Duration::ZERO);
                     tx.instant();
                     return;
                 }

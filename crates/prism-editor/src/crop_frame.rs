@@ -250,7 +250,8 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
             from_pan,
             to_pan: pan,
             to_fit: z <= 1.001,
-            settle: false,
+            free: false,
+            anchor: None,
         });
         s.sync_zoom_live();
         if z > 1.001 {

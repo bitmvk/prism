@@ -1753,10 +1753,30 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             let inv = 1.0 - u as f32;
             let ease = 1.0 - inv * inv * inv;
             let z = anim.from_zoom + (anim.to_zoom - anim.from_zoom) * ease;
-            let pan = [
-                anim.from_pan[0] + (anim.to_pan[0] - anim.from_pan[0]) * ease,
-                anim.from_pan[1] + (anim.to_pan[1] - anim.from_pan[1]) * ease,
-            ];
+            let lerp = |a: f32, b: f32| a + (b - a) * ease;
+            let pan = match anim.anchor {
+                // Zoom about the anchor, drifting into `to_pan` by the end: no edge stops
+                // the zoom part-way.
+                Some(at) => {
+                    let a = [at[0] - stage[0] * 0.5, at[1] - stage[1] * 0.5];
+                    let held = |z: f32| {
+                        let k = z / anim.from_zoom.max(1e-4);
+                        [
+                            a[0] - (a[0] - anim.from_pan[0]) * k,
+                            a[1] - (a[1] - anim.from_pan[1]) * k,
+                        ]
+                    };
+                    let (now, end) = (held(z), held(anim.to_zoom));
+                    [
+                        now[0] + (anim.to_pan[0] - end[0]) * ease,
+                        now[1] + (anim.to_pan[1] - end[1]) * ease,
+                    ]
+                }
+                None => [
+                    lerp(anim.from_pan[0], anim.to_pan[0]),
+                    lerp(anim.from_pan[1], anim.to_pan[1]),
+                ],
+            };
             s.zoom.zoom = z;
             s.zoom.pan = s.zoom.clamp_pan(stage, fit[2] * z, fit[3] * z, pan);
             s.sync_zoom_live();

@@ -36,7 +36,7 @@ pub(crate) const PANEL_HEADER_H: f32 = 40.0;
 pub(crate) const PANEL_ICON: f32 = 20.0;
 
 /// A panel's side and bottom padding.
-pub(crate) const PANEL_PAD_X: f32 = 16.0;
+pub(crate) const PANEL_PAD_X: f32 = 10.0;
 
 pub(crate) const PANEL_PAD_B: f32 = 8.0;
 
