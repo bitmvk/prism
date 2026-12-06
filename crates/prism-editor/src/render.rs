@@ -6,10 +6,15 @@ use super::*;
 /// Long edge of the on-screen preview, in pixels.
 pub(crate) const PREVIEW_LONG_EDGE: f32 = 1600.0;
 
-/// Long edge of an interactive frame (while a control is being dragged), in pixels. The
-/// 1600 px preview proxy is developed once and reused: the stack runs on a quarter of the
-/// pixels, and the fit upscales the result until the full frame lands.
-pub(crate) const INTERACTIVE_LONG_EDGE: f32 = PREVIEW_LONG_EDGE / 2.0;
+/// Share of the photo's on-screen size an interactive frame (while a control is being
+/// dragged) renders at, per side: at fit, of the fitted photo; zoomed, of the visible tiles.
+/// The view shows it soft until the gesture's Final render lands, so every step is cheap
+/// enough to keep the UI's frames from queueing behind it on the GPU.
+pub(crate) const DRAG_SCREEN_SHARE: f32 = 0.25;
+
+/// Pyramid levels between a zoomed view's sharp tiles and its drag tiles: each level is
+/// √2 per side, so four levels make [`DRAG_SCREEN_SHARE`].
+pub(crate) const DRAG_LEVEL_DROP: u8 = 4;
 
 /// Long edge of the quick low-res pass before a slow Final fit render, in pixels.
 pub(crate) const QUICK_LONG_EDGE: f32 = 400.0;
@@ -41,7 +46,7 @@ pub(crate) const MAX_TILE: u32 = 2048;
 /// lower-quality answer can never replace a higher-quality answer of the same generation.
 /// [`Quality::Quick`] renders a fast ~400 px pass (or next-coarser pyramid level when
 /// zoomed) ahead of slow full renders; [`Quality::Interactive`] runs at
-/// [`INTERACTIVE_LONG_EDGE`] during live gestures; [`Quality::Final`] renders the full
+/// [`DRAG_SCREEN_SHARE`] of the on-screen size during live gestures; [`Quality::Final`] renders the full
 /// preview when a gesture ends or on a discrete change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Quality {
@@ -116,6 +121,15 @@ impl State {
             let (w, h) = self.preview.size();
             if w > 0 { w as f32 / h.max(1) as f32 } else { 1.0 }
         }
+    }
+
+    /// Long edge of an Interactive fit render, px: [`DRAG_SCREEN_SHARE`] of the long edge
+    /// the fitted photo takes on screen ([`PREVIEW_LONG_EDGE`] stands in for it before the
+    /// stage has a size).
+    pub(crate) fn drag_long_edge(&self) -> f32 {
+        let on_screen = self.zoom.fit_long_edge_px(self.preview_aspect());
+        let on_screen = if on_screen > 0.0 { on_screen } else { PREVIEW_LONG_EDGE };
+        (on_screen * DRAG_SCREEN_SHARE).min(PREVIEW_LONG_EDGE).max(1.0)
     }
 
     /// Work the user waits on without a render behind it: an open or an export.
@@ -217,10 +231,13 @@ impl State {
                 }
             }
         }
-        // Protect the next-coarser pyramid level while zoomed so quick progressive passes
-        // are not evicted before the target level lands.
-        if ns == tiles::TileNamespace::Edited && level > 0 {
-            let coarse = tiles::Pyramid::coarse_level(level);
+        // Protect the next-coarser pyramid level and the drag level while zoomed so quick
+        // progressive passes and drag frames are not evicted before the target level lands.
+        let lower = [
+            tiles::Pyramid::coarse_level(level),
+            level.saturating_sub(DRAG_LEVEL_DROP),
+        ];
+        for coarse in lower.into_iter().filter(|&l| ns == tiles::TileNamespace::Edited && l < level) {
             let (cx0, cx1, cy0, cy1) = pyramid.visible_tile_range(coarse, uv);
             for ty in cy0..=cy1 {
                 for tx in cx0..=cx1 {
@@ -335,9 +352,11 @@ impl State {
     }
 
     /// Queues missing pyramid tiles for the current zoomed viewport:
-    /// - When the last zoomed render was slow (> 100 ms) and `target_level > 0`, first queues
-    ///   one batched visible ROI at [`tiles::Pyramid::coarse_level`] (quick coarser pass) before the target
-    ///   level, for both `Final` and `Interactive` zoomed updates.
+    /// - An `Edited + Interactive` update (a slider drag) renders the visible area
+    ///   [`DRAG_LEVEL_DROP`] levels below the target, at [`DRAG_SCREEN_SHARE`] of the screen.
+    /// - When the last zoomed Final render was slow (> 100 ms) and `target_level > 0`, a
+    ///   Final update first queues one batched visible ROI at [`tiles::Pyramid::coarse_level`]
+    ///   (quick coarser pass) before the target level.
     /// - The entire missing visible tile-aligned region renders in ONE single-ROI engine call
     ///   and slices into 256 px tiles on the CPU so the visible set arrives together in one go.
     /// - On `Edited + Final`, the 1-tile margin ring around the viewport is batched into at
@@ -370,7 +389,12 @@ impl State {
         // (so it neither sets off the gesture-end fallback nor stands in for the sharp
         // render's timing) and no margin ring: the sharp tiles follow once it settles.
         let unsettled = ns == tiles::TileNamespace::Edited && self.crop_unsettled();
-        let level = if unsettled {
+        // A slider drag renders its tiles at [`DRAG_SCREEN_SHARE`] of the screen; the
+        // release's Final render brings the sharp tiles back.
+        let dragging = ns == tiles::TileNamespace::Edited && quality == Quality::Interactive;
+        let level = if dragging {
+            target.saturating_sub(DRAG_LEVEL_DROP)
+        } else if unsettled {
             tiles::Pyramid::coarse_level(target)
         } else {
             target
@@ -458,6 +482,7 @@ impl State {
         //    re-render the visible area at the coarse level first, then `level`.
         if ns == tiles::TileNamespace::Edited
             && !unsettled
+            && !dragging
             && level > 0
             && self.last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS
             && target_missing.is_some()
@@ -563,6 +588,7 @@ impl State {
         };
         let (lock, gens) = (self.render_lock.clone(), self.generation.clone());
         let live = self.live_edit.filter(|_| quality == Quality::Interactive);
+        let drag_long_edge = self.drag_long_edge();
         self.render_in_flight = Some(generation);
         if track_slow {
             self.note_render_started(generation);
@@ -591,6 +617,7 @@ impl State {
                         binned,
                         &|| gens.load(Ordering::SeqCst) != generation,
                         live,
+                        drag_long_edge,
                     )
                 },
                 |e| e,
@@ -615,6 +642,7 @@ impl State {
         let edit_rev = self.edit_rev;
         let next_crop_view = self.base_crop_view;
         let (lock, open_gens) = (self.render_lock.clone(), self.open_gen.clone());
+        let drag_long_edge = self.drag_long_edge();
         self.proxy_upgrade.request((), move |_| {
             guard(
                 move || {
@@ -645,6 +673,7 @@ impl State {
                         false,
                         &|| open_gens.load(Ordering::SeqCst) != open_gen,
                         None,
+                        drag_long_edge,
                     )?;
                     Ok(ProxyUpgradeOut {
                         open_gen,
@@ -1046,6 +1075,7 @@ impl State {
         );
         let edit_rev = self.edit_rev;
         let binned = self.needs_full_proxy;
+        let drag_long_edge = self.drag_long_edge();
         self.original_in_flight = Some(generation);
         if self.holding_original {
             self.note_render_started(generation);
@@ -1077,6 +1107,7 @@ impl State {
                                 || open_gens.load(Ordering::SeqCst) != open_gen
                         },
                         None,
+                        drag_long_edge,
                     )?;
                     out.open_gen = open_gen;
                     Ok(out)
@@ -1431,11 +1462,15 @@ pub(crate) fn render_preview(
     crop_view: Option<CropView>,
     edit_rev: u64,
 ) -> Result<PreviewOut, String> {
-    render_preview_with(eng, rec, generation, quality, crop_view, edit_rev, false, &|| false, None)
+    let drag_long_edge = PREVIEW_LONG_EDGE * DRAG_SCREEN_SHARE;
+    render_preview_with(
+        eng, rec, generation, quality, crop_view, edit_rev, false, &|| false, None, drag_long_edge,
+    )
 }
 
 /// [`render_preview`], abandoned (answering [`PreviewOut::skip`]) once `stale` says a newer
-/// request superseded it.
+/// request superseded it. An Interactive render is `drag_long_edge` px on its long edge
+/// ([`State::drag_long_edge`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_preview_with(
     eng: &Engine,
@@ -1447,6 +1482,7 @@ pub(crate) fn render_preview_with(
     binned: bool,
     stale: &(dyn Fn() -> bool + Sync),
     live: Option<InstanceId>,
+    drag_long_edge: f32,
 ) -> Result<PreviewOut, String> {
     // The frame at scale 1 sets the preview density.
     let frame = eng
@@ -1455,7 +1491,7 @@ pub(crate) fn render_preview_with(
     let fit_proxy_scale = (PREVIEW_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0);
     let scale = match quality {
         Quality::Final => fit_proxy_scale,
-        Quality::Interactive => (INTERACTIVE_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0),
+        Quality::Interactive => (drag_long_edge / frame.long_edge().max(1) as f32).min(1.0),
         Quality::Quick => (QUICK_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0),
     };
     let mut req = RenderRequest::full(scale).develop_at(fit_proxy_scale);
@@ -2050,7 +2086,9 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                                 if tag > s.last_committed_tile {
                                     s.last_committed_tile = tag;
                                 }
-                                if !batch.is_coarse_pass {
+                                // A drag's small tiles say nothing about how
+                                // long the sharp level takes.
+                                if !batch.is_coarse_pass && batch.quality == Quality::Final {
                                     s.last_zoom_final_ms = batch.elapsed_ms;
                                 }
                             }

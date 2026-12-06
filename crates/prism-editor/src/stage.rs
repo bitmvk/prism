@@ -379,6 +379,16 @@ impl ZoomView {
         fit[2] * self.zoom * self.dpi_scale.get().max(0.5)
     }
 
+    /// Physical long edge (pixels) of the image fitted to the stage, at no zoom.
+    pub(crate) fn fit_long_edge_px(&self, aspect: f32) -> f32 {
+        let stage = self.stage_size();
+        if stage[0] <= 0.0 || stage[1] <= 0.0 {
+            return 0.0;
+        }
+        let fit = self.fit_rect(stage[0], stage[1], aspect);
+        (fit[2].max(fit[3]) * self.dpi_scale.get().max(0.5)).max(0.0)
+    }
+
     /// Displayed zoom percentage relative to 1:1 image pixels (or fit zoom if frame unknown).
     pub(crate) fn display_percent(&self, frame_px: (u32, u32)) -> u32 {
         (self.pixel_scale(frame_px) * 100.0).round().max(1.0) as u32

@@ -19,7 +19,7 @@
 //! they hold under crop, rotation and zoom.
 
 use crate::{
-    Ctl, HEADER_H, INTERACTIVE_LONG_EDGE, PANEL_HEADER_H, PHOTO_TOUCH_SLOP, PREVIEW_LONG_EDGE,
+    Ctl, HEADER_H, PANEL_HEADER_H, PHOTO_TOUCH_SLOP, PREVIEW_LONG_EDGE,
     PanelParts, PanelView, Place, QUICK_LONG_EDGE, Quality, STACK_ROW_GAP, STACK_ROW_H, Seg,
     StageLayout, State, ToastKind, close_panels, entry_button, entry_row, eyedropper,
     guard, header_button, history, icon, instance_header, instance_name, modal_layers,
@@ -1209,7 +1209,7 @@ fn wanted_overlay(s: &State) -> Option<OverlayKey> {
         content: content_of(s, mask)?,
         live_rev: s.masks.view.as_ref().map_or(0, |v| v.live_rev),
         long_edge: if s.history.in_gesture() {
-            INTERACTIVE_LONG_EDGE as u32
+            s.drag_long_edge() as u32
         } else {
             PREVIEW_LONG_EDGE as u32
         },

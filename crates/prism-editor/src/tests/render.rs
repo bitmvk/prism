@@ -65,14 +65,12 @@ fn interactive_frames_are_smaller_and_reuse_the_proxy() {
     assert!(before.proxy_builds >= 1, "the first preview built a proxy");
     assert!(before.proxy_bytes > 0);
 
-    // Every interactive frame renders at half the final long edge, from the same proxy:
+    // Every interactive frame renders at a quarter of the on-screen size, from the same proxy:
     // no new develop, so the expensive raw path is paid once.
     for i in 0..3 {
         rt.update(|s, _| s.edit(Quality::Interactive, |_| {}));
-        settle(&mut rt, "interactive frame", |s| {
-            preview_long_edge(s) == 800
-        });
-        assert_eq!(preview_long_edge(&rt.state), 800, "frame {i} is coarse");
+        settle(&mut rt, "interactive frame", is_drag_frame);
+        assert!(preview_long_edge(&rt.state) < 1600, "frame {i} is coarse");
         let d = eng.debug_stats();
         assert_eq!(d.proxy_builds, before.proxy_builds, "no proxy rebuild");
         assert_eq!(d.proxy_bytes, before.proxy_bytes);
@@ -94,9 +92,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
     let mut rt = big_opened();
     // A coarse frame while the gesture is live.
     rt.update(|s, _| s.edit(Quality::Interactive, |_| {}));
-    settle(&mut rt, "interactive frame", |s| {
-        preview_long_edge(s) == 800
-    });
+    settle(&mut rt, "interactive frame", is_drag_frame);
     let interactive_gen = rt.state.generation.load(Ordering::SeqCst);
 
     // Release: the final frame is requested and lands.
@@ -179,7 +175,7 @@ fn a_geometry_drag_reuses_the_proxy() {
         .long_edge()
         .min(PREVIEW_LONG_EDGE as u32);
     assert_eq!(preview_long_edge(&rt.state), expected);
-    assert!(expected > INTERACTIVE_LONG_EDGE as u32);
+    assert!(expected as f32 > rt.state.drag_long_edge());
 }
 
 #[test]
@@ -238,9 +234,7 @@ fn a_slider_drag_renders_coarse_and_its_release_renders_final() {
     rt.pointer_down(x, y);
     rt.pointer_move(x + 30.0, y);
     rt.frame(1.0 / 60.0);
-    settle(&mut rt, "coarse during the drag", |s| {
-        preview_long_edge(s) == 800
-    });
+    settle(&mut rt, "coarse during the drag", is_drag_frame);
     rt.pointer_up(x + 30.0, y);
     settle(&mut rt, "full after release", idle);
     assert_eq!(preview_long_edge(&rt.state), 1600, "release renders final");
@@ -2758,7 +2752,9 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
         "second atomic swap must be the target pyramid level"
     );
 
-    // 2. Interactive drag edit while zoomed when slow (> 100 ms) also runs coarser first.
+    // 2. An Interactive drag edit while zoomed renders straight at the drag level, a
+    //    quarter of the screen per side, even when the last Final was slow: no coarse
+    //    pass first.
     rt.update(|s, _| {
         s.last_zoom_final_ms = PROGRESSIVE_THRESHOLD_MS + 150;
         s.applied_tile_log.clear();
@@ -2774,7 +2770,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     settle_checking(
         &mut rt,
         "slow zoomed interactive edit",
-        |s| !s.tile_worker.is_busy() && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
+        |s| s.applied_tile_log.iter().any(|&(rev, ..)| rev == edit_rev_inter),
         |rt, frame| {
             assert_photo_visible_this_frame(rt, &format!("slow zoomed inter frame {frame}"));
         },
@@ -2788,13 +2784,13 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
         .collect();
     assert_eq!(
         inter_commits[0],
-        (edit_rev_inter, target_lvl - 1, Quality::Quick, true),
-        "interactive zoomed edit when slow must also swap coarser level first"
-    );
-    assert_eq!(
-        inter_commits[1],
-        (edit_rev_inter, target_lvl, Quality::Interactive, false),
-        "then target level"
+        (
+            edit_rev_inter,
+            target_lvl.saturating_sub(DRAG_LEVEL_DROP),
+            Quality::Interactive,
+            false
+        ),
+        "a zoomed drag renders its tiles at the drag level"
     );
 }
 

@@ -429,8 +429,14 @@ fn preview_long_edge(s: &State) -> u32 {
     s.preview.with_rgba(|w, h, _| w.max(h)).unwrap_or(0)
 }
 
+/// Whether the preview is an Interactive (drag) frame: [`State::drag_long_edge`] on its
+/// long edge, give or take the rounding of the render scale.
+fn is_drag_frame(s: &State) -> bool {
+    (preview_long_edge(s) as f32 - s.drag_long_edge()).abs() <= 1.0
+}
+
 /// Starts the app and opens an 1800×900 photo through the real picker path: its final
-/// 1600 px preview and interactive 800 px frames differ in size, and its proxy develop is
+/// 1600 px preview and interactive drag frames differ in size, and its proxy develop is
 /// worth reusing.
 fn big_opened() -> Runtime<State> {
     let (w, h) = (1800u32, 900u32);
