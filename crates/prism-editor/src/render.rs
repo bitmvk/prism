@@ -1652,6 +1652,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         };
         if u >= 1.0 {
             s.zoom_anim = None;
+            s.sync_free_pan();
             if anim.to_fit {
                 s.zoom.reset();
                 s.finish_unzoom();

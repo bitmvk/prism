@@ -817,10 +817,7 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
     let angle = current_scalar(&rt.state, id, &straighten).unwrap();
     assert_eq!(current_scalar(&rt.state, id, &rotate), Some(angle));
     let zoom = current_scalar(&rt.state, id, &scale).unwrap();
-    assert!(
-        zoom > 100.0,
-        "Constrain crop zoomed to cover the tilt: {zoom}"
-    );
+    assert_eq!(zoom, 100.0, "Constrain crop waits for the Geometry tab");
 
     // The Geometry tab's sliders show the real state (scroll back up to the tabs first).
     rt.wheel_xy(px, py, 0.0, 2000.0);
@@ -829,6 +826,13 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
     rt.frame(0.0);
     assert!(rt.find(&param_key(id, &straighten)).is_none());
     assert!(rt.find(&param_key(id, &rotate)).is_some(), "Rotate slider");
+    settle(&mut rt, "left the crop view", idle);
+    let constrain = [Seg::Key("geometry".into()), Seg::Key("constrain".into())];
+    assert_eq!(
+        current_value(&rt.state, id, &constrain).cloned(),
+        Some(ParamValue::Bool(false)),
+        "leaving with the tilt's white corners in the box turns Constrain off"
+    );
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     for want in [
         unit_text(angle, Unit::Degrees),
@@ -1956,6 +1960,60 @@ fn zoom_animation_rebakes_when_the_preview_aspect_changes() {
     settle(&mut rt, "aspect-change animation", idle);
 }
 
+/// A double-tap drag zooms about the tap point the whole way: the photo point under it
+/// stays put, even once an edge of the photo would pass the stage's edge (the pan used to
+/// clamp each step, so that edge stuck and the point drifted). The release eases the pan
+/// back in bounds.
+#[test]
+fn double_tap_drag_zooms_about_the_tap_point() {
+    let mut rt = big_opened(); // 1800×900: wide photo on a tall stage
+    rt.frame(1.0 / 60.0);
+    let stage = element_rect(&rt, "preview");
+    let (px, py) = rt.find("preview").expect("preview");
+    let anchor = [px + 40.0, py - 50.0];
+    let under = |rt: &Runtime<State>| {
+        let img = rt.state.zoom.image_rect(stage[2], stage[3], rt.state.preview_aspect());
+        [
+            (anchor[0] - stage[0] - img[0]) / img[2],
+            (anchor[1] - stage[1] - img[1]) / img[3],
+        ]
+    };
+    let at_fit = under(&rt);
+    assert!(at_fit[1] > 0.0 && at_fit[1] < 0.45, "on the photo, above its centre: {at_fit:?}");
+    rt.frame(1.0);
+    rt.pointer_down(anchor[0], anchor[1]);
+    rt.pointer_up(anchor[0], anchor[1]);
+    rt.frame(0.1);
+    rt.pointer_down(anchor[0], anchor[1]);
+    let mut fixed = None;
+    for step in 1..=16 {
+        rt.pointer_move(anchor[0], anchor[1] + step as f32 * 22.0);
+        rt.frame(0.03);
+        if rt.state.zoom.zoom > 1.01 {
+            let p = under(&rt);
+            let f = *fixed.get_or_insert(p);
+            assert!(
+                (p[0] - f[0]).abs() < 1e-3 && (p[1] - f[1]).abs() < 1e-3,
+                "step {step} (zoom {}): the tap point moved {f:?} -> {p:?}",
+                rt.state.zoom.zoom
+            );
+        }
+    }
+    let img = rt.state.zoom.image_rect(stage[2], stage[3], rt.state.preview_aspect());
+    assert!(img[3] > stage[3] * 1.2, "zoomed past the stage's height: {img:?}");
+    assert!(img[1] > 0.0, "the photo's top edge left the stage's top: {img:?}");
+
+    rt.pointer_up(anchor[0], anchor[1] + 16.0 * 22.0);
+    settle(&mut rt, "eased in bounds", idle);
+    assert!(!rt.state.zoom.free_pan.get());
+    let img = rt.state.zoom.image_rect(stage[2], stage[3], rt.state.preview_aspect());
+    assert!(img[1] <= 1e-3, "the release eased the top edge back up: {img:?}");
+    let aspect = rt.state.preview_aspect();
+    let p = rt.state.zoom.pan;
+    let c = rt.state.zoom.clamped_pan(aspect);
+    assert!((p[0] - c[0]).abs() < 0.5 && (p[1] - c[1]).abs() < 0.5, "in bounds: {p:?} vs {c:?}");
+}
+
 #[test]
 fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestures() {
     let mut rt = big_opened(); // 1800×900
@@ -2653,7 +2711,8 @@ fn hold_and_double_tap_in_the_crop_view_do_nothing() {
     assert_eq!(rt.state.history.len(history::Dir::Undo), undo, "no edit");
 }
 
-/// A pinch in the crop view resizes the crop about its centre, keeping its aspect:
+/// A pinch in the crop view resizes the crop about the point under the fingers (here the
+/// box centre), keeping its aspect:
 /// spreading the fingers zooms the photo in under the box (a tighter crop), pinching
 /// zooms back out. The box stays framed.
 #[test]
@@ -2693,6 +2752,45 @@ fn a_pinch_in_the_crop_view_resizes_the_crop() {
         "pinching in grows the crop back: {r:?} -> {back:?}"
     );
     assert_framed(&rt, id, "after the second pinch");
+}
+
+/// An off-centre pinch in the crop view zooms toward the fingers: the photo point under them
+/// keeps its place in the box, so it stays put on screen once the box is framed again.
+#[test]
+fn a_crop_view_pinch_zooms_about_the_fingers() {
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.8, 0.5));
+    let (id, _, _) = open_crop(&mut rt, crop);
+    let stage = element_rect(&rt, "preview");
+    let under = |rt: &Runtime<State>, x: f32, y: f32| {
+        let img = rt.state.zoom.image_rect(stage[2], stage[3], rt.state.preview_aspect());
+        widgets::local_to_image(x - stage[0], y - stage[1], test_frame(), img)
+    };
+    // Up and left of the box centre, inside the box.
+    let img = rt.state.zoom.image_rect(stage[2], stage[3], rt.state.preview_aspect());
+    let at = widgets::image_to_local(Pt::new(0.35, 0.2), test_frame(), img);
+    let (x, y) = (stage[0] + at[0], stage[1] + at[1]);
+    let f = under(&rt, x, y);
+    rt.frame(1.0);
+    rt.magnify_event(MagnifyEvent::new(0.5).at(x, y).phase(GesturePhase::Began));
+    rt.frame(1.0 / 60.0);
+    rt.magnify_event(MagnifyEvent::new(0.0).at(x, y).phase(GesturePhase::Ended));
+    settle(&mut rt, "pinch", idle);
+    let r = crop_rect_of(&rt, id);
+    let tol = 1e-3;
+    let rel = |r: Rect| ((f.x - r.min.x) / r.width(), (f.y - r.min.y) / r.height());
+    let (a, b) = (rel(crop), rel(r));
+    assert!(
+        (a.0 - b.0).abs() < tol && (a.1 - b.1).abs() < tol,
+        "the fingers' point keeps its place in the box: {crop:?} -> {r:?}"
+    );
+    assert!((r.width() - crop.width() / 1.5).abs() < tol, "tightened: {r:?}");
+    assert_framed(&rt, id, "after the pinch");
+    let g = under(&rt, x, y);
+    assert!(
+        (g.x - f.x).abs() < tol && (g.y - f.y).abs() < tol,
+        "still under the fingers: {f:?} -> {g:?}"
+    );
 }
 
 /// Pinching out with the crop already at the full frame changes nothing, so it writes no
@@ -3171,7 +3269,7 @@ fn crop_point_on_screen(rt: &Runtime<State>, pt: Pt) -> [f32; 2] {
 
 /// A real two-finger pinch that starts while one finger moves the crop keeps the move (the
 /// second finger cancels the drag, whose draft the pinch takes over) and then resizes the
-/// crop, all as one edit written when the pinch ends.
+/// crop toward the fingers, all as one edit written when the pinch ends.
 #[test]
 fn a_second_finger_keeps_a_crop_move_and_pinches() {
     use rune::TouchPhase;
@@ -3202,9 +3300,13 @@ fn a_second_finger_keeps_a_crop_move_and_pinches() {
     settle(&mut rt, "pinched", idle);
     assert_eq!(done(&rt), before + 1, "the move and the pinch are one edit");
     let r = crop_rect_of(&rt, id);
+    // The pinch shrinks the moved box toward the fingers, so it stays inside it.
+    let e = 1e-4;
     assert!(
-        (r.center().x - moved.center().x).abs() < 0.01
-            && (r.center().y - moved.center().y).abs() < 0.01,
+        r.min.x >= moved.min.x - e
+            && r.min.y >= moved.min.y - e
+            && r.max.x <= moved.max.x + e
+            && r.max.y <= moved.max.y + e,
         "the move was kept: {moved:?} -> {r:?}"
     );
     assert!(

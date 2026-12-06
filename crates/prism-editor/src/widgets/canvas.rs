@@ -764,7 +764,6 @@ pub(crate) fn image_to_local(p: Pt, frame: Rect, img: [f32; 4]) -> [f32; 2] {
 }
 
 /// Points inside the overlay to image (Pt) coordinates, clamped to the tool's frame.
-#[cfg(test)]
 pub(crate) fn local_to_image(x: f32, y: f32, frame: Rect, img: [f32; 4]) -> Pt {
     if img[2] <= 0.0 || img[3] <= 0.0 {
         return frame.min;

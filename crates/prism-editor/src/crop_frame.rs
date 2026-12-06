@@ -2,7 +2,7 @@
 //! so the crop box fills the stage (less [`crate::CROP_FIT_INSET`]), and gestures act on the
 //! crop, not the view. A one-finger drag slides the photo under the box (`widgets::on_canvas`
 //! moves the crop the other way, see [`follow`]), a pinch zooms the photo under the box
-//! (resizing the crop about its centre, [`pinch`]), and a handle drag resizes the box (the
+//! (resizing the crop about the point under the fingers, [`pinch`]), and a handle drag resizes the box (the
 //! view zooming out live while the box would leave the stage, [`keep_on_stage`]), after
 //! which the view animates so the box fills the stage again ([`keep_framed`]). While a
 //! gesture runs, and for a moment after it ends, the zoomed view shows tiles a level coarser;
@@ -250,6 +250,7 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
             from_pan,
             to_pan: pan,
             to_fit: z <= 1.001,
+            settle: false,
         });
         s.sync_zoom_live();
         if z > 1.001 {
@@ -341,7 +342,7 @@ fn rect_path() -> [Seg; 2] {
 }
 
 /// A pinch in the crop view zooms the photo under the crop box: the crop is resized about
-/// its centre by the inverse of the pinch (spreading the fingers crops tighter), keeping
+/// the photo point under the fingers by the inverse of the pinch (spreading the fingers crops tighter), keeping
 /// its aspect, inside the photo and at least 2 % of its short side, and the view follows
 /// so the box keeps filling the stage. The ticks move the draft box only; the end commits
 /// it ([`commit_crop_draft`]).
@@ -365,13 +366,13 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
         .min(frame.height() / h)
         .max(min_side / w.min(h));
     let (nw, nh) = (w * k, h * k);
-    let c = r.center();
-    let cx = c.x.clamp(frame.min.x + nw * 0.5, frame.max.x - nw * 0.5);
-    let cy = c.y.clamp(frame.min.y + nh * 0.5, frame.max.y - nh * 0.5);
-    let next = Rect::new(
-        Pt::new(cx - nw * 0.5, cy - nh * 0.5),
-        Pt::new(cx + nw * 0.5, cy + nh * 0.5),
-    );
+    // About the photo point under the fingers (kept inside the box): the view frames the
+    // box, so that point stays where it is on screen. Then back inside the frame.
+    let f = pinch_point(s, [e.x, e.y], frame, r).unwrap_or_else(|| r.center());
+    let (x0, y0) = (f.x + (r.min.x - f.x) * k, f.y + (r.min.y - f.y) * k);
+    let x0 = x0.clamp(frame.min.x, (frame.max.x - nw).max(frame.min.x));
+    let y0 = y0.clamp(frame.min.y, (frame.max.y - nh).max(frame.min.y));
+    let next = Rect::new(Pt::new(x0, y0), Pt::new(x0 + nw, y0 + nh));
     // Sharp tiles wait until the pinch ends and the view has stayed untouched a moment.
     if ended {
         s.release_crop_tiles();
@@ -398,6 +399,18 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
         tx.instant();
     }
     true
+}
+
+/// The photo point (frame units) under stage point `at` in the crop view, kept inside the
+/// box `r`; `None` before the view has a size.
+fn pinch_point(s: &State, at: [f32; 2], frame: Rect, r: Rect) -> Option<Pt> {
+    let stage = s.zoom.stage_size();
+    let img = s.zoom.image_rect(stage[0], stage[1], frame.width() / frame.height());
+    if !(img[2] > 0.0 && img[3] > 0.0 && at[0].is_finite() && at[1].is_finite()) {
+        return None;
+    }
+    let p = crate::widgets::local_to_image(at[0], at[1], frame, img);
+    Some(Pt::new(p.x.clamp(r.min.x, r.max.x), p.y.clamp(r.min.y, r.max.y)))
 }
 
 /// Ends a pinch: the view takes the framed zoom at once; coarser tiles follow, and the sharp

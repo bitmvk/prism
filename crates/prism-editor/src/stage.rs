@@ -67,6 +67,10 @@ pub(crate) struct ZoomView {
     /// as far as centring any point of the photo, so a framed crop box stays centred up to
     /// the photo's edges (the crop move keeps the box on the photo).
     pub(crate) crop_pan: Cell<bool>,
+    /// True while a double-tap drag zooms and while it then eases back in bounds
+    /// ([`State::sync_free_pan`]): the pan is not clamped, so the photo point under the
+    /// finger stays put instead of an edge sticking to the stage's edge.
+    pub(crate) free_pan: Cell<bool>,
 }
 
 impl Default for ZoomView {
@@ -82,6 +86,7 @@ impl Default for ZoomView {
             covers: Cell::new([0.0; 4]),
             covers_changed: Cell::new(f64::NEG_INFINITY),
             crop_pan: Cell::new(false),
+            free_pan: Cell::new(false),
         }
     }
 }
@@ -180,8 +185,12 @@ impl ZoomView {
     /// can be brought out from under a bar, and a photo that fits is centred in that part
     /// (so the pan is not zero at fit while a bar covers one side only). In the Crop view
     /// ([`Self::crop_pan`]) the pan may instead bring any point of the photo to the centre,
-    /// so a crop box near the photo's edge can be framed centred.
+    /// so a crop box near the photo's edge can be framed centred. Under
+    /// [`Self::free_pan`] the pan is left as it is.
     pub(crate) fn clamp_pan(&self, stage: [f32; 2], img_w: f32, img_h: f32, pan: [f32; 2]) -> [f32; 2] {
+        if self.free_pan.get() {
+            return pan;
+        }
         let [t, r, b, l] = self.covers_in(stage);
         let axis = |pan: f32, img: f32, side: f32, lo: f32, hi: f32| {
             let centre = (lo - hi) * 0.5;
@@ -386,6 +395,8 @@ pub(crate) struct ZoomAnim {
     pub(crate) from_pan: [f32; 2],
     pub(crate) to_pan: [f32; 2],
     pub(crate) to_fit: bool,
+    /// Eases a double-tap drag's free pan back in bounds ([`ZoomView::free_pan`]).
+    pub(crate) settle: bool,
 }
 
 /// Smooth ease-out photo stage & panel resize animation: transforms the photo layers via GPU
@@ -434,6 +445,15 @@ impl State {
         self.pending_chrome_toggle = None;
         self.double_tap_drag = None;
         self.zoom_anim = None;
+        self.sync_free_pan();
+    }
+
+    /// Sets [`ZoomView::free_pan`] from the gesture state: on while a double-tap drag zooms
+    /// or its release eases the pan back in bounds.
+    pub(crate) fn sync_free_pan(&self) {
+        let on = self.double_tap_drag.is_some_and(|d| d.active)
+            || self.zoom_anim.is_some_and(|a| a.settle);
+        self.zoom.free_pan.set(on);
     }
 
     /// Live GPU `(scale, dy)` compensating for an active photo-stage resize animation so the
@@ -489,6 +509,7 @@ impl State {
     /// `(bz, bp)` renders at the current live `(s.zoom.zoom, clamped_pan)` composed with any
     /// active stage-resize animation, with zero `view()` rebuild or re-layout.
     pub(crate) fn sync_zoom_live(&self) {
+        self.sync_free_pan();
         let aspect = self.preview_aspect();
         let (bz, bp) = self.zoom_baked.get();
         let bz = bz.max(1e-4);
@@ -653,6 +674,7 @@ impl State {
             from_pan: self.zoom.clamped_pan(aspect),
             to_pan: [0.0, 0.0],
             to_fit: true,
+            settle: false,
         });
         self.sync_zoom_live();
         if self.rec.is_some() && (self.fit_preview_rev != self.edit_rev || !self.has_preview) {
@@ -702,12 +724,38 @@ impl State {
             from_pan,
             to_pan,
             to_fit: false,
+            settle: false,
         });
         self.sync_zoom_live();
         // Schedule tiles ONCE for the target view while the animation runs.
         self.schedule_zoom_tiles(Quality::Final);
         tx.wake_after(Duration::ZERO);
         tx.instant();
+    }
+
+    /// Ends a double-tap drag's free pan ([`ZoomView::free_pan`]): eases the pan back in
+    /// bounds at the same zoom, or puts it there at once when it already is.
+    fn settle_free_pan(&mut self, aspect: f32, now: f64) {
+        self.zoom.free_pan.set(false);
+        let to_pan = self.zoom.clamped_pan(aspect);
+        let from_pan = self.zoom.pan;
+        self.zoom.pan = to_pan;
+        if (to_pan[0] - from_pan[0]).hypot(to_pan[1] - from_pan[1]) < 0.5 {
+            self.sync_zoom_live();
+            return;
+        }
+        self.zoom.pan = from_pan;
+        self.zoom_anim = Some(ZoomAnim {
+            start_clock: now,
+            duration: ZOOM_ANIM_SECS,
+            from_zoom: self.zoom.zoom,
+            to_zoom: self.zoom.zoom,
+            from_pan,
+            to_pan,
+            to_fit: false,
+            settle: true,
+        });
+        self.sync_zoom_live();
     }
 
     pub(crate) fn finish_unzoom(&mut self) {
@@ -865,6 +913,9 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                     0.0
                 };
                 let factor = 2.0f32.powf(effective_dy / DOUBLE_TAP_ZOOM_PTS_PER_DOUBLING);
+                // Zoom about the tap point without clamping; the release eases it in bounds.
+                s.double_tap_drag = Some(dtd);
+                s.sync_free_pan();
                 let base = s.zoom.with_zoom_pan(dtd.start_zoom, dtd.start_pan);
                 let (next_zoom, next_pan) =
                     base.compute_zoom_at(dtd.start_zoom * factor, dtd.anchor, aspect, s.frame_px);
@@ -953,6 +1004,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
         Phase::Up => {
             if let Some(dtd) = s.double_tap_drag.take() {
                 s.zoom_gesture_active = false;
+                s.sync_free_pan();
                 if d.cancelled() {
                     if dtd.active {
                         if dtd.start_zoom <= 1.001 {
@@ -970,7 +1022,9 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 }
                 if dtd.active {
                     if s.zoom.is_zoomed() {
+                        s.settle_free_pan(aspect, tx.clock().max(s.clock));
                         s.schedule_zoom_tiles(Quality::Final);
+                        tx.wake_after(Duration::ZERO);
                     } else {
                         s.finish_unzoom();
                     }
