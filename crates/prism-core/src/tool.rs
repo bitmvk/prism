@@ -348,6 +348,8 @@ pub struct CpuImage {
 
 pub struct BakeCtx {
     pub input: CpuImage,
+    /// The working space `input` is in.
+    pub working: crate::color::WorkingSpace,
     pub ctx: Ctx,
     pub params: Params,
 }
@@ -411,19 +413,94 @@ pub struct LensWarpParts {
     pub chromatic_aberration: bool,
 }
 
-/// Single-channel or multi-channel float image stored in the edit record.
+/// Single-channel or multi-channel image stored in the edit record, row-major with
+/// channels interleaved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Blob {
     pub width: u32,
     pub height: u32,
     pub channels: u8,
-    pub data: Vec<f32>,
+    pub data: BlobData,
+}
+
+/// A blob's sample storage. `F32` holds arbitrary values (LUTs, displacement fields).
+/// `U8` holds values in 0..=1 quantised to 1/255 (masks), a quarter of the size.
+///
+/// Saved untagged: `F32` as a JSON number array (the format before record version 3),
+/// `U8` as a base64 string.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BlobData {
+    F32(Vec<f32>),
+    U8(#[serde(with = "base64_bytes")] Vec<u8>),
+}
+
+impl BlobData {
+    /// Quantises 0..=1 values (clamped) to `U8`.
+    pub fn u8_from(values: &[f32]) -> Self {
+        Self::U8(
+            values
+                .iter()
+                .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+                .collect(),
+        )
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Self::F32(v) => v.len(),
+            Self::U8(v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Sample `i` as a float (`U8` maps to 0..=1).
+    pub fn get(&self, i: usize) -> f32 {
+        match self {
+            Self::F32(v) => v[i],
+            Self::U8(v) => v[i] as f32 / 255.0,
+        }
+    }
+
+    /// Every sample as a float.
+    pub fn to_f32(&self) -> Vec<f32> {
+        (0..self.len()).map(|i| self.get(i)).collect()
+    }
+}
+
+impl From<Vec<f32>> for BlobData {
+    fn from(v: Vec<f32>) -> Self {
+        Self::F32(v)
+    }
+}
+
+mod base64_bytes {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&STANDARD.encode(v))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let s = <std::borrow::Cow<'de, str>>::deserialize(d)?;
+        STANDARD
+            .decode(s.as_bytes())
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// Slow precompute (ML masks). Returns blobs keyed by Blob param; stored and frozen.
 pub type BakeFn =
     Arc<dyn Fn(BakeCtx) -> BoxFuture<Result<Vec<(String, Blob)>, String>> + Send + Sync>;
+/// Long edge, in pixels, a bake wants its input at for these params and the engine's tool
+/// data; see [`Callbacks::bake_size`].
+pub type BakeSizeFn = Arc<dyn Fn(&Params, &ToolData) -> u32 + Send + Sync>;
 pub type HaloFn = Arc<dyn Fn(&Params, &Ctx) -> u32 + Send + Sync>;
 pub type RoiFn = Arc<dyn Fn(&Params, &Ctx, PxRect) -> PxRect + Send + Sync>;
 pub type MapFn = Arc<dyn Fn(&Params, &Ctx, Pt) -> Pt + Send + Sync>;
@@ -458,6 +535,10 @@ pub struct Callbacks {
     pub stroke: Option<StrokeFn>,
     pub migrate: Option<MigrateFn>,
     pub bake: Option<BakeFn>,
+    /// The input size `bake` wants (a model's input resolution). The input is rendered
+    /// with its long edge near this size, never above full resolution. Unset: full
+    /// resolution.
+    pub bake_size: Option<BakeSizeFn>,
     /// Keeps linked values consistent when one value changes (a Straighten slider that
     /// also sets the rotation, a toggle that recomputes a zoom). Runs exactly once per
     /// [`ToolDef::apply_param`] / [`crate::Engine::set_param`] call, after the new value
@@ -491,6 +572,7 @@ impl std::fmt::Debug for Callbacks {
             .field("bounds", &set(self.bounds.is_some()))
             .field("handles", &set(self.handles.is_some()))
             .field("bake", &set(self.bake.is_some()))
+            .field("bake_size", &set(self.bake_size.is_some()))
             .field("on_change", &set(self.on_change.is_some()))
             .field("frame_probe", &set(self.frame_probe.is_some()))
             .field("lens_warp", &set(self.lens_warp.is_some()))
@@ -698,5 +780,26 @@ impl ToolDef {
         }
         *params = next;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// f32 blobs keep the version 2 number-array form; u8 blobs are a base64 string.
+    #[test]
+    fn blob_data_saves_f32_as_numbers_and_u8_as_base64() {
+        let f = BlobData::F32(vec![0.25, 1.5]);
+        assert_eq!(serde_json::to_string(&f).unwrap(), "[0.25,1.5]");
+        let u = BlobData::u8_from(&[0.0, 0.5, 1.0, 2.0]);
+        assert_eq!(u, BlobData::U8(vec![0, 128, 255, 255]));
+        let json = serde_json::to_string(&u).unwrap();
+        assert_eq!(json, "\"AID//w==\"");
+        for d in [f, u] {
+            let back: BlobData = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+            assert_eq!(back, d);
+        }
+        assert!((BlobData::U8(vec![128]).get(0) - 128.0 / 255.0).abs() < 1e-7);
     }
 }

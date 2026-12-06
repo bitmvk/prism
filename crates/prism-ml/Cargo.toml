@@ -1,0 +1,28 @@
+[package]
+name = "prism-ml"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+# Model-driven inference for AI masks: manifests, the remote catalog, downloads and an
+# ONNX Runtime runner. Implements prism-tools' `MaskRunner`.
+[dependencies]
+prism-core = { path = "../prism-core" }
+prism-tools = { path = "../prism-tools" }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+sha2 = "0.10"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+# ONNX Runtime. Desktop links the prebuilt library ort downloads at build time; Android
+# loads `libonnxruntime.so` from the APK (ORT's official Android build) at run time.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-rustls", "api-22"] }
+[target.'cfg(target_os = "android")'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "xnnpack", "api-22"] }
+
+[dev-dependencies]
+prism-core = { path = "../prism-core", features = ["test-util"] }

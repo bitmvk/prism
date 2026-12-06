@@ -547,7 +547,8 @@ fn bake_tool() -> ToolDef {
                         .data
                         .iter()
                         .map(|p| if p[0] > 0.5 { 1.0 } else { 0.0 })
-                        .collect();
+                        .collect::<Vec<f32>>()
+                        .into();
                     Ok(vec![(
                         "bits".to_string(),
                         Blob {
@@ -614,6 +615,50 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
     assert!(max_diff(&render(&eng, &rec), &baked) <= 1.0 / 255.0 + 1e-6);
 }
 
+/// `bake_size` renders the bake's input near the asked long edge, not at full resolution,
+/// and the half-size mask still lines up with the photo.
+#[test]
+fn bake_size_renders_the_input_at_the_asked_size() {
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let mut def = bake_tool();
+    def.callbacks.bake_size = Some(Arc::new(|_: &prism_core::Params, _: &ToolData| W / 2));
+    let inner = def.callbacks.bake.clone().unwrap();
+    let log = seen.clone();
+    def.callbacks.bake = Some(Arc::new(move |cx: BakeCtx| {
+        *log.lock().unwrap() = Some(cx.input.size);
+        inner(cx)
+    }));
+    let mut reg = registry();
+    reg.add_tool(def).unwrap();
+    let eng = prism_core::Engine::new(gpu(), reg);
+    let mut rec = pattern_record(&eng, "bake-size");
+    let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
+    let src_id = src.id;
+    let base = render(&eng, &rec);
+    let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
+        set_field(p, "tone", "exposure", -2.0f32)
+    });
+    let ms = masked(
+        &mut rec,
+        "baked",
+        vec![layer(src, Combine::Add)],
+        vec![StackEntry::Tool(exp)],
+    );
+    rec.stack.push(StackEntry::Masked(ms));
+    eng.rebake(&mut rec, src_id).unwrap();
+    assert_eq!(*seen.lock().unwrap(), Some(Size::new(W / 2, H / 2)));
+    let baked = render(&eng, &rec);
+    assert!(
+        px(&baked, 63, 10)[0] < px(&base, 63, 10)[0] - 0.1,
+        "bright red side selected"
+    );
+    assert_eq!(
+        px(&baked, 2, 10),
+        px(&base, 2, 10),
+        "dark side not selected"
+    );
+}
+
 #[test]
 fn mask_modifier_feathers_edges() {
     let eng = engine();
@@ -639,8 +684,9 @@ fn mask_modifier_feathers_edges() {
             .next()
             .unwrap()
             .data
-            .iter()
-            .filter(|v| **v > 0.05 && **v < 0.95)
+            .to_f32()
+            .into_iter()
+            .filter(|v| *v > 0.05 && *v < 0.95)
             .count()
     };
     let hard = soft_count(&mut rec);
@@ -1202,7 +1248,7 @@ fn renaming_reuses_every_cached_result() {
 }
 
 #[test]
-fn a_version_1_record_opens_renames_and_saves_as_version_2() {
+fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
     let eng = engine();
     let dir = tmp("format-v1");
     let path = dir.join("pattern.png");
@@ -1240,7 +1286,7 @@ fn a_version_1_record_opens_renames_and_saves_as_version_2() {
     opened.find_mut(tone).unwrap().name = Some("Warm".into());
     SidecarStore.save(&img.id, &opened).unwrap();
     let (_, reopened) = eng.open(&src, &SidecarStore).unwrap();
-    assert_eq!(reopened.format_version, 2);
+    assert_eq!(reopened.format_version, prism_core::edit::FORMAT_VERSION);
     assert_eq!(reopened.find(tone).unwrap().name.as_deref(), Some("Warm"));
     assert_eq!(reopened, opened);
 }

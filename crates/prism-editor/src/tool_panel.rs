@@ -555,7 +555,7 @@ pub(crate) fn list_item_names(label: &str, n: usize) -> Vec<String> {
 pub(crate) fn editable(kind: &ParamKind) -> bool {
     use ParamKind as K;
     match kind {
-        K::Gradient { .. } | K::Path | K::Strokes | K::Lut3d | K::Blob => false,
+        K::Gradient { .. } | K::Path | K::Strokes | K::Lut3d | K::Blob | K::Text { .. } => false,
         K::Struct { fields } => fields.iter().any(|f| !f.hidden && editable(&f.kind)),
         K::List { item, .. } => editable(item),
         _ => true,
@@ -1309,6 +1309,7 @@ pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance, pending: Option
                 }
             }
             ParamValue::Lut3d(blob) | ParamValue::Blob(blob) => blob.hash(h),
+            ParamValue::Text(t) => t.hash(h),
         }
     }
     fn hash_inst(h: &mut impl Hasher, inst: &Instance) {

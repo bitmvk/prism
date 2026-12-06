@@ -28,7 +28,7 @@ use crate::params::{BlobRef, ParamValue, Params};
 use crate::raw::Original;
 use crate::registry::{BITMAP_MASK, Registry};
 use crate::tool::{
-    Advisory, BakeCtx, Blob, CpuImage, Ctx, FrameProbe, HandleShape, InputKind, ProbeCtx,
+    Advisory, BakeCtx, Blob, BlobData, CpuImage, Ctx, FrameProbe, HandleShape, InputKind, ProbeCtx,
     ProbeValue, ToolData, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::util::{Lru, hash_of, mix};
@@ -444,8 +444,9 @@ impl BlobLookup for Lookup<'_> {
         if b.channels < 3 || b.height as usize != n * n {
             return None;
         }
-        let at =
-            |i: usize| -> [f32; 3] { std::array::from_fn(|c| b.data[i * b.channels as usize + c]) };
+        let at = |i: usize| -> [f32; 3] {
+            std::array::from_fn(|c| b.data.get(i * b.channels as usize + c))
+        };
         // Resample (trilinear) to the core's fixed LUT size.
         let m = LUT_SIZE;
         let mut out = Vec::with_capacity(m * m * m);
@@ -511,7 +512,7 @@ pub fn parse_cube(text: &str) -> std::result::Result<Blob, String> {
         width: size as u32,
         height: (size * size) as u32,
         channels: 3,
-        data,
+        data: data.into(),
     })
 }
 
@@ -1372,6 +1373,7 @@ impl Engine {
         let ch = b.channels.max(1) as usize;
         let px: Vec<[f32; 4]> = b
             .data
+            .to_f32()
             .chunks(ch)
             .map(|c| {
                 std::array::from_fn(|i| {
@@ -2702,12 +2704,20 @@ impl Engine {
     // ── bake & freeze ───────────────────────────────────────────────
 
     /// Runs the tool's `bake` on the image at its position and freezes the result.
+    /// Blocks until the bake finishes; see [`Self::bake`] to run it off the UI thread.
     pub fn rebake(&self, rec: &mut EditRecord, inst: InstanceId) -> Result<()> {
-        let target = rec
-            .find(inst)
-            .ok_or(EngineError::UnknownInstance(inst))?
-            .clone();
-        let def = self.def(&target)?;
+        let blobs = self.bake(rec, inst)?;
+        rec.set_baked(inst, blobs);
+        Ok(())
+    }
+
+    /// Runs instance `inst`'s `bake` on the image at its position and returns its blobs,
+    /// for [`EditRecord::set_baked`]. Reads `rec` only, so it can run on a worker thread
+    /// over a copy of the record. The input is rendered at the tool's
+    /// [`crate::tool::Callbacks::bake_size`].
+    pub fn bake(&self, rec: &EditRecord, inst: InstanceId) -> Result<Vec<(String, Blob)>> {
+        let target = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
+        let def = self.def(target)?;
         let Some(bake) = def.callbacks.bake.clone() else {
             return Err(EngineError::Other(format!(
                 "`{}` has no bake callback",
@@ -2718,31 +2728,43 @@ impl Engine {
             Some(ms) => Stop::Before(ms),
             None => Stop::Before(inst),
         };
-        let (frm, ex, _) = self.run_full(rec, 1.0, Some(stop))?;
-        let (size, data) = self.read_frame(&frm, ex.long_edge, 1.0)?;
+        let want =
+            (def.callbacks.bake_size.as_ref()).map(|f| f(&target.params, &self.tool_data()).max(1));
+        let long = self.source(rec)?.size.long_edge() as f32;
+        // The frame at the tool may be smaller than the source (a crop below it): render
+        // once at the source's ratio, then again if the frame came out well short.
+        let mut scale = want.map_or(1.0, |w| (w as f32 / long).min(1.0));
+        let (frm, ex) = loop {
+            let (frm, ex, _) = self.run_full(rec, scale, Some(stop))?;
+            let got = frm.frame.px(ex.long_edge, scale).long_edge() as f32;
+            match want {
+                Some(w) if scale < 1.0 && got < 0.9 * w as f32 => {
+                    let next = (scale * w as f32 / got).min(1.0);
+                    if next <= scale {
+                        break (frm, ex);
+                    }
+                    scale = next;
+                }
+                _ => break (frm, ex),
+            }
+        };
+        let (size, data) = self.read_frame(&frm, ex.long_edge, scale)?;
         let input = CpuImage { size, data };
         let ctx = Self::ctx_for_src(
             &ex.src,
-            1.0,
+            scale,
             frm.frame,
             ex.plan.tool_data.clone(),
             ex.plan.warp.as_ref(),
         );
         drop(ex);
-        let blobs = pollster::block_on(bake(BakeCtx {
+        pollster::block_on(bake(BakeCtx {
             input,
+            working: rec.working.clone(),
             ctx,
             params: target.params.clone(),
         }))
-        .map_err(EngineError::Other)?;
-        for (key, blob) in blobs {
-            let r = rec.put_blob(blob);
-            rec.find_mut(inst)
-                .unwrap()
-                .params
-                .set(&key, ParamValue::Blob(Some(r)));
-        }
-        Ok(())
+        .map_err(EngineError::Other)
     }
 
     /// Replaces a ministack's mask with a frozen bitmap of its current result. Uses the
@@ -2761,7 +2783,7 @@ impl Engine {
             width: size.w,
             height: size.h,
             channels: 1,
-            data,
+            data: BlobData::u8_from(&data),
         });
         let def = self
             .registry

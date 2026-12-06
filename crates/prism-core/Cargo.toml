@@ -21,6 +21,7 @@ toml.workspace = true
 regex.workspace = true
 pollster.workspace = true
 thiserror.workspace = true
+base64.workspace = true
 rawler = "0.8"
 # Embedded JPEG previews: header scan (memchr) and DCT-scaled decode (jpeg-decoder).
 memchr = "2"

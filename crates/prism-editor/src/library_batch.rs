@@ -511,7 +511,7 @@ mod tests {
                 width: 1,
                 height: 1,
                 channels: 1,
-                data: vec![0.0],
+                data: vec![0.0].into(),
             };
             from.blobs.insert(BlobRef(b.into()), data);
         }

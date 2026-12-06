@@ -14,6 +14,7 @@ use prism_core::tool::{
 use prism_core::{ParamPath, Params};
 use std::sync::Arc;
 
+pub mod ai_mask;
 pub mod lensfun;
 pub mod vignette_correction;
 
@@ -114,6 +115,18 @@ fn packages() -> Vec<ToolDef> {
         package!("mask/brush", ["tool.toml", "shader.wgsl", "icon.svg", "eraser.svg"]),
         package!("mask/luminance", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("mask/color", ["tool.toml", "shader.wgsl", "icon.svg"]),
+        package!(
+            "mask/subject",
+            [
+                "tool.toml",
+                "common.wgsl",
+                "refine.wgsl",
+                "feather_h.wgsl",
+                "feather_v.wgsl",
+                "out.wgsl",
+                "icon.svg"
+            ]
+        ),
         package!(
             "mask/feather",
             [
@@ -2006,6 +2019,11 @@ fn attach_callbacks(def: &mut ToolDef) {
             cb.migrate = Some(Arc::new(vignette_correction::migrate));
         }
         "builtin.mask.feather" => cb.halo = Some(Arc::new(feather_halo)),
+        ai_mask::SUBJECT => {
+            cb.halo = Some(Arc::new(ai_mask::halo));
+            cb.bake = Some(Arc::new(ai_mask::bake));
+            cb.bake_size = Some(Arc::new(ai_mask::bake_size));
+        }
         "builtin.mask.linear" => {
             cb.handles = Some(Arc::new(linear_handles));
             cb.drag = Some(Arc::new(linear_drag));

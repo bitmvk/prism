@@ -340,6 +340,12 @@ pub enum ParamKind {
     Strokes,
     Lut3d,
     Blob,
+    /// A string, such as an id naming a model. Shaders see only whether it is non-empty
+    /// (a `u32`), and the editor shows no slider for it.
+    Text {
+        #[serde(default)]
+        default: String,
+    },
     Struct {
         fields: Vec<ParamSpec>,
     },
@@ -370,6 +376,7 @@ pub enum ParamValue {
     Strokes(Vec<Stroke>),
     Lut3d(Option<BlobRef>),
     Blob(Option<BlobRef>),
+    Text(String),
     Struct(BTreeMap<String, ParamValue>),
     List(Vec<ParamValue>),
 }
@@ -415,6 +422,7 @@ impl ParamKind {
             K::Strokes => V::Strokes(Vec::new()),
             K::Lut3d => V::Lut3d(None),
             K::Blob => V::Blob(None),
+            K::Text { default } => V::Text(default.clone()),
             K::Struct { fields } => V::Struct(
                 fields
                     .iter()
@@ -444,7 +452,8 @@ impl ParamKind {
             | (K::Path, V::Path(_))
             | (K::Strokes, V::Strokes(_))
             | (K::Lut3d, V::Lut3d(_))
-            | (K::Blob, V::Blob(_)) => true,
+            | (K::Blob, V::Blob(_))
+            | (K::Text { .. }, V::Text(_)) => true,
             (K::Enum { options, .. }, V::Enum(i)) => *i < options.len(),
             (K::Struct { fields }, V::Struct(m)) => fields
                 .iter()
@@ -677,6 +686,7 @@ fn floats_are_finite(v: &ParamValue) -> bool {
         | V::Enum(_)
         | V::Lut3d(_)
         | V::Blob(_)
+        | V::Text(_)
         | V::Struct(_)
         | V::List(_) => true,
     }

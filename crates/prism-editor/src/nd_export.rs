@@ -957,7 +957,7 @@ pub(crate) mod tests {
                 width: data.len() as u32,
                 height: 1,
                 channels: 1,
-                data,
+                data: data.into(),
             },
         );
         let export = jpeg(16, 16, None);

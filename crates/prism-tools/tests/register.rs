@@ -48,9 +48,9 @@ fn all_builtins_register_and_validate() {
     if let Err(e) = reg.install(&prism_tools::Builtins) {
         panic!("{e}");
     }
-    // 24 = 23 built-in packages + the core bitmap mask. Basic is split into Tone and
-    // Presence; Vignette Correction joined the raw block.
-    assert_eq!(reg.tools().count(), 24);
+    // 25 = 24 built-in packages + the core bitmap mask. Basic is split into Tone and
+    // Presence; Vignette Correction joined the raw block; Subject is the AI mask.
+    assert_eq!(reg.tools().count(), 25);
 }
 
 #[test]

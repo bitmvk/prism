@@ -170,7 +170,10 @@ pub struct EditRecord {
 /// [`crate::Engine::upgrade`] raises its version. Older builds read a version 2 record too:
 /// without `deny_unknown_fields` they drop instance names silently, which is acceptable for
 /// display-only data. (A mask saved without a name does not read in a version 1 build.)
-pub const FORMAT_VERSION: u32 = 2;
+/// 3 added u8 blobs ([`crate::tool::BlobData::U8`], a base64 string); f32 blobs keep the
+/// old number-array form, so older records read unchanged. A version 2 build fails to
+/// read a record holding a u8 blob.
+pub const FORMAT_VERSION: u32 = 3;
 
 impl EditRecord {
     pub fn new(source: SourceRef) -> Self {
@@ -223,6 +226,23 @@ impl EditRecord {
         let r = BlobRef(format!("{:016x}", crate::util::hash_of(&blob)));
         self.blobs.insert(r.clone(), blob);
         r
+    }
+
+    /// Stores blobs from [`crate::Engine::bake`] and points instance `inst`'s Blob params
+    /// at them. Returns `false` (and stores nothing) when `inst` is gone. The blobs they
+    /// held before stay in [`Self::blobs`], so undo can return to them.
+    pub fn set_baked(&mut self, inst: InstanceId, blobs: Vec<(String, Blob)>) -> bool {
+        if self.find(inst).is_none() {
+            return false;
+        }
+        for (key, blob) in blobs {
+            let r = self.put_blob(blob);
+            let target = self.find_mut(inst).expect("checked above");
+            target
+                .params
+                .set(&key, crate::params::ParamValue::Blob(Some(r)));
+        }
+        true
     }
 
     /// Visits every instance (stack tools, raw tools, mask sources and modifiers).

@@ -1,0 +1,167 @@
+//! A model's manifest: what the generic runner needs to feed it and read its mask.
+
+use crate::{MlError, Result};
+use serde::{Deserialize, Serialize};
+
+/// Describes one model. Saved as `manifest.json` next to `model.onnx`, and the body of a
+/// catalog entry.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    /// Stable id saved in edit records (`subject.birefnet-lite`).
+    pub id: String,
+    /// Shown in Settings and in a mask's settings.
+    pub name: String,
+    pub kind: Kind,
+    /// One line for Settings (speed, quality, size).
+    #[serde(default)]
+    pub description: String,
+    /// SPDX id or a short name, shown in Settings.
+    #[serde(default)]
+    pub license: String,
+    pub input: InputSpec,
+    pub output: OutputSpec,
+}
+
+/// What a model makes; which add-layer entries offer it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// The salient subject (Subject, and Background inverted).
+    Subject,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputSpec {
+    /// The input tensor's name; the first input when absent.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Input sizes the model runs at, in px (the long edge with [`Aspect::Keep`]). A
+    /// fixed-size model lists one; quality picks among several.
+    pub sizes: Vec<u32>,
+    #[serde(default)]
+    pub aspect: Aspect,
+    #[serde(default)]
+    pub layout: Layout,
+    /// Per-channel `(x - mean) / std`, applied to sRGB values in 0..1 (or 0..255 with
+    /// `scale = 255`).
+    #[serde(default = "zeros")]
+    pub mean: [f32; 3],
+    #[serde(default = "ones")]
+    pub std: [f32; 3],
+    /// What 1.0 (white) is before `mean` / `std`: 1 or 255.
+    #[serde(default = "one")]
+    pub scale: f32,
+}
+
+/// How the photo is fitted to the input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum Aspect {
+    /// Squeezed into `size × size` (most segmentation models).
+    #[default]
+    Stretch,
+    /// Long edge `size`, short edge rounded to a multiple of `multiple` (dynamic-shape
+    /// models).
+    Keep { multiple: u32 },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Layout {
+    #[default]
+    Nchw,
+    Nhwc,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutputSpec {
+    /// The output tensor's name; `index` when absent.
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub index: usize,
+    /// Channel holding the mask, for outputs with more than one.
+    #[serde(default)]
+    pub channel: usize,
+    #[serde(default)]
+    pub activation: Activation,
+    #[serde(default)]
+    pub normalize: Normalize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Activation {
+    /// The output is already 0..1.
+    #[default]
+    None,
+    /// The output is logits.
+    Sigmoid,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Normalize {
+    #[default]
+    None,
+    /// Stretched so the lowest value is 0 and the highest 1 (IS-Net's reference code).
+    MinMax,
+}
+
+fn zeros() -> [f32; 3] {
+    [0.0; 3]
+}
+fn ones() -> [f32; 3] {
+    [1.0; 3]
+}
+fn one() -> f32 {
+    1.0
+}
+
+impl Manifest {
+    /// Rejects manifests the runner cannot follow.
+    pub fn validate(&self) -> Result<()> {
+        let bad = |m: &str| Err(MlError::Manifest(format!("`{}`: {m}", self.id)));
+        let id_ok = !self.id.is_empty()
+            && self
+                .id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        if !id_ok {
+            return bad("ids use letters, digits, `.`, `-` and `_`");
+        }
+        if self.input.sizes.is_empty() || self.input.sizes.iter().any(|s| !(32..=4096).contains(s))
+        {
+            return bad("input sizes must be 32..=4096 px");
+        }
+        if let Aspect::Keep { multiple } = self.input.aspect
+            && !(1..=256).contains(&multiple)
+        {
+            return bad("`multiple` must be 1..=256");
+        }
+        if self.input.std.iter().any(|s| *s == 0.0 || !s.is_finite()) || self.input.scale <= 0.0 {
+            return bad("`std` and `scale` must be non-zero");
+        }
+        Ok(())
+    }
+
+    /// The input size for `quality`: the smallest, middle or largest of `sizes`.
+    pub fn size_for(&self, quality: prism_tools::ai_mask::Quality) -> u32 {
+        use prism_tools::ai_mask::Quality as Q;
+        let mut s = self.input.sizes.clone();
+        s.sort_unstable();
+        match quality {
+            Q::Fast => s[0],
+            Q::Balanced => s[(s.len() - 1) / 2],
+            Q::Best => s[s.len() - 1],
+        }
+    }
+
+    /// Whether quality changes anything (the model takes more than one size).
+    pub fn has_quality(&self) -> bool {
+        self.input.sizes.len() > 1
+    }
+}

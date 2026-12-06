@@ -99,7 +99,7 @@ fn kind_ty(kind: &ParamKind, struct_name: &str) -> WTy {
     match kind {
         K::Float { .. } | K::Angle { .. } => WTy::F32,
         K::Int { .. } => WTy::I32,
-        K::Bool { .. } | K::Enum { .. } | K::Blob => WTy::U32,
+        K::Bool { .. } | K::Enum { .. } | K::Blob | K::Text { .. } => WTy::U32,
         K::Range { .. } => core_struct(
             "CoreRange",
             &[("lo", WTy::F32), ("hi", WTy::F32), ("feather", WTy::F32)],
@@ -444,6 +444,7 @@ fn write_value(
             }
         }
         (_, V::Blob(r)) => put_u32s(buf, off, &[r.is_some() as u32]),
+        (_, V::Text(t)) => put_u32s(buf, off, &[!t.is_empty() as u32]),
         (K::Struct { fields }, V::Struct(m)) => {
             let ty = kind_ty(kind, "S");
             let WTy::Struct(_, tys) = ty else {

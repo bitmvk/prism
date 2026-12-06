@@ -1,0 +1,82 @@
+# Subject: a mask made by a segmentation model. The model runs once, in the `bake`
+# callback (see src/ai_mask.rs), and its low-resolution mask is frozen in `bitmap`; it is
+# not rerun when anything below changes, only when the user asks (Redo mask).
+#
+# The passes lift that mask to render resolution by joint bilateral upsampling guided by
+# the photo, so its edges land on the photo's edges, then apply the fine-tune controls in
+# Photoshop's order: feather, shift edge, contrast. "Background" is this layer inverted.
+id = "builtin.mask.subject"
+version = 1
+name = "Subject"
+icon = "icon.svg"
+input = "rgb"
+output = "mask"
+placement = "middle"
+category = "masking"
+
+[kind]
+type = "filter"
+
+[[kind.passes]]
+name = "refine"
+wgsl = "refine.wgsl"
+reads = ["input"]
+writes = { name = "refined", format = "r32f" }
+
+[[kind.passes]]
+name = "feather_h"
+wgsl = "feather_h.wgsl"
+reads = ["refined"]
+writes = { name = "feather_h", format = "r32f" }
+when = ["feather"]
+
+[[kind.passes]]
+name = "feather_v"
+wgsl = "feather_v.wgsl"
+reads = ["feather_h"]
+writes = { name = "soft", format = "r32f" }
+when = ["feather"]
+fallback = "refined"
+
+[[kind.passes]]
+name = "out"
+wgsl = "out.wgsl"
+reads = ["soft"]
+writes = { name = "out", format = "r32f" }
+
+[[params]]
+key = "bitmap"
+label = "Mask"
+kind = "blob"
+hidden = true
+
+# The catalog id of the model that made `bitmap` (and that Redo mask runs).
+[[params]]
+key = "model"
+label = "Model"
+kind = { text = { default = "" } }
+hidden = true
+
+# Input resolution for models that take more than one (see the model's manifest).
+[[params]]
+key = "quality"
+label = "Quality"
+kind = { enum = { default = 1, options = ["Fast", "Balanced", "Best"] } }
+hidden = true
+
+[[params]]
+key = "feather"
+label = "Feather"
+kind = { float = { default = 0.0, min = 0.0, max = 50.0, unit = "source_pixels" } }
+
+# Grows (+) or shrinks (-) the selection across its soft edge.
+[[params]]
+key = "shift"
+label = "Shift Edge"
+kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+
+# Hardens the edge around its middle without moving it.
+[[params]]
+key = "contrast"
+label = "Edge Contrast"
+kind = { float = { default = 0.0, min = 0.0, max = 100.0 } }

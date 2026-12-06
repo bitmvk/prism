@@ -349,7 +349,7 @@ fn hostile_records_open_the_plain_jpeg() {
                     width: 4,
                     height: 4,
                     channels: 3,
-                    data: vec![0.0; 5],
+                    data: vec![0.0; 5].into(),
                 },
             );
         }),

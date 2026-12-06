@@ -14,6 +14,9 @@ const H: u32 = 1920;
 /// on an analysis texel boundary; the full-resolution guide then puts the edge back on the
 /// source pixel boundary.
 const EDGE: u32 = 1000;
+/// Most a frozen mask may differ from the live one: it is stored as u8, rounded to the
+/// nearest 1/255.
+const U8_STEP: f32 = 0.5 / 255.0 + 1e-4;
 const FULL: RenderRequest = RenderRequest {
     roi: None,
     scale: 1.0,
@@ -192,7 +195,7 @@ fn preview_and_export_select_the_same_regions() {
         .zip(&frozen)
         .map(|(a, b)| (a - b).abs())
         .fold(0.0, f32::max);
-    assert!(d < 1e-4, "frozen mask differs by {d}");
+    assert!(d < U8_STEP, "frozen mask differs by {d}");
 }
 
 #[test]
@@ -654,7 +657,7 @@ fn freeze_mask_uses_the_tiled_full_resolution_path() {
         .zip(&after)
         .map(|(a, b)| (a - b).abs())
         .fold(0.0, f32::max);
-    assert!(d < 1e-4, "frozen mask differs by {d}");
+    assert!(d < U8_STEP, "frozen mask differs by {d}");
 }
 
 /// A crop above the mask does not change what `freeze_mask` stores: the bitmap covers the
@@ -688,5 +691,5 @@ fn freeze_mask_ignores_geometry_above_the_stack() {
         .zip(&after)
         .map(|(a, b)| (a - b).abs())
         .fold(0.0, f32::max);
-    assert!(d < 1e-3, "frozen mask differs by {d}");
+    assert!(d < 1e-3 + U8_STEP, "frozen mask differs by {d}");
 }
