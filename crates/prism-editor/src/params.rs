@@ -240,6 +240,7 @@ pub(crate) fn write_param(
         return;
     }
     // Even an unchanged Final value re-renders: a gesture's release asks for the Final frame.
+    s.live_edit = (quality == Quality::Interactive).then_some(id);
     s.edit(quality, |rec| {
         if let Some(inst) = rec.find_mut(id) {
             inst.params = params;

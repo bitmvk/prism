@@ -48,6 +48,12 @@ pub struct State {
     pub(crate) scene_pending: Option<fn(&mut State)>,
     pub(crate) opened: Latest<Result<Opened, OpenErr>>,
     pub(crate) rendered: Latest<Result<PreviewOut, String>>,
+    /// A live edit arrived while an Interactive fit render ran: it renders once that one
+    /// lands (`State::render_inner`), so a drag shows a frame per render, not none.
+    pub(crate) deferred_interactive: bool,
+    /// The instance the running slider gesture edits: its renders don't cache results from
+    /// it up, so its cached input survives the gesture (`Engine::render_texture_live`).
+    pub(crate) live_edit: Option<InstanceId>,
     /// Stage-3 background upgrade slot: builds the full-quality preview proxy after Stage 2
     /// lands so editing stays responsive on the binned proxy meanwhile.
     pub(crate) proxy_upgrade: Latest<Result<ProxyUpgradeOut, String>>,
@@ -502,6 +508,8 @@ impl State {
             scene_pending: None,
             opened: Latest::default(),
             rendered: Latest::default(),
+            deferred_interactive: false,
+            live_edit: None,
             proxy_upgrade: Latest::default(),
             embedded_slot: Arc::new(Mutex::new(None)),
             waker: None,
@@ -848,9 +856,17 @@ impl State {
         self.matrix_last_tap = None;
         if let Some(rec) = &mut self.rec {
             self.history.before_edit(rec);
+            // A Final edit that changes nothing (a gesture's release on its last value)
+            // keeps `edit_rev`: what that revision has in flight or on screen stays current.
+            let before = (quality == Quality::Final).then(|| rec.clone());
+            if quality != Quality::Interactive {
+                self.live_edit = None;
+            }
             f(rec);
             self.history.after_edit(rec, quality, self.engine.as_deref());
-            self.edit_rev += 1;
+            if before.as_ref() != Some(rec) {
+                self.edit_rev += 1;
+            }
             // Zoomed in the crop view, an edit (a slider, a box change) renders sharp tiles
             // only once things settle; a touch still running keeps them held.
             if matches!(crop_view(self), Some(CropView::Crop(_)))

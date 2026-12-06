@@ -220,7 +220,7 @@ impl State {
         // Protect the next-coarser pyramid level while zoomed so quick progressive passes
         // are not evicted before the target level lands.
         if ns == tiles::TileNamespace::Edited && level > 0 {
-            let coarse = level - 1;
+            let coarse = tiles::Pyramid::coarse_level(level);
             let (cx0, cx1, cy0, cy1) = pyramid.visible_tile_range(coarse, uv);
             for ty in cy0..=cy1 {
                 for tx in cx0..=cx1 {
@@ -336,7 +336,7 @@ impl State {
 
     /// Queues missing pyramid tiles for the current zoomed viewport:
     /// - When the last zoomed render was slow (> 100 ms) and `target_level > 0`, first queues
-    ///   one batched visible ROI at `target_level - 1` (quick coarser pass) before the target
+    ///   one batched visible ROI at [`tiles::Pyramid::coarse_level`] (quick coarser pass) before the target
     ///   level, for both `Final` and `Interactive` zoomed updates.
     /// - The entire missing visible tile-aligned region renders in ONE single-ROI engine call
     ///   and slices into 256 px tiles on the CPU so the visible set arrives together in one go.
@@ -371,7 +371,7 @@ impl State {
         // render's timing) and no margin ring: the sharp tiles follow once it settles.
         let unsettled = ns == tiles::TileNamespace::Edited && self.crop_unsettled();
         let level = if unsettled {
-            target.saturating_sub(1)
+            tiles::Pyramid::coarse_level(target)
         } else {
             target
         };
@@ -381,6 +381,7 @@ impl State {
         let generation = self.generation.load(Ordering::SeqCst);
         let edit_rev = self.edit_rev;
         let needs_full_proxy = self.needs_full_proxy;
+        let live = self.live_edit.filter(|_| quality == Quality::Interactive);
 
         let make_batch = |lvl: u8,
                           bx0: u32,
@@ -412,6 +413,7 @@ impl State {
                 is_visible,
                 is_coarse_pass,
                 quality: q,
+                live,
             }
         };
 
@@ -453,14 +455,14 @@ impl State {
         let target_missing = missing_bounds(level, tx0, tx1, ty0, ty1);
 
         // 0. Adaptive quick coarser pass when the last zoomed render was slow (> 100 ms):
-        //    re-render the visible area at `level - 1` first, then `level`.
+        //    re-render the visible area at the coarse level first, then `level`.
         if ns == tiles::TileNamespace::Edited
             && !unsettled
             && level > 0
             && self.last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS
             && target_missing.is_some()
         {
-            let coarse = level - 1;
+            let coarse = tiles::Pyramid::coarse_level(level);
             let (cx0, cx1, cy0, cy1) = pyramid.visible_tile_range(coarse, visible_uv);
             if let Some((cvx0, cvx1, cvy0, cvy1)) = missing_bounds(coarse, cx0, cx1, cy0, cy1) {
                 jobs.push(make_batch(
@@ -560,6 +562,7 @@ impl State {
             return;
         };
         let (lock, gens) = (self.render_lock.clone(), self.generation.clone());
+        let live = self.live_edit.filter(|_| quality == Quality::Interactive);
         self.render_in_flight = Some(generation);
         if track_slow {
             self.note_render_started(generation);
@@ -587,6 +590,7 @@ impl State {
                         edit_rev,
                         binned,
                         &|| gens.load(Ordering::SeqCst) != generation,
+                        live,
                     )
                 },
                 |e| e,
@@ -640,6 +644,7 @@ impl State {
                         edit_rev,
                         false,
                         &|| open_gens.load(Ordering::SeqCst) != open_gen,
+                        None,
                     )?;
                     Ok(ProxyUpgradeOut {
                         open_gen,
@@ -888,6 +893,26 @@ impl State {
         {
             return;
         }
+        // Finish the current, render the latest: while a live edit's render runs (the
+        // Interactive fit render, or zoomed its visible tiles), a newer live edit waits for
+        // it instead of abandoning it (a stack slower than the finger would otherwise never
+        // land a frame). It lands and shows; then one render of the record as it is by then
+        // follows (`deferred_interactive`, in `poll`).
+        let zoomed = self.effective_tile_zoom().is_zoomed();
+        let live_fit_running = !zoomed
+            && self.rendered.is_pending()
+            && self
+                .last_preview_render
+                .as_ref()
+                .is_some_and(|(g, _, cv, _, q)| {
+                    *g == current_gen && *q == Quality::Interactive && *cv == next_crop_view
+                });
+        let live_tiles_running = zoomed && self.tile_worker.running_live_edit();
+        if quality == Quality::Interactive && (live_fit_running || live_tiles_running) {
+            self.deferred_interactive = true;
+            return;
+        }
+        self.deferred_interactive = false;
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         // A new request supersedes any gesture-end fallback. `poll` starts one only when
         // an interactive frame has actually landed and nothing newer is in flight, so a
@@ -1051,6 +1076,7 @@ impl State {
                             gens.load(Ordering::SeqCst) != generation
                                 || open_gens.load(Ordering::SeqCst) != open_gen
                         },
+                        None,
                     )?;
                     out.open_gen = open_gen;
                     Ok(out)
@@ -1405,7 +1431,7 @@ pub(crate) fn render_preview(
     crop_view: Option<CropView>,
     edit_rev: u64,
 ) -> Result<PreviewOut, String> {
-    render_preview_with(eng, rec, generation, quality, crop_view, edit_rev, false, &|| false)
+    render_preview_with(eng, rec, generation, quality, crop_view, edit_rev, false, &|| false, None)
 }
 
 /// [`render_preview`], abandoned (answering [`PreviewOut::skip`]) once `stale` says a newer
@@ -1420,6 +1446,7 @@ pub(crate) fn render_preview_with(
     edit_rev: u64,
     binned: bool,
     stale: &(dyn Fn() -> bool + Sync),
+    live: Option<InstanceId>,
 ) -> Result<PreviewOut, String> {
     // The frame at scale 1 sets the preview density.
     let frame = eng
@@ -1438,7 +1465,7 @@ pub(crate) fn render_preview_with(
 
     // Straight into a texture Rune samples: no readback, CPU copy or upload.
     let t0 = std::time::Instant::now();
-    let (tex, stats) = match eng.render_texture_unless(rec, req, stale) {
+    let (tex, stats) = match eng.render_texture_live(rec, req, stale, live) {
         Ok(r) => r,
         Err(prism_core::engine::EngineError::Abandoned) => {
             return Ok(PreviewOut::skip(generation, quality));
@@ -1962,7 +1989,10 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     if batch.ns == tiles::TileNamespace::Edited {
                         let tag = (batch.edit_rev, batch.generation, batch.level);
                         if batch.is_coarse_pass {
-                            if batch.edit_rev < s.edit_rev || tag <= s.last_committed_tile {
+                            // An older live edit's pass still shows while a newer one waits
+                            // for it (`deferred_interactive`): it is that drag's progress.
+                            let behind = batch.edit_rev < s.edit_rev && !s.deferred_interactive;
+                            if behind || tag <= s.last_committed_tile {
                                 continue;
                             }
                         } else if batch.edit_rev < s.last_committed_tile.0
@@ -2215,6 +2245,11 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 // No engine: it was already lost and dropped; this error is stale.
             }
         }
+    }
+    // A live edit that waited for the live render just landed renders now.
+    if s.deferred_interactive && !s.rendered.is_pending() && !s.tile_worker.running_live_edit()
+    {
+        s.render(Quality::Interactive);
     }
     // Stage 3 (full-quality preview proxy) completion.
     if let Some(r) = s.proxy_upgrade.take() {

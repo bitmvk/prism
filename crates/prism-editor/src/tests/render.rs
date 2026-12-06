@@ -956,8 +956,8 @@ fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
                 if lvl < p.max_level {
                     let ratio = p.level_scale(lvl) / p.level_scale(lvl - 1);
                     assert!(
-                        (ratio - 2.0).abs() < 1e-4,
-                        "frame {frame:?}: power-of-two step at lvl {lvl}: ratio={ratio}"
+                        (ratio - std::f32::consts::SQRT_2).abs() < 1e-4,
+                        "frame {frame:?}: √2 step at lvl {lvl}: ratio={ratio}"
                     );
                 }
             }
@@ -1609,6 +1609,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
             is_visible: true,
             is_coarse_pass: false,
             quality: Quality::Final,
+            live: None,
         };
         let batch = tiles::render_tile_batch(&eng, &batch_job).unwrap();
         (t.elapsed().as_secs_f64() * 1000.0, batch)
@@ -3723,21 +3724,34 @@ fn perf_slider_drag_ui_time() {
         ("builtin.vignette", &["amount"], 20.0),
         ("builtin.sharpen", &["amount"], 50.0),
     ];
-    for big in [false, true] {
+    // 0: Tone alone; 1: Tone under 7 tools; 2: Tone in the middle (3 below, 4 above).
+    for case in [0, 1, 2] {
+        let big = case > 0;
         for zoomed in [false, true] {
-            let mut rt = big_opened();
+            let mut rt = phone_sized_opened();
+            let below = if case == 2 { &above[..3] } else { &above[..0] };
+            let over = if case == 2 { &above[3..] } else if big { &above[..] } else { &above[..0] };
+            for (tool, path, v) in below {
+                rt.update(|s, _| {
+                    add_tool(s, &ToolId::new(tool));
+                    let id = s.selected.unwrap();
+                    let p: Vec<Seg> = path.iter().map(|k| Seg::Key((*k).into())).collect();
+                    set_param(s, id, &p, *v, Quality::Final);
+                });
+                settle(&mut rt, "added below", idle);
+            }
             rt.update(|s, _| {
                 add_tool(s, &ToolId::new("builtin.tone"));
             });
             settle(&mut rt, "tone", idle);
             let tone = rt.state.selected.unwrap();
             if big {
-                for (tool, path, v) in above {
+                for (tool, path, v) in over {
                     rt.update(|s, _| {
                         add_tool(s, &ToolId::new(tool));
                         let id = s.selected.unwrap();
                         let p: Vec<Seg> = path.iter().map(|k| Seg::Key((*k).into())).collect();
-                        set_param(s, id, &p, v, Quality::Final);
+                        set_param(s, id, &p, *v, Quality::Final);
                     });
                     settle(&mut rt, "added", idle);
                 }
@@ -3756,6 +3770,7 @@ fn perf_slider_drag_ui_time() {
             rt.frame(1.0);
             let (cx, cy) = rt.find(&param_key(tone, &tone_path)).expect("exposure slider");
             let mut steps = Vec::new();
+            let mut queue = Vec::new();
             let gen0 = rt.state.generation.load(Ordering::SeqCst);
             let jobs0 = rt.state.tile_worker.jobs_submitted();
             rt.pointer_down(cx, cy);
@@ -3765,21 +3780,65 @@ fn perf_slider_drag_ui_time() {
                 rt.pointer_move(cx + i as f32 * 3.0, cy);
                 rt.frame(1.0 / 60.0);
                 steps.push(t0.elapsed().as_secs_f64() * 1e3);
+                // How long a UI frame would wait on the shared GPU queue now.
+                let gpu = rt.state.engine.as_ref().unwrap().gpu();
+                let t1 = Instant::now();
+                gpu.queue.submit([]);
+                gpu.wait().unwrap();
+                queue.push(t1.elapsed().as_secs_f64() * 1e3);
+                // A finger moves about every 16 ms.
+                std::thread::sleep(std::time::Duration::from_millis(16));
             }
             let gens = rt.state.generation.load(Ordering::SeqCst) - gen0;
             let jobs = rt.state.tile_worker.jobs_submitted() - jobs0;
             rt.pointer_up(cx + 90.0, cy);
             let t0 = Instant::now();
-            settle(&mut rt, "settled", idle);
+            let shown_ms = std::cell::Cell::new(None);
+            settle(&mut rt, "settled", |s| {
+                // The sharp result on screen: the fit render, or the visible tiles.
+                let shown = if s.zoom.is_zoomed() {
+                    s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+                } else {
+                    !s.rendered.is_pending() && s.render_in_flight.is_none()
+                };
+                if shown && shown_ms.get().is_none() {
+                    shown_ms.set(Some(t0.elapsed().as_secs_f64() * 1e3));
+                }
+                idle(s)
+            });
             let settle_ms = t0.elapsed().as_secs_f64() * 1e3;
+            println!("PERF   sharp on screen after {:7.1} ms", shown_ms.get().unwrap_or(f64::NAN));
             let n = rt.state.rec.as_ref().unwrap().stack.len();
             steps.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            queue.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            println!(
+                "PERF case {case} stack={n:2} zoomed={zoomed:5}: GPU queue wait per step mean {:6.1} ms, p50 {:6.1}, max {:6.1}",
+                queue.iter().sum::<f64>() / queue.len() as f64,
+                queue[queue.len() / 2],
+                queue[queue.len() - 1]
+            );
             let mean = steps.iter().sum::<f64>() / steps.len() as f64;
             println!(
-                "PERF stack={n:2} zoomed={zoomed:5}: step mean {mean:6.1} ms, p50 {:6.1}, max {:6.1}; settle {settle_ms:7.1} ms; in 30 steps: {gens} generations, {jobs} tile jobs",
+                "PERF case {case} stack={n:2} zoomed={zoomed:5}: step mean {mean:6.1} ms, p50 {:6.1}, max {:6.1}; settle {settle_ms:7.1} ms; in 30 steps: {gens} generations, {jobs} tile jobs",
                 steps[steps.len() / 2],
                 steps[steps.len() - 1]
             );
         }
     }
+}
+
+/// A 6000×4000 photo (a phone camera's size), opened, for the perf probes.
+fn phone_sized_opened() -> Runtime<State> {
+    let (w, h) = (6000u32, 4000u32);
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x ^ y) % 256) as u8])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    open_via(&mut rt, "phone.png", png.into_inner());
+    settle(&mut rt, "phone photo", |s| s.has_preview && idle(s));
+    rt
 }

@@ -80,10 +80,12 @@ pub(crate) struct StagedTile {
     pub px_rect: [u32; 4],
 }
 
-/// Discrete power-of-two zoom pyramid for a photo of full output size `frame_px`.
+/// Discrete zoom pyramid for a photo of full output size `frame_px`.
 ///
 /// Level 0 has `scale = fit_scale` (`PREVIEW_LONG_EDGE / long_edge`, capped at `1.0`).
-/// Each higher level doubles scale (`fit_scale * 2^level`) up to `1.0` (1:1).
+/// Each higher level grows the scale by √2 (`fit_scale * √2^level`) up to `1.0` (1:1), so
+/// the level a view needs renders at most twice the pixels it shows (doubling steps
+/// rendered up to four times as many). [`Pyramid::coarse_level`] is a quarter of them.
 /// Every tile at level `L` uses the exact same `scale` and `proxy_scale`, and occupies an
 /// exact integer grid rect `[tx * TILE_PX .. min((tx+1)*TILE_PX, level_w)]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,12 +95,17 @@ pub(crate) struct Pyramid {
     pub max_level: u8,
 }
 
+/// The scale factor of pyramid level `level` over level 0: `√2^level`.
+fn step(level: u8) -> f32 {
+    std::f32::consts::SQRT_2.powi(level as i32)
+}
+
 impl Pyramid {
     pub(crate) fn new(frame_px: (u32, u32)) -> Self {
         let long = frame_px.0.max(frame_px.1).max(1) as f32;
         let fit_scale = (PREVIEW_LONG_EDGE / long).min(1.0);
         let mut max_level: u8 = 0;
-        while max_level < 8 && fit_scale * ((1u32 << max_level) as f32) < 1.0 - 1e-4 {
+        while max_level < 16 && fit_scale * step(max_level) < 1.0 - 1e-4 {
             max_level += 1;
         }
         Self {
@@ -111,11 +118,17 @@ impl Pyramid {
     /// Render scale of pyramid `level` (`<= 1.0`).
     pub(crate) fn level_scale(&self, level: u8) -> f32 {
         let lvl = level.min(self.max_level);
-        if lvl == self.max_level && self.fit_scale * (1u32 << lvl) as f32 >= 1.0 - 1e-4 {
+        if lvl == self.max_level && self.fit_scale * step(lvl) >= 1.0 - 1e-4 {
             1.0
         } else {
-            (self.fit_scale * (1u32 << lvl) as f32).min(1.0)
+            (self.fit_scale * step(lvl)).min(1.0)
         }
+    }
+
+    /// The level two below `level`: half the scale, a quarter of the pixels (the quick
+    /// coarse pass ahead of a slow render of `level`).
+    pub(crate) fn coarse_level(level: u8) -> u8 {
+        level.saturating_sub(2)
     }
 
     /// Uniform develop policy for `level`:
@@ -653,6 +666,25 @@ pub(crate) struct TileBatchJob {
     pub is_visible: bool,
     pub is_coarse_pass: bool,
     pub quality: Quality,
+    /// The instance a live gesture edits ([`crate::State::live_edit`]), for the step cache.
+    pub live: Option<prism_core::edit::InstanceId>,
+}
+
+/// What a [`TileBatchJob`] renders: two jobs with equal keys produce the same tiles.
+type JobKey = (TileNamespace, u64, Option<CropView>, (u32, u32), u8, [u32; 4], u64);
+
+impl TileBatchJob {
+    fn key(&self) -> JobKey {
+        (
+            self.ns,
+            self.edit_rev,
+            self.crop_view,
+            self.frame_px,
+            self.level,
+            [self.tx0, self.tx1, self.ty0, self.ty1],
+            self.open_gen,
+        )
+    }
 }
 
 /// One sliced pyramid tile produced by [`render_tile`] or [`render_tile_batch`].
@@ -686,6 +718,12 @@ struct TileQueueInner {
     completed: Vec<Result<TileBatchResult, String>>,
     running: bool,
     running_visible_ns: Option<TileNamespace>,
+    /// The job being rendered now, and whether a newer queue asked for it again: its result
+    /// then still lands, instead of being dropped as stale and rendered over.
+    running_job: Option<JobKey>,
+    running_kept: bool,
+    /// The running job is a live edit's visible `Edited` batch (Quick or Interactive).
+    running_live: bool,
     waker: Option<Waker>,
     closed: bool,
     #[cfg(test)]
@@ -736,6 +774,9 @@ impl Default for TileWorker {
                 completed: Vec::new(),
                 running: false,
                 running_visible_ns: None,
+                running_job: None,
+                running_kept: false,
+                running_live: false,
                 waker: None,
                 closed: false,
                 #[cfg(test)]
@@ -758,6 +799,7 @@ impl Drop for TileWorker {
         g.bump_all_epochs();
         g.pending.clear();
         g.completed.clear();
+        g.running_kept = false;
     }
 }
 
@@ -768,10 +810,11 @@ impl TileWorker {
     }
 
     /// Replaces the pending queue with `jobs` (visible ROI batch first, then margin ring sides),
-    /// skipping any previously queued work that fell out of view.
+    /// skipping any previously queued work that fell out of view. A job the worker is already
+    /// rendering is not queued again: its result is kept.
     pub(crate) fn set_jobs(
         &self,
-        jobs: Vec<TileBatchJob>,
+        mut jobs: Vec<TileBatchJob>,
         render_lock: Arc<Mutex<()>>,
         open_gens: Arc<AtomicU64>,
     ) {
@@ -779,6 +822,10 @@ impl TileWorker {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             g.bump_all_epochs();
             g.pending.clear();
+            let running = g.running_job;
+            let before = jobs.len();
+            jobs.retain(|j| Some(j.key()) != running);
+            g.running_kept = jobs.len() < before;
             #[cfg(test)]
             {
                 g.jobs_submitted = g.jobs_submitted.saturating_add(jobs.len() as u64);
@@ -815,6 +862,7 @@ impl TileWorker {
     pub(crate) fn cancel_namespace(&self, ns: TileNamespace) {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         g.bump_epoch(ns);
+        g.running_kept = false;
         g.pending.retain(|j| j.ns != ns);
         g.completed
             .retain(|r| !matches!(r, Ok(res) if res.ns == ns));
@@ -833,6 +881,12 @@ impl TileWorker {
     }
 
     /// True while any *visible* batch for `ns` is actively rendering or queued.
+    /// Whether the worker is rendering a live edit's visible batch: a newer live edit waits
+    /// for it to land instead of replacing it ([`crate::State::render_inner`]).
+    pub(crate) fn running_live_edit(&self) -> bool {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).running_live
+    }
+
     pub(crate) fn has_visible_pending_for(&self, ns: TileNamespace) -> bool {
         let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         g.running_visible_ns == Some(ns) || g.pending.iter().any(|j| j.is_visible && j.ns == ns)
@@ -874,20 +928,30 @@ fn run_tile_worker(
             if g.closed {
                 g.running = false;
                 g.running_visible_ns = None;
+                g.running_job = None;
+                g.running_live = false;
                 return;
             }
             let Some(job) = g.pending.pop_front() else {
                 g.running = false;
                 g.running_visible_ns = None;
+                g.running_job = None;
+                g.running_live = false;
                 return;
             };
             g.running_visible_ns = job.is_visible.then_some(job.ns);
+            g.running_job = Some(job.key());
+            g.running_kept = false;
+            g.running_live = job.is_visible
+                && job.ns == TileNamespace::Edited
+                && job.quality <= Quality::Interactive;
             let epoch = g.epoch_for(job.ns);
             (job, epoch)
         };
 
         // Skip immediately if a newer photo open superseded this job.
         if open_gens.load(Ordering::SeqCst) != job.open_gen {
+            inner.lock().unwrap_or_else(|p| p.into_inner()).running_job = None;
             continue;
         }
 
@@ -900,14 +964,23 @@ fn run_tile_worker(
                     return Ok(None);
                 }
                 // Check if the queue was replaced, cancelled, or closed while waiting for
-                // `render_lock`: `set_jobs` already re-queued everything still needed.
+                // `render_lock`: `set_jobs` already re-queued everything still needed (or
+                // kept this job).
                 {
                     let g = inner.lock().unwrap_or_else(|p| p.into_inner());
-                    if g.closed || g.epoch_for(job_ns) != epoch {
+                    if g.closed || (g.epoch_for(job_ns) != epoch && !g.running_kept) {
                         return Ok(None);
                     }
                 }
-                let out = render_tile_batch(&job.eng, &job)?;
+                // Superseded mid-render (a newer queue that didn't keep it, a cancel): stop
+                // between stack entries instead of finishing work that would be dropped.
+                let stale = || {
+                    let g = inner.lock().unwrap_or_else(|p| p.into_inner());
+                    g.closed || (g.epoch_for(job_ns) != epoch && !g.running_kept)
+                };
+                let Some(out) = render_tile_batch_unless(&job.eng, &job, &stale)? else {
+                    return Ok(None);
+                };
                 #[cfg(test)]
                 {
                     let mut g = inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -925,6 +998,9 @@ fn run_tile_worker(
         let (wake, done) = {
             let mut g = inner.lock().unwrap_or_else(|p| p.into_inner());
             g.running_visible_ns = None;
+            let kept = std::mem::take(&mut g.running_kept);
+            g.running_job = None;
+            g.running_live = false;
             if g.closed {
                 g.running = false;
                 return;
@@ -933,7 +1009,7 @@ fn run_tile_worker(
             if done {
                 g.running = false;
             }
-            let stale = g.epoch_for(job_ns) != epoch;
+            let stale = g.epoch_for(job_ns) != epoch && !kept;
             let w = match res {
                 Ok(Some(batch)) if !stale => {
                     g.completed.push(Ok(batch));
@@ -964,6 +1040,16 @@ pub(crate) fn render_tile_batch(
     eng: &Engine,
     job: &TileBatchJob,
 ) -> Result<TileBatchResult, String> {
+    render_tile_batch_unless(eng, job, &|| false)?
+        .ok_or_else(|| "tile batch: abandoned".to_string())
+}
+
+/// [`render_tile_batch`], abandoned (`None`) between stack entries once `stale` says so.
+pub(crate) fn render_tile_batch_unless(
+    eng: &Engine,
+    job: &TileBatchJob,
+    stale: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<TileBatchResult>, String> {
     let pyramid = Pyramid::new(job.frame_px);
     let r0 = pyramid
         .tile_px_rect(job.level, job.tx0, job.ty0)
@@ -990,9 +1076,11 @@ pub(crate) fn render_tile_batch(
         binned: job.binned,
     };
     let t0 = std::time::Instant::now();
-    let (tex, _) = eng
-        .render_texture(&job.rec, req)
-        .map_err(|e| e.to_string())?;
+    let (tex, _) = match eng.render_texture_live(&job.rec, req, stale, job.live) {
+        Ok(r) => r,
+        Err(prism_core::engine::EngineError::Abandoned) => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
     let elapsed_ms = t0.elapsed().as_millis() as u64;
     let expected_w = ux1 - ux0;
     let expected_h = uy1 - uy0;
@@ -1046,7 +1134,7 @@ pub(crate) fn render_tile_batch(
         }
     }
 
-    Ok(TileBatchResult {
+    Ok(Some(TileBatchResult {
         ns: job.ns,
         edit_rev: job.edit_rev,
         generation: job.generation,
@@ -1059,7 +1147,7 @@ pub(crate) fn render_tile_batch(
         is_coarse_pass: job.is_coarse_pass,
         elapsed_ms,
         tiles,
-    })
+    }))
 }
 
 /// Renders one pyramid tile at its exact integer grid coordinates using the level's uniform

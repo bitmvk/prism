@@ -546,6 +546,10 @@ pub(crate) struct Exec<'a> {
     /// Asked between top-level stack entries: true abandons the render
     /// ([`crate::engine::EngineError::Abandoned`]).
     pub stale: Option<&'a (dyn Fn() -> bool + Sync)>,
+    /// The instance a live gesture is editing: results from its top-level entry up are not
+    /// cached (each step of the gesture changes them), so they don't evict its cached input,
+    /// which every step reuses.
+    pub live: Option<InstanceId>,
     reqs: Option<Reqs>,
     /// Analysis inputs of mask stacks, memoized across this render's tiles.
     range_inputs: HashMap<InstanceId, RangeInput>,
@@ -725,6 +729,7 @@ impl<'a> Exec<'a> {
             long_edge,
             caching: true,
             stale: None,
+            live: None,
             reqs: None,
             range_inputs: HashMap::new(),
             range_masks: HashMap::new(),
@@ -2758,6 +2763,11 @@ impl<'a> Exec<'a> {
         let n = entries.len();
         let mut i = start;
         let fuse = self.plain_steps();
+        // From the live instance's top-level entry up, results change each gesture step.
+        let live_at = match (top, self.live) {
+            (true, Some(id)) => entries.iter().position(|e| entry_holds(e, id)),
+            _ => None,
+        };
         while i < n {
             if top && self.stale.is_some_and(|stale| stale()) {
                 return Err(crate::engine::EngineError::Abandoned);
@@ -2874,11 +2884,24 @@ impl<'a> Exec<'a> {
             if let Some(keys) = keys
                 && i > first
                 && img.img.tex != before
+                && live_at.is_none_or(|at| i - 1 < at)
             {
                 self.cache_put(keys[i - 1], &img);
             }
         }
         Ok(Flow::Done(img))
+    }
+}
+
+/// Whether top-level entry `e` is instance `id` or holds it (a mask stack's entry or layer).
+fn entry_holds(e: &StackEntry, id: InstanceId) -> bool {
+    match e {
+        StackEntry::Tool(i) => i.id == id,
+        StackEntry::Masked(m) => {
+            m.id == id
+                || m.mask.layers.iter().any(|l| l.source.id == id)
+                || m.entries.iter().any(|e| entry_holds(e, id))
+        }
     }
 }
 

@@ -2114,10 +2114,24 @@ impl Engine {
         req: RenderRequest,
         stale: &(dyn Fn() -> bool + Sync),
     ) -> Result<(wgpu::Texture, RenderStats)> {
+        self.render_texture_live(rec, req, stale, None)
+    }
+
+    /// [`Self::render_texture_unless`] for a step of a live gesture editing instance `live`:
+    /// results from its top-level entry up are not cached, as the next step changes them,
+    /// so they don't evict the cached input every step reuses.
+    pub fn render_texture_live(
+        &self,
+        rec: &EditRecord,
+        req: RenderRequest,
+        stale: &(dyn Fn() -> bool + Sync),
+        live: Option<InstanceId>,
+    ) -> Result<(wgpu::Texture, RenderStats)> {
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
             let mut ex = self.executor_with(rec, src, req, None, true)?;
             ex.stale = Some(stale);
+            ex.live = live;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
             if out.size().w == 0 || out.size().h == 0 {
                 return Err(EngineError::Other("render: empty output".into()));

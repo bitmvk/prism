@@ -299,6 +299,7 @@ pub fn scene_photo(s: &mut State) {
             is_visible: true,
             is_coarse_pass: false,
             quality: Quality::Final,
+            live: None,
         };
         if let Ok(batch) = tiles::render_tile_batch(&eng, &job) {
             for tp in batch.tiles {
