@@ -2575,20 +2575,35 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
 }
 
-/// Pressing and holding the photo in Mask mode shows it with the selected mask turned off and
-/// every other edit kept: not the original photo.
+/// Pressing and holding the photo in Mask mode shows it with the selected mask and everything
+/// above it turned off, and every edit below kept: not the original photo.
 #[test]
-fn holding_the_photo_in_mask_mode_turns_only_the_selected_mask_off() {
+fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     let mut rt = opened();
-    // An edit outside the mask, which the hold keeps.
-    rt.update(|s, _| {
-        crate::add_tool(s, &ToolId::new("builtin.tone"));
-        let id = s.selected.unwrap();
-        crate::set_param(s, id, &exposure(), -1.0, Quality::Final);
-    });
-    settled(&mut rt);
+    // An edit below the mask, which the hold keeps, and one above it, which it drops.
+    let mut above = None;
+    for x in [-1.0, 0.6] {
+        rt.update(|s, _| {
+            crate::add_tool(s, &ToolId::new("builtin.tone"));
+            let id = s.selected.unwrap();
+            crate::set_param(s, id, &exposure(), x, Quality::Final);
+            above = Some(id);
+        });
+        settled(&mut rt);
+    }
+    let above = above.unwrap();
     add(&mut rt, "builtin.mask.radial");
     let mask = adjust(&mut rt);
+    // New entries go on top: move the mask below the second Tone.
+    rt.update(|s, _| {
+        s.edit(Quality::Final, |rec| {
+            let m = rec.stack.iter().position(|e| e.id() == mask).unwrap();
+            let e = rec.stack.remove(m);
+            let t = rec.stack.iter().position(|e| e.id() == above).unwrap();
+            rec.stack.insert(t, e);
+        });
+    });
+    settled(&mut rt);
     rt.update(|s, _| {
         crate::add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
@@ -2598,9 +2613,21 @@ fn holding_the_photo_in_mask_mode_turns_only_the_selected_mask_off() {
     settled(&mut rt);
     let preview = |rt: &Rt| rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     let edited = preview(&rt);
+    let set_above = |rt: &mut Rt, on: bool| {
+        rt.update(|s, _| {
+            s.edit(Quality::Final, |rec| {
+                if let Some(i) = rec.find_mut(above) {
+                    i.enabled = on;
+                }
+            });
+        });
+        settled(rt);
+    };
     tap(&mut rt, "mask-hide");
     settled(&mut rt);
+    set_above(&mut rt, false);
     let hidden = preview(&rt);
+    set_above(&mut rt, true);
     tap(&mut rt, "mask-hide");
     settled(&mut rt);
     rt.frame(FLASH_SECS + 0.1);
@@ -2631,7 +2658,7 @@ fn holding_the_photo_in_mask_mode_turns_only_the_selected_mask_off() {
         .unwrap();
     assert!(
         worst <= 2,
-        "the held image is the edit without the mask: {worst}"
+        "the held image is the edit below the mask: {worst}"
     );
     let badge = rt
         .elements()

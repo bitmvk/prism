@@ -356,7 +356,7 @@ impl State {
             tiles::TileNamespace::Original => {
                 let base_rec = (*view_rec).clone();
                 Arc::new(match self.hold_without() {
-                    Some((mask, _)) => without_mask(base_rec, mask),
+                    Some((mask, _)) => without_mask(&eng, base_rec, mask),
                     None => original_zoomed_record(&eng, &base_rec),
                 })
             }
@@ -1007,7 +1007,7 @@ impl State {
                 let Some(r) = self.preview_record() else {
                     return;
                 };
-                without_mask(r, mask)
+                without_mask(&eng, r, mask)
             }
         };
         self.original_raw = orig_rec.raw.clone();
@@ -1568,11 +1568,34 @@ pub(crate) fn original_fit_record(rec: &EditRecord) -> EditRecord {
     orig
 }
 
-/// `rec` with mask `mask` turned off: what press-and-hold shows in Mask mode.
-pub(crate) fn without_mask(mut rec: EditRecord, mask: InstanceId) -> EditRecord {
-    if let Some(m) = rec.find_mask_stack_mut(mask) {
-        m.enabled = false;
+/// What press-and-hold shows in Mask mode: `rec` with mask `mask` and everything above it
+/// turned off (in its own list and, for a mask inside another, in each list holding it).
+/// Geometry above stays on, so the view holds (as in [`original_zoomed_record`]).
+pub(crate) fn without_mask(eng: &Engine, mut rec: EditRecord, mask: InstanceId) -> EditRecord {
+    fn walk(eng: &Engine, entries: &mut [StackEntry], mask: InstanceId) -> bool {
+        let Some(at) = entries.iter_mut().position(|e| match e {
+            StackEntry::Masked(m) if m.id == mask => {
+                m.enabled = false;
+                true
+            }
+            StackEntry::Masked(m) => walk(eng, &mut m.entries, mask),
+            StackEntry::Tool(_) => false,
+        }) else {
+            return false;
+        };
+        for e in &mut entries[at + 1..] {
+            match e {
+                StackEntry::Tool(i) => {
+                    if !eng.registry().tool(&i.tool).is_some_and(|d| d.is_geometry()) {
+                        i.enabled = false;
+                    }
+                }
+                StackEntry::Masked(m) => m.enabled = false,
+            }
+        }
+        true
     }
+    walk(eng, &mut rec.stack, mask);
     rec
 }
 
