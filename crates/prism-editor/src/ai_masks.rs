@@ -40,6 +40,8 @@ struct Baked {
     layer: InstanceId,
     seq: u64,
     open_gen: u64,
+    /// The model it ran.
+    model: String,
     blobs: Result<Vec<(String, Blob)>, String>,
 }
 
@@ -61,6 +63,8 @@ pub(crate) struct AiMasks {
     /// is taken (the layer's model may have changed while an older one ran).
     pub(crate) baking: HashMap<InstanceId, u64>,
     next_seq: u64,
+    /// Why each layer's last run failed, shown in its panel until it runs again.
+    pub(crate) errors: HashMap<InstanceId, String>,
     /// The layer whose settings dialog is open.
     pub(crate) dialog: Option<InstanceId>,
     waker: Option<Waker>,
@@ -82,6 +86,7 @@ impl AiMasks {
             bakes: Jobs::new("prism-mask-bake", 1),
             baking: HashMap::new(),
             next_seq: 0,
+            errors: HashMap::new(),
             dialog: None,
             waker: None,
         }
@@ -125,39 +130,54 @@ impl AiMasks {
     }
 }
 
-/// The model a new Subject / Background layer uses: the one chosen last, while it is
-/// installed, else the first installed. Empty when none is.
+/// The default model, chosen in Settings: new Subject / Background layers use it, and so
+/// does a layer whose own model is not installed ([`layer_model`]). While the chosen one is
+/// not installed, the first installed. Empty when none is.
 pub(crate) fn default_model(s: &State) -> String {
     let ai = &s.ai;
-    let last = s.settings.subject_model.as_deref();
-    last.filter(|id| ai.installed_model(id).is_some())
+    let chosen = s.settings.default_model.as_deref();
+    chosen.filter(|id| ai.installed_model(id).is_some())
         .map(str::to_string)
         .or_else(|| ai.subject_models().first().map(|m| m.manifest.id.clone()))
         .unwrap_or_default()
 }
 
+/// The model layer `inst` runs: its own while installed, else the default (a layer made
+/// before any model was downloaded, or whose model was removed). Empty when none is.
+fn layer_model(s: &State, inst: &prism_core::edit::Instance) -> String {
+    let own = ai_mask::model_of(&inst.params);
+    if s.ai.installed_model(&own).is_some() {
+        own
+    } else {
+        default_model(s)
+    }
+}
+
 // ── bakes ───────────────────────────────────────────────────────────
 
-/// Runs layer `id`'s model on a worker thread; its mask replaces the layer's when it lands
-/// (one undo step). A bake already queued for the layer is replaced.
+/// Runs layer `id`'s model ([`layer_model`]) on a worker thread; its mask replaces the
+/// layer's when it lands (one undo step, which also keeps the model it ran). A bake already
+/// queued for the layer is replaced.
 pub(crate) fn bake(s: &mut State, id: InstanceId) {
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.clone()) else {
+    let (Some(eng), Some(mut rec)) = (s.engine.clone(), s.rec.clone()) else {
         return;
     };
-    let Some(inst) = rec.find(id) else { return };
-    let model = ai_mask::model_of(&inst.params);
-    if model.is_empty() || s.ai.installed_model(&model).is_none() {
+    let Some(inst) = rec.find_mut(id) else { return };
+    let model = layer_model(s, inst);
+    if model.is_empty() {
         s.show_toast(
             "Download a subject model in Settings first",
             ToastKind::Error,
         );
         return;
     }
+    inst.params.set("model", ParamValue::Text(model.clone()));
     let open_gen = s.open_gen.load(Ordering::SeqCst);
     let open_gens = s.open_gen.clone();
     s.ai.next_seq += 1;
     let seq = s.ai.next_seq;
     s.ai.baking.insert(id, seq);
+    s.ai.errors.remove(&id);
     s.ai.bakes.push_back(
         format!("bake-{}", id.0),
         Box::new(move || {
@@ -171,6 +191,7 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
                 layer: id,
                 seq,
                 open_gen,
+                model,
                 blobs,
             })
         }),
@@ -201,11 +222,17 @@ pub(crate) fn poll(s: &mut State) -> bool {
         match b.blobs {
             Ok(blobs) if s.rec.as_ref().is_some_and(|r| r.find(b.layer).is_some()) => {
                 s.edit(Quality::Final, |rec| {
+                    if let Some(inst) = rec.find_mut(b.layer) {
+                        inst.params.set("model", ParamValue::Text(b.model));
+                    }
                     rec.set_baked(b.layer, blobs);
                 });
             }
             Ok(_) => {}
-            Err(e) => s.show_toast(format!("Couldn't find the subject: {e}"), ToastKind::Error),
+            Err(e) => {
+                s.show_toast(format!("Couldn't find the subject: {e}"), ToastKind::Error);
+                s.ai.errors.insert(b.layer, e);
+            }
         }
     }
     // A closed layer's settings dialog goes with it (undo, deletion).
@@ -316,7 +343,7 @@ pub(crate) fn settings_section(s: &State) -> El {
         .gap(2.0)
         .child(text("AI masks").font(rune::TextStyle::new(17.0, 600.0)).color(t.text))
         .child(
-            text("Subject and Background masks run a model on this device. Download the models you want to use; they stay on the device and work offline.")
+            text("Subject and Background masks run a model on this device. Download the models you want to use; they stay on the device and work offline. New masks use the Default model; a mask can pick another in its settings.")
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .wrap(),
@@ -419,6 +446,15 @@ fn model_row(s: &State, id: &str, entry: Option<CatalogEntry>, installed: Option
             .on_press(move |s: &mut State| download(s, e.clone())),
         (None, None, None) => el(),
     };
+    // An installed subject model can be the default; the default shows lit.
+    let default = (installed.is_some_and(|m| m.manifest.kind == Kind::Subject)).then(|| {
+        let on = default_model(s) == id;
+        let owned = id.to_string();
+        crate::segment_button(key("default"), "Default", on)
+            .role("radio")
+            .checked(on)
+            .on_press(move |s: &mut State| set_default(s, &owned))
+    });
     row()
         .key(format!("settings-ai-model-{id}"))
         .w_full()
@@ -426,7 +462,14 @@ fn model_row(s: &State, id: &str, entry: Option<CatalogEntry>, installed: Option
         .gap(12.0)
         .center_y()
         .child(info)
+        .children(default)
         .child(action)
+}
+
+/// Makes model `id` the default ([`default_model`]).
+fn set_default(s: &mut State, id: &str) {
+    s.settings.default_model = Some(id.to_string());
+    crate::settings::save(s);
 }
 
 // ── layer settings dialog ───────────────────────────────────────────
@@ -453,10 +496,6 @@ fn choose(s: &mut State, id: InstanceId, model: Option<String>, quality: Option<
             }
         }
     });
-    if let Some(m) = model {
-        s.settings.subject_model = Some(m);
-        crate::settings::save(s);
-    }
     bake(s, id);
 }
 
@@ -467,7 +506,7 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
     let id = s.ai.dialog?;
     let inst = s.find_instance(id)?;
     let t = tok::theme(true);
-    let current = ai_mask::model_of(&inst.params);
+    let current = layer_model(s, inst);
     let quality = ModelQuality::of(&inst.params);
     let mut models = col().w_full().gap(4.0);
     let installed = s.ai.subject_models();
@@ -565,11 +604,14 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
     let baked = inst.is_some_and(|i| {
         matches!(i.params.0.get("bitmap"), Some(ParamValue::Blob(Some(_))))
     });
-    let model = inst.map(|i| ai_mask::model_of(&i.params)).unwrap_or_default();
+    let model = inst.map(|i| layer_model(s, i)).unwrap_or_default();
+    let error = s.ai.errors.get(&id).filter(|_| !busy);
     let note = if busy {
         "Finding the subject…"
-    } else if model.is_empty() || s.ai.installed_model(&model).is_none() {
+    } else if model.is_empty() {
         "No model: download one in Settings"
+    } else if error.is_some() {
+        "Couldn't find the subject"
     } else if !baked {
         "Not found yet"
     } else {
@@ -581,8 +623,7 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
     } else {
         redo.on_press(move |s: &mut State| bake(s, id))
     };
-    row()
-        .key(format!("ai-status-{}", id.0))
+    let status = row()
         .w_full()
         .h(STATUS_H)
         .gap(8.0)
@@ -595,8 +636,30 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
                 .min_w(0.0)
                 .truncate(),
         )
-        .child(redo)
+        .child(redo);
+    let mut c = col().key(format!("ai-status-{}", id.0)).w_full().child(status);
+    if let Some(e) = error {
+        c = c.child(
+            el().w_full().h(ERROR_H).clip_soft(0.0).child(
+                text(e.clone())
+                    .key(format!("ai-error-{}", id.0))
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .wrap(),
+            ),
+        );
+    }
+    c
 }
+
+/// The height of the status row and, after a failed run, its error.
+pub(crate) fn status_h(s: &State, id: InstanceId) -> f32 {
+    let failed = s.ai.errors.contains_key(&id) && !s.ai.baking.contains_key(&id);
+    STATUS_H + if failed { ERROR_H } else { 0.0 }
+}
+
+/// Room for three lines of a run's error.
+const ERROR_H: f32 = 54.0;
 
 /// The status row's height.
 pub(crate) const STATUS_H: f32 = 44.0;

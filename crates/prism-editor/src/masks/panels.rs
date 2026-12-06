@@ -1007,7 +1007,7 @@ pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate:
     let head = crate::SEGMENTED_H
         + if is_first(m, id) { HINT_H } else { 0.0 }
         + if def.id.0 == crate::ai_masks::SUBJECT {
-            crate::ai_masks::STATUS_H
+            crate::ai_masks::status_h(s, id)
         } else {
             0.0
         };

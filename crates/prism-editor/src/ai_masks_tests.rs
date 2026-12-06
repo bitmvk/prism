@@ -179,3 +179,26 @@ fn only_the_latest_bake_of_a_layer_is_taken() {
     // either way one mask landed.
     assert_eq!(steps(&rt), before + 1);
 }
+
+/// Settings' Default picks the model new layers use; a layer without an installed model of
+/// its own runs the default, and keeps it once its mask lands.
+#[test]
+fn the_default_model_is_set_in_settings_and_used_by_layers_without_one() {
+    let mut rt = opened();
+    with_store(&mut rt, "default", false);
+    assert_eq!(default_model(&rt.state), MODEL_ID, "the only installed model");
+    set_default(&mut rt.state, MODEL_ID);
+    assert_eq!(rt.state.settings.default_model.as_deref(), Some(MODEL_ID));
+    // A layer whose model is not installed (made before it was downloaded).
+    let id = enter_mode_with_subject(&mut rt);
+    rt.state.edit(Quality::Final, |rec| {
+        let inst = rec.find_mut(id).unwrap();
+        inst.params.set("model", ParamValue::Text(String::new()));
+    });
+    bake(&mut rt.state, id);
+    assert!(rt.state.ai.baking.contains_key(&id), "it runs the default");
+    bakes_land(&mut rt);
+    let inst = rt.state.find_instance(id).unwrap();
+    assert_eq!(ai_mask::model_of(&inst.params), MODEL_ID);
+    assert!(matches!(inst.params.value("bitmap"), Some(ParamValue::Blob(Some(_)))));
+}

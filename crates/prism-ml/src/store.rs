@@ -241,7 +241,9 @@ impl ModelStore {
 /// Opens an ONNX Runtime session with the platform's accelerator, where there is one.
 pub(crate) fn open_session(path: &Path) -> Result<ort::session::Session> {
     let mut b = ort::session::Session::builder(crate::runtime::env()?)?
-        .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
+        // `All`, not `Level3`: ort maps `Level3` to ORT_ENABLE_LAYOUT (3), which ORT before
+        // 1.23 (Android's 1.22) rejects as invalid; `All` (99) is the full set everywhere.
+        .with_optimization_level(ort::session::builder::GraphOptimizationLevel::All)
         .map_err(ort::Error::from)?;
     #[cfg(target_os = "android")]
     {
