@@ -1,6 +1,7 @@
 //! Rendering: interactive and final frames, quick passes, tiles, the original and histograms.
 
 use super::*;
+use prism_core::engine::RenderedPixels;
 
 #[test]
 fn stale_render_answers_never_reach_the_preview() {
@@ -25,9 +26,7 @@ fn stale_render_answers_never_reach_the_preview() {
                 binned: false,
                 elapsed_ms: 0,
                 stack_ms: 0,
-                w: 4,
-                h: 4,
-                rgba: [255u8, 0, 0, 255].repeat(16),
+                image: gpu_image(4, 4, &[255u8, 0, 0, 255].repeat(16)),
             })
         })
     });
@@ -122,9 +121,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
                 binned: false,
                 elapsed_ms: 0,
                 stack_ms: 0,
-                w: 4,
-                h: 4,
-                rgba: [255u8, 0, 0, 255].repeat(16),
+                image: gpu_image(4, 4, &[255u8, 0, 0, 255].repeat(16)),
             })
         })
     });
@@ -307,7 +304,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
     use std::time::Instant;
 
-    let eng = make_engine().expect("GPU");
+    let eng = make_engine(gpu_context().unwrap()).expect("GPU");
     // 2400×1600 Bayer RAW (3.84 MP): large enough that fit proxy scale is 1600/2400 = 0.667,
     // while zoomed 100% view needs scale = 1.0 over a small visible ROI.
     let (w, h) = (2400u32, 1600u32);
@@ -333,7 +330,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
     let t0 = Instant::now();
     let fit = render_preview(&eng, &rec, 1, Quality::Final, None, 1).unwrap();
     let fit_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!((fit.w, fit.h), (1600, 1067));
+    assert_eq!(fit.image.size(), (1600, 1067));
     let after_fit = eng.debug_stats();
     assert_eq!(after_fit.proxy_builds, 1);
 
@@ -843,7 +840,7 @@ fn big_raw(eng: &Engine, id: &str) -> EditRecord {
 /// required corrections: both originals keep it as edited.
 #[test]
 fn originals_keep_the_raw_block() {
-    let eng = make_engine().unwrap();
+    let eng = make_engine(gpu_context().unwrap()).unwrap();
     let mut rec = big_raw(&eng, "raw-original-keeps-raw");
     let bilinear = ToolId::new("builtin.demosaic.bilinear");
     assert_ne!(rec.raw.as_ref().unwrap().demosaic.tool, bilinear);
@@ -1026,7 +1023,7 @@ fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
 fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
 
-    let eng = make_engine().expect("GPU");
+    let eng = make_engine(gpu_context().unwrap()).expect("GPU");
     let (w, h) = (2400u32, 1600u32);
     // High-frequency spatial pattern crossing every tile boundary so any halo, filter,
     // or demosaic mismatch along the shared edge shows up immediately.
@@ -1129,9 +1126,11 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         let ra = tile_a.px_rect;
         let rb = tile_b.px_rect;
         let rc = tile_c.px_rect;
-        assert_eq!((tile_a.w, tile_a.h), (ra[2], ra[3]));
-        assert_eq!((tile_b.w, tile_b.h), (rb[2], rb[3]));
-        assert_eq!((tile_c.w, tile_c.h), (rc[2], rc[3]));
+        assert_eq!(tile_a.image.size(), (ra[2], ra[3]));
+        assert_eq!(tile_b.image.size(), (rb[2], rb[3]));
+        assert_eq!(tile_c.image.size(), (rc[2], rc[3]));
+        let rgba = |t: &tiles::TileResult| t.image.to_rgba().unwrap().2;
+        let (a_px, b_px, c_px) = (rgba(&tile_a), rgba(&tile_b), rgba(&tile_c));
 
         let render_union = |ux0: u32, uy0: u32, uw: u32, uh: u32| -> Vec<u8> {
             let inv = 1.0 / (long * scale);
@@ -1165,14 +1164,14 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
                 let ti = ((y * ra[2] + x) * 4) as usize;
                 let ui = ((y * (ra[2] + rb[2]) + x) * 4) as usize;
                 for ch in 0..4 {
-                    max_diff_h = max_diff_h.max(tile_a.rgba[ti + ch].abs_diff(union_ab[ui + ch]));
+                    max_diff_h = max_diff_h.max(a_px[ti + ch].abs_diff(union_ab[ui + ch]));
                 }
             }
             for x in 0..rb[2] {
                 let ti = ((y * rb[2] + x) * 4) as usize;
                 let ui = ((y * (ra[2] + rb[2]) + ra[2] + x) * 4) as usize;
                 for ch in 0..4 {
-                    max_diff_h = max_diff_h.max(tile_b.rgba[ti + ch].abs_diff(union_ab[ui + ch]));
+                    max_diff_h = max_diff_h.max(b_px[ti + ch].abs_diff(union_ab[ui + ch]));
                 }
             }
         }
@@ -1189,7 +1188,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
                 let ti = ((y * ra[2] + x) * 4) as usize;
                 let ui = ((y * ra[2] + x) * 4) as usize;
                 for ch in 0..4 {
-                    max_diff_v = max_diff_v.max(tile_a.rgba[ti + ch].abs_diff(union_ac[ui + ch]));
+                    max_diff_v = max_diff_v.max(a_px[ti + ch].abs_diff(union_ac[ui + ch]));
                 }
             }
         }
@@ -1198,7 +1197,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
                 let ti = ((y * rc[2] + x) * 4) as usize;
                 let ui = (((ra[3] + y) * ra[2] + x) * 4) as usize;
                 for ch in 0..4 {
-                    max_diff_v = max_diff_v.max(tile_c.rgba[ti + ch].abs_diff(union_ac[ui + ch]));
+                    max_diff_v = max_diff_v.max(c_px[ti + ch].abs_diff(union_ac[ui + ch]));
                 }
             }
         }
@@ -1455,9 +1454,7 @@ fn pyramid_tile_cache_enforces_lru_byte_budget() {
         cache.insert(
             slot,
             rev,
-            tiles::TILE_PX,
-            tiles::TILE_PX,
-            vec![128u8; tile_bytes],
+            gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
             [0.0, 0.0, 0.1, 0.1],
             [i * tiles::TILE_PX, 0, tiles::TILE_PX, tiles::TILE_PX],
             &protected,
@@ -1497,7 +1494,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
     use std::time::Instant;
 
-    let eng = make_engine().expect("GPU");
+    let eng = make_engine(gpu_context().unwrap()).expect("GPU");
     // 8704×5800 = 50.48 MP synthetic RGGB Bayer RAW (within desktop 128 MP cap -> full res).
     let (w, h) = (8704u32, 5800u32);
     let mut data = vec![0.0f32; (w * h) as usize];
@@ -1575,7 +1572,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
                     quality: Quality::Final,
                 };
                 let res = tiles::render_tile(&eng, &job).unwrap();
-                assert_eq!((res.w, res.h), (px_rect[2], px_rect[3]));
+                assert_eq!(res.image.size(), (px_rect[2], px_rect[3]));
                 results.push(res);
             }
             (t.elapsed().as_secs_f64() * 1000.0, results)
@@ -1620,9 +1617,11 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
             .iter()
             .find(|r| r.key.tx == bt.key.tx && r.key.ty == bt.key.ty)
             .expect("matching tile");
-        assert_eq!((bt.w, bt.h), (pt.w, pt.h));
-        total_px += (bt.w as usize) * (bt.h as usize);
-        for (&a, &b) in bt.rgba.iter().zip(&pt.rgba) {
+        assert_eq!(bt.image.size(), pt.image.size());
+        let (bw, bh) = bt.image.size();
+        total_px += (bw as usize) * (bh as usize);
+        let (b_px, p_px) = (bt.image.to_rgba().unwrap().2, pt.image.to_rgba().unwrap().2);
+        for (&a, &b) in b_px.iter().zip(&p_px) {
             max_diff = max_diff.max(a.abs_diff(b));
         }
     }
@@ -1714,9 +1713,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
             *slot,
             tiles::StagedTile {
                 edit_rev: staged_rev,
-                w: tw,
-                h: th,
-                rgba: vec![240u8; (tw * th * 4) as usize],
+                image: gpu_image(tw, th, &vec![240u8; (tw * th * 4) as usize]),
                 uv: cur.uv,
                 px_rect: cur.px_rect,
             },
@@ -1746,9 +1743,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
             *slot,
             tiles::StagedTile {
                 edit_rev: staged_rev,
-                w: tw,
-                h: th,
-                rgba: vec![240u8; (tw * th * 4) as usize],
+                image: gpu_image(tw, th, &vec![240u8; (tw * th * 4) as usize]),
                 uv: cur.uv,
                 px_rect: cur.px_rect,
             },
@@ -1952,9 +1947,7 @@ fn fit_layer_and_tiles_stay_consistent() {
                 binned: false,
                 elapsed_ms: 0,
                 stack_ms: 0,
-                w: 8,
-                h: 4,
-                rgba: [255u8, 0, 255, 255].repeat(32),
+                image: gpu_image(8, 4, &[255u8, 0, 255, 255].repeat(32)),
             })
         });
     });
@@ -2639,9 +2632,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
                     binned: false,
                     elapsed_ms: 5,
                     stack_ms: 5,
-                    w: 400,
-                    h: 200,
-                    rgba: [255u8, 0, 0, 255].repeat(400 * 200),
+                    image: gpu_image(400, 200, &[255u8, 0, 0, 255].repeat(400 * 200)),
                 })
             });
         });

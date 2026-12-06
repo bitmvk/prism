@@ -1326,8 +1326,6 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
 
 #[test]
 fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
-    use rune::render::KIND_IMAGE;
-    const IMAGE_FLAG_NEAREST: u32 = 4;
 
     let mut rt = big_opened(); // 1800×900
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
@@ -1352,7 +1350,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     let centre = [stage[0] * 0.5, stage[1] * 0.5];
     let pyramid = tiles::Pyramid::new(frame_px);
 
-    // Helper: inspect GPU KIND_IMAGE instances matching tile dimensions inside preview.
+    // Helper: the nearest flag of every photo tile slot inside the preview.
     let tile_nearest_flags = |rt: &Runtime<State>| -> Vec<bool> {
         let els = rt.elements();
         let preview_el = els
@@ -1366,13 +1364,13 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
             .find(|e| e.key.as_deref() == Some("preview-fit") && !e.exiting)
             .expect("preview-fit element");
         let fr = fit_el.rect.map(|v| v * s);
-        rt.instances
-            .iter()
-            .filter(|inst| {
-                if inst.params[1] != KIND_IMAGE {
+        let shown = crate::gpu_image::shown_images(&rt.state);
+        rt.effect_slots()
+            .filter(|slot| {
+                if !shown.contains_key(&slot.mark) {
                     return false;
                 }
-                let r = inst.rect;
+                let r = slot.rect;
                 // Exclude small UI icons and the full `preview-fit` base rect.
                 let is_fit = (r[0] - fr[0]).abs() < 2.0
                     && (r[1] - fr[1]).abs() < 2.0
@@ -1386,7 +1384,8 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
                     && r[1] < pr[1] + pr[3]
                     && r[1] + r[3] > pr[1]
             })
-            .map(|inst| (inst.params[2] as u32 & IMAGE_FLAG_NEAREST) != 0)
+            // `GpuImage::paint`'s nearest flag.
+            .map(|slot| slot.data[0] > 0.5)
             .collect()
     };
 

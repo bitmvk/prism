@@ -3,13 +3,14 @@
 
 use prism_core::Engine;
 use prism_core::edit::EditRecord;
-use prism_core::engine::{RenderRequest, RenderedPixels};
+use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
-use rune::{Pixels, Waker};
+use rune::Waker;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::gpu_image::GpuImage;
 use crate::{CropView, PREVIEW_LONG_EDGE, Quality, guard};
 
 /// Side length of one pyramid tile in its level's pixel space.
@@ -58,7 +59,7 @@ pub(crate) struct TileSlot {
 /// One rendered pyramid tile resident in [`TileCache`].
 pub(crate) struct CachedTile {
     pub edit_rev: u64,
-    pub pixels: Pixels,
+    pub pixels: GpuImage,
     pub uv: [f32; 4],
     pub frame_px: (u32, u32),
     pub px_rect: [u32; 4],
@@ -70,9 +71,7 @@ pub(crate) struct CachedTile {
 /// tile set for its `(ns, crop_view, frame_px, level, edit_rev)` is ready to swap atomically.
 pub(crate) struct StagedTile {
     pub edit_rev: u64,
-    pub w: u32,
-    pub h: u32,
-    pub rgba: Vec<u8>,
+    pub image: GpuImage,
     pub uv: [f32; 4],
     pub px_rect: [u32; 4],
 }
@@ -349,6 +348,11 @@ impl TileCache {
         self.entries.get(slot)
     }
 
+    /// Every committed tile (what the stage can show).
+    pub(crate) fn tiles(&self) -> impl Iterator<Item = &CachedTile> {
+        self.entries.values()
+    }
+
     /// Whether `slot` already holds a fresh committed tile for `edit_rev`.
     pub(crate) fn has_fresh(&self, slot: &TileSlot, edit_rev: u64) -> bool {
         self.entries
@@ -362,7 +366,7 @@ impl TileCache {
             || self
                 .staged
                 .get(slot)
-                .is_some_and(|t| t.edit_rev == edit_rev && t.w > 0 && t.h > 0)
+                .is_some_and(|t| t.edit_rev == edit_rev && t.image.size() != (0, 0))
     }
 
     /// True when every visible slot has pixels for `edit_rev` ready in committed or staged storage.
@@ -376,10 +380,7 @@ impl TileCache {
     /// Places a newly rendered tile into the staging back-buffer without disturbing the currently
     /// displayed front-buffer tile. Newer revs supersede older staged revs for the same slot.
     pub(crate) fn stage(&mut self, slot: TileSlot, tile: StagedTile) {
-        if tile.w == 0
-            || tile.h == 0
-            || tile.rgba.len() != (tile.w as usize) * (tile.h as usize) * 4
-        {
+        if tile.image.size() == (0, 0) {
             return;
         }
         if self
@@ -430,15 +431,7 @@ impl TileCache {
         let mut committed = 0usize;
         for slot in ready_slots {
             if let Some(tile) = self.staged.remove(&slot) {
-                self.insert_entry(
-                    slot,
-                    tile.edit_rev,
-                    tile.w,
-                    tile.h,
-                    tile.rgba,
-                    tile.uv,
-                    tile.px_rect,
-                );
+                self.insert_entry(slot, tile.edit_rev, tile.image, tile.uv, tile.px_rect);
                 committed += 1;
             }
         }
@@ -493,21 +486,19 @@ impl TileCache {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn insert_entry(
         &mut self,
         slot: TileSlot,
         edit_rev: u64,
-        w: u32,
-        h: u32,
-        rgba: Vec<u8>,
+        image: GpuImage,
         uv: [f32; 4],
         px_rect: [u32; 4],
     ) {
-        if w == 0 || h == 0 || rgba.len() != (w as usize) * (h as usize) * 4 {
+        let (w, h) = image.size();
+        if w == 0 || h == 0 {
             return;
         }
-        let bytes = rgba.len();
+        let bytes = w as usize * h as usize * 4;
         self.clock = self.clock.wrapping_add(1);
         let now = self.clock;
         if let Some(existing) = self.entries.get_mut(&slot) {
@@ -519,7 +510,7 @@ impl TileCache {
                 .total_bytes
                 .saturating_sub(existing.bytes)
                 .saturating_add(bytes);
-            existing.pixels.set(w, h, rgba);
+            existing.pixels = image;
             existing.edit_rev = edit_rev;
             existing.uv = uv;
             existing.frame_px = slot.frame_px;
@@ -527,8 +518,7 @@ impl TileCache {
             existing.bytes = bytes;
             existing.last_used = now;
         } else {
-            let pixels = Pixels::new();
-            pixels.set(w, h, rgba);
+            let pixels = image;
             self.total_bytes = self.total_bytes.saturating_add(bytes);
             self.entries.insert(
                 slot,
@@ -545,16 +535,14 @@ impl TileCache {
         }
     }
 
-    /// Inserts or updates a tile in `slot`, reusing its `Pixels` handle in place when the slot
-    /// already exists, then evicts least-recently-used tiles to stay within `budget_bytes`.
+    /// Inserts or updates a tile in `slot`, then evicts least-recently-used tiles to stay
+    /// within `budget_bytes`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn insert(
         &mut self,
         slot: TileSlot,
         edit_rev: u64,
-        w: u32,
-        h: u32,
-        rgba: Vec<u8>,
+        image: GpuImage,
         uv: [f32; 4],
         px_rect: [u32; 4],
         protected: &HashSet<TileSlot>,
@@ -562,7 +550,7 @@ impl TileCache {
         active_frame_px: (u32, u32),
         active_edit_rev: u64,
     ) {
-        self.insert_entry(slot, edit_rev, w, h, rgba, uv, px_rect);
+        self.insert_entry(slot, edit_rev, image, uv, px_rect);
         self.evict_to_budget(
             protected,
             active_crop_view,
@@ -657,9 +645,7 @@ pub(crate) struct TileResult {
     pub frame_px: (u32, u32),
     pub px_rect: [u32; 4],
     pub uv: [f32; 4],
-    pub w: u32,
-    pub h: u32,
-    pub rgba: Vec<u8>,
+    pub image: GpuImage,
 }
 
 /// Completed batch of sliced tiles returned by [`TileWorker`] and consumed in `poll`.
@@ -956,8 +942,8 @@ fn run_tile_worker(
 }
 
 /// Renders a tile-aligned rectangular region `(tx0..=tx1, ty0..=ty1)` at `job.level` in ONE
-/// `Engine::render_pixels_native` call, then slices the returned RGBA8 buffer into individual
-/// `TILE_PX` tiles on the CPU.
+/// `Engine::render_texture` call, then slices the texture into individual `TILE_PX` tiles
+/// with GPU copies.
 pub(crate) fn render_tile_batch(
     eng: &Engine,
     job: &TileBatchJob,
@@ -988,86 +974,56 @@ pub(crate) fn render_tile_batch(
         binned: job.binned,
     };
     let t0 = std::time::Instant::now();
-    let (size, out, _) = eng
-        .render_pixels_native(&job.rec, req)
+    let (tex, _) = eng
+        .render_texture(&job.rec, req)
         .map_err(|e| e.to_string())?;
     let elapsed_ms = t0.elapsed().as_millis() as u64;
-    let rgba = match out {
-        RenderedPixels::Rgba8(bytes) => bytes,
-        _ => return Err("tile batch: non-8-bit output".into()),
-    };
     let expected_w = ux1 - ux0;
     let expected_h = uy1 - uy0;
-    if size.w != expected_w || size.h != expected_h {
+    if tex.width() != expected_w || tex.height() != expected_h {
         return Err(format!(
             "tile batch: size mismatch (got {}x{}, expected {}x{})",
-            size.w, size.h, expected_w, expected_h
+            tex.width(),
+            tex.height(),
+            expected_w,
+            expected_h
         ));
     }
+    let batch = GpuImage::of(eng.gpu(), tex);
 
-    let stride = (size.w as usize) * 4;
     let cols = (job.tx1 - job.tx0 + 1) as usize;
     let rows = (job.ty1 - job.ty0 + 1) as usize;
     let mut tiles = Vec::with_capacity(cols * rows);
-
-    // Fast path: 1×1 batch reuses the output buffer directly with zero copy.
-    if cols == 1 && rows == 1 {
-        let uv = pyramid
-            .tile_uv(job.level, job.tx0, job.ty0)
-            .ok_or_else(|| "tile batch: uv out of bounds".to_string())?;
-        tiles.push(TileResult {
-            key: TileKey {
-                ns: job.ns,
-                edit_rev: job.edit_rev,
-                crop_view: job.crop_view,
-                level: job.level,
-                tx: job.tx0,
-                ty: job.ty0,
-            },
-            frame_px: job.frame_px,
-            px_rect: r0,
-            uv,
-            w: size.w,
-            h: size.h,
-            rgba,
-        });
-    } else {
-        for ty in job.ty0..=job.ty1 {
-            for tx in job.tx0..=job.tx1 {
-                let Some(px_rect) = pyramid.tile_px_rect(job.level, tx, ty) else {
-                    continue;
-                };
-                let Some(uv) = pyramid.tile_uv(job.level, tx, ty) else {
-                    continue;
-                };
+    for ty in job.ty0..=job.ty1 {
+        for tx in job.tx0..=job.tx1 {
+            let Some(px_rect) = pyramid.tile_px_rect(job.level, tx, ty) else {
+                continue;
+            };
+            let Some(uv) = pyramid.tile_uv(job.level, tx, ty) else {
+                continue;
+            };
+            // A 1×1 batch is its tile.
+            let image = if cols == 1 && rows == 1 {
+                batch.clone()
+            } else {
                 let [px_x, px_y, tw, th] = px_rect;
-                let ox = (px_x - ux0) as usize;
-                let oy = (px_y - uy0) as usize;
-                let row_bytes = (tw as usize) * 4;
-                let mut tile_rgba = vec![0u8; row_bytes * (th as usize)];
-                for y in 0..(th as usize) {
-                    let src_off = (oy + y) * stride + ox * 4;
-                    let dst_off = y * row_bytes;
-                    tile_rgba[dst_off..dst_off + row_bytes]
-                        .copy_from_slice(&rgba[src_off..src_off + row_bytes]);
-                }
-                tiles.push(TileResult {
-                    key: TileKey {
-                        ns: job.ns,
-                        edit_rev: job.edit_rev,
-                        crop_view: job.crop_view,
-                        level: job.level,
-                        tx,
-                        ty,
-                    },
-                    frame_px: job.frame_px,
-                    px_rect,
-                    uv,
-                    w: tw,
-                    h: th,
-                    rgba: tile_rgba,
-                });
-            }
+                let (ox, oy) = (px_x - ux0, px_y - uy0);
+                batch.crop([ox, oy, ox + tw, oy + th])
+            };
+            tiles.push(TileResult {
+                key: TileKey {
+                    ns: job.ns,
+                    edit_rev: job.edit_rev,
+                    crop_view: job.crop_view,
+                    level: job.level,
+                    tx,
+                    ty,
+                },
+                frame_px: job.frame_px,
+                px_rect,
+                uv,
+                image,
+            });
         }
     }
 
@@ -1105,20 +1061,14 @@ pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, Str
         proxy_scale: Some(job.proxy_scale),
         binned: false,
     };
-    let (size, out, _) = eng
-        .render_pixels_native(&job.rec, req)
+    let (tex, _) = eng
+        .render_texture(&job.rec, req)
         .map_err(|e| e.to_string())?;
-    let rgba = match out {
-        RenderedPixels::Rgba8(bytes) => bytes,
-        _ => return Err("tile: non-8-bit output".into()),
-    };
     Ok(TileResult {
         key: job.key,
         frame_px: job.frame_px,
         px_rect: job.px_rect,
         uv: job.uv,
-        w: size.w,
-        h: size.h,
-        rgba,
+        image: GpuImage::of(eng.gpu(), tex),
     })
 }

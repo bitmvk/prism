@@ -16,7 +16,5 @@ impl Shell for PhoneOnHost {
 }
 
 fn main() {
-    let mut spec = prism_editor::app::<PhoneOnHost>();
-    spec.scenes = &[("photo", prism_editor::scene_photo)];
-    rune::run(spec);
+    prism_editor::app::<PhoneOnHost>().run();
 }

@@ -33,7 +33,7 @@ use prism_core::color::{BitDepth, OutputTarget};
 use prism_core::edit::{
     EditRecord, InstanceId, MaskStack, RawBlock, SourceId, SourceRef, StackEntry,
 };
-use prism_core::engine::{Issue, RenderRequest, RenderedPixels};
+use prism_core::engine::{Issue, RenderRequest};
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::{EditStore, IoError, MemorySource, SourcePixels};
 use prism_core::params::{
@@ -48,7 +48,7 @@ use rune::tok::{self, TextStyle, type_};
 use rune::{
     Anim, AppSpec, Color, Curve as MotionCurve, Cx, Drag, Easing, El, FileDialogOptions,
     FileHandle, GesturePhase, GrowthSpec, HasPopup, ImageFilter, Key, KeyEvent, Latest, Live,
-    MagnifyEvent, Phase, Pixels, ScrollSpec, Shadow, Shape, SurfaceFit, TextEdit, Transition, Tx,
+    MagnifyEvent, Phase, Pixels, ScrollSpec, Shadow, Shape, TextEdit, Transition, Tx,
     Waker, WheelEvent, col, el, row, text,
 };
 use rune_kit::{Kit, Loader};
@@ -76,10 +76,12 @@ fn setup(s: &mut State, waker: Waker) {
     eyedropper::set_waker(s, waker.clone());
     s.exported.set_waker(waker.clone());
     s.lib.set_waker(waker);
-    // A desktop scene may already have opened a photo on its own engine before setup runs;
-    // starting a second one here would replace it out from under the photo.
-    if s.engine.is_none() {
-        s.startup.request((), |_| guard(make_engine, |e| e));
+    // In the app the engine waits for Rune's device ([`State::gpu_arrived`]); tests draw no
+    // frames and build it on their own device now.
+    if s.engine.is_none()
+        && let Some(gpu) = own_gpu()
+    {
+        s.start_engine(gpu);
     }
 }
 
@@ -205,12 +207,21 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     library_ui::on_back(s)
 }
 
-/// The app definition for shell `S` ([`Shell`]: the Android app, `prism-phone`, a desktop app).
-pub fn app<S: Shell>() -> AppSpec<State> {
+/// The editor app for shell `S` ([`Shell`]: the Android app, `prism-phone`, a desktop app),
+/// ready to `run`. Its compositor draws the photo from the engine's GPU textures
+/// ([`gpu_image`]); `--scene photo` opens `$PRISM_SNAP_FILE` ([`scene_photo`]).
+pub fn app<S: Shell>() -> rune::App<State> {
+    rune::App::new(app_spec::<S>()).compositor(PhotoCompositor::default())
+}
+
+/// [`app`]'s definition without the compositor: tests run it headless, where no frame is
+/// drawn, and override its fields.
+pub(crate) fn app_spec<S: Shell>() -> AppSpec<State> {
     AppSpec {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
+        scenes: &[("photo", scene_photo)],
         ..AppSpec::new("Prism", (390.0, 844.0), State::new::<S>, view)
     }
 }
@@ -220,6 +231,7 @@ pub mod editor;
 // The editor's areas. Their items are glob-imported here, so `crate::` paths (and `use super::*`
 // in every module) reach them as before the split; `pub` items stay public.
 mod chrome;
+mod gpu_image;
 mod guided;
 mod open;
 mod params;
@@ -231,7 +243,9 @@ mod stack_panel;
 mod stage;
 mod state;
 mod tool_panel;
+use gpu_image::PhotoCompositor;
 pub use scenes::*;
+use gpu_image::GpuImage;
 pub use state::*;
 use chrome::*;
 use guided::*;

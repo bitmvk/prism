@@ -21,16 +21,18 @@ pub fn scene_photo(s: &mut State) {
     let Ok(path) = std::env::var("PRISM_SNAP_FILE") else {
         return;
     };
-    let eng = make_engine().expect("GPU");
+    // The engine is built on Rune's device, which its first frame hands over: run again once
+    // it is installed ([`State::set_engine`]).
+    let Some(eng) = s.engine.clone() else {
+        s.scene_pending = Some(scene_photo);
+        return;
+    };
     let bytes = std::fs::read(&path).expect("PRISM_SNAP_FILE readable");
     let name = std::path::Path::new(&path)
         .file_name()
         .unwrap()
         .to_string_lossy()
         .into_owned();
-    // The scene opened its photo on its own engine; drop the setup engine's pending answer so
-    // it cannot replace this one (and its recorded size in the status bar) moments later.
-    s.startup.cancel();
     let gens = s.open_gen.clone();
     let open_gen = s.open_gen.load(Ordering::SeqCst);
     let o = open_photo(
@@ -41,7 +43,6 @@ pub fn scene_photo(s: &mut State) {
         FileHandle::from_bytes(name, bytes),
     )
     .expect("open");
-    s.set_engine(eng.clone());
     s.rec = Some(o.rec);
     s.name = o.name;
     s.lib.screen = library_ui::Screen::Editor;
@@ -205,7 +206,7 @@ pub fn scene_photo(s: &mut State) {
         s.edit_rev,
     )
     .expect("render");
-    s.set_preview(p.w, p.h, p.rgba);
+    s.set_preview(p.image);
     s.frame_px = p.frame_px;
     s.base_frame_px = p.frame_px;
     s.fit_preview_rev = s.edit_rev;
@@ -312,9 +313,7 @@ pub fn scene_photo(s: &mut State) {
                 s.tile_cache.insert(
                     slot,
                     s.edit_rev,
-                    tp.w,
-                    tp.h,
-                    tp.rgba,
+                    tp.image,
                     tp.uv,
                     tp.px_rect,
                     &protected,

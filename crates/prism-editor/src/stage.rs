@@ -1408,10 +1408,11 @@ pub(crate) fn photo_stage(
             let [ix, iy, iw, ih] = baked_zoom.image_rect(stage_size[0], stage_size[1], aspect);
             scale_layer = scale_layer.child(
                 // Upscaled fit preview always stays underneath until pyramid tiles land.
-                el().key("preview-fit")
+                s.preview
+                    .paint(el(), ImageFilter::Linear)
+                    .key("preview-fit")
                     .absolute(ix, iy)
                     .size(iw, ih)
-                    .pixels(&s.preview)
                     .transition(Transition::none())
                     .a11y_hidden(),
             );
@@ -1491,11 +1492,11 @@ pub(crate) fn photo_stage(
                             let x1 = ix + tile.uv[2] * iw;
                             let y1 = iy + tile.uv[3] * ih;
                             p = p.child(
-                                el().key(format!("tile-{lvl}-{tx}-{ty}"))
+                                tile.pixels
+                                    .paint(el(), filter)
+                                    .key(format!("tile-{lvl}-{tx}-{ty}"))
                                     .absolute(x0, y0)
                                     .size((x1 - x0).max(0.0), (y1 - y0).max(0.0))
-                                    .pixels(&tile.pixels)
-                                    .image_filter(filter)
                                     .transition(Transition::none())
                                     .a11y_hidden(),
                             );
@@ -1559,8 +1560,8 @@ pub(crate) fn photo_stage(
                 fit
             };
             scale_layer = scale_layer.child(
-                fit.key("preview-fit")
-                    .pixels_fit(fit_pixels, SurfaceFit::Fit)
+                fit_pixels
+                    .paint_fit(fit.key("preview-fit"))
                     .transition(Transition::none())
                     .a11y_hidden(),
             );

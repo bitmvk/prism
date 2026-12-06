@@ -23,6 +23,28 @@ pub(super) fn gpu_context() -> Result<GpuContext, String> {
         .clone()
 }
 
+/// `w × h` RGBA8 pixels as a photo image on the test device.
+pub(super) fn gpu_image(w: u32, h: u32, rgba: &[u8]) -> GpuImage {
+    GpuImage::upload(&gpu_context().unwrap(), w, h, rgba)
+}
+
+/// Every photo image painted this frame (`GpuImage::paint`): its drawn rect (letterboxed
+/// for `paint_fit`) and its clip, in device pixels.
+pub(super) fn drawn_photos(rt: &Runtime<State>) -> Vec<([f32; 4], [f32; 4])> {
+    let shown = crate::gpu_image::shown_images(&rt.state);
+    rt.effect_slots()
+        .filter_map(|slot| {
+            let tex = shown.get(&slot.mark)?;
+            let rect = if slot.data[1] > 0.5 {
+                crate::gpu_image::fit_rect(slot.rect, (tex.width(), tex.height()))
+            } else {
+                slot.rect
+            };
+            Some((rect, slot.instance.clip))
+        })
+        .collect()
+}
+
 /// The shells tests run: this computer's media (in-memory under test, [`State::new`]), in
 /// the phone or the desktop layout.
 pub(crate) struct PhoneTest;
@@ -44,7 +66,7 @@ impl Shell for DesktopTest {
 
 /// The app as the Android shell runs it: the phone layout.
 pub(crate) fn phone_app() -> AppSpec<State> {
-    app::<PhoneTest>()
+    app_spec::<PhoneTest>()
 }
 
 /// A 320×200 sRGB test photo with gradients and detail, as PNG bytes.
@@ -537,7 +559,6 @@ fn preview_width(s: &State) -> u32 {
 /// Asserts that on the current frame, the photo viewport has non-empty, full-opacity drawable
 /// pixels with no exiting photo ghost and no empty `Pixels` handle drawn.
 fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
-    use rune::render::KIND_IMAGE;
     assert!(rt.state.has_preview, "{context}: has_preview became false");
     let (pw, ph) = rt.state.preview.size();
     assert!(
@@ -585,44 +606,37 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
         );
     }
 
-    // Check the actual GPU instance list emitted for this frame: at least one full-opacity
-    // photo KIND_IMAGE instance must overlap the preview stage with valid UV & active atlas page.
+    // Check the effect slots emitted for this frame: at least one full-opacity photo image
+    // (a slot whose mark the compositor paints, `gpu_image::shown_images`) must overlap the
+    // preview stage.
+    let shown = crate::gpu_image::shown_images(&rt.state);
     let mut photo_instances = 0usize;
     let mut full_opacity_photo = false;
-    for inst in &rt.instances {
-        if inst.params[1] != KIND_IMAGE {
+    for slot in rt.effect_slots() {
+        let Some(tex) = shown.get(&slot.mark) else {
             continue;
-        }
-        let r = inst.rect;
-        // Skip small UI icons (header/tool bar/reset-zoom icon <= 24pt).
-        if r[2] < 40.0 * scale || r[3] < 40.0 * scale {
-            continue;
-        }
+        };
+        let r = slot.rect;
         let overlaps_preview = r[0] < pr[0] + pr[2]
             && r[0] + r[2] > pr[0]
             && r[1] < pr[1] + pr[3]
             && r[1] + r[3] > pr[1];
-        if !overlaps_preview {
+        if !overlaps_preview || r[2] < 1.0 || r[3] < 1.0 {
             continue;
         }
         photo_instances += 1;
         assert!(
-            inst.uv[2] > 0.0 && inst.uv[3] > 0.0,
-            "{context}: photo KIND_IMAGE has empty UV {:?}",
-            inst.uv
+            tex.width() > 0 && tex.height() > 0,
+            "{context}: photo slot {} shows an empty texture",
+            slot.mark
         );
-        let page = inst.params[0] as usize;
-        assert!(
-            rt.images.pages.get(page).is_some_and(|p| p.is_active()),
-            "{context}: photo KIND_IMAGE references inactive atlas page {page}"
-        );
-        if inst.fill[3] >= 0.99 {
+        if slot.instance.fill[3] >= 0.99 {
             full_opacity_photo = true;
         }
     }
     assert!(
         photo_instances >= 1 && full_opacity_photo,
-        "{context}: no full-opacity photo KIND_IMAGE drawn! photo_instances={photo_instances}, zoom={}, cached_tiles={}",
+        "{context}: no full-opacity photo image drawn! photo_instances={photo_instances}, zoom={}, cached_tiles={}",
         rt.state.zoom.zoom,
         rt.state.tile_cache.len()
     );

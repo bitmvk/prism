@@ -200,8 +200,9 @@ pub struct Histogram {
     pub luma: [u32; 256],
 }
 
-/// The photo's histogram, from the preview it shows; computed once per preview (a few
-/// tens of thousands of pixels, so cheap to ask for from `view`). `None` before a preview.
+/// The photo's histogram, from the preview it shows; computed once per preview. The
+/// preview lives on the GPU, so the first ask for a new preview reads it back and waits for
+/// the GPU, including renders already queued on it. `None` before a preview.
 pub fn photo_histogram(s: &State) -> Option<Arc<Histogram>> {
     if !s.has_preview {
         return None;

@@ -2042,6 +2042,44 @@ impl Engine {
         })
     }
 
+    /// Renders into a new RGBA8 texture sized like `render_size`, for display: sampled by the
+    /// UI, readable back (`COPY_SRC`) and copyable into (`COPY_DST`). Values are what
+    /// `render_pixels_native` returns for an 8-bit output target. Waits for the GPU, so the
+    /// texture is complete when this returns.
+    pub fn render_texture(
+        &self,
+        rec: &EditRecord,
+        req: RenderRequest,
+    ) -> Result<(wgpu::Texture, RenderStats)> {
+        let (src, req) = self.resolve_render_source(rec, req)?;
+        self.gpu.with_error_scopes(|| {
+            let mut ex = self.executor_with(rec, src, req, None, true)?;
+            let out = self.out_region(&ex.plan, ex.long_edge, req);
+            if out.size().w == 0 || out.size().h == 0 {
+                return Err(EngineError::Other("render: empty output".into()));
+            }
+            let tex = display_texture(&self.gpu.device, out.size());
+            let view = tex.create_view(&Default::default());
+            let stats = self.render_tiles_from(&mut ex, out, |frm, rect, out, core| {
+                let scissor = Region::new(rect.x - out.x, rect.y - out.y, rect.w, rect.h);
+                let texel = [out.x - frm.origin[0], out.y - frm.origin[1]];
+                self.encode(
+                    &frm.img,
+                    &rec.working,
+                    &rec.output,
+                    texel,
+                    out.origin(),
+                    core,
+                    &view,
+                    tex.format(),
+                    Some(scissor),
+                );
+                Ok(())
+            })?;
+            Ok((tex, stats))
+        })
+    }
+
     /// Renders to CPU memory, tile by tile. Values are exactly what `render` puts on screen.
     pub fn render_pixels(
         &self,
@@ -3140,6 +3178,28 @@ fn to_u16(v: f32) -> u16 {
 /// The texture format `render_pixels_native` encodes tiles into for an output bit depth.
 /// `Rgba16Unorm` is not a render target in wgpu's portable format table (not even with
 /// `TEXTURE_FORMAT_16BIT_NORM`), so U16 encodes to f32 and is quantized on the CPU.
+/// An RGBA8 texture holding display-encoded pixels ([`Engine::render_texture`]): sampled,
+/// rendered or copied into, and read back.
+pub fn display_texture(device: &wgpu::Device, size: Size) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("display"),
+        size: wgpu::Extent3d {
+            width: size.w.max(1),
+            height: size.h.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
 fn encode_format(bit_depth: BitDepth) -> wgpu::TextureFormat {
     match bit_depth {
         BitDepth::U8 => wgpu::TextureFormat::Rgba8Unorm,

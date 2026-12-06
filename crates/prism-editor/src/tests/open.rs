@@ -176,7 +176,7 @@ fn a_decode_failure_after_the_release_clears_the_released_photo() {
 
 #[test]
 fn a_superseded_open_never_wipes_the_newer_photos_source() {
-    let eng = make_engine().expect("GPU");
+    let eng = make_engine(gpu_context().unwrap()).expect("GPU");
     let gens = Arc::new(AtomicU64::new(0));
     let lock = Mutex::new(());
     // The current photo, opened as open generation 0.
@@ -465,21 +465,19 @@ fn portrait_opened() -> Runtime<State> {
 
 #[test]
 fn opening_a_panel_never_clips_the_shrinking_photo() {
-    use rune::render::KIND_IMAGE;
     let mut rt = portrait_opened();
     rt.frame(0.5);
     let scale = rt.window_scale();
     // The photo is the largest image drawn this frame.
     let photo = |rt: &Runtime<State>| {
-        rt.instances
-            .iter()
-            .filter(|i| i.params[1] == KIND_IMAGE && i.rect[2] >= 40.0 * scale)
-            .max_by(|a, b| (a.rect[2] * a.rect[3]).total_cmp(&(b.rect[2] * b.rect[3])))
-            .copied()
+        drawn_photos(rt)
+            .into_iter()
+            .filter(|(r, _)| r[2] >= 40.0 * scale)
+            .max_by(|(a, _), (b, _)| (a[2] * a[3]).total_cmp(&(b[2] * b[3])))
     };
     // Tap by hand so the tap's own frame is checked too.
     rt.frame(0.0);
-    let mut prev_h = photo(&rt).expect("photo drawn before the tap").rect[3];
+    let mut prev_h = photo(&rt).expect("photo drawn before the tap").0[3];
     let (x, y) = rt.find("tool-builtin.tone").expect("tone tool button");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -491,14 +489,14 @@ fn opening_a_panel_never_clips_the_shrinking_photo() {
         let Some(photo) = photo(&rt) else {
             continue;
         };
-        let [_, y, _, h] = photo.rect;
+        let [_, y, _, h] = photo.0;
         // It shrinks smoothly: no frame jumps it to another size and back.
         assert!(
             h <= prev_h + 1.0 && h >= prev_h * 0.8,
             "frame {step}: photo height jumped {prev_h} -> {h}"
         );
         prev_h = h;
-        let [_, cy0, _, cy1] = photo.clip;
+        let [_, cy0, _, cy1] = photo.1;
         assert!(
             cy0 <= y + 1.0 && cy1 >= y + h - 1.0,
             "frame {step}: clip {cy0}..{cy1} cuts into the photo {y}..{} (stage anim {:?})",

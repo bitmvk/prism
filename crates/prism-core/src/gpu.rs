@@ -73,6 +73,21 @@ impl GpuContext {
         }
     }
 
+    /// Wraps a device owned by someone else (the UI's): their error and device-lost
+    /// callbacks stay in place, and the owner reports loss with [`GpuContext::mark_lost`].
+    pub fn shared(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        Self {
+            device,
+            queue,
+            lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    /// Records that the device is gone; every later `with_error_scopes` fails with `Lost`.
+    pub fn mark_lost(&self) {
+        self.lost.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub fn is_lost(&self) -> bool {
         self.lost.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -345,7 +360,7 @@ pub fn read_texture(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<[f32; 4
 /// Reads a texture back as tightly packed raw bytes (row alignment stripped), with no
 /// format conversion. Used for the output-bit-depth readback path, which copies the
 /// encoded texture's bytes verbatim instead of widening to `[f32; 4]`.
-pub(crate) fn read_texture_raw(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>, GpuError> {
+pub fn read_texture_raw(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>, GpuError> {
     let (w, h) = (tex.width(), tex.height());
     let bpp = texel_bytes(tex.format()).ok_or(GpuError::Format(tex.format()))? as usize;
     let row = (w as usize * bpp).div_ceil(256) * 256;

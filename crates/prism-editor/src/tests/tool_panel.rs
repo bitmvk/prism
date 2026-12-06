@@ -648,7 +648,7 @@ fn oklab_hue(srgb: [f32; 3]) -> f32 {
 fn wheel_hue_ramp_is_the_applied_tint() {
     // Colour under the puck = applied tint, measured through the engine: a grey photo graded
     // with a wheel at `hue` moves toward the OKLab hue of the wheel's saturated colour there.
-    let eng = make_engine().expect("GPU");
+    let eng = make_engine(gpu_context().unwrap()).expect("GPU");
     let mut rec = eng
         .add_source(prism_core::io::SourceImage::new(
             SourceId("grey".into()),

@@ -1,8 +1,8 @@
 # Plan: the screen moves the photo, renders only change its content
 
 Status: in progress on branch `display-warp` (2026-12-06). Vivek picked B, the whole plan
-below. Done: the crop-view commit model (below) and the first-step bug fixes. Step 1
-waits on the Rune API decisions below.
+below. Done: the crop-view commit model (below), the first-step bug fixes and step 1
+(photos drawn from GPU textures). Next: step 2.
 Background:
 - [zoom-and-geometry-feedback.md](../research/zoom-and-geometry-feedback.md) covers how
   darktable, vkdt, RawTherapee, Adobe's patent and others handle this.
@@ -86,48 +86,46 @@ Scale then. This is darktable's GUI-owned box (`crop.c`), committed on release i
 focus-out. The sliders (Straighten, Rotate 90°, the Geometry tab) still edit on every tick
 until step 3 warps them.
 
-## Step 1: Rune API needed (proposal, waiting for Vivek)
+## Step 1: photos drawn from GPU textures (done, no Rune changes)
 
 Decided: Rune and Prism share one wgpu device (2026-12-06).
 
-What Rune at 33cf66c offers:
-- On Android, Linux and Windows Rune draws with wgpu. On macOS it uses its own Metal backend
-  unless the app picks `GpuBackend::Wgpu`. Prism already patches `wgpu-hal` and `naga` to
-  Rune's copies, so both sides use the same wgpu.
-- There is no public way to get Rune's `wgpu::Device` and `Queue`, or to hand Rune one.
-- No element samples an app-owned `wgpu::Texture`. `NativeSurface` holds GPU textures only
-  inside its own video import paths (Linux dmabuf, Windows D3D11). Apps hand Rune CPU
-  frames (`Pixels`, `NativeSurface`).
+Rune at 33cf66c already has what this needs, so Rune is not patched:
+- `App::compositor` (`rune::compose::Compositor`) draws every frame and hands the app
+  Rune's wgpu instance, adapter, device and queue (`Frame`), with a `DeviceKey` that
+  changes when the device does and `release_gpu` on device loss.
+- `El::effect(mark)` slots: `Renderer::draw_with` calls the app back at each slot, in
+  painter order, with the slot's rect, clip and pass format. Rune applies the slot's
+  transforms (`live_scale`, `live_offset`), fades and isolated layers.
 
-Rune would need:
-1. **The device.** `rune::gpu::shared()` returns `(Device, Queue, Adapter)` once Rune's GPU
-   is up, or an `App` builder takes one made by the app. Prism's engine is then built on it
-   instead of on its own headless device (`ed/render.rs:1175`).
-2. **Drawing the app's pixels.** Two shapes:
-   - **A. Texture element:** `el().gpu_texture(&GpuTexture, SurfaceFit)`. `GpuTexture` is
-     a shareable handle the app points at a `wgpu::TextureView` (plus a size and a
-     generation), and Rune samples it like `pixels`. This covers step 1. For step 3, Prism
-     renders the warped layers into that texture each frame, one extra full-screen pass.
-   - **B. Paint callback:** `el().gpu_paint(callback)`. Rune calls back during its frame
-     with the encoder, the target view and format, the element's rect and clip and the
-     device scale, and the app records its own draws. Prism then draws its tagged layers
-     straight through the geometry inverse WGSL, with no extra pass. It is a larger API
-     surface: the app must respect Rune's pass, blending, clip and target format.
-   - Recommendation: A first (small, safe, and enough for steps 1, 2 and 4). Add B only if
-     the extra pass shows up on phones.
-3. **Ordering.** Prism's render submits on the shared queue before Rune's frame samples
-   the texture, so no fences are needed. A texture in use by a frame must not be dropped:
-   `GpuTexture` keeps it alive until Rune is done with it.
+How Prism uses it (`ed/gpu_image.rs`):
+- `PhotoCompositor` (attached by `prism_editor::app()`, which returns a ready `rune::App`)
+  hands the device to `State::gpu_arrived` on
+  the first frame and on a device change. The engine is built on it (`GpuContext::shared`
+  keeps Rune's error and device-lost callbacks). Android still needs Vulkan; GLES gets the
+  "Vulkan required" error. Tests draw no frames and keep their own device.
+- `GpuImage` is a display texture (`Engine::render_texture`, RGBA8 display-encoded) plus
+  its effect mark. The fit preview, the held original and every pyramid tile are
+  `GpuImage`s, and the stage paints them with `paint`/`paint_fit` on the same elements as
+  before. A tile batch renders one texture and splits it with GPU copies; the crop seed
+  is a GPU copy too. CPU sources (embedded JPEGs) are uploaded once.
+- The compositor paints each shown image in its slot, writing encoded values where Rune
+  blends encoded and decoding to linear where it blends linear.
+- CPU readers read back on demand, off the display path: the photo histogram and the
+  library thumbnail on leaving the editor.
+- Scenes (`--scene photo`) open their photo once the engine arrives. Snap with
+  `--settle --at 3`.
+- Not moved: mask overlays and the mask preview stay CPU `Pixels` (they don't need
+  placement for step 3).
 
-Open, for Vivek:
-- Is Rune ours to change upstream (`anomalyco/rune`), or do we fork it and pin the fork?
-- A or B, or A now and B later?
-- The exact names (`gpu::shared`, `GpuTexture`, `gpu_texture`, `gpu_paint`) are public
-  Rune API, so they're Vivek's to pick.
+Step 3's display warp becomes a second shader in the same slot (a matrix per image), with no
+extra pass.
 
 ## Open decisions (Vivek)
 
-- See step 1 above: Rune upstream or fork, and the API shape.
+- None open for step 1. Decided (Vivek, 2026-12-06): `prism_editor::app::<S>()` returns a
+  ready `rune::App` with the compositor attached, so shells just `.run()` it; it registers
+  the `photo` snapshot scene itself; tests use the crate-private `app_spec()`.
 
 ## Unrelated, still open
 

@@ -70,7 +70,7 @@ pub(crate) struct CurveHistOut {
 /// photo's raw block), or in Mask mode the edit with the selected mask off (`without`). Valid
 /// for the open photo while its raw block and `without` match ([`State::original_fit_fresh`]).
 pub(crate) struct CachedOriginalFit {
-    pub(crate) pixels: Pixels,
+    pub(crate) pixels: GpuImage,
     pub(crate) open_gen: u64,
     pub(crate) raw: Option<RawBlock>,
     /// The mask it leaves out ([`State::hold_without`]).
@@ -109,9 +109,8 @@ impl State {
         if self.frame_px.0 > 0 && self.frame_px.1 > 0 {
             self.frame_px.0 as f32 / self.frame_px.1 as f32
         } else {
-            self.preview
-                .with_rgba(|w, h, _| w as f32 / h.max(1) as f32)
-                .unwrap_or(1.0)
+            let (w, h) = self.preview.size();
+            if w > 0 { w as f32 / h.max(1) as f32 } else { 1.0 }
         }
     }
 
@@ -738,22 +737,18 @@ impl State {
         {
             return false;
         }
-        let cropped = self.preview.with_rgba(|w, h, rgba| {
-            let px = |v: f32, size: u32| ((v * size as f32).round() as u32).min(size);
-            let (x0, x1) = (px(crop.min.x / pre[0], w), px(crop.max.x / pre[0], w));
-            let (y0, y1) = (px(crop.min.y / pre[1], h), px(crop.max.y / pre[1], h));
-            let (cw, ch) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
-            let mut out = Vec::with_capacity(cw as usize * ch as usize * 4);
-            for y in y0..y1 {
-                let row = (y as usize * w as usize + x0 as usize) * 4;
-                out.extend_from_slice(&rgba[row..row + cw as usize * 4]);
-            }
-            (cw, ch, out)
-        });
-        let Some((cw, ch, out)) = cropped.filter(|(cw, ch, _)| *cw > 0 && *ch > 0) else {
+        let (w, h) = self.preview.size();
+        let px = |v: f32, size: u32| ((v * size as f32).round() as u32).min(size);
+        let cropped = self.preview.crop([
+            px(crop.min.x / pre[0], w),
+            px(crop.min.y / pre[1], h),
+            px(crop.max.x / pre[0], w),
+            px(crop.max.y / pre[1], h),
+        ]);
+        if cropped.size() == (0, 0) {
             return false;
-        };
-        self.set_preview(cw, ch, out);
+        }
+        self.set_preview(cropped);
         self.frame_px = (frame.w, frame.h);
         self.base_frame_px = self.frame_px;
         self.base_crop_view = None;
@@ -1123,6 +1118,9 @@ impl State {
         self.open_gen.fetch_add(1, Ordering::SeqCst);
         self.engine_epoch += 1;
         self.engine = None;
+        // Images made on the dead device.
+        self.preview = GpuImage::new();
+        self.original_fit = None;
         self.export_source = None;
         self.closed_export = false;
         self.rec = None;
@@ -1133,7 +1131,34 @@ impl State {
         self.open_key = None;
         self.export_panel = None;
         self.show_toast("GPU reset — reopen the photo", ToastKind::Error);
-        self.startup.request((), |_| guard(make_engine, |e| e));
+        // Rune makes a new device and hands it over ([`State::gpu_arrived`]); tests have
+        // their own.
+        if let Some(gpu) = own_gpu() {
+            self.start_engine(gpu);
+        }
+    }
+
+    /// Rune's device, handed over by [`crate::PhotoCompositor`] on the first frame and
+    /// whenever Rune replaces it (after a device loss). The engine is built on it, so its
+    /// renders are textures Rune draws directly. `supported` is false for a device Prism's
+    /// compute can't run on (Android's GLES).
+    pub(crate) fn gpu_arrived(&mut self, gpu: GpuContext, supported: bool) {
+        if let Some(old) = &self.engine {
+            old.gpu().mark_lost();
+            self.engine_lost();
+        }
+        self.startup.cancel();
+        if !supported {
+            self.show_toast("GPU unavailable: Vulkan required", ToastKind::Error);
+            return;
+        }
+        self.start_engine(gpu);
+    }
+
+    /// Builds an engine on `gpu` off the UI thread; `poll` installs it.
+    pub(crate) fn start_engine(&mut self, gpu: GpuContext) {
+        self.startup
+            .request(gpu, |gpu| guard(move || make_engine(gpu), |e| e));
     }
 
     pub(crate) fn set_engine(&mut self, eng: Arc<Engine>) {
@@ -1153,6 +1178,9 @@ impl State {
             }
         }
         self.engine = Some(eng);
+        if let Some(scene) = self.scene_pending.take() {
+            scene(self);
+        }
     }
 }
 
@@ -1184,18 +1212,21 @@ pub(crate) fn panic_text(p: &(dyn Any + Send)) -> String {
     }
 }
 
-/// A GPU device of Prism's own.
+/// The device to build an engine on without waiting for Rune's: none in the app (the engine
+/// shares Rune's, [`State::gpu_arrived`]); under test, where no frame is drawn, the test
+/// binary's one device (`tests::gpu_context`).
 #[cfg(not(test))]
-pub(crate) fn gpu_context() -> Result<GpuContext, String> {
-    GpuContext::headless().map_err(|e| e.to_string())
+pub(crate) fn own_gpu() -> Option<GpuContext> {
+    None
 }
 
-/// Tests share one device across all engines (see `tests::gpu_context`).
 #[cfg(test)]
-pub(crate) use crate::tests::gpu_context;
+pub(crate) fn own_gpu() -> Option<GpuContext> {
+    crate::tests::gpu_context().ok()
+}
 
-pub(crate) fn make_engine() -> Result<Arc<Engine>, String> {
-    let gpu = gpu_context()?;
+/// An engine with the built-in tools on `gpu`.
+pub(crate) fn make_engine(gpu: GpuContext) -> Result<Arc<Engine>, String> {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins)
         .map_err(|e| e.to_string())?;
@@ -1238,15 +1269,14 @@ pub(crate) struct PreviewOut {
     pub(crate) open_gen: u64,
     /// True when rendered from the engine's Stage-2 binned source variant.
     pub(crate) binned: bool,
-    /// Measured wall time (ms) of `Engine::render_pixels_native`.
+    /// Measured wall time (ms) of `Engine::render_texture`.
     pub(crate) elapsed_ms: u64,
     /// Wall time minus source-develop time (`base_micros`), used to calibrate adaptive
     /// quick-pass timing on the initial cold proxy build without counting the one-time
     /// open develop.
     pub(crate) stack_ms: u64,
-    pub(crate) w: u32,
-    pub(crate) h: u32,
-    pub(crate) rgba: Vec<u8>,
+    /// The rendered frame, on the GPU (empty for a skipped job).
+    pub(crate) image: GpuImage,
 }
 
 impl PreviewOut {
@@ -1263,9 +1293,7 @@ impl PreviewOut {
             binned: false,
             elapsed_ms: 0,
             stack_ms: 0,
-            w: 0,
-            h: 0,
-            rgba: Vec::new(),
+            image: GpuImage::new(),
         }
     }
 }
@@ -1308,19 +1336,11 @@ pub(crate) fn render_preview_with(
         req = req.binned();
     }
 
-    // Read back at the output bit depth so there is no CPU float→u8 pass.
+    // Straight into a texture Rune samples: no readback, CPU copy or upload.
     let t0 = std::time::Instant::now();
-    let (size, out, stats) = eng
-        .render_pixels_native(rec, req)
-        .map_err(|e| e.to_string())?;
+    let (tex, stats) = eng.render_texture(rec, req).map_err(|e| e.to_string())?;
     let elapsed_ms = t0.elapsed().as_millis() as u64;
     let stack_ms = elapsed_ms.saturating_sub(stats.base_micros / 1000);
-    let rgba: Vec<u8> = match out {
-        RenderedPixels::Rgba8(bytes) => bytes,
-        // The app's records always use the default U8 output target, so the other arms
-        // are unreachable here; Rune's `Pixels` is RGBA8, so they'd need a CPU conversion.
-        _ => return Err("preview: non-8-bit output".into()),
-    };
     Ok(PreviewOut {
         generation,
         quality,
@@ -1332,9 +1352,7 @@ pub(crate) fn render_preview_with(
         binned,
         elapsed_ms,
         stack_ms,
-        w: size.w,
-        h: size.h,
-        rgba,
+        image: GpuImage::of(eng.gpu(), tex),
     })
 }
 
@@ -1738,6 +1756,12 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             zoom_refresh = true;
         }
     }
+    // Rune lost the device the engine shares (`PhotoCompositor::release_gpu`): drop
+    // everything made on it before the next render fails on it.
+    if s.gpu_lost() {
+        changed = true;
+        s.engine_lost();
+    }
     if let Some(r) = s.startup.take() {
         changed = true;
         match r {
@@ -1761,7 +1785,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             && !emb.rgba.is_empty()
         {
             changed = true;
-            s.set_preview(emb.w, emb.h, emb.rgba);
+            s.set_preview_rgba(emb.w, emb.h, &emb.rgba);
             s.has_preview = true;
             s.frame_px = (emb.w, emb.h);
             s.base_frame_px = (emb.w, emb.h);
@@ -1824,9 +1848,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             slot,
                             tiles::StagedTile {
                                 edit_rev: tile.key.edit_rev,
-                                w: tile.w,
-                                h: tile.h,
-                                rgba: tile.rgba,
+                                image: tile.image,
                                 uv: tile.uv,
                                 px_rect: tile.px_rect,
                             },
@@ -1924,9 +1946,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 if p.generation == current_gen
                     && newer_than_applied
                     && s.rec.is_some()
-                    && p.w > 0
-                    && p.h > 0
-                    && !p.rgba.is_empty()
+                    && p.image.size() != (0, 0)
                 {
                     let same_geometry = s.has_preview
                         && p.frame_px == s.base_frame_px
@@ -1938,13 +1958,13 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         && s.displayed_edited_tile_rev()
                             .is_some_and(|disp_rev| p.edit_rev > disp_rev);
                     let prev_stage = s.open_stage;
-                    let landed_long_edge = p.w.max(p.h);
+                    let landed_long_edge = { let (w, h) = p.image.size(); w.max(h) };
                     if !fit_ahead_of_tiles {
                         if p.frame_px.0 > 0 && p.frame_px.1 > 0 {
                             s.frame_px = p.frame_px;
                             s.base_frame_px = p.frame_px;
                         }
-                        s.set_preview(p.w, p.h, p.rgba);
+                        s.set_preview(p.image);
                         s.has_preview = true;
                         s.applied_preview_tag = (p.generation, p.quality);
                         #[cfg(test)]
@@ -2061,9 +2081,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     let p = up.preview;
                     if up.edit_rev == s.edit_rev
                         && up.crop_view == crop_view(s)
-                        && p.w > 0
-                        && p.h > 0
-                        && !p.rgba.is_empty()
+                        && p.image.size() != (0, 0)
                     {
                         let same_geometry = s.has_preview
                             && p.frame_px == s.base_frame_px
@@ -2077,7 +2095,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                                 s.frame_px = p.frame_px;
                                 s.base_frame_px = p.frame_px;
                             }
-                            s.set_preview(p.w, p.h, p.rgba);
+                            s.set_preview(p.image);
                             s.has_preview = true;
                             s.fit_preview_rev = s.fit_preview_rev.max(p.edit_rev);
                             s.base_crop_view = p.crop_view;
@@ -2121,18 +2139,10 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 if p.generation == s.original_gen.load(Ordering::SeqCst)
                     && p.open_gen == current_open
                     && s.rec.is_some()
-                    && p.w > 0
-                    && p.h > 0
-                    && !p.rgba.is_empty()
+                    && p.image.size() != (0, 0)
                 {
-                    let px = s
-                        .original_fit
-                        .as_ref()
-                        .map(|c| c.pixels.clone())
-                        .unwrap_or_default();
-                    px.set(p.w, p.h, p.rgba);
                     s.original_fit = Some(CachedOriginalFit {
-                        pixels: px,
+                        pixels: p.image,
                         open_gen: p.open_gen,
                         raw: s.original_raw.clone(),
                         without: s.original_without,

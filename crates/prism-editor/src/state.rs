@@ -44,6 +44,8 @@ pub(crate) type CachedHistogram = (u64, Arc<editor::Histogram>);
 pub struct State {
     pub(crate) engine: Option<Arc<Engine>>,
     pub(crate) startup: Latest<Result<Arc<Engine>, String>>,
+    /// A scene waiting for the engine ([`crate::scene_photo`]), run by `set_engine`.
+    pub(crate) scene_pending: Option<fn(&mut State)>,
     pub(crate) opened: Latest<Result<Opened, OpenErr>>,
     pub(crate) rendered: Latest<Result<PreviewOut, String>>,
     /// Stage-3 background upgrade slot: builds the full-quality preview proxy after Stage 2
@@ -160,7 +162,8 @@ pub struct State {
     pub(crate) export_edge: Option<TextEdit>,
     pub(crate) rec: Option<EditRecord>,
     pub(crate) name: String,
-    pub(crate) preview: Pixels,
+    /// The fit preview, on the GPU.
+    pub(crate) preview: GpuImage,
     /// Bumped whenever `preview`'s pixels change ([`State::set_preview`]).
     pub(crate) preview_rev: u64,
     pub(crate) has_preview: bool,
@@ -448,10 +451,19 @@ impl State {
         s
     }
 
-    /// Shows `rgba` (`w × h`) as the fit preview.
-    pub(crate) fn set_preview(&mut self, w: u32, h: u32, rgba: Vec<u8>) {
-        self.preview.set(w, h, rgba);
+    /// Shows `image` as the fit preview.
+    pub(crate) fn set_preview(&mut self, image: GpuImage) {
+        self.preview = image;
         self.preview_rev += 1;
+    }
+
+    /// Shows CPU pixels (`w × h` RGBA8: an embedded JPEG) as the fit preview, uploaded to the
+    /// engine's device. Nothing without an engine.
+    pub(crate) fn set_preview_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) {
+        if let Some(eng) = &self.engine {
+            let image = GpuImage::upload(eng.gpu(), w, h, rgba);
+            self.set_preview(image);
+        }
     }
 
     /// The phone's touch layout ([`Layout::Phone`]): the phone-only interactions apply.
@@ -481,6 +493,7 @@ impl State {
             lib: library_ui::LibraryUi::new(app_data.dir(), media),
             engine: None,
             startup: Latest::default(),
+            scene_pending: None,
             opened: Latest::default(),
             rendered: Latest::default(),
             proxy_upgrade: Latest::default(),
@@ -538,7 +551,7 @@ impl State {
             export_edge: None,
             rec: None,
             name: String::new(),
-            preview: Pixels::new(),
+            preview: GpuImage::new(),
             preview_rev: 0,
             has_preview: false,
             zoom: ZoomView::default(),

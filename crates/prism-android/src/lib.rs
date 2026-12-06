@@ -30,7 +30,7 @@ impl Shell for Android {
 
 /// The Android entry point's body: runs the editor app.
 pub fn start() {
-    rune::App::new(prism_editor::app::<Android>()).run();
+    prism_editor::app::<Android>().run();
 }
 
 rune::android_main!(start);

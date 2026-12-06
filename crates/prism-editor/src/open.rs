@@ -348,7 +348,7 @@ impl State {
         self.reset_view_state();
         self.has_preview = false;
         // The Library's thumbnail job already copied it.
-        self.preview = Pixels::new();
+        self.preview = GpuImage::new();
         if !self.closed_export {
             self.free_sources(open_gen);
         }

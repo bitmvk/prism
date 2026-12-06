@@ -242,13 +242,13 @@ fn switching_tools_moves_the_photo_smoothly() {
     tap(&mut rt, "tool-builtin.white_balance");
     settle(&mut rt, "white balance open", idle);
     rt.frame(0.5);
-    // The drawn photo (its GPU image instance), in points.
+    // The drawn photo, in points.
     let photo = |rt: &Runtime<State>| {
         let sc = rt.window_scale();
-        rt.instances
-            .iter()
-            .find(|i| i.params[1] == rune::render::KIND_IMAGE && i.rect[2] > 100.0 * sc)
-            .map(|i| i.rect.map(|v| v / sc))
+        drawn_photos(rt)
+            .into_iter()
+            .find(|(r, _)| r[2] > 100.0 * sc)
+            .map(|(r, _)| r.map(|v| v / sc))
             .expect("the photo is drawn")
     };
     let panel = |rt: &Runtime<State>| element_rect(rt, "panel-shell")[3];
