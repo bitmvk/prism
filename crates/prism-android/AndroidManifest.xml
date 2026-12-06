@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.prism.editor"
-    android:versionCode="27"
-    android:versionName="0.10.127+ai-masks">
+    android:versionCode="28"
+    android:versionName="0.10.128+net">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -20,6 +20,8 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!-- AI masks: Settings downloads the list of models and the models themselves. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Prism renders with Vulkan compute (wgpu). -->
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003" android:required="true" />

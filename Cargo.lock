@@ -3469,7 +3469,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
 name = "prism-android"
-version = "0.10.127+ai-masks"
+version = "0.10.128+net"
 dependencies = [
  "jni 0.21.1",
  "prism-editor",
@@ -3478,7 +3478,7 @@ dependencies = [
 
 [[package]]
 name = "prism-core"
-version = "0.10.127+ai-masks"
+version = "0.10.128+net"
 dependencies = [
  "avif-serialize",
  "base64 0.22.1",
@@ -3504,7 +3504,7 @@ dependencies = [
 
 [[package]]
 name = "prism-editor"
-version = "0.10.127+ai-masks"
+version = "0.10.128+net"
 dependencies = [
  "bytemuck",
  "image",
@@ -3524,11 +3524,11 @@ dependencies = [
 
 [[package]]
 name = "prism-jxl"
-version = "0.10.127+ai-masks"
+version = "0.10.128+net"
 
 [[package]]
 name = "prism-ml"
-version = "0.10.127+ai-masks"
+version = "0.10.128+net"
 dependencies = [
  "ort",
  "prism-core",
@@ -3543,7 +3543,7 @@ dependencies = [
 
 [[package]]
 name = "prism-tools"
-version = "0.10.127+ai-masks"
+version = "0.10.128+net"
 dependencies = [
  "half",
  "image",
