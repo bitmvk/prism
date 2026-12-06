@@ -24,7 +24,7 @@ use crate::gpu::{
     storage, uniform,
 };
 use crate::io::{Cfa, EditStore, IoError, LensWarp, SourceImage, SourceIo, SourcePixels};
-use crate::params::{BlobRef, ParamValue};
+use crate::params::{BlobRef, ParamValue, Params};
 use crate::raw::Original;
 use crate::registry::{BITMAP_MASK, Registry};
 use crate::tool::{
@@ -198,6 +198,53 @@ pub struct Histogram {
     pub g: Vec<u32>,
     pub b: Vec<u32>,
     pub luma: Vec<u32>,
+}
+
+/// Lines the final output of one record up with another's ([`Engine::output_map`]).
+pub struct OutputMap {
+    /// Output frames in Pt units (the source's long edge is 1).
+    from_frame: [f32; 2],
+    to_frame: [f32; 2],
+    /// `to`'s geometry above what the two share, undone top first.
+    undo: Vec<MapStep>,
+    /// `from`'s geometry above what the two share, redone bottom first.
+    redo: Vec<MapStep>,
+}
+
+struct MapStep {
+    inverse: crate::tool::MapFn,
+    forward: Option<crate::tool::MapFn>,
+    params: Params,
+    ctx: Ctx,
+}
+
+impl OutputMap {
+    /// Nothing moves: the two outputs line up pixel for pixel.
+    pub fn is_identity(&self) -> bool {
+        self.undo.is_empty() && self.redo.is_empty()
+    }
+
+    /// The output frame aspect (width / height) of `to`.
+    pub fn to_aspect(&self) -> f32 {
+        self.to_frame[0] / self.to_frame[1]
+    }
+
+    /// Maps `uv`, a position in `to`'s output as a fraction of its frame, to the same
+    /// source point in `from`'s output as a fraction of that frame. It may land outside
+    /// `0..1`: that part of `to`'s output is not in `from`'s.
+    pub fn to_from(&self, uv: [f32; 2]) -> [f32; 2] {
+        let mut p = Pt::new(uv[0] * self.to_frame[0], uv[1] * self.to_frame[1]);
+        for s in self.undo.iter().rev() {
+            p = (s.inverse)(&s.params, &s.ctx, p);
+        }
+        for s in &self.redo {
+            p = match &s.forward {
+                Some(f) => f(&s.params, &s.ctx, p),
+                None => solve_inverse(&|q| (s.inverse)(&s.params, &s.ctx, q), p),
+            };
+        }
+        [p.x / self.from_frame[0], p.y / self.from_frame[1]]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2794,6 +2841,99 @@ impl Engine {
             }
         }
         Ok(p)
+    }
+
+    /// How the final output of `to` lines up with the final output of `from`, two records of
+    /// the same photo: maps a position in `to`'s output to where the same source point sits
+    /// in `from`'s. The editor uses it to draw a render of `from` where `to` puts it, until
+    /// `to`'s own render lands. Only top-level geometry moves pixels, so the other tools may
+    /// differ freely. Cheap: it walks only the frame-changing `bounds` callbacks.
+    ///
+    /// `None` when the two cannot be lined up: different photos, or a geometry instance
+    /// they differ in has no CPU `inverse` (a displacement field), or the frames differ with
+    /// no geometry to explain it.
+    pub fn output_map(&self, from: &EditRecord, to: &EditRecord) -> Result<Option<OutputMap>> {
+        if from.source != to.source {
+            return Ok(None);
+        }
+        let src = self.source(to)?;
+        let (from_chain, from_frame) = self.geometry_chain(from, &src)?;
+        let (to_chain, to_frame) = self.geometry_chain(to, &src)?;
+        // What both share at the bottom maps a point to itself: leave it out.
+        let same = from_chain
+            .iter()
+            .zip(&to_chain)
+            .take_while(|((a, ac), (b, bc))| {
+                a.id == b.id && a.params == b.params && ac.frame == bc.frame
+            })
+            .count();
+        // Both directions need `inverse`: undoing runs it, redoing solves it when the
+        // tool has no `forward`.
+        let steps = |chain: Vec<(Instance, Ctx)>| {
+            chain
+                .into_iter()
+                .skip(same)
+                .map(|(i, ctx)| {
+                    let cb = &self.def(&i)?.callbacks;
+                    let Some(inverse) = cb.inverse.clone() else {
+                        return Ok(None);
+                    };
+                    Ok(Some(MapStep {
+                        inverse,
+                        forward: cb.forward.clone(),
+                        params: i.params,
+                        ctx,
+                    }))
+                })
+                .collect::<Result<Option<Vec<_>>>>()
+        };
+        let (Some(undo), Some(redo)) = (steps(to_chain)?, steps(from_chain)?) else {
+            return Ok(None);
+        };
+        if undo.is_empty() && redo.is_empty() && from_frame.pt != to_frame.pt {
+            return Ok(None);
+        }
+        Ok(Some(OutputMap {
+            from_frame: from_frame.pt,
+            to_frame: to_frame.pt,
+            undo,
+            redo,
+        }))
+    }
+
+    /// The enabled, non-identity geometry instances at the top level of `rec` with their
+    /// input contexts (full resolution), and the final output frame.
+    fn geometry_chain(
+        &self,
+        rec: &EditRecord,
+        src: &SourceImage,
+    ) -> Result<(Vec<(Instance, Ctx)>, Frame)> {
+        let data = self.tool_data();
+        let warp = self.lens_warp(rec, src);
+        let mut frame = source_frame(src.size);
+        let mut chain = Vec::new();
+        for e in &rec.stack {
+            let StackEntry::Tool(i) = e else { continue };
+            let def = self.def(i)?;
+            if !i.enabled || !def.is_geometry() || i.is_identity(&def) {
+                continue;
+            }
+            let ctx = Self::ctx_for_src(src, 1.0, frame, data.clone(), warp.as_ref());
+            if def.changes_frame() {
+                let bounds = def.callbacks.bounds.as_ref().ok_or_else(|| {
+                    EngineError::Other(format!(
+                        "`{}` changes the frame but has no bounds callback",
+                        def.id
+                    ))
+                })?;
+                let r = bounds(&i.params, &ctx, frame.rect());
+                frame = Frame {
+                    pt: [r.width().max(1e-4), r.height().max(1e-4)],
+                };
+            }
+            chain.push((i.clone(), ctx));
+        }
+        Ok((chain, frame))
     }
 
     /// The [`FrameProbe`] value instance `inst` got in the latest render of `rec` that

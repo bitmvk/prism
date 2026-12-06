@@ -34,9 +34,10 @@ pub(super) fn drawn_photos(rt: &Runtime<State>) -> Vec<([f32; 4], [f32; 4])> {
     let shown = crate::gpu_image::shown_images(&rt.state);
     rt.effect_slots()
         .filter_map(|slot| {
-            let tex = shown.get(&slot.mark)?;
+            let image = shown.get(&slot.mark)?;
             let rect = if slot.data[1] > 0.5 {
-                crate::gpu_image::fit_rect(slot.rect, (tex.width(), tex.height()))
+                let (w, h) = image.size();
+                crate::gpu_image::fit_rect(slot.rect, w as f32 / h.max(1) as f32)
             } else {
                 slot.rect
             };
@@ -639,7 +640,7 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
         }
         photo_instances += 1;
         assert!(
-            tex.width() > 0 && tex.height() > 0,
+            tex.size().0 > 0 && tex.size().1 > 0,
             "{context}: photo slot {} shows an empty texture",
             slot.mark
         );

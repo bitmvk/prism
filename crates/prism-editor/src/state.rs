@@ -193,6 +193,9 @@ pub struct State {
     pub(crate) zoom_gesture_active: bool,
     /// Tiled zoom pyramid cache (LRU byte-budgeted; namespaces for edited and original views).
     pub(crate) tile_cache: tiles::TileCache,
+    /// The view's current geometry, for drawing photo layers rendered with other geometry
+    /// where it puts them ([`State::warp_for`]).
+    pub(crate) view_geometry: RefCell<crate::gpu_image::ViewGeometry>,
     /// Prioritized background tile renderer draining visible tiles centre-out then margin ring.
     pub(crate) tile_worker: tiles::TileWorker,
     /// Full-resolution output frame size (`scale = 1.0`) from the most recent render.
@@ -563,6 +566,7 @@ impl State {
             overlay_stage: Cell::new([0.0; 2]),
             zoom_gesture_active: false,
             tile_cache: tiles::TileCache::default(),
+            view_geometry: RefCell::default(),
             tile_worker: tiles::TileWorker::default(),
             frame_px: (0, 0),
             base_frame_px: (0, 0),

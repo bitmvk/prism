@@ -2,7 +2,7 @@
 
 Status: in progress on branch `display-warp` (2026-12-06). Vivek picked B, the whole plan
 below. Done: the crop-view commit model (below), the first-step bug fixes and step 1
-(photos drawn from GPU textures). Next: step 2.
+(photos drawn from GPU textures) and step 2 (placed layers). Next: step 3.
 Background:
 - [zoom-and-geometry-feedback.md](../research/zoom-and-geometry-feedback.md) covers how
   darktable, vkdt, RawTherapee, Adobe's patent and others handle this.
@@ -118,12 +118,37 @@ How Prism uses it (`ed/gpu_image.rs`):
 - Not moved: mask overlays and the mask preview stay CPU `Pixels` (they don't need
   placement for step 3).
 
-Step 3's display warp becomes a second shader in the same slot (a matrix per image), with no
-extra pass.
+## Step 2: placed layers (done)
+
+Every rendered layer knows the record it is a render of, and is drawn where the current
+geometry puts it (`ed/gpu_image.rs`):
+- `GpuImage::of(gpu, tex, placed)`: the fit preview and the edited tiles carry their
+  record. The held original, the rough crop and uploads have none and draw as laid out.
+- `Engine::output_map(from, to)` lines two records of one photo up: it maps a point of
+  `to`'s output to `from`'s, through the top-level geometry above what the two share. It
+  walks only the `bounds` callbacks, so it is cheap on the UI thread. Other tools may
+  differ freely.
+- `State::warp_for(placed)` turns that into a `Warp`: a 24×24 grid over the current output
+  frame, each point saying where it falls in the layer's frame. It is cached per shown
+  record until the record, the crop view or the photo changes, and is `None` when nothing
+  moved.
+- The compositor draws a warped layer as a mesh over the current frame's rect. The fragment
+  shader discards what lies outside the layer's part (a tile's share), so one coarse layer
+  and its tiles compose as before. An unwarped layer is the same quad as in step 1.
+- `State::preview_aspect` is the current record's output aspect, not the last render's, so
+  the stage, guides and crop box take the new shape at once.
+
+The mesh approximates the projective and lens maps linearly per cell; 24 cells keep the
+error under a pixel at phone sizes. A warp is built only while the geometry differs from a
+shown render, so the common case draws the step 1 quad.
+
+Tiles are still found by their frame size: after a frame change only the coarse layer
+shows (warped) until new tiles land. The rough crop (`show_rough_crop`) is now a special
+case of the warp; it can go once step 3 lands.
 
 ## Open decisions (Vivek)
 
-- None open for step 1. Decided (Vivek, 2026-12-06): `prism_editor::app::<S>()` returns a
+- None open for steps 1 and 2. Decided (Vivek, 2026-12-06): `prism_editor::app::<S>()` returns a
   ready `rune::App` with the compositor attached, so shells just `.run()` it; it registers
   the `photo` snapshot scene itself; tests use the crate-private `app_spec()`.
 

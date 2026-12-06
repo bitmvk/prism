@@ -989,7 +989,10 @@ pub(crate) fn render_tile_batch(
             expected_h
         ));
     }
-    let batch = GpuImage::of(eng.gpu(), tex);
+    // Edited tiles are renders of the record, placed by it; the held original's draw as
+    // laid out.
+    let placed = (job.ns == TileNamespace::Edited).then(|| job.rec.clone());
+    let batch = GpuImage::of(eng.gpu(), tex, placed.clone());
 
     let cols = (job.tx1 - job.tx0 + 1) as usize;
     let rows = (job.ty1 - job.ty0 + 1) as usize;
@@ -1008,7 +1011,7 @@ pub(crate) fn render_tile_batch(
             } else {
                 let [px_x, px_y, tw, th] = px_rect;
                 let (ox, oy) = (px_x - ux0, px_y - uy0);
-                batch.crop([ox, oy, ox + tw, oy + th])
+                batch.crop([ox, oy, ox + tw, oy + th], placed.clone())
             };
             tiles.push(TileResult {
                 key: TileKey {
@@ -1069,6 +1072,6 @@ pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, Str
         frame_px: job.frame_px,
         px_rect: job.px_rect,
         uv: job.uv,
-        image: GpuImage::of(eng.gpu(), tex),
+        image: GpuImage::of(eng.gpu(), tex, Some(job.rec.clone())),
     })
 }

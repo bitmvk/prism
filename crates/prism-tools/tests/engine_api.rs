@@ -385,6 +385,48 @@ fn probe_histogram_roi_and_scale() {
 }
 
 #[test]
+fn output_map_lines_up_two_records_through_their_geometry() {
+    let eng = engine();
+    let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
+    let mut plain = pattern_record(&eng, "output-map");
+    let geom = push(&eng, &mut plain, "builtin.geometry", |_| {});
+
+    // The same geometry lines up exactly, whatever else differs.
+    let mut toned = plain.clone();
+    push(&eng, &mut toned, "builtin.tone", |_| {});
+    let map = eng.output_map(&plain, &toned).unwrap().unwrap();
+    assert!(map.is_identity());
+    assert!((map.to_aspect() - W as f32 / H as f32).abs() < 1e-5);
+
+    // Rotated 90° clockwise: output (x, y) of the H×W frame reads (y, H - x).
+    let mut rotated = plain.clone();
+    set_field(&mut rotated.find_mut(geom).unwrap().params, "crop", "rotate90", 1usize);
+    let map = eng.output_map(&plain, &rotated).unwrap().unwrap();
+    assert!(!map.is_identity());
+    assert!((map.to_aspect() - H as f32 / W as f32).abs() < 1e-5);
+    let from = map.to_from([0.25, 0.1]);
+    assert!(close(from, [0.1, 0.75]), "{from:?}");
+
+    // Cropped: the corners of the cropped output are the crop rect (in Pt, the long edge
+    // is 1) in the uncropped 1 × 0.75 frame.
+    let mut cropped = plain.clone();
+    let p = &mut cropped.find_mut(geom).unwrap().params;
+    set_field(p, "crop", "aspect", 1usize);
+    set_field(p, "crop", "rect", Rect::new(Pt::new(0.25, 0.125), Pt::new(0.75, 0.625)));
+    let map = eng.output_map(&plain, &cropped).unwrap().unwrap();
+    assert!(close(map.to_from([0.0, 0.0]), [0.25, 0.125 / 0.75]));
+    assert!(close(map.to_from([1.0, 1.0]), [0.75, 0.625 / 0.75]));
+    // And back: the uncropped output's corners lie outside the cropped one.
+    let map = eng.output_map(&cropped, &plain).unwrap().unwrap();
+    assert!(close(map.to_from([0.25, 0.125 / 0.75]), [0.0, 0.0]));
+    assert!(close(map.to_from([0.0, 0.0]), [-0.5, -0.25]));
+
+    // Another photo can't be lined up.
+    let other = pattern_record(&eng, "output-map-other");
+    assert!(eng.output_map(&plain, &other).unwrap().is_none());
+}
+
+#[test]
 fn handles_map_through_geometry_above_and_back() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "handles");

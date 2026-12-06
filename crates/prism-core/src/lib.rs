@@ -34,7 +34,8 @@ pub use export::{
     Sharpening,
 };
 pub use engine::{
-    Engine, ExportFormat, Issue, ProbePoint, RenderRequest, RenderStats, RenderedPixels,
+    Engine, ExportFormat, Issue, OutputMap, ProbePoint, RenderRequest, RenderStats,
+    RenderedPixels,
 };
 pub use geom::{Pt, Rect, Size};
 pub use gpu::GpuContext;

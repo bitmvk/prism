@@ -6,17 +6,23 @@
 //! effect mark its element carries ([`GpuImage::paint`]); the compositor finds the images the
 //! view shows ([`shown_images`]) and paints each at its slot, clipped and transformed like
 //! any element.
+//!
+//! An image rendered from a record carries that record, its placement
+//! ([`GpuImage::of`]). When the view's geometry has moved on since (a rotate, a crop,
+//! the crop view's uncropped frame), the compositor draws the image through a [`Warp`]: a
+//! mesh that puts each of its pixels where the current geometry puts that source point. A
+//! stale image can be stale in content, never in position.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use prism_core::GpuContext;
 use prism_core::engine::display_texture;
-use prism_core::Size;
+use prism_core::{EditRecord, GpuContext, OutputMap, Size};
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{CLIP_WGSL, EffectSite};
 use rune::{El, ImageFilter};
+use wgpu::util::DeviceExt;
 
 use crate::state::State;
 
@@ -30,6 +36,9 @@ struct Shown {
     mark: u32,
     tex: wgpu::Texture,
     gpu: GpuContext,
+    /// The record the image is a render of, when it shows that record's whole output or a
+    /// part of it at a known place ([`ShownImage::uv`]).
+    placed: Option<Arc<EditRecord>>,
 }
 
 /// Effect marks for photo images; 0 is Rune's "no mark".
@@ -40,12 +49,14 @@ impl GpuImage {
         Self(None)
     }
 
-    /// Shows `tex`, a [`display_texture`] made on `gpu`'s device.
-    pub(crate) fn of(gpu: &GpuContext, tex: wgpu::Texture) -> Self {
+    /// Shows `tex`, a [`display_texture`] made on `gpu`'s device: a render of `placed`
+    /// when it is given.
+    pub(crate) fn of(gpu: &GpuContext, tex: wgpu::Texture, placed: Option<Arc<EditRecord>>) -> Self {
         Self(Some(Arc::new(Shown {
             mark: NEXT_MARK.fetch_add(1, Ordering::Relaxed),
             tex,
             gpu: gpu.clone(),
+            placed,
         })))
     }
 
@@ -65,11 +76,12 @@ impl GpuImage {
             },
             tex.size(),
         );
-        Self::of(gpu, tex)
+        Self::of(gpu, tex, None)
     }
 
-    /// A copy of the `[x0, y0, x1, y1]` texel rectangle, made on the GPU.
-    pub(crate) fn crop(&self, rect: [u32; 4]) -> Self {
+    /// A copy of the `[x0, y0, x1, y1]` texel rectangle, made on the GPU, placed as a render
+    /// of `placed`.
+    pub(crate) fn crop(&self, rect: [u32; 4], placed: Option<Arc<EditRecord>>) -> Self {
         let Some(s) = &self.0 else {
             return Self::new();
         };
@@ -89,7 +101,7 @@ impl GpuImage {
             tex.size(),
         );
         s.gpu.queue.submit([enc.finish()]);
-        Self::of(&s.gpu, tex)
+        Self::of(&s.gpu, tex, placed)
     }
 
     /// `(width, height)`, `(0, 0)` when empty.
@@ -139,34 +151,143 @@ impl GpuImage {
     }
 }
 
+/// One image the stage can show ([`shown_images`]).
+pub(crate) struct ShownImage {
+    tex: wgpu::Texture,
+    /// The part of its record's output frame the image covers, `[x0, y0, x1, y1]` as
+    /// fractions of the frame: everything for the fit preview, a tile's share for a tile.
+    uv: [f32; 4],
+    /// How to draw it where the view's current geometry puts it; `None` draws it as laid out.
+    warp: Option<Arc<Warp>>,
+}
+
+impl ShownImage {
+    /// The texture's `(width, height)`.
+    #[cfg(test)]
+    pub(crate) fn size(&self) -> (u32, u32) {
+        (self.tex.width(), self.tex.height())
+    }
+}
+
 /// Every image the stage can show, by mark: the fit preview, the held original and the
 /// cached pyramid tiles. A mark the view doesn't use is simply never drawn.
-pub(crate) fn shown_images(s: &State) -> HashMap<u32, wgpu::Texture> {
+pub(crate) fn shown_images(s: &State) -> HashMap<u32, ShownImage> {
     let mut out = HashMap::new();
-    let mut add = |img: &GpuImage| {
+    let mut add = |img: &GpuImage, uv: [f32; 4]| {
         if let Some(sh) = &img.0 {
-            out.insert(sh.mark, sh.tex.clone());
+            let warp = sh.placed.as_ref().and_then(|r| s.warp_for(r));
+            out.insert(
+                sh.mark,
+                ShownImage {
+                    tex: sh.tex.clone(),
+                    uv,
+                    warp,
+                },
+            );
         }
     };
-    add(&s.preview);
+    add(&s.preview, [0.0, 0.0, 1.0, 1.0]);
     if let Some(o) = &s.original_fit {
-        add(&o.pixels);
+        add(&o.pixels, [0.0, 0.0, 1.0, 1.0]);
     }
     for tile in s.tile_cache.tiles() {
-        add(&tile.pixels);
+        add(&tile.pixels, tile.uv);
     }
     out
 }
 
+/// How the fit preview draws now ([`State::warp_for`]), for tests.
+#[cfg(test)]
+pub(crate) fn preview_warp(s: &State) -> Option<Arc<Warp>> {
+    s.preview.0.as_ref()?.placed.as_ref().and_then(|r| s.warp_for(r))
+}
+
+/// Grid cells per side of a [`Warp`] mesh.
+pub(crate) const WARP_CELLS: usize = 24;
+
+/// Where the view's current geometry puts the pixels of an image rendered with other
+/// geometry: for each point of a grid over the current output frame, the same source point
+/// in the image's output frame, as fractions of each frame ([`OutputMap::to_from`]).
+pub(crate) struct Warp {
+    /// The current output frame's aspect (width / height).
+    aspect: f32,
+    /// `(WARP_CELLS + 1)²` points, row by row.
+    from: Vec<[f32; 2]>,
+}
+
+impl Warp {
+    /// `None` when nothing moved: the image draws as laid out.
+    pub(crate) fn new(map: &OutputMap) -> Option<Self> {
+        if map.is_identity() {
+            return None;
+        }
+        let n = WARP_CELLS;
+        let from = (0..=n)
+            .flat_map(|j| (0..=n).map(move |i| [i as f32 / n as f32, j as f32 / n as f32]))
+            .map(|uv| map.to_from(uv))
+            .collect();
+        Some(Self {
+            aspect: map.to_aspect(),
+            from,
+        })
+    }
+
+    /// Where grid point `(i, j)` of the current output frame falls in the image's frame.
+    #[cfg(test)]
+    pub(crate) fn from_at(&self, i: usize, j: usize) -> [f32; 2] {
+        self.from[j * (WARP_CELLS + 1) + i]
+    }
+
+    /// Triangles drawing the part `uv` (`[x0, y0, x1, y1]` of the image's frame) of an image
+    /// whose current output frame is laid out at `rect` (`[x, y, w, h]`): per vertex, its
+    /// position and where it falls in the image's frame. Cells that miss the part are left
+    /// out.
+    fn mesh(&self, rect: [f32; 4], uv: [f32; 4]) -> Vec<[f32; 4]> {
+        let n = WARP_CELLS;
+        let at = |i: usize, j: usize| {
+            let q = self.from[j * (n + 1) + i];
+            let (gx, gy) = (i as f32 / n as f32, j as f32 / n as f32);
+            [rect[0] + gx * rect[2], rect[1] + gy * rect[3], q[0], q[1]]
+        };
+        let mut out = Vec::new();
+        for j in 0..n {
+            for i in 0..n {
+                let c = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)];
+                let (lo, hi) = c.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), v| {
+                    (
+                        [lo[0].min(v[2]), lo[1].min(v[3])],
+                        [hi[0].max(v[2]), hi[1].max(v[3])],
+                    )
+                });
+                let misses = hi[0] < uv[0] || lo[0] > uv[2] || hi[1] < uv[1] || lo[1] > uv[3];
+                if misses || c.iter().any(|v| !v[2].is_finite() || !v[3].is_finite()) {
+                    continue;
+                }
+                out.extend([c[0], c[1], c[2], c[1], c[3], c[2]]);
+            }
+        }
+        out
+    }
+}
+
 const SHADER: &str = "
-struct U { rect: vec4f, clip: vec4f, fade: vec4<u32>, frame: vec4f, flags: vec4f }
+// part: the image's part of its own frame, [x, y, w, h]; `q` positions are in that frame.
+struct U { rect: vec4f, clip: vec4f, fade: vec4<u32>, frame: vec4f, flags: vec4f, part: vec4f }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var img: texture_2d<f32>;
-struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+struct V { @builtin(position) pos: vec4f, @location(0) q: vec2f }
+fn clip_pos(p: vec2f) -> vec4f {
+    let l = (p - u.frame.xy) / u.frame.zw;
+    return vec4f(l.x * 2.0 - 1.0, 1.0 - l.y * 2.0, 0.0, 1.0);
+}
+// The image over `rect`, as laid out.
 @vertex fn vs(@builtin(vertex_index) vi: u32) -> V {
     let c = vec2f(f32(vi & 1u), f32(vi >> 1u));
-    let l = (u.rect.xy + c * u.rect.zw - u.frame.xy) / u.frame.zw;
-    return V(vec4f(l.x * 2.0 - 1.0, 1.0 - l.y * 2.0, 0.0, 1.0), c);
+    return V(clip_pos(u.rect.xy + c * u.rect.zw), u.part.xy + c * u.part.zw);
+}
+// The image through a warp mesh: each vertex says where it falls in the image's frame.
+@vertex fn vs_mesh(@location(0) p: vec2f, @location(1) q: vec2f) -> V {
+    return V(clip_pos(p), q);
 }
 fn dec(x: vec3f) -> vec3f {
     return select(pow((x + 0.055) / 1.055, vec3f(2.4)), x / 12.92, x <= vec3f(0.04045));
@@ -178,9 +299,13 @@ fn texel(p: vec2i, size: vec2i) -> vec3f {
     return select(dec(c), c, u.flags.x > 0.5);
 }
 @fragment fn fs(v: V) -> @location(0) vec4f {
+    let uv = (v.q - u.part.xy) / u.part.zw;
+    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) {
+        discard;
+    }
     let a = clip_alpha(v.pos.xy + u.frame.xy, u.clip, u.fade);
     let size = vec2i(textureDimensions(img));
-    let p = v.uv * vec2f(size);
+    let p = uv * vec2f(size);
     var rgb: vec3f;
     if (u.flags.y > 0.5) {
         rgb = texel(vec2i(floor(p)), size);
@@ -199,7 +324,7 @@ fn texel(p: vec2i, size: vec2i) -> vec3f {
 ";
 
 /// Size of the shader's `U`.
-const UNIFORM_BYTES: u64 = 80;
+const UNIFORM_BYTES: u64 = 96;
 
 /// Draws Rune's frame with the photo images painted at their effect slots, and hands Rune's
 /// device to the app ([`State::gpu_arrived`]) whenever it changes.
@@ -215,7 +340,8 @@ pub(crate) struct PhotoCompositor {
 /// What the compositor made on one device.
 struct Gpu {
     layout: wgpu::BindGroupLayout,
-    pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    /// Per target format: the quad pipeline and the warp mesh one.
+    pipelines: Vec<(wgpu::TextureFormat, [wgpu::RenderPipeline; 2])>,
     /// Per shown mark: its uniform buffer and bind group, made for its texture.
     slots: HashMap<u32, (wgpu::Buffer, wgpu::BindGroup)>,
 }
@@ -269,34 +395,46 @@ impl Gpu {
             bind_group_layouts: &[Some(&self.layout)],
             immediate_size: 0,
         });
-        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("photo"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2];
+        let mesh_buffer = [Some(wgpu::VertexBufferLayout {
+            array_stride: 16,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &attrs,
+        })];
+        let make = |entry: &str, buffers: &[Option<wgpu::VertexBufferLayout<'_>>], topology| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("photo"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipe = [
+            make("vs", &[], wgpu::PrimitiveTopology::TriangleStrip),
+            make("vs_mesh", &mesh_buffer, wgpu::PrimitiveTopology::TriangleList),
+        ];
         self.pipelines.push((format, pipe));
         self.pipelines.len() - 1
     }
@@ -310,8 +448,9 @@ impl Gpu {
         queue: &wgpu::Queue,
         pass: &mut wgpu::RenderPass<'_>,
         site: &EffectSite<'_>,
-        tex: &wgpu::Texture,
+        image: &ShownImage,
     ) {
+        let tex = &image.tex;
         let layout = &self.layout;
         let (buffer, group) = self.slots.entry(site.mark).or_insert_with(|| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -338,11 +477,34 @@ impl Gpu {
             (buffer, group)
         });
         let i = site.instance;
-        let mut rect = i.rect;
-        if site.data[1] > 0.5 {
-            rect = fit_rect(rect, (tex.width(), tex.height()));
-        }
-        let mut data = [0.0f32; 20];
+        let fit = site.data[1] > 0.5;
+        // Through a warp, the whole current output frame's rect: the slot shows the image's
+        // part of it as laid out (all of it, or a tile's share).
+        let mesh = image.warp.as_ref().and_then(|w| {
+            let [x, y, sw, sh] = i.rect;
+            let [u0, v0, u1, v1] = image.uv;
+            let frame = if fit {
+                fit_rect(i.rect, w.aspect)
+            } else if u1 > u0 && v1 > v0 {
+                let (fw, fh) = (sw / (u1 - u0), sh / (v1 - v0));
+                [x - u0 * fw, y - v0 * fh, fw, fh]
+            } else {
+                return None;
+            };
+            Some(w.mesh(frame, image.uv))
+        });
+        let (rect, part) = match &mesh {
+            Some(_) => {
+                let [u0, v0, u1, v1] = image.uv;
+                (i.rect, [u0, v0, u1 - u0, v1 - v0])
+            }
+            None if fit => (
+                fit_rect(i.rect, tex.width() as f32 / tex.height().max(1) as f32),
+                [0.0, 0.0, 1.0, 1.0],
+            ),
+            None => (i.rect, [0.0, 0.0, 1.0, 1.0]),
+        };
+        let mut data = [0.0f32; 24];
         data[0..4].copy_from_slice(&rect);
         data[4..8].copy_from_slice(&i.clip);
         for k in 0..4 {
@@ -353,18 +515,35 @@ impl Gpu {
         data[15] = site.size[1] as f32;
         data[16] = if site.srgb_blend { 1.0 } else { 0.0 };
         data[17] = site.data[0]; // nearest
+        data[20..24].copy_from_slice(&part);
         queue.write_buffer(buffer, 0, bytemuck::cast_slice(&data));
         let group = group.clone();
         let p = self.pipeline(device, site.format);
-        pass.set_pipeline(&self.pipelines[p].1);
-        pass.set_bind_group(0, &group, &[]);
-        pass.draw(0..4, 0..1);
+        let [quad, warped] = &self.pipelines[p].1;
+        match mesh {
+            Some(mesh) if mesh.is_empty() => {}
+            Some(mesh) => {
+                let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("photo warp"),
+                    contents: bytemuck::cast_slice(&mesh),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                pass.set_pipeline(warped);
+                pass.set_bind_group(0, &group, &[]);
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.draw(0..mesh.len() as u32, 0..1);
+            }
+            None => {
+                pass.set_pipeline(quad);
+                pass.set_bind_group(0, &group, &[]);
+                pass.draw(0..4, 0..1);
+            }
+        }
     }
 }
 
-/// The largest rect of `size`'s aspect inside `[x, y, w, h]`, centred.
-pub(crate) fn fit_rect([x, y, w, h]: [f32; 4], size: (u32, u32)) -> [f32; 4] {
-    let aspect = size.0 as f32 / size.1.max(1) as f32;
+/// The largest rect of `aspect` (width / height) inside `[x, y, w, h]`, centred.
+pub(crate) fn fit_rect([x, y, w, h]: [f32; 4], aspect: f32) -> [f32; 4] {
     let (fw, fh) = if w / h.max(1e-6) > aspect {
         (h * aspect, h)
     } else {
@@ -397,10 +576,10 @@ impl Compositor<State> for PhotoCompositor {
         f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
         let mut seen = HashSet::new();
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
-            if let Some(tex) = shown.get(&site.mark)
+            if let Some(image) = shown.get(&site.mark)
                 && seen.insert(site.mark)
             {
-                gpu.draw(device, queue, pass, site, tex);
+                gpu.draw(device, queue, pass, site, image);
             }
         });
     }
@@ -411,5 +590,70 @@ impl Compositor<State> for PhotoCompositor {
         if let Some(shared) = self.shared.take() {
             shared.mark_lost();
         }
+    }
+}
+
+/// The view's current geometry and the [`Warp`]s of the records shown under it, cached
+/// until the record, the crop view or the photo changes.
+#[derive(Default)]
+pub(crate) struct ViewGeometry {
+    /// `(open generation, edit revision, crop view)` the cache is for.
+    key: Option<(u64, u64, Option<crate::stage::CropView>)>,
+    /// What the preview renders now ([`State::preview_record`]).
+    rec: Option<EditRecord>,
+    /// Its output frame's aspect, once known.
+    aspect: Option<f32>,
+    /// Per shown record: how to draw a render of it now (`None`: as laid out).
+    warps: Vec<(Arc<EditRecord>, Option<Arc<Warp>>)>,
+}
+
+impl State {
+    fn view_geometry(&self) -> std::cell::RefMut<'_, ViewGeometry> {
+        let key = (
+            self.open_gen.load(Ordering::SeqCst),
+            self.edit_rev,
+            crate::stage::crop_view(self),
+        );
+        let mut g = self.view_geometry.borrow_mut();
+        if g.key != Some(key) {
+            let rec = self.preview_record();
+            let aspect = self.engine.as_ref().zip(rec.as_ref()).and_then(|(eng, rec)| {
+                let map = eng.output_map(rec, rec).ok().flatten()?;
+                Some(map.to_aspect()).filter(|a| a.is_finite() && *a > 0.0)
+            });
+            *g = ViewGeometry {
+                key: Some(key),
+                rec,
+                aspect,
+                warps: Vec::new(),
+            };
+        }
+        g
+    }
+
+    /// The output frame aspect (width / height) of what the preview renders now, before
+    /// any render of it has landed. `None` when it can't be worked out (no photo or engine).
+    pub(crate) fn view_aspect(&self) -> Option<f32> {
+        self.view_geometry().aspect
+    }
+
+    /// How to draw an image rendered from `placed` where the view's current geometry puts
+    /// it; `None` draws it as laid out (nothing moved, or it can't be lined up).
+    pub(crate) fn warp_for(&self, placed: &Arc<EditRecord>) -> Option<Arc<Warp>> {
+        let mut g = self.view_geometry();
+        if let Some((_, w)) = g.warps.iter().find(|(r, _)| Arc::ptr_eq(r, placed)) {
+            return w.clone();
+        }
+        let warp = match (&self.engine, &g.rec) {
+            (Some(eng), Some(now)) if now != placed.as_ref() => eng
+                .output_map(placed, now)
+                .ok()
+                .flatten()
+                .and_then(|m| Warp::new(&m))
+                .map(Arc::new),
+            _ => None,
+        };
+        g.warps.push((placed.clone(), warp.clone()));
+        warp
     }
 }

@@ -3516,3 +3516,43 @@ fn no_rough_crop_from_a_stale_base() {
     settle(&mut rt, "cropped render", idle);
     assert_eq!(rt.state.base_crop_view, None);
 }
+
+/// A geometry edit moves the photo at once: until its render lands, the stage takes the new
+/// frame's aspect and the previous preview is drawn where the new geometry puts it.
+#[test]
+fn geometry_edit_warps_the_shown_preview_until_its_render_lands() {
+    use crate::gpu_image::{WARP_CELLS, preview_warp};
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.unwrap();
+    assert!((rt.state.preview_aspect() - 1.6).abs() < 1e-3);
+    assert!(preview_warp(&rt.state).is_none(), "nothing moved yet");
+
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &[Seg::Key("crop".into()), Seg::Key("rotate90".into())],
+            ParamValue::Enum(1),
+            Quality::Final,
+        );
+    });
+    let s = &rt.state;
+    assert!(
+        s.frame_px == (320, 200),
+        "the rotated render has not landed yet: {:?}",
+        s.frame_px
+    );
+    assert!((s.preview_aspect() - 0.625).abs() < 1e-3, "{}", s.preview_aspect());
+    // Rotated 90° clockwise: the new frame's top-left corner shows the old bottom-left.
+    let warp = preview_warp(s).expect("the old preview is warped");
+    let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
+    assert!(close(warp.from_at(0, 0), [0.0, 1.0]), "{:?}", warp.from_at(0, 0));
+    let n = WARP_CELLS;
+    assert!(close(warp.from_at(n, n), [1.0, 0.0]), "{:?}", warp.from_at(n, n));
+
+    settle(&mut rt, "rotated render", idle);
+    assert_eq!(rt.state.frame_px, (200, 320));
+    assert!(preview_warp(&rt.state).is_none(), "the landed render needs no warp");
+}

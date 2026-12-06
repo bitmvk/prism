@@ -106,7 +106,11 @@ impl State {
 
     /// Current preview aspect ratio (output frame width / height).
     pub(crate) fn preview_aspect(&self) -> f32 {
-        if self.frame_px.0 > 0 && self.frame_px.1 > 0 {
+        // The geometry as it is now, so the photo's layers (drawn through their placement,
+        // [`crate::gpu_image`]), the guides and the crop box all line up before it renders.
+        if let Some(aspect) = self.view_aspect() {
+            aspect
+        } else if self.frame_px.0 > 0 && self.frame_px.1 > 0 {
             self.frame_px.0 as f32 / self.frame_px.1 as f32
         } else {
             let (w, h) = self.preview.size();
@@ -739,12 +743,16 @@ impl State {
         }
         let (w, h) = self.preview.size();
         let px = |v: f32, size: u32| ((v * size as f32).round() as u32).min(size);
-        let cropped = self.preview.crop([
-            px(crop.min.x / pre[0], w),
-            px(crop.min.y / pre[1], h),
-            px(crop.max.x / pre[0], w),
-            px(crop.max.y / pre[1], h),
-        ]);
+        // Not a render of any record: it shows as laid out until the real render lands.
+        let cropped = self.preview.crop(
+            [
+                px(crop.min.x / pre[0], w),
+                px(crop.min.y / pre[1], h),
+                px(crop.max.x / pre[0], w),
+                px(crop.max.y / pre[1], h),
+            ],
+            None,
+        );
         if cropped.size() == (0, 0) {
             return false;
         }
@@ -1352,7 +1360,7 @@ pub(crate) fn render_preview_with(
         binned,
         elapsed_ms,
         stack_ms,
-        image: GpuImage::of(eng.gpu(), tex),
+        image: GpuImage::of(eng.gpu(), tex, Some(Arc::new(rec.clone()))),
     })
 }
 
