@@ -2720,6 +2720,34 @@ fn geometry_scale(rt: &Runtime<State>, id: InstanceId) -> f32 {
     .expect("geometry.scale")
 }
 
+/// Coming back to the crop view frames the box on the first frame, before the uncropped
+/// photo has rendered: the cropped photo on screen already sits in the box, and the frame
+/// around it stays the stage's background (not white) until the render lands.
+#[test]
+fn re_entering_the_crop_view_frames_the_box_at_once() {
+    let mut rt = opened(); // 320×200
+    let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
+    let (id, _, _) = open_crop(&mut rt, crop);
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    settle(&mut rt, "left the crop view", |s| idle(s) && s.base_crop_view.is_none());
+    assert!(!rt.state.zoom.is_zoomed());
+    rt.update(|s, _| crate::editor::select_instance(s, id));
+    rt.frame(0.0);
+    assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
+    assert_ne!(
+        rt.state.base_crop_view,
+        Some(CropView::Crop(id)),
+        "the uncropped photo is still rendering"
+    );
+    assert_framed(&rt, id, "the first frame back");
+    assert!(
+        !crate::gpu_image::preview_fills(&rt.state),
+        "no white around the cropped photo mid-switch"
+    );
+    settle(&mut rt, "uncropped photo", |s| idle(s) && s.base_crop_view == Some(CropView::Crop(id)));
+    assert_framed(&rt, id, "once it lands");
+}
+
 /// In the crop view the box fills the stage, and a one-finger drag anywhere moves the crop:
 /// the photo slides under the box with the finger (so the crop moves the other way) while
 /// the box stays framed. The crop keeps its size, stops at the photo's edges, and each move

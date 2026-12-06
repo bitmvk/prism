@@ -26,6 +26,7 @@ use rune::{El, ImageFilter};
 use wgpu::util::DeviceExt;
 
 use crate::state::State;
+use crate::stage::crop_view;
 
 /// A photo image on the GPU (RGBA8, display-encoded), or nothing. Cheap to clone: clones
 /// share the texture.
@@ -162,6 +163,11 @@ pub(crate) struct ShownImage {
     warp: Option<Arc<Warp>>,
     /// It fades in over what is under it the first time it shows ([`FADE_SECS`]).
     fades: bool,
+    /// Drawn as the fit layer through a warp, the frame it does not reach is painted white,
+    /// as a render shows the uncovered frame. Off while the view moves to another crop view
+    /// (entering or leaving the crop view): what it does not reach there is photo still
+    /// rendering, so it stays the stage's background.
+    fills: bool,
 }
 
 /// How long a new tile takes to fade in over the coarser layers under it.
@@ -179,6 +185,7 @@ impl ShownImage {
 /// cached pyramid tiles. A mark the view doesn't use is simply never drawn.
 pub(crate) fn shown_images(s: &State) -> HashMap<u32, ShownImage> {
     let mut out = HashMap::new();
+    let fills = s.base_crop_view == crop_view(s);
     let mut add = |img: &GpuImage, uv: [f32; 4], fades: bool, warps: bool| {
         if let Some(sh) = &img.0 {
             let warp = sh.placed.as_ref().filter(|_| warps).and_then(|r| s.warp_for(r));
@@ -189,6 +196,7 @@ pub(crate) fn shown_images(s: &State) -> HashMap<u32, ShownImage> {
                     uv,
                     warp,
                     fades,
+                    fills,
                 },
             );
         }
@@ -210,6 +218,15 @@ pub(crate) fn shown_images(s: &State) -> HashMap<u32, ShownImage> {
 #[cfg(test)]
 pub(crate) fn preview_warp(s: &State) -> Option<Arc<Warp>> {
     s.preview.0.as_ref()?.placed.as_ref().and_then(|r| s.warp_for(r))
+}
+
+/// Whether the fit preview paints the frame it does not reach white ([`ShownImage::fills`]),
+/// for tests.
+#[cfg(test)]
+pub(crate) fn preview_fills(s: &State) -> bool {
+    shown_images(s)
+        .get(&s.preview.mark().unwrap_or(u32::MAX))
+        .is_some_and(|i| i.fills)
 }
 
 /// Whether the held original at fit draws warped ([`shown_images`]), for tests.
@@ -561,7 +578,7 @@ impl Gpu {
                 .as_ref()
                 .is_some_and(|m| Arc::ptr_eq(&m.warp, w) && m.frame == frame);
             if !cached {
-                let mesh = w.mesh(frame, image.uv, fit);
+                let mesh = w.mesh(frame, image.uv, fit && image.fills);
                 slot.mesh = Some(SlotMesh {
                     warp: w.clone(),
                     frame,
@@ -599,7 +616,7 @@ impl Gpu {
         data[16] = if site.srgb_blend { 1.0 } else { 0.0 };
         data[17] = site.data[0]; // nearest
         data[18] = opacity;
-        data[19] = if fit && mesh.is_some() { 1.0 } else { 0.0 }; // fill
+        data[19] = if fit && image.fills && mesh.is_some() { 1.0 } else { 0.0 }; // fill
         data[20..24].copy_from_slice(&part);
         queue.write_buffer(&slot.uniforms, 0, bytemuck::cast_slice(&data));
         let group = slot.group.clone();

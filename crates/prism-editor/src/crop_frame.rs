@@ -271,27 +271,28 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
     true
 }
 
-/// Keeps the crop view framed on its box while no crop gesture runs: once the uncropped
-/// base has landed on entering the crop view (at once: before that, `frame_px` and the
-/// aspect are the cropped frame's), and whenever the view is off the framing after that
-/// (animated): the box changed, a resize ended, the stage changed size, or anything else
-/// moved the view. During a geometry slider drag (Straighten under Constrain shrinks the
-/// box every tick) the view follows at once, with no tiles: the drag's base is warped, and
-/// the release renders. Called from `poll`; true when the view changed.
+/// Keeps the crop view framed on its box while no crop gesture runs: at once on entering
+/// the crop view, before the uncropped base lands (the box is where the cropped photo
+/// already shows, warped into place, so nothing jumps), and whenever the view is off the
+/// framing after that (animated): the box changed, a resize ended, the stage changed size,
+/// or anything else moved the view. During a geometry slider drag (Straighten under
+/// Constrain shrinks the box every tick) the view follows at once, with no tiles: the
+/// drag's base is warped, and the release renders. Called from `poll`; true when the view
+/// changed.
 pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
     let Some(CropView::Crop(id)) = crop_view(s) else {
         s.crop_framed = None;
         return false;
     };
-    if s.base_crop_view != Some(CropView::Crop(id))
+    let entering = !s.crop_framed.is_some_and(|(at, _, _)| at == id);
+    if (!entering && (s.base_crop_view != Some(CropView::Crop(id)) || s.stage_anim.is_some()))
         || s.canvas_drag.is_some()
         || s.zoom_gesture_active
         || s.zoom_anim.is_some()
-        || s.stage_anim.is_some()
     {
         return false;
     }
-    let animate = s.crop_framed.is_some_and(|(at, _, _)| at == id) && s.geometry_drag.is_none();
+    let animate = !entering && s.geometry_drag.is_none();
     frame_box(s, id, animate, tx)
 }
 
