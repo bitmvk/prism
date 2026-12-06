@@ -1,7 +1,8 @@
 # Plan: the screen moves the photo, renders only change its content
 
 Status: in progress on branch `display-warp` (2026-12-06). Vivek picked B, the whole plan
-below. Done: the crop-view commit model (below) and the first-step bug fixes.
+below. Done: the crop-view commit model (below) and the first-step bug fixes. Step 1
+waits on the Rune API decisions below.
 Background:
 - [zoom-and-geometry-feedback.md](../research/zoom-and-geometry-feedback.md) covers how
   darktable, vkdt, RawTherapee, Adobe's patent and others handle this.
@@ -85,11 +86,48 @@ Scale then. This is darktable's GUI-owned box (`crop.c`), committed on release i
 focus-out. The sliders (Straighten, Rotate 90°, the Geometry tab) still edit on every tick
 until step 3 warps them.
 
+## Step 1: Rune API needed (proposal, waiting for Vivek)
+
+Decided: Rune and Prism share one wgpu device (2026-12-06).
+
+What Rune at 33cf66c offers:
+- On Android, Linux and Windows Rune draws with wgpu. On macOS it uses its own Metal backend
+  unless the app picks `GpuBackend::Wgpu`. Prism already patches `wgpu-hal` and `naga` to
+  Rune's copies, so both sides use the same wgpu.
+- There is no public way to get Rune's `wgpu::Device` and `Queue`, or to hand Rune one.
+- No element samples an app-owned `wgpu::Texture`. `NativeSurface` holds GPU textures only
+  inside its own video import paths (Linux dmabuf, Windows D3D11). Apps hand Rune CPU
+  frames (`Pixels`, `NativeSurface`).
+
+Rune would need:
+1. **The device.** `rune::gpu::shared()` returns `(Device, Queue, Adapter)` once Rune's GPU
+   is up, or an `App` builder takes one made by the app. Prism's engine is then built on it
+   instead of on its own headless device (`ed/render.rs:1175`).
+2. **Drawing the app's pixels.** Two shapes:
+   - **A. Texture element:** `el().gpu_texture(&GpuTexture, SurfaceFit)`. `GpuTexture` is
+     a shareable handle the app points at a `wgpu::TextureView` (plus a size and a
+     generation), and Rune samples it like `pixels`. This covers step 1. For step 3, Prism
+     renders the warped layers into that texture each frame, one extra full-screen pass.
+   - **B. Paint callback:** `el().gpu_paint(callback)`. Rune calls back during its frame
+     with the encoder, the target view and format, the element's rect and clip and the
+     device scale, and the app records its own draws. Prism then draws its tagged layers
+     straight through the geometry inverse WGSL, with no extra pass. It is a larger API
+     surface: the app must respect Rune's pass, blending, clip and target format.
+   - Recommendation: A first (small, safe, and enough for steps 1, 2 and 4). Add B only if
+     the extra pass shows up on phones.
+3. **Ordering.** Prism's render submits on the shared queue before Rune's frame samples
+   the texture, so no fences are needed. A texture in use by a frame must not be dropped:
+   `GpuTexture` keeps it alive until Rune is done with it.
+
+Open, for Vivek:
+- Is Rune ours to change upstream (`anomalyco/rune`), or do we fork it and pin the fork?
+- A or B, or A now and B later?
+- The exact names (`gpu::shared`, `GpuTexture`, `gpu_texture`, `gpu_paint`) are public
+  Rune API, so they're Vivek's to pick.
+
 ## Open decisions (Vivek)
 
-- Should the Rune texture input share the wgpu device or use `AHardwareBuffer`? This is a
-  Rune API change. The recommendation is one shared device: no cross-device sync, and it
-  works on desktop too.
+- See step 1 above: Rune upstream or fork, and the API shape.
 
 ## Unrelated, still open
 
