@@ -225,7 +225,7 @@ pub fn scene_photo(s: &mut State) {
     {
         let pending = s.pending_place(id);
         let is_pending = pending.is_some();
-        let sig = tool_prefix_sig(&eng, rec, &inst, pending);
+        let sig = tool_prefix_sig(rec, &inst, pending);
         if let Ok(hist) = render_curve_histogram(&eng, rec, &inst, pending, false) {
             s.curve_histograms.insert(
                 (id, is_pending),

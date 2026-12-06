@@ -227,6 +227,22 @@ pub(crate) fn rotate_photo(rt: &mut Rt) {
     settled(rt);
 }
 
+/// Moves the photo's Geometry to the top of the stack, above the masks added after it.
+pub(crate) fn raise_geometry(rt: &mut Rt) {
+    rt.update(|s, _| {
+        s.edit(Quality::Final, |rec| {
+            let at = rec.stack.iter().position(|e| {
+                matches!(e, StackEntry::Tool(i) if i.tool.0 == "builtin.geometry")
+            });
+            if let Some(at) = at {
+                let e = rec.stack.remove(at);
+                rec.stack.push(e);
+            }
+        });
+    });
+    settled(rt);
+}
+
 /// The exposure of Tone `id`.
 fn exposure() -> [Seg; 2] {
     [Seg::Key("tone".into()), Seg::Key("exposure".into())]
@@ -313,7 +329,7 @@ fn entering_without_masks_shows_only_the_bar_and_its_plus_makes_a_mask_from_the_
 }
 
 #[test]
-fn every_type_creates_an_add_mask_with_an_overlay_below_geometry() {
+fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
     let mut rt = opened();
     rotate_photo(&mut rt);
     for (i, tool) in LAYER_TOOLS.iter().enumerate() {
@@ -339,8 +355,11 @@ fn every_type_creates_an_add_mask_with_an_overlay_below_geometry() {
         element_rect(&rt, "mask-overlay");
     }
     let rec = rt.state.rec.as_ref().unwrap();
-    let last = rec.stack.last().unwrap();
-    assert!(matches!(last, StackEntry::Tool(i) if i.tool.0 == "builtin.geometry"));
+    let first = rec.stack.first().unwrap();
+    assert!(
+        matches!(first, StackEntry::Tool(i) if i.tool.0 == "builtin.geometry"),
+        "each mask went on top of the geometry"
+    );
     assert_eq!(top_masks(rec).rev().count(), 5);
     let eng = rt.state.engine.clone().unwrap();
     assert!(
@@ -655,6 +674,8 @@ fn painting_under_rotation_and_zoom_lands_under_the_finger() {
     let mut rt = opened();
     rotate_photo(&mut rt);
     add(&mut rt, "builtin.mask.brush");
+    // The rotation applies after the mask, so it maps the finger to the mask.
+    raise_geometry(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         s.zoom.zoom_at(2.5, [150.0, 160.0], aspect, s.frame_px);
@@ -1332,7 +1353,6 @@ fn a_masked_curves_histogram_reads_what_the_mask_sees() {
     let s = &rt.state;
     let rec = s.rec.as_ref().unwrap();
     let before = crate::entries_before(
-        s.engine.as_ref().unwrap(),
         rec,
         s.find_instance(id).unwrap(),
         s.pending_place(id),
@@ -1373,7 +1393,7 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
         let s = &rt.state;
         let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
         let input =
-            crate::input_record(eng, rec, s.find_instance(id).unwrap(), s.pending_place(id));
+            crate::input_record(rec, s.find_instance(id).unwrap(), s.pending_place(id));
         let long = eng
             .render_size(&input, RenderRequest::full(1.0))
             .unwrap()
@@ -1457,7 +1477,7 @@ fn masked_luma(
     masks: &[InstanceId],
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     let hist = crate::render_curve_histogram(eng, rec, curve, None, false).unwrap();
-    let input = crate::input_record(eng, rec, curve, None);
+    let input = crate::input_record(rec, curve, None);
     let long = eng
         .render_size(&input, RenderRequest::full(1.0))
         .unwrap()

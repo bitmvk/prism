@@ -1476,7 +1476,7 @@ pub(crate) fn render_curve_histogram(
     pending: Option<Place>,
     binned: bool,
 ) -> Result<widgets::CurveHistogram, String> {
-    let prefix = input_record(eng, rec, inst, pending);
+    let prefix = input_record(rec, inst, pending);
     let frame = eng
         .render_size(&prefix, RenderRequest::full(1.0))
         .map_err(|e| e.to_string())?;
@@ -2346,7 +2346,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         let pending = s.pending_place(id);
         let is_pending = pending.is_some();
         let open_gen = s.open_gen.load(Ordering::SeqCst);
-        let sig = s.prefix_sig(&eng, rec, &inst, pending);
+        let sig = s.prefix_sig(rec, &inst, pending);
         let fresh = s
             .curve_histograms
             .get(&(id, is_pending))

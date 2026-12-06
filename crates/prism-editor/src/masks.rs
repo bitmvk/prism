@@ -626,7 +626,7 @@ fn create_mask(s: &mut State, tool: &ToolId) -> Option<(InstanceId, InstanceId)>
     }
     let mut added = None;
     s.edit(Quality::Final, |rec| {
-        let idx = eng.insert_index(rec, tool);
+        let idx = Place::Stack.insert_index(rec);
         let mut m = rec.mask_stack("", Mask::default());
         let l = new_layer(rec, &def, Combine::Add);
         added = Some((m.id, l.source.id));
@@ -1777,7 +1777,7 @@ impl Mapping {
             }
         };
         let at = match pending {
-            Some(Place::Stack) => eng.insert_index(rec, &inst.tool),
+            Some(Place::Stack) => Place::Stack.insert_index(rec),
             _ => rec.stack.iter().position(holds)?,
         };
         let mut stand_in = inst.clone();

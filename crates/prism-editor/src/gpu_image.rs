@@ -179,9 +179,9 @@ impl ShownImage {
 /// cached pyramid tiles. A mark the view doesn't use is simply never drawn.
 pub(crate) fn shown_images(s: &State) -> HashMap<u32, ShownImage> {
     let mut out = HashMap::new();
-    let mut add = |img: &GpuImage, uv: [f32; 4], fades: bool| {
+    let mut add = |img: &GpuImage, uv: [f32; 4], fades: bool, warps: bool| {
         if let Some(sh) = &img.0 {
-            let warp = sh.placed.as_ref().and_then(|r| s.warp_for(r));
+            let warp = sh.placed.as_ref().filter(|_| warps).and_then(|r| s.warp_for(r));
             out.insert(
                 sh.mark,
                 ShownImage {
@@ -193,12 +193,15 @@ pub(crate) fn shown_images(s: &State) -> HashMap<u32, ShownImage> {
             );
         }
     };
-    add(&s.preview, [0.0, 0.0, 1.0, 1.0], false);
+    add(&s.preview, [0.0, 0.0, 1.0, 1.0], false, true);
+    // The held original at fit is the photo as shot, geometry and all undone: drawn as laid
+    // out, at its own aspect. (Zoomed in, its tiles keep the geometry so the view holds.)
+    // Mask mode's hold is the edit without one mask, so it lines up with the view.
     if let Some(o) = &s.original_fit {
-        add(&o.pixels, [0.0, 0.0, 1.0, 1.0], false);
+        add(&o.pixels, [0.0, 0.0, 1.0, 1.0], false, o.without.is_some());
     }
     for tile in s.tile_cache.tiles() {
-        add(&tile.pixels, tile.uv, tile.fades);
+        add(&tile.pixels, tile.uv, tile.fades, true);
     }
     out
 }
@@ -207,6 +210,15 @@ pub(crate) fn shown_images(s: &State) -> HashMap<u32, ShownImage> {
 #[cfg(test)]
 pub(crate) fn preview_warp(s: &State) -> Option<Arc<Warp>> {
     s.preview.0.as_ref()?.placed.as_ref().and_then(|r| s.warp_for(r))
+}
+
+/// Whether the held original at fit draws warped ([`shown_images`]), for tests.
+#[cfg(test)]
+pub(crate) fn original_fit_warped(s: &State) -> bool {
+    let Some(o) = &s.original_fit else { return false };
+    shown_images(s)
+        .get(&o.pixels.mark().unwrap_or(u32::MAX))
+        .is_some_and(|i| i.warp.is_some())
 }
 
 /// Grid cells per side of a [`Warp`] mesh.

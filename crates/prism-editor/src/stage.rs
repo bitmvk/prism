@@ -639,6 +639,7 @@ impl State {
     pub(crate) fn clear_zoom(&mut self) {
         self.zoom_gesture_active = false;
         self.zoom_anim = None;
+        self.sync_free_pan();
         self.zoom.reset();
         self.zoom_baked.set((1.0, [0.0, 0.0]));
         self.set_live_scale(1.0);
@@ -857,16 +858,14 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 // Never arm press-and-hold Original or pan on the second tap.
                 s.photo_last_tap = None;
                 s.zoom_anim = None;
+                s.sync_free_pan();
                 s.zoom_gesture_active = false;
                 s.cancel_original_speculation();
                 s.end_original_hold();
                 s.zoom.drag_start_pan = None;
                 s.zoom.drag_moved = false;
-                let start_pan = if s.zoom.is_zoomed() {
-                    s.zoom.clamped_pan(aspect)
-                } else {
-                    [0.0, 0.0]
-                };
+                // Where the photo shows now (at fit: centred in the part no bar covers).
+                let start_pan = s.zoom.clamped_pan(aspect);
                 s.double_tap_drag = Some(DoubleTapDrag {
                     anchor: [d.x, d.y],
                     start_zoom: s.zoom.zoom,
@@ -877,6 +876,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             }
             s.double_tap_drag = None;
             s.zoom_anim = None;
+            s.sync_free_pan();
             s.hold_armed = true;
             tx.drag_repeat_after(Duration::from_millis(HOLD_ORIGINAL_MS));
             if s.zoom.is_zoomed() {
@@ -920,7 +920,11 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 let (next_zoom, next_pan) =
                     base.compute_zoom_at(dtd.start_zoom * factor, dtd.anchor, aspect, s.frame_px);
                 if next_zoom <= 1.001 {
+                    // At fit, centred as when clamped (the pan is free here).
                     s.zoom.reset();
+                    s.zoom.free_pan.set(false);
+                    s.zoom.pan = s.zoom.clamped_pan(aspect);
+                    s.sync_free_pan();
                 } else {
                     s.zoom.zoom = next_zoom;
                     s.zoom.pan = next_pan;
@@ -1607,8 +1611,16 @@ pub(crate) fn photo_stage(
             // its new place, alongside the stage's own resize.
             let inset = baked_zoom.fit_inset.get();
             let covered = baked_zoom.covers.get().iter().any(|c| *c > 0.0);
+            // The held original (not Mask mode's) keeps its own aspect: it has no geometry
+            // (`shown_images`).
+            let unplaced = original_pixels_ready
+                && s.original_fit.as_ref().is_some_and(|o| o.without.is_none());
+            let fit_aspect = match fit_pixels.size() {
+                (w, h) if unplaced && w > 0 && h > 0 => w as f32 / h as f32,
+                _ => aspect,
+            };
             let fit = if inset > 0.0 || covered {
-                let [x, y, w, h] = baked_zoom.fit_rect(stage_size[0], stage_size[1], aspect);
+                let [x, y, w, h] = baked_zoom.fit_rect(stage_size[0], stage_size[1], fit_aspect);
                 let (r, b) = (stage_size[0] - x - w, stage_size[1] - y - h);
                 el().pin(Some(x), Some(y), Some(r), Some(b))
             } else {

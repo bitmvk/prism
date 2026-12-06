@@ -1201,7 +1201,7 @@ pub(crate) fn tool_ctx_for(
         return eng.tool_ctx(rec, inst.id).ok();
     };
     let mut tmp = rec.clone();
-    place.insert(eng, &mut tmp, inst.clone());
+    place.insert(&mut tmp, inst.clone());
     eng.tool_ctx(&tmp, inst.id).ok()
 }
 
@@ -1211,7 +1211,7 @@ pub(crate) fn tool_ctx_for(
 /// which `entries_before` already covers up to `inst`). Changing `inst`'s own
 /// parameters (e.g. during a geometry slider drag) leaves this signature unchanged. Values
 /// are hashed field by field, without allocating; [`State::prefix_sig`] caches the result.
-pub(crate) fn tool_prefix_sig(eng: &Engine, rec: &EditRecord, inst: &Instance, pending: Option<Place>) -> u64 {
+pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance, pending: Option<Place>) -> u64 {
     use std::hash::{Hash, Hasher};
 
     fn hash_f32(h: &mut impl Hasher, x: f32) {
@@ -1372,7 +1372,7 @@ pub(crate) fn tool_prefix_sig(eng: &Engine, rec: &EditRecord, inst: &Instance, p
     } else {
         0u8.hash(&mut h);
     }
-    hash_entries(&mut h, entries_before(eng, rec, inst, pending).into_iter());
+    hash_entries(&mut h, entries_before(rec, inst, pending).into_iter());
     // The masks around `inst` weight its histogram.
     let path = mask_path(rec, inst, pending);
     path.len().hash(&mut h);
@@ -1388,7 +1388,6 @@ impl State {
     /// bump `edit_rev` or `open_gen`, or through `masks::edit_live`, whose gesture ends in an edit.
     pub(crate) fn prefix_sig(
         &self,
-        eng: &Engine,
         rec: &EditRecord,
         inst: &Instance,
         pending: Option<Place>,
@@ -1405,7 +1404,7 @@ impl State {
         {
             return *sig;
         }
-        let sig = tool_prefix_sig(eng, rec, inst, pending);
+        let sig = tool_prefix_sig(rec, inst, pending);
         *self.prefix_sig_cache.borrow_mut() = Some((key, sig));
         sig
     }
@@ -1421,7 +1420,7 @@ impl State {
     ) -> Option<Ctx> {
         let is_pending = pending.is_some();
         let open_gen = self.open_gen.load(Ordering::SeqCst);
-        let sig = self.prefix_sig(eng, rec, inst, pending);
+        let sig = self.prefix_sig(rec, inst, pending);
         if let Some((cg, cid, cp, csig, ctx)) = &*self.cached_tool_ctx.borrow()
             && *cg == open_gen
             && *cid == inst.id

@@ -266,7 +266,7 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
     let Some(inst) = s.find_instance(id).filter(|_| !s.open_in_flight) else {
         return;
     };
-    let prefix = input_record(&eng, rec, inst, s.pending_place(id));
+    let prefix = input_record(rec, inst, s.pending_place(id));
     let (lock, epochs, open_gens) = (
         s.render_lock.clone(),
         s.eyedropper.epoch.clone(),
@@ -832,7 +832,7 @@ pub(crate) fn scene(s: &mut State) {
     let Some(inst) = s.find_instance(id) else {
         return;
     };
-    let input = input_record(&eng, rec, inst, s.pending_place(id));
+    let input = input_record(rec, inst, s.pending_place(id));
     let pos = Pt::new(0.5, 0.5);
     let rgb = sample_color(&eng, &input, pos, false).ok();
     if let Some(a) = &mut s.eyedropper.armed {

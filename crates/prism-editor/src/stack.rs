@@ -25,21 +25,15 @@ impl Place {
         }
     }
 
-    /// [`Engine::insert_index`] among this place's entries.
-    pub(crate) fn insert_index(self, eng: &Engine, rec: &EditRecord, tool: &ToolId) -> usize {
-        match self {
-            Place::Stack => eng.insert_index(rec, tool),
-            Place::Mask(_) => {
-                let mut list = EditRecord::new(rec.source.clone());
-                list.stack = self.entries(rec).to_vec();
-                eng.insert_index(&list, tool)
-            }
-        }
+    /// Where a new entry goes among this place's entries: on top, as in a stack (the last
+    /// entry applies last). Only the user reorders.
+    pub(crate) fn insert_index(self, rec: &EditRecord) -> usize {
+        self.entries(rec).len()
     }
 
-    /// Adds `inst` where its tool belongs.
-    pub(crate) fn insert(self, eng: &Engine, rec: &mut EditRecord, inst: Instance) {
-        let at = self.insert_index(eng, rec, &inst.tool);
+    /// Adds `inst` on top of this place's entries.
+    pub(crate) fn insert(self, rec: &mut EditRecord, inst: Instance) {
+        let at = self.insert_index(rec);
         if let Some(entries) = self.entries_mut(rec) {
             entries.insert(at, StackEntry::Tool(inst));
         }
@@ -56,7 +50,6 @@ pub(crate) fn place(s: &State) -> Place {
 /// those before that mask and then, for an adjustment, the ones before it inside (mask entries
 /// see the whole image). A pending instance counts as inserted in its place.
 pub(crate) fn entries_before<'a>(
-    eng: &Engine,
     rec: &'a EditRecord,
     inst: &Instance,
     pending: Option<Place>,
@@ -86,7 +79,7 @@ pub(crate) fn entries_before<'a>(
         if let Place::Mask(id) = place {
             walk(&rec.stack, id, &mut out);
         }
-        let at = place.insert_index(eng, rec, &inst.tool);
+        let at = place.insert_index(rec);
         out.extend(&place.entries(rec)[..at]);
         return out;
     }
@@ -96,12 +89,11 @@ pub(crate) fn entries_before<'a>(
 
 /// A record whose output is what `inst` sees, in the linear working space.
 pub(crate) fn input_record(
-    eng: &Engine,
     rec: &EditRecord,
     inst: &Instance,
     pending: Option<Place>,
 ) -> EditRecord {
-    let stack = entries_before(eng, rec, inst, pending)
+    let stack = entries_before(rec, inst, pending)
         .into_iter()
         .cloned()
         .collect();
@@ -278,7 +270,7 @@ pub(crate) fn add_tool(s: &mut State, tool: &ToolId) {
     s.edit(Quality::Final, |rec| {
         let inst = rec.instance(&def);
         new_id = Some(inst.id);
-        place.insert(&eng, rec, inst);
+        place.insert(rec, inst);
     });
     s.set_selected(new_id);
     s.close_other_panels();

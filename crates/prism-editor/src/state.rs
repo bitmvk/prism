@@ -226,7 +226,7 @@ pub struct State {
     pub(crate) toast_seq: u64,
     pub(crate) selected: Option<InstanceId>,
     /// A tool opened from the tool bar that is still at schema defaults and not yet in
-    /// `rec.stack`. Promoted into `rec.stack` (at `Engine::insert_index`) on the first real
+    /// `rec.stack`. Promoted onto the top of its place ([`Place::insert_index`]) on the first real
     /// value change; closing the panel leaves the stack untouched.
     pub(crate) pending: Option<Instance>,
     pub(crate) show_stack: bool,

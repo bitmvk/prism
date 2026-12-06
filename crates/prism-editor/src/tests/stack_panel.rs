@@ -179,8 +179,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
         "double-tap reset does not remove an already-added instance"
     );
 
-    // Placement ordering via Engine::insert_index: late tool goes after early, another early
-    // tool goes before late.
+    // A true stack: each promoted tool goes on top, whatever its kind.
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.vignette")));
     let vig_id = rt.state.pending.as_ref().unwrap().id;
     rt.update(|s, _| {
@@ -208,8 +207,8 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     let order: Vec<String> = instances(&rt.state).into_iter().map(|(t, _)| t).collect();
     assert_eq!(
         order,
-        ["builtin.tone", "builtin.color_grading", "builtin.vignette"],
-        "pending tools insert at Engine::insert_index"
+        ["builtin.tone", "builtin.vignette", "builtin.color_grading"],
+        "pending tools go on top"
     );
 }
 

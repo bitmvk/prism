@@ -202,7 +202,7 @@ pub(crate) fn write_param(
         s.promote_pending(id);
         s.edit(quality, |rec| {
             rec.next_id = rec.next_id.max(inst.id.0 + 1);
-            place.insert(&eng, rec, inst);
+            place.insert(rec, inst);
         });
         return;
     }

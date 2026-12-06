@@ -751,6 +751,10 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         (120, 80),
         "fit original undoes rotation/geometry back to unrotated frame"
     );
+    assert!(
+        !crate::gpu_image::original_fit_warped(&rt.state),
+        "it shows as shot, not warped into the edit's rotation"
+    );
     let orig_bytes = orig_fit.pixels.with_rgba(|_, _, b| b.to_vec()).unwrap();
     let mean = |v: &[u8]| v.iter().map(|&x| x as f64).sum::<f64>() / v.len() as f64;
     assert!(

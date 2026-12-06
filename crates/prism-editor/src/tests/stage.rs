@@ -2004,10 +2004,34 @@ fn double_tap_drag_zooms_about_the_tap_point() {
     assert!(img[1] > 0.0, "the photo's top edge left the stage's top: {img:?}");
 
     rt.pointer_up(anchor[0], anchor[1] + 16.0 * 22.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.zoom_anim.is_some_and(|a| a.settle), "the release eases back");
+    assert!(rt.state.zoom.free_pan.get());
+    // A press mid-ease stops it in bounds: a pan from there moves the photo at once.
+    rt.frame(0.05);
+    assert!(rt.state.zoom_anim.is_some(), "still easing");
+    rt.pointer_down(px, py);
+    rt.frame(0.0);
+    assert!(
+        !rt.state.zoom.free_pan.get(),
+        "the press ends the free pan: armed {}, anim {:?}, dtd {:?}",
+        rt.state.hold_armed,
+        rt.state.zoom_anim,
+        rt.state.double_tap_drag
+    );
+    let aspect = rt.state.preview_aspect();
+    assert_eq!(
+        rt.state.zoom.drag_start_pan,
+        Some(rt.state.zoom.clamped_pan(aspect)),
+        "zoom {}, anim {:?}",
+        rt.state.zoom.zoom,
+        rt.state.zoom_anim
+    );
+    rt.pointer_up(px, py);
     settle(&mut rt, "eased in bounds", idle);
     assert!(!rt.state.zoom.free_pan.get());
     let img = rt.state.zoom.image_rect(stage[2], stage[3], rt.state.preview_aspect());
-    assert!(img[1] <= 1e-3, "the release eased the top edge back up: {img:?}");
+    assert!(img[1] <= 1e-3, "the top edge is back up: {img:?}");
     let aspect = rt.state.preview_aspect();
     let p = rt.state.zoom.pan;
     let c = rt.state.zoom.clamped_pan(aspect);

@@ -683,21 +683,25 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let id = rt.state.pending.as_ref().unwrap().id;
     let s = &rt.state;
     let before = entries_before(
-        s.engine.as_ref().unwrap(),
         s.rec.as_ref().unwrap(),
         s.find_instance(id).unwrap(),
         s.pending_place(id),
     );
-    // White Balance goes below Tone there; the photo's own one is below the mask.
+    // White Balance goes on top in the mask: it sees the photo's stack below the mask
+    // (its own White Balance and the Geometry) and the mask's Tone.
     assert!(before.iter().all(|e| e.id() != mask));
-    assert_eq!(before.len(), 1, "{before:?}");
+    assert_eq!(before.len(), 3, "{before:?}");
     tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
     tap_photo(&mut rt, [0.5, 0.5]);
     settled(&mut rt);
     let entries = &crate::masks::find_stack(&rt.state.rec.as_ref().unwrap().stack, mask)
         .unwrap()
         .entries;
-    assert_eq!(entries[0].id(), id, "the pick committed it into the mask");
+    assert_eq!(
+        entries.last().map(|e| e.id()),
+        Some(id),
+        "the pick committed it into the mask"
+    );
 }
 
 #[test]
