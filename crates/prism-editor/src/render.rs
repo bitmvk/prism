@@ -1701,6 +1701,10 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= library_ui::poll(s, clock, tx);
     changed |= ai_masks::poll(s);
+    if s.ai.run.is_some() {
+        // The progress dialog's estimate moves on.
+        tx.wake_after(Duration::from_millis(100));
+    }
     pending_guides::poll(s);
     // A matrix cell tap that no second tap turned into a reset opens the value dialog.
     if s.matrix_last_tap

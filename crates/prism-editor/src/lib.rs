@@ -166,12 +166,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         masks::menu(s),
         masks::picker_dialog(s),
         ai_masks::dialog(s),
+        ai_masks::choice_dialog(s),
         instance_menu(s),
         value_entry::dialog(s, avoid),
         rename::dialog(s, avoid),
         export_ui::panel(s, avoid),
         masks::first_layer_dialog(s),
         pending_guides::dialog(s),
+        ai_masks::run_dialog(s),
     ];
     for layer in layers.into_iter().flatten() {
         body = body.children(layer);
@@ -181,7 +183,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 /// Android's Back (and Escape). In the editor: closes the export panel, else shows hidden
 /// controls, else answers the first-layer warning with Cancel, else closes the mask type
-/// dialog, else puts an armed eyedropper away, else puts Add guide away, else returns from the
+/// dialog (and the AI mask dialogs, cancelling a running model), else puts an armed eyedropper away, else puts Add guide away, else returns from the
 /// Guided panel to Geometry, else from a mask layer or the mask's feather panel to its Layers
 /// panel, else leaves Mask mode (with its Layers panel open too); then (and on the other
 /// screens) closes the open panel or goes back toward the Library ([`library_ui::on_back`]).
@@ -197,6 +199,8 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
             || pending_guides::cancel_dialog(s)
             || masks::close_picker(s)
             || ai_masks::close_dialog(s)
+            || ai_masks::cancel_choice(s)
+            || ai_masks::cancel_run(s)
             || eyedropper::disarm(s)
             || std::mem::take(&mut s.guide_armed)
             || back_from_guided(s)
@@ -262,6 +266,7 @@ use stage::*;
 use tool_panel::*;
 
 mod ai_masks;
+mod spinner;
 mod app_data;
 mod bento;
 mod crop_frame;

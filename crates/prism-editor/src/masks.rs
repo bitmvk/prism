@@ -57,7 +57,7 @@ const LAYER_TOOLS: [&str; 5] = [
     "builtin.mask.color",
     "builtin.mask.luminance",
 ];
-/// The type dialog's second row: AI masks. Background is an inverted Subject.
+/// The type dialog's AI layer types, after [`LAYER_TOOLS`]. Background is an inverted Subject.
 pub(crate) const AI_LAYER_TYPES: [LayerType; 2] = [
     LayerType {
         key: "subject",
@@ -679,9 +679,9 @@ pub(crate) fn create_mask_with(
 /// Adds a layer of `tool` to the selected mask, joining it as `combine` says (the first
 /// visible layer always adds), and selects it.
 pub(crate) fn add_layer(s: &mut State, tool: &ToolId, combine: Combine) {
-    // Another Subject (a layer header's +) finds the subject at once, like the type dialog's.
+    // Another Subject (a layer header's +) asks for its model, like the type dialog's.
     if tool.0 == crate::ai_masks::SUBJECT {
-        return add_ai_layer(s, AI_LAYER_TYPES[0], combine);
+        return crate::ai_masks::ask_model(s, AI_LAYER_TYPES[0], Some(combine));
     }
     add_layer_with(s, tool, combine, |_| {});
 }
@@ -1006,6 +1006,17 @@ pub(crate) fn close_panels_of_mode(s: &mut State) {
     }
 }
 
+/// A mask's thumbnail or pin: selects mask `id`, or, when it is already selected, opens its
+/// Layers panel.
+pub(crate) fn press_mask(s: &mut State, id: InstanceId) {
+    let focused = (s.masks.view.as_ref()).is_some_and(|v| v.mask == Some(id) && v.selected == Selected::Mask);
+    if focused && !layers_open(s) {
+        tap_layers(s);
+    } else {
+        select_mask(s, Some(id));
+    }
+}
+
 /// The Layers cell: opens the Layers panel in place of whatever panel was open (a selected
 /// layer's too), or closes it (and the feather's, reached from it) when it is open.
 pub(crate) fn tap_layers(s: &mut State) {
@@ -1055,36 +1066,19 @@ fn pick(s: &mut State, tool: &ToolId) {
     }
 }
 
-/// Prepares a new layer of AI type `ty`: inverted as `ty` says, named after it, with the
-/// default model ([`crate::ai_masks::default_model`]).
-fn ai_layer_init(s: &State, ty: LayerType) -> impl FnOnce(&mut MaskLayer) + use<> {
-    let model = crate::ai_masks::default_model(s);
-    move |l: &mut MaskLayer| {
+/// Adds a layer of AI type `ty` using `model`: inverted as `ty` says and named after it, to
+/// the selected mask as `join` says, or as a new mask when `None`. It has no mask until its
+/// Make mask runs the model ([`crate::ai_masks::layer_status`]).
+pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, model: String) {
+    let tool = ToolId::new(ty.tool);
+    let init = move |l: &mut MaskLayer| {
         l.invert = ty.invert;
         l.source.name = Some(ty.name.to_string());
-        (l.source.params).set("model", prism_core::params::ParamValue::Text(model));
-    }
-}
-
-/// Adds a layer of AI type `ty` to the selected mask ([`add_layer`]) and runs its model.
-fn add_ai_layer(s: &mut State, ty: LayerType, combine: Combine) {
-    let init = ai_layer_init(s, ty);
-    add_layer_with(s, &ToolId::new(ty.tool), combine, init);
-    if let Some(id) = s.masks.open_layer() {
-        crate::ai_masks::bake(s, id);
-    }
-}
-
-/// The type dialog's choice of an AI layer type: like [`pick`], and its model runs at once.
-fn pick_ai(s: &mut State, ty: LayerType) {
-    let Some(picker) = s.masks.view.as_mut().and_then(|v| v.picker.take()) else {
-        return;
+        (l.source.params).set("model", ParamValue::Text(model));
     };
-    close_panels_of_mode(s);
-    let tool = ToolId::new(ty.tool);
-    match picker {
-        Picker::Create => {
-            let init = ai_layer_init(s, ty);
+    match join {
+        Some(combine) => add_layer_with(s, &tool, combine, init),
+        None => {
             let Some((mask, id)) = create_mask_with(s, &tool, init) else {
                 return;
             };
@@ -1092,10 +1086,19 @@ fn pick_ai(s: &mut State, ty: LayerType) {
             if let Some(def) = s.engine.clone().and_then(|e| e.registry().tool(&tool).cloned()) {
                 layer_added(s, id, &def);
             }
-            crate::ai_masks::bake(s, id);
         }
-        Picker::Join => add_ai_layer(s, ty, Combine::Add),
     }
+}
+
+/// The type dialog's choice of an AI layer type: asks which model it uses
+/// ([`crate::ai_masks::ask_model`]).
+fn pick_ai(s: &mut State, ty: LayerType) {
+    let Some(picker) = s.masks.view.as_mut().and_then(|v| v.picker.take()) else {
+        return;
+    };
+    close_panels_of_mode(s);
+    let join = (picker == Picker::Join).then_some(Combine::Add);
+    crate::ai_masks::ask_model(s, ty, join);
 }
 
 /// Answers the first-layer warning with Cancel, when it is open.

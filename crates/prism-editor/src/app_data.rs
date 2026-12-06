@@ -17,6 +17,8 @@ pub(crate) const MAX_PROFILE_BYTES: usize = 16 << 20;
 
 /// Setting: the "becomes the first visible layer" warning was dismissed for good.
 const HIDE_FIRST_LAYER_WARNING: &str = "hide_first_layer_warning";
+/// Seconds each AI mask model last took to make a mask here, by model id.
+const MODEL_SECS: &str = "ai_model_secs";
 
 /// The app's private files folder: the one the platform's media source knows (Android's
 /// `Context.getFilesDir()`, [`crate::media::Media::files_dir`]), elsewhere the per-user data
@@ -99,6 +101,21 @@ impl AppData {
         self.settings
             .set(HIDE_FIRST_LAYER_WARNING, &true)
             .map_err(|e| e.to_string())
+    }
+
+    /// How long model `id` last took to make a mask on this device (seconds), the estimate
+    /// behind the progress of its next run.
+    pub(crate) fn model_secs(&self, id: &str) -> Option<f32> {
+        let all: std::collections::HashMap<String, f32> = self.settings.get(MODEL_SECS)?;
+        all.get(id).copied()
+    }
+
+    /// Keeps how long model `id` took to make a mask.
+    pub(crate) fn set_model_secs(&mut self, id: &str, secs: f32) -> Result<(), String> {
+        let mut all: std::collections::HashMap<String, f32> =
+            self.settings.get(MODEL_SECS).unwrap_or_default();
+        all.insert(id.to_string(), secs);
+        self.settings.set(MODEL_SECS, &all).map_err(|e| e.to_string())
     }
 
     /// The stored app preferences; defaults for anything missing or unreadable.

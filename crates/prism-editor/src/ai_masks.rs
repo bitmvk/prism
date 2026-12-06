@@ -1,21 +1,22 @@
 //! AI masks in the editor: the installed models ([`prism_ml::ModelStore`], handed to the
 //! engine as the runner of `builtin.mask.subject`), Settings' AI models section (the remote
-//! catalog, downloads, removal), and Subject / Background layers: their bake on a worker
-//! thread (when added, and Redo mask), and their settings dialog (model and quality).
+//! catalog, downloads, removal, the default model), and Subject / Background layers: the
+//! dialog asking which model a new one uses, its Make mask button, the progress dialog of
+//! its run (a worker thread; Cancel stops the model mid-run), and its settings dialog
+//! (model and quality).
 //!
-//! A bake reads a copy of the record and its answer is written back as one undo step, so
-//! the photo stays editable while a model runs. The mask is frozen until the user asks for
-//! a new one: nothing below it changing reruns the model.
+//! A run reads a copy of the record and its answer is written back as one undo step. The
+//! mask is frozen until the user makes it again: nothing below it changing reruns the model.
 
+use crate::Quality;
 use crate::jobs::Jobs;
 use crate::{State, ToastKind, tok, type_};
 use prism_core::edit::InstanceId;
-use crate::Quality;
 use prism_core::params::ParamValue;
 use prism_core::tool::Blob;
 use prism_ml::{Catalog, CatalogEntry, Installed, Kind, ModelStore};
-use prism_tools::ai_mask::{self, Quality as ModelQuality};
 pub(crate) use prism_tools::ai_mask::SUBJECT;
+use prism_tools::ai_mask::{self, Quality as ModelQuality};
 use rune::{El, Latest, Waker, col, el, row, text};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +46,27 @@ struct Baked {
     blobs: Result<Vec<(String, Blob)>, String>,
 }
 
+/// The run the progress dialog shows: the latest one asked for.
+pub(crate) struct Run {
+    pub(crate) layer: InstanceId,
+    seq: u64,
+    model: String,
+    /// `State::clock` when it was asked for.
+    started: f64,
+    /// How long the model took last time here (seconds), the progress estimate.
+    expected: Option<f32>,
+    token: Arc<AtomicBool>,
+}
+
+/// The new-layer dialog asking which model a Subject / Background layer uses.
+pub(crate) struct Choice {
+    pub(crate) ty: crate::masks::LayerType,
+    /// The mask it joins, and how; a new mask when `None`.
+    pub(crate) join: Option<prism_core::edit::Combine>,
+    pub(crate) model: String,
+    pub(crate) dont_ask: bool,
+}
+
 pub(crate) struct AiMasks {
     /// `None` when the app has no private folder (models cannot be kept).
     pub(crate) store: Option<Arc<ModelStore>>,
@@ -65,6 +87,10 @@ pub(crate) struct AiMasks {
     next_seq: u64,
     /// Why each layer's last run failed, shown in its panel until it runs again.
     pub(crate) errors: HashMap<InstanceId, String>,
+    /// The run the progress dialog shows.
+    pub(crate) run: Option<Run>,
+    /// The open which-model dialog of a new layer.
+    pub(crate) choice: Option<Choice>,
     /// The layer whose settings dialog is open.
     pub(crate) dialog: Option<InstanceId>,
     waker: Option<Waker>,
@@ -87,6 +113,8 @@ impl AiMasks {
             baking: HashMap::new(),
             next_seq: 0,
             errors: HashMap::new(),
+            run: None,
+            choice: None,
             dialog: None,
             waker: None,
         }
@@ -136,7 +164,8 @@ impl AiMasks {
 pub(crate) fn default_model(s: &State) -> String {
     let ai = &s.ai;
     let chosen = s.settings.default_model.as_deref();
-    chosen.filter(|id| ai.installed_model(id).is_some())
+    chosen
+        .filter(|id| ai.installed_model(id).is_some())
         .map(str::to_string)
         .or_else(|| ai.subject_models().first().map(|m| m.manifest.id.clone()))
         .unwrap_or_default()
@@ -155,11 +184,13 @@ fn layer_model(s: &State, inst: &prism_core::edit::Instance) -> String {
 
 // ── bakes ───────────────────────────────────────────────────────────
 
-/// Runs layer `id`'s model ([`layer_model`]) on a worker thread; its mask replaces the
-/// layer's when it lands (one undo step, which also keeps the model it ran). A bake already
-/// queued for the layer is replaced.
+/// Runs layer `id`'s model ([`layer_model`]) on a worker thread, under the progress dialog;
+/// its mask replaces the layer's when it lands (one undo step, which also keeps the model it
+/// ran). A bake already queued for the layer is replaced.
 pub(crate) fn bake(s: &mut State, id: InstanceId) {
-    let (Some(eng), Some(mut rec)) = (s.engine.clone(), s.rec.clone()) else {
+    let (Some(eng), Some(mut rec), Some(store)) =
+        (s.engine.clone(), s.rec.clone(), s.ai.store.clone())
+    else {
         return;
     };
     let Some(inst) = rec.find_mut(id) else { return };
@@ -178,11 +209,23 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
     let seq = s.ai.next_seq;
     s.ai.baking.insert(id, seq);
     s.ai.errors.remove(&id);
+    let token = Arc::new(AtomicBool::new(false));
+    s.ai.run = Some(Run {
+        layer: id,
+        seq,
+        model: model.clone(),
+        started: s.clock,
+        expected: s.app_data.model_secs(&model),
+        token: token.clone(),
+    });
     s.ai.bakes.push_back(
         format!("bake-{}", id.0),
         Box::new(move || {
-            // Another photo opened while this waited: its record is gone.
-            let blobs = if open_gens.load(Ordering::SeqCst) != open_gen {
+            store.set_cancel(token.clone());
+            // Cancelled while queued, or another photo opened (its record is gone).
+            let blobs = if token.load(Ordering::SeqCst) {
+                Err(prism_ml::MlError::Cancelled.to_string())
+            } else if open_gens.load(Ordering::SeqCst) != open_gen {
                 Ok(Vec::new())
             } else {
                 eng.bake(&rec, id).map_err(|e| e.to_string())
@@ -208,7 +251,8 @@ pub(crate) fn poll(s: &mut State) -> bool {
             Ok(b) => b,
             Err(e) => {
                 s.ai.baking.clear();
-                s.show_toast(format!("Couldn't find the subject: {e}"), ToastKind::Error);
+                s.ai.run = None;
+                s.show_toast(format!("Couldn't make the mask: {e}"), ToastKind::Error);
                 continue;
             }
         };
@@ -216,6 +260,15 @@ pub(crate) fn poll(s: &mut State) -> bool {
             continue;
         }
         s.ai.baking.remove(&b.layer);
+        if let Some(run) = s.ai.run.take_if(|r| r.seq == b.seq)
+            && b.blobs.is_ok()
+        {
+            // The next run of this model shows its progress against this one.
+            let secs = (s.clock - run.started) as f32;
+            if secs > 0.0 {
+                let _ = s.app_data.set_model_secs(&run.model, secs);
+            }
+        }
         if b.open_gen != s.open_gen.load(Ordering::SeqCst) {
             continue;
         }
@@ -230,7 +283,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
             }
             Ok(_) => {}
             Err(e) => {
-                s.show_toast(format!("Couldn't find the subject: {e}"), ToastKind::Error);
+                s.show_toast(format!("Couldn't make the mask: {e}"), ToastKind::Error);
                 s.ai.errors.insert(b.layer, e);
             }
         }
@@ -240,6 +293,8 @@ pub(crate) fn poll(s: &mut State) -> bool {
         s.ai.dialog = None;
         changed = true;
     }
+    // The progress dialog moves with the clock.
+    changed |= s.ai.run.is_some();
     if let Some(r) = s.ai.catalog_req.take() {
         s.ai.catalog = match r {
             Ok(c) => CatalogState::Loaded(c),
@@ -253,7 +308,10 @@ pub(crate) fn poll(s: &mut State) -> bool {
         match r {
             Ok(_) => {}
             Err(e) if e == prism_ml::MlError::Cancelled.to_string() => {}
-            Err(e) => s.show_toast(format!("Couldn't download the model: {e}"), ToastKind::Error),
+            Err(e) => s.show_toast(
+                format!("Couldn't download the model: {e}"),
+                ToastKind::Error,
+            ),
         }
         s.ai.refresh();
         changed = true;
@@ -295,8 +353,13 @@ fn download(s: &mut State, entry: CatalogEntry) {
             // Redraws at most every 1 % so the UI thread is not flooded.
             let last = std::sync::atomic::AtomicU64::new(u64::MAX);
             let report = |done: u64, total: u64| {
-                (progress.lock().unwrap_or_else(|p| p.into_inner())).insert(key.clone(), (done, total));
-                let step = if total > 0 { done * 100 / total } else { done >> 20 };
+                (progress.lock().unwrap_or_else(|p| p.into_inner()))
+                    .insert(key.clone(), (done, total));
+                let step = if total > 0 {
+                    done * 100 / total
+                } else {
+                    done >> 20
+                };
                 if last.swap(step, Ordering::Relaxed) != step
                     && let Some(w) = &waker
                 {
@@ -343,11 +406,33 @@ pub(crate) fn settings_section(s: &State) -> El {
         .gap(2.0)
         .child(text("AI masks").font(rune::TextStyle::new(17.0, 600.0)).color(t.text))
         .child(
-            text("Subject and Background masks run a model on this device. Download the models you want to use; they stay on the device and work offline. New masks use the Default model; a mask can pick another in its settings.")
+            text("Subject and Background masks run a model on this device. Download the models you want to use; they stay on the device and work offline. New masks ask which model to use, or use the Default model; a mask can pick another in its settings.")
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .wrap(),
-        );
+        )
+        .child(
+            text("Ask which model for new masks")
+                .font(type_::TITLE)
+                .color(t.text)
+                .pt(8.0),
+        )
+        .child(crate::segmented_control(
+            [(true, "On"), (false, "Off")]
+                .into_iter()
+                .map(|(on, label)| {
+                    crate::segment_button(
+                        format!("settings-ai-ask-{}", if on { "on" } else { "off" }),
+                        label,
+                        s.settings.ask_model == on,
+                    )
+                    .on_press(move |s: &mut State| {
+                        s.settings.ask_model = on;
+                        crate::settings::save(s);
+                    })
+                })
+                .collect(),
+        ));
     let catalog: Vec<CatalogEntry> = match &s.ai.catalog {
         CatalogState::Loaded(c) => c.models.clone(),
         _ => Vec::new(),
@@ -396,7 +481,12 @@ pub(crate) fn settings_section(s: &State) -> El {
     c
 }
 
-fn model_row(s: &State, id: &str, entry: Option<CatalogEntry>, installed: Option<&Installed>) -> El {
+fn model_row(
+    s: &State,
+    id: &str,
+    entry: Option<CatalogEntry>,
+    installed: Option<&Installed>,
+) -> El {
     let t = tok::theme(true);
     let manifest = installed
         .map(|m| m.manifest.clone())
@@ -417,7 +507,12 @@ fn model_row(s: &State, id: &str, entry: Option<CatalogEntry>, installed: Option
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .child(text(m.name.clone()).font(type_::TITLE).color(t.text).truncate())
+        .child(
+            text(m.name.clone())
+                .font(type_::TITLE)
+                .color(t.text)
+                .truncate(),
+        )
         .child(
             text(detail.join(" · "))
                 .font(type_::LABEL)
@@ -484,7 +579,7 @@ pub(crate) fn close_dialog(s: &mut State) -> bool {
     s.ai.dialog.take().is_some()
 }
 
-/// Sets layer `id`'s model or quality and runs it again.
+/// Sets layer `id`'s model or quality; the mask is made with them on its next Make mask.
 fn choose(s: &mut State, id: InstanceId, model: Option<String>, quality: Option<ModelQuality>) {
     s.edit(Quality::Final, |rec| {
         if let Some(inst) = rec.find_mut(id) {
@@ -496,7 +591,6 @@ fn choose(s: &mut State, id: InstanceId, model: Option<String>, quality: Option<
             }
         }
     });
-    bake(s, id);
 }
 
 /// The open settings dialog of a Subject / Background layer: its model (one of the
@@ -547,7 +641,11 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
         .modal(true, |s: &mut State| {
             close_dialog(s);
         })
-        .child(text("Mask settings").font(type_::SECTION).color(t.text_secondary))
+        .child(
+            text("Mask settings")
+                .font(type_::SECTION)
+                .color(t.text_secondary),
+        )
         .child(text("Model").font(type_::TITLE).color(t.text))
         .child(models)
         .child(
@@ -556,10 +654,9 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
                 .color(t.text_secondary)
                 .wrap(),
         );
-    let has_quality = s
-        .ai
-        .installed_model(&current)
-        .is_some_and(|m| m.manifest.has_quality());
+    let has_quality =
+        s.ai.installed_model(&current)
+            .is_some_and(|m| m.manifest.has_quality());
     if has_quality {
         let buttons = ModelQuality::ALL
             .iter()
@@ -581,64 +678,60 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
             .child(text("Quality").font(type_::TITLE).color(t.text))
             .child(crate::segmented_control(buttons));
     }
-    card = card.child(
-        row().w_full().justify_end().child(
-            crate::value_entry::dialog_button("ai-dialog-done", "Done", true).on_press(
-                |s: &mut State| {
-                    close_dialog(s);
-                },
-            ),
+    card = card.child(row().w_full().justify_end().child(
+        crate::value_entry::dialog_button("ai-dialog-done", "Done", true).on_press(
+            |s: &mut State| {
+                close_dialog(s);
+            },
         ),
-    );
+    ));
     Some(crate::modal_layers("ai-dialog", 0.45, card, [0.0; 2]))
 }
 
 // ── layer panel ─────────────────────────────────────────────────────
 
-/// The row a Subject / Background layer's panel shows over its sliders: what the mask is
-/// doing (finding the subject, waiting for a model) and Redo mask.
+/// Why layer `id` has no mask, when it can't make one: no model, or its last run failed.
+fn status_note(s: &State, id: InstanceId) -> Option<&'static str> {
+    let model = s
+        .find_instance(id)
+        .map(|i| layer_model(s, i))
+        .unwrap_or_default();
+    if model.is_empty() {
+        Some("No model: download one in Settings")
+    } else if failed(s, id) {
+        Some("Couldn't make the mask")
+    } else {
+        None
+    }
+}
+
+fn failed(s: &State, id: InstanceId) -> bool {
+    s.ai.errors.contains_key(&id) && !s.ai.baking.contains_key(&id)
+}
+
+/// What a Subject / Background layer's panel shows over its sliders: why it can't make a
+/// mask (no model, the last run's error), and Make mask, which runs its model (for its first
+/// mask, and again after the photo or its model changed).
 pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
     let t = tok::theme(true);
-    let busy = s.ai.baking.contains_key(&id);
-    let inst = s.find_instance(id);
-    let baked = inst.is_some_and(|i| {
-        matches!(i.params.0.get("bitmap"), Some(ParamValue::Blob(Some(_))))
-    });
-    let model = inst.map(|i| layer_model(s, i)).unwrap_or_default();
-    let error = s.ai.errors.get(&id).filter(|_| !busy);
-    let note = if busy {
-        "Finding the subject…"
-    } else if model.is_empty() {
-        "No model: download one in Settings"
-    } else if error.is_some() {
-        "Couldn't find the subject"
-    } else if !baked {
-        "Not found yet"
-    } else {
-        ""
-    };
-    let redo = crate::segment_button(format!("ai-redo-{}", id.0), "Redo mask", false);
-    let redo = if busy {
-        redo.disabled(true).opacity(0.45)
-    } else {
-        redo.on_press(move |s: &mut State| bake(s, id))
-    };
-    let status = row()
+    let mut c = col()
+        .key(format!("ai-status-{}", id.0))
         .w_full()
-        .h(STATUS_H)
-        .gap(8.0)
-        .center_y()
-        .child(
-            text(note.to_string())
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-        )
-        .child(redo);
-    let mut c = col().key(format!("ai-status-{}", id.0)).w_full().child(status);
-    if let Some(e) = error {
+        .py(STATUS_PAD);
+    if let Some(note) = status_note(s, id) {
+        c = c.child(
+            row().w_full().h(NOTE_H).center_y().child(
+                text(note.to_string())
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .min_w(0.0)
+                    .truncate(),
+            ),
+        );
+    }
+    if failed(s, id)
+        && let Some(e) = s.ai.errors.get(&id)
+    {
         c = c.child(
             el().w_full().h(ERROR_H).clip_soft(0.0).child(
                 text(e.clone())
@@ -649,20 +742,265 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
             ),
         );
     }
-    c
+    let make =
+        crate::value_entry::dialog_button(&format!("ai-make-{}", id.0), "Make mask", true).w_full();
+    let make = if s.ai.baking.contains_key(&id) {
+        make.disabled(true).opacity(0.45)
+    } else {
+        make.on_press(move |s: &mut State| bake(s, id))
+    };
+    c.child(make)
 }
 
-/// The height of the status row and, after a failed run, its error.
+/// The height of [`layer_status`].
 pub(crate) fn status_h(s: &State, id: InstanceId) -> f32 {
-    let failed = s.ai.errors.contains_key(&id) && !s.ai.baking.contains_key(&id);
-    STATUS_H + if failed { ERROR_H } else { 0.0 }
+    let note = if status_note(s, id).is_some() {
+        NOTE_H
+    } else {
+        0.0
+    };
+    let error = if failed(s, id) { ERROR_H } else { 0.0 };
+    2.0 * STATUS_PAD + note + error + MAKE_H
 }
 
-/// Room for three lines of a run's error.
+const STATUS_PAD: f32 = 6.0;
+/// A note's line, and room for three lines of a run's error.
+const NOTE_H: f32 = 32.0;
 const ERROR_H: f32 = 54.0;
+/// Make mask's height ([`crate::value_entry::dialog_button`]).
+const MAKE_H: f32 = 48.0;
 
-/// The status row's height.
-pub(crate) const STATUS_H: f32 = 44.0;
+// ── progress dialog ─────────────────────────────────────────────────
+
+/// Cancels the run the progress dialog shows; true when there was one (Back).
+pub(crate) fn cancel_run(s: &mut State) -> bool {
+    let Some(run) = s.ai.run.take() else {
+        return false;
+    };
+    // Its answer (Cancelled) is dropped when it lands: the layer is no longer waiting.
+    s.ai.baking.remove(&run.layer);
+    if let Some(store) = &s.ai.store {
+        store.cancel(&run.token);
+    }
+    true
+}
+
+/// The progress dialog over a running model: Prism's spinner, how far it is (against the
+/// model's last run here; the first run has no estimate), and Cancel.
+pub(crate) fn run_dialog(s: &State) -> Option<[El; 2]> {
+    let run = s.ai.run.as_ref()?;
+    let t = tok::theme(true);
+    let name =
+        (s.ai.installed_model(&run.model)).map_or(run.model.clone(), |m| m.manifest.name.clone());
+    let elapsed = (s.clock - run.started).max(0.0) as f32;
+    let progress = run
+        .expected
+        .filter(|e| *e > 0.0)
+        .map(|e| (elapsed / e).min(0.99));
+    let detail = match (progress, run.expected) {
+        (Some(p), Some(e)) if p < 0.99 => {
+            format!("{name} · about {:.0} s left", (e - elapsed).max(1.0))
+        }
+        (Some(_), _) => format!("{name} · almost done"),
+        _ => format!("{name} · timing this device"),
+    };
+    let mut card = col()
+        .key("ai-run-dialog")
+        .role("dialog")
+        .label("Making the mask")
+        .w_full()
+        .max_w(320.0)
+        .padding(20.0)
+        .gap(12.0)
+        .items_center()
+        .radius(24.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        // The scrim does not cancel: a stray tap should not throw away a long run.
+        .modal(true, |_: &mut State| {})
+        .child(crate::spinner::prism_spinner(
+            "ai-run-spinner",
+            112.0,
+            t.card,
+        ))
+        .child(
+            text("Making the mask")
+                .font(type_::TITLE)
+                .color(t.text)
+                .role("heading"),
+        )
+        .child(
+            text(detail)
+                .key("ai-run-detail")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+    if let Some(p) = progress {
+        let accent = tok::accent(0, true);
+        card = card.child(
+            row()
+                .key("ai-run-progress")
+                .role("progressbar")
+                .label(format!("{:.0}%", p * 100.0))
+                .w_full()
+                .h(6.0)
+                .radius(3.0)
+                .clip_soft(0.0)
+                .fill(t.control_off)
+                .child(el().h_full().grow(p.max(0.001)).radius(3.0).fill(accent))
+                .child(el().h_full().grow((1.0 - p).max(0.001))),
+        );
+    }
+    card = card.child(
+        crate::value_entry::dialog_button("ai-run-cancel", "Cancel", false).on_press(
+            |s: &mut State| {
+                cancel_run(s);
+            },
+        ),
+    );
+    Some(crate::modal_layers("ai-run", 0.55, card, [0.0; 2]))
+}
+
+// ── which-model dialog ──────────────────────────────────────────────
+
+/// A new Subject / Background layer of type `ty`: asks which model it uses (when Settings
+/// says to and a model is installed), else makes it with the default model.
+/// `join` says how it joins the selected mask; it starts a new mask when `None`.
+pub(crate) fn ask_model(
+    s: &mut State,
+    ty: crate::masks::LayerType,
+    join: Option<prism_core::edit::Combine>,
+) {
+    let model = default_model(s);
+    if !s.settings.ask_model || s.ai.subject_models().is_empty() {
+        crate::masks::add_ai_layer(s, ty, join, model);
+        return;
+    }
+    s.ai.choice = Some(Choice {
+        ty,
+        join,
+        model,
+        dont_ask: false,
+    });
+}
+
+/// Closes the which-model dialog without a layer; true when it was open (Back).
+pub(crate) fn cancel_choice(s: &mut State) -> bool {
+    s.ai.choice.take().is_some()
+}
+
+/// The which-model dialog's Add: makes the layer with the chosen model, and with "Don't ask
+/// again", stops asking.
+fn confirm_choice(s: &mut State) {
+    let Some(c) = s.ai.choice.take() else { return };
+    if c.dont_ask {
+        s.settings.ask_model = false;
+        crate::settings::save(s);
+    }
+    crate::masks::add_ai_layer(s, c.ty, c.join, c.model);
+}
+
+/// The which-model dialog, while open: the installed subject models (the default chosen
+/// first), "Don't ask again", Cancel and Add.
+pub(crate) fn choice_dialog(s: &State) -> Option<[El; 2]> {
+    let c = s.ai.choice.as_ref()?;
+    let t = tok::theme(true);
+    let accent = tok::accent(0, true);
+    let title = format!("{}: which model?", c.ty.name);
+    let mut models = col().w_full().gap(4.0);
+    for m in s.ai.subject_models() {
+        let id = m.manifest.id.clone();
+        let on = id == c.model;
+        models = models.child(
+            crate::segment_button(format!("ai-choice-{id}"), &m.manifest.name, on)
+                .w_full()
+                .role("radio")
+                .checked(on)
+                .on_press(move |s: &mut State| {
+                    if let Some(c) = &mut s.ai.choice {
+                        c.model = id.clone();
+                    }
+                }),
+        );
+    }
+    let box_ = el()
+        .size(22.0, 22.0)
+        .radius(6.0)
+        .center()
+        .fill(if c.dont_ask {
+            accent
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .border(2.0, if c.dont_ask { accent } else { t.text_secondary })
+        .children(c.dont_ask.then(|| crate::icon(s, "ui:check", 16.0)))
+        .a11y_hidden();
+    let checkbox = row()
+        .key("ai-choice-dont-ask")
+        .h(48.0)
+        .px(4.0)
+        .gap(12.0)
+        .center_y()
+        .radius(12.0)
+        .hover(t.hover)
+        .press(t.press)
+        .role("checkbox")
+        .checked(c.dont_ask)
+        .label("Don't ask again")
+        .child(box_)
+        .child(
+            text("Don't ask again")
+                .font(type_::BODY)
+                .color(t.text)
+                .a11y_hidden(),
+        )
+        .on_press(|s: &mut State| {
+            if let Some(c) = &mut s.ai.choice {
+                c.dont_ask = !c.dont_ask;
+            }
+        });
+    let card = col()
+        .key("ai-choice-dialog")
+        .role("dialog")
+        .label(title.clone())
+        .w_full()
+        .max_w(360.0)
+        .padding(20.0)
+        .gap(12.0)
+        .radius(20.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .modal(true, |s: &mut State| {
+            cancel_choice(s);
+        })
+        .child(text(title).font(type_::TITLE).color(t.text).role("heading"))
+        .child(models)
+        .child(checkbox)
+        .child(
+            text("Without asking, new masks use the default model, set in Settings.")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .justify_end()
+                .child(
+                    crate::value_entry::dialog_button("ai-choice-cancel", "Cancel", false)
+                        .on_press(|s: &mut State| {
+                            cancel_choice(s);
+                        }),
+                )
+                .child(
+                    crate::value_entry::dialog_button("ai-choice-add", "Add", true)
+                        .default_button()
+                        .on_press(confirm_choice),
+                ),
+        );
+    Some(crate::modal_layers("ai-choice", 0.45, card, [0.0; 2]))
+}
 
 #[cfg(test)]
 #[path = "ai_masks_tests.rs"]

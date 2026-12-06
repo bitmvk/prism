@@ -216,7 +216,7 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> 
                 .truncate()
                 .a11y_hidden(),
         )
-        .on_press(move |s: &mut State| select_mask(s, Some(id)))
+        .on_press(move |s: &mut State| press_mask(s, id))
         .on_secondary_press(move |s: &mut State, _, _| set_menu(s, Some(id)))
 }
 
@@ -569,7 +569,7 @@ fn pins(s: &State, lay: &StageLayout) -> El {
                 .label(format!("Select {name}"))
                 .transition(Transition::none())
                 .child(dot)
-                .on_press(move |s: &mut State| select_mask(s, Some(id))),
+                .on_press(move |s: &mut State| press_mask(s, id)),
         );
     }
     host
@@ -1031,39 +1031,43 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
         Picker::Join => format!("Add to {}", mask_title(rec, current(s)?.id)),
     };
     const GAP: f32 = 4.0;
-    let n = LAYER_TOOLS.len() as f32;
-    // The cells share the card's width, so every type shows in one row even on a narrow phone.
+    /// Cells per row: every type alike, sharing the card's width (room for "Background"), in
+    /// rows that fit a narrow phone.
+    const PER_ROW: usize = 4;
     let inner = (rune::memo::layout_size("app").map_or(MENU_W, |[w, _]| w) - 32.0).min(MENU_W)
         - 2.0 * DIALOG_PAD;
-    let cell_w = ((inner - GAP * (n - 1.0)) / n).min(crate::TOOL_CELL_W);
-    let mut grid = row().key("mask-types").w_full().gap(GAP).justify_center();
+    let cell_w = (inner - GAP * (PER_ROW as f32 - 1.0)) / PER_ROW as f32;
+    let mut cells = Vec::new();
     for tool in LAYER_TOOLS {
         let Some(def) = eng.registry().tool(&ToolId::new(tool)) else {
             continue;
         };
-        grid = grid.child(
-            tool_cell(
+        cells.push(
+            crate::tool_cell_w(
                 s,
                 format!("mask-type-{}", def.id),
                 &def.id.0,
                 tool_label(def),
                 &def.name,
                 false,
+                cell_w,
             )
-            .w(cell_w)
             .on_press(move |s: &mut State| pick(s, &ToolId::new(tool))),
         );
     }
-    let mut ai = row().key("mask-ai-types").w_full().gap(GAP).justify_center();
     for ty in AI_LAYER_TYPES {
         if eng.registry().tool(&ToolId::new(ty.tool)).is_none() {
             continue;
         }
-        ai = ai.child(
-            tool_cell(s, format!("mask-type-{}", ty.key), ty.icon, ty.name, ty.name, false)
-                .w(cell_w)
+        cells.push(
+            crate::tool_cell_w(s, format!("mask-type-{}", ty.key), ty.icon, ty.name, ty.name, false, cell_w)
                 .on_press(move |s: &mut State| pick_ai(s, ty)),
         );
+    }
+    let mut grid = col().key("mask-types").w_full().gap(GAP);
+    let mut cells = cells.into_iter().peekable();
+    while cells.peek().is_some() {
+        grid = grid.child(row().w_full().gap(GAP).children(cells.by_ref().take(PER_ROW)));
     }
     let card = col()
         .key("mask-picker")
@@ -1087,15 +1091,7 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
                 .px(4.0)
                 .truncate(),
         )
-        .child(grid)
-        .child(
-            text("AI")
-                .font(type_::SECTION)
-                .color(t.text_secondary)
-                .px(4.0)
-                .pt(4.0),
-        )
-        .child(ai);
+        .child(grid);
     Some(modal_layers("mask-picker", 0.45, card, [0.0; 2]))
 }
 

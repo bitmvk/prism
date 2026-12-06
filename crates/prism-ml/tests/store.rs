@@ -143,6 +143,30 @@ fn runs_the_model_at_the_quality_size() {
     );
 }
 
+/// A cancelled token stops the runs it guards; a fresh token lets them run again.
+#[test]
+fn a_cancelled_run_answers_cancelled() {
+    let s = store("run-cancelled");
+    install(&s, &manifest(r#"{"type":"stretch"}"#), SHA).unwrap();
+    let image = CpuImage {
+        size: Size::new(8, 8),
+        data: vec![[0.5, 0.5, 0.5, 1.0]; 64],
+    };
+    let ws = WorkingSpace::default();
+    let token = Arc::new(AtomicBool::new(false));
+    s.set_cancel(token.clone());
+    s.cancel(&token);
+    assert!(matches!(
+        s.run_model("test.brightness", Quality::Fast, &image, &ws),
+        Err(MlError::Cancelled)
+    ));
+    s.set_cancel(Arc::new(AtomicBool::new(false)));
+    assert!(
+        s.run_model("test.brightness", Quality::Fast, &image, &ws)
+            .is_ok()
+    );
+}
+
 #[test]
 fn catalog_keeps_the_entries_this_build_can_run() {
     let json = format!(
@@ -245,15 +269,23 @@ fn engine_bakes_a_subject_mask_with_the_store() {
 fn real_model() {
     use sha2::Digest;
     let path = std::env::var("PRISM_ML_MODEL").expect("PRISM_ML_MODEL");
-    let m: Manifest =
-        serde_json::from_slice(&std::fs::read(std::env::var("PRISM_ML_MANIFEST").unwrap()).unwrap())
-            .unwrap();
+    let m: Manifest = serde_json::from_slice(
+        &std::fs::read(std::env::var("PRISM_ML_MANIFEST").unwrap()).unwrap(),
+    )
+    .unwrap();
     let bytes = std::fs::read(&path).unwrap();
     let sha = format!("{:x}", sha2::Sha256::digest(&bytes));
     let s = store("real");
     let mut src = bytes.as_slice();
-    s.install_from(&m, &sha, &mut src, bytes.len() as u64, &|_, _| {}, &AtomicBool::new(false))
-        .unwrap();
+    s.install_from(
+        &m,
+        &sha,
+        &mut src,
+        bytes.len() as u64,
+        &|_, _| {},
+        &AtomicBool::new(false),
+    )
+    .unwrap();
     // A bright disc on a dark field: a subject any model should find.
     let (w, h) = (1200u32, 800u32);
     let mut data = Vec::with_capacity((w * h) as usize);
@@ -264,13 +296,21 @@ fn real_model() {
             data.push([v, v * 0.6, v * 0.3, 1.0]);
         }
     }
-    let img = CpuImage { size: Size { w, h }, data };
+    let img = CpuImage {
+        size: Size { w, h },
+        data,
+    };
     let ws = WorkingSpace::default();
     for i in 0..2 {
         let t = std::time::Instant::now();
         let mask = s.run_model(&m.id, Quality::Balanced, &img, &ws).unwrap();
         let mean = mask.values.iter().sum::<f32>() / mask.values.len() as f32;
-        println!("run {i}: {:?}, {}x{}, mean {mean:.3}", t.elapsed(), mask.size.w, mask.size.h);
+        println!(
+            "run {i}: {:?}, {}x{}, mean {mean:.3}",
+            t.elapsed(),
+            mask.size.w,
+            mask.size.h
+        );
     }
 }
 

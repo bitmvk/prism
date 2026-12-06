@@ -29,6 +29,7 @@ const EXPORT_LOCATION: &str = "settings.export_location";
 const UNAPPLIED_GUIDES: &str = "settings.unapplied_guides";
 /// Kept under its first name (it was the model last chosen in a layer).
 const DEFAULT_MODEL: &str = "settings.subject_model";
+const ASK_MODEL: &str = "settings.ai_ask_model";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
@@ -63,6 +64,8 @@ pub(crate) struct Settings {
     /// The AI mask model Subject / Background layers use unless they have their own
     /// ([`crate::ai_masks::default_model`]).
     pub(crate) default_model: Option<String>,
+    /// A new Subject / Background layer asks which model to use; off, it takes the default.
+    pub(crate) ask_model: bool,
 }
 
 impl Default for Settings {
@@ -82,6 +85,7 @@ impl Default for Settings {
             keep_location: false,
             unapplied_guides: UnappliedGuides::default(),
             default_model: None,
+            ask_model: true,
         }
     }
 }
@@ -107,6 +111,7 @@ impl Settings {
             keep_location: p.get(KEEP_LOCATION).unwrap_or(d.keep_location),
             unapplied_guides: p.get(UNAPPLIED_GUIDES).unwrap_or(d.unapplied_guides),
             default_model: p.get(DEFAULT_MODEL),
+            ask_model: p.get(ASK_MODEL).unwrap_or(d.ask_model),
         }
     }
 
@@ -155,6 +160,9 @@ impl Settings {
                 Some(pins) => p.set(PINNED_TOOLS, pins)?,
                 None => p.remove(PINNED_TOOLS)?,
             }
+        }
+        if self.ask_model != stored.ask_model {
+            p.set(ASK_MODEL, &self.ask_model)?;
         }
         if self.default_model != stored.default_model {
             match &self.default_model {

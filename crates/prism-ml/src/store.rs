@@ -30,10 +30,19 @@ pub struct Installed {
 pub type Progress<'a> = &'a dyn Fn(u64, u64);
 
 /// The models installed under one directory, and the session of the model run last (kept
-/// so Redo on the same model does not reload it; one at a time, as they are large).
+/// so running the same model again does not reload it; one at a time, as they are large).
 pub struct ModelStore {
     dir: PathBuf,
     session: Mutex<Option<(String, Arc<Mutex<ort::session::Session>>)>>,
+    running: Mutex<Running>,
+}
+
+/// The cancel token runs check ([`ModelStore::set_cancel`]), and the ONNX Runtime options of
+/// the run in flight, through which [`ModelStore::cancel`] stops it mid-graph.
+#[derive(Default)]
+struct Running {
+    token: Option<Arc<AtomicBool>>,
+    opts: Option<Arc<ort::session::RunOptions>>,
 }
 
 impl ModelStore {
@@ -41,6 +50,24 @@ impl ModelStore {
         Self {
             dir: dir.into(),
             session: Mutex::new(None),
+            running: Mutex::default(),
+        }
+    }
+
+    /// Makes `token` the cancel token of the runs that follow (models run one at a time):
+    /// once [`ModelStore::cancel`] sets it, they answer [`MlError::Cancelled`].
+    pub fn set_cancel(&self, token: Arc<AtomicBool>) {
+        lock(&self.running).token = Some(token);
+    }
+
+    /// Sets `token`, stopping the run in flight when it is that token's.
+    pub fn cancel(&self, token: &Arc<AtomicBool>) {
+        token.store(true, Ordering::SeqCst);
+        let r = lock(&self.running);
+        if r.token.as_ref().is_some_and(|t| Arc::ptr_eq(t, token))
+            && let Some(opts) = &r.opts
+        {
+            let _ = opts.terminate();
         }
     }
 
@@ -229,7 +256,29 @@ impl ModelStore {
                 .map(|o| o.name().to_string())
                 .ok_or_else(|| MlError::Runtime(format!("no output {}", m.output.index)))?,
         };
-        let outputs = sess.run(ort::inputs![in_name.as_str() => input])?;
+        // Registered before the token is read, so a cancel either sees these options or
+        // this run sees the token.
+        let opts = Arc::new(ort::session::RunOptions::new()?);
+        let token = {
+            let mut r = lock(&self.running);
+            r.opts = Some(opts.clone());
+            r.token.clone()
+        };
+        let cancelled = || token.as_ref().is_some_and(|t| t.load(Ordering::SeqCst));
+        let outputs = if cancelled() {
+            Err(MlError::Cancelled)
+        } else {
+            sess.run_with_options(ort::inputs![in_name.as_str() => input], &*opts)
+                .map_err(|e| {
+                    if cancelled() {
+                        MlError::Cancelled
+                    } else {
+                        e.into()
+                    }
+                })
+        };
+        lock(&self.running).opts = None;
+        let outputs = outputs?;
         let out = outputs
             .get(&out_name)
             .ok_or_else(|| MlError::Runtime(format!("no output `{out_name}`")))?;
@@ -343,4 +392,8 @@ impl MaskRunner for ModelStore {
             .collect();
         Ok(ModelMask { size: to, values })
     }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }

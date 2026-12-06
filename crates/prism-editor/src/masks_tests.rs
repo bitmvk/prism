@@ -2233,14 +2233,41 @@ fn the_type_dialog_fits_a_narrow_phone() {
     tap(&mut rt, "mask-new");
     assert_eq!(picker(&rt.state), Some(Picker::Create));
     rt.frame(1.0);
-    let rows: Vec<[f32; 4]> = LAYER_TOOLS
-        .iter()
-        .map(|t| element_rect(&rt, &format!("mask-type-{t}")))
+    let keys = (LAYER_TOOLS.iter().map(|t| t.to_string()))
+        .chain(AI_LAYER_TYPES.iter().map(|t| t.key.to_string()));
+    let cells: Vec<[f32; 4]> = keys
+        .map(|k| element_rect(&rt, &format!("mask-type-{k}")))
         .collect();
-    for r in &rows {
+    assert_eq!(cells.len(), 7);
+    for (i, r) in cells.iter().enumerate() {
         assert!(r[0] >= 0.0 && r[0] + r[2] <= 320.0, "{r:?}");
-        assert_eq!(r[1], rows[0][1], "one row");
+        assert_eq!(r[2], cells[0][2], "every cell alike");
+        // Four to a row, AI types among the rest.
+        assert_eq!(r[1], cells[i / 4 * 4][1], "{i}");
+        assert_eq!(r[0], cells[i % 4][0], "{i}");
     }
+    assert!(cells[4][1] > cells[0][1], "a second row");
+}
+
+/// Tapping the selected mask's thumbnail opens its Layers panel; another mask's selects it.
+#[test]
+fn tapping_the_selected_mask_opens_its_layers() {
+    let mut rt = opened_at((390.0, 844.0));
+    let first = new_mask(&mut rt);
+    let second = new_mask(&mut rt);
+    tap(&mut rt, &format!("mask-thumb-{}", first.0));
+    settled(&mut rt);
+    assert_eq!(rt.state.masks.open_mask(), Some(first));
+    close_panels_of_mode(&mut rt.state);
+    settled(&mut rt);
+    assert!(!layers_open(&rt.state));
+    tap(&mut rt, &format!("mask-thumb-{}", first.0));
+    settled(&mut rt);
+    assert!(layers_open(&rt.state), "the focused mask's tap opens Layers");
+    assert_eq!(rt.state.masks.open_mask(), Some(first));
+    tap(&mut rt, &format!("mask-thumb-{}", second.0));
+    settled(&mut rt);
+    assert_eq!(rt.state.masks.open_mask(), Some(second));
 }
 
 /// With a layer selected Mask mode keeps its bottom row, the layer's panel above it as every

@@ -220,10 +220,23 @@ pub(crate) fn header_button(s: &State, key: &str, icon_id: &str, label: &str, ac
 /// One tool-row cell: an icon over a short label; the open tool has a quiet rounded highlight.
 /// `name` is the accessibility label.
 pub(crate) fn tool_cell(s: &State, key: String, icon_id: &str, label: &str, name: &str, active: bool) -> El {
+    tool_cell_w(s, key, icon_id, label, name, active, TOOL_CELL_W)
+}
+
+/// [`tool_cell`] `w` points wide, its label too.
+pub(crate) fn tool_cell_w(
+    s: &State,
+    key: String,
+    icon_id: &str,
+    label: &str,
+    name: &str,
+    active: bool,
+    w: f32,
+) -> El {
     let t = tok::theme(true);
     col()
         .key(key)
-        .size(TOOL_CELL_W, TOOL_CELL_H)
+        .size(w, TOOL_CELL_H)
         .px(2.0)
         .gap(3.0)
         .radius(10.0)
@@ -245,7 +258,7 @@ pub(crate) fn tool_cell(s: &State, key: String, icon_id: &str, label: &str, name
                 .font(TextStyle::new(TOOL_LABEL, 500.0))
                 .color(if active { t.text } else { t.text_secondary })
                 .truncate()
-                .max_w(TOOL_CELL_W - 4.0)
+                .max_w(w - 4.0)
                 .a11y_hidden(),
         )
 }

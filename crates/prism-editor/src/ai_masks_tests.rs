@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::history::Dir;
-use crate::masks::tests::{Rt, add, settled};
-use crate::tests::{opened, settle, tap, toast_text};
+use crate::masks::tests::{Rt, settled};
+use crate::tests::{opened, settle, tap};
 use prism_ml::Manifest;
 use rune::{Key, KeyEvent};
 
@@ -55,7 +55,9 @@ fn enter_mode_with_subject(rt: &mut Rt) -> InstanceId {
     crate::masks::tests::enter_mode(rt);
     let ty = crate::masks::AI_LAYER_TYPES[0];
     let init = |l: &mut prism_core::edit::MaskLayer| {
-        l.source.params.set("model", ParamValue::Text(MODEL_ID.into()));
+        l.source
+            .params
+            .set("model", ParamValue::Text(MODEL_ID.into()));
     };
     let tool = prism_core::ToolId::new(ty.tool);
     let (_, id) = crate::masks::create_mask_with(&mut rt.state, &tool, init).unwrap();
@@ -64,7 +66,10 @@ fn enter_mode_with_subject(rt: &mut Rt) -> InstanceId {
 }
 
 fn baked(rt: &Rt) -> bool {
-    matches!(layer(rt).params.value("bitmap"), Some(ParamValue::Blob(Some(_))))
+    matches!(
+        layer(rt).params.value("bitmap"),
+        Some(ParamValue::Blob(Some(_)))
+    )
 }
 
 fn steps(rt: &Rt) -> usize {
@@ -76,51 +81,135 @@ fn bakes_land(rt: &mut Rt) {
     settled(rt);
 }
 
-/// Background makes an inverted Subject layer with the installed model, which runs at once
-/// and lands as its own step; Redo mask runs it again.
+/// A new mask of AI layer type `key` from the type dialog, answering the which-model dialog
+/// with Add when it asks; returns the layer.
+fn add_ai(rt: &mut Rt, key: &str) -> InstanceId {
+    crate::masks::tests::enter_mode(rt);
+    tap(rt, "mask-new");
+    settled(rt);
+    tap(rt, &format!("mask-type-{key}"));
+    settled(rt);
+    if rt.state.ai.choice.is_some() {
+        tap(rt, "ai-choice-add");
+        settled(rt);
+    }
+    rt.state.masks.open_layer().expect("a layer is selected")
+}
+
+/// Background asks for a model and makes an inverted Subject layer with it, which waits for
+/// Make mask; its run lands as its own step, timed for the next run's progress. Make mask
+/// again gives the same mask, no new step.
 #[test]
-fn background_finds_the_subject_at_once_inverted_and_redo_runs_it_again() {
+fn background_waits_for_make_mask_then_runs_its_model() {
     let mut rt = opened();
     with_store(&mut rt, "background", false);
     let before = steps(&rt);
-    let id = add(&mut rt, "background");
+    let id = add_ai(&mut rt, "background");
     let l = mask_layer(&rt);
     assert!(l.invert, "Background is the inverted subject");
     assert_eq!(l.source.name.as_deref(), Some("Background"));
     assert_eq!(ai_mask::model_of(&l.source.params), MODEL_ID);
-    bakes_land(&mut rt);
-    assert!(baked(&rt), "the model's mask is kept in the layer");
-    assert_eq!(steps(&rt), before + 2, "the new layer, then its mask as its own step");
+    assert!(
+        rt.state.ai.baking.is_empty() && rt.state.ai.run.is_none(),
+        "nothing runs yet"
+    );
+    assert!(!baked(&rt));
 
-    tap(&mut rt, &format!("ai-redo-{}", id.0));
+    tap(&mut rt, &format!("ai-make-{}", id.0));
     assert!(rt.state.ai.baking.contains_key(&id));
+    assert!(rt.state.ai.run.is_some(), "the progress dialog shows");
     bakes_land(&mut rt);
-    assert!(baked(&rt));
+    assert!(rt.state.ai.run.is_none());
+    assert!(baked(&rt), "the model's mask is kept in the layer");
+    assert_eq!(
+        steps(&rt),
+        before + 2,
+        "the new layer, then its mask as its own step"
+    );
+    assert!(
+        rt.state.app_data.model_secs(MODEL_ID).is_some(),
+        "the run is timed"
+    );
+
+    tap(&mut rt, &format!("ai-make-{}", id.0));
+    let run = rt.state.ai.run.as_ref().unwrap();
+    assert!(run.expected.is_some(), "the second run shows progress");
+    bakes_land(&mut rt);
     assert_eq!(steps(&rt), before + 2, "the same mask again is no new step");
 }
 
-/// Without an installed model a Subject layer is still made; it says why it is empty.
+/// The progress dialog's Cancel stops the run: no mask lands.
+#[test]
+fn cancel_stops_the_run() {
+    let mut rt = opened();
+    with_store(&mut rt, "cancel-run", false);
+    let id = add_ai(&mut rt, "subject");
+    // Started and cancelled with no frame between: the test model is quicker than one.
+    bake(&mut rt.state, id);
+    assert!(run_dialog(&rt.state).is_some(), "the progress dialog shows");
+    assert!(cancel_run(&mut rt.state));
+    assert!(rt.state.ai.run.is_none() && rt.state.ai.baking.is_empty());
+    // Whatever the worker answers is dropped.
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!baked(&rt));
+}
+
+/// The which-model dialog: Cancel makes no layer; "Don't ask again" with Add makes it and
+/// later layers use the default without asking.
+#[test]
+fn the_model_dialog_cancels_and_stops_asking() {
+    let mut rt = opened();
+    with_store(&mut rt, "choice", false);
+    crate::masks::tests::enter_mode(&mut rt);
+    let before = steps(&rt);
+    tap(&mut rt, "mask-new");
+    tap(&mut rt, "mask-type-subject");
+    settled(&mut rt);
+    assert!(rt.state.ai.choice.is_some(), "it asks");
+    tap(&mut rt, "ai-choice-cancel");
+    assert!(rt.state.ai.choice.is_none());
+    assert_eq!(steps(&rt), before, "no layer");
+
+    tap(&mut rt, "mask-new");
+    tap(&mut rt, "mask-type-subject");
+    settled(&mut rt);
+    tap(&mut rt, &format!("ai-choice-{MODEL_ID}"));
+    tap(&mut rt, "ai-choice-dont-ask");
+    tap(&mut rt, "ai-choice-add");
+    settled(&mut rt);
+    assert!(!rt.state.settings.ask_model);
+    assert_eq!(ai_mask::model_of(&layer(&rt).params), MODEL_ID);
+
+    add_ai(&mut rt, "background");
+    assert!(rt.state.ai.choice.is_none(), "no longer asks");
+    assert_eq!(ai_mask::model_of(&layer(&rt).params), MODEL_ID);
+}
+
+/// Without an installed model a Subject layer is still made (nothing to ask); it says why
+/// it has no mask.
 #[test]
 fn without_a_model_the_layer_says_to_download_one() {
     let mut rt = opened();
     with_store(&mut rt, "none", true);
-    let id = add(&mut rt, "subject");
+    let id = add_ai(&mut rt, "subject");
     assert_eq!(ai_mask::model_of(&layer(&rt).params), "");
     assert!(rt.state.ai.baking.is_empty());
-    assert!(toast_text(&rt.state).contains("Download"), "{}", toast_text(&rt.state));
+    assert!(status_note(&rt.state, id).unwrap().contains("download"));
     assert!(!baked(&rt));
     rt.frame(1.0 / 60.0);
     assert!(crate::tests::element_rect(&rt, &format!("ai-status-{}", id.0))[3] > 0.0);
 }
 
-/// The gear opens the layer's settings: a quality changes the layer and runs the model
-/// again; Back closes the dialog.
+/// The gear opens the layer's settings: a quality changes the layer, used on its next Make
+/// mask; Back closes the dialog.
 #[test]
-fn the_settings_dialog_changes_quality_and_runs_the_model_again() {
+fn the_settings_dialog_changes_quality() {
     let mut rt = opened();
     with_store(&mut rt, "dialog", false);
-    let id = add(&mut rt, "subject");
-    bakes_land(&mut rt);
+    let id = add_ai(&mut rt, "subject");
     tap(&mut rt, &format!("ai-settings-{}", id.0));
     assert_eq!(rt.state.ai.dialog, Some(id));
     rt.frame(1.0 / 60.0);
@@ -130,13 +219,14 @@ fn the_settings_dialog_changes_quality_and_runs_the_model_again() {
         ModelQuality::Best,
         "the quality is the layer's"
     );
-    assert!(rt.state.ai.baking.contains_key(&id), "and the model runs again");
+    assert!(
+        rt.state.ai.baking.is_empty(),
+        "nothing runs until Make mask"
+    );
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.ai.dialog, None);
     assert!(rt.state.masks.open(), "Back closed only the dialog");
-    bakes_land(&mut rt);
-    assert!(baked(&rt));
 }
 
 /// Settings lists an installed model with Remove, which deletes it.
@@ -186,7 +276,11 @@ fn only_the_latest_bake_of_a_layer_is_taken() {
 fn the_default_model_is_set_in_settings_and_used_by_layers_without_one() {
     let mut rt = opened();
     with_store(&mut rt, "default", false);
-    assert_eq!(default_model(&rt.state), MODEL_ID, "the only installed model");
+    assert_eq!(
+        default_model(&rt.state),
+        MODEL_ID,
+        "the only installed model"
+    );
     set_default(&mut rt.state, MODEL_ID);
     assert_eq!(rt.state.settings.default_model.as_deref(), Some(MODEL_ID));
     // A layer whose model is not installed (made before it was downloaded).
@@ -200,5 +294,8 @@ fn the_default_model_is_set_in_settings_and_used_by_layers_without_one() {
     bakes_land(&mut rt);
     let inst = rt.state.find_instance(id).unwrap();
     assert_eq!(ai_mask::model_of(&inst.params), MODEL_ID);
-    assert!(matches!(inst.params.value("bitmap"), Some(ParamValue::Blob(Some(_)))));
+    assert!(matches!(
+        inst.params.value("bitmap"),
+        Some(ParamValue::Blob(Some(_)))
+    ));
 }
