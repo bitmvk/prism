@@ -16,6 +16,8 @@ path = "src/bin/prism-phone.rs"
 [dependencies]
 prism-core = { path = "../prism-core" }
 prism-tools = { path = "../prism-tools" }
+# AI masks: models, their downloads and ONNX Runtime.
+prism-ml = { path = "../prism-ml" }
 rune.workspace = true
 rune-kit.workspace = true
 # Prism's engine and Rune share one device: photo images are drawn from GPU textures.

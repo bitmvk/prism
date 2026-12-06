@@ -235,3 +235,50 @@ fn engine_bakes_a_subject_mask_with_the_store() {
         at(85)
     );
 }
+
+/// Runs a real model through this build's ONNX Runtime and prints its time and mask
+/// coverage: `PRISM_ML_MODEL=<model.onnx> PRISM_ML_MANIFEST=<manifest.json> cargo test -p
+/// prism-ml --release -- --ignored real_model --nocapture`. Checks that the runtime has
+/// every operator the model uses (BiRefNet's DeformConv) on this platform.
+#[test]
+#[ignore]
+fn real_model() {
+    use sha2::Digest;
+    let path = std::env::var("PRISM_ML_MODEL").expect("PRISM_ML_MODEL");
+    let m: Manifest =
+        serde_json::from_slice(&std::fs::read(std::env::var("PRISM_ML_MANIFEST").unwrap()).unwrap())
+            .unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let sha = format!("{:x}", sha2::Sha256::digest(&bytes));
+    let s = store("real");
+    let mut src = bytes.as_slice();
+    s.install_from(&m, &sha, &mut src, bytes.len() as u64, &|_, _| {}, &AtomicBool::new(false))
+        .unwrap();
+    // A bright disc on a dark field: a subject any model should find.
+    let (w, h) = (1200u32, 800u32);
+    let mut data = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let d = ((x as f32 - 600.0).powi(2) + (y as f32 - 400.0).powi(2)).sqrt();
+            let v = if d < 250.0 { 0.8 } else { 0.05 };
+            data.push([v, v * 0.6, v * 0.3, 1.0]);
+        }
+    }
+    let img = CpuImage { size: Size { w, h }, data };
+    let ws = WorkingSpace::default();
+    for i in 0..2 {
+        let t = std::time::Instant::now();
+        let mask = s.run_model(&m.id, Quality::Balanced, &img, &ws).unwrap();
+        let mean = mask.values.iter().sum::<f32>() / mask.values.len() as f32;
+        println!("run {i}: {:?}, {}x{}, mean {mean:.3}", t.elapsed(), mask.size.w, mask.size.h);
+    }
+}
+
+/// The catalog the app downloads (`models/catalog.json`) parses with every entry kept.
+#[test]
+fn the_published_catalog_is_valid() {
+    let json = include_bytes!("../../../models/catalog.json");
+    let all: serde_json::Value = serde_json::from_slice(json).unwrap();
+    let c = Catalog::parse(json).unwrap();
+    assert_eq!(c.models.len(), all["models"].as_array().unwrap().len());
+}

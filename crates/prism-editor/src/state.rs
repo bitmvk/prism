@@ -249,6 +249,8 @@ pub struct State {
     pub(crate) app_data: app_data::AppData,
     /// The Settings screen's values (kept in `app_data`).
     pub(crate) settings: settings::Settings,
+    /// AI masks: the installed models, downloads and running bakes ([`crate::ai_masks`]).
+    pub(crate) ai: crate::ai_masks::AiMasks,
     /// The Library, import picker and Settings screens, and which screen shows.
     pub(crate) lib: library_ui::LibraryUi,
     /// The tools browser (the tool row's All cell) is open.
@@ -502,6 +504,7 @@ impl State {
         let no_storage = !cfg!(test) && app_data.dir().is_none();
         let mut s = Self {
             settings: app_data.settings(),
+            ai: crate::ai_masks::AiMasks::new(app_data.dir()),
             lib: library_ui::LibraryUi::new(app_data.dir(), media),
             engine: None,
             startup: Latest::default(),

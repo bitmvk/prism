@@ -57,6 +57,36 @@ const LAYER_TOOLS: [&str; 5] = [
     "builtin.mask.color",
     "builtin.mask.luminance",
 ];
+/// The type dialog's second row: AI masks. Background is an inverted Subject.
+pub(crate) const AI_LAYER_TYPES: [LayerType; 2] = [
+    LayerType {
+        key: "subject",
+        tool: crate::ai_masks::SUBJECT,
+        icon: crate::ai_masks::SUBJECT,
+        name: "Subject",
+        invert: false,
+    },
+    LayerType {
+        key: "background",
+        tool: crate::ai_masks::SUBJECT,
+        icon: "ui:mask-background",
+        name: "Background",
+        invert: true,
+    },
+];
+
+/// A layer type of the type dialog beyond its tools: a layer of `tool`, inverted when
+/// `invert`, named `name`, shown with `icon` (a tool id or `ui:` icon). Its cell's key is
+/// `mask-type-{key}`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LayerType {
+    pub(crate) key: &'static str,
+    pub(crate) tool: &'static str,
+    pub(crate) icon: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) invert: bool,
+}
+
 const FEATHER_TOOL: &str = "builtin.mask.feather";
 /// Opacity of the red overlay where the mask is full.
 pub(crate) const OVERLAY_ALPHA: f32 = 0.5;
@@ -425,7 +455,7 @@ fn current(s: &State) -> Option<&MaskStack> {
 }
 
 /// The selected layer, its tool and its mask.
-fn current_layer(s: &State) -> Option<(&MaskStack, &MaskLayer, &ToolDef)> {
+pub(crate) fn current_layer(s: &State) -> Option<(&MaskStack, &MaskLayer, &ToolDef)> {
     let id = s.masks.open_layer()?;
     let (m, l) = layer(s.rec.as_ref()?, id)?;
     let def = s.engine.as_ref()?.registry().tool(&l.source.tool)?;
@@ -619,6 +649,15 @@ fn new_layer(rec: &mut EditRecord, def: &ToolDef, combine: Combine) -> MaskLayer
 /// step, where its layers' tools go: below late ones such as Geometry. Returns the mask and
 /// the layer.
 fn create_mask(s: &mut State, tool: &ToolId) -> Option<(InstanceId, InstanceId)> {
+    create_mask_with(s, tool, |_| {})
+}
+
+/// [`create_mask`], its layer first prepared by `init` (in the same step).
+pub(crate) fn create_mask_with(
+    s: &mut State,
+    tool: &ToolId,
+    init: impl FnOnce(&mut MaskLayer),
+) -> Option<(InstanceId, InstanceId)> {
     let eng = s.engine.clone()?;
     let def = eng.registry().tool(tool).cloned()?;
     if s.open_in_flight || s.rec.is_none() {
@@ -628,7 +667,8 @@ fn create_mask(s: &mut State, tool: &ToolId) -> Option<(InstanceId, InstanceId)>
     s.edit(Quality::Final, |rec| {
         let idx = Place::Stack.insert_index(rec);
         let mut m = rec.mask_stack("", Mask::default());
-        let l = new_layer(rec, &def, Combine::Add);
+        let mut l = new_layer(rec, &def, Combine::Add);
+        init(&mut l);
         added = Some((m.id, l.source.id));
         m.mask.layers.push(l);
         rec.stack.insert(idx, StackEntry::Masked(m));
@@ -639,6 +679,20 @@ fn create_mask(s: &mut State, tool: &ToolId) -> Option<(InstanceId, InstanceId)>
 /// Adds a layer of `tool` to the selected mask, joining it as `combine` says (the first
 /// visible layer always adds), and selects it.
 pub(crate) fn add_layer(s: &mut State, tool: &ToolId, combine: Combine) {
+    // Another Subject (a layer header's +) finds the subject at once, like the type dialog's.
+    if tool.0 == crate::ai_masks::SUBJECT {
+        return add_ai_layer(s, AI_LAYER_TYPES[0], combine);
+    }
+    add_layer_with(s, tool, combine, |_| {});
+}
+
+/// [`add_layer`], the layer first prepared by `init` (in the same step).
+fn add_layer_with(
+    s: &mut State,
+    tool: &ToolId,
+    combine: Combine,
+    init: impl FnOnce(&mut MaskLayer),
+) {
     let Some(eng) = s.engine.clone() else { return };
     let Some(def) = eng.registry().tool(tool).cloned() else {
         return;
@@ -648,7 +702,8 @@ pub(crate) fn add_layer(s: &mut State, tool: &ToolId, combine: Combine) {
     };
     let mut added = None;
     s.edit(Quality::Final, |rec| {
-        let layer = new_layer(rec, &def, combine);
+        let mut layer = new_layer(rec, &def, combine);
+        init(&mut layer);
         added = Some(layer.source.id);
         if let Some(m) = rec.find_mask_stack_mut(mask) {
             m.mask.layers.push(layer);
@@ -997,6 +1052,49 @@ fn pick(s: &mut State, tool: &ToolId) {
             }
         }
         Picker::Join => add_layer(s, tool, Combine::Add),
+    }
+}
+
+/// Prepares a new layer of AI type `ty`: inverted as `ty` says, named after it, with the
+/// default model ([`crate::ai_masks::default_model`]).
+fn ai_layer_init(s: &State, ty: LayerType) -> impl FnOnce(&mut MaskLayer) + use<> {
+    let model = crate::ai_masks::default_model(s);
+    move |l: &mut MaskLayer| {
+        l.invert = ty.invert;
+        l.source.name = Some(ty.name.to_string());
+        (l.source.params).set("model", prism_core::params::ParamValue::Text(model));
+    }
+}
+
+/// Adds a layer of AI type `ty` to the selected mask ([`add_layer`]) and runs its model.
+fn add_ai_layer(s: &mut State, ty: LayerType, combine: Combine) {
+    let init = ai_layer_init(s, ty);
+    add_layer_with(s, &ToolId::new(ty.tool), combine, init);
+    if let Some(id) = s.masks.open_layer() {
+        crate::ai_masks::bake(s, id);
+    }
+}
+
+/// The type dialog's choice of an AI layer type: like [`pick`], and its model runs at once.
+fn pick_ai(s: &mut State, ty: LayerType) {
+    let Some(picker) = s.masks.view.as_mut().and_then(|v| v.picker.take()) else {
+        return;
+    };
+    close_panels_of_mode(s);
+    let tool = ToolId::new(ty.tool);
+    match picker {
+        Picker::Create => {
+            let init = ai_layer_init(s, ty);
+            let Some((mask, id)) = create_mask_with(s, &tool, init) else {
+                return;
+            };
+            select_mask(s, Some(mask));
+            if let Some(def) = s.engine.clone().and_then(|e| e.registry().tool(&tool).cloned()) {
+                layer_added(s, id, &def);
+            }
+            crate::ai_masks::bake(s, id);
+        }
+        Picker::Join => add_ai_layer(s, ty, Combine::Add),
     }
 }
 

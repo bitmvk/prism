@@ -88,6 +88,7 @@ pub(crate) const UI_ICONS: &[(&str, &str)] = &[
     ("redo", include_str!("../assets/ui/redo-2.svg")),
     ("pipette", include_str!("../assets/ui/pipette.svg")),
     ("invert", include_str!("../assets/ui/contrast.svg")),
+    ("mask-background", include_str!("../assets/ui/mask-background.svg")),
     (
         "mask-overlay",
         include_str!("../assets/ui/mask-overlay.svg"),

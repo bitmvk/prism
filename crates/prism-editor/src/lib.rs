@@ -73,6 +73,7 @@ fn setup(s: &mut State, waker: Waker) {
     s.original_rendered.set_waker(waker.clone());
     s.curve_hist_req.set_waker(waker.clone());
     s.masks.set_waker(waker.clone());
+    s.ai.set_waker(waker.clone());
     eyedropper::set_waker(s, waker.clone());
     s.exported.set_waker(waker.clone());
     s.lib.set_waker(waker);
@@ -164,6 +165,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let layers = [
         masks::menu(s),
         masks::picker_dialog(s),
+        ai_masks::dialog(s),
         instance_menu(s),
         value_entry::dialog(s, avoid),
         rename::dialog(s, avoid),
@@ -194,6 +196,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
             || masks::cancel_first_layer_dialog(s)
             || pending_guides::cancel_dialog(s)
             || masks::close_picker(s)
+            || ai_masks::close_dialog(s)
             || eyedropper::disarm(s)
             || std::mem::take(&mut s.guide_armed)
             || back_from_guided(s)
@@ -258,6 +261,7 @@ use stack_panel::*;
 use stage::*;
 use tool_panel::*;
 
+mod ai_masks;
 mod app_data;
 mod bento;
 mod crop_frame;

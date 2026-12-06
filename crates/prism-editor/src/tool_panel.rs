@@ -833,6 +833,11 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
                 .transition(Transition::none()),
         )
         .child(row().grow(1.0).min_w(0.0).center_y().child(title))
+        // An AI mask layer's model and quality are in its settings dialog.
+        .children((is_layer && def.id.0 == crate::ai_masks::SUBJECT).then(|| {
+            panel_button(s, format!("ai-settings-{}", id.0), "ui:settings", "Mask settings")
+                .on_press(move |s: &mut State| crate::ai_masks::open_dialog(s, id))
+        }))
         .child(
             panel_button(
                 s,

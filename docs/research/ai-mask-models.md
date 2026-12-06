@@ -180,3 +180,19 @@ name = "output_image"
 index = 0               # the only output
 activation = "sigmoid" # the graph output is a Conv: logits
 ```
+
+## 8. Measured (2026-12-07)
+
+Desktop CPU (this dev machine), 1024² input, warm run; the shipped catalog is `models/catalog.json`.
+
+| Model | File | Python ORT 1.32 | Prism (Rust, ORT via `ort` rc.15) |
+|---|---|---|---|
+| BiRefNet_lite, upstream ONNX | 224 MB | 11 s | not timed |
+| BiRefNet_lite, native `DeformConv` re-export | 181 MB | 2.5 s | 3.0 s (4.5 s first run) |
+| IS-Net (rembg `isnet-general-use.onnx`) | 179 MB | 1.8 s | 1.2 s |
+
+- **The re-export** (`models/export/birefnet.py`) replaces torchvision's `deform_conv2d`, which the upstream export decomposes into ~16,000 gather and scatter nodes, with ONNX's `DeformConv` (opset 19). It reproduces the upstream output: on a test photo the mean difference is 0.0004 and 99% of pixels are within 1/255. The file is `sha256 f7dcb47af20f5a06a27536e6af72d3f31f2db351303ade744a9f68c751a1ab02`, 180,853,776 bytes. It runs in Prism through `cargo test -p prism-ml --release -- --ignored real_model` (see that test).
+- **The catalog still points BiRefNet at the upstream file**, until the re-export is uploaded to a Release of this repo. Then change its `url`, `sha256` and `bytes` to the values above.
+- **Phones:** not measured on a device yet. Android loads ORT 1.22.0 from the official AAR (`scripts/build-apk.sh`), with XNNPACK. ORT's CPU provider implements `DeformConv` since 1.20 (UNVERIFIED on Android).
+- **BiRefNet-V2_lite** is left out (section 1): no general-use weights and no ONNX.
+- **IS-Net is in the catalog** because it was chosen for the app, despite section 1. Settings shows its licence as unstated.

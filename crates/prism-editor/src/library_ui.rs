@@ -2687,7 +2687,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
         }
         bar.push(
             header_button(s, "library-settings", "ui:settings", "Settings", false)
-                .on_press(|s: &mut State| s.lib.screen = Screen::Settings),
+                .on_press(open_settings),
         );
     }
     let body = if photos.is_empty() {
@@ -3848,12 +3848,26 @@ pub(crate) fn settings_view(s: &State, area: [f32; 4]) -> El {
             s.lib.media.heic_supported(),
             "setting-export",
             apply_export,
-        ));
+        ))
+        .child(crate::ai_masks::settings_section(s));
     let mut stack = el().w_full().grow(1.0).min_h(0.0).child(body);
     if let Some(toast) = crate::toast_host(s) {
         stack = stack.child(toast);
     }
     page(area, bar, stack)
+}
+
+/// Shows Settings, loading the list of downloadable AI models when it isn't yet (and models
+/// can be kept).
+fn open_settings(s: &mut State) {
+    s.lib.screen = Screen::Settings;
+    if s.ai.store.is_some()
+        && matches!(
+        s.ai.catalog,
+        crate::ai_masks::CatalogState::NotLoaded | crate::ai_masks::CatalogState::Failed(_)
+    ) {
+        crate::ai_masks::load_catalog(s);
+    }
 }
 
 /// Leaves Settings for the Library (its Back button, the system Back): a custom export size

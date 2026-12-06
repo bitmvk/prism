@@ -27,6 +27,7 @@ const EXPORT_COLOR_SPACE: &str = "settings.export_color_space";
 const EXPORT_SHARPENING: &str = "settings.export_sharpening";
 const EXPORT_LOCATION: &str = "settings.export_location";
 const UNAPPLIED_GUIDES: &str = "settings.unapplied_guides";
+const SUBJECT_MODEL: &str = "settings.subject_model";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
@@ -58,6 +59,9 @@ pub(crate) struct Settings {
     /// What leaving the Guided panel does with guides added or moved since its last Done
     /// ([`crate::pending_guides`]).
     pub(crate) unapplied_guides: UnappliedGuides,
+    /// The model last chosen for a Subject / Background layer: new ones start with it
+    /// ([`crate::ai_masks::default_model`]).
+    pub(crate) subject_model: Option<String>,
 }
 
 impl Default for Settings {
@@ -76,6 +80,7 @@ impl Default for Settings {
             reeditable_export: false,
             keep_location: false,
             unapplied_guides: UnappliedGuides::default(),
+            subject_model: None,
         }
     }
 }
@@ -100,6 +105,7 @@ impl Settings {
             reeditable_export: p.get(REEDITABLE_EXPORT).unwrap_or(d.reeditable_export),
             keep_location: p.get(KEEP_LOCATION).unwrap_or(d.keep_location),
             unapplied_guides: p.get(UNAPPLIED_GUIDES).unwrap_or(d.unapplied_guides),
+            subject_model: p.get(SUBJECT_MODEL),
         }
     }
 
@@ -147,6 +153,12 @@ impl Settings {
             match &self.pinned_tools {
                 Some(pins) => p.set(PINNED_TOOLS, pins)?,
                 None => p.remove(PINNED_TOOLS)?,
+            }
+        }
+        if self.subject_model != stored.subject_model {
+            match &self.subject_model {
+                Some(id) => p.set(SUBJECT_MODEL, id)?,
+                None => p.remove(SUBJECT_MODEL)?,
             }
         }
         Ok(())

@@ -920,6 +920,9 @@ pub(crate) fn layer_panel(
             ),
         );
     }
+    if def.id.0 == crate::ai_masks::SUBJECT {
+        c = c.child(crate::ai_masks::layer_status(s, id));
+    }
     for spec in layer_specs(def) {
         let path = vec![Seg::Key(spec.key.clone())];
         let value = l.source.params.value(&spec.key).cloned();
@@ -996,11 +999,18 @@ fn layer_specs(def: &ToolDef) -> Vec<&ParamSpec> {
 }
 
 /// The rows of layer `id`'s panel under its header, as [`layer_panel`] lays them out `width`
-/// wide: the combine row, the first layer's hint, its controls and Layer strength.
+/// wide: the combine row, the first layer's hint, an AI layer's status row, its controls and
+/// Layer strength.
 pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate::Rows> {
     use crate::Rows;
     let (m, _, def) = current_layer(s).filter(|(_, l, _)| l.source.id == id)?;
-    let head = crate::SEGMENTED_H + if is_first(m, id) { HINT_H } else { 0.0 };
+    let head = crate::SEGMENTED_H
+        + if is_first(m, id) { HINT_H } else { 0.0 }
+        + if def.id.0 == crate::ai_masks::SUBJECT {
+            crate::ai_masks::STATUS_H
+        } else {
+            0.0
+        };
     let controls = layer_specs(def)
         .into_iter()
         .try_fold(Rows::fixed(head), |rows, spec| {
@@ -1009,8 +1019,9 @@ pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate:
     Some(controls + Rows::sliders(1))
 }
 
-/// The type dialog, while open: a cell per layer type, over a scrim that closes it. The choice
-/// makes a new mask holding it, or adds a layer of it to the selected mask.
+/// The type dialog, while open: a cell per layer type (the drawn and range types, then the
+/// AI ones), over a scrim that closes it. The choice makes a new mask holding it, or adds a
+/// layer of it to the selected mask.
 pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
     let picker = s.masks.view.as_ref()?.picker?;
     let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
@@ -1043,6 +1054,17 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
             .on_press(move |s: &mut State| pick(s, &ToolId::new(tool))),
         );
     }
+    let mut ai = row().key("mask-ai-types").w_full().gap(GAP).justify_center();
+    for ty in AI_LAYER_TYPES {
+        if eng.registry().tool(&ToolId::new(ty.tool)).is_none() {
+            continue;
+        }
+        ai = ai.child(
+            tool_cell(s, format!("mask-type-{}", ty.key), ty.icon, ty.name, ty.name, false)
+                .w(cell_w)
+                .on_press(move |s: &mut State| pick_ai(s, ty)),
+        );
+    }
     let card = col()
         .key("mask-picker")
         .role("dialog")
@@ -1065,7 +1087,15 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
                 .px(4.0)
                 .truncate(),
         )
-        .child(grid);
+        .child(grid)
+        .child(
+            text("AI")
+                .font(type_::SECTION)
+                .color(t.text_secondary)
+                .px(4.0)
+                .pt(4.0),
+        )
+        .child(ai);
     Some(modal_layers("mask-picker", 0.45, card, [0.0; 2]))
 }
 
@@ -1211,7 +1241,7 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
 }
 
 /// The actions menu's width.
-const MENU_W: f32 = 360.0;
+pub(crate) const MENU_W: f32 = 360.0;
 
 fn menu_item(s: &State, key: &str, icon_id: &str, label: &str) -> El {
     let t = tok::theme(true);
