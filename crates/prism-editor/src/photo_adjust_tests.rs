@@ -99,19 +99,19 @@ fn a_vertical_drag_picks_the_slider_the_next_drag_changes() {
     tap(&mut rt, "tool-builtin.tone");
     let ((cx, cy), w) = stage(&rt);
 
-    // Two slider rows down: Exposure → Contrast → Highlights.
+    // Two slider rows down, finger going up (a scroll): Exposure → Contrast → Highlights.
     rt.frame(0.0);
     rt.pointer_down(cx, cy);
     rt.frame(1.0 / 60.0);
-    rt.pointer_move(cx, cy + AXIS_TRAVEL + 1.0);
+    rt.pointer_move(cx, cy - AXIS_TRAVEL - 1.0);
     rt.frame(1.0 / 60.0);
     assert!(
         has(&rt, "adjust-pick"),
         "the slider list shows while picking"
     );
-    rt.pointer_move(cx, cy + AXIS_TRAVEL + 2.0 * PICK_STEP + 4.0);
+    rt.pointer_move(cx, cy - AXIS_TRAVEL - 2.0 * PICK_STEP - 4.0);
     rt.frame(1.0 / 60.0);
-    rt.pointer_up(cx, cy + AXIS_TRAVEL + 2.0 * PICK_STEP + 4.0);
+    rt.pointer_up(cx, cy - AXIS_TRAVEL - 2.0 * PICK_STEP - 4.0);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
     assert!(!has(&rt, "adjust-pick"));

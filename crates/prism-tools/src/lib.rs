@@ -111,7 +111,7 @@ fn packages() -> Vec<ToolDef> {
         package!("geometry", ["tool.toml", "inverse.wgsl", "icon.svg"]),
         package!("mask/linear", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("mask/radial", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("mask/brush", ["tool.toml", "shader.wgsl", "icon.svg"]),
+        package!("mask/brush", ["tool.toml", "shader.wgsl", "icon.svg", "eraser.svg"]),
         package!("mask/luminance", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("mask/color", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!(
@@ -150,6 +150,26 @@ fn migrate_tone_curve(from: u32, mut p: Params) -> Params {
     for key in ["lum_sat", "hue_hue", "hue_sat", "hue_lum"] {
         p.0.entry(key.into())
             .or_insert_with(|| ParamValue::Curve(Curve::flat(0.5)));
+    }
+    p
+}
+
+// ── brush ──────────────────────────────────────────────────────────
+
+/// Brush's `mode` option that erases.
+const BRUSH_ERASE: usize = 1;
+
+/// Brush v1 → v2: `erase` becomes `mode`, and `hardness` becomes `feather` = 100 − hardness.
+/// The painted strokes carry their own hardness and stay as they are.
+fn migrate_brush(from: u32, mut p: Params) -> Params {
+    if from >= 2 {
+        return p;
+    }
+    if let Some(ParamValue::Bool(erase)) = p.0.remove("erase") {
+        p.set("mode", ParamValue::Enum(if erase { BRUSH_ERASE } else { 0 }));
+    }
+    if let Some(ParamValue::Float(h)) = p.0.remove("hardness") {
+        p.set("feather", ParamValue::Float(100.0 - h));
     }
     p
 }
@@ -1950,6 +1970,7 @@ fn attach_callbacks(def: &mut ToolDef) {
             cb.drag = Some(Arc::new(radial_drag));
         }
         "builtin.mask.brush" => {
+            cb.migrate = Some(Arc::new(migrate_brush));
             cb.stroke = Some(Arc::new(|p, _, ev| {
                 let mut strokes: Vec<Stroke> = p.get("strokes").unwrap_or_default();
                 let pt = StrokePoint {
@@ -1960,9 +1981,9 @@ fn attach_callbacks(def: &mut ToolDef) {
                     Phase::Begin => strokes.push(Stroke {
                         points: vec![pt],
                         radius: p.get("size").unwrap_or(0.03),
-                        hardness: p.get::<f32>("hardness").unwrap_or(50.0) / 100.0,
+                        hardness: 1.0 - p.get::<f32>("feather").unwrap_or(50.0) / 100.0,
                         flow: p.get::<f32>("flow").unwrap_or(100.0) / 100.0,
-                        erase: p.get("erase").unwrap_or(false),
+                        erase: p.get::<usize>("mode") == Some(BRUSH_ERASE),
                     }),
                     Phase::Move => {
                         if let Some(s) = strokes.last_mut() {
@@ -2000,6 +2021,19 @@ impl Extension for Builtins {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brush_v1_migrates_erase_and_hardness() {
+        let mut p = Params::default();
+        p.set("erase", ParamValue::Bool(true));
+        p.set("hardness", ParamValue::Float(80.0));
+        let p = migrate_brush(1, p);
+        assert_eq!(p.value("mode"), Some(&ParamValue::Enum(BRUSH_ERASE)));
+        assert_eq!(p.value("feather"), Some(&ParamValue::Float(20.0)));
+        assert!(p.value("erase").is_none() && p.value("hardness").is_none());
+        let kept = migrate_brush(2, p.clone());
+        assert_eq!(kept, p, "v2 params are left alone");
+    }
     use prism_core::{Pt, Size};
 
     /// [`v1_light_on`] keeps v1's render on a photo with an as-shot white: Custom at the

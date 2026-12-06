@@ -323,16 +323,18 @@ pub(crate) fn on_canvas(
                         && current_value(s, id, &target.path) != Some(&new)
                     {
                         tx.instant();
-                        if cd.comp == CROP_MOVE {
-                            // Scale stays as it was under the finger; the view pans with
-                            // the crop so the box stays put.
-                            crate::crop_frame::write_moving_rect(s, id, new);
-                            crate::crop_frame::follow(s, id);
-                        } else {
-                            set_param_value(s, id, &target.path, new, Quality::Interactive);
-                            if is_geom_crop {
+                        if is_geom_crop && matches!(target.kind, TargetKind::Rect) {
+                            // The box is view state until the release commits it (see
+                            // `crop_frame`): nothing renders, Scale stays as it was.
+                            crate::crop_frame::set_crop_draft(s, id, new);
+                            if cd.comp == CROP_MOVE {
+                                // The view pans with the crop so the box stays put.
+                                crate::crop_frame::follow(s, id);
+                            } else {
                                 crate::crop_frame::keep_on_stage(s, id);
                             }
+                        } else {
+                            set_param_value(s, id, &target.path, new, Quality::Interactive);
                         }
                     }
                 }
@@ -374,14 +376,21 @@ pub(crate) fn on_canvas(
                         return;
                     }
                     let Some(target) = drag_targets.get(cd.target) else {
+                        s.crop_draft = None;
                         return;
                     };
                     let moved = current_value(s, id, &target.path) != Some(&cd.start_val);
+                    // The drag's box (view state while it ran) is committed below, if at all.
+                    let draft = s.crop_draft.take().map(|(_, rect)| rect);
                     if d.cancelled() {
-                        // A second finger (a pinch) cancels the drag: keep what it did as one
-                        // edit (a crop move's commit refits Constrain's Scale) rather than
-                        // snapping back.
-                        if moved && let Some(now) = current_value(s, id, &target.path).cloned() {
+                        // A cancelled drag keeps what it did as one edit (a crop box's commit
+                        // refits Constrain's Scale) rather than snapping back. (A pinch that
+                        // takes over clears `canvas_drag` first, so this is not reached: the
+                        // pinch carries the draft on and commits it when it ends.)
+                        if moved
+                            && let Some(now) =
+                                draft.or_else(|| current_value(s, id, &target.path).cloned())
+                        {
                             set_param_value(s, id, &target.path, now, Quality::Final);
                         }
                         return;
@@ -407,7 +416,7 @@ pub(crate) fn on_canvas(
                         )
                     };
                     // A drag that ends where it started (a box clamped in place) is no edit.
-                    if let Some(new) = new
+                    if let Some(new) = new.or(draft)
                         && (moved || Some(&new) != rest.as_ref())
                     {
                         set_param_value(s, id, &target.path, new, Quality::Final);
@@ -606,7 +615,7 @@ fn targets_shape(targets: &[Target], img: [f32; 4], frame: Rect, dim_outside: bo
                 image_to_local(Pt::new(r.min.x, r.max.y), frame, img),
                 tl,
             ];
-            s = s.stroke(corners.to_vec(), 2.0, Color::WHITE);
+            s = s.stroke(corners.to_vec(), 1.0, Color::WHITE);
         }
     }
     s
@@ -624,9 +633,9 @@ fn target_handle_points(targets: &[Target], img: [f32; 4], frame: Rect) -> Vec<[
 
 /// Draws one round on-canvas handle.
 fn handle_dot(s: Shape, at: [f32; 2]) -> Shape {
-    s.fill(disc(at, HANDLE_R + 1.0), Color::BLACK.alpha(0.5))
-        .fill(disc(at, HANDLE_R), Color::WHITE)
-        .fill(disc(at, HANDLE_R - 3.0), tok::accent(0, true))
+    s.fill(disc(at, PHOTO_HANDLE_R + 1.0), Color::BLACK.alpha(0.5))
+        .fill(disc(at, PHOTO_HANDLE_R), Color::WHITE)
+        .fill(disc(at, PHOTO_HANDLE_R - 2.0), tok::accent(0, true))
 }
 
 /// Where the photo stage's overlays draw: the stage they are laid out in, the photo's rect
@@ -688,7 +697,7 @@ pub(crate) fn photo_lines(
 /// pinch or zoom animation while the dot keeps its size on screen. Drawn into the overlay's
 /// own shape, a handle would grow and shrink with the photo until the gesture ended.
 pub(crate) fn handle_el(key: String, at: [f32; 2], counter: &Live<f32>) -> El {
-    let r = HANDLE_R + 1.0;
+    let r = PHOTO_HANDLE_R + 1.0;
     el().key(key)
         .absolute(at[0] - r, at[1] - r)
         .size(r * 2.0, r * 2.0)

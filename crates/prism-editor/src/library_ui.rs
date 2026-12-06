@@ -2712,15 +2712,15 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
     } else {
         bands_view(s)
     };
-    // The big Add button, bottom right over the grid.
+    // The Add button, full width along the bottom, where the selection bar goes.
     let add = row()
         .key("library-add")
-        .pin(None, None, Some(20.0), Some(20.0))
+        .pin(Some(16.0), None, Some(16.0), Some(16.0))
         .h(56.0)
         .px(20.0)
         .gap(10.0)
-        .radius(28.0)
-        .center_y()
+        .radius(18.0)
+        .center()
         .fill(tok::accent(0, true))
         .press(t.press)
         .press_scale(0.96)

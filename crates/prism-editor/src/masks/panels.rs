@@ -655,38 +655,97 @@ fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) 
     layer
 }
 
-/// The brush's size: at the finger while painting, in the middle while Size is changed.
+/// The brush: its circle at the finger while painting. While a brush slider is dragged
+/// (Size, Feather, Flow or Layer strength) it shows in the middle with one dab inside, in
+/// the mask overlay's red, as the slider values would paint it ([`dab_shape`]).
 fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
     let r = brush_radius(&l.source.params, lay.size, lay.aspect);
-    let sizing = s
-        .drag_moved
-        .contains(&crate::param_key(l.source.id, &[Seg::Key("size".into())]));
+    let id = l.source.id;
+    let adjusting = [
+        vec![Seg::Key("size".into())],
+        vec![Seg::Key("feather".into())],
+        vec![Seg::Key("flow".into())],
+        vec![Seg::Density],
+    ]
+    .iter()
+    .any(|path| s.drag_moved.contains(&crate::param_key(id, path)));
     let host = full(el().key("brush-circle-host"))
         .clip_soft(0.0)
         .a11y_hidden();
-    if v.stroke.is_none() && !sizing {
+    if v.stroke.is_none() && !adjusting {
         return host;
     }
+    let p = &l.source.params;
+    let dab = adjusting.then(|| {
+        (
+            1.0 - p.get::<f32>("feather").unwrap_or(50.0) / 100.0,
+            p.get::<f32>("flow").unwrap_or(100.0) / 100.0 * l.density,
+        )
+    });
     let circle = el()
         .key("brush-circle")
         .absolute(0.0, 0.0)
         .size(r * 2.0, r * 2.0)
         .shape_with(move |_, _| {
+            let s = match dab {
+                Some((hardness, strength)) => dab_shape(r, hardness, strength),
+                None => Shape::new(),
+            };
             let outline = |s: Shape, inset: f32, color| {
                 let mut pts = widgets::circle([r, r], (r - inset).max(0.5));
                 pts.extend(pts.first().copied());
                 s.stroke(pts, 1.5, color)
             };
-            let s = outline(Shape::new(), 0.0, Color::BLACK.alpha(0.55));
+            let s = outline(s, 0.0, Color::BLACK.alpha(0.55));
             outline(s, 1.5, Color::WHITE)
         })
         .transition(Transition::none())
         .a11y_hidden();
-    host.child(if sizing {
+    host.child(if adjusting {
         circle.offset(lay.size[0] * 0.5 - r, lay.size[1] * 0.5 - r)
     } else {
         circle.live_offset(&s.masks.cursor)
     })
+}
+
+/// One brush dab of radius `r` centred in a `2r` square, in the mask overlay's red: the
+/// coverage a dab paints at distance `d` (0 centre, 1 edge) is
+/// `strength · (1 − smoothstep(hardness, 1, d))`, as the brush shader paints it (`strength`
+/// is Flow times Layer strength), shown at the overlay's opacity. Drawn as nested discs from
+/// the edge in, each with the alpha that brings the stack's opacity to the coverage at its
+/// radius.
+fn dab_shape(r: f32, hardness: f32, strength: f32) -> Shape {
+    const RINGS: usize = 24;
+    let [cr, cg, cb] = crate::masks::OVERLAY_RGB;
+    let red = Color {
+        r: cr as f32 / 255.0,
+        g: cg as f32 / 255.0,
+        b: cb as f32 / 255.0,
+        a: 1.0,
+    };
+    let smoothstep = |e0: f32, e1: f32, x: f32| {
+        let t = ((x - e0) / (e1 - e0).max(1e-6)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let opacity = |d: f32| {
+        crate::masks::OVERLAY_ALPHA
+            * strength.clamp(0.0, 1.0)
+            * (1.0 - smoothstep(hardness.clamp(0.0, 1.0), 1.0, d))
+    };
+    let mut s = Shape::new();
+    let mut below = 0.0f32;
+    for k in 0..RINGS {
+        // Each disc covers the ring from its radius in; sample the ring's outer half.
+        let d = 1.0 - k as f32 / RINGS as f32;
+        let target = opacity(d - 0.5 / RINGS as f32);
+        if target <= below {
+            continue;
+        }
+        let a = 1.0 - (1.0 - target) / (1.0 - below).max(1e-6);
+        s = s.fill(widgets::circle([r, r], r * d), red.alpha(a));
+        below = target;
+    }
+    s
 }
 
 // ── panels ──────────────────────────────────────────────────────────
@@ -919,16 +978,17 @@ fn is_first(m: &MaskStack, id: InstanceId) -> bool {
 }
 
 /// The parameters a layer panel shows, in its order. Positions are dragged on the photo and
-/// strokes painted there, so neither shows. Erase is switched while painting, so it comes
-/// first; the color picker is tall, so last.
+/// strokes painted there, so neither shows. A mode picked while painting (Brush's Brush |
+/// Erase icons) comes first; the color picker is tall, so last.
 fn layer_specs(def: &ToolDef) -> Vec<&ParamSpec> {
     let mut specs: Vec<_> = def
         .params
         .iter()
         .filter(|p| !p.hidden && !matches!(p.kind, ParamKind::Point { .. } | ParamKind::Strokes))
         .collect();
-    specs.sort_by_key(|p| match p.kind {
+    specs.sort_by_key(|p| match &p.kind {
         ParamKind::Bool { .. } => 0,
+        ParamKind::Enum { icons, .. } if !icons.is_empty() => 0,
         ParamKind::Color { .. } => 2,
         _ => 1,
     });

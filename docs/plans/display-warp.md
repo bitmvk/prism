@@ -1,6 +1,7 @@
 # Plan: the screen moves the photo, renders only change its content
 
-Status: agreed direction, not started (2026-12-06, after 0.10.120+tone-presence).
+Status: in progress on branch `display-warp` (2026-12-06). Vivek picked B, the whole plan
+below. Done: the crop-view commit model (below) and the first-step bug fixes.
 Background:
 - [zoom-and-geometry-feedback.md](../research/zoom-and-geometry-feedback.md) covers how
   darktable, vkdt, RawTherapee, Adobe's patent and others handle this.
@@ -75,13 +76,20 @@ These stand on their own and can ship before the mechanism; see §6 of
 - A regression test: crop view, Constrain plus keystone, release, zoom-in framing before
   the fit lands, then zoom out.
 
+## Decided: crop-view gestures commit on release (darktable's darkroom model)
+
+While Crop & Rotate is open, a handle drag, crop move or pinch moves only a draft box
+(`State::crop_draft`) and the view. Nothing renders, and the photo under the box holds still.
+The edit takes the box once, when the gesture ends, as one undo step, and Constrain refits
+Scale then. This is darktable's GUI-owned box (`crop.c`), committed on release instead of on
+focus-out. The sliders (Straighten, Rotate 90°, the Geometry tab) still edit on every tick
+until step 3 warps them.
+
 ## Open decisions (Vivek)
 
-- Does crop-view geometry write to the edit on every tick, or only on release, as
-  darktable and vkdt do? The recommendation is on release, with Constrain refitting once
-  then.
 - Should the Rune texture input share the wgpu device or use `AHardwareBuffer`? This is a
-  Rune API change.
+  Rune API change. The recommendation is one shared device: no cross-device sync, and it
+  works on desktop too.
 
 ## Unrelated, still open
 

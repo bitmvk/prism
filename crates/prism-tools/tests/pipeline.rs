@@ -376,7 +376,7 @@ fn brush_strokes_from_the_stroke_callback() {
     let base = render(&eng, &rec);
     let mut src = inst(&eng, &mut rec, "builtin.mask.brush", |p| {
         p.set("size", 0.05f32);
-        p.set("hardness", 80.0f32);
+        p.set("feather", 20.0f32);
     });
     let def = eng.registry().tool(&src.tool).unwrap().clone();
     let stroke = def.callbacks.stroke.clone().unwrap();

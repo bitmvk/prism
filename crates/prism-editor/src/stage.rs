@@ -574,10 +574,25 @@ impl State {
             && self.base_frame_px.1 > 0
         {
             self.shown_crop_view = next_crop_view;
-            self.generation.fetch_add(1, Ordering::SeqCst);
+            // The bump drops a fit render still in flight; one the fit layer still needs
+            // is requested again under the new generation, so a later zoom-out finds it.
+            let refit = self.rendered.is_pending() && self.fit_preview_rev != self.edit_rev;
+            let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
             self.settle.cancel();
             self.render_in_flight = None;
             self.schedule_tiles(tiles::TileNamespace::Edited, quality);
+            if refit {
+                let binned = self.needs_full_proxy;
+                let edit_rev = self.edit_rev;
+                self.request_fit_render(
+                    generation,
+                    Quality::Final,
+                    next_crop_view,
+                    edit_rev,
+                    binned,
+                    false,
+                );
+            }
         } else {
             self.render(quality);
         }
@@ -1326,7 +1341,7 @@ pub(crate) fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> O
         return None;
     }
     widgets::on_canvas(
-        inst,
+        &*s.drawn_instance(id)?,
         def,
         specs,
         ctx.frame,

@@ -195,7 +195,7 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
                 let strokes = ParamValue::Strokes(vec![stroke.clone()]);
                 let params = &mut rec.find_mut(brush).unwrap().params;
                 params.set("strokes", strokes);
-                params.set("hardness", i as f32 * 0.1);
+                params.set("feather", i as f32 * 0.1);
                 s.history.after_edit(rec, Quality::Final, None);
             }
         }

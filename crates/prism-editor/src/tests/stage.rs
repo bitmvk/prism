@@ -2756,7 +2756,7 @@ fn drawn_w(rt: &Runtime<State>, key: &str) -> f32 {
 /// photo) without being scaled itself (so its strokes keep their width).
 #[test]
 fn on_photo_handles_and_lines_keep_their_size_during_a_pinch() {
-    let size = 2.0 * (widgets::HANDLE_R + 1.0);
+    let size = 2.0 * (widgets::PHOTO_HANDLE_R + 1.0);
     let check = |rt: &mut Runtime<State>, handle: &str, lines: &str, at: (f32, f32), what: &str| {
         let stage = drawn_w(rt, lines);
         assert!((drawn_w(rt, handle) - size).abs() < 0.5, "{what}: at rest");
@@ -3383,4 +3383,105 @@ fn committing_a_crop_shows_the_cropped_preview_at_once() {
 
     // A crop that is not the last frame change (here: not shown uncropped) is not guessed.
     rt.update(|s, _| assert!(!s.show_rough_crop(id)));
+}
+
+/// The stuck/stale crop zoom (`docs/research/crop-zoom-render-path.md` §4b). In the crop
+/// view with Constrain and a tilt, a crop change renders a new fit base. A
+/// preview-neutral edit dedups against that render while it is in flight, and a zoom-in
+/// framing bumps the generation before it lands. Zooming back out must still show the
+/// fit base for the current record, not the one from before the refit.
+#[test]
+fn zooming_out_after_a_dropped_fit_render_shows_the_current_crop_view() {
+    let mut rt = opened();
+    // A box near the corner needs Constrain to zoom in under the tilt.
+    let h = test_frame().height();
+    let m = 0.02 * h;
+    let crop = Rect::new(Pt::new(m, m), Pt::new(m + 0.5 * h, m + 0.5 * h));
+    let (id, _, _) = open_crop(&mut rt, crop);
+    let path = |a: &str, b: &str| [Seg::Key(a.into()), Seg::Key(b.into())];
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &path("crop", "straighten"),
+            ParamValue::Float(10.0),
+            Quality::Final,
+        );
+        set_param_value(
+            s,
+            id,
+            &path("geometry", "constrain"),
+            ParamValue::Bool(true),
+            Quality::Final,
+        );
+        set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(crop), Quality::Final);
+    });
+    settle(&mut rt, "tilt", idle);
+    let scale = geometry_scale(&rt, id);
+    assert!(scale > 100.0, "Constrain zoomed in for the tilt: {scale}");
+
+    // Hold the GPU so the fit render for the new crop stays in flight.
+    let lock = rt.state.render_lock.clone();
+    let held = lock.lock().unwrap();
+    // The same box moved toward the centre: Constrain needs less zoom there.
+    let smaller = Rect::new(Pt::new(0.2, 0.05), Pt::new(0.2 + 0.5 * h, 0.05 + 0.5 * h));
+    // The release happens at fit (the box fills the stage), so the edit renders the fit.
+    rt.update(|s, _| {
+        s.clear_zoom();
+        set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(smaller), Quality::Final);
+    });
+    assert_ne!(geometry_scale(&rt, id), scale, "Constrain refit Scale");
+    assert!(rt.state.rendered.is_pending(), "the fit render is in flight");
+    // The same box again changes nothing the preview shows: deduped against that render.
+    rt.update(|s, _| {
+        set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(smaller), Quality::Final);
+    });
+    // A zoom-in framing before the fit lands bumps the generation.
+    rt.update(|s, _| {
+        s.zoom.zoom = 3.0;
+        s.sync_zoom_live();
+        s.schedule_zoom_tiles(Quality::Final);
+    });
+    drop(held);
+    settle(&mut rt, "zoomed", idle);
+    rt.update(|s, _| s.reset_zoom());
+    settle(&mut rt, "zoomed out", idle);
+    let s = &rt.state;
+    assert_eq!(s.fit_preview_rev, s.edit_rev, "the fit layer is current");
+    assert_eq!(s.base_crop_view, Some(CropView::Crop(id)));
+    assert!(
+        s.base_rec == s.preview_record(),
+        "the fit base shows the refit crop view"
+    );
+}
+
+/// darktable-style crop: a crop gesture moves only the draft box and the view. The edit
+/// (record, revision, undo) changes once, when the finger lifts.
+#[test]
+fn a_crop_gesture_edits_the_record_once_on_release() {
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
+    let (id, origin, img) = open_crop(&mut rt, crop);
+    let stored = |rt: &Runtime<State>| {
+        rt.state.rec.as_ref().unwrap().find(id).unwrap().params.get_at("crop.rect").cloned()
+    };
+    let (rev, before) = (rt.state.edit_rev, stored(&rt));
+    let (x, y) = crop_centre_on_screen(origin, img, crop);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    for step in 1..=4 {
+        rt.pointer_move(x + 10.0 * step as f32, y);
+        rt.frame(1.0 / 60.0);
+    }
+    let moving = crop_rect_of(&rt, id);
+    assert!((moving.min.x - crop.min.x).abs() > 0.01, "the box moved: {moving:?}");
+    assert!(rt.state.crop_draft.is_some(), "the gesture holds a draft box");
+    assert_eq!(rt.state.edit_rev, rev, "nothing is edited while the finger is down");
+    assert_eq!(stored(&rt), before, "the record keeps its crop while dragging");
+    assert!(!rt.state.rendered.is_pending(), "nothing renders while dragging");
+    rt.pointer_up(x + 40.0, y);
+    settle(&mut rt, "released", idle);
+    assert!(rt.state.crop_draft.is_none());
+    assert!(rt.state.edit_rev > rev, "the release edits");
+    assert_eq!(stored(&rt), Some(ParamValue::Rect(crop_rect_of(&rt, id))));
 }

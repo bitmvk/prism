@@ -201,7 +201,18 @@ pub struct State {
     /// Monotonic counter bumped on every record edit or open; paired with `fit_preview_rev`
     /// so returning from zoom to fit skips re-rendering when `preview` is already fresh.
     pub(crate) edit_rev: u64,
+    /// The `edit_rev` the fit layer (`preview`) shows. Set only where a Final fit render
+    /// lands, never when one is requested, so a render dropped by a generation bump leaves
+    /// it behind and the next zoom-out renders again.
     pub(crate) fit_preview_rev: u64,
+    /// `(generation, edit_rev)`: edits the dedup in `render_inner` found preview-neutral
+    /// while the fit render of `generation` was in flight. When that render's Final lands,
+    /// the fit layer is current up to this `edit_rev` too.
+    pub(crate) fit_requested: (u64, u64),
+    /// The `edit_rev` `poll` last re-requested a fit render for because the fit base did not
+    /// match the crop view ([`render::heal_fit_base`]): once per revision, so a render that keeps
+    /// failing is not retried every frame.
+    pub(crate) fit_heal_rev: Option<u64>,
     /// [`panel_rows`]' last answer and its [`RowsKey`].
     pub(crate) rows_cache: Cell<Option<(RowsKey, Option<Rows>)>>,
     /// Transient toast notification shown over the photo for real errors and export results.
@@ -369,10 +380,12 @@ pub struct State {
     /// with no gesture running, `poll` clears it and the usual zoom refresh renders the
     /// sharp tiles. A new touch sets it back to infinity and cancels tile work in flight.
     pub(crate) crop_settle: Option<f64>,
-    /// A crop-view pinch has changed the crop since it began, so its end writes the Final
-    /// value. A pinch that changed nothing (pinching out at the full frame) writes nothing
-    /// and renders nothing.
-    pub(crate) crop_pinch_changed: bool,
+    /// The crop box of a crop-view gesture still running (a handle drag, a crop move or a
+    /// pinch), darktable-style: the gesture moves only this box and the view, and the edit
+    /// takes it once, as one Final step, when the gesture ends (Constrain crop refits Scale
+    /// then). `None` while no gesture has changed the box, so a pinch out at the full frame
+    /// writes and renders nothing. See [`crate::crop_frame`].
+    pub(crate) crop_draft: Option<(InstanceId, ParamValue)>,
     /// The photo of the export requested and not yet taken by `poll` (`exported.is_pending()`
     /// turns false as soon as the answer is ready, before `poll` sees it).
     pub(crate) export_source: Option<SourceId>,
@@ -537,6 +550,8 @@ impl State {
             base_frame_px: (0, 0),
             edit_rev: 0,
             fit_preview_rev: 0,
+            fit_requested: (0, 0),
+            fit_heal_rev: None,
             rows_cache: Cell::new(None),
             toast: None,
             toast_seq: 0,
@@ -598,7 +613,7 @@ impl State {
             shown_crop_view: None,
             crop_framed: None,
             crop_settle: None,
-            crop_pinch_changed: false,
+            crop_draft: None,
             export_source: None,
             closed_export: false,
             original: None,
@@ -628,6 +643,7 @@ impl State {
         self.wheel_drag = None;
         self.curve_drag = None;
         self.canvas_drag = None;
+        self.crop_draft = None;
         self.guided_open = None;
         self.guide_armed = false;
         self.guide_selected = None;
@@ -741,6 +757,8 @@ impl State {
         self.frame_px = (0, 0);
         self.base_frame_px = (0, 0);
         self.fit_preview_rev = 0;
+        self.fit_requested = (0, 0);
+        self.fit_heal_rev = None;
         self.chrome_h_target = 0.0;
         self.chrome_hidden = false;
         self.stage_anim = None;

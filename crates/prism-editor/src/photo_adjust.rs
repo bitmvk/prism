@@ -11,12 +11,14 @@
 //!
 //! Every float slider takes part unless its schema says `gesture = false` (or its tool does).
 //! Curves, wheels, points, lists, rects, crop, guides, masks and the eyedropper never do, and
-//! the gesture is off while an on-canvas interaction owns the photo or the controls are hidden.
+//! the gesture is off while an on-canvas interaction owns the photo (drawing a new guide, a
+//! crop box) or the controls are hidden. With guides shown, a drag off their handles adjusts.
+//! A vertical drag picks like a scroll: the finger going up moves the pick down the list.
 
 use crate::settings::PhotoDrag;
 use crate::{
     PanelView, Quality, Seg, State, active_tab, crop_view, current_scalar, eyedropper,
-    has_canvas_targets, instance_guides, panel_view, seg_path, set_param, slider_text,
+    has_canvas_targets, panel_view, seg_path, set_param, slider_text,
     visible_specs,
 };
 use prism_core::edit::InstanceId;
@@ -126,10 +128,13 @@ fn target(s: &State) -> Option<(InstanceId, Vec<Slider>)> {
     let inst = s.find_instance(id)?;
     let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
     let specs = visible_specs(s, id, def);
-    // Guided Upright's guides take the Geometry tab's drags, its panel open or not.
-    let guides = active_tab(s, id, def).is_some_and(|t| t.key == "geometry")
-        && (s.guided_open == Some(id) || !instance_guides(inst).is_empty());
-    if !def.gesture || has_canvas_targets(specs) || guides {
+    // Guided Upright keeps the Geometry tab's drags only while Add guide is armed (a drag
+    // draws a guide); otherwise a drag that misses every guide handle reaches here through
+    // the guide canvas's photo drag and adjusts.
+    let drawing_guide = active_tab(s, id, def).is_some_and(|t| t.key == "geometry")
+        && s.guided_open == Some(id)
+        && s.guide_armed;
+    if !def.gesture || has_canvas_targets(specs) || drawing_guide {
         return None;
     }
     let mut sliders = Vec::new();
@@ -214,7 +219,9 @@ pub(crate) fn drag(s: &mut State, d: &Drag, tx: &mut Tx) {
                 None => {}
                 Some(Axis::Pick) => {
                     let n = g.sliders.len() as isize;
-                    let rows = ((d.dy - g.origin[1]) / PICK_STEP).trunc() as isize;
+                    // Inverted like a scroll: the finger going up moves the pick down the
+                    // list (the list scrolls up under it).
+                    let rows = ((g.origin[1] - d.dy) / PICK_STEP).trunc() as isize;
                     let to = (g.start as isize + rows).clamp(0, n - 1) as usize;
                     if to != g.active {
                         g.active = to;

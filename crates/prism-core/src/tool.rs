@@ -524,6 +524,12 @@ pub struct ToolDef {
     /// passes the mask through. Demosaic tools cannot be flagged (the raw block always
     /// needs one to run).
     pub identity_at_default: bool,
+    /// The icon files enum params name in `icons` ([`ParamKind::Enum`]), by file name.
+    pub option_icons: HashMap<String, Icon>,
+    /// A top-level enum param with icons whose selected option's icon stands for the tool
+    /// where an instance is shown (`icon_from = "mode"`): Brush shows the eraser while
+    /// erasing. `None` keeps [`Self::icon`].
+    pub icon_from: Option<String>,
     pub kind: ToolKind,
     pub callbacks: Callbacks,
 }
@@ -539,6 +545,21 @@ impl ToolDef {
 
     pub fn changes_frame(&self) -> bool {
         matches!(&self.kind, ToolKind::Geometry(g) if g.changes_frame)
+    }
+
+    /// The option icon file ([`Self::option_icons`]) that stands for an instance with
+    /// `params`: the selected option of [`Self::icon_from`]. `None` means [`Self::icon`].
+    pub fn icon_file(&self, params: &Params) -> Option<&str> {
+        let key = self.icon_from.as_deref()?;
+        let spec = self.params.iter().find(|p| p.key == key)?;
+        let ParamKind::Enum { default, icons, .. } = &spec.kind else {
+            return None;
+        };
+        let i = match params.value(key) {
+            Some(ParamValue::Enum(i)) => *i,
+            _ => *default,
+        };
+        icons.get(i).map(String::as_str)
     }
 
     /// True if `path` in `params` equals its declared schema default (or is absent).

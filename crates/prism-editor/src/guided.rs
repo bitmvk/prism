@@ -605,7 +605,7 @@ pub(crate) fn guide_canvas(
                     // Two quick pulses of a wide accent glow (dimmer for a hidden guide).
                     let pulse = (flash * std::f32::consts::PI * 4.0).sin().abs() * flash;
                     let strength = if guide.enabled { 0.6 } else { 0.35 };
-                    shape = shape.stroke(vec![a, b], 14.0, accent.alpha(strength * pulse));
+                    shape = shape.stroke(vec![a, b], 8.0, accent.alpha(strength * pulse));
                 }
                 if !guide.enabled {
                     // Hidden: a faint line (faint accent when selected), no handles; it is
@@ -615,7 +615,7 @@ pub(crate) fn guide_canvas(
                     } else {
                         Color::WHITE.alpha(0.35)
                     };
-                    shape = shape.stroke(vec![a, b], 1.5, line);
+                    shape = shape.stroke(vec![a, b], 1.0, line);
                     continue;
                 }
                 // Dotted continuation past both ends to the photo's edges, so the guide can
@@ -624,14 +624,14 @@ pub(crate) fn guide_canvas(
                 for (from, to) in guide_extensions(a, b, visible) {
                     for dash in dashes(from, to, GUIDE_DASH, GUIDE_GAP) {
                         shape = shape
-                            .stroke(dash.to_vec(), 3.0, Color::BLACK.alpha(0.45))
-                            .stroke(dash.to_vec(), 1.5, Color::WHITE.alpha(0.85));
+                            .stroke(dash.to_vec(), 2.0, Color::BLACK.alpha(0.45))
+                            .stroke(dash.to_vec(), 1.0, Color::WHITE.alpha(0.85));
                     }
                 }
                 let line = if is_selected { accent } else { Color::WHITE };
                 shape = shape
-                    .stroke(vec![a, b], 4.0, Color::BLACK.alpha(0.55))
-                    .stroke(vec![a, b], if is_selected { 3.0 } else { 2.0 }, line);
+                    .stroke(vec![a, b], 2.5, Color::BLACK.alpha(0.55))
+                    .stroke(vec![a, b], if is_selected { 1.5 } else { 1.0 }, line);
             }
             shape
         },

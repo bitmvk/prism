@@ -47,6 +47,8 @@ fn tool(on_change: Option<OnChangeFn>) -> ToolDef {
         gesture: true,
         advisories: vec![],
         identity_at_default: false,
+        option_icons: Default::default(),
+        icon_from: None,
         params: vec![
             spec("a", float(0.0, -10.0, 10.0)),
             spec("b", float(0.0, 0.0, 100.0)),
@@ -55,6 +57,7 @@ fn tool(on_change: Option<OnChangeFn>) -> ToolDef {
                 ParamKind::Enum {
                     default: 0,
                     options: vec!["one".into(), "two".into(), "three".into()],
+                    icons: Vec::new(),
                 },
             ),
             spec(

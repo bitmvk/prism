@@ -3199,6 +3199,8 @@ mod tests {
             gesture: true,
             advisories: vec![],
             identity_at_default: false,
+            option_icons: Default::default(),
+            icon_from: None,
             params: vec![],
             kind: ToolKind::Filter(FilterGraph {
                 passes: vec![Pass {

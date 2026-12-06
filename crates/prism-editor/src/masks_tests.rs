@@ -605,7 +605,7 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
 
     // Erase is this layer's own stroke.
     let id = layer_of(&rt.state);
-    rt.update(|s, _| crate::set_param(s, id, &[Seg::Key("erase".into())], 1.0, Quality::Final));
+    rt.update(|s, _| crate::set_param(s, id, &[Seg::Key("mode".into())], 1.0, Quality::Final));
     let p = on_photo(&rt, [0.5, 0.5]);
     tap_at(&mut rt, p);
     settled(&mut rt);
@@ -2354,9 +2354,12 @@ fn packed_sliders_leave_the_controls_above_them_their_touches() {
             assert_eq!(rt.state.masks.open_layer(), Some(id));
             let track_h = crate::slider_track_h(&rt.state);
             let mut keys = Vec::new();
-            let erase = crate::param_key(id, &[Seg::Key("erase".into())]);
-            if has(&rt, &erase) {
-                keys.push(erase);
+            // Brush's Brush | Erase segments.
+            for n in 0..2 {
+                let mode = format!("{}-{n}", crate::param_key(id, &[Seg::Key("mode".into())]));
+                if has(&rt, &mode) {
+                    keys.push(mode);
+                }
             }
             if !is_first {
                 keys.extend(

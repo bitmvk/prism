@@ -420,6 +420,25 @@ impl Ctl<'_> {
                     widgets::toggle(id, &path, label, *b, false, None)
                 }
             }
+            // Option icons: a full-width row of icon-only segments, no heading (each segment
+            // is labelled with its option for accessibility).
+            (K::Enum { options, icons, .. }, V::Enum(i)) if !icons.is_empty() => {
+                let tool = self.state.find_instance(id).map(|inst| inst.tool.0.clone());
+                let buttons = options
+                    .iter()
+                    .zip(icons)
+                    .enumerate()
+                    .map(|(n, (o, file))| {
+                        let p = path.clone();
+                        let key = format!("{}-{n}", param_key(id, &path));
+                        let icon_id = option_icon_id(tool.as_deref().unwrap_or(""), file);
+                        icon_segment_button(self.state, key, &icon_id, o, n == *i).on_press(
+                            move |s: &mut State| set_param(s, id, &p, n as f32, Quality::Final),
+                        )
+                    })
+                    .collect();
+                segmented_control(buttons)
+            }
             (K::Enum { options, .. }, V::Enum(i)) => {
                 let compact_bar = options.len() <= 4 && options.iter().all(|o| o.len() <= 12);
                 let control = if compact_bar {
@@ -809,7 +828,7 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
         .gap(2.0)
         .center_y()
         .child(
-            icon(s, &inst.tool.0, 24.0)
+            icon(s, &instance_icon_id(def, inst), 24.0)
                 .key(format!("tool-header-icon-{}", id.0))
                 .transition(Transition::none()),
         )

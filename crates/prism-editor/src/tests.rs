@@ -712,7 +712,7 @@ fn sketch_guide_from(rt: &mut Runtime<State>, id: InstanceId, x0: f32, x1: f32) 
     rt.frame(1.0 / 60.0);
 }
 
-/// Presses the Guided panel's Done, when it shows (unapplied guides).
+/// Presses the Guided panel's Apply, when it shows (unapplied guides).
 fn press_done(rt: &mut Runtime<State>, id: InstanceId) {
     rt.frame(0.0);
     let key = format!("guides-done-{}", id.0);

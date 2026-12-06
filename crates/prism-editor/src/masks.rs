@@ -59,8 +59,8 @@ const LAYER_TOOLS: [&str; 5] = [
 ];
 const FEATHER_TOOL: &str = "builtin.mask.feather";
 /// Opacity of the red overlay where the mask is full.
-const OVERLAY_ALPHA: f32 = 0.5;
-const OVERLAY_RGB: [u8; 3] = [235, 40, 40];
+pub(crate) const OVERLAY_ALPHA: f32 = 0.5;
+pub(crate) const OVERLAY_RGB: [u8; 3] = [235, 40, 40];
 /// How long (seconds) the overlay shows after a mask is selected or what it selects changes.
 pub(crate) const FLASH_SECS: f64 = 0.8;
 /// Screen points a finger moves before its stroke gets another point.
@@ -2114,7 +2114,7 @@ fn hit_handle(handles: &[(String, [f32; 2])], at: [f32; 2]) -> Option<usize> {
     match center {
         Some(c)
             if handles[hit].0 == "feather"
-                && dist(handles[hit].1, handles[c].1) < widgets::HANDLE_R * 2.0 =>
+                && dist(handles[hit].1, handles[c].1) < widgets::PHOTO_HANDLE_R * 2.0 =>
         {
             Some(c)
         }

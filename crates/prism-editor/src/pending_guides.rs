@@ -1,8 +1,8 @@
 //! Guided Upright's unapplied guides. Adding a guide or moving one in the Guided panel
 //! changes only a list kept here, in UI state: the record keeps the guides as they were at
-//! the last Done, so the photo keeps that alignment and nothing half-applied reaches it.
+//! the last Apply, so the photo keeps that alignment and nothing half-applied reaches it.
 //! New guides are drawn and mapped through that applied transform (guides live in the input
-//! frame). Done writes the list as one edit (one undo step); deleting, hiding or showing a
+//! frame). Apply writes the list as one edit (one undo step); deleting, hiding or showing a
 //! guide writes at once, together with whatever was pending.
 //!
 //! Leaving the panel with unapplied guides (Back, a swipe or tap that closes it, the tool
@@ -24,7 +24,7 @@ use rune::*;
 use crate::settings::UnappliedGuides;
 use crate::{Guide, Quality, State, icon, instance_guides, modal_layers, tok, type_, value_entry};
 
-/// Guides of `instance` changed since the last Done.
+/// Guides of `instance` changed since the last Apply.
 pub(crate) struct Pending {
     pub(crate) instance: InstanceId,
     pub(crate) guides: Vec<Guide>,
@@ -66,14 +66,14 @@ pub(crate) fn apply(s: &mut State, id: InstanceId, guides: &[Guide]) {
     }
 }
 
-/// Done: applies the pending guides.
+/// Apply: applies the pending guides.
 pub(crate) fn done(s: &mut State) {
     if let Some(p) = s.guides_pending.take() {
         apply(s, p.instance, &p.guides);
     }
 }
 
-/// Drops the pending guides: the panel shows the guides as they were at the last Done.
+/// Drops the pending guides: the panel shows the guides as they were at the last Apply.
 pub(crate) fn discard(s: &mut State) -> bool {
     s.guides_pending.take().is_some()
 }
@@ -176,7 +176,7 @@ pub(crate) fn on_window_focus(s: &mut State, focused: bool, _: &mut Tx) {
     }
 }
 
-/// The Done footer's height (its button and bottom padding) while instance `id` shows it.
+/// The Apply footer's height (its button and bottom padding) while instance `id` shows it.
 pub(crate) fn footer_height(s: &State, id: InstanceId) -> f32 {
     if s.guided_open == Some(id) && pending(s, id) {
         DONE_H + crate::PANEL_PAD_B
@@ -187,7 +187,7 @@ pub(crate) fn footer_height(s: &State, id: InstanceId) -> f32 {
 
 const DONE_H: f32 = 48.0;
 
-/// The Guided panel's full-width Done button, while instance `id` has unapplied guides.
+/// The Guided panel's full-width Apply button, while instance `id` has unapplied guides.
 pub(crate) fn done_button(s: &State, id: InstanceId) -> Option<El> {
     if !pending(s, id) {
         return None;
@@ -204,9 +204,9 @@ pub(crate) fn done_button(s: &State, id: InstanceId) -> Option<El> {
             .press(t.press)
             .press_scale(0.98)
             .role("button")
-            .label("Done, align the photo to the guides")
+            .label("Apply, align the photo to the guides")
             .child(
-                text("Done")
+                text("Apply")
                     .font(type_::TITLE)
                     .color(Color::WHITE)
                     .a11y_hidden(),

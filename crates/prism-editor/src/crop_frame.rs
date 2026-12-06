@@ -7,24 +7,72 @@
 //! which the view animates so the box fills the stage again ([`keep_framed`]). While a
 //! gesture runs, and for a moment after it ends, the zoomed view shows tiles a level coarser;
 //! the sharp ones render once it settles (`State::crop_settle`).
-
+//!
+//! As in darktable's darkroom (`crop.c`), the box is view state while a gesture runs: the
+//! gesture moves only [`State::crop_draft`] and the view, so nothing renders and the photo
+//! under the box holds still. The edit takes the box once, when the gesture ends
+//! ([`commit_crop_draft`]): one undo step, and Constrain crop refits Scale then. Sliders
+//! (Straighten, Rotate 90°, the Geometry tab) still edit on every tick.
 use crate::{
     CROP_FIT_INSET, CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Pt, Quality,
     Rect, Seg, State, Tx, ZOOM_ANIM_SECS, ZoomAnim, crop_view, set_param_value,
 };
+use prism_core::edit::Instance;
 use prism_core::tool::HandleShape;
+use std::borrow::Cow;
 use std::time::Duration;
 
-/// Geometry instance `id`'s effective crop box and the uncropped frame it lives in (the
-/// frame the crop view shows), both in the tool's frame units.
+impl State {
+    /// Instance `id` as the crop view draws it: with the box of a running crop gesture
+    /// ([`State::crop_draft`]) in place of its stored crop rect.
+    pub(crate) fn drawn_instance(&self, id: InstanceId) -> Option<Cow<'_, Instance>> {
+        let inst = self.find_instance(id)?;
+        let Some((_, rect)) = self.crop_draft.as_ref().filter(|(d, _)| *d == id) else {
+            return Some(Cow::Borrowed(inst));
+        };
+        let mut drawn = inst.clone();
+        if let Some(ParamValue::Struct(crop)) = drawn.params.0.get_mut("crop") {
+            crop.insert("rect".into(), rect.clone());
+        }
+        Some(Cow::Owned(drawn))
+    }
+}
+
+/// The draft box of instance `id`'s running crop gesture, if `path` is its crop rect.
+pub(crate) fn draft_value<'a>(s: &'a State, id: InstanceId, path: &[Seg]) -> Option<&'a ParamValue> {
+    let (d, rect) = s.crop_draft.as_ref()?;
+    (*d == id && path == rect_path()).then_some(rect)
+}
+
+/// A crop gesture moves the box of instance `id` to `rect`: view state only, see the module
+/// docs.
+pub(crate) fn set_crop_draft(s: &mut State, id: InstanceId, rect: ParamValue) {
+    s.crop_draft = Some((id, rect));
+}
+
+/// Ends a crop gesture: the box it moved goes into the edit as one Final step (Constrain
+/// crop refits Scale, and the uncropped photo renders once). False when the gesture never
+/// moved the box.
+pub(crate) fn commit_crop_draft(s: &mut State) -> bool {
+    let Some((id, rect)) = s.crop_draft.take() else {
+        return false;
+    };
+    set_param_value(s, id, &rect_path(), rect, Quality::Final);
+    true
+}
+
+/// Geometry instance `id`'s effective crop box (the draft of a running gesture, if any) and
+/// the uncropped frame it lives in (the frame the crop view shows), both in the tool's frame
+/// units.
 fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
     let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
     let inst = s.find_instance(id)?;
     let def = eng.registry().tool(&inst.tool)?;
     let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
-    let uncropped = prism_tools::geometry_uncropped(&inst.params)?;
+    let drawn = s.drawn_instance(id)?;
+    let uncropped = prism_tools::geometry_uncropped(&drawn.params)?;
     let frame = def.callbacks.bounds.as_ref()?(&uncropped, &ctx, ctx.frame);
-    let rect = def.callbacks.handles.as_ref()?(&inst.params, &ctx)
+    let rect = def.callbacks.handles.as_ref()?(&drawn.params, &ctx)
         .into_iter()
         .find_map(|h| match h.shape {
             HandleShape::Rect(r) => Some(r),
@@ -179,28 +227,6 @@ pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
     }
 }
 
-/// Writes the crop rect of a crop move as it drags, without the tool's `on_change`, so
-/// Constrain crop does not refit Scale under the finger (the move is clamped to what the
-/// current Scale covers). The release is written with [`set_param_value`], which refits.
-///
-/// A pending (not yet added) Geometry has the default full-frame box, which cannot move, so
-/// a move never reaches here for one; should it, the write goes through
-/// [`set_param_value`] (which adds the instance, and refits) rather than being lost.
-pub(crate) fn write_moving_rect(s: &mut State, id: InstanceId, rect: ParamValue) {
-    if s.pending.as_ref().is_some_and(|p| p.id == id) {
-        debug_assert!(false, "a pending Geometry's full-frame box cannot move");
-        set_param_value(s, id, &rect_path(), rect, Quality::Interactive);
-        return;
-    }
-    s.edit(Quality::Interactive, |rec| {
-        if let Some(inst) = rec.find_mut(id)
-            && let Some(ParamValue::Struct(crop)) = inst.params.0.get_mut("crop")
-        {
-            crop.insert("rect".into(), rect);
-        }
-    });
-}
-
 fn rect_path() -> [Seg; 2] {
     [Seg::Key("crop".into()), Seg::Key("rect".into())]
 }
@@ -208,7 +234,8 @@ fn rect_path() -> [Seg; 2] {
 /// A pinch in the crop view zooms the photo under the crop box: the crop is resized about
 /// its centre by the inverse of the pinch (spreading the fingers crops tighter), keeping
 /// its aspect, inside the photo and at least 2 % of its short side, and the view follows
-/// so the box keeps filling the stage. Constrain crop refits Scale as for any resize.
+/// so the box keeps filling the stage. The ticks move the draft box only; the end commits it
+/// ([`commit_crop_draft`]), and Constrain crop refits Scale then, as for any resize.
 pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx) -> bool {
     // A pinch takes over from a one-finger crop drag that started it.
     s.canvas_drag = None;
@@ -237,24 +264,19 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
     } else {
         s.hold_crop_tiles();
     }
-    let quality = if ended {
-        Quality::Final
-    } else {
-        Quality::Interactive
-    };
     // A change under float noise (the box already clamped to the full frame) is none.
     let tol = 1e-5 * frame.width().max(frame.height());
     let changed = (next.min.x - r.min.x).abs() > tol
         || (next.min.y - r.min.y).abs() > tol
         || (next.max.x - r.max.x).abs() > tol
         || (next.max.y - r.max.y).abs() > tol;
-    // The end writes the Final value only when the pinch changed the crop: pinching out at
-    // the full frame changes nothing, and must not re-render the whole photo.
-    if changed || (ended && s.crop_pinch_changed) {
-        set_param_value(s, id, &rect_path(), ParamValue::Rect(next), quality);
+    if changed {
+        set_crop_draft(s, id, ParamValue::Rect(next));
     }
-    s.crop_pinch_changed = !ended && (s.crop_pinch_changed || changed);
+    // The end commits only a box that changed (here or in a drag the pinch took over from):
+    // pinching out at the full frame changes nothing, and must not re-render the whole photo.
     if ended {
+        commit_crop_draft(s);
         s.zoom_gesture_active = false;
         frame_after_pinch(s, id, tx);
     } else {

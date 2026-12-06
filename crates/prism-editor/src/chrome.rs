@@ -174,6 +174,20 @@ pub(crate) fn png_pixels(png: &[u8]) -> Option<Pixels> {
 
 // ── view ────────────────────────────────────────────────────────────
 
+/// The [`State::icons`] key of tool `tool`'s option icon `file` (`ToolDef::option_icons`).
+pub(crate) fn option_icon_id(tool: &str, file: &str) -> String {
+    format!("{tool}/{file}")
+}
+
+/// The icon that stands for instance `inst` of `def`: the selected option's icon of the
+/// tool's `icon_from` enum (Brush shows the eraser while erasing), else the tool's own.
+pub(crate) fn instance_icon_id(def: &ToolDef, inst: &Instance) -> String {
+    match def.icon_file(&inst.params) {
+        Some(file) => option_icon_id(&def.id.0, file),
+        None => def.id.0.clone(),
+    }
+}
+
 pub(crate) fn icon(s: &State, id: &str, size: f32) -> El {
     let e = el().size(size, size);
     match s.icons.get(id) {
@@ -267,6 +281,42 @@ pub(crate) fn segmented_control(buttons: Vec<El>) -> El {
         r = r.child(b);
     }
     el().w_full().h(SEGMENTED_H).child(trough).child(r)
+}
+
+/// One icon-only segment inside [`segmented_control`] (an enum with option icons): like
+/// [`segment_button`], with the icon `icon_id` in place of the text, which stays its label.
+pub(crate) fn icon_segment_button(
+    s: &State,
+    key: String,
+    icon_id: &str,
+    label: &str,
+    selected: bool,
+) -> El {
+    let t = tok::theme(true);
+    let visual = el()
+        .w_full()
+        .h_full()
+        .radius(8.0)
+        .center()
+        .fill(if selected {
+            tok::accent(0, true)
+        } else {
+            Color::TRANSPARENT
+        })
+        .a11y_hidden()
+        .child(icon(s, icon_id, 20.0).opacity(if selected { 1.0 } else { 0.7 }));
+    el().key(key)
+        .grow(1.0)
+        .min_w(44.0)
+        .h(48.0)
+        .py(9.0)
+        .center()
+        .hover(if selected { Color::TRANSPARENT } else { t.hover })
+        .press(t.press)
+        .press_scale(0.97)
+        .role("button")
+        .label(label.to_string())
+        .child(visual)
 }
 
 /// One segment inside [`segmented_control`]: 48 dp touch target wrapping a 30 dp visual pill.

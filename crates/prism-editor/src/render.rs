@@ -792,9 +792,15 @@ impl State {
                 },
             )
         {
-            // The frame already requested (or landed) reflects this edit's preview content:
-            // mark the fit layer current so a later zoom-out does not re-render spuriously.
-            self.fit_preview_rev = self.edit_rev;
+            // The frame already requested reflects this edit's preview content. The fit
+            // layer is current for this edit once that frame has landed: now, if its Final
+            // already has, else when it does (`fit_requested`, applied in `poll`). Claiming
+            // it at request time would survive a generation bump that drops the render.
+            if self.applied_preview_tag == (current_gen, Quality::Final) {
+                self.fit_preview_rev = self.edit_rev;
+            } else {
+                self.fit_requested = (current_gen, self.edit_rev);
+            }
             return;
         }
         // Zoomed, the same for tiles (see `last_tile_render`): only mid-drag steps benefit.
@@ -1129,13 +1135,18 @@ impl State {
 
     pub(crate) fn set_engine(&mut self, eng: Arc<Engine>) {
         self.app_data.apply_lens_profiles(&eng);
+        let raster = |icon: &Icon| match icon {
+            Icon::Svg(svg) => svg_pixels(svg),
+            Icon::Raster(png) => png_pixels(png),
+        };
         for def in eng.registry().tools() {
-            let p = match &def.icon {
-                Icon::Svg(svg) => svg_pixels(svg),
-                Icon::Raster(png) => png_pixels(png),
-            };
-            if let Some(p) = p {
+            if let Some(p) = raster(&def.icon) {
                 self.icons.insert(def.id.0.clone(), p);
+            }
+            for (file, icon) in &def.option_icons {
+                if let Some(p) = raster(icon) {
+                    self.icons.insert(option_icon_id(&def.id.0, file), p);
+                }
             }
         }
         self.engine = Some(eng);
@@ -1672,6 +1683,9 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    if heal_fit_base(s) {
+        changed = true;
+    }
     // The crop view keeps its box framed after a resize or any other change of the box.
     if s.has_preview && crop_frame::keep_framed(s, tx) {
         changed = true;
@@ -1936,6 +1950,9 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             // preview-neutral (e.g. a crop-handle nudge while this Final
                             // was in flight); that would force a spurious re-render.
                             s.fit_preview_rev = s.fit_preview_rev.max(p.edit_rev);
+                            if s.fit_requested.0 == p.generation {
+                                s.fit_preview_rev = s.fit_preview_rev.max(s.fit_requested.1);
+                            }
                             if p.binned {
                                 s.set_open_stage(OpenStage::Binned);
                                 if prev_stage == OpenStage::Binned {
@@ -2284,4 +2301,28 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= eyedropper::poll(s, tx);
     changed | masks::poll(s, tx)
+}
+
+/// Re-requests a Final fit render when nothing is rendering and the fit base on screen was
+/// rendered for another crop view than the one shown. Normally every view change requests
+/// its own render; this heals one that was lost (a generation bump dropped it), which
+/// would otherwise leave stale pixels and a crop view without handles or framing (both wait
+/// for a matching base) until the next edit. A base from an older record is not healed
+/// here: `fit_preview_rev` trails it, so the next zoom-out renders it. Once per
+/// `edit_rev`. True when it requested a render.
+pub(crate) fn heal_fit_base(s: &mut State) -> bool {
+    if !s.has_preview
+        || s.rec.is_none()
+        || s.engine.is_none()
+        || s.rendered.is_pending()
+        || s.holding_original
+        || s.fit_heal_rev == Some(s.edit_rev)
+        || crop_view(s) != s.shown_crop_view
+        || s.base_crop_view == crop_view(s)
+    {
+        return false;
+    }
+    s.fit_heal_rev = Some(s.edit_rev);
+    s.render_fit(Quality::Final);
+    true
 }

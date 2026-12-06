@@ -1144,3 +1144,37 @@ fn the_done_footer_leaves_the_guided_rows_their_room_in_landscape() {
         "the rows keep {rows:?}, not {with_done:?}"
     );
 }
+
+/// With guides on the Geometry tab, a one-finger drag that misses every guide handle
+/// adjusts the tab's sliders (the Snapseed-style photo drag), as on any other tab. Only
+/// a drag while Add guide is armed draws a guide.
+#[test]
+fn a_drag_off_the_guides_adjusts_the_sliders() {
+    let mut rt = opened();
+    let id = open_geometry_tab(&mut rt);
+    open_guided_panel(&mut rt, id);
+    draw_guide(&mut rt, id, 0);
+    settle(&mut rt, "guide applied", idle);
+    assert_eq!(guide_count(&rt, id), 1);
+    assert!(!rt.state.guide_armed, "drawing disarms Add guide");
+    let before = rt.state.find_instance(id).unwrap().params.clone();
+
+    // A sideways drag on the right of the photo, far from the guide on the left.
+    let r = element_rect(&rt, &format!("guide-canvas-{}", id.0));
+    let (x, y) = (r[0] + r[2] * 0.6, r[1] + r[3] * 0.5);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    for step in 1..=6 {
+        rt.pointer_move(x + 12.0 * step as f32, y);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(x + 72.0, y);
+    settle(&mut rt, "adjusted", idle);
+    assert_eq!(guide_count(&rt, id), 1, "no guide drawn or moved");
+    assert_ne!(
+        rt.state.find_instance(id).unwrap().params,
+        before,
+        "the drag adjusted a slider"
+    );
+}

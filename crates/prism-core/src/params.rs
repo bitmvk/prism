@@ -293,6 +293,12 @@ pub enum ParamKind {
     Enum {
         default: usize,
         options: Vec<String>,
+        /// Optional icon files of the tool package, one per option (`icons = ["a.svg", …]`).
+        /// An enum with icons is shown as icons only, and can name the tool's icon
+        /// ([`crate::tool::ToolDef::icon_from`]). The package loader resolves them into
+        /// [`crate::tool::ToolDef::option_icons`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        icons: Vec<String>,
     },
     /// Degrees.
     Angle {

@@ -1,7 +1,11 @@
 id = "builtin.mask.brush"
-version = 1
+# v2: the `erase` bool became `mode` (Brush | Erase, shown as icons; the panel shows the
+# selected mode's icon), and `hardness` became `feather` = 100 − hardness, so a higher
+# Feather is softer. Strokes keep the hardness they were painted with.
+version = 2
 name = "Brush"
 icon = "icon.svg"
+icon_from = "mode"
 input = "rgb"
 output = "mask"
 placement = "middle"
@@ -23,7 +27,7 @@ label = "Size"
 kind = { float = { default = 0.03, min = 0.001, max = 0.3 } }
 
 [[params]]
-key = "hardness"
+key = "feather"
 label = "Feather"
 kind = { float = { default = 50.0, min = 0.0, max = 100.0 } }
 
@@ -33,6 +37,6 @@ label = "Flow"
 kind = { float = { default = 100.0, min = 1.0, max = 100.0 } }
 
 [[params]]
-key = "erase"
-label = "Erase"
-kind = { bool = { default = false } }
+key = "mode"
+label = "Mode"
+kind = { enum = { default = 0, options = ["Brush", "Erase"], icons = ["icon.svg", "eraser.svg"] } }

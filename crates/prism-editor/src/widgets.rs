@@ -32,6 +32,9 @@ mod canvas;
 pub(crate) use canvas::*;
 
 pub(crate) const HANDLE_R: f32 = 9.0;
+/// Radius (points) of an on-photo handle dot: crop corners, guide endpoints, tool points
+/// and mask handles. Small, so it hides little of the photo; [`HIT_R`] keeps it easy to grab.
+pub(crate) const PHOTO_HANDLE_R: f32 = 5.0;
 pub(crate) const HIT_R: f32 = 24.0;
 /// Room between the disc rim and the puck's outer edge at full saturation.
 const WHEEL_RING: f32 = 13.0;

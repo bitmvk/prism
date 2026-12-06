@@ -281,7 +281,12 @@ pub(crate) fn value_at<'a>(v: &'a ParamValue, path: &[Seg]) -> Option<&'a ParamV
     }
 }
 
+/// The value at `path` of instance `id` as shown: a running crop gesture's draft box
+/// ([`State::crop_draft`]) for its crop rect, the stored value otherwise.
 pub(crate) fn current_value<'a>(s: &'a State, id: InstanceId, path: &[Seg]) -> Option<&'a ParamValue> {
+    if let Some(v) = crate::crop_frame::draft_value(s, id, path) {
+        return Some(v);
+    }
     let [Seg::Key(key), rest @ ..] = path else {
         return None;
     };

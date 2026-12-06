@@ -54,6 +54,10 @@ struct Manifest {
     advisories: Vec<Advisory>,
     #[serde(default)]
     params: Vec<ParamSpec>,
+    /// A top-level enum param with `icons` whose selected option's icon stands for the tool
+    /// ([`ToolDef::icon_from`]).
+    #[serde(default)]
+    icon_from: Option<String>,
     #[serde(default)]
     halo: Option<HaloManifest>,
     kind: KindManifest,
@@ -244,6 +248,50 @@ fn expand_wgsl(
     Ok(out)
 }
 
+/// Loads the icon files that enum params name in `icons`, anywhere in `params` (struct
+/// fields and list items included). Each enum must name one icon per option.
+fn option_icons(
+    params: &[ParamSpec],
+    load: &dyn Fn(&str) -> Result<Icon, PackageError>,
+) -> Result<std::collections::HashMap<String, Icon>, PackageError> {
+    fn walk(
+        kind: &ParamKind,
+        key: &str,
+        load: &dyn Fn(&str) -> Result<Icon, PackageError>,
+        out: &mut std::collections::HashMap<String, Icon>,
+    ) -> Result<(), PackageError> {
+        match kind {
+            ParamKind::Enum { options, icons, .. } if !icons.is_empty() => {
+                if icons.len() != options.len() {
+                    return Err(PackageError::Invalid(format!(
+                        "param `{key}` has {} icons for {} options",
+                        icons.len(),
+                        options.len()
+                    )));
+                }
+                for name in icons {
+                    if !out.contains_key(name) {
+                        out.insert(name.clone(), load(name)?);
+                    }
+                }
+            }
+            ParamKind::Struct { fields } => {
+                for f in fields {
+                    walk(&f.kind, &f.key, load, out)?;
+                }
+            }
+            ParamKind::List { item, .. } => walk(item, key, load, out)?,
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut out = std::collections::HashMap::new();
+    for p in params {
+        walk(&p.kind, &p.key, load, &mut out)?;
+    }
+    Ok(out)
+}
+
 impl ToolDef {
     /// Builds a tool from package files provided by `read` (relative names → bytes).
     pub fn from_files(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<ToolDef, PackageError> {
@@ -254,11 +302,25 @@ impl ToolDef {
         };
         let wgsl = |name: &str| expand_wgsl(name, &text);
         let m: Manifest = toml::from_str(&text("tool.toml")?)?;
-        let icon = if m.icon.ends_with(".svg") {
-            Icon::Svg(text(&m.icon)?)
-        } else {
-            Icon::Raster(read(&m.icon).ok_or_else(|| PackageError::MissingFile(m.icon.clone()))?)
+        let load_icon = |name: &str| -> Result<Icon, PackageError> {
+            Ok(if name.ends_with(".svg") {
+                Icon::Svg(text(name)?)
+            } else {
+                Icon::Raster(read(name).ok_or_else(|| PackageError::MissingFile(name.into()))?)
+            })
         };
+        let icon = load_icon(&m.icon)?;
+        let option_icons = option_icons(&m.params, &load_icon)?;
+        if let Some(key) = &m.icon_from {
+            let ok = m.params.iter().any(|p| {
+                p.key == *key && matches!(&p.kind, ParamKind::Enum { icons, .. } if !icons.is_empty())
+            });
+            if !ok {
+                return Err(PackageError::Invalid(format!(
+                    "`icon_from` names `{key}`, which is not a top-level enum param with `icons`"
+                )));
+            }
+        }
         let graph = |passes: Vec<PassManifest>,
                      pixel_wgsl: Option<String>,
                      pixel_when_default: Vec<String>|
@@ -368,6 +430,8 @@ impl ToolDef {
             advisories: m.advisories,
             params: m.params,
             identity_at_default: m.identity_at_default,
+            option_icons,
+            icon_from: m.icon_from,
             kind,
             callbacks,
         })
@@ -431,6 +495,54 @@ writes = { name = "out", format = "rgba32f" }
 
     fn count(haystack: &str, needle: &str) -> usize {
         haystack.matches(needle).count()
+    }
+
+    /// [`MANIFEST`] with `icon_from` and an enum param whose icons are `icons`.
+    fn with_mode(icon_from: &str, icons: &str) -> String {
+        MANIFEST.replace(
+            "placement = \"middle\"\n",
+            &format!("placement = \"middle\"\nicon_from = \"{icon_from}\"\n"),
+        ) + &format!(
+            "\n[[params]]\nkey = \"mode\"\nlabel = \"Mode\"\n\
+             kind = {{ enum = {{ default = 0, options = [\"A\", \"B\"], icons = {icons} }} }}\n"
+        )
+    }
+
+    #[test]
+    fn enum_option_icons_load_and_name_the_tool_icon() {
+        let manifest = with_mode("mode", r#"["icon.svg", "b.svg"]"#);
+        let files = [
+            ("tool.toml", manifest.as_str()),
+            ("icon.svg", "<svg/>"),
+            ("b.svg", "<svg>b</svg>"),
+            ("main.wgsl", "fn main() {}\n"),
+        ];
+        let def = build(&files).unwrap();
+        assert_eq!(def.option_icons.len(), 2);
+        assert!(matches!(&def.option_icons["b.svg"], Icon::Svg(s) if s == "<svg>b</svg>"));
+        let mut p = def.default_params();
+        assert_eq!(def.icon_file(&p), Some("icon.svg"));
+        p.set("mode", crate::params::ParamValue::Enum(1));
+        assert_eq!(def.icon_file(&p), Some("b.svg"));
+    }
+
+    #[test]
+    fn enum_option_icons_are_checked() {
+        let load = |manifest: String, extra: &[(&str, &str)]| {
+            let mut files = vec![
+                ("tool.toml", manifest.as_str()),
+                ("icon.svg", "<svg/>"),
+                ("main.wgsl", "fn main() {}\n"),
+            ];
+            files.extend_from_slice(extra);
+            build(&files).map(|_| ())
+        };
+        let one_icon = with_mode("mode", r#"["icon.svg"]"#);
+        assert!(load(one_icon, &[]).is_err(), "one icon per option");
+        let missing = with_mode("mode", r#"["icon.svg", "b.svg"]"#);
+        assert!(load(missing, &[]).is_err(), "a missing icon file");
+        let unknown = with_mode("nope", r#"["icon.svg", "b.svg"]"#);
+        assert!(load(unknown, &[("b.svg", "<svg/>")]).is_err(), "icon_from names no enum");
     }
 
     #[test]
