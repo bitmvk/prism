@@ -391,8 +391,8 @@ pub struct State {
     pub(crate) crop_settle: Option<f64>,
     /// The crop box of a crop-view gesture still running (a handle drag, a crop move or a
     /// pinch), darktable-style: the gesture moves only this box and the view, and the edit
-    /// takes it once, as one Final step, when the gesture ends (Constrain crop refits Scale
-    /// then). `None` while no gesture has changed the box, so a pinch out at the full frame
+    /// takes it once, as one Final step, when the gesture ends (in the crop view's params,
+    /// so Constrain's refit keeps the picture). `None` while no gesture has changed the box, so a pinch out at the full frame
     /// writes and renders nothing. See [`crate::crop_frame`].
     pub(crate) crop_draft: Option<(InstanceId, ParamValue)>,
     /// When a second finger cancelled the crop drag that holds `crop_draft` (clock time).

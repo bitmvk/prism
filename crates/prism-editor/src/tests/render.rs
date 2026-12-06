@@ -158,7 +158,7 @@ fn a_geometry_drag_reuses_the_proxy() {
     });
     for angle in [3.0f32, 7.0, 12.0] {
         rt.update(|s, _| set_param(s, id, &path, angle, Quality::Interactive));
-        settle(&mut rt, "interactive straighten", idle);
+        settle(&mut rt, "interactive straighten", idle_but_held);
         assert!(rt.state.geometry_drag.is_some());
         assert_eq!(
             eng.debug_stats().proxy_builds,
@@ -3600,7 +3600,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
         assert_eq!(generation(&rt.state), started, "step {step} renders nothing");
         rt.frame(1.0 / 60.0);
     }
-    settle(&mut rt, "drag base", idle);
+    settle(&mut rt, "drag base", idle_but_held);
     assert_eq!(rt.state.base_rec.as_ref(), Some(&base));
     assert!(preview_warp(&rt.state).is_some(), "the base is warped to the drag");
 

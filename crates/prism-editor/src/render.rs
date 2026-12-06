@@ -682,6 +682,19 @@ impl State {
         self.render_inner(quality, true, true);
     }
 
+    /// Whether the fit base shows other geometry than `rec` (a geometry drag's identity
+    /// base, or a geometry edit whose fit has not landed): the fit layer then must not wait
+    /// for the tiles above it, since zooming out would show the base warped, with gaps.
+    pub(crate) fn base_shows_other_geometry(&self, rec: Option<&EditRecord>) -> bool {
+        let Some(eng) = self.engine.as_ref() else {
+            return false;
+        };
+        self.base_rec
+            .as_ref()
+            .zip(rec)
+            .is_some_and(|(base, rec)| only_geometry_differs(eng, base, rec).is_some())
+    }
+
     /// Renders the full fit frame even while zoomed. Used when the frame or the crop view
     /// changed: the base pixels must match the new view before a fresh ROI is derived.
     pub(crate) fn render_fit(&mut self, quality: Quality) {
@@ -690,12 +703,13 @@ impl State {
 
     /// Shows a committed crop at once: when the preview's fit base shows instance `id`
     /// uncropped (its crop view) as the record is now, replaces it with the part inside
-    /// `id`'s crop box, scaled to fit, until the real render lands. The caller returns the
-    /// view to fit first. Only when that is what the render will show: the base is current
-    /// (an edit in a zoomed crop view renders tiles, not the base), `id` is in the photo's
-    /// own stack, nothing enabled above it is a mask or depends on the frame
-    /// ([`frame_sensitive`]), and the cropped frame's size is the box's share of the
-    /// uncropped one. Returns whether it did.
+    /// `id`'s crop box as the crop view frames it (`prism_tools::geometry_crop_view`: the
+    /// base is drawn without Constrain's Scale), scaled to fit, until the real render lands.
+    /// The caller returns the view to fit first. Only when that is what the render will
+    /// show: the base is current (an edit in a zoomed crop view renders tiles, not the
+    /// base), `id` is in the photo's own stack, nothing enabled above it is a mask or
+    /// depends on the frame ([`frame_sensitive`]), and the cropped frame's size is the
+    /// box's share of the uncropped one. Returns whether it did.
     pub(crate) fn show_rough_crop(&mut self, id: InstanceId) -> bool {
         if self.base_crop_view != Some(CropView::Crop(id))
             || !self.has_preview
@@ -741,6 +755,13 @@ impl State {
         };
         let pre = prism_tools::geometry_pre_crop_frame(&inst.params, ctx.frame);
         let crop = bounds(&inst.params, &ctx, ctx.frame);
+        // The part of the base to show: the box over the photo at the base's Scale.
+        let Some(shown) = prism_tools::geometry_crop_view(&inst.params, ctx.frame)
+            .map(|view| bounds(&view, &ctx, ctx.frame))
+        else {
+            return false;
+        };
+        // The edit's frame is the stored box's share of the uncropped frame at its Scale.
         let base = self.base_frame_px;
         let share = [crop.width() / pre[0], crop.height() / pre[1]];
         let matches = |share: f32, base: u32, now: u32| {
@@ -757,10 +778,10 @@ impl State {
         // Not a render of any record: it shows as laid out until the real render lands.
         let cropped = self.preview.crop(
             [
-                px(crop.min.x / pre[0], w),
-                px(crop.min.y / pre[1], h),
-                px(crop.max.x / pre[0], w),
-                px(crop.max.y / pre[1], h),
+                px(shown.min.x / pre[0], w),
+                px(shown.min.y / pre[1], h),
+                px(shown.max.x / pre[0], w),
+                px(shown.max.y / pre[1], h),
             ],
             None,
         );
@@ -875,11 +896,14 @@ impl State {
         // Pyramid tiles are derived from the base preview's frame and crop view. If both
         // match the record's current full output size, schedule tiles directly on the
         // pyramid worker; otherwise render a fresh full fit base first and schedule tiles
-        // once that base lands.
+        // once that base lands. So too when the base shows other geometry (a geometry
+        // drag's identity base, a Straighten in the zoomed crop view): zooming out would
+        // otherwise show it warped, with gaps, until a fit render landed.
         if allow_zoom
             && self.effective_tile_zoom().is_zoomed()
             && self.has_preview
             && self.base_crop_view == next_crop_view
+            && !self.base_shows_other_geometry(Some(&rec))
             && let Ok(frame) = eng.render_size(&rec, RenderRequest::full(1.0))
             && self.base_frame_px == (frame.w, frame.h)
             && frame.w > 0
@@ -2048,7 +2072,8 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     let fit_ahead_of_tiles = s.zoom.is_zoomed()
                         && same_geometry
                         && s.displayed_edited_tile_rev()
-                            .is_some_and(|disp_rev| p.edit_rev > disp_rev);
+                            .is_some_and(|disp_rev| p.edit_rev > disp_rev)
+                        && !s.base_shows_other_geometry(p.rec.as_ref());
                     let prev_stage = s.open_stage;
                     let landed_long_edge = { let (w, h) = p.image.size(); w.max(h) };
                     if !fit_ahead_of_tiles {
@@ -2183,7 +2208,8 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         let fit_ahead_of_tiles = s.zoom.is_zoomed()
                             && same_geometry
                             && s.displayed_edited_tile_rev()
-                                .is_some_and(|disp_rev| p.edit_rev > disp_rev);
+                                .is_some_and(|disp_rev| p.edit_rev > disp_rev)
+                            && !s.base_shows_other_geometry(p.rec.as_ref());
                         if !fit_ahead_of_tiles {
                             if p.frame_px.0 > 0 && p.frame_px.1 > 0 {
                                 s.frame_px = p.frame_px;

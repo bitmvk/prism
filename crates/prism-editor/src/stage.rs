@@ -576,7 +576,11 @@ impl State {
             self.shown_crop_view = next_crop_view;
             // The bump drops a fit render still in flight; one the fit layer still needs
             // is requested again under the new generation, so a later zoom-out finds it.
-            let refit = self.rendered.is_pending() && self.fit_preview_rev != self.edit_rev;
+            // So is one for a base of other geometry (a geometry drag's identity base, whose
+            // release render the bump may have dropped after it ran): zooming out would show
+            // it warped, with gaps.
+            let refit = (self.rendered.is_pending() && self.fit_preview_rev != self.edit_rev)
+                || self.base_shows_other_geometry(self.preview_record().as_ref());
             let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
             self.settle.cancel();
             self.render_in_flight = None;
@@ -750,7 +754,8 @@ pub(crate) fn crop_view(s: &State) -> Option<CropView> {
 /// it can be edited over the whole photo ([`crop_view`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum CropView {
-    /// Crop & Rotate: every transform, no crop, so the crop box can be drawn over it.
+    /// Crop & Rotate: every transform, no crop, so the crop box can be drawn over it, and
+    /// Constrain crop's Scale taken out (`prism_tools::geometry_uncropped`).
     Crop(InstanceId),
 }
 

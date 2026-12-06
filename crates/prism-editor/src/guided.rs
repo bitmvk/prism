@@ -474,9 +474,11 @@ pub(crate) fn nearest_guide(segments: &[Option<GuideSegment>], x: f32, y: f32) -
         .map(|(i, _)| i)
 }
 
-/// The nearest guide endpoint within the standard canvas hit radius.
+/// The nearest guide endpoint with a handle (on the `stage`, [`handle_on_stage`]) within the
+/// standard canvas hit radius.
 pub(crate) fn nearest_guide_endpoint(
     segments: &[Option<GuideSegment>],
+    stage: [f32; 2],
     x: f32,
     y: f32,
 ) -> Option<(usize, usize)> {
@@ -485,6 +487,7 @@ pub(crate) fn nearest_guide_endpoint(
         .enumerate()
         .filter_map(|(i, seg)| seg.map(|(a, b)| (i, a, b)))
         .flat_map(|(i, a, b)| [(i, 0, a), (i, 1, b)])
+        .filter(|&(_, _, at)| handle_on_stage(at, stage))
         .filter_map(|(i, endpoint, at)| {
             let d = ((at[0] - x).powi(2) + (at[1] - y).powi(2)).sqrt();
             (d <= widgets::HIT_R).then_some((i, endpoint, d))
@@ -675,7 +678,7 @@ pub(crate) fn guide_canvas(
                         }
                         return;
                     }
-                    if let Some((index, endpoint)) = nearest_guide_endpoint(&segments, d.x, d.y)
+                    if let Some((index, endpoint)) = nearest_guide_endpoint(&segments, [d.w, d.h], d.x, d.y)
                     {
                         s.clear_photo_tap();
                         s.cancel_original_speculation();

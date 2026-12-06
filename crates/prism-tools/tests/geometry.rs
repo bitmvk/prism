@@ -2252,11 +2252,16 @@ fn committing_the_crop_views_box_keeps_the_picture() {
         };
         let before = corners(&params(&rec));
 
+        let tol = 1e-3 * ctx.frame.width().max(ctx.frame.height());
+        let same = |a: [Pt; 4], b: [Pt; 4]| {
+            a.iter()
+                .zip(&b)
+                .all(|(p, q)| (p.x - q.x).abs() < tol && (p.y - q.y).abs() < tol)
+        };
         let view = prism_tools::geometry_crop_view(&params(&rec), ctx.frame).unwrap();
         assert_eq!(view.get_at_as::<f32>("geometry.scale"), Some(100.0), "{name}");
-        assert_eq!(
-            corners(&view).map(|q| (q.x.round(), q.y.round())),
-            before.map(|q| (q.x.round(), q.y.round())),
+        assert!(
+            same(corners(&view), before),
             "{name}: the view's box frames the edit's picture"
         );
         set(
@@ -2266,19 +2271,39 @@ fn committing_the_crop_views_box_keeps_the_picture() {
         );
         assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0, "{name}: refit to 100 %");
         let after = corners(&params(&rec));
-        let tol = 1e-3 * ctx.frame.width().max(ctx.frame.height());
-        for (a, b) in after.iter().zip(&before) {
-            assert!(
-                (a.x - b.x).abs() < tol && (a.y - b.y).abs() < tol,
-                "{name}: the committed box keeps the picture: {before:?} -> {after:?}"
-            );
-        }
+        assert!(
+            same(after, before),
+            "{name}: the committed box keeps the picture: {before:?} -> {after:?}"
+        );
         // Off Constrain, the view is the edit as it is.
         set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
         set(&mut rec, "geometry.scale", ParamValue::Float(130.0));
         let off = params(&rec);
         assert_eq!(prism_tools::geometry_crop_view(&off, ctx.frame).unwrap(), off);
     }
+
+    // An Offset large enough to put Scale's pivot below the frame: the view's box is kept
+    // inside the frame anyway.
+    let mut rec = pattern_record(&eng, "geom-view-offset");
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    eng.set_param(
+        &mut rec,
+        id,
+        &ParamPath::parse("geometry.offset_y"),
+        ParamValue::Float(100.0),
+    )
+    .unwrap();
+    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let p = rec.find(id).unwrap().params.clone();
+    assert!(geom_f(&rec, id, "geometry.scale") > 150.0);
+    let view = prism_tools::geometry_crop_view(&p, ctx.frame).unwrap();
+    let r = view.get_at_as::<Rect>("crop.rect").unwrap();
+    let pre = prism_tools::geometry_pre_crop_frame(&view, ctx.frame);
+    let eps = 1e-5;
+    assert!(
+        r.min.x >= -eps && r.min.y >= -eps && r.max.x <= pre[0] + eps && r.max.y <= pre[1] + eps,
+        "{r:?} inside {pre:?}"
+    );
 }
 
 /// Under Constrain crop a corner drag stops where the photo at the params' Scale stops

@@ -2809,6 +2809,7 @@ fn a_constrained_pinch_keeps_the_picture_in_its_box() {
     assert_eq!(geometry_scale(&rt, id), 100.0, "the box is covered at 100 %");
 
     // Pinching far out stops on the covered photo: still no zoom through Scale.
+    let pinched_in = crop_rect_of(&rt, id);
     rt.frame(1.0);
     rt.magnify_event(MagnifyEvent::new(-0.9).at(x, y).phase(GesturePhase::Began));
     rt.frame(1.0 / 60.0);
@@ -2816,7 +2817,25 @@ fn a_constrained_pinch_keeps_the_picture_in_its_box() {
     settle(&mut rt, "pinched out", idle);
     assert!(geometry_scale(&rt, id) <= 100.01, "{}", geometry_scale(&rt, id));
     let r = crop_rect_of(&rt, id);
-    assert!(r.width() > 0.5, "it grew back to the covered box: {r:?}");
+    assert!(
+        r.width() > pinched_in.width() * 1.1,
+        "it grew: {pinched_in:?} -> {r:?}"
+    );
+    // To the edge of the covered photo: 1 % more is uncovered.
+    let s = &rt.state;
+    let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
+    let ctx = eng.tool_ctx(rec, id).unwrap();
+    let p = s.find_instance(id).unwrap().params.clone();
+    let c = r.center();
+    let grown = Rect::new(
+        Pt::new(c.x - r.width() * 0.505, c.y - r.height() * 0.505),
+        Pt::new(c.x + r.width() * 0.505, c.y + r.height() * 0.505),
+    );
+    let stop = prism_tools::geometry_covered_toward(&p, &ctx, r, grown);
+    assert!(
+        (stop.width() - r.width()).abs() < 1e-4 && (stop.height() - r.height()).abs() < 1e-4,
+        "the box sits on the coverage limit: {r:?} grows to {stop:?}"
+    );
 }
 
 /// The drawn size of element `key` (its width; handles are round).

@@ -245,7 +245,9 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
 /// base has landed on entering the crop view (at once: before that, `frame_px` and the
 /// aspect are the cropped frame's), and whenever the view is off the framing after that
 /// (animated): the box changed, a resize ended, the stage changed size, or anything else
-/// moved the view. Called from `poll`; true when the view changed.
+/// moved the view. During a geometry slider drag (Straighten under Constrain shrinks the
+/// box every tick) the view follows at once, with no tiles: the drag's base is warped, and
+/// the release renders. Called from `poll`; true when the view changed.
 pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
     let Some(CropView::Crop(id)) = crop_view(s) else {
         s.crop_framed = None;
@@ -259,7 +261,7 @@ pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
     {
         return false;
     }
-    let animate = s.crop_framed.is_some_and(|(at, _, _)| at == id);
+    let animate = s.crop_framed.is_some_and(|(at, _, _)| at == id) && s.geometry_drag.is_none();
     frame_box(s, id, animate, tx)
 }
 

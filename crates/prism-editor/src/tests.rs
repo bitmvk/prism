@@ -138,6 +138,12 @@ pub(super) fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) 
 
 /// No work in flight and every landed answer consumed by `poll`.
 pub(super) fn idle(s: &State) -> bool {
+    idle_but_held(s) && s.crop_settle.is_none()
+}
+
+/// [`idle`] but for the zoomed crop view's sharp tiles, which wait while a slider is held
+/// (`State::crop_settle`).
+pub(super) fn idle_but_held(s: &State) -> bool {
     !s.rendered.is_pending()
         && s.render_in_flight.is_none()
         && !s.proxy_upgrade.is_pending()
@@ -151,7 +157,6 @@ pub(super) fn idle(s: &State) -> bool {
         && !s.settle.is_pending()
         && s.zoom_anim.is_none()
         && s.stage_anim.is_none()
-        && s.crop_settle.is_none()
 }
 
 /// Returns the visible pyramid tile slots at the current zoom level for `ns`.
