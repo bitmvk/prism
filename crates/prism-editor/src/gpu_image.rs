@@ -248,11 +248,17 @@ impl Warp {
     /// Triangles drawing the part `uv` (`[x0, y0, x1, y1]` of the image's frame) of an image
     /// whose current output frame is laid out at `rect` (`[x, y, w, h]`): per vertex, its
     /// position and where it falls in the image's frame. Cells that miss the part are left
-    /// out.
-    fn mesh(&self, rect: [f32; 4], uv: [f32; 4]) -> Vec<[f32; 4]> {
+    /// out, unless `fill`: the fit layer covers the whole frame, and the shader paints what
+    /// the image does not reach white, as a render shows the uncovered frame.
+    pub(crate) fn mesh(&self, rect: [f32; 4], uv: [f32; 4], fill: bool) -> Vec<[f32; 4]> {
         let n = WARP_CELLS;
         let at = |i: usize, j: usize| {
-            let q = self.from[j * (n + 1) + i];
+            let mut q = self.from[j * (n + 1) + i];
+            // A point with no place in the image's frame (past a keystone's horizon) lands
+            // far outside it: white when filling.
+            if fill && !(q[0].is_finite() && q[1].is_finite()) {
+                q = [-1e6, -1e6];
+            }
             let (gx, gy) = (i as f32 / n as f32, j as f32 / n as f32);
             [rect[0] + gx * rect[2], rect[1] + gy * rect[3], q[0], q[1]]
         };
@@ -267,7 +273,7 @@ impl Warp {
                     )
                 });
                 let misses = hi[0] < uv[0] || lo[0] > uv[2] || hi[1] < uv[1] || lo[1] > uv[3];
-                if misses || c.iter().any(|v| !v[2].is_finite() || !v[3].is_finite()) {
+                if (misses && !fill) || c.iter().any(|v| !v[2].is_finite() || !v[3].is_finite()) {
                     continue;
                 }
                 out.extend([c[0], c[1], c[2], c[1], c[3], c[2]]);
@@ -278,7 +284,8 @@ impl Warp {
 }
 
 const SHADER: &str = "
-// flags: srgb blend, nearest, opacity (a fade-in).
+// flags: srgb blend, nearest, opacity (a fade-in), fill (outside `part` is white, not
+// dropped: a warped fit layer covers its whole frame).
 // part: the image's part of its own frame, [x, y, w, h]; `q` positions are in that frame.
 struct U { rect: vec4f, clip: vec4f, fade: vec4<u32>, frame: vec4f, flags: vec4f, part: vec4f }
 @group(0) @binding(0) var<uniform> u: U;
@@ -308,10 +315,14 @@ fn texel(p: vec2i, size: vec2i) -> vec3f {
 }
 @fragment fn fs(v: V) -> @location(0) vec4f {
     let uv = (v.q - u.part.xy) / u.part.zw;
-    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) {
-        discard;
-    }
     let a = clip_alpha(v.pos.xy + u.frame.xy, u.clip, u.fade);
+    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) {
+        if (u.flags.w < 0.5) {
+            discard;
+        }
+        let o = a * u.flags.z;
+        return vec4f(o, o, o, o);
+    }
     let size = vec2i(textureDimensions(img));
     let p = uv * vec2f(size);
     var rgb: vec3f;
@@ -538,7 +549,7 @@ impl Gpu {
                 .as_ref()
                 .is_some_and(|m| Arc::ptr_eq(&m.warp, w) && m.frame == frame);
             if !cached {
-                let mesh = w.mesh(frame, image.uv);
+                let mesh = w.mesh(frame, image.uv, fit);
                 slot.mesh = Some(SlotMesh {
                     warp: w.clone(),
                     frame,
@@ -576,6 +587,7 @@ impl Gpu {
         data[16] = if site.srgb_blend { 1.0 } else { 0.0 };
         data[17] = site.data[0]; // nearest
         data[18] = opacity;
+        data[19] = if fit && mesh.is_some() { 1.0 } else { 0.0 }; // fill
         data[20..24].copy_from_slice(&part);
         queue.write_buffer(&slot.uniforms, 0, bytemuck::cast_slice(&data));
         let group = slot.group.clone();

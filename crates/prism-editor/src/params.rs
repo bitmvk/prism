@@ -100,8 +100,8 @@ pub(crate) fn split_path(path: &[Seg]) -> (ParamPath, &[Seg]) {
 /// Geometry edits whose linked values the tool's `on_change` cannot write, applied to the
 /// same params so they land in the same edit (one undo step):
 /// - A Scale reset to 100 (double-tap; a drag through 100 is not a reset) must refit at
-///   once, but `on_change` cannot rewrite the changed value. Re-running the unchanged
-///   crop-rect path lets Constrain write the fit.
+///   once under Constrain crop, but `on_change` cannot rewrite the changed value.
+///   Re-running the Constrain switch (still on) lets it write the fit.
 /// - The first guide (list empty → non-empty) zeroes manual Vertical, Horizontal and Rotate
 ///   (Straighten follows Rotate), Lightroom-style. `on_change` cannot see the previous list.
 ///   Clearing guides does not restore them; Undo does.
@@ -125,9 +125,9 @@ pub(crate) fn geometry_follow_ups(
     if quality != Quality::Interactive
         && schema.is("geometry.scale")
         && params.get_at_as::<f32>("geometry.scale") == Some(100.0)
-        && let Some(rect) = params.get_at("crop.rect").cloned()
+        && prism_tools::geometry_constrain(params)
     {
-        apply(params, "crop.rect", rect);
+        apply(params, "geometry.constrain", ParamValue::Bool(true));
     } else if schema.is("geometry.guides") && !has_guides(before) && has_guides(params) {
         for key in [
             "geometry.vertical",
@@ -329,13 +329,13 @@ pub(crate) fn current_bool(s: &State, id: InstanceId, path: &[Seg]) -> bool {
         .unwrap_or(false)
 }
 
-/// Re-runs the crop-rect path of every constrained Geometry instance (top level or inside a
-/// masked group), so its `on_change` fits Scale to the current corrected frame (see
-/// `geometry_follow_ups`). An automatic Scale follows the fit both ways; a Scale the user
+/// Re-runs the Constrain switch (still on) of every constrained Geometry instance (top level
+/// or inside a masked group), so its `on_change` fits Scale to the current corrected frame
+/// (see `geometry_follow_ups`). An automatic Scale follows the fit both ways; a Scale the user
 /// set by hand (`scale_manual`) is only ever raised, since a Scale above the fit still
 /// covers the crop.
 pub(crate) fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
-    fn walk(entries: &[StackEntry], out: &mut Vec<(InstanceId, ParamValue)>) {
+    fn walk(entries: &[StackEntry], out: &mut Vec<InstanceId>) {
         for e in entries {
             match e {
                 StackEntry::Tool(i)
@@ -343,7 +343,7 @@ pub(crate) fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
                         && i.tool.0 == "builtin.geometry"
                         && prism_tools::geometry_constrain(&i.params) =>
                 {
-                    out.extend(i.params.get_at("crop.rect").map(|r| (i.id, r.clone())));
+                    out.push(i.id);
                 }
                 StackEntry::Tool(_) => {}
                 StackEntry::Masked(ms) => walk(&ms.entries, out),
@@ -352,14 +352,29 @@ pub(crate) fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
     }
     let mut ids = Vec::new();
     walk(&rec.stack, &mut ids);
-    for (id, rect) in ids {
+    for id in ids {
         let manual = rec.find(id).and_then(|i| {
             i.params
                 .get_at_as::<bool>("geometry.scale_manual")
                 .filter(|m| *m)
                 .and_then(|_| i.params.get_at_as::<f32>("geometry.scale"))
         });
-        let _ = eng.set_param(rec, id, &ParamPath::parse("crop.rect"), rect);
+        let _ = eng.set_param(
+            rec,
+            id,
+            &ParamPath::parse("geometry.constrain"),
+            ParamValue::Bool(true),
+        );
+        // Even 400 % cannot cover the crop: Constrain goes off rather than lie (the switch
+        // itself cannot write its own value).
+        if let Ok(ctx) = eng.tool_ctx(rec, id)
+            && let Some(i) = rec.find_mut(id)
+            && !prism_tools::geometry_can_constrain(&i.params, &ctx)
+            && let Some(ParamValue::Struct(g)) = i.params.0.get_mut("geometry")
+        {
+            g.insert("constrain".into(), ParamValue::Bool(false));
+            continue;
+        }
         let refit = rec
             .find(id)
             .and_then(|i| i.params.get_at_as::<f32>("geometry.scale"));

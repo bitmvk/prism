@@ -86,9 +86,17 @@ fn level_one_edits_write_level_two_values_through_set_param() {
         eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap()
     };
 
-    // Straighten is geometry.rotate; Constrain (on by default) zooms to cover the frame.
+    // Straighten is geometry.rotate. Constrain (on by default) belongs to the Geometry tab:
+    // Straighten (Crop & Rotate) leaves Scale alone, the same tilt through Rotate zooms to
+    // cover the frame.
     set(&mut rec, "crop.straighten", ParamValue::Float(10.0));
     assert_eq!(geom_f(&rec, id, "geometry.rotate"), 10.0);
+    assert_eq!(
+        geom_f(&rec, id, "geometry.scale"),
+        100.0,
+        "Straighten never refits"
+    );
+    set(&mut rec, "geometry.rotate", ParamValue::Float(10.0));
     let fit10 = geom_f(&rec, id, "geometry.scale");
     assert!(fit10 > 110.0 && fit10 < 140.0, "fit scale {fit10}");
 
@@ -179,10 +187,12 @@ fn constrain_on_straighten_15_leaves_no_empty_pixels() {
     for angle in [-35.0f32, -15.0, 7.5, 15.0, 35.0, 45.0] {
         let mut rec = flat_record(&eng, "geom-str", 0.5);
         let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+        // The tilt through the Geometry tab's Rotate (the same value as Straighten), which
+        // Constrain fits.
         eng.set_param(
             &mut rec,
             id,
-            &"crop.straighten".into(),
+            &"geometry.rotate".into(),
             ParamValue::Float(angle),
         )
         .unwrap();
@@ -307,19 +317,20 @@ fn distortion_zero_is_identity_and_extremes_round_trip() {
 #[test]
 fn constrain_fits_the_crop_not_the_whole_frame() {
     let eng = engine();
-    // Straighten the full frame: the reference fit.
+    // Tilt the full frame (Rotate, which Constrain fits): the reference fit.
     let mut full = flat_record(&eng, "geom-fit-full", 0.5);
     let full_id = push(&eng, &mut full, "builtin.geometry", |_| {});
     eng.set_param(
         &mut full,
         full_id,
-        &"crop.straighten".into(),
+        &"geometry.rotate".into(),
         ParamValue::Float(10.0),
     )
     .unwrap();
     let fit_full = geom_f(&full, full_id, "geometry.scale");
 
-    // The same tilt on a central-quarter crop needs less zoom to cover only that crop.
+    // The same tilt on a central-quarter crop needs less zoom to cover only that crop. The
+    // box is set first (crop changes never refit), then the tilt fits it.
     let mut rec = flat_record(&eng, "geom-fit-crop", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let frame = eng.tool_ctx(&rec, id).unwrap().frame;
@@ -338,7 +349,7 @@ fn constrain_fits_the_crop_not_the_whole_frame() {
     eng.set_param(
         &mut rec,
         id,
-        &"crop.straighten".into(),
+        &"geometry.rotate".into(),
         ParamValue::Float(10.0),
     )
     .unwrap();
@@ -622,11 +633,12 @@ fn vignette_after_straighten_is_centered_and_axis_aligned_on_output_frame() {
     let g = inst(&eng, &mut rec, "builtin.geometry", |_| {});
     let g_id = g.id;
     rec.stack.insert(g_idx, StackEntry::Tool(g));
-    // Through set_param, so Constrain crop zooms the tilt to cover the frame.
+    // Through set_param on Rotate (the same value as Straighten), so Constrain crop zooms
+    // the tilt to cover the frame.
     eng.set_param(
         &mut rec,
         g_id,
-        &"crop.straighten".into(),
+        &"geometry.rotate".into(),
         ParamValue::Float(15.0),
     )
     .unwrap();
@@ -696,10 +708,11 @@ fn radial_mask_after_geometry_uses_post_geometry_frame() {
     let g = push(&eng, &mut rec, "builtin.geometry", |p| {
         set_field(p, "crop", "aspect", 2usize); // 1:1 square
     });
+    // A tilt Constrain fits (Rotate; Straighten would leave Scale at 100 %).
     eng.set_param(
         &mut rec,
         g,
-        &"crop.straighten".into(),
+        &"geometry.rotate".into(),
         ParamValue::Float(12.0),
     )
     .unwrap();
@@ -1004,8 +1017,8 @@ fn whole_struct_writes_keep_straighten_and_rotate_in_sync() {
             _ => panic!("missing struct {key}"),
         };
 
-    // A whole `crop` write carries Straighten: Geometry › Rotate must follow, and Constrain
-    // must refit for the new tilt.
+    // A whole `crop` write carries Straighten: Geometry › Rotate must follow. It is a
+    // Crop & Rotate change, so Constrain leaves Scale alone.
     let mut crop = map(&rec, "crop");
     crop.insert("straighten".into(), ParamValue::Float(7.0));
     eng.set_param(
@@ -1016,9 +1029,10 @@ fn whole_struct_writes_keep_straighten_and_rotate_in_sync() {
     )
     .unwrap();
     assert_eq!(geom_f(&rec, id, "geometry.rotate"), 7.0);
-    assert!(
-        geom_f(&rec, id, "geometry.scale") > 100.0,
-        "Constrain refit after a whole crop write"
+    assert_eq!(
+        geom_f(&rec, id, "geometry.scale"),
+        100.0,
+        "a whole crop write never refits"
     );
 
     // And a whole `geometry` write carries Rotate: Crop & Rotate › Straighten must follow.
@@ -1307,8 +1321,9 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
     }
 }
 
-/// `geometry.constrain` alone decides whether Scale auto-fits: on by default, and once
-/// switched off, Crop & Rotate leaves empty corners even with Geometry untouched.
+/// `geometry.constrain` alone decides whether Scale auto-fits a Geometry change: on by
+/// default, and once switched off, a tilt leaves empty corners even with the other Geometry
+/// sliders untouched. Crop & Rotate (Straighten) never refits.
 #[test]
 fn constrain_switch_is_the_only_rule() {
     let eng = engine();
@@ -1324,12 +1339,19 @@ fn constrain_switch_is_the_only_rule() {
             .get_at_as::<bool>("geometry.constrain")
     };
 
-    // 1. On by default: straightening auto-zooms to cover, across ticks.
+    // 1. On by default: Rotate auto-zooms to cover, across ticks; the same tilt through
+    //    Straighten does not.
     assert_eq!(constrain(&rec), Some(true));
     set(&mut rec, "crop.straighten", ParamValue::Float(10.0));
+    assert_eq!(
+        geom_f(&rec, id, "geometry.scale"),
+        100.0,
+        "Straighten leaves Scale alone"
+    );
+    set(&mut rec, "geometry.rotate", ParamValue::Float(10.0));
     let fit10 = geom_f(&rec, id, "geometry.scale");
-    assert!(fit10 > 100.0, "straighten zooms: {fit10}");
-    set(&mut rec, "crop.straighten", ParamValue::Float(15.0));
+    assert!(fit10 > 100.0, "rotate zooms: {fit10}");
+    set(&mut rec, "geometry.rotate", ParamValue::Float(15.0));
     let fit15 = geom_f(&rec, id, "geometry.scale");
     assert!(fit15 > fit10, "second tick keeps constraining: {fit15} > {fit10}");
 
@@ -1337,19 +1359,19 @@ fn constrain_switch_is_the_only_rule() {
     set(&mut rec, "geometry.vertical", ParamValue::Float(30.0));
     assert_eq!(constrain(&rec), Some(true));
     let fit_both = geom_f(&rec, id, "geometry.scale");
-    assert!(fit_both > fit15, "vertical + straighten fits: {fit_both}");
+    assert!(fit_both > fit15, "vertical + rotate fits: {fit_both}");
 
-    // 3. Off without touching a slider: back to 100 %, and Crop & Rotate stays unconstrained
-    //    even after Geometry is back at its defaults.
+    // 3. Off without touching a slider: back to 100 %, and Rotate stays unconstrained even
+    //    after the other Geometry sliders are back at their defaults.
     set(&mut rec, "geometry.vertical", ParamValue::Float(0.0));
     set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
     assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
-    set(&mut rec, "crop.straighten", ParamValue::Float(20.0));
+    set(&mut rec, "geometry.rotate", ParamValue::Float(20.0));
     assert_eq!(constrain(&rec), Some(false));
     assert_eq!(
         geom_f(&rec, id, "geometry.scale"),
         100.0,
-        "switched off, straighten leaves empty corners"
+        "switched off, rotate leaves empty corners"
     );
     set(&mut rec, "geometry.vertical", ParamValue::Float(30.0));
     assert_eq!(constrain(&rec), Some(false), "nothing turns it back on");
@@ -1360,7 +1382,8 @@ fn constrain_switch_is_the_only_rule() {
 }
 
 /// A Scale set by hand with Constrain off survives crop and straighten changes; with
-/// Constrain on, a reset to 100 refits at once and later changes keep fitting.
+/// Constrain on, a reset to 100 refits at once (the app re-runs the Constrain switch) and
+/// later Geometry changes keep fitting.
 #[test]
 fn hand_set_scale_survives_crop_changes_while_off_and_reset_refits_while_on() {
     let eng = engine();
@@ -1371,9 +1394,9 @@ fn hand_set_scale_survives_crop_changes_while_off_and_reset_refits_while_on() {
     };
     let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
 
-    // Straighten with Constrain on (the default) -> auto-fit raises Scale above 100,
+    // Rotate with Constrain on (the default) -> auto-fit raises Scale above 100,
     // scale_manual stays false.
-    set(&mut rec, "crop.straighten", ParamValue::Float(10.0));
+    set(&mut rec, "geometry.rotate", ParamValue::Float(10.0));
     let fit10 = geom_f(&rec, id, "geometry.scale");
     assert!(fit10 > 100.0);
     assert_eq!(
@@ -1417,20 +1440,27 @@ fn hand_set_scale_survives_crop_changes_while_off_and_reset_refits_while_on() {
         params(&rec).get_at_as::<bool>("geometry.scale_manual"),
         Some(false)
     );
-    // The app re-runs the unchanged crop-rect path after a Scale reset because the core
+    // The app re-runs the Constrain switch (still on) after a Scale reset because the core
     // restores the changed scale; that lets Constrain write the fit in the same app edit.
-    let rect = params(&rec).get_at("crop.rect").cloned().unwrap();
-    set(&mut rec, "crop.rect", rect);
+    set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
+    let fit15 = geom_f(&rec, id, "geometry.scale");
     assert!(
-        geom_f(&rec, id, "geometry.scale") > 100.0,
-        "resetting Scale re-fits for the current straighten at once"
+        fit15 > 100.0,
+        "resetting Scale re-fits for the current tilt at once"
     );
 
-    // Next crop/straighten change auto-fits again.
+    // A crop change leaves the fit alone; the next Geometry change auto-fits again.
     set(&mut rec, "crop.straighten", ParamValue::Float(12.0));
+    assert_eq!(
+        geom_f(&rec, id, "geometry.scale"),
+        fit15,
+        "Straighten never refits"
+    );
+    set(&mut rec, "geometry.rotate", ParamValue::Float(12.0));
+    let fit12 = geom_f(&rec, id, "geometry.scale");
     assert!(
-        geom_f(&rec, id, "geometry.scale") > 100.0,
-        "resetting Scale re-enables auto-fit on next straighten"
+        fit12 > 100.0 && fit12 < fit15,
+        "resetting Scale re-enables auto-fit on the next Rotate: {fit12}"
     );
 }
 
@@ -1589,13 +1619,16 @@ fn crop_rect_drag_moves_the_box_inside_the_frame() {
     assert!((r.width() - start.width()).abs() < 1e-5);
 }
 
-/// Under Constrain crop with a rotated image, the drag callback moves the crop box keeping
-/// Scale (the app writes the moving box without `on_change`, so the photo never zooms under
-/// the finger) and only as far as the image at that Scale covers it. Committing the move
-/// (`set_param`, as on release) refits Scale: a box moved toward the centre zooms back out.
-/// `setup` is applied (through `set_param`, so linking and Constrain run) before the box is
-/// set to a square near the top-left corner (any aspect preset keeps it).
-fn constrained_move_keeps_scale(name: &str, setup: &[(&str, ParamValue)]) {
+/// Constrain crop belongs to the Geometry tab, so under it, with a tilted image, the drag
+/// callback moves the crop box anywhere in the frame (only the frame stops it), keeping
+/// Scale and size (the app writes the moving box without `on_change`, so the photo never
+/// zooms under the finger). A box moved off the covered photo is reported uncovered
+/// ([`prism_tools::geometry_crop_covered`]). Committing the move (`set_param`, as on
+/// release) takes Scale back to 100 %: the box is set over the photo at 100 %.
+/// `setup` is applied (through `set_param`, so linking runs) before the box is set to a
+/// square near the top-left corner (any aspect preset keeps it); a Rotate write then fits
+/// Scale to that box.
+fn constrained_move_reaches_the_frame(name: &str, setup: &[(&str, ParamValue)]) {
     let eng = engine();
     let mut base = pattern_record(&eng, name);
     let id = push(&eng, &mut base, "builtin.geometry", |_| {});
@@ -1616,6 +1649,8 @@ fn constrained_move_keeps_scale(name: &str, setup: &[(&str, ParamValue)]) {
         Pt::new(margin + 2.0 * half, margin + 2.0 * half),
     );
     set(&mut base, "crop.rect", ParamValue::Rect(start));
+    let rotate = geom_f(&base, id, "geometry.rotate");
+    set(&mut base, "geometry.rotate", ParamValue::Float(rotate));
     let scale = geom_f(&base, id, "geometry.scale");
     assert!(
         scale > 100.0,
@@ -1627,23 +1662,13 @@ fn constrained_move_keeps_scale(name: &str, setup: &[(&str, ParamValue)]) {
         .unwrap()
         .clone();
     let cb = &def.callbacks;
-    let covered = |p: &prism_core::Params| {
-        let out = cb.bounds.as_ref().unwrap()(p, &ctx, ctx.frame);
-        let (w, h) = (out.width(), out.height());
-        let tol = 1e-3 * ctx.frame.width().max(ctx.frame.height());
-        [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
-            .iter()
-            .all(|&(x, y)| {
-                let q = cb.inverse.as_ref().unwrap()(p, &ctx, Pt::new(x, y));
-                q.x >= ctx.frame.min.x - tol
-                    && q.y >= ctx.frame.min.y - tol
-                    && q.x <= ctx.frame.max.x + tol
-                    && q.y <= ctx.frame.max.y + tol
-            })
-    };
     let before = params(&base).get_at_as::<Rect>("crop.rect").unwrap();
-    assert!(covered(&params(&base)), "{name}: covered before the move");
+    assert!(
+        prism_tools::geometry_crop_covered(&params(&base), &ctx),
+        "{name}: covered before the move"
+    );
     let centre = Pt::new(pre[0] * 0.5, pre[1] * 0.5);
+    let tol = 1e-3 * pre[0].max(pre[1]);
     for target in [centre, Pt::new(pre[0], pre[1])] {
         let mut rec = base.clone();
         let mut p = params(&rec);
@@ -1654,52 +1679,49 @@ fn constrained_move_keeps_scale(name: &str, setup: &[(&str, ParamValue)]) {
             Some(scale),
             "{name}: a move keeps Scale under the finger"
         );
-        assert!(covered(&p), "{name}: no white while moving to {target:?}");
         assert!(
             (moved.width() - before.width()).abs() < 1e-4
                 && (moved.height() - before.height()).abs() < 1e-4,
             "{name}: a move keeps the size"
         );
-        let travel =
-            (moved.center().x - before.center().x).hypot(moved.center().y - before.center().y);
-        assert!(
-            travel > 0.02 * pre[0].max(pre[1]),
-            "{name}: the box moved toward {target:?}: {before:?} -> {moved:?}"
-        );
-        // The box went as far as coverage at this Scale allows: a second drag there goes
-        // no further.
-        let mut far = p.clone();
-        cb.drag.as_ref().unwrap()(&mut far, &ctx, "rect", target);
-        let again = far.get_at_as::<Rect>("crop.rect").unwrap();
-        let tol = 1e-3 * pre[0].max(pre[1]);
-        assert!(
-            (again.min.x - moved.min.x).abs() < tol && (again.min.y - moved.min.y).abs() < tol,
-            "{name}: a second drag to {target:?} goes no further: {moved:?} -> {again:?}"
-        );
-        // Release: the commit refits Scale for the moved box.
-        set(&mut rec, "crop.rect", ParamValue::Rect(moved));
-        let refit = geom_f(&rec, id, "geometry.scale");
-        assert!(
-            refit <= scale + 1e-3,
-            "{name}: the refit after a move never zooms in: {scale} -> {refit}"
-        );
-        assert!(
-            covered(&params(&rec)),
-            "{name}: no white after moving to {target:?}"
-        );
         if target == centre {
+            // Unclamped: the centre lands on the target.
             assert!(
-                refit < scale - 0.1,
-                "{name}: toward the centre the release zooms out: {scale} -> {refit}"
+                (moved.center().x - centre.x).abs() < tol
+                    && (moved.center().y - centre.y).abs() < tol,
+                "{name}: the box reached the centre: {moved:?}"
+            );
+        } else {
+            // Past the covered photo, up to the frame corner: the tilt leaves white there.
+            assert!(
+                (moved.max.x - pre[0]).abs() < tol && (moved.max.y - pre[1]).abs() < tol,
+                "{name}: the box reached the frame corner: {moved:?}"
+            );
+            assert!(
+                !prism_tools::geometry_crop_covered(&p, &ctx),
+                "{name}: the box at the frame corner is off the covered photo"
             );
         }
+        // Release: the commit takes Scale back to 100 %.
+        set(&mut rec, "crop.rect", ParamValue::Rect(moved));
+        assert_eq!(
+            geom_f(&rec, id, "geometry.scale"),
+            100.0,
+            "{name}: the release goes back to 100 %"
+        );
+        assert_eq!(
+            params(&rec).get_at_as::<bool>("geometry.scale_manual"),
+            Some(false),
+            "{name}"
+        );
     }
 }
 
-/// Constrain crop refits Scale both ways: growing the crop box zooms in, shrinking it zooms
-/// back out.
+/// Constrain crop fits the box it finds on a Geometry change: a larger box needs more zoom
+/// and a smaller one less. Crop box writes alone never refit (under Constrain they take
+/// Scale back to 100 %).
 #[test]
-fn constrain_refits_scale_when_the_box_shrinks() {
+fn constrain_fit_follows_the_box_size() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-shrink-refit");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
@@ -1707,7 +1729,7 @@ fn constrain_refits_scale_when_the_box_shrinks() {
         eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
     };
     set(&mut rec, "crop.aspect", ParamValue::Enum(1));
-    set(&mut rec, "crop.straighten", ParamValue::Float(10.0));
+    set(&mut rec, "geometry.rotate", ParamValue::Float(10.0));
     set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
     let ctx = eng.tool_ctx(&rec, id).unwrap();
     let pre = prism_tools::geometry_pre_crop_frame(&rec.find(id).unwrap().params, ctx.frame);
@@ -1719,39 +1741,43 @@ fn constrain_refits_scale_when_the_box_shrinks() {
         ))
     };
     let side = pre[0].min(pre[1]);
-    set(&mut rec, "crop.rect", square(0.1 * side));
-    let small = geom_f(&rec, id, "geometry.scale");
-    set(&mut rec, "crop.rect", square(0.45 * side));
-    let large = geom_f(&rec, id, "geometry.scale");
-    assert!(large > small + 0.5, "growing zooms in: {small} -> {large}");
-    set(&mut rec, "crop.rect", square(0.1 * side));
-    let back = geom_f(&rec, id, "geometry.scale");
+    // Sets the box (Scale back to 100 %), then fits it with a Rotate write.
+    let fit_for = |rec: &mut prism_core::EditRecord, half: f32| {
+        set(rec, "crop.rect", square(half * side));
+        assert_eq!(geom_f(rec, id, "geometry.scale"), 100.0, "a box write never fits");
+        set(rec, "geometry.rotate", ParamValue::Float(10.0));
+        geom_f(rec, id, "geometry.scale")
+    };
+    let small = fit_for(&mut rec, 0.1);
+    let large = fit_for(&mut rec, 0.45);
+    assert!(large > small + 0.5, "a larger box zooms in: {small} -> {large}");
+    let back = fit_for(&mut rec, 0.1);
     assert!(
         (back - small).abs() < 1e-2,
-        "shrinking zooms back out: {large} -> {back} (want {small})"
+        "a smaller box zooms back out: {large} -> {back} (want {small})"
     );
 }
 
 #[test]
-fn crop_move_under_constrain_with_straighten_keeps_scale() {
-    constrained_move_keeps_scale(
+fn crop_move_under_constrain_with_a_tilt_reaches_the_frame() {
+    constrained_move_reaches_the_frame(
         "geom-move-straighten",
         &[
             ("crop.aspect", ParamValue::Enum(1)),
-            ("crop.straighten", ParamValue::Float(10.0)),
+            ("geometry.rotate", ParamValue::Float(10.0)),
         ],
     );
 }
 
 #[test]
-fn crop_move_under_constrain_with_aspect_and_rotate90_keeps_scale() {
+fn crop_move_under_constrain_with_aspect_and_rotate90_reaches_the_frame() {
     // 1:1 on the turned frame, plus a tilt so Constrain has to zoom.
-    constrained_move_keeps_scale(
+    constrained_move_reaches_the_frame(
         "geom-move-rot90",
         &[
             ("crop.aspect", ParamValue::Enum(2)),
             ("crop.rotate90", ParamValue::Enum(1)),
-            ("crop.straighten", ParamValue::Float(-8.0)),
+            ("geometry.rotate", ParamValue::Float(-8.0)),
         ],
     );
 }
@@ -2095,15 +2121,15 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
 /// (so its Scale is fitted), and a touched one (a warp, a guide, shown or hidden, or a Scale
 /// set by hand) only with the switch on. Untouched records get true; touched ones keep their
 /// stored value (missing was v5's default, false). Only `constrain` is rewritten, and no
-/// render reads it, so each renders as before; the next crop change fits exactly when v5's
-/// would have (later edits follow v6's single rule).
+/// render reads it, so each renders as before; the next Rotate change fits exactly when
+/// v5's would have (later edits follow v6's single rule; crop changes no longer refit).
 #[test]
 fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
     use prism_core::params::ParamValue as V;
     let eng = engine();
     let mut fitted = flat_record(&eng, "geom-v5-fit", 0.5);
     let fid = push(&eng, &mut fitted, "builtin.geometry", |_| {});
-    eng.set_param(&mut fitted, fid, &ParamPath::parse("crop.straighten"), V::Float(10.0))
+    eng.set_param(&mut fitted, fid, &ParamPath::parse("geometry.rotate"), V::Float(10.0))
         .unwrap();
     let fit = geom_f(&fitted, fid, "geometry.scale");
     assert!(fit > 100.0);
@@ -2162,12 +2188,10 @@ fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
         assert_eq!(rest, old, "only constrain is rewritten: {case}");
         assert!(eng.validate(&rec).is_empty(), "{case}");
 
-        // The crop-rect path (what a crop change and the lens-warp refit run) fits exactly
-        // when v5 would have: an untouched record keeps its fit, a touched one with the
-        // switch off keeps its Scale.
+        // A Rotate write (a Geometry change) fits exactly when v5 would have: an untouched
+        // record keeps its fit, a touched one with the switch off keeps its Scale.
         let scale = geom_f(&rec, id, "geometry.scale");
-        let rect = rec.find(id).unwrap().params.get_at("crop.rect").cloned().unwrap();
-        eng.set_param(&mut rec, id, &ParamPath::parse("crop.rect"), rect)
+        eng.set_param(&mut rec, id, &ParamPath::parse("geometry.rotate"), V::Float(10.0))
             .unwrap();
         let after = geom_f(&rec, id, "geometry.scale");
         if want {
@@ -2180,7 +2204,7 @@ fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
 
 /// The Crop & Rotate view under Constrain crop (`geometry_crop_view`): the photo at Scale
 /// 100 % and a box that frames the same picture as the edit. Committing that box (as a crop
-/// gesture's release does) refits Scale to 100 % and keeps the picture: every output corner
+/// gesture's release does) takes Scale back to 100 % and keeps the picture: every output corner
 /// maps to the same input point as before. Holds with Offset (Scale's pivot moves), rotate
 /// 90° and flips (the pivot is carried into the pre-crop frame).
 #[test]
@@ -2190,7 +2214,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
             "geom-view-tilt",
             &[
                 ("crop.aspect", ParamValue::Enum(1)),
-                ("crop.straighten", ParamValue::Float(10.0)),
+                ("geometry.rotate", ParamValue::Float(10.0)),
             ],
         ),
         (
@@ -2208,7 +2232,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
                 ("crop.rotate90", ParamValue::Enum(1)),
                 ("crop.flip_h", ParamValue::Bool(true)),
                 ("crop.flip_v", ParamValue::Bool(true)),
-                ("crop.straighten", ParamValue::Float(-7.0)),
+                ("geometry.rotate", ParamValue::Float(-7.0)),
                 ("geometry.offset_x", ParamValue::Float(10.0)),
             ],
         ),
@@ -2241,6 +2265,9 @@ fn committing_the_crop_views_box_keeps_the_picture() {
                 Pt::new(pre[0] * 0.9, pre[1] * 0.85),
             )),
         );
+        // A box write never fits; a Geometry change (Rotate, rewritten as it is) fits it.
+        let rotate = geom_f(&rec, id, "geometry.rotate");
+        set(&mut rec, "geometry.rotate", ParamValue::Float(rotate));
         let scale = geom_f(&rec, id, "geometry.scale");
         assert!(scale > 100.5, "{name}: Constrain zoomed in: {scale}");
         // Output corners → input points.
@@ -2269,7 +2296,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
             "crop.rect",
             view.get_at("crop.rect").unwrap().clone(),
         );
-        assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0, "{name}: refit to 100 %");
+        assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0, "{name}: back to 100 %");
         let after = corners(&params(&rec));
         assert!(
             same(after, before),
@@ -2306,10 +2333,11 @@ fn committing_the_crop_views_box_keeps_the_picture() {
     );
 }
 
-/// Under Constrain crop a corner drag stops where the photo at the params' Scale stops
-/// covering the box (the crop view drags at 100 %), so its release never refits Scale.
+/// Constrain crop belongs to the Geometry tab, so a corner drag in the crop view (the photo
+/// at 100 %, [`prism_tools::geometry_crop_view`]) reaches anywhere in the frame, past the
+/// covered photo: `geometry_crop_covered` tells the two apart. The release commits at 100 %.
 #[test]
-fn a_constrained_corner_drag_stops_on_the_covered_photo() {
+fn a_constrained_corner_drag_reaches_the_frame_corner() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-corner-covered");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
@@ -2317,7 +2345,8 @@ fn a_constrained_corner_drag_stops_on_the_covered_photo() {
         eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
     };
     set(&mut rec, "crop.aspect", ParamValue::Enum(1));
-    set(&mut rec, "crop.straighten", ParamValue::Float(12.0));
+    set(&mut rec, "geometry.rotate", ParamValue::Float(12.0));
+    assert!(geom_f(&rec, id, "geometry.scale") > 100.0);
     let ctx = eng.tool_ctx(&rec, id).unwrap();
     let def = eng
         .registry()
@@ -2326,24 +2355,32 @@ fn a_constrained_corner_drag_stops_on_the_covered_photo() {
         .clone();
     let view = prism_tools::geometry_crop_view(&rec.find(id).unwrap().params, ctx.frame).unwrap();
     let start = view.get_at_as::<Rect>("crop.rect").unwrap();
+    assert!(
+        prism_tools::geometry_crop_covered(&view, &ctx),
+        "the view's box frames the covered picture"
+    );
     let pre = prism_tools::geometry_pre_crop_frame(&view, ctx.frame);
+    let corner = Pt::new(pre[0], pre[1]);
     let mut p = view.clone();
-    def.callbacks.drag.as_ref().unwrap()(&mut p, &ctx, "br", Pt::new(pre[0], pre[1]));
+    def.callbacks.drag.as_ref().unwrap()(&mut p, &ctx, "br", corner);
     let r = p.get_at_as::<Rect>("crop.rect").unwrap();
     assert_eq!(r.min, start.min, "the opposite corner stays");
-    // Already the largest covered box from this anchor: the drag cannot grow it past that.
-    assert!(r.width() <= start.width() * 1.01, "{start:?} -> {r:?}");
+    assert!(
+        (r.max.x - corner.x).abs() < 1e-3 && (r.max.y - corner.y).abs() < 1e-3,
+        "the drag lands on the frame corner: {start:?} -> {r:?}"
+    );
+    assert!(
+        !prism_tools::geometry_crop_covered(&p, &ctx),
+        "the tilt leaves white in the grown box"
+    );
     // Shrinking stays free.
     let mut q = view.clone();
     let mid = Pt::new(start.center().x, start.center().y);
     def.callbacks.drag.as_ref().unwrap()(&mut q, &ctx, "br", mid);
     let small = q.get_at_as::<Rect>("crop.rect").unwrap();
     assert!((small.max.x - mid.x).abs() < 1e-3 && (small.max.y - mid.y).abs() < 1e-3);
-    // Shrunk then dragged back out: it grows until it stops covering, then commits at 100 %.
-    let mut back = q.clone();
-    def.callbacks.drag.as_ref().unwrap()(&mut back, &ctx, "br", Pt::new(pre[0], pre[1]));
-    let grown = back.get_at_as::<Rect>("crop.rect").unwrap();
-    assert!(grown.width() > small.width() * 1.2, "{small:?} -> {grown:?}");
-    set(&mut rec, "crop.rect", ParamValue::Rect(grown));
-    assert!(geom_f(&rec, id, "geometry.scale") <= 100.01);
+    assert!(prism_tools::geometry_crop_covered(&q, &ctx));
+    // The release commits the grown box at 100 %.
+    set(&mut rec, "crop.rect", ParamValue::Rect(r));
+    assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
 }

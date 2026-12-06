@@ -3562,6 +3562,35 @@ fn geometry_edit_warps_the_shown_preview_until_its_render_lands() {
     assert!(preview_warp(&rt.state).is_none(), "the landed render needs no warp");
 }
 
+/// A warped fit layer covers its whole frame: where the image it shows does not reach (a
+/// tilt uncovers the new frame's corners), its cells are still drawn, white (the shader's
+/// fill), instead of being left out so the stage shows black through them. Tiles, drawn
+/// over the fit layer, leave them out.
+#[test]
+fn a_warped_fit_layer_fills_its_whole_frame() {
+    use crate::gpu_image::{WARP_CELLS, Warp};
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.unwrap();
+    let eng = rt.state.engine.clone().unwrap();
+    let before = rt.state.rec.clone().unwrap();
+    let mut after = before.clone();
+    for (path, v) in [
+        ("geometry.constrain", ParamValue::Bool(false)),
+        ("geometry.rotate", ParamValue::Float(20.0)),
+    ] {
+        eng.set_param(&mut after, id, &ParamPath::parse(path), v).unwrap();
+    }
+    let map = eng.output_map(&before, &after).unwrap().expect("a geometry map");
+    let warp = Warp::new(&map).expect("the tilt moves pixels");
+    let rect = [0.0, 0.0, 320.0, 200.0];
+    let all = WARP_CELLS * WARP_CELLS * 6;
+    let dropped = warp.mesh(rect, [0.0, 0.0, 1.0, 1.0], false).len();
+    assert!(dropped < all, "the tilted corners miss the old image: {dropped} of {all}");
+    assert_eq!(warp.mesh(rect, [0.0, 0.0, 1.0, 1.0], true).len(), all, "filled: every cell");
+}
+
 /// A geometry drag renders once, at its start, with the dragged instance at identity; the
 /// display warps that render through every step, and the release renders the edit itself.
 #[test]

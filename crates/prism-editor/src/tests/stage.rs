@@ -2745,17 +2745,20 @@ fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
     assert_eq!(crop_rect_of(&rt, id), test_frame());
 }
 
-/// Under Constrain crop (a tilt zooms the photo through Scale) a pinch in the crop view
-/// keeps exactly what is inside its box when the fingers lift: the commit's refit does not
-/// zoom the picture or move the view. The view shows the photo at Scale 100 % with the
-/// box on the covered part, and a pinch out stops where the photo stops covering the box.
+/// Crop & Rotate ignores Constrain crop (it belongs to the Geometry tab). With a Geometry
+/// tilt that Constrain zoomed in for, the crop view shows the photo at 100 % and the box
+/// framing the edit's picture; a pinch keeps exactly what is inside its box when the
+/// fingers lift (no zoom, no view jump), and a pinch out reaches the whole frame, white
+/// corners included. Leaving the view keeps Constrain on while the box is covered, and
+/// switches it off when the box holds white.
 #[test]
-fn a_constrained_pinch_keeps_the_picture_in_its_box() {
+fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
     let mut rt = opened();
     let (id, _, _) = open_crop(&mut rt, test_frame());
     let path = |a: &str, b: &str| [Seg::Key(a.into()), Seg::Key(b.into())];
+    // The Geometry tab's Rotate: a change Constrain fits.
     rt.update(|s, _| {
-        set_param_value(s, id, &path("crop", "straighten"), ParamValue::Float(10.0), Quality::Final);
+        set_param_value(s, id, &path("geometry", "rotate"), ParamValue::Float(10.0), Quality::Final);
     });
     settle(&mut rt, "tilted", idle);
     rt.frame(0.0);
@@ -2785,6 +2788,9 @@ fn a_constrained_pinch_keeps_the_picture_in_its_box() {
         close(picture(&rt, true), picture(&rt, false)),
         "the view's box frames the edit's picture"
     );
+    let constrain = |rt: &Runtime<State>| {
+        prism_tools::geometry_constrain(&rt.state.find_instance(id).unwrap().params)
+    };
     let (x, y) = rt.find("preview").expect("preview");
     rt.frame(1.0);
     rt.magnify_event(MagnifyEvent::new(0.3).at(x, y).phase(GesturePhase::Began));
@@ -2806,36 +2812,50 @@ fn a_constrained_pinch_keeps_the_picture_in_its_box() {
         "nor the view: {view:?} -> {:?}",
         (rt.state.zoom.zoom, rt.state.zoom.pan)
     );
-    assert_eq!(geometry_scale(&rt, id), 100.0, "the box is covered at 100 %");
+    assert_eq!(geometry_scale(&rt, id), 100.0, "the edit is at 100 %, like the view");
+    assert!(constrain(&rt));
 
-    // Pinching far out stops on the covered photo: still no zoom through Scale.
-    let pinched_in = crop_rect_of(&rt, id);
+    let geometry_tab = rt
+        .state
+        .engine
+        .as_ref()
+        .unwrap()
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .params
+        .iter()
+        .position(|p| p.key == "geometry")
+        .unwrap();
+    let crop_tab = rt.state.tabs.get(&id).copied().unwrap_or(0);
+    let switch_tab = |rt: &mut Runtime<State>, tab: usize| {
+        rt.update(|s, _| {
+            s.tabs.insert(id, tab);
+        });
+        settle(rt, "tab", idle);
+    };
+    // A covered box: Constrain stays on.
+    switch_tab(&mut rt, geometry_tab);
+    assert!(constrain(&rt), "the box is covered: Constrain stays on");
+    switch_tab(&mut rt, crop_tab);
+    assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
+
+    // Pinching far out reaches the whole frame, white corners included.
     rt.frame(1.0);
     rt.magnify_event(MagnifyEvent::new(-0.9).at(x, y).phase(GesturePhase::Began));
     rt.frame(1.0 / 60.0);
     rt.magnify_event(MagnifyEvent::new(0.0).at(x, y).phase(GesturePhase::Ended));
     settle(&mut rt, "pinched out", idle);
-    assert!(geometry_scale(&rt, id) <= 100.01, "{}", geometry_scale(&rt, id));
     let r = crop_rect_of(&rt, id);
+    let f = test_frame();
     assert!(
-        r.width() > pinched_in.width() * 1.1,
-        "it grew: {pinched_in:?} -> {r:?}"
+        (r.width() - f.width()).abs() < 1e-3 && (r.height() - f.height()).abs() < 1e-3,
+        "the box reaches the whole frame: {r:?}"
     );
-    // To the edge of the covered photo: 1 % more is uncovered.
-    let s = &rt.state;
-    let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
-    let ctx = eng.tool_ctx(rec, id).unwrap();
-    let p = s.find_instance(id).unwrap().params.clone();
-    let c = r.center();
-    let grown = Rect::new(
-        Pt::new(c.x - r.width() * 0.505, c.y - r.height() * 0.505),
-        Pt::new(c.x + r.width() * 0.505, c.y + r.height() * 0.505),
-    );
-    let stop = prism_tools::geometry_covered_toward(&p, &ctx, r, grown);
-    assert!(
-        (stop.width() - r.width()).abs() < 1e-4 && (stop.height() - r.height()).abs() < 1e-4,
-        "the box sits on the coverage limit: {r:?} grows to {stop:?}"
-    );
+    assert_eq!(geometry_scale(&rt, id), 100.0, "no zoom through Scale");
+    assert!(constrain(&rt), "Constrain waits for the view to be left");
+    switch_tab(&mut rt, geometry_tab);
+    assert!(!constrain(&rt), "white in the box: leaving switches Constrain off");
 }
 
 /// The drawn size of element `key` (its width; handles are round).
@@ -3077,10 +3097,10 @@ fn the_crop_view_reframes_the_box_after_a_resize() {
     assert_framed(&rt, id, "after the resize");
 }
 
-/// Under Straighten with Constrain crop, Scale stays put while the crop moves (no zoom under
-/// the finger) and refits on release: a box moved back toward the centre zooms out.
+/// With a Geometry tilt under Constrain crop, Scale stays put while the crop moves (no zoom
+/// under the finger), and the release writes the box at 100 %, as the crop view shows it.
 #[test]
-fn a_crop_move_under_constrain_refits_scale_on_release() {
+fn a_crop_move_under_constrain_holds_scale_and_writes_the_box_at_100() {
     let mut rt = opened();
     let frame = test_frame();
     let h = frame.height();
@@ -3093,22 +3113,16 @@ fn a_crop_move_under_constrain_refits_scale_on_release() {
         set_param_value(
             s,
             id,
-            &path("crop", "straighten"),
-            ParamValue::Float(10.0),
-            Quality::Final,
-        );
-        set_param_value(
-            s,
-            id,
             &path("geometry", "constrain"),
             ParamValue::Bool(true),
             Quality::Final,
         );
+        // The Geometry tab's Rotate: Constrain fits it for the box.
         set_param_value(
             s,
             id,
-            &path("crop", "rect"),
-            ParamValue::Rect(crop),
+            &path("geometry", "rotate"),
+            ParamValue::Float(10.0),
             Quality::Final,
         );
     });
@@ -3141,28 +3155,7 @@ fn a_crop_move_under_constrain_refits_scale_on_release() {
     rt.pointer_up(x - 60.0, y - 30.0);
     settle(&mut rt, "released", idle);
     let after = geometry_scale(&rt, id);
-    assert!(
-        after < scale - 0.1,
-        "the release refits Scale for the more central box: {scale} -> {after}"
-    );
-    // The stored Scale is the refit for the stored box.
-    let mut rec = rt.state.rec.clone().unwrap();
-    let eng = rt.state.engine.clone().unwrap();
-    let r = crop_rect_of(&rt, id);
-    eng.set_param(
-        &mut rec,
-        id,
-        &ParamPath::parse("crop.rect"),
-        ParamValue::Rect(r),
-    )
-    .unwrap();
-    assert_eq!(
-        rec.find(id)
-            .unwrap()
-            .params
-            .get_at_as::<f32>("geometry.scale"),
-        Some(after)
-    );
+    assert_eq!(after, 100.0, "the release writes the box at 100 %, as the view shows it");
 }
 
 /// The screen position (window points) of frame point `pt` in the current view.
@@ -3504,18 +3497,18 @@ fn zooming_out_after_a_dropped_fit_render_shows_the_current_crop_view() {
         set_param_value(
             s,
             id,
-            &path("crop", "straighten"),
-            ParamValue::Float(10.0),
-            Quality::Final,
-        );
-        set_param_value(
-            s,
-            id,
             &path("geometry", "constrain"),
             ParamValue::Bool(true),
             Quality::Final,
         );
-        set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(crop), Quality::Final);
+        // The Geometry tab's Rotate: Constrain fits it for the box.
+        set_param_value(
+            s,
+            id,
+            &path("geometry", "rotate"),
+            ParamValue::Float(10.0),
+            Quality::Final,
+        );
     });
     settle(&mut rt, "tilt", idle);
     let scale = geometry_scale(&rt, id);
@@ -3531,7 +3524,7 @@ fn zooming_out_after_a_dropped_fit_render_shows_the_current_crop_view() {
         s.clear_zoom();
         set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(smaller), Quality::Final);
     });
-    assert_ne!(geometry_scale(&rt, id), scale, "Constrain refit Scale");
+    assert_ne!(geometry_scale(&rt, id), scale, "the box is written at 100 %");
     assert!(rt.state.rendered.is_pending(), "the fit render is in flight");
     // The same box again changes nothing the preview shows: deduped against that render.
     rt.update(|s, _| {
@@ -3622,7 +3615,7 @@ fn a_second_finger_that_never_pinches_still_commits_the_drag() {
 }
 
 /// Under Constrain, a corner drag leaves Scale (and so the photo under the box) as it is
-/// while the finger is down; the release refits it once.
+/// while the finger is down; the release writes the box at 100 %, as the crop view shows it.
 #[test]
 fn a_constrained_corner_drag_refits_scale_only_on_release() {
     let mut rt = opened();
@@ -3633,9 +3626,10 @@ fn a_constrained_corner_drag_refits_scale_only_on_release() {
     let (id, _, _) = open_crop(&mut rt, crop);
     let path = |a: &str, b: &str| [Seg::Key(a.into()), Seg::Key(b.into())];
     rt.update(|s, _| {
-        set_param_value(s, id, &path("crop", "straighten"), ParamValue::Float(10.0), Quality::Final);
-        set_param_value(s, id, &path("geometry", "constrain"), ParamValue::Bool(true), Quality::Final);
         set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(crop), Quality::Final);
+        set_param_value(s, id, &path("geometry", "constrain"), ParamValue::Bool(true), Quality::Final);
+        // The Geometry tab's Rotate: Constrain fits it (Crop & Rotate's changes never do).
+        set_param_value(s, id, &path("geometry", "rotate"), ParamValue::Float(10.0), Quality::Final);
     });
     settle(&mut rt, "constrained", idle);
     rt.frame(0.0);
@@ -3655,7 +3649,7 @@ fn a_constrained_corner_drag_refits_scale_only_on_release() {
     rt.pointer_up(hx + 50.0, hy + 30.0);
     settle(&mut rt, "released", idle);
     let after = geometry_scale(&rt, id);
-    assert!((after - scale).abs() > 0.1, "the release refits Scale: {scale} -> {after}");
+    assert_eq!(after, 100.0, "the release takes Scale to 100 % (was {scale})");
 }
 
 /// A crop view whose fit base was rendered for another view (its render was lost) heals

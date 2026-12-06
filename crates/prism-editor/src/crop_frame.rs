@@ -14,10 +14,11 @@
 //! ([`commit_crop_draft`]): one undo step. Sliders (Straighten, Rotate 90°, the Geometry
 //! tab) still edit on every tick.
 //!
-//! Under Constrain crop the view shows the photo at Scale 100 % and the box framing the
-//! same picture as the edit ([`State::crop_view_params`]), as Lightroom's Constrain to
-//! image does: gestures keep the box on the covered photo instead of Scale zooming the
-//! photo under it, so a committed box keeps the picture it framed.
+//! Constrain crop belongs to the Geometry tab. Here the view shows the photo at Scale 100 %
+//! with the box framing the same picture as the edit ([`State::crop_view_params`]), and the
+//! box goes anywhere in the frame, white corners included: a committed box takes Scale back
+//! to 100 % and keeps the picture it framed. Leaving the view with white in the box switches
+//! Constrain off ([`leave`]).
 use crate::{
     CROP_FIT_INSET, CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Params, Pt,
     Quality, Rect, Seg, State, Tx, ZOOM_ANIM_SECS, ZoomAnim, crop_view, set_param_value,
@@ -85,7 +86,7 @@ pub(crate) fn set_crop_draft(s: &mut State, id: InstanceId, rect: ParamValue) {
 }
 
 /// Ends a crop gesture: the box it moved goes into the edit as one Final step. The box is in
-/// [`State::crop_view_params`], so Constrain crop's refit keeps the picture it frames. False
+/// [`State::crop_view_params`] (Scale 100 %), and so is the edit after it. False
 /// when there was nothing to write: no draft, or one back where the box was (pinched in and
 /// out again).
 pub(crate) fn commit_crop_draft(s: &mut State) -> bool {
@@ -111,6 +112,33 @@ pub(crate) fn commit_crop_draft(s: &mut State) -> bool {
     }
     set_param_value(s, id, &rect_path(), rect, Quality::Final);
     true
+}
+
+/// Leaving instance `id`'s crop view (another tab, tool or panel): with Constrain crop on and
+/// white inside the box (Crop & Rotate ignores Constrain), Constrain switches off, so the
+/// edit says what it shows, in the newest undo step (the crop's). Called from `poll` before
+/// the view changes.
+pub(crate) fn leave(s: &mut State, id: InstanceId) {
+    commit_crop_draft(s);
+    let (Some(eng), Some(rec)) = (s.engine.as_ref(), s.rec.as_ref()) else {
+        return;
+    };
+    let Some(inst) = s.find_instance(id) else {
+        return;
+    };
+    let Some(ctx) = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id)) else {
+        return;
+    };
+    if prism_tools::geometry_constrain(&inst.params)
+        && !prism_tools::geometry_crop_covered(&inst.params, &ctx)
+    {
+        let path = [Seg::Key("geometry".into()), Seg::Key("constrain".into())];
+        // Part of the crop that put white in the box: one undo takes both back.
+        if !s.history.in_gesture() {
+            s.history.join_last();
+        }
+        set_param_value(s, id, &path, ParamValue::Bool(false), Quality::Final);
+    }
 }
 
 /// How long (seconds) the draft of a crop drag a second finger cancelled waits for the
@@ -315,8 +343,8 @@ fn rect_path() -> [Seg; 2] {
 /// A pinch in the crop view zooms the photo under the crop box: the crop is resized about
 /// its centre by the inverse of the pinch (spreading the fingers crops tighter), keeping
 /// its aspect, inside the photo and at least 2 % of its short side, and the view follows
-/// so the box keeps filling the stage. Under Constrain crop the box stays on the covered
-/// photo. The ticks move the draft box only; the end commits it ([`commit_crop_draft`]).
+/// so the box keeps filling the stage. The ticks move the draft box only; the end commits
+/// it ([`commit_crop_draft`]).
 pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx) -> bool {
     // A pinch takes over from a one-finger crop drag that started it, and its draft.
     s.canvas_drag = None;
@@ -344,9 +372,6 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
         Pt::new(cx - nw * 0.5, cy - nh * 0.5),
         Pt::new(cx + nw * 0.5, cy + nh * 0.5),
     );
-    // Under Constrain crop the box stops where the photo stops covering it, as a corner
-    // drag does: a commit of an uncovered box would refit Scale and zoom the picture.
-    let next = covered_pinch(s, id, r, next).unwrap_or(next);
     // Sharp tiles wait until the pinch ends and the view has stayed untouched a moment.
     if ended {
         s.release_crop_tiles();
@@ -373,18 +398,6 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
         tx.instant();
     }
     true
-}
-
-/// The pinched box `to` kept covered under Constrain crop ([`prism_tools::geometry_covered_toward`]
-/// from the box `from` the tick started with). `None` when there is nothing to check.
-fn covered_pinch(s: &State, id: InstanceId, from: Rect, to: Rect) -> Option<Rect> {
-    let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
-    let ctx = s.tool_ctx_cached(eng, rec, s.find_instance(id)?, s.pending_place(id))?;
-    let drawn = s.drawn_instance(id)?;
-    if !prism_tools::geometry_constrain(&drawn.params) {
-        return None;
-    }
-    Some(prism_tools::geometry_covered_toward(&drawn.params, &ctx, from, to))
 }
 
 /// Ends a pinch: the view takes the framed zoom at once; coarser tiles follow, and the sharp

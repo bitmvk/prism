@@ -1781,6 +1781,9 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // another frame. While zoomed the fit base is stale too, so refresh it first; pyramid
     // tiles are scheduled once that full frame lands.
     if s.has_preview && s.rec.is_some() && crop_view(s) != s.shown_crop_view {
+        if let Some(CropView::Crop(id)) = s.shown_crop_view {
+            crop_frame::leave(s, id);
+        }
         s.edit_rev += 1;
         // The crop view frames its box (`crop_frame`); entering or leaving it starts from
         // the fit view, so the rough crop below also applies after a zoomed crop view.

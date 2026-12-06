@@ -287,15 +287,15 @@ fn geometry_scale_reset_refits_in_the_same_edit() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
     rt.update(|s, _| {
-        let straighten = [Seg::Key("crop".into()), Seg::Key("straighten".into())];
-        set_param(s, id, &straighten, 10.0, Quality::Final);
+        let rotate = [Seg::Key("geometry".into()), Seg::Key("rotate".into())];
+        set_param(s, id, &rotate, 10.0, Quality::Final);
         let fit = current_scalar(
             s,
             id,
             &[Seg::Key("geometry".into()), Seg::Key("scale".into())],
         )
         .unwrap();
-        assert!(fit > 100.0, "straighten auto-fits: {fit}");
+        assert!(fit > 100.0, "Rotate auto-fits: {fit}");
         let scale = [Seg::Key("geometry".into()), Seg::Key("scale".into())];
         set_param(s, id, &scale, fit + 30.0, Quality::Final);
         // The double-tap reset path calls set_param with the Scale default.

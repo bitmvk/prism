@@ -248,12 +248,10 @@ fn constrained_geometry_crops_out_the_blank_corners() {
         |_| {},
     );
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    // Constrain crop is on by default: rewriting the crop refits the scale.
-    let rect = ParamValue::Rect(prism_core::geom::Rect::new(
-        prism_core::Pt::new(0.0, 0.0),
-        prism_core::Pt::new(100.0, 100.0),
-    ));
-    eng.set_param(&mut rec, id, &ParamPath::parse("crop.rect"), rect)
+    // Constrain crop is on by default: re-running the switch (what the app's refit after a
+    // lens-warp change does) fits the scale.
+    let on = ParamValue::Bool(true);
+    eng.set_param(&mut rec, id, &ParamPath::parse("geometry.constrain"), on)
         .unwrap();
     let inst = rec.find(id).unwrap();
     let scale = inst.params.get_at_as::<f32>("geometry.scale").unwrap();
@@ -269,11 +267,8 @@ fn constrained_geometry_crops_out_the_blank_corners() {
     // Without the warp the same crop needs no zoom.
     let mut rec = record(&eng, "warp-constrain-none", Some(pincushion()));
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    let rect = ParamValue::Rect(prism_core::geom::Rect::new(
-        prism_core::Pt::new(0.0, 0.0),
-        prism_core::Pt::new(100.0, 100.0),
-    ));
-    eng.set_param(&mut rec, id, &ParamPath::parse("crop.rect"), rect)
+    let on = ParamValue::Bool(true);
+    eng.set_param(&mut rec, id, &ParamPath::parse("geometry.constrain"), on)
         .unwrap();
     let scale = rec
         .find(id)

@@ -89,6 +89,15 @@ impl History {
         self.steps(dir).len()
     }
 
+    /// The next edit joins the newest undo step instead of taking its own: a follow-up the
+    /// app makes on its own (Constrain crop switching off as the crop view is left), which
+    /// an undo should take back with the edit that caused it. No step yet: it takes one.
+    pub(crate) fn join_last(&mut self) {
+        if !self.undo.is_empty() {
+            self.in_gesture = true;
+        }
+    }
+
     /// Before an edit: takes an undo step unless a gesture has already taken one.
     pub(crate) fn before_edit(&mut self, rec: &EditRecord) {
         self.quiet_since = None;
