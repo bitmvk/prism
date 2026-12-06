@@ -1813,6 +1813,13 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             tx.wake_after(Duration::from_secs_f64((at - clock).max(0.0)));
         }
     }
+    // A geometry drag whose release sent no Final (dragged back to where it started, a
+    // tap): render the edit now, as a release would, which ends the drag. Free when the
+    // edit is what its render already shows (the dedup in `render_inner`).
+    if s.geometry_drag.is_some() && !history::gesture_live(s) && s.guide_drag.is_none() {
+        s.render(Quality::Final);
+        changed = true;
+    }
     // A zoomed view keeps its pan and visible tiles valid through stage changes (the panel
     // opening or closing) and frame changes. Re-clamp every frame; if any visible tile at
     // the current level is missing (and nothing is already rendering), schedule tiles.

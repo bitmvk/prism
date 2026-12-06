@@ -168,17 +168,17 @@ The base drops the whole instance to identity, crop included, so a straighten on
 cropped photo draws a magnified fit render of the uncropped photo during the drag (soft;
 4× for a 25 % crop). Rendering the base denser for a crop is an option.
 
-A geometry control must report its release (all of them do; the colour picker, which
-doesn't, is not geometry): with no Final, the warped render stays until the next edit.
+A release that sends no Final (a drag back to where it started, a tap) still ends the drag:
+once no gesture is live (`history::gesture_live`, or a guide drag), `poll` renders Final.
 
 ## Step 4: a frame is current once it lands (done)
 
 - A frame only replaces what is shown when it lands (already so: pixels swap in `poll`,
   tiles by uniform revision).
-- Tiles fade in over the coarser layers under them (0.15 s, `PhotoCompositor`), only
-  where they bring new coverage (`CachedTile::fades`): a tile replacing one in the same
-  slot, as an edit while zoomed does, swaps in at once, so slider ticks don't pulse to the
-  coarse layer.
+- Tiles fade in over the fit preview (0.15 s, `PhotoCompositor`) only where it alone
+  showed that ground (`CachedTile::fades`). A tile where the pyramid already had one (the
+  same slot after an edit while zoomed, another level) swaps in at once, as do the held
+  original's, so nothing sharp dips to the fit.
 - `Engine::render_texture_unless(rec, req, stale)` asks `stale` before each top-level stack
   entry and stops with `EngineError::Abandoned`. The fit preview, the held original and the
   full-quality proxy upgrade pass their generation checks, so a render an edit superseded

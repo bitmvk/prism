@@ -153,6 +153,9 @@ fn a_geometry_drag_reuses_the_proxy() {
     // Straightening re-maps the whole frame (and Constrain crop zooms it), yet the drag
     // (one render, with geometry at identity, then warped) must reuse the cached proxy.
     let path = [Seg::Key("crop".into()), Seg::Key("straighten".into())];
+    rt.update(|s, _| {
+        s.drag_moved.insert("straighten".into());
+    });
     for angle in [3.0f32, 7.0, 12.0] {
         rt.update(|s, _| set_param(s, id, &path, angle, Quality::Interactive));
         settle(&mut rt, "interactive straighten", idle);
@@ -165,7 +168,10 @@ fn a_geometry_drag_reuses_the_proxy() {
     }
 
     // Releasing renders the full frame (the same size: straighten keeps it), capped at 1600 px.
-    rt.update(|s, _| set_param(s, id, &path, 12.0, Quality::Final));
+    rt.update(|s, _| {
+        s.drag_moved.remove("straighten");
+        set_param(s, id, &path, 12.0, Quality::Final);
+    });
     settle(&mut rt, "final straighten", idle);
     let expected = eng
         .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(1.0))
@@ -3568,8 +3574,12 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     let rotate = [Seg::Key("geometry".into()), Seg::Key("rotate".into())];
     let generation = |s: &State| s.generation.load(Ordering::SeqCst);
 
+    // A finger on the slider for the whole drag, as its value drag holds one.
     let before = generation(&rt.state);
-    rt.update(|s, _| set_param(s, id, &rotate, 1.0, Quality::Interactive));
+    rt.update(|s, _| {
+        s.drag_moved.insert("rotate".into());
+        set_param(s, id, &rotate, 1.0, Quality::Interactive);
+    });
     let started = generation(&rt.state);
     assert_eq!(started, before + 1, "the drag's start renders");
     let base = rt.state.geometry_drag.clone().expect("a geometry drag");
@@ -3594,16 +3604,33 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     assert_eq!(rt.state.base_rec.as_ref(), Some(&base));
     assert!(preview_warp(&rt.state).is_some(), "the base is warped to the drag");
 
-    rt.update(|s, _| set_param(s, id, &rotate, 8.0, Quality::Final));
+    rt.update(|s, _| {
+        s.drag_moved.remove("rotate");
+        set_param(s, id, &rotate, 8.0, Quality::Final);
+    });
     assert!(rt.state.geometry_drag.is_none());
     assert!(generation(&rt.state) > started, "the release renders");
     settle(&mut rt, "release", idle);
     assert_eq!(rt.state.base_rec, rt.state.preview_record());
     assert!(preview_warp(&rt.state).is_none());
+
+    // A drag whose release sends no Final (one that ends where it started) still ends.
+    rt.update(|s, _| {
+        s.drag_moved.insert("rotate".into());
+        set_param(s, id, &rotate, 9.0, Quality::Interactive);
+    });
+    assert!(rt.state.geometry_drag.is_some());
+    rt.update(|s, _| {
+        s.drag_moved.remove("rotate");
+    });
+    settle(&mut rt, "a drag ended without a Final", |s| {
+        s.geometry_drag.is_none() && idle(s)
+    });
+    assert_eq!(rt.state.base_rec, rt.state.preview_record());
 }
 
-/// A tile fades in over the coarser layers only where it brings new coverage: one replacing
-/// a tile in the same slot (an edit while zoomed) swaps in at once.
+/// A tile fades in only over ground the fit preview alone showed: one where the pyramid
+/// already had a tile, or the held original's, swaps in at once.
 #[test]
 fn only_new_tile_coverage_fades_in() {
     let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
@@ -3616,7 +3643,7 @@ fn only_new_tile_coverage_fades_in() {
         tx: 0,
         ty: 0,
     };
-    let put = |cache: &mut tiles::TileCache, rev| {
+    let put = |cache: &mut tiles::TileCache, slot: tiles::TileSlot, rev| {
         cache.insert(
             slot,
             rev,
@@ -3629,8 +3656,19 @@ fn only_new_tile_coverage_fades_in() {
             rev,
         );
     };
-    put(&mut cache, 1);
+    put(&mut cache, slot, 1);
     assert!(cache.get(&slot).unwrap().fades, "new coverage fades in");
-    put(&mut cache, 2);
+    put(&mut cache, slot, 2);
     assert!(!cache.get(&slot).unwrap().fades, "a replacement swaps in at once");
+    // The level above, over ground the first one covers: no fade.
+    let finer = tiles::TileSlot { level: 3, ..slot };
+    put(&mut cache, finer, 2);
+    assert!(!cache.get(&finer).unwrap().fades, "another level already covers it");
+    let original = tiles::TileSlot {
+        ns: tiles::TileNamespace::Original,
+        tx: 5,
+        ..slot
+    };
+    put(&mut cache, original, 2);
+    assert!(!cache.get(&original).unwrap().fades, "the held original swaps in");
 }

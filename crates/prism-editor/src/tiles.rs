@@ -65,8 +65,9 @@ pub(crate) struct CachedTile {
     pub px_rect: [u32; 4],
     pub bytes: usize,
     pub last_used: u64,
-    /// It covered ground that showed only coarser layers, so it fades in over them; a
-    /// tile replacing one in the same slot (an edit while zoomed) swaps in at once.
+    /// It covered ground only the fit preview showed, so it fades in over it. A tile where
+    /// the pyramid already had one (the same slot after an edit while zoomed, another level)
+    /// swaps in at once, as does the held original's, so nothing sharp dips to the fit.
     pub fades: bool,
 }
 
@@ -523,6 +524,16 @@ impl TileCache {
             existing.fades = false;
         } else {
             let pixels = image;
+            let overlaps = |a: [f32; 4], b: [f32; 4]| {
+                a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+            };
+            let fades = slot.ns == TileNamespace::Edited
+                && !self.entries.iter().any(|(k, t)| {
+                    k.ns == slot.ns
+                        && k.crop_view == slot.crop_view
+                        && k.frame_px == slot.frame_px
+                        && overlaps(t.uv, uv)
+                });
             self.total_bytes = self.total_bytes.saturating_add(bytes);
             self.entries.insert(
                 slot,
@@ -534,7 +545,7 @@ impl TileCache {
                     px_rect,
                     bytes,
                     last_used: now,
-                    fades: true,
+                    fades,
                 },
             );
         }
