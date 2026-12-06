@@ -2503,13 +2503,15 @@ fn crop_handles_are_fully_inside_the_photo_stage() {
     }
 }
 
+/// The crop box as the crop view shows it (in the view's params, see
+/// `State::crop_view_params`).
 fn crop_rect_of(rt: &Runtime<State>, id: InstanceId) -> Rect {
-    match current_value(
+    match crate::crop_frame::shown_value(
         &rt.state,
         id,
         &[Seg::Key("crop".into()), Seg::Key("rect".into())],
     ) {
-        Some(ParamValue::Rect(r)) => *r,
+        Some(ParamValue::Rect(r)) => r,
         v => panic!("crop rect: {v:?}"),
     }
 }
@@ -2741,6 +2743,80 @@ fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
     assert!(!pinch(&mut rt, &[0.3, 0.3, -0.9]), "no render");
     assert_eq!(edits(&rt), before, "nothing written");
     assert_eq!(crop_rect_of(&rt, id), test_frame());
+}
+
+/// Under Constrain crop (a tilt zooms the photo through Scale) a pinch in the crop view
+/// keeps exactly what is inside its box when the fingers lift: the commit's refit does not
+/// zoom the picture or move the view. The view shows the photo at Scale 100 % with the
+/// box on the covered part, and a pinch out stops where the photo stops covering the box.
+#[test]
+fn a_constrained_pinch_keeps_the_picture_in_its_box() {
+    let mut rt = opened();
+    let (id, _, _) = open_crop(&mut rt, test_frame());
+    let path = |a: &str, b: &str| [Seg::Key(a.into()), Seg::Key(b.into())];
+    rt.update(|s, _| {
+        set_param_value(s, id, &path("crop", "straighten"), ParamValue::Float(10.0), Quality::Final);
+    });
+    settle(&mut rt, "tilted", idle);
+    rt.frame(0.0);
+    assert!(geometry_scale(&rt, id) > 100.5, "Constrain zoomed in for the tilt");
+    // The output's corners, mapped to the photo, of the edit or of the box the view draws.
+    let picture = |rt: &Runtime<State>, drawn: bool| {
+        let s = &rt.state;
+        let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
+        let ctx = eng.tool_ctx(rec, id).unwrap();
+        let p = if drawn {
+            s.drawn_instance(id).unwrap().params.clone()
+        } else {
+            s.find_instance(id).unwrap().params.clone()
+        };
+        let def = eng.registry().tool(&s.find_instance(id).unwrap().tool).unwrap();
+        let out = def.callbacks.bounds.as_ref().unwrap()(&p, &ctx, ctx.frame);
+        let (w, h) = (out.width(), out.height());
+        [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
+            .map(|(x, y)| def.callbacks.inverse.as_ref().unwrap()(&p, &ctx, Pt::new(x, y)))
+    };
+    let close = |a: [Pt; 4], b: [Pt; 4]| {
+        a.iter()
+            .zip(&b)
+            .all(|(p, q)| (p.x - q.x).abs() < 1e-3 && (p.y - q.y).abs() < 1e-3)
+    };
+    assert!(
+        close(picture(&rt, true), picture(&rt, false)),
+        "the view's box frames the edit's picture"
+    );
+    let (x, y) = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    rt.magnify_event(MagnifyEvent::new(0.3).at(x, y).phase(GesturePhase::Began));
+    rt.frame(1.0 / 60.0);
+    let pinched = picture(&rt, true);
+    let view = (rt.state.zoom.zoom, rt.state.zoom.pan);
+    rt.magnify_event(MagnifyEvent::new(0.0).at(x, y).phase(GesturePhase::Ended));
+    settle(&mut rt, "released", idle);
+    rt.frame(0.0);
+    assert!(
+        close(picture(&rt, false), pinched),
+        "the release keeps the picture: {pinched:?} -> {:?}",
+        picture(&rt, false)
+    );
+    assert!(
+        (rt.state.zoom.zoom - view.0).abs() < 1e-3
+            && (rt.state.zoom.pan[0] - view.1[0]).abs() < 0.5
+            && (rt.state.zoom.pan[1] - view.1[1]).abs() < 0.5,
+        "nor the view: {view:?} -> {:?}",
+        (rt.state.zoom.zoom, rt.state.zoom.pan)
+    );
+    assert_eq!(geometry_scale(&rt, id), 100.0, "the box is covered at 100 %");
+
+    // Pinching far out stops on the covered photo: still no zoom through Scale.
+    rt.frame(1.0);
+    rt.magnify_event(MagnifyEvent::new(-0.9).at(x, y).phase(GesturePhase::Began));
+    rt.frame(1.0 / 60.0);
+    rt.magnify_event(MagnifyEvent::new(0.0).at(x, y).phase(GesturePhase::Ended));
+    settle(&mut rt, "pinched out", idle);
+    assert!(geometry_scale(&rt, id) <= 100.01, "{}", geometry_scale(&rt, id));
+    let r = crop_rect_of(&rt, id);
+    assert!(r.width() > 0.5, "it grew back to the covered box: {r:?}");
 }
 
 /// The drawn size of element `key` (its width; handles are round).

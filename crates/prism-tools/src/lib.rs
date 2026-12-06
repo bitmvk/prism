@@ -1354,10 +1354,11 @@ fn default_crop_rect() -> Rect {
     Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))
 }
 
-/// `p` with its crop undone (full rect, Free aspect) but every transform kept: what the
-/// Crop & Rotate view shows under the crop box. `None` if `p` is not a geometry instance.
+/// `p` with its crop undone (full rect, Free aspect) but every transform kept, and Constrain
+/// crop's Scale taken out: what the Crop & Rotate view shows under the crop box (the box is
+/// [`geometry_crop_view`]'s). `None` if `p` is not a geometry instance.
 pub fn geometry_uncropped(p: &Params) -> Option<Params> {
-    let mut out = p.clone();
+    let mut out = without_constrain_scale(p);
     if !set_struct_field(
         &mut out,
         "crop",
@@ -1370,9 +1371,98 @@ pub fn geometry_uncropped(p: &Params) -> Option<Params> {
     Some(out)
 }
 
+/// `p` at Scale 100 % when Constrain crop put it above that (else unchanged).
+fn without_constrain_scale(p: &Params) -> Params {
+    let mut out = p.clone();
+    if geometry_constrain(p) && GeomParams::from_params(p).scale > 100.0 {
+        set_struct_field(&mut out, "geometry", "scale", ParamValue::Float(100.0));
+        set_struct_field(&mut out, "geometry", "scale_manual", ParamValue::Bool(false));
+    }
+    out
+}
+
+/// `p` as the Crop & Rotate view edits it (`frame` is the tool's input frame). Constrain crop
+/// keeps the crop covered by zooming the photo (Scale) under a fixed crop rect; the crop
+/// view shows the same picture the other way round, as Lightroom's Constrain to image does:
+/// the photo at 100 % ([`geometry_uncropped`]) under the box shrunk about Scale's pivot.
+/// Writing that box back as `crop.rect` makes Constrain refit Scale to 100 % (the box is
+/// covered there), so the edit shows exactly what the box framed. Unchanged when Constrain
+/// is off or Scale is at most 100 %; `None` if `p` is not a geometry instance.
+pub fn geometry_crop_view(p: &Params, frame: Rect) -> Option<Params> {
+    let g = GeomParams::from_params(p);
+    let mut out = without_constrain_scale(p);
+    let Some(ParamValue::Struct(_)) = p.get_at("crop") else {
+        return None;
+    };
+    if !geometry_constrain(p) || g.scale <= 100.0 {
+        return Some(out);
+    }
+    let in_frame = [frame.width(), frame.height()];
+    let pre = g.pre_crop_frame(in_frame);
+    let crop = effective_crop(&g, pre);
+    // Scale multiplies the centred units before Offset is added (`fwd_transform`), so its
+    // pivot is the input frame's centre moved by Offset, carried into the pre-crop frame
+    // like any output point (rotate 90°, then the flips).
+    let d = in_frame[0].max(in_frame[1]);
+    let pivot = Pt::new(
+        in_frame[0] * 0.5 + g.offset_x / 200.0 * d,
+        in_frame[1] * 0.5 + g.offset_y / 200.0 * d,
+    );
+    let mut q = fwd_rotate90(pivot, in_frame, g.rotate90);
+    if g.flip_h {
+        q.x = pre[0] - q.x;
+    }
+    if g.flip_v {
+        q.y = pre[1] - q.y;
+    }
+    let k = 100.0 / g.scale;
+    let at = |x: Pt| Pt::new(q.x + (x.x - q.x) * k, q.y + (x.y - q.y) * k);
+    set_struct_field(
+        &mut out,
+        "crop",
+        "rect",
+        ParamValue::Rect(Rect::new(at(crop.min), at(crop.max))),
+    );
+    Some(out)
+}
+
+/// The crop box furthest from `from` toward `to` (pre-crop frame, every edge moving
+/// linearly) that the photo covers at `p`'s Scale, by the test Constrain crop fits Scale
+/// with: `to` itself when it is covered or `from` is not. Corner drags stop there under
+/// Constrain, and so does the crop view's pinch.
+pub fn geometry_covered_toward(p: &Params, ctx: &Ctx, from: Rect, to: Rect) -> Rect {
+    let in_frame = [ctx.frame.width(), ctx.frame.height()];
+    let mut g = GeomParams::new(p, ctx);
+    let lens = ctx.lens_warp.as_deref();
+    let mut covers = |b: Rect| {
+        g.crop_rect = b;
+        covers_crop(&g, in_frame, lens)
+    };
+    if covers(to) || !covers(from) {
+        return to;
+    }
+    let lerp = |t: f32| {
+        let l = |a: f32, b: f32| a + t * (b - a);
+        Rect::new(
+            Pt::new(l(from.min.x, to.min.x), l(from.min.y, to.min.y)),
+            Pt::new(l(from.max.x, to.max.x), l(from.max.y, to.max.y)),
+        )
+    };
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..20 {
+        let mid = (lo + hi) * 0.5;
+        if covers(lerp(mid)) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lerp(lo)
+}
+
 /// Drags a crop handle to `pos` (pre-crop frame): a corner (`tl`, `tr`, `br`, `bl`) resizes
-/// against the opposite corner, keeping the aspect preset, and Constrain crop then refits
-/// Scale through `on_change`; `rect` moves the whole box so its centre is at `pos`, keeping
+/// against the opposite corner, keeping the aspect preset; under Constrain crop it stops
+/// where the photo at `p`'s Scale stops covering it ([`geometry_covered_toward`]); `rect` moves the whole box so its centre is at `pos`, keeping
 /// its size ([`crop_move`]).
 fn geometry_drag(p: &mut Params, ctx: &Ctx, id: &str, pos: Pt) {
     let frame = ctx.frame;
@@ -1414,20 +1504,24 @@ fn geometry_drag(p: &mut Params, ctx: &Ctx, id: &str, pos: Pt) {
         h = t;
     }
     let other = Pt::new(anchor.x + sx * w, anchor.y + sy * h);
-    let next = Rect::new(
+    let mut next = Rect::new(
         Pt::new(anchor.x.min(other.x), anchor.y.min(other.y)),
         Pt::new(anchor.x.max(other.x), anchor.y.max(other.y)),
     );
+    if geometry_constrain(p) {
+        // Both boxes share the anchor corner and the aspect, so every box between them does.
+        next = geometry_covered_toward(p, ctx, r, next);
+    }
     set_struct_field(p, "crop", "rect", ParamValue::Rect(next));
 }
 
 /// The crop box `r` (effective, pre-crop frame) moved so its centre heads for `pos`, kept
 /// inside the frame. Under Constrain crop it also stays inside the transformed image at the
 /// Scale in `p` (the [`covers_crop`] test [`fit_scale`] uses): the box goes as far along
-/// the drag as stays covered, then slides along x or y alone. The app keeps Scale as it was
-/// while a move drags (the box is view state until the release) and commits the release
-/// normally, which refits. A box the Scale does not cover to begin with moves inside the
-/// frame only.
+/// the drag as stays covered, then slides along x or y alone. The crop view drags in
+/// [`geometry_crop_view`]'s params (Scale 100 %), so the release it commits stays covered
+/// there and keeps its picture. A box the Scale does not cover to begin with moves inside
+/// the frame only.
 fn crop_move(p: &Params, ctx: &Ctx, r: Rect, pos: Pt) -> Rect {
     let in_frame = [ctx.frame.width(), ctx.frame.height()];
     let mut g = GeomParams::new(p, ctx);

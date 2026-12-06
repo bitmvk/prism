@@ -2177,3 +2177,148 @@ fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
         }
     }
 }
+
+/// The Crop & Rotate view under Constrain crop (`geometry_crop_view`): the photo at Scale
+/// 100 % and a box that frames the same picture as the edit. Committing that box (as a crop
+/// gesture's release does) refits Scale to 100 % and keeps the picture: every output corner
+/// maps to the same input point as before. Holds with Offset (Scale's pivot moves), rotate
+/// 90° and flips (the pivot is carried into the pre-crop frame).
+#[test]
+fn committing_the_crop_views_box_keeps_the_picture() {
+    let cases: &[(&str, &[(&str, ParamValue)])] = &[
+        (
+            "geom-view-tilt",
+            &[
+                ("crop.aspect", ParamValue::Enum(1)),
+                ("crop.straighten", ParamValue::Float(10.0)),
+            ],
+        ),
+        (
+            "geom-view-keystone",
+            &[
+                ("geometry.vertical", ParamValue::Float(40.0)),
+                ("geometry.offset_x", ParamValue::Float(12.0)),
+                ("geometry.offset_y", ParamValue::Float(-8.0)),
+            ],
+        ),
+        (
+            "geom-view-turned",
+            &[
+                ("crop.aspect", ParamValue::Enum(2)),
+                ("crop.rotate90", ParamValue::Enum(1)),
+                ("crop.flip_h", ParamValue::Bool(true)),
+                ("crop.flip_v", ParamValue::Bool(true)),
+                ("crop.straighten", ParamValue::Float(-7.0)),
+                ("geometry.offset_x", ParamValue::Float(10.0)),
+            ],
+        ),
+    ];
+    let eng = engine();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .clone();
+    let cb = &def.callbacks;
+    for (name, setup) in cases {
+        let mut rec = pattern_record(&eng, name);
+        let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+        let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
+            eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
+        };
+        for (path, v) in *setup {
+            set(&mut rec, path, v.clone());
+        }
+        let ctx = eng.tool_ctx(&rec, id).unwrap();
+        let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
+        // An off-centre box, so the pivot matters.
+        let pre = prism_tools::geometry_pre_crop_frame(&params(&rec), ctx.frame);
+        set(
+            &mut rec,
+            "crop.rect",
+            ParamValue::Rect(Rect::new(
+                Pt::new(pre[0] * 0.04, pre[1] * 0.06),
+                Pt::new(pre[0] * 0.9, pre[1] * 0.85),
+            )),
+        );
+        let scale = geom_f(&rec, id, "geometry.scale");
+        assert!(scale > 100.5, "{name}: Constrain zoomed in: {scale}");
+        // Output corners → input points.
+        let corners = |p: &prism_core::Params| {
+            let out = cb.bounds.as_ref().unwrap()(p, &ctx, ctx.frame);
+            let (w, h) = (out.width(), out.height());
+            [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
+                .map(|(x, y)| cb.inverse.as_ref().unwrap()(p, &ctx, Pt::new(x, y)))
+        };
+        let before = corners(&params(&rec));
+
+        let view = prism_tools::geometry_crop_view(&params(&rec), ctx.frame).unwrap();
+        assert_eq!(view.get_at_as::<f32>("geometry.scale"), Some(100.0), "{name}");
+        assert_eq!(
+            corners(&view).map(|q| (q.x.round(), q.y.round())),
+            before.map(|q| (q.x.round(), q.y.round())),
+            "{name}: the view's box frames the edit's picture"
+        );
+        set(
+            &mut rec,
+            "crop.rect",
+            view.get_at("crop.rect").unwrap().clone(),
+        );
+        assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0, "{name}: refit to 100 %");
+        let after = corners(&params(&rec));
+        let tol = 1e-3 * ctx.frame.width().max(ctx.frame.height());
+        for (a, b) in after.iter().zip(&before) {
+            assert!(
+                (a.x - b.x).abs() < tol && (a.y - b.y).abs() < tol,
+                "{name}: the committed box keeps the picture: {before:?} -> {after:?}"
+            );
+        }
+        // Off Constrain, the view is the edit as it is.
+        set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
+        set(&mut rec, "geometry.scale", ParamValue::Float(130.0));
+        let off = params(&rec);
+        assert_eq!(prism_tools::geometry_crop_view(&off, ctx.frame).unwrap(), off);
+    }
+}
+
+/// Under Constrain crop a corner drag stops where the photo at the params' Scale stops
+/// covering the box (the crop view drags at 100 %), so its release never refits Scale.
+#[test]
+fn a_constrained_corner_drag_stops_on_the_covered_photo() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "geom-corner-covered");
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
+        eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
+    };
+    set(&mut rec, "crop.aspect", ParamValue::Enum(1));
+    set(&mut rec, "crop.straighten", ParamValue::Float(12.0));
+    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .clone();
+    let view = prism_tools::geometry_crop_view(&rec.find(id).unwrap().params, ctx.frame).unwrap();
+    let start = view.get_at_as::<Rect>("crop.rect").unwrap();
+    let pre = prism_tools::geometry_pre_crop_frame(&view, ctx.frame);
+    let mut p = view.clone();
+    def.callbacks.drag.as_ref().unwrap()(&mut p, &ctx, "br", Pt::new(pre[0], pre[1]));
+    let r = p.get_at_as::<Rect>("crop.rect").unwrap();
+    assert_eq!(r.min, start.min, "the opposite corner stays");
+    // Already the largest covered box from this anchor: the drag cannot grow it past that.
+    assert!(r.width() <= start.width() * 1.01, "{start:?} -> {r:?}");
+    // Shrinking stays free.
+    let mut q = view.clone();
+    let mid = Pt::new(start.center().x, start.center().y);
+    def.callbacks.drag.as_ref().unwrap()(&mut q, &ctx, "br", mid);
+    let small = q.get_at_as::<Rect>("crop.rect").unwrap();
+    assert!((small.max.x - mid.x).abs() < 1e-3 && (small.max.y - mid.y).abs() < 1e-3);
+    // Shrunk then dragged back out: it grows until it stops covering, then commits at 100 %.
+    let mut back = q.clone();
+    def.callbacks.drag.as_ref().unwrap()(&mut back, &ctx, "br", Pt::new(pre[0], pre[1]));
+    let grown = back.get_at_as::<Rect>("crop.rect").unwrap();
+    assert!(grown.width() > small.width() * 1.2, "{small:?} -> {grown:?}");
+    set(&mut rec, "crop.rect", ParamValue::Rect(grown));
+    assert!(geom_f(&rec, id, "geometry.scale") <= 100.01);
+}

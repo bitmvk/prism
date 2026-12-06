@@ -1,6 +1,7 @@
 //! On-canvas handles: draggable Point/Rect handles and crop boxes over the photo, the stage's\n//! overlay geometry and its on-photo lines.
 
 use super::*;
+use crate::crop_frame::shown_value;
 
 // ── on-canvas handles ───────────────────────────────────────────────
 
@@ -211,7 +212,7 @@ pub(crate) fn on_canvas(
                         d.data = 0.0;
                         if let Some(hit) = crop_move_grab(&drag_targets, display_frame, d.x, d.y)
                             && let Some(start_val) =
-                                current_value(s, id, &drag_targets[hit.target].path).cloned()
+                                shown_value(s, id, &drag_targets[hit.target].path)
                         {
                             s.canvas_drag = Some(CanvasDrag {
                                 instance: id,
@@ -251,7 +252,7 @@ pub(crate) fn on_canvas(
                         return;
                     }
                     // Save start value and start handle coordinate without jumping.
-                    let Some(start_val) = current_value(s, id, &target.path).cloned() else {
+                    let Some(start_val) = shown_value(s, id, &target.path) else {
                         d.data = 0.0;
                         return;
                     };
@@ -308,7 +309,7 @@ pub(crate) fn on_canvas(
                         s.canvas_drag = None;
                         return;
                     };
-                    let moved = current_value(s, id, &target.path) != Some(&cd.start_val);
+                    let moved = shown_value(s, id, &target.path).as_ref() != Some(&cd.start_val);
                     if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
                         return;
                     }
@@ -321,7 +322,7 @@ pub(crate) fn on_canvas(
                         apply_handle_drag(target.kind, &cd, d.dx, d.dy, display_frame, cd.img)
                     };
                     if let Some(new) = new
-                        && current_value(s, id, &target.path) != Some(&new)
+                        && shown_value(s, id, &target.path).as_ref() != Some(&new)
                     {
                         tx.instant();
                         if is_geom_crop && matches!(target.kind, TargetKind::Rect) {
@@ -380,7 +381,7 @@ pub(crate) fn on_canvas(
                         crate::crop_frame::commit_crop_draft(s);
                         return;
                     };
-                    let moved = current_value(s, id, &target.path) != Some(&cd.start_val);
+                    let moved = shown_value(s, id, &target.path).as_ref() != Some(&cd.start_val);
                     if d.cancelled() && is_geom_crop && s.crop_draft.is_some() {
                         // A second finger cancels the drag before its pinch begins: the
                         // pinch takes the draft over and commits it once at its end, or
@@ -395,7 +396,7 @@ pub(crate) fn on_canvas(
                         // snapping back.
                         if moved
                             && let Some(now) =
-                                draft.or_else(|| current_value(s, id, &target.path).cloned())
+                                draft.or_else(|| shown_value(s, id, &target.path))
                         {
                             set_param_value(s, id, &target.path, now, Quality::Final);
                         }
@@ -465,7 +466,8 @@ fn apply_geometry_crop_drag(
     drag_cb: &DragFn,
     tool_ctx: &Ctx,
 ) -> Option<ParamValue> {
-    let mut params = s.find_instance(id)?.params.clone();
+    // The crop view's params (Constrain's Scale out, the box to match), as the box is drawn.
+    let mut params = s.crop_view_params(id)?;
     // The real context (lens focal length for the keystone maps) when the engine has it, so
     // a Constrain-clamped move tests coverage like the render does.
     let real_ctx = s

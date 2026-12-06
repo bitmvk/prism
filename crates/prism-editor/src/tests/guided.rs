@@ -676,15 +676,16 @@ fn guided_panel_constrain_crop_toggle() {
     assert_eq!(get(&rt), (false, 100.0));
 }
 
-/// In the Guided panel (the cropped result) an endpoint off screen gets its handle where
-/// its guide leaves the photo: a tap there keeps the guide; a drag moves that endpoint under
-/// the finger. Here a Scale raised by hand pushes the ends of a long guide off the view.
+/// In the Guided panel (the cropped result) a guide's handles sit on its true endpoints, and
+/// an endpoint off the stage has none: it never slides along its guide to stay in view, and
+/// pressing where the guide leaves the view grabs nothing. Here a Scale raised by hand
+/// pushes the start of a long guide off the stage.
 #[test]
-fn guide_endpoints_off_the_cropped_view_get_edge_handles() {
+fn guide_handles_stay_on_their_endpoints() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
     open_guided_panel(&mut rt, id);
-    // Nearly the photo's full height, tilted: with Constrain's fit its ends leave the view.
+    // Nearly the photo's full height, tilted.
     let (_, _, _, img) = guide_mapping(&rt, id);
     let preview = element_rect(&rt, "preview");
     let (x0, x1) = (img[0] + img[2] * 0.3, img[0] + img[2] * 0.38);
@@ -698,37 +699,55 @@ fn guide_endpoints_off_the_cropped_view_get_edge_handles() {
     press_done(&mut rt, id);
     settle(&mut rt, "guide", idle);
     assert_eq!(guide_count(&rt, id), 1);
+    let handles = |rt: &Runtime<State>| -> Vec<[f32; 2]> {
+        (0..4)
+            .filter(|i| {
+                let key = format!("guide-handle-{i}");
+                rt.elements()
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+            })
+            .map(|i| handle_centre(rt, &format!("guide-handle-{i}")))
+            .collect()
+    };
+    let near = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) < 0.5;
+    rt.frame(0.0);
+    let (a, b) = first_guide_segment(&rt, id);
+    let shown = handles(&rt);
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(near(shown[0], a) && near(shown[1], b), "{shown:?} on {a:?} {b:?}");
+
     rt.update(|s, _| {
         let scale = [Seg::Key("geometry".into()), Seg::Key("scale".into())];
-        set_param(s, id, &scale, 200.0, Quality::Final);
+        set_param(s, id, &scale, 400.0, Quality::Final);
     });
     settle(&mut rt, "scaled", idle);
     rt.frame(0.0);
-    let (a, _) = first_guide_segment(&rt, id);
-    let (_, _, _, img) = guide_mapping(&rt, id);
-    let top = preview[1] + img[1].max(0.0);
-    assert!(a[1] < top - 5.0, "the start {a:?} is above the photo (top {top})");
-    let h = handle_centre(&rt, "guide-handle-0");
-    assert!(
-        (h[1] - top).abs() < 0.5,
-        "its handle {h:?} sits on the photo's top edge {top}"
-    );
+    let (a, b) = first_guide_segment(&rt, id);
+    let on_stage = |p: [f32; 2]| {
+        p[0] >= preview[0]
+            && p[0] <= preview[0] + preview[2]
+            && p[1] >= preview[1]
+            && p[1] <= preview[1] + preview[3]
+    };
+    assert!(!on_stage(a), "the start {a:?} is off the stage {preview:?}");
+    let shown = handles(&rt);
+    let expect: Vec<_> = [a, b].into_iter().filter(|p| on_stage(*p)).collect();
+    assert_eq!(shown.len(), expect.len(), "{shown:?} vs {expect:?}");
+    for (h, p) in shown.iter().zip(&expect) {
+        assert!(near(*h, *p), "handle {h:?} is on its endpoint {p:?}");
+    }
+    // Where the guide leaves the top of the stage, nothing is grabbed.
+    let t = (preview[1] + 2.0 - a[1]) / (b[1] - a[1]);
+    let edge = [a[0] + (b[0] - a[0]) * t, preview[1] + 2.0];
     let before = guides_of(&rt, id);
     rt.frame(1.0);
-    rt.pointer_down(h[0], h[1]);
-    rt.pointer_up(h[0], h[1]);
-    settle(&mut rt, "tap", idle);
-    assert_eq!(guides_of(&rt, id), before, "a tap keeps the true endpoint");
-    rt.frame(1.0);
-    rt.pointer_down(h[0], h[1]);
-    rt.pointer_move(h[0] + 6.0, h[1] + 20.0);
-    rt.pointer_up(h[0] + 6.0, h[1] + 20.0);
+    rt.pointer_down(edge[0], edge[1]);
+    rt.pointer_move(edge[0] + 6.0, edge[1] + 20.0);
+    rt.pointer_up(edge[0] + 6.0, edge[1] + 20.0);
     press_done(&mut rt, id);
     settle(&mut rt, "drag", idle);
-    let after = guides_of(&rt, id);
-    assert_eq!(after.len(), 1);
-    assert_ne!(after[0].start, before[0].start, "the drag moved the start");
-    assert_eq!(after[0].end, before[0].end, "and only the start");
+    assert_eq!(guides_of(&rt, id), before, "no handle at the edge");
 }
 
 /// Add guide arms one guide: drawing it disarms, a further drag draws nothing until Add

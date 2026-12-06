@@ -393,22 +393,11 @@ pub(crate) fn line_range(a: [f32; 2], b: [f32; 2], r: [f32; 4]) -> Option<(f32, 
     (t0 <= t1).then_some((t0, t1))
 }
 
-/// Where guide segments' endpoint handles show and are grabbed: each endpoint where it is
-/// when it lies inside `visible` (the photo on screen), else moved along its guide to where
-/// the guide leaves `visible`. The Guided panel shows the cropped result, so an endpoint can
-/// lie outside it; its guide keeps its true position until that handle is dragged. A guide
-/// with nothing on screen has no handles.
-pub(crate) fn visible_handles(segments: &[Option<GuideSegment>], visible: [f32; 4]) -> Vec<Option<GuideSegment>> {
-    segments
-        .iter()
-        .map(|seg| {
-            let (a, b) = (*seg)?;
-            let (t0, t1) = line_range(a, b, visible)?;
-            let (t0, t1) = (t0.max(0.0), t1.min(1.0));
-            let at = |t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-            (t0 <= t1).then(|| (at(t0), at(t1)))
-        })
-        .collect()
+/// Whether a guide endpoint's handle shows: it is at its true position on the stage
+/// (`[w, h]`). A handle off the stage (zoomed or panned away, or cropped beyond the stage's
+/// edge) is not drawn; its guide line still runs to the edge.
+pub(crate) fn handle_on_stage(p: [f32; 2], [w, h]: [f32; 2]) -> bool {
+    p[0].is_finite() && p[1].is_finite() && (0.0..=w).contains(&p[0]) && (0.0..=h).contains(&p[1])
 }
 
 /// The intersection of two `[x, y, w, h]` rects (zero-sized when they do not overlap).
@@ -573,12 +562,11 @@ pub(crate) fn guide_canvas(
         let img = lines.img;
         let segments =
             guide_screen_segments(&draw_guides, &draw_params, &ctx, out_frame, img, &forward);
-        let visible = clip_rect(img, [0.0, 0.0, lay.size[0], lay.size[1]]);
-        visible_handles(&segments, visible)
+        segments
             .into_iter()
             .flatten()
             .flat_map(|(a, b)| [a, b])
-            .filter(|p| p[0].is_finite() && p[1].is_finite())
+            .filter(|p| handle_on_stage(*p, lay.size))
             .collect()
     };
     let draw_forward = forward.clone();
@@ -687,9 +675,7 @@ pub(crate) fn guide_canvas(
                         }
                         return;
                     }
-                    let visible = clip_rect(img, [0.0, 0.0, d.w, d.h]);
-                    if let Some((index, endpoint)) =
-                        nearest_guide_endpoint(&visible_handles(&segments, visible), d.x, d.y)
+                    if let Some((index, endpoint)) = nearest_guide_endpoint(&segments, d.x, d.y)
                     {
                         s.clear_photo_tap();
                         s.cancel_original_speculation();
