@@ -1869,24 +1869,22 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
         vis_l1.len()
     );
 
-    // 3. Interactive edit at level 1 -> 1 visible engine call per rendered level (1 when
-    //    fast, or 2 when GPU contention pushed the prior render past PROGRESSIVE_THRESHOLD_MS
-    //    and triggered the coarser level 0 pass ahead of level 1).
-    let expected2 = if rt.state.last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS {
-        2
-    } else {
-        1
-    };
+    // 3. Interactive edit at level 1 -> 1 visible engine call: the drag level only, with no
+    //    coarse pass ahead of it. (The gesture-end fallback's Final follows later.)
     let calls2 = rt.state.tile_worker.visible_engine_calls();
     rt.update(|s, _| set_param(s, exp_id, &exp_path, 0.75, Quality::Interactive));
+    let rev2 = rt.state.edit_rev;
     settle(&mut rt, "interactive edit", |s| {
-        !s.tile_worker.is_busy() && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+        s.applied_tile_log.iter().any(|&(rev, _, q, _)| rev == rev2 && q == Quality::Interactive)
     });
     assert_eq!(
         rt.state.tile_worker.visible_engine_calls() - calls2,
-        expected2,
-        "interactive edit visible set must render in exactly 1 engine call per level"
+        1,
+        "interactive edit visible set must render in exactly 1 engine call"
     );
+    settle(&mut rt, "gesture-end fallback", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
 
     // 4. Final edit at level 1 -> 1 visible engine call per rendered level.
     let expected3 = if rt.state.last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS {

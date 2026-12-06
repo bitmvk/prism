@@ -129,7 +129,7 @@ impl State {
     pub(crate) fn drag_long_edge(&self) -> f32 {
         let on_screen = self.zoom.fit_long_edge_px(self.preview_aspect());
         let on_screen = if on_screen > 0.0 { on_screen } else { PREVIEW_LONG_EDGE };
-        (on_screen * DRAG_SCREEN_SHARE).min(PREVIEW_LONG_EDGE).max(1.0)
+        (on_screen * DRAG_SCREEN_SHARE).clamp(1.0, PREVIEW_LONG_EDGE)
     }
 
     /// Work the user waits on without a render behind it: an open or an export.

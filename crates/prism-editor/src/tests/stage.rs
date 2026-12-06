@@ -957,7 +957,7 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
     settle_checking(
         &mut rt,
         "interactive edit",
-        |s| preview_long_edge(s) == 800,
+        is_drag_frame,
         |rt, i| check_clean(rt, &format!("interactive frame {i}")),
     );
     rt.update(|s, _| {
