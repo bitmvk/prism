@@ -125,7 +125,8 @@ fn apply(eng: &Engine, rec: &mut EditRecord, tone: InstanceId, presence: Instanc
 }
 
 /// Asserts `out` is case `case`'s reference: identical without Dehaze; with it, within
-/// float rounding (Dehaze's airlight is measured on Tone's GPU output, not a CPU port).
+/// float rounding, which Dehaze's guided filter magnifies (its airlight is measured on
+/// Tone's GPU output, not a CPU port; Mesa 26.2's lavapipe differs by 0.0032).
 fn assert_reference(case: &str, edits: &[(&str, f32)], out: &prism_core::engine::Pixels, how: &str) {
     let reference = reference(case);
     assert_eq!(reference.len(), out.data.len() * 4, "{case}: size");
@@ -137,7 +138,7 @@ fn assert_reference(case: &str, edits: &[(&str, f32)], out: &prism_core::engine:
         .map(|(a, b)| (a - b).abs())
         .fold(0.0f32, f32::max);
     let dehaze = edits.iter().any(|(k, _)| *k == "presence.dehaze");
-    let tol = if dehaze { 2e-3 } else { FLOAT_TOL };
+    let tol = if dehaze { 5e-3 } else { FLOAT_TOL };
     assert!(d <= tol, "{case} {how}: max difference {d} (allowed {tol})");
 }
 

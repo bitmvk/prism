@@ -642,8 +642,10 @@ fn presence_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
                 "{label} scale {scale} max_tile {tile_cap}: expected multiple tiles ({s2:?})"
             );
             let d = max_diff(&whole, &tiled);
+            let dehaze = edits.iter().any(|(k, _)| *k == "presence.dehaze");
+            let tol = if dehaze { DEHAZE_TOL } else { DRIVER_TOL };
             assert!(
-                d < DRIVER_TOL,
+                d < tol,
                 "{label} scale {scale}: tiled ({} tiles) differs from untiled by {d}",
                 s2.tiles
             );

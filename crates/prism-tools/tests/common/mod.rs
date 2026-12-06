@@ -21,6 +21,11 @@ pub const DRIVER_TOL: f32 = 0.01;
 /// (a fused tool against the separate ones): float contraction alone.
 pub const FLOAT_TOL: f32 = 1e-3;
 
+/// [`DRIVER_TOL`] for renders with Dehaze: its guided filter divides by a local variance
+/// plus a small epsilon, which magnifies the drivers' rounding in flat areas (Mesa 26.2's
+/// lavapipe: 0.025 between tilings at half scale).
+pub const DEHAZE_TOL: f32 = 0.03;
+
 pub const W: u32 = 64;
 pub const H: u32 = 48;
 
