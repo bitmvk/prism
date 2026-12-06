@@ -3705,3 +3705,81 @@ fn only_new_tile_coverage_fades_in() {
     put(&mut cache, original, 2);
     assert!(!cache.get(&original).unwrap().fades, "the held original swaps in");
 }
+
+/// Perf probe (ignored; run with `--ignored --nocapture`): UI-thread time per step of a Tone
+/// Exposure slider drag, and the time until the render settles, at fit and zoomed, with Tone
+/// alone and with Tone at the bottom of a big stack.
+#[test]
+#[ignore]
+fn perf_slider_drag_ui_time() {
+    use std::time::Instant;
+    let tone_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+    let above: [(&str, &[&str], f32); 7] = [
+        ("builtin.presence", &["presence", "texture"], 30.0),
+        ("builtin.vignette", &["amount"], -30.0),
+        ("builtin.grain", &["amount"], 20.0),
+        ("builtin.sharpen", &["amount"], 80.0),
+        ("builtin.presence", &["presence", "texture"], -20.0),
+        ("builtin.vignette", &["amount"], 20.0),
+        ("builtin.sharpen", &["amount"], 50.0),
+    ];
+    for big in [false, true] {
+        for zoomed in [false, true] {
+            let mut rt = big_opened();
+            rt.update(|s, _| {
+                add_tool(s, &ToolId::new("builtin.tone"));
+            });
+            settle(&mut rt, "tone", idle);
+            let tone = rt.state.selected.unwrap();
+            if big {
+                for (tool, path, v) in above {
+                    rt.update(|s, _| {
+                        add_tool(s, &ToolId::new(tool));
+                        let id = s.selected.unwrap();
+                        let p: Vec<Seg> = path.iter().map(|k| Seg::Key((*k).into())).collect();
+                        set_param(s, id, &p, v, Quality::Final);
+                    });
+                    settle(&mut rt, "added", idle);
+                }
+                rt.update(|s, _| s.set_selected(Some(tone)));
+                settle(&mut rt, "tone selected", idle);
+            }
+            if zoomed {
+                rt.update(|s, _| {
+                    let aspect = s.preview_aspect();
+                    let st = s.zoom.stage_size();
+                    s.zoom.zoom_at(3.0, [st[0] * 0.5, st[1] * 0.4], aspect, s.frame_px);
+                    s.schedule_zoom_tiles(Quality::Final);
+                });
+                settle(&mut rt, "zoomed", idle);
+            }
+            rt.frame(1.0);
+            let (cx, cy) = rt.find(&param_key(tone, &tone_path)).expect("exposure slider");
+            let mut steps = Vec::new();
+            let gen0 = rt.state.generation.load(Ordering::SeqCst);
+            let jobs0 = rt.state.tile_worker.jobs_submitted();
+            rt.pointer_down(cx, cy);
+            rt.frame(1.0 / 60.0);
+            for i in 1..=30 {
+                let t0 = Instant::now();
+                rt.pointer_move(cx + i as f32 * 3.0, cy);
+                rt.frame(1.0 / 60.0);
+                steps.push(t0.elapsed().as_secs_f64() * 1e3);
+            }
+            let gens = rt.state.generation.load(Ordering::SeqCst) - gen0;
+            let jobs = rt.state.tile_worker.jobs_submitted() - jobs0;
+            rt.pointer_up(cx + 90.0, cy);
+            let t0 = Instant::now();
+            settle(&mut rt, "settled", idle);
+            let settle_ms = t0.elapsed().as_secs_f64() * 1e3;
+            let n = rt.state.rec.as_ref().unwrap().stack.len();
+            steps.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let mean = steps.iter().sum::<f64>() / steps.len() as f64;
+            println!(
+                "PERF stack={n:2} zoomed={zoomed:5}: step mean {mean:6.1} ms, p50 {:6.1}, max {:6.1}; settle {settle_ms:7.1} ms; in 30 steps: {gens} generations, {jobs} tile jobs",
+                steps[steps.len() / 2],
+                steps[steps.len() - 1]
+            );
+        }
+    }
+}
