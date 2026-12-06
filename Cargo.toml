@@ -5,7 +5,7 @@ members = ["crates/prism-core", "crates/prism-tools", "crates/prism-editor", "cr
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "0.10.123+live-render"
+version = "0.10.124+quarter-drag"
 
 [workspace.dependencies]
 # Pinned to the wgpu Rune ships (its vendored wgpu-hal / naga are 30.0.1).
