@@ -10,6 +10,17 @@ use prism_core::{
 };
 use std::sync::OnceLock;
 
+/// How far two renders of the same edit may differ when only the tiling, the region of
+/// interest or the stage split changes. The math is the same, but drivers contract floating
+/// point (FMA) differently between shader variants and tile origins: Mesa 26.2's lavapipe
+/// (LLVM 23) moves results by up to about two 8-bit codes where older ones were bit exact.
+/// A seam, a misplaced tile or a missing halo differs by far more.
+pub const DRIVER_TOL: f32 = 0.01;
+
+/// The same allowance for one pixel run through mathematically identical shader code
+/// (a fused tool against the separate ones): float contraction alone.
+pub const FLOAT_TOL: f32 = 1e-3;
+
 pub const W: u32 = 64;
 pub const H: u32 = 48;
 

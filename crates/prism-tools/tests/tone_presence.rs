@@ -137,7 +137,7 @@ fn assert_reference(case: &str, edits: &[(&str, f32)], out: &prism_core::engine:
         .map(|(a, b)| (a - b).abs())
         .fold(0.0f32, f32::max);
     let dehaze = edits.iter().any(|(k, _)| *k == "presence.dehaze");
-    let tol = if dehaze { 2e-3 } else { 0.0 };
+    let tol = if dehaze { 2e-3 } else { FLOAT_TOL };
     assert!(d <= tol, "{case} {how}: max difference {d} (allowed {tol})");
 }
 
@@ -246,7 +246,7 @@ fn tone_then_presence_tile_like_the_whole() {
         assert_eq!(s1.tiles, 1, "{case}");
         assert!(s2.tiles > 1, "{case}: {s2:?}");
         let d = max_diff(&whole, &tiled);
-        assert!(d < 1e-6, "{case}: tiled differs from whole by {d}");
+        assert!(d < DRIVER_TOL, "{case}: tiled differs from whole by {d}");
     }
 }
 

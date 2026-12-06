@@ -143,7 +143,7 @@ fn render_with(
 fn assert_same(a: &Pixels, b: &Pixels, what: &str) {
     assert_eq!(a.size, b.size, "{what}");
     let d = max_diff(a, b);
-    assert!(d < 1e-6, "{what}: tiled differs from untiled by {d}");
+    assert!(d < DRIVER_TOL, "{what}: tiled differs from untiled by {d}");
 }
 
 #[test]
@@ -200,11 +200,9 @@ fn tiled_roi_and_screen_path_match() {
     );
     for y in 0..part.size.h {
         for x in 0..part.size.w {
-            assert_eq!(
-                px(&part, x, y),
-                px(&whole, ox + x, oy + y),
-                "roi px ({x},{y})"
-            );
+            let (a, b) = (px(&part, x, y), px(&whole, ox + x, oy + y));
+            let d = (0..4).map(|c| (a[c] - b[c]).abs()).fold(0.0f32, f32::max);
+            assert!(d < DRIVER_TOL, "roi px ({x},{y}): {a:?} vs {b:?}");
         }
     }
     // Rendering tiled into one texture (the screen path) gives the same bytes.
@@ -229,11 +227,15 @@ fn tiled_roi_and_screen_path_match() {
     let stats = eng.render(&rec, RenderRequest::full(1.0), &tex).unwrap();
     assert!(stats.tiles > 1);
     let screen = prism_core::gpu::read_texture(eng.gpu(), &tex).unwrap();
+    let codes = (DRIVER_TOL * 255.0).ceil() as u8;
     for (i, (s, w)) in screen.iter().zip(&whole.data).enumerate() {
-        assert_eq!(
+        let (s, w) = (
             s.map(|v| (v * 255.0).round() as u8),
             w.map(|v| (v * 255.0).round() as u8),
-            "screen px {i}"
+        );
+        assert!(
+            (0..4).all(|c| s[c].abs_diff(w[c]) <= codes),
+            "screen px {i}: {s:?} vs {w:?}"
         );
     }
 }

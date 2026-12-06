@@ -3,7 +3,7 @@
 use super::*;
 use crate::history::Dir;
 use crate::tests::{
-    element_rect, idle, open_via, opened, opened_at, photo_png2, reveal_in_layers, settle, tap,
+    element_rect, idle, open_via, opened, opened_at, photo_png2, reveal_in_layers, settle, settle_still, tap,
     toast_text, toggle_stack,
 };
 use rune::{Key, KeyEvent, Runtime, TouchPhase};
@@ -766,7 +766,8 @@ fn a_drag_places_a_gradient_just_added() {
 
 /// Waits until the overlay that belongs on screen has landed.
 fn overlay_landed(rt: &mut Rt) {
-    settle(rt, "the overlay", |s| {
+    // The flash's clock stands still meanwhile, so a slow render can't outlast it.
+    settle_still(rt, "the overlay", |s| {
         !s.masks.overlay_req.is_pending() && s.masks.shown == wanted_overlay(s)
     });
     rt.frame(0.0);
@@ -2728,17 +2729,19 @@ fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
     tap(&mut rt, &format!("toggle-{}", layer.0));
     let (asked, _) = rt.state.masks.requested.expect("an overlay render started");
     assert_eq!(asked.long_edge, QUICK_LONG_EDGE as u32);
-    settle(&mut rt, "the rough overlay", |s| {
+    // The flash's clock stands still meanwhile, so the full size lands before it ends however
+    // slow the render.
+    settle_still(&mut rt, "the rough overlay", |s| {
         s.masks
             .shown
             .is_some_and(|k| k.long_edge == QUICK_LONG_EDGE as u32)
     });
+    settle_still(&mut rt, "then the full one", |s| {
+        s.masks
+            .shown
+            .is_some_and(|k| k.long_edge == PREVIEW_LONG_EDGE as u32)
+    });
     settled(&mut rt);
-    assert_eq!(
-        rt.state.masks.shown.map(|k| k.long_edge),
-        Some(PREVIEW_LONG_EDGE as u32),
-        "then the full one"
-    );
 
     // Pinned on, an adjustment of the mask renders no overlay again.
     rt.frame(FLASH_SECS + 0.1);

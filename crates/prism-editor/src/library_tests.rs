@@ -4,7 +4,7 @@ use super::*;
 use crate::library::THUMB_BUCKETS;
 use crate::library_ui::{LibraryUi, Screen};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
-use crate::tests::{idle, settle, tap, toast_text};
+use crate::tests::{idle, settle, settle_still, tap, toast_text};
 use rune::{Env, Runtime};
 use std::sync::atomic::AtomicBool;
 
@@ -739,12 +739,13 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
 
     // Checked again later: now a is known gone, c there.
     media.exists_unknown.store(false, Ordering::SeqCst);
-    for _ in 0..400 {
+    // Up to 30 s of wall time (as `settle`), however slow the check job.
+    for _ in 0..3000 {
         rt.frame(1.0 / 30.0);
         if rt.state.lib.missing.contains(&a) {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(rt.state.lib.missing.contains(&a));
     assert!(!rt.state.lib.missing.contains(&c));

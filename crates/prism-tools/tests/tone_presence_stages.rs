@@ -510,7 +510,7 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
             }
         }
     }
-    assert!(worst < 1e-5, "dehaze fit ROI differs from full by {worst}");
+    assert!(worst < DRIVER_TOL, "dehaze fit ROI differs from full by {worst}");
 
     // Full scale with the finer proxy cached vs proxy disabled: identical, because a
     // full-scale render never uses the proxy for its base either.
@@ -643,7 +643,7 @@ fn presence_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
             );
             let d = max_diff(&whole, &tiled);
             assert!(
-                d < 1e-6,
+                d < DRIVER_TOL,
                 "{label} scale {scale}: tiled ({} tiles) differs from untiled by {d}",
                 s2.tiles
             );

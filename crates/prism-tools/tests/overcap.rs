@@ -413,7 +413,7 @@ fn halos_scale_with_the_proxy_bin() {
         .unwrap();
     assert!(stats.tiles > 1, "should tile: {stats:?}");
     let d = max_diff(&whole, &tiled);
-    assert!(d < 1e-6, "tiled proxy differs from untiled by {d}");
+    assert!(d < DRIVER_TOL, "tiled proxy differs from untiled by {d}");
 }
 
 /// A source-pixel detail size (a sharpen radius) is expressed in full-res pixels, so on a

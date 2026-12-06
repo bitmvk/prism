@@ -110,6 +110,19 @@ pub(super) fn toast_text(s: &State) -> &str {
     s.toast.as_ref().map_or("", |t| t.message.as_str())
 }
 
+/// Like [`settle`], but in frames that don't advance the clock: for work that must land
+/// before a timer runs out (a flash), however slow the machine.
+pub(super) fn settle_still(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
+    for _ in 0..3000 {
+        rt.frame(0.0);
+        if done(&rt.state) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {what}; toast: {:?}", rt.state.toast);
+}
+
 /// Steps frames until `done` holds (background work lands through `poll`).
 pub(super) fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
     for _ in 0..3000 {

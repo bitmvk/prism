@@ -193,7 +193,13 @@ fn a_raw_export_links_its_library_original() {
     // with none of the raw's edits.
     delete_photo(&mut rt, "fake:r2");
     rt.state.toast = None;
-    open_from_library(&mut rt, "fake:e");
+    // Opened with the clock standing still: the toast lasts a few seconds, which a slow open
+    // could outlast.
+    let id = photo_id(&rt.state, "fake:e");
+    let key = format!("lib-photo-{id}");
+    wait_for(&mut rt, &key, |rt| rt.find(&key).is_some());
+    tap(&mut rt, &key);
+    settle_still(&mut rt, "open", |s| s.has_preview && !s.lib.busy() && idle(s));
     let r = rt.state.rec.as_ref().unwrap();
     assert_eq!(r.source.id, content_key(&file));
     assert!(r.stack.is_empty());
