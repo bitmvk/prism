@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.prism.editor"
-    android:versionCode="21"
-    android:versionName="0.10.121+display-warp">
+    android:versionCode="22"
+    android:versionName="0.10.122+crop-constrain">
 
     <uses-sdk
         android:minSdkVersion="26"

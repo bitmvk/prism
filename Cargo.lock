@@ -3272,7 +3272,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
 name = "prism-android"
-version = "0.10.121+display-warp"
+version = "0.10.122+crop-constrain"
 dependencies = [
  "jni 0.21.1",
  "prism-editor",
@@ -3281,7 +3281,7 @@ dependencies = [
 
 [[package]]
 name = "prism-core"
-version = "0.10.121+display-warp"
+version = "0.10.122+crop-constrain"
 dependencies = [
  "avif-serialize",
  "bytemuck",
@@ -3306,7 +3306,7 @@ dependencies = [
 
 [[package]]
 name = "prism-editor"
-version = "0.10.121+display-warp"
+version = "0.10.122+crop-constrain"
 dependencies = [
  "bytemuck",
  "image",
@@ -3325,11 +3325,11 @@ dependencies = [
 
 [[package]]
 name = "prism-jxl"
-version = "0.10.121+display-warp"
+version = "0.10.122+crop-constrain"
 
 [[package]]
 name = "prism-tools"
-version = "0.10.121+display-warp"
+version = "0.10.122+crop-constrain"
 dependencies = [
  "half",
  "image",
