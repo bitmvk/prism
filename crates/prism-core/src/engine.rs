@@ -2851,12 +2851,16 @@ impl Engine {
     ///
     /// `None` when the two cannot be lined up: different photos, or a geometry instance
     /// they differ in has no CPU `inverse` (a displacement field), or the frames differ with
-    /// no geometry to explain it.
+    /// no geometry to explain it, or the raw block's lens corrections differ (they move
+    /// pixels below the stack).
     pub fn output_map(&self, from: &EditRecord, to: &EditRecord) -> Result<Option<OutputMap>> {
         if from.source != to.source {
             return Ok(None);
         }
         let src = self.source(to)?;
+        if self.lens_warp(from, &src) != self.lens_warp(to, &src) {
+            return Ok(None);
+        }
         let (from_chain, from_frame) = self.geometry_chain(from, &src)?;
         let (to_chain, to_frame) = self.geometry_chain(to, &src)?;
         // What both share at the bottom maps a point to itself: leave it out.

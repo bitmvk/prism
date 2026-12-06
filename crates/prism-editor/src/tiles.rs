@@ -1072,6 +1072,10 @@ pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, Str
         frame_px: job.frame_px,
         px_rect: job.px_rect,
         uv: job.uv,
-        image: GpuImage::of(eng.gpu(), tex, Some(job.rec.clone())),
+        image: GpuImage::of(
+            eng.gpu(),
+            tex,
+            (job.key.ns == TileNamespace::Edited).then(|| job.rec.clone()),
+        ),
     })
 }

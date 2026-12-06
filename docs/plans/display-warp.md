@@ -2,7 +2,7 @@
 
 Status: in progress on branch `display-warp` (2026-12-06). Vivek picked B, the whole plan
 below. Done: the crop-view commit model (below), the first-step bug fixes and step 1
-(photos drawn from GPU textures) and step 2 (placed layers). Next: step 3.
+(photos drawn from GPU textures) step 2 (placed layers) and step 3 (geometry drags don't render). Next: step 4.
 Background:
 - [zoom-and-geometry-feedback.md](../research/zoom-and-geometry-feedback.md) covers how
   darktable, vkdt, RawTherapee, Adobe's patent and others handle this.
@@ -138,17 +138,34 @@ geometry puts it (`ed/gpu_image.rs`):
 - `State::preview_aspect` is the current record's output aspect, not the last render's, so
   the stage, guides and crop box take the new shape at once.
 
-The mesh approximates the projective and lens maps linearly per cell; 24 cells keep the
-error under a pixel at phone sizes. A warp is built only while the geometry differs from a
-shown render, so the common case draws the step 1 quad.
+The mesh is linear per cell, an approximation of perspective and distortion. A warp is
+built only while the geometry differs from a shown render, so the common case draws the
+step 1 quad; a slot keeps its mesh's vertex buffer while the warp and its rect stay. The
+layout follows the current record only while the fit layer lines up with it; an embedded
+JPEG, the rough crop or a render `output_map` can't line up keeps the last render's
+aspect. A changed lens correction in the raw block can't be lined up either.
 
-Tiles are still found by their frame size: after a frame change only the coarse layer
-shows (warped) until new tiles land. The rough crop (`show_rough_crop`) is now a special
+Tiles are found by the fit base's frame size: old tiles stay mounted and draw warped until
+new ones land. The rough crop (`show_rough_crop`) is now a special
 case of the warp; it can go once step 3 lands.
+
+## Step 3: geometry drags don't render (done)
+
+`State::render_inner`: an Interactive or Quick edit that changes only one top-level geometry
+instance's params, compared with the running drag's record or, at its start, with the shown
+fit base, is a geometry drag. Its first step renders the preview record with that instance
+at its defaults (identity), once, at Final fit quality, and keeps it in
+`State::geometry_drag`. Every later step renders nothing: step 2's warp draws that render
+where the live params put it, so the photo moves with the guides and crop box. Tools above
+the instance ride along (option 2). The release's Final render clears the drag and renders
+the edit; a release back at identity matches the drag's render and renders nothing.
+
+A geometry control must report its release (all of them do; the colour picker, which
+doesn't, is not geometry): with no Final, the warped render stays until the next edit.
 
 ## Open decisions (Vivek)
 
-- None open for steps 1 and 2. Decided (Vivek, 2026-12-06): `prism_editor::app::<S>()` returns a
+- None open for steps 1–3. Decided (Vivek, 2026-12-06): `prism_editor::app::<S>()` returns a
   ready `rune::App` with the compositor attached, so shells just `.run()` it; it registers
   the `photo` snapshot scene itself; tests use the crate-private `app_spec()`.
 

@@ -234,7 +234,7 @@ impl Warp {
 
     /// Where grid point `(i, j)` of the current output frame falls in the image's frame.
     #[cfg(test)]
-    pub(crate) fn from_at(&self, i: usize, j: usize) -> [f32; 2] {
+    pub(crate) fn point(&self, i: usize, j: usize) -> [f32; 2] {
         self.from[j * (WARP_CELLS + 1) + i]
     }
 
@@ -343,7 +343,21 @@ struct Gpu {
     /// Per target format: the quad pipeline and the warp mesh one.
     pipelines: Vec<(wgpu::TextureFormat, [wgpu::RenderPipeline; 2])>,
     /// Per shown mark: its uniform buffer and bind group, made for its texture.
-    slots: HashMap<u32, (wgpu::Buffer, wgpu::BindGroup)>,
+    slots: HashMap<u32, Slot>,
+}
+
+struct Slot {
+    uniforms: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    /// The last warp mesh drawn here, kept while the warp and the frame rect stay.
+    mesh: Option<SlotMesh>,
+}
+
+struct SlotMesh {
+    warp: Arc<Warp>,
+    frame: [f32; 4],
+    vertices: wgpu::Buffer,
+    count: u32,
 }
 
 impl Gpu {
@@ -452,7 +466,7 @@ impl Gpu {
     ) {
         let tex = &image.tex;
         let layout = &self.layout;
-        let (buffer, group) = self.slots.entry(site.mark).or_insert_with(|| {
+        let slot = self.slots.entry(site.mark).or_insert_with(|| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("photo"),
                 size: UNIFORM_BYTES,
@@ -474,13 +488,17 @@ impl Gpu {
                     },
                 ],
             });
-            (buffer, group)
+            Slot {
+                uniforms: buffer,
+                group,
+                mesh: None,
+            }
         });
         let i = site.instance;
         let fit = site.data[1] > 0.5;
         // Through a warp, the whole current output frame's rect: the slot shows the image's
         // part of it as laid out (all of it, or a tile's share).
-        let mesh = image.warp.as_ref().and_then(|w| {
+        let warp = image.warp.as_ref().and_then(|w| {
             let [x, y, sw, sh] = i.rect;
             let [u0, v0, u1, v1] = image.uv;
             let frame = if fit {
@@ -491,7 +509,28 @@ impl Gpu {
             } else {
                 return None;
             };
-            Some(w.mesh(frame, image.uv))
+            Some((w, frame))
+        });
+        let mesh = warp.map(|(w, frame)| {
+            let cached = slot
+                .mesh
+                .as_ref()
+                .is_some_and(|m| Arc::ptr_eq(&m.warp, w) && m.frame == frame);
+            if !cached {
+                let mesh = w.mesh(frame, image.uv);
+                slot.mesh = Some(SlotMesh {
+                    warp: w.clone(),
+                    frame,
+                    vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("photo warp"),
+                        contents: bytemuck::cast_slice(&mesh),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }),
+                    count: mesh.len() as u32,
+                });
+            }
+            let m = slot.mesh.as_ref().expect("set above");
+            (m.vertices.clone(), m.count)
         });
         let (rect, part) = match &mesh {
             Some(_) => {
@@ -516,22 +555,17 @@ impl Gpu {
         data[16] = if site.srgb_blend { 1.0 } else { 0.0 };
         data[17] = site.data[0]; // nearest
         data[20..24].copy_from_slice(&part);
-        queue.write_buffer(buffer, 0, bytemuck::cast_slice(&data));
-        let group = group.clone();
+        queue.write_buffer(&slot.uniforms, 0, bytemuck::cast_slice(&data));
+        let group = slot.group.clone();
         let p = self.pipeline(device, site.format);
         let [quad, warped] = &self.pipelines[p].1;
         match mesh {
-            Some(mesh) if mesh.is_empty() => {}
-            Some(mesh) => {
-                let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("photo warp"),
-                    contents: bytemuck::cast_slice(&mesh),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
+            Some((_, 0)) => {}
+            Some((vertices, count)) => {
                 pass.set_pipeline(warped);
                 pass.set_bind_group(0, &group, &[]);
                 pass.set_vertex_buffer(0, vertices.slice(..));
-                pass.draw(0..mesh.len() as u32, 0..1);
+                pass.draw(0..count, 0..1);
             }
             None => {
                 pass.set_pipeline(quad);
@@ -599,12 +633,25 @@ impl Compositor<State> for PhotoCompositor {
 pub(crate) struct ViewGeometry {
     /// `(open generation, edit revision, crop view)` the cache is for.
     key: Option<(u64, u64, Option<crate::stage::CropView>)>,
-    /// What the preview renders now ([`State::preview_record`]).
-    rec: Option<EditRecord>,
+    /// What the preview renders now ([`State::preview_record`]), shared by every render
+    /// made of it ([`State::shared_preview_record`]) so they find one cached [`Placement`].
+    rec: Option<Arc<EditRecord>>,
     /// Its output frame's aspect, once known.
     aspect: Option<f32>,
-    /// Per shown record: how to draw a render of it now (`None`: as laid out).
-    warps: Vec<(Arc<EditRecord>, Option<Arc<Warp>>)>,
+    /// Per shown record: how a render of it lines up with the view now.
+    placements: Vec<(Arc<EditRecord>, Placement)>,
+}
+
+/// How a render of some record lines up with the view's current geometry.
+#[derive(Clone)]
+pub(crate) enum Placement {
+    /// Exactly: drawn as laid out.
+    Same,
+    /// Through this warp.
+    Warped(Arc<Warp>),
+    /// Not at all ([`prism_core::Engine::output_map`] gave up): drawn as laid out, at the
+    /// aspect its render had.
+    Unknown,
 }
 
 impl State {
@@ -616,7 +663,7 @@ impl State {
         );
         let mut g = self.view_geometry.borrow_mut();
         if g.key != Some(key) {
-            let rec = self.preview_record();
+            let rec = self.preview_record().map(Arc::new);
             let aspect = self.engine.as_ref().zip(rec.as_ref()).and_then(|(eng, rec)| {
                 let map = eng.output_map(rec, rec).ok().flatten()?;
                 Some(map.to_aspect()).filter(|a| a.is_finite() && *a > 0.0)
@@ -625,35 +672,54 @@ impl State {
                 key: Some(key),
                 rec,
                 aspect,
-                warps: Vec::new(),
+                placements: Vec::new(),
             };
         }
         g
     }
 
     /// The output frame aspect (width / height) of what the preview renders now, before
-    /// any render of it has landed. `None` when it can't be worked out (no photo or engine).
+    /// any render of it has landed, when the fit layer can be drawn there: it is a render
+    /// that lines up with the view. `None` otherwise (an embedded JPEG, the rough crop, no
+    /// engine): the layout then follows the last render ([`State::preview_aspect`]).
     pub(crate) fn view_aspect(&self) -> Option<f32> {
+        let placed = self.preview.0.as_ref()?.placed.clone()?;
+        if matches!(self.placement(&placed), Placement::Unknown) {
+            return None;
+        }
         self.view_geometry().aspect
     }
 
-    /// How to draw an image rendered from `placed` where the view's current geometry puts
-    /// it; `None` draws it as laid out (nothing moved, or it can't be lined up).
-    pub(crate) fn warp_for(&self, placed: &Arc<EditRecord>) -> Option<Arc<Warp>> {
+    /// What the preview renders now, as one shared `Arc` per edit (tile jobs use it, so
+    /// their renders share one cached placement).
+    pub(crate) fn shared_preview_record(&self) -> Option<Arc<EditRecord>> {
+        self.view_geometry().rec.clone()
+    }
+
+    /// How a render of `placed` lines up with the view's current geometry.
+    pub(crate) fn placement(&self, placed: &Arc<EditRecord>) -> Placement {
         let mut g = self.view_geometry();
-        if let Some((_, w)) = g.warps.iter().find(|(r, _)| Arc::ptr_eq(r, placed)) {
-            return w.clone();
+        if let Some((_, p)) = g.placements.iter().find(|(r, _)| Arc::ptr_eq(r, placed)) {
+            return p.clone();
         }
-        let warp = match (&self.engine, &g.rec) {
-            (Some(eng), Some(now)) if now != placed.as_ref() => eng
-                .output_map(placed, now)
-                .ok()
-                .flatten()
-                .and_then(|m| Warp::new(&m))
-                .map(Arc::new),
-            _ => None,
+        let p = match (&self.engine, &g.rec) {
+            (_, Some(now)) if Arc::ptr_eq(now, placed) || now == placed => Placement::Same,
+            (Some(eng), Some(now)) => match eng.output_map(placed, now).ok().flatten() {
+                Some(map) => Warp::new(&map).map_or(Placement::Same, |w| Placement::Warped(Arc::new(w))),
+                None => Placement::Unknown,
+            },
+            _ => Placement::Unknown,
         };
-        g.warps.push((placed.clone(), warp.clone()));
-        warp
+        g.placements.push((placed.clone(), p.clone()));
+        p
+    }
+
+    /// How to draw an image rendered from `placed` where the view's current geometry puts
+    /// it; `None` draws it as laid out.
+    pub(crate) fn warp_for(&self, placed: &Arc<EditRecord>) -> Option<Arc<Warp>> {
+        match self.placement(placed) {
+            Placement::Warped(w) => Some(w),
+            Placement::Same | Placement::Unknown => None,
+        }
     }
 }

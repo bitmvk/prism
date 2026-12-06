@@ -343,7 +343,7 @@ impl State {
     /// - On `Edited + Final`, the 1-tile margin ring around the viewport is batched into at
     ///   most 4 side strips (top, bottom, left, right) so panning reveals ready tiles.
     pub(crate) fn schedule_tiles(&mut self, ns: tiles::TileNamespace, quality: Quality) {
-        let (Some(eng), Some(base_rec)) = (self.engine.clone(), self.preview_record()) else {
+        let (Some(eng), Some(view_rec)) = (self.engine.clone(), self.shared_preview_record()) else {
             return;
         };
         let frame_px = self.base_frame_px;
@@ -352,11 +352,14 @@ impl State {
             return;
         }
         let rec = match ns {
-            tiles::TileNamespace::Edited => Arc::new(base_rec),
-            tiles::TileNamespace::Original => Arc::new(match self.hold_without() {
-                Some((mask, _)) => without_mask(base_rec, mask),
-                None => original_zoomed_record(&eng, &base_rec),
-            }),
+            tiles::TileNamespace::Edited => view_rec,
+            tiles::TileNamespace::Original => {
+                let base_rec = (*view_rec).clone();
+                Arc::new(match self.hold_without() {
+                    Some((mask, _)) => without_mask(base_rec, mask),
+                    None => original_zoomed_record(&eng, &base_rec),
+                })
+            }
         };
         let crop_view = self.base_crop_view;
         let pyramid = tiles::Pyramid::new(frame_px);
@@ -529,6 +532,7 @@ impl State {
         let edit_rev = self.edit_rev;
         let binned = self.needs_full_proxy;
         self.request_fit_render(
+            None,
             generation,
             Quality::Final,
             next_crop_view,
@@ -538,9 +542,12 @@ impl State {
         );
     }
 
-    /// Submits one fit preview render on `self.rendered` for `(generation, quality)`.
+    /// Submits one fit preview render on `self.rendered` for `(generation, quality)`: of
+    /// `rec`, or of the preview record when `None`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn request_fit_render(
         &mut self,
+        rec: Option<EditRecord>,
         generation: u64,
         quality: Quality,
         next_crop_view: Option<CropView>,
@@ -548,7 +555,8 @@ impl State {
         binned: bool,
         track_slow: bool,
     ) {
-        let (Some(eng), Some(rec)) = (self.engine.clone(), self.preview_record()) else {
+        let (Some(eng), Some(rec)) = (self.engine.clone(), rec.or_else(|| self.preview_record()))
+        else {
             return;
         };
         let (lock, gens) = (self.render_lock.clone(), self.generation.clone());
@@ -774,6 +782,34 @@ impl State {
         let next_crop_view = crop_view(self);
         self.shown_crop_view = next_crop_view;
         let binned = self.needs_full_proxy;
+        // A geometry drag renders once, at its start: the record with the dragged instance
+        // at identity, which the display warps to each step of the drag (`gpu_image`), so
+        // the photo keeps up with the guides and crop box. Tools above the instance ride
+        // along with the warp until the release's Final render corrects them.
+        if quality == Quality::Final {
+            self.geometry_drag = None;
+        } else if let Some(base) = self.geometry_drag_base(&eng, &rec) {
+            if self.geometry_drag.as_ref() != Some(&base) {
+                let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+                self.settle.cancel();
+                self.tile_worker.cancel();
+                // A release that lands back on identity matches it and renders nothing.
+                self.last_preview_render =
+                    Some((generation, base.clone(), next_crop_view, binned, Quality::Final));
+                self.geometry_drag = Some(base.clone());
+                let edit_rev = self.edit_rev;
+                self.request_fit_render(
+                    Some(base),
+                    generation,
+                    Quality::Final,
+                    next_crop_view,
+                    edit_rev,
+                    binned,
+                    true,
+                );
+            }
+            return;
+        }
         // Dedup BEFORE bumping the generation or cancelling `settle`: the previous render
         // may still be in flight. Returning early here leaves it running so it lands,
         // whereas bumping first would silently abort it and leave the photo stale.
@@ -870,6 +906,7 @@ impl State {
         };
         self.last_preview_render = Some((generation, rec, next_crop_view, binned, quality));
         self.request_fit_render(
+            None,
             generation,
             initial_quality,
             next_crop_view,
@@ -877,6 +914,21 @@ impl State {
             binned,
             true,
         );
+    }
+
+    /// During a geometry drag, the record to render for it: `rec` with the dragged
+    /// instance at identity. The dragged instance is the one top-level geometry instance
+    /// whose params alone set `rec` apart from the running drag's record or, at its start,
+    /// from the shown fit base. `None` for any other edit.
+    fn geometry_drag_base(&self, eng: &Engine, rec: &EditRecord) -> Option<EditRecord> {
+        let id = [self.geometry_drag.as_ref(), self.base_rec.as_ref()]
+            .into_iter()
+            .flatten()
+            .find_map(|from| only_geometry_differs(eng, from, rec))?;
+        let mut base = rec.clone();
+        let inst = base.find_mut(id)?;
+        inst.params = eng.registry().tool(&inst.tool)?.default_params();
+        Some(base)
     }
 
     /// What press-and-hold leaves out in Mask mode: the selected mask, as of this `edit_rev`.
@@ -2011,6 +2063,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     // screen until Final swaps in atomically.
                     if p.quality == Quality::Quick && !s.rendered.is_pending() {
                         s.request_fit_render(
+                            None,
                             p.generation,
                             Quality::Final,
                             p.crop_view,
@@ -2349,4 +2402,29 @@ pub(crate) fn heal_fit_base(s: &mut State) -> bool {
     s.fit_heal_rev = Some((s.edit_rev, crop_view(s)));
     s.render_fit(Quality::Final);
     true
+}
+
+/// The one top-level geometry instance whose params are all that differ between `a` and
+/// `b`, if that is so.
+fn only_geometry_differs(eng: &Engine, a: &EditRecord, b: &EditRecord) -> Option<InstanceId> {
+    if a.source != b.source
+        || a.raw != b.raw
+        || a.working != b.working
+        || a.output != b.output
+        || a.stack.len() != b.stack.len()
+    {
+        return None;
+    }
+    let mut diff = a.stack.iter().zip(&b.stack).filter(|(x, y)| x != y);
+    let (StackEntry::Tool(x), StackEntry::Tool(y)) = diff.next()? else {
+        return None;
+    };
+    let same_but_params = Instance {
+        params: y.params.clone(),
+        ..x.clone()
+    };
+    (diff.next().is_none()
+        && same_but_params == *y
+        && eng.registry().tool(&y.tool)?.is_geometry())
+    .then_some(y.id)
 }

@@ -585,6 +585,7 @@ impl State {
                 let binned = self.needs_full_proxy;
                 let edit_rev = self.edit_rev;
                 self.request_fit_render(
+                    None,
                     generation,
                     Quality::Final,
                     next_crop_view,

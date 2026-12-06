@@ -349,6 +349,9 @@ pub struct State {
     /// lands; `None` when unknown (the rough crop). [`Self::show_rough_crop`] cuts the
     /// base only while it is current.
     pub(crate) base_rec: Option<EditRecord>,
+    /// While a geometry instance is being dragged: the record rendered for the whole drag,
+    /// with that instance at identity ([`State::render_inner`]).
+    pub(crate) geometry_drag: Option<EditRecord>,
     /// Last full-frame fit preview request `(preview_record, crop_view, binned, quality)` dispatched,
     /// used to skip redundant GPU renders when an edit (e.g. crop box drag while uncropped)
     /// produces the exact same `preview_record()`.
@@ -626,6 +629,7 @@ impl State {
             tabs: HashMap::new(),
             base_crop_view: None,
             base_rec: None,
+            geometry_drag: None,
             last_preview_render: None,
             last_tile_render: None,
             cached_tool_ctx: RefCell::new(None),
@@ -796,6 +800,7 @@ impl State {
         self.band_selection.clear();
         self.base_crop_view = None;
         self.base_rec = None;
+        self.geometry_drag = None;
         self.last_preview_render = None;
         self.last_tile_render = None;
         self.crop_framed = None;

@@ -150,14 +150,13 @@ fn a_geometry_drag_reuses_the_proxy() {
     let eng = rt.state.engine.clone().unwrap();
     let before = eng.debug_stats().proxy_builds;
 
-    // Straightening re-maps the whole frame (and Constrain crop zooms it), yet coarse
-    // interactive renders during a drag must still reuse the cached proxy without rebuilding.
+    // Straightening re-maps the whole frame (and Constrain crop zooms it), yet the drag
+    // (one render, with geometry at identity, then warped) must reuse the cached proxy.
     let path = [Seg::Key("crop".into()), Seg::Key("straighten".into())];
     for angle in [3.0f32, 7.0, 12.0] {
         rt.update(|s, _| set_param(s, id, &path, angle, Quality::Interactive));
-        settle(&mut rt, "interactive straighten", |s| {
-            preview_long_edge(s) == 800
-        });
+        settle(&mut rt, "interactive straighten", idle);
+        assert!(rt.state.geometry_drag.is_some());
         assert_eq!(
             eng.debug_stats().proxy_builds,
             before,
@@ -3548,11 +3547,56 @@ fn geometry_edit_warps_the_shown_preview_until_its_render_lands() {
     // Rotated 90° clockwise: the new frame's top-left corner shows the old bottom-left.
     let warp = preview_warp(s).expect("the old preview is warped");
     let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
-    assert!(close(warp.from_at(0, 0), [0.0, 1.0]), "{:?}", warp.from_at(0, 0));
+    assert!(close(warp.point(0, 0), [0.0, 1.0]), "{:?}", warp.point(0, 0));
     let n = WARP_CELLS;
-    assert!(close(warp.from_at(n, n), [1.0, 0.0]), "{:?}", warp.from_at(n, n));
+    assert!(close(warp.point(n, n), [1.0, 0.0]), "{:?}", warp.point(n, n));
 
     settle(&mut rt, "rotated render", idle);
     assert_eq!(rt.state.frame_px, (200, 320));
     assert!(preview_warp(&rt.state).is_none(), "the landed render needs no warp");
+}
+
+/// A geometry drag renders once, at its start, with the dragged instance at identity; the
+/// display warps that render through every step, and the release renders the edit itself.
+#[test]
+fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
+    use crate::gpu_image::preview_warp;
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.unwrap();
+    let rotate = [Seg::Key("geometry".into()), Seg::Key("rotate".into())];
+    let generation = |s: &State| s.generation.load(Ordering::SeqCst);
+
+    let before = generation(&rt.state);
+    rt.update(|s, _| set_param(s, id, &rotate, 1.0, Quality::Interactive));
+    let started = generation(&rt.state);
+    assert_eq!(started, before + 1, "the drag's start renders");
+    let base = rt.state.geometry_drag.clone().expect("a geometry drag");
+    let geometry_default = rt
+        .state
+        .engine
+        .as_ref()
+        .unwrap()
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .default_params();
+    assert_eq!(base.find(id).unwrap().params, geometry_default, "rendered at identity");
+
+    for step in 2..8 {
+        rt.update(|s, _| set_param(s, id, &rotate, step as f32, Quality::Interactive));
+        assert_eq!(generation(&rt.state), started, "step {step} renders nothing");
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "drag base", idle);
+    assert_eq!(rt.state.base_rec.as_ref(), Some(&base));
+    assert!(preview_warp(&rt.state).is_some(), "the base is warped to the drag");
+
+    rt.update(|s, _| set_param(s, id, &rotate, 8.0, Quality::Final));
+    assert!(rt.state.geometry_drag.is_none());
+    assert!(generation(&rt.state) > started, "the release renders");
+    settle(&mut rt, "release", idle);
+    assert_eq!(rt.state.base_rec, rt.state.preview_record());
+    assert!(preview_warp(&rt.state).is_none());
 }
