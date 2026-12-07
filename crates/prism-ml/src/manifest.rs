@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
-    /// Stable id saved in edit records (`subject.birefnet-lite`).
+    /// Stable id saved in edit records (`isnet-general`).
     pub id: String,
     /// Shown in Settings and in a mask's settings.
     pub name: String,

@@ -263,7 +263,7 @@ fn engine_bakes_a_subject_mask_with_the_store() {
 /// Runs a real model through this build's ONNX Runtime and prints its time and mask
 /// coverage: `PRISM_ML_MODEL=<model.onnx> PRISM_ML_MANIFEST=<manifest.json> cargo test -p
 /// prism-ml --release -- --ignored real_model --nocapture`. Checks that the runtime has
-/// every operator the model uses (BiRefNet's DeformConv) on this platform.
+/// every operator the model uses on this platform.
 #[test]
 #[ignore]
 fn real_model() {
