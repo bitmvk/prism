@@ -209,10 +209,15 @@ pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
 }
 
 /// Opens the stack panel as a user does, with a tap on the tool row's Stack cell (in place of
-/// any other panel), and steps past the panel's opening, so its rows are where they land.
-/// With the stack panel open it closes it instead.
+/// any other panel; the row scrolled back to its start, where the cell is), and steps past the
+/// panel's opening, so its rows are where they land. With the stack panel open it closes it
+/// instead.
 pub(super) fn toggle_stack(rt: &mut Runtime<State>) {
     rt.frame(0.0);
+    if let Some((x, y)) = rt.find("tools") {
+        rt.wheel_xy(x, y, 2000.0, 0.0);
+        rt.frame(1.0);
+    }
     tap(rt, "stack");
     rt.frame(1.0);
 }

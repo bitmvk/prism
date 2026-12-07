@@ -811,8 +811,11 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     rt.frame(FLASH_SECS + 0.5);
     assert!(has(&rt, "mask-overlay"), "and it stays");
 
-    // Selecting the mask flashes it, then it fades.
-    let mask = adjust(&mut rt);
+    // Selecting the mask (Back from its layer) flashes it, then it fades. (Its thumbnail
+    // opens its Layers without a flash.)
+    escape(&mut rt);
+    settled(&mut rt);
+    let mask = rt.state.masks.adjusted().expect("the mask is selected");
     overlay_landed(&mut rt);
     assert!(has(&rt, "mask-overlay"), "it flashes");
     rt.frame(FLASH_SECS + 0.05);
@@ -1255,12 +1258,15 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
     assert_eq!((rt.state.zoom.zoom, rt.state.zoom.pan[0]), (zoom.0, zoom.1[0]));
     element_rect(&rt, "library");
 
-    // Back leaves too, after closing an open menu.
+    // Back leaves too, after closing an open menu and the Layers panel.
     enter_mode(&mut rt);
     assert_eq!(rt.state.masks.open_mask(), Some(mask));
     tap(&mut rt, "mask-actions");
     escape(&mut rt);
     assert_eq!(view_of(&rt.state).menu, None);
+    assert!(layers_open(&rt.state));
+    escape(&mut rt);
+    assert!(rt.state.masks.open() && !layers_open(&rt.state));
     escape(&mut rt);
     assert!(!rt.state.masks.open());
     // Past the menu's exit, whose scrim takes taps while it fades.
@@ -3329,10 +3335,10 @@ fn add_layer_stays_in_view_under_a_long_layer_list() {
     );
 }
 
-/// Android's Back: from a selected layer or the feather's panel to the Layers panel; with the
-/// Layers panel open, out of Mask mode.
+/// Android's Back: from a selected layer or the feather's panel to the Layers panel, which it
+/// closes next; with nothing open, out of Mask mode.
 #[test]
-fn back_returns_to_layers_and_from_layers_leaves_the_mode() {
+fn back_returns_to_layers_closes_them_then_leaves_the_mode() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
     let mask = rt.state.masks.open_mask().unwrap();
@@ -3348,7 +3354,10 @@ fn back_returns_to_layers_and_from_layers_leaves_the_mode() {
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
     assert!(rt.state.masks.open());
     escape(&mut rt);
-    assert!(!rt.state.masks.open(), "Back from Layers leaves the mode");
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden, "Back closes Layers");
+    assert!(rt.state.masks.open());
+    escape(&mut rt);
+    assert!(!rt.state.masks.open(), "with nothing open Back leaves the mode");
 }
 
 /// The row's Masks cell carries the in-use dot while the photo holds a mask.
