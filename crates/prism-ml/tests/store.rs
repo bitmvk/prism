@@ -341,10 +341,21 @@ fn a_download_larger_than_the_free_space_is_refused() {
     assert!(s.installed().is_empty());
 }
 
-/// The performance test's spec (`models/bench.json`) parses, with one reference.
+/// The performance test's spec (`models/bench.json`) parses, with a reference for each
+/// format (desktop runs ONNX, Android `.tflite`).
 #[test]
 fn the_published_bench_spec_is_valid() {
-    let spec = prism_ml::bench::BenchSpec::parse(include_bytes!("../../../models/bench.json")).unwrap();
-    assert_eq!(spec.cases.iter().filter(|c| c.reference).count(), 1);
-    assert!(spec.cases.iter().all(|c| c.entry.manifest.validate().is_ok()));
+    let spec =
+        prism_ml::bench::BenchSpec::parse(include_bytes!("../../../models/bench.json")).unwrap();
+    for format in [prism_ml::Format::Onnx, prism_ml::Format::Tflite] {
+        let refs = (spec.cases.iter())
+            .filter(|c| c.reference && c.entry.manifest.format == format)
+            .count();
+        assert_eq!(refs, 1, "{format:?}");
+    }
+    assert!(
+        spec.cases
+            .iter()
+            .all(|c| c.entry.manifest.validate().is_ok())
+    );
 }

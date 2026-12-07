@@ -39,11 +39,14 @@ pub struct ModelStore {
     running: Mutex<Running>,
     /// Where `.tflite` models run.
     accelerator: Mutex<Accelerator>,
+    /// Models that failed to load on an accelerator: they run on the CPU instead.
+    unsupported: Mutex<Vec<(String, Accelerator)>>,
 }
 
 /// A loaded model.
 #[derive(Clone)]
 enum Session {
+    #[cfg(not(target_os = "android"))]
     Ort(Arc<Mutex<ort::session::Session>>),
     LiteRt(Arc<Mutex<litert::Model>>),
 }
@@ -53,6 +56,7 @@ enum Session {
 #[derive(Default)]
 struct Running {
     token: Option<Arc<AtomicBool>>,
+    #[cfg(not(target_os = "android"))]
     opts: Option<Arc<ort::session::RunOptions>>,
 }
 
@@ -63,6 +67,7 @@ impl ModelStore {
             session: Mutex::new(None),
             running: Mutex::default(),
             accelerator: Mutex::new(Accelerator::Cpu),
+            unsupported: Mutex::default(),
         }
     }
 
@@ -85,11 +90,14 @@ impl ModelStore {
     /// it itself).
     pub fn cancel(&self, token: &Arc<AtomicBool>) {
         token.store(true, Ordering::SeqCst);
-        let r = lock(&self.running);
-        if r.token.as_ref().is_some_and(|t| Arc::ptr_eq(t, token))
-            && let Some(opts) = &r.opts
+        #[cfg(not(target_os = "android"))]
         {
-            let _ = opts.terminate();
+            let r = lock(&self.running);
+            if r.token.as_ref().is_some_and(|t| Arc::ptr_eq(t, token))
+                && let Some(opts) = &r.opts
+            {
+                let _ = opts.terminate();
+            }
         }
     }
 
@@ -249,6 +257,7 @@ impl ModelStore {
     /// every op runs on that accelerator.
     pub(crate) fn load(&self, m: &Manifest, accelerator: Accelerator) -> Result<Option<bool>> {
         Ok(match self.session(m, accelerator)? {
+            #[cfg(not(target_os = "android"))]
             Session::Ort(_) => None,
             Session::LiteRt(model) => Some(lock(&model).fully_accelerated),
         })
@@ -257,7 +266,15 @@ impl ModelStore {
     fn open(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {
         let path = self.folder(&m.id).join(m.format.file_name());
         Ok(match m.format {
+            #[cfg(not(target_os = "android"))]
             Format::Onnx => Session::Ort(Arc::new(Mutex::new(open_session(&path)?))),
+            #[cfg(target_os = "android")]
+            Format::Onnx => {
+                return Err(MlError::Runtime(format!(
+                    "this copy of {} is for desktop; update it in Settings",
+                    m.name
+                )));
+            }
             Format::Tflite => {
                 let cache = self.dir.join(COMPILER_CACHE);
                 let model = litert::Model::open(&path, accelerator, Some(&cache))?;
@@ -266,7 +283,9 @@ impl ModelStore {
         })
     }
 
-    /// Runs model `id` on `image` and returns its mask at the model's output size.
+    /// Runs model `id` on `image` and returns its mask at the model's output size, on the
+    /// chosen accelerator, or on the CPU when the model cannot load there (remembered, so it
+    /// is tried once).
     pub fn run_model(
         &self,
         id: &str,
@@ -280,12 +299,31 @@ impl ModelStore {
             .manifest;
         let size = image::input_size(&m.input, image.size, m.size_for(quality));
         let data = image::tensor(image, working, &m.input, size);
-        let (shape, values) = self.infer(&m, self.accelerator(), size, data)?;
+        let mut accel = self.accelerator();
+        let key = (m.id.clone(), accel);
+        if lock(&self.unsupported).contains(&key) {
+            accel = Accelerator::Cpu;
+        } else if accel != Accelerator::Cpu
+            && let Err(e) = self.load(&m, accel)
+        {
+            if matches!(e, MlError::Cancelled) {
+                return Err(e);
+            }
+            eprintln!(
+                "prism: {} does not load on the {}: {e}",
+                m.name,
+                accel.name()
+            );
+            lock(&self.unsupported).push(key);
+            accel = Accelerator::Cpu;
+        }
+        let (shape, values) = self.infer(&m, accel, size, data)?;
         mask_from_output(&m, &shape, &values)
     }
 
     /// Runs `m` on `accelerator` with the input tensor `data` of `size`, and returns its
-    /// mask output's shape and values.
+    /// mask output's shape and values (ONNX Runtime takes the size; a `.tflite` has its own).
+    #[cfg_attr(target_os = "android", allow(unused_variables))]
     pub(crate) fn infer(
         &self,
         m: &Manifest,
@@ -295,6 +333,7 @@ impl ModelStore {
     ) -> Result<(Vec<usize>, Vec<f32>)> {
         let token = lock(&self.running).token.clone();
         match self.session(m, accelerator)? {
+            #[cfg(not(target_os = "android"))]
             Session::Ort(sess) => self.run_ort(m, &sess, size, data),
             Session::LiteRt(model) => {
                 let mut model = lock(&model);
@@ -304,6 +343,7 @@ impl ModelStore {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     fn run_ort(
         &self,
         m: &Manifest,
@@ -366,19 +406,14 @@ impl ModelStore {
     }
 }
 
-/// Opens an ONNX Runtime session with the platform's accelerator, where there is one.
+/// Opens an ONNX Runtime session.
+#[cfg(not(target_os = "android"))]
 pub(crate) fn open_session(path: &Path) -> Result<ort::session::Session> {
     let mut b = ort::session::Session::builder(crate::runtime::env()?)?
         // `All`, not `Level3`: ort maps `Level3` to ORT_ENABLE_LAYOUT (3), which ORT before
         // 1.23 (Android's 1.22) rejects as invalid; `All` (99) is the full set everywhere.
         .with_optimization_level(ort::session::builder::GraphOptimizationLevel::All)
         .map_err(ort::Error::from)?;
-    #[cfg(target_os = "android")]
-    {
-        b = b
-            .with_execution_providers([ort::ep::XNNPACK::default().build()])
-            .map_err(ort::Error::from)?;
-    }
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
         .min(8);

@@ -91,7 +91,7 @@ impl Default for Settings {
             unapplied_guides: UnappliedGuides::default(),
             default_model: None,
             ask_model: true,
-            ai_accelerator: prism_ml::litert::Accelerator::Cpu,
+            ai_accelerator: prism_ml::litert::Accelerator::Gpu,
         }
     }
 }
@@ -284,7 +284,10 @@ mod tests {
         changed.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
         changed.unapplied_guides = UnappliedGuides::Discard;
         changed.store(&mut p).unwrap();
-        assert_eq!(p.get::<String>(UNAPPLIED_GUIDES).as_deref(), Some("discard"));
+        assert_eq!(
+            p.get::<String>(UNAPPLIED_GUIDES).as_deref(),
+            Some("discard")
+        );
         assert_eq!(Settings::load(&p), changed);
 
         // A value this app can't read and the user didn't change here is kept as it was.

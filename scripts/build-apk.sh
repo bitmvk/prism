@@ -52,20 +52,6 @@ cargo build --manifest-path "$ROOT/Cargo.toml" --target "$TARGET" -p prism-andro
 # Cargo builds into $CARGO_TARGET_DIR when it is set (prism-local sets one per worktree).
 SO="${CARGO_TARGET_DIR:-$ROOT/target}/$TARGET/release/libprism_android.so"
 
-# ONNX Runtime for AI masks (prism-ml loads it at run time): the official Android build,
-# from Maven Central, checked against its sha256 and kept for later builds.
-ORT_VERSION=1.22.0
-ORT_SHA256=04a4617a9c797cf49225595e45b5546081cb34c86ac817581141577d3b7dbfe2
-ORT_AAR="${CARGO_TARGET_DIR:-$ROOT/target}/android/onnxruntime-android-$ORT_VERSION.aar"
-if [ ! -f "$ORT_AAR" ] || ! echo "$ORT_SHA256  $ORT_AAR" | sha256sum -c --status; then
-  echo "Downloading ONNX Runtime $ORT_VERSION..."
-  mkdir -p "$(dirname "$ORT_AAR")"
-  curl -sSfL -o "$ORT_AAR.part" \
-    "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/$ORT_VERSION/onnxruntime-android-$ORT_VERSION.aar"
-  echo "$ORT_SHA256  $ORT_AAR.part" | sha256sum -c --status || { echo "ONNX Runtime checksum mismatch" >&2; exit 1; }
-  mv "$ORT_AAR.part" "$ORT_AAR"
-fi
-
 # LiteRT for AI masks (prism-ml loads it at run time): runtime, GPU accelerator and NPU
 # dispatch libraries, all packed beside libprism_android.so.
 LITERT_PLATFORM="android_${ABI/arm64-v8a/arm64}"
@@ -88,7 +74,6 @@ echo "Packaging..."
   -R "$OUT/res.zip" --auto-add-overlay -o "$OUT/unaligned.apk"
 cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
 cp "$SO" "$OUT/apk/lib/$ABI/libprism_android.so"
-unzip -p "$ORT_AAR" "jni/$ABI/libonnxruntime.so" > "$OUT/apk/lib/$ABI/libonnxruntime.so"
 cp "$LITERT_DIR"/*.so "$OUT/apk/lib/$ABI/"
 LIBS=$(cd "$OUT/apk" && ls lib/"$ABI"/*.so)
 # shellcheck disable=SC2086

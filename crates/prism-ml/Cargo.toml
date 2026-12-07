@@ -22,12 +22,10 @@ libloading = "0.8"
 image.workspace = true
 libc = "0.2"
 
-# ONNX Runtime. Desktop links the prebuilt library ort downloads at build time; Android
-# loads `libonnxruntime.so` from the APK (ORT's official Android build) at run time.
+# ONNX Runtime, desktop only (it links the prebuilt library ort downloads at build time);
+# Android runs .tflite models on LiteRT.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-rustls", "api-22"] }
-[target.'cfg(target_os = "android")'.dependencies]
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "xnnpack", "api-22"] }
 
 [dev-dependencies]
 prism-core = { path = "../prism-core", features = ["test-util"] }

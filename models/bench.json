@@ -76,7 +76,8 @@
         "cpu",
         "gpu",
         "npu"
-      ]
+      ],
+      "reference": true
     },
     {
       "id": "bench.isnet-fp16",

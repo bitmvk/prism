@@ -6,7 +6,7 @@
 use crate::{State, tok, type_};
 use prism_ml::ModelStore;
 use prism_ml::bench::{BENCH_URL, BenchRow, BenchSpec};
-use rune::{El, Waker, col, el, row, text};
+use rune::{El, Waker, col, row, text};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -179,7 +179,7 @@ pub(crate) fn section(s: &State) -> El {
         .gap(4.0)
         .child(text("Performance test").font(type_::TITLE).color(t.text))
         .child(
-            text("Runs IS-Net from several files (full precision, half precision, 8-bit) on this device's CPU, GPU and NPU, and lists how long each took and how close its mask is to the full-precision CPU run. Downloads about 530 MB of test files the first time.")
+            text("Runs IS-Net from several files (full precision, half precision, 8-bit) on this device's CPU, GPU and NPU, and lists how long each took and how close its mask is to the full-precision CPU run. Downloads a few hundred MB of test files the first time.")
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .wrap(),
@@ -286,11 +286,9 @@ fn result_row(i: usize, r: &BenchRow) -> El {
         .gap(2.0)
         .child(text(r.label.clone()).font(type_::BODY).color(t.text))
         .child(
-            el().w_full().child(
-                text(detail)
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .wrap(),
-            ),
+            text(detail)
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .wrap(),
         )
 }

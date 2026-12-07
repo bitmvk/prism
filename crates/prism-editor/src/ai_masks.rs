@@ -438,7 +438,7 @@ pub(crate) fn settings_section(s: &State) -> El {
                     .pt(8.0),
             )
             .child(
-                text("The NPU and GPU are usually faster; a model they can't run fails with an error. The performance test below shows what works here.")
+                text("The NPU and GPU are usually faster; a model one can't run uses the CPU instead. The performance test below shows what works here.")
                     .font(type_::LABEL)
                     .color(t.text_secondary)
                     .wrap(),

@@ -42,7 +42,8 @@ pub struct BenchCase {
     pub entry: CatalogEntry,
     /// Where to run it; `.onnx` files run on the CPU only.
     pub accelerators: Vec<BenchAccelerator>,
-    /// The masks of the other runs are compared with this one's.
+    /// The masks of the other runs are compared with the CPU run of the first runnable
+    /// reference (several, so each platform has one).
     #[serde(default)]
     pub reference: bool,
 }
@@ -113,7 +114,7 @@ impl BenchSpec {
     pub fn runnable(&self) -> Vec<&BenchCase> {
         let mut cases: Vec<&BenchCase> = (self.cases.iter())
             .filter(|c| match c.entry.manifest.format {
-                crate::Format::Onnx => true,
+                crate::Format::Onnx => cfg!(not(target_os = "android")),
                 crate::Format::Tflite => crate::litert::available(),
             })
             .collect();
@@ -198,16 +199,11 @@ impl BenchSpec {
             };
             for accel in accels {
                 let label = format!("{} · {}", m.name, accel.name());
-                let result = run_case(store, m, accel, &srgb, size).map(|(t, mask)| {
-                    let mut t = t;
+                let result = run_case(store, m, accel, &srgb, size).map(|(mut t, mask)| {
                     match &reference {
-                        Some(r) if !c.reference => {
-                            (t.iou, t.mae) = compare(r, &mask);
-                        }
-                        _ => {}
-                    }
-                    if c.reference && reference.is_none() {
-                        reference = Some(mask);
+                        Some(r) => (t.iou, t.mae) = compare(r, &mask),
+                        None if c.reference && accel == Accelerator::Cpu => reference = Some(mask),
+                        None => {}
                     }
                     t
                 });

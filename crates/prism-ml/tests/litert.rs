@@ -111,20 +111,25 @@ fn the_store_runs_a_tflite_model() {
             })
             .collect(),
     };
-    let mask = s
-        .run(
-            "test.brightness",
-            Quality::Best,
-            &image,
-            &WorkingSpace::default(),
-        )
-        .unwrap();
-    assert_eq!(mask.size, size);
-    assert!(
-        mask.values[0] > 0.9 && mask.values[63] < 0.1,
-        "{:?}",
-        &mask.values[..64]
-    );
+    // The GPU too: without a GPU here (no GPU accelerator library), it runs on the CPU.
+    for accel in [Accelerator::Cpu, Accelerator::Gpu] {
+        s.set_accelerator(accel);
+        let mask = s
+            .run(
+                "test.brightness",
+                Quality::Best,
+                &image,
+                &WorkingSpace::default(),
+            )
+            .unwrap();
+        assert_eq!(mask.size, size);
+        assert!(
+            mask.values[0] > 0.9 && mask.values[63] < 0.1,
+            "{accel:?}: {:?}",
+            &mask.values[..64]
+        );
+    }
+    let _ = std::fs::remove_dir_all(s.dir());
 }
 
 /// The performance test runs the ONNX reference on the CPU and the `.tflite` on the CPU,

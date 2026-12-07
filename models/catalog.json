@@ -71,7 +71,7 @@
       "name": "IS-Net",
       "kind": "subject",
       "format": "tflite",
-      "description": "Fast, with softer detail on hair and fine edges. 8-bit for phones.",
+      "description": "Fast, with softer detail on hair and fine edges.",
       "license": "Weights licence unstated (code Apache-2.0)",
       "input": {
         "sizes": [
@@ -95,9 +95,9 @@
         "index": 0,
         "normalize": "min_max"
       },
-      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-litert-1/isnet-int8.tflite",
-      "sha256": "c6a70af191c506762c4b8e8ddb6886164db14843c64fb21c55fdfb765f0bb206",
-      "bytes": 44495344
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-litert-1/isnet-fp16.tflite",
+      "sha256": "001d16cb689b9ba5f65bb1b526167bacca2788fe7862b20c6c3547358c52ea8d",
+      "bytes": 88126408
     }
   ]
 }

@@ -17,6 +17,7 @@ mod catalog;
 mod image;
 pub mod litert;
 mod manifest;
+#[cfg(not(target_os = "android"))]
 mod runtime;
 mod store;
 
@@ -47,6 +48,7 @@ pub enum MlError {
     Runtime(String),
 }
 
+#[cfg(not(target_os = "android"))]
 impl From<ort::Error> for MlError {
     fn from(e: ort::Error) -> Self {
         Self::Runtime(e.to_string())
