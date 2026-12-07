@@ -3849,7 +3849,8 @@ pub(crate) fn settings_view(s: &State, area: [f32; 4]) -> El {
             "setting-export",
             apply_export,
         ))
-        .child(crate::ai_masks::settings_section(s));
+        .child(crate::ai_masks::settings_section(s))
+        .child(crate::ai_bench::section(s));
     let mut stack = el().w_full().grow(1.0).min_h(0.0).child(body);
     if let Some(toast) = crate::toast_host(s) {
         stack = stack.child(toast);

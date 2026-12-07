@@ -1,0 +1,193 @@
+{
+  "version": 1,
+  "photo": {
+    "url": "http://images.cocodataset.org/val2017/000000040757.jpg",
+    "sha256": "60f4f240bb8fdd983afdb8966fcb7994e74d36b8e65d77f47066ea95fa297dba",
+    "bytes": 135765,
+    "credit": "COCO val2017 #40757, Flickr, CC BY"
+  },
+  "cases": [
+    {
+      "id": "bench.isnet-onnx",
+      "name": "IS-Net ONNX (ONNX Runtime)",
+      "kind": "subject",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx",
+      "sha256": "60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a",
+      "bytes": 178648008,
+      "accelerators": [
+        "cpu"
+      ],
+      "reference": true
+    },
+    {
+      "id": "bench.isnet-fp32",
+      "name": "IS-Net fp32",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "full precision",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-litert-1/isnet-fp32.tflite",
+      "sha256": "1f03e02874604c1898a66813b98c3cab698bde414251c39eea11f4b8010f5d6c",
+      "bytes": 176091464,
+      "accelerators": [
+        "cpu",
+        "gpu",
+        "npu"
+      ]
+    },
+    {
+      "id": "bench.isnet-fp16",
+      "name": "IS-Net fp16",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "half-precision weights",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-litert-1/isnet-fp16.tflite",
+      "sha256": "001d16cb689b9ba5f65bb1b526167bacca2788fe7862b20c6c3547358c52ea8d",
+      "bytes": 88126408,
+      "accelerators": [
+        "cpu",
+        "gpu",
+        "npu"
+      ]
+    },
+    {
+      "id": "bench.isnet-int8",
+      "name": "IS-Net int8",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "8-bit",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-litert-1/isnet-int8.tflite",
+      "sha256": "c6a70af191c506762c4b8e8ddb6886164db14843c64fb21c55fdfb765f0bb206",
+      "bytes": 44495344,
+      "accelerators": [
+        "cpu",
+        "gpu",
+        "npu"
+      ]
+    },
+    {
+      "id": "bench.isnet-int8-mixed",
+      "name": "IS-Net int8-mixed",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "8-bit, last stage float",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-litert-1/isnet-int8-mixed.tflite",
+      "sha256": "1c0498a2ac69c270f314442bb3f17fc1897912a92b1b9d76e0db8f7d904060bb",
+      "bytes": 44900432,
+      "accelerators": [
+        "cpu",
+        "gpu",
+        "npu"
+      ]
+    }
+  ]
+}

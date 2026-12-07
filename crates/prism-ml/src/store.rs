@@ -1,9 +1,10 @@
-//! Installed models: one folder per model under the store's directory, holding
-//! `model.onnx` and `manifest.json`.
+//! Installed models: one folder per model under the store's directory, holding the model
+//! file (`model.onnx` or `model.tflite`, as its manifest's format says) and `manifest.json`.
 
 use crate::catalog::CatalogEntry;
 use crate::image;
-use crate::manifest::{Activation, Manifest, Normalize};
+use crate::litert::{self, Accelerator};
+use crate::manifest::{Activation, Format, Manifest, Normalize};
 use crate::{MlError, Result};
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
@@ -15,14 +16,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-const MODEL_FILE: &str = "model.onnx";
 const MANIFEST_FILE: &str = "manifest.json";
+/// Where LiteRT keeps NPU compilations, so a model compiles once per device.
+const COMPILER_CACHE: &str = ".litert-cache";
 
 /// An installed model.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Installed {
     pub manifest: Manifest,
-    /// Size of `model.onnx` on disk.
+    /// Size of the model file on disk.
     pub bytes: u64,
 }
 
@@ -33,8 +35,17 @@ pub type Progress<'a> = &'a dyn Fn(u64, u64);
 /// so running the same model again does not reload it; one at a time, as they are large).
 pub struct ModelStore {
     dir: PathBuf,
-    session: Mutex<Option<(String, Arc<Mutex<ort::session::Session>>)>>,
+    session: Mutex<Option<(String, Accelerator, Session)>>,
     running: Mutex<Running>,
+    /// Where `.tflite` models run.
+    accelerator: Mutex<Accelerator>,
+}
+
+/// A loaded model.
+#[derive(Clone)]
+enum Session {
+    Ort(Arc<Mutex<ort::session::Session>>),
+    LiteRt(Arc<Mutex<litert::Model>>),
 }
 
 /// The cancel token runs check ([`ModelStore::set_cancel`]), and the ONNX Runtime options of
@@ -51,7 +62,17 @@ impl ModelStore {
             dir: dir.into(),
             session: Mutex::new(None),
             running: Mutex::default(),
+            accelerator: Mutex::new(Accelerator::Cpu),
         }
+    }
+
+    /// Where `.tflite` models run from now on (ONNX models run on the CPU).
+    pub fn set_accelerator(&self, accelerator: Accelerator) {
+        *lock(&self.accelerator) = accelerator;
+    }
+
+    pub fn accelerator(&self) -> Accelerator {
+        *lock(&self.accelerator)
     }
 
     /// Makes `token` the cancel token of the runs that follow (models run one at a time):
@@ -60,7 +81,8 @@ impl ModelStore {
         lock(&self.running).token = Some(token);
     }
 
-    /// Sets `token`, stopping the run in flight when it is that token's.
+    /// Sets `token`, stopping the run in flight when it is that token's (a LiteRT run checks
+    /// it itself).
     pub fn cancel(&self, token: &Arc<AtomicBool>) {
         token.store(true, Ordering::SeqCst);
         let r = lock(&self.running);
@@ -101,7 +123,9 @@ impl ModelStore {
         let dir = self.folder(id);
         let manifest: Manifest =
             serde_json::from_slice(&std::fs::read(dir.join(MANIFEST_FILE)).ok()?).ok()?;
-        let bytes = std::fs::metadata(dir.join(MODEL_FILE)).ok()?.len();
+        let bytes = std::fs::metadata(dir.join(manifest.format.file_name()))
+            .ok()?
+            .len();
         (manifest.id == id && manifest.validate().is_ok()).then_some(Installed { manifest, bytes })
     }
 
@@ -145,6 +169,7 @@ impl ModelStore {
     ) -> Result<()> {
         manifest.validate()?;
         std::fs::create_dir_all(&self.dir)?;
+        check_space(&self.dir, total)?;
         let part = self.dir.join(format!(".{}.part", manifest.id));
         let result = (|| {
             let mut file = std::fs::File::create(&part)?;
@@ -181,7 +206,7 @@ impl ModelStore {
         let dir = self.folder(&manifest.id);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
-        std::fs::rename(&part, dir.join(MODEL_FILE))?;
+        std::fs::rename(&part, dir.join(manifest.format.file_name()))?;
         let json =
             serde_json::to_vec_pretty(manifest).map_err(|e| MlError::Manifest(e.to_string()))?;
         std::fs::write(dir.join(MANIFEST_FILE), json)?;
@@ -198,24 +223,47 @@ impl ModelStore {
     }
 
     fn drop_session(&self, id: &str) {
-        let mut s = self.session.lock().unwrap_or_else(|p| p.into_inner());
-        if s.as_ref().is_some_and(|(k, _)| k == id) {
+        let mut s = lock(&self.session);
+        if s.as_ref().is_some_and(|(k, _, _)| k == id) {
             *s = None;
         }
     }
 
-    fn session(&self, id: &str) -> Result<Arc<Mutex<ort::session::Session>>> {
-        let mut s = self.session.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some((k, sess)) = s.as_ref()
-            && k == id
+    /// The loaded model `m` (on `accelerator`, for a `.tflite`), loading it when it is not
+    /// the one loaded last.
+    fn session(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {
+        let mut s = lock(&self.session);
+        if let Some((k, a, sess)) = s.as_ref()
+            && *k == m.id
+            && *a == accelerator
         {
             return Ok(sess.clone());
         }
         *s = None; // Free the previous model before loading the next.
-        let path = self.folder(id).join(MODEL_FILE);
-        let sess = Arc::new(Mutex::new(crate::store::open_session(&path)?));
-        *s = Some((id.to_string(), sess.clone()));
+        let sess = self.open(m, accelerator)?;
+        *s = Some((m.id.clone(), accelerator, sess.clone()));
         Ok(sess)
+    }
+
+    /// Loads `m` on `accelerator` (the performance test times it); for a `.tflite`, whether
+    /// every op runs on that accelerator.
+    pub(crate) fn load(&self, m: &Manifest, accelerator: Accelerator) -> Result<Option<bool>> {
+        Ok(match self.session(m, accelerator)? {
+            Session::Ort(_) => None,
+            Session::LiteRt(model) => Some(lock(&model).fully_accelerated),
+        })
+    }
+
+    fn open(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {
+        let path = self.folder(&m.id).join(m.format.file_name());
+        Ok(match m.format {
+            Format::Onnx => Session::Ort(Arc::new(Mutex::new(open_session(&path)?))),
+            Format::Tflite => {
+                let cache = self.dir.join(COMPILER_CACHE);
+                let model = litert::Model::open(&path, accelerator, Some(&cache))?;
+                Session::LiteRt(Arc::new(Mutex::new(model)))
+            }
+        })
     }
 
     /// Runs model `id` on `image` and returns its mask at the model's output size.
@@ -232,14 +280,44 @@ impl ModelStore {
             .manifest;
         let size = image::input_size(&m.input, image.size, m.size_for(quality));
         let data = image::tensor(image, working, &m.input, size);
+        let (shape, values) = self.infer(&m, self.accelerator(), size, data)?;
+        mask_from_output(&m, &shape, &values)
+    }
+
+    /// Runs `m` on `accelerator` with the input tensor `data` of `size`, and returns its
+    /// mask output's shape and values.
+    pub(crate) fn infer(
+        &self,
+        m: &Manifest,
+        accelerator: Accelerator,
+        size: Size,
+        data: Vec<f32>,
+    ) -> Result<(Vec<usize>, Vec<f32>)> {
+        let token = lock(&self.running).token.clone();
+        match self.session(m, accelerator)? {
+            Session::Ort(sess) => self.run_ort(m, &sess, size, data),
+            Session::LiteRt(model) => {
+                let mut model = lock(&model);
+                model.set_cancel(token);
+                model.run(&data, m.output.index)
+            }
+        }
+    }
+
+    fn run_ort(
+        &self,
+        m: &Manifest,
+        sess: &Mutex<ort::session::Session>,
+        size: Size,
+        data: Vec<f32>,
+    ) -> Result<(Vec<usize>, Vec<f32>)> {
         let (h, w) = (size.h as usize, size.w as usize);
         let shape = match m.input.layout {
             crate::Layout::Nchw => vec![1, 3, h, w],
             crate::Layout::Nhwc => vec![1, h, w, 3],
         };
         let input = ort::value::Tensor::from_array((shape, data))?;
-        let sess = self.session(id)?;
-        let mut sess = sess.lock().unwrap_or_else(|p| p.into_inner());
+        let mut sess = lock(sess);
         let in_name = match &m.input.name {
             Some(n) => n.clone(),
             None => sess
@@ -283,7 +361,8 @@ impl ModelStore {
             .get(&out_name)
             .ok_or_else(|| MlError::Runtime(format!("no output `{out_name}`")))?;
         let (shape, values) = out.try_extract_tensor::<f32>()?;
-        mask_from_output(&m, shape, values)
+        let dims = shape.iter().map(|d| (*d).max(0) as usize).collect();
+        Ok((dims, values.to_vec()))
     }
 }
 
@@ -308,13 +387,25 @@ pub(crate) fn open_session(path: &Path) -> Result<ort::session::Session> {
 }
 
 /// The mask channel of the model's output, activated and normalised to 0..1.
-fn mask_from_output(m: &Manifest, shape: &ort::value::Shape, values: &[f32]) -> Result<ModelMask> {
-    let dims: Vec<usize> = shape.iter().map(|d| (*d).max(0) as usize).collect();
-    // Accept [H, W], [1, H, W], [1, C, H, W] (NCHW) or [1, H, W, C] (NHWC).
-    let (c, h, w, nhwc) = match dims.as_slice() {
+pub(crate) fn mask_from_output(m: &Manifest, dims: &[usize], values: &[f32]) -> Result<ModelMask> {
+    // Accept [H, W], [1, H, W], [1, C, H, W] (NCHW) or [1, H, W, C] (NHWC). A mask output
+    // has a few channels, so the short side is C (converters may change the output's layout
+    // but not the input's); when both are short, it is laid out like the input.
+    let few = |n: usize| n <= 4;
+    let (c, h, w, nhwc) = match dims {
         [h, w] | [1, h, w] => (1, *h, *w, false),
-        [1, c, h, w] if m.input.layout == crate::Layout::Nchw => (*c, *h, *w, false),
-        [1, h, w, c] => (*c, *h, *w, true),
+        [1, a, b, d] => {
+            let nchw = match (few(*a), few(*d)) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => m.input.layout == crate::Layout::Nchw,
+            };
+            if nchw {
+                (*a, *b, *d, false)
+            } else {
+                (*d, *a, *b, true)
+            }
+        }
         _ => {
             return Err(MlError::Runtime(format!(
                 "unexpected output shape {dims:?}"
@@ -392,6 +483,54 @@ impl MaskRunner for ModelStore {
             .collect();
         Ok(ModelMask { size: to, values })
     }
+}
+
+/// Room left free beyond a download, so the phone (or disk) is never filled to the brim.
+const SPARE: u64 = 500 << 20;
+
+/// Refuses a download of `bytes` into `dir` when it would leave less than [`SPARE`] free.
+pub(crate) fn check_space(dir: &Path, bytes: u64) -> Result<()> {
+    let Some(free) = free_bytes(dir) else {
+        return Ok(()); // Unknown: let the write fail if it must.
+    };
+    let need = bytes + SPARE;
+    if free < need {
+        return Err(MlError::NoSpace {
+            need_mb: need.div_ceil(1 << 20),
+            free_mb: free >> 20,
+        });
+    }
+    Ok(())
+}
+
+/// Bytes free to this app on `dir`'s file system.
+pub fn free_bytes(dir: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `statvfs` writes into `st` and reads the NUL-terminated `path`.
+        if unsafe { libc::statvfs(path.as_ptr(), &mut st) } != 0 {
+            return None;
+        }
+        #[allow(clippy::unnecessary_cast)] // The field types differ between platforms.
+        Some(st.f_bavail as u64 * st.f_frsize as u64)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+/// Whether `bytes` hash to the hex sha256 `sha`.
+pub(crate) fn sha256_matches(bytes: &[u8], sha: &str) -> bool {
+    let got: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    got.eq_ignore_ascii_case(sha)
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

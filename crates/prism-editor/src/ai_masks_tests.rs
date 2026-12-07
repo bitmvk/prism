@@ -299,3 +299,46 @@ fn the_default_model_is_set_in_settings_and_used_by_layers_without_one() {
         Some(ParamValue::Blob(Some(_)))
     ));
 }
+
+/// Settings' AI masks section ends with the performance test, ready to run.
+#[test]
+fn settings_offers_the_performance_test() {
+    let mut rt = rune::App::new(crate::tests::phone_app())
+        .headless_runtime((390.0, 844.0), rune::Env::new(true, 3.0));
+    with_store(&mut rt, "bench-ui", true);
+    rt.state.ai_bench = crate::ai_bench::Bench::new(Some(&std::env::temp_dir()));
+    rt.state.ai.catalog = CatalogState::Loaded(Catalog {
+        version: 1,
+        models: Vec::new(),
+    });
+    tap(&mut rt, "library-settings");
+    assert!(rt.find("settings-ai-bench-run").is_some());
+    assert!(!rt.state.ai_bench.busy());
+}
+
+/// An installed model whose catalog file differs (another format or build) offers Update;
+/// one that matches offers only Remove.
+#[test]
+fn a_model_with_a_newer_catalog_file_offers_update() {
+    for (extra, update) in [(1, true), (0, false)] {
+        let mut rt = rune::App::new(crate::tests::phone_app())
+            .headless_runtime((390.0, 844.0), rune::Env::new(true, 3.0));
+        with_store(&mut rt, &format!("update-{extra}"), false);
+        let entry: CatalogEntry = serde_json::from_value(serde_json::json!({
+            "id": MODEL_ID, "name": "Brightness", "kind": "subject",
+            "input": {"sizes": [32, 64]}, "output": {"activation": "sigmoid"},
+            "url": "-", "sha256": SHA, "bytes": MODEL.len() + extra
+        }))
+        .unwrap();
+        rt.state.ai.catalog = CatalogState::Loaded(Catalog {
+            version: 1,
+            models: vec![entry],
+        });
+        tap(&mut rt, "library-settings");
+        assert_eq!(
+            rt.find(&format!("settings-ai-update-{MODEL_ID}")).is_some(),
+            update
+        );
+        assert!(rt.find(&format!("settings-ai-remove-{MODEL_ID}")).is_some());
+    }
+}

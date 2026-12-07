@@ -16,6 +16,11 @@ toml.workspace = true
 thiserror.workspace = true
 sha2 = "0.10"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# LiteRT is loaded at run time (`litert.rs`).
+libloading = "0.8"
+# Decodes the performance test's photo.
+image.workspace = true
+libc = "0.2"
 
 # ONNX Runtime. Desktop links the prebuilt library ort downloads at build time; Android
 # loads `libonnxruntime.so` from the APK (ORT's official Android build) at run time.

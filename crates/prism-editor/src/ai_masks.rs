@@ -355,11 +355,7 @@ fn download(s: &mut State, entry: CatalogEntry) {
             let report = |done: u64, total: u64| {
                 (progress.lock().unwrap_or_else(|p| p.into_inner()))
                     .insert(key.clone(), (done, total));
-                let step = if total > 0 {
-                    done * 100 / total
-                } else {
-                    done >> 20
-                };
+                let step = (done * 100).checked_div(total).unwrap_or(done >> 20);
                 if last.swap(step, Ordering::Relaxed) != step
                     && let Some(w) = &waker
                 {
@@ -433,6 +429,33 @@ pub(crate) fn settings_section(s: &State) -> El {
                 })
                 .collect(),
         ));
+    if prism_ml::Format::NATIVE == prism_ml::Format::Tflite {
+        c = c
+            .child(
+                text("Run AI masks on")
+                    .font(type_::TITLE)
+                    .color(t.text)
+                    .pt(8.0),
+            )
+            .child(
+                text("The NPU and GPU are usually faster; a model they can't run fails with an error. The performance test below shows what works here.")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .wrap(),
+            )
+            .child(crate::segmented_control(
+                (prism_ml::litert::Accelerator::ALL.into_iter())
+                    .map(|a| {
+                        crate::segment_button(
+                            format!("settings-ai-run-on-{}", a.name().to_lowercase()),
+                            a.name(),
+                            s.settings.ai_accelerator == a,
+                        )
+                        .on_press(move |s: &mut State| set_accelerator(s, a))
+                    })
+                    .collect(),
+            ));
+    }
     let catalog: Vec<CatalogEntry> = match &s.ai.catalog {
         CatalogState::Loaded(c) => c.models.clone(),
         _ => Vec::new(),
@@ -535,6 +558,22 @@ fn model_row(
             crate::segment_button(key("cancel"), &format!("Cancel {pct}"), true)
                 .on_press(move |s: &mut State| cancel_download(s, &owned))
         }
+        // The catalog has another file for it (this device's format, a newer build):
+        // Update downloads it over the installed one.
+        (None, Some(i), Some(e))
+            if i.bytes != e.bytes || i.manifest.format != e.manifest.format =>
+        {
+            row()
+                .gap(8.0)
+                .child(
+                    crate::segment_button(key("update"), "Update", true)
+                        .on_press(move |s: &mut State| download(s, e.clone())),
+                )
+                .child(
+                    crate::segment_button(key("remove"), "Remove", false)
+                        .on_press(move |s: &mut State| remove_model(s, &owned)),
+                )
+        }
         (None, Some(_), _) => crate::segment_button(key("remove"), "Remove", false)
             .on_press(move |s: &mut State| remove_model(s, &owned)),
         (None, None, Some(e)) => crate::segment_button(key("download"), "Download", false)
@@ -562,6 +601,15 @@ fn model_row(
 }
 
 /// Makes model `id` the default ([`default_model`]).
+/// Where AI mask models run from now on (a loaded model reloads on its next run).
+fn set_accelerator(s: &mut State, a: prism_ml::litert::Accelerator) {
+    s.settings.ai_accelerator = a;
+    crate::settings::save(s);
+    if let Some(store) = &s.ai.store {
+        store.set_accelerator(a);
+    }
+}
+
 fn set_default(s: &mut State, id: &str) {
     s.settings.default_model = Some(id.to_string());
     crate::settings::save(s);

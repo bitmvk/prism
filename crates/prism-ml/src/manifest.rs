@@ -3,7 +3,7 @@
 use crate::{MlError, Result};
 use serde::{Deserialize, Serialize};
 
-/// Describes one model. Saved as `manifest.json` next to `model.onnx`, and the body of a
+/// Describes one model. Saved as `manifest.json` next to the model file, and the body of a
 /// catalog entry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,6 +13,10 @@ pub struct Manifest {
     /// Shown in Settings and in a mask's settings.
     pub name: String,
     pub kind: Kind,
+    /// The model file's format. The same model may have a catalog entry per format (same
+    /// id); each device keeps the entries in the format it runs ([`Format::runs_here`]).
+    #[serde(default, skip_serializing_if = "Format::is_onnx")]
+    pub format: Format,
     /// One line for Settings (speed, quality, size).
     #[serde(default)]
     pub description: String,
@@ -53,6 +57,42 @@ pub struct InputSpec {
     /// What 1.0 (white) is before `mean` / `std`: 1 or 255.
     #[serde(default = "one")]
     pub scale: f32,
+}
+
+/// A model file's format, and the runtime that runs it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Format {
+    /// ONNX, run by ONNX Runtime (desktop).
+    #[default]
+    Onnx,
+    /// LiteRT's `.tflite`, run on the CPU, GPU or NPU (Android).
+    Tflite,
+}
+
+impl Format {
+    /// The format this build runs its models in.
+    pub const NATIVE: Format = if cfg!(target_os = "android") {
+        Format::Tflite
+    } else {
+        Format::Onnx
+    };
+
+    pub fn runs_here(self) -> bool {
+        self == Self::NATIVE
+    }
+
+    /// The model file's name in an installed model's folder.
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::Onnx => "model.onnx",
+            Self::Tflite => "model.tflite",
+        }
+    }
+
+    fn is_onnx(&self) -> bool {
+        *self == Self::Onnx
+    }
 }
 
 /// How the photo is fitted to the input.

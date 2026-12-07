@@ -312,13 +312,39 @@ fn real_model() {
             mask.size.h
         );
     }
+    // The model copy is large, and /tmp may be memory.
+    let _ = std::fs::remove_dir_all(s.dir());
 }
 
-/// The catalog the app downloads (`models/catalog.json`) parses with every entry kept.
+/// The catalog the app downloads (`models/catalog.json`) parses with every entry in this
+/// device's format kept.
 #[test]
 fn the_published_catalog_is_valid() {
     let json = include_bytes!("../../../models/catalog.json");
     let all: serde_json::Value = serde_json::from_slice(json).unwrap();
+    let here = (all["models"].as_array().unwrap().iter())
+        .filter(|m| m["format"].as_str().unwrap_or("onnx") == "onnx")
+        .count();
     let c = Catalog::parse(json).unwrap();
-    assert_eq!(c.models.len(), all["models"].as_array().unwrap().len());
+    assert_eq!(c.models.len(), here);
+}
+
+/// A download that would leave the disk too full is refused before anything is written.
+#[test]
+fn a_download_larger_than_the_free_space_is_refused() {
+    let s = store("space");
+    let free = prism_ml::free_bytes(&std::env::temp_dir()).expect("statvfs works here");
+    let m = manifest(r#"{"type":"stretch"}"#);
+    let mut src: &[u8] = MODEL;
+    let r = s.install_from(&m, SHA, &mut src, free, &|_, _| {}, &AtomicBool::new(false));
+    assert!(matches!(r, Err(MlError::NoSpace { .. })), "{r:?}");
+    assert!(s.installed().is_empty());
+}
+
+/// The performance test's spec (`models/bench.json`) parses, with one reference.
+#[test]
+fn the_published_bench_spec_is_valid() {
+    let spec = prism_ml::bench::BenchSpec::parse(include_bytes!("../../../models/bench.json")).unwrap();
+    assert_eq!(spec.cases.iter().filter(|c| c.reference).count(), 1);
+    assert!(spec.cases.iter().all(|c| c.entry.manifest.validate().is_ok()));
 }

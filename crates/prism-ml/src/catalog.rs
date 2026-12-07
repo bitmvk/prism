@@ -15,7 +15,7 @@ pub struct Catalog {
     pub models: Vec<CatalogEntry>,
 }
 
-/// A downloadable model: its manifest and where its `model.onnx` is.
+/// A downloadable model: its manifest and where its model file is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CatalogEntry {
     #[serde(flatten)]
@@ -31,8 +31,9 @@ impl Catalog {
     /// Catalog versions this build reads.
     pub const VERSION: u32 = 1;
 
-    /// Parses a catalog, keeping the entries this build can run (newer kinds or invalid
-    /// manifests are left out, so an old app keeps working with a newer catalog).
+    /// Parses a catalog, keeping the entries this build can run: newer kinds, invalid
+    /// manifests and other formats than this device's ([`crate::Format::runs_here`]) are left
+    /// out, so an old app keeps working with a newer catalog.
     pub fn parse(json: &[u8]) -> Result<Self> {
         #[derive(Deserialize)]
         struct Raw {
@@ -53,6 +54,7 @@ impl Catalog {
             .into_iter()
             .filter_map(|v| serde_json::from_value::<CatalogEntry>(v).ok())
             .filter(|e| e.manifest.validate().is_ok() && is_sha256(&e.sha256))
+            .filter(|e| e.manifest.format.runs_here())
             .collect();
         Ok(Self {
             version: raw.version,

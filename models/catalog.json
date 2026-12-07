@@ -9,12 +9,27 @@
       "license": "MIT",
       "input": {
         "name": "input_image",
-        "sizes": [1024],
-        "aspect": { "type": "stretch" },
-        "mean": [0.485, 0.456, 0.406],
-        "std": [0.229, 0.224, 0.225]
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.485,
+          0.456,
+          0.406
+        ],
+        "std": [
+          0.229,
+          0.224,
+          0.225
+        ]
       },
-      "output": { "name": "output_image", "activation": "sigmoid" },
+      "output": {
+        "name": "output_image",
+        "activation": "sigmoid"
+      },
       "url": "https://github.com/ZhengPeng7/BiRefNet/releases/download/v1/BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx",
       "sha256": "5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333",
       "bytes": 224005088
@@ -26,15 +41,63 @@
       "description": "Fast, with softer detail on hair and fine edges.",
       "license": "Weights licence unstated (code Apache-2.0)",
       "input": {
-        "sizes": [1024],
-        "aspect": { "type": "stretch" },
-        "mean": [0.5, 0.5, 0.5],
-        "std": [1.0, 1.0, 1.0]
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
       },
-      "output": { "index": 0, "normalize": "min_max" },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
       "url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx",
       "sha256": "60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a",
       "bytes": 178648008
+    },
+    {
+      "id": "isnet-general",
+      "name": "IS-Net",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "Fast, with softer detail on hair and fine edges. 8-bit for phones.",
+      "license": "Weights licence unstated (code Apache-2.0)",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-litert-1/isnet-int8.tflite",
+      "sha256": "c6a70af191c506762c4b8e8ddb6886164db14843c64fb21c55fdfb765f0bb206",
+      "bytes": 44495344
     }
   ]
 }

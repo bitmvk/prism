@@ -3530,6 +3530,9 @@ version = "0.10.131+mask-dot"
 name = "prism-ml"
 version = "0.10.131+mask-dot"
 dependencies = [
+ "image",
+ "libc",
+ "libloading 0.8.9",
  "ort",
  "prism-core",
  "prism-tools",

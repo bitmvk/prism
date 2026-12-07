@@ -29,7 +29,12 @@ pub fn tensor(image: &CpuImage, working: &WorkingSpace, spec: &InputSpec, to: Si
             l.map(|v| encode_srgb(v.clamp(0.0, 1.0) as f32))
         })
         .collect();
-    let px = resample(&srgb, image.size, to);
+    srgb_tensor(&srgb, image.size, spec, to)
+}
+
+/// sRGB pixels (0..1) of `size` as the model's input tensor data at `to`.
+pub fn srgb_tensor(srgb: &[[f32; 3]], size: Size, spec: &InputSpec, to: Size) -> Vec<f32> {
+    let px = resample(srgb, size, to);
     let n = (to.w * to.h) as usize;
     let mut out = vec![0.0f32; 3 * n];
     for (i, p) in px.iter().enumerate() {

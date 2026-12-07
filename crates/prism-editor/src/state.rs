@@ -251,6 +251,8 @@ pub struct State {
     pub(crate) settings: settings::Settings,
     /// AI masks: the installed models, downloads and running bakes ([`crate::ai_masks`]).
     pub(crate) ai: crate::ai_masks::AiMasks,
+    /// Settings' AI masks performance test.
+    pub(crate) ai_bench: crate::ai_bench::Bench,
     /// The Library, import picker and Settings screens, and which screen shows.
     pub(crate) lib: library_ui::LibraryUi,
     /// The tools browser (the tool row's All cell) is open.
@@ -505,6 +507,7 @@ impl State {
         let mut s = Self {
             settings: app_data.settings(),
             ai: crate::ai_masks::AiMasks::new(app_data.dir()),
+            ai_bench: crate::ai_bench::Bench::new(app_data.dir()),
             lib: library_ui::LibraryUi::new(app_data.dir(), media),
             engine: None,
             startup: Latest::default(),
@@ -666,6 +669,9 @@ impl State {
             expanded: HashSet::new(),
             photo_histogram: RefCell::new(None),
         };
+        if let Some(store) = &s.ai.store {
+            store.set_accelerator(s.settings.ai_accelerator);
+        }
         if no_storage {
             s.show_toast(
                 "Can't find the app's storage: photos, edits and settings won't be kept",

@@ -10,6 +10,7 @@ use crate::export::{
     SharpenChoice, SizeChoice,
 };
 use crate::{State, ToastKind};
+use prism_ml::litert::Accelerator;
 use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +31,7 @@ const UNAPPLIED_GUIDES: &str = "settings.unapplied_guides";
 /// Kept under its first name (it was the model last chosen in a layer).
 const DEFAULT_MODEL: &str = "settings.subject_model";
 const ASK_MODEL: &str = "settings.ai_ask_model";
+const AI_ACCELERATOR: &str = "settings.ai_accelerator";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
@@ -66,6 +68,9 @@ pub(crate) struct Settings {
     pub(crate) default_model: Option<String>,
     /// A new Subject / Background layer asks which model to use; off, it takes the default.
     pub(crate) ask_model: bool,
+    /// Where AI mask models run, on a device that runs them with LiteRT
+    /// ([`prism_ml::ModelStore::set_accelerator`]).
+    pub(crate) ai_accelerator: prism_ml::litert::Accelerator,
 }
 
 impl Default for Settings {
@@ -86,6 +91,7 @@ impl Default for Settings {
             unapplied_guides: UnappliedGuides::default(),
             default_model: None,
             ask_model: true,
+            ai_accelerator: prism_ml::litert::Accelerator::Cpu,
         }
     }
 }
@@ -112,6 +118,9 @@ impl Settings {
             unapplied_guides: p.get(UNAPPLIED_GUIDES).unwrap_or(d.unapplied_guides),
             default_model: p.get(DEFAULT_MODEL),
             ask_model: p.get(ASK_MODEL).unwrap_or(d.ask_model),
+            ai_accelerator: (p.get::<String>(AI_ACCELERATOR))
+                .and_then(|n| Accelerator::ALL.into_iter().find(|a| a.name() == n))
+                .unwrap_or(d.ai_accelerator),
         }
     }
 
@@ -160,6 +169,9 @@ impl Settings {
                 Some(pins) => p.set(PINNED_TOOLS, pins)?,
                 None => p.remove(PINNED_TOOLS)?,
             }
+        }
+        if self.ai_accelerator != stored.ai_accelerator {
+            p.set(AI_ACCELERATOR, &self.ai_accelerator.name().to_string())?;
         }
         if self.ask_model != stored.ask_model {
             p.set(ASK_MODEL, &self.ask_model)?;

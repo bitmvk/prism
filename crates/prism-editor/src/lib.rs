@@ -74,6 +74,7 @@ fn setup(s: &mut State, waker: Waker) {
     s.curve_hist_req.set_waker(waker.clone());
     s.masks.set_waker(waker.clone());
     s.ai.set_waker(waker.clone());
+    s.ai_bench.set_waker(waker.clone());
     eyedropper::set_waker(s, waker.clone());
     s.exported.set_waker(waker.clone());
     s.lib.set_waker(waker);
@@ -265,6 +266,7 @@ use stack_panel::*;
 use stage::*;
 use tool_panel::*;
 
+mod ai_bench;
 mod ai_masks;
 mod spinner;
 mod app_data;

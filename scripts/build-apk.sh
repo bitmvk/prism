@@ -66,6 +66,12 @@ if [ ! -f "$ORT_AAR" ] || ! echo "$ORT_SHA256  $ORT_AAR" | sha256sum -c --status
   mv "$ORT_AAR.part" "$ORT_AAR"
 fi
 
+# LiteRT for AI masks (prism-ml loads it at run time): runtime, GPU accelerator and NPU
+# dispatch libraries, all packed beside libprism_android.so.
+LITERT_PLATFORM="android_${ABI/arm64-v8a/arm64}"
+"$ROOT/scripts/fetch-litert.sh" "$LITERT_PLATFORM"
+LITERT_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/litert/$LITERT_PLATFORM"
+
 # Rune's Kotlin host (RuneActivity / RuneView), from the pinned Rune checkout.
 RUNE_DIR="$(cargo metadata --manifest-path "$ROOT/Cargo.toml" --format-version 1 \
   | python3 -c 'import json,sys; m=json.load(sys.stdin); print(next(p["manifest_path"] for p in m["packages"] if p["name"]=="rune").rsplit("/",1)[0])')"
@@ -83,7 +89,10 @@ echo "Packaging..."
 cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
 cp "$SO" "$OUT/apk/lib/$ABI/libprism_android.so"
 unzip -p "$ORT_AAR" "jni/$ABI/libonnxruntime.so" > "$OUT/apk/lib/$ABI/libonnxruntime.so"
-python3 -I - "$OUT/unaligned.apk" "$OUT/apk" "lib/$ABI/libprism_android.so" "lib/$ABI/libonnxruntime.so" <<'PY'
+cp "$LITERT_DIR"/*.so "$OUT/apk/lib/$ABI/"
+LIBS=$(cd "$OUT/apk" && ls lib/"$ABI"/*.so)
+# shellcheck disable=SC2086
+python3 -I - "$OUT/unaligned.apk" "$OUT/apk" $LIBS <<'PY'
 import sys, zipfile
 apk, base, *libs = sys.argv[1:]
 with zipfile.ZipFile(apk, "a", zipfile.ZIP_DEFLATED) as z:
