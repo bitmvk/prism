@@ -3227,3 +3227,16 @@ fn back_returns_to_layers_and_from_layers_leaves_the_mode() {
     escape(&mut rt);
     assert!(!rt.state.masks.open(), "Back from Layers leaves the mode");
 }
+
+/// The row's Masks cell carries the in-use dot while the photo holds a mask.
+#[test]
+fn the_masks_cell_has_a_dot_while_a_mask_exists() {
+    let mut rt = opened();
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "tool-masks") && !has(&rt, "in-stack-masks"));
+    new_mask(&mut rt);
+    leave(&mut rt.state);
+    settled(&mut rt);
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "in-stack-masks"));
+}

@@ -700,7 +700,8 @@ fn open_cell(s: &mut State, id: &str) {
 /// The bottom row, above the `bottom` safe-area inset: RAW settings for a raw photo (they
 /// belong to the photo, not to a stack position), the pinned cells the place offers, then All.
 /// The open tool (committed or pending) is highlighted, and tools already in that place carry a
-/// small accent dot when not active (a pending tool not edited yet has none). All is
+/// small accent dot when not active (a pending tool not edited yet has none), as does Masks
+/// while the place holds a mask. All is
 /// highlighted while the browser is open or the open tool is not pinned. In the browser's edit
 /// mode the pinned cells wiggle, and drag instead of opening ([`pin_drag`]). The stack opens
 /// from its own button over the photo ([`crate::stack_button`]).
@@ -748,13 +749,22 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
             Cell::Tool(def) => format!("tool-{}", def.id),
         };
         let b = match *cell {
-            Cell::Masks => tool_cell(s, key, icon_id, label, name, false),
+            Cell::Masks => {
+                let b = tool_cell(s, key, icon_id, label, name, false);
+                let masked = (place.entries(rec).iter())
+                    .any(|e| matches!(e, prism_core::edit::StackEntry::Masked(_)));
+                if masked {
+                    b.child(in_use_dot("masks"))
+                } else {
+                    b
+                }
+            }
             Cell::Tool(def) => {
                 let active = selected_tool == Some(&def.id);
                 let in_place = !tool_instances(place.entries(rec), &def.id).is_empty();
                 let b = tool_cell(s, key, icon_id, label, name, active);
                 if in_place && !active {
-                    b.child(in_use_dot(&def.id))
+                    b.child(in_use_dot(&def.id.0))
                 } else {
                     b
                 }
@@ -826,8 +836,8 @@ fn row_geom(lead: usize, shown: &[String], room: usize) -> RowGeom {
     }
 }
 
-/// The dot of a tool-row cell whose tool is in use but not open.
-pub(crate) fn in_use_dot(tool: &ToolId) -> El {
+/// The dot of a tool-row cell whose tool (or the Masks cell, `masks`) is in use but not open.
+pub(crate) fn in_use_dot(tool: &str) -> El {
     el().key(format!("in-stack-{tool}"))
         .size(8.0, 8.0)
         .radius(4.0)
