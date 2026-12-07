@@ -341,21 +341,90 @@ fn a_download_larger_than_the_free_space_is_refused() {
     assert!(s.installed().is_empty());
 }
 
-/// The performance test's spec (`models/bench.json`) parses, with a reference for each
-/// format (desktop runs ONNX, Android `.tflite`).
+/// The performance test's spec (`models/bench.json`) parses; each model has a `.tflite`
+/// reference (Android) and at most one reference per format (desktop runs ONNX).
 #[test]
 fn the_published_bench_spec_is_valid() {
     let spec =
         prism_ml::bench::BenchSpec::parse(include_bytes!("../../../models/bench.json")).unwrap();
-    for format in [prism_ml::Format::Onnx, prism_ml::Format::Tflite] {
-        let refs = (spec.cases.iter())
-            .filter(|c| c.reference && c.entry.manifest.format == format)
-            .count();
-        assert_eq!(refs, 1, "{format:?}");
+    let mut models: Vec<&str> = spec.cases.iter().map(|c| c.model.as_str()).collect();
+    models.dedup();
+    for model in models {
+        for format in [prism_ml::Format::Onnx, prism_ml::Format::Tflite] {
+            let refs = (spec.cases.iter())
+                .filter(|c| c.model == model && c.reference && c.entry.manifest.format == format)
+                .count();
+            assert!(refs <= 1, "{model} {format:?}");
+            if format == prism_ml::Format::Tflite {
+                assert_eq!(refs, 1, "{model} has no .tflite reference");
+            }
+        }
     }
     assert!(
         spec.cases
             .iter()
             .all(|c| c.entry.manifest.validate().is_ok())
     );
+}
+
+/// The performance test runs one model at a time: it downloads only that model's files, and
+/// compares its runs with that model's own reference.
+#[test]
+fn the_performance_test_runs_one_model_against_its_own_reference() {
+    use prism_ml::bench::{BenchRow, BenchSpec};
+    let case = |model: &str, id: &str, bytes: usize, reference: bool| {
+        format!(
+            r#"{{"model":"{model}","id":"{id}","name":"{id}","kind":"subject",
+               "input":{{"sizes":[64]}},"output":{{"activation":"sigmoid"}},"url":"-",
+               "sha256":"{SHA}","bytes":{bytes},"accelerators":["cpu"],"reference":{reference}}}"#
+        )
+    };
+    let spec = BenchSpec::parse(
+        format!(
+            r#"{{"version":1,"photo":{{"url":"-","sha256":"-","bytes":7}},"cases":[{},{},{}]}}"#,
+            case("A", "a.ref", 100, true),
+            case("A", "a.other", 200, false),
+            case("B", "b.ref", 4000, true)
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(spec.models(), ["A", "B"]);
+    let s = store("bench-models");
+    assert_eq!(spec.missing_bytes(&s, "A"), 7 + 100 + 200);
+    assert_eq!(spec.missing_bytes(&s, "B"), 7 + 4000);
+    for c in &spec.cases {
+        let mut src: &[u8] = MODEL;
+        let e = &c.entry;
+        (s.install_from(
+            &e.manifest,
+            &e.sha256,
+            &mut src,
+            1,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        ))
+        .unwrap();
+    }
+    let img = image::RgbImage::from_fn(80, 60, |x, _| {
+        image::Rgb([if x < 40 { 230 } else { 10 }; 3])
+    });
+    img.save_with_format(s.dir().join("photo"), image::ImageFormat::Png)
+        .unwrap();
+    assert_eq!(spec.missing_bytes(&s, "B"), 0);
+    let run = |model: &str| {
+        let mut rows: Vec<BenchRow> = Vec::new();
+        spec.run(&s, model, &mut |r| rows.push(r)).unwrap();
+        rows
+    };
+    let a = run("A");
+    assert_eq!(a.len(), 2);
+    assert!(a[0].label.starts_with("a.ref"));
+    assert!(a[1].result.as_ref().unwrap().iou.is_some());
+    // B's reference is its own run, not A's.
+    let b = run("B");
+    assert_eq!(b.len(), 1);
+    assert!(b[0].label.starts_with("b.ref"));
+    assert_eq!(b[0].result.as_ref().unwrap().iou, None);
+    let _ = std::fs::remove_dir_all(s.dir());
 }

@@ -1,9 +1,10 @@
-//! The AI masks performance test: one model in several files (formats, quantisations), each
-//! run on the accelerators it suits, timed, and compared with a reference run.
+//! The AI masks performance test: a model in several files (formats, quantisations), each
+//! run on the accelerators it suits, timed, and compared with that model's reference run.
 //!
-//! What it runs is a [`BenchSpec`] (`models/bench.json`): a test photo and a list of files
-//! with the accelerators to try. The files install into their own [`ModelStore`], apart
-//! from the user's models.
+//! What it runs is a [`BenchSpec`] (`models/bench.json`): a test photo and a list of files,
+//! each naming its model and the accelerators to try. One model is tested at a time, so a
+//! phone downloads only that model's files. The files install into their own [`ModelStore`],
+//! apart from the user's models.
 
 use crate::catalog::CatalogEntry;
 use crate::image;
@@ -35,15 +36,18 @@ pub struct Download {
     pub bytes: u64,
 }
 
-/// One model file and where to run it. Its manifest id names it (`isnet.int8`).
+/// One model file and where to run it. Its manifest id names it (`bench.isnet-int8`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BenchCase {
+    /// The model this file is a version of, as shown to the user (`IS-Net`); the test runs
+    /// one model's files at a time.
+    pub model: String,
     #[serde(flatten)]
     pub entry: CatalogEntry,
     /// Where to run it; `.onnx` files run on the CPU only.
     pub accelerators: Vec<BenchAccelerator>,
-    /// The masks of the other runs are compared with the CPU run of the first runnable
-    /// reference (several, so each platform has one).
+    /// The masks of the model's other runs are compared with the CPU run of its first
+    /// runnable reference (several, so each platform has one).
     #[serde(default)]
     pub reference: bool,
 }
@@ -110,41 +114,50 @@ impl BenchSpec {
         Self::parse(&body)
     }
 
-    /// The cases this device can run, the reference first.
-    pub fn runnable(&self) -> Vec<&BenchCase> {
+    /// The models with a file this device can run, in the spec's order.
+    pub fn models(&self) -> Vec<&str> {
+        let mut models: Vec<&str> = Vec::new();
+        for c in self.cases.iter().filter(|c| runs_here(c)) {
+            if !models.contains(&c.model.as_str()) {
+                models.push(&c.model);
+            }
+        }
+        models
+    }
+
+    /// `model`'s cases this device can run, the reference first.
+    pub fn runnable(&self, model: &str) -> Vec<&BenchCase> {
         let mut cases: Vec<&BenchCase> = (self.cases.iter())
-            .filter(|c| match c.entry.manifest.format {
-                crate::Format::Onnx => cfg!(not(target_os = "android")),
-                crate::Format::Tflite => crate::litert::available(),
-            })
+            .filter(|c| c.model == model && runs_here(c))
             .collect();
         cases.sort_by_key(|c| !c.reference);
         cases
     }
 
-    /// Bytes still to download into `store`.
-    pub fn missing_bytes(&self, store: &ModelStore) -> u64 {
+    /// Bytes still to download into `store` to test `model`.
+    pub fn missing_bytes(&self, store: &ModelStore, model: &str) -> u64 {
         let photo = if store.dir().join(PHOTO).exists() {
             0
         } else {
             self.photo.bytes
         };
         photo
-            + (self.runnable().iter())
+            + (self.runnable(model).iter())
                 .filter(|c| store.get(&c.entry.manifest.id).is_none())
                 .map(|c| c.entry.bytes)
                 .sum::<u64>()
     }
 
-    /// Downloads the photo and the runnable files not yet in `store`, when the device has
-    /// room for all of them.
+    /// Downloads the photo and `model`'s runnable files not yet in `store`, when the device
+    /// has room for all of them.
     pub fn download(
         &self,
         store: &ModelStore,
+        model: &str,
         progress: &dyn Fn(u64, u64),
         cancel: &AtomicBool,
     ) -> Result<()> {
-        let total = self.missing_bytes(store);
+        let total = self.missing_bytes(store, model);
         // All of it up front, so a phone short of room gets nothing half downloaded.
         std::fs::create_dir_all(store.dir())?;
         crate::store::check_space(store.dir(), total)?;
@@ -168,7 +181,7 @@ impl BenchSpec {
             done += self.photo.bytes;
             progress(done, total);
         }
-        for c in self.runnable() {
+        for c in self.runnable(model) {
             if store.get(&c.entry.manifest.id).is_some() {
                 continue;
             }
@@ -179,9 +192,14 @@ impl BenchSpec {
         Ok(())
     }
 
-    /// Runs every runnable case on each of its accelerators, reporting each row as it
+    /// Runs `model`'s runnable cases on each of their accelerators, reporting each row as it
     /// finishes (`row`).
-    pub fn run(&self, store: &ModelStore, row: &mut dyn FnMut(BenchRow)) -> Result<()> {
+    pub fn run(
+        &self,
+        store: &ModelStore,
+        model: &str,
+        row: &mut dyn FnMut(BenchRow),
+    ) -> Result<()> {
         let photo = std::fs::read(store.dir().join(PHOTO))?;
         let rgb = ::image::load_from_memory(&photo)
             .map_err(|e| MlError::Runtime(format!("the test photo: {e}")))?
@@ -191,7 +209,7 @@ impl BenchSpec {
             .map(|p| p.0.map(|v| v as f32 / 255.0))
             .collect();
         let mut reference: Option<Vec<f32>> = None;
-        for c in self.runnable() {
+        for c in self.runnable(model) {
             let m = &c.entry.manifest;
             let accels: Vec<Accelerator> = match m.format {
                 crate::Format::Onnx => vec![Accelerator::Cpu],
@@ -214,6 +232,13 @@ impl BenchSpec {
             }
         }
         Ok(())
+    }
+}
+
+fn runs_here(c: &BenchCase) -> bool {
+    match c.entry.manifest.format {
+        crate::Format::Onnx => cfg!(not(target_os = "android")),
+        crate::Format::Tflite => crate::litert::available(),
     }
 }
 

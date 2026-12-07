@@ -142,10 +142,10 @@ fn the_performance_test_times_and_compares() {
     }
     let spec = BenchSpec::parse(
         br#"{"version":1,"photo":{"url":"-","sha256":"-","bytes":1},"cases":[
-          {"id":"b.onnx","name":"Brightness ONNX","kind":"subject",
+          {"model":"Brightness","id":"b.onnx","name":"Brightness ONNX","kind":"subject",
            "input":{"sizes":[64]},"output":{"activation":"sigmoid"},
            "url":"-","sha256":"5e162e658f4fc6e3806d5c8b0b8d8d727f95e13c0dd5b52b3f1408c777ed405f","bytes":1,"accelerators":["cpu"],"reference":true},
-          {"id":"b.tflite","name":"Brightness","kind":"subject","format":"tflite",
+          {"model":"Brightness","id":"b.tflite","name":"Brightness","kind":"subject","format":"tflite",
            "input":{"sizes":[64],"layout":"nhwc"},"output":{"activation":"sigmoid"},
            "url":"-","sha256":"2cedaf7f66cf46fe71d56ad0c74dbf9458b58c5d194ee6496223ab6d0147141c","bytes":1,"accelerators":["cpu"]}]}"#,
     )
@@ -171,7 +171,8 @@ fn the_performance_test_times_and_compares() {
     img.save_with_format(dir.join("photo"), image::ImageFormat::Png)
         .unwrap();
     let mut rows: Vec<BenchRow> = Vec::new();
-    spec.run(&store, &mut |r| rows.push(r)).unwrap();
+    spec.run(&store, "Brightness", &mut |r| rows.push(r))
+        .unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].label, "Brightness ONNX · CPU");
     let t = rows[1].result.as_ref().unwrap();
@@ -206,7 +207,7 @@ fn real_bench() {
             .collect();
         let name = path.file_name().unwrap().to_string_lossy();
         cases.push(format!(
-            r#"{{"id":"case{i}","name":"{name}","kind":"subject","format":"{format}",
+            r#"{{"model":"IS-Net","id":"case{i}","name":"{name}","kind":"subject","format":"{format}",
                "input":{{"sizes":[1024],"mean":[0.5,0.5,0.5],"std":[1.0,1.0,1.0]}},
                "output":{{"normalize":"min_max"}},"url":"-","sha256":"{sha}","bytes":1,
                "accelerators":["cpu"],"reference":{}}}"#,
@@ -239,8 +240,91 @@ fn real_bench() {
         .as_bytes(),
     )
     .unwrap();
-    spec.run(&store, &mut |r| println!("{}: {:?}", r.label, r.result))
-        .unwrap();
+    spec.run(&store, "IS-Net", &mut |r| {
+        println!("{}: {:?}", r.label, r.result)
+    })
+    .unwrap();
     // The model copies are large, and /tmp may be memory.
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A real `.tflite` model through Prism's own path on the host CPU (photo → input tensor →
+/// LiteRT → mask), checked against the original model's mask from the export script
+/// (`models/export/<model>_litert.py reference`, raw little-endian f32 at the model's
+/// output size). Run with `PRISM_ML_MODEL=<x.tflite> PRISM_ML_MANIFEST=<manifest.json>
+/// PRISM_ML_PHOTO=<jpg> PRISM_ML_REFERENCE=<mask.f32> cargo test --release -p prism-ml --test
+/// litert real_tflite_model -- --ignored --nocapture`. The input resampling differs from the
+/// script's (box filter here, PIL bilinear there), so the masks agree closely, not exactly.
+#[test]
+#[ignore]
+fn real_tflite_model() {
+    use prism_core::color::{Primaries, WorkingSpace};
+    use prism_core::geom::Size;
+    use prism_core::tool::CpuImage;
+    use prism_tools::ai_mask::Quality;
+    use sha2::Digest;
+    assert!(have_litert());
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+    let m: prism_ml::Manifest =
+        serde_json::from_slice(&std::fs::read(var("PRISM_ML_MANIFEST")).unwrap()).unwrap();
+    assert_eq!(m.format, prism_ml::Format::Tflite);
+    let bytes = std::fs::read(var("PRISM_ML_MODEL")).unwrap();
+    let sha = format!("{:x}", sha2::Sha256::digest(&bytes));
+    let dir = std::env::temp_dir().join(format!("prism-ml-{}-real-tflite", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = prism_ml::ModelStore::new(&dir);
+    let mut src = bytes.as_slice();
+    s.install_from(
+        &m,
+        &sha,
+        &mut src,
+        bytes.len() as u64,
+        &|_, _| {},
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    drop(bytes);
+    let photo = image::open(var("PRISM_ML_PHOTO")).unwrap().to_rgb8();
+    let linear = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let img = CpuImage {
+        size: Size::new(photo.width(), photo.height()),
+        data: (photo.pixels())
+            .map(|p| [linear(p[0]), linear(p[1]), linear(p[2]), 1.0])
+            .collect(),
+    };
+    let ws = WorkingSpace {
+        primaries: Primaries::REC709,
+    };
+    let reference: Vec<f32> = (std::fs::read(var("PRISM_ML_REFERENCE")).unwrap())
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    for i in 0..2 {
+        let t = std::time::Instant::now();
+        let mask = s.run_model(&m.id, Quality::Best, &img, &ws).unwrap();
+        let took = t.elapsed();
+        assert_eq!(mask.values.len(), reference.len(), "{:?}", mask.size);
+        let (mut inter, mut union, mut diff) = (0u64, 0u64, 0f64);
+        for (a, b) in mask.values.iter().zip(&reference) {
+            let (p, q) = (*a >= 0.5, *b >= 0.5);
+            inter += (p && q) as u64;
+            union += (p || q) as u64;
+            diff += (a - b).abs() as f64;
+        }
+        let iou = inter as f64 / union.max(1) as f64;
+        let mae = diff / reference.len() as f64;
+        println!("run {i}: {took:?}, IoU {iou:.4}, mean diff {mae:.4}");
+        assert!(iou > 0.95 && mae < 0.03, "IoU {iou}, mean diff {mae}");
+    }
+    // The model copy is large, and /tmp may be memory.
     let _ = std::fs::remove_dir_all(&dir);
 }

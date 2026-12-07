@@ -1,7 +1,8 @@
-//! Settings' AI masks performance test: fetches the test spec ([`prism_ml::bench`]),
-//! downloads its files into their own folder (apart from the user's models), and runs each
-//! on the accelerators it suits, listing how long it took and how close its mask is to the
-//! reference run. A testing tool: it shows what this device's CPU, GPU and NPU can do.
+//! Settings' AI masks performance test: fetches the test spec ([`prism_ml::bench`]), offers
+//! its models, then downloads the chosen model's files into their own folder (apart from the
+//! user's models) and runs each on the accelerators it suits, listing how long it took and
+//! how close its mask is to the model's reference run. A testing tool: it shows what this
+//! device's CPU, GPU and NPU can do.
 
 use crate::{State, tok, type_};
 use prism_ml::ModelStore;
@@ -19,6 +20,8 @@ enum Phase {
     #[default]
     Idle,
     Loading,
+    /// The spec is in: pick a model (its name and the bytes it still needs).
+    Choose(Vec<(String, u64)>),
     /// Bytes done and total.
     Downloading(u64, u64),
     Running,
@@ -29,6 +32,8 @@ enum Phase {
 #[derive(Default)]
 struct Shared {
     phase: Phase,
+    /// The fetched spec, while choosing and running.
+    spec: Option<Arc<BenchSpec>>,
     rows: Vec<BenchRow>,
     /// Counts changes, so the UI redraws on each ([`poll`]).
     rev: u64,
@@ -82,17 +87,67 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Starts the test on a worker thread: spec, downloads, then every run.
+/// Fetches the spec on a worker thread, then offers its models ([`Phase::Choose`]).
 fn start(s: &mut State) {
     let b = &mut s.ai_bench;
     let Some(store) = b.store.clone() else { return };
     if b.busy() {
         return;
     }
-    b.cancel = Arc::default();
     {
         let mut sh = lock(&b.shared);
         sh.phase = Phase::Loading;
+        sh.rows.clear();
+        sh.spec = None;
+        sh.rev += 1;
+    }
+    let (shared, waker) = (b.shared.clone(), b.waker.clone());
+    let spawned = std::thread::Builder::new()
+        .name("prism-ai-bench".into())
+        .spawn(move || {
+            let result = crate::guard(
+                || BenchSpec::fetch(BENCH_URL).map_err(|e| e.to_string()),
+                |e| e,
+            );
+            let mut sh = lock(&shared);
+            sh.phase = match result {
+                Ok(spec) => {
+                    let models = (spec.models().into_iter())
+                        .map(|m| (m.to_string(), spec.missing_bytes(&store, m)))
+                        .collect();
+                    sh.spec = Some(Arc::new(spec));
+                    Phase::Choose(models)
+                }
+                Err(e) => Phase::Failed(e),
+            };
+            sh.rev += 1;
+            drop(sh);
+            if let Some(w) = &waker {
+                w();
+            }
+        });
+    if let Err(e) = spawned {
+        let mut sh = lock(&s.ai_bench.shared);
+        sh.phase = Phase::Failed(e.to_string());
+        sh.rev += 1;
+    }
+}
+
+/// Tests `model` on a worker thread: its downloads, then every run.
+fn run_model(s: &mut State, model: &str) {
+    let b = &mut s.ai_bench;
+    let Some(store) = b.store.clone() else { return };
+    let Some(spec) = lock(&b.shared).spec.clone() else {
+        return;
+    };
+    if b.busy() {
+        return;
+    }
+    let model = model.to_string();
+    b.cancel = Arc::default();
+    {
+        let mut sh = lock(&b.shared);
+        sh.phase = Phase::Downloading(0, spec.missing_bytes(&store, &model));
         sh.rows.clear();
         sh.rev += 1;
     }
@@ -112,7 +167,6 @@ fn start(s: &mut State) {
         .spawn(move || {
             let result = crate::guard(
                 || -> Result<(), String> {
-                    let spec = BenchSpec::fetch(BENCH_URL).map_err(|e| e.to_string())?;
                     let last = std::sync::atomic::AtomicU64::new(u64::MAX);
                     let progress = |done: u64, total: u64| {
                         set(&shared, Phase::Downloading(done, total));
@@ -121,11 +175,11 @@ fn start(s: &mut State) {
                             wake();
                         }
                     };
-                    spec.download(&store, &progress, &cancel)
+                    spec.download(&store, &model, &progress, &cancel)
                         .map_err(|e| e.to_string())?;
                     set(&shared, Phase::Running);
                     wake();
-                    spec.run(&store, &mut |r| {
+                    spec.run(&store, &model, &mut |r| {
                         let mut sh = lock(&shared);
                         sh.rows.push(r);
                         sh.rev += 1;
@@ -179,7 +233,7 @@ pub(crate) fn section(s: &State) -> El {
         .gap(4.0)
         .child(text("Performance test").font(type_::TITLE).color(t.text))
         .child(
-            text("Runs IS-Net from several files (full precision, half precision, 8-bit) on this device's CPU, GPU and NPU, and lists how long each took and how close its mask is to the full-precision CPU run. Downloads a few hundred MB of test files the first time.")
+            text("Runs a model from several files (full precision, half precision, 8-bit) on this device's CPU, GPU and NPU, and lists how long each took and how close its mask is to the full-precision CPU run. Downloads the chosen model's test files the first time.")
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .wrap(),
@@ -200,6 +254,7 @@ pub(crate) fn section(s: &State) -> El {
     let status = match &shared.phase {
         Phase::Idle => None,
         Phase::Loading => Some("Getting the test…".to_string()),
+        Phase::Choose(_) => Some("Choose a model to test".to_string()),
         Phase::Downloading(done, total) => Some(format!(
             "Downloading test files: {:.0} of {:.0} MB",
             *done as f64 / 1e6,
@@ -217,6 +272,22 @@ pub(crate) fn section(s: &State) -> El {
                 .color(t.text_secondary)
                 .wrap(),
         );
+    }
+    if let Phase::Choose(models) = &shared.phase {
+        for (i, (name, bytes)) in models.iter().enumerate() {
+            let label = if *bytes == 0 {
+                name.clone()
+            } else {
+                format!("{name} · {:.0} MB to download", *bytes as f64 / 1e6)
+            };
+            let name = name.clone();
+            c = c.child(
+                row().w_full().py(2.0).child(
+                    crate::segment_button(format!("settings-ai-bench-model-{i}"), &label, false)
+                        .on_press(move |s: &mut State| run_model(s, &name)),
+                ),
+            );
+        }
     }
     for (i, r) in shared.rows.iter().enumerate() {
         c = c.child(result_row(i, r));
