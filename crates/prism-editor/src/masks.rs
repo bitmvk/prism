@@ -919,8 +919,8 @@ pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
 }
 
 /// Selects mask `mask`, so the tool row edits its adjustments, and shows it in red for a
-/// moment. Coming back from one of its layers opens the Layers panel the layer was edited
-/// from; another mask's selection keeps the Layers panel (or the feather's, as the Layers
+/// moment when it is another mask. Coming back from one of its layers (no flash) opens the
+/// Layers panel the layer was edited from; another mask's selection keeps the Layers panel (or the feather's, as the Layers
 /// panel) open, now on `mask`. `None` (no mask left) leaves the rail's "New mask".
 pub(crate) fn select_mask(s: &mut State, mask: Option<InstanceId>) {
     let Some(v) = &s.masks.view else { return };
@@ -946,11 +946,15 @@ pub(crate) fn select_mask(s: &mut State, mask: Option<InstanceId>) {
         v.feather &= !other && !from_layer;
         v.layers = layers;
         v.picker = None;
-        v.flash = if mask.is_some() {
-            Flash::Pending
-        } else {
-            Flash::Off
-        };
+        // Another mask flashes; coming back to this one from its layer (the overlay was on
+        // for the layer) does not.
+        if other {
+            v.flash = if mask.is_some() {
+                Flash::Pending
+            } else {
+                Flash::Off
+            };
+        }
         v.seen_rev = rev;
     }
     let seen = selection(s);

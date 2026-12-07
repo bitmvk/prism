@@ -326,8 +326,11 @@ fn edge_refinement_is_a_radio_list_that_fits_a_narrow_phone() {
     check(&rt, "ai-refine", Refine::TwoPassMatting);
 
     rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.ai.popup, None);
     rt.update(|s, _| s.lib.screen = crate::library_ui::Screen::Settings);
     rt.frame(1.0);
+    assert_eq!(rt.state.lib.screen, crate::library_ui::Screen::Settings);
     // The AI section is far down the page: scroll to it, as a finger would.
     for _ in 0..60 {
         if rt.find("settings-ai-refine-list").is_some() {
