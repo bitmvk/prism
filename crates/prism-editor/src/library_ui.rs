@@ -1605,7 +1605,7 @@ pub(crate) struct Flight {
 }
 
 /// The open photo's place on the editor's stage, laid out as the stage fits the photo
-/// (`lay`: inside what no bar covers, less the fit inset; where it is drawn, when zoomed).
+/// (`lay`: at fit in the stage the controls move to; where it is drawn, when zoomed).
 /// Opening, its tile flies into it and it shows the tile's image ([`Flight`]); closing, it
 /// flies back into the tile ([`library_cell`]). Otherwise it shows nothing and takes no
 /// input. `None` without a library photo.
@@ -1632,8 +1632,10 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
         let [x, y, w, h] = z.image_rect(w, h, aspect);
         return Some(photo.absolute(x, y).size(w, h));
     }
-    // The fit rect (`ZoomView::fit_rect`), laid out by Rune: right from the first frame,
-    // before the stage's size is known.
+    // The fit rect of the stage's target (`StageTarget::fit`: inside what no bar covers, less
+    // `FIT_MARGIN`), laid out by Rune: right from the first frame, before the target's stage
+    // size is known (an open resets it). Opening, the controls hold the size they keep
+    // (`chrome_target` counts the tool row's place), so it is where the photo then shows.
     let inset = z.inset_in(lay.size);
     let [t, r, b, l] = z.covers_in(lay.size);
     Some(

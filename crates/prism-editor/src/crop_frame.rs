@@ -1,5 +1,5 @@
 //! The Crop & Rotate view's framing and gestures, Lightroom-mobile style: the view is zoomed
-//! so the crop box fills the stage (less [`crate::CROP_FIT_INSET`]), and gestures act on the
+//! so the crop box fills the stage (less [`crate::FIT_MARGIN`]), and gestures act on the
 //! crop, not the view. A one-finger drag slides the photo under the box (`widgets::on_canvas`
 //! moves the crop the other way, see [`follow`]), a pinch zooms the photo under the box
 //! (resizing the crop about the point under the fingers, [`pinch`]), and a handle drag resizes the box (the
@@ -20,7 +20,7 @@
 //! to 100 % and keeps the picture it framed. Leaving the view with white in the box switches
 //! Constrain off ([`leave`]).
 use crate::{
-    CROP_FIT_INSET, CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Params, Pt,
+    CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Params, Pt,
     Quality, Rect, Seg, State, Tx, ZOOM_ANIM_SECS, ZoomAnim, crop_view, set_param_value,
 };
 use prism_core::edit::Instance;
@@ -230,7 +230,6 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
         return false;
     };
     let (uv, aspect) = box_uv(rect, frame);
-    s.zoom.set_fit_inset(CROP_FIT_INSET);
     s.zoom.set_crop_pan(true);
     let (z, pan) = framed(s, uv, aspect);
     s.crop_framed = Some((id, uv, s.zoom.stage_size()));

@@ -136,12 +136,16 @@ pub struct State {
     pub(crate) double_tap_drag: Option<DoubleTapDrag>,
     /// Active smooth ease-out zoom/pan animation (double-tap toggle or reset-zoom pill).
     pub(crate) zoom_anim: Option<ZoomAnim>,
-    /// Current layout target of [`chrome_height`]: how much of the screen the controls around
-    /// the photo stage take beyond the top bar and bottom row.
-    pub(crate) chrome_h_target: f32,
+    /// Where the controls around the photo stage are going, which the photo is laid out for
+    /// ([`StageAnim`] moves them there).
+    pub(crate) stage_target: StageTarget,
+    /// The window's bottom safe area, in points (updated by `view`).
+    pub(crate) safe_bottom: Cell<f32>,
+    /// [`stage_room`] from the last layout (updated by `view`).
+    pub(crate) stage_room: Cell<Option<[f32; 2]>>,
     /// Snap-only flag: start the bottom panel scrolled to the bottom for `--snap`.
     pub(crate) snap_panel_bottom: bool,
-    /// Active smooth ease-out stage / panel resize animation.
+    /// The controls around the photo stage and the photo moving to [`Self::stage_target`].
     pub(crate) stage_anim: Option<StageAnim>,
     /// Background upstream histogram render for the active curve tool instance.
     pub(crate) curve_hist_req: Latest<Result<CurveHistOut, String>>,
@@ -554,7 +558,9 @@ impl State {
             photo_adjust: photo_adjust::PhotoAdjust::default(),
             double_tap_drag: None,
             zoom_anim: None,
-            chrome_h_target: 0.0,
+            stage_target: StageTarget::default(),
+            safe_bottom: Cell::new(0.0),
+            stage_room: Cell::new(None),
             snap_panel_bottom: false,
             stage_anim: None,
             curve_hist_req: Latest::default(),
@@ -801,7 +807,7 @@ impl State {
         self.fit_preview_rev = 0;
         self.fit_requested = (0, 0);
         self.fit_heal_rev = None;
-        self.chrome_h_target = 0.0;
+        self.stage_target = StageTarget::default();
         self.chrome_hidden = false;
         self.stage_anim = None;
         self.curve_hist_req.cancel();

@@ -1904,11 +1904,14 @@ fn assert_near(a: [f32; 4], b: [f32; 4], what: &str) {
     );
 }
 
-/// The photo's rect at fit on the editor's stage, in window points, as the stage reports it
-/// (`ZoomView::fit_rect`).
+/// The photo's rect at fit on the editor's stage, in window points, as the stage's motion
+/// reports it (`StageTarget::fit`, the stage the controls move to, here at rest on screen).
 fn stage_fit_rect(rt: &Rt, aspect: f32) -> [f32; 4] {
     let [x, y, w, h] = rect_of(rt, "preview");
-    let [fx, fy, fw, fh] = rt.state.zoom.fit_rect(w, h, aspect);
+    let target = rt.state.stage_target;
+    let stage = target.stage().expect("the stage's target, once laid out");
+    assert_near([0.0, 0.0, stage[0], stage[1]], [0.0, 0.0, w, h], "the stage at its target");
+    let [fx, fy, fw, fh] = target.fit(aspect).unwrap();
     [x + fx, y + fy, fw, fh]
 }
 
@@ -1962,10 +1965,12 @@ fn photos_fly_between_their_tile_and_the_stage() {
     assert!(element(&rt, "header").opacity < 0.5, "the header fades in");
     assert!(has(&rt, "tool-row"), "the tool row's place");
     rt.frame(f64::from(crate::library_ui::FLIGHT_SECS) / 2.0);
-    let mid = element(&rt, "stage-photo").rect;
-    let fit = stage_fit_rect(&rt, thumb_aspect);
+    let (mid, to) = {
+        let e = element(&rt, "stage-photo");
+        (e.rect, e.target)
+    };
     assert!(
-        mid[2] > tile[2] + 1.0 && mid[2] < fit[2] - 1.0,
+        mid[2] > tile[2] + 1.0 && mid[2] < to[2] - 1.0,
         "half way, it is between the two: {mid:?}"
     );
     frames(&mut rt, 30);

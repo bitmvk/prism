@@ -5,7 +5,7 @@ use super::*;
 /// The furthest pan the current stage, zoom and aspect allow on each axis.
 fn max_pan(s: &State) -> [f32; 2] {
     let stage = s.zoom.stage_size();
-    let fit = widgets::image_fit_rect(stage[0], stage[1], s.preview_aspect());
+    let fit = s.zoom.fit_rect(stage[0], stage[1], s.preview_aspect());
     [
         ((fit[2] * s.zoom.zoom - stage[0]) * 0.5).max(0.0),
         ((fit[3] * s.zoom.zoom - stage[1]) * 0.5).max(0.0),
@@ -775,7 +775,7 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
     let mut rt = opened();
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
     rt.frame(0.0);
-    rt.frame(0.0);
+    past_stage_motion(&mut rt);
     let id = rt.state.pending.as_ref().expect("pending geometry").id;
     let straighten = [Seg::Key("crop".into()), Seg::Key("straighten".into())];
     let rotate = [Seg::Key("geometry".into()), Seg::Key("rotate".into())];
@@ -2640,7 +2640,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
             .zoom
             .image_rect(stage[2], stage[3], rt.state.preview_aspect());
         // At least half the touch area of each corner, not only the drawn handle.
-        let r = CROP_FIT_INSET - 0.01;
+        let r = FIT_MARGIN - 0.01;
         for [x, y] in [
             [img[0], img[1]],
             [img[0] + img[2], img[1]],
@@ -2658,7 +2658,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
             (fit[0] - (stage[0] + img[0])).abs() < 0.5 && (fit[2] - img[2]).abs() < 0.5,
             "{size:?}: photo {fit:?} vs inset fit {img:?}"
         );
-        // Leaving the crop view gives the photo the whole stage again.
+        // Outside the crop view the photo keeps the same margin.
         tap(&mut rt, &format!("tab-{}-geometry", id.0));
         rt.frame(0.0);
         let stage = element_rect(&rt, "preview");
@@ -2667,8 +2667,8 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
             .zoom
             .image_rect(stage[2], stage[3], rt.state.preview_aspect());
         assert!(
-            img[0].abs() < 0.5 || img[1].abs() < 0.5,
-            "{size:?}: no inset outside the crop view: {img:?}"
+            (img[0] - FIT_MARGIN).abs() < 0.5 || (img[1] - FIT_MARGIN).abs() < 0.5,
+            "{size:?}: the same margin outside the crop view: {img:?}"
         );
     }
 }

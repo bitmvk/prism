@@ -35,10 +35,10 @@ pub(crate) const DOUBLE_TAP_ZOOM_PTS_PER_DOUBLING: f32 = 140.0;
 /// Maximum magnification in physical display pixels per image pixel (3200%).
 pub(crate) const MAX_ZOOM_PIXEL_SCALE: f32 = 32.0;
 
-/// Margin kept around the photo while a crop or guides are edited, so the crop box's edges
-/// and corner handles keep at least half their touch area ([`widgets::HIT_R`]) inside the
-/// photo stage.
-pub(crate) const CROP_FIT_INSET: f32 = widgets::HIT_R / 2.0;
+/// Margin kept around the photo at fit on every side, in every view: between it and the
+/// screen's edges, the bars and the panel. Half a handle's touch area ([`widgets::HIT_R`]), so
+/// the crop box's and the on-canvas handles at the photo's edge stay whole inside the stage.
+pub(crate) const FIT_MARGIN: f32 = widgets::HIT_R / 2.0;
 
 /// Photo viewport zoom and pan state: `zoom == 1.0` is fit-to-stage, `pan` is the offset
 /// (in stage points) of the zoomed image's centre from the stage centre.
@@ -52,17 +52,11 @@ pub(crate) struct ZoomView {
     pub(crate) stage: Cell<[f32; 2]>,
     /// Last observed window device pixels per point (updated by `view`).
     pub(crate) dpi_scale: Cell<f32>,
-    /// Margin, in points, kept around the photo at fit on every side (updated by `view`):
-    /// [`CROP_FIT_INSET`] while a crop is edited, so its edges and corner handles are not
-    /// cut off by the stage's edges, else 0.
-    pub(crate) fit_inset: Cell<f32>,
     /// Points of the stage's `[top, right, bottom, left]` edges that bars floating over the
-    /// photo cover (updated by `view`): Mask mode's mask bar over the top. The photo fits in,
-    /// and pans to every edge of, the rest of the stage, as it does in an uncovered stage.
+    /// photo cover ([`StageTarget::covers`], kept in step with it): Mask mode's mask bar over
+    /// the top. The photo fits in, and pans to every edge of, the rest of the stage, as it
+    /// does in an uncovered stage.
     pub(crate) covers: Cell<[f32; 4]>,
-    /// The clock at which [`Self::covers`] last changed: for [`PANEL_ANIM_SECS`] after, the
-    /// photo at fit eases to its new place instead of jumping.
-    pub(crate) covers_changed: Cell<f64>,
     /// True in the Crop & Rotate view (updated by `view` and `crop_frame`): the pan may go
     /// as far as centring any point of the photo, so a framed crop box stays centred up to
     /// the photo's edges (the crop move keeps the box on the photo).
@@ -82,9 +76,7 @@ impl Default for ZoomView {
             drag_moved: false,
             stage: Cell::new([370.0, 500.0]),
             dpi_scale: Cell::new(1.0),
-            fit_inset: Cell::new(0.0),
             covers: Cell::new([0.0; 4]),
-            covers_changed: Cell::new(f64::NEG_INFINITY),
             crop_pan: Cell::new(false),
             free_pan: Cell::new(false),
         }
@@ -118,65 +110,30 @@ impl ZoomView {
         }
     }
 
-    /// The photo's rect `[x, y, w, h]` at fit in a `stage_w × stage_h` stage: fit inside
-    /// the part of the stage no bar covers ([`Self::covers`]) less [`Self::fit_inset`] on
-    /// every side.
+    /// The photo's rect `[x, y, w, h]` at fit in a `stage_w × stage_h` stage
+    /// ([`fit_in`] with [`Self::covers`]).
     pub(crate) fn fit_rect(&self, stage_w: f32, stage_h: f32, aspect: f32) -> [f32; 4] {
-        let inset = self.inset_in([stage_w, stage_h]);
-        let [t, r, b, l] = self.covers_in([stage_w, stage_h]);
-        let fit = widgets::image_fit_rect(
-            stage_w - 2.0 * inset - l - r,
-            stage_h - 2.0 * inset - t - b,
-            aspect,
-        );
-        [fit[0] + inset + l, fit[1] + inset + t, fit[2], fit[3]]
+        fit_in([stage_w, stage_h], self.covers.get(), aspect)
     }
 
-    /// Sets [`Self::covers`] at clock `now`, noting when they change.
-    pub(crate) fn set_covers(&self, covers: [f32; 4], now: f64) {
-        if self.covers.replace(covers) != covers {
-            self.covers_changed.set(now);
-        }
-    }
-
-    /// Whether the covers changed within the last [`PANEL_ANIM_SECS`] before `now`.
-    pub(crate) fn covers_moving(&self, now: f64) -> bool {
-        now - self.covers_changed.get() < PANEL_ANIM_SECS
-    }
-
-    /// [`Self::covers`] as used in a `stage`: each at most a quarter of the stage across it.
+    /// [`Self::covers`] as used in a `stage` ([`covers_in`]).
     pub(crate) fn covers_in(&self, stage: [f32; 2]) -> [f32; 4] {
-        let [t, r, b, l] = self.covers.get();
-        let cap = |v: f32, side: f32| v.min(side * 0.25).max(0.0);
-        [
-            cap(t, stage[1]),
-            cap(r, stage[0]),
-            cap(b, stage[1]),
-            cap(l, stage[0]),
-        ]
-    }
-
-    pub(crate) fn set_fit_inset(&self, inset: f32) {
-        self.fit_inset.set(inset);
+        covers_in(self.covers.get(), stage)
     }
 
     pub(crate) fn set_crop_pan(&self, on: bool) {
         self.crop_pan.set(on);
     }
 
-    /// [`Self::fit_inset`] as used in a `stage`: at most a quarter of either side.
+    /// [`FIT_MARGIN`] as used in a `stage` ([`inset_in`]).
     pub(crate) fn inset_in(&self, stage: [f32; 2]) -> f32 {
-        self.fit_inset
-            .get()
-            .min(stage[0] * 0.25)
-            .min(stage[1] * 0.25)
-            .max(0.0)
+        inset_in(stage)
     }
 
+    /// The size of the stage the photo is laid out in: the stage the controls are moving to
+    /// ([`StageTarget::stage`]), which while they move is not the one on screen.
     pub(crate) fn stage_size(&self) -> [f32; 2] {
-        rune::memo::layout_size("preview")
-            .filter(|s| s[0] > 0.0 && s[1] > 0.0)
-            .unwrap_or_else(|| self.stage.get())
+        self.stage.get()
     }
 
     /// Clamps `pan` so the zoomed image never exposes margin past its edges when larger
@@ -419,18 +376,202 @@ pub(crate) struct ZoomAnim {
     pub(crate) anchor: Option<[f32; 2]>,
 }
 
-/// Smooth ease-out photo stage & panel resize animation: transforms the photo layers via GPU
-/// `live_scale` / `live_offset` in lockstep with the panel height tween with zero per-frame
-/// re-renders, then settles sharp output once if the displayed size changed.
+/// `covers` (`[top, right, bottom, left]`) as used in a `stage`: each at most a quarter of
+/// the stage across it.
+pub(crate) fn covers_in(covers: [f32; 4], stage: [f32; 2]) -> [f32; 4] {
+    let [t, r, b, l] = covers;
+    let cap = |v: f32, side: f32| v.min(side * 0.25).max(0.0);
+    [
+        cap(t, stage[1]),
+        cap(r, stage[0]),
+        cap(b, stage[1]),
+        cap(l, stage[0]),
+    ]
+}
+
+/// [`FIT_MARGIN`] as used in a `stage`: at most a quarter of either side.
+pub(crate) fn inset_in(stage: [f32; 2]) -> f32 {
+    FIT_MARGIN.min(stage[0] * 0.25).min(stage[1] * 0.25).max(0.0)
+}
+
+/// The rect `[x, y, w, h]` a photo of `aspect` fits in a `stage`: inside the part of it no
+/// bar covers (`covers`, [`covers_in`]), less [`FIT_MARGIN`] on every side.
+pub(crate) fn fit_in(stage: [f32; 2], covers: [f32; 4], aspect: f32) -> [f32; 4] {
+    let inset = inset_in(stage);
+    let [t, r, b, l] = covers_in(covers, stage);
+    let fit = widgets::image_fit_rect(
+        stage[0] - 2.0 * inset - l - r,
+        stage[1] - 2.0 * inset - t - b,
+        aspect,
+    );
+    [fit[0] + inset + l, fit[1] + inset + t, fit[2], fit[3]]
+}
+
+/// Where the controls around the photo stage are, or are going: what the stage's size and
+/// the photo's fit in it follow from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct StageTarget {
+    /// Points the controls take `[above, below]` the stage: the top bar, and the panel with
+    /// the bottom row (or the bottom safe area) ([`chrome_target`]).
+    pub(crate) chrome: [f32; 2],
+    /// [`ZoomView::covers`].
+    pub(crate) covers: [f32; 4],
+    /// `[width, height]` the stage and the controls above and below it share ([`stage_room`]);
+    /// zero until the editor's first layout.
+    pub(crate) room: [f32; 2],
+    /// The window's bottom safe area, part of the controls below the stage.
+    pub(crate) safe: f32,
+}
+
+impl StageTarget {
+    /// The stage's size with the controls here, once the room is known.
+    pub(crate) fn stage(&self) -> Option<[f32; 2]> {
+        let [w, h] = self.room;
+        (w > 0.0 && h > 0.0).then(|| [w, (h - self.chrome[0] - self.chrome[1]).max(1.0)])
+    }
+
+    /// The photo's fit rect in [`Self::stage`].
+    pub(crate) fn fit(&self, aspect: f32) -> Option<[f32; 4]> {
+        Some(fit_in(self.stage()?, self.covers, aspect))
+    }
+}
+
+/// The controls around the photo stage moving to [`State::stage_target`], with the photo
+/// at fit: the panel's and bars' heights and the photo's rect run on one curve together,
+/// from where they were to where they go, so the photo moves and scales as one. The view
+/// lays the controls out where they are now ([`State::stage_now`]); the photo stays laid
+/// out at the target, and `zoom_live_scale` / `zoom_live_offset` draw it where it is now.
+/// A drag on the panel holds the progress where the finger is ([`chrome::swipe_panel`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StageAnim {
-    pub(crate) start_clock: f64,
+    /// The controls' `[above, below]` heights it started from ([`StageTarget::chrome`]).
+    pub(crate) from_chrome: [f32; 2],
+    /// The photo's rect it started from, in the stage it was in then.
+    pub(crate) from_fit: [f32; 4],
+    /// Progress (0 at the start, 1 at the target) at `start`.
+    pub(crate) p0: f32,
+    pub(crate) start: f64,
     pub(crate) duration: f64,
-    pub(crate) from_panel_h: f32,
-    pub(crate) to_panel_h: f32,
-    pub(crate) from_stage_h: f32,
-    pub(crate) to_stage_h: f32,
-    pub(crate) stage_w: f32,
+    /// The curve's slope at `start` (in progress over the rest of the way, per unit of time
+    /// over `duration`), carrying on a motion's speed; `None` eases out from rest.
+    pub(crate) slope: Option<f32>,
+    /// A finger holds the progress at `p0`.
+    pub(crate) held: bool,
+}
+
+impl StageAnim {
+    /// Runs from progress `p0` to the target, starting at `speed` (progress per second;
+    /// `None` eases out from rest), from clock `now`. A fast start ends sooner, so the curve
+    /// never runs past the target.
+    pub(crate) fn run(from_chrome: [f32; 2], from_fit: [f32; 4], p0: f32, speed: Option<f32>, now: f64) -> Self {
+        let rest = 1.0 - p0;
+        let mut duration = PANEL_ANIM_SECS;
+        let slope = speed.map(|v| {
+            if rest <= 1e-4 {
+                return 0.0;
+            }
+            // A cubic that ends at rest with slope `m` at the start stays short of the target
+            // for `m` up to 3; past that it runs faster.
+            let m = v * duration as f32 / rest;
+            if m > 3.0 {
+                duration = (3.0 * rest / v) as f64;
+                3.0
+            } else {
+                m.max(-3.0)
+            }
+        });
+        Self {
+            from_chrome,
+            from_fit,
+            p0,
+            start: now,
+            duration: duration.max(1.0 / 120.0),
+            slope,
+            held: false,
+        }
+    }
+
+    /// The progress at clock `now`.
+    pub(crate) fn progress(&self, now: f64) -> f32 {
+        if self.held {
+            return self.p0;
+        }
+        let u = ((now - self.start) / self.duration).clamp(0.0, 1.0) as f32;
+        let h = match self.slope {
+            None => Easing::EASE_OUT.eval(u),
+            // Cubic Hermite from 0 (slope `m`) to 1 (at rest).
+            Some(m) => m * (u - 2.0 * u * u + u * u * u) + 3.0 * u * u - 2.0 * u * u * u,
+        };
+        self.p0 + (1.0 - self.p0) * h
+    }
+
+    /// The progress's speed at clock `now`, per second.
+    pub(crate) fn speed(&self, now: f64) -> f32 {
+        const DT: f64 = 1e-3;
+        (self.progress(now + DT) - self.progress(now)) / DT as f32
+    }
+
+    pub(crate) fn done(&self, now: f64) -> bool {
+        !self.held && now >= self.start + self.duration
+    }
+}
+
+/// `a + (b - a) * t` on each of `N` values.
+fn lerp_n<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+/// The rect a photo of `aspect` fits in `rect`, centred: an animation's start rect when the
+/// photo's shape changed meanwhile, so the two ends it runs between have the same shape.
+fn conform(rect: [f32; 4], aspect: f32) -> [f32; 4] {
+    let fit = widgets::image_fit_rect(rect[2], rect[3], aspect);
+    [rect[0] + fit[0], rect[1] + fit[1], fit[2], fit[3]]
+}
+
+/// The controls' heights `[above, below]` the photo stage that the state asks for: the top bar
+/// unless the controls are hidden; the open panel, and the bottom row (with the safe area
+/// under it) when it shows or holds its place while a photo opens, else the safe area alone.
+pub(crate) fn chrome_target(s: &State) -> [f32; 2] {
+    let shown = !s.chrome_hidden;
+    let safe = s.safe_bottom.get();
+    let row = shown
+        && bottom_row_shown(s)
+        && s.engine.is_some()
+        && (s.rec.is_some() || s.open_in_flight);
+    [
+        if shown { HEADER_H } else { 0.0 },
+        desired_panel_height(s) + if row { TOOL_ROW_H + safe } else { safe },
+    ]
+}
+
+/// The bars floating over the photo stage ([`ZoomView::covers`]): Mask mode's mask bar over
+/// its top ([`masks::top_bar`]), while the controls show.
+pub(crate) fn covers_target(s: &State) -> [f32; 4] {
+    let bar = if s.masks.open() && !s.chrome_hidden {
+        masks::BAR_H
+    } else {
+        0.0
+    };
+    [bar, 0.0, 0.0, 0.0]
+}
+
+/// The room the photo stage and the controls above and below it share, from the last layout:
+/// `[width, height]`, or `None` before the editor's first. Only in a view build (Rune's layout
+/// reads); `view` keeps it in [`State::stage_room`] for `poll`.
+pub(crate) fn stage_room() -> Option<[f32; 2]> {
+    let [w, h] = rune::memo::layout_size("preview")?;
+    let above = rune::memo::layout_size("chrome-top")?[1];
+    let below = rune::memo::layout_size("chrome-bottom")?[1];
+    (w > 0.0).then_some([w, h + above + below])
+}
+
+/// Whether two targets are the same, give or take rounding.
+pub(crate) fn same_target(a: &StageTarget, b: &StageTarget) -> bool {
+    let near = |x: &[f32], y: &[f32]| x.iter().zip(y).all(|(x, y)| (x - y).abs() < 0.5);
+    near(&a.chrome, &b.chrome)
+        && near(&a.covers, &b.covers)
+        && near(&a.room, &b.room)
+        && near(&[a.safe], &[b.safe])
 }
 
 /// Second tap of a photo double-tap held down: releasing without dragging toggles fit ↔ 100%
@@ -476,53 +617,104 @@ impl State {
         self.zoom.free_pan.set(on);
     }
 
-    /// Live GPU `(scale, dy)` compensating for an active photo-stage resize animation so the
-    /// photo layers shrink/grow smoothly in lockstep with the panel height tween.
-    pub(crate) fn stage_anim_transform(&self) -> (f32, f32) {
-        let Some(anim) = self.stage_anim else {
-            return (1.0, 0.0);
-        };
-        let u = if anim.duration > 0.0 {
-            ((self.clock - anim.start_clock) / anim.duration).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        let ease = Easing::EASE_OUT.eval(u as f32);
-        let cur_h = (anim.from_stage_h + (anim.to_stage_h - anim.from_stage_h) * ease).max(1.0);
-        let to_h = anim.to_stage_h.max(1.0);
+    /// Where the controls around the stage and the photo at fit are at clock `now`: the
+    /// controls' `[above, below]` heights, the photo's fit rect in the stage they leave, and
+    /// how fast those six values move (per second).
+    pub(crate) fn stage_now(&self, now: f64) -> ([f32; 2], [f32; 4], [f32; 6]) {
+        let target = self.stage_target;
         let aspect = self.preview_aspect();
-        let fit_cur = self.zoom.fit_rect(anim.stage_w, cur_h, aspect);
-        let fit_to = self.zoom.fit_rect(anim.stage_w, to_h, aspect);
-        let s = if fit_to[2] > 0.0 {
-            fit_cur[2] / fit_to[2]
-        } else {
-            1.0
+        let stage = target.stage().unwrap_or_else(|| self.zoom.stage.get());
+        let to_fit = fit_in(stage, target.covers, aspect);
+        let Some(anim) = self.stage_anim else {
+            return (target.chrome, to_fit, [0.0; 6]);
         };
-        let dy = (cur_h - to_h) * 0.5;
-        (s, dy)
+        let from_fit = conform(anim.from_fit, aspect);
+        let (p, v) = (anim.progress(now), anim.speed(now));
+        let d: [f32; 6] = std::array::from_fn(|i| match i {
+            0 | 1 => target.chrome[i] - anim.from_chrome[i],
+            _ => to_fit[i - 2] - from_fit[i - 2],
+        });
+        (
+            lerp_n(anim.from_chrome, target.chrome, p),
+            lerp_n(from_fit, to_fit, p),
+            d.map(|d| d * v),
+        )
     }
 
-    /// True from the handler that changes the panel height until `poll` starts the stage
-    /// animation for it.
-    pub(crate) fn stage_resize_pending(&self) -> bool {
-        self.has_preview && (chrome_height(self) - self.chrome_h_target).abs() > 0.5
-    }
-
-    /// Height of the photo clip while the stage resizes, given the stage height `stage_h` the
-    /// photo layers are laid out at; `None` fills the stage. The clip lands at once
-    /// (`instant_changes`), but while a panel opens `zoom_live_scale` still draws the photo at
-    /// the larger current stage size, so the clip keeps the larger of the start and target
-    /// heights until the animation ends. (A clip on the stage tween would run about a frame
-    /// apart from the live transform and cut into the photo.)
-    pub(crate) fn photo_clip_h(&self, stage_h: f32) -> Option<f32> {
-        if let Some(anim) = self.stage_anim {
-            Some(anim.from_stage_h.max(anim.to_stage_h))
-        } else if self.stage_resize_pending() && chrome_height(self) > self.chrome_h_target {
-            // The stage is about to shrink: hold its current height for this frame.
-            Some(stage_h)
-        } else {
-            None
+    /// The controls' `[above, below]` heights the view lays out now: where they are, or
+    /// before the editor's first layout and when the safe area changed (which `poll` turns
+    /// into a jump), where the state asks for.
+    pub(crate) fn chrome_now(&self) -> [f32; 2] {
+        let safe_moved = (self.safe_bottom.get() - self.stage_target.safe).abs() >= 0.5;
+        if self.stage_target.stage().is_none() || safe_moved {
+            return chrome_target(self);
         }
+        self.stage_now(self.clock).0.map(|v| v.max(0.0))
+    }
+
+    /// Moves the controls and the photo to `target` from where they are at `now`, carrying on
+    /// their speed (in the direction of the new target), or at once when the window changed
+    /// (a rotation, the safe area, or the first layout).
+    pub(crate) fn retarget_stage(&mut self, target: StageTarget, now: f64) {
+        let was = &self.stage_target;
+        let window = (0..2).any(|i| (target.room[i] - was.room[i]).abs() >= 0.5)
+            || (target.safe - was.safe).abs() >= 0.5;
+        if was.stage().is_none() || window {
+            self.stage_anim = None;
+            self.stage_target = target;
+            self.sync_stage_target();
+            return;
+        }
+        let (chrome, fit, vel) = self.stage_now(now);
+        let to_fit = target.fit(self.preview_aspect()).unwrap_or(fit);
+        let d: [f32; 6] = std::array::from_fn(|i| match i {
+            0 | 1 => target.chrome[i] - chrome[i],
+            _ => to_fit[i - 2] - fit[i - 2],
+        });
+        let dd: f32 = d.iter().map(|d| d * d).sum();
+        let vv: f32 = vel.iter().map(|v| v * v).sum();
+        self.stage_target = target;
+        self.stage_anim = (dd > 0.01).then(|| {
+            // The speed along the new way: the old motion's projected onto it.
+            let speed = (vv > 1.0).then(|| vel.iter().zip(&d).map(|(v, d)| v * d).sum::<f32>() / dd);
+            StageAnim::run(chrome, fit, 0.0, speed, now)
+        });
+        self.sync_stage_target();
+    }
+
+    /// Keeps the zoom's stage and covers on [`State::stage_target`], where the photo is laid
+    /// out.
+    pub(crate) fn sync_stage_target(&self) {
+        if let Some(stage) = self.stage_target.stage() {
+            self.zoom.stage.set(stage);
+        }
+        self.zoom.covers.set(self.stage_target.covers);
+    }
+
+    /// Live GPU `(scale, offset)` that draws the photo, laid out at fit in the target stage,
+    /// where the stage animation has it now: its fit rect there mapped onto the current one.
+    pub(crate) fn stage_anim_transform(&self) -> (f32, [f32; 2]) {
+        if self.stage_anim.is_none() {
+            return (1.0, [0.0, 0.0]);
+        }
+        let aspect = self.preview_aspect();
+        let Some(stage) = self.stage_target.stage() else {
+            return (1.0, [0.0, 0.0]);
+        };
+        let to = fit_in(stage, self.stage_target.covers, aspect);
+        let (_, cur, _) = self.stage_now(self.clock);
+        if to[2] <= 0.0 {
+            return (1.0, [0.0, 0.0]);
+        }
+        let k = cur[2] / to[2];
+        // The photo layers scale about the stage's centre.
+        let o = [stage[0] * 0.5, stage[1] * 0.5];
+        let centre = |r: [f32; 4]| [r[0] + r[2] * 0.5, r[1] + r[3] * 0.5];
+        let (ct, cc) = (centre(to), centre(cur));
+        (
+            k,
+            [cc[0] - o[0] - k * (ct[0] - o[0]), cc[1] - o[1] - k * (ct[1] - o[1])],
+        )
     }
 
     /// Updates the live GPU scale and offset on the photo layer group so the baked layout
@@ -538,10 +730,10 @@ impl State {
         let k_zoom = lz / bz;
         let ox = lp[0] - bp[0] * k_zoom;
         let oy = lp[1] - bp[1] * k_zoom;
-        let (stage_s, stage_dy) = self.stage_anim_transform();
+        let (stage_s, stage_d) = self.stage_anim_transform();
         self.set_live_scale(k_zoom * stage_s);
         self.zoom_live_offset
-            .set([ox * stage_s, oy * stage_s + stage_dy]);
+            .set([ox * stage_s + stage_d[0], oy * stage_s + stage_d[1]]);
     }
 
     /// Whether the crop view is open and still settling ([`State::crop_settle`]).
@@ -1373,31 +1565,16 @@ pub(crate) struct StageLayout {
 }
 
 pub(crate) fn stage_layout(s: &State, scale: f32) -> StageLayout {
-    let size = if let Some(anim) = s.stage_anim {
-        [anim.stage_w, anim.to_stage_h]
-    } else if s.stage_resize_pending() {
-        // Until `poll` starts the animation, keep the stage the photo was last laid out at:
-        // the layout may already have landed at the new panel height (a tool switch can run
-        // more than one view pass first), and `poll` animates from this size.
-        s.zoom.stage.get()
-    } else {
+    // The photo is laid out in the stage the controls move to (`poll` sets the target); until
+    // the editor's first layout, in the one it has.
+    let size = s.stage_target.stage().unwrap_or_else(|| {
         rune::memo::layout_size("preview").unwrap_or_else(|| s.zoom.stage.get())
-    };
-    s.zoom.sync_layout(size, scale);
-    s.zoom.set_fit_inset(if crop_view(s).is_some() {
-        CROP_FIT_INSET
-    } else {
-        0.0
     });
+    s.zoom.sync_layout(size, scale);
+    s.stage_room.set(stage_room());
+    s.sync_stage_target();
     s.zoom
         .set_crop_pan(matches!(crop_view(s), Some(CropView::Crop(_))));
-    // Mask mode's bar floats over the top of the photo ([`masks::top_bar`]).
-    let bar = if s.masks.open() && !s.chrome_hidden {
-        masks::BAR_H
-    } else {
-        0.0
-    };
-    s.zoom.set_covers([bar, 0.0, 0.0, 0.0], s.clock);
     let aspect = s.preview_aspect();
     // Auto-bake `(zoom, clamped_pan)` into the normal layout whenever no zoom/pan gesture or
     // zoom animation is running. During active gestures, zoom animations, and stage-resize
@@ -1464,7 +1641,9 @@ pub(crate) fn photo_stage(
     canvas: impl FnOnce(bool) -> Option<(El, El)>,
 ) -> El {
     let t = tok::theme(true);
-    let stage_motion = MotionCurve::tween(PANEL_ANIM_SECS as f32, Easing::EASE_OUT);
+    // The stage's size follows the controls around it, which `view` lays out where they are
+    // on each frame they move ([`State::chrome_now`]): it lands at once.
+    let stage_motion = Anim::INSTANT;
     let StageLayout {
         size: stage_size,
         aspect,
@@ -1644,11 +1823,7 @@ pub(crate) fn photo_stage(
             } else {
                 &s.preview
             };
-            // Fit inside the stage less the fit inset and what bars cover (`ZoomView::fit_rect`).
-            // When a bar comes or goes (Mask mode's, with the controls), the photo eases to
-            // its new place, alongside the stage's own resize.
-            let inset = baked_zoom.fit_inset.get();
-            let covered = baked_zoom.covers.get().iter().any(|c| *c > 0.0);
+            // Fit inside the stage less the fit margin and what bars cover (`ZoomView::fit_rect`).
             // The held original (not Mask mode's) keeps its own aspect: it has no geometry
             // (`shown_images`).
             let unplaced = original_pixels_ready
@@ -1657,18 +1832,9 @@ pub(crate) fn photo_stage(
                 (w, h) if unplaced && w > 0 && h > 0 => w as f32 / h as f32,
                 _ => aspect,
             };
-            let fit = if inset > 0.0 || covered {
-                let [x, y, w, h] = baked_zoom.fit_rect(stage_size[0], stage_size[1], fit_aspect);
-                let (r, b) = (stage_size[0] - x - w, stage_size[1] - y - h);
-                el().pin(Some(x), Some(y), Some(r), Some(b))
-            } else {
-                el().absolute(0.0, 0.0).w_full().h_full()
-            };
-            let fit = if baked_zoom.covers_moving(s.clock) {
-                fit.frame_motion(MotionCurve::tween(PANEL_ANIM_SECS as f32, Easing::EASE_OUT))
-            } else {
-                fit
-            };
+            let [x, y, w, h] = baked_zoom.fit_rect(stage_size[0], stage_size[1], fit_aspect);
+            let (r, b) = (stage_size[0] - x - w, stage_size[1] - y - h);
+            let fit = el().pin(Some(x), Some(y), Some(r), Some(b));
             scale_layer = scale_layer.child(
                 fit_pixels
                     .paint_fit(fit.key("preview-fit"))
@@ -1683,34 +1849,27 @@ pub(crate) fn photo_stage(
         }
         // An armed eyedropper takes the photo's one-finger input from everything else.
         canvas_input = eyedropper::input(s, lay).or(canvas_input);
-        let mut pan_layer = el()
+        // The photo layers keep the target stage's size, which the zoom and
+        // `stage_anim_transform` math use, while the stage on screen moves to it. The clip is
+        // the stage on screen, and the moving photo stays inside it.
+        let pan_layer = el()
             .key("preview-pan")
             .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
+            .size(stage_size[0], stage_size[1])
             .live_offset(&s.zoom_live_offset)
             .transition(Transition::none())
             .a11y_hidden()
             .child(scale_layer);
-        // While the stage resizes, the photo layers keep the stage height the zoom and
-        // `stage_anim_transform` math used, not the clip's or the stage's landed height.
-        if s.stage_anim.is_some() || s.stage_resize_pending() {
-            pan_layer = pan_layer.h(stage_size[1]);
-        }
-        let mut clipped = el()
+        let clipped = el()
             .key("preview-clip")
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
             .clip_soft(0.0)
-            .frame_motion(stage_motion)
             .instant_changes()
             .transition(Transition::none())
             .a11y_hidden()
             .child(pan_layer);
-        if let Some(h) = s.photo_clip_h(stage_size[1]) {
-            clipped = clipped.h(h);
-        }
         p = p.child(clipped);
         // The library photo's place, which it flies into and out of from its tile: over the
         // photo, under the controls.
@@ -1765,7 +1924,7 @@ pub(crate) fn photo_stage(
         };
         let badge = if original_pixels_ready {
             el().key("original-badge")
-                .pin(Some(10.0), Some(10.0), None, None)
+                .pin(Some(20.0), Some(10.0), None, None)
                 .h(28.0)
                 .px(10.0)
                 .radius(14.0)
@@ -1776,7 +1935,7 @@ pub(crate) fn photo_stage(
                 .child(text(held).font(type_::LABEL).color(t.text).nowrap())
         } else {
             el().key("original-badge")
-                .pin(Some(10.0), Some(10.0), None, None)
+                .pin(Some(20.0), Some(10.0), None, None)
                 .h(28.0)
                 .px(10.0)
                 .radius(14.0)
@@ -1818,7 +1977,7 @@ pub(crate) fn photo_stage(
     {
         let indicator = takes_presses(el())
             .key("render-indicator")
-            .pin(None, Some(10.0), Some(10.0), None)
+            .pin(None, Some(10.0), Some(20.0), None)
             .size(24.0, 24.0)
             .radius(12.0)
             .center()
@@ -1869,7 +2028,7 @@ pub(crate) fn photo_stage(
             );
         let reset_btn = el()
             .key("reset-zoom")
-            .pin(Some(2.0), None, None, Some(4.0))
+            .pin(Some(12.0), None, None, Some(4.0))
             .min_w(44.0)
             .min_h(44.0)
             .py(8.0)
@@ -1886,14 +2045,14 @@ pub(crate) fn photo_stage(
             .child(pill);
         preview = preview.child(reset_btn);
     }
-    // A small inset gives the on-canvas handles at the image edge room to draw whole. The
-    // photo opening has it too, so its place doesn't move once the photo shows.
-    col()
-        .key("preview-stage")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(10.0)
-        .frame_motion(stage_motion)
-        .child(preview)
+    if s.has_preview {
+        preview = col()
+            .key("preview-stage")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .frame_motion(stage_motion)
+            .child(preview);
+    }
+    preview
 }
