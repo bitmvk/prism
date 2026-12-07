@@ -20,7 +20,7 @@ use prism_core::edit::{EditRecord, InstanceId};
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{ParamKind, ParamValue, RangeVal};
-use prism_core::tool::{ToolDef, ToolId};
+use prism_core::tool::ToolId;
 use rune::tok;
 use rune::{Color, Drag, El, Latest, Phase, Shape, Transition, Tx, Waker, el};
 use std::sync::Arc;
@@ -115,15 +115,6 @@ fn samples(tool: &ToolId, kind: &ParamKind) -> bool {
         ParamKind::Range { .. } => tool.0 == LUMINANCE_RANGE,
         _ => false,
     }
-}
-
-/// The first parameter of `def` that takes a color or tone from the photo.
-pub(crate) fn first_pick(def: &ToolDef) -> Option<Pick> {
-    let spec = def
-        .params
-        .iter()
-        .find(|p| !p.hidden && samples(&def.id, &p.kind))?;
-    Some(Pick::Param(vec![Seg::Key(spec.key.clone())]))
 }
 
 // ── arming ──────────────────────────────────────────────────────────

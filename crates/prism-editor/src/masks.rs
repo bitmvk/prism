@@ -715,15 +715,12 @@ fn add_layer_with(
     }
 }
 
-/// Selects layer `id` just added: a new gradient may be placed by dragging on the photo, and
-/// a new range picks from it.
+/// Selects layer `id` just added: a new gradient may be placed by dragging on the photo. A
+/// new range's eyedropper starts off; its button turns it on.
 fn layer_added(s: &mut State, id: InstanceId, def: &ToolDef) {
     select_layer(s, id);
     if let Some(v) = &mut s.masks.view {
         v.place = def.callbacks.drag.is_some().then_some(id);
-    }
-    if let Some(pick) = eyedropper::first_pick(def) {
-        eyedropper::arm(s, id, pick);
     }
 }
 

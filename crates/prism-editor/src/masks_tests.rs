@@ -88,6 +88,15 @@ pub(crate) fn add(rt: &mut Rt, tool: &str) -> InstanceId {
     layer_of(&rt.state)
 }
 
+/// [`add`] for a color or luminance range, then turns its eyedropper on with its button.
+pub(crate) fn add_picking(rt: &mut Rt, tool: &str) -> InstanceId {
+    let id = add(rt, tool);
+    let key = if tool.ends_with("color") { "color" } else { "range" };
+    tap(rt, &format!("eyedropper-{}-{key}", id.0));
+    assert!(eyedropper::any_armed(&rt.state), "{tool}: its button arms the eyedropper");
+    id
+}
+
 /// [`add`], returning the mask.
 pub(crate) fn new_mask(rt: &mut Rt) -> InstanceId {
     add(rt, "builtin.mask.radial");
@@ -334,7 +343,7 @@ fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
     rotate_photo(&mut rt);
     for (i, tool) in LAYER_TOOLS.iter().enumerate() {
         add(&mut rt, tool);
-        eyedropper::disarm(&mut rt.state);
+        assert!(!eyedropper::any_armed(&rt.state), "{tool}: the eyedropper starts off");
         let s = &rt.state;
         let m = mask_of(s);
         assert_eq!(m.name, None, "a new mask is unnamed");
@@ -1684,7 +1693,7 @@ fn a_disabled_gradients_handles_are_not_draggable() {
 #[test]
 fn losing_the_engine_leaves_mask_mode_and_its_history() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.color");
+    add_picking(&mut rt, "builtin.mask.color");
     // The mask with its layer, as one step.
     assert!(has(&rt, "eyedropper-input") && steps(&rt.state) == 1);
     rt.update(|s, _| s.engine_lost());
@@ -2761,7 +2770,6 @@ fn the_overlay_toggle_has_its_own_icon() {
 fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.luminance");
-    eyedropper::disarm(&mut rt.state);
     adjust(&mut rt);
     settled(&mut rt);
     rt.frame(FLASH_SECS + 0.1);

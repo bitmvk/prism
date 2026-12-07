@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::history::Dir;
-use crate::masks::tests::{Rt, add, adjust, on_photo, photo_rect, rotate_photo, settled, tap_at};
+use crate::masks::tests::{Rt, add, add_picking, adjust, on_photo, photo_rect, rotate_photo, settled, tap_at};
 use crate::tests::{
     close_panel, element_rect, idle, open_via, opened, photo_png2, settle, tap, toast_text,
 };
@@ -241,8 +241,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     let mut rt = opened();
     expose(&mut rt, 0.5);
     rotate_photo(&mut rt);
-    let id = add(&mut rt, "builtin.mask.color");
-    assert!(armed(&rt.state).is_some(), "armed right after it is added");
+    let id = add_picking(&mut rt, "builtin.mask.color");
     let (mask, _) = crate::masks::layer(rt.state.rec.as_ref().unwrap(), id).unwrap();
     let mask = mask.id;
     let uv = [0.62, 0.4];
@@ -284,6 +283,8 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     settled(&mut rt);
 
     let id = crate::masks::tests::add_layer_of(&mut rt, "builtin.mask.luminance");
+    tap(&mut rt, &format!("eyedropper-{}-range", id.0));
+    assert!(armed(&rt.state).is_some());
     // Its panel is as tall as its rows, so the photo may have moved.
     rt.frame(1.0);
     let at = on_photo(&rt, uv);
@@ -403,8 +404,7 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
         settle(&mut rt, "the big photo", |s| {
             s.has_preview && idle(s) && s.name == "big.png"
         });
-        let id = add(&mut rt, tool);
-        assert!(armed(&rt.state).is_some());
+        let id = add_picking(&mut rt, tool);
         settled(&mut rt);
         let params = rt.state.find_instance(id).unwrap().params.clone();
         let (before, history) = (masks::overlay_rgba(&rt.state).unwrap(), steps(&rt));
@@ -495,9 +495,8 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
 #[test]
 fn the_pick_preview_shows_in_place_of_the_overlay() {
     let mut rt = opened();
-    let id = add(&mut rt, "builtin.mask.luminance");
+    let id = add_picking(&mut rt, "builtin.mask.luminance");
     settled(&mut rt);
-    assert!(armed(&rt.state).is_some());
     // A selected layer always shows its mask's overlay (the overlay toggle cannot turn it off).
     let own = masks::overlay_rgba(&rt.state);
     assert!(own.is_some(), "the overlay is on");
@@ -531,7 +530,7 @@ fn the_pick_preview_shows_in_place_of_the_overlay() {
 #[test]
 fn a_jittery_finger_starts_few_previews() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.luminance");
+    add_picking(&mut rt, "builtin.mask.luminance");
     let at = on_photo(&rt, [0.7, 0.6]);
     rt.pointer_down(at.0, at.1);
     rt.frame(1.0 / 60.0);
