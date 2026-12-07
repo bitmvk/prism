@@ -1330,8 +1330,8 @@ impl State {
                 }
             }
         }
-        if let Some(store) = &self.ai.store {
-            eng.set_tool_data(prism_tools::ai_mask::MaskModels(store.clone()));
+        if let Some(models) = crate::ai_masks::mask_models(self) {
+            eng.set_tool_data(models);
         }
         self.engine = Some(eng);
         if let Some(scene) = self.scene_pending.take() {

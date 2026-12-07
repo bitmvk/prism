@@ -8,7 +8,7 @@ use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::tool::CpuImage;
 use prism_core::{Combine, Engine, ParamValue, Primaries, RenderRequest, Size};
-use prism_tools::ai_mask::{MaskModels, MaskRunner, ModelMask, Quality, SUBJECT};
+use prism_tools::ai_mask::{MaskModels, MaskRunner, ModelMask, Quality, Refine, SUBJECT};
 use std::sync::{Arc, Mutex};
 
 const W: u32 = 640;
@@ -55,7 +55,7 @@ impl MaskRunner for Threshold {
 fn setup(name: &str) -> (Engine, EditRecord, Arc<Threshold>) {
     let eng = engine();
     let runner = Arc::new(Threshold(Mutex::default()));
-    eng.set_tool_data(MaskModels(runner.clone()));
+    eng.set_tool_data(MaskModels::new(runner.clone()));
     let data = (0..H)
         .flat_map(|y| (0..W).map(move |x| (x, y)))
         .map(|(x, y)| {
@@ -264,7 +264,7 @@ fn tiled_mask_equals_untiled() {
 fn upsampling_follows_an_edge_in_colour_alone() {
     let eng = engine();
     let runner = Arc::new(Threshold(Mutex::default()));
-    eng.set_tool_data(MaskModels(runner));
+    eng.set_tool_data(MaskModels::new(runner));
     // Rec.709 luminance of (0.4, 0.1, 0.1) and (0.1, 0.1+k, 0.1) match for k = 0.3 * 0.2126 / 0.7152.
     let k = 0.3 * 0.2126 / 0.7152;
     let data = (0..H)
@@ -315,3 +315,83 @@ fn upsampling_follows_an_edge_in_colour_alone() {
     // About 0.7 px off along the edge on average (bilinear: 3 px).
     assert!(e < 0.003, "error {e}");
 }
+
+/// Stand-in model that, like a real one, sees its input shrunk to `MODEL_INPUT` long edge
+/// (each texel the mean disk coverage of its input px, read back from their grey level).
+/// Logs its input sizes.
+struct Shrinking(Mutex<Vec<Size>>);
+
+impl MaskRunner for Shrinking {
+    fn input_size(&self, _: &str, _: Quality) -> Option<u32> {
+        Some(MODEL_INPUT)
+    }
+
+    fn run(
+        &self,
+        _: &str,
+        _: Quality,
+        image: &CpuImage,
+        _: &WorkingSpace,
+    ) -> Result<ModelMask, String> {
+        self.0.lock().unwrap().push(image.size);
+        let (iw, ih) = (image.size.w as f32, image.size.h as f32);
+        let s = MODEL_INPUT as f32 / iw.max(ih);
+        let size = Size::new((iw * s).round() as u32, (ih * s).round() as u32);
+        // Exact box filter: each input px weighted by its overlap with the texel.
+        let (sx, sy) = (iw / size.w as f32, ih / size.h as f32);
+        let overlap = |a: f32, b: f32, i: u32| (b.min(i as f32 + 1.0) - a.max(i as f32)).max(0.0);
+        let values = (0..size.h)
+            .flat_map(|y| (0..size.w).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let (ax, bx) = (x as f32 * sx, (x + 1) as f32 * sx);
+                let (ay, by) = (y as f32 * sy, (y + 1) as f32 * sy);
+                let (mut hit, mut n) = (0.0, 0.0);
+                for yy in ay as u32..(by.ceil() as u32).min(image.size.h) {
+                    for xx in ax as u32..(bx.ceil() as u32).min(image.size.w) {
+                        let w = overlap(ax, bx, xx) * overlap(ay, by, yy);
+                        let g = image.data[(yy * image.size.w + xx) as usize][1];
+                        hit += w * ((g - 0.03) / 0.47).clamp(0.0, 1.0);
+                        n += w;
+                    }
+                }
+                hit / n
+            })
+            .collect();
+        Ok(ModelMask { size, values })
+    }
+}
+
+/// Two passes: the second runs on the crop around the subject (its extremes plus padding)
+/// at the model's full input size and gives a finer bitmap, set into the first without a
+/// seam. (The guided lift puts this clean disk's edge in place from one pass already, so
+/// the gain shows on real photos, not here.)
+#[test]
+fn two_pass_reruns_the_model_on_the_subject_crop() {
+    let one_pass = |refine: Refine| {
+        let (eng, mut rec, _) = setup(&format!("ai-two-pass-{refine:?}"));
+        let runner = Arc::new(Shrinking(Mutex::default()));
+        eng.set_tool_data(MaskModels {
+            runner: runner.clone(),
+            refine,
+        });
+        let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
+        eng.rebake(&mut rec, src).unwrap();
+        let blob = rec.blobs.values().next().unwrap();
+        let log = runner.0.lock().unwrap().clone();
+        (log, (blob.width, blob.height), error(&mask(&eng, &rec, ms)))
+    };
+    let (log1, blob1, e1) = one_pass(Refine::Off);
+    let (log2, blob2, e2) = one_pass(Refine::TwoPass);
+    assert_eq!(log1, vec![Size::new(W / 10, H / 10)]);
+    assert_eq!(blob1, (MODEL_INPUT, 48));
+    // Rendered at 3× the model input. The disk spans 300 of 640 px, so its padded crop is
+    // about 0.6 of the frame: the second pass sees it at the model's full 64 px, and the
+    // bitmap is about 64 / 0.6 wide.
+    assert_eq!(log2, vec![Size::new(192, 144), Size::new(64, 64)]);
+    assert!(blob2.0 > blob1.0 * 3 / 2, "{blob2:?}");
+    // On this clean disk one pass is already on the edge; two must stay there too: no seam
+    // or shift (1 px off all round would be 0.003).
+    eprintln!("error one pass {e1}, two passes {e2}");
+    assert!(e2 < 0.0015, "one pass {e1}, two passes {e2}");
+}
+

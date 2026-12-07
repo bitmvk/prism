@@ -35,7 +35,7 @@ fn with_store(rt: &mut Rt, name: &str, empty: bool) {
         ai.set_waker(w);
     }
     if let Some(eng) = rt.state.engine.clone() {
-        eng.set_tool_data(ai_mask::MaskModels(ai.store.clone().unwrap()));
+        eng.set_tool_data(ai_mask::MaskModels::new(ai.store.clone().unwrap()));
     }
     rt.state.ai = ai;
 }

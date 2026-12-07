@@ -8,6 +8,10 @@
 //!
 //! The models themselves are the frontend's: it hands the engine a [`MaskModels`] through
 //! [`prism_core::Engine::set_tool_data`], so this crate stays free of any inference runtime.
+//!
+//! With [`Refine::TwoPass`] the bake runs the model twice: once over the whole frame, then
+//! over a crop around what the first pass found (its mask's extremes plus padding), so the
+//! subject's edges get the model's full input resolution. See [`two_pass`].
 
 use prism_core::Params;
 use prism_core::color::WorkingSpace;
@@ -74,9 +78,44 @@ pub trait MaskRunner: Send + Sync {
     ) -> Result<ModelMask, String>;
 }
 
-/// The runner the engine's tool data holds for AI masks.
+/// How many times a bake runs the model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Refine {
+    /// Once, over the whole frame.
+    #[default]
+    Off,
+    /// Over the whole frame, then again over a crop around the subject ([`two_pass`]).
+    TwoPass,
+}
+
+/// The runner the engine's tool data holds for AI masks, and how bakes use it.
 #[derive(Clone)]
-pub struct MaskModels(pub Arc<dyn MaskRunner>);
+pub struct MaskModels {
+    pub runner: Arc<dyn MaskRunner>,
+    pub refine: Refine,
+}
+
+impl MaskModels {
+    /// One pass per bake.
+    pub fn new(runner: Arc<dyn MaskRunner>) -> Self {
+        Self {
+            runner,
+            refine: Refine::Off,
+        }
+    }
+}
+
+/// Input long edge a two-pass bake asks for, in model input sizes: a crop a third of the
+/// frame wide still reaches the second pass at the model's own resolution.
+const TWO_PASS_INPUT: u32 = 3;
+/// A mask value counted as subject when finding the crop.
+const SUBJECT_AT: f32 = 0.5;
+/// Padding around the subject's extremes, per side, as a fraction of their span.
+const PAD: f32 = 0.1;
+/// Extra padding, per side, in first-pass texels: its extremes are only that precise.
+const PAD_TEXELS: f32 = 2.0;
+/// The second pass runs only when its crop is at least this much smaller than the frame.
+const MIN_GAIN: f32 = 1.2;
 
 /// The model id in a subject layer's params (empty: none chosen yet).
 pub fn model_of(p: &Params) -> String {
@@ -87,9 +126,16 @@ pub fn model_of(p: &Params) -> String {
 }
 
 pub(crate) fn bake_size(p: &Params, data: &ToolData) -> u32 {
-    data.get::<MaskModels>()
-        .and_then(|m| m.0.input_size(&model_of(p), Quality::of(p)))
-        .unwrap_or(FALLBACK_INPUT)
+    let Some(m) = data.get::<MaskModels>() else {
+        return FALLBACK_INPUT;
+    };
+    let size = (m.runner)
+        .input_size(&model_of(p), Quality::of(p))
+        .unwrap_or(FALLBACK_INPUT);
+    match m.refine {
+        Refine::Off => size,
+        Refine::TwoPass => size * TWO_PASS_INPUT,
+    }
 }
 
 pub(crate) fn bake(
@@ -100,23 +146,28 @@ pub(crate) fn bake(
         if model.is_empty() {
             return Err("no model is chosen for this mask".into());
         }
-        let runner = cx
+        let models = cx
             .ctx
             .tool_data::<MaskModels>()
             .ok_or("AI masks are not available here")?
             .clone();
-        let mask = runner
-            .0
-            .run(&model, Quality::of(&cx.params), &cx.input, &cx.working)?;
-        let n = mask.size.w as usize * mask.size.h as usize;
-        if mask.values.len() != n || n == 0 {
-            return Err(format!(
-                "model `{model}` returned {} values for a {}×{} mask",
-                mask.values.len(),
-                mask.size.w,
-                mask.size.h
-            ));
-        }
+        let run = |image: &CpuImage| -> Result<ModelMask, String> {
+            let mask = (models.runner).run(&model, Quality::of(&cx.params), image, &cx.working)?;
+            let n = mask.size.w as usize * mask.size.h as usize;
+            if mask.values.len() != n || n == 0 {
+                return Err(format!(
+                    "model `{model}` returned {} values for a {}×{} mask",
+                    mask.values.len(),
+                    mask.size.w,
+                    mask.size.h
+                ));
+            }
+            Ok(mask)
+        };
+        let mask = match models.refine {
+            Refine::Off => run(&cx.input)?,
+            Refine::TwoPass => two_pass(&cx.input, run)?,
+        };
         Ok(vec![(
             "bitmap".to_string(),
             Blob {
@@ -129,9 +180,262 @@ pub(crate) fn bake(
     })
 }
 
+/// Runs `run` over all of `input`, then over the crop spanning the first mask's extremes
+/// plus padding ([`PAD`], [`PAD_TEXELS`]), and returns the second mask set into the first.
+///
+/// The result covers the whole frame on a grid the second mask maps onto texel for texel:
+/// its texel is the crop's long side over the model's input size `M` (the first mask's long
+/// edge), and the crop is snapped to that grid, exactly `M` texels long, and box-filtered
+/// from `input` to one px per texel. (Resampling a mask onto a grid it doesn't line up with
+/// moves its edges by up to a fifth of a texel.) Outside the crop the first mask is
+/// interpolated; inside, the second blends in over [`BLEND`] texels from crop sides within
+/// the frame. When nothing reads as subject, the crop gains less than [`MIN_GAIN`] in
+/// resolution, or it can't fit the frame, the first mask is the answer.
+pub(crate) fn two_pass(
+    input: &CpuImage,
+    run: impl Fn(&CpuImage) -> Result<ModelMask, String>,
+) -> Result<ModelMask, String> {
+    let first = run(input)?;
+    let m = first.size.w.max(first.size.h);
+    let Some(bbox) = subject_box(&first, input.size) else {
+        return Ok(first);
+    };
+    let (iw, ih) = (input.size.w as f32, input.size.h as f32);
+    // Output texel, in input px: the crop's long side over M, never finer than the input
+    // rendered at TWO_PASS_INPUT × M.
+    let long = (bbox[2] - bbox[0]).max(bbox[3] - bbox[1]);
+    let t = (long / m as f32).max(iw.max(ih) / (TWO_PASS_INPUT * m) as f32);
+    if iw.max(ih) / m as f32 / t < MIN_GAIN {
+        return Ok(first);
+    }
+    let out = Size::new(((iw / t).round() as u32).max(1), ((ih / t).round() as u32).max(1));
+    let (tx, ty) = (iw / out.w as f32, ih / out.h as f32);
+    // The crop in output texels: M along its long side, centered on the box.
+    let span = |a: f32, b: f32, t: f32| ((b - a) / t).ceil() as u32;
+    let (mut nx, mut ny) = (span(bbox[0], bbox[2], tx), span(bbox[1], bbox[3], ty));
+    if nx >= ny {
+        (nx, ny) = (m, ny.min(m));
+    } else {
+        (nx, ny) = (nx.min(m), m);
+    }
+    if nx > out.w || ny > out.h {
+        return Ok(first);
+    }
+    let place = |a: f32, b: f32, t: f32, n: u32, total: u32| {
+        let center = (a + b) / 2.0 / t;
+        ((center - n as f32 / 2.0).round().max(0.0) as u32).min(total - n)
+    };
+    let x0 = place(bbox[0], bbox[2], tx, nx, out.w);
+    let y0 = place(bbox[1], bbox[3], ty, ny, out.h);
+    let crop = CpuImage {
+        size: Size::new(nx, ny),
+        data: (y0..y0 + ny)
+            .flat_map(|j| (x0..x0 + nx).map(move |i| (i, j)))
+            .map(|(i, j)| {
+                let (x, y) = (i as f32 * tx, j as f32 * ty);
+                box_mean(&input.data, input.size, x, x + tx, y, y + ty)
+            })
+            .collect(),
+    };
+    let second = run(&crop)?;
+    if second.size != crop.size {
+        return Err(format!(
+            "the second pass returned a {}×{} mask for a {nx}×{ny} crop",
+            second.size.w, second.size.h
+        ));
+    }
+    let (fx, fy) = (
+        first.size.w as f32 / out.w as f32,
+        first.size.h as f32 / out.h as f32,
+    );
+    // Blend weight along one axis at texel `k` of a crop side `n` long: 0 at sides inside
+    // the frame, ramping to 1 over BLEND texels; sides on the frame's edge have none.
+    let ramp = |k: u32, n: u32, start: u32, total: u32| {
+        let lo = if start == 0 { 1.0 } else { (k as f32 + 0.5) / BLEND };
+        let hi = if start + n == total {
+            1.0
+        } else {
+            ((n - k) as f32 - 0.5) / BLEND
+        };
+        lo.min(hi).clamp(0.0, 1.0)
+    };
+    let mut values = Vec::with_capacity(out.w as usize * out.h as usize);
+    for j in 0..out.h {
+        for i in 0..out.w {
+            let a = sample(&first, (i as f32 + 0.5) * fx, (j as f32 + 0.5) * fy);
+            let inside = (x0..x0 + nx).contains(&i) && (y0..y0 + ny).contains(&j);
+            if !inside {
+                values.push(a);
+                continue;
+            }
+            let (ci, cj) = (i - x0, j - y0);
+            let w = ramp(ci, nx, x0, out.w) * ramp(cj, ny, y0, out.h);
+            let b = second.values[(cj * nx + ci) as usize];
+            values.push(a + (b - a) * w);
+        }
+    }
+    Ok(ModelMask { size: out, values })
+}
+
+/// Texels over which a second-pass crop blends into the first mask.
+const BLEND: f32 = 4.0;
+
+/// The input-px box `[x0, y0, x1, y1]` spanning `mask`'s subject texels plus padding,
+/// clamped to the frame; `None` when no texel is subject.
+fn subject_box(mask: &ModelMask, input: Size) -> Option<[f32; 4]> {
+    let w = mask.size.w as usize;
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+    for (i, v) in mask.values.iter().enumerate() {
+        if *v >= SUBJECT_AT {
+            let (x, y) = (i % w, i / w);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x + 1);
+            y1 = y1.max(y + 1);
+        }
+    }
+    if x0 == usize::MAX {
+        return None;
+    }
+    let (tx, ty) = (
+        input.w as f32 / mask.size.w as f32,
+        input.h as f32 / mask.size.h as f32,
+    );
+    let (ax, bx) = (x0 as f32 * tx, x1 as f32 * tx);
+    let (ay, by) = (y0 as f32 * ty, y1 as f32 * ty);
+    let px = (bx - ax) * PAD + PAD_TEXELS * tx;
+    let py = (by - ay) * PAD + PAD_TEXELS * ty;
+    Some([
+        (ax - px).max(0.0),
+        (ay - py).max(0.0),
+        (bx + px).min(input.w as f32),
+        (by + py).min(input.h as f32),
+    ])
+}
+
+/// The mean of `src` (`size` px) over `x0..x1` × `y0..y1` in its px, each px weighted by
+/// its overlap.
+fn box_mean<const C: usize>(
+    src: &[[f32; C]],
+    size: Size,
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+) -> [f32; C] {
+    let overlap = |a: f32, b: f32, i: u32| (b.min(i as f32 + 1.0) - a.max(i as f32)).max(0.0);
+    let mut sum = [0.0; C];
+    let mut total = 0.0;
+    for y in y0 as u32..(y1.ceil() as u32).min(size.h) {
+        let wy = overlap(y0, y1, y);
+        for x in x0 as u32..(x1.ceil() as u32).min(size.w) {
+            let k = wy * overlap(x0, x1, x);
+            let p = &src[(y * size.w + x) as usize];
+            for c in 0..C {
+                sum[c] += k * p[c];
+            }
+            total += k;
+        }
+    }
+    if total > 0.0 {
+        sum.map(|v| v / total)
+    } else {
+        sum
+    }
+}
+
+/// `mask` bilinearly at (`x`, `y`) in its own px (texel centers at +0.5), edges clamped.
+fn sample(mask: &ModelMask, x: f32, y: f32) -> f32 {
+    let (w, h) = (mask.size.w as i64, mask.size.h as i64);
+    let (x, y) = (x - 0.5, y - 0.5);
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let at = |i: i64, j: i64| mask.values[(j.clamp(0, h - 1) * w + i.clamp(0, w - 1)) as usize];
+    let (i, j) = (x0 as i64, y0 as i64);
+    let top = at(i, j) + (at(i + 1, j) - at(i, j)) * fx;
+    let bottom = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * fx;
+    top + (bottom - top) * fy
+}
+
 /// Px the passes read around each output px: the upsampling's reach, then the feather's
 /// 3 sigma (1.5 radius).
 pub(crate) fn halo(p: &Params, ctx: &Ctx) -> u32 {
     let feather = p.get::<f32>("feather").unwrap_or(0.0).max(0.0) * ctx.scale * 1.5;
     UPSAMPLE_REACH + feather.ceil() as u32 + 2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mask(size: Size, f: impl Fn(u32, u32) -> f32) -> ModelMask {
+        let values = (0..size.h)
+            .flat_map(|y| (0..size.w).map(move |x| (x, y)))
+            .map(|(x, y)| f(x, y))
+            .collect();
+        ModelMask { size, values }
+    }
+
+    fn flat(size: Size) -> CpuImage {
+        CpuImage {
+            size,
+            data: vec![[0.5; 4]; (size.w * size.h) as usize],
+        }
+    }
+
+    #[test]
+    fn subject_box_is_the_extremes_plus_padding_clamped_to_the_frame() {
+        // Subject texels x 4..8, y 2..4 of a 16×8 mask over a 160×80 input (10 px texels).
+        let m = mask(Size::new(16, 8), |x, y| {
+            ((4..8).contains(&x) && (2..4).contains(&y)) as u32 as f32
+        });
+        // Span 40×20 px; padding 10% plus 2 texels: 24 and 22 px per side.
+        assert_eq!(
+            subject_box(&m, Size::new(160, 80)),
+            Some([16.0, 0.0, 104.0, 62.0])
+        );
+        let none = mask(Size::new(4, 4), |_, _| 0.2);
+        assert_eq!(subject_box(&none, Size::new(40, 40)), None);
+    }
+
+    #[test]
+    fn two_pass_keeps_the_first_mask_when_the_crop_is_most_of_the_frame() {
+        let runs = std::cell::Cell::new(0);
+        let out = two_pass(&flat(Size::new(40, 40)), |_| {
+            runs.set(runs.get() + 1);
+            Ok(mask(Size::new(10, 10), |_, _| 1.0))
+        })
+        .unwrap();
+        assert_eq!(runs.get(), 1);
+        assert_eq!(out.size, Size::new(10, 10));
+    }
+
+    #[test]
+    fn two_pass_sets_the_second_mask_into_the_first_texel_for_texel() {
+        // First pass: a 10×10 mask of a 300×300 input, subject at texels 4..6 (120..180 px).
+        let input = flat(Size::new(300, 300));
+        let calls = std::sync::Mutex::new(Vec::new());
+        let out = two_pass(&input, |img| {
+            calls.lock().unwrap().push(img.size);
+            Ok(if img.size == input.size {
+                mask(Size::new(10, 10), |x, y| {
+                    ((4..6).contains(&x) && (4..6).contains(&y)) as u32 as f32
+                })
+            } else {
+                // The second pass: its own texel index, to check the placement.
+                mask(img.size, |x, y| (y * img.size.w + x) as f32)
+            })
+        })
+        .unwrap();
+        // Box 60 px ± (6 + 2 × 30) → 192 px over M = 10 texels: 300 / 19.2 → 16 texels.
+        let calls = calls.into_inner().unwrap();
+        assert_eq!(calls[1], Size::new(10, 10));
+        assert_eq!(out.size, Size::new(16, 16));
+        // The crop is centered, texels 3..13; inside the blend, texels are the second's own.
+        let at = |i: u32, j: u32| out.values[(j * 16 + i) as usize];
+        assert_eq!(at(8, 8), (5 * 10 + 5) as f32);
+        // Crop row 1 (texel row 4) is 1.5 of BLEND's 4 texels in, over a first mask of 0.
+        assert_eq!(at(8, 4), (10 + 5) as f32 * 0.375);
+        assert_eq!(at(0, 0), 0.0, "outside is the first");
+    }
 }

@@ -199,7 +199,7 @@ fn engine_bakes_a_subject_mask_with_the_store() {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     let eng = Engine::new(gpu, reg);
-    eng.set_tool_data(MaskModels(s.clone()));
+    eng.set_tool_data(MaskModels::new(s.clone()));
     let (w, h) = (200u32, 120u32);
     let data = (0..h)
         .flat_map(|_| {

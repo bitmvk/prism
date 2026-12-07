@@ -16,7 +16,7 @@ use prism_core::params::ParamValue;
 use prism_core::tool::Blob;
 use prism_ml::{Catalog, CatalogEntry, Installed, Kind, ModelStore};
 pub(crate) use prism_tools::ai_mask::SUBJECT;
-use prism_tools::ai_mask::{self, Quality as ModelQuality};
+use prism_tools::ai_mask::{self, MaskModels, Quality as ModelQuality, Refine};
 use rune::{El, Latest, Waker, col, el, row, text};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,7 +53,9 @@ pub(crate) struct Run {
     model: String,
     /// `State::clock` when it was asked for.
     started: f64,
-    /// How long the model took last time here (seconds), the progress estimate.
+    /// The key its time is kept under: the model, and its passes when more than one.
+    timing: String,
+    /// How long the same run took last time here (seconds), the progress estimate.
     expected: Option<f32>,
     token: Arc<AtomicBool>,
 }
@@ -210,12 +212,17 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
     s.ai.baking.insert(id, seq);
     s.ai.errors.remove(&id);
     let token = Arc::new(AtomicBool::new(false));
+    let timing = match s.settings.ai_refine {
+        Refine::Off => model.clone(),
+        Refine::TwoPass => format!("{model}+two_pass"),
+    };
     s.ai.run = Some(Run {
         layer: id,
         seq,
         model: model.clone(),
         started: s.clock,
-        expected: s.app_data.model_secs(&model),
+        expected: s.app_data.model_secs(&timing),
+        timing,
         token: token.clone(),
     });
     s.ai.bakes.push_back(
@@ -266,7 +273,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
             // The next run of this model shows its progress against this one.
             let secs = (s.clock - run.started) as f32;
             if secs > 0.0 {
-                let _ = s.app_data.set_model_secs(&run.model, secs);
+                let _ = s.app_data.set_model_secs(&run.timing, secs);
             }
         }
         if b.open_gen != s.open_gen.load(Ordering::SeqCst) {
@@ -456,6 +463,32 @@ pub(crate) fn settings_section(s: &State) -> El {
                     .collect(),
             ));
     }
+    c = c
+        .child(
+            text("Edge refinement")
+                .font(type_::TITLE)
+                .color(t.text)
+                .pt(8.0),
+        )
+        .child(
+            text("2 passes runs the model a second time on the area around the subject, for finer edges. It takes about twice as long. Applies to new masks and Redo mask.")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .wrap(),
+        )
+        .child(crate::segmented_control(
+            [(Refine::Off, "Off", "off"), (Refine::TwoPass, "2 passes", "two-pass")]
+                .into_iter()
+                .map(|(r, label, key)| {
+                    crate::segment_button(
+                        format!("settings-ai-refine-{key}"),
+                        label,
+                        s.settings.ai_refine == r,
+                    )
+                    .on_press(move |s: &mut State| set_refine(s, r))
+                })
+                .collect(),
+        ));
     let catalog: Vec<CatalogEntry> = match &s.ai.catalog {
         CatalogState::Loaded(c) => c.models.clone(),
         _ => Vec::new(),
@@ -607,6 +640,25 @@ fn set_accelerator(s: &mut State, a: prism_ml::litert::Accelerator) {
     crate::settings::save(s);
     if let Some(store) = &s.ai.store {
         store.set_accelerator(a);
+    }
+}
+
+/// The tool data AI mask bakes run with: the model store and the refinement setting.
+/// `None` when the app has no model store.
+pub(crate) fn mask_models(s: &State) -> Option<MaskModels> {
+    let store = s.ai.store.clone()?;
+    Some(MaskModels {
+        runner: store,
+        refine: s.settings.ai_refine,
+    })
+}
+
+/// How many passes AI mask bakes run from now on (masks already baked keep theirs).
+fn set_refine(s: &mut State, r: Refine) {
+    s.settings.ai_refine = r;
+    crate::settings::save(s);
+    if let (Some(eng), Some(models)) = (&s.engine, mask_models(s)) {
+        eng.set_tool_data(models);
     }
 }
 

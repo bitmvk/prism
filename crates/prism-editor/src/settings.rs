@@ -11,6 +11,7 @@ use crate::export::{
 };
 use crate::{State, ToastKind};
 use prism_ml::litert::Accelerator;
+use prism_tools::ai_mask::Refine;
 use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +33,7 @@ const UNAPPLIED_GUIDES: &str = "settings.unapplied_guides";
 const DEFAULT_MODEL: &str = "settings.subject_model";
 const ASK_MODEL: &str = "settings.ai_ask_model";
 const AI_ACCELERATOR: &str = "settings.ai_accelerator";
+const AI_REFINE: &str = "settings.ai_refine";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
@@ -71,6 +73,8 @@ pub(crate) struct Settings {
     /// Where AI mask models run, on a device that runs them with LiteRT
     /// ([`prism_ml::ModelStore::set_accelerator`]).
     pub(crate) ai_accelerator: prism_ml::litert::Accelerator,
+    /// How many passes an AI mask's model runs ([`prism_tools::ai_mask::Refine`]).
+    pub(crate) ai_refine: Refine,
 }
 
 impl Default for Settings {
@@ -92,6 +96,7 @@ impl Default for Settings {
             default_model: None,
             ask_model: true,
             ai_accelerator: prism_ml::litert::Accelerator::Gpu,
+            ai_refine: Refine::Off,
         }
     }
 }
@@ -121,6 +126,11 @@ impl Settings {
             ai_accelerator: (p.get::<String>(AI_ACCELERATOR))
                 .and_then(|n| Accelerator::ALL.into_iter().find(|a| a.name() == n))
                 .unwrap_or(d.ai_accelerator),
+            ai_refine: match p.get::<String>(AI_REFINE).as_deref() {
+                Some("off") => Refine::Off,
+                Some("two_pass") => Refine::TwoPass,
+                _ => d.ai_refine,
+            },
         }
     }
 
@@ -172,6 +182,13 @@ impl Settings {
         }
         if self.ai_accelerator != stored.ai_accelerator {
             p.set(AI_ACCELERATOR, &self.ai_accelerator.name().to_string())?;
+        }
+        if self.ai_refine != stored.ai_refine {
+            let name = match self.ai_refine {
+                Refine::Off => "off",
+                Refine::TwoPass => "two_pass",
+            };
+            p.set(AI_REFINE, &name.to_string())?;
         }
         if self.ask_model != stored.ask_model {
             p.set(ASK_MODEL, &self.ask_model)?;
