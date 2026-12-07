@@ -166,20 +166,20 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
 }
 
 #[test]
-fn a_tap_on_the_mask_bar_or_layers_panel_never_reaches_the_photo() {
+fn a_tap_on_the_mask_rail_or_layers_panel_never_reaches_the_photo() {
     let mut rt = opened();
     crate::masks::tests::add(&mut rt, "builtin.mask.radial");
     crate::masks::tests::adjust(&mut rt);
     close_panels(&mut rt.state);
     settled(&mut rt);
-    // Zoomed, the photo fills the stage under the bar.
+    // Zoomed, the photo fills the stage.
     zoom_in(&mut rt, 3.0);
     assert!(
         can_toggle_chrome(&rt.state),
         "a tap on the photo would hide"
     );
     // The selected mask's Layers panel: +, Hide/Show, Invert, Feather and ⋯.
-    tap(&mut rt, "tool-layers");
+    tap(&mut rt, "mask-layers-button");
     settled(&mut rt);
     for key in [
         "mask-add-layer",
@@ -190,9 +190,8 @@ fn a_tap_on_the_mask_bar_or_layers_panel_never_reaches_the_photo() {
     ] {
         assert!(has(&rt, key), "{key}");
     }
-    tap_background(&mut rt, "mask-bar");
+    tap_background(&mut rt, "mask-rail-host");
     tap_background(&mut rt, "panel-shell");
-    tap_background(&mut rt, "mask-layers-cell");
 
     // The type dialog and the mask's menu: a tap on their cards keeps them open and leaves
     // the photo alone.
@@ -1133,13 +1132,15 @@ fn the_stack_cell_leads_the_tool_row_and_scrolls_with_it() {
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     settled(&mut rt);
 
-    // In Mask mode it leads the same row (after the Layers cell, which stays put), with a
-    // layer's panel open too, and opens the mask's adjustments.
+    // In Mask mode it leads the same row (a layer's panel covers the row, so not while one
+    // is open), and opens the mask's adjustments.
     crate::masks::tests::add(&mut rt, "builtin.mask.radial");
     let mask = rt.state.masks.open_mask().unwrap();
     assert!(rt.state.masks.layer_selected());
+    assert!(!has(&rt, "stack"), "under the layer's panel");
+    crate::masks::tests::adjust(&mut rt);
     assert_eq!(first(&rt).as_deref(), Some("stack"), "{:?}", row_cells(&rt));
-    assert!(element_rect(&rt, "stack")[0] > element_rect(&rt, "tool-layers")[0]);
+    assert!(!has(&rt, "tool-layers"));
     assert_eq!(element(&rt, "stack").label.as_deref(), Some("Adjustments"));
     tap(&mut rt, "stack");
     assert_eq!(panel_view(&rt.state), PanelView::Stack);
@@ -1232,7 +1233,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
     tap_xy(&mut rt, off);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     assert!(!rt.state.masks.layer_selected() && !rt.state.chrome_hidden);
-    tap(&mut rt, "tool-layers");
+    tap(&mut rt, "mask-layers-button");
     assert!(matches!(panel_view(&rt.state), PanelView::MaskLayers(_)));
     let (_, off) = on_and_off_the_photo(&mut rt);
     tap_xy(&mut rt, off);
@@ -1265,22 +1266,26 @@ fn a_brush_layer_keeps_its_taps() {
 }
 
 #[test]
-fn a_mask_layers_panel_sits_above_the_bottom_bar() {
+fn a_mask_layers_panel_covers_the_tool_row_down_to_the_rail() {
     let mut rt = opened();
     for tool in ["builtin.mask.brush", "builtin.mask.radial", "builtin.mask.linear"] {
         let layer = crate::masks::tests::add(&mut rt, tool);
         settled(&mut rt);
         assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
+        assert!(!has(&rt, "tool-row"), "{tool}: no tool row under it");
         let shell = element_rect(&rt, "panel-shell");
-        let bar = element_rect(&rt, "mask-tool-row");
+        let rail = element_rect(&rt, "mask-rail-host");
         assert!(
-            (shell[1] + shell[3] - bar[1]).abs() < 1.0,
-            "{tool}: the panel {shell:?} ends where the bar {bar:?} starts"
+            (shell[1] + shell[3] - rail[1]).abs() < 1.0,
+            "{tool}: the panel {shell:?} ends where the rail {rail:?} starts"
         );
-        // The Layers cell brings the Layers panel back in place of the layer's.
-        tap(&mut rt, "tool-layers");
-        assert!(matches!(panel_view(&rt.state), PanelView::MaskLayers(_)), "{tool}");
+        // The Layers button closes the layer's panel: the mask's tool row is back.
+        tap(&mut rt, "mask-layers-button");
+        settled(&mut rt);
+        assert_eq!(panel_view(&rt.state), PanelView::Hidden, "{tool}");
         assert!(!rt.state.masks.layer_selected());
+        let row = element_rect(&rt, "tool-row");
+        assert!((row[1] + row[3] - rail[1]).abs() < 1.0, "{tool}: {row:?} on {rail:?}");
     }
 }
 
@@ -1658,17 +1663,21 @@ fn in_mask_mode_the_photo_at_fit_eases_when_the_bar_comes_and_goes() {
     }
 }
 
+/// Nothing floats over the photo in Mask mode: at fit it sits between the header and the tool
+/// row, and zoomed and dragged down as far as it goes, its top edge stops at the stage's top.
 #[test]
-fn in_mask_mode_the_photo_pans_out_from_under_the_mask_bar() {
+fn in_mask_mode_the_photo_fits_between_the_header_and_the_tool_row() {
     let mut rt = opened();
     crate::masks::tests::new_mask(&mut rt);
     crate::masks::tests::adjust(&mut rt);
     close_panels(&mut rt.state);
     settled(&mut rt);
-    let bar = element_rect(&rt, "mask-bar");
+    let header = element_rect(&rt, "mask-header");
+    let row = element_rect(&rt, "tool-row");
+    let stage = element_rect(&rt, "preview-stage");
     let (photo, _) = photo_rect(&mut rt);
-    assert!(photo[1] >= bar[1] + bar[3] - 0.5, "at fit, below the bar: {photo:?} {bar:?}");
-    // Zoomed and dragged down as far as it goes, the photo's top shows under the bar.
+    assert!(photo[1] >= header[1] + header[3] - 0.5, "{photo:?} under {header:?}");
+    assert!(photo[1] + photo[3] <= row[1] + 0.5, "{photo:?} above {row:?}");
     zoom_in(&mut rt, 3.0);
     let on = (photo[0] + photo[2] * 0.5, photo[1] + photo[3] * 0.5);
     rt.frame(1.0);
@@ -1681,8 +1690,8 @@ fn in_mask_mode_the_photo_pans_out_from_under_the_mask_bar() {
     settled(&mut rt);
     let (photo, _) = photo_rect(&mut rt);
     assert!(
-        (photo[1] - (bar[1] + bar[3])).abs() < 1.0,
-        "the top edge stops at the bar's bottom: {photo:?} {bar:?}"
+        (photo[1] - stage[1]).abs() < 1.0,
+        "the top edge stops at the stage's top: {photo:?} {stage:?}"
     );
 }
 

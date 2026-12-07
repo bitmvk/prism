@@ -1,4 +1,4 @@
-//! Mask mode's views: the mask bar, the Layers panel and the layer panels, the dialogs and menus.
+//! Mask mode's views: the mask rail, the Layers panel and the layer panels, the dialogs and menus.
 
 use super::*;
 
@@ -58,25 +58,79 @@ pub(crate) fn header(s: &State) -> El {
     )
 }
 
-/// The bar over the top of the photo: a thumbnail per top-level mask, picking it, and + making
-/// a new one. It is a picker only: the selected mask's layers and switches are the Layers
-/// panel's.
-pub(crate) fn top_bar(s: &State) -> Option<El> {
+/// The mask rail at the very bottom, under the tool row, above the `bottom` safe-area inset.
+/// With a mask selected: its chip ([`chip`], opening its actions), the Layers button
+/// ([`layers_button`]), then the other top-level masks as thumbnails that select them and +
+/// making a new mask. The thumbnails scroll; the chip, the Layers button and + stay put.
+/// With no mask, a "New mask" chip is all it holds. It takes every press inside it.
+pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
     let v = s.masks.view.as_ref()?;
     let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
     let t = tok::theme(true);
     let names = shown_names(rec, None);
-    let mut thumbs = row().key("mask-thumb-list").gap(4.0).center_y();
-    for m in top_masks(rec) {
-        let name = names
+    let name_of = |id: InstanceId| {
+        names
             .iter()
-            .find_map(|(id, n)| (*id == m.id).then_some(n.as_str()))
-            .unwrap_or_default();
-        thumbs = thumbs.child(thumb(s, eng, m, name, v.mask == Some(m.id)));
+            .find_map(|(m, n)| (*m == id).then_some(n.as_str()))
+            .unwrap_or_default()
+    };
+    let mut r = row()
+        .key("mask-rail")
+        .w_full()
+        .h(RAIL_H)
+        .px(BAR_PAD)
+        .gap(4.0)
+        .center_y();
+    // A nested mask (selected from the stack) is the chip too.
+    match v.mask.and_then(|id| find_stack(&rec.stack, id)) {
+        Some(m) => {
+            let mut thumbs = row().key("mask-thumb-list").gap(4.0).center_y();
+            for o in top_masks(rec).filter(|o| o.id != m.id) {
+                thumbs = thumbs.child(thumb(s, eng, o, name_of(o.id)));
+            }
+            r = r
+                .child(chip(s, eng, m, name_of(m.id), v.menu == Some(m.id)))
+                .child(layers_button(s, m))
+                .child(
+                    row()
+                        .key("mask-thumbs")
+                        .shrink()
+                        .min_w(0.0)
+                        .child(thumbs)
+                        .scroll_x(),
+                )
+                .child(new_button(s, None));
+        }
+        None => r = r.child(new_button(s, Some("New mask"))),
     }
-    let new = col()
+    Some(
+        crate::takes_presses(col())
+            .key("mask-rail-host")
+            .w_full()
+            .h(RAIL_H + bottom)
+            .pb(bottom)
+            .fill(t.card)
+            .child(r)
+            .child(
+                el().absolute(0.0, 0.0)
+                    .w_full()
+                    .h(1.0)
+                    .fill(t.separator)
+                    .a11y_hidden(),
+            ),
+    )
+}
+
+/// + making a new mask from the type sheet, with its `label` beside it when there is one (the
+/// rail's only control while there is no mask).
+fn new_button(s: &State, label: Option<&str>) -> El {
+    let t = tok::theme(true);
+    row()
         .key("mask-new")
-        .size(THUMB, THUMB)
+        .h(THUMB)
+        .min_w(THUMB)
+        .px(if label.is_some() { 12.0 } else { 0.0 })
+        .gap(6.0)
         .radius(10.0)
         .center()
         .border(1.0, t.card_border)
@@ -86,47 +140,29 @@ pub(crate) fn top_bar(s: &State) -> Option<El> {
         .has_popup(HasPopup::Dialog)
         .label("New mask")
         .child(icon(s, "ui:add", 22.0).a11y_hidden())
-        .on_press(|s: &mut State| open_picker(s, Picker::Create));
-    // The thumbnails scroll; + stays in reach right after them.
-    let separator = el()
-        .pin(Some(0.0), None, Some(0.0), Some(0.0))
-        .h(1.0)
-        .fill(t.separator)
-        .a11y_hidden();
-    Some(
-        row()
-            .key("mask-bar")
-            .pin(Some(0.0), Some(0.0), Some(0.0), None)
-            .h(BAR_H)
-            .px(BAR_PAD)
-            .gap(4.0)
-            .center_y()
-            .fill(t.card.alpha(0.92))
-            .child(
-                row()
-                    .key("mask-thumbs")
-                    .shrink()
-                    .min_w(0.0)
-                    .child(thumbs)
-                    .scroll_x(),
-            )
-            .child(new)
-            .child(el().grow(1.0))
-            .child(separator),
-    )
+        .children(label.map(|l| {
+            text(l.to_string())
+                .font(type_::BODY)
+                .color(t.text)
+                .nowrap()
+                .a11y_hidden()
+        }))
+        .on_press(|s: &mut State| open_picker(s, Picker::Create))
 }
 
 /// A thumbnail's size in points.
 pub(crate) const THUMB: f32 = 48.0;
-/// The selected thumbnail's ring. It is drawn inside the thumbnail's own box (a border takes
-/// no room), so nothing around it can clip one side of it.
+/// The chip's ring. It is drawn inside the chip's own box (a border takes no room), so
+/// nothing around it can clip one side of it.
 pub(crate) const RING: f32 = 2.0;
-/// Room between the bar's edges and its thumbnails, the same on every side.
+/// Room between the rail's edges and what it holds, the same above and below.
 pub(super) const BAR_PAD: f32 = 4.0;
 /// A thumbnail's name: a little under the label size, so "Mask 12" shows whole.
 const THUMB_NAME: rune::tok::TextStyle = rune::tok::TextStyle::new(10.5, 500.0);
-/// The bar's height.
-pub(crate) const BAR_H: f32 = THUMB + 2.0 * BAR_PAD;
+/// The rail's height, without the safe-area inset under it.
+pub(crate) const RAIL_H: f32 = THUMB + 2.0 * BAR_PAD;
+/// The widest the chip's name gets before it truncates.
+const CHIP_NAME_W: f32 = 112.0;
 
 /// The icon of mask `m`'s first layer's tool.
 fn first_icon(eng: &Engine, m: &MaskStack) -> String {
@@ -137,26 +173,103 @@ fn first_icon(eng: &Engine, m: &MaskStack) -> String {
         .map_or_else(|| "ui:mask".to_string(), |d| d.id.0.clone())
 }
 
-/// Mask `m`'s thumbnail: its first layer's icon with the mask's colour, and its name, ringed
-/// while selected. Tapping it selects the mask, or the selected mask's toggles its Layers
-/// panel ([`press_mask`]); a long press opens its actions.
-fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> El {
-    let t = tok::theme(true);
-    let id = m.id;
+/// Mask `m`'s look: its first layer's icon with the mask's colour dot, `size` points.
+fn mask_icon(s: &State, eng: &Engine, m: &MaskStack, size: f32) -> El {
     let dot = el()
-        .key(format!("mask-dot-{}", id.0))
-        .absolute(15.0, 0.0)
+        .key(format!("mask-dot-{}", m.id.0))
+        .absolute(size - 5.0, 0.0)
         .size(8.0, 8.0)
         .radius(4.0)
-        .fill(mask_colour(id))
+        .fill(mask_colour(m.id))
         .a11y_hidden();
+    el().key(format!("mask-thumb-icon-{}", m.id.0))
+        .size(size, size)
+        .a11y_hidden()
+        .child(icon(s, &first_icon(eng, m), size))
+        .child(dot)
+}
+
+/// The selected mask `m`'s chip: its icon, its name and ▾ (▴ while its actions menu is
+/// `open`), ringed in the accent. Tapping it opens the mask's actions ([`menu`]).
+fn chip(s: &State, eng: &Engine, m: &MaskStack, name: &str, open: bool) -> El {
+    let t = tok::theme(true);
     let hidden = if m.enabled { "" } else { ", hidden" };
-    // While one of its layers is selected, the thumbnail is the way back to its adjustments.
-    let back = if selected && s.masks.layer_selected() {
-        ", back to adjustments"
-    } else {
-        ""
-    };
+    let id = m.id;
+    row()
+        .key("mask-chip")
+        .h(THUMB)
+        .pl(10.0)
+        .pr(6.0)
+        .gap(6.0)
+        .radius(10.0)
+        .center_y()
+        .fill(t.control_off)
+        .border(RING, tok::accent(0, true))
+        .hover(t.hover)
+        .press(t.press)
+        .role("button")
+        .has_popup(HasPopup::Menu)
+        .label(format!("{name}{hidden}, mask actions"))
+        .opacity(if m.enabled { 1.0 } else { 0.5 })
+        .child(mask_icon(s, eng, m, 20.0))
+        .child(
+            text(name.to_string())
+                .key(format!("mask-chip-name-{}", id.0))
+                .font(type_::BODY)
+                .color(t.text)
+                .max_w(CHIP_NAME_W)
+                .truncate()
+                .a11y_hidden(),
+        )
+        .child(icon(s, if open { "ui:chevron-up" } else { "ui:chevron" }, 16.0).a11y_hidden())
+        .on_press(move |s: &mut State| set_menu(s, Some(id)))
+}
+
+/// The Layers button beside the chip: ≡ with mask `m`'s layer count. It opens the Layers panel
+/// over the tool row, and closes it, or the feather's or a layer's panel reached from it,
+/// when one shows ([`tap_layers`]); lit meanwhile.
+fn layers_button(s: &State, m: &MaskStack) -> El {
+    let t = tok::theme(true);
+    let open = layers_open(s);
+    let n = m.mask.layers.len();
+    row()
+        .key("mask-layers-button")
+        .h(THUMB)
+        .min_w(THUMB)
+        .px(8.0)
+        .gap(4.0)
+        .radius(10.0)
+        .center()
+        .fill(if open {
+            t.control_off
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(t.hover)
+        .press(t.press)
+        .role("switch")
+        .checked(open)
+        .label(format!(
+            "Layers, {n} layer{}",
+            if n == 1 { "" } else { "s" }
+        ))
+        .child(icon(s, "ui:mask-layers", 20.0).a11y_hidden())
+        .child(
+            text(n.to_string())
+                .key("mask-layer-count")
+                .font(type_::LABEL)
+                .color(t.text)
+                .a11y_hidden(),
+        )
+        .on_press(tap_layers)
+}
+
+/// Another mask `m`'s thumbnail: its icon with the mask's colour, and its name. Tapping it
+/// selects the mask, which becomes the chip; a long press opens its actions.
+fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str) -> El {
+    let t = tok::theme(true);
+    let id = m.id;
+    let hidden = if m.enabled { "" } else { ", hidden" };
     col()
         .key(format!("mask-thumb-{}", id.0))
         .size(THUMB, THUMB)
@@ -164,31 +277,12 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> 
         .gap(1.0)
         .items_center()
         .justify_center()
-        .fill(if selected {
-            t.control_off
-        } else {
-            Color::TRANSPARENT
-        })
-        .border(
-            RING,
-            if selected {
-                tok::accent(0, true)
-            } else {
-                Color::TRANSPARENT
-            },
-        )
         .hover(t.hover)
         .press(t.press)
         .role("button")
-        .label(format!("{name}{hidden}{back}"))
+        .label(format!("{name}{hidden}"))
         .opacity(if m.enabled { 1.0 } else { 0.5 })
-        .child(
-            el().key(format!("mask-thumb-icon-{}", id.0))
-                .size(20.0, 20.0)
-                .a11y_hidden()
-                .child(icon(s, &first_icon(eng, m), 20.0))
-                .child(dot),
-        )
+        .child(mask_icon(s, eng, m, 20.0))
         .child(
             text(name.to_string())
                 .key(format!("mask-thumb-name-{}", id.0))
@@ -202,39 +296,16 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> 
         .on_secondary_press(move |s: &mut State, _, _| set_menu(s, Some(id)))
 }
 
-/// Mask Mode's bottom row while a mask is selected: the Layers cell first, then the editor's
-/// tool `row` (built by [`crate::tool_row::tool_bar`], untouched), above the `bottom` inset.
-pub(crate) fn bottom_bar(s: &State, row_: El, bottom: f32) -> El {
-    let t = tok::theme(true);
-    let cell = tool_cell(
-        s,
-        "tool-layers".into(),
-        "ui:mask-layers",
-        "Layers",
-        "Layers",
-        layers_open(s),
-    )
-    .on_press(tap_layers);
-    let lead = crate::takes_presses(col())
-        .key("mask-layers-cell")
-        .h(crate::TOOL_ROW_H + bottom)
-        .pb(bottom)
-        .pl(4.0)
-        .justify_center()
-        .fill(t.card)
-        .child(cell)
-        .child(
-            el().absolute(0.0, 0.0)
-                .w_full()
-                .h(1.0)
-                .fill(t.separator)
-                .a11y_hidden(),
-        );
-    row()
-        .key("mask-tool-row")
+/// Mask mode's rows under the panel: the editor's tool `row` while it shows (built by
+/// [`crate::tool_row::tool_bar`] without an inset, untouched; [`crate::tool_row_shown`]),
+/// then the [`rail`] above the `bottom` inset. A panel of the Layers level covering the row
+/// takes its place at once, as the panel's shell grows into it, so the row has no exit.
+pub(crate) fn bottom_bar(s: &State, row_: Option<El>, bottom: f32) -> El {
+    col()
+        .key("mask-bottom")
         .w_full()
-        .child(lead)
-        .child(row_.grow(1.0).min_w(0.0))
+        .children(row_.map(|r| r.transition(Transition::none())))
+        .children(rail(s, bottom))
 }
 
 /// The Layers panel's header: the selected mask's Hide / Show, Invert and Feather (filled
@@ -1001,9 +1072,9 @@ pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate:
     Some(controls + Rows::sliders(1))
 }
 
-/// The type dialog, while open: a cell per layer type (the drawn and range types, then the
-/// AI ones), over a scrim that closes it. The choice makes a new mask holding it, or adds a
-/// layer of it to the selected mask.
+/// The type sheet, while open: a cell per layer type (the drawn and range types, then the
+/// AI ones), rising from the rail ([`above_rail`]) over a scrim that closes it. The choice
+/// makes a new mask holding it, or adds a layer of it to the selected mask.
 pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
     let picker = s.masks.view.as_ref()?.picker?;
     let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
@@ -1016,8 +1087,8 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
     /// Cells per row: every type alike, sharing the card's width (room for "Background"), in
     /// rows that fit a narrow phone.
     const PER_ROW: usize = 4;
-    let inner = (rune::memo::layout_size("app").map_or(MENU_W, |[w, _]| w) - 32.0).min(MENU_W)
-        - 2.0 * DIALOG_PAD;
+    let inner =
+        rune::memo::layout_size("app").map_or(MENU_W, |[w, _]| w).min(MENU_W) - 2.0 * DIALOG_PAD;
     let cell_w = (inner - GAP * (PER_ROW as f32 - 1.0)) / PER_ROW as f32;
     let mut cells = Vec::new();
     for tool in LAYER_TOOLS {
@@ -1059,9 +1130,10 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
         .max_w(MENU_W)
         .padding(DIALOG_PAD)
         .gap(8.0)
-        .radius(20.0)
+        .corners([20.0, 20.0, 0.0, 0.0])
         .fill(t.card)
         .border(1.0, t.card_border)
+        .transition(Transition::move_edge(Edge::Bottom))
         .modal(true, |s: &mut State| {
             close_picker(s);
         })
@@ -1074,7 +1146,33 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
                 .truncate(),
         )
         .child(grid);
-    Some(modal_layers("mask-picker", 0.45, card, [0.0; 2]))
+    Some(above_rail(s, "mask-picker", card, 0.0))
+}
+
+/// A modal's scrim and the layer holding `card` `gap` points above the rail, centred across:
+/// the rail's type sheet and the mask's actions. The layer ends at that gap, and clips, so a
+/// sheet sliding in from its bottom edge rises out of the rail.
+fn above_rail(s: &State, key: &str, card: El, gap: f32) -> [El; 2] {
+    let scrim = el()
+        .key(format!("{key}-scrim"))
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(Color::BLACK.alpha(0.45))
+        .a11y_hidden();
+    let layer = col()
+        .key(format!("{key}-layer"))
+        .pin(
+            Some(0.0),
+            Some(8.0),
+            Some(0.0),
+            Some(RAIL_H + s.safe_bottom.get() + gap),
+        )
+        .items_center()
+        .justify_end()
+        .clip_soft(0.0)
+        .child(card);
+    [scrim, layer]
 }
 
 /// The type dialog's padding.
@@ -1083,7 +1181,7 @@ const DIALOG_PAD: f32 = 12.0;
 /// The selected mask's whole feather `id`: a bottom panel like a tool's, in place of the Layers
 /// panel it is reached from, so the mask's edge stays in sight while its radius is dragged.
 /// Its header holds a back button to the Layers panel and the Feather switch (off keeps the
-/// amount); the Layers cell closes it.
+/// amount); the Layers button closes it.
 pub(crate) fn feather_panel(
     s: &State,
     id: InstanceId,
@@ -1153,9 +1251,10 @@ pub(super) fn set_menu(s: &mut State, menu: Option<InstanceId>) {
     }
 }
 
-/// The actions of a mask (a long press on its thumbnail, or ⋯ in the Layers panel), while
-/// open: rename, duplicate (a top-level mask) and delete. Hide / Show, Invert and Feather are
-/// the Layers panel's ([`layers_header`]).
+/// The actions of a mask (its chip on the rail, a long press on another's thumbnail, or ⋯ in
+/// the Layers panel), while open, as a card just above the rail: rename, duplicate (a
+/// top-level mask) and delete. Hide / Show, Invert and Feather are the Layers panel's
+/// ([`layers_header`]).
 pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     let id = s.masks.view.as_ref()?.menu?;
     let rec = s.rec.as_ref()?;
@@ -1215,7 +1314,8 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
                     stick_bottom: false,
                 }),
         );
-    Some(modal_layers("mask-menu", 0.45, card, [0.0; 2]))
+    let card = col().w_full().px(8.0).items_center().child(card);
+    Some(above_rail(s, "mask-menu", card, 8.0))
 }
 
 /// The actions menu's width.

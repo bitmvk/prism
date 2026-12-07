@@ -618,11 +618,18 @@ impl PanelParts {
 
 /// Height of the panel between the photo and the tool row in points: [`content_height`], at
 /// most a third of the window on a phone so the photo stays large (wheel and curve groups
-/// shrink, plain rows pack, [`slider_track_h`]; what still doesn't fit scrolls).
+/// shrink, plain rows pack, [`slider_track_h`]; what still doesn't fit scrolls). A panel
+/// covering the tool row ([`masks::covers_tools`]) may also take the row's height.
 pub(crate) fn panel_height(s: &State, view: PanelView) -> f32 {
     let h = content_height(s, view);
+    let covers = matches!(
+        view,
+        PanelView::MaskLayers(_) | PanelView::MaskFeather(_) | PanelView::Layer(_)
+    );
     let h = match s.window_h.get() {
-        wh if wh > 0.0 && s.phone() => h.min((wh / 3.0).floor()),
+        wh if wh > 0.0 && s.phone() => {
+            h.min((wh / 3.0).floor() + if covers { TOOL_ROW_H } else { 0.0 })
+        }
         _ => h,
     };
     // The Guided panel's Done footer comes on top of the cap, so its rows keep their room
@@ -633,11 +640,23 @@ pub(crate) fn panel_height(s: &State, view: PanelView) -> f32 {
     }
 }
 
-/// The editor shows its bottom row (the tool row, in Mask mode led by the Layers cell) under
-/// every panel, a selected mask layer's included; only Mask mode without a mask shows just its
-/// bar.
-pub(crate) fn bottom_row_shown(s: &State) -> bool {
-    !(s.masks.open() && s.masks.open_mask().is_none())
+/// The editor shows its tool row under every panel, except in Mask mode without a mask (only
+/// the rail shows) and under the panels of the Layers level, which cover it
+/// ([`masks::covers_tools`]).
+pub(crate) fn tool_row_shown(s: &State) -> bool {
+    !(s.masks.open() && (s.masks.open_mask().is_none() || masks::covers_tools(s)))
+}
+
+/// The height of the rows under the panel, the bottom safe-area inset included: the tool row
+/// while it shows ([`tool_row_shown`]) and in Mask mode the rail under it ([`masks::rail`]).
+pub(crate) fn rows_below_panel(s: &State) -> f32 {
+    let safe = s.safe_bottom.get();
+    if s.engine.is_none() || s.rec.is_none() {
+        return safe;
+    }
+    let tools = if tool_row_shown(s) { TOOL_ROW_H } else { 0.0 };
+    let rail = if s.masks.open() { masks::RAIL_H } else { 0.0 };
+    tools + rail + safe
 }
 
 /// The height the open panel leaves under its header for its content: what a wheel or curve
@@ -711,7 +730,7 @@ pub(crate) enum PanelView {
     Layer(InstanceId),
     /// The selected mask's whole feather (its instance).
     MaskFeather(InstanceId),
-    /// The selected mask's Layers panel (the mask), from the Layers cell.
+    /// The selected mask's Layers panel (the mask), from the rail's Layers button.
     MaskLayers(InstanceId),
     /// The tools browser (the tool row's All).
     Tools,

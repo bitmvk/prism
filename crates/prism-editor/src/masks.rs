@@ -1,21 +1,25 @@
 //! Mask mode, Lightroom's model: one mode over the photo in which what is selected decides what
-//! the bottom shows. A slim bar over the top of the photo picks a top-level mask, and its +
-//! makes one; it never expands. Masks nested in a mask's adjustments are reached from the stack.
-//! With no mask, the bar is all there is: no bottom row, no panel.
-//! With a mask selected, the bottom is the editor's tool row and panels writing to that mask's
-//! adjustments ([`crate::Place::Mask`]), led by the Layers cell: its panel holds the mask's
-//! Hide / Show, Invert and Feather (which opens the feather's panel, with its on / off switch)
-//! over its layer list. Only one panel shows at a time. With a layer selected (its row's edit
-//! button), that layer's panel shows above the same row, and the layer takes the photo's
-//! one-finger input. The bar floats over the photo, which fits and pans in the rest of the
-//! stage ([`crate::ZoomView`]). A new mask is always made with its first layer, and a new
-//! layer always adds; both pick their type in the type dialog. The mask shows in red over the
-//! photo: briefly after it is selected or what it selects changes (not its adjustments), and
-//! while the overlay toggle is on. The toggle turns on whenever a layer is selected, and
-//! turns off and on again for it; the mask's own setting is kept apart. While a mask is
-//! selected, a pin on the photo marks each top-level mask, and holding the photo shows it
-//! without that mask. Back closes what is open, one thing at a time, before it leaves
-//! ([`back`]).
+//! the bottom shows. The header stays at the top (title, undo / redo, the overlay toggle and
+//! Done); the mask rail is the bottom-most row, under the tool row, with the bottom safe-area
+//! inset ([`rail`]). With no mask, the rail's "New mask" is all there is: no tool row, no
+//! panel. With a mask selected, the rail leads with its chip (tapping it opens the mask's
+//! actions: rename, duplicate, delete) and the Layers button, then the other top-level masks as
+//! thumbnails that select them, and + making a new one. Masks nested in a mask's adjustments
+//! are reached from the stack. Above the rail, the editor's tool row and panels write to the
+//! selected mask's adjustments ([`crate::Place::Mask`]). The Layers button opens the Layers
+//! panel, which holds the mask's Hide / Show, Invert and Feather (which opens the feather's
+//! panel, with its on / off switch) over its layer list. The Layers panel, the feather's and a
+//! selected layer's panel (its row's edit button) cover the tool row from the rail up
+//! ([`covers_tools`]); the tools come back when the Layers level is left. Only one panel shows
+//! at a time. A selected layer takes the photo's one-finger input. The photo fits and pans in
+//! the stage between the header and the controls under it ([`crate::ZoomView`]). A new mask is
+//! always made with its first layer, and a new layer always adds; both pick their type in the
+//! type sheet rising from the rail. The mask shows in red over the photo: briefly after it is
+//! selected or what it selects changes (not its adjustments), and while the overlay toggle is
+//! on. The toggle turns on whenever a layer is selected, and turns off and on again for it;
+//! the mask's own setting is kept apart. While a mask is selected, a pin on the photo marks
+//! each top-level mask, and holding the photo shows it without that mask. Back closes what is
+//! open, one thing at a time, before it leaves ([`back`]).
 //!
 //! The selected layer takes the photo's one-finger input: a brush paints and a gradient's
 //! handles are dragged; two fingers always zoom and pan. Positions go through [`Mapping`] so
@@ -25,8 +29,8 @@ use crate::{
     Ctl, HEADER_H, PANEL_HEADER_H, PHOTO_TOUCH_SLOP, PREVIEW_LONG_EDGE,
     PanelParts, PanelView, Place, QUICK_LONG_EDGE, Quality, STACK_ROW_GAP, STACK_ROW_H, Seg,
     StageLayout, State, ToastKind, close_panels, entry_button, entry_row, eyedropper,
-    guard, header_button, history, icon, instance_header, instance_name, modal_layers,
-    reorder_handle, reorder_row, segment_button, segmented_control, tool_cell, tool_label,
+    guard, header_button, history, icon, instance_header, instance_name, reorder_handle,
+    reorder_row, segment_button, segmented_control, tool_label,
     value_entry, widgets,
 };
 use prism_core::edit::{Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, StackEntry};
@@ -39,8 +43,8 @@ use prism_core::tool::{
 use prism_core::{Engine, Instance, Params};
 use rune::tok::{self, type_};
 use rune::{
-    Color, Drag, El, HasPopup, Latest, Live, Phase, Pixels, ScrollSpec, Shape, Transition, Tx,
-    Waker, col, el, row, text,
+    Color, Drag, Edge, El, HasPopup, Latest, Live, Phase, Pixels, ScrollSpec, Shape, Transition,
+    Tx, Waker, col, el, row, text,
 };
 use rune_kit::Kit;
 use std::collections::HashMap;
@@ -237,7 +241,7 @@ enum Flash {
 
 /// Mask mode.
 struct View {
-    /// The selected mask; `None` only while there is no mask (the bar's + makes one).
+    /// The selected mask; `None` only while there is no mask (the rail's "New mask" makes one).
     mask: Option<InstanceId>,
     selected: Selected,
     /// The type dialog is open.
@@ -260,13 +264,12 @@ struct View {
     place: Option<InstanceId>,
     /// Counts mask edits that skip the photo render (see [`edit_live`]).
     live_rev: u64,
-    /// The Layers panel is open (the Layers cell): the selected mask's switches and layers.
+    /// The Layers panel is open (the rail's Layers button): the selected mask's switches and
+    /// layers.
     layers: bool,
     /// The whole-mask feather's panel is open, reached from the Layers panel and going back to
     /// it.
     feather: bool,
-    /// The mask whose thumbnail the bar last scrolled into view.
-    revealed: Option<InstanceId>,
 }
 
 /// Everything an overlay image depends on: the mask's content ([`mask_content`]), not the
@@ -873,8 +876,9 @@ fn duplicate_mask(s: &mut State, id: InstanceId) {
 
 // ── entering, selecting, leaving ────────────────────────────────────
 
-/// Enters Mask mode with `mask` selected, or the newest mask, its Layers panel open; with no
-/// mask, only the bar and its + show. In the mode already, selects `mask`.
+/// Enters Mask mode with `mask` selected, or the newest mask: the tool row on its adjustments
+/// and the rail under it; with no mask, only the rail and its "New mask". In the mode
+/// already, selects `mask`.
 pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
     // The record is about to be replaced.
     if s.open_in_flight || s.rec.is_none() {
@@ -896,9 +900,8 @@ pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
             handle: None,
             place: None,
             live_rev: 0,
-            layers: true,
+            layers: false,
             feather: false,
-            revealed: None,
         });
     }
     let mask = mask.or_else(|| {
@@ -912,7 +915,7 @@ pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
 /// Selects mask `mask`, so the tool row edits its adjustments, and shows it in red for a
 /// moment. Coming back from one of its layers opens the Layers panel the layer was edited
 /// from; another mask's selection keeps the Layers panel (or the feather's, as the Layers
-/// panel) open, now on `mask`. `None` (no mask left) leaves the bar's +.
+/// panel) open, now on `mask`. `None` (no mask left) leaves the rail's "New mask".
 pub(crate) fn select_mask(s: &mut State, mask: Option<InstanceId>) {
     let Some(v) = &s.masks.view else { return };
     let other = v.mask != mask;
@@ -1011,25 +1014,24 @@ pub(crate) fn close_panels_of_mode(s: &mut State) {
     }
 }
 
-/// A mask's thumbnail or pin: selects mask `id`, or, when it is already selected, closes its
-/// Layers panel when that is open and opens it otherwise ([`tap_layers`]), without flashing
-/// its overlay.
+/// A mask's thumbnail on the rail or its pin on the photo: selects mask `id`, which becomes
+/// the rail's chip. The selected mask's pin does nothing (its chip opens its actions, and the
+/// Layers button its layers).
 pub(crate) fn press_mask(s: &mut State, id: InstanceId) {
-    if s.masks.open_mask() == Some(id) {
-        tap_layers(s);
-    } else {
+    if s.masks.open_mask() != Some(id) {
         select_mask(s, Some(id));
     }
 }
 
-/// The Layers cell: opens the Layers panel in place of whatever panel was open (a selected
-/// layer's too), or closes it (and the feather's, reached from it) when it is open.
+/// The rail's Layers button: opens the Layers panel over the tool row in place of whatever
+/// panel was open, or, while a panel of the Layers level shows ([`covers_tools`]: the Layers
+/// panel, the feather's or a layer's), closes it and the tool row comes back.
 pub(crate) fn tap_layers(s: &mut State) {
     let Some(v) = &s.masks.view else { return };
     if v.mask.is_none() {
         return;
     }
-    if layers_open(s) {
+    if covers_tools(s) {
         return close_panels_of_mode(s);
     }
     end_gesture(s);
@@ -1039,12 +1041,18 @@ pub(crate) fn tap_layers(s: &mut State) {
     }
 }
 
-/// The Layers panel or the feather's (reached from it) is open: the Layers cell is lit.
+/// The Layers panel or the feather's (reached from it) is open.
 pub(crate) fn layers_open(s: &State) -> bool {
     matches!(
         crate::panel_view(s),
         PanelView::MaskLayers(_) | PanelView::MaskFeather(_)
     )
+}
+
+/// A panel of the Layers level shows: the Layers panel, the feather's or a selected layer's.
+/// It covers the tool row, from the rail up, and the Layers button is lit.
+pub(crate) fn covers_tools(s: &State) -> bool {
+    layers_open(s) || matches!(crate::panel_view(s), PanelView::Layer(_))
 }
 
 /// The type dialog's choice: a new mask of `tool`, or a layer of it adding to the selected mask.
@@ -1597,20 +1605,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     flush_stroke(s);
     changed |= flash(s, tx);
     request_overlay(s);
-    reveal_thumb(s, tx);
     changed
-}
-
-/// Scrolls the selected mask's thumbnail into view when the selection moves.
-fn reveal_thumb(s: &mut State, tx: &mut Tx) {
-    let want = s.masks.open_mask();
-    let Some(v) = &mut s.masks.view else { return };
-    if v.revealed != want {
-        v.revealed = want;
-        if let Some(id) = want {
-            tx.scroll_into_view_in("mask-thumbs", format!("mask-thumb-{}", id.0));
-        }
-    }
 }
 
 // ── pins ────────────────────────────────────────────────────────────
@@ -1737,7 +1732,7 @@ fn hash_debug(h: &mut DefaultHasher, v: &impl std::fmt::Debug) {
     let _ = std::fmt::write(&mut Feed(h), format_args!("{v:?}"));
 }
 
-/// The masks of the top-level stack in the order they apply: the bar's and the pins'. Masks
+/// The masks of the top-level stack in the order they apply: the rail's and the pins'. Masks
 /// nested in a mask's adjustments are edited from the stack.
 fn top_masks(rec: &EditRecord) -> impl DoubleEndedIterator<Item = &MaskStack> {
     rec.stack.iter().filter_map(|e| match e {
@@ -2489,7 +2484,7 @@ fn gradient_shape(handles: &[(String, [f32; 2])], reach: f32) -> Shape {
 
 // ── development scene ───────────────────────────────────────────────
 
-/// [`crate::scene_photo`]'s Mask mode states (`PRISM_SNAP_MASKS`): the bar of a photo
+/// [`crate::scene_photo`]'s Mask mode states (`PRISM_SNAP_MASKS`): the rail of a photo
 /// without masks (`empty`); a layer selected, of two (`brush`) or one (`radial`, `linear`,
 /// `color`); the mask of two layers selected (`layers`), with its actions (`menu`), beside a
 /// second mask (`list`), or adjusting it with Tone (`adjust`). The caller renders the preview,

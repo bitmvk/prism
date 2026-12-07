@@ -330,32 +330,46 @@ fn a_panel_opening_moves_and_scales_the_photo_on_one_curve() {
     );
 }
 
-/// Entering Mask mode with a mask moves the photo straight to its place under the mask bar
-/// above the Layers panel: it used to jump down for the bar first, then ease up for the
-/// panel.
+/// Entering Mask mode with a mask brings the tool row and the rail under it up as one motion
+/// with the photo: the rail is part of the controls' target, so the row's rise and the
+/// photo's move run on one curve from the first frame to the last, the photo never going the
+/// other way (it used to jump for the mask bar first, then ease for the panel).
 #[test]
-fn entering_mask_mode_moves_the_photo_one_way() {
+fn entering_mask_mode_moves_the_rail_the_row_and_the_photo_as_one() {
     let mut rt = opened();
     crate::masks::tests::new_mask(&mut rt);
     crate::masks::tests::done(&mut rt);
     rt.frame(0.5);
     let start = drawn_photo(&rt);
+    let row_start = element_rect(&rt, "tool-row")[1];
     tap(&mut rt, "tool-masks");
     assert!(rt.state.masks.open());
-    let mut ys = vec![drawn_photo(&rt)[1]];
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden, "no panel opens");
+    let mut frames = vec![(drawn_photo(&rt), element_rect(&rt, "tool-row")[1])];
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
-        ys.push(drawn_photo(&rt)[1]);
+        let row = element_rect(&rt, "tool-row");
+        let rail = element_rect(&rt, "mask-rail-host");
+        assert!((row[1] + row[3] - rail[1]).abs() < 0.5, "the rail rides under the row");
+        frames.push((drawn_photo(&rt), row[1]));
     }
-    let end = *ys.last().unwrap();
-    assert!(end < start[1] - 10.0, "it moved up: {} -> {end}", start[1]);
-    let mut last = start[1];
-    for (i, y) in ys.iter().enumerate() {
+    assert!(rt.state.stage_anim.is_none(), "the animation finished");
+    let (end, row_end) = *frames.last().unwrap();
+    let rail = crate::masks::RAIL_H;
+    assert!((row_start - row_end - rail).abs() < 0.5, "the row rose by the rail");
+    assert!(end[1] < start[1] - 10.0, "the photo moved up: {start:?} -> {end:?}");
+    let mut last = 0.0;
+    for (i, (r, row)) in frames.iter().enumerate() {
+        let row_p = (row_start - row) / rail;
+        let [_, Some(y), ..] = progress_of(start, end, *r) else {
+            panic!("y changes")
+        };
         assert!(
-            *y <= last + 0.5 && *y >= end - 0.5,
-            "frame {i}: the photo went the other way: {last} -> {y} ({ys:?})"
+            (y - row_p).abs() < 0.03,
+            "frame {i}: the photo ({y}) and the row ({row_p}) apart"
         );
-        last = *y;
+        assert!(y >= last - 0.01 && y <= 1.01, "frame {i}: never back or past: {y}");
+        last = y;
     }
 }
 
@@ -503,8 +517,8 @@ fn a_flicked_panel_goes_the_way_of_the_flick() {
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "closed");
 }
 
-/// The photo at fit keeps [`FIT_MARGIN`] from the edges of the stage it is not covered in, in
-/// the plain editor, under a panel that makes it height-limited, and under Mask mode's bar:
+/// The photo at fit keeps [`FIT_MARGIN`] from the edges of the stage, in the plain editor,
+/// under a panel that makes it height-limited, and above Mask mode's tool row and rail:
 /// on both sides along the axis it fills, and at least that on the other.
 #[test]
 fn the_photo_keeps_one_margin_from_every_edge() {
@@ -513,12 +527,7 @@ fn the_photo_keeps_one_margin_from_every_edge() {
         rt.frame(0.5);
         let r = drawn_photo(rt);
         let st = element_rect(rt, "preview");
-        let top = if rt.state.masks.open() {
-            let bar = element_rect(rt, "mask-bar");
-            bar[1] + bar[3]
-        } else {
-            st[1]
-        };
+        let top = st[1];
         let gaps = [
             r[0] - st[0],
             r[1] - top,

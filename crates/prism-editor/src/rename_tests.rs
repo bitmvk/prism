@@ -236,9 +236,10 @@ fn a_mask_layer_renames_from_its_name_and_the_rest_of_the_row_opens_it() {
     settled(&mut rt);
     let second = *crate::masks::tests::layer_ids(&rt.state).last().unwrap();
     assert_ne!(first, second);
-    // The layer rows are the Layers panel's: back to the mask from the selected layer.
-    let mask = rt.state.masks.open_mask().unwrap();
-    tap(&mut rt, &format!("mask-thumb-{}", mask.0));
+    // The layer rows are the Layers panel's: the rail's Layers button leaves the selected
+    // layer, and opens Layers.
+    tap(&mut rt, "mask-layers-button");
+    tap(&mut rt, "mask-layers-button");
     settled(&mut rt);
     rt.frame(1.0);
     assert!(rt.find(&format!("mask-layer-open-{}", first.0)).is_some());

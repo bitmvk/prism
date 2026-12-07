@@ -53,9 +53,9 @@ pub(crate) struct ZoomView {
     /// Last observed window device pixels per point (updated by `view`).
     pub(crate) dpi_scale: Cell<f32>,
     /// Points of the stage's `[top, right, bottom, left]` edges that bars floating over the
-    /// photo cover ([`StageTarget::covers`], kept in step with it): Mask mode's mask bar over
-    /// the top. The photo fits in, and pans to every edge of, the rest of the stage, as it
-    /// does in an uncovered stage.
+    /// photo cover ([`StageTarget::covers`], kept in step with it); none does now. The photo
+    /// fits in, and pans to every edge of, the rest of the stage, as it does in an uncovered
+    /// stage.
     pub(crate) covers: Cell<[f32; 4]>,
     /// True in the Crop & Rotate view (updated by `view` and `crop_frame`): the pan may go
     /// as far as centring any point of the photo, so a framed crop box stays centred up to
@@ -529,27 +529,20 @@ fn conform(rect: [f32; 4], aspect: f32) -> [f32; 4] {
 }
 
 /// The controls' heights `[above, below]` the photo stage that the state asks for: the top bar
-/// unless the controls are hidden; the open panel, and the bottom row (with the safe area
-/// under it) when it shows, else the safe area alone.
+/// unless the controls are hidden; the open panel and the rows under it (the tool row, Mask
+/// mode's rail, the safe area: [`rows_below_panel`]), else the safe area alone. Mask mode's
+/// rail is one of those rows, so entering the mode moves it, the tool row and the photo as one.
 pub(crate) fn chrome_target(s: &State) -> [f32; 2] {
-    let shown = !s.chrome_hidden;
-    let safe = s.safe_bottom.get();
-    let row = shown && bottom_row_shown(s) && s.engine.is_some() && s.rec.is_some();
-    [
-        if shown { HEADER_H } else { 0.0 },
-        desired_panel_height(s) + if row { TOOL_ROW_H + safe } else { safe },
-    ]
+    if s.chrome_hidden {
+        return [0.0, s.safe_bottom.get()];
+    }
+    [HEADER_H, desired_panel_height(s) + rows_below_panel(s)]
 }
 
-/// The bars floating over the photo stage ([`ZoomView::covers`]): Mask mode's mask bar over
-/// its top ([`masks::top_bar`]), while the controls show.
-pub(crate) fn covers_target(s: &State) -> [f32; 4] {
-    let bar = if s.masks.open() && !s.chrome_hidden {
-        masks::BAR_H
-    } else {
-        0.0
-    };
-    [bar, 0.0, 0.0, 0.0]
+/// The bars floating over the photo stage ([`ZoomView::covers`]). None does now: Mask mode's
+/// rail sits under the tool row, below the stage.
+pub(crate) fn covers_target(_: &State) -> [f32; 4] {
+    [0.0; 4]
 }
 
 /// The room the photo stage and the controls above and below it share, from the last layout:

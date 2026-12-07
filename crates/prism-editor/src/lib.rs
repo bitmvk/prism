@@ -18,10 +18,10 @@
 //! deleting. With a panel open, a tap on the photo or the stage around it closes the panel, as
 //! does swiping the panel's header down; with none open, a single tap on the photo hides
 //! everything but the photo, and a tap anywhere on it shows them again. Dragging on it adjusts
-//! the open tool's sliders ([`photo_adjust`]). Mask mode ([`masks`]) swaps the header for its own and floats the masks
-//! over the photo: with a mask selected, the tool row and panels edit its adjustments (another
-//! list of tools, [`Place`]); with one of its layers selected, that layer's panel shows over
-//! the same row. Undo
+//! the open tool's sliders ([`photo_adjust`]). Mask mode ([`masks`]) swaps the header for its own and puts a rail of
+//! the masks under the tool row: with a mask selected, the tool row and panels edit its
+//! adjustments (another list of tools, [`Place`]); its Layers panel and a layer's panel cover
+//! the tool row. Undo
 //! and redo span both ([`history`]), and an eyedropper button stands by every control that
 //! takes a color or tone from the photo ([`eyedropper`]). Controls are generated from each tool's parameter schema, so
 //! tools added later as packages get controls without app changes. Rendering runs on worker
@@ -108,15 +108,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let lay = stage_layout(s, scale);
     let mask_mode = s.masks.open();
     let chrome = !s.chrome_hidden;
-    let mut photo = photo_stage(s, &k, &lay, |showing_original| match mask_mode {
+    let photo = photo_stage(s, &k, &lay, |showing_original| match mask_mode {
         _ if !chrome => None,
         true => masks::canvas(s, &lay, showing_original),
         false => tool_canvas(s, &lay, showing_original),
     });
-    // The mask bar floats over the photo: a tap on its background must not reach the photo.
-    if chrome && let Some(bar) = masks::top_bar(s) {
-        photo = photo.child(takes_presses(bar));
-    }
     let open = chrome && panel_view(s) != PanelView::Hidden;
     let content = open.then(|| panel(s, &k, panel_width(), scale));
     let mut body = col()
@@ -150,12 +146,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .frame_motion(Anim::INSTANT)
             .children(header),
     );
-    // Mask mode has no bottom row while there is no mask. No row leaves the bottom inset empty.
+    // Mask mode's rail goes under its tool row, and takes the bottom inset. No row leaves
+    // the bottom inset empty.
     let row = match (&s.engine, &s.rec) {
-        _ if !chrome || !bottom_row_shown(s) => None,
-        // A selected mask's row leads with its Layers cell.
+        _ if !chrome => None,
         (Some(eng), Some(rec)) if mask_mode => {
-            Some(masks::bottom_bar(s, tool_bar(s, eng, rec, bottom), bottom))
+            let tools = tool_row_shown(s).then(|| tool_bar(s, eng, rec, 0.0));
+            Some(masks::bottom_bar(s, tools, bottom))
         }
         (Some(eng), Some(rec)) => Some(tool_bar(s, eng, rec, bottom)),
         _ => None,
