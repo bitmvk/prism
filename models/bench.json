@@ -194,6 +194,299 @@
         "gpu",
         "npu"
       ]
+    },
+    {
+      "model": "IS-Net NPU study",
+      "id": "bench.isnet-npu-fp16",
+      "name": "IS-Net fp16",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "reference (CPU)",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-litert-1/isnet-fp16.tflite",
+      "sha256": "001d16cb689b9ba5f65bb1b526167bacca2788fe7862b20c6c3547358c52ea8d",
+      "bytes": 88126408,
+      "accelerators": [
+        "cpu"
+      ],
+      "reference": true
+    },
+    {
+      "model": "IS-Net NPU study",
+      "id": "bench.isnet-npu-int8",
+      "name": "IS-Net int8",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "as released: the NPU baseline",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-litert-1/isnet-int8.tflite",
+      "sha256": "c6a70af191c506762c4b8e8ddb6886164db14843c64fb21c55fdfb765f0bb206",
+      "bytes": 44495344,
+      "accelerators": [
+        "npu"
+      ]
+    },
+    {
+      "model": "IS-Net NPU study",
+      "id": "bench.isnet-npu-int8-zp",
+      "name": "IS-Net int8 zp",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "int8, no zero-point-0 tensors",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-npu-1/isnet-int8-zp.tflite",
+      "sha256": "fdf1dea36ca3a68a618882f30ef4fb9abd997aea31c4bf7dfb0c106c924c7f9e",
+      "bytes": 44495344,
+      "accelerators": [
+        "cpu",
+        "npu"
+      ]
+    },
+    {
+      "model": "IS-Net NPU study",
+      "id": "bench.isnet-npu-int8-zp-dq",
+      "name": "IS-Net int8 zp dq",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "as zp, requantize via float",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-npu-1/isnet-int8-zp-dq.tflite",
+      "sha256": "a5e49bb204898253d304f66ac75ab18b1c905ecd750024a2ca8a029b76fc29b7",
+      "bytes": 44502680,
+      "accelerators": [
+        "cpu",
+        "npu"
+      ]
+    },
+    {
+      "model": "IS-Net NPU study",
+      "id": "bench.isnet-npu-int8-zp-norq",
+      "name": "IS-Net int8 zp norq",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "as zp, no requantize ops",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-npu-1/isnet-int8-zp-norq.tflite",
+      "sha256": "f9e13b1da873795362bd613145351566139fb102bd9d6e86af44dde38f25bf9f",
+      "bytes": 44493112,
+      "accelerators": [
+        "cpu",
+        "npu"
+      ]
+    },
+    {
+      "model": "IS-Net NPU study",
+      "id": "bench.isnet-npu-uint8-norq",
+      "name": "IS-Net uint8 norq",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "uint8, no requantize ops",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-npu-1/isnet-uint8-norq.tflite",
+      "sha256": "ef21d47e4be8665681f34ea281e5b21ef3832d0a40826c0f47821ac575f3b22c",
+      "bytes": 44148952,
+      "accelerators": [
+        "cpu",
+        "npu"
+      ]
+    },
+    {
+      "model": "IS-Net NPU study",
+      "id": "bench.isnet-npu-a16w8",
+      "name": "IS-Net a16w8",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "16-bit activations, 8-bit weights",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-npu-1/isnet-a16w8.tflite",
+      "sha256": "de49b5644d5f831c1a66a1f932f2892bb3201a489efac9067541919b381bc268",
+      "bytes": 44555008,
+      "accelerators": [
+        "npu"
+      ]
+    },
+    {
+      "model": "IS-Net NPU study",
+      "id": "bench.isnet-npu-int8-mt6991",
+      "name": "IS-Net int8 MT6991",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "int8 compiled ahead of time",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-npu-1/isnet-int8-mt6991.tflite",
+      "sha256": "16b9d512ac610e317fcf817fb6a4505522cb7a05b7e72e44f0aa995fe854af72",
+      "bytes": 44946288,
+      "accelerators": [
+        "npu"
+      ]
     }
   ]
 }
