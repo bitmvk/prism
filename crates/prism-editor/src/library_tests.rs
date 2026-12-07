@@ -1951,10 +1951,6 @@ fn photos_fly_between_their_tile_and_the_stage() {
     });
     frames(&mut rt, 60);
     let tile = rect_of(&rt, &tile_key);
-    let thumb_aspect = {
-        let (w, h) = thumb_size(&rt, &format!("l:{id}")).unwrap();
-        w as f32 / h as f32
-    };
 
     // Open: the stage's photo starts on the tile and lands at fit on the stage.
     press_still(&mut rt, &tile_key);
@@ -1974,8 +1970,11 @@ fn photos_fly_between_their_tile_and_the_stage() {
         "half way, it is between the two: {mid:?}"
     );
     frames(&mut rt, 30);
+    // Landed where it is laid out. The stage's target isn't known yet: `poll` sets it from
+    // the room the view measured, and nothing rebuilds the view while the photo decodes. It is
+    // checked against the target once the photo shows (below).
     let landed = element(&rt, "stage-photo").rect;
-    assert_near(landed, stage_fit_rect(&rt, thumb_aspect), "lands at fit on the stage");
+    assert_near(landed, to, "lands where it is laid out");
     settle(&mut rt, "opened", |s| s.has_preview && quiet(s));
     frames(&mut rt, 60);
     assert!(element(&rt, "header").opacity > 0.99);
