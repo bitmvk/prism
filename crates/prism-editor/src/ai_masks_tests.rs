@@ -100,7 +100,7 @@ fn add_ai(rt: &mut Rt, key: &str) -> InstanceId {
 /// it is.
 fn overlay_peak(rt: &Rt) -> u8 {
     let (_, _, rgba) = crate::masks::overlay_rgba(&rt.state).expect("the overlay shows");
-    rgba.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0)
+    rgba.as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap_or(0)
 }
 
 /// Background asks for a model and makes an inverted Subject layer with it, which waits for

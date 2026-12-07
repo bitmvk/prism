@@ -1191,6 +1191,12 @@ fn pins_mark_each_mask_while_one_is_selected_and_tapping_one_selects_it() {
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
     adjust(&mut rt);
+    // Its centroid comes from a pin render once nothing else renders: wait for that pin,
+    // not for a number of frames.
+    settle(&mut rt, "the brush mask's pin", |s| {
+        s.masks.pins.get(&brush_mask).is_some_and(|p| p.at.is_some())
+    });
+    rt.frame(1.0 / 60.0);
     let pin = centre_of(&rt, &pin_key(brush_mask));
     let mid = on_photo(&rt, [0.75, 0.75]);
     let r = photo_rect(&rt);
