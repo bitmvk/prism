@@ -10,9 +10,11 @@ use crate::export::{
     SharpenChoice, SizeChoice,
 };
 use crate::{State, ToastKind};
+use prism_ml::Accelerator;
 use prism_tools::ai_mask::Refine;
 use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Stored keys, one per field.
 pub(crate) const PHOTO_DRAG: &str = "settings.photo_drag";
@@ -32,6 +34,10 @@ const UNAPPLIED_GUIDES: &str = "settings.unapplied_guides";
 const DEFAULT_MODEL: &str = "settings.subject_model";
 const ASK_MODEL: &str = "settings.ai_ask_model";
 const AI_REFINE: &str = "settings.ai_refine";
+const AI_TARGETS: &str = "settings.ai_targets";
+
+/// Where one model file runs: its targets in the order tried, each on or off.
+pub(crate) type Targets = Vec<(Accelerator, bool)>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
@@ -70,6 +76,9 @@ pub(crate) struct Settings {
     pub(crate) ask_model: bool,
     /// How many passes an AI mask's model runs ([`prism_tools::ai_mask::Refine`]).
     pub(crate) ai_refine: Refine,
+    /// Where each AI mask model file runs, by [`prism_ml::Manifest::file_key`], as the user
+    /// set it; a file missing here runs on its defaults ([`crate::ai_masks::targets`]).
+    pub(crate) ai_targets: BTreeMap<String, Targets>,
 }
 
 impl Default for Settings {
@@ -91,6 +100,7 @@ impl Default for Settings {
             default_model: None,
             ask_model: true,
             ai_refine: Refine::Off,
+            ai_targets: BTreeMap::new(),
         }
     }
 }
@@ -122,6 +132,7 @@ impl Settings {
                 Some("two_pass") => Refine::TwoPass,
                 _ => d.ai_refine,
             },
+            ai_targets: p.get(AI_TARGETS).unwrap_or(d.ai_targets),
         }
     }
 
@@ -177,6 +188,9 @@ impl Settings {
                 Refine::TwoPass => "two_pass",
             };
             p.set(AI_REFINE, &name.to_string())?;
+        }
+        if self.ai_targets != stored.ai_targets {
+            p.set(AI_TARGETS, &self.ai_targets)?;
         }
         if self.ask_model != stored.ask_model {
             p.set(ASK_MODEL, &self.ask_model)?;
@@ -302,6 +316,27 @@ mod tests {
         s.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
         s.store(&mut p).unwrap();
         assert_eq!(p.get::<String>(EXPORT_QUALITY).as_deref(), Some("newer"));
+    }
+
+    /// The targets of each model file are kept, in their order with their switches.
+    #[test]
+    fn ai_targets_round_trip_per_file() {
+        use Accelerator::*;
+        let mut p = Prefs::memory();
+        let mut s = Settings::load(&p);
+        assert!(s.ai_targets.is_empty());
+        s.ai_targets.insert(
+            "m:tflite:gpu".into(),
+            vec![(Cpu, true), (Gpu, false), (Npu, true)],
+        );
+        s.ai_targets
+            .insert("m:tflite:npu".into(), vec![(Npu, true)]);
+        s.store(&mut p).unwrap();
+        assert_eq!(Settings::load(&p), s);
+        assert_eq!(
+            Settings::load(&p).ai_targets["m:tflite:gpu"],
+            [(Cpu, true), (Gpu, false), (Npu, true)]
+        );
     }
 
     #[test]

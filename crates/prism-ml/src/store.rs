@@ -11,6 +11,7 @@ use prism_core::geom::Size;
 use prism_core::tool::CpuImage;
 use prism_tools::ai_mask::{MaskRunner, ModelMask, Quality};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,8 +38,10 @@ pub struct ModelStore {
     dir: PathBuf,
     session: Mutex<Option<(String, Accelerator, Session)>>,
     running: Mutex<Running>,
-    /// GPU models that failed to load on the GPU: they run on the CPU instead.
-    unsupported: Mutex<Vec<(String, Accelerator)>>,
+    /// Models that failed to load on an accelerator, and why: later runs skip it.
+    unsupported: Mutex<HashMap<(String, Accelerator), String>>,
+    /// Where each model runs, by id, in the order tried ([`ModelStore::set_targets`]).
+    targets: Mutex<HashMap<String, Vec<Accelerator>>>,
 }
 
 /// A loaded model.
@@ -65,7 +68,15 @@ impl ModelStore {
             session: Mutex::new(None),
             running: Mutex::default(),
             unsupported: Mutex::default(),
+            targets: Mutex::default(),
         }
+    }
+
+    /// Makes `targets` where model `id` runs from now on, tried in order
+    /// ([`MaskRunner::run`]); without it, a model runs on its manifest's default targets
+    /// ([`Manifest::targets`]).
+    pub fn set_targets(&self, id: &str, targets: Vec<Accelerator>) {
+        lock(&self.targets).insert(id.to_string(), targets);
     }
 
     /// Makes `token` the cancel token of the runs that follow (models run one at a time):
@@ -271,13 +282,14 @@ impl ModelStore {
         })
     }
 
-    /// Runs model `id` on `image` and returns its mask at the model's output size, where its
-    /// manifest says ([`Manifest::runs_on`]): a GPU model on the CPU when it cannot load on
-    /// the GPU (remembered, so it is tried once); an NPU model only on the NPU.
+    /// Runs model `id` on `image` and returns its mask at the model's output size. It tries
+    /// `targets` in order, going on to the next when one fails to load or run; a failed load
+    /// is remembered, so later runs skip that target.
     pub fn run_model(
         &self,
         id: &str,
         quality: Quality,
+        targets: &[Accelerator],
         image: &CpuImage,
         working: &WorkingSpace,
     ) -> Result<ModelMask> {
@@ -285,37 +297,35 @@ impl ModelStore {
             .get(id)
             .ok_or_else(|| MlError::NotInstalled(id.into()))?
             .manifest;
+        if targets.is_empty() {
+            return Err(MlError::Runtime(match m.runs_on {
+                RunsOn::Npu => format!("this phone's NPU can't run {}; use another model", m.name),
+                RunsOn::Gpu => format!("this device can't run {}; use another model", m.name),
+            }));
+        }
         let size = image::input_size(&m.input, image.size, m.size_for(quality));
         let data = image::tensor(image, working, &m.input, size);
-        let accel = match m.runs_on {
-            RunsOn::Npu if !m.can_run() => {
-                return Err(MlError::Runtime(format!(
-                    "this phone's NPU can't run {}; use another model",
-                    m.name
-                )));
+        let (shape, values) = try_in_order(&m.name, targets, |accel| {
+            let key = (m.id.clone(), accel);
+            if let Some(e) = lock(&self.unsupported).get(&key) {
+                return Err(MlError::Runtime(e.clone()));
             }
-            RunsOn::Npu => Accelerator::Npu,
-            RunsOn::Gpu => self.gpu_or_cpu(&m)?,
-        };
-        let (shape, values) = self.infer(&m, accel, size, data)?;
+            match self.load(&m, accel) {
+                Err(MlError::Cancelled) => return Err(MlError::Cancelled),
+                Err(e) => {
+                    eprintln!(
+                        "prism: {} does not load on the {}: {e}",
+                        m.name,
+                        accel.name()
+                    );
+                    lock(&self.unsupported).insert(key, reason(&e));
+                    return Err(e);
+                }
+                Ok(_) => {}
+            }
+            self.infer(&m, accel, size, data.clone())
+        })?;
         mask_from_output(&m, &shape, &values)
-    }
-
-    /// The GPU, or the CPU when `m` does not load on the GPU (remembered).
-    fn gpu_or_cpu(&self, m: &Manifest) -> Result<Accelerator> {
-        let key = (m.id.clone(), Accelerator::Gpu);
-        if lock(&self.unsupported).contains(&key) {
-            return Ok(Accelerator::Cpu);
-        }
-        match self.load(m, Accelerator::Gpu) {
-            Ok(_) => Ok(Accelerator::Gpu),
-            Err(MlError::Cancelled) => Err(MlError::Cancelled),
-            Err(e) => {
-                eprintln!("prism: {} does not load on the GPU: {e}", m.name);
-                lock(&self.unsupported).push(key);
-                Ok(Accelerator::Cpu)
-            }
-        }
     }
 
     /// Takes the catalog's manifest for an installed model whose file is the catalog's
@@ -430,6 +440,42 @@ impl ModelStore {
     }
 }
 
+/// Runs `f` on each of `targets` in order until one succeeds. A cancel stops at once. When
+/// every target fails: the error of a lone target as it is, else one naming each target's
+/// failure (`name` is the model's).
+fn try_in_order<T>(
+    name: &str,
+    targets: &[Accelerator],
+    mut f: impl FnMut(Accelerator) -> Result<T>,
+) -> Result<T> {
+    let mut failures = Vec::new();
+    for &a in targets {
+        match f(a) {
+            Ok(v) => return Ok(v),
+            Err(MlError::Cancelled) => return Err(MlError::Cancelled),
+            Err(e) => failures.push((a, e)),
+        }
+    }
+    if failures.len() == 1 {
+        return Err(failures.remove(0).1);
+    }
+    let each: Vec<String> = (failures.iter())
+        .map(|(a, e)| format!("{}: {}", a.name(), reason(e)))
+        .collect();
+    Err(MlError::Runtime(format!(
+        "{name} failed on every processor it may use ({})",
+        each.join("; ")
+    )))
+}
+
+/// Why `e` happened, without [`MlError::Runtime`]'s own preamble.
+fn reason(e: &MlError) -> String {
+    match e {
+        MlError::Runtime(s) => s.clone(),
+        e => e.to_string(),
+    }
+}
+
 /// Opens an ONNX Runtime session.
 #[cfg(not(target_os = "android"))]
 pub(crate) fn open_session(path: &Path) -> Result<ort::session::Session> {
@@ -523,8 +569,20 @@ impl MaskRunner for ModelStore {
         image: &CpuImage,
         working: &WorkingSpace,
     ) -> std::result::Result<ModelMask, String> {
+        let targets = lock(&self.targets).get(model).cloned();
+        let targets = match targets {
+            Some(t) => t,
+            None => {
+                let m = (self.get(model))
+                    .ok_or_else(|| MlError::NotInstalled(model.into()).to_string())?
+                    .manifest;
+                (m.targets().into_iter())
+                    .filter_map(|(a, on)| on.then_some(a))
+                    .collect()
+            }
+        };
         let mask = self
-            .run_model(model, quality, image, working)
+            .run_model(model, quality, &targets, image, working)
             .map_err(|e| e.to_string())?;
         let long = mask.size.w.max(mask.size.h) as f32;
         let s = long / image.size.w.max(image.size.h).max(1) as f32;
@@ -594,4 +652,41 @@ pub(crate) fn sha256_matches(bytes: &[u8], sha: &str) -> bool {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Accelerator::*;
+
+    /// Targets are tried in order: the first that works answers; a cancel stops at once;
+    /// when all fail, the error names each target's failure (a lone target's comes as is).
+    #[test]
+    fn targets_are_tried_in_order_until_one_works() {
+        let fail = |a: Accelerator| MlError::Runtime(format!("{} broke", a.name()));
+        let mut tried = Vec::new();
+        let got = try_in_order("M", &[Npu, Gpu, Cpu], |a| {
+            tried.push(a);
+            if a == Cpu { Ok(a) } else { Err(fail(a)) }
+        });
+        assert_eq!(got.unwrap(), Cpu);
+        assert_eq!(tried, [Npu, Gpu, Cpu]);
+
+        let mut tried = Vec::new();
+        let got: Result<()> = try_in_order("M", &[Gpu, Cpu], |a| {
+            tried.push(a);
+            Err(MlError::Cancelled)
+        });
+        assert!(matches!(got, Err(MlError::Cancelled)));
+        assert_eq!(tried, [Gpu], "a cancel tries no other target");
+
+        let e = try_in_order::<()>("M", &[Gpu, Cpu], |a| Err(fail(a))).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "the model failed to run: M failed on every processor it may use \
+             (GPU: GPU broke; CPU: CPU broke)"
+        );
+        let e = try_in_order::<()>("M", &[Npu], |a| Err(fail(a))).unwrap_err();
+        assert_eq!(e.to_string(), "the model failed to run: NPU broke");
+    }
 }

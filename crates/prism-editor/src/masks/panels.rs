@@ -1221,7 +1221,7 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
 /// The actions menu's width.
 pub(crate) const MENU_W: f32 = 360.0;
 
-fn menu_item(s: &State, key: &str, icon_id: &str, label: &str) -> El {
+pub(crate) fn menu_item(s: &State, key: &str, icon_id: &str, label: &str) -> El {
     let t = tok::theme(true);
     row()
         .key(key.to_string())

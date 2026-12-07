@@ -187,7 +187,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let layers = [
         masks::menu(s),
         masks::picker_dialog(s),
-        ai_masks::dialog(s),
+        ai_masks::popup(s),
         ai_masks::choice_dialog(s),
         instance_menu(s),
         value_entry::dialog(s, avoid),
