@@ -102,7 +102,7 @@
     },
     {
       "id": "ben2-base",
-      "name": "BEN2",
+      "name": "BEN2 16-bit",
       "kind": "subject",
       "format": "tflite",
       "description": "Slower, with finer detail on hair and fine edges. Runs on the GPU.",
