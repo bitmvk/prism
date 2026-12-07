@@ -736,23 +736,6 @@ pub(crate) fn desired_panel_height(s: &State) -> f32 {
     }
 }
 
-/// How much less room the photo stage has than with only the top bar and bottom row around
-/// it: the panel's height (less the bottom row's when there is none), or minus those bars
-/// while the controls are hidden. Its changes drive the stage resize animation. Zero outside
-/// the phone layout, whose photo no panel shrinks.
-pub(crate) fn chrome_height(s: &State) -> f32 {
-    // Only the phone's bottom panel and bars shrink the photo.
-    if !s.phone() {
-        0.0
-    } else if s.chrome_hidden {
-        -(HEADER_H + TOOL_ROW_H)
-    } else if bottom_row_shown(s) {
-        desired_panel_height(s)
-    } else {
-        desired_panel_height(s) - TOOL_ROW_H
-    }
-}
-
 /// Which panel the bottom area shows. Precedence: Mask mode's own panel first
 /// ([`masks::panel_view`]), then the stack, then the tools browser, then the open
 /// tool (committed or pending), then RAW. The stack and a tool are independent (closing the
@@ -842,31 +825,27 @@ pub(crate) fn panel_width() -> f32 {
         .max(200.0)
 }
 
-/// A finger on the bottom panel's header pulling the panel down: how far, and where it was
-/// over the last [`SWIPE_WINDOW`] (clock, travel), for its speed.
+/// A finger on the bottom panel's header pulling the panel down: where it was over the last
+/// [`SWIPE_WINDOW`] (clock, travel), for its speed, and the panel's height it pulls across.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PanelSwipe {
-    pub(crate) dy: f32,
     pub(crate) samples: Vec<(f64, f32)>,
+    /// The panel's height on screen when the pull began (set on its first move).
+    pub(crate) span: f32,
 }
 
 /// How far back from the lift a panel swipe measures the finger's speed, in seconds.
 pub(crate) const SWIPE_WINDOW: f64 = 0.1;
 
-/// A panel swipe closes the panel past this share of its height (at most [`SWIPE_CLOSE_MAX`]
-/// points), or when it lifts this fast (points per second) past [`SWIPE_FLICK_MIN`] points.
-pub(crate) const SWIPE_CLOSE_SHARE: f32 = 0.3;
-
-pub(crate) const SWIPE_CLOSE_MAX: f32 = 120.0;
-
+/// A panel swipe lifting at least this fast (points per second) closes or opens the panel the
+/// way it flicks, wherever it is.
 pub(crate) const SWIPE_FLICK_SPEED: f32 = 700.0;
 
-pub(crate) const SWIPE_FLICK_MIN: f32 = 24.0;
-
-/// A drag on the bottom panel's header: the panel follows the finger down, and the lift
-/// closes it when the finger went far enough or flicked down fast enough; otherwise it springs
-/// back. A press on a header button that doesn't move stays that button's tap. Only in the
-/// phone layout.
+/// A drag on the bottom panel's header: the whole panel follows the finger down and back up,
+/// the photo above it growing and shrinking with it ([`StageAnim`] held at the finger's
+/// progress toward the panel closed). The lift carries on from there at the finger's speed
+/// to the panel closed or open: the way a flick goes, else whichever is nearer. A press on a
+/// header button that doesn't move stays that button's tap. Only in the phone layout.
 pub(crate) fn swipe_panel(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     if !s.phone() {
         return;
@@ -875,61 +854,116 @@ pub(crate) fn swipe_panel(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     match d.phase {
         Phase::Down => {
             s.panel_swipe = Some(PanelSwipe {
-                dy: 0.0,
                 samples: vec![(now, 0.0)],
+                span: 0.0,
             });
         }
         Phase::Move => {
+            if s.panel_swipe.is_none() {
+                return;
+            }
+            if !s.stage_anim.is_some_and(|a| a.held) {
+                hold_panel(s, now);
+            }
             let Some(p) = &mut s.panel_swipe else { return };
-            p.dy = d.dy.max(0.0);
-            p.samples.push((now, p.dy));
+            let dy = d.dy.clamp(0.0, p.span);
+            p.samples.push((now, dy));
             while p.samples.len() > 2 && p.samples[1].0 < now - SWIPE_WINDOW {
                 p.samples.remove(0);
+            }
+            let progress = if p.span > 0.0 { dy / p.span } else { 0.0 };
+            if let Some(a) = &mut s.stage_anim {
+                a.p0 = progress;
             }
         }
         Phase::Up => {
             tx.animated();
-            let Some(p) = s.panel_swipe.take() else { return };
-            if d.cancelled() {
-                return;
+            let Some(mut p) = s.panel_swipe.take() else { return };
+            // A lift away from the last move is one more.
+            let dy = d.dy.clamp(0.0, p.span);
+            if p.samples.last().is_some_and(|(_, y)| (dy - y).abs() > 0.5) && !d.cancelled() {
+                p.samples.push((now, dy));
+                if let Some(a) = s.stage_anim.as_mut().filter(|a| a.held && p.span > 0.0) {
+                    a.p0 = dy / p.span;
+                }
             }
-            let dy = d.dy.max(0.0);
             // The speed over the window up to the last move: the lift may come a frame
-            // later, and a finger that rested longer than the window flicks nothing.
-            let speed = match p.samples.last() {
-                Some(&(t1, y1)) if now - t1 <= SWIPE_WINDOW => p
-                    .samples
-                    .iter()
-                    .find(|(t, _)| *t >= t1 - SWIPE_WINDOW - 1e-9)
-                    .filter(|(t, _)| t1 - t > 1e-4)
-                    .map_or(0.0, |(t, y)| (y1 - y) / (t1 - t) as f32),
-                _ => 0.0,
+            // later, and a finger that rested longer than the window flicks nothing. A
+            // moving finger's motion carries on from that move, so the lift doesn't stall it.
+            let (speed, from) = match p.samples.last() {
+                Some(&(t1, y1)) if now - t1 <= SWIPE_WINDOW && !d.cancelled() => {
+                    let speed = p
+                        .samples
+                        .iter()
+                        .find(|(t, _)| *t >= t1 - SWIPE_WINDOW - 1e-9)
+                        .filter(|(t, _)| t1 - t > 1e-4)
+                        .map_or(0.0, |(t, y)| (y1 - y) / (t1 - t) as f32);
+                    (speed, if speed != 0.0 { t1 } else { now })
+                }
+                _ => (0.0, now),
             };
-            let far = (desired_panel_height(s) * SWIPE_CLOSE_SHARE).min(SWIPE_CLOSE_MAX);
-            if dy >= far || (speed >= SWIPE_FLICK_SPEED && dy >= SWIPE_FLICK_MIN) {
+            let progress = release_panel(s, from, speed, p.span);
+            let close = if speed.abs() >= SWIPE_FLICK_SPEED {
+                speed > 0.0
+            } else {
+                progress >= 0.5
+            };
+            if close && !d.cancelled() {
                 close_open_panel(s);
             }
         }
     }
 }
 
-/// Always-mounted panel shell between the photo and the bottom row: it animates its height
-/// smoothly (0 ↔ panel height, or between panel heights) in lockstep with `preview-stage` over
-/// `PANEL_ANIM_SECS`, while the bottom row stays put. The panel's header stays pinned at its
-/// top; its rows scroll (`panel`) under the header, clipped below it. Swiping the header down
-/// pulls the panel down and closes it ([`swipe_panel`]). The shell takes every press inside it
-/// ([`takes_presses`]), and any press in it stops a fling of its rows ([`widgets::PanelFling`]).
-pub(crate) fn panel_shell(s: &State, content: Option<PanelParts>) -> El {
+/// Starts a pull of the panel at `now`: the controls and the photo, from where they are, held
+/// on their way to the panel closed (the panel's height now gone from below the stage).
+fn hold_panel(s: &mut State, now: f64) {
+    let (chrome, fit, _) = s.stage_now(now);
+    let below = chrome_target(s)[1] - desired_panel_height(s);
+    let span = (chrome[1] - below).max(0.0);
+    if let Some(p) = &mut s.panel_swipe {
+        p.span = span;
+    }
+    s.stage_target.chrome = [chrome[0], chrome[1] - span];
+    s.sync_stage_target();
+    s.stage_anim = Some(StageAnim {
+        held: true,
+        ..StageAnim::run(chrome, fit, 0.0, None, now)
+    });
+}
+
+/// Lets a held pull go, the finger moving down at `speed` (points per second) over a panel
+/// `span` high: the motion carries on from clock `now` at that speed to the panel closed, and
+/// `poll` turns it back to the panel open when the panel stays. Returns where the pull was
+/// (0 open, 1 closed).
+pub(crate) fn release_panel(s: &mut State, now: f64, speed: f32, span: f32) -> f32 {
+    let Some(a) = s.stage_anim.filter(|a| a.held) else {
+        return 0.0;
+    };
+    let v = if span > 0.0 { speed / span } else { 0.0 };
+    s.stage_anim = Some(StageAnim::run(a.from_chrome, a.from_fit, a.p0, Some(v), now));
+    a.p0
+}
+
+/// Always-mounted panel shell between the photo and the bottom row, `shell_h` high: the
+/// height the panel has on screen now, as the controls around the photo move
+/// ([`State::chrome_now`]), while the bottom row stays put. Its content keeps the panel's
+/// full height under its top edge, so it slides in and out with that edge. The panel's
+/// header stays pinned at its top; its rows scroll (`panel`) under the header, clipped below
+/// it. Dragging the header pulls the panel down and up ([`swipe_panel`]). The shell takes
+/// every press inside it ([`takes_presses`]), and any press in it stops a fling of its rows
+/// ([`widgets::PanelFling`]).
+pub(crate) fn panel_shell(s: &State, content: Option<PanelParts>, shell_h: f32) -> El {
     let panel_h = desired_panel_height(s);
     let scroll = s.panel_scroll.clone();
     let mut shell = takes_presses(
         col()
             .key("panel-shell")
             .w_full()
-            .h(panel_h)
+            .h(shell_h)
             .clip_soft(0.0)
             .fill(tok::theme(true).card)
-            .frame_motion(MotionCurve::tween(PANEL_ANIM_SECS as f32, Easing::EASE_OUT)),
+            .frame_motion(Anim::INSTANT),
     )
     .on_any_press(|s: &mut State, _, _: rune::PointerEvent, _: &mut Tx| s.panel_fling.stop());
     if let Some(PanelParts {
@@ -954,26 +988,17 @@ pub(crate) fn panel_shell(s: &State, content: Option<PanelParts>) -> El {
                 .pb(PANEL_PAD_B)
                 .child(f)
         });
-        // While the header is pulled, the panel follows the finger at once; let go short, it
-        // eases back. When the panel closes (a swipe's included), its content carries on down
-        // out of the shrinking shell rather than fading where it is.
-        let (pull, motion) = match &s.panel_swipe {
-            Some(p) => (p.dy, Anim::INSTANT),
-            None => (
-                0.0,
-                MotionCurve::tween(PANEL_ANIM_SECS as f32, Easing::EASE_OUT).into(),
-            ),
-        };
+        // The content rides the shell's top edge: when the panel closes (a swipe's included),
+        // it carries on down with that edge out of the shrinking shell rather than fading
+        // where it is.
         shell = shell.child(
             col()
                 .key("panel-frame")
                 .w_full()
                 .h(panel_h)
-                .offset(0.0, pull)
-                .offset_motion(motion)
                 .transition(Transition::asymmetric(
                     Transition::opacity(),
-                    Transition::offset(0.0, panel_h).fade_last(0.01),
+                    Transition::identity().fade_last(0.01),
                 ))
                 .transition_motion(
                     MotionCurve::tween(PANEL_ANIM_SECS as f32, Easing::EASE_OUT),

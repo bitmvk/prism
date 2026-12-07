@@ -225,36 +225,20 @@ fn a_tap_on_the_stack_panel_while_it_opens_over_a_zoomed_photo_stays_on_it() {
     assert!(has(&rt, "reset-zoom"));
     rt.frame(1.0);
     tap(&mut rt, "stack");
-    // While the stage shrinks, the zoomed photo's reset pill still lies under the opening
-    // panel for a few frames: find a point of the panel over it.
-    let over_pill = |rt: &Rt| {
-        let [x, y, w, h] = element_rect(rt, "panel-shell");
-        let mut py = y + 1.0;
-        while py < y + h {
-            let mut px = x + 1.0;
-            while px < x + w {
-                let under =
-                    rt.elements_at_with(px, py, Pick::new().transparent(true).interactive(true));
-                if under.iter().any(|e| e.path().ends_with("/reset-zoom")) {
-                    return Some((px, py));
-                }
-                px += 4.0;
-            }
-            py += 4.0;
-        }
-        None
-    };
+    // The stage shrinks with the opening panel, so the zoomed photo's reset pill stays above
+    // it; a tap on the panel part-way open stays on the panel.
     let mut at = None;
     for _ in 0..15 {
-        if has(&rt, "panel-shell") && rt.state.stage_anim.is_some() {
-            at = over_pill(&rt);
-            if at.is_some() {
-                break;
-            }
+        let shell = element_rect(&rt, "panel-shell");
+        let pill = element_rect(&rt, "reset-zoom");
+        assert!(pill[1] + pill[3] <= shell[1] + 0.5, "{pill:?} over {shell:?}");
+        if rt.state.stage_anim.is_some() && shell[3] > 40.0 {
+            at = Some((shell[0] + shell[2] * 0.5, shell[1] + 20.0));
+            break;
         }
         rt.frame(1.0 / 60.0);
     }
-    let (x, y) = at.expect("the reset pill under the opening panel");
+    let (x, y) = at.expect("the panel part-way open");
     let before = photo_state(&rt);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -352,10 +336,13 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
 #[test]
 fn on_photo_is_the_drawn_photo() {
     let zoom = ZoomView::default();
-    // A 2:1 photo in a 400×400 stage fits as 400×200, centred.
+    // A 2:1 photo in a 400×400 stage fits as 400×200 less the margin, centred.
+    let m = FIT_MARGIN;
+    let (w, h) = (400.0 - 2.0 * m, (400.0 - 2.0 * m) * 0.5);
+    let (top, bottom) = (200.0 - h * 0.5, 200.0 + h * 0.5);
     let at = |x, y| on_photo(&zoom, [400.0, 400.0], 2.0, [x, y]);
-    assert!(at(200.0, 200.0) && at(1.0, 101.0) && at(399.0, 299.0));
-    assert!(!at(200.0, 99.0) && !at(200.0, 301.0));
+    assert!(at(200.0, 200.0) && at(m + 1.0, top + 1.0) && at(m + w - 1.0, bottom - 1.0));
+    assert!(!at(200.0, top - 1.0) && !at(200.0, bottom + 1.0) && !at(m - 1.0, 200.0));
 }
 
 #[test]
@@ -1603,12 +1590,17 @@ fn a_slider_drag_tracks_the_finger_from_the_press_once_it_latches() {
 
 #[test]
 fn a_bar_over_the_photo_moves_its_fit_and_pan_limits_to_the_rest_of_the_stage() {
-    // A 1:2 photo in a 400×400 stage with 56 pt covered at the top.
+    // A 1:2 photo in a 400×400 stage with 56 pt covered at the top: it fits the rest less
+    // the fit margin.
     let zoom = ZoomView::default();
-    zoom.set_covers([56.0, 0.0, 0.0, 0.0], 0.0);
+    zoom.covers.set([56.0, 0.0, 0.0, 0.0]);
     let stage = [400.0, 400.0];
+    let m = FIT_MARGIN;
     let fit = zoom.fit_rect(stage[0], stage[1], 0.5);
-    assert!((fit[1] - 56.0).abs() < 0.01 && (fit[3] - 344.0).abs() < 0.01, "{fit:?}");
+    assert!(
+        (fit[1] - 56.0 - m).abs() < 0.01 && (fit[3] - (344.0 - 2.0 * m)).abs() < 0.01,
+        "{fit:?}"
+    );
     assert_eq!(zoom.image_rect(stage[0], stage[1], 0.5), fit, "fit is that rect");
     // Zoomed, the photo pans until its top edge clears the bar, and its bottom the stage's.
     let mut z = zoom.with_zoom_pan(3.0, [0.0, 0.0]);
@@ -1618,10 +1610,11 @@ fn a_bar_over_the_photo_moves_its_fit_and_pan_limits_to_the_rest_of_the_stage() 
     z.pan = [0.0, -10_000.0];
     let up = z.image_rect(stage[0], stage[1], 0.5);
     assert!((up[1] + up[3] - 400.0).abs() < 0.01, "bottom at the edge: {up:?}");
-    // Without the bar, as before: centred at fit, edges at the stage's.
-    zoom.set_covers([0.0; 4], 0.0);
+    // Without the bar, as before: centred at fit, the margin from the stage's edges.
+    zoom.covers.set([0.0; 4]);
     let fit = zoom.fit_rect(stage[0], stage[1], 0.5);
-    assert_eq!(fit, [100.0, 0.0, 200.0, 400.0]);
+    let h = 400.0 - 2.0 * m;
+    assert_eq!(fit, [200.0 - h * 0.25, m, h * 0.5, h]);
 }
 
 #[test]
@@ -1631,20 +1624,30 @@ fn in_mask_mode_the_photo_at_fit_eases_when_the_bar_comes_and_goes() {
     crate::masks::tests::adjust(&mut rt);
     close_panels(&mut rt.state);
     settled(&mut rt);
+    // The drawn photo's top, in points.
+    let top = |rt: &Rt| {
+        let sc = rt.window_scale();
+        crate::tests::drawn_photos(rt)
+            .into_iter()
+            .map(|(r, _)| r[1] / sc)
+            .next()
+            .expect("the photo is drawn")
+    };
     for hide in [true, false] {
         rt.frame(1.0);
         rt.update(|s, _| s.chrome_hidden = hide);
-        let mut eased = 0;
+        let (mut eased, mut last) = (0, top(&rt));
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
-            let f = element(&rt, "preview-fit");
-            if (f.rect[1] - f.target[1]).abs() > 0.5 {
+            let y = top(&rt);
+            assert!((y - last).abs() < 12.0, "hide {hide}: it jumped {last} -> {y}");
+            if (y - last).abs() > 0.5 {
                 eased += 1;
             }
+            last = y;
         }
         assert!(eased >= 3, "hide {hide}: the fit eased over {eased} frames");
-        let f = element(&rt, "preview-fit");
-        assert!((f.rect[1] - f.target[1]).abs() < 0.5, "and landed: {f:?}");
+        assert!(rt.state.stage_anim.is_none(), "and landed");
     }
 }
 
@@ -1677,8 +1680,8 @@ fn in_mask_mode_the_photo_pans_out_from_under_the_mask_bar() {
 }
 
 /// The desktop layout turns off what only the phone's touch layout does: the floating stack
-/// button, a tap on the photo hiding the controls or closing the panel, the panel shrinking
-/// the photo and its cap at a third of the window, swiping the panel shut, dragging on the
+/// button, a tap on the photo hiding the controls or closing the panel, the panel's cap at a
+/// third of the window, swiping the panel shut, dragging on the
 /// photo to adjust the open tool, and slider drags locking to an axis.
 #[test]
 fn the_desktop_layout_turns_off_the_phone_only_interactions() {
@@ -1708,7 +1711,6 @@ fn the_desktop_layout_turns_off_the_phone_only_interactions() {
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!("Tone opens")
     };
-    assert_eq!(chrome_height(&rt.state), 0.0, "no panel shrinks the photo");
     assert!(rt.state.stage_anim.is_none());
     rt.state.window_h.set(300.0);
     assert!(

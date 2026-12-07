@@ -105,6 +105,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         s.window_h.set(h);
     }
     let [top, right, bottom, left] = cx.safe_area();
+    s.safe_bottom.set(bottom);
     let lay = stage_layout(s, scale);
     let mask_mode = s.masks.open();
     let chrome = !s.chrome_hidden;
@@ -131,26 +132,50 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .pr(right)
         .pl(left)
         .fill(t.bg);
-    if chrome {
-        body = body.child(if mask_mode {
+    // The controls above and below the photo sit in slots as high as they are now, as they
+    // move ([`State::chrome_now`]): the top bar slides out of the top one, and the bottom
+    // row out of the bottom one, under the panel.
+    let [above, below] = s.chrome_now();
+    let header = chrome.then(|| {
+        if mask_mode {
             masks::header(s)
         } else {
             header(s)
-        });
-    }
-    body = body.child(photo).child(panel_shell(s, content));
-    // Mask mode has no bottom row while there is no mask.
-    body = match (&s.engine, &s.rec) {
-        _ if !chrome => body.pb(bottom),
-        // No mask: nothing but the photo and its bar, so no card in the bottom inset either.
-        _ if !bottom_row_shown(s) => body.pb(bottom),
+        }
+        .frame_motion(Anim::INSTANT)
+    });
+    body = body.child(
+        col()
+            .key("chrome-top")
+            .w_full()
+            .h(above)
+            .justify_end()
+            .clip_soft(0.0)
+            .frame_motion(Anim::INSTANT)
+            .children(header),
+    );
+    // Mask mode has no bottom row while there is no mask. No row leaves the bottom inset empty.
+    let row = match (&s.engine, &s.rec) {
+        _ if !chrome || !bottom_row_shown(s) => None,
         // A selected mask's row leads with its Layers cell.
         (Some(eng), Some(rec)) if mask_mode => {
-            body.child(masks::bottom_bar(s, tool_bar(s, eng, rec, bottom), bottom))
+            Some(masks::bottom_bar(s, tool_bar(s, eng, rec, bottom), bottom))
         }
-        (Some(eng), Some(rec)) => body.child(tool_bar(s, eng, rec, bottom)),
-        _ => body.pb(bottom),
+        (Some(eng), Some(rec)) => Some(tool_bar(s, eng, rec, bottom)),
+        _ => None,
     };
+    let under_panel = chrome_target(s)[1] - desired_panel_height(s);
+    let row = row.unwrap_or_else(|| el().key("safe-bottom").h(bottom));
+    body = body.child(photo).child(
+        col()
+            .key("chrome-bottom")
+            .w_full()
+            .h(below)
+            .clip_soft(0.0)
+            .frame_motion(Anim::INSTANT)
+            .child(panel_shell(s, content, (below - under_panel).max(0.0)))
+            .child(row.frame_motion(Anim::INSTANT)),
+    );
     // Dialogs with a text field stay clear of the system bars and the on-screen keyboard.
     let keyboard = cx.keyboard_inset();
     let keyboard = if keyboard.is_finite() {

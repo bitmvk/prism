@@ -194,8 +194,20 @@ pub(super) fn element_rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
         .rect
 }
 
+/// Steps frames until the controls around the photo stop moving (a panel opening, closing or
+/// changing height), so what they hold is where it lands.
+pub(super) fn past_stage_motion(rt: &mut Runtime<State>) {
+    for _ in 0..60 {
+        if !rt.state.stage_anim.is_some_and(|a| !a.held) {
+            return;
+        }
+        rt.frame(1.0 / 60.0);
+    }
+}
+
 pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.frame(0.0);
+    past_stage_motion(rt);
     reveal_tool_cell(rt, key);
     reveal_in_panel(rt, key);
     reveal_in_layers(rt, key);

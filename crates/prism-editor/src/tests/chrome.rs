@@ -1,6 +1,7 @@
 //! The chrome: panels opening and closing, toasts and the tool row.
 
 use super::*;
+use crate::masks::tests::settled;
 
 #[test]
 fn the_panel_appears_and_disappears_from_real_taps() {
@@ -272,4 +273,271 @@ fn switching_tools_moves_the_photo_smoothly() {
         ((start[1] - last[1]) - moved * 0.5).abs() < 1.0,
         "{start:?} -> {last:?} for a {moved} pt taller panel"
     );
+}
+
+/// The photo as drawn this frame, `[x, y, w, h]` in points: the largest image painted.
+fn drawn_photo(rt: &Runtime<State>) -> [f32; 4] {
+    let sc = rt.window_scale();
+    drawn_photos(rt)
+        .into_iter()
+        .map(|(r, _)| r.map(|v| v / sc))
+        .filter(|r| r[2] > 40.0)
+        .max_by(|a, b| (a[2] * a[3]).total_cmp(&(b[2] * b[3])))
+        .expect("the photo is drawn")
+}
+
+/// How far `r` is from `a` to `b` along each of `[x, y, w, h]` that changes (`None` where `a`
+/// and `b` are the same).
+fn progress_of(a: [f32; 4], b: [f32; 4], r: [f32; 4]) -> [Option<f32>; 4] {
+    std::array::from_fn(|i| ((b[i] - a[i]).abs() > 2.0).then(|| (r[i] - a[i]) / (b[i] - a[i])))
+}
+
+/// Opening a panel moves and scales the photo as one: in a window short enough that the
+/// panel makes the photo height-limited, its place and size run on one curve from the first
+/// frame to the last (it used to move first and only shrink once the stage got short enough).
+#[test]
+fn a_panel_opening_moves_and_scales_the_photo_on_one_curve() {
+    let mut rt = opened_at((390.0, 500.0));
+    rt.frame(0.5);
+    let start = drawn_photo(&rt);
+    tap(&mut rt, "tool-builtin.tone");
+    let mut frames = vec![drawn_photo(&rt)];
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+        frames.push(drawn_photo(&rt));
+    }
+    assert!(rt.state.stage_anim.is_none(), "the animation finished");
+    let end = *frames.last().unwrap();
+    assert!(end[2] < start[2] - 10.0, "the photo shrank: {start:?} -> {end:?}");
+    assert!(end[1] < start[1] - 10.0, "and moved: {start:?} -> {end:?}");
+    let mut last = 0.0;
+    for (i, r) in frames.iter().enumerate() {
+        let p = progress_of(start, end, *r);
+        let [_, Some(y), Some(w), _] = p else {
+            panic!("y and w change: {p:?}")
+        };
+        assert!(
+            (y - w).abs() < 0.03,
+            "frame {i}: place and size apart ({y} vs {w}): {r:?}"
+        );
+        assert!(y >= last - 0.01 && y <= 1.01, "frame {i}: never back or past: {y}");
+        last = y;
+    }
+    assert!(
+        progress_of(start, end, frames[1])[2].unwrap() > 0.05,
+        "it scales from the first frames: {:?}",
+        frames[1]
+    );
+}
+
+/// Entering Mask mode with a mask moves the photo straight to its place under the mask bar
+/// above the Layers panel: it used to jump down for the bar first, then ease up for the
+/// panel.
+#[test]
+fn entering_mask_mode_moves_the_photo_one_way() {
+    let mut rt = opened();
+    crate::masks::tests::new_mask(&mut rt);
+    crate::masks::tests::done(&mut rt);
+    rt.frame(0.5);
+    let start = drawn_photo(&rt);
+    tap(&mut rt, "tool-masks");
+    assert!(rt.state.masks.open());
+    let mut ys = vec![drawn_photo(&rt)[1]];
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+        ys.push(drawn_photo(&rt)[1]);
+    }
+    let end = *ys.last().unwrap();
+    assert!(end < start[1] - 10.0, "it moved up: {} -> {end}", start[1]);
+    let mut last = start[1];
+    for (i, y) in ys.iter().enumerate() {
+        assert!(
+            *y <= last + 0.5 && *y >= end - 0.5,
+            "frame {i}: the photo went the other way: {last} -> {y} ({ys:?})"
+        );
+        last = *y;
+    }
+}
+
+/// The panel's height on screen.
+fn shell_h(rt: &Runtime<State>) -> f32 {
+    element_rect(rt, "panel-shell")[3]
+}
+
+/// A panel closed while it opens carries on from where it is at the speed it had, then
+/// turns back: no frame jumps it, nor drops its speed.
+#[test]
+fn a_panel_closed_while_opening_carries_on_before_turning_back() {
+    let mut rt = opened();
+    rt.frame(0.5);
+    tap(&mut rt, "tool-builtin.tone");
+    let mut hs = vec![shell_h(&rt)];
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+        hs.push(shell_h(&rt));
+    }
+    rt.update(|s, _| close_panels(s));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+        hs.push(shell_h(&rt));
+    }
+    let n = 5;
+    let (before, after) = (hs[n - 1] - hs[n - 2], hs[n] - hs[n - 1]);
+    assert!(before > 5.0, "it was opening: {hs:?}");
+    assert!(
+        (after - before).abs() < 0.2 * before + 1.0,
+        "the speed carries on: {before} then {after} ({hs:?})"
+    );
+    let steps: Vec<f32> = hs.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(
+        steps.windows(2).all(|w| (w[1] - w[0]).abs() < 12.0),
+        "no frame jumps: {steps:?}"
+    );
+    assert_eq!(*hs.last().unwrap(), 0.0, "it closed: {hs:?}");
+    assert!(rt.state.stage_anim.is_none());
+}
+
+/// Pulls the open panel's header from its middle down by each of `moves` (the travel since the
+/// press, a frame apart), and returns the panel's height and the drawn photo after each.
+fn pull(rt: &mut Runtime<State>, moves: &[f32]) -> (f32, f32, Vec<(f32, [f32; 4])>) {
+    let h = element_rect(rt, "panel-header");
+    let (x, y) = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    let mut out = Vec::new();
+    for dy in moves {
+        rt.pointer_move(x, y + dy);
+        rt.frame(1.0 / 60.0);
+        out.push((shell_h(rt), drawn_photo(rt)));
+    }
+    (x, y, out)
+}
+
+/// Dragging the panel's header pulls the whole panel with the finger, the photo above growing
+/// with it on the same path it takes when the panel closes; a release short of half way and
+/// slow springs it back from where it is, and one past half way carries on, at the finger's
+/// speed, to closed.
+#[test]
+fn a_pulled_panel_follows_the_finger_and_the_release_carries_on() {
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.tone");
+    settled(&mut rt);
+    let open_h = shell_h(&rt);
+    let open = drawn_photo(&rt);
+    // Where the photo goes with the panel closed.
+    let closed = {
+        let mut probe = opened();
+        probe.frame(0.5);
+        drawn_photo(&probe)
+    };
+    let moves: Vec<f32> = (1..=8).map(|i| 12.0 * i as f32).collect();
+    let (x, y, pulled) = pull(&mut rt, &moves);
+    for ((h, photo), dy) in pulled.iter().zip(&moves) {
+        assert!((open_h - h - dy).abs() < 0.5, "the panel follows: {h} at {dy}");
+        let p = progress_of(open, closed, *photo);
+        let want = dy / open_h;
+        for v in p.iter().flatten() {
+            assert!((v - want).abs() < 0.02, "the photo follows: {p:?} at {want}");
+        }
+    }
+    // Held still, then let go short of half way: it springs back from where it is.
+    rt.frame(0.3);
+    let held = shell_h(&rt);
+    rt.pointer_up(x, y + 96.0);
+    let mut hs = vec![held];
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+        hs.push(shell_h(&rt));
+    }
+    assert!(
+        hs.windows(2).all(|w| w[1] >= w[0] - 0.01 && w[1] - w[0] < 30.0),
+        "back up from where it was, smoothly: {hs:?}"
+    );
+    assert_eq!(*hs.last().unwrap(), open_h);
+    assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)), "it stays");
+
+    // Past half way, moving down at 600 pt/s: it closes, carrying on at that speed.
+    let moves: Vec<f32> = (1..=16).map(|i| 10.0 * i as f32).collect();
+    let (x, y, pulled) = pull(&mut rt, &moves);
+    let last = pulled.last().unwrap().0;
+    rt.pointer_up(x, y + 160.0);
+    rt.frame(1.0 / 60.0);
+    let first = shell_h(&rt);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden, "it closed");
+    let step = last - first;
+    assert!(
+        (step - 10.0).abs() < 2.5,
+        "the first frame goes on at the finger's 10 pt a frame: {last} -> {first}"
+    );
+    settled(&mut rt);
+    assert_eq!(shell_h(&rt), 0.0);
+    let end = drawn_photo(&rt);
+    assert!(
+        end.iter().zip(&closed).all(|(a, b)| (a - b).abs() < 0.5),
+        "the photo lands where a closed panel leaves it: {end:?} {closed:?}"
+    );
+}
+
+/// A flick decides where a pulled panel goes, wherever the finger lifts: up reopens it from
+/// past half way, down closes it from a short pull.
+#[test]
+fn a_flicked_panel_goes_the_way_of_the_flick() {
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.tone");
+    settled(&mut rt);
+    let open_h = shell_h(&rt);
+    // Down past half way, then a quick flick back up.
+    let mut moves: Vec<f32> = (1..=10).map(|i| 18.0 * i as f32).collect();
+    moves.extend([160.0, 140.0, 120.0]);
+    let (x, y, _) = pull(&mut rt, &moves);
+    assert!(120.0 / open_h > 0.4);
+    rt.pointer_up(x, y + 120.0);
+    settled(&mut rt);
+    assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)), "reopened");
+    assert_eq!(shell_h(&rt), open_h);
+    // A short, quick flick down closes it.
+    let (x, y, _) = pull(&mut rt, &[15.0, 30.0, 45.0]);
+    rt.pointer_up(x, y + 45.0);
+    settled(&mut rt);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden, "closed");
+}
+
+/// The photo at fit keeps [`FIT_MARGIN`] from the edges of the stage it is not covered in, in
+/// the plain editor, under a panel that makes it height-limited, and under Mask mode's bar:
+/// on both sides along the axis it fills, and at least that on the other.
+#[test]
+fn the_photo_keeps_one_margin_from_every_edge() {
+    let check = |rt: &mut Runtime<State>, what: &str| {
+        settled(rt);
+        rt.frame(0.5);
+        let r = drawn_photo(rt);
+        let st = element_rect(rt, "preview");
+        let top = if rt.state.masks.open() {
+            let bar = element_rect(rt, "mask-bar");
+            bar[1] + bar[3]
+        } else {
+            st[1]
+        };
+        let gaps = [
+            r[0] - st[0],
+            r[1] - top,
+            st[0] + st[2] - r[0] - r[2],
+            st[1] + st[3] - r[1] - r[3],
+        ];
+        let m = FIT_MARGIN;
+        assert!(gaps.iter().all(|g| *g >= m - 0.5), "{what}: {gaps:?}");
+        let sides = (gaps[0] - m).abs() < 0.5 && (gaps[2] - m).abs() < 0.5;
+        let ends = (gaps[1] - m).abs() < 0.5 && (gaps[3] - m).abs() < 0.5;
+        assert!(sides || ends, "{what}: {gaps:?}");
+    };
+    let mut rt = opened_at((390.0, 500.0));
+    check(&mut rt, "editor");
+    tap(&mut rt, "tool-builtin.tone");
+    check(&mut rt, "under a panel");
+    close_panel(&mut rt);
+    crate::masks::tests::new_mask(&mut rt);
+    crate::masks::tests::adjust(&mut rt);
+    rt.update(|s, _| close_panels(s));
+    check(&mut rt, "mask mode");
 }

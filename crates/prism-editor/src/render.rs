@@ -1792,68 +1792,34 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             tx.wake_after(Duration::ZERO);
         }
     }
-    // Smooth ease-out photo stage & panel resize animation: when a panel opens, closes, or
-    // switches height, or the controls hide or show, animate the photo layers via GPU `live_scale`/`live_offset` in lockstep
-    // with the panel tween with zero per-frame re-renders; settle sharp tiles once done.
-    let desired_panel_h = chrome_height(s);
-    if (desired_panel_h - s.chrome_h_target).abs() > 0.5 {
-        let cur_panel_h = if let Some(prev) = s.stage_anim {
-            let u = if prev.duration > 0.0 {
-                ((clock - prev.start_clock) / prev.duration).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let e = Easing::EASE_OUT.eval(u as f32);
-            prev.from_panel_h + (prev.to_panel_h - prev.from_panel_h) * e
-        } else {
-            s.chrome_h_target
+    // The controls around the photo stage and the photo at fit move to where the state asks
+    // for, as one motion ([`StageAnim`]): retargeted from where they are when that changes,
+    // and laid out (`changed`) on every frame they move.
+    if let Some(room) = s.stage_room.get() {
+        let target = StageTarget {
+            chrome: chrome_target(s),
+            covers: covers_target(s),
+            room,
+            safe: s.safe_bottom.get(),
         };
-        let stage = s.zoom.stage_size();
-        let cur_stage_h = if let Some(prev) = s.stage_anim {
-            let u = if prev.duration > 0.0 {
-                ((clock - prev.start_clock) / prev.duration).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let e = Easing::EASE_OUT.eval(u as f32);
-            prev.from_stage_h + (prev.to_stage_h - prev.from_stage_h) * e
-        } else {
-            stage[1]
-        };
-        let to_stage_h = (cur_stage_h + (cur_panel_h - desired_panel_h)).max(1.0);
-        s.chrome_h_target = desired_panel_h;
-        if s.has_preview && stage[0] > 0.0 && cur_stage_h > 0.0 {
-            s.stage_anim = Some(StageAnim {
-                start_clock: clock,
-                duration: PANEL_ANIM_SECS,
-                from_panel_h: cur_panel_h,
-                to_panel_h: desired_panel_h,
-                from_stage_h: cur_stage_h,
-                to_stage_h,
-                stage_w: stage[0],
-            });
-            s.sync_zoom_live();
-            tx.wake_after(Duration::ZERO);
-        } else {
-            s.stage_anim = None;
+        // A pull let go some other way than its lift (a layout switch) springs back.
+        if s.stage_anim.is_some_and(|a| a.held) && s.panel_swipe.is_none() {
+            release_panel(s, clock, 0.0, 0.0);
         }
-        changed = true;
-    } else if let Some(anim) = s.stage_anim {
-        let u = if anim.duration > 0.0 {
-            ((clock - anim.start_clock) / anim.duration).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        if u >= 1.0 {
-            s.stage_anim = None;
-            s.zoom.stage.set([anim.stage_w, anim.to_stage_h]);
-            s.zoom.reclamp(s.preview_aspect());
-            s.sync_zoom_live();
+        if !s.stage_anim.is_some_and(|a| a.held) && !same_target(&target, &s.stage_target) {
+            s.retarget_stage(target, clock);
             changed = true;
-        } else {
-            s.sync_zoom_live();
+        }
+    }
+    if let Some(anim) = s.stage_anim {
+        if anim.done(clock) {
+            s.stage_anim = None;
+            s.zoom.reclamp(s.preview_aspect());
+        } else if !anim.held {
             tx.wake_after(Duration::ZERO);
         }
+        s.sync_zoom_live();
+        changed = true;
     }
     // Auto-dismiss transient toast notifications after TOAST_DURATION_SECS.
     if let Some(toast) = &mut s.toast {
