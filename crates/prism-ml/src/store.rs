@@ -4,7 +4,7 @@
 use crate::catalog::CatalogEntry;
 use crate::image;
 use crate::litert::{self, Accelerator};
-use crate::manifest::{Activation, Format, Manifest, Normalize};
+use crate::manifest::{Activation, Format, Manifest, Normalize, RunsOn};
 use crate::{MlError, Result};
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
@@ -37,9 +37,7 @@ pub struct ModelStore {
     dir: PathBuf,
     session: Mutex<Option<(String, Accelerator, Session)>>,
     running: Mutex<Running>,
-    /// Where `.tflite` models run.
-    accelerator: Mutex<Accelerator>,
-    /// Models that failed to load on an accelerator: they run on the CPU instead.
+    /// GPU models that failed to load on the GPU: they run on the CPU instead.
     unsupported: Mutex<Vec<(String, Accelerator)>>,
 }
 
@@ -66,18 +64,8 @@ impl ModelStore {
             dir: dir.into(),
             session: Mutex::new(None),
             running: Mutex::default(),
-            accelerator: Mutex::new(Accelerator::Cpu),
             unsupported: Mutex::default(),
         }
-    }
-
-    /// Where `.tflite` models run from now on (ONNX models run on the CPU).
-    pub fn set_accelerator(&self, accelerator: Accelerator) {
-        *lock(&self.accelerator) = accelerator;
-    }
-
-    pub fn accelerator(&self) -> Accelerator {
-        *lock(&self.accelerator)
     }
 
     /// Makes `token` the cancel token of the runs that follow (models run one at a time):
@@ -283,9 +271,9 @@ impl ModelStore {
         })
     }
 
-    /// Runs model `id` on `image` and returns its mask at the model's output size, on the
-    /// chosen accelerator, or on the CPU when the model cannot load there (remembered, so it
-    /// is tried once).
+    /// Runs model `id` on `image` and returns its mask at the model's output size, where its
+    /// manifest says ([`Manifest::runs_on`]): a GPU model on the CPU when it cannot load on
+    /// the GPU (remembered, so it is tried once); an NPU model only on the NPU.
     pub fn run_model(
         &self,
         id: &str,
@@ -299,26 +287,62 @@ impl ModelStore {
             .manifest;
         let size = image::input_size(&m.input, image.size, m.size_for(quality));
         let data = image::tensor(image, working, &m.input, size);
-        let mut accel = self.accelerator();
-        let key = (m.id.clone(), accel);
-        if lock(&self.unsupported).contains(&key) {
-            accel = Accelerator::Cpu;
-        } else if accel != Accelerator::Cpu
-            && let Err(e) = self.load(&m, accel)
-        {
-            if matches!(e, MlError::Cancelled) {
-                return Err(e);
+        let accel = match m.runs_on {
+            RunsOn::Npu if !m.can_run() => {
+                return Err(MlError::Runtime(format!(
+                    "this phone's NPU can't run {}; use another model",
+                    m.name
+                )));
             }
-            eprintln!(
-                "prism: {} does not load on the {}: {e}",
-                m.name,
-                accel.name()
-            );
-            lock(&self.unsupported).push(key);
-            accel = Accelerator::Cpu;
-        }
+            RunsOn::Npu => Accelerator::Npu,
+            RunsOn::Gpu => self.gpu_or_cpu(&m)?,
+        };
         let (shape, values) = self.infer(&m, accel, size, data)?;
         mask_from_output(&m, &shape, &values)
+    }
+
+    /// The GPU, or the CPU when `m` does not load on the GPU (remembered).
+    fn gpu_or_cpu(&self, m: &Manifest) -> Result<Accelerator> {
+        let key = (m.id.clone(), Accelerator::Gpu);
+        if lock(&self.unsupported).contains(&key) {
+            return Ok(Accelerator::Cpu);
+        }
+        match self.load(m, Accelerator::Gpu) {
+            Ok(_) => Ok(Accelerator::Gpu),
+            Err(MlError::Cancelled) => Err(MlError::Cancelled),
+            Err(e) => {
+                eprintln!("prism: {} does not load on the GPU: {e}", m.name);
+                lock(&self.unsupported).push(key);
+                Ok(Accelerator::Cpu)
+            }
+        }
+    }
+
+    /// Takes the catalog's manifest for an installed model whose file is the catalog's
+    /// (same format and size), so a new name or setting reaches it without a download.
+    /// True when one changed.
+    pub fn adopt(&self, entries: &[CatalogEntry]) -> bool {
+        let mut changed = false;
+        for e in entries {
+            let Some(i) = self.read(&e.manifest.id) else {
+                continue;
+            };
+            if i.manifest == e.manifest
+                || i.manifest.format != e.manifest.format
+                || i.bytes != e.bytes
+                || e.manifest.validate().is_err()
+            {
+                continue;
+            }
+            let Ok(json) = serde_json::to_vec_pretty(&e.manifest) else {
+                continue;
+            };
+            if std::fs::write(self.folder(&e.manifest.id).join(MANIFEST_FILE), json).is_ok() {
+                self.drop_session(&e.manifest.id);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Runs `m` on `accelerator` with the input tensor `data` of `size`, and returns its

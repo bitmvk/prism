@@ -241,6 +241,12 @@ fn vendor_npu_dir(lib: &Path, cache: &Path) -> Option<PathBuf> {
     Some(dir)
 }
 
+/// Whether the phone's NPU runs this app's 8-bit files (16-bit activations, 8-bit
+/// weights) correctly. Only MediaTek's is confirmed (Dimensity 9400): unknown NPUs say no.
+pub fn npu_runs_a16w8() -> bool {
+    matches!(soc_vendor(), Some(SocVendor::MediaTek))
+}
+
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 enum SocVendor {
     MediaTek,

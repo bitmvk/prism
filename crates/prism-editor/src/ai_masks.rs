@@ -304,7 +304,13 @@ pub(crate) fn poll(s: &mut State) -> bool {
     changed |= s.ai.run.is_some();
     if let Some(r) = s.ai.catalog_req.take() {
         s.ai.catalog = match r {
-            Ok(c) => CatalogState::Loaded(c),
+            Ok(c) => {
+                // New names and settings for installed files reach them now.
+                if s.ai.store.as_ref().is_some_and(|st| st.adopt(&c.models)) {
+                    s.ai.refresh();
+                }
+                CatalogState::Loaded(c)
+            }
             Err(e) => CatalogState::Failed(e),
         };
         changed = true;
@@ -436,33 +442,6 @@ pub(crate) fn settings_section(s: &State) -> El {
                 })
                 .collect(),
         ));
-    if prism_ml::Format::NATIVE == prism_ml::Format::Tflite {
-        c = c
-            .child(
-                text("Run AI masks on")
-                    .font(type_::TITLE)
-                    .color(t.text)
-                    .pt(8.0),
-            )
-            .child(
-                text("The NPU and GPU are usually faster; a model one can't run uses the CPU instead. The performance test below shows what works here.")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .wrap(),
-            )
-            .child(crate::segmented_control(
-                (prism_ml::litert::Accelerator::ALL.into_iter())
-                    .map(|a| {
-                        crate::segment_button(
-                            format!("settings-ai-run-on-{}", a.name().to_lowercase()),
-                            a.name(),
-                            s.settings.ai_accelerator == a,
-                        )
-                        .on_press(move |s: &mut State| set_accelerator(s, a))
-                    })
-                    .collect(),
-            ));
-    }
     c = c
         .child(
             text("Edge refinement")
@@ -537,6 +516,23 @@ pub(crate) fn settings_section(s: &State) -> El {
     c
 }
 
+/// Why a model shows greyed out: an 8-bit file on a phone whose NPU can't run it.
+const CANT_RUN: &str = "This phone's NPU can't run this model.";
+
+/// A model's button in the mask settings and which-model dialogs: greyed out where this
+/// device can't run it.
+fn model_button(key: String, m: &prism_ml::Manifest, on: bool) -> El {
+    let b = crate::segment_button(key, &m.name, on)
+        .w_full()
+        .role("radio")
+        .checked(on);
+    if m.can_run() {
+        b
+    } else {
+        b.disabled(true).opacity(0.45).label(format!("{}: {CANT_RUN}", m.name))
+    }
+}
+
 fn model_row(
     s: &State,
     id: &str,
@@ -559,6 +555,7 @@ fn model_row(
     if installed.is_some() {
         detail.push("Installed".into());
     }
+    let runs = m.can_run();
     let mut info = col()
         .grow(1.0)
         .min_w(0.0)
@@ -578,6 +575,14 @@ fn model_row(
     if !m.description.is_empty() {
         info = info.child(
             text(m.description.clone())
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .wrap(),
+        );
+    }
+    if !runs {
+        info = info.child(
+            text(CANT_RUN)
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .wrap(),
@@ -609,12 +614,15 @@ fn model_row(
         }
         (None, Some(_), _) => crate::segment_button(key("remove"), "Remove", false)
             .on_press(move |s: &mut State| remove_model(s, &owned)),
+        (None, None, Some(_)) if !runs => {
+            crate::segment_button(key("download"), "Download", false).disabled(true)
+        }
         (None, None, Some(e)) => crate::segment_button(key("download"), "Download", false)
             .on_press(move |s: &mut State| download(s, e.clone())),
         (None, None, None) => el(),
     };
     // An installed subject model can be the default; the default shows lit.
-    let default = (installed.is_some_and(|m| m.manifest.kind == Kind::Subject)).then(|| {
+    let default = (runs && installed.is_some_and(|m| m.manifest.kind == Kind::Subject)).then(|| {
         let on = default_model(s) == id;
         let owned = id.to_string();
         crate::segment_button(key("default"), "Default", on)
@@ -624,6 +632,7 @@ fn model_row(
     });
     row()
         .key(format!("settings-ai-model-{id}"))
+        .opacity(if runs { 1.0 } else { 0.45 })
         .w_full()
         .py(8.0)
         .gap(12.0)
@@ -634,15 +643,6 @@ fn model_row(
 }
 
 /// Makes model `id` the default ([`default_model`]).
-/// Where AI mask models run from now on (a loaded model reloads on its next run).
-fn set_accelerator(s: &mut State, a: prism_ml::litert::Accelerator) {
-    s.settings.ai_accelerator = a;
-    crate::settings::save(s);
-    if let Some(store) = &s.ai.store {
-        store.set_accelerator(a);
-    }
-}
-
 /// The tool data AI mask bakes run with: the model store and the refinement setting.
 /// `None` when the app has no model store.
 pub(crate) fn mask_models(s: &State) -> Option<MaskModels> {
@@ -716,11 +716,8 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
         let mid = m.manifest.id.clone();
         let on = mid == current;
         models = models.child(
-            crate::segment_button(format!("ai-model-{mid}"), &m.manifest.name, on)
-                .w_full()
-                .role("radio")
-                .checked(on)
-                .on_press(move |s: &mut State| {
+            model_button(format!("ai-model-{mid}"), &m.manifest, on).on_press(
+                move |s: &mut State| {
                     if !on {
                         choose(s, id, Some(mid.clone()), None);
                     }
@@ -1012,11 +1009,8 @@ pub(crate) fn choice_dialog(s: &State) -> Option<[El; 2]> {
         let id = m.manifest.id.clone();
         let on = id == c.model;
         models = models.child(
-            crate::segment_button(format!("ai-choice-{id}"), &m.manifest.name, on)
-                .w_full()
-                .role("radio")
-                .checked(on)
-                .on_press(move |s: &mut State| {
+            model_button(format!("ai-choice-{id}"), &m.manifest, on).on_press(
+                move |s: &mut State| {
                     if let Some(c) = &mut s.ai.choice {
                         c.model = id.clone();
                     }

@@ -10,7 +10,7 @@ use prism_core::tool::CpuImage;
 use prism_core::{
     Combine, DeviceLimits, Engine, ParamValue, Primaries, RenderRequest, Size, ToolId,
 };
-use prism_ml::{Catalog, Manifest, MlError, ModelStore};
+use prism_ml::{Catalog, CatalogEntry, Manifest, MlError, ModelStore, RunsOn};
 use prism_tools::ai_mask::{MaskModels, MaskRunner, Quality, SUBJECT};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -327,6 +327,11 @@ fn the_published_catalog_is_valid() {
         .count();
     let c = Catalog::parse(json).unwrap();
     assert_eq!(c.models.len(), here);
+    // Every entry parses and is valid here too, the phone's included.
+    for m in all["models"].as_array().unwrap() {
+        let e: CatalogEntry = serde_json::from_value(m.clone()).unwrap();
+        e.manifest.validate().unwrap();
+    }
 }
 
 /// A download that would leave the disk too full is refused before anything is written.
@@ -427,4 +432,47 @@ fn the_performance_test_runs_one_model_against_its_own_reference() {
     assert!(b[0].label.starts_with("b.ref"));
     assert_eq!(b[0].result.as_ref().unwrap().iou, None);
     let _ = std::fs::remove_dir_all(s.dir());
+}
+
+/// The catalog's manifest replaces an installed copy's when the file is the same (format
+/// and size), so a rename or a new setting arrives without a download.
+#[test]
+fn adopt_takes_the_catalog_manifest_for_the_same_file() {
+    let s = store("adopt");
+    let m = manifest(r#"{"type":"stretch"}"#);
+    install(&s, &m, SHA).unwrap();
+    let entry = |name: &str, bytes: u64| CatalogEntry {
+        manifest: Manifest {
+            name: name.into(),
+            ..m.clone()
+        },
+        url: String::new(),
+        sha256: SHA.into(),
+        bytes,
+    };
+    assert!(!s.adopt(&[entry("Brightness", MODEL.len() as u64)]), "unchanged");
+    assert!(!s.adopt(&[entry("Other file", 7)]), "another file: Update downloads it");
+    assert!(s.adopt(&[entry("Brightness 16-bit", MODEL.len() as u64)]));
+    assert_eq!(s.installed()[0].manifest.name, "Brightness 16-bit");
+    let _ = std::fs::remove_dir_all(s.dir());
+}
+
+/// An NPU-only file says so in its manifest and never runs where the NPU can't take it
+/// (here: a desktop, with no NPU); a GPU file is the default.
+#[test]
+fn npu_only_models_need_a_capable_npu() {
+    let m = manifest(r#"{"type":"stretch"}"#);
+    assert_eq!(m.runs_on, RunsOn::Gpu);
+    assert!(!serde_json::to_string(&m).unwrap().contains("runs_on"));
+    let npu: Manifest = serde_json::from_str(
+        &serde_json::to_string(&Manifest {
+            runs_on: RunsOn::Npu,
+            ..m.clone()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(npu.runs_on, RunsOn::Npu);
+    assert!(m.can_run());
+    assert!(!npu.can_run());
 }

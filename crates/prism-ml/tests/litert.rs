@@ -111,9 +111,8 @@ fn the_store_runs_a_tflite_model() {
             })
             .collect(),
     };
-    // The GPU too: without a GPU here (no GPU accelerator library), it runs on the CPU.
-    for accel in [Accelerator::Cpu, Accelerator::Gpu] {
-        s.set_accelerator(accel);
+    // A GPU model: without a GPU here (no GPU accelerator library), it runs on the CPU.
+    {
         let mask = s
             .run(
                 "test.brightness",
@@ -125,7 +124,7 @@ fn the_store_runs_a_tflite_model() {
         assert_eq!(mask.size, size);
         assert!(
             mask.values[0] > 0.9 && mask.values[63] < 0.1,
-            "{accel:?}: {:?}",
+            "{:?}",
             &mask.values[..64]
         );
     }

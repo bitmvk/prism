@@ -669,9 +669,6 @@ impl State {
             expanded: HashSet::new(),
             photo_histogram: RefCell::new(None),
         };
-        if let Some(store) = &s.ai.store {
-            store.set_accelerator(s.settings.ai_accelerator);
-        }
         if no_storage {
             s.show_toast(
                 "Can't find the app's storage: photos, edits and settings won't be kept",

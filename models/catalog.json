@@ -35,10 +35,10 @@
     },
     {
       "id": "isnet-general",
-      "name": "IS-Net",
+      "name": "IS-Net 16-bit",
       "kind": "subject",
       "format": "tflite",
-      "description": "Fast, with softer detail on hair and fine edges.",
+      "description": "Fast, with softer detail on hair and fine edges. Runs on the GPU.",
       "license": "Weights licence unstated (code Apache-2.0)",
       "input": {
         "sizes": [
@@ -65,6 +65,40 @@
       "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-litert-1/isnet-fp16.tflite",
       "sha256": "001d16cb689b9ba5f65bb1b526167bacca2788fe7862b20c6c3547358c52ea8d",
       "bytes": 88126408
+    },
+    {
+      "id": "isnet-general-8bit",
+      "name": "IS-Net 8-bit",
+      "kind": "subject",
+      "format": "tflite",
+      "runs_on": "npu",
+      "description": "Fast, with softer detail on hair and fine edges. Runs on the NPU; slightly less exact than 16-bit.",
+      "license": "Weights licence unstated (code Apache-2.0)",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-npu-1/isnet-a16w8.tflite",
+      "sha256": "de49b5644d5f831c1a66a1f932f2892bb3201a489efac9067541919b381bc268",
+      "bytes": 44555008
     }
   ]
 }

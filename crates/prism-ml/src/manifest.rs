@@ -17,6 +17,10 @@ pub struct Manifest {
     /// id); each device keeps the entries in the format it runs ([`Format::runs_here`]).
     #[serde(default, skip_serializing_if = "Format::is_onnx")]
     pub format: Format,
+    /// Where a `.tflite` runs. Each file has its own: a 16-bit file suits the GPU, an
+    /// 8-bit one only the NPU.
+    #[serde(default, skip_serializing_if = "RunsOn::is_gpu")]
+    pub runs_on: RunsOn,
     /// One line for Settings (speed, quality, size).
     #[serde(default)]
     pub description: String,
@@ -95,6 +99,25 @@ impl Format {
     }
 }
 
+/// Where a `.tflite` model runs ([`Manifest::runs_on`]); ONNX models run on the CPU.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunsOn {
+    /// The GPU, or the CPU where the GPU can't load it.
+    #[default]
+    Gpu,
+    /// The NPU only, and only one that runs 16-bit activations
+    /// ([`crate::litert::npu_runs_a16w8`]): an 8-bit file takes minutes on the CPU, and
+    /// other NPUs got its mask wrong.
+    Npu,
+}
+
+impl RunsOn {
+    fn is_gpu(&self) -> bool {
+        *self == Self::Gpu
+    }
+}
+
 /// How the photo is fitted to the input.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
@@ -162,6 +185,16 @@ fn one() -> f32 {
 }
 
 impl Manifest {
+    /// Whether this device can run the model: its format is this build's, and an NPU-only
+    /// model has an NPU that runs it.
+    pub fn can_run(&self) -> bool {
+        self.format.runs_here()
+            && match self.runs_on {
+                RunsOn::Gpu => true,
+                RunsOn::Npu => crate::litert::npu_runs_a16w8(),
+            }
+    }
+
     /// Rejects manifests the runner cannot follow.
     pub fn validate(&self) -> Result<()> {
         let bad = |m: &str| Err(MlError::Manifest(format!("`{}`: {m}", self.id)));
