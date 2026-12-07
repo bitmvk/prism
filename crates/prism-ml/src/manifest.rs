@@ -1,5 +1,6 @@
 //! A model's manifest: what the generic runner needs to feed it and read its mask.
 
+use crate::litert::Accelerator;
 use crate::{MlError, Result};
 use serde::{Deserialize, Serialize};
 
@@ -103,7 +104,8 @@ impl Format {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunsOn {
-    /// The GPU, or the CPU where the GPU can't load it.
+    /// The GPU, or the CPU where the GPU can't load it (an NPU too, if the user turns it
+    /// on: [`Manifest::targets_on`]).
     #[default]
     Gpu,
     /// The NPU only, and only one that runs 16-bit activations
@@ -184,15 +186,74 @@ fn one() -> f32 {
     1.0
 }
 
+/// What a device offers to run models on ([`Manifest::targets_on`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Device {
+    /// The model format this build runs ([`Format::NATIVE`]).
+    pub format: Format,
+    /// It has an NPU this app can dispatch to ([`crate::litert::npu_available`]).
+    pub npu: bool,
+    /// That NPU runs 8-bit files right ([`crate::litert::npu_runs_a16w8`]).
+    pub npu_a16w8: bool,
+}
+
+impl Device {
+    /// This device.
+    pub fn here() -> Self {
+        Self {
+            format: Format::NATIVE,
+            npu: crate::litert::npu_available(),
+            npu_a16w8: crate::litert::npu_runs_a16w8(),
+        }
+    }
+}
+
 impl Manifest {
-    /// Whether this device can run the model: its format is this build's, and an NPU-only
-    /// model has an NPU that runs it.
+    /// Whether this device can run the model: it has a target for it ([`Self::targets`]).
     pub fn can_run(&self) -> bool {
-        self.format.runs_here()
-            && match self.runs_on {
-                RunsOn::Gpu => true,
-                RunsOn::Npu => crate::litert::npu_runs_a16w8(),
+        !self.targets().is_empty()
+    }
+
+    /// [`Self::targets_on`] this device.
+    pub fn targets(&self) -> Vec<(Accelerator, bool)> {
+        self.targets_on(Device::here())
+    }
+
+    /// Where the model file can run on `d`, in the order tried by default, each with whether
+    /// it is on by default; empty when it can't run there. An ONNX file runs on the CPU; a
+    /// GPU `.tflite` on the GPU, then the CPU, and (off) on an NPU; an NPU `.tflite` only on
+    /// an NPU that runs 8-bit files.
+    pub fn targets_on(&self, d: Device) -> Vec<(Accelerator, bool)> {
+        use Accelerator::*;
+        if self.format != d.format {
+            return Vec::new();
+        }
+        match (self.format, self.runs_on) {
+            (_, RunsOn::Npu) if d.npu_a16w8 => vec![(Npu, true)],
+            (_, RunsOn::Npu) => Vec::new(),
+            (Format::Onnx, RunsOn::Gpu) => vec![(Cpu, true)],
+            (Format::Tflite, RunsOn::Gpu) => {
+                let mut t = vec![(Gpu, true), (Cpu, true)];
+                if d.npu {
+                    t.push((Npu, false));
+                }
+                t
             }
+        }
+    }
+
+    /// Names the model file (not just the model): its id, format and where it runs. The
+    /// app keeps per-file preferences under it.
+    pub fn file_key(&self) -> String {
+        let format = match self.format {
+            Format::Onnx => "onnx",
+            Format::Tflite => "tflite",
+        };
+        let runs_on = match self.runs_on {
+            RunsOn::Gpu => "gpu",
+            RunsOn::Npu => "npu",
+        };
+        format!("{}:{format}:{runs_on}", self.id)
     }
 
     /// Rejects manifests the runner cannot follow.

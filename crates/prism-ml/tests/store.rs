@@ -10,13 +10,17 @@ use prism_core::tool::CpuImage;
 use prism_core::{
     Combine, DeviceLimits, Engine, ParamValue, Primaries, RenderRequest, Size, ToolId,
 };
-use prism_ml::{Catalog, CatalogEntry, Manifest, MlError, ModelStore, RunsOn};
+use prism_ml::{
+    Accelerator, Catalog, CatalogEntry, Device, Format, Manifest, MlError, ModelStore, RunsOn,
+};
 use prism_tools::ai_mask::{MaskModels, MaskRunner, Quality, SUBJECT};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 const MODEL: &[u8] = include_bytes!("fixtures/brightness.onnx");
 const SHA: &str = "5e162e658f4fc6e3806d5c8b0b8d8d727f95e13c0dd5b52b3f1408c777ed405f";
+/// Where an ONNX model runs.
+const CPU: &[Accelerator] = &[Accelerator::Cpu];
 
 fn manifest(aspect: &str) -> Manifest {
     serde_json::from_str(&format!(
@@ -132,6 +136,7 @@ fn runs_the_model_at_the_quality_size() {
         .run_model(
             "test.brightness",
             Quality::Balanced,
+            CPU,
             &image,
             &WorkingSpace::default(),
         )
@@ -157,12 +162,12 @@ fn a_cancelled_run_answers_cancelled() {
     s.set_cancel(token.clone());
     s.cancel(&token);
     assert!(matches!(
-        s.run_model("test.brightness", Quality::Fast, &image, &ws),
+        s.run_model("test.brightness", Quality::Fast, CPU, &image, &ws),
         Err(MlError::Cancelled)
     ));
     s.set_cancel(Arc::new(AtomicBool::new(false)));
     assert!(
-        s.run_model("test.brightness", Quality::Fast, &image, &ws)
+        s.run_model("test.brightness", Quality::Fast, CPU, &image, &ws)
             .is_ok()
     );
 }
@@ -303,7 +308,7 @@ fn real_model() {
     let ws = WorkingSpace::default();
     for i in 0..2 {
         let t = std::time::Instant::now();
-        let mask = s.run_model(&m.id, Quality::Balanced, &img, &ws).unwrap();
+        let mask = s.run_model(&m.id, Quality::Balanced, CPU, &img, &ws).unwrap();
         let mean = mask.values.iter().sum::<f32>() / mask.values.len() as f32;
         println!(
             "run {i}: {:?}, {}x{}, mean {mean:.3}",
@@ -475,4 +480,64 @@ fn npu_only_models_need_a_capable_npu() {
     assert_eq!(npu.runs_on, RunsOn::Npu);
     assert!(m.can_run());
     assert!(!npu.can_run());
+}
+
+/// Each kind of file lists only the targets it can run on, in the default order with the
+/// default switches: ONNX on the CPU; a GPU `.tflite` on the GPU then the CPU, with the NPU
+/// listed off where the phone has one; an 8-bit `.tflite` only on an NPU that runs it.
+#[test]
+fn each_file_lists_the_targets_it_runs_on() {
+    use Accelerator::*;
+    let onnx = manifest(r#"{"type":"stretch"}"#);
+    let gpu = Manifest {
+        format: Format::Tflite,
+        ..onnx.clone()
+    };
+    let npu = Manifest {
+        runs_on: RunsOn::Npu,
+        ..gpu.clone()
+    };
+    let phone = |npu, npu_a16w8| Device {
+        format: Format::Tflite,
+        npu,
+        npu_a16w8,
+    };
+    let desktop = Device {
+        format: Format::Onnx,
+        npu: false,
+        npu_a16w8: false,
+    };
+    assert_eq!(onnx.targets_on(desktop), [(Cpu, true)]);
+    assert!(gpu.targets_on(desktop).is_empty(), "not this build's format");
+    assert!(onnx.targets_on(phone(true, true)).is_empty());
+    assert_eq!(gpu.targets_on(phone(false, false)), [(Gpu, true), (Cpu, true)]);
+    assert_eq!(
+        gpu.targets_on(phone(true, false)),
+        [(Gpu, true), (Cpu, true), (Npu, false)]
+    );
+    assert_eq!(npu.targets_on(phone(true, true)), [(Npu, true)]);
+    assert!(npu.targets_on(phone(true, false)).is_empty());
+    assert!(npu.targets_on(phone(false, false)).is_empty());
+    // Each file has its own key.
+    let keys = [onnx.file_key(), gpu.file_key(), npu.file_key()];
+    assert_eq!(keys[0], "test.brightness:onnx:gpu");
+    assert!(keys[0] != keys[1] && keys[1] != keys[2]);
+}
+
+/// A model given no target can't run, and says so. The runner runs a model on the targets
+/// set for it, else on its defaults.
+#[test]
+fn a_model_runs_on_the_targets_it_is_given() {
+    let s = store("targets");
+    install(&s, &manifest(r#"{"type":"stretch"}"#), SHA).unwrap();
+    let image = CpuImage {
+        size: Size::new(8, 8),
+        data: vec![[0.5, 0.5, 0.5, 1.0]; 64],
+    };
+    let ws = WorkingSpace::default();
+    let e = (s.run_model("test.brightness", Quality::Fast, &[], &image, &ws)).unwrap_err();
+    assert!(e.to_string().contains("can't run Brightness"), "{e}");
+    assert!(s.run("test.brightness", Quality::Fast, &image, &ws).is_ok());
+    s.set_targets("test.brightness", Vec::new());
+    assert!(s.run("test.brightness", Quality::Fast, &image, &ws).is_err());
 }

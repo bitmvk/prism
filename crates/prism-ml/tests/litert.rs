@@ -309,7 +309,10 @@ fn real_tflite_model() {
         .collect();
     for i in 0..2 {
         let t = std::time::Instant::now();
-        let mask = s.run_model(&m.id, Quality::Best, &img, &ws).unwrap();
+        let targets = [Accelerator::Gpu, Accelerator::Cpu];
+        let mask = s
+            .run_model(&m.id, Quality::Best, &targets, &img, &ws)
+            .unwrap();
         let took = t.elapsed();
         assert_eq!(mask.values.len(), reference.len(), "{:?}", mask.size);
         let (mut inter, mut union, mut diff) = (0u64, 0u64, 0f64);

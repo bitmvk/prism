@@ -13,8 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// Where a model runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// Where a model runs. Saved by name (`cpu`, `gpu`, `npu`) in the app's settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Accelerator {
     Cpu,
     /// OpenCL (or OpenGL) through LiteRT's GPU accelerator.
@@ -239,6 +240,12 @@ fn vendor_npu_dir(lib: &Path, cache: &Path) -> Option<PathBuf> {
         std::os::unix::fs::symlink(lib.join(f), &link).ok()?;
     }
     Some(dir)
+}
+
+/// Whether the phone has an NPU this app packs a dispatch library for (MediaTek's or Google
+/// Tensor's). Whether it compiles a given model is only known by trying.
+pub fn npu_available() -> bool {
+    soc_vendor().is_some()
 }
 
 /// Whether the phone's NPU runs this app's 8-bit files (16-bit activations, 8-bit
