@@ -313,7 +313,11 @@ impl ModelStore {
             match self.load(&m, accel) {
                 Err(MlError::Cancelled) => return Err(MlError::Cancelled),
                 Err(e) => {
-                    eprintln!("prism: {} does not load on the {}: {e}", m.name, accel.name());
+                    eprintln!(
+                        "prism: {} does not load on the {}: {e}",
+                        m.name,
+                        accel.name()
+                    );
                     lock(&self.unsupported).insert(key, reason(&e));
                     return Err(e);
                 }

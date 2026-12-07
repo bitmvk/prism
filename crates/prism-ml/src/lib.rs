@@ -22,11 +22,11 @@ mod runtime;
 mod store;
 
 pub use catalog::{CATALOG_URL, Catalog, CatalogEntry};
-pub use manifest::{
-    Activation, Aspect, Device, Format, InputSpec, Kind, Layout, Manifest, Normalize,
-    OutputSpec, RunsOn,
-};
 pub use litert::Accelerator;
+pub use manifest::{
+    Activation, Aspect, Device, Format, InputSpec, Kind, Layout, Manifest, Normalize, OutputSpec,
+    RunsOn,
+};
 pub use store::{Installed, ModelStore, Progress, free_bytes};
 
 /// What can go wrong loading, installing or running a model.

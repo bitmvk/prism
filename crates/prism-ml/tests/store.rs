@@ -308,7 +308,9 @@ fn real_model() {
     let ws = WorkingSpace::default();
     for i in 0..2 {
         let t = std::time::Instant::now();
-        let mask = s.run_model(&m.id, Quality::Balanced, CPU, &img, &ws).unwrap();
+        let mask = s
+            .run_model(&m.id, Quality::Balanced, CPU, &img, &ws)
+            .unwrap();
         let mean = mask.values.iter().sum::<f32>() / mask.values.len() as f32;
         println!(
             "run {i}: {:?}, {}x{}, mean {mean:.3}",
@@ -508,9 +510,15 @@ fn each_file_lists_the_targets_it_runs_on() {
         npu_a16w8: false,
     };
     assert_eq!(onnx.targets_on(desktop), [(Cpu, true)]);
-    assert!(gpu.targets_on(desktop).is_empty(), "not this build's format");
+    assert!(
+        gpu.targets_on(desktop).is_empty(),
+        "not this build's format"
+    );
     assert!(onnx.targets_on(phone(true, true)).is_empty());
-    assert_eq!(gpu.targets_on(phone(false, false)), [(Gpu, true), (Cpu, true)]);
+    assert_eq!(
+        gpu.targets_on(phone(false, false)),
+        [(Gpu, true), (Cpu, true)]
+    );
     assert_eq!(
         gpu.targets_on(phone(true, false)),
         [(Gpu, true), (Cpu, true), (Npu, false)]
@@ -539,5 +547,8 @@ fn a_model_runs_on_the_targets_it_is_given() {
     assert!(e.to_string().contains("can't run Brightness"), "{e}");
     assert!(s.run("test.brightness", Quality::Fast, &image, &ws).is_ok());
     s.set_targets("test.brightness", Vec::new());
-    assert!(s.run("test.brightness", Quality::Fast, &image, &ws).is_err());
+    assert!(
+        s.run("test.brightness", Quality::Fast, &image, &ws)
+            .is_err()
+    );
 }

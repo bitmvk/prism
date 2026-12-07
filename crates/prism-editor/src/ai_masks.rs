@@ -1,20 +1,22 @@
 //! AI masks in the editor: the installed models ([`prism_ml::ModelStore`], handed to the
 //! engine as the runner of `builtin.mask.subject`), Settings' AI models section (the remote
 //! catalog, downloads, removal, the default model), and Subject / Background layers: the
-//! dialog asking which model a new one uses, its Make mask button, the progress dialog of
-//! its run (a worker thread; Cancel stops the model mid-run), and its settings dialog
-//! (model and quality).
+//! dialog asking which model a new one uses, its model dropdown (each model's "…" menu makes
+//! it the default or sets where it runs, [`Popup`]), its mask settings, its Make mask
+//! button, and the progress dialog of its run (a worker thread; Cancel stops the model
+//! mid-run).
 //!
 //! A run reads a copy of the record and its answer is written back as one undo step. The
 //! mask is frozen until the user makes it again: nothing below it changing reruns the model.
 
 use crate::Quality;
 use crate::jobs::Jobs;
+use crate::settings::Targets;
 use crate::{State, ToastKind, tok, type_};
 use prism_core::edit::InstanceId;
 use prism_core::params::ParamValue;
 use prism_core::tool::Blob;
-use prism_ml::{Catalog, CatalogEntry, Installed, Kind, ModelStore};
+use prism_ml::{Accelerator, Catalog, CatalogEntry, Installed, Kind, ModelStore};
 pub(crate) use prism_tools::ai_mask::SUBJECT;
 use prism_tools::ai_mask::{self, MaskModels, Quality as ModelQuality, Refine};
 use rune::{El, Latest, Waker, col, el, row, text};
@@ -69,6 +71,28 @@ pub(crate) struct Choice {
     pub(crate) dont_ask: bool,
 }
 
+/// The card open over a Subject / Background layer's panel, for that layer. One at a time:
+/// each replaces the one it was opened from.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Popup {
+    /// The model dropdown ([`models_menu`]).
+    Models(InstanceId),
+    /// A model's "…" menu, by model id ([`model_menu`]).
+    More(InstanceId, String),
+    /// Where a model runs, by model id ([`targets_card`]).
+    InferOn(InstanceId, String),
+    /// The AI mask settings ([`settings_card`]).
+    Settings(InstanceId),
+}
+
+impl Popup {
+    fn layer(&self) -> InstanceId {
+        match self {
+            Self::Models(id) | Self::More(id, _) | Self::InferOn(id, _) | Self::Settings(id) => *id,
+        }
+    }
+}
+
 pub(crate) struct AiMasks {
     /// `None` when the app has no private folder (models cannot be kept).
     pub(crate) store: Option<Arc<ModelStore>>,
@@ -93,8 +117,8 @@ pub(crate) struct AiMasks {
     pub(crate) run: Option<Run>,
     /// The open which-model dialog of a new layer.
     pub(crate) choice: Option<Choice>,
-    /// The layer whose settings dialog is open.
-    pub(crate) dialog: Option<InstanceId>,
+    /// The card open over a layer's panel.
+    pub(crate) popup: Option<Popup>,
     waker: Option<Waker>,
 }
 
@@ -117,7 +141,7 @@ impl AiMasks {
             errors: HashMap::new(),
             run: None,
             choice: None,
-            dialog: None,
+            popup: None,
             waker: None,
         }
     }
@@ -186,9 +210,10 @@ fn layer_model(s: &State, inst: &prism_core::edit::Instance) -> String {
 
 // ── bakes ───────────────────────────────────────────────────────────
 
-/// Runs layer `id`'s model ([`layer_model`]) on a worker thread, under the progress dialog;
-/// its mask replaces the layer's when it lands (one undo step, which also keeps the model it
-/// ran). A bake already queued for the layer is replaced.
+/// Runs layer `id`'s model ([`layer_model`]) on a worker thread, on its targets
+/// ([`targets`]), under the progress dialog; its mask replaces the layer's when it lands
+/// (one undo step, which also keeps the model it ran). A bake already queued for the layer
+/// is replaced.
 pub(crate) fn bake(s: &mut State, id: InstanceId) {
     let (Some(eng), Some(mut rec), Some(store)) =
         (s.engine.clone(), s.rec.clone(), s.ai.store.clone())
@@ -205,6 +230,9 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
         return;
     }
     inst.params.set("model", ParamValue::Text(model.clone()));
+    if let Some(m) = s.ai.installed_model(&model) {
+        store.set_targets(&model, enabled(&targets(s, &m.manifest)));
+    }
     let open_gen = s.open_gen.load(Ordering::SeqCst);
     let open_gens = s.open_gen.clone();
     s.ai.next_seq += 1;
@@ -295,9 +323,9 @@ pub(crate) fn poll(s: &mut State) -> bool {
             }
         }
     }
-    // A closed layer's settings dialog goes with it (undo, deletion).
-    if s.ai.dialog.is_some_and(|id| s.find_instance(id).is_none()) {
-        s.ai.dialog = None;
+    // A closed layer's cards go with it (undo, deletion).
+    if (s.ai.popup.as_ref()).is_some_and(|p| s.find_instance(p.layer()).is_none()) {
+        s.ai.popup = None;
         changed = true;
     }
     // The progress dialog moves with the clock.
@@ -442,32 +470,7 @@ pub(crate) fn settings_section(s: &State) -> El {
                 })
                 .collect(),
         ));
-    c = c
-        .child(
-            text("Edge refinement")
-                .font(type_::TITLE)
-                .color(t.text)
-                .pt(8.0),
-        )
-        .child(
-            text("2 passes runs the model a second time on the area around the subject, for finer edges. It takes about twice as long. Applies to new masks and Redo mask.")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        )
-        .child(crate::segmented_control(
-            [(Refine::Off, "Off", "off"), (Refine::TwoPass, "2 passes", "two-pass")]
-                .into_iter()
-                .map(|(r, label, key)| {
-                    crate::segment_button(
-                        format!("settings-ai-refine-{key}"),
-                        label,
-                        s.settings.ai_refine == r,
-                    )
-                    .on_press(move |s: &mut State| set_refine(s, r))
-                })
-                .collect(),
-        ));
+    c = c.children(edge_refinement(s, "settings-ai-refine"));
     let catalog: Vec<CatalogEntry> = match &s.ai.catalog {
         CatalogState::Loaded(c) => c.models.clone(),
         _ => Vec::new(),
@@ -516,11 +519,37 @@ pub(crate) fn settings_section(s: &State) -> El {
     c
 }
 
+/// The Edge refinement setting (title, explanation, Off / 2 passes), its buttons keyed
+/// `{key}-off` and `{key}-two-pass`.
+fn edge_refinement(s: &State, key: &str) -> [El; 3] {
+    let t = tok::theme(true);
+    let buttons = [
+        (Refine::Off, "Off", "off"),
+        (Refine::TwoPass, "2 passes", "two-pass"),
+    ]
+    .into_iter()
+    .map(|(r, label, k)| {
+        crate::segment_button(format!("{key}-{k}"), label, s.settings.ai_refine == r)
+            .on_press(move |s: &mut State| set_refine(s, r))
+    })
+    .collect();
+    [
+        text("Edge refinement")
+            .font(type_::TITLE)
+            .color(t.text)
+            .pt(8.0),
+        text("2 passes runs the model a second time on the area around the subject, for finer edges. It takes about twice as long. Applies to new masks and Redo mask.")
+            .font(type_::LABEL)
+            .color(t.text_secondary)
+            .wrap(),
+        crate::segmented_control(buttons),
+    ]
+}
+
 /// Why a model shows greyed out: an 8-bit file on a phone whose NPU can't run it.
 const CANT_RUN: &str = "This phone's NPU can't run this model.";
 
-/// A model's button in the mask settings and which-model dialogs: greyed out where this
-/// device can't run it.
+/// A model's button in the which-model dialog: greyed out where this device can't run it.
 fn model_button(key: String, m: &prism_ml::Manifest, on: bool) -> El {
     let b = crate::segment_button(key, &m.name, on)
         .w_full()
@@ -642,7 +671,6 @@ fn model_row(
         .child(action)
 }
 
-/// Makes model `id` the default ([`default_model`]).
 /// The tool data AI mask bakes run with: the model store and the refinement setting.
 /// `None` when the app has no model store.
 pub(crate) fn mask_models(s: &State) -> Option<MaskModels> {
@@ -662,21 +690,94 @@ fn set_refine(s: &mut State, r: Refine) {
     }
 }
 
+/// Makes model `id` the default ([`default_model`]).
 fn set_default(s: &mut State, id: &str) {
     s.settings.default_model = Some(id.to_string());
     crate::settings::save(s);
 }
 
-// ── layer settings dialog ───────────────────────────────────────────
+// ── where a model runs ──────────────────────────────────────────────
 
-/// Opens layer `id`'s settings dialog.
-pub(crate) fn open_dialog(s: &mut State, id: InstanceId) {
-    s.ai.dialog = Some(id);
+/// Where model file `m` runs: the user's order and switches ([`Settings::ai_targets`]) of
+/// the targets it can run on here, else its defaults ([`prism_ml::Manifest::targets`]).
+///
+/// [`Settings::ai_targets`]: crate::settings::Settings::ai_targets
+pub(crate) fn targets(s: &State, m: &prism_ml::Manifest) -> Targets {
+    resolve(s.settings.ai_targets.get(&m.file_key()), m.targets())
 }
 
-/// Closes the settings dialog; true when it was open (Back).
+/// The `stored` targets that are among `defaults`, in their order, followed by the defaults
+/// they lack; the defaults when there is nothing stored or it leaves no target on.
+fn resolve(stored: Option<&Targets>, defaults: Targets) -> Targets {
+    let Some(stored) = stored else {
+        return defaults;
+    };
+    let mut out: Targets = Vec::new();
+    for &(a, on) in stored.iter().chain(&defaults) {
+        if defaults.iter().any(|d| d.0 == a) && !out.iter().any(|o| o.0 == a) {
+            out.push((a, on));
+        }
+    }
+    if out.iter().any(|t| t.1) {
+        out
+    } else {
+        defaults
+    }
+}
+
+/// The targets that are on, in order.
+fn enabled(t: &Targets) -> Vec<Accelerator> {
+    t.iter().filter_map(|&(a, on)| on.then_some(a)).collect()
+}
+
+/// Turns target `a` on or off; refuses to turn off the last one on. True when it changed.
+fn toggle_target(t: &mut Targets, a: Accelerator) -> bool {
+    let on_count = t.iter().filter(|x| x.1).count();
+    match t.iter_mut().find(|x| x.0 == a) {
+        Some(x) if !(x.1 && on_count == 1) => {
+            x.1 = !x.1;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Moves target `from` to index `to`.
+fn move_target(t: &mut Targets, from: usize, to: usize) {
+    if from < t.len() && to < t.len() {
+        let x = t.remove(from);
+        t.insert(to, x);
+    }
+}
+
+/// Changes and saves the targets of installed model `id` with `f`.
+fn edit_targets(s: &mut State, id: &str, f: impl FnOnce(&mut Targets)) {
+    let Some(m) = s.ai.installed_model(id).map(|m| m.manifest.clone()) else {
+        return;
+    };
+    let mut t = targets(s, &m);
+    f(&mut t);
+    s.settings.ai_targets.insert(m.file_key(), t);
+    crate::settings::save(s);
+}
+
+/// A target row's drag id: the reorder drag ([`crate::reorder_handle`]) tracks rows by
+/// instance id, and target rows are not instances. These sit at the top of the id range,
+/// which edits never reach, and only one list is dragged at a time.
+fn target_drag_id(a: Accelerator) -> InstanceId {
+    let n = Accelerator::ALL.iter().position(|x| *x == a).unwrap_or(0);
+    InstanceId(u64::MAX - n as u64)
+}
+
+fn target_key(a: Accelerator) -> String {
+    a.name().to_ascii_lowercase()
+}
+
+// ── layer cards ─────────────────────────────────────────────────────
+
+/// Closes the card open over a layer's panel; true when one was open (Back).
 pub(crate) fn close_dialog(s: &mut State) -> bool {
-    s.ai.dialog.take().is_some()
+    s.ai.popup.take().is_some()
 }
 
 /// Sets layer `id`'s model or quality; the mask is made with them on its next Make mask.
@@ -693,45 +794,29 @@ fn choose(s: &mut State, id: InstanceId, model: Option<String>, quality: Option<
     });
 }
 
-/// The open settings dialog of a Subject / Background layer: its model (one of the
-/// installed subject models) and, for a model taking several input
-/// sizes, its quality.
-pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
-    let id = s.ai.dialog?;
-    let inst = s.find_instance(id)?;
+/// The card open over a layer's panel, whichever it is ([`Popup`]).
+pub(crate) fn popup(s: &State) -> Option<[El; 2]> {
+    match s.ai.popup.as_ref()? {
+        Popup::Models(id) => models_menu(s, *id),
+        Popup::More(id, model) => model_menu(s, *id, model),
+        Popup::InferOn(_, model) => targets_card(s, model),
+        Popup::Settings(id) => settings_card(s, *id),
+    }
+}
+
+/// A card in the style of the instance dropdown ([`crate::instance_menu`]): a section title
+/// over `body`, which scrolls when it doesn't fit.
+fn card(key: &str, title: String, body: El) -> [El; 2] {
     let t = tok::theme(true);
-    let current = layer_model(s, inst);
-    let quality = ModelQuality::of(&inst.params);
-    let mut models = col().w_full().gap(4.0);
-    let installed = s.ai.subject_models();
-    if installed.is_empty() {
-        models = models.child(
-            text("No subject model is installed yet.")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        );
-    }
-    for m in &installed {
-        let mid = m.manifest.id.clone();
-        let on = mid == current;
-        models = models.child(
-            model_button(format!("ai-model-{mid}"), &m.manifest, on).on_press(
-                move |s: &mut State| {
-                    if !on {
-                        choose(s, id, Some(mid.clone()), None);
-                    }
-                }),
-        );
-    }
-    let mut card = col()
-        .key("ai-dialog")
+    let card = crate::takes_presses(col())
+        .key(key.to_string())
         .role("dialog")
-        .label("Mask settings")
+        .label(title.clone())
         .w_full()
-        .max_w(crate::masks::MENU_W)
-        .padding(16.0)
-        .gap(10.0)
+        .max_w(420.0)
+        .max_h(480.0)
+        .padding(12.0)
+        .gap(8.0)
         .radius(20.0)
         .fill(t.card)
         .border(1.0, t.card_border)
@@ -739,22 +824,230 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
             close_dialog(s);
         })
         .child(
-            text("Mask settings")
+            text(title)
                 .font(type_::SECTION)
-                .color(t.text_secondary),
-        )
-        .child(text("Model").font(type_::TITLE).color(t.text))
-        .child(models)
-        .child(
-            text("More models can be downloaded in the Library's Settings.")
-                .font(type_::LABEL)
                 .color(t.text_secondary)
-                .wrap(),
+                .px(4.0),
+        )
+        .child(
+            col()
+                .w_full()
+                .shrink()
+                .min_h(0.0)
+                .child(body)
+                .scroll(rune::ScrollSpec {
+                    stick_bottom: false,
+                }),
         );
-    let has_quality =
-        s.ai.installed_model(&current)
-            .is_some_and(|m| m.manifest.has_quality());
-    if has_quality {
+    crate::modal_layers(key, 0.45, card, [0.0; 2])
+}
+
+fn note(s: &str) -> El {
+    text(s.to_string())
+        .font(type_::LABEL)
+        .color(tok::theme(true).text_secondary)
+        .px(4.0)
+        .wrap()
+}
+
+/// Layer `id`'s model dropdown: the installed subject models in stack-row style. A row
+/// switches the layer to its model (greyed out where this device can't run it); its "…"
+/// opens the model's menu.
+fn models_menu(s: &State, id: InstanceId) -> Option<[El; 2]> {
+    let inst = s.find_instance(id)?;
+    let t = tok::theme(true);
+    let current = layer_model(s, inst);
+    let default = default_model(s);
+    let mut list = col()
+        .key("ai-models-list")
+        .w_full()
+        .gap(crate::STACK_ROW_GAP)
+        .role("radiogroup")
+        .label("Models");
+    let installed = s.ai.subject_models();
+    if installed.is_empty() {
+        list = list.child(note("No subject model is installed yet."));
+    }
+    for m in installed {
+        let mid = m.manifest.id.clone();
+        let name = m.manifest.name.clone();
+        let is_current = mid == current;
+        let runs = m.manifest.can_run();
+        let is_default = mid == default;
+        let mut option = row()
+            .key(format!("ai-model-option-{mid}"))
+            .grow(1.0)
+            .min_w(0.0)
+            .h(crate::STACK_ROW_H)
+            .pl(8.0)
+            .gap(8.0)
+            .center_y()
+            .radius(12.0)
+            .role("radio")
+            .checked(is_current)
+            .child(crate::entry_name(name.clone(), runs).a11y_hidden())
+            .children(is_default.then(|| {
+                text("Default")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .pr(4.0)
+                    .a11y_hidden()
+            }));
+        option = if runs {
+            let chosen = mid.clone();
+            option
+                .hover(t.hover)
+                .press(t.press)
+                .label(if is_default {
+                    format!("{name}, default")
+                } else {
+                    name.clone()
+                })
+                .on_press(move |s: &mut State| {
+                    s.ai.popup = None;
+                    if !is_current {
+                        choose(s, id, Some(chosen.clone()), None);
+                    }
+                })
+        } else {
+            option
+                .disabled(true)
+                .opacity(0.45)
+                .label(format!("{name}: {CANT_RUN}"))
+        };
+        let more = runs.then(|| {
+            let mid = mid.clone();
+            crate::entry_button(
+                s,
+                format!("ai-model-more-{mid}"),
+                "ui:more",
+                &format!("More for {name}"),
+            )
+            .has_popup(rune::HasPopup::Menu)
+            .on_press(move |s: &mut State| s.ai.popup = Some(Popup::More(id, mid.clone())))
+        });
+        list = list.child(
+            crate::entry_row(format!("ai-model-row-{mid}"), is_current)
+                .child(option)
+                .children(more),
+        );
+    }
+    let body = col().w_full().gap(8.0).child(list).child(note(
+        "More models can be downloaded in the Library's Settings.",
+    ));
+    Some(card("ai-models-menu", "Model".into(), body))
+}
+
+/// Model `model`'s "…" menu: Make default, and Infer on (where it runs).
+fn model_menu(s: &State, layer: InstanceId, model: &str) -> Option<[El; 2]> {
+    let m = s.ai.installed_model(model)?;
+    let is_default = default_model(s) == model;
+    let owned = model.to_string();
+    let make_default = if is_default {
+        crate::masks::menu_item(s, "ai-make-default", "ui:check", "Default model")
+            .checked(true)
+            .disabled(true)
+            .opacity(0.45)
+    } else {
+        crate::masks::menu_item(s, "ai-make-default", "ui:check", "Make default").on_press(
+            move |s: &mut State| {
+                s.ai.popup = None;
+                set_default(s, &owned);
+            },
+        )
+    };
+    let owned = model.to_string();
+    let infer_on = crate::masks::menu_item(s, "ai-infer-on", "ui:settings", "Infer on")
+        .has_popup(rune::HasPopup::Dialog)
+        .on_press(move |s: &mut State| s.ai.popup = Some(Popup::InferOn(layer, owned.clone())));
+    let body = col().w_full().gap(2.0).child(make_default).child(infer_on);
+    Some(card("ai-model-menu", m.manifest.name.clone(), body))
+}
+
+/// Where model `model` runs: the targets its file can run on here, each with a switch, in
+/// the order tried; a row's handle drags it to another place. The last one on can't be
+/// turned off.
+fn targets_card(s: &State, model: &str) -> Option<[El; 2]> {
+    let m = s.ai.installed_model(model)?;
+    let list = targets(s, &m.manifest);
+    let n = list.len();
+    let on_count = list.iter().filter(|t| t.1).count();
+    let drag = s.stack_drag;
+    let t = tok::theme(true);
+    let mut rows = col()
+        .key("ai-targets-list")
+        .w_full()
+        .gap(crate::STACK_ROW_GAP);
+    for (i, &(a, on)) in list.iter().enumerate() {
+        let did = target_drag_id(a);
+        let key = target_key(a);
+        let owned = model.to_string();
+        let handle = crate::reorder_handle(
+            drag,
+            did,
+            i,
+            n.saturating_sub(1),
+            crate::uniform_pitches(n),
+            a.name(),
+            move |s, to| edit_targets(s, &owned, |t| move_target(t, i, to)),
+        );
+        let switch = el()
+            .key(format!("ai-target-switch-{key}"))
+            .size(56.0, 48.0)
+            .center()
+            .role("switch")
+            .label(format!("Infer on the {}", a.name()))
+            .checked(on)
+            .child(crate::widgets::switch_track(
+                &format!("ai-target-track-{key}"),
+                on,
+            ));
+        let owned = model.to_string();
+        let switch = if on && on_count == 1 {
+            // At least one target stays on.
+            switch.disabled(true).opacity(0.45)
+        } else {
+            switch.on_press(move |s: &mut State| {
+                edit_targets(s, &owned, |t| {
+                    toggle_target(t, a);
+                })
+            })
+        };
+        let r = crate::entry_row(format!("ai-target-{key}"), false)
+            .child(handle)
+            .child(
+                text(a.name())
+                    .font(type_::BODY)
+                    .color(t.text)
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(switch);
+        rows = rows.child(crate::reorder_row(drag, did, i, n, r));
+    }
+    let body = col().w_full().gap(8.0).child(rows).child(note(
+        "Tried top to bottom: when one fails, the next is used.",
+    ));
+    Some(card(
+        "ai-targets",
+        format!("{} · infer on", m.manifest.name),
+        body,
+    ))
+}
+
+/// The AI mask settings, opened beside layer `id`'s model dropdown: its sections in order
+/// (Edge refinement; later ones go below it), then Quality for a model taking several
+/// input sizes.
+fn settings_card(s: &State, id: InstanceId) -> Option<[El; 2]> {
+    let inst = s.find_instance(id)?;
+    let t = tok::theme(true);
+    let mut sections: Vec<El> = edge_refinement(s, "ai-refine").into();
+    let current = layer_model(s, inst);
+    if s.ai
+        .installed_model(&current)
+        .is_some_and(|m| m.manifest.has_quality())
+    {
+        let quality = ModelQuality::of(&inst.params);
         let buttons = ModelQuality::ALL
             .iter()
             .map(|&q| {
@@ -771,18 +1064,70 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
                     })
             })
             .collect();
-        card = card
-            .child(text("Quality").font(type_::TITLE).color(t.text))
-            .child(crate::segmented_control(buttons));
+        sections.push(text("Quality").font(type_::TITLE).color(t.text).pt(8.0));
+        sections.push(crate::segmented_control(buttons));
     }
-    card = card.child(row().w_full().justify_end().child(
-        crate::value_entry::dialog_button("ai-dialog-done", "Done", true).on_press(
-            |s: &mut State| {
-                close_dialog(s);
-            },
-        ),
-    ));
-    Some(crate::modal_layers("ai-dialog", 0.45, card, [0.0; 2]))
+    let body = col().w_full().gap(4.0).px(4.0).children(sections);
+    Some(card("ai-dialog", "Mask settings".into(), body))
+}
+
+/// Layer `id`'s model dropdown button (the model's name and a chevron) and, beside it, the
+/// mask settings button.
+fn model_picker(s: &State, id: InstanceId) -> El {
+    let t = tok::theme(true);
+    let model = s
+        .find_instance(id)
+        .map(|i| layer_model(s, i))
+        .unwrap_or_default();
+    let name = (s.ai.installed_model(&model))
+        .map_or_else(|| "No model".to_string(), |m| m.manifest.name.clone());
+    let open = s.ai.popup == Some(Popup::Models(id));
+    let dropdown = row()
+        .key(format!("ai-model-dropdown-{}", id.0))
+        .h(MODEL_ROW_H)
+        .min_w(0.0)
+        .shrink()
+        .pl(6.0)
+        .pr(4.0)
+        .gap(2.0)
+        .center_y()
+        .radius(12.0)
+        .hover(t.hover)
+        .press(t.press)
+        .role("button")
+        .has_popup(rune::HasPopup::Dialog)
+        .expanded(open)
+        .label(format!("Model: {name}"))
+        .child(
+            text(name)
+                .font(type_::TITLE)
+                .color(t.text)
+                .min_w(0.0)
+                .shrink()
+                .nowrap()
+                .a11y_hidden(),
+        )
+        .child(crate::icon(s, "ui:chevron", 18.0).a11y_hidden())
+        .on_press(move |s: &mut State| {
+            s.ai.popup = (!open).then_some(Popup::Models(id));
+        });
+    row()
+        .key(format!("ai-picker-{}", id.0))
+        .w_full()
+        .h(MODEL_ROW_H)
+        .gap(2.0)
+        .center_y()
+        .child(dropdown)
+        .child(
+            crate::panel_button(
+                s,
+                format!("ai-settings-{}", id.0),
+                "ui:settings",
+                "Mask settings",
+            )
+            .has_popup(rune::HasPopup::Dialog)
+            .on_press(move |s: &mut State| s.ai.popup = Some(Popup::Settings(id))),
+        )
 }
 
 // ── layer panel ─────────────────────────────────────────────────────
@@ -806,15 +1151,17 @@ fn failed(s: &State, id: InstanceId) -> bool {
     s.ai.errors.contains_key(&id) && !s.ai.baking.contains_key(&id)
 }
 
-/// What a Subject / Background layer's panel shows over its sliders: why it can't make a
-/// mask (no model, the last run's error), and Make mask, which runs its model (for its first
-/// mask, and again after the photo or its model changed).
+/// What a Subject / Background layer's panel shows over its sliders: its model dropdown and
+/// mask settings ([`model_picker`]), why it can't make a mask (no model, the last run's
+/// error), and Make mask, which runs its model (for its first mask, and again after the
+/// photo or its model changed).
 pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
     let t = tok::theme(true);
     let mut c = col()
         .key(format!("ai-status-{}", id.0))
         .w_full()
-        .py(STATUS_PAD);
+        .py(STATUS_PAD)
+        .child(model_picker(s, id));
     if let Some(note) = status_note(s, id) {
         c = c.child(
             row().w_full().h(NOTE_H).center_y().child(
@@ -857,10 +1204,12 @@ pub(crate) fn status_h(s: &State, id: InstanceId) -> f32 {
         0.0
     };
     let error = if failed(s, id) { ERROR_H } else { 0.0 };
-    2.0 * STATUS_PAD + note + error + MAKE_H
+    2.0 * STATUS_PAD + MODEL_ROW_H + note + error + MAKE_H
 }
 
 const STATUS_PAD: f32 = 6.0;
+/// The model dropdown's row ([`model_picker`]).
+const MODEL_ROW_H: f32 = 48.0;
 /// A note's line, and room for three lines of a run's error.
 const NOTE_H: f32 = 32.0;
 const ERROR_H: f32 = 54.0;
