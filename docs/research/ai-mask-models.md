@@ -219,171 +219,180 @@ Reading (section 5's order):
 
 Decision for IS-Net: stay on the GPU (fp16: 170 ms, IoU 0.986). The NPU's gain (about 50 ms) doesn't pay for the lower accuracy and per-SoC files. Keep a16w8 + AOT as the NPU route to try for the heavier models. Finding the int8 culprit needs per-layer bisection (files that output intermediate tensors); parked.
 
-## 6. Medium and heavy models (2026-12-07)
+## 6. Medium and heavy models (2026-12-07, revised)
 
-**Licence stance (owner, 2026-12-07):** Prism is an open-source app and these models are not used to make money, so non-commercial training-data terms (DIS5K, DUTS and similar) are accepted. The BLOCKED verdicts below are kept as facts but no longer rule a model out. Conversion is now the deciding filter: a model must run on the phone's GPU and/or NPU without graph surgery (the reason the earlier BiRefNet Lite port was dropped).
+**Rules (owner, 2026-12-07).** Prism is open source and not sold, so non-commercial training-data terms are acceptable. Exclude only a licence that forbids redistribution of the weights or use in an open-source app. GPL weights would be noted and flagged. BiRefNet is allowed again only without graph surgery (no hand-written op replacement, no reshape rewrite of the kind the BiRefNet Lite port needed). The deciding filter is GPU and/or NPU cleanliness on the owner's Dimensity 9400, converted with a standard tool (litert-torch, ai-edge-torch or onnx2tf).
 
-Question: a medium and a heavy mask model next to IS-Net (fast). Criteria in order: edge accuracy, LiteRT conversion with standard ops, commercial licence (code, weights and training data), size, phone speed. Research only: nothing downloaded beyond model cards, licence files, papers and small metadata. Sections 1–12 still hold except where 6.7 says so.
+**Filter used in this section.**
+- GPU (VERIFIED, LiteRT v2.4.1 `tflite/delegates/gpu/common/model_builder.cc`, https://github.com/google-ai-edge/LiteRT/blob/v2.4.1/tflite/delegates/gpu/common/model_builder.cc): the builtin ops listed there include BATCH_MATMUL, GATHER, GELU, MEAN, SOFTMAX, SPLIT, TILE, RESIZE_BILINEAR, TRANSPOSE_CONV, LOGISTIC and PAD. Not in the list: GATHER_ND, SCATTER_ND, BROADCAST_TO, ARG_MAX, ERF. Slicing is accepted for 3-D and 4-D tensors only (line 2267). The owner's rules (tensors at most 4-D, GATHER only with 1-D indices) are taken from the brief; the 1-D index rule was not re-read in source.
+- NPU (VERIFIED, `litert/vendors/mediatek/compiler/MediaTek_Neuro_Compiler.md`, https://github.com/google-ai-edge/LiteRT/blob/v2.4.1/litert/vendors/mediatek/compiler/MediaTek_Neuro_Compiler.md): supports CONV, DEPTHWISE_CONV, TRANSPOSE_CONV, BATCH_MATMUL, SOFTMAX, GELU, MEAN, SPLIT, TILE, SLICE, STRIDED_SLICE, RESIZE_BILINEAR, LOGISTIC, PRELU, L2 and RMS/LAYER normalisation composites. It has no GATHER, GATHER_ND, SCATTER or POW entry. Any NPU route needs a16w8 with AOT (section 5), and no model in this section has been run that way.
+- Fails the GPU filter if: it has deformable conv (torchvision `deform_conv2d`), a window-attention or multi-view reshape to rank 5 or 6, an `unfold` used for patches, or an argmax-indexed gather.
 
-**Headline.** No candidate is licence-clean today. Every high-accuracy general DIS model (BiRefNet general, BiRefNet_HR, MVANet, BEN2) is trained on DIS5K-TR, and DIS5K's terms are non-commercial (section 2). The one clean-looking option, InSPyReNet, is trained on DUTS-TR, whose terms I could not verify. Both slots are blocked on the same legal question as the current BiRefNet lite and IS-Net.
+**Headline.** No medium or heavy model passes the filter as shipped. The one medium candidate that passes on architecture is InSPyReNet-Res2Net50 (DUTS-TR), and its checkpoint states no licence. Every BiRefNet release, BEN2, MVANet and PDFNet fails on either deformable conv or 6-D window reshapes. The heavy slot has no clean pick.
 
-Tags: **VERIFIED** (read in a source, URL given), **INFERRED** (derived, reasoning given), **UNVERIFIED** (not checked).
+**Tags.** VERIFIED (read in a source or card, URL given). INFERRED (derived, reasoning given). Open questions are in 6.7 and 7.5.
 
 ### 6.1 Method and budget
 
-- **Phone time** = MACs × 1.06 ms per GMAC. The constant is IS-Net's measured 170 ms on the owner's phone GPU over 160 GMAC (section 2). Linear scaling is INFERRED. Attention-heavy models get ×1.5 for memory-bound ops (INFERRED). Expect ±2×. No candidate has been measured on a device.
-- **Budget:** heavy ≤ 25× IS-Net FLOPs (≤ ~4 TMAC) and ≤ 5 s per photo including passes. Medium target ≤ ~1 s (INFERRED: "between IS-Net and heavy").
-- **Input size** counts only if the model was trained at that size or its authors show it works there (owner rule).
-- **Metrics.** S = S-measure, wF = weighted F (Fβω), Fβmax = max F, E = E-measure, M = MAE, HCE = human correction effort (lower is better), SAD/MSE for Composition-1k matting. Each paper's numbers come from its own protocol, so cross-paper gaps are only indicative.
+- Phone time = MACs × 1.06 ms per GMAC (IS-Net: 170 ms on the owner's phone GPU over 160 GMAC, section 2; INFERRED linear). Attention-heavy models get ×1.5 for memory-bound ops (INFERRED). Expect ±2×. Only the litert-community cards for MODNet, ormbg, DIS-ISNet and U-2-Net report device numbers. They are self-reported (VERIFIED as claims), and the DIS-ISNet GPU time of about 11 ms is implausible for 160 GMAC, so it is not used.
+- Budget: heavy ≤ 25× IS-Net FLOPs (≈ 4 TMAC) and ≤ 5 s per photo including passes. Medium target ≈ 1 s (INFERRED).
+- Input size counts only if the model was trained at that size (owner rule).
+- Metrics: S = S-measure, wF = weighted F, Fmax = max F, M = MAE, HCE = human correction effort (lower is better). Each paper's numbers come from its own protocol.
 
-### 6.2 Published cost, 1024² (same source)
+### 6.2 Published cost (BiRefNet paper, 1024², VERIFIED https://arxiv.org/html/2401.03407v5, Table 7)
 
-BiRefNet paper Table 7, the only table here with params and MACs for several models (**VERIFIED**, https://arxiv.org/html/2401.03407v5):
-
-| Model | Params | MACs (G) | Runtime ms (paper GPU) | DIS-TEs HCE / Fω | Phone est. ms (×1.06; ×1.5 if attention) |
-|---|---|---|---|---|---|
-| IS-Net | 44 M | 160 | 16.0 | 1016 / .726 | 170 (measured) |
-| BiRefNet Swin-T (lite) | 39 M | 231 | 40.9 | 980 / .822 | 245–370 (INFERRED) |
-| BiRefNet PVTv2-b2 | 35 M | 195 | 47.8 | 969 / .838 | 207–310 (INFERRED) |
-| BiRefNet Swin-B | 101 M | 561 | 61.4 | 954 / .855 | 590–890 (INFERRED) |
-| BiRefNet Swin-L | 215 M | 1143 | 83.3 | 916 / .858 | 1210–1810 (INFERRED) |
-
-Correction to an earlier BiRefNet section (removed; see git history): the lite model is 231 GMAC in total, not 170. The 170 figure was conv-only (an earlier BiRefNet section (removed; see git history) already says the true total is higher). The params are 39 M in the paper; an earlier BiRefNet section (removed; see git history)'s 44.6 M is an ONNX initializer count and is not reconciled here (INFERRED).
-
-### 6.3 Dataset terms that decide the verdicts
-
-| Dataset | Terms found | Verdict | Source |
+| Model | Params | MACs (G) | Phone est. ms (×1.06; ×1.5 if attention) |
 |---|---|---|---|
-| DIS5K (DIS-TR/VD/TE) | Non-commercial research and education. Commercial use prohibited without permission. Distribution prohibited. | **Blocks** any weights trained on it | section 2 (VERIFIED earlier); https://xuebinqin.github.io/dis/index.html |
-| DUTS-TR | No authors' licence text found. A mirror labels cc-by-nc-4.0 (the mirror's choice). Voxel51 and Dataset Ninja say unknown. | **UNKNOWN**. Check the original page before relying on it | https://huggingface.co/datasets/nobg/DUTS (VERIFIED, mirror); https://huggingface.co/datasets/Voxel51/DUTS (VERIFIED, "unknown") |
-| AIM-500 | Release agreement: MIT. Cite the paper. Image copyright stays with the original owners. | Clear (MIT), with the image-copyright caveat | https://jizhizili.github.io/files/aim_dataset_agreement/AIM-500_Dataset_Release_Agreement.pdf (VERIFIED, read) |
-| P3M-10k | Release agreement: MIT. Indemnity. Image copyright stays with the original owners. | Clear (MIT), same caveat | https://jizhizili.github.io/files/p3m_dataset_agreement/P3M-10k_Dataset_Release_Agreement.pdf (VERIFIED, read) |
-| Adobe Deep Image Matting (source of Composition-1k) | FBA's README: its models are "covered by the Adobe Deep Image Matting Dataset License Agreement … noncommercial purposes" | **Blocks** Composition-1k-trained weights (FBA, ViTMatte) | https://github.com/MarcoForte/FBA_Matting (VERIFIED). Composition-1k's own terms not found; access is through the authors and backgrounds come from COCO and VOC (search, UNVERIFIED) |
-| Distinctions-646 | No licence text. A listing says "Other", for educational use | UNCLEAR | https://hyper.ai/en/datasets/19455 (VERIFIED, listing only) |
-| HRSOD, UHRSD, HRS10K, PPM-100, HIM2K, AM-2k, TR-humans, Human-2k/BG-20k | Not checked | UNVERIFIED | — |
+| IS-Net | 44 M | 160 | 170 (measured) |
+| BiRefNet Swin-T (lite) | 39 M | 231 | 245–370 (INFERRED) |
+| BiRefNet PVTv2-b2 | 35 M | 195 | 207–310 (INFERRED) |
+| BiRefNet Swin-B | 101 M | 561 | 590–890 (INFERRED) |
+| BiRefNet Swin-L | 215 M | 1143 | 1210–1810 (INFERRED) |
+| BiRefNet_HR (2048) | 215 M | ≈ 4600 (×4 of 1024, INFERRED) | 4900–9700 (INFERRED), over the 4 TMAC cap |
 
-### 6.4 Medium slot: candidates
+### 6.3 Licences (each model's code and weights)
 
-Ranked by edge accuracy that is verified, then by licence.
+| Model | Code | Weights / training data | Verdict under the owner's rule |
+|---|---|---|---|
+| BiRefNet family (general, lite, HR, dynamic, portrait, matting) | MIT (HF tag, VERIFIED: https://huggingface.co/ZhengPeng7/BiRefNet) | General set includes DIS5K-TR, DUTS-TR, HRSOD, UHRSD, P3M-10k, TR-humans (VERIFIED, README) | OK |
+| BiRefNet-V2 (DIS5K, lite-DIS5K) | MIT (HF tag, VERIFIED: https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K) | DIS5K (non-commercial, accepted) | OK. Backbone is DINOv3, whose licence allows redistribution with conditions (VERIFIED, https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md, "non-exclusive, worldwide, royalty-free … to distribute"). Keep the notice |
+| BEN2 Base (PramaLLC) | MIT (HF card, VERIFIED: https://huggingface.co/PramaLLC/BEN2) | DIS5K plus a proprietary 22K set (card). The refiner is in the commercial model, not in the open Base | OK. Base only |
+| InSPyReNet (plemeri) | MIT (VERIFIED: https://github.com/plemeri/InSPyReNet/blob/main/LICENSE) | Checkpoints from the model zoo give no licence (VERIFIED, docs/model_zoo.md). Trained on DUTS-TR (VERIFIED) | **Flag.** Code OK. A checkpoint with no licence grants no redistribution right, so ask the authors before re-hosting |
+| MVANet | MIT (earlier GitHub API note, not re-checked here) | DIS5K-TR (VERIFIED, earlier README read) | OK on data. Architecture fails (7.1) |
+| PDFNet (CVPR 2026) | MIT (VERIFIED: https://github.com/Tennine2077/PDFNet/blob/main/LICENSE) | DIS-TR checkpoint (VERIFIED, README). Needs Swin-B weights (Swin license not checked) and Depth Anything V2 (licence not checked) | Flag: inference depth dependency and backbone licences unchecked |
+| RMBG-2.0 (BRIA) | HF licence tag "other" (VERIFIED via HF API). CC BY-NC per the card read in the earlier section (VERIFIED) | Gated: the file, including `birefnet.py`, returns "access restricted" without a login (VERIFIED) | Non-commercial is acceptable under the owner's rule, but the model cannot be inspected or downloaded here. Parked |
+| RMBG-1.4 (BRIA) | HF licence tag "other" (VERIFIED, https://huggingface.co/briaai/RMBG-1.4) | IS-Net architecture, 1024 input | Same cost as IS-Net, so not a medium or heavy pick |
+| ormbg (schirrmacher) | Apache-2.0 (VERIFIED, HF tag and LiteRT card, https://huggingface.co/litert-community/ormbg-LiteRT) | Training data not stated in the card | OK. IS-Net-class |
+| DIS-ISNet LiteRT (litert-community) | Apache-2.0 (VERIFIED, card) | DIS5K (non-commercial, accepted) | OK. IS-Net-class |
+| U-2-Net LiteRT (litert-community) | Apache-2.0 (VERIFIED, card) | DUTS-TR (VERIFIED, from the U²-Net card). Input 320 | Not medium: trained at 320 |
+| MODNet | Apache-2.0 (VERIFIED, README and card) | Own portrait set (VERIFIED, paper); SPS pretraining for some baselines (VERIFIED, paper), not confirmed for MODNet (INFERRED) | OK |
+| FBA Matting | MIT (VERIFIED, https://github.com/MarcoForte/FBA_Matting/blob/master/LICENSE) | Adobe Image Matting Dataset, "noncommercial purposes" (VERIFIED, README) | OK under the owner's rule (non-commercial, redistribution allowed) |
+| GCA Matting | MIT (VERIFIED, https://github.com/Yaoyi-Li/GCA-Matting/blob/master/LICENSE) | Adobe data, "noncommercial" (VERIFIED, README) | OK under the owner's rule |
+| ViTMatte | MIT (VERIFIED, https://github.com/hustvl/ViTMatte/blob/main/LICENSE) | Composition-1k and Distinctions-646 (VERIFIED, README). Weights licence not stated | Flag: weights licence not stated, data is non-commercial Adobe-derived |
+| CascadePSP | MIT (VERIFIED, https://github.com/hkchengrex/CascadePSP/blob/master/LICENSE) | Pretrained model is on Google Drive with no licence (VERIFIED, docs/models.md) | Out of scope (dedicated refiner, section 7 scope) |
+| MatteFormer | Code licence Apache-2.0 per a mirror search excerpt, not opened | No weights found in search | Excluded: no weights |
 
-| Rank | Model | Params / FLOPs | Trained size | Key metrics | Conversion risk | Licence verdict | Est. phone time | Over budget? |
-|---|---|---|---|---|---|---|---|---|
-| M1 | **InSPyReNet-SwinB, DUTS-TR checkpoint** (https://github.com/plemeri/InSPyReNet) | ~93 M (INFERRED from the 374 MB fp32 ONNX, https://huggingface.co/PinkPixel/inspyrenet-onnx); MACs not published | 384² LR and 1024² HR, pyramid blending. **No HR training data** (VERIFIED, paper) | DUTS-TE Sα .931 / Fmax .927 / MAE .024; DAVIS-S Fmax .959; HRSOD-TE Fmax .949; UHRSD-TE Fmax .938 (VERIFIED, paper Tab. 3, https://openaccess.thecvf.com/content/ACCV2022/papers/Kim_Revisiting_Image_Pyramid_Structure_for_High_Resolution_Salient_Object_Detection_ACCV_2022_paper.pdf) | Medium-high. Swin-B (LayerNorm, GELU, windowed attention, same class as BiRefNet's Swin). Pyramid blending stays on the host (INFERRED) | Code MIT (VERIFIED, GitHub API). Checkpoint has no stated licence (VERIFIED, model zoo). Trained on DUTS-TR, so **UNKNOWN** until DUTS is clear | 2.4–5 s (INFERRED: InSPyReNet runs at 2.2 FPS on an RTX 3090 and MVANet at 4.6 FPS, both VERIFIED at https://arxiv.org/html/2404.07445v1; so InSPyReNet ≈ 2× MVANet) | Not over 5 s, but well over the ~1 s medium target |
-| M2 | InSPyReNet-Res2Net50, DUTS-TR | Not published; conv-only backbone | 384² LR and 1024² HR | DUTS-TE Sα .904 / Fmax .892 / MAE .035 (VERIFIED, paper backbone table). The paper does **not** use Res2Net50 for HR, citing ERF limits (VERIFIED) | Low (conv only; INFERRED) | As M1 (UNKNOWN until DUTS is clear) | Not estimated (no MACs); should be below M1 (INFERRED) | No (INFERRED) |
-| — | BiRefNet Swin-T (lite), reference only | 39 M / 231 GMAC (VERIFIED) | 1024 | DIS-VD S .882 / wF .830 / HCE 1175 (VERIFIED, https://github.com/ZhengPeng7/BiRefNet) | High (DCN and Swin). Failed on the owner's phone (an earlier BiRefNet section (removed; see git history)) | **BLOCKED** (DIS5K) | 0.25–0.37 s (INFERRED) | No. Removed |
+### 6.4 Medium slot
 
-**Note.** The DIS5K-trained InSPyReNet checkpoints in the model zoo (for example SwinB DIS5K and the "Plus Ultra" mixes) are not usable. Only the "DUTS-TR" checkpoint avoids DIS5K (VERIFIED, model zoo list).
+| Rank | Model | Params / MACs | Trained size | Key metrics | GPU / NPU clean? | Evidence | Conversion risk | Phone est. | Over budget? |
+|---|---|---|---|---|---|---|---|---|---|
+| M1 | **InSPyReNet-Res2Net50, DUTS-TR** (https://github.com/plemeri/InSPyReNet) | Not published (INFERRED: conv-only, so below the SwinB 93 M) | 384 LR, 1024 HR (VERIFIED, paper). The paper does not use Res2Net50 at HR | DUTS-TE Sα .904, Fmax .892, M .035 (VERIFIED, paper backbone table) | **Yes, likely** (INFERRED). Backbone is conv-only (`lib/backbones/Res2Net_v1b.py`). Context module uses 3-D `bmm` and bilinear `interpolate` (`lib/modules/attention_module.py` 78–95, `lib/InSPyReNet.py` 39–41; VERIFIED). BATCH_MATMUL and RESIZE_BILINEAR are in the GPU list | No LiteRT conversion or GPU report found (search, VERIFIED: no InSPyReNet hits on litert-community or qualcomm/ai-hub) | Low–medium: Res2Net splits; the multi-scale pyramid blending stays on the host (INFERRED) | 0.2–0.4 s (INFERRED: 1–2× IS-Net) | No |
+| M2 | BiRefNet-V2-lite-DIS5K (https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K) | Small: 70.8 MB safetensors (VERIFIED), so roughly 18 M params if fp32 (INFERRED) | 1024 (VERIFIED, config `ir_size` 1024) | Not extracted from the paper | **No as shipped.** DINOv3-S+ ViT backbone (4-D attention, VERIFIED `bbv2_blocks.py` 224–226). The decoder's SGG window attention reshapes to 6-D (`bbv2_blocks.py` 599–608, VERIFIED) and the inward-reference patch layout uses `unfold` (`bbv2_blocks.py` 37, VERIFIED) | No LiteRT report found | Fails only at the decoder's window reshapes. Rewriting them is the same kind of reshape surgery the owner ruled out | 0.5–1 s (INFERRED) | No |
+| M3 | BiRefNet_lite-DCN (litert-community/BiRefNet-Lite, fp32, 184 MB) | 39 M / 231 GMAC (VERIFIED, paper) | 1024 | DIS-VD S .882, wF .830 (VERIFIED, README) | **No.** Default `dec_att = 'ASPPDeformable'` (`BiRefNet config.py:60`, VERIFIED) calls torchvision `deform_conv2d` (`models/modules/deform_conv.py:3,57`, VERIFIED). Swin-T window reshapes are 6-D (`models/backbones/swin_v1.py`, VERIFIED) | The litert-community card (VERIFIED, https://huggingface.co/litert-community/BiRefNet-Lite) gives no delegate result and does not say how DCN was converted. The owner's earlier port failed on the phone. Search results describe a GridSample rewrite of DCN for ONNX/WebGPU (https://huggingface.co/CoderViking/birefnet-lite-onnx, from a search excerpt, not opened). That is the surgery the owner excluded | High | 0.25–0.37 s (INFERRED) | No |
 
-### 6.5 Heavy slot: candidates
+**Not candidates, with reasons.**
+- BiRefNet with a PVTv2 or conv backbone: no such checkpoint is released. The ZhengPeng7 model list has only Swin and DINOv3 checkpoints (VERIFIED, HF API). Training one is out of scope.
+- BiRefNet-portrait (Swin-L, MIT, 885 MB; VERIFIED): fails for the same DCN and Swin reasons as the general model. Relevant to the people slot in section 4.
 
-| Rank | Model | Params / FLOPs | Trained size | Key metrics | Conversion risk | Licence verdict | Est. phone time | Over budget? |
-|---|---|---|---|---|---|---|---|---|
-| H1 | **BiRefNet, general, swin_v1_large** (https://github.com/ZhengPeng7/BiRefNet) | 215 M / 1143 GMAC (VERIFIED, paper Tab. 7) | 1024 | DIS-VD S .911 / wF .875 / HCE 1069 (VERIFIED, README). Training includes DIS5K-TR, DIS-TEs, DUTS-TR_TE, HRSOD, UHRSD, HRS10K, P3M-10k and TR-humans (VERIFIED, README) | High. DCN plus Swin, as with lite, which failed on the phone. The official release has ONNX for every weight (VERIFIED, README), but it is DCN-decomposed like lite (INFERRED) | Code MIT (VERIFIED, README). The 1024 model's HF tag was not fetched (UNVERIFIED; the HR and matting cards are MIT). **BLOCKED**: DIS5K-TR in the training set | 1.2–2.4 s (INFERRED) | No |
-| H2 | **BEN2 Base** (https://huggingface.co/PramaLLC/BEN2) | ~95 M (INFERRED from 381 MB fp32 safetensors). Architecture expands MVANet's core ideas, plus a confidence refiner (VERIFIED, https://arxiv.org/abs/2501.06230). Backbone not confirmed (UNVERIFIED) | 1024 (INFERRED) | DIS-VD (VERIFIED, BEN paper Tab. 1). Base: Fβmax .923 / S .916 / M .031. Base+Refiner: Fβmax .919 / Fβω .896 / Eφm .959 / S .917 / M .027 | Low-medium. An official ONNX exists: `BEN2_Base.onnx` 223 MB (VERIFIED, HF file list). Community int8 (131 MB) and int4 (93 MB) (VERIFIED, https://huggingface.co/moonbox-dev/BEN2-ONNX). **The refiner has no published ONNX** (UNVERIFIED) | **BLOCKED**: DIS5K, plus a proprietary 22K-image set (VERIFIED, HF card). The card says the open Base is MIT and a commercial model is sold separately | 1.2–2.4 s (INFERRED) | No |
-| H3 | MVANet (https://github.com/qianyu-dlut/mvanet) | ~94 M (VERIFIED, BEN paper text, which describes MVANet); Swin-B, 5 views (1 global + 4 patches, VERIFIED, MVANet ablation) | 1024 | DIS-VD Fβmax .913 / Fβω .856 / Eφm .938 / S .905 / M .036 (VERIFIED, BEN Tab. 1). DIS-TE1 maxF .893, DIS-TE2 .925 (VERIFIED, MVANet arXiv table). 4.6 FPS on RTX 3090 (VERIFIED) | High. Multi-view batching plus Swin | Code MIT (VERIFIED, GitHub API). **BLOCKED**: weights trained on DIS5K (VERIFIED, README) | 1.2–2.4 s (INFERRED) | No |
-| H4 | BiRefNet_HR, general, 2048 (https://huggingface.co/ZhengPeng7/BiRefNet_HR) | 215 M (INFERRED; file size 444 MB, bf16-like); ~4.6 TMAC at 2048 (INFERRED: 4× the 1024 model) | **2048** (VERIFIED, README release note: "trained on images in 2048x2048") | DIS-VD S .927 / wF .894 / HCE 881 (VERIFIED, README). Lowest HCE of the general models in the README | Highest. Swin-L at 2048 | MIT (VERIFIED, HF tag). **BLOCKED**: DIS-TR in the list. Also AIM-500 (MIT), HIM2K, PPM-100, AM-2k, Distinctions-646 (unclear) | 4.9–9.7 s (INFERRED) | **Yes**: over 5 s, and ~29× IS-Net FLOPs, over the 25× cap |
-| H5 | BiRefNet_dynamic, general, 256–2304 (https://huggingface.co/ZhengPeng7/BiRefNet_dynamic) | File size equal to H4's (VERIFIED), so probably Swin-L (INFERRED) | Any size 256–2304 (VERIFIED, README) | Not extracted (UNVERIFIED) | High (as H1). Dynamic input is a plus | MIT tag (VERIFIED). Training list not extracted (UNVERIFIED) | 1.2–2.4 s at 1024 (INFERRED) | No at 1024 |
-| H6 | SAM 3, facebook/sam3 (https://github.com/facebookresearch/sam3) | ~0.85 B params (INFERRED from 3.44 GB safetensors, VERIFIED size) | Not stated (UNVERIFIED) | Not checked (UNVERIFIED) | Very high. Concept or text prompting, not promptless salient-object mode (UNVERIFIED) | SAM License, 19 Nov 2025 (VERIFIED, LICENSE): royalty-free, worldwide, redistribution needs a copy of the agreement, indemnity clause, military and sanctions limits. Third-party summaries say Meta may change terms (UNVERIFIED) | Not estimated; over budget likely (INFERRED) | Yes (INFERRED) |
-| H7 | DiffDIS, arXiv 2410.10105 (https://arxiv.org/abs/2410.10105) | Not checked. Diffusion U-Net | Not checked | Author-reported state of the art on DIS5K (search, UNVERIFIED) | Very high (multi-step diffusion) | UNVERIFIED (code and weights availability not checked) | Not estimated; over budget likely (INFERRED) | Yes (INFERRED) |
+**Medium pick, runner-up.**
+- **Pick: InSPyReNet-Res2Net50 (DUTS-TR).** Only medium candidate with a conv-only backbone. Conversion has not been tried. Its checkpoint has no stated licence.
+- **Runner-up: BiRefNet-V2-lite-DIS5K.** Small and DCN-free. Only its decoder's window reshapes fail the filter, and the owner ruled those rewrites out.
 
-**Excluded, with reasons.**
-- **RMBG-2.0:** CC BY-NC, with a paid commercial agreement (VERIFIED, section 2 and the BRIA model card).
-- **BiRefNet-V2 S+ (DINOv3):** no general-use weights and no ONNX, plus DINOv3 terms (VERIFIED, an earlier BiRefNet section (removed; see git history)).
-- **SAM 2.1 Hiera-T:** Apache-2.0 (VERIFIED, HF tag, https://huggingface.co/facebook/sam2.1-hiera-tiny), about 39 M params (INFERRED from the 156 MB file). Prompt-based (points or boxes). A tap-to-select workflow would be a new UI, so it needs your approval first (your escape-hatch rule).
-- **SAM2-UNeXT** (https://github.com/WZH0120/SAM2-UNeXT): Apache-2.0 code (VERIFIED, GitHub API). Training data not checked (UNVERIFIED).
-- **MatAnyone:** S-Lab License 1.0, non-commercial (VERIFIED, https://github.com/pq-yang/MatAnyone/blob/main/LICENSE).
-- **PixelMatte** (https://huggingface.co/WhiteYC/PixelMatte): Apache-2.0 tag (VERIFIED), but a pixel-space diffusion transformer and a trimap-style example (INFERRED over budget).
-- **FCLM** (arXiv 2601.12080): no licence found (UNVERIFIED).
+### 6.5 Heavy slot
 
-**Recommendations, medium and heavy.**
-- **Medium: InSPyReNet-SwinB, DUTS-TR checkpoint (M1).** It has the best verified HR edge numbers among candidates without DIS5K, with MIT code. Blockers: the DUTS terms are unknown, the estimate is 2.4–5 s against a ~1 s target, and Swin-B conversion is risky. A cheaper variant is to drop to two scales (384 and 1024), which I expect to cut time by roughly a third (INFERRED, to be measured).
-- **Medium runner-up: InSPyReNet-Res2Net50 (M2).** Conv-only, so likely easier to convert and faster. It is weaker (DUTS-TE Fmax .892 against .927) and the paper says not to use it at HR.
-- **Heavy: BiRefNet general Swin-L at 1024 (H1).** Best-documented general model at ≤25× cost (7× IS-Net FLOPs, 4.9× params). Blocked by DIS5K, and conversion needs the same DCN and Swin work that failed on the phone.
-- **Heavy runner-up: BEN2 Base (H2).** It has the best verified DIS-VD edge numbers, and an official ONNX exists, which lowers conversion risk. It adds a proprietary training set and a paid commercial product, so it is harder to clear than H1.
-- **Not recommended for the heavy slot:** BiRefNet_HR (H4). It is the most accurate verified general model, but it is over budget and over the cap. Keep it as the accuracy reference. SAM 3 and DiffDIS are over budget and unfit.
-- **If DIS5K cannot be cleared,** the heavy slot has no clean candidate. Three routes: (a) ask the DIS5K authors for commercial permission, (b) train a heavy model on clean data (P3M and AIM-500 are MIT, but their image copyright is not), (c) accept InSPyReNet for both slots once DUTS is cleared.
+| Rank | Model | Params / MACs | Trained size | Key metrics | GPU / NPU clean? | Evidence | Conversion risk | Phone est. | Over budget? |
+|---|---|---|---|---|---|---|---|---|---|
+| H1 | **BEN2 Base** (https://huggingface.co/PramaLLC/BEN2) | ≈ 95 M (INFERRED from 381 MB safetensors) | 1024 (INFERRED) | DIS-VD Fmax .923, S .916, M .031 (VERIFIED, BEN paper Tab. 1) | **No as shipped.** No DCN (no `deform` in `BEN2.py`, VERIFIED). Swin-style backbone (embed 128, window 12) with 6-D `window_partition` (`BEN2.py` 59–70, VERIFIED). Multi-scale attention modules MCLM and MCRM (`BEN2.py` 726–877, VERIFIED) | Official `BEN2_Base.onnx`, 223 MB (VERIFIED, file list). Community int8 ONNX, 131 MB, and int4, 93 MB (VERIFIED, https://huggingface.co/moonbox-dev/BEN2-ONNX). No LiteRT or GPU report found | Window reshapes to 6-D are the only blocker in the source. Decoder InstanceNorm (`BEN2.py` 627) risks fp16 overflow (INFERRED) | 1.2–2.4 s (INFERRED) | No |
+| H2 | BiRefNet-V2 (V2-DIS5K, https://huggingface.co/ZhengPeng7/BiRefNet-V2-DIS5K) | 625 MB safetensors (VERIFIED) | 1024 | Not extracted | **No.** Same SGG 6-D window reshapes as M2 | None | Same as M2 | 1.5–3 s (INFERRED) | No |
+| H3 | MVANet (https://github.com/qianyu-dlut/mvanet) | ≈ 94 M (BEN paper text) | 1024 | DIS-VD Fmax .913, wF .856 (VERIFIED, BEN Tab. 1) | **No.** Five-view batching with a 6-D `rearrange` (`model/MVANet.py` `image2patches`, VERIFIED). Swin-B backbone. Hard-coded `.cuda()` calls (VERIFIED) | None | High | 1.2–2.4 s (INFERRED) | No |
+| H4 | PDFNet-SwinB (https://github.com/Tennine2077/PDFNet) | Not published (≈ Swin-B) | 1024 (INFERRED) | DIS-VD Fmax .915, DIS-TE .915 (from search excerpt of the repo, not opened) | **No.** Swin-B with window 12 (`models/swin_transformer.py`, 6-D, INFERRED). Needs Depth Anything V2 depth (README, VERIFIED) | None | High | Not estimated; over budget likely | Likely no |
+| H5 | BiRefNet general, Swin-L (https://huggingface.co/ZhengPeng7/BiRefNet) | 215 M / 1143 GMAC (VERIFIED) | 1024 | DIS-VD S .911, wF .875, HCE 1069 (VERIFIED, README) | **No.** DCN plus Swin 6-D (7.3) | Same as M3 | High | 1.2–2.4 s (INFERRED) | No |
+| H6 | BiRefNet_HR (2048) | ≈ 4.6 TMAC (INFERRED) | 2048 (VERIFIED, README) | DIS-VD S .927, HCE 881 (VERIFIED, README) | **No.** DCN and Swin-L at 2048 | None | Highest | 4.9–9.7 s (INFERRED) | **Yes**: over the 4 TMAC cap and the 5 s budget |
+
+**Other heavy candidates, checked and excluded.**
+- SAM 3 and DiffDIS: over budget and not promptless (section 6, unchanged).
+- RMBG-2.0: BiRefNet architecture. Its ONNX export exists (VERIFIED, HF file list), but the code is gated, so the architecture cannot be read here. Parked (6.3).
+
+**Heavy pick: none passes.** The least-bad candidate is **BEN2 Base**. It has no DCN and only window reshapes block it, and it has an official ONNX export. Its runner-up is **BiRefNet-V2 (V2-DIS5K)**, which has the same window-reshape blocker and the same licence. Accepting a window-reshape rewrite would be an owner decision (open question 1).
 
 ### 6.6 Risks
 
-- **DIS5K** blocks five of the seven strong candidates. Permission from its authors is the fastest route.
-- **DUTS** is the only clean-looking route, and its terms are unverified.
-- **BEN2** adds a proprietary training set and a paid commercial model.
-- **Conversion:** BiRefNet-style models (DCN and Swin) already failed on the owner's phone. Expect the same from any Swin-based candidate.
-- **Phone times** are estimates from MACs and published FPS. None has been measured.
+- **Surgery.** Every heavy candidate needs either a window-reshape rewrite or a DCN replacement, and the owner excluded both. Without an owner exception the heavy slot stays empty.
+- **Licence.** The InSPyReNet checkpoint has no stated licence. PDFNet's Swin-B and Depth Anything V2 dependencies are unchecked.
+- **Phone times** are estimates from MACs. No candidate has been measured on a device.
 
-### 6.7 Corrections to earlier sections
+### 6.7 Corrections to earlier sections of this doc
 
-- Section 2: BiRefNet lite is 231 GMAC total (VERIFIED, paper Tab. 7), not 170 GMAC conv-only. The params are 39 M (paper), not 44.6 M.
+- BEN2 was marked BLOCKED for DIS5K. Under the owner's rule it is MIT and open, so it is only blocked by architecture now.
+- InSPyReNet was marked as unknown on DUTS. DUTS is acceptable under the owner's rule. The checkpoint still has no stated licence.
+- The earlier "BiRefNet Lite port failed on the phone" note stands. `litert-community/BiRefNet-Lite` uses the same architecture, so it inherits the DCN problem (INFERRED).
+- RMBG-2.0 was excluded as non-commercial. Non-commercial is now acceptable, but the model is gated here.
 
-## 7. Edge refinement passes (2026-12-07)
+## 7. Edge refinement passes (2026-12-07, revised)
 
-Question: an optional refinement after pass 1 (off by default; settings Off / 2-pass / 3-pass). Pass 1 is the chosen mask model at its trained size. Pass 2 refines the edge band at full resolution, ideally with a matting model. Pass 3 is an intermediate refinement near 2048.
+**Scope (owner, 2026-12-07).** The passes reuse the app's three segmentation models: IS-Net (fast), the medium pick and the heavy pick. There is no separate refiner model. Dedicated refiners (CascadePSP, SegRefiner and the like) are out of scope. A matting model is an optional add-on the user can install. The three-model picks are the main deliverable, and matting is secondary.
 
-**Headline.** The only licence-clean option for general subjects is a no-model refinement. The one model option that is licence-clean (MODNet) only handles portraits. Every strong general matting model is either trained on Adobe data (non-commercial) or on unclear data.
+**Headline.** Passes 2 and 3 can be built from the chosen models alone. Pass 2 re-runs the chosen model on a crop around the subject, which gains resolution only where the subject is small in the frame. Pass 3 runs IS-Net on native-resolution tiles along the edge band. The only matting candidate with real device evidence is MODNet, and it is portrait-only.
 
-### 7.1 Candidates
+### 7.1 The passes
 
-| Rank | Model | Params / FLOPs | Trained size or crop | Key metrics | Conversion risk | Licence verdict | Est. phone time per 512² crop | Over budget? |
-|---|---|---|---|---|---|---|---|---|
-| P1 | **MODNet**, trimap-free portrait (https://github.com/ZHKKKe/MODNet) | 6.5 M (section 4) | 512² input, alpha out (VERIFIED, LiteRT port card) | Not measured here. Paper reports PPM-100 and Adobe results (VERIFIED, https://arxiv.org/pdf/2011.11961) | Medium. A community LiteRT port exists (https://huggingface.co/litert-community/MODNet-LiteRT, 26 MB, litert-torch, GPU): it needed an InstanceNorm patch (fp16 overflow on Mali) and an SE-block change (VERIFIED, card). Its device numbers are self-reported (UNVERIFIED) | **Code and weights Apache-2.0** (VERIFIED, README). Training data: the authors' own set of ~2,600 half-body and ~400 full-body portraits (VERIFIED, paper). SPS is used as pretraining for some baselines in the paper (VERIFIED), not confirmed for MODNet. Licence of the own set and of SPS **UNVERIFIED** | 79 ms (self-reported, Pixel 8a GPU, UNVERIFIED) | 50 MP: yes, when all crops run (INFERRED, see 7.3) |
-| P2 | ViTMatte-S, trimap-based (https://github.com/hustvl/ViTMatte) | ViT-S, ~25 M (UNVERIFIED) | Composition-1k and Distinctions-646 | Composition-1k SAD 21.46, MSE 3.3; Distinctions-646 SAD 21.22, MSE 2.1 (VERIFIED, README) | Medium. ViT with a conv neck and detail-capture module | **MIT code** (VERIFIED). **BLOCKED**: Composition-1k is Adobe data, non-commercial (FBA README, above; a third-party card says the same) | ~75 ms (INFERRED from ~45 GMAC per crop) | No at 12 MP; yes at 50 MP (INFERRED) |
-| P3 | ViTMatte-B | ~90 M (UNVERIFIED) | as P2 | Composition-1k SAD 20.33, MSE 3.0; Distinctions-646 SAD 17.05, MSE 1.5 (VERIFIED, README) | Medium | As P2: **BLOCKED** | ~250 ms (INFERRED) | Yes at 12 MP (INFERRED) |
-| P4 | FBA Matting (https://github.com/MarcoForte/FBA_Matting) | 139 MB file (VERIFIED) | Adobe data | Composition-1k SAD 26.4, MSE 5.4 (VERIFIED, README) | Medium | MIT code, but **Adobe non-commercial** weights (VERIFIED, README) → **BLOCKED** | Not estimated | — |
-| P5 | BiRefNet_HR-matting, 2048 (https://huggingface.co/ZhengPeng7/BiRefNet_HR-matting) | ~215 M (INFERRED) | 2048 (VERIFIED, README) | Not extracted (UNVERIFIED) | Highest, as H4 | MIT tag (VERIFIED). Data includes Distinctions-646, AM-2k, PPM-100 and HIM2K (UNCLEAR); the 1024 matting list has AIM-500 and P3M, both MIT (VERIFIED, README). **Unclear** | Over budget at full-frame. Poor fit for 512 crops (trained at 2048) (INFERRED) | Yes |
-| P6 | BEN2 refiner | Part of BEN2 (6.5) | 1024 | BEN2 Base+Refiner Fβω .896 (VERIFIED) | Medium (no published ONNX for the refiner) | **BLOCKED** (DIS5K) | Not estimated | — |
-| P7 | Background Matting V2 (https://github.com/PeterL1n/BackgroundMattingV2) | — | — | — | — | — | MIT code (VERIFIED) but needs a background photo, so it does not fit our workflow | Excluded: changes the input workflow (your escape-hatch rule) |
-| P8 | MatAnyone | — | — | — | — | — | S-Lab License 1.0, non-commercial (VERIFIED, LICENSE) | **Excluded** |
-| P9 | CascadePSP, mask refinement (https://github.com/hkchengrex/CascadePSP) | Not checked | 1024, multi-scale | Not checked (UNVERIFIED) | Not checked | MIT code (VERIFIED, GitHub API). Pretrained on the BIG dataset and relabelled PASCAL VOC (VERIFIED, README). Data terms **UNVERIFIED** | Not estimated | Not checked |
-| P10 | No-model: guided filter (He et al., "Guided Image Filtering", TPAMI 2013) | ~0 | Full frame or band | Not measured here | None (algorithm; I would write it from the paper) | No weights. Patent status UNVERIFIED | 0.2–0.5 s at 12 MP, 1–2 s at 50 MP (INFERRED, CPU) | No |
-| P11 | No-model: fast global sampling (Gastal and Oliveira, "Shared Sampling for Real-Time Alpha Matting", 2010) | ~0 | Band | Not measured here | None (algorithm) | No weights. Patent status UNVERIFIED | Not estimated | No |
-| P12 | No-model: closed-form matting (Levin et al., 2008) on band crops | ~0 | Band | Not measured here | None (algorithm) | Patent status UNVERIFIED | Seconds per crop on CPU (INFERRED). Not viable at 12 MP | Yes (INFERRED) |
+**Pass 1.** The chosen model on the full frame at its trained size (1024). Upsample the probability map to full resolution (bilinear, on logits, INFERRED).
 
-### 7.2 Matting data terms
+**Pass 2 (subject crop re-run).** Take the subject bounding box from pass 1, add a margin of 10 % of the box on each side, and resize that crop to 1024. The model sees the subject at a larger scale.
+- Resolution gain over pass 1: L / (1.2 × b), where L is the long edge and b the subject's long side. Subject 60 % of the long edge gives 1.4×. Subject 30 % gives 2.8×. A 12 MP photo (L = 4000 px) with the subject at 2400 px gains about 1.4×.
+- Distribution (INFERRED): DIS5K-style training images have the object filling much of the frame. A crop whose subject fills the 1024 input is closer to that distribution than the full frame.
+- Pass 2 uses the crop prediction only inside the band, and only where the crop is at least 16 px from its own border. Outside that interior, keep pass 1.
 
-- Adobe Deep Image Matting data (Composition-1k): non-commercial (VERIFIED, FBA README). This blocks ViTMatte and FBA. Distinctions-646 is UNCLEAR (6.3).
-- AIM-500 and P3M-10k: MIT agreements, with image copyright still with the owners (VERIFIED, 6.3). A model trained only on these is MIT-licensed on the data side, but the images' copyright is unresolved.
-- MODNet's and the own-set terms are UNVERIFIED.
+**Pass 3 (edge-band tiles at native resolution).** Tile 1024 × 1024 at native resolution (no downscale), stride 768 (overlap 256), placed along the band. IS-Net runs on each tile.
+- Count (INFERRED): tiles ≈ perimeter / 768. Subject perimeter (INFERRED from earlier estimates, not measured): 8k–20k px at 12 MP and 16k–40k px at 50 MP (2× linear), giving 11–26 and 21–53 tiles.
+- Context rule (INFERRED): a tile must show at least 256 px on each side of the band. Use the tile's central band only.
+- Efficiency (INFERRED): a 62 px-wide band uses about 5 % of a 1024 tile, so most of the compute is spent on interior pixels. Tiles are the main cost.
 
-### 7.3 Proposed design
+**Merge.**
+- Pass 2: replace pass 1 inside the band with the crop's prediction, weighted by a linear ramp at the crop border.
+- Pass 3: average the tile logits inside the band, weighted by a linear ramp at each tile border. Outside the band, keep pass 2 (or pass 1).
 
-**Pass 1.** The chosen mask model at its trained size (1024). Upsample the probability map to full resolution (bilinear, on logits then sigmoid, INFERRED).
+**Band width** (INFERRED, to calibrate on the 30-photo set): r = round(8 × L / 1024) px. About 31 px at 12 MP and 64 px at 50 MP.
 
-**Band (trimap) at full resolution.** Let L be the long edge. Half-width r = round(8 × L / 1024) px (INFERRED: pass-1 boundary error is about 8 px at 1024 scale; to be calibrated on the 30-photo set). That gives r ≈ 31 px at 12 MP (4000 px) and r ≈ 64 px at 50 MP (8176 px).
-- fg = erode(M > 0.95, r), bg = erode(M < 0.05, r), unknown = rest.
+**Which model runs each pass.**
 
-**Crops.** 512 × 512 at full resolution, 64 px overlap (stride 448). Only crops that touch unknown pixels run. Process them in order of unknown-pixel count, batching where the model allows. Stop at a time cap (about 3 s), and keep the pass-1 mask for any band not refined.
+| Option | Pass 2 | Pass 3 | Trade-off |
+|---|---|---|---|
+| A (recommended) | Chosen medium or heavy model on the crop | IS-Net tiles | IS-Net is always loaded in the fast tier, so pass 3 adds no model load. Two model types, but the crop is the only extra run for medium or heavy |
+| B | Chosen model on tiles too | Same | One model, but tiles multiply the medium or heavy cost (×11–53) |
+| C | IS-Net only | IS-Net only | Cheapest. Gains only from the tiles |
 
-**Blend.** Inside the unknown band only, weight each crop's alpha by a linear ramp to its edge. Outside the band, keep pass 1.
+**Phone time estimate** (INFERRED from section 6.1 and section 2; no device runs):
 
-**Pass 3 (if ever used).** Refine the band at 2048 on the long edge, then halve r for pass 2. No model is recommended for this today (see 7.4).
-
-**Expected extra time** (INFERRED; crop counts from subject perimeter estimates of 8k to 40k px, not simulated):
-
-| Option | Per crop | 12 MP (≈20–40 crops) | 50 MP (≈50–110 crops) | Within 5 s? |
+| Photo (perimeter 8k–20k px at 12 MP, 16k–40k px at 50 MP) | Pass 2 (medium, 1 run) | Pass 3 (IS-Net tiles, 170 ms each) | Total, uncapped | Total, capped at 12 tiles |
 |---|---|---|---|---|
-| No-model guided filter (whole band) | — | 0.2–0.5 s | 1–2 s | Yes |
-| MODNet (portraits; licence open) | 79 ms | 1.6–3.2 s | 4–8.7 s | 12 MP yes; 50 MP only with the crop cap |
-| ViTMatte-S (blocked) | ~75 ms | 1.5–3 s | 3.8–8 s | Blocked anyway |
-| ViTMatte-B (blocked) | ~250 ms | 5–10 s | 12–27 s | No |
-| Closed-form on crops | seconds | Not viable | Not viable | No |
+| 12 MP (4000 px) | 0.2–0.4 s | 11–26 tiles → 1.9–4.4 s | 2.1–4.8 s | 2.2–2.5 s |
+| 50 MP (8176 px) | 0.2–0.4 s | 21–53 tiles → 3.6–9 s | 3.8–9.4 s | 2.2–2.5 s |
 
-**Fallback** if no licence-clean matting model is accepted: guided-filter refinement inside the band (edge-aware, no training). Quality is not measured, and it should be described as edge smoothing, not matting.
+The uncapped 50 MP case goes over the 5 s budget. A cap of 12 tiles, chosen by band uncertainty, keeps it under budget. Pass 2 with a heavy model (1.2–2.4 s) adds at least that much.
+
+### 7.2 Matting add-on (optional, secondary)
+
+Filter as in section 6, plus cost per 512² crop.
+
+| Rank | Model | Params / FLOPs | Trained size | Key metrics | GPU / NPU clean? | Evidence | Conversion risk | Cost per 512² crop | Licence |
+|---|---|---|---|---|---|---|---|---|---|
+| P1 | **MODNet**, portrait only (https://github.com/ZHKKKe/MODNet) | 6.5 M (section 4) | 512 | Not measured here. Paper reports PPM-100 and Adobe results (VERIFIED, https://arxiv.org/pdf/2011.11961) | **Yes, with two source patches.** litert-community card reports 0 tensors of rank above 4 and 0 banned ops after the patches, 551/551 nodes on the GPU delegate (VERIFIED, card) | Card, self-reported, Pixel 8a (Tensor G3, Mali). CompiledModel GPU ~79 ms, TFLite benchmark GPU 59.6 ms, CPU 418.9 ms (VERIFIED, card; https://huggingface.co/litert-community/MODNet-LiteRT). Patches: SE Linear → 1×1 conv; fp16-safe InstanceNorm (MODNet InstanceNorm overflows on Mali fp16). Card reports device corr 0.99994 (self-reported) | Medium: the patches are re-authoring of two blocks, not a standard conversion (owner decision) | 59–79 ms (self-reported) | Apache-2.0 weights (VERIFIED) |
+| P2 | FBA Matting, general subjects (https://github.com/MarcoForte/FBA_Matting) | ResNet-50 family (INFERRED) | Not stated (trained on Adobe data, 512 crops INFERRED) | Composition-1k SAD 26.4, MSE 5.4 (VERIFIED, README) | **Likely yes** (INFERRED). Convs are weight-standardised (`networks/layers_WS.py`), and GroupNorm sits in `resnet_GN_WS.py`. No 5-D or 6-D reshape or gather found in `networks/models.py` (VERIFIED, grep) | None. No LiteRT or GPU report found | Medium: GroupNorm plus weight standardisation may decompose into rank-5 reshapes at conversion (INFERRED) | Not estimated | MIT code, Adobe non-commercial weights (VERIFIED) |
+| — | ViTMatte-S / B (https://github.com/hustvl/ViTMatte) | ViT-S ≈ 25 M (INFERRED) | Composition-1k and Distinctions-646 | Composition-1k SAD 21.46 (S) / 20.33 (B) (VERIFIED, README) | **No.** Window partition to 6-D (`modeling/backbone/utils.py:35`, VERIFIED). 5-D attention reshape (`vit.py:79`, VERIFIED) | None | High | ~75 ms (S), ~250 ms (B) (INFERRED from GMACs) | MIT code, weights licence not stated |
+| — | GCA Matting (https://github.com/Yaoyi-Li/GCA-Matting) | Not stated | Adobe data | Not extracted | **No.** Contextual attention uses `x.unfold(2,k,s).unfold(3,k,s)`, which gives 6-D patches (`networks/ops.py:233`, VERIFIED). The argmax index (`ops.py:192`, VERIFIED) feeds a data-dependent gather | None | High | Not estimated | MIT code, Adobe non-commercial weights |
+| — | BiRefNet-matting, BiRefNet_HR-matting | 215 M (INFERRED) | 1024 and 2048 | Not extracted | **No.** DCN (section 6.4) | None | High | Over budget at 2048 | MIT |
+| — | BEN2 refiner | Part of BEN2 | 1024 | BEN2 Base+Refiner Fβω .896 (VERIFIED, BEN paper) | **No.** No refiner ONNX is listed on the HF repo (VERIFIED, file list). The Base shares the 6-D window problem (H1) | None | High | Not estimated | MIT Base card; refiner in the commercial model |
+| — | MatteFormer | Not stated | Not stated | Not checked | Not checked | Excluded: no weights found | — | — | Code licence Apache-2.0 per a mirror excerpt (search only) |
+
+**Matting picks.** Pick: **MODNet** for portrait subjects only. It has device evidence and a passing graph after two patches. Runner-up: **FBA Matting** for general subjects. It is the only general matting candidate that passes on architecture, but it has no device evidence, and its weights are non-commercial Adobe data, which the owner's rule accepts.
+
+### 7.3 Costs for the matting add-on
+
+For a 512² crop, the MODNet card gives 59–79 ms per crop on the Pixel 8a GPU (self-reported). A 12 MP photo with 20–40 crops takes 1.2–3.2 s, and a 50 MP photo with 50–110 crops takes 3–8.7 s. The matting pass should run under the same cap as pass 3.
 
 ### 7.4 Recommendations, passes 2 and 3
 
-- **Pass 2, default: no-model refinement.** Guided filter first (cheapest, no licence risk). Fast global sampling only if it measures better on the 30-photo set. Closed-form only for small bands.
-- **Pass 2, runner-up: MODNet, for portrait subjects only,** once the training-data terms are cleared. Apache weights, a LiteRT port exists, and it stays within 5 s at 12 MP.
-- **Pass 2, not recommended:** ViTMatte and FBA (Adobe non-commercial), BiRefNet_HR-matting (unclear data, over budget), BEN2 refiner (DIS5K).
-- **Pass 3, not recommended now.** Test candidates, none verified at 2048:
-  1. InSPyReNet pyramid at 2048. The paper shows 1024 without HR training (VERIFIED) but not 2048.
-  2. CascadePSP as a mask refiner (MIT code, data terms unverified).
-  - BiRefNet_HR (2048) is over budget and blocked, so it is not a candidate here.
+- **Pass 2: crop re-run with the chosen medium or heavy model** (option A). Gain is 1.4× at a subject that fills 60 % of the frame, and the extra run costs 0.2–0.4 s for the medium pick.
+- **Pass 3: IS-Net tiles on the band at native resolution**, capped at 12 tiles, with linear ramps for merging. This is the only pass that adds real edge detail at 12 MP and 50 MP, and it reuses the fast model.
+- **Optional matting add-on:** MODNet for portraits (pick), FBA for general subjects (runner-up), each applied to the band.
 
 ### 7.5 Open questions for the owner
 
-1. **DIS5K:** will you ask the authors for commercial permission? It blocks BiRefNet, MVANet, BEN2 and BiRefNet_HR.
-2. **DUTS:** check saliencydetection.net/duts. The InSPyReNet medium pick depends on it.
-3. **Adobe:** is a commercial licence for Composition-1k achievable? It is the only route to ViTMatte or FBA.
-4. **Own training:** would you fund training a medium or heavy model on clean data (P3M, AIM-500, your own photos)? That would be a large project.
-5. **Tap-to-select (SAM 2 or 3):** a new workflow that changes the UI. I have not assumed it; please decide before I look further.
-6. **Portrait-only pass 2 (MODNet):** do you want a person-specific pass, which would tie into the people model in section 4?
+1. **Heavy slot.** No heavy candidate passes as shipped. Accept a 6-D window-reshape rewrite for BEN2 Base (the least-bad option), or leave the heavy slot empty until a conv-clean model appears?
+2. **InSPyReNet checkpoint licence.** No licence is stated. Ask the authors for an explicit grant before re-hosting?
+3. **Pass 2 target.** Crop re-run with the chosen model, or IS-Net only for pass 2 to save time?
+4. **MODNet patches.** Two source patches to the model. Accept them for the portrait add-on?
+5. **RMBG-2.0 access.** It is gated. If you have access, I can read its `birefnet.py` for DCN. This would decide whether it is a heavy candidate.
+6. **Phone measurements.** The medium pick and the crop-run cost need a device run before any pick is final.
+7. **Tap-to-select (SAM 2 or 3):** unchanged from the earlier revision. It is a new workflow and needs your approval first.
