@@ -6,7 +6,8 @@ https://github.com/google-ai-edge/LiteRT/blob/main/tflite/delegates/gpu/common/m
 at most 4 dimensions, and GATHER needs 1-D indices (tflite/tools/versioning/gpu_compatibility.cc). The delegate has
 more per-op rules (broadcasts, constant operands, op versions), so a device run is the real test: Settings' AI masks
 performance test reports whether every op ran on the GPU. TensorFlow's `Analyzer(gpu_compatibility=True)` is no help
-here: in 2.22 it passes TOPK_V2 and CUMSUM models too.
+here: in 2.22 it passes TOPK_V2 and CUMSUM models too. RELU_0_TO_1 is parsed on main but not by the GPU delegate
+in ai-edge-litert 2.3.0 ("Not supported op RELU_0_TO_1"), so it is left out.
 
 Usage: python models/export/litert_gpu_ops.py model.tflite
 """
@@ -16,7 +17,7 @@ from ai_edge_litert import schema_py_generated as S
 GPU_OPS = set("""ABS ADD ADD_N AVERAGE_POOL_2D BATCH_MATMUL CAST CONCATENATION CONV_2D COS CUMSUM DENSIFY DEPTHWISE_CONV_2D
 DEPTH_TO_SPACE DEQUANTIZE DIV EQUAL ELU EXP FLOOR FLOOR_DIV FLOOR_MOD FULLY_CONNECTED GATHER GELU GREATER GREATER_EQUAL
 HARD_SWISH LESS LESS_EQUAL LOGISTIC LOG LOGICAL_AND LSTM MAXIMUM MAX_POOL_2D MEAN MINIMUM MIRROR_PAD MUL NEG NOT_EQUAL
-ONE_HOT PACK PAD PADV2 POW REDUCE_MAX REDUCE_MIN REDUCE_PROD QUANTIZE RELU RELU6 RELU_0_TO_1 RELU_N1_TO_1 LEAKY_RELU
+ONE_HOT PACK PAD PADV2 POW REDUCE_MAX REDUCE_MIN REDUCE_PROD QUANTIZE RELU RELU6 RELU_N1_TO_1 LEAKY_RELU
 PRELU RESHAPE RESIZE_BILINEAR RESIZE_NEAREST_NEIGHBOR RSQRT SELECT SELECT_V2 SIGN SIN SLICE SOFTMAX SPACE_TO_DEPTH SPLIT
 SPLIT_V SQRT SQUARE SQUARED_DIFFERENCE STRIDED_SLICE SUB SUM TANH TILE TRANSPOSE TRANSPOSE_CONV UNPACK""".split())
 

@@ -10,6 +10,7 @@ Scratch downloads and parse scripts live in the session scratchpad, not in the r
 - **NPU (Dimensity 9400):** every 8-bit-activation IS-Net file computes a wrong mask there (IoU ≈ 0.39); int16 activations with int8 weights (`isnet-a16w8`) run at 120 ms, IoU 0.953. Section 5.
 - **People model:** undecided (section 4).
 - **Medium and heavy models, edge refinement:** sections 6 and 7. BEN2 Base (heavy) as LiteRT files: section 8.
+- **Edge refinement with FBA Matting:** tiled LiteRT files (512 and 1024), GPU-clean; on the desktop GPU, fp16 matches PyTorch on the same tiles to a mean band MAD of ≤ 0.0025. Section 9.
 
 ## 2. IS-Net (DIS "isnet-general-use")
 
@@ -452,3 +453,145 @@ The owner accepted the window-reshape rewrite (6.7, question 1). BEN2 Base now c
 2. **One NPU partition.** Both NPU blockers can be removed without changing outputs: split each big FC into row chunks under 65,536, and do the stride-2 slice as reshape plus plain slice. Worth doing only if the phone's NPU row looks promising.
 3. **a16w8 accuracy.** Unknown cause. Next step would be per-layer comparison against fp32 on one photo.
 4. **Size.** 234 MB for fp16 on the phone.
+
+## 9. FBA Matting as LiteRT tile files (2026-12-07)
+
+FBA Matting (https://github.com/MarcoForte/FBA_Matting @ `8dd100d`, MIT code; weights trained on Adobe data, research-only, accepted by the owner) refines the coarse mask's edge. It takes the photo and a trimap (sure foreground, sure background, unknown band) and predicts alpha and the foreground colour in the band, at full resolution. Script: `models/export/fba_litert.py` (pinned sources and sha256s in its header). Files: prerelease [`models-fba-litert-1`](https://github.com/bitmvk/prism/releases/tag/models-fba-litert-1). Coarse masks here come from IS-Net (owner's choice: faster, and close to BEN2 on simple scenes).
+
+### 9.1 Pipeline
+
+1. **Coarse mask.** One IS-Net (or BEN2) run at 1024 × 1024, as today, scaled to the photo (bilinear).
+2. **Trimap** (the owner's CPU-trial recipe), at full resolution, with `m` the mask in 0..1 and `r = round(16 × long edge / 2000)`:
+   - `hard = m ≥ 0.5`, `unsure = 0.02 < m < 0.98`;
+   - `jump` = pixels where a 3 × 3 dilate of `hard` differs from a 3 × 3 erode;
+   - `unknown = dilate(jump | (unsure & ~hard), ellipse of radius r)`;
+   - `fg = hard & ~unknown`, `bg = ~hard & ~unknown`.
+3. **Distance maps.** Exact Euclidean distance transform over the **whole photo**: channel 0 = distance to the nearest `bg` pixel, channel 1 = distance to the nearest `fg` pixel (0 on them). Computing it per tile instead would change values near the tile edges.
+4. **Tiles.** Fixed T × T tiles (T = 512 or 1024) on a grid per axis: first tile at 0, last at `L − T`, spacing at most `T − 2m` (`tile_grid`). Only tiles holding unknown pixels run. A photo side shorter than T is edge-padded to T (bottom and right).
+5. **Run** each tile: inputs `image` and `dist` crops, output `matte` (alpha + F).
+6. **Blend.** Per tile, a separable weight: 0 on the outer m/2 px of each side (pure context), a linear ramp over the next m/2 px, 1 inside. Sides on the photo border are not ramped. Output = Σ weight × matte / Σ weight. Pixels no tile covers are outside the band: alpha 0 or 1 from the trimap, F = photo.
+
+Margins: m = 64 at T = 512, m = 128 at T = 1024 (9.3).
+
+### 9.2 The graph
+
+**I/O** (float32, NCHW): input `image` `[1,3,T,T]` RGB 0..1; input `dist` `[1,2,T,T]` pixels; output `matte` `[1,4,T,T]` = alpha, then foreground RGB 0..1. FBA's background colour output is dropped (nothing uses it).
+
+**In the graph** (the app supplies only the crops):
+- the two-channel trimap: `clamp(1 − dist, 0, 1)`, which is 1 exactly where dist = 0 (EDT values are 0 or ≥ 1);
+- `trimap_transform`: six Gaussians `exp(−d² / 2σ²)` with σ = 6.4, 25.6, 51.2 px (FBA's L = 320), bg channels then fg; d clamped at 512 (the value is 0 there anyway) so fp16 stays finite;
+- ImageNet normalisation;
+- weight standardisation: `layers_WS.Conv2d` standardises its weights in place on `.eval()`. The export copies them after that, so the files hold standardised weights and no standardisation op;
+- FBA's demo post-step: alpha 0 / 1 and F = image on sure pixels.
+
+**What can't go in the graph: the distance transform.** `trimap_transform` needs exact Euclidean distances up to ~150 px (3σ). An exact EDT has no LiteRT form: it is a min-plus (morphological) convolution, which in standard ops means ~150 iterated erosions per axis. The app computes it once per photo on the CPU: Felzenszwalb's separable EDT is linear time, a few tens of ms at 12 MP (INFERRED).
+
+**Rewrites** (`FbaLite`, same weights, same arithmetic; matches the original to 2e-5 in fp32, `check`):
+- **GroupNorm and fp16.** Before each GroupNorm, conv outputs reach ~37,000 and |x − mean| reaches 37,383 (`decoder.conv_up1.1`). The squared deviations overflow fp16 (65,504) in 15 of 61 norms (`ranges`). GroupNorm ignores input scale, so the conv before each affected norm has its weights and bias divided by 2^shift and the norm's eps by 4^shift (`GN_SHIFT`, measured on 35 photos, keeps |x − mean| ≤ 64 after the fold). It is exact in real arithmetic, and the conv outputs shrink too. BEN2's single input rescale (section 8) would underflow the quiet norms here.
+- **GroupNorm layout.** Statistics in NHWC: mean over H, then the small `(1, W, 32, C/32)` view, expanded back to channels with a concat. The first NCHW form `(1, 32, C/32·H, W)` added 119 TRANSPOSEs. An NHWC `(1, H·W, 32, C/32)` form exceeds the NPU's 65,535 axis limit at 256 × 256 (`1 × 65536 × 32 × 2`). Expanding the groups with `× ones` converts to BROADCAST_TO, which neither the GPU nor the NPU takes. The final form made the 512 tile 20 % faster on the desktop GPU (0.19 → 0.15 s).
+- **clamp(x, 0, 1)** lowers to RELU_0_TO_1, which the GPU delegate in ai-edge-litert 2.3.0 rejects ("Not supported op"), though LiteRT main parses it. It is written as `1 − relu(1 − relu(x))`. `litert_gpu_ops.py` no longer lists RELU_0_TO_1.
+- **PPM adaptive pools** (1, 2, 3, 6 bins on the 1/8 grid; 3 and 6 don't divide 64 or 128): per-axis slices and means, exact for any size.
+- **Max pool** without indices: FBA returns them but never uses them (its MaxUnpool is dead code).
+- **fba_fusion**: the B update uses the new, unclamped F, as upstream does.
+
+**Op coverage.** Every file has 0 ops left on the CPU by `litert_gpu_ops.py` (fp32 1255 ops, fp16 1319, a16w8 1626), no tensor above 4-D, and 3 TRANSPOSEs. The fp32 and fp16 files at both sizes report "fully accelerated" on the desktop GPU (WebGPU, GPU only). a16w8 does not run on the GPU: the delegate has no int16 tensors (RESIZE_BILINEAR, scalar constants), so 1612 of 1626 ops would fall to the CPU. It is an NPU-only file.
+
+### 9.3 Tile size, margin and seams
+
+FBA's receptive field is the whole tile: dilated ResNet-50 at stride 8 plus the PPM's global pool. A tile can't match a whole-photo run exactly, so the question is how far it drifts. PyTorch fp32, tiled as in 9.1 against the original on the whole photo (edge-padded to a multiple of 8), alpha in the unknown band (`refs`). MAD = mean |Δα| over band pixels, SAD = Σ |Δα| / 1000.
+
+| Photos | Tile | Margin | Tiles per photo (mean) | Mean MAD | Worst MAD (photo) | Mean SAD | Worst SAD |
+|---|---|---|---|---|---|---|---|
+| 5 hard, 2000 px | 512 | 32 | 15.6 | 0.0162 | 0.0278 (girl-dog) | 5.25 | 8.50 |
+| 5 hard | 512 | 64 | 18.4 | 0.0162 | 0.0283 (girl-dog) | 5.26 | 8.68 |
+| 5 hard | 512 | 128 | 33.0 | 0.0144 | 0.0245 (girl-dog) | 4.67 | 7.50 |
+| 5 hard | 1024 | 64 | 6 | 0.0096 | 0.0153 (girl-dog) | 3.15 | 5.33 |
+| 5 hard | 1024 | 128 | 6 | 0.0099 | 0.0158 (girl-dog) | 3.25 | 5.54 |
+| 5 hard | 1024 | 256 | 6 | 0.0102 | 0.0156 (girl-dog) | 3.36 | 5.85 |
+| 30 COCO, ~640 × 480 | 512 | 64 | 2.1 | 0.0175 | 0.0606 | 1.36 | 6.95 |
+| 30 COCO | 1024 (padded) | 128 | 1 | 0.0536 | 0.2273 | 4.09 | 21.20 |
+
+- **No seams.** The difference map (girl-dog, 512) shows no tile-shaped lines. The differences follow the outline in hard content: backlit hair, feet in grass. Larger margins barely help (doubling the tiles at 512 gains 0.002), so the drift comes from global context, not tile borders.
+- **Scale.** FBA changes the coarse mask by MAD 0.04–0.11 in the band (hard photos). Tiling moves it by 0.010 (1024) or 0.016 (512). Band pixels moving by more than 0.1: 0.3–2.0 % (1024) and 0.7–4.3 % (512) on four hard photos; girl-dog is the worst at 4.6 % / 7.2 %.
+- **Never pad far.** A single 1024 tile around a 640 × 480 photo (edge padding fills 60 % of it) gives MAD 0.054, worst 0.23. The tile must not be larger than the photo: use 512 when a side is under 1024.
+- **Band size.** At 2000 px the band is 10–14 % of the photo (265k–410k px, mean 332k). With 1024 tiles, that is all 6 tiles of the 2 × 3 grid. With 512 tiles, 17–20 of 20.
+
+Decision for now: ship both sizes. 1024 is closer to a whole-photo run. 512 is cheaper per run, fits small photos and skips more at 12 MP and above (open question 2).
+
+### 9.4 Files
+
+| File | Bytes | sha256 |
+|---|---|---|
+| `fba-512-fp32.tflite` | 139,034,476 | `25e8fd181ad032d08e7d9eadcd49061e2d12e4e9d7a8cee8b4a17ce024da76a6` |
+| `fba-512-fp16.tflite` | 69,761,456 | `ef78d6e20039f473e9d014c3a9bd71d315726089c93fb8e67d2ee38a2f8bcf1a` |
+| `fba-512-a16w8.tflite` (unverified) | 36,008,208 | `970f023a668b11287a9422435b47c90e825aaa2ae54bd4d5b295ed3a52afb86a` |
+| `fba-1024-fp32.tflite` | 139,034,524 | `0ed8908f00d371a1c5480a4448bfab0a57f4813d5f27dcf36cb3ecc0d6d237c4` |
+| `fba-1024-fp16.tflite` | 69,761,504 | `42675c11f3bb122dd76368ec22b4ef2c03739036c25ce4fff2094341f66c2e23` |
+
+fp32 and fp16 are the same size at both tile sizes, because only the fixed input shape differs. No a16w8 at 1024 until the 512 file is checked on the phone.
+
+### 9.5 Accuracy of the files
+
+Each file tiled as in 9.1, alpha in the unknown band. "vs tiled" = against PyTorch (the rewrite, fp32) on the same tiles: the conversion error. "vs whole" = against the original on the whole photo: conversion plus tiling.
+
+| File | Where | Photos | MAD vs tiled | Worst | SAD vs tiled | Worst | MAD vs whole | Worst | SAD vs whole | Worst |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `fba-512-fp32` | CPU | 5 hard | 0.00000 | 0.00000 | 0.000 | 0.000 | 0.0162 | 0.0283 | 5.26 | 8.68 |
+| `fba-512-fp16` | CPU | 5 hard | 0.00028 | 0.00040 | 0.091 | 0.156 | 0.0163 | 0.0284 | 5.27 | 8.69 |
+| `fba-1024-fp32` | CPU | 5 hard | 0.00000 | 0.00000 | 0.000 | 0.000 | 0.0099 | 0.0158 | 3.25 | 5.54 |
+| `fba-1024-fp16` | CPU | 5 hard | 0.00028 | 0.00040 | 0.090 | 0.151 | 0.0100 | 0.0159 | 3.27 | 5.59 |
+| `fba-512-fp32` | GPU | 5 hard | 0.00109 | 0.00143 | 0.355 | 0.575 | 0.0163 | 0.0283 | 5.30 | 8.67 |
+| `fba-512-fp16` | GPU | 5 hard | 0.00110 | 0.00143 | 0.356 | 0.573 | 0.0163 | 0.0283 | 5.29 | 8.67 |
+| `fba-1024-fp32` | GPU | 5 hard | 0.00103 | 0.00134 | 0.333 | 0.534 | 0.0101 | 0.0159 | 3.30 | 5.70 |
+| `fba-1024-fp16` | GPU | 5 hard | 0.00103 | 0.00134 | 0.331 | 0.538 | 0.0101 | 0.0159 | 3.31 | 5.70 |
+| `fba-512-fp32` | CPU | 30 COCO | 0.00000 | 0.00000 | 0.000 | 0.000 | 0.0175 | 0.0606 | 1.36 | 6.95 |
+| `fba-512-fp16` | CPU | 30 COCO | 0.00041 | 0.00133 | 0.028 | 0.137 | 0.0175 | 0.0606 | 1.36 | 6.85 |
+| `fba-1024-fp16` | CPU | 30 COCO | 0.00041 | 0.00075 | 0.028 | 0.123 | 0.0535 | 0.2270 | 4.08 | 21.17 |
+| `fba-512-fp32` | GPU | 30 COCO | 0.00212 | 0.00504 | 0.139 | 0.681 | 0.0178 | 0.0608 | 1.38 | 6.83 |
+| `fba-512-fp16` | GPU | 30 COCO | 0.00210 | 0.00560 | 0.137 | 0.686 | 0.0179 | 0.0605 | 1.38 | 6.86 |
+| `fba-1024-fp16` | GPU | 30 COCO | 0.00249 | 0.00738 | 0.170 | 1.021 | 0.0537 | 0.2230 | 4.10 | 21.73 |
+
+- CPU = LiteRT interpreter, 8 threads; GPU = desktop WebGPU accelerator (not the phone's OpenCL delegate). The fp16 file computes in fp32 on the CPU, so its CPU error is weight rounding only. On the GPU, fp32 and fp16 files give the same error, so the GPU computes in reduced precision either way.
+- The conversion error (≤ 0.0074 MAD, ≤ 1.0 SAD on the GPU) is 5–10 times smaller than the tiling drift, and 20–50 times smaller than what FBA changes. The fp16 arithmetic, with the GroupNorm fold, is safe on this GPU. The phone's GPU is the open check.
+- 1024 on COCO is the padding case of 9.3, not a conversion problem.
+- **a16w8** is unverified. Calibration: profiler-based (`ben2_litert.py`'s mode), 16 COCO calibration photos, first band tile each; RSQRT and SUB stay float (an int16 SUB in the fusion fails to prepare: `sub.cc input1_shift <= 0`). The quantizer warned of a 0/0 in a per-channel weight scale (a zero channel). On this CPU the int16 kernels run single-threaded: no tile finished in 30 minutes. The owner tests it on the phone instead.
+
+Side-by-side PNGs (coarse IS-Net mask | FBA alpha from `fba-1024-fp16` on the GPU | cut-out on a checkerboard), not committed (CC BY-SA photos): `~/.cache/prism-fba/out/{samoyed,dandelion,bmx,tit,girl-dog}-side-by-side.png`.
+
+### 9.6 Time (desktop)
+
+Median per tile, idle machine (AMD Ryzen AI 7 350; Radeon 860M iGPU). Per-photo figures use the hard photos' mean tile count (18.4 at 512, 6 at 1024; band 332k px at 2000 px).
+
+| | CPU, 8 threads | GPU (WebGPU) |
+|---|---|---|
+| 512 tile | 0.95 s | 0.15 s |
+| 1024 tile | 3.84 s | 0.65 s |
+| 2000 px photo, 512 tiles | ~17.5 s | ~2.8 s |
+| 2000 px photo, 1024 tiles | ~23 s | ~3.9 s |
+| PyTorch, whole 2000 px photo (8 threads) | 10.5–13.1 s | |
+
+- A 1024 tile costs 4.0–4.3 × a 512 tile. At 2000 px, 512 tiles are slightly cheaper overall, because 1024 runs every tile of the grid.
+- Larger photos (INFERRED): the band grows with the outline, roughly linearly in the long edge, so tile counts grow about 2× from 2000 px to 4000 px (12 MP), and about 4× at 8000 px.
+- The phone's time is the main unknown. Desktop GPU to phone GPU ratios from earlier sections don't transfer.
+
+### 9.7 NPU (MT6991)
+
+The owner chose on-device compile (JIT): the app gives the NPU `fba-T-fp16.tflite` (or `fba-512-a16w8`), and LiteRT compiles it at load. That is once per session, and all tiles reuse it. No AOT files are hosted. A host AOT compile of both fp16 files (`litert_aot_mediatek.sh`, NeuroPilot v8 host SDK, the same partitioner as JIT) placed **1318 of 1319 ops on the NPU, in 2 partitions**. The one op left over is a MEAN whose kept dimension the converter dropped, giving rank-3 output `[1, 128, 64]` (op 47, the first GroupNorm at 128 × 128 × 64, INFERRED from its shape): "Unlegalized op". Its round trip moves a 2 MB tensor. The first rewrite also hit the MDLA's per-axis limit of 65,535 (`1 × 65536 × 32 × 2`), now avoided (9.2). The NPU computes float in fp16 (section 5), and the GroupNorm fold covers that. For IS-Net, the phone's JIT compile took 3.5 s at load (section 5). FBA's graph is larger, and its compile time is unmeasured.
+
+### 9.8 What the app needs (bench and integration)
+
+Prism's bench runner feeds single-input subject models, so FBA has no `bench.json` case yet. To run it, the app needs:
+1. A second input tensor, and a 4-channel output.
+2. The coarse mask at photo size, the trimap recipe (9.1 step 2) and an exact EDT over the whole photo (two channels, float32).
+3. The tile grid, crops (edge-padding sides shorter than T) and the blend (9.1 steps 4–6). The script's `tile_grid`, `tiles`, `ramp`, `run_tiled` and `finish` are the reference.
+4. Composition: alpha in the band from the blend, 0 / 1 outside it. The cut-out uses F (foreground colour, decontaminated from the background) instead of the photo's colour in the band. Prism's mask today has no colour channel, so using F is a new decision.
+5. A bench case to time it: one photo, fixed trimap, report tiles and total time per backend (CPU, GPU, NPU JIT), plus alpha MAD in the band against the fp32 file on the CPU.
+
+### 9.9 Open questions
+
+1. **Phone numbers.** GPU and NPU time per tile, the fp16 GPU accuracy (OpenCL), the JIT compile time, and whether a16w8 is right on the NPU.
+2. **Tile size.** Suggested rule: 1024 when both sides of the photo are ≥ 1024, else 512. Revisit with phone times: 512 is ~30 % cheaper at 2000 px and skips more at 12 MP, while 1024 halves the drift.
+3. **Use F?** Colour decontamination in the cut-out is the visible gain on fur against a coloured background, but it changes what a mask is in Prism (alpha plus colour).
+4. **Band radius.** r = 16 px per 2000 px comes from the CPU trial. Not tuned here. A wider band costs tiles; a narrow band clips long hair.
+5. **One NPU op.** The rank-3 MEAN could be fixed by a keepdim tweak in the rewrite. Worth it only if the NPU route proves useful.
+6. **Weights licence.** Research-only (Adobe data). Accepted for Prism as open source and non-commercial; it would block any commercial build.
