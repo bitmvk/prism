@@ -1159,6 +1159,14 @@ fn pins_mark_each_mask_while_one_is_selected_and_tapping_one_selects_it() {
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
     adjust(&mut rt);
+    // The brush mask's pin waits for its overlay to land.
+    for _ in 0..600 {
+        if has(&rt, &pin_key(brush_mask)) {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let pin = centre_of(&rt, &pin_key(brush_mask));
     let mid = on_photo(&rt, [0.75, 0.75]);
     let r = photo_rect(&rt);

@@ -188,7 +188,9 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         "drag solution {solved_before} vs fresh solve {solved_after}"
     );
 
-    // Double-tap the first guide removes it.
+    // Double-tap the first guide removes it, where it is once the panel and the photo are
+    // where the state asks for.
+    past_stage_motion(&mut rt);
     let (a, b) = first_guide_segment(&rt, id);
     let (mx, my) = ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5);
     rt.frame(1.0);
