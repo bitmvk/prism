@@ -280,6 +280,8 @@ IoU here is agreement with the fp32 model, not with a ground-truth mask. The cal
 
 ## 10. BiRefNet Lite as LiteRT files (2026-12-07)
 
+**Removed from the app (2026-12-07).** On the owner's phone (Dimensity 9400) BiRefNet Lite did not work at all, so it was taken out of `models/catalog.json` and `models/bench.json`. The files stay on the `models-birefnet-litert-1` release and the export script stays for reference. IS-Net remains the fast model; a medium and a heavy phone model are being researched in its place.
+
 BiRefNet Lite (section 2, general use, Swin-T, the epoch-232 PyTorch weights) converted to `.tflite` for Prism's LiteRT CPU, GPU and NPU paths, with the accuracy cost of each precision measured against the PyTorch model. Script: `models/export/birefnet_litert.py` (header has the pinned setup). GPU op check: `models/export/litert_gpu_ops.py`. Same 30 eval photos and calibration photos as section 9 (`models/export/isnet_litert_photos.json`). Hosted on the pre-release `models-birefnet-litert-1` of this repo, together with the desktop ONNX from section 8.
 
 **Recommendation**
