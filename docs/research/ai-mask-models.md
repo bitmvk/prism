@@ -9,7 +9,7 @@ Scratch downloads and parse scripts live in the session scratchpad, not in the r
 - **Shipped:** IS-Net (`isnet-general-use`), the fast model. Phones run `isnet-fp16.tflite` on the GPU (~165 ms, IoU 0.986 against full precision); desktop runs the rembg ONNX file. Section 2 has the model, section 3 the LiteRT files, section 5 the NPU study.
 - **NPU (Dimensity 9400):** every 8-bit-activation IS-Net file computes a wrong mask there (IoU ≈ 0.39); int16 activations with int8 weights (`isnet-a16w8`) run at 120 ms, IoU 0.953. Section 5.
 - **People model:** undecided (section 4).
-- **Medium and heavy models, edge refinement:** sections 6 and 7.
+- **Medium and heavy models, edge refinement:** sections 6 and 7. BEN2 Base (heavy) as LiteRT files: section 8.
 
 ## 2. IS-Net (DIS "isnet-general-use")
 
@@ -396,3 +396,59 @@ For a 512² crop, the MODNet card gives 59–79 ms per crop on the Pixel 8a GPU 
 5. **RMBG-2.0 access.** It is gated. If you have access, I can read its `birefnet.py` for DCN. This would decide whether it is a heavy candidate.
 6. **Phone measurements.** The medium pick and the crop-run cost need a device run before any pick is final.
 7. **Tap-to-select (SAM 2 or 3):** unchanged from the earlier revision. It is a new workflow and needs your approval first.
+
+## 8. BEN2 Base as LiteRT files (2026-12-07)
+
+The owner accepted the window-reshape rewrite (6.7, question 1). BEN2 Base now converts to GPU-clean `.tflite` files with the same masks as the PyTorch original. Script: `models/export/ben2_litert.py` (pinned setup and sha256s in its header). Files are on the prerelease [`models-ben2-litert-1`](https://github.com/bitmvk/prism/releases/tag/models-ben2-litert-1).
+
+**What was rewritten.** `BEN2.py` @ `e48a207` has ops the GPU delegate rejects. The script's `Ben2Lite` runs the same weights through the same arithmetic, with no tensor above 4-D:
+- Swin `window_partition` / `window_reverse` (6-D): reshape to `(B·nh, ws, nw, ws·C)`, swap axes 1 and 2, reshape to `(B·nW, ws², C)`.
+- The 5-D qkv split and the 5-D attention-mask add: split on channels, transpose per q/k/v; the mask is a constant `(1, nW, 1, N²)` added to scores reshaped to `(B, nW, nH, N²)`.
+- Relative position bias (a gather): computed once at build time as a constant.
+- `torch.roll`: two slices and a concat per axis.
+- Decoder einops rearranges (`image2patches`, `patches2image`, MCLM quadrants, 6-D): slices and concats.
+- `nn.MultiheadAttention` (1 head): explicit projections and softmax. `adaptive_avg_pool2d`: `avg_pool2d` (sizes always divide). Sine position embeddings: constants.
+- InstanceNorm and LayerNorm: explicit mean, variance and rsqrt, on `x / 32` with `eps / 32²`. Same value in exact arithmetic. Without it the squared deviations overflow fp16 (largest |x − mean| is 2954, in `upsample1`).
+- MCRM's nearest 2× downsample: a stride-2 slice. litert-torch lowers nearest resizes with half-pixel centres, which would pick the odd pixels instead of PyTorch's even ones.
+
+**Files** (float32 I/O: input `image` `[1,3,1024,1024]` NCHW RGB, `x/255` then ImageNet mean/std; output `mask` `[1,1,1024,1024]`, already sigmoid, min-max normalise it as BEN2 does)
+
+| File | Bytes | sha256 | GPU-clean (`litert_gpu_ops.py`) |
+|---|---|---|---|
+| `ben2-fp32.tflite` | 421,851,776 | `cc3ea5298fb3edebcfbfc7560518ebb9a16f7962f211f584b5feff0f7df3b923` | yes, 0 of 2612 ops on the CPU |
+| `ben2-fp16.tflite` | 234,374,600 | `542450b751c9fb9ebc1f60ce969919ecfdbaadeeb2911e9e488baef1b59ec852` | yes, 0 of 2828 |
+| `ben2-fp16-mt6991.tflite` | 223,470,868 | `9efe9348f8965072a69c72dbe70826afae997eec7274a2e19cc9d828f03b22a8` | (NPU file) 17 NPU partitions, 16 ops on the CPU |
+| `ben2-a16w8.tflite` (not hosted) | 121,328,856 | `ce4ae36104b2448442426218d45d7f6f0fa9b4b60540cfe499bb03371b7fce0e` | yes, 0 of 2872 |
+
+**Accuracy and desktop time.** 30 COCO photos (section 3's set), IoU at 0.5 and mean absolute difference (MAD) after min-max normalisation, against `BEN2.py` in PyTorch fp32. Times are the median per run on an idle machine (AMD Ryzen AI 7 350, 8 cores / 16 threads; Radeon 860M iGPU).
+
+| File | Where | Photos | Mean IoU | Worst IoU | MAD | Worst MAD | s/run |
+|---|---|---|---|---|---|---|---|
+| PyTorch `BEN2.py` | CPU, 8 threads | 30 | (reference) | | | | 9.06 |
+| `BEN2_Base.onnx` (official) | CPU, 8 threads | 30 | 0.9929 | 0.9537 | 0.0032 | 0.0203 | 7.52 |
+| `ben2-fp32.tflite` | CPU, 8 threads | 30 | 1.0000 | 0.9997 | 0.00001 | 0.00005 | 14.96 |
+| `ben2-fp16.tflite` | CPU, 8 threads | 30 | 0.9999 | 0.9992 | 0.00004 | 0.0002 | 14.94 |
+| `ben2-fp32.tflite` | GPU (WebGPU) | 30 | 0.9950 | 0.9456 | 0.0016 | 0.0068 | 1.45 |
+| `ben2-fp16.tflite` | GPU (WebGPU) | 30 | 0.9962 | 0.9707 | 0.0015 | 0.0051 | 1.44 |
+| `ben2-a16w8.tflite` | CPU, 8 threads | 3 | 0.311 | 0.069 | 0.335 | 0.437 | 751 |
+
+- The LiteRT CPU files match PyTorch. The fp16 file computes in fp32 on the CPU, so the GPU rows are the fp16-arithmetic check.
+- The GPU rows come from LiteRT's desktop WebGPU accelerator (`eval --gpu`, GPU only, no CPU fallback). Both files report "fully accelerated". The worst photo on the GPU is the same one for both files (`000000076547`). It is not the phone's OpenCL delegate, so the times don't predict the phone.
+- The official ONNX is not the same as `BEN2.py`: worst IoU 0.954. Note that upstream's `onnx_run.py` feeds it unnormalised 0..1 input, while `BEN2.py` normalises with ImageNet mean/std. The ONNX has no normalisation inside, so the eval feeds it the normalised input.
+
+**a16w8 (int16 activations, int8 weights) does not work.**
+- Calibration did not fit in memory at first. ai-edge-quantizer's default mode keeps every intermediate tensor, about 55 GB per 1024² run. Its profiler-based mode tracks min/max during the run instead: 32 photos took about 10 minutes and about 5 GB.
+- The first file crashed: an int16 RSQRT got 0. A norm's variance tensor spans near-dead channels (variance ≈ eps) up to the largest, so the int16 scale rounds the small ones to 0. RSQRT now stays float.
+- The file then runs, but the masks are wrong (IoU 0.31 on 3 photos). Keeping MEAN and SUB float as well (the whole norm except the MULs) did not help (IoU 0.26 on the bench photo). The cause is not found. It takes 12 minutes per run on the CPU, which makes bisection slow.
+
+**NPU (MT6991, AOT).** `ben2-fp16.tflite` compiled with `litert_aot_mediatek.sh` (NeuroPilot v8 host SDK). The NPU computes float in fp16 (section 5). The partitioner left 16 of 2828 ops on the CPU, giving 17 NPU partitions:
+- 12 FULLY_CONNECTED: all four Linears of both stage-0 Swin blocks (rows 605×144 = 87,120 and 5×16,384 = 81,920), and MCRM `linear3`/`linear4` at the top decoder level (4×16,384 = 65,536 rows). Every FC that was accepted has fewer rows, so the limit looks like 65,536 rows (INFERRED from shapes, the log only says "EDPA: unsupported operation").
+- 4 STRIDED_SLICE: MCRM's stride-2 downsample.
+
+**Bench cases** (`models/bench.json`, model "BEN2"): desktop reference `bench.ben2-onnx`; phone reference `bench.ben2-fp16` (CPU), also run on the GPU and the NPU (on-device compile); `bench.ben2-fp16-mt6991` on the NPU. fp32 is left out: it adds 422 MB, and fp16 matches it on the CPU. The phone download is 458 MB.
+
+**Open problems**
+1. **Phone numbers.** No phone run yet. The GPU time and the fp16 GPU accuracy on the phone are the main unknowns.
+2. **One NPU partition.** Both NPU blockers can be removed without changing outputs: split each big FC into row chunks under 65,536, and do the stride-2 slice as reshape plus plain slice. Worth doing only if the phone's NPU row looks promising.
+3. **a16w8 accuracy.** Unknown cause. Next step would be per-layer comparison against fp32 on one photo.
+4. **Size.** 234 MB for fp16 on the phone.

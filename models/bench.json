@@ -487,6 +487,116 @@
       "accelerators": [
         "npu"
       ]
+    },
+    {
+      "model": "BEN2",
+      "id": "bench.ben2-onnx",
+      "name": "BEN2 ONNX (ONNX Runtime)",
+      "kind": "subject",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.485,
+          0.456,
+          0.406
+        ],
+        "std": [
+          0.229,
+          0.224,
+          0.225
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://huggingface.co/PramaLLC/BEN2/resolve/e48a20765fb421d19dcdb0bf3cc61e802ca5ec8f/BEN2_Base.onnx",
+      "sha256": "22cea62108ff53b7ccc20f7a008bf30494228d84b1687f29ecbe76936a998101",
+      "bytes": 222932053,
+      "accelerators": [
+        "cpu"
+      ],
+      "reference": true
+    },
+    {
+      "model": "BEN2",
+      "id": "bench.ben2-fp16",
+      "name": "BEN2 fp16",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "half-precision weights",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.485,
+          0.456,
+          0.406
+        ],
+        "std": [
+          0.229,
+          0.224,
+          0.225
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-ben2-litert-1/ben2-fp16.tflite",
+      "sha256": "542450b751c9fb9ebc1f60ce969919ecfdbaadeeb2911e9e488baef1b59ec852",
+      "bytes": 234374600,
+      "accelerators": [
+        "cpu",
+        "gpu",
+        "npu"
+      ],
+      "reference": true
+    },
+    {
+      "model": "BEN2",
+      "id": "bench.ben2-fp16-mt6991",
+      "name": "BEN2 fp16 MT6991",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "fp16 compiled ahead of time",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.485,
+          0.456,
+          0.406
+        ],
+        "std": [
+          0.229,
+          0.224,
+          0.225
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-ben2-litert-1/ben2-fp16-mt6991.tflite",
+      "sha256": "9efe9348f8965072a69c72dbe70826afae997eec7274a2e19cc9d828f03b22a8",
+      "bytes": 223470868,
+      "accelerators": [
+        "npu"
+      ]
     }
   ]
 }
