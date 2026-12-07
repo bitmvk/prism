@@ -12,7 +12,7 @@ Scratch downloads and parse scripts live in the session scratchpad, not in the r
 - **BiRefNet comparison: mixed evidence, no clear winner.** V2_lite scores better on DIS-VD (HCE 818 vs 1175), but the metric sets differ, the training data differs, and V2_lite is not cheaper (0.39 TMACs). Keep BiRefNet_lite as the only shipped model until V2 has general-use weights and an ONNX export.
 - **IS-Net is not recommended now.** Code is Apache-2.0, but no weights license is stated, the DIS5K data is non-commercial, its published accuracy is lower, and the only ONNX file is a third-party conversion. Its op set is the most phone-friendly of the three, so it stays a fallback if the license question is resolved.
 - **Blocking item before any shipment:** BiRefNet_lite's training list includes DIS5K-TR, whose terms say non-commercial research only. Whether that carries over to trained weights is a legal question. See section 6, item 1.
-- **Mobile:** the shipped ONNX is fp32 (224 MB). It has no deformable conv op. Its graph carries several hundred index and expand ops (Gather 331, Expand 360, GatherND 80, ScatterND 72), most likely from the deformable conv export (INFERRED). NNAPI and CoreML do not list most of them as supported, so expect CPU fallback unless the export is reworked (section 5).
+- **Mobile:** the shipped ONNX is fp32 (224 MB). It has no deformable conv op. Its graph carries several hundred index and expand ops (Gather 331, Expand 360, GatherND 80, ScatterND 72), most likely from the deformable conv export (INFERRED). NNAPI and CoreML do not list most of them as supported, so expect CPU fallback unless the export is reworked (section 5). Reworked since: section 8 (desktop ONNX with native `DeformConv`) and section 10 (LiteRT files whose ops all run on the GPU delegate).
 
 ## 2. BiRefNet_lite (v1, Swin-T backbone)
 
@@ -191,8 +191,8 @@ Desktop CPU (this dev machine), 1024² input, warm run; the shipped catalog is `
 | BiRefNet_lite, native `DeformConv` re-export | 181 MB | 2.5 s | 3.0 s (4.5 s first run) |
 | IS-Net (rembg `isnet-general-use.onnx`) | 179 MB | 1.8 s | 1.2 s |
 
-- **The re-export** (`models/export/birefnet.py`) replaces torchvision's `deform_conv2d`, which the upstream export decomposes into ~16,000 gather and scatter nodes, with ONNX's `DeformConv` (opset 19). It reproduces the upstream output: on a test photo the mean difference is 0.0004 and 99% of pixels are within 1/255. The file is `sha256 f7dcb47af20f5a06a27536e6af72d3f31f2db351303ade744a9f68c751a1ab02`, 180,853,776 bytes. It runs in Prism through `cargo test -p prism-ml --release -- --ignored real_model` (see that test).
-- **The catalog still points BiRefNet at the upstream file**, until the re-export is uploaded to a Release of this repo. Then change its `url`, `sha256` and `bytes` to the values above.
+- **The re-export** (`models/export/birefnet_litert.py onnx`; it replaced `models/export/birefnet.py`, which no longer runs against the current upstream `config.py`) replaces torchvision's `deform_conv2d`, which the upstream export decomposes into ~16,000 gather and scatter nodes, with ONNX's `DeformConv` (opset 19). It reproduces the upstream output: on a test photo the mean difference is 0.0004 and 99% of pixels are within 1/255; against the PyTorch model on section 10's 30 photos, mean IoU 1.0000. It runs in Prism through `cargo test -p prism-ml --release -- --ignored real_model` (see that test).
+- **The catalog points BiRefNet at the re-export**, hosted on the pre-release `models-birefnet-litert-1` of this repo: `birefnet-lite.onnx`, 180,819,999 bytes, `sha256 32677542759ffc03a52e5968744a152bf64b3cf6f9267a947e8db4fa32afe54a`. The hash differs from the first re-export (`f7dcb47…`, 180,853,776 bytes) because it was exported with a different torch version (2.9.1); same graph.
 - **Phones:** not measured on a device yet. Android loads ORT 1.22.0 from the official AAR (`scripts/build-apk.sh`), with XNNPACK. ORT's CPU provider implements `DeformConv` since 1.20 (UNVERIFIED on Android).
 - **BiRefNet-V2_lite** is left out (section 1): no general-use weights and no ONNX.
 - **IS-Net is in the catalog** because it was chosen for the app, despite section 1. Settings shows its licence as unstated.
@@ -277,3 +277,98 @@ IoU here is agreement with the fp32 model, not with a ground-truth mask. The cal
 - **The quantizer's default int8 output has int8 input and output** (scale 1/256). Float I/O needs `no_quantize` entries for the INPUT and OUTPUT ops, which the script adds. The output tensor is then named `output_image_dequant`, and the script renames it.
 - **Editing the flatbuffer.** The quantizer stores big constants after the flatbuffer; the script inlines them before adding the `RESHAPE`, otherwise the file fails to load ("constant buffer out of range offset").
 - **Untested:** GPU and NPU. This machine has no LiteRT GPU or NeuroPilot path. Open risks for the NPU: whether NeuroPilot compiles the 63 requantise ops, the leading `TRANSPOSE` and the trailing float `RESHAPE` on-device, and whether per-channel conv weights are accepted. If the transpose is a problem, convert without `-kat input_image`, which should give an NHWC input `[1,1024,1024,3]` (UNVERIFIED; interleaved RGB is also how the app holds pixels).
+
+## 10. BiRefNet Lite as LiteRT files (2026-12-07)
+
+BiRefNet Lite (section 2, general use, Swin-T, the epoch-232 PyTorch weights) converted to `.tflite` for Prism's LiteRT CPU, GPU and NPU paths, with the accuracy cost of each precision measured against the PyTorch model. Script: `models/export/birefnet_litert.py` (header has the pinned setup). GPU op check: `models/export/litert_gpu_ops.py`. Same 30 eval photos and calibration photos as section 9 (`models/export/isnet_litert_photos.json`). Hosted on the pre-release `models-birefnet-litert-1` of this repo, together with the desktop ONNX from section 8.
+
+**Recommendation**
+
+| Target | File | Why |
+|---|---|---|
+| GPU (default) | `birefnet-fp16.tflite` | Same masks as fp32 (mean IoU 0.9999, worst 0.999) at half the size. In the catalog. |
+| CPU | `birefnet-fp16.tflite` | No int8 file is faster and accurate: static int8 fails (below), and int8 weights compute in float, so they are no faster than fp16. |
+| NPU (Dimensity 9400) | `birefnet-fp16.tflite`, to try | Static int8, the usual NPU format, is unusable for this model. An fp16 graph is the only candidate left. Not run on a device. Open risks: whether NeuroPilot compiles GATHER with runtime indices, and a 4,953-op graph. |
+| Smaller download | `birefnet-int8-weights.tflite` | 50 MB instead of 93 MB, mean IoU 0.992, worst 0.930. Same speed and memory as fp32 once loaded, because the weights are dequantized at load. In the bench, not the catalog. |
+
+**Files** (all float32 I/O)
+
+| File | Bytes | sha256 | Hosted |
+|---|---|---|---|
+| `birefnet-fp32.tflite` | 181,707,072 | `22cf3f60551f7032142a8a62eaf767b3731908b70c481b02b24d5e1301ba6bdd` | yes |
+| `birefnet-fp16.tflite` | 93,321,920 | `a088e82849222377de85219089ba45393bc8f38bfe0e0ad6e291c804effdd3c6` | yes |
+| `birefnet-int8-weights.tflite` | 50,006,512 | `edcb115500219a0c860dbe87239f02ded1fbae4257655c9104d6c103e8bcdfc9` | yes |
+| `birefnet-int8.tflite` | 51,227,984 | `21efed53859f480a903c197cb72e4afb8d2764266b89d55f9238d84f6fdcbefb` | no (fails) |
+| `birefnet-int8-mixed.tflite` | 56,472,976 | `9aa72017e79c9acd3b38395376f832d6341649675df42fc9064f6723cdf09bd2` | no (fails) |
+| `birefnet-lite.onnx` (desktop, section 8) | 180,819,999 | `32677542759ffc03a52e5968744a152bf64b3cf6f9267a947e8db4fa32afe54a` | yes |
+
+URLs: `https://github.com/bitmvk/prism/releases/download/models-birefnet-litert-1/<file>`. The hashes are for this export run. A different package build may not reproduce them.
+
+**I/O, same for every file**
+
+- Input `input_image`, float32, `[1,3,1024,1024]`, NCHW, RGB, ImageNet mean/std on 0..1. Same as the ONNX. Tensor name in the graph: `serving_default_input_image`.
+- Output `output_image`, float32, `[1,1,1024,1024]`, logits (apply a sigmoid), same as the ONNX. Tensor name: `serving_default_output_image_output`.
+- Signature `serving_default`. Prism uses the first input and output by position, so the catalog entry is the ONNX entry with `"format": "tflite"`.
+- Ops (fp32, 4,727): RESHAPE 932, MUL 608, ADD 589, SLICE 448, TRANSPOSE 245, SUB 229, LOGICAL_AND 200, FULLY_CONNECTED 195, MEAN 133, CONCATENATION 107, CAST 100, GATHER 93, SUM 93, CONV_2D 83, GREATER_EQUAL 80, LESS_EQUAL 80, SELECT 72, PAD 70, SQUARED_DIFFERENCE 64, RSQRT 64, BATCH_MATMUL 48, FLOOR 40, STRIDED_SLICE 36, SOFTMAX 24, GELU 24, LOGISTIC 23, RESIZE_BILINEAR 21, SELECT_V2 16, NOT_EQUAL 5, EQUAL 5. fp16 and int8-weights add 226 DEQUANTIZE (weights). Static int8 adds 81 QUANTIZE and 65 DEQUANTIZE.
+
+**GPU: ops left to the CPU.** None, by a static check: `litert_gpu_ops.py` reports 0 of 4,727 (fp32), 0 of 4,953 (fp16, int8-weights) and 0 for the static int8 files. The check uses the delegate's op list (LiteRT `model_builder.cc`), its at-most-4-D rule and the 1-D GATHER indices rule. It does not check per-op details (broadcasts, constant operands, op versions), so the device answer is Settings' performance test, which reports whether every op ran on the GPU. TensorFlow 2.22's `Analyzer(gpu_compatibility=True)` was no help: it also passes TOPK_V2 and CUMSUM. Before the rewrites below, the first export left 330 ops to the CPU (GATHER_ND, BROADCAST_TO and 5-D attention tensors).
+
+**Graph rewrites** (all in the script, all exact up to float rounding)
+
+- **Deformable conv.** LiteRT has no deformable conv. `torchvision.ops.deform_conv2d` becomes: sample positions computed in the graph, bilinear corners looked up as rows of an `[H*W+1, C]` pixel table (the last row is zero, for corners outside the image), weighted, then a FULLY_CONNECTED with the conv weights. The lookup is `F.embedding`, which litert-torch emits as EMBEDDING_LOOKUP; a flatbuffer pass rewrites it to GATHER (axis 0), which the GPU delegate takes. Plain indexing would give GATHER_ND, which it does not take. Lookups are chunked to at most 2^24 gathered elements.
+- **Swin attention and window partition** use 4-D tensors only (batch 1), because the delegate takes at most 4 dimensions.
+- **Head:** the final 1×1 conv runs before the last bilinear upsample instead of after (both are linear), so no 96-channel 1024² tensor exists.
+- The zero row comes from a 3-D PAD. A concatenated constant row made the int8 quantizer fail ("ranks of scales … must be the same as the tensor rank").
+
+**Accuracy** against the PyTorch model (torchvision `deform_conv2d`) on CPU, same preprocessing, 30 COCO val2017 photos (section 9), masks thresholded at 0.5 after a sigmoid. MAE is on the sigmoid output. Time is the median over 29 runs, 4 threads, `ai-edge-litert` 2.3.0 with XNNPACK (delegate node fusion off, see below), on a machine that was not idle. Static int8 was calibrated on 32 photos.
+
+| File | MB | Mean IoU | Worst IoU (photo) | MAE | Worst MAE | ms / run | Passes (mean ≥ 0.95, worst ≥ 0.90) |
+|---|---|---|---|---|---|---|---|
+| `birefnet-lite.onnx` (ORT 1.32) | 180.8 | 1.0000 | 1.000 | 0.0000 | 0.0000 | 5851 | yes |
+| `birefnet-fp32` | 181.7 | 1.0000 | 1.000 (76547) | 0.0000 | 0.0000 | 10184 | yes |
+| `birefnet-fp16` | 93.3 | 0.9999 | 0.999 (76547) | 0.0000 | 0.0002 | 10224 | yes |
+| `birefnet-int8-weights` | 50.0 | 0.9921 | 0.930 (76547) | 0.0017 | 0.0200 | 9737 | yes |
+| `birefnet-int8` | 51.2 | 0.6458 | 0.000 (395633) | 0.1214 | 0.4676 | 7950 | no |
+| `birefnet-int8-mixed` | 56.5 | 0.6458 | 0.000 (395633) | 0.1214 | 0.4676 | 9805 | no |
+
+Worst photo ids are COCO val2017 numbers. IoU here is agreement with the PyTorch model, not with a ground-truth mask.
+
+**In Prism (Rust, LiteRT 2.4.1 `libLiteRt.so`, CPU, this machine):** `cargo test --release -p prism-ml --test litert real_tflite_model -- --ignored` on COCO #40757 against the PyTorch mask. `birefnet-fp16`: IoU 0.9986, mean difference 0.0001, 13.2 to 14.1 s warm, peak RSS 5.9 GB. `birefnet-int8-weights`: IoU 0.9984, mean difference 0.0002, 13.4 s warm, same RSS. The 0.9986 (vs 0.9999 in Python) is the app's own resize and colour path, not the model.
+
+**Quantisation attempts** (calibration on 32 photos, IoU and MAE on the same 30 photos)
+
+| Attempt | File | Mean IoU | Worst IoU | MAE |
+|---|---|---|---|---|
+| Static int8, float kept for the sampling grid, attention logits/softmax and Swin's mask ops | `birefnet-int8` | 0.6458 | 0.000 | 0.1214 |
+| Same, plus the last decoder stage and head in float | `birefnet-int8-mixed` | 0.6458 | 0.000 | 0.1214 |
+| Same as `int8`, plus the whole Swin backbone in float (decoder int8) | `birefnet-int8-decoder` (131.9 MB) | 0.9757 | 0.542 | 0.0040 |
+| Same as `int8`, but only the backbone int8 (decoder float) | `birefnet-int8-backbone` (101.0 MB) | 0.5726 | 0.000 | 0.1384 |
+| int8 weights (per-channel), float activations and compute | `birefnet-int8-weights` | 0.9921 | 0.930 | 0.0017 |
+
+- **int8 activations in the Swin backbone break the model.** With only the backbone int8, the masks are gone (worst IoU 0). With only the decoder int8, the mean is acceptable but one photo drops to 0.54. A likely cause is Swin's activation outliers (LayerNorm inputs, MLP outputs) that one per-tensor int8 range cannot cover (INFERRED, not traced to a tensor). Section 9's lever, more calibration photos, does not fix a backbone that loses the mask on every photo. int16 activations (which rescued IS-Net's accuracy) were not tried: section 9 measured 108 s per run on the CPU for IS-Net, and the NPU's int16 support is unverified.
+- **Weight-only int8 is accurate** and saves download size only.
+
+**What did not work, or needed a workaround**
+
+- **Toolchain.** litert-torch 0.10.0 from PyTorch, not onnx2tf from the ONNX: the ONNX has either ~16k gather/scatter nodes (upstream) or `DeformConv` (section 8), and neither converts. Pins that matter: `torchao==0.17.0` (newer fails to import with torch 2.9.1), `jax==0.11.2` (jax 0.12's GELU lowering emits `vhlo.fma_v1`, which litert-torch cannot serialise: "Failed to serialize StableHLO to plugin version 1.19.0").
+- **XNNPACK memory in the Python interpreter.** With default delegate node fusion, each fused XNNPACK partition keeps its own buffers. For this graph that was over 5 GB and 504 s per run with swapping on an 11 GB machine. With `experimental_disable_delegate_node_fusion=True`: about 3 GB and 10 s. **Prism's runner peaks at 5.9 GB on the CPU** (above), likely the same cause (INFERRED). That is a risk on phones that fall back to the CPU. Not changed here. On the GPU path XNNPACK is not used.
+- **Calibration memory.** The quantizer's default calibration keeps every intermediate tensor (45 GB here), and its sufficiency check builds the same interpreter. The script uses `CalibrationMode.CALIBRATION_PROFILER_BASED` (min/max only) and replaces the check with an assert that every tensor got a range.
+- **Untested:** GPU and NPU on a device (this machine has neither). The bench cases below run them from Settings.
+
+**Bench cases** (`models/bench.json`, model "BiRefNet Lite"): `bench.birefnet-onnx` (desktop reference), `bench.birefnet-fp32` (LiteRT reference), `bench.birefnet-fp16`, `bench.birefnet-int8-weights`. Settings' performance test asks which model to test and compares each file with that model's own reference.
+
+**Licence.** Code MIT and weights MIT (section 2). The hosted files are conversions of those weights. The open question from section 6, item 1 (DIS5K-TR in the training data, non-commercial terms) applies unchanged.
+
+## 11. People model: candidates considered (undecided)
+
+**Not chosen.** The owner will pick a people (portrait matting) model later. Nothing here is converted, hosted or in the catalog. Notes from a first pass, 2026-12-07:
+
+| Candidate | Notes | Licence evidence |
+|---|---|---|
+| MODNet, photographic portrait matting (https://github.com/ZHKKKe/MODNet) | 6.5 M params (MobileNetV2), matting output, official ONNX (opset 11, any input size). Last commit 2022. Training-data terms not checked. | README: "The code, models, and demos in this repository … are released under the Apache License 2.0" (VERIFIED) |
+| RobustVideoMatting | GPL-3.0 | VERIFIED (GitHub API) |
+| rembg `u2net_human_seg` | 320 px segmentation, not matting | Repo Apache-2.0; weights terms not stated (UNVERIFIED) |
+| BiRefNet-portrait | Swin-L, several times BiRefNet Lite's cost | MIT (HF tag, VERIFIED) |
+| BiRefNet_lite-matting | Same network and cost as section 10; trained on P3M-10k and other matting sets with research-only or unchecked terms | MIT (HF tag, VERIFIED) |
+| MediaPipe selfie segmenters | 256×256 input, coarse on photos | Repo Apache-2.0; model-card terms UNVERIFIED |
+| PP-HumanSeg v2 / PP-Matting (PaddleSeg) | Low-resolution segmentation, or a Paddle → ONNX conversion with no mobile-size variant | Repo Apache-2.0; weights terms UNVERIFIED |
