@@ -439,3 +439,23 @@ This section has the findings, the candidate files that split the possible cause
 8. **All NPU rows wrong:** none of the hypotheses. Next step: bisect by layer, with files whose output is an intermediate tensor (e.g. after `stage1`, `stage3`, `stage6`), compared with the CPU, to find the first layer where the NPU diverges.
 
 Also read each row's load time (JIT compile, a16w8 likely slower) and "fully accelerated" (all should be yes).
+
+### Phone results (2026-12-07, vivo X200 Pro, performance test, IoU vs fp16 CPU)
+
+| File | CPU | NPU |
+|---|---|---|
+| `int8` (JIT) | – | 73 ms, IoU 0.385, load 3.5 s |
+| `int8-zp` | 233 ms, 0.902 | 72 ms, 0.388 |
+| `int8-zp-dq` | 250 ms, 0.902 | 68 ms, 0.388 |
+| `int8-zp-norq` | 254 ms, 0.845 | 59 ms, 0.409 |
+| `uint8-norq` | 1.8 s, 0.835 | 64 ms, 0.083 |
+| `a16w8` | not run | **120 ms, 0.953, load 4.0 s** |
+| `int8-mt6991` (AOT) | – | 76 ms, 0.385, **load 150 ms** |
+
+Reading (section 12's order):
+- Not the zero-point-0 mapping, not the requantize ops, and not the zero-point −128 case: every 8-bit-activation file is wrong on the NPU, by about the same amount (mean diff ≈ 0.096), and uint8 is worse.
+- Not the phone's own (JIT) compile: the host AOT compile gives the identical wrong mask. Whatever breaks is in MediaTek's 8-bit activation path for some op of this graph, independent of the compile options.
+- **16-bit activations work**: `a16w8` is 120 ms against the GPU's ~170 ms, at IoU 0.953 (its CPU agreement on this photo was 0.985, so the NPU loses some precision even here).
+- **AOT removes the load cost**: 150 ms against 3–4 s for an on-device compile. AOT files are per SoC, so each supported chip needs its own file.
+
+Decision for IS-Net: stay on the GPU (fp16: 170 ms, IoU 0.986). The NPU's gain (about 50 ms) doesn't pay for the lower accuracy and per-SoC files. Keep a16w8 + AOT as the NPU route to try for the heavier models. Finding the int8 culprit needs per-layer bisection (files that output intermediate tensors); parked.
