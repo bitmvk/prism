@@ -138,9 +138,9 @@ pub(crate) struct Masks {
     /// Where each mask's pin is ([`pin_at`]), by mask.
     pins: HashMap<InstanceId, Pin>,
     /// What each top-level mask's pin depends on now, and the record that was worked out from
-    /// (`edit_rev`, `open_gen`).
+    /// (`edit_rev`, the view's `live_rev`, `open_gen`).
     pin_keys: Vec<PinKey>,
-    pin_keys_of: Option<(u64, u64)>,
+    pin_keys_of: Option<(u64, u64, u64)>,
     pin_req: Latest<Result<Pin, String>>,
     /// The pin `pin_req` is rendering.
     pin_asked: Option<PinKey>,
@@ -1742,10 +1742,13 @@ fn top_masks(rec: &EditRecord) -> impl DoubleEndedIterator<Item = &MaskStack> {
     })
 }
 
-/// The top-level masks' pin keys, worked out again only when the record changed.
+/// The top-level masks' pin keys, worked out again only when the record changed: an edit, or
+/// a live one ([`edit_live`]), whose release keeps `edit_rev` when it writes what the drag
+/// already left in the record.
 fn pin_keys(s: &mut State) -> &[PinKey] {
     let open_gen = s.open_gen.load(Ordering::SeqCst);
-    let of = Some((s.edit_rev, open_gen));
+    let live_rev = s.masks.view.as_ref().map_or(0, |v| v.live_rev);
+    let of = Some((s.edit_rev, live_rev, open_gen));
     if s.masks.pin_keys_of != of {
         s.masks.pin_keys = match (&s.engine, &s.rec) {
             (Some(eng), Some(rec)) => top_masks(rec)
