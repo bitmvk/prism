@@ -1074,19 +1074,7 @@ fn a_selected_layer_owns_the_photo_with_its_overlay_on() {
     );
     assert!(view_of(&rt.state).flash == Flash::Off && !view_of(&rt.state).overlay);
     assert!(overlay_on(&rt.state), "the overlay is on");
-    // Its toggle says so, and does nothing.
-    let toggle = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some("mask-overlay-toggle"))
-        .unwrap();
-    assert_eq!(
-        toggle.label.as_deref(),
-        Some("Overlay on while a layer is selected")
-    );
-    tap(&mut rt, "mask-overlay-toggle");
-    assert!(!view_of(&rt.state).overlay);
-    assert!(overlay_on(&rt.state));
+    assert!(overlay_pinned(&rt.state), "its toggle says so");
 
     // A tap paints, and does not hide the controls; a drag paints, and does not adjust.
     rt.frame(1.0);
@@ -1110,6 +1098,49 @@ fn a_selected_layer_owns_the_photo_with_its_overlay_on() {
     settled(&mut rt);
     let now = handle_at(&rt, "center");
     assert!((now.0 - from.0 - 20.0).abs() < 1.5, "{from:?} {now:?}");
+}
+
+/// The overlay turns on as a layer is selected, and the header's toggle turns it off and on
+/// again while the layer stays selected; the next layer selected turns it on again. The mask's
+/// own setting is kept apart.
+#[test]
+fn the_overlay_toggle_turns_a_selected_layers_overlay_off_and_on() {
+    let mut rt = opened();
+    let layer = add(&mut rt, "builtin.mask.radial");
+    rt.update(|s, _| s.masks.view.as_mut().unwrap().place = None);
+    settled(&mut rt);
+    assert!(overlay_pinned(&rt.state) && has(&rt, "mask-overlay"));
+    let toggle = |rt: &mut Rt| {
+        tap(rt, "mask-overlay-toggle");
+        settled(rt);
+        rt.frame(FLASH_SECS + 0.5);
+    };
+    toggle(&mut rt);
+    assert_eq!(rt.state.masks.open_layer(), Some(layer), "the layer stays selected");
+    assert!(!overlay_pinned(&rt.state) && !overlay_on(&rt.state));
+    assert!(!has(&rt, "mask-overlay"), "off");
+    toggle(&mut rt);
+    assert!(overlay_pinned(&rt.state) && has(&rt, "mask-overlay"), "on again");
+    toggle(&mut rt);
+    assert!(!has(&rt, "mask-overlay"));
+
+    // The mask's own setting is apart: still off with the mask selected.
+    adjust(&mut rt);
+    rt.frame(FLASH_SECS + 0.5);
+    settled(&mut rt);
+    assert!(!overlay_pinned(&rt.state) && !has(&rt, "mask-overlay"));
+    // A layer selected again turns its overlay on, and turning it off leaves the mask's on.
+    toggle(&mut rt);
+    assert!(view_of(&rt.state).overlay);
+    rt.update(|s, _| select_layer(s, layer));
+    settled(&mut rt);
+    assert!(overlay_pinned(&rt.state) && has(&rt, "mask-overlay"));
+    rt.update(|s, _| toggle_overlay(s));
+    assert!(!overlay_pinned(&rt.state));
+    adjust(&mut rt);
+    assert!(overlay_pinned(&rt.state), "the mask's stays on");
+    rt.update(|s, _| select_layer(s, layer));
+    assert!(overlay_pinned(&rt.state), "on again for the layer");
 }
 
 #[test]
@@ -2021,10 +2052,6 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
         "mask-done",
     ];
     check(&rt, &keys);
-    assert!(
-        !has(&rt, "stack"),
-        "no adjustments while a layer is selected"
-    );
     adjust(&mut rt);
     // Past the header's layout transition to its new button.
     rt.frame(1.0);
@@ -2038,16 +2065,10 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
             "mask-done",
         ],
     );
-    // The adjustments open from the floating stack button, not the header, once the Layers
-    // panel is closed; it stays clear of the mask bar.
-    assert!(!has(&rt, "stack"), "hidden while Layers is open");
-    crate::tests::close_panel(&mut rt);
-    settled(&mut rt);
-    assert!(has(&rt, "stack"));
+    // The adjustments open from the tool row's Stack cell, not the header.
     let b = element_rect(&rt, "stack");
-    let bar = element_rect(&rt, "mask-bar");
-    assert!(b[1] >= bar[1] + bar[3], "{b:?} under {bar:?}");
-    assert!(b[0] >= 0.0 && b[0] + b[2] <= 320.5, "{b:?}");
+    let row = element_rect(&rt, "mask-tool-row");
+    assert!(b[1] >= row[1] && b[0] >= 0.0 && b[0] + b[2] <= 320.5, "{b:?} in {row:?}");
     // The bar stays on the photo.
     let [x, _, w, _] = element_rect(&rt, "mask-bar");
     assert!(x >= 0.0 && x + w <= 320.5, "{x} {w}");
@@ -2259,21 +2280,51 @@ fn the_type_dialog_fits_a_narrow_phone() {
 }
 
 /// Tapping the selected mask's thumbnail opens its Layers panel; another mask's selects it.
+/// Tapping the selected mask's thumbnail toggles its Layers panel (from a selected layer or
+/// an adjustment's panel too), and never flashes its overlay; another mask's selects it.
 #[test]
-fn tapping_the_selected_mask_opens_its_layers() {
+fn tapping_the_selected_mask_toggles_its_layers_without_a_flash() {
     let mut rt = opened_at((390.0, 844.0));
     let first = new_mask(&mut rt);
     let second = new_mask(&mut rt);
-    tap(&mut rt, &format!("mask-thumb-{}", first.0));
+    let thumb = format!("mask-thumb-{}", first.0);
+    let edits = steps(&rt.state);
+    tap(&mut rt, &thumb);
     settled(&mut rt);
     assert_eq!(rt.state.masks.open_mask(), Some(first));
-    close_panels_of_mode(&mut rt.state);
+    rt.frame(FLASH_SECS + 0.5);
     settled(&mut rt);
-    assert!(!layers_open(&rt.state));
-    tap(&mut rt, &format!("mask-thumb-{}", first.0));
+    let no_flash = |rt: &Rt, what: &str| {
+        assert!(view_of(&rt.state).flash == Flash::Off, "{what}");
+        assert!(!overlay_on(&rt.state), "{what}");
+    };
+    no_flash(&rt, "the selection's flash is over");
+    assert!(layers_open(&rt.state));
+    tap(&mut rt, &thumb);
+    assert!(!layers_open(&rt.state), "open: the tap closes Layers");
+    no_flash(&rt, "closing");
     settled(&mut rt);
-    assert!(layers_open(&rt.state), "the focused mask's tap opens Layers");
-    assert_eq!(rt.state.masks.open_mask(), Some(first));
+    tap(&mut rt, &thumb);
+    assert!(layers_open(&rt.state), "closed: the tap opens Layers");
+    no_flash(&rt, "opening");
+    settled(&mut rt);
+
+    // In place of an adjustment's panel, or of a selected layer's.
+    tap(&mut rt, "tool-builtin.tone");
+    settled(&mut rt);
+    assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
+    tap(&mut rt, &thumb);
+    assert!(layers_open(&rt.state), "from an adjustment");
+    no_flash(&rt, "from an adjustment");
+    settled(&mut rt);
+    let layer = layer_ids(&rt.state)[0];
+    rt.update(|s, _| select_layer(s, layer));
+    settled(&mut rt);
+    tap(&mut rt, &thumb);
+    assert!(layers_open(&rt.state) && rt.state.masks.adjusted() == Some(first));
+    assert!(view_of(&rt.state).flash == Flash::Off, "from a layer");
+    assert_eq!(steps(&rt.state), edits, "no edit");
+
     tap(&mut rt, &format!("mask-thumb-{}", second.0));
     settled(&mut rt);
     assert_eq!(rt.state.masks.open_mask(), Some(second));
@@ -2312,8 +2363,72 @@ fn a_selected_layer_keeps_the_bottom_row_and_back_returns_to_its_mask() {
     assert_eq!(rt.state.masks.adjusted(), Some(mask));
     assert!(has(&rt, "tool-builtin.tone"), "the tool row is back");
     assert!(!thumb_label(&rt, &thumb).contains("back to adjustments"));
+    assert!(layers_open(&rt.state), "the Layers panel");
+    escape(&mut rt);
+    assert!(rt.state.masks.open(), "Back closes the Layers panel");
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
     escape(&mut rt);
     assert!(!rt.state.masks.open(), "then Back leaves Mask mode");
+}
+
+/// Back in Mask mode closes what is open, one thing at a time: a dialog or menu, then the
+/// layer's or a tool's panel; only with nothing open does it leave the mode.
+#[test]
+fn back_in_mask_mode_closes_what_is_open_before_leaving() {
+    let mut rt = opened_at((390.0, 844.0));
+    let mask = new_mask(&mut rt);
+    adjust(&mut rt);
+    let back = |rt: &mut Rt, what: &str| {
+        escape(rt);
+        settled(rt);
+        assert!(rt.state.masks.open(), "{what}: Back stays in Mask mode");
+    };
+
+    // The mask's actions menu, then the Layers panel.
+    rt.update(|s, _| set_menu(s, Some(mask)));
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "mask-menu"));
+    back(&mut rt, "menu");
+    assert!(view_of(&rt.state).menu.is_none());
+    assert!(layers_open(&rt.state), "the menu only");
+    back(&mut rt, "Layers");
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
+
+    // The type dialog, then nothing else.
+    tap(&mut rt, "mask-new");
+    settled(&mut rt);
+    assert!(view_of(&rt.state).picker.is_some());
+    back(&mut rt, "type dialog");
+    assert!(view_of(&rt.state).picker.is_none());
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
+
+    // An adjustment's panel, its tool menu first; the stack; the tools browser.
+    tap(&mut rt, "tool-builtin.tone");
+    settled(&mut rt);
+    rt.update(|s, _| s.instance_menu = true);
+    back(&mut rt, "tool menu");
+    assert!(!rt.state.instance_menu);
+    assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
+    back(&mut rt, "tool panel");
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
+    for (cell, view) in [("stack", PanelView::Stack), ("tool-all", PanelView::Tools)] {
+        tap(&mut rt, cell);
+        settled(&mut rt);
+        assert_eq!(crate::panel_view(&rt.state), view);
+        back(&mut rt, cell);
+        assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden, "{cell}");
+    }
+
+    // A layer's panel goes back to the Layers panel, which closes next.
+    let layer = layer_ids(&rt.state)[0];
+    rt.update(|s, _| select_layer(s, layer));
+    settled(&mut rt);
+    back(&mut rt, "layer");
+    assert!(layers_open(&rt.state));
+    back(&mut rt, "Layers");
+
+    escape(&mut rt);
+    assert!(!rt.state.masks.open(), "nothing open: Back leaves");
 }
 
 /// The keys of layer `id`'s sliders: its scalar parameters and Layer strength.

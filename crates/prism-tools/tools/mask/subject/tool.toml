@@ -5,6 +5,8 @@
 # The passes lift that mask to render resolution by joint bilateral upsampling guided by
 # the photo, so its edges land on the photo's edges, then apply the fine-tune controls in
 # Photoshop's order: feather, shift edge, contrast. "Background" is this layer inverted.
+# Until `bitmap` is made the layer is skipped (its `identity` callback), so neither selects
+# anything before its model runs, inverted or not.
 id = "builtin.mask.subject"
 version = 1
 name = "Subject"

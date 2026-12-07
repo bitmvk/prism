@@ -1827,9 +1827,8 @@ pub(crate) fn photo_stage(
     }
     // Compact reset-zoom pill over the photo: 28 dp visual height & smaller text inside a ≥ 44 dp
     // touch target via transparent padding. Label reads `baked_zoom` so `view()` stays invariant.
-    // It sits in the bottom-left corner, clear of the stack button in the bottom-right. The
-    // Crop view frames its box (`crop_frame`) and has no view zoom to reset; the pill would
-    // also cover one of the box's corner handles.
+    // It sits in the bottom-left corner. The Crop view frames its box (`crop_frame`) and has
+    // no view zoom to reset; the pill would also cover one of the box's corner handles.
     if s.has_preview
         && !s.chrome_hidden
         && !matches!(crop_view(s), Some(CropView::Crop(_)))

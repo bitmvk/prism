@@ -96,9 +96,17 @@ fn add_ai(rt: &mut Rt, key: &str) -> InstanceId {
     rt.state.masks.open_layer().expect("a layer is selected")
 }
 
+/// The most any pixel of the overlay on screen covers (its alpha), once it shows the mask as
+/// it is.
+fn overlay_peak(rt: &Rt) -> u8 {
+    let (_, _, rgba) = crate::masks::overlay_rgba(&rt.state).expect("the overlay shows");
+    rgba.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0)
+}
+
 /// Background asks for a model and makes an inverted Subject layer with it, which waits for
-/// Make mask; its run lands as its own step, timed for the next run's progress. Make mask
-/// again gives the same mask, no new step.
+/// Make mask, selecting nothing meanwhile (no overlay over the whole photo); its run lands as
+/// its own step, inverted, and timed for the next run's progress. Make mask again gives the
+/// same mask, no new step.
 #[test]
 fn background_waits_for_make_mask_then_runs_its_model() {
     let mut rt = opened();
@@ -114,13 +122,18 @@ fn background_waits_for_make_mask_then_runs_its_model() {
         "nothing runs yet"
     );
     assert!(!baked(&rt));
+    assert_eq!(overlay_peak(&rt), 0, "it selects nothing before its mask");
 
     tap(&mut rt, &format!("ai-make-{}", id.0));
     assert!(rt.state.ai.baking.contains_key(&id));
     assert!(rt.state.ai.run.is_some(), "the progress dialog shows");
+    assert_eq!(overlay_peak(&rt), 0, "nor while its model runs");
     bakes_land(&mut rt);
     assert!(rt.state.ai.run.is_none());
     assert!(baked(&rt), "the model's mask is kept in the layer");
+    assert!(mask_layer(&rt).invert, "still inverted");
+    let peak = overlay_peak(&rt);
+    assert!(peak > 0, "then it selects the inverse of the subject");
     assert_eq!(
         steps(&rt),
         before + 2,

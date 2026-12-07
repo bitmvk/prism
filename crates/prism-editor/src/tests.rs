@@ -208,22 +208,11 @@ pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.frame(1.0 / 60.0);
 }
 
-/// Opens the stack panel as a user does: Back closes any other panel (the floating stack
-/// button shows only while none is open), then a tap on the button, and steps past the
-/// panel's opening. With the stack panel open it closes it instead.
+/// Opens the stack panel as a user does, with a tap on the tool row's Stack cell (in place of
+/// any other panel), and steps past the panel's opening, so its rows are where they land.
+/// With the stack panel open it closes it instead.
 pub(super) fn toggle_stack(rt: &mut Runtime<State>) {
     rt.frame(0.0);
-    let open = panel_view(&rt.state);
-    if open != PanelView::Hidden {
-        rt.update(|s, _| close_panels(s));
-        rt.frame(1.0);
-        if open == PanelView::Stack {
-            return;
-        }
-    }
-    // Past the button's fade-in, then past the panel's opening, so its rows are where they
-    // land.
-    rt.frame(1.0);
     tap(rt, "stack");
     rt.frame(1.0);
 }
@@ -237,12 +226,7 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
     let key = match panel_view(s) {
         PanelView::Hidden => return,
         PanelView::Tool(id) => format!("tool-{}", tool_of(id)),
-        // The stack's button hides while a panel is open: Back closes it.
-        PanelView::Stack => {
-            rt.update(|s, _| close_panels(s));
-            rt.frame(1.0 / 60.0);
-            return;
-        }
+        PanelView::Stack => "stack".into(),
         PanelView::Raw => "tool-raw".into(),
         PanelView::Tools => "tool-all".into(),
         // A mask layer's panel goes back to its mask's adjustments from the mask's thumbnail.

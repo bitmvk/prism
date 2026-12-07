@@ -10,9 +10,12 @@
 //! one-finger input. The bar floats over the photo, which fits and pans in the rest of the
 //! stage ([`crate::ZoomView`]). A new mask is always made with its first layer, and a new
 //! layer always adds; both pick their type in the type dialog. The mask shows in red over the
-//! photo: briefly after it is selected or what it selects changes (not its adjustments), always
-//! while a layer is selected or the overlay is pinned on. While a mask is selected, a pin on the
-//! photo marks each top-level mask, and holding the photo shows it without that mask.
+//! photo: briefly after it is selected or what it selects changes (not its adjustments), and
+//! while the overlay toggle is on. The toggle turns on whenever a layer is selected, and
+//! turns off and on again for it; the mask's own setting is kept apart. While a mask is
+//! selected, a pin on the photo marks each top-level mask, and holding the photo shows it
+//! without that mask. Back closes what is open, one thing at a time, before it leaves
+//! ([`back`]).
 //!
 //! The selected layer takes the photo's one-finger input: a brush paints and a gradient's
 //! handles are dragged; two fingers always zoom and pan. Positions go through [`Mapping`] so
@@ -239,8 +242,11 @@ struct View {
     selected: Selected,
     /// The type dialog is open.
     picker: Option<Picker>,
-    /// The overlay is pinned on.
+    /// The overlay is pinned on while the mask is selected.
     overlay: bool,
+    /// The overlay is on while a layer is selected: on as each layer is selected, and the
+    /// toggle turns it off and on ([`toggle_overlay`]).
+    layer_overlay: bool,
     flash: Flash,
     /// The `edit_rev` the last flash answered, and what the selected mask selected then
     /// ([`selection`]): a later change of that flashes again, an edit of its adjustments not.
@@ -881,6 +887,7 @@ pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
             selected: Selected::Mask,
             picker: None,
             overlay: false,
+            layer_overlay: true,
             flash: Flash::Off,
             seen_rev: s.edit_rev,
             seen: None,
@@ -940,7 +947,7 @@ pub(crate) fn select_mask(s: &mut State, mask: Option<InstanceId>) {
     }
 }
 
-/// Selects layer `id` of the selected mask: its panel opens, the overlay shows and the layer
+/// Selects layer `id` of the selected mask: its panel opens, the overlay turns on and the layer
 /// takes the photo.
 pub(crate) fn select_layer(s: &mut State, id: InstanceId) {
     end_gesture(s);
@@ -949,7 +956,8 @@ pub(crate) fn select_layer(s: &mut State, id: InstanceId) {
         v.picker = None;
         v.place = None;
         v.feather = false;
-        // The overlay is on while a layer is selected: no flash is left to end.
+        v.layer_overlay = true;
+        // The overlay is on: no flash is left to end.
         v.flash = Flash::Off;
     }
 }
@@ -1003,11 +1011,11 @@ pub(crate) fn close_panels_of_mode(s: &mut State) {
     }
 }
 
-/// A mask's thumbnail or pin: selects mask `id`, or, when it is already selected, opens its
-/// Layers panel.
+/// A mask's thumbnail or pin: selects mask `id`, or, when it is already selected, closes its
+/// Layers panel when that is open and opens it otherwise ([`tap_layers`]), without flashing
+/// its overlay.
 pub(crate) fn press_mask(s: &mut State, id: InstanceId) {
-    let focused = (s.masks.view.as_ref()).is_some_and(|v| v.mask == Some(id) && v.selected == Selected::Mask);
-    if focused && !layers_open(s) {
+    if s.masks.open_mask() == Some(id) {
         tap_layers(s);
     } else {
         select_mask(s, Some(id));
@@ -1065,7 +1073,8 @@ fn pick(s: &mut State, tool: &ToolId) {
 
 /// Adds a layer of AI type `ty` using `model`: inverted as `ty` says and named after it, to
 /// the selected mask as `join` says, or as a new mask when `None`. It has no mask until its
-/// Make mask runs the model ([`crate::ai_masks::layer_status`]).
+/// Make mask runs the model ([`crate::ai_masks::layer_status`]), and selects nothing till then,
+/// inverted or not ([`prism_tools::ai_mask`]).
 pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, model: String) {
     let tool = ToolId::new(ty.tool);
     let init = move |l: &mut MaskLayer| {
@@ -1117,10 +1126,31 @@ fn confirm_first_layer(s: &mut State) {
     apply_change(s, c.change);
 }
 
-/// Android's Back with a layer selected, or the feather's panel open: returns to the mask's
-/// Layers panel. False otherwise: with the Layers panel open (Mask mode's home panel) Back
-/// leaves the mode.
-pub(crate) fn back_to_mask(s: &mut State) -> bool {
+/// Android's Back in Mask mode, once the dialogs are answered ([`crate::on_key`]): closes the
+/// mask's actions menu or a panel's tool menu, else returns from a selected layer or the
+/// feather's panel to the Layers panel ([`back_to_mask`]), else closes the open panel (the
+/// Layers panel, an adjustment's, the stack, the tools browser), else leaves the mode. False
+/// outside Mask mode.
+pub(crate) fn back(s: &mut State) -> bool {
+    let Some(v) = &mut s.masks.view else {
+        return false;
+    };
+    if v.menu.take().is_some() || std::mem::take(&mut s.instance_menu) {
+        return true;
+    }
+    if back_to_mask(s) {
+        return true;
+    }
+    if crate::panel_view(s) != PanelView::Hidden {
+        close_panels(s);
+        return true;
+    }
+    leave(s)
+}
+
+/// Back with a layer selected, or the feather's panel open: returns to the mask's Layers
+/// panel. False otherwise.
+fn back_to_mask(s: &mut State) -> bool {
     let Some(v) = &s.masks.view else { return false };
     if v.selected == Selected::Mask && v.feather && v.mask.is_some() {
         feather_back(s);
@@ -1234,11 +1264,39 @@ fn adjusting(s: &State) -> bool {
         && !s.masks.view.as_ref().is_some_and(|v| v.feather)
 }
 
-/// The selected mask, while its overlay belongs on the photo: a layer is selected, the overlay
-/// is pinned on, or it is flashing after the mask was selected or what it selects changed.
+impl View {
+    /// The overlay is turned on for what is selected: the mask's pinned overlay, or the
+    /// selected layer's.
+    fn overlay_pinned(&self) -> bool {
+        match self.selected {
+            Selected::Mask => self.overlay,
+            Selected::Layer(_) => self.layer_overlay,
+        }
+    }
+}
+
+/// The overlay toggle's state: on for what is selected ([`View::overlay_pinned`]).
+pub(crate) fn overlay_pinned(s: &State) -> bool {
+    s.masks.view.as_ref().is_some_and(View::overlay_pinned)
+}
+
+/// The overlay toggle: turns the overlay off or on for what is selected. A selected layer's
+/// turns on again with the next layer selected; the mask's stays as set.
+pub(crate) fn toggle_overlay(s: &mut State) {
+    if let Some(v) = &mut s.masks.view {
+        match v.selected {
+            Selected::Mask => v.overlay = !v.overlay,
+            Selected::Layer(_) => v.layer_overlay = !v.layer_overlay,
+        }
+    }
+}
+
+/// The selected mask, while its overlay belongs on the photo: it is turned on for what is
+/// selected ([`overlay_pinned`]), or it is flashing after the mask was selected or what it
+/// selects changed.
 fn overlay_mask(s: &State) -> Option<InstanceId> {
     let v = s.masks.view.as_ref()?;
-    let on = v.overlay || v.selected != Selected::Mask || v.flash != Flash::Off;
+    let on = v.overlay_pinned() || v.flash != Flash::Off;
     let id = v.mask.filter(|_| on)?;
     find_stack(&s.rec.as_ref()?.stack, id).map(|m| m.id)
 }
@@ -1362,12 +1420,11 @@ fn content_of(s: &State, mask: InstanceId) -> Option<u64> {
     Some(c)
 }
 
-/// The overlay is on screen already (pinned on, for a layer, or flashing), so a stale one
-/// stays up until the new one lands, rather than a rough one first.
+/// The overlay is on screen already (turned on, or flashing), so a stale one stays up until
+/// the new one lands, rather than a rough one first.
 fn overlay_up(s: &State) -> bool {
-    s.masks.view.as_ref().is_some_and(|v| {
-        v.overlay || v.selected != Selected::Mask || matches!(v.flash, Flash::Until(_))
-    })
+    (s.masks.view.as_ref())
+        .is_some_and(|v| v.overlay_pinned() || matches!(v.flash, Flash::Until(_)))
 }
 
 /// Starts the overlay render that is missing. One at a time: while painting, each answer lands

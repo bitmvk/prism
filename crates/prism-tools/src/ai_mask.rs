@@ -125,6 +125,13 @@ pub fn model_of(p: &Params) -> String {
     }
 }
 
+/// The tool's `identity`: no mask has been made yet (`bitmap` is empty). The engine then
+/// skips the layer as if it were not in its mask, inverted or not, so a Background (this
+/// layer inverted) selects nothing until its model's mask lands, then selects the inverse.
+pub(crate) fn unbaked(p: &Params) -> bool {
+    !matches!(p.0.get("bitmap"), Some(prism_core::ParamValue::Blob(Some(_))))
+}
+
 pub(crate) fn bake_size(p: &Params, data: &ToolData) -> u32 {
     let Some(m) = data.get::<MaskModels>() else {
         return FALLBACK_INPUT;
@@ -381,6 +388,17 @@ mod tests {
             size,
             data: vec![[0.5; 4]; (size.w * size.h) as usize],
         }
+    }
+
+    #[test]
+    fn a_layer_is_identity_until_its_mask_is_made() {
+        let mut p = Params::default();
+        assert!(unbaked(&p));
+        p.set("bitmap", prism_core::ParamValue::Blob(None));
+        assert!(unbaked(&p));
+        let r = prism_core::params::BlobRef("00".into());
+        p.set("bitmap", prism_core::ParamValue::Blob(Some(r)));
+        assert!(!unbaked(&p));
     }
 
     #[test]

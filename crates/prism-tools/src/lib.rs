@@ -2023,6 +2023,7 @@ fn attach_callbacks(def: &mut ToolDef) {
             cb.halo = Some(Arc::new(ai_mask::halo));
             cb.bake = Some(Arc::new(ai_mask::bake));
             cb.bake_size = Some(Arc::new(ai_mask::bake_size));
+            cb.identity = Some(Arc::new(ai_mask::unbaked));
         }
         "builtin.mask.linear" => {
             cb.handles = Some(Arc::new(linear_handles));

@@ -12,7 +12,7 @@
 use crate::{
     PANEL_HEADER_H, PanelParts, PanelView, Place, STACK_ROW_GAP, State, TOOL_CELL_H, TOOL_CELL_W,
     TOOL_ICON, TOOL_ROW_H, addable, close_panels, panel_button, panel_view, place, tap_masks,
-    tap_raw, tap_tool, tool_cell, tool_instances,
+    stack_cell, tap_raw, tap_tool, tool_cell, tool_instances,
 };
 use prism_core::Engine;
 use prism_core::edit::EditRecord;
@@ -287,7 +287,7 @@ fn editing(s: &State) -> bool {
 }
 
 /// Where the row and the panel are, from the last layout: the row's scrolling viewport in
-/// window points, how far it is scrolled, how many cells come before the pins (RAW), and the
+/// window points, how far it is scrolled, how many cells come before the pins (Stack, RAW), and the
 /// top of the bottom panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct RowGeom {
@@ -307,7 +307,7 @@ impl RowGeom {
         (content - self.w).max(0.0)
     }
 
-    /// The window x of the left edge of scrolling cell `i` (RAW and pins), scrolled `scroll`.
+    /// The window x of the left edge of scrolling cell `i` (lead, then pins), scrolled `scroll`.
     fn cell_x(&self, i: usize, scroll: f32) -> f32 {
         self.x + ROW_PAD + i as f32 * CELL_PITCH - scroll
     }
@@ -697,14 +697,14 @@ fn open_cell(s: &mut State, id: &str) {
     }
 }
 
-/// The bottom row, above the `bottom` safe-area inset: RAW settings for a raw photo (they
-/// belong to the photo, not to a stack position), the pinned cells the place offers, then All.
+/// The bottom row, above the `bottom` safe-area inset: the Stack cell ([`crate::stack_cell`]),
+/// RAW settings for a raw photo (they belong to the photo, not to a stack position), the
+/// pinned cells the place offers, then All. All stays put; the cells before it scroll.
 /// The open tool (committed or pending) is highlighted, and tools already in that place carry a
 /// small accent dot when not active (a pending tool not edited yet has none), as does Masks
 /// while the place holds a mask. All is
 /// highlighted while the browser is open or the open tool is not pinned. In the browser's edit
-/// mode the pinned cells wiggle, and drag instead of opening ([`pin_drag`]). The stack opens
-/// from its own button over the photo ([`crate::stack_button`]).
+/// mode the pinned cells wiggle, and drag instead of opening ([`pin_drag`]).
 pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -> El {
     let place = place(s);
     let open = panel_view(s);
@@ -720,9 +720,15 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         .gap(CELL_GAP)
         .px(ROW_PAD)
         .center_y();
-    let lead = usize::from(place == Place::Stack && rec.raw.is_some());
-    if lead == 1 {
+    // The cells before the pins, by key: what the pins' drag geometry counts.
+    let mut lead = Vec::new();
+    if let Some(stack) = stack_cell(s) {
+        lead.push("stack".to_string());
+        bar = bar.child(stack);
+    }
+    if place == Place::Stack && rec.raw.is_some() {
         let active = open == PanelView::Raw;
+        lead.push("tool-raw".to_string());
         bar = bar.child(
             tool_cell(
                 s,
@@ -783,7 +789,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
             // The room the cells from the list cell's slot on shift into.
             bar = bar.child(el().key("pin-gap").size(TOOL_CELL_W, TOOL_CELL_H));
         }
-        s.row_geom.set(row_geom(lead, &shown, usize::from(widen)));
+        s.row_geom.set(row_geom(&lead, &shown, usize::from(widen)));
     }
     let all = tool_cell(
         s,
@@ -804,18 +810,17 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
     crate::bottom_row("tool-row", cells, bottom)
 }
 
-/// The row's [`RowGeom`] from the last layout, `lead` cells before the `shown` pins and `room`
-/// empty slots after them ([`PinDrag::widens_row`]). Its scroll is read from where the first
-/// scrolling cell is drawn, so the view runs on each frame the row scrolls: only in edit mode.
-fn row_geom(lead: usize, shown: &[String], room: usize) -> RowGeom {
-    let first = if lead > 0 {
-        Some("tool-raw".to_string())
-    } else {
+/// The row's [`RowGeom`] from the last layout, the `lead` cells (by key) before the `shown`
+/// pins and `room` empty slots after them ([`PinDrag::widens_row`]). Its scroll is read from
+/// where the first scrolling cell is drawn, so the view runs on each frame the row scrolls:
+/// only in edit mode.
+fn row_geom(lead: &[String], shown: &[String], room: usize) -> RowGeom {
+    let first = lead.first().cloned().or_else(|| {
         shown.first().map(|id| match id.as_str() {
             MASKS_CELL => "tool-masks".to_string(),
             id => format!("tool-{id}"),
         })
-    };
+    });
     let view = rune::memo::window_layout("tools").unwrap_or_default();
     let scroll = match first
         .as_deref()
@@ -830,8 +835,8 @@ fn row_geom(lead: usize, shown: &[String], room: usize) -> RowGeom {
         y: view[1],
         w: view[2],
         scroll,
-        lead,
-        cells: lead + shown.len() + room,
+        lead: lead.len(),
+        cells: lead.len() + shown.len() + room,
         panel_top,
     }
 }

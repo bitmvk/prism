@@ -406,9 +406,6 @@ fn the_headers_fit_a_phone() {
     add(&mut rt, "builtin.mask.radial");
     fits(&rt, &["undo", "redo", "mask-overlay-toggle", "mask-done"]);
     adjust(&mut rt);
-    // The stack button shows once the Layers panel is closed.
-    close_panel(&mut rt);
-    settled(&mut rt);
     fits(
         &rt,
         &["undo", "redo", "mask-overlay-toggle", "stack", "mask-done"],
