@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.prism.editor"
-    android:versionCode="33"
-    android:versionName="0.10.133+gpu">
+    android:versionCode="34"
+    android:versionName="0.10.134+npu-libs">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -33,6 +33,41 @@
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
         android:largeHeap="true"
         android:hasCode="true">
+        <!-- AI masks (LiteRT): from Android 12 an app may load the phone's own GPU and NPU
+             libraries only if it declares them. Same list as LiteRT's Kotlin AAR manifest:
+             OpenCL (GPU), Qualcomm, Google Tensor and MediaTek NeuroPilot (NPU). Optional, so
+             phones without them still install. -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-car.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+        <uses-native-library android:name="libvndksupport.so" android:required="false" />
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+        <uses-native-library android:name="libedgetpu_util.so" android:required="false" />
+        <uses-native-library android:name="libedgetpu_litert.so" android:required="false" />
+        <uses-native-library android:name="libneuron_sys_util.mtk.so" android:required="false" />
+        <uses-native-library android:name="libneuronusdk_adapter.mtk.so" android:required="false" />
+        <uses-native-library android:name="libneuronusdk_adapter.9.mtk.so" android:required="false" />
+        <uses-native-library android:name="libneuron_adapter_mgvi.so" android:required="false" />
+        <uses-native-library android:name="libapuwareutils_v2.mtk.so" android:required="false" />
+        <uses-native-library android:name="libapuwareutils.mtk.so" android:required="false" />
+        <uses-native-library android:name="libapuwareapusys_v2.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpuop_mtk_nn.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpuop_mtk_cv.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpu_runtime_pub.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpu_engine_pub.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpu_pattern_pub.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpuop25_mtk_nn.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpuop25_mtk_cv.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpu_runtime_25_pub.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpu_engine_25_pub.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpu_pattern_25_pub.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpu_config.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpup30_mtk_nn.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpup30_mtk_cv.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpu_runtime_30.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpu_engine_30.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpu_pattern_30.mtk.so" android:required="false" />
+        <uses-native-library android:name="libmvpuop30_mtk_nn.mtk.so" android:required="false" />
         <activity
             android:name="app.prism.editor.PrismActivity"
             android:exported="true"

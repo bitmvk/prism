@@ -237,6 +237,32 @@ fn check(api: &Api, status: Status, what: &str) -> Result<()> {
     Err(MlError::Runtime(format!("{what}: {text} ({status})")))
 }
 
+/// Appends this app's last warnings and errors from the Android log to a failed compile.
+/// LiteRT's NPU compiler plugins log the real reason there (a vendor library that failed to
+/// load, an op the NPU rejects) and return only a generic status.
+fn with_recent_log(e: MlError) -> MlError {
+    #[cfg(target_os = "android")]
+    if let MlError::Runtime(msg) = &e {
+        let out = std::process::Command::new("logcat")
+            .args(["-d", "-v", "brief", "-t", "400", "--pid"])
+            .arg(std::process::id().to_string())
+            .arg("*:W")
+            .output();
+        if let Ok(out) = out {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let lines: Vec<&str> = text
+                .lines()
+                .filter(|l| !l.starts_with("---------"))
+                .collect();
+            let tail = &lines[lines.len().saturating_sub(12)..];
+            if !tail.is_empty() {
+                return MlError::Runtime(format!("{msg}\nLog:\n{}", tail.join("\n")));
+            }
+        }
+    }
+    e
+}
+
 /// What a run in flight checks to stop: set by [`Model::set_cancel`].
 type CancelSlot = Mutex<Option<Arc<AtomicBool>>>;
 
@@ -350,7 +376,7 @@ impl Model {
                 )
             });
             (api.LiteRtDestroyOptions)(opts);
-            compiled?;
+            compiled.map_err(with_recent_log)?;
             let mut full = false;
             if (api.LiteRtCompiledModelIsFullyAccelerated)(m.compiled, &mut full) == OK {
                 m.fully_accelerated = full;
