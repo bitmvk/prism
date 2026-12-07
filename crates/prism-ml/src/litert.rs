@@ -141,6 +141,7 @@ api! {
     LiteRtGetNumSignatureInputs: fn(Handle, *mut usize) -> Status;
     LiteRtGetNumSignatureOutputs: fn(Handle, *mut usize) -> Status;
     LiteRtGetSignatureInputTensorByIndex: fn(Handle, usize, *mut Handle) -> Status;
+    LiteRtGetSignatureInputName: fn(Handle, usize, *mut *const c_char) -> Status;
     LiteRtGetSignatureOutputTensorByIndex: fn(Handle, usize, *mut Handle) -> Status;
     LiteRtGetRankedTensorType: fn(Handle, *mut RankedTensorType) -> Status;
     LiteRtCreateOptions: fn(*mut Handle) -> Status;
@@ -362,6 +363,8 @@ pub struct Model {
     model: Handle,
     compiled: Handle,
     inputs: Vec<(Handle, RankedTensorType)>,
+    /// The inputs' names in the model's signature, in `inputs`' order.
+    input_names: Vec<String>,
     outputs: Vec<(Handle, RankedTensorType)>,
     cancel: Box<CancelSlot>,
     pub accelerator: Accelerator,
@@ -428,6 +431,7 @@ impl Model {
             model: std::ptr::null_mut(),
             compiled: std::ptr::null_mut(),
             inputs: Vec::new(),
+            input_names: Vec::new(),
             outputs: Vec::new(),
             cancel: Box::default(),
             accelerator,
@@ -513,6 +517,13 @@ impl Model {
                     "input buffer",
                 )?;
                 m.inputs.push(m.buffer(t, req)?);
+                let mut name = std::ptr::null();
+                let named = (api.LiteRtGetSignatureInputName)(sig, i, &mut name) == OK;
+                m.input_names.push(if named && !name.is_null() {
+                    CStr::from_ptr(name).to_string_lossy().into_owned()
+                } else {
+                    String::new()
+                });
             }
             for i in 0..n_out {
                 let mut t = std::ptr::null_mut();
@@ -579,21 +590,59 @@ impl Model {
         slot.as_ref().is_some_and(|t| t.load(Ordering::Relaxed))
     }
 
+    /// The inputs' names in the model's signature, in order.
+    pub fn input_names(&self) -> &[String] {
+        &self.input_names
+    }
+
     /// Runs the model on `input` (the first input's values, in its layout) and returns
     /// output `index`'s shape and values.
     pub fn run(&mut self, input: &[f32], index: usize) -> Result<(Vec<usize>, Vec<f32>)> {
-        let api = self.api;
-        let (in_buf, in_ty) = *self
-            .inputs
-            .first()
-            .ok_or_else(|| MlError::Runtime("the model has no input".into()))?;
-        let want: usize = in_ty.dims().iter().product();
-        if want != input.len() {
+        if self.inputs.is_empty() {
+            return Err(MlError::Runtime("the model has no input".into()));
+        }
+        self.run_inputs(&[(0, input)], index)
+    }
+
+    /// Runs the model on several inputs, each named as in its signature, and returns output
+    /// `index`'s shape and values. Every input must be given.
+    pub fn run_named(
+        &mut self,
+        inputs: &[(&str, &[f32])],
+        index: usize,
+    ) -> Result<(Vec<usize>, Vec<f32>)> {
+        let mut by_index = Vec::new();
+        for (name, data) in inputs {
+            let i = (self.input_names.iter().position(|n| n == name))
+                .ok_or_else(|| MlError::Runtime(format!("the model has no input `{name}`")))?;
+            by_index.push((i, *data));
+        }
+        if by_index.len() != self.inputs.len() {
             return Err(MlError::Runtime(format!(
-                "the model takes {:?}, given {} values",
-                in_ty.dims(),
-                input.len()
+                "the model takes inputs {:?}",
+                self.input_names
             )));
+        }
+        self.run_inputs(&by_index, index)
+    }
+
+    /// Writes each `(input index, values)` and runs; see [`Self::run`].
+    fn run_inputs(
+        &mut self,
+        inputs: &[(usize, &[f32])],
+        index: usize,
+    ) -> Result<(Vec<usize>, Vec<f32>)> {
+        let api = self.api;
+        for (i, data) in inputs {
+            let (_, ty) = self.inputs[*i];
+            let want: usize = ty.dims().iter().product();
+            if want != data.len() {
+                return Err(MlError::Runtime(format!(
+                    "the model takes {:?}, given {} values",
+                    ty.dims(),
+                    data.len()
+                )));
+            }
         }
         let (out_buf, out_ty) = *self
             .outputs
@@ -604,7 +653,10 @@ impl Model {
         }
         // SAFETY: the buffers hold `dims` float32 values; locked while written or read.
         unsafe {
-            write(api, in_buf, in_ty.element_type, input)?;
+            for (i, data) in inputs {
+                let (buf, ty) = self.inputs[*i];
+                write(api, buf, ty.element_type, data)?;
+            }
             let mut ins: Vec<Handle> = self.inputs.iter().map(|b| b.0).collect();
             let mut outs: Vec<Handle> = self.outputs.iter().map(|b| b.0).collect();
             check(

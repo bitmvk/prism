@@ -190,6 +190,28 @@ fn catalog_keeps_the_entries_this_build_can_run() {
     assert!(Catalog::parse(br#"{"version":2,"models":[]}"#).is_err());
 }
 
+/// An entry of a kind this build doesn't know is skipped, and the rest of the catalog
+/// still loads: how apps from 0.10.139 read the `matting` entries (they know only
+/// `subject`), and how this one will read the next new kind.
+#[test]
+fn a_catalog_entry_of_an_unknown_kind_is_skipped() {
+    let entry = |id: &str, kind: &str| {
+        format!(
+            r#"{{"id":"{id}","name":"{id}","kind":"{kind}","input":{{"sizes":[1024]}},
+                "output":{{}},"url":"https://x/{id}.onnx","sha256":"{SHA}","bytes":5}}"#
+        )
+    };
+    let json = format!(
+        r#"{{"version":1,"models":[{},{},{}]}}"#,
+        entry("before", "subject"),
+        entry("new", "depth"),
+        entry("after", "subject")
+    );
+    let c = Catalog::parse(json.as_bytes()).unwrap();
+    let ids: Vec<&str> = c.models.iter().map(|e| e.manifest.id.as_str()).collect();
+    assert_eq!(ids, ["before", "after"]);
+}
+
 /// The whole path: the engine bakes a subject layer through the store's model.
 #[test]
 fn engine_bakes_a_subject_mask_with_the_store() {

@@ -132,6 +132,70 @@
       "url": "https://github.com/bitmvk/prism/releases/download/models-ben2-litert-1/ben2-fp16.tflite",
       "sha256": "542450b751c9fb9ebc1f60ce969919ecfdbaadeeb2911e9e488baef1b59ec852",
       "bytes": 234374600
+    },
+    {
+      "id": "fba-512",
+      "name": "FBA 16-bit (512)",
+      "kind": "matting",
+      "format": "tflite",
+      "description": "Edge refinement (Matting) for hair and fur, in 512 px tiles: cheaper per tile, fits smaller photos. Runs on the GPU.",
+      "license": "MIT code; weights research-only",
+      "input": {
+        "name": "image",
+        "sizes": [
+          512
+        ]
+      },
+      "output": {
+        "index": 0,
+        "channel": 0
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-fba-litert-1/fba-512-fp16.tflite",
+      "sha256": "ef78d6e20039f473e9d014c3a9bd71d315726089c93fb8e67d2ee38a2f8bcf1a",
+      "bytes": 69761456
+    },
+    {
+      "id": "fba-1024",
+      "name": "FBA 16-bit (1024)",
+      "kind": "matting",
+      "format": "tflite",
+      "description": "Edge refinement (Matting) for hair and fur, in 1024 px tiles: closer to a whole-photo run; used when both sides of the photo are 1024 px or more. Runs on the GPU.",
+      "license": "MIT code; weights research-only",
+      "input": {
+        "name": "image",
+        "sizes": [
+          1024
+        ]
+      },
+      "output": {
+        "index": 0,
+        "channel": 0
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-fba-litert-1/fba-1024-fp16.tflite",
+      "sha256": "42675c11f3bb122dd76368ec22b4ef2c03739036c25ce4fff2094341f66c2e23",
+      "bytes": 69761504
+    },
+    {
+      "id": "fba-512-8bit",
+      "name": "FBA 8-bit (512)",
+      "kind": "matting",
+      "format": "tflite",
+      "runs_on": "npu",
+      "description": "Edge refinement (Matting) for hair and fur, in 512 px tiles. Runs on the NPU; untested.",
+      "license": "MIT code; weights research-only",
+      "input": {
+        "name": "image",
+        "sizes": [
+          512
+        ]
+      },
+      "output": {
+        "index": 0,
+        "channel": 0
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-fba-litert-1/fba-512-a16w8.tflite",
+      "sha256": "970f023a668b11287a9422435b47c90e825aaa2ae54bd4d5b295ed3a52afb86a",
+      "bytes": 36008208
     }
   ]
 }

@@ -12,6 +12,10 @@
 //! With [`Refine::TwoPass`] the bake runs the model twice: once over the whole frame, then
 //! over a crop around what the first pass found (its mask's extremes plus padding), so the
 //! subject's edges get the model's full input resolution. See [`two_pass`].
+//!
+//! With matting ([`Refine::Matting`], [`Refine::TwoPassMatting`]) a matting model then
+//! refines the coarse mask's edge at a higher resolution than the subject model's, tile by
+//! tile ([`refine_edges`], [`crate::matting`]).
 
 use prism_core::Params;
 use prism_core::color::WorkingSpace;
@@ -76,9 +80,30 @@ pub trait MaskRunner: Send + Sync {
         image: &CpuImage,
         working: &WorkingSpace,
     ) -> Result<ModelMask, String>;
+
+    /// Tile sizes, in px, of the installed matting models this device runs; empty when
+    /// there is none (bakes then skip matting).
+    fn matting_tiles(&self) -> Vec<u32> {
+        Vec::new()
+    }
+
+    /// Runs the matting model taking `tile` px tiles on one tile: `image` is the photo's
+    /// crop (`tile` × `tile`, linear RGBA in `working`), `dist` its `[2, tile, tile]`
+    /// distance maps ([`crate::matting::distances`]). Returns alpha, `tile × tile` values in
+    /// 0..=1. Blocks, like [`Self::run`].
+    fn run_matting(
+        &self,
+        tile: u32,
+        image: &CpuImage,
+        working: &WorkingSpace,
+        dist: &[f32],
+    ) -> Result<Vec<f32>, String> {
+        let _ = (image, working, dist);
+        Err(format!("no matting model takes {tile} px tiles"))
+    }
 }
 
-/// How many times a bake runs the model.
+/// How a bake makes the mask: one or two subject-model passes, then optionally matting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Refine {
     /// Once, over the whole frame.
@@ -86,6 +111,29 @@ pub enum Refine {
     Off,
     /// Over the whole frame, then again over a crop around the subject ([`two_pass`]).
     TwoPass,
+    /// One pass, then matting along its edge ([`refine_edges`]).
+    Matting,
+    /// Two passes, then matting.
+    TwoPassMatting,
+}
+
+impl Refine {
+    pub const ALL: [Refine; 4] = [
+        Refine::Off,
+        Refine::TwoPass,
+        Refine::Matting,
+        Refine::TwoPassMatting,
+    ];
+
+    /// Whether the subject model runs twice ([`two_pass`]).
+    pub fn two_pass(self) -> bool {
+        matches!(self, Self::TwoPass | Self::TwoPassMatting)
+    }
+
+    /// Whether a matting model refines the edge ([`refine_edges`]).
+    pub fn matting(self) -> bool {
+        matches!(self, Self::Matting | Self::TwoPassMatting)
+    }
 }
 
 /// The runner the engine's tool data holds for AI masks, and how bakes use it.
@@ -116,6 +164,14 @@ const PAD: f32 = 0.1;
 const PAD_TEXELS: f32 = 2.0;
 /// The second pass runs only when its crop is at least this much smaller than the frame.
 const MIN_GAIN: f32 = 1.2;
+/// Input long edge a matting bake asks for, in model input sizes (2048 px for a 1024 px
+/// model). Matting only adds detail above the subject model's resolution, and the study
+/// tuned it (band radius, tile margins) at a 2000 px long edge, where a photo takes about
+/// 6 tiles of 1024 or 18 of 512. Full resolution (12 MP and up) would take about 4 times
+/// the tiles and several hundred MB of maps; the mask's guided upsampling lifts the
+/// 2048 px matte to render resolution instead. With two passes the bake keeps their
+/// larger [`TWO_PASS_INPUT`], so matting doesn't throw their detail away.
+const MATTING_INPUT: u32 = 2;
 
 /// The model id in a subject layer's params (empty: none chosen yet).
 pub fn model_of(p: &Params) -> String {
@@ -132,9 +188,16 @@ pub(crate) fn bake_size(p: &Params, data: &ToolData) -> u32 {
     let size = (m.runner)
         .input_size(&model_of(p), Quality::of(p))
         .unwrap_or(FALLBACK_INPUT);
-    match m.refine {
-        Refine::Off => size,
-        Refine::TwoPass => size * TWO_PASS_INPUT,
+    let coarse = if m.refine.two_pass() {
+        size * TWO_PASS_INPUT
+    } else {
+        size
+    };
+    // Without a matting model the bake skips matting: no need for the larger input.
+    if m.refine.matting() && !m.runner.matting_tiles().is_empty() {
+        coarse.max(size * MATTING_INPUT)
+    } else {
+        coarse
     }
 }
 
@@ -164,9 +227,15 @@ pub(crate) fn bake(
             }
             Ok(mask)
         };
-        let mask = match models.refine {
-            Refine::Off => run(&cx.input)?,
-            Refine::TwoPass => two_pass(&cx.input, run)?,
+        let mask = if models.refine.two_pass() {
+            two_pass(&cx.input, run)?
+        } else {
+            run(&cx.input)?
+        };
+        let mask = if models.refine.matting() {
+            refine_edges(&cx.input, &cx.working, mask, &*models.runner)?
+        } else {
+            mask
         };
         Ok(vec![(
             "bitmap".to_string(),
@@ -275,6 +344,46 @@ pub(crate) fn two_pass(
         }
     }
     Ok(ModelMask { size: out, values })
+}
+
+/// Refines `coarse` by matting at `input`'s resolution ([`crate::matting::matte`]): the
+/// coarse mask is resampled to the input, its band runs through the runner's matting
+/// model in tiles of 1024 px when both sides of the input are at least that and a 1024
+/// model is installed, else 512. `coarse` comes back unchanged when no matting model is
+/// installed or the input is smaller than every installed tile size (a tile larger than the
+/// photo would need padding, which hurts badly).
+pub fn refine_edges(
+    input: &CpuImage,
+    working: &WorkingSpace,
+    coarse: ModelMask,
+    runner: &dyn MaskRunner,
+) -> Result<ModelMask, String> {
+    let Some(tile) = crate::matting::tile_for(input.size, &runner.matting_tiles()) else {
+        return Ok(coarse);
+    };
+    let size = input.size;
+    let (fx, fy) = (
+        coarse.size.w as f32 / size.w as f32,
+        coarse.size.h as f32 / size.h as f32,
+    );
+    let up: Vec<f32> = (0..size.h)
+        .flat_map(|j| (0..size.w).map(move |i| (i, j)))
+        .map(|(i, j)| sample(&coarse, (i as f32 + 0.5) * fx, (j as f32 + 0.5) * fy))
+        .collect();
+    let values = crate::matting::matte(&up, size, tile, |t| {
+        let w = size.w as usize;
+        let crop = CpuImage {
+            size: Size::new(t.size, t.size),
+            data: (t.y..t.y + t.size)
+                .flat_map(|y| {
+                    let row = y as usize * w + t.x as usize;
+                    input.data[row..row + t.size as usize].iter().copied()
+                })
+                .collect(),
+        };
+        runner.run_matting(t.size, &crop, working, t.dist)
+    })?;
+    Ok(ModelMask { size, values })
 }
 
 /// Texels over which a second-pass crop blends into the first mask.

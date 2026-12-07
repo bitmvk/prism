@@ -4,7 +4,9 @@
 use crate::catalog::CatalogEntry;
 use crate::image;
 use crate::litert::{self, Accelerator};
-use crate::manifest::{Activation, Format, Manifest, Normalize, RunsOn};
+use crate::manifest::{
+    Activation, Format, Kind, MATTING_DIST, MATTING_IMAGE, Manifest, Normalize, RunsOn,
+};
 use crate::{MlError, Result};
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
@@ -287,7 +289,15 @@ impl ModelStore {
             .manifest;
         let size = image::input_size(&m.input, image.size, m.size_for(quality));
         let data = image::tensor(image, working, &m.input, size);
-        let accel = match m.runs_on {
+        let accel = self.accelerator_for(&m)?;
+        let (shape, values) = self.infer(&m, accel, size, data)?;
+        mask_from_output(&m, &shape, &values)
+    }
+
+    /// Where `m` runs, as its manifest says ([`Manifest::runs_on`]): a GPU model on the GPU,
+    /// or the CPU when it can't load there; an NPU model only on an NPU that runs it.
+    fn accelerator_for(&self, m: &Manifest) -> Result<Accelerator> {
+        Ok(match m.runs_on {
             RunsOn::Npu if !m.can_run() => {
                 return Err(MlError::Runtime(format!(
                     "this phone's NPU can't run {}; use another model",
@@ -295,10 +305,72 @@ impl ModelStore {
                 )));
             }
             RunsOn::Npu => Accelerator::Npu,
-            RunsOn::Gpu => self.gpu_or_cpu(&m)?,
-        };
-        let (shape, values) = self.infer(&m, accel, size, data)?;
+            RunsOn::Gpu => self.gpu_or_cpu(m)?,
+        })
+    }
+
+    /// The installed matting models ([`Kind::Matting`]).
+    fn matting_models(&self) -> Vec<Manifest> {
+        (self.installed().into_iter())
+            .map(|i| i.manifest)
+            .filter(|m| m.kind == Kind::Matting)
+            .collect()
+    }
+
+    /// Runs the installed matting model taking `tile` px tiles on one tile: `image` its
+    /// crop of the photo, `dist` its distance maps (`[2, tile, tile]`). Returns alpha. With
+    /// two files of that size (16-bit and 8-bit), the GPU one runs: the 8-bit file is
+    /// unverified (study section 9.5).
+    pub fn run_matting(
+        &self,
+        tile: u32,
+        image: &CpuImage,
+        working: &WorkingSpace,
+        dist: &[f32],
+    ) -> Result<ModelMask> {
+        // Not only `can_run` ones: the host's tests run `.tflite` files too. An NPU file
+        // the phone can't run is refused by `accelerator_for`.
+        let mut models = self.matting_models();
+        models.retain(|m| m.input.sizes == [tile]);
+        models.sort_by_key(|m| m.runs_on != RunsOn::Gpu);
+        let m = (models.into_iter().next())
+            .ok_or_else(|| MlError::NotInstalled(format!("matting ({tile} px)")))?;
+        let size = Size::new(tile, tile);
+        if image.size != size {
+            return Err(MlError::Runtime(format!(
+                "a matting tile is {tile} px, given {}×{}",
+                image.size.w, image.size.h
+            )));
+        }
+        let data = image::tensor(image, working, &m.input, size);
+        let accel = self.accelerator_for(&m)?;
+        let image_name = m.input.name.as_deref().unwrap_or(MATTING_IMAGE);
+        let (shape, values) =
+            self.infer_named(&m, accel, &[(image_name, &data), (MATTING_DIST, dist)])?;
         mask_from_output(&m, &shape, &values)
+    }
+
+    /// Runs `m` (a `.tflite`) on `accelerator` with named inputs, and returns its mask
+    /// output's shape and values.
+    pub(crate) fn infer_named(
+        &self,
+        m: &Manifest,
+        accelerator: Accelerator,
+        inputs: &[(&str, &[f32])],
+    ) -> Result<(Vec<usize>, Vec<f32>)> {
+        let token = lock(&self.running).token.clone();
+        match self.session(m, accelerator)? {
+            #[cfg(not(target_os = "android"))]
+            Session::Ort(_) => Err(MlError::Runtime(format!(
+                "{} has several inputs; only LiteRT runs it",
+                m.name
+            ))),
+            Session::LiteRt(model) => {
+                let mut model = lock(&model);
+                model.set_cancel(token);
+                model.run_named(inputs, m.output.index)
+            }
+        }
     }
 
     /// The GPU, or the CPU when `m` does not load on the GPU (remembered).
@@ -541,6 +613,28 @@ impl MaskRunner for ModelStore {
             .map(|p| p[0])
             .collect();
         Ok(ModelMask { size: to, values })
+    }
+
+    fn matting_tiles(&self) -> Vec<u32> {
+        let mut tiles: Vec<u32> = (self.matting_models().iter())
+            .filter(|m| m.can_run())
+            .map(|m| m.input.sizes[0])
+            .collect();
+        tiles.sort_unstable();
+        tiles.dedup();
+        tiles
+    }
+
+    fn run_matting(
+        &self,
+        tile: u32,
+        image: &CpuImage,
+        working: &WorkingSpace,
+        dist: &[f32],
+    ) -> std::result::Result<Vec<f32>, String> {
+        (self.run_matting(tile, image, working, dist))
+            .map(|m| m.values)
+            .map_err(|e| e.to_string())
     }
 }
 

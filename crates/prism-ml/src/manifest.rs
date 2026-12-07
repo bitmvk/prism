@@ -37,7 +37,18 @@ pub struct Manifest {
 pub enum Kind {
     /// The salient subject (Subject, and Background inverted).
     Subject,
+    /// Alpha matting (FBA): refines a mask's edge, offered only as edge refinement, never
+    /// as a mask's model. A `.tflite` taking fixed-size tiles: `input.sizes` holds the one
+    /// tile size T; it has two inputs, `image` (the input spec's, `[1, 3, T, T]`, RGB 0..1
+    /// then `mean` / `std`) and [`MATTING_DIST`] (`[1, 2, T, T]`, distances to the nearest
+    /// sure background and foreground), and alpha is `output.channel` of its output.
+    Matting,
 }
+
+/// A matting model's distance-map input ([`Kind::Matting`]).
+pub const MATTING_DIST: &str = "dist";
+/// A matting model's photo input when its manifest names none.
+pub const MATTING_IMAGE: &str = "image";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -217,6 +228,13 @@ impl Manifest {
         }
         if self.input.std.iter().any(|s| *s == 0.0 || !s.is_finite()) || self.input.scale <= 0.0 {
             return bad("`std` and `scale` must be non-zero");
+        }
+        if self.kind == Kind::Matting
+            && (self.input.sizes.len() != 1
+                || self.format != Format::Tflite
+                || self.input.layout != Layout::Nchw)
+        {
+            return bad("a matting model is an NCHW `.tflite` with one tile size");
         }
         Ok(())
     }
