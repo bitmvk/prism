@@ -135,7 +135,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(if mask_mode {
             masks::header(s)
         } else {
-            header(s)
+            library_ui::chrome_in(header(s), -12.0)
         });
     }
     body = body.child(photo).child(panel_shell(s, content));
@@ -148,7 +148,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Some(eng), Some(rec)) if mask_mode => {
             body.child(masks::bottom_bar(s, tool_bar(s, eng, rec, bottom), bottom))
         }
-        (Some(eng), Some(rec)) => body.child(tool_bar(s, eng, rec, bottom)),
+        (Some(eng), Some(rec)) => {
+            body.child(library_ui::chrome_in(tool_bar(s, eng, rec, bottom), 12.0))
+        }
+        // Opening: the row's place, coming in with the header, so the stage the photo flies
+        // onto ([`library_ui::stage_photo`]) is the size it keeps once the tools fill it.
+        _ if s.open_in_flight => body.child(library_ui::chrome_in(
+            bottom_row("tool-row", row().w_full().h(TOOL_ROW_H), bottom),
+            12.0,
+        )),
         _ => body.pb(bottom),
     };
     // Dialogs with a text field stay clear of the system bars and the on-screen keyboard.

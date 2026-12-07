@@ -419,6 +419,22 @@ impl Thumbs {
             .clone()
     }
 
+    /// The image shown for `key`, when it shows one.
+    fn shown(&self, key: &str) -> Option<Pixels> {
+        let pixels = self.pixels.borrow();
+        pixels.get(key).filter(|p| p.size() != (0, 0)).cloned()
+    }
+
+    /// Shows `t` for `key` at once, until its job lands (not counted against
+    /// [`THUMB_BYTES`] meanwhile).
+    fn show_now(&self, key: &str, t: Thumb) {
+        self.pixels
+            .borrow_mut()
+            .entry(key.to_string())
+            .or_default()
+            .set(t.width, t.height, t.rgba);
+    }
+
     /// The bucket `key` was last asked at (the smallest when never).
     fn bucket(&self, key: &str) -> u32 {
         self.want
@@ -801,6 +817,13 @@ pub(crate) struct LibraryUi {
     /// The window's physical pixels per point (set by the app's view): thumbnails are loaded
     /// at the size their tiles take on screen.
     pub(crate) scale: std::cell::Cell<f32>,
+    /// The photo flying from its tile onto the editor's stage, while it flies and until the
+    /// editor shows the photo itself.
+    flight: Option<Flight>,
+    /// Where the Library's grid was last scrolled to (its viewport forgets it once the editor
+    /// replaces it), and that offset while it is to be restored ([`poll`]).
+    scroll_y: Rc<std::cell::Cell<f32>>,
+    restore_scroll: Option<f32>,
     /// Called as each thumbnail develop starts ([`Develop`]).
     #[cfg(test)]
     pub(crate) develop_started: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -850,6 +873,9 @@ impl LibraryUi {
             picker: Picker::default(),
             thumbs: Thumbs::default(),
             scale: std::cell::Cell::new(1.0),
+            flight: None,
+            scroll_y: Rc::default(),
+            restore_scroll: None,
             #[cfg(test)]
             develop_started: None,
         };
@@ -1543,6 +1569,108 @@ fn library_thumb_job(
     })
 }
 
+// ── the photo's flight ──────────────────────────────────────────────
+
+/// How long opening and closing a photo take, seconds: its flight between its tile and the
+/// editor's stage, and the screens' chrome coming in.
+pub(crate) const FLIGHT_SECS: f32 = 0.3;
+
+/// The one curve opening and closing a photo move on ([`FLIGHT_SECS`], an emphasised ease
+/// out: quick to leave, gentle to land).
+pub(crate) fn flight_curve() -> rune::Curve {
+    rune::Curve::tween(FLIGHT_SECS, rune::Easing::cubic(0.2, 0.0, 0.0, 1.0))
+}
+
+/// Editor chrome (the header, the tool row) coming in with the photo: it slides `dy` points
+/// into place as it fades in, on the photo's curve ([`flight_curve`]), and back as it leaves.
+pub(crate) fn chrome_in(e: El, dy: f32) -> El {
+    e.transition(rune::Transition::offset(0.0, dy).combined(rune::Transition::opacity()))
+        .transition_motion(flight_curve(), flight_curve())
+}
+
+/// What a library photo's tile and its place on the editor's stage share, so either flies
+/// into the other when one replaces the other ([`El::matched`]).
+fn flight_id(id: u64) -> String {
+    format!("photo-{id}")
+}
+
+/// A library photo opening: its tile's image (`aspect`, width over height), shown on the
+/// stage ([`stage_photo`]) while it flies there and until the editor shows the photo
+/// itself, so the open never waits for a decode. Lands at clock `lands`.
+pub(crate) struct Flight {
+    id: u64,
+    image: Pixels,
+    aspect: f32,
+    lands: f64,
+}
+
+/// The open photo's place on the editor's stage, laid out as the stage fits the photo
+/// (`lay`: inside what no bar covers, less the fit inset; where it is drawn, when zoomed).
+/// Opening, its tile flies into it and it shows the tile's image ([`Flight`]); closing, it
+/// flies back into the tile ([`library_cell`]). Otherwise it shows nothing and takes no
+/// input. `None` without a library photo.
+pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
+    let id = s.lib.editing.or(s.lib.opening.map(|(id, _)| id))?;
+    let flight = s.lib.flight.as_ref().filter(|f| f.id == id);
+    let aspect = match flight {
+        _ if s.has_preview => lay.aspect,
+        Some(f) => f.aspect,
+        None => s.lib.library.get(id)?.aspect.unwrap_or(UNKNOWN_ASPECT),
+    };
+    let mut photo = el()
+        .key("stage-photo")
+        .matched(flight_id(id))
+        .matched_motion(flight_curve())
+        .transition(rune::Transition::none())
+        .a11y_hidden();
+    if let Some(f) = flight {
+        photo = photo.pixels_fit(&f.image, SurfaceFit::Fill);
+    }
+    let z = &lay.baked;
+    let [w, h] = lay.size;
+    if z.is_zoomed() {
+        let [x, y, w, h] = z.image_rect(w, h, aspect);
+        return Some(photo.absolute(x, y).size(w, h));
+    }
+    // The fit rect (`ZoomView::fit_rect`), laid out by Rune: right from the first frame,
+    // before the stage's size is known.
+    let inset = z.inset_in(lay.size);
+    let [t, r, b, l] = z.covers_in(lay.size);
+    Some(
+        el().key("stage-photo-room")
+            .pin(Some(l + inset), Some(t + inset), Some(r + inset), Some(b + inset))
+            .center()
+            .transition(rune::Transition::none())
+            .a11y_hidden()
+            .child(photo.aspect_fit(aspect)),
+    )
+}
+
+/// Lands the photo's flight once it has flown and the editor shows the photo (or no longer
+/// opens it), and puts the Library's grid back where it was on the way back from the editor
+/// (in the commit that shows it, so the tile is there for the photo to fly into). True when
+/// the view changed.
+fn poll_flight(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    if let Some(y) = s.lib.restore_scroll.take()
+        && s.lib.screen == Screen::Library
+    {
+        tx.scroll_to_y("library-scroll", y);
+    }
+    let Some(f) = &s.lib.flight else {
+        return false;
+    };
+    if clock < f.lands {
+        tx.wake_after(Duration::from_secs_f64(f.lands - clock));
+        return false;
+    }
+    let ours = s.lib.editing.or(s.lib.opening.map(|(id, _)| id)) == Some(f.id);
+    if s.has_preview || !ours || s.lib.screen != Screen::Editor {
+        s.lib.flight = None;
+        return true;
+    }
+    false
+}
+
 // ── actions ─────────────────────────────────────────────────────────
 
 /// Shows the Library (from the editor, the picker or Settings). Leaving the editor saves the
@@ -1553,7 +1681,10 @@ pub(crate) fn show_library(s: &mut State) {
     }
     if s.lib.screen == Screen::Editor {
         leave_editor(s);
+        // Back where the grid was, so the photo's tile is there to fly into.
+        s.lib.restore_scroll = Some(s.lib.scroll_y.get());
     }
+    s.lib.flight = None;
     s.lib.screen = Screen::Library;
     s.lib.picker.albums_open = false;
     s.lib.picker.filter_open = false;
@@ -1576,10 +1707,18 @@ fn leave_editor(s: &mut State) {
             && let Some(px) = s.preview.to_rgba()
         {
             // Kept at the preview's size (the bucket above it: 1600 px goes in 2048's), shown
-            // at the tile's.
+            // at the tile's; and shown at once, as the photo flies back into its tile.
             let writer = s.lib.library.renew_thumbs(id);
             let key = format!("l:{id}");
             let bucket = s.lib.thumbs.bucket(&key);
+            s.lib.thumbs.show_now(
+                &key,
+                Thumb {
+                    width: px.0,
+                    height: px.1,
+                    rgba: px.2.clone(),
+                },
+            );
             s.lib.thumbs.push_front(
                 key,
                 bucket,
@@ -1662,6 +1801,16 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
     let find = find_original(s);
     s.open_with(handle, store, Some(find));
     s.lib.opening = Some((id, s.open_gen.load(Ordering::SeqCst)));
+    // Its tile's image flies onto the stage ([`stage_photo`]).
+    s.lib.flight = s.lib.thumbs.shown(&format!("l:{id}")).map(|image| {
+        let (w, h) = image.size();
+        Flight {
+            id,
+            aspect: aspect_of(w, h),
+            image,
+            lands: s.clock + f64::from(FLIGHT_SECS),
+        }
+    });
     // The editor needs the memory.
     s.lib.thumbs.clear();
 }
@@ -2416,6 +2565,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     autosave(s, clock, tx);
+    changed |= poll_flight(s, clock, tx);
     // Thumbnails asked for by the views, once those on disk are upright (the views ask
     // again when that lands).
     // Landed first: one landed below the bucket its tile needs is asked for again here.
@@ -2832,6 +2982,7 @@ fn bands_view(s: &State) -> El {
         .filter(|w| *w > 1.0)
         .unwrap_or(LIBRARY_WIDTH);
     let bands = s.lib.bands(width);
+    let scroll_y = s.lib.scroll_y.clone();
     col()
         .key("library-scroll")
         .w_full()
@@ -2839,6 +2990,7 @@ fn bands_view(s: &State) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .on_scroll_offset(move |at| scroll_y.set(at.offset[1]))
         .child(
             col()
                 .key("library-grid")
@@ -3056,10 +3208,14 @@ fn library_cell(s: &State, p: &Photo, tile: &bento::Tile) -> El {
         .label(p.name.clone())
         .opacity(if missing { 0.45 } else { 1.0 })
         .child(
-            el().w_full()
+            el().key(format!("lib-image-{id}"))
+                .w_full()
                 .h_full()
                 .fill(t.card)
                 .pixels_fit(&px, SurfaceFit::Fill)
+                // Flies to and from the editor's stage ([`stage_photo`]).
+                .matched(flight_id(id))
+                .matched_motion(flight_curve())
                 .a11y_hidden(),
         )
         .on_press(move |s: &mut State| {

@@ -1712,6 +1712,9 @@ pub(crate) fn photo_stage(
             clipped = clipped.h(h);
         }
         p = p.child(clipped);
+        // The library photo's place, which it flies into and out of from its tile: over the
+        // photo, under the controls.
+        p = p.children(library_ui::stage_photo(s, lay));
         if let Some(input) = canvas_input {
             p = p.child(input);
         }
@@ -1748,7 +1751,7 @@ pub(crate) fn photo_stage(
                     .opacity(0.7),
             );
         }
-        (c, false)
+        (c.children(library_ui::stage_photo(s, lay)), false)
     };
     let (mut preview, original_pixels_ready) = preview;
     // Small "Original" pill while press-and-holding the photo: crisp once Original pixels are
@@ -1883,16 +1886,14 @@ pub(crate) fn photo_stage(
             .child(pill);
         preview = preview.child(reset_btn);
     }
-    if s.has_preview {
-        // A small inset gives the on-canvas handles at the image edge room to draw whole.
-        preview = col()
-            .key("preview-stage")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .px(10.0)
-            .frame_motion(stage_motion)
-            .child(preview);
-    }
-    preview
+    // A small inset gives the on-canvas handles at the image edge room to draw whole. The
+    // photo opening has it too, so its place doesn't move once the photo shows.
+    col()
+        .key("preview-stage")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(10.0)
+        .frame_motion(stage_motion)
+        .child(preview)
 }
