@@ -209,6 +209,68 @@ fn library_dir(api: &Api) -> Option<PathBuf> {
     None
 }
 
+/// A folder under `cache` with links to only this phone's NPU vendor's dispatch library
+/// and compiler plugin from `lib` (the APK packs MediaTek's and Google Tensor's side by
+/// side). `None` off Android or on an SoC we pack no NPU libraries for.
+fn vendor_npu_dir(lib: &Path, cache: &Path) -> Option<PathBuf> {
+    let (name, files) = match soc_vendor()? {
+        SocVendor::MediaTek => (
+            "mediatek",
+            [
+                "libLiteRtDispatch_MediaTek.so",
+                "libLiteRtCompilerPlugin_MediaTek.so",
+            ],
+        ),
+        SocVendor::GoogleTensor => (
+            "google_tensor",
+            [
+                "libLiteRtDispatch_GoogleTensor.so",
+                "libLiteRtCompilerPlugin_google_tensor.so",
+            ],
+        ),
+    };
+    let dir = cache.join("npu-libs").join(name);
+    std::fs::create_dir_all(&dir).ok()?;
+    #[cfg(unix)]
+    for f in files {
+        // Relinked every time: the app's library folder moves with each update.
+        let link = dir.join(f);
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(lib.join(f), &link).ok()?;
+    }
+    Some(dir)
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+enum SocVendor {
+    MediaTek,
+    GoogleTensor,
+}
+
+/// The phone's SoC maker, from its system properties.
+fn soc_vendor() -> Option<SocVendor> {
+    #[cfg(target_os = "android")]
+    {
+        let prop = |name: &CStr| {
+            let mut buf = [0 as c_char; 92]; // PROP_VALUE_MAX
+            // SAFETY: `buf` is PROP_VALUE_MAX long, as the call requires.
+            let n = unsafe { libc::__system_property_get(name.as_ptr(), buf.as_mut_ptr()) };
+            let v = unsafe { CStr::from_ptr(buf.as_ptr()) };
+            (n > 0).then(|| v.to_string_lossy().to_ascii_lowercase())
+        };
+        // ro.soc.manufacturer is Android 12+; older phones name the platform (mt6xxx).
+        let maker = prop(c"ro.soc.manufacturer").unwrap_or_default();
+        let platform = prop(c"ro.board.platform").unwrap_or_default();
+        if maker.contains("mediatek") || platform.starts_with("mt") {
+            return Some(SocVendor::MediaTek);
+        }
+        if maker == "google" {
+            return Some(SocVendor::GoogleTensor);
+        }
+    }
+    None
+}
+
 fn check(api: &Api, status: Status, what: &str) -> Result<()> {
     if status == OK {
         return Ok(());
@@ -309,10 +371,19 @@ impl Model {
     /// between loads.
     pub fn open(path: &Path, accelerator: Accelerator, cache: Option<&Path>) -> Result<Self> {
         let api = api()?;
-        let dir = library_dir(api).map(|d| CString::new(d.to_string_lossy().as_bytes()));
-        let dir = dir
-            .transpose()
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
+        let lib = library_dir(api);
+        // The NPU plugins and dispatch libraries come from a folder holding only this
+        // phone's vendor's: given several, LiteRT loads the first one it finds.
+        let npu = lib
+            .as_deref()
+            .zip(cache)
+            .and_then(|(l, c)| vendor_npu_dir(l, c));
+        let cstr = |d: &Path| {
+            CString::new(d.to_string_lossy().as_bytes())
+                .map_err(|e| MlError::Runtime(e.to_string()))
+        };
+        let dir = lib.as_deref().map(cstr).transpose()?;
+        let npu = npu.as_deref().map(cstr).transpose()?;
         let cache = cache
             .map(|c| {
                 let _ = std::fs::create_dir_all(c);
@@ -335,10 +406,11 @@ impl Model {
             },
         }];
         if let Some(d) = &dir {
+            let n = npu.as_ref().unwrap_or(d);
             env_opts.extend([
                 opt(TAG_RUNTIME_LIBRARY_DIR, d),
-                opt(TAG_DISPATCH_DIR, d),
-                opt(TAG_COMPILER_PLUGIN_DIR, d),
+                opt(TAG_DISPATCH_DIR, n),
+                opt(TAG_COMPILER_PLUGIN_DIR, n),
             ]);
         }
         if let Some(c) = &cache {
