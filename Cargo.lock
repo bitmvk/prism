@@ -3458,7 +3458,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
 name = "prism-android"
-version = "0.10.134+npu-libs"
+version = "0.10.135+npu-log"
 dependencies = [
  "jni 0.21.1",
  "prism-editor",
@@ -3467,7 +3467,7 @@ dependencies = [
 
 [[package]]
 name = "prism-core"
-version = "0.10.134+npu-libs"
+version = "0.10.135+npu-log"
 dependencies = [
  "avif-serialize",
  "base64 0.22.1",
@@ -3493,7 +3493,7 @@ dependencies = [
 
 [[package]]
 name = "prism-editor"
-version = "0.10.134+npu-libs"
+version = "0.10.135+npu-log"
 dependencies = [
  "bytemuck",
  "image",
@@ -3513,11 +3513,11 @@ dependencies = [
 
 [[package]]
 name = "prism-jxl"
-version = "0.10.134+npu-libs"
+version = "0.10.135+npu-log"
 
 [[package]]
 name = "prism-ml"
-version = "0.10.134+npu-libs"
+version = "0.10.135+npu-log"
 dependencies = [
  "image",
  "libc",
@@ -3535,7 +3535,7 @@ dependencies = [
 
 [[package]]
 name = "prism-tools"
-version = "0.10.134+npu-libs"
+version = "0.10.135+npu-log"
 dependencies = [
  "half",
  "image",

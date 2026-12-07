@@ -237,9 +237,10 @@ fn check(api: &Api, status: Status, what: &str) -> Result<()> {
     Err(MlError::Runtime(format!("{what}: {text} ({status})")))
 }
 
-/// Appends this app's last warnings and errors from the Android log to a failed compile.
-/// LiteRT's NPU compiler plugins log the real reason there (a vendor library that failed to
-/// load, an op the NPU rejects) and return only a generic status.
+/// Appends this app's last warnings and errors from the Android log to a failed compile or
+/// run. LiteRT's NPU compiler plugins and dispatch libraries log the real reason there (a
+/// vendor library that failed to load, an op the NPU rejects) and return only a generic
+/// status.
 fn with_recent_log(e: MlError) -> MlError {
     #[cfg(target_os = "android")]
     if let MlError::Runtime(msg) = &e {
@@ -254,7 +255,20 @@ fn with_recent_log(e: MlError) -> MlError {
                 .lines()
                 .filter(|l| !l.starts_with("---------"))
                 .collect();
-            let tail = &lines[lines.len().saturating_sub(12)..];
+            // Prefer LiteRT's and the NPU vendors' lines over the app's own warnings.
+            const KEYS: [&str; 7] = [
+                "litert", "tflite", "neuron", "mtk", "apu", "npu", "dispatch",
+            ];
+            let ours: Vec<&str> = lines
+                .iter()
+                .copied()
+                .filter(|l| {
+                    let l = l.to_ascii_lowercase();
+                    KEYS.iter().any(|k| l.contains(k))
+                })
+                .collect();
+            let lines = if ours.is_empty() { lines } else { ours };
+            let tail = &lines[lines.len().saturating_sub(15)..];
             if !tail.is_empty() {
                 return MlError::Runtime(format!("{msg}\nLog:\n{}", tail.join("\n")));
             }
@@ -532,7 +546,7 @@ impl Model {
                 if self.cancelled() {
                     MlError::Cancelled
                 } else {
-                    e
+                    with_recent_log(e)
                 }
             })?;
             let dims = out_ty.dims();
