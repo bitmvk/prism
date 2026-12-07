@@ -191,8 +191,26 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     // Double-tap the first guide removes it, where it is once the panel and the photo are
     // where the state asks for.
     past_stage_motion(&mut rt);
+    // The constrained crop can leave much of the guide past the photo's edge, and off the
+    // stage: press the middle of the part on the stage.
     let (a, b) = first_guide_segment(&rt, id);
-    let (mx, my) = ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5);
+    let preview = element_rect(&rt, "preview");
+    let at = |t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let on_stage = |p: [f32; 2]| {
+        p[0] >= preview[0] + 4.0
+            && p[0] <= preview[0] + preview[2] - 4.0
+            && p[1] >= preview[1] + 4.0
+            && p[1] <= preview[1] + preview[3] - 4.0
+    };
+    let shown: Vec<f32> = (0..=200)
+        .map(|i| i as f32 / 200.0)
+        .filter(|t| on_stage(at(*t)))
+        .collect();
+    let (t0, t1) = (
+        *shown.first().expect("part of the guide is on the stage"),
+        *shown.last().unwrap(),
+    );
+    let [mx, my] = at((t0 + t1) * 0.5);
     rt.frame(1.0);
     rt.pointer_down(mx, my);
     rt.pointer_up(mx, my);
