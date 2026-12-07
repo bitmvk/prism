@@ -46,9 +46,13 @@ pub(crate) fn settled(rt: &mut Rt) {
     }
 }
 
-/// Taps the row `key` near its bottom right corner, away from its name (which renames).
+/// Taps the row `key` near its bottom right corner, away from its name (which renames),
+/// opening the Layers panel first when `key` is one of its rows.
 pub(crate) fn tap_off_name(rt: &mut Rt, key: &str) {
     rt.frame(0.0);
+    crate::tests::past_stage_motion(rt);
+    // A layer row is the Layers panel's: its button opens it when it is not open.
+    reveal_in_layers(rt, key);
     let row = element_rect(rt, key);
     let (x, y) = (row[0] + row[2] - 8.0, row[1] + row[3] - 6.0);
     rt.pointer_down(x, y);
@@ -993,8 +997,15 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     assert_eq!(rt.state.rec.as_ref().unwrap().stack.len(), 1);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Tool(id));
 
-    // No "Mask 1 ▸ Tone" label over the panel: the bar and the header say where edits land.
-    assert!(!has(&rt, "mask-chip") && !has(&rt, "mask-chip-text"));
+    // No "Mask 1 ▸ Tone" label over the panel: the rail's chip and the header say where
+    // edits land.
+    assert!(!has(&rt, "mask-chip-text"));
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains('▸'))),
+        "no breadcrumb"
+    );
     element_rect(&rt, &format!("tool-header-{}", id.0));
 
     // The header's + adds a second one here, and names tell them apart.
@@ -2167,7 +2178,11 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
             .elements()
             .into_iter()
             .filter(|e| !e.exiting && e.rect[1] >= row[1] - 1.0 && e.rect[1] < rail[1])
-            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("tool-")))
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("tool-") && k != "tool-row")
+            })
             .map(|e| e.rect[0])
             .collect();
         assert!(!cells.is_empty() && cells.iter().all(|x| *x > stack[0]), "{size:?}");
@@ -2290,8 +2305,8 @@ fn a_thumbnail_switches_masks_and_the_chip_and_thumbnails_sit_evenly_in_the_rail
                     "{t:?}"
                 );
                 assert!((t[1] - chip[1]).abs() < 0.5, "{size:?}: level with the chip");
+                // The strip scrolls: on a narrow phone the later ones start past its end.
                 assert!(t[0] >= viewport[0] - 0.01, "{size:?}: {t:?} in {viewport:?}");
-                assert!(t[0] + t[2] <= viewport[0] + viewport[2] + 0.01);
                 let icon = element_rect(&rt, &format!("mask-thumb-icon-{}", other.0));
                 let (l, r) = (icon[0] - t[0], t[0] + t[2] - icon[0] - icon[2]);
                 assert!((l - r).abs() < 0.5, "{size:?}: icon {l} vs {r}");
@@ -2452,7 +2467,9 @@ fn the_layers_button_toggles_the_layers_level_without_a_flash() {
     rt.update(|s, _| select_layer(s, layer));
     settled(&mut rt);
     rt.frame(1.0);
-    assert!(lit(&rt) && !has(&rt, "tool-row"), "a layer's panel covers the tools");
+    let view = crate::panel_view(&rt.state);
+    assert!(!has(&rt, "tool-row"), "a layer's panel covers the tools: {view:?}");
+    assert!(lit(&rt), "the button is lit for a layer's panel: {view:?}");
     tap(&mut rt, "mask-layers-button");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
     assert_eq!(rt.state.masks.adjusted(), Some(first));
@@ -2592,7 +2609,8 @@ fn layer_sliders(s: &State, id: InstanceId) -> Vec<String> {
 #[test]
 fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0), (320.0, 700.0)] {
-        let cap = (size.1 / 3.0).floor();
+        // A layer's panel covers the tool row, so it may take that row's room too.
+        let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
         for tool in [
             "builtin.mask.brush",
             "builtin.mask.radial",
@@ -2608,8 +2626,8 @@ fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
                 &layer_sliders(&rt.state, id),
                 cap,
             );
-            // Capped at a third of the window over the bottom row, Linear's panel shows whole
-            // on a tall phone; the others may scroll.
+            // Capped at a third of the window and the tool row's room, Linear's panel shows
+            // whole on a tall phone; the others may scroll.
             if size.1 == 844.0 && tool == "builtin.mask.linear" {
                 assert!(fits, "{size:?}: {tool}");
             }
@@ -2622,7 +2640,8 @@ fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
 #[test]
 fn later_layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0)] {
-        let cap = (size.1 / 3.0).floor();
+        // A layer's panel covers the tool row, so it may take that row's room too.
+        let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
         let mut rt = opened_at(size);
         add(&mut rt, "builtin.mask.linear");
         for tool in ["builtin.mask.brush", "builtin.mask.radial"] {
@@ -3306,7 +3325,7 @@ fn stack_leads_a_masks_tool_row_and_layers_is_the_rails() {
         .into_iter()
         .filter(|e| !e.exiting && e.rect[1] >= row[1] - 1.0 && e.rect[1] < row[1] + row[3])
         .filter_map(|e| Some((e.key?, e.rect)))
-        .filter(|(k, _)| k.starts_with("tool-"))
+        .filter(|(k, _)| k.starts_with("tool-") && k != "tool-row")
         .collect();
     assert!(!cells.is_empty());
     for (key, r) in cells {

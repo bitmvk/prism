@@ -121,8 +121,8 @@ pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
     )
 }
 
-/// + making a new mask from the type sheet, with its `label` beside it when there is one (the
-/// rail's only control while there is no mask).
+/// + making a new mask from the type sheet, with its `label` beside it when there is one: the
+/// rail's only control while there is no mask.
 fn new_button(s: &State, label: Option<&str>) -> El {
     let t = tok::theme(true);
     row()

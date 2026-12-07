@@ -664,7 +664,9 @@ fn mask_layer_and_feather_panels_pin_their_headers() {
     let layer = crate::masks::tests::add(&mut rt, "builtin.mask.radial");
     assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
     assert_pinned_header(&mut rt, &format!("tool-header-{}", layer.0));
-    crate::masks::tests::adjust(&mut rt);
+    // Back from the layer: its Layers panel.
+    rt.key(rune::KeyEvent::from(rune::Key::Escape));
+    rt.frame(1.0 / 60.0);
     assert!(matches!(panel_view(&rt.state), PanelView::MaskLayers(_)));
     assert_pinned_header(&mut rt, "mask-layers-header");
     tap(&mut rt, "mask-feather");
@@ -1674,7 +1676,6 @@ fn in_mask_mode_the_photo_fits_between_the_header_and_the_tool_row() {
     settled(&mut rt);
     let header = element_rect(&rt, "mask-header");
     let row = element_rect(&rt, "tool-row");
-    let stage = element_rect(&rt, "preview-stage");
     let (photo, _) = photo_rect(&mut rt);
     assert!(photo[1] >= header[1] + header[3] - 0.5, "{photo:?} under {header:?}");
     assert!(photo[1] + photo[3] <= row[1] + 0.5, "{photo:?} above {row:?}");
@@ -1688,7 +1689,7 @@ fn in_mask_mode_the_photo_fits_between_the_header_and_the_tool_row() {
     }
     rt.pointer_up(on.0, on.1 + 600.0);
     settled(&mut rt);
-    let (photo, _) = photo_rect(&mut rt);
+    let (photo, stage) = photo_rect(&mut rt);
     assert!(
         (photo[1] - stage[1]).abs() < 1.0,
         "the top edge stops at the stage's top: {photo:?} {stage:?}"
