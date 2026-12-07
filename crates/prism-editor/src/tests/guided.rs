@@ -193,28 +193,10 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     past_stage_motion(&mut rt);
     let (a, b) = first_guide_segment(&rt, id);
     let (mx, my) = ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5);
-    eprintln!(
-        "DBG test seg={a:?}-{b:?} mid=({mx}, {my}) preview={:?} anim={} guided={:?}",
-        element_rect(&rt, "preview"),
-        rt.state.stage_anim.is_some(),
-        rt.state.guided_open
-    );
     rt.frame(1.0);
-    eprintln!(
-        "DBG after 1s preview={:?} anim={} seg={:?}",
-        element_rect(&rt, "preview"),
-        rt.state.stage_anim.is_some(),
-        first_guide_segment(&rt, id)
-    );
     rt.pointer_down(mx, my);
     rt.pointer_up(mx, my);
     rt.frame(0.05);
-    eprintln!(
-        "DBG after tap 1 preview={:?} anim={} panel={:?}",
-        element_rect(&rt, "preview"),
-        rt.state.stage_anim.is_some(),
-        panel_view(&rt.state)
-    );
     rt.pointer_down(mx, my);
     rt.pointer_up(mx, my);
     rt.frame(1.0 / 60.0);

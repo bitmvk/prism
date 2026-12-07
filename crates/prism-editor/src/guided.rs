@@ -663,15 +663,6 @@ pub(crate) fn guide_canvas(
                     let segments = guide_screen_segments(
                         &committed, &params, &drag_ctx, out_frame, img, &forward,
                     );
-                    #[cfg(test)]
-                    eprintln!(
-                        "DBG guide down clicks={} at=({}, {}) size=({}, {}) img={img:?} nearest={:?} endpoint={:?} anim={} panel={:?}",
-                        d.clicks, d.x, d.y, d.w, d.h,
-                        nearest_guide(&segments, d.x, d.y),
-                        nearest_guide_endpoint(&segments, [d.w, d.h], d.x, d.y),
-                        s.stage_anim.is_some(),
-                        crate::panel_view(s),
-                    );
                     // Double-tapping a shown guide (including one of its endpoint handles)
                     // removes it.
                     if d.clicks >= 2
