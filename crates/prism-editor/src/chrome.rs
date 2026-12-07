@@ -730,7 +730,7 @@ pub(crate) enum PanelView {
     Layer(InstanceId),
     /// The selected mask's whole feather (its instance).
     MaskFeather(InstanceId),
-    /// The selected mask's Layers panel (the mask), from the rail's Layers button.
+    /// The selected mask's Layers panel (the mask), from the selected mask on the rail.
     MaskLayers(InstanceId),
     /// The tools browser (the tool row's All).
     Tools,

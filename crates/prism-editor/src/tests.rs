@@ -258,10 +258,13 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
         PanelView::Stack => "stack".into(),
         PanelView::Raw => "tool-raw".into(),
         PanelView::Tools => "tool-all".into(),
-        // The rail's Layers button closes the Layers panel and the feather's and a layer's
-        // reached from it.
+        // The selected mask on the rail goes back a level of the Layers panel and the
+        // feather's and a layer's reached from it, then closes it.
         PanelView::Layer(_) | PanelView::MaskFeather(_) | PanelView::MaskLayers(_) => {
-            "mask-layers-button".into()
+            while masks::covers_tools(&rt.state) && rt.find(masks::CURRENT).is_some() {
+                tap(rt, masks::CURRENT);
+            }
+            return;
         }
     };
     if rt.find(&key).is_none() {
@@ -274,8 +277,8 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
 }
 
 /// Opens the selected mask's Layers panel, as a finger would, when `key` is one of its
-/// controls and not there: the rail's Layers button opens it (from a selected layer or the
-/// feather's panel it first closes those). Then scrolls its layer list (and the panel) to
+/// controls and not there: the selected mask on the rail opens it (from a selected layer or
+/// the feather's panel it goes back to it). Then scrolls its layer list (and the panel) to
 /// `key`.
 pub(super) fn reveal_in_layers(rt: &mut Runtime<State>, key: &str) {
     const LAYERS_KEYS: [&str; 8] = [
@@ -304,12 +307,12 @@ pub(super) fn reveal_in_layers(rt: &mut Runtime<State>, key: &str) {
     if !rt.state.masks.open() || !LAYERS_KEYS.iter().any(|k| key.starts_with(k)) {
         return;
     }
-    if !shown(rt, key) && shown(rt, "mask-layers-button") {
+    if !shown(rt, key) && shown(rt, masks::CURRENT) {
         if masks::covers_tools(&rt.state) && !masks::layers_open(&rt.state) {
-            press(rt, "mask-layers-button");
+            press(rt, masks::CURRENT);
         }
         if !masks::layers_open(&rt.state) {
-            press(rt, "mask-layers-button");
+            press(rt, masks::CURRENT);
         }
     }
     reveal_in(rt, "mask-layers", key, 0.0);
@@ -352,17 +355,23 @@ fn reveal_in(rt: &mut Runtime<State>, scroller: &str, key: &str, pad_b: f32) {
 }
 
 /// In Mask mode, brings the tool row back, as a finger would, when `key` is one of its cells
-/// and a panel of the Layers level covers it: the rail's Layers button closes that panel.
+/// and a panel of the Layers level covers it: the selected mask on the rail goes back a level
+/// at a time until that panel is closed.
 fn uncover_tool_row(rt: &mut Runtime<State>, key: &str) {
     let cell = key == "stack" || key.starts_with("tool-");
-    if !cell || !masks::covers_tools(&rt.state) || rt.find("mask-layers-button").is_none() {
+    if !cell {
         return;
     }
-    let (x, y) = rt.find("mask-layers-button").unwrap();
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(1.0 / 60.0);
-    past_stage_motion(rt);
+    for _ in 0..3 {
+        if !masks::covers_tools(&rt.state) || rt.find(masks::CURRENT).is_none() {
+            return;
+        }
+        let (x, y) = rt.find(masks::CURRENT).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        past_stage_motion(rt);
+    }
 }
 
 /// Scrolls the tool row, as a finger would, until its cell `key` is on screen.

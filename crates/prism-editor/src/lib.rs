@@ -195,7 +195,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         masks::menu(s),
         masks::picker_dialog(s),
         ai_masks::popup(s),
-        ai_masks::choice_dialog(s),
         instance_menu(s),
         value_entry::dialog(s, avoid),
         rename::dialog(s, avoid),
@@ -228,7 +227,6 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
             || pending_guides::cancel_dialog(s)
             || masks::close_picker(s)
             || ai_masks::close_dialog(s)
-            || ai_masks::cancel_choice(s)
             || ai_masks::cancel_run(s)
             || eyedropper::disarm(s)
             || std::mem::take(&mut s.guide_armed)

@@ -2,17 +2,19 @@
 //! the bottom shows. The header stays at the top (title, undo / redo, the overlay toggle and
 //! Done); the mask rail is the bottom-most row, under the tool row, with the bottom safe-area
 //! inset ([`rail`]). With no mask, the rail's "New mask" is all there is: no tool row, no
-//! panel. With a mask selected, the rail leads with its chip (tapping it opens the mask's
-//! actions: rename, duplicate, delete) and the Layers button, then the other top-level masks as
-//! thumbnails that select them, and + making a new one. Masks nested in a mask's adjustments
-//! are reached from the stack. Above the rail, the editor's tool row and panels write to the
-//! selected mask's adjustments ([`crate::Place::Mask`]). The Layers button opens the Layers
-//! panel, which holds the mask's Hide / Show, Invert and Feather (which opens the feather's
-//! panel, with its on / off switch) over its layer list. The Layers panel, the feather's and a
-//! selected layer's panel (its row's edit button) cover the tool row from the rail up
-//! ([`covers_tools`]); the tools come back when the Layers level is left. Only one panel shows
-//! at a time. A selected layer takes the photo's one-finger input. The photo fits and pans in
-//! the stage between the header and the controls under it ([`crate::ZoomView`]). A new mask is
+//! panel. With a mask selected, the rail shows the top-level masks in the stack's order, which
+//! selecting one never changes: the selected one expanded in place (its body toggles its
+//! Layers panel, [`tap_layers`]; its ▾ opens its actions: rename, duplicate, delete), the
+//! others as thumbnails that select them (a long press on any opens its actions), and + making
+//! a new one. Masks nested in a mask's adjustments are reached from the stack. Above the rail,
+//! the editor's tool row and panels write to the selected mask's adjustments
+//! ([`crate::Place::Mask`]). The Layers panel holds the mask's Hide / Show, Invert and Feather
+//! (which opens the feather's panel, with its on / off switch) over its layer list. The Layers
+//! panel, the feather's and a selected layer's panel (its row's edit button) cover the tool row
+//! from the rail up ([`covers_tools`]); the tools come back when the Layers level is left.
+//! Only one panel shows at a time. A selected layer takes the photo's one-finger input. The
+//! photo fits and pans in the stage between the header and the controls under it
+//! ([`crate::ZoomView`]). A new mask is
 //! always made with its first layer, and a new layer always adds; both pick their type in the
 //! type sheet rising from the rail. The mask shows in red over the photo: briefly after it is
 //! selected or what it selects changes (not its adjustments), and while the overlay toggle is
@@ -264,12 +266,14 @@ struct View {
     place: Option<InstanceId>,
     /// Counts mask edits that skip the photo render (see [`edit_live`]).
     live_rev: u64,
-    /// The Layers panel is open (the rail's Layers button): the selected mask's switches and
+    /// The Layers panel is open (the selected mask on the rail): the selected mask's switches and
     /// layers.
     layers: bool,
     /// The whole-mask feather's panel is open, reached from the Layers panel and going back to
     /// it.
     feather: bool,
+    /// The mask the rail last scrolled into view ([`reveal_current`]): once per selection.
+    revealed: Option<InstanceId>,
 }
 
 /// Everything an overlay image depends on: the mask's content ([`mask_content`]), not the
@@ -688,9 +692,10 @@ pub(crate) fn create_mask_with(
 /// Adds a layer of `tool` to the selected mask, joining it as `combine` says (the first
 /// visible layer always adds), and selects it.
 pub(crate) fn add_layer(s: &mut State, tool: &ToolId, combine: Combine) {
-    // Another Subject (a layer header's +) asks for its model, like the type dialog's.
+    // Another Subject (a layer header's +) is made as the type sheet's is.
     if tool.0 == crate::ai_masks::SUBJECT {
-        return crate::ai_masks::ask_model(s, AI_LAYER_TYPES[0], Some(combine));
+        let model = crate::ai_masks::default_model(s);
+        return add_ai_layer(s, AI_LAYER_TYPES[0], Some(combine), model);
     }
     add_layer_with(s, tool, combine, |_| {});
 }
@@ -902,6 +907,7 @@ pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
             live_rev: 0,
             layers: false,
             feather: false,
+            revealed: None,
         });
     }
     let mask = mask.or_else(|| {
@@ -931,6 +937,9 @@ pub(crate) fn select_mask(s: &mut State, mask: Option<InstanceId>) {
     }
     let rev = s.edit_rev;
     if let Some(v) = &mut s.masks.view {
+        if other {
+            v.revealed = None;
+        }
         v.mask = mask;
         v.selected = Selected::Mask;
         v.place = None;
@@ -1014,18 +1023,19 @@ pub(crate) fn close_panels_of_mode(s: &mut State) {
     }
 }
 
-/// A mask's thumbnail on the rail or its pin on the photo: selects mask `id`, which becomes
-/// the rail's chip. The selected mask's pin does nothing (its chip opens its actions, and the
-/// Layers button its layers).
+/// A mask's thumbnail on the rail or its pin on the photo: selects mask `id`, which expands in
+/// place on the rail. The selected mask's pin does nothing (on the rail, its body toggles its
+/// Layers panel and its ▾ opens its actions).
 pub(crate) fn press_mask(s: &mut State, id: InstanceId) {
     if s.masks.open_mask() != Some(id) {
         select_mask(s, Some(id));
     }
 }
 
-/// The rail's Layers button: opens the Layers panel over the tool row in place of whatever
-/// panel was open, or, while a panel of the Layers level shows ([`covers_tools`]: the Layers
-/// panel, the feather's or a layer's), closes it and the tool row comes back.
+/// The selected mask on the rail, its Layers entry: one level back, as Back goes. From a
+/// selected layer's panel or the feather's it returns to the Layers panel; on the Layers panel
+/// it closes it and the tool row comes back; otherwise it opens the Layers panel over the tool
+/// row in place of whatever panel was open.
 pub(crate) fn tap_layers(s: &mut State) {
     let Some(v) = &s.masks.view else { return };
     if v.mask.is_none() {
@@ -1033,7 +1043,10 @@ pub(crate) fn tap_layers(s: &mut State) {
     }
     // Whatever the photo's finger was doing for the layer ends, as Back's return does.
     end_gesture(s);
-    if covers_tools(s) {
+    if back_to_mask(s) {
+        return;
+    }
+    if layers_open(s) {
         return close_panels_of_mode(s);
     }
     close_panels(s);
@@ -1051,7 +1064,7 @@ pub(crate) fn layers_open(s: &State) -> bool {
 }
 
 /// A panel of the Layers level shows: the Layers panel, the feather's or a selected layer's.
-/// It covers the tool row, from the rail up, and the Layers button is lit.
+/// It covers the tool row, from the rail up, and the selected mask on the rail is lit.
 pub(crate) fn covers_tools(s: &State) -> bool {
     layers_open(s) || matches!(crate::panel_view(s), PanelView::Layer(_))
 }
@@ -1105,15 +1118,16 @@ pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, 
     }
 }
 
-/// The type dialog's choice of an AI layer type: asks which model it uses
-/// ([`crate::ai_masks::ask_model`]).
+/// The type sheet's choice of an AI layer type: made at once with the default model
+/// ([`crate::ai_masks::default_model`]); its model dropdown changes it.
 fn pick_ai(s: &mut State, ty: LayerType) {
     let Some(picker) = s.masks.view.as_mut().and_then(|v| v.picker.take()) else {
         return;
     };
     close_panels_of_mode(s);
     let join = (picker == Picker::Join).then_some(Combine::Add);
-    crate::ai_masks::ask_model(s, ty, join);
+    let model = crate::ai_masks::default_model(s);
+    add_ai_layer(s, ty, join, model);
 }
 
 /// Answers the first-layer warning with Cancel, when it is open.

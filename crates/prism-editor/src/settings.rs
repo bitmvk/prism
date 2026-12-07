@@ -32,7 +32,6 @@ const EXPORT_LOCATION: &str = "settings.export_location";
 const UNAPPLIED_GUIDES: &str = "settings.unapplied_guides";
 /// Kept under its first name (it was the model last chosen in a layer).
 const DEFAULT_MODEL: &str = "settings.subject_model";
-const ASK_MODEL: &str = "settings.ai_ask_model";
 const AI_REFINE: &str = "settings.ai_refine";
 const AI_TARGETS: &str = "settings.ai_targets";
 
@@ -72,8 +71,6 @@ pub(crate) struct Settings {
     /// The AI mask model Subject / Background layers use unless they have their own
     /// ([`crate::ai_masks::default_model`]).
     pub(crate) default_model: Option<String>,
-    /// A new Subject / Background layer asks which model to use; off, it takes the default.
-    pub(crate) ask_model: bool,
     /// How an AI mask's bake refines the mask: passes of its model, and matting
     /// ([`prism_tools::ai_mask::Refine`]).
     pub(crate) ai_refine: Refine,
@@ -99,7 +96,6 @@ impl Default for Settings {
             keep_location: false,
             unapplied_guides: UnappliedGuides::default(),
             default_model: None,
-            ask_model: true,
             ai_refine: Refine::Off,
             ai_targets: BTreeMap::new(),
         }
@@ -127,7 +123,6 @@ impl Settings {
             keep_location: p.get(KEEP_LOCATION).unwrap_or(d.keep_location),
             unapplied_guides: p.get(UNAPPLIED_GUIDES).unwrap_or(d.unapplied_guides),
             default_model: p.get(DEFAULT_MODEL),
-            ask_model: p.get(ASK_MODEL).unwrap_or(d.ask_model),
             ai_refine: (p.get::<String>(AI_REFINE))
                 .and_then(|v| Refine::ALL.into_iter().find(|r| refine_key(*r) == v))
                 .unwrap_or(d.ai_refine),
@@ -186,9 +181,6 @@ impl Settings {
         }
         if self.ai_targets != stored.ai_targets {
             p.set(AI_TARGETS, &self.ai_targets)?;
-        }
-        if self.ask_model != stored.ask_model {
-            p.set(ASK_MODEL, &self.ask_model)?;
         }
         if self.default_model != stored.default_model {
             match &self.default_model {

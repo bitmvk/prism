@@ -93,18 +93,13 @@ fn bakes_land(rt: &mut Rt) {
     settled(rt);
 }
 
-/// A new mask of AI layer type `key` from the type dialog, answering the which-model dialog
-/// with Add when it asks; returns the layer.
+/// A new mask of AI layer type `key` from the type sheet; returns the layer.
 fn add_ai(rt: &mut Rt, key: &str) -> InstanceId {
     crate::masks::tests::enter_mode(rt);
     tap(rt, "mask-new");
     settled(rt);
     tap(rt, &format!("mask-type-{key}"));
     settled(rt);
-    if rt.state.ai.choice.is_some() {
-        tap(rt, "ai-choice-add");
-        settled(rt);
-    }
     rt.state.masks.open_layer().expect("a layer is selected")
 }
 
@@ -115,7 +110,7 @@ fn overlay_peak(rt: &Rt) -> u8 {
     rgba.as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap_or(0)
 }
 
-/// Background asks for a model and makes an inverted Subject layer with it, which waits for
+/// Background makes an inverted Subject layer with the default model, which waits for
 /// Make mask, selecting nothing meanwhile (no overlay over the whole photo); its run lands as
 /// its own step, inverted, and timed for the next run's progress. Make mask again gives the
 /// same mask, no new step.
@@ -182,35 +177,42 @@ fn cancel_stops_the_run() {
     assert!(!baked(&rt));
 }
 
-/// The which-model dialog: Cancel makes no layer; "Don't ask again" with Add makes it and
-/// later layers use the default without asking.
+/// A new Subject layer asks nothing: picking its type makes it at once, as one step, with
+/// the default model; so does Background, and another Subject added from the Layers panel.
 #[test]
-fn the_model_dialog_cancels_and_stops_asking() {
+fn a_new_ai_layer_takes_the_default_model_without_asking() {
     let mut rt = opened();
-    with_store(&mut rt, "choice", false);
+    with_store(&mut rt, "no-dialog", false);
+    install(&mut rt.state.ai, OTHER_ID, "Other");
+    set_default(&mut rt.state, OTHER_ID);
     crate::masks::tests::enter_mode(&mut rt);
     let before = steps(&rt);
     tap(&mut rt, "mask-new");
+    settled(&mut rt);
     tap(&mut rt, "mask-type-subject");
     settled(&mut rt);
-    assert!(rt.state.ai.choice.is_some(), "it asks");
-    tap(&mut rt, "ai-choice-cancel");
-    assert!(rt.state.ai.choice.is_none());
-    assert_eq!(steps(&rt), before, "no layer");
-
-    tap(&mut rt, "mask-new");
-    tap(&mut rt, "mask-type-subject");
-    settled(&mut rt);
-    tap(&mut rt, &format!("ai-choice-{MODEL_ID}"));
-    tap(&mut rt, "ai-choice-dont-ask");
-    tap(&mut rt, "ai-choice-add");
-    settled(&mut rt);
-    assert!(!rt.state.settings.ask_model);
-    assert_eq!(ai_mask::model_of(&layer(&rt).params), MODEL_ID);
+    assert!(rt.find("mask-picker").is_none(), "the type sheet closed");
+    assert!(
+        rt.elements()
+            .iter()
+            .all(|e| e.role != "dialog" || e.exiting),
+        "no dialog asks which model"
+    );
+    assert_eq!(steps(&rt), before + 1, "the layer is made at once");
+    assert_eq!(ai_mask::model_of(&layer(&rt).params), OTHER_ID);
 
     add_ai(&mut rt, "background");
-    assert!(rt.state.ai.choice.is_none(), "no longer asks");
-    assert_eq!(ai_mask::model_of(&layer(&rt).params), MODEL_ID);
+    assert_eq!(ai_mask::model_of(&layer(&rt).params), OTHER_ID);
+    assert_eq!(steps(&rt), before + 2);
+
+    crate::masks::add_layer(
+        &mut rt.state,
+        &prism_core::ToolId::new(SUBJECT),
+        prism_core::edit::Combine::Add,
+    );
+    settled(&mut rt);
+    assert_eq!(ai_mask::model_of(&layer(&rt).params), OTHER_ID);
+    assert_eq!(mask_layer(&rt).source.name.as_deref(), Some("Subject"));
 }
 
 /// Without an installed model a Subject layer is still made (nothing to ask); it says why
@@ -254,6 +256,92 @@ fn the_settings_dialog_changes_quality() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.ai.popup, None);
     assert!(rt.state.masks.open(), "Back closed only the dialog");
+}
+
+/// Edge refinement is a radio list, in the layer's mask settings and on the Settings screen:
+/// one row per choice, stacked, each as wide as the list and a touch target high, its label
+/// whole on a 320 pt phone; only the chosen one is checked, and a tap chooses another.
+#[test]
+fn edge_refinement_is_a_radio_list_that_fits_a_narrow_phone() {
+    const ROWS: [(&str, &str, Refine); 4] = [
+        ("off", "Off", Refine::Off),
+        ("two-pass", "2 passes", Refine::TwoPass),
+        ("matting", "Matting", Refine::Matting),
+        ("two-pass-matting", "2 passes + matting", Refine::TwoPassMatting),
+    ];
+    fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if v["key"] == key {
+            return Some(v);
+        }
+        v["children"].as_array()?.iter().find_map(|c| find(c, key))
+    }
+    let check = |rt: &Rt, prefix: &str, chosen: Refine| {
+        let list = crate::tests::element_rect(rt, &format!("{prefix}-list"));
+        let json = rt.accessibility_json();
+        let group = find(&json, &format!("{prefix}-list")).expect("the list's a11y node");
+        assert_eq!(group["role"], "radio-group");
+        let mut bottom = list[1];
+        for (k, label, r) in ROWS {
+            let key = format!("{prefix}-{k}");
+            let node = find(&json, &key).unwrap_or_else(|| panic!("no a11y node {key}"));
+            assert_eq!(node["role"], "radio-button", "{key}");
+            let checked = node["states"]
+                .as_array()
+                .is_some_and(|s| s.iter().any(|v| v == "checked"));
+            assert_eq!(checked, r == chosen, "{key}");
+            let e = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+                .unwrap_or_else(|| panic!("no {key}"));
+            assert_eq!(e.label.as_deref(), Some(label));
+            let b = e.rect;
+            assert!(b[1] >= bottom - 0.5, "{key} overlaps the row above: {b:?}");
+            assert!((b[0] - list[0]).abs() < 0.5 && (b[2] - list[2]).abs() < 0.5, "{key}");
+            assert!(b[3] >= 44.0 - 0.5, "{key}: {b:?}");
+            bottom = b[1] + b[3];
+            let text = rt
+                .elements()
+                .into_iter()
+                .find(|t| {
+                    t.text.as_deref() == Some(label)
+                        && !t.exiting
+                        && t.rect[1] >= b[1] - 0.5
+                        && t.rect[1] + t.rect[3] <= b[1] + b[3] + 0.5
+                })
+                .unwrap_or_else(|| panic!("{key}: no label"));
+            assert!(!text.text_cut, "{key}: the label is cut");
+            assert!(text.rect[0] + text.rect[2] <= b[0] + b[2] + 0.5, "{key}");
+        }
+    };
+    let mut rt = crate::tests::opened_at((320.0, 700.0));
+    with_store(&mut rt, "radio", false);
+    let id = add_ai(&mut rt, "subject");
+    tap(&mut rt, &format!("ai-settings-{}", id.0));
+    rt.frame(1.0);
+    check(&rt, "ai-refine", Refine::Off);
+    tap(&mut rt, "ai-refine-two-pass-matting");
+    rt.frame(1.0);
+    assert_eq!(rt.state.settings.ai_refine, Refine::TwoPassMatting);
+    check(&rt, "ai-refine", Refine::TwoPassMatting);
+
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.update(|s, _| s.lib.screen = crate::library_ui::Screen::Settings);
+    rt.frame(1.0);
+    // The AI section is far down the page: scroll to it, as a finger would.
+    for _ in 0..60 {
+        if rt.find("settings-ai-refine-list").is_some() {
+            break;
+        }
+        let body = crate::tests::element_rect(&rt, "settings-body");
+        rt.wheel_xy(body[0] + body[2] * 0.5, body[1] + body[3] * 0.5, 0.0, -200.0);
+        rt.frame(1.0);
+    }
+    check(&rt, "settings-ai-refine", Refine::TwoPassMatting);
+    tap(&mut rt, "settings-ai-refine-off");
+    rt.frame(1.0);
+    assert_eq!(rt.state.settings.ai_refine, Refine::Off);
+    check(&rt, "settings-ai-refine", Refine::Off);
 }
 
 /// The model dropdown shows the layer's model; it opens a list of the installed models,

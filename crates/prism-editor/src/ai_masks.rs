@@ -1,10 +1,10 @@
 //! AI masks in the editor: the installed models ([`prism_ml::ModelStore`], handed to the
 //! engine as the runner of `builtin.mask.subject`), Settings' AI models section (the remote
-//! catalog, downloads, removal, the default model), and Subject / Background layers: the
-//! dialog asking which model a new one uses, its model dropdown (each model's "…" menu makes
-//! it the default or sets where it runs, [`Popup`]), its mask settings, its Make mask
-//! button, and the progress dialog of its run (a worker thread; Cancel stops the model
-//! mid-run).
+//! catalog, downloads, removal, the default model), and Subject / Background layers: a new
+//! one takes the default model ([`default_model`]), which its model dropdown changes (each
+//! model's "…" menu makes it the default or sets where it runs, [`Popup`]); its mask
+//! settings, its Make mask button, and the progress dialog of its run (a worker thread;
+//! Cancel stops the model mid-run).
 //!
 //! A run reads a copy of the record and its answer is written back as one undo step. The
 //! mask is frozen until the user makes it again: nothing below it changing reruns the model.
@@ -62,15 +62,6 @@ pub(crate) struct Run {
     token: Arc<AtomicBool>,
 }
 
-/// The new-layer dialog asking which model a Subject / Background layer uses.
-pub(crate) struct Choice {
-    pub(crate) ty: crate::masks::LayerType,
-    /// The mask it joins, and how; a new mask when `None`.
-    pub(crate) join: Option<prism_core::edit::Combine>,
-    pub(crate) model: String,
-    pub(crate) dont_ask: bool,
-}
-
 /// The card open over a Subject / Background layer's panel, for that layer. One at a time:
 /// each replaces the one it was opened from.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,8 +106,6 @@ pub(crate) struct AiMasks {
     pub(crate) errors: HashMap<InstanceId, String>,
     /// The run the progress dialog shows.
     pub(crate) run: Option<Run>,
-    /// The open which-model dialog of a new layer.
-    pub(crate) choice: Option<Choice>,
     /// The card open over a layer's panel.
     pub(crate) popup: Option<Popup>,
     waker: Option<Waker>,
@@ -140,7 +129,6 @@ impl AiMasks {
             next_seq: 0,
             errors: HashMap::new(),
             run: None,
-            choice: None,
             popup: None,
             waker: None,
         }
@@ -463,33 +451,11 @@ pub(crate) fn settings_section(s: &State) -> El {
         .gap(2.0)
         .child(text("AI masks").font(rune::TextStyle::new(17.0, 600.0)).color(t.text))
         .child(
-            text("Subject and Background masks run a model on this device. Download the models you want to use; they stay on the device and work offline. New masks ask which model to use, or use the Default model; a mask can pick another in its settings.")
+            text("Subject and Background masks run a model on this device. Download the models you want to use; they stay on the device and work offline. New masks use the Default model; a mask can pick another from its model menu.")
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .wrap(),
-        )
-        .child(
-            text("Ask which model for new masks")
-                .font(type_::TITLE)
-                .color(t.text)
-                .pt(8.0),
-        )
-        .child(crate::segmented_control(
-            [(true, "On"), (false, "Off")]
-                .into_iter()
-                .map(|(on, label)| {
-                    crate::segment_button(
-                        format!("settings-ai-ask-{}", if on { "on" } else { "off" }),
-                        label,
-                        s.settings.ask_model == on,
-                    )
-                    .on_press(move |s: &mut State| {
-                        s.settings.ask_model = on;
-                        crate::settings::save(s);
-                    })
-                })
-                .collect(),
-        ));
+        );
     c = c.children(edge_refinement(s, "settings-ai-refine"));
     let catalog: Vec<CatalogEntry> = match &s.ai.catalog {
         CatalogState::Loaded(c) => c.models.clone(),
@@ -539,11 +505,14 @@ pub(crate) fn settings_section(s: &State) -> El {
     c
 }
 
-/// The Edge refinement setting (title, explanation, Off / 2 passes), its buttons keyed
-/// `{key}-off` and `{key}-two-pass`.
+/// The Edge refinement setting: its title, its explanation, then a radio list, one row per
+/// choice (a radio mark and its label), keyed `{key}-off`, `{key}-two-pass`, `{key}-matting`
+/// and `{key}-two-pass-matting`. A list, not a segmented control: the four labels don't fit
+/// one row on a phone.
 fn edge_refinement(s: &State, key: &str) -> [El; 3] {
     let t = tok::theme(true);
-    let buttons = [
+    let accent = tok::accent(0, true);
+    let rows = [
         (Refine::Off, "Off", "off"),
         (Refine::TwoPass, "2 passes", "two-pass"),
         (Refine::Matting, "Matting", "matting"),
@@ -551,10 +520,39 @@ fn edge_refinement(s: &State, key: &str) -> [El; 3] {
     ]
     .into_iter()
     .map(|(r, label, k)| {
-        crate::segment_button(format!("{key}-{k}"), label, s.settings.ai_refine == r)
+        let on = s.settings.ai_refine == r;
+        let mark = el()
+            .size(20.0, 20.0)
+            .radius(10.0)
+            .center()
+            .border(2.0, if on { accent } else { t.text_secondary })
+            .children(on.then(|| el().size(10.0, 10.0).radius(5.0).fill(accent)))
+            .a11y_hidden();
+        row()
+            .key(format!("{key}-{k}"))
+            .w_full()
+            .h(REFINE_ROW_H)
+            .px(8.0)
+            .gap(12.0)
+            .center_y()
+            .radius(10.0)
+            .hover(t.hover)
+            .press(t.press)
+            .role("radio")
+            .checked(on)
+            .label(label)
+            .child(mark)
+            .child(
+                text(label)
+                    .font(type_::BODY)
+                    .color(t.text)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
+                    .a11y_hidden(),
+            )
             .on_press(move |s: &mut State| set_refine(s, r))
-    })
-    .collect();
+    });
     [
         text("Edge refinement")
             .font(type_::TITLE)
@@ -564,25 +562,20 @@ fn edge_refinement(s: &State, key: &str) -> [El; 3] {
             .font(type_::LABEL)
             .color(t.text_secondary)
             .wrap(),
-        crate::segmented_control(buttons),
+        col()
+            .key(format!("{key}-list"))
+            .w_full()
+            .role("radiogroup")
+            .label("Edge refinement")
+            .children(rows),
     ]
 }
 
+/// An Edge refinement row's height.
+const REFINE_ROW_H: f32 = 44.0;
+
 /// Why a model shows greyed out: an 8-bit file on a phone whose NPU can't run it.
 const CANT_RUN: &str = "This phone's NPU can't run this model.";
-
-/// A model's button in the which-model dialog: greyed out where this device can't run it.
-fn model_button(key: String, m: &prism_ml::Manifest, on: bool) -> El {
-    let b = crate::segment_button(key, &m.name, on)
-        .w_full()
-        .role("radio")
-        .checked(on);
-    if m.can_run() {
-        b
-    } else {
-        b.disabled(true).opacity(0.45).label(format!("{}: {CANT_RUN}", m.name))
-    }
-}
 
 fn model_row(
     s: &State,
@@ -1327,144 +1320,6 @@ pub(crate) fn run_dialog(s: &State) -> Option<[El; 2]> {
         ),
     );
     Some(crate::modal_layers("ai-run", 0.55, card, [0.0; 2]))
-}
-
-// ── which-model dialog ──────────────────────────────────────────────
-
-/// A new Subject / Background layer of type `ty`: asks which model it uses (when Settings
-/// says to and a model is installed), else makes it with the default model.
-/// `join` says how it joins the selected mask; it starts a new mask when `None`.
-pub(crate) fn ask_model(
-    s: &mut State,
-    ty: crate::masks::LayerType,
-    join: Option<prism_core::edit::Combine>,
-) {
-    let model = default_model(s);
-    if !s.settings.ask_model || s.ai.subject_models().is_empty() {
-        crate::masks::add_ai_layer(s, ty, join, model);
-        return;
-    }
-    s.ai.choice = Some(Choice {
-        ty,
-        join,
-        model,
-        dont_ask: false,
-    });
-}
-
-/// Closes the which-model dialog without a layer; true when it was open (Back).
-pub(crate) fn cancel_choice(s: &mut State) -> bool {
-    s.ai.choice.take().is_some()
-}
-
-/// The which-model dialog's Add: makes the layer with the chosen model, and with "Don't ask
-/// again", stops asking.
-fn confirm_choice(s: &mut State) {
-    let Some(c) = s.ai.choice.take() else { return };
-    if c.dont_ask {
-        s.settings.ask_model = false;
-        crate::settings::save(s);
-    }
-    crate::masks::add_ai_layer(s, c.ty, c.join, c.model);
-}
-
-/// The which-model dialog, while open: the installed subject models (the default chosen
-/// first), "Don't ask again", Cancel and Add.
-pub(crate) fn choice_dialog(s: &State) -> Option<[El; 2]> {
-    let c = s.ai.choice.as_ref()?;
-    let t = tok::theme(true);
-    let accent = tok::accent(0, true);
-    let title = format!("{}: which model?", c.ty.name);
-    let mut models = col().w_full().gap(4.0);
-    for m in s.ai.subject_models() {
-        let id = m.manifest.id.clone();
-        let on = id == c.model;
-        models = models.child(
-            model_button(format!("ai-choice-{id}"), &m.manifest, on).on_press(
-                move |s: &mut State| {
-                    if let Some(c) = &mut s.ai.choice {
-                        c.model = id.clone();
-                    }
-                }),
-        );
-    }
-    let box_ = el()
-        .size(22.0, 22.0)
-        .radius(6.0)
-        .center()
-        .fill(if c.dont_ask {
-            accent
-        } else {
-            rune::Color::TRANSPARENT
-        })
-        .border(2.0, if c.dont_ask { accent } else { t.text_secondary })
-        .children(c.dont_ask.then(|| crate::icon(s, "ui:check", 16.0)))
-        .a11y_hidden();
-    let checkbox = row()
-        .key("ai-choice-dont-ask")
-        .h(48.0)
-        .px(4.0)
-        .gap(12.0)
-        .center_y()
-        .radius(12.0)
-        .hover(t.hover)
-        .press(t.press)
-        .role("checkbox")
-        .checked(c.dont_ask)
-        .label("Don't ask again")
-        .child(box_)
-        .child(
-            text("Don't ask again")
-                .font(type_::BODY)
-                .color(t.text)
-                .a11y_hidden(),
-        )
-        .on_press(|s: &mut State| {
-            if let Some(c) = &mut s.ai.choice {
-                c.dont_ask = !c.dont_ask;
-            }
-        });
-    let card = col()
-        .key("ai-choice-dialog")
-        .role("dialog")
-        .label(title.clone())
-        .w_full()
-        .max_w(360.0)
-        .padding(20.0)
-        .gap(12.0)
-        .radius(20.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .modal(true, |s: &mut State| {
-            cancel_choice(s);
-        })
-        .child(text(title).font(type_::TITLE).color(t.text).role("heading"))
-        .child(models)
-        .child(checkbox)
-        .child(
-            text("Without asking, new masks use the default model, set in Settings.")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .justify_end()
-                .child(
-                    crate::value_entry::dialog_button("ai-choice-cancel", "Cancel", false)
-                        .on_press(|s: &mut State| {
-                            cancel_choice(s);
-                        }),
-                )
-                .child(
-                    crate::value_entry::dialog_button("ai-choice-add", "Add", true)
-                        .default_button()
-                        .on_press(confirm_choice),
-                ),
-        );
-    Some(crate::modal_layers("ai-choice", 0.45, card, [0.0; 2]))
 }
 
 #[cfg(test)]

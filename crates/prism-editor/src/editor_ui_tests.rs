@@ -179,7 +179,7 @@ fn a_tap_on_the_mask_rail_or_layers_panel_never_reaches_the_photo() {
         "a tap on the photo would hide"
     );
     // The selected mask's Layers panel: +, Hide/Show, Invert, Feather and ⋯.
-    tap(&mut rt, "mask-layers-button");
+    tap(&mut rt, crate::masks::CURRENT);
     settled(&mut rt);
     for key in [
         "mask-add-layer",
@@ -1235,7 +1235,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
     tap_xy(&mut rt, off);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     assert!(!rt.state.masks.layer_selected() && !rt.state.chrome_hidden);
-    tap(&mut rt, "mask-layers-button");
+    tap(&mut rt, crate::masks::CURRENT);
     assert!(matches!(panel_view(&rt.state), PanelView::MaskLayers(_)));
     let (_, off) = on_and_off_the_photo(&mut rt);
     tap_xy(&mut rt, off);
@@ -1281,8 +1281,12 @@ fn a_mask_layers_panel_covers_the_tool_row_down_to_the_rail() {
             (shell[1] + shell[3] - rail[1]).abs() < 1.0,
             "{tool}: the panel {shell:?} ends where the rail {rail:?} starts"
         );
-        // The Layers button closes the layer's panel: the mask's tool row is back.
-        tap(&mut rt, "mask-layers-button");
+        // The selected mask on the rail goes back to Layers, then closes it: the mask's tool
+        // row is back.
+        tap(&mut rt, crate::masks::CURRENT);
+        settled(&mut rt);
+        assert!(matches!(panel_view(&rt.state), PanelView::MaskLayers(_)), "{tool}");
+        tap(&mut rt, crate::masks::CURRENT);
         settled(&mut rt);
         assert_eq!(panel_view(&rt.state), PanelView::Hidden, "{tool}");
         assert!(!rt.state.masks.layer_selected());
