@@ -5,6 +5,11 @@
 //! each naming its model and the accelerators to try. One model is tested at a time, so a
 //! phone downloads only that model's files. The files install into their own [`ModelStore`],
 //! apart from the user's models.
+//!
+//! A matting file ([`crate::Kind::Matting`]) runs the app's tiled matting on the photo scaled
+//! to a 2000 px long edge (the study's size; it also lets 1024 px tiles fit), with a fixed
+//! trimap and distance maps made from the spec's `mask` (the photo's subject mask). It is
+//! timed per tile and compared with its reference by alpha in the band.
 
 use crate::catalog::CatalogEntry;
 use crate::image;
@@ -12,6 +17,7 @@ use crate::litert::Accelerator;
 use crate::store::{ModelStore, mask_from_output};
 use crate::{MlError, Result};
 use prism_core::geom::Size;
+use prism_tools::matting;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -25,6 +31,10 @@ pub struct BenchSpec {
     pub version: u32,
     /// The test photo (JPEG or PNG).
     pub photo: Download,
+    /// The photo's subject mask (a grey PNG at the photo's size), from which matting cases
+    /// make their trimap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<Download>,
     pub cases: Vec<BenchCase>,
 }
 
@@ -88,17 +98,38 @@ pub struct Timing {
     /// Every op ran on the accelerator (LiteRT only).
     pub fully_accelerated: Option<bool>,
     /// Against the reference mask: IoU at 0.5 and mean absolute difference (none for the
-    /// reference itself, or when it failed).
+    /// reference itself, or when it failed). For matting, the difference is over the band.
     pub iou: Option<f32>,
     pub mae: Option<f32>,
+    /// Matting: the tiles run. `first` and `median` are then per tile.
+    pub tiles: Option<usize>,
 }
 
 /// Runs after the first, for the median.
 const RUNS: usize = 3;
 
 impl BenchSpec {
+    /// Parses a spec, leaving out cases this build can't read (a newer kind, say), as the
+    /// catalog does.
     pub fn parse(json: &[u8]) -> Result<Self> {
-        serde_json::from_slice(json).map_err(|e| MlError::Manifest(e.to_string()))
+        #[derive(Deserialize)]
+        struct Raw {
+            version: u32,
+            photo: Download,
+            #[serde(default)]
+            mask: Option<Download>,
+            cases: Vec<serde_json::Value>,
+        }
+        let raw: Raw =
+            serde_json::from_slice(json).map_err(|e| MlError::Manifest(e.to_string()))?;
+        Ok(Self {
+            version: raw.version,
+            photo: raw.photo,
+            mask: raw.mask,
+            cases: (raw.cases.into_iter())
+                .filter_map(|c| serde_json::from_value(c).ok())
+                .collect(),
+        })
     }
 
     pub fn fetch(url: &str) -> Result<Self> {
@@ -134,14 +165,24 @@ impl BenchSpec {
         cases
     }
 
+    /// The extra files `model` needs (the mask, for matting), with their names in the
+    /// store's folder.
+    fn extras(&self, model: &str) -> Vec<(&'static str, &Download)> {
+        let matting = (self.runnable(model).iter())
+            .any(|c| c.entry.manifest.kind == crate::Kind::Matting);
+        match &self.mask {
+            Some(m) if matting => vec![(MASK, m)],
+            _ => Vec::new(),
+        }
+    }
+
     /// Bytes still to download into `store` to test `model`.
     pub fn missing_bytes(&self, store: &ModelStore, model: &str) -> u64 {
-        let photo = if store.dir().join(PHOTO).exists() {
-            0
-        } else {
-            self.photo.bytes
-        };
-        photo
+        let files = std::iter::once((PHOTO, &self.photo)).chain(self.extras(model));
+        files
+            .filter(|(name, _)| !store.dir().join(name).exists())
+            .map(|(_, d)| d.bytes)
+            .sum::<u64>()
             + (self.runnable(model).iter())
                 .filter(|c| store.get(&c.entry.manifest.id).is_none())
                 .map(|c| c.entry.bytes)
@@ -162,9 +203,12 @@ impl BenchSpec {
         std::fs::create_dir_all(store.dir())?;
         crate::store::check_space(store.dir(), total)?;
         let mut done = 0u64;
-        let photo = store.dir().join(PHOTO);
-        if !photo.exists() {
-            let mut resp = ureq::get(&self.photo.url)
+        for (name, file) in std::iter::once((PHOTO, &self.photo)).chain(self.extras(model)) {
+            let path = store.dir().join(name);
+            if path.exists() {
+                continue;
+            }
+            let mut resp = ureq::get(&file.url)
                 .call()
                 .map_err(|e| MlError::Http(e.to_string()))?;
             let body = resp
@@ -173,12 +217,11 @@ impl BenchSpec {
                 .limit(64 << 20)
                 .read_to_vec()
                 .map_err(|e| MlError::Http(e.to_string()))?;
-            if !crate::store::sha256_matches(&body, &self.photo.sha256) {
+            if !crate::store::sha256_matches(&body, &file.sha256) {
                 return Err(MlError::Checksum);
             }
-            std::fs::create_dir_all(store.dir())?;
-            std::fs::write(&photo, &body)?;
-            done += self.photo.bytes;
+            std::fs::write(&path, &body)?;
+            done += file.bytes;
             progress(done, total);
         }
         for c in self.runnable(model) {
@@ -209,6 +252,8 @@ impl BenchSpec {
             .map(|p| p.0.map(|v| v as f32 / 255.0))
             .collect();
         let mut reference: Option<Vec<f32>> = None;
+        // Matting's fixed inputs, made once for the model's files.
+        let mut matting: Option<Result<MattingInput>> = None;
         for c in self.runnable(model) {
             let m = &c.entry.manifest;
             let accels: Vec<Accelerator> = match m.format {
@@ -217,9 +262,25 @@ impl BenchSpec {
             };
             for accel in accels {
                 let label = format!("{} · {}", m.name, accel.name());
-                let result = run_case(store, m, accel, &srgb, size).map(|(mut t, mask)| {
+                let result = if m.kind == crate::Kind::Matting {
+                    let input = matting
+                        .get_or_insert_with(|| MattingInput::new(store, &srgb, size));
+                    match input {
+                        Ok(input) => run_matting_case(store, m, accel, input),
+                        Err(e) => Err(MlError::Runtime(e.to_string())),
+                    }
+                } else {
+                    run_case(store, m, accel, &srgb, size)
+                };
+                let band = matting.as_ref().and_then(|i| i.as_ref().ok());
+                let result = result.map(|(mut t, mask)| {
                     match &reference {
-                        Some(r) => (t.iou, t.mae) = compare(r, &mask),
+                        Some(r) => {
+                            (t.iou, t.mae) = compare(r, &mask);
+                            if let (Some(i), Some(_)) = (band, t.tiles) {
+                                t.mae = Some(i.band_diff(r, &mask));
+                            }
+                        }
                         None if c.reference && accel == Accelerator::Cpu => reference = Some(mask),
                         None => {}
                     }
@@ -244,6 +305,123 @@ fn runs_here(c: &BenchCase) -> bool {
 
 /// The test photo's file in the performance test's store.
 const PHOTO: &str = "photo";
+/// The photo's subject mask, for matting cases.
+const MASK: &str = "mask";
+/// Long edge matting cases run the photo at: the study's 2000 px.
+const MATTING_EDGE: u32 = 2000;
+
+/// What every matting case runs on: the photo and its mask scaled to [`MATTING_EDGE`], the
+/// mask's trimap, and its distance maps.
+struct MattingInput {
+    size: Size,
+    srgb: Vec<[f32; 3]>,
+    trimap: Vec<u8>,
+    dist: Vec<f32>,
+}
+
+impl MattingInput {
+    fn new(store: &ModelStore, srgb: &[[f32; 3]], size: Size) -> Result<Self> {
+        let mask = std::fs::read(store.dir().join(MASK))
+            .map_err(|_| MlError::Runtime("the test spec has no mask for matting".into()))?;
+        let mask = ::image::load_from_memory(&mask)
+            .map_err(|e| MlError::Runtime(format!("the test mask: {e}")))?
+            .to_luma8();
+        if (mask.width(), mask.height()) != (size.w, size.h) {
+            return Err(MlError::Runtime("the test mask isn't the photo's size".into()));
+        }
+        let s = MATTING_EDGE as f32 / size.w.max(size.h) as f32;
+        let to = Size::new(
+            (size.w as f32 * s).round() as u32,
+            (size.h as f32 * s).round() as u32,
+        );
+        let m: Vec<[f32; 1]> = mask.pixels().map(|p| [p.0[0] as f32 / 255.0]).collect();
+        let m: Vec<f32> = image::resample(&m, size, to).into_iter().map(|p| p[0]).collect();
+        let trimap = matting::trimap(&m, to, matting::band_radius(to));
+        let dist = matting::distances(&trimap, to);
+        Ok(Self {
+            size: to,
+            srgb: image::resample(srgb, size, to),
+            trimap,
+            dist,
+        })
+    }
+
+    /// Mean absolute difference of two alphas over the band.
+    fn band_diff(&self, a: &[f32], b: &[f32]) -> f32 {
+        let (mut sum, mut n) = (0f64, 0usize);
+        for i in 0..self.trimap.len().min(a.len()).min(b.len()) {
+            if self.trimap[i] == matting::UNKNOWN {
+                sum += (a[i] - b[i]).abs() as f64;
+                n += 1;
+            }
+        }
+        (sum / n.max(1) as f64) as f32
+    }
+}
+
+/// Runs a matting file on every band tile of `input`, timing each tile, and returns the
+/// blended alpha.
+fn run_matting_case(
+    store: &ModelStore,
+    m: &crate::Manifest,
+    accel: Accelerator,
+    input: &MattingInput,
+) -> Result<(Timing, Vec<f32>)> {
+    let tile = m.input.sizes[0];
+    let t = Instant::now();
+    let fully_accelerated = store.load(m, accel)?;
+    let load = t.elapsed().as_secs_f32();
+    let w = input.size.w as usize;
+    let mut times = Vec::new();
+    let mut failed = None;
+    let mut run = |t: matting::Tile<'_>| -> std::result::Result<Vec<f32>, String> {
+        let n = t.size as usize;
+        let crop: Vec<[f32; 3]> = (0..n)
+            .flat_map(|j| {
+                let row = (t.y as usize + j) * w + t.x as usize;
+                input.srgb[row..row + n].iter().copied()
+            })
+            .collect();
+        let sz = Size::new(t.size, t.size);
+        let data = image::srgb_tensor(&crop, sz, &m.input, sz);
+        let name = m.input.name.as_deref().unwrap_or(crate::MATTING_IMAGE);
+        let start = Instant::now();
+        let out = store
+            .infer_named(m, accel, &[(name, &data), (crate::MATTING_DIST, t.dist)])
+            .and_then(|(dims, values)| mask_from_output(m, &dims, &values));
+        times.push(start.elapsed().as_secs_f32());
+        out.map(|mask| mask.values).map_err(|e| {
+            let msg = e.to_string();
+            failed = Some(e);
+            msg
+        })
+    };
+    let alpha = matting::matte_with(&input.trimap, &input.dist, input.size, tile, &mut run);
+    let alpha = match (alpha, failed) {
+        (_, Some(e)) => return Err(e),
+        (Err(e), None) => return Err(MlError::Runtime(e)),
+        (Ok(a), None) => a,
+    };
+    let first = times.first().copied().unwrap_or(0.0);
+    let mut rest = if times.len() > 1 {
+        times[1..].to_vec()
+    } else {
+        times.clone()
+    };
+    rest.sort_by(f32::total_cmp);
+    Ok((
+        Timing {
+            load,
+            first,
+            median: rest.get(rest.len() / 2).copied().unwrap_or(0.0),
+            fully_accelerated,
+            iou: None,
+            mae: None,
+            tiles: Some(times.len()),
+        },
+        alpha,
+    ))
+}
 
 fn run_case(
     store: &ModelStore,
@@ -279,6 +457,7 @@ fn run_case(
             fully_accelerated,
             iou: None,
             mae: None,
+            tiles: None,
         },
         mask.unwrap_or_default(),
     ))

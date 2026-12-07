@@ -6,6 +6,12 @@
     "bytes": 135765,
     "credit": "COCO val2017 #40757, Flickr, CC BY"
   },
+  "mask": {
+    "url": "https://raw.githubusercontent.com/bitmvk/prism/main/models/bench-mask.png",
+    "sha256": "635f649a936a0d250abaf6a6b85381a9a701c1eac3e0d46a6b4df4ab422f7380",
+    "bytes": 43807,
+    "credit": "IS-Net's mask of the photo (isnet-general-use.onnx), for matting's trimap"
+  },
   "cases": [
     {
       "model": "IS-Net",
@@ -595,6 +601,136 @@
       "sha256": "9efe9348f8965072a69c72dbe70826afae997eec7274a2e19cc9d828f03b22a8",
       "bytes": 223470868,
       "accelerators": [
+        "npu"
+      ]
+    },
+    {
+      "model": "FBA 512",
+      "id": "bench.fba-512-fp32",
+      "name": "FBA fp32 (512)",
+      "kind": "matting",
+      "format": "tflite",
+      "description": "full precision",
+      "input": {
+        "name": "image",
+        "sizes": [
+          512
+        ]
+      },
+      "output": {
+        "index": 0,
+        "channel": 0
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-fba-litert-1/fba-512-fp32.tflite",
+      "sha256": "25e8fd181ad032d08e7d9eadcd49061e2d12e4e9d7a8cee8b4a17ce024da76a6",
+      "bytes": 139034476,
+      "accelerators": [
+        "cpu",
+        "gpu",
+        "npu"
+      ],
+      "reference": true
+    },
+    {
+      "model": "FBA 512",
+      "id": "bench.fba-512-fp16",
+      "name": "FBA fp16 (512)",
+      "kind": "matting",
+      "format": "tflite",
+      "description": "half-precision weights",
+      "input": {
+        "name": "image",
+        "sizes": [
+          512
+        ]
+      },
+      "output": {
+        "index": 0,
+        "channel": 0
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-fba-litert-1/fba-512-fp16.tflite",
+      "sha256": "ef78d6e20039f473e9d014c3a9bd71d315726089c93fb8e67d2ee38a2f8bcf1a",
+      "bytes": 69761456,
+      "accelerators": [
+        "cpu",
+        "gpu",
+        "npu"
+      ]
+    },
+    {
+      "model": "FBA 512",
+      "id": "bench.fba-512-a16w8",
+      "name": "FBA a16w8 (512)",
+      "kind": "matting",
+      "format": "tflite",
+      "description": "16-bit activations, 8-bit weights",
+      "input": {
+        "name": "image",
+        "sizes": [
+          512
+        ]
+      },
+      "output": {
+        "index": 0,
+        "channel": 0
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-fba-litert-1/fba-512-a16w8.tflite",
+      "sha256": "970f023a668b11287a9422435b47c90e825aaa2ae54bd4d5b295ed3a52afb86a",
+      "bytes": 36008208,
+      "accelerators": [
+        "npu"
+      ]
+    },
+    {
+      "model": "FBA 1024",
+      "id": "bench.fba-1024-fp32",
+      "name": "FBA fp32 (1024)",
+      "kind": "matting",
+      "format": "tflite",
+      "description": "full precision",
+      "input": {
+        "name": "image",
+        "sizes": [
+          1024
+        ]
+      },
+      "output": {
+        "index": 0,
+        "channel": 0
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-fba-litert-1/fba-1024-fp32.tflite",
+      "sha256": "0ed8908f00d371a1c5480a4448bfab0a57f4813d5f27dcf36cb3ecc0d6d237c4",
+      "bytes": 139034524,
+      "accelerators": [
+        "cpu",
+        "gpu",
+        "npu"
+      ],
+      "reference": true
+    },
+    {
+      "model": "FBA 1024",
+      "id": "bench.fba-1024-fp16",
+      "name": "FBA fp16 (1024)",
+      "kind": "matting",
+      "format": "tflite",
+      "description": "half-precision weights",
+      "input": {
+        "name": "image",
+        "sizes": [
+          1024
+        ]
+      },
+      "output": {
+        "index": 0,
+        "channel": 0
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-fba-litert-1/fba-1024-fp16.tflite",
+      "sha256": "42675c11f3bb122dd76368ec22b4ef2c03739036c25ce4fff2094341f66c2e23",
+      "bytes": 69761504,
+      "accelerators": [
+        "cpu",
+        "gpu",
         "npu"
       ]
     }

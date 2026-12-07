@@ -334,14 +334,19 @@ fn result_row(i: usize, r: &BenchRow) -> El {
     };
     let detail = match &r.result {
         Ok(tm) => {
+            let per = match tm.tiles {
+                Some(n) => format!(" per tile ({n} tiles)"),
+                None => String::new(),
+            };
             let mut d = format!(
-                "median {} · first {} · load {}",
+                "median {}{per} · first {} · load {}",
                 secs(tm.median),
                 secs(tm.first),
                 secs(tm.load)
             );
             if let (Some(iou), Some(mae)) = (tm.iou, tm.mae) {
-                d += &format!("\nIoU {iou:.3} · mean diff {mae:.4}");
+                let what = if tm.tiles.is_some() { "band diff" } else { "mean diff" };
+                d += &format!("\nIoU {iou:.3} · {what} {mae:.4}");
             }
             if tm.fully_accelerated == Some(false) {
                 d += "\nsome ops fell back to the CPU";
