@@ -16,13 +16,10 @@ fn mask_colour(id: InstanceId) -> Color {
 }
 
 /// Mask mode's header, in place of the editor's and never like it: an accent fill, "Masks",
-/// undo and redo, the overlay toggle, and ✓ to leave (the selected mask's adjustments open from
-/// the stack button floating over the photo).
+/// undo and redo, the overlay toggle ([`toggle_overlay`]), and ✓ to leave.
 pub(crate) fn header(s: &State) -> El {
     let t = tok::theme(true);
-    let overlay = s.masks.view.as_ref().is_some_and(|v| v.overlay);
-    // A selected layer always shows its overlay: the toggle shows that, and does nothing.
-    let layer = s.masks.layer_selected();
+    let overlay = overlay_pinned(s);
     let r = row()
         .key("mask-header")
         .w_full()
@@ -42,33 +39,18 @@ pub(crate) fn header(s: &State) -> El {
                 .role("heading"),
         )
         .children(history::buttons(s))
-        .child(if layer {
+        .child(
             header_button(
                 s,
                 "mask-overlay-toggle",
                 "ui:mask-overlay",
-                "Overlay on while a layer is selected",
-                true,
-            )
-            .role("switch")
-            .checked(true)
-            .disabled(true)
-        } else {
-            header_button(
-                s,
-                "mask-overlay-toggle",
-                "ui:mask-overlay",
-                "Always show the mask overlay",
+                "Show the mask overlay",
                 overlay,
             )
             .role("switch")
             .checked(overlay)
-            .on_press(|s: &mut State| {
-                if let Some(v) = &mut s.masks.view {
-                    v.overlay = !v.overlay;
-                }
-            })
-        });
+            .on_press(toggle_overlay),
+        );
     r.child(
         header_button(s, "mask-done", "ui:check", "Done", false).on_press(|s: &mut State| {
             leave(s);
@@ -156,8 +138,8 @@ fn first_icon(eng: &Engine, m: &MaskStack) -> String {
 }
 
 /// Mask `m`'s thumbnail: its first layer's icon with the mask's colour, and its name, ringed
-/// while selected. Tapping it selects the mask (and its adjustments again when a layer of it
-/// is selected); a long press opens its actions.
+/// while selected. Tapping it selects the mask, or the selected mask's toggles its Layers
+/// panel ([`press_mask`]); a long press opens its actions.
 fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str, selected: bool) -> El {
     let t = tok::theme(true);
     let id = m.id;
@@ -593,8 +575,8 @@ fn overlay_shown(s: &State) -> Option<&Pixels> {
     }
     let mask = overlay_mask(s).filter(|_| overlay_on(s))?;
     let shown = s.masks.shown.filter(|k| k.mask == mask)?;
-    // A stale image stays only while the overlay was up already (pinned, or for a layer); a
-    // flash shows nothing until the mask as it is now lands, never the mask as it was.
+    // A stale image stays only while the overlay was up already (turned on); a flash shows
+    // nothing until the mask as it is now lands, never the mask as it was.
     let current = wanted_overlay(s).is_some_and(|w| shown.same(w));
     (current || overlay_up(s)).then_some(&s.masks.overlay_px)
 }

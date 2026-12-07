@@ -1,5 +1,5 @@
 //! The editor's chrome: header, icons, `panel_shell`, panel heights, swipe-to-close,
-//! toasts and the floating stack button.
+//! toasts and the tool row's Stack cell.
 
 use super::*;
 
@@ -440,74 +440,33 @@ pub(crate) fn header(s: &State) -> El {
         .child(export)
 }
 
-/// The floating stack button's size, and its inset from the photo stage's bottom-right corner.
-pub(crate) const STACK_BUTTON: f32 = 48.0;
-
-pub(crate) const STACK_BUTTON_INSET: f32 = 12.0;
-
-/// The round button floating over the photo stage's bottom-right corner that opens the panel
-/// listing the tools of the place being edited (the photo's stack, or in Mask mode the open
-/// mask's adjustments). It exists only while the tool row shows, no bottom panel is open and
-/// the controls aren't hidden, in the phone layout: otherwise it is removed, fading in and out
-/// as it comes and goes.
-pub(crate) fn stack_button(s: &State) -> Option<El> {
-    if !s.phone()
-        || s.rec.is_none()
-        || !s.has_preview
-        || s.chrome_hidden
-        || !bottom_row_shown(s)
-        || panel_view(s) != PanelView::Hidden
-    {
+/// The tool row's Stack cell ([`crate::tool_row::tool_bar`] puts it first), in the phone
+/// layout: it opens the panel listing the tools of the place being edited (the photo's stack,
+/// or in Mask mode the selected mask's adjustments), and is lit while that panel is open.
+pub(crate) fn stack_cell(s: &State) -> Option<El> {
+    if !s.phone() {
         return None;
     }
-    let t = tok::theme(true);
     let name = match place(s) {
         Place::Stack => "Edit stack",
         Place::Mask(_) => "Adjustments",
     };
-    Some(
-        el().key("stack")
-            .pin(
-                None,
-                None,
-                Some(STACK_BUTTON_INSET),
-                Some(STACK_BUTTON_INSET),
-            )
-            .size(STACK_BUTTON, STACK_BUTTON)
-            .radius(STACK_BUTTON * 0.5)
-            .center()
-            .fill(t.card.alpha(0.92))
-            .border(1.0, t.card_border)
-            .box_shadow(Shadow {
-                blur: 8.0,
-                y: 2.0,
-                color: Color::BLACK.alpha(0.4),
-                ..Shadow::default()
-            })
-            .hover(t.hover)
-            .press(t.press)
-            .press_scale(0.94)
-            .role("button")
-            .label(name)
-            .child(icon(s, "ui:stack", TOOL_ICON))
-            .transition(Transition::opacity())
-            .transition_motion(
-                MotionCurve::tween(0.16, Easing::EASE_OUT),
-                MotionCurve::tween(0.12, Easing::EASE_IN),
-            )
-            .on_press(tap_stack),
-    )
+    let open = panel_view(s) == PanelView::Stack;
+    Some(tool_cell(s, "stack".into(), "ui:stack", "Stack", name, open).on_press(tap_stack))
 }
 
-/// Opens the panel listing the tools of the place being edited ([`stack_button`]; it shows
-/// only while no panel is open, so it never closes it).
+/// The Stack cell: opens the panel listing the tools of the place being edited in place of
+/// whatever panel was open, or closes it when it is open, like a tool's cell.
 pub(crate) fn tap_stack(s: &mut State) {
-    if s.rec.is_some() {
-        s.show_stack = true;
-        s.stack_drag = None;
-        s.raw_open = false;
-        masks::close_panels_of_mode(s);
+    if s.rec.is_none() {
+        return;
     }
+    if panel_view(s) == PanelView::Stack {
+        close_panels(s);
+        return;
+    }
+    close_panels(s);
+    s.show_stack = true;
 }
 
 /// The row at the bottom of an editing view, above the `bottom` safe-area inset. It takes every

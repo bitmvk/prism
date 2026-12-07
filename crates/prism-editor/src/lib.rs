@@ -8,14 +8,13 @@
 //! built-in tools (camera raw, JPEG, PNG, TIFF) and export a JPEG.
 //!
 //! The phone layout ([`Layout::Phone`]): back to the Library (top left), undo, redo and export (top right), the photo,
-//! then a bar of the pinned tools and All at its end ([`tool_row`]) and, only while a tool, the RAW
+//! then a bar of Stack, the pinned tools and All at its end ([`tool_row`]) and, only while a tool, the RAW
 //! settings, the tools browser or the stack is open, that panel (as tall as its content up to
 //! about a third of the screen; slider rows
 //! pack tighter to fit, and what still doesn't fit scrolls). Tapping a tool icon opens it for editing; a tool
 //! that is not in the stack yet is added on its first real change, so opening and closing a
-//! panel leaves the stack untouched. Tapping the active icon again closes it; the round stack
-//! button floating over the photo's bottom-right corner while no panel is open lists the stack
-//! for reordering (adjustments also drag into and out of masks, [`stack_move`]), toggling and
+//! panel leaves the stack untouched. Tapping the active icon again closes it; the Stack cell
+//! lists the stack for reordering (adjustments also drag into and out of masks, [`stack_move`]), toggling and
 //! deleting. With a panel open, a tap on the photo or the stage around it closes the panel, as
 //! does swiping the panel's header down; with none open, a single tap on the photo hides
 //! everything but the photo, and a tap anywhere on it shows them again. Dragging on it adjusts
@@ -118,9 +117,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if chrome && let Some(bar) = masks::top_bar(s) {
         photo = photo.child(takes_presses(bar));
     }
-    if let Some(button) = stack_button(s) {
-        photo = photo.child(button);
-    }
     let open = chrome && panel_view(s) != PanelView::Hidden;
     let content = open.then(|| panel(s, &k, panel_width(), scale));
     let mut body = col()
@@ -210,9 +206,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// Android's Back (and Escape). In the editor: closes the export panel, else shows hidden
 /// controls, else answers the first-layer warning with Cancel, else closes the mask type
 /// dialog (and the AI mask dialogs, cancelling a running model), else puts an armed eyedropper away, else puts Add guide away, else returns from the
-/// Guided panel to Geometry, else from a mask layer or the mask's feather panel to its Layers
-/// panel, else leaves Mask mode (with its Layers panel open too); then (and on the other
-/// screens) closes the open panel or goes back toward the Library ([`library_ui::on_back`]).
+/// Guided panel to Geometry, else in Mask mode closes what is open, one thing per Back, and
+/// leaves the mode once nothing is ([`masks::back`]); then (and on the other screens) closes
+/// the open panel or goes back toward the Library ([`library_ui::on_back`]).
 /// Text-entry dialogs take the key themselves.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     if ev.key != Key::Escape {
@@ -230,8 +226,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
             || eyedropper::disarm(s)
             || std::mem::take(&mut s.guide_armed)
             || back_from_guided(s)
-            || masks::back_to_mask(s)
-            || masks::leave(s))
+            || masks::back(s))
     {
         s.pending_chrome_toggle = None;
         s.photo_last_tap = None;

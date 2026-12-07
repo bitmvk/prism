@@ -1086,62 +1086,69 @@ fn rows_that_cant_go_inside_a_mask_are_refused_there() {
     assert_eq!(rt.state.rec, before, "nothing moved");
 }
 
+/// The Stack cell is an ordinary cell of the tool row, first, in the editor and in Mask mode
+/// alike: it scrolls with the other cells, stays while any panel is open, and its tap opens
+/// the stack of the place being edited in place of that panel, or closes it.
 #[test]
-fn the_floating_stack_button_shows_only_while_no_panel_is_open() {
+fn the_stack_cell_leads_the_tool_row_and_scrolls_with_it() {
     let mut rt = opened();
-    // Over the photo's bottom-right corner, above the tool row, out of the row.
-    let stage = element_rect(&rt, "preview-stage");
-    let b = element_rect(&rt, "stack");
-    let row = element_rect(&rt, "tool-row");
-    assert!(
-        b[1] + b[3] <= row[1] && b[1] + b[3] > stage[1] + stage[3] - 40.0,
-        "{b:?}"
-    );
-    assert!(
-        b[0] + b[2] > stage[0] + stage[2] - 40.0,
-        "at the right: {b:?}"
-    );
-    assert!((b[2] - b[3]).abs() < 0.5, "round");
-    assert!(
-        !row_cells(&rt).iter().any(|(_, k)| k == "stack"),
-        "not in the row"
-    );
+    let first = |rt: &Rt| row_cells(rt).first().map(|c| c.1.clone());
+    assert_eq!(first(&rt).as_deref(), Some("stack"), "{:?}", row_cells(&rt));
+    let b = element(&rt, "stack");
+    assert_eq!((b.role, b.label.as_deref()), ("button", Some("Edit stack")));
+    // Inside the row's scrolling cells, like a tool's cell.
+    let tools = element_rect(&rt, "tools");
+    let tone = element_rect(&rt, "tool-builtin.tone");
+    assert!(b.rect[0] >= tools[0] && b.rect[0] + b.rect[2] <= tools[0] + tools[2], "{b:?}");
+    assert!((b.rect[1] - tone[1]).abs() < 0.5 && (b.rect[3] - tone[3]).abs() < 0.5);
 
-    tap(&mut rt, "stack");
-    assert_eq!(panel_view(&rt.state), PanelView::Stack);
-    // It fades out while a panel is open.
-    rt.frame(1.0 / 60.0);
-    let fading = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some("stack"));
-    if let Some(e) = fading {
-        assert!(e.exiting, "only on its way out");
-    }
-    settled(&mut rt);
-    assert!(!has(&rt, "stack"));
+    // It scrolls with the other cells.
+    let xs = |rt: &Rt| {
+        (
+            element_rect(rt, "stack")[0],
+            element_rect(rt, "tool-builtin.geometry")[0],
+        )
+    };
+    let before = xs(&rt);
+    let (x, y) = (tools[0] + tools[2] * 0.5, tools[1] + tools[3] * 0.5);
+    rt.wheel_xy(x, y, -120.0, 0.0);
+    rt.frame(1.0);
+    let after = xs(&rt);
+    let moved = before.0 - after.0;
+    assert!(moved > 10.0, "{before:?} {after:?}");
+    assert!((moved - (before.1 - after.1)).abs() < 0.5, "{before:?} {after:?}");
+    rt.wheel_xy(x, y, 2000.0, 0.0);
+    rt.frame(1.0);
+
+    // It stays while a panel is open, and opens the stack in its place; tapped again, it
+    // closes it.
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
-    assert!(!has(&rt, "stack"));
-    close_panels(&mut rt.state);
+    assert!(has(&rt, "stack"));
+    tap(&mut rt, "stack");
+    assert_eq!(panel_view(&rt.state), PanelView::Stack);
     settled(&mut rt);
     assert!(has(&rt, "stack"));
-
-    // In Mask mode, it opens the mask's adjustments.
-    crate::masks::tests::add(&mut rt, "builtin.mask.radial");
-    crate::masks::tests::adjust(&mut rt);
-    let mask = rt.state.masks.adjusted().unwrap();
-    // Hidden while the mask's Layers panel is open, it shows once that closes.
-    assert!(!has(&rt, "stack"));
-    crate::tests::close_panel(&mut rt);
+    tap(&mut rt, "stack");
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     settled(&mut rt);
+
+    // In Mask mode it leads the same row (after the Layers cell, which stays put), with a
+    // layer's panel open too, and opens the mask's adjustments.
+    crate::masks::tests::add(&mut rt, "builtin.mask.radial");
+    let mask = rt.state.masks.open_mask().unwrap();
+    assert!(rt.state.masks.layer_selected());
+    assert_eq!(first(&rt).as_deref(), Some("stack"), "{:?}", row_cells(&rt));
+    assert!(element_rect(&rt, "stack")[0] > element_rect(&rt, "tool-layers")[0]);
+    assert_eq!(element(&rt, "stack").label.as_deref(), Some("Adjustments"));
     tap(&mut rt, "stack");
     assert_eq!(panel_view(&rt.state), PanelView::Stack);
     assert_eq!(place(&rt.state), Place::Mask(mask));
+    assert_eq!(rt.state.masks.adjusted(), Some(mask));
 }
 
 #[test]
-fn the_stack_button_is_named_and_whole_in_a_narrow_window() {
+fn the_stack_cell_is_whole_in_a_narrow_window() {
     let rt = opened_at((320.0, 640.0));
     let b = element(&rt, "stack");
     assert_eq!((b.role, b.label.as_deref()), ("button", Some("Edit stack")));
@@ -1679,19 +1686,19 @@ fn in_mask_mode_the_photo_pans_out_from_under_the_mask_bar() {
     );
 }
 
-/// The desktop layout turns off what only the phone's touch layout does: the floating stack
-/// button, a tap on the photo hiding the controls or closing the panel, the panel's cap at a
+/// The desktop layout turns off what only the phone's touch layout does: the tool row's Stack
+/// cell, a tap on the photo hiding the controls or closing the panel, the panel's cap at a
 /// third of the window, swiping the panel shut, dragging on the
 /// photo to adjust the open tool, and slider drags locking to an axis.
 #[test]
 fn the_desktop_layout_turns_off_the_phone_only_interactions() {
     let mut rt = opened();
     settled(&mut rt);
-    assert!(has(&rt, "stack"), "the phone shows the stack button");
+    assert!(has(&rt, "stack"), "the phone shows the Stack cell");
     rt.update(|s, _| crate::editor::set_layout(s, Layout::Desktop));
     rt.frame(1.0);
     settled(&mut rt);
-    assert!(!has(&rt, "stack"), "no floating stack button");
+    assert!(!has(&rt, "stack"), "no Stack cell");
 
     let p = element_rect(&rt, "preview");
     let (cx, cy) = (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5);

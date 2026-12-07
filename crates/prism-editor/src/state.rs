@@ -19,7 +19,7 @@ pub enum Layout {
     /// The touch layout: a bottom panel over the tool row, which shrinks the photo, is capped
     /// at a third of the window and swipes down to close; a tap on the photo hides the
     /// controls (or closes the panel); dragging on the photo adjusts the open tool's sliders;
-    /// a floating button opens the stack; slider drags lock to an axis.
+    /// the tool row has a Stack cell; slider drags lock to an axis.
     #[default]
     Phone,
     /// A desktop shell lays out panels itself: none of the phone-only interactions apply.
