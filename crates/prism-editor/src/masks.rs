@@ -1988,8 +1988,8 @@ fn edit_live(s: &mut State, f: impl FnOnce(&mut EditRecord)) {
 
 /// Radius of the brush on screen: its Size is a share of the photo's long edge as shown at fit,
 /// whatever the zoom or crop.
-fn brush_radius(params: &Params, stage: [f32; 2], aspect: f32) -> f32 {
-    let fit = widgets::image_fit_rect(stage[0], stage[1], aspect);
+fn brush_radius(params: &Params, zoom: &crate::ZoomView, stage: [f32; 2], aspect: f32) -> f32 {
+    let fit = zoom.fit_rect(stage[0], stage[1], aspect);
     params.get::<f32>("size").unwrap_or(0.0) * fit[2].max(fit[3])
 }
 
@@ -2013,7 +2013,7 @@ fn paint(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     let stage = [d.w, d.h];
     let at = [d.x, d.y];
     let radius = current_layer(s)
-        .map(|(_, l, _)| brush_radius(&l.source.params, stage, aspect))
+        .map(|(_, l, _)| brush_radius(&l.source.params, &s.zoom, stage, aspect))
         .unwrap_or(0.0);
     s.masks.cursor.set([at[0] - radius, at[1] - radius]);
     match d.phase {
@@ -2081,7 +2081,7 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
         scratch.0.insert(k.clone(), v);
     }
     // The size is the same on screen at every zoom.
-    let radius = brush_radius(&l.source.params, stage, aspect);
+    let radius = brush_radius(&l.source.params, &s.zoom, stage, aspect);
     // Only the top of the range limits it: zoomed in, strokes can be finer than the slider.
     if let Some(ParamKind::Float { max, .. }) =
         def.params.iter().find(|p| p.key == "size").map(|p| &p.kind)

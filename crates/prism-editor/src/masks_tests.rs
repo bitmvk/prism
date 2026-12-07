@@ -55,6 +55,8 @@ pub(crate) fn tap_off_name(rt: &mut Rt, key: &str) {
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.rename.is_none(), "{key}: the tap missed the name");
+    // Past the stage's resize to the layer's panel, so the photo is where it lands.
+    crate::tests::past_stage_motion(rt);
 }
 
 /// Enters Mask mode from the editor's Masks cell, unless it is open.
