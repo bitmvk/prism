@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 pub mod ai_mask;
 pub mod lensfun;
+pub mod matting;
 pub mod vignette_correction;
 
 /// Shared WGSL snippets included by multiple built-in tools (`#include "shared/..."`). They

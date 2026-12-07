@@ -395,3 +395,154 @@ fn two_pass_reruns_the_model_on_the_subject_crop() {
     assert!(e2 < 0.0015, "one pass {e1}, two passes {e2}");
 }
 
+
+/// Stand-in subject model (thresholds at its input size, long edge `input`) with a
+/// stand-in matting model of tile size `tiles` that answers 0.5 everywhere. Logs the
+/// subject runs' input sizes and each matting tile's (tile size, crop size, dist values).
+struct WithMatting {
+    input: u32,
+    tiles: Vec<u32>,
+    runs: Mutex<Vec<Size>>,
+    mattes: Mutex<Vec<(u32, Size, usize)>>,
+}
+
+impl MaskRunner for WithMatting {
+    fn input_size(&self, _: &str, _: Quality) -> Option<u32> {
+        Some(self.input)
+    }
+
+    fn run(
+        &self,
+        _: &str,
+        _: Quality,
+        image: &CpuImage,
+        _: &WorkingSpace,
+    ) -> Result<ModelMask, String> {
+        self.runs.lock().unwrap().push(image.size);
+        // At the model's own resolution (long edge `input`), sampled at texel centres.
+        let s = self.input as f32 / image.size.w.max(image.size.h) as f32;
+        let size = Size::new(
+            (image.size.w as f32 * s).round() as u32,
+            (image.size.h as f32 * s).round() as u32,
+        );
+        let values = (0..size.h)
+            .flat_map(|y| (0..size.w).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let ix = ((x as f32 + 0.5) / s) as u32;
+                let iy = ((y as f32 + 0.5) / s) as u32;
+                let p = image.data[(iy.min(image.size.h - 1) * image.size.w + ix) as usize];
+                if p[1] > 0.2 { 1.0 } else { 0.0 }
+            })
+            .collect();
+        Ok(ModelMask { size, values })
+    }
+
+    fn matting_tiles(&self) -> Vec<u32> {
+        self.tiles.clone()
+    }
+
+    fn run_matting(
+        &self,
+        tile: u32,
+        image: &CpuImage,
+        _: &WorkingSpace,
+        dist: &[f32],
+    ) -> Result<Vec<f32>, String> {
+        self.mattes
+            .lock()
+            .unwrap()
+            .push((tile, image.size, dist.len()));
+        Ok(vec![0.5; (tile * tile) as usize])
+    }
+}
+
+/// Bakes a subject mask of a 1200×800 photo (a disk of radius 300 at its centre) with
+/// `runner` and `refine`; returns the baked bitmap's size and values (0..255).
+fn bake_matting(name: &str, runner: Arc<WithMatting>, refine: Refine) -> (Size, Vec<u8>) {
+    let (w, h) = (1200u32, 800u32);
+    let eng = engine();
+    eng.set_tool_data(MaskModels { runner, refine });
+    let data = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let d = ((x as f32 + 0.5 - 600.0).powi(2) + (y as f32 + 0.5 - 400.0).powi(2)).sqrt();
+            let v = if d < 300.0 { 0.5 } else { 0.03 };
+            [v, v, v, 1.0]
+        })
+        .collect();
+    let mut rec = eng
+        .add_source(SourceImage::new(
+            SourceId(name.into()),
+            prism_core::util::hash_bytes(name.as_bytes()),
+            Size::new(w, h),
+            Primaries::REC709,
+            SourcePixels::Rgb(data),
+        ))
+        .unwrap();
+    let (_, src) = add_subject(&eng, &mut rec, false, |_| {});
+    eng.rebake(&mut rec, src).unwrap();
+    let blob = rec.blobs.values().next().unwrap();
+    let values = match &blob.data {
+        prism_core::tool::BlobData::U8(v) => v.to_vec(),
+        other => panic!("{other:?}"),
+    };
+    (Size::new(blob.width, blob.height), values)
+}
+
+/// Matting: the bake asks for twice the model's input, runs the subject model, then the
+/// matting model on the band's 512 px tiles (the photo's short side is under 1024), and
+/// keeps its alpha in the band and 0 / 1 outside it.
+#[test]
+fn matting_refines_the_band_in_tiles_at_twice_the_model_input() {
+    let runner = Arc::new(WithMatting {
+        input: 600,
+        tiles: vec![512, 1024],
+        runs: Mutex::default(),
+        mattes: Mutex::default(),
+    });
+    let (size, v) = bake_matting("ai-matting", runner.clone(), Refine::Matting);
+    assert_eq!(*runner.runs.lock().unwrap(), [Size::new(1200, 800)]);
+    assert_eq!(size, Size::new(1200, 800));
+    let mattes = runner.mattes.lock().unwrap().clone();
+    // A 3 × 2 grid of 512 px tiles; the disk's outline reaches all six.
+    assert_eq!(mattes.len(), 6);
+    assert!(
+        (mattes.iter()).all(|m| *m == (512, Size::new(512, 512), 2 * 512 * 512)),
+        "{mattes:?}"
+    );
+    let at = |x: u32, y: u32| v[(y * 1200 + x) as usize];
+    assert_eq!(at(600, 400), 255, "sure foreground");
+    assert_eq!(at(20, 20), 0, "sure background");
+    // On the outline (x = 300 at the centre row) the band holds the matting model's 0.5.
+    assert!((127..=128).contains(&at(300, 400)), "{}", at(300, 400));
+    assert!((127..=128).contains(&at(310, 400)), "{}", at(310, 400));
+}
+
+/// Without a matting model, a matting bake is a plain one: the model's own input size and
+/// no matting runs. Two passes plus matting runs both passes, then matting.
+#[test]
+fn matting_is_skipped_without_a_model_and_follows_two_passes() {
+    let runner = Arc::new(WithMatting {
+        input: 600,
+        tiles: vec![],
+        runs: Mutex::default(),
+        mattes: Mutex::default(),
+    });
+    let (size, _) = bake_matting("ai-matting-none", runner.clone(), Refine::Matting);
+    assert_eq!(size, Size::new(600, 400));
+    assert!(runner.mattes.lock().unwrap().is_empty());
+
+    let runner = Arc::new(WithMatting {
+        input: 300,
+        tiles: vec![512],
+        runs: Mutex::default(),
+        mattes: Mutex::default(),
+    });
+    let (size, _) = bake_matting("ai-matting-two", runner.clone(), Refine::TwoPassMatting);
+    // Rendered at 3 × 300 = 900 px: two passes, then matting at that size.
+    let runs = runner.runs.lock().unwrap().clone();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert_eq!(runs[0], Size::new(900, 600));
+    assert_eq!(size, Size::new(900, 600));
+    assert!(!runner.mattes.lock().unwrap().is_empty());
+}

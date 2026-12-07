@@ -74,7 +74,8 @@ pub(crate) struct Settings {
     pub(crate) default_model: Option<String>,
     /// A new Subject / Background layer asks which model to use; off, it takes the default.
     pub(crate) ask_model: bool,
-    /// How many passes an AI mask's model runs ([`prism_tools::ai_mask::Refine`]).
+    /// How an AI mask's bake refines the mask: passes of its model, and matting
+    /// ([`prism_tools::ai_mask::Refine`]).
     pub(crate) ai_refine: Refine,
     /// Where each AI mask model file runs, by [`prism_ml::Manifest::file_key`], as the user
     /// set it; a file missing here runs on its defaults ([`crate::ai_masks::targets`]).
@@ -127,11 +128,9 @@ impl Settings {
             unapplied_guides: p.get(UNAPPLIED_GUIDES).unwrap_or(d.unapplied_guides),
             default_model: p.get(DEFAULT_MODEL),
             ask_model: p.get(ASK_MODEL).unwrap_or(d.ask_model),
-            ai_refine: match p.get::<String>(AI_REFINE).as_deref() {
-                Some("off") => Refine::Off,
-                Some("two_pass") => Refine::TwoPass,
-                _ => d.ai_refine,
-            },
+            ai_refine: (p.get::<String>(AI_REFINE))
+                .and_then(|v| Refine::ALL.into_iter().find(|r| refine_key(*r) == v))
+                .unwrap_or(d.ai_refine),
             ai_targets: p.get(AI_TARGETS).unwrap_or(d.ai_targets),
         }
     }
@@ -183,11 +182,7 @@ impl Settings {
             }
         }
         if self.ai_refine != stored.ai_refine {
-            let name = match self.ai_refine {
-                Refine::Off => "off",
-                Refine::TwoPass => "two_pass",
-            };
-            p.set(AI_REFINE, &name.to_string())?;
+            p.set(AI_REFINE, &refine_key(self.ai_refine).to_string())?;
         }
         if self.ai_targets != stored.ai_targets {
             p.set(AI_TARGETS, &self.ai_targets)?;
@@ -278,6 +273,16 @@ impl UnappliedGuides {
     }
 }
 
+/// The stored value of an edge refinement setting.
+fn refine_key(r: Refine) -> &'static str {
+    match r {
+        Refine::Off => "off",
+        Refine::TwoPass => "two_pass",
+        Refine::Matting => "matting",
+        Refine::TwoPassMatting => "two_pass_matting",
+    }
+}
+
 /// Stores `s.settings`. A failure is shown; the settings still apply until the app closes.
 pub(crate) fn save(s: &mut State) {
     if let Err(e) = s.app_data.save_settings(&s.settings) {
@@ -336,6 +341,25 @@ mod tests {
         assert_eq!(
             Settings::load(&p).ai_targets["m:tflite:gpu"],
             [(Cpu, true), (Gpu, false), (Npu, true)]
+        );
+    }
+
+    #[test]
+    fn edge_refinement_round_trips_under_its_key() {
+        for r in Refine::ALL {
+            let mut p = Prefs::memory();
+            let mut s = Settings::load(&p);
+            s.ai_refine = r;
+            s.store(&mut p).unwrap();
+            assert_eq!(Settings::load(&p).ai_refine, r);
+        }
+        let mut p = Prefs::memory();
+        let mut s = Settings::load(&p);
+        s.ai_refine = Refine::TwoPassMatting;
+        s.store(&mut p).unwrap();
+        assert_eq!(
+            p.get::<String>(AI_REFINE).as_deref(),
+            Some("two_pass_matting")
         );
     }
 

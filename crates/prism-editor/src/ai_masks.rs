@@ -160,6 +160,11 @@ impl AiMasks {
             .collect()
     }
 
+    /// Whether a matting model this device runs is installed (edge refinement uses it).
+    fn has_matting(&self) -> bool {
+        (self.installed.iter()).any(|m| m.manifest.kind == Kind::Matting && m.manifest.can_run())
+    }
+
     fn installed_model(&self, id: &str) -> Option<&Installed> {
         self.installed.iter().find(|m| m.manifest.id == id)
     }
@@ -230,8 +235,10 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
         return;
     }
     inst.params.set("model", ParamValue::Text(model.clone()));
-    if let Some(m) = s.ai.installed_model(&model) {
-        store.set_targets(&model, enabled(&targets(s, &m.manifest)));
+    // The model's targets, and the matting files' the bake may run ([`targets`]).
+    let matting = s.ai.installed.iter().filter(|m| m.manifest.kind == prism_ml::Kind::Matting);
+    for m in s.ai.installed_model(&model).into_iter().chain(matting) {
+        store.set_targets(&m.manifest.id, enabled(&targets(s, &m.manifest)));
     }
     let open_gen = s.open_gen.load(Ordering::SeqCst);
     let open_gens = s.open_gen.clone();
@@ -240,10 +247,23 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
     s.ai.baking.insert(id, seq);
     s.ai.errors.remove(&id);
     let token = Arc::new(AtomicBool::new(false));
-    let timing = match s.settings.ai_refine {
-        Refine::Off => model.clone(),
-        Refine::TwoPass => format!("{model}+two_pass"),
-    };
+    let refine = s.settings.ai_refine;
+    // Without a matting model the bake skips matting (prism_tools::ai_mask::bake_size,
+    // refine_edges); say so, and point to where one is downloaded.
+    let matting = refine.matting() && s.ai.has_matting();
+    if refine.matting() && !matting {
+        s.show_toast(
+            "No matting model is installed: making the mask without matting. Download one in Settings",
+            ToastKind::Info,
+        );
+    }
+    let mut timing = model.clone();
+    if refine.two_pass() {
+        timing += "+two_pass";
+    }
+    if matting {
+        timing += "+matting";
+    }
     s.ai.run = Some(Run {
         layer: id,
         seq,
@@ -526,6 +546,8 @@ fn edge_refinement(s: &State, key: &str) -> [El; 3] {
     let buttons = [
         (Refine::Off, "Off", "off"),
         (Refine::TwoPass, "2 passes", "two-pass"),
+        (Refine::Matting, "Matting", "matting"),
+        (Refine::TwoPassMatting, "2 passes + matting", "two-pass-matting"),
     ]
     .into_iter()
     .map(|(r, label, k)| {
@@ -538,7 +560,7 @@ fn edge_refinement(s: &State, key: &str) -> [El; 3] {
             .font(type_::TITLE)
             .color(t.text)
             .pt(8.0),
-        text("2 passes runs the model a second time on the area around the subject, for finer edges. It takes about twice as long. Applies to new masks and Redo mask.")
+        text("2 passes runs the model a second time on the area around the subject, for finer edges. It takes about twice as long. Matting refines the edge (hair, fur) with a matting model, downloaded below; it takes longer still. Applies to new masks and Redo mask.")
             .font(type_::LABEL)
             .color(t.text_secondary)
             .wrap(),

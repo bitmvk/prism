@@ -4,7 +4,9 @@
 use crate::catalog::CatalogEntry;
 use crate::image;
 use crate::litert::{self, Accelerator};
-use crate::manifest::{Activation, Format, Manifest, Normalize, RunsOn};
+use crate::manifest::{
+    Activation, Format, Kind, MATTING_DIST, MATTING_IMAGE, Manifest, Normalize, RunsOn,
+};
 use crate::{MlError, Result};
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
@@ -306,26 +308,108 @@ impl ModelStore {
         let size = image::input_size(&m.input, image.size, m.size_for(quality));
         let data = image::tensor(image, working, &m.input, size);
         let (shape, values) = try_in_order(&m.name, targets, |accel| {
-            let key = (m.id.clone(), accel);
-            if let Some(e) = lock(&self.unsupported).get(&key) {
-                return Err(MlError::Runtime(e.clone()));
-            }
-            match self.load(&m, accel) {
-                Err(MlError::Cancelled) => return Err(MlError::Cancelled),
-                Err(e) => {
-                    eprintln!(
-                        "prism: {} does not load on the {}: {e}",
-                        m.name,
-                        accel.name()
-                    );
-                    lock(&self.unsupported).insert(key, reason(&e));
-                    return Err(e);
-                }
-                Ok(_) => {}
-            }
+            self.load_on(&m, accel)?;
             self.infer(&m, accel, size, data.clone())
         })?;
         mask_from_output(&m, &shape, &values)
+    }
+
+    /// Loads `m` on `accel`, unless it failed to load there before; a failed load is
+    /// remembered, so later runs skip that target.
+    fn load_on(&self, m: &Manifest, accel: Accelerator) -> Result<()> {
+        let key = (m.id.clone(), accel);
+        if let Some(e) = lock(&self.unsupported).get(&key) {
+            return Err(MlError::Runtime(e.clone()));
+        }
+        match self.load(m, accel) {
+            Err(MlError::Cancelled) => Err(MlError::Cancelled),
+            Err(e) => {
+                eprintln!("prism: {} does not load on the {}: {e}", m.name, accel.name());
+                lock(&self.unsupported).insert(key, reason(&e));
+                Err(e)
+            }
+            Ok(_) => Ok(()),
+        }
+    }
+
+    /// Where `m` runs, in order: as [`Self::set_targets`] set, else its manifest's default
+    /// targets that are on ([`Manifest::targets`]).
+    fn targets_of(&self, m: &Manifest) -> Vec<Accelerator> {
+        if let Some(t) = lock(&self.targets).get(&m.id) {
+            return t.clone();
+        }
+        (m.targets().into_iter())
+            .filter_map(|(a, on)| on.then_some(a))
+            .collect()
+    }
+
+    /// The installed matting models ([`Kind::Matting`]).
+    fn matting_models(&self) -> Vec<Manifest> {
+        (self.installed().into_iter())
+            .map(|i| i.manifest)
+            .filter(|m| m.kind == Kind::Matting)
+            .collect()
+    }
+
+    /// Runs the installed matting model taking `tile` px tiles on one tile: `image` its
+    /// crop of the photo, `dist` its distance maps (`[2, tile, tile]`). Returns alpha. With
+    /// two files of that size (16-bit and 8-bit), the GPU one runs: the 8-bit file is
+    /// unverified (study section 9.5).
+    pub fn run_matting(
+        &self,
+        tile: u32,
+        image: &CpuImage,
+        working: &WorkingSpace,
+        dist: &[f32],
+    ) -> Result<ModelMask> {
+        // Not only `can_run` ones: the host's tests run `.tflite` files too. An NPU file
+        // the phone can't run is refused (no targets).
+        let mut models = self.matting_models();
+        models.retain(|m| m.input.sizes == [tile]);
+        models.sort_by_key(|m| m.runs_on != RunsOn::Gpu);
+        let m = (models.into_iter().next())
+            .ok_or_else(|| MlError::NotInstalled(format!("matting ({tile} px)")))?;
+        let size = Size::new(tile, tile);
+        if image.size != size {
+            return Err(MlError::Runtime(format!(
+                "a matting tile is {tile} px, given {}×{}",
+                image.size.w, image.size.h
+            )));
+        }
+        let data = image::tensor(image, working, &m.input, size);
+        let targets = self.targets_of(&m);
+        if targets.is_empty() {
+            return Err(MlError::Runtime(format!("this device can't run {}", m.name)));
+        }
+        let image_name = m.input.name.as_deref().unwrap_or(MATTING_IMAGE);
+        let (shape, values) = try_in_order(&m.name, &targets, |accel| {
+            self.load_on(&m, accel)?;
+            self.infer_named(&m, accel, &[(image_name, &data), (MATTING_DIST, dist)])
+        })?;
+        mask_from_output(&m, &shape, &values)
+    }
+
+    /// Runs `m` (a `.tflite`) on `accelerator` with named inputs, and returns its mask
+    /// output's shape and values.
+    pub(crate) fn infer_named(
+        &self,
+        m: &Manifest,
+        accelerator: Accelerator,
+        inputs: &[(&str, &[f32])],
+    ) -> Result<(Vec<usize>, Vec<f32>)> {
+        let token = lock(&self.running).token.clone();
+        match self.session(m, accelerator)? {
+            #[cfg(not(target_os = "android"))]
+            Session::Ort(_) => Err(MlError::Runtime(format!(
+                "{} has several inputs; only LiteRT runs it",
+                m.name
+            ))),
+            Session::LiteRt(model) => {
+                let mut model = lock(&model);
+                model.set_cancel(token);
+                model.run_named(inputs, m.output.index)
+            }
+        }
     }
 
     /// Takes the catalog's manifest for an installed model whose file is the catalog's
@@ -569,18 +653,10 @@ impl MaskRunner for ModelStore {
         image: &CpuImage,
         working: &WorkingSpace,
     ) -> std::result::Result<ModelMask, String> {
-        let targets = lock(&self.targets).get(model).cloned();
-        let targets = match targets {
-            Some(t) => t,
-            None => {
-                let m = (self.get(model))
-                    .ok_or_else(|| MlError::NotInstalled(model.into()).to_string())?
-                    .manifest;
-                (m.targets().into_iter())
-                    .filter_map(|(a, on)| on.then_some(a))
-                    .collect()
-            }
-        };
+        let m = (self.get(model))
+            .ok_or_else(|| MlError::NotInstalled(model.into()).to_string())?
+            .manifest;
+        let targets = self.targets_of(&m);
         let mask = self
             .run_model(model, quality, &targets, image, working)
             .map_err(|e| e.to_string())?;
@@ -599,6 +675,28 @@ impl MaskRunner for ModelStore {
             .map(|p| p[0])
             .collect();
         Ok(ModelMask { size: to, values })
+    }
+
+    fn matting_tiles(&self) -> Vec<u32> {
+        let mut tiles: Vec<u32> = (self.matting_models().iter())
+            .filter(|m| m.can_run())
+            .map(|m| m.input.sizes[0])
+            .collect();
+        tiles.sort_unstable();
+        tiles.dedup();
+        tiles
+    }
+
+    fn run_matting(
+        &self,
+        tile: u32,
+        image: &CpuImage,
+        working: &WorkingSpace,
+        dist: &[f32],
+    ) -> std::result::Result<Vec<f32>, String> {
+        (self.run_matting(tile, image, working, dist))
+            .map(|m| m.values)
+            .map_err(|e| e.to_string())
     }
 }
 

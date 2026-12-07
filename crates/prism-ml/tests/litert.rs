@@ -1,8 +1,11 @@
-//! LiteRT on the host with a tiny real model (`fixtures/brightness.tflite`, the twin of
-//! `brightness.onnx`). Needs the host's `libLiteRt.so`: `PRISM_LITERT_LIB`, or the one
+//! LiteRT on the host with tiny real models (`fixtures/brightness.tflite`, the twin of
+//! `brightness.onnx`, and the two-input `fixtures/matting.tflite`). Needs the host's `libLiteRt.so`: `PRISM_LITERT_LIB`, or the one
 //! `scripts/fetch-litert.sh` puts under `target/litert/linux_x86_64/`; without it the tests
 //! say so and pass.
 
+use prism_core::color::WorkingSpace;
+use prism_core::geom::Size;
+use prism_core::tool::CpuImage;
 use prism_ml::litert::{Accelerator, Model};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -70,9 +73,6 @@ fn a_wrong_size_input_is_refused() {
 /// The store runs a `.tflite` model through LiteRT: a bright left half is selected.
 #[test]
 fn the_store_runs_a_tflite_model() {
-    use prism_core::color::WorkingSpace;
-    use prism_core::geom::Size;
-    use prism_core::tool::CpuImage;
     use prism_tools::ai_mask::{MaskRunner, Quality};
     if !have_litert() {
         return;
@@ -328,5 +328,181 @@ fn real_tflite_model() {
         assert!(iou > 0.95 && mae < 0.03, "IoU {iou}, mean diff {mae}");
     }
     // The model copy is large, and /tmp may be memory.
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `fixtures/matting.tflite` (`make_matting_tflite.py`): a stand-in for FBA's tile files,
+/// 64 px tiles, inputs `dist` then `image` (FBA's order reversed), output `matte` with
+/// alpha = d_bg / (d_bg + d_fg).
+fn matting_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting.tflite")
+}
+const MATTING_SHA: &str = "6b22f70397fd6aacd914c4f0009e5be10349e13c8ecf25d743694b20436c0633";
+const T: usize = 64;
+
+/// `dist` with every pixel `bg` px from the background and `fg` from the foreground.
+fn dist(bg: f32, fg: f32) -> Vec<f32> {
+    let mut d = vec![bg; 2 * T * T];
+    d[T * T..].fill(fg);
+    d
+}
+
+/// Inputs are fed by their names in the model's signature, whatever their order.
+#[test]
+fn a_two_input_model_is_fed_by_name() {
+    if !have_litert() {
+        return;
+    }
+    let mut m = Model::open(&matting_fixture(), Accelerator::Cpu, None).unwrap();
+    assert_eq!(m.input_names(), ["dist", "image"]);
+    let image = vec![0.5; 3 * T * T];
+    let d = dist(1.0, 3.0);
+    let (shape, out) = m
+        .run_named(&[("image", &image), ("dist", &d)], 0)
+        .unwrap();
+    assert_eq!(shape, [1, 4, T, T]);
+    assert!((out[0] - 0.25).abs() < 1e-5, "alpha {}", out[0]);
+    assert!((out[T * T] - 0.5).abs() < 1e-5, "F {}", out[T * T]);
+}
+
+/// A wrong name, a missing input and a wrong size are refused before the model runs.
+#[test]
+fn named_inputs_are_checked() {
+    if !have_litert() {
+        return;
+    }
+    let mut m = Model::open(&matting_fixture(), Accelerator::Cpu, None).unwrap();
+    let image = vec![0.5; 3 * T * T];
+    let d = dist(1.0, 1.0);
+    let err = |r: prism_ml::Result<(Vec<usize>, Vec<f32>)>| r.unwrap_err().to_string();
+    let e = err(m.run_named(&[("image", &image), ("trimap", &d)], 0));
+    assert!(e.contains("no input `trimap`"), "{e}");
+    let e = err(m.run_named(&[("image", &image)], 0));
+    assert!(e.contains("takes inputs"), "{e}");
+    let e = err(m.run_named(&[("image", &image), ("dist", &d[..10])], 0));
+    assert!(e.contains("given 10 values"), "{e}");
+    assert!(m.run_named(&[("image", &image), ("dist", &d)], 0).is_ok());
+}
+
+/// A matting manifest for the fixture: kind `matting`, 64 px tiles.
+fn matting_manifest(id: &str) -> prism_ml::Manifest {
+    serde_json::from_str(&format!(
+        r#"{{"id":"{id}","name":"Matting","kind":"matting","format":"tflite",
+            "input":{{"name":"image","sizes":[64]}},"output":{{"channel":0}}}}"#
+    ))
+    .unwrap()
+}
+
+/// The store runs an installed matting file on a tile and returns its alpha; a tile size
+/// no installed file takes is refused.
+#[test]
+fn the_store_runs_a_matting_tile() {
+    if !have_litert() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("prism-ml-{}-matting", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = prism_ml::ModelStore::new(&dir);
+    let bytes = std::fs::read(matting_fixture()).unwrap();
+    let mut src = bytes.as_slice();
+    s.install_from(
+        &matting_manifest("test.matting"),
+        MATTING_SHA,
+        &mut src,
+        bytes.len() as u64,
+        &|_, _| {},
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let image = CpuImage {
+        size: Size::new(64, 64),
+        data: vec![[0.2, 0.2, 0.2, 1.0]; T * T],
+    };
+    let ws = WorkingSpace::default();
+    // A `.tflite` has no default target on the host ([`prism_ml::Manifest::targets`]).
+    s.set_targets("test.matting", vec![Accelerator::Cpu]);
+    let alpha = s.run_matting(64, &image, &ws, &dist(3.0, 1.0)).unwrap();
+    assert_eq!(alpha.size, Size::new(64, 64));
+    assert!((alpha.values[0] - 0.75).abs() < 1e-4, "{}", alpha.values[0]);
+    assert!(s.run_matting(512, &image, &ws, &dist(3.0, 1.0)).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The performance test's matting cases: the spec's mask is downloaded with the photo (and
+/// counted in what is left to download); each file runs every band tile of the photo at
+/// 2000 px and is compared with the reference in the band. Without a mask, a matting row
+/// says so.
+#[test]
+fn the_performance_test_runs_matting_cases() {
+    use prism_ml::bench::{BenchRow, BenchSpec};
+    if !have_litert() {
+        return;
+    }
+    let case = |id: &str, reference: bool| {
+        format!(
+            r#"{{"model":"Matting","id":"{id}","name":"{id}","kind":"matting","format":"tflite",
+               "input":{{"name":"image","sizes":[64]}},"output":{{"channel":0}},"url":"-",
+               "sha256":"{MATTING_SHA}","bytes":100,"accelerators":["cpu"],"reference":{reference}}}"#
+        )
+    };
+    let spec = |mask: bool| {
+        let mask = if mask {
+            r#""mask":{"url":"-","sha256":"-","bytes":5},"#
+        } else {
+            ""
+        };
+        BenchSpec::parse(
+            format!(
+                r#"{{"version":1,"photo":{{"url":"-","sha256":"-","bytes":7}},{mask}"cases":[{},{}]}}"#,
+                case("m.ref", true),
+                case("m.other", false)
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    };
+    let with_mask = spec(true);
+    let dir = std::env::temp_dir().join(format!("prism-ml-{}-bench-matting", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = prism_ml::ModelStore::new(&dir);
+    assert_eq!(with_mask.missing_bytes(&store, "Matting"), 7 + 5 + 200);
+    assert_eq!(spec(false).missing_bytes(&store, "Matting"), 7 + 200);
+    let bytes = std::fs::read(matting_fixture()).unwrap();
+    for c in &with_mask.cases {
+        let mut src = bytes.as_slice();
+        let e = &c.entry;
+        (store.install_from(&e.manifest, &e.sha256, &mut src, 1, &|_, _| {}, &AtomicBool::new(false)))
+            .unwrap();
+    }
+    // A photo and its mask: the subject is the left half.
+    let (w, h) = (80, 60);
+    image::RgbImage::from_fn(w, h, |x, _| image::Rgb([if x < 40 { 230 } else { 10 }; 3]))
+        .save_with_format(dir.join("photo"), image::ImageFormat::Png)
+        .unwrap();
+    let run = |spec: &BenchSpec| {
+        let mut rows: Vec<BenchRow> = Vec::new();
+        spec.run(&store, "Matting", &mut |r| rows.push(r)).unwrap();
+        rows
+    };
+    // No mask downloaded: each matting row says why it couldn't run.
+    let rows = run(&with_mask);
+    assert_eq!(rows.len(), 2);
+    let e = rows[0].result.as_ref().unwrap_err();
+    assert!(e.contains("no mask"), "{e}");
+
+    image::GrayImage::from_fn(w, h, |x, _| image::Luma([if x < 40 { 255 } else { 0 }]))
+        .save_with_format(dir.join("mask"), image::ImageFormat::Png)
+        .unwrap();
+    assert_eq!(with_mask.missing_bytes(&store, "Matting"), 0);
+    let rows = run(&with_mask);
+    let reference = rows[0].result.as_ref().unwrap();
+    // 2000 × 1500 px; the edge at x = 1000 crosses the middle column of 64 px tiles.
+    let tiles = reference.tiles.unwrap();
+    assert!(tiles >= 28, "{tiles} tiles");
+    assert_eq!(reference.mae, None, "the reference has nothing to compare with");
+    let other = rows[1].result.as_ref().unwrap();
+    assert_eq!(other.tiles, Some(tiles));
+    assert_eq!(other.mae, Some(0.0), "the same file: no difference in the band");
+    assert_eq!(other.iou, Some(1.0));
     let _ = std::fs::remove_dir_all(&dir);
 }

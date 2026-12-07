@@ -195,6 +195,28 @@ fn catalog_keeps_the_entries_this_build_can_run() {
     assert!(Catalog::parse(br#"{"version":2,"models":[]}"#).is_err());
 }
 
+/// An entry of a kind this build doesn't know is skipped, and the rest of the catalog
+/// still loads: how apps from 0.10.139 read the `matting` entries (they know only
+/// `subject`), and how this one will read the next new kind.
+#[test]
+fn a_catalog_entry_of_an_unknown_kind_is_skipped() {
+    let entry = |id: &str, kind: &str| {
+        format!(
+            r#"{{"id":"{id}","name":"{id}","kind":"{kind}","input":{{"sizes":[1024]}},
+                "output":{{}},"url":"https://x/{id}.onnx","sha256":"{SHA}","bytes":5}}"#
+        )
+    };
+    let json = format!(
+        r#"{{"version":1,"models":[{},{},{}]}}"#,
+        entry("before", "subject"),
+        entry("new", "depth"),
+        entry("after", "subject")
+    );
+    let c = Catalog::parse(json.as_bytes()).unwrap();
+    let ids: Vec<&str> = c.models.iter().map(|e| e.manifest.id.as_str()).collect();
+    assert_eq!(ids, ["before", "after"]);
+}
+
 /// The whole path: the engine bakes a subject layer through the store's model.
 #[test]
 fn engine_bakes_a_subject_mask_with_the_store() {
@@ -439,6 +461,36 @@ fn the_performance_test_runs_one_model_against_its_own_reference() {
     assert!(b[0].label.starts_with("b.ref"));
     assert_eq!(b[0].result.as_ref().unwrap().iou, None);
     let _ = std::fs::remove_dir_all(s.dir());
+}
+
+/// The performance test's spec skips a case it can't read (an unknown kind, say), as the
+/// catalog skips entries, so an app keeps its test working with a newer spec.
+#[test]
+fn the_bench_spec_skips_cases_it_cannot_read() {
+    use prism_ml::bench::BenchSpec;
+    let case = |id: &str, kind: &str| {
+        format!(
+            r#"{{"model":"A","id":"{id}","name":"{id}","kind":"{kind}","input":{{"sizes":[64]}},
+               "output":{{}},"url":"-","sha256":"{SHA}","bytes":1,"accelerators":["cpu"]}}"#
+        )
+    };
+    let spec = BenchSpec::parse(
+        format!(
+            r#"{{"version":1,"photo":{{"url":"-","sha256":"-","bytes":7}},"cases":[{},{},{}]}}"#,
+            case("a", "subject"),
+            case("b", "depth"),
+            r#"{"model":"A","id":"c"}"#
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let ids: Vec<&str> = (spec.cases.iter())
+        .map(|c| c.entry.manifest.id.as_str())
+        .collect();
+    assert_eq!(ids, ["a"]);
+    assert_eq!(spec.mask, None);
+    // The spec itself must still be whole.
+    assert!(BenchSpec::parse(br#"{"version":1,"cases":[]}"#).is_err());
 }
 
 /// The catalog's manifest replaces an installed copy's when the file is the same (format
