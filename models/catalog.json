@@ -99,6 +99,39 @@
       "url": "https://github.com/bitmvk/prism/releases/download/models-isnet-npu-1/isnet-a16w8.tflite",
       "sha256": "de49b5644d5f831c1a66a1f932f2892bb3201a489efac9067541919b381bc268",
       "bytes": 44555008
+    },
+    {
+      "id": "ben2-base",
+      "name": "BEN2",
+      "kind": "subject",
+      "format": "tflite",
+      "description": "Slower, with finer detail on hair and fine edges. Runs on the GPU.",
+      "license": "MIT",
+      "input": {
+        "sizes": [
+          1024
+        ],
+        "aspect": {
+          "type": "stretch"
+        },
+        "mean": [
+          0.485,
+          0.456,
+          0.406
+        ],
+        "std": [
+          0.229,
+          0.224,
+          0.225
+        ]
+      },
+      "output": {
+        "index": 0,
+        "normalize": "min_max"
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-ben2-litert-1/ben2-fp16.tflite",
+      "sha256": "542450b751c9fb9ebc1f60ce969919ecfdbaadeeb2911e9e488baef1b59ec852",
+      "bytes": 234374600
     }
   ]
 }
