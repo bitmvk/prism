@@ -50,6 +50,40 @@ fn first_guide_segment(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f32; 
     )
 }
 
+/// The first guide whose middle lies well inside the photo on screen, as
+/// [`first_guide_segment`] maps it.
+fn guide_segment_on_photo(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f32; 2]) {
+    let (params, ctx, out_frame, img) = guide_mapping(rt, id);
+    let eng = rt.state.engine.as_ref().unwrap();
+    let inst = rt.state.find_instance(id).unwrap();
+    let def = eng.registry().tool(&inst.tool).unwrap();
+    let forward = def.callbacks.forward.as_ref().unwrap();
+    let preview = element_rect(rt, "preview");
+    let segments = guide_screen_segments(
+        &instance_guides(inst),
+        &params,
+        &ctx,
+        out_frame,
+        img,
+        forward,
+    );
+    let (a, b) = segments
+        .into_iter()
+        .flatten()
+        .find(|(a, b)| {
+            let m = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+            m[0] > img[0] + 8.0
+                && m[0] < img[0] + img[2] - 8.0
+                && m[1] > img[1] + 8.0
+                && m[1] < img[1] + img[3] - 8.0
+        })
+        .expect("a guide on the photo");
+    (
+        [preview[0] + a[0], preview[1] + a[1]],
+        [preview[0] + b[0], preview[1] + b[1]],
+    )
+}
+
 #[test]
 fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     let mut rt = opened();
@@ -188,29 +222,13 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         "drag solution {solved_before} vs fresh solve {solved_after}"
     );
 
-    // Double-tap the first guide removes it, where it is once the panel and the photo are
-    // where the state asks for.
+    // Double-tapping a guide removes it, where it is once the panel and the photo are where
+    // the state asks for.
     past_stage_motion(&mut rt);
-    // The constrained crop can leave much of the guide past the photo's edge, and off the
-    // stage: press the middle of the part on the stage.
-    let (a, b) = first_guide_segment(&rt, id);
-    let preview = element_rect(&rt, "preview");
-    let at = |t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-    let on_stage = |p: [f32; 2]| {
-        p[0] >= preview[0] + 4.0
-            && p[0] <= preview[0] + preview[2] - 4.0
-            && p[1] >= preview[1] + 4.0
-            && p[1] <= preview[1] + preview[3] - 4.0
-    };
-    let shown: Vec<f32> = (0..=200)
-        .map(|i| i as f32 / 200.0)
-        .filter(|t| on_stage(at(*t)))
-        .collect();
-    let (t0, t1) = (
-        *shown.first().expect("part of the guide is on the stage"),
-        *shown.last().unwrap(),
-    );
-    let [mx, my] = at((t0 + t1) * 0.5);
+    // The guides are drawn as shares of the stage, and the solve with Constrain on can leave
+    // one at the photo's edge, part off the stage: press the middle of one well on the photo.
+    let (a, b) = guide_segment_on_photo(&rt, id);
+    let (mx, my) = ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5);
     rt.frame(1.0);
     rt.pointer_down(mx, my);
     rt.pointer_up(mx, my);
