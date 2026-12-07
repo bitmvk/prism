@@ -1031,10 +1031,11 @@ pub(crate) fn tap_layers(s: &mut State) {
     if v.mask.is_none() {
         return;
     }
+    // Whatever the photo's finger was doing for the layer ends, as Back's return does.
+    end_gesture(s);
     if covers_tools(s) {
         return close_panels_of_mode(s);
     }
-    end_gesture(s);
     close_panels(s);
     if let Some(v) = &mut s.masks.view {
         v.layers = true;

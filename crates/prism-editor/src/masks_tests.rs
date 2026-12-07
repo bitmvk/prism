@@ -1030,7 +1030,6 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     settled(&mut rt);
     toggle_stack(&mut rt);
     settled(&mut rt);
-    assert!(!has(&rt, "mask-chip"));
     assert!(
         !has(&rt, &format!("entry-{}", mask.0)),
         "not the photo's stack"

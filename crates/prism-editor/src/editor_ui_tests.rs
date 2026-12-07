@@ -1680,7 +1680,8 @@ fn in_mask_mode_the_photo_fits_between_the_header_and_the_tool_row() {
     assert!(photo[1] >= header[1] + header[3] - 0.5, "{photo:?} under {header:?}");
     assert!(photo[1] + photo[3] <= row[1] + 0.5, "{photo:?} above {row:?}");
     zoom_in(&mut rt, 3.0);
-    let on = (photo[0] + photo[2] * 0.5, photo[1] + photo[3] * 0.5);
+    // Off the mask's pin, which sits at the photo's centre and takes a press there.
+    let on = (photo[0] + photo[2] * 0.2, photo[1] + photo[3] * 0.5);
     rt.frame(1.0);
     rt.pointer_down(on.0, on.1);
     for i in 1..=20 {

@@ -121,8 +121,8 @@ pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
     )
 }
 
-/// + making a new mask from the type sheet, with its `label` beside it when there is one: the
-/// rail's only control while there is no mask.
+/// The button making a new mask from the type sheet (+), with its `label` beside it when there
+/// is one: the rail's only control while there is no mask.
 fn new_button(s: &State, label: Option<&str>) -> El {
     let t = tok::theme(true);
     row()
@@ -230,7 +230,7 @@ fn chip(s: &State, eng: &Engine, m: &MaskStack, name: &str, open: bool) -> El {
 /// when one shows ([`tap_layers`]); lit meanwhile.
 fn layers_button(s: &State, m: &MaskStack) -> El {
     let t = tok::theme(true);
-    let open = layers_open(s);
+    let open = covers_tools(s);
     let n = m.mask.layers.len();
     row()
         .key("mask-layers-button")
