@@ -772,6 +772,9 @@ fn press_done(rt: &mut Runtime<State>, id: InstanceId) {
     if rt.find(&key).is_some() {
         tap(rt, &key);
         rt.frame(1.0 / 60.0);
+        // The panel loses its footer: step past the stage's resize, so the photo is where
+        // it lands.
+        past_stage_motion(rt);
     }
 }
 

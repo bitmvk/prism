@@ -712,7 +712,7 @@ fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) 
 /// (Size, Feather, Flow or Layer strength) it shows in the middle with one dab inside, in
 /// the mask overlay's red, as the slider values would paint it ([`dab_shape`]).
 fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
-    let r = brush_radius(&l.source.params, lay.size, lay.aspect);
+    let r = brush_radius(&l.source.params, &lay.baked, lay.size, lay.aspect);
     let id = l.source.id;
     let adjusting = [
         vec![Seg::Key("size".into())],
