@@ -2760,7 +2760,7 @@ impl Engine {
         drop(ex);
         pollster::block_on(bake(BakeCtx {
             input,
-            working: rec.working.clone(),
+            working: rec.working,
             ctx,
             params: target.params.clone(),
         }))

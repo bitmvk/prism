@@ -456,6 +456,36 @@ fn the_performance_test_runs_one_model_against_its_own_reference() {
     let _ = std::fs::remove_dir_all(s.dir());
 }
 
+/// The performance test's spec skips a case it can't read (an unknown kind, say), as the
+/// catalog skips entries, so an app keeps its test working with a newer spec.
+#[test]
+fn the_bench_spec_skips_cases_it_cannot_read() {
+    use prism_ml::bench::BenchSpec;
+    let case = |id: &str, kind: &str| {
+        format!(
+            r#"{{"model":"A","id":"{id}","name":"{id}","kind":"{kind}","input":{{"sizes":[64]}},
+               "output":{{}},"url":"-","sha256":"{SHA}","bytes":1,"accelerators":["cpu"]}}"#
+        )
+    };
+    let spec = BenchSpec::parse(
+        format!(
+            r#"{{"version":1,"photo":{{"url":"-","sha256":"-","bytes":7}},"cases":[{},{},{}]}}"#,
+            case("a", "subject"),
+            case("b", "depth"),
+            r#"{"model":"A","id":"c"}"#
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let ids: Vec<&str> = (spec.cases.iter())
+        .map(|c| c.entry.manifest.id.as_str())
+        .collect();
+    assert_eq!(ids, ["a"]);
+    assert_eq!(spec.mask, None);
+    // The spec itself must still be whole.
+    assert!(BenchSpec::parse(br#"{"version":1,"cases":[]}"#).is_err());
+}
+
 /// The catalog's manifest replaces an installed copy's when the file is the same (format
 /// and size), so a rename or a new setting arrives without a download.
 #[test]

@@ -342,3 +342,22 @@ fn a_model_with_a_newer_catalog_file_offers_update() {
         assert!(rt.find(&format!("settings-ai-remove-{MODEL_ID}")).is_some());
     }
 }
+
+/// Matting chosen with no matting model installed: Make mask says so in a toast and makes
+/// the mask without matting, timed as a plain run.
+#[test]
+fn matting_without_a_matting_model_makes_the_mask_and_says_so() {
+    let mut rt = opened();
+    with_store(&mut rt, "no-matting", false);
+    set_refine(&mut rt.state, Refine::Matting);
+    let id = add_ai(&mut rt, "subject");
+    tap(&mut rt, &format!("ai-make-{}", id.0));
+    let toast = crate::tests::toast_text(&rt.state);
+    assert!(
+        toast.contains("No matting model") && toast.contains("Settings"),
+        "{toast}"
+    );
+    assert_eq!(rt.state.ai.run.as_ref().unwrap().timing, MODEL_ID);
+    bakes_land(&mut rt);
+    assert!(baked(&rt), "the mask is made without matting");
+}

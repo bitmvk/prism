@@ -322,7 +322,7 @@ struct MattingInput {
 impl MattingInput {
     fn new(store: &ModelStore, srgb: &[[f32; 3]], size: Size) -> Result<Self> {
         let mask = std::fs::read(store.dir().join(MASK))
-            .map_err(|_| MlError::Runtime("the test spec has no mask for matting".into()))?;
+            .map_err(|_| MlError::Runtime("no mask for matting: the test spec has none, or it isn't downloaded".into()))?;
         let mask = ::image::load_from_memory(&mask)
             .map_err(|e| MlError::Runtime(format!("the test mask: {e}")))?
             .to_luma8();
