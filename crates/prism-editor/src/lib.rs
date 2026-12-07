@@ -139,8 +139,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let header = chrome.then(|| {
         if mask_mode {
             masks::header(s)
-        } else {
+        } else if s.rec.is_none() && s.open_in_flight {
+            // Coming in with a photo opening from the Library.
             library_ui::chrome_in(header(s), -12.0)
+        } else {
+            header(s)
         }
         .frame_motion(Anim::INSTANT)
     });
@@ -161,10 +164,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Some(eng), Some(rec)) if mask_mode => {
             Some(masks::bottom_bar(s, tool_bar(s, eng, rec, bottom), bottom))
         }
-        (Some(eng), Some(rec)) => Some(library_ui::chrome_in(tool_bar(s, eng, rec, bottom), 12.0)),
+        (Some(eng), Some(rec)) => Some(tool_bar(s, eng, rec, bottom)),
         // Opening: the row's place ([`chrome_target`] counts it), coming in with the header,
         // so the stage the photo flies onto ([`library_ui::stage_photo`]) keeps its size once
-        // the tools fill it.
+        // the tools fill it (the same element, so they show in place).
         _ if s.open_in_flight => Some(library_ui::chrome_in(
             bottom_row("tool-row", row().w_full().h(TOOL_ROW_H), bottom),
             12.0,

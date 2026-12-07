@@ -1581,8 +1581,10 @@ pub(crate) fn flight_curve() -> rune::Curve {
     rune::Curve::tween(FLIGHT_SECS, rune::Easing::cubic(0.2, 0.0, 0.0, 1.0))
 }
 
-/// Editor chrome (the header, the tool row) coming in with the photo: it slides `dy` points
-/// into place as it fades in, on the photo's curve ([`flight_curve`]), and back as it leaves.
+/// Editor chrome (the header, the tool row's place) coming in with a photo opening from the
+/// Library: it slides `dy` points into place as it fades in, on the photo's curve
+/// ([`flight_curve`]). Only then: elsewhere the chrome comes and goes with the stage's own
+/// motion.
 pub(crate) fn chrome_in(e: El, dy: f32) -> El {
     e.transition(rune::Transition::offset(0.0, dy).combined(rune::Transition::opacity()))
         .transition_motion(flight_curve(), flight_curve())
