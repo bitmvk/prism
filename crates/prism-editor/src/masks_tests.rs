@@ -2548,9 +2548,10 @@ fn the_type_dialog_fits_a_narrow_phone() {
     assert!(cells[4][1] > cells[0][1], "a second row");
 }
 
-/// The selected mask on the rail toggles the Layers level (from a layer's panel it goes back
-/// to Layers first), from an adjustment's panel too, and never flashes the overlay; it is lit
-/// while a panel of the Layers level shows. Its ▾ opens the mask's actions and leaves Layers as
+/// The selected mask on the rail toggles the Layers level, from an adjustment's panel too,
+/// without flashing the overlay; from a layer's panel it goes back to Layers first, selecting
+/// the mask again with its flash, as Back does. It is lit while a panel of the Layers level
+/// shows. Its ▾ opens the mask's actions and leaves Layers as
 /// it was; another mask's thumbnail selects it.
 #[test]
 fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
@@ -2615,12 +2616,17 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
     assert!(lit(&rt), "the mask is lit for a layer's panel: {view:?}");
     tap(&mut rt, CURRENT);
     assert!(layers_open(&rt.state), "from a layer: back to Layers");
-    assert!(view_of(&rt.state).flash == Flash::Off, "back from a layer");
+    // Back from a layer selects its mask again, as Back does: the mask flashes once.
+    assert!(view_of(&rt.state).flash != Flash::Off, "back from a layer flashes, as Back");
+    overlay_landed(&mut rt);
+    rt.frame(FLASH_SECS + 0.05);
+    rt.frame(1.0 / 60.0);
+    no_flash(&rt, "the flash from the layer is over");
     tap(&mut rt, CURRENT);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
     assert_eq!(rt.state.masks.adjusted(), Some(first));
     assert!(has(&rt, "tool-row"));
-    assert!(view_of(&rt.state).flash == Flash::Off, "from a layer");
+    no_flash(&rt, "closing Layers");
     assert_eq!(steps(&rt.state), edits, "no edit");
 
     tap(&mut rt, &format!("mask-thumb-{}", second.0));
