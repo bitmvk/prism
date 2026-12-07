@@ -1861,6 +1861,9 @@ pub(crate) fn photo_stage(
             .a11y_hidden()
             .child(pan_layer);
         p = p.child(clipped);
+        // The library photo's place, which it flies into and out of from its tile: over the
+        // photo, under the controls.
+        p = p.children(library_ui::stage_photo(s, lay));
         if let Some(input) = canvas_input {
             p = p.child(input);
         }
@@ -1897,7 +1900,7 @@ pub(crate) fn photo_stage(
                     .opacity(0.7),
             );
         }
-        (c, false)
+        (c.children(library_ui::stage_photo(s, lay)), false)
     };
     let (mut preview, original_pixels_ready) = preview;
     // Small "Original" pill while press-and-holding the photo: crisp once Original pixels are

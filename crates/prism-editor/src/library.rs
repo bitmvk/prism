@@ -21,6 +21,12 @@
 //!   before any thumbnail is read ([`Library::thumbs_ready`]), every thumbnail it can make again
 //!   from the original (photos without edits) and the picker's. The mark is written last, so
 //!   an interrupted cleanup runs again at the next launch
+//! - `library/thumbs-sharp`: the same for thumbnails smaller than their bucket. Builds before
+//!   it kept the system's thumbnail of a photo at any bucket, though the system's is never
+//!   larger than its own fixed size (MediaStore: about half the screen) whatever size is asked
+//!   for, so a large tile showed it blurred. Without the mark, [`Library::load`] drops, once,
+//!   the thumbnails of photos without edits that are too small for their bucket
+//!   ([`sharp_at`])
 //!
 //! Every file is written on one background writer thread ([`Jobs`]), in the order asked, each
 //! through a temporary file that is synced before it replaces the old one. A write for a photo
@@ -56,6 +62,8 @@ const ORIGINALS_DIR: &str = "originals";
 const PICKS_DIR: &str = "picks";
 /// Marks thumbnails as upright (see the module docs).
 const UPRIGHT_MARK: &str = "thumbs-upright";
+/// Marks thumbnails as large enough for their bucket (see the module docs).
+const SHARP_MARK: &str = "thumbs-sharp";
 /// Marks the picker's cache as keyed by thumbnail bucket: older files, keyed without it, are
 /// deleted once.
 const PICKS_MARK: &str = "picks-bucketed";
@@ -85,6 +93,12 @@ pub(crate) fn thumb_bucket(px: f32) -> u32 {
         .into_iter()
         .find(|&b| b as f32 >= px * THUMB_SLACK)
         .unwrap_or(THUMB_BUCKETS[THUMB_BUCKETS.len() - 1])
+}
+
+/// Whether an image `long` pixels on its long edge looks sharp shown `px` pixels long: it is
+/// at least [`THUMB_SLACK`] of that.
+fn sharp_at(long: u32, px: u32) -> bool {
+    long as f32 >= px as f32 * THUMB_SLACK
 }
 
 /// One imported photo.
@@ -473,12 +487,12 @@ impl Library {
         match parsed {
             Ok(None) => {
                 let lib = Self::new(Some(dir), 1, Vec::new(), None);
-                lib.make_thumbs_upright();
+                lib.clean_old_thumbs();
                 lib
             }
             Ok(Some(f)) if f.version <= LIBRARY_VERSION => {
                 let lib = Self::new(Some(dir), f.next_id, f.photos, None);
-                lib.make_thumbs_upright();
+                lib.clean_old_thumbs();
                 lib.sweep();
                 lib
             }
@@ -897,22 +911,25 @@ impl Library {
         );
     }
 
-    /// Drops, once, the thumbnails an older build may have kept unturned (see the module
-    /// docs): those of photos without edits (made again from the original when next shown)
-    /// and the picker's. Edited photos' thumbnails stay: they can't be made again without
-    /// rendering the edit, and are upright when an editor preview last wrote them (one left
-    /// while a crop tool showed the photo uncropped keeps its older thumbnail).
+    /// Drops, once each, the thumbnails older builds may have kept unturned or too small (see
+    /// the module docs): those of photos without edits (made again from the original when
+    /// next shown), all of them and the picker's while unturned ones may be there, then those
+    /// smaller than their bucket. Edited photos' thumbnails stay: they can't be made again
+    /// without rendering the edit, are rendered at their bucket, and are upright when an
+    /// editor preview last wrote them (one left while a crop tool showed the photo uncropped
+    /// keeps its older thumbnail).
     /// Runs first on the writer thread; no thumbnail is read until it is done
     /// ([`Library::thumbs_ready`]).
-    fn make_thumbs_upright(&self) {
+    fn clean_old_thumbs(&self) {
         let Some(dir) = self.dir.clone() else {
             return;
         };
-        let thumbs: Vec<PathBuf> = self
+        // Photos without edits, with their thumbnail files.
+        let unedited: Vec<(u64, Vec<PathBuf>)> = self
             .photos
             .iter()
             .filter(|p| !p.edited)
-            .flat_map(|p| thumb_files(&dir.join(THUMBS_DIR), p.id))
+            .map(|p| (p.id, thumb_files(&dir.join(THUMBS_DIR), p.id)))
             .collect();
         let done = self.upright.clone();
         done.store(false, Ordering::SeqCst);
@@ -921,7 +938,7 @@ impl Library {
             Box::new(move || {
                 let mark = dir.join(UPRIGHT_MARK);
                 if !mark.exists() {
-                    for path in &thumbs {
+                    for path in unedited.iter().flat_map(|(_, files)| files) {
                         remove_file(path);
                     }
                     if let Err(e) = std::fs::remove_dir_all(dir.join(PICKS_DIR))
@@ -934,6 +951,23 @@ impl Library {
                         eprintln!("prism: can't mark the thumbnails upright: {e}");
                     }
                 }
+                let mark = dir.join(SHARP_MARK);
+                if !mark.exists() {
+                    for &(id, _) in &unedited {
+                        for b in THUMB_BUCKETS {
+                            let path = thumb_file(&dir.join(THUMBS_DIR), id, Some(b));
+                            // Reads its header only.
+                            if image::image_dimensions(&path)
+                                .is_ok_and(|(w, h)| !sharp_at(w.max(h), b))
+                            {
+                                remove_file(&path);
+                            }
+                        }
+                    }
+                    if let Err(e) = write_atomic(&mark, b"") {
+                        eprintln!("prism: can't mark the thumbnails sharp: {e}");
+                    }
+                }
                 done.store(true, Ordering::SeqCst);
                 Ok(Written::Upright)
             }),
@@ -941,7 +975,7 @@ impl Library {
     }
 
     /// Whether thumbnails on disk may be read (and written): false until the one-time cleanup
-    /// of unturned ones ([`Library::make_thumbs_upright`]) is done.
+    /// of old ones ([`Library::clean_old_thumbs`]) is done.
     pub(crate) fn thumbs_ready(&self) -> bool {
         self.upright.load(Ordering::SeqCst)
     }
@@ -1509,6 +1543,47 @@ mod tests {
         let fourth = Library::load(Some(&dir));
         fourth.flush();
         assert!(fourth.thumb_path(2, 512).unwrap().exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Older builds kept the system's small thumbnail at large buckets: those of photos
+    /// without edits are dropped once (made again sharp when next shown); the rest stay.
+    #[test]
+    fn thumbnails_smaller_than_their_bucket_are_dropped_once() {
+        let dir = temp_dir("sharp");
+        let mut lib = Library::load(Some(&dir));
+        lib.import(&[pair("a"), pair("b")], 0);
+        lib.note_opened(1, &SourceId("photo-a".into()), true);
+        let thumb = |long: u32| crate::media::Thumb {
+            width: long,
+            height: long / 2,
+            rgba: vec![7; (long * (long / 2) * 4) as usize],
+        };
+        lib.flush();
+        for id in [1, 2] {
+            lib.thumb_writer(id).write(&thumb(512), 512).unwrap();
+            lib.thumb_writer(id).write(&thumb(540), 1024).unwrap();
+            lib.thumb_writer(id).write(&thumb(1800), 2048).unwrap();
+        }
+        lib.flush();
+        let mark = dir.join(LIBRARY_DIR).join(SHARP_MARK);
+        // As an older build left it: no mark.
+        std::fs::remove_file(&mark).unwrap();
+
+        let again = Library::load(Some(&dir));
+        again.flush();
+        assert!(again.thumbs_ready());
+        let kept = |id, b| again.thumb_path(id, b).unwrap().exists();
+        assert!(kept(1, 1024), "an edited photo's stays");
+        assert!(!kept(2, 1024), "too small for its bucket");
+        assert!(kept(2, 512) && kept(2, 2048), "large enough");
+        assert!(mark.exists());
+
+        // Once marked, small ones made since stay (a small original's).
+        again.thumb_writer(2).write(&thumb(540), 1024).unwrap();
+        let third = Library::load(Some(&dir));
+        third.flush();
+        assert!(third.thumb_path(2, 1024).unwrap().exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

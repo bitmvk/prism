@@ -131,6 +131,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let header = chrome.then(|| {
         if mask_mode {
             masks::header(s)
+        } else if s.rec.is_none() && s.open_in_flight {
+            // Coming in with a photo opening from the Library.
+            library_ui::chrome_in(header(s), -12.0)
         } else {
             header(s)
         }
@@ -155,6 +158,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             Some(masks::bottom_bar(s, tools, bottom))
         }
         (Some(eng), Some(rec)) => Some(tool_bar(s, eng, rec, bottom)),
+        // Opening: the row's place ([`chrome_target`] counts it), coming in with the header,
+        // so the stage the photo flies onto ([`library_ui::stage_photo`]) keeps its size once
+        // the tools fill it (the same element, so they show in place).
+        _ if s.open_in_flight => Some(library_ui::chrome_in(
+            bottom_row("tool-row", row().w_full().h(TOOL_ROW_H), bottom),
+            12.0,
+        )),
         _ => None,
     };
     let under_panel = chrome_target(s)[1] - desired_panel_height(s);

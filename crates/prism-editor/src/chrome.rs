@@ -648,10 +648,10 @@ pub(crate) fn tool_row_shown(s: &State) -> bool {
 }
 
 /// The height of the rows under the panel, the bottom safe-area inset included: the tool row
-/// while it shows ([`tool_row_shown`]) and in Mask mode the rail under it ([`masks::rail`]).
+/// while it shows ([`tool_row_shown`]) or holds its place while a photo opens and in Mask mode the rail under it ([`masks::rail`]).
 pub(crate) fn rows_below_panel(s: &State) -> f32 {
     let safe = s.safe_bottom.get();
-    if s.engine.is_none() || s.rec.is_none() {
+    if s.engine.is_none() || (s.rec.is_none() && !s.open_in_flight) {
         return safe;
     }
     let tools = if tool_row_shown(s) { TOOL_ROW_H } else { 0.0 };

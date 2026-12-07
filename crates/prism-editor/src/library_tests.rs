@@ -30,6 +30,9 @@ struct FakeMedia {
     /// Gives a system thumbnail of every photo as MediaStore does for raws: the stored image,
     /// never turned by its orientation.
     system_thumbs: AtomicBool,
+    /// The long edge system thumbnails never exceed, whatever is asked for (0: none), as
+    /// MediaStore keeps one at about half the screen.
+    system_cap: std::sync::atomic::AtomicU32,
     /// System thumbnails of photos the app can't read (as MediaStore has of raws it can't).
     system_only: Mutex<HashMap<String, Vec<u8>>>,
     /// Full-size decodes by [`Media::decode_image`] (for the editor).
@@ -114,6 +117,10 @@ impl Media for FakeMedia {
         let items = self.items.lock().unwrap();
         let (_, bytes) = items.iter().find(|(i, _)| i.uri == uri).ok_or("gone")?;
         let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+        let long_edge = match self.system_cap.load(Ordering::SeqCst) {
+            0 => long_edge,
+            cap => long_edge.min(cap),
+        };
         Ok(Some(crate::media::fit_thumb(img, long_edge)))
     }
     fn exists(&self, uris: &[String]) -> Vec<Exists> {
@@ -1802,8 +1809,27 @@ fn tile_bucket(rt: &Rt, id: u64, aspect: f32, scale: f32) -> u32 {
 /// sharpened in place, and both are kept on disk.
 #[test]
 fn library_tiles_are_as_sharp_as_they_are_large_on_screen() {
+    tiles_are_sharp(None);
+}
+
+/// The same with the system's thumbnails, which never exceed their own size whatever is asked
+/// (MediaStore's is about half the screen): one smaller than a large tile needs is not used
+/// for it, the photo is decoded instead. (It was, at every bucket: large JPEG tiles were
+/// blurred while raw tiles, decoded by the app, were sharp.)
+#[test]
+fn library_tiles_are_sharp_where_system_thumbnails_are_small() {
+    tiles_are_sharp(Some(540));
+}
+
+/// [`library_tiles_are_as_sharp_as_they_are_large_on_screen`], with system thumbnails of at
+/// most `system` pixels when given.
+fn tiles_are_sharp(system: Option<u32>) {
     let dir = temp_dir("sharp-tiles");
     let phone = phone();
+    if let Some(cap) = system {
+        phone.system_thumbs.store(true, Ordering::SeqCst);
+        phone.system_cap.store(cap, Ordering::SeqCst);
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1832,10 +1858,145 @@ fn library_tiles_are_as_sharp_as_they_are_large_on_screen() {
         w == bucket && h.abs_diff(bucket * 2 / 3) <= 1,
         "the image shown from the start, sharpened: {w}×{h}"
     );
+    // The rule: at least the tile's size on screen in physical pixels, within the slack.
+    let [_, _, tw, th] = rect_of(&rt, &format!("lib-photo-{id}"));
+    let on_screen = tw.max(th * 1.5).max(th.max(tw / 1.5)) * 4.0;
+    assert!(
+        w as f32 >= on_screen * crate::library::THUMB_SLACK,
+        "{w} px for a tile {on_screen} px long"
+    );
     rt.state.lib.library.flush();
     for b in [THUMB_BUCKETS[0], bucket] {
         assert!(rt.state.lib.library.thumb_path(id, b).unwrap().exists(), "{b} kept");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The element keyed `key` as presented (`.rect`, moving) and laid out (`.target`).
+fn element(rt: &Rt, key: &str) -> rune::ElementInfo {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("no element `{key}`"))
+}
+
+/// A tap on element `key` in a frame that doesn't advance the clock: what it starts to move
+/// is where it starts.
+fn press_still(rt: &mut Rt, key: &str) {
+    rt.frame(0.0);
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+}
+
+/// Steps `n` frames of 1/60 s (motion plays on).
+fn frames(rt: &mut Rt, n: usize) {
+    for _ in 0..n {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn assert_near(a: [f32; 4], b: [f32; 4], what: &str) {
+    assert!(
+        a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.5),
+        "{what}: {a:?}, not {b:?}"
+    );
+}
+
+/// The photo's rect at fit on the editor's stage, in window points, as the stage's motion
+/// reports it (`StageTarget::fit`, the stage the controls move to, here at rest on screen).
+fn stage_fit_rect(rt: &Rt, aspect: f32) -> [f32; 4] {
+    let [x, y, w, h] = rect_of(rt, "preview");
+    let target = rt.state.stage_target;
+    let stage = target.stage().expect("the stage's target, once laid out");
+    assert_near([0.0, 0.0, stage[0], stage[1]], [0.0, 0.0, w, h], "the stage at its target");
+    let [fx, fy, fw, fh] = target.fit(aspect).unwrap();
+    [x + fx, y + fy, fw, fh]
+}
+
+/// Opening a photo flies its tile's image from the tile into the photo's place at fit on the
+/// stage, on one curve of `FLIGHT_SECS`, while the photo decodes; closing it flies back into
+/// its tile, where the grid was scrolled to.
+#[test]
+fn photos_fly_between_their_tile_and_the_stage() {
+    let dir = temp_dir("flight");
+    let phone = phone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    // Enough photos for the grid to scroll; the one opened is far down.
+    let mut uris = Vec::new();
+    for i in 0..24 {
+        let uri = format!("fake:f{i}");
+        let tint = (i * 10) as u8;
+        phone.items.lock().unwrap().push((
+            item(&uri, &format!("f{i}.png"), "Camera", now - 1000 - i as i64),
+            png(120 + (i as u32 % 3) * 40, 120, tint),
+        ));
+        uris.push(uri);
+    }
+    let mut rt = app_on(phone, Some(&dir));
+    let refs: Vec<&str> = uris.iter().map(String::as_str).collect();
+    import(&mut rt, &refs);
+    settle(&mut rt, "imported", quiet);
+    let id = photo_id(&rt.state, "fake:f16");
+    let tile_key = format!("lib-photo-{id}");
+    let image_key = format!("lib-image-{id}");
+    // Scrolled down to it.
+    rt.update(|_, tx| tx.scroll_center(format!("lib-photo-{id}")));
+    wait_for(&mut rt, "its tile and thumbnail", |rt| {
+        has(rt, &tile_key) && thumb_size(rt, &format!("l:{id}")).is_some()
+    });
+    frames(&mut rt, 60);
+    let tile = rect_of(&rt, &tile_key);
+    let thumb_aspect = {
+        let (w, h) = thumb_size(&rt, &format!("l:{id}")).unwrap();
+        w as f32 / h as f32
+    };
+
+    // Open: the stage's photo starts on the tile and lands at fit on the stage.
+    press_still(&mut rt, &tile_key);
+    assert_eq!(rt.state.lib.screen, Screen::Editor);
+    let start = element(&rt, "stage-photo");
+    assert_near(start.rect, tile, "flies from its tile");
+    // The chrome comes in with it; the tool row's place is there before its tools.
+    assert!(element(&rt, "header").opacity < 0.5, "the header fades in");
+    assert!(has(&rt, "tool-row"), "the tool row's place");
+    rt.frame(f64::from(crate::library_ui::FLIGHT_SECS) / 2.0);
+    let (mid, to) = {
+        let e = element(&rt, "stage-photo");
+        (e.rect, e.target)
+    };
+    assert!(
+        mid[2] > tile[2] + 1.0 && mid[2] < to[2] - 1.0,
+        "half way, it is between the two: {mid:?}"
+    );
+    frames(&mut rt, 30);
+    let landed = element(&rt, "stage-photo").rect;
+    assert_near(landed, stage_fit_rect(&rt, thumb_aspect), "lands at fit on the stage");
+    settle(&mut rt, "opened", |s| s.has_preview && quiet(s));
+    frames(&mut rt, 60);
+    assert!(element(&rt, "header").opacity > 0.99);
+    let aspect = rt.state.preview_aspect();
+    let fit = stage_fit_rect(&rt, aspect);
+    assert_near(element(&rt, "stage-photo").rect, fit, "the photo's place at fit");
+    assert_near(landed, fit, "where it landed: the stage keeps its size as the photo shows");
+
+    // Close: the photo flies back into its tile, the grid scrolled as it was.
+    press_still(&mut rt, "library");
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+    let start = element(&rt, &image_key);
+    assert_near(start.rect, fit, "flies from the stage");
+    rt.frame(f64::from(crate::library_ui::FLIGHT_SECS) / 2.0);
+    let mid = element(&rt, &image_key).rect;
+    assert!(
+        mid[2] < fit[2] - 1.0 && mid[2] > tile[2] + 1.0,
+        "half way, it is between the two: {mid:?}"
+    );
+    frames(&mut rt, 30);
+    assert_near(element(&rt, &image_key).rect, tile, "lands in its tile");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
