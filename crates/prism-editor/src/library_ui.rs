@@ -1251,10 +1251,11 @@ fn now_secs() -> i64 {
 
 /// The job loading picker thumbnail `uri` (of `kind`; `listed` when that comes from the
 /// photo's MIME type, else the file is looked at, [`media::is_raw`]) at `bucket`: the system's
-/// thumbnail unless it is a raw, else one decoded earlier (kept in `cache`), else decoded now
-/// (by the platform when the app can't: a HEIC) and kept. A raw shows its embedded preview,
-/// else the system's thumbnail, else a placeholder: the picker never develops (it would hold
-/// the engine for photos merely scrolled past).
+/// thumbnail unless it is a raw or smaller than `need` ([`system_thumb`]), else one decoded
+/// earlier (kept in `cache`), else decoded now (by the platform when the app can't: a HEIC)
+/// and kept, else the system's smaller one. A raw shows its embedded preview, else the
+/// system's thumbnail, else a placeholder: the picker never develops (it would hold the
+/// engine for photos merely scrolled past).
 fn pick_thumb_job(
     media: Arc<dyn Media>,
     uri: String,
@@ -1262,14 +1263,19 @@ fn pick_thumb_job(
     listed: bool,
     cache: Option<PathBuf>,
     bucket: u32,
+    need: u32,
 ) -> Job<Loaded> {
     Box::new(move || {
         let raw = match listed {
             true => kind == MediaKind::Raw,
             false => media::is_raw(kind, &media.open(&uri, "")?),
         };
-        if !raw && let Some(t) = media.thumbnail(&uri, bucket)? {
-            return Ok(Loaded::Done(t));
+        let mut small = None;
+        if !raw {
+            match system_thumb(media.as_ref(), &uri, bucket, need)? {
+                Ok(t) => return Ok(Loaded::Done(t)),
+                Err(s) => small = s,
+            }
         }
         if let Some((width, height, rgba)) = cache.as_deref().and_then(library::read_thumb) {
             return Ok(Loaded::Done(Thumb {
@@ -1285,7 +1291,11 @@ fn pick_thumb_job(
                 // Not kept: the system's own is quick to ask for again.
                 return media.thumbnail(&uri, bucket)?.map(Loaded::Done).ok_or(e);
             }
-            Err(e) => platform_decode(media.as_ref(), &file, bucket)?.ok_or(e)?,
+            Err(e) => match platform_decode(media.as_ref(), &file, bucket)? {
+                Some(t) => t,
+                // Not kept either: smaller than its bucket.
+                None => return small.map(Loaded::Done).ok_or(e),
+            },
         };
         if let Some(path) = &cache
             && let Err(e) = library::write_thumb(path, t.width, t.height, &t.rgba)
@@ -1393,10 +1403,27 @@ fn stand_in(
         .or_else(|| platform_decode(media, file, long_edge).ok().flatten())
 }
 
+/// The system's thumbnail of `uri` at `long_edge` when it reaches `need` pixels on its long
+/// edge, else (`Err`) the smaller one it has, if any. The system's has its own fixed size
+/// whatever is asked for (MediaStore: about half the screen; the old API's 512 × 384): fine
+/// for small tiles, blurred on large ones.
+fn system_thumb(
+    media: &dyn Media,
+    uri: &str,
+    long_edge: u32,
+    need: u32,
+) -> Result<Result<Thumb, Option<Thumb>>, String> {
+    Ok(match media.thumbnail(uri, long_edge)? {
+        Some(t) if t.width.max(t.height) >= need => Ok(t),
+        small => Err(small),
+    })
+}
+
 /// Library photo `p`'s thumbnail made from its original, upright, `long_edge` pixels on its
-/// long edge: the system's, unless it is a raw ([`media::is_raw`], by name and content); else
-/// decoded here; else decoded by the platform (a HEIC, [`Media::decode_image`]). A raw whose
-/// embedded previews are all smaller than `need`, or which embeds none, is developed as shot
+/// long edge: the system's, unless it is a raw ([`media::is_raw`], by name and content) or
+/// smaller than `need` ([`system_thumb`]); else decoded here; else decoded by the platform (a
+/// HEIC, [`Media::decode_image`]); else the system's smaller one. A raw whose embedded
+/// previews are all smaller than `need`, or which embeds none, is developed as shot
 /// ([`Loaded::Develop`], showing its [`stand_in`] meanwhile). Blocks: call on a worker.
 fn original_thumb(
     media: Arc<dyn Media>,
@@ -1414,20 +1441,23 @@ fn original_thumb(
             (None, _) => media.open(&uri, "")?,
         };
         let raw = media::is_raw(kind, &file);
-        if !raw
-            && copy.is_none()
-            && let Some(t) = media.thumbnail(&uri, long_edge)?
-        {
-            return Ok(Loaded::Done(t));
+        let mut small = None;
+        if !raw && copy.is_none() {
+            match system_thumb(media.as_ref(), &uri, long_edge, need)? {
+                Ok(t) => return Ok(Loaded::Done(t)),
+                Err(s) => small = s,
+            }
         }
         let decoded = media::decode_thumbnail(&file, long_edge);
         if !raw {
-            return match decoded {
-                Ok(t) => Ok(Loaded::Done(t)),
-                Err(e) => Ok(Loaded::Done(
-                    platform_decode(media.as_ref(), &file, long_edge)?.ok_or(e)?,
-                )),
+            let t = match decoded {
+                Ok(t) => t,
+                Err(e) => match platform_decode(media.as_ref(), &file, long_edge)? {
+                    Some(t) => t,
+                    None => small.ok_or(e)?,
+                },
             };
+            return Ok(Loaded::Done(t));
         }
         if decoded
             .as_ref()
@@ -2417,6 +2447,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 item.is_some(),
                 cache,
                 bucket,
+                need,
             ));
         }
         let id: u64 = key.strip_prefix("l:")?.parse().ok()?;

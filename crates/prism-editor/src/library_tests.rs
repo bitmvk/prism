@@ -30,6 +30,9 @@ struct FakeMedia {
     /// Gives a system thumbnail of every photo as MediaStore does for raws: the stored image,
     /// never turned by its orientation.
     system_thumbs: AtomicBool,
+    /// The long edge system thumbnails never exceed, whatever is asked for (0: none), as
+    /// MediaStore keeps one at about half the screen.
+    system_cap: std::sync::atomic::AtomicU32,
     /// System thumbnails of photos the app can't read (as MediaStore has of raws it can't).
     system_only: Mutex<HashMap<String, Vec<u8>>>,
     /// Full-size decodes by [`Media::decode_image`] (for the editor).
@@ -114,6 +117,10 @@ impl Media for FakeMedia {
         let items = self.items.lock().unwrap();
         let (_, bytes) = items.iter().find(|(i, _)| i.uri == uri).ok_or("gone")?;
         let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+        let long_edge = match self.system_cap.load(Ordering::SeqCst) {
+            0 => long_edge,
+            cap => long_edge.min(cap),
+        };
         Ok(Some(crate::media::fit_thumb(img, long_edge)))
     }
     fn exists(&self, uris: &[String]) -> Vec<Exists> {
@@ -1802,8 +1809,27 @@ fn tile_bucket(rt: &Rt, id: u64, aspect: f32, scale: f32) -> u32 {
 /// sharpened in place, and both are kept on disk.
 #[test]
 fn library_tiles_are_as_sharp_as_they_are_large_on_screen() {
+    tiles_are_sharp(None);
+}
+
+/// The same with the system's thumbnails, which never exceed their own size whatever is asked
+/// (MediaStore's is about half the screen): one smaller than a large tile needs is not used
+/// for it, the photo is decoded instead. (It was, at every bucket: large JPEG tiles were
+/// blurred while raw tiles, decoded by the app, were sharp.)
+#[test]
+fn library_tiles_are_sharp_where_system_thumbnails_are_small() {
+    tiles_are_sharp(Some(540));
+}
+
+/// [`library_tiles_are_as_sharp_as_they_are_large_on_screen`], with system thumbnails of at
+/// most `system` pixels when given.
+fn tiles_are_sharp(system: Option<u32>) {
     let dir = temp_dir("sharp-tiles");
     let phone = phone();
+    if let Some(cap) = system {
+        phone.system_thumbs.store(true, Ordering::SeqCst);
+        phone.system_cap.store(cap, Ordering::SeqCst);
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1831,6 +1857,13 @@ fn library_tiles_are_as_sharp_as_they_are_large_on_screen() {
     assert!(
         w == bucket && h.abs_diff(bucket * 2 / 3) <= 1,
         "the image shown from the start, sharpened: {w}×{h}"
+    );
+    // The rule: at least the tile's size on screen in physical pixels, within the slack.
+    let [_, _, tw, th] = rect_of(&rt, &format!("lib-photo-{id}"));
+    let on_screen = tw.max(th * 1.5).max(th.max(tw / 1.5)) * 4.0;
+    assert!(
+        w as f32 >= on_screen * crate::library::THUMB_SLACK,
+        "{w} px for a tile {on_screen} px long"
     );
     rt.state.lib.library.flush();
     for b in [THUMB_BUCKETS[0], bucket] {
