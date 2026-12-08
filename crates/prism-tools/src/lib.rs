@@ -15,8 +15,10 @@ use prism_core::{ParamPath, Params};
 use std::sync::Arc;
 
 pub mod ai_mask;
+pub mod installed;
 pub mod lensfun;
 pub mod matting;
+pub mod sources;
 pub mod vignette_correction;
 
 /// Shared WGSL snippets included by multiple built-in tools (`#include "shared/..."`). They
@@ -1946,7 +1948,10 @@ fn radial_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
     }
 }
 
-fn attach_callbacks(def: &mut ToolDef) {
+/// Attaches the compiled Rust callbacks of built-in tool `def.id`; other tools are left as
+/// they are. Keyed by id, so a downloaded package of a built-in (`builtin.geometry`) gets the
+/// same hooks as the compiled-in one.
+pub fn attach_callbacks(def: &mut ToolDef) {
     if def.id.0 == "builtin.white_balance" {
         // Built from the manifest, which `def.callbacks` cannot be borrowed alongside.
         let (on_change, migrate) = (white_balance_on_change(def), white_balance_migrate(def));

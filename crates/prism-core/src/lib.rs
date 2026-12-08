@@ -34,7 +34,8 @@ pub use export::{
     Sharpening,
 };
 pub use engine::{
-    Engine, ExportFormat, Issue, OutputMap, ProbePoint, RenderRequest, RenderStats,
+    Engine, ExportFormat, Issue, OutputMap, ProbePoint, RenderRequest, RenderStats, Skip,
+    Skipped,
     RenderedPixels,
 };
 pub use geom::{Pt, Rect, Size};

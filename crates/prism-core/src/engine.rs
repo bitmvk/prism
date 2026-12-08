@@ -74,6 +74,26 @@ pub enum Issue {
     Advisory { at: InstanceId, msg: String },
 }
 
+/// Why the engine leaves an instance out of every render ([`Engine::skipped`]). The instance
+/// stays in the record untouched, so saving keeps it, and it runs again once its tool is
+/// back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skip {
+    /// No tool with its id is loaded (never installed, or its source was removed).
+    Missing,
+    /// It was saved with a newer version of its tool (`saved`) than the one loaded
+    /// (`loaded`), whose params it may not read (e.g. after a Revert).
+    Newer { saved: u32, loaded: u32 },
+}
+
+/// An instance the engine skips, and why ([`Engine::skipped`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skipped {
+    pub at: InstanceId,
+    pub tool: ToolId,
+    pub why: Skip,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderRequest {
     /// Region of the final frame (Pt units). `None` = whole frame.
@@ -565,6 +585,82 @@ impl Engine {
         &self.gpu
     }
 
+    /// A new engine with `registry`'s tools on this one's device, keeping its sources, limits,
+    /// budgets and tool data, so an open photo stays open. Nothing cached carries over, as
+    /// cached results may come from tools that changed. For installing or removing tools
+    /// while the app runs.
+    pub fn with_registry(&self, registry: Registry) -> Engine {
+        let eng = Engine::new(self.gpu.clone(), registry);
+        *eng.sources.lock_ok() = self.sources.lock_ok().clone();
+        *eng.binned_sources.lock_ok() = self.binned_sources.lock_ok().clone();
+        eng.set_max_tile(self.max_tile());
+        eng.set_max_megapixels(self.max_megapixels());
+        eng.set_cache_budget(self.cache_budget());
+        eng.set_upload_budget(self.upload_budget());
+        eng.proxy_enabled
+            .store(self.proxy_enabled(), Ordering::Relaxed);
+        *eng.tool_data.lock_ok() = self.tool_data();
+        eng
+    }
+
+    /// Why render leaves `inst` out, or `None` when it runs: its tool isn't loaded, or is
+    /// older than the version `inst` was saved with.
+    pub fn skip_of(&self, inst: &Instance) -> Option<Skip> {
+        match self.registry.tool(&inst.tool) {
+            None => Some(Skip::Missing),
+            Some(d) if inst.tool_version > d.version => Some(Skip::Newer {
+                saved: inst.tool_version,
+                loaded: d.version,
+            }),
+            Some(_) => None,
+        }
+    }
+
+    /// The instances of `rec` that render leaves out ([`Skip`]), in [`EditRecord::instances`]
+    /// order. A raw block's demosaic is never skipped (nothing develops without it): a
+    /// missing one is a validation error instead.
+    pub fn skipped(&self, rec: &EditRecord) -> Vec<Skipped> {
+        let demosaic = rec.raw.as_ref().map(|r| r.demosaic.id);
+        (rec.instances().into_iter())
+            .filter(|i| Some(i.id) != demosaic)
+            .filter_map(|i| {
+                Some(Skipped {
+                    at: i.id,
+                    tool: i.tool.clone(),
+                    why: self.skip_of(i)?,
+                })
+            })
+            .collect()
+    }
+
+    /// `rec` without the instances render skips ([`Self::skipped`]); borrowed as is when
+    /// there are none. Every render entry point runs on this.
+    fn runnable<'a>(&self, rec: &'a EditRecord) -> std::borrow::Cow<'a, EditRecord> {
+        if self.skipped(rec).is_empty() {
+            return std::borrow::Cow::Borrowed(rec);
+        }
+        fn keep(entries: &mut Vec<StackEntry>, runs: &dyn Fn(&Instance) -> bool) {
+            entries.retain(|e| match e {
+                StackEntry::Tool(i) => runs(i),
+                StackEntry::Masked(_) => true,
+            });
+            for e in entries {
+                if let StackEntry::Masked(m) = e {
+                    m.mask.layers.retain(|l| runs(&l.source));
+                    m.mask.modifiers.retain(|i| runs(i));
+                    keep(&mut m.entries, runs);
+                }
+            }
+        }
+        let runs = |i: &Instance| self.skip_of(i).is_none();
+        let mut out = rec.clone();
+        if let Some(raw) = &mut out.raw {
+            raw.tools.retain(|i| runs(i));
+        }
+        keep(&mut out.stack, &runs);
+        std::borrow::Cow::Owned(out)
+    }
+
     // ── sources & records ───────────────────────────────────────────
 
     /// Extracts the largest embedded preview/thumbnail image from a camera raw source,
@@ -864,16 +960,11 @@ impl Engine {
     fn validate_with(&self, rec: &EditRecord, src: Option<&SourceImage>) -> Vec<Issue> {
         let mut issues = Vec::new();
         let err = |at: Option<InstanceId>, msg: String| Issue::Error { at, msg };
+        // An instance render skips ([`Skip`]) is not checked: it stays as it was saved.
         let check = |inst: &Instance, issues: &mut Vec<Issue>| -> Option<Arc<ToolDef>> {
-            let Some(def) = self.registry.tool_arc(&inst.tool) else {
-                issues.push(err(Some(inst.id), format!("unknown tool `{}`", inst.tool)));
-                return None;
-            };
+            let def = self.registry.tool_arc(&inst.tool)?;
             if inst.tool_version > def.version {
-                issues.push(err(
-                    Some(inst.id),
-                    format!("saved with newer `{}` v{}", inst.tool, inst.tool_version),
-                ));
+                return None;
             }
             for (k, v) in &inst.params.0 {
                 match def.params.iter().find(|p| &p.key == k) {
@@ -888,6 +979,18 @@ impl Engine {
             Some(def)
         };
         if let Some(raw) = &rec.raw {
+            // Nothing develops without the demosaic, so it can't be skipped.
+            match self.skip_of(&raw.demosaic) {
+                Some(Skip::Missing) => issues.push(err(
+                    Some(raw.demosaic.id),
+                    format!("unknown tool `{}`", raw.demosaic.tool),
+                )),
+                Some(Skip::Newer { saved, .. }) => issues.push(err(
+                    Some(raw.demosaic.id),
+                    format!("saved with newer `{}` v{saved}", raw.demosaic.tool),
+                )),
+                None => {}
+            }
             if let Some(d) = check(&raw.demosaic, &mut issues) {
                 let cfa = src.and_then(|s| match &s.pixels {
                     SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
@@ -1992,6 +2095,8 @@ impl Engine {
 
     /// Size in px of a render of `req` (the whole frame or the roi).
     pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let (src, req) = self.resolve_render_source(rec, req)?;
         let plan = self.plan_for(rec, &src, req.scale, self.tool_data())?;
         let long = src.size.long_edge() as f32;
@@ -2024,6 +2129,8 @@ impl Engine {
         caching: bool,
         sink: impl FnMut(&Frm, Region, Region, &CoreRes) -> Result<()>,
     ) -> Result<RenderStats> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
             let mut ex = self.executor_with(rec, src, req, None, caching)?;
@@ -2129,6 +2236,8 @@ impl Engine {
         stale: &(dyn Fn() -> bool + Sync),
         live: Option<InstanceId>,
     ) -> Result<(wgpu::Texture, RenderStats)> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
             let mut ex = self.executor_with(rec, src, req, None, true)?;
@@ -2175,6 +2284,8 @@ impl Engine {
         req: RenderRequest,
         caching: bool,
     ) -> Result<(Pixels, RenderStats)> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
             let mut ex = self.executor_with(rec, src, req, None, caching)?;
@@ -2222,6 +2333,8 @@ impl Engine {
         rec: &EditRecord,
         req: RenderRequest,
     ) -> Result<(Size, RenderedPixels, RenderStats)> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let depth = rec.output.bit_depth;
         let format = encode_format(depth);
         let (src, req) = self.resolve_render_source(rec, req)?;
@@ -2288,6 +2401,8 @@ impl Engine {
         caching: bool,
         convert: impl Fn([f32; 4]) -> [u8; N],
     ) -> Result<(Size, Vec<u8>, RenderStats)> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.render_cpu_bytes_from(rec, src, req, caching, convert)
     }
@@ -2369,6 +2484,8 @@ impl Engine {
         request: RenderRequest,
         caching: bool,
     ) -> Result<(Size, Vec<f32>, RenderStats)> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         if mask_index(&rec.stack, stack_id).is_none() {
             return Err(EngineError::UnknownInstance(stack_id));
         }
@@ -2454,6 +2571,8 @@ impl Engine {
         out: &mut dyn std::io::Write,
         fmt: ExportFormat,
     ) -> Result<()> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         use image::ImageEncoder;
         let icc = (!matches!(rec.output.space.transfer, TransferFn::Pq | TransferFn::Hlg))
             .then(|| crate::icc::write(&rec.output.space));
@@ -2532,6 +2651,8 @@ impl Engine {
         size: ExportSize,
         sharpening: Option<Sharpening>,
     ) -> Result<ExportImage> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let result = self
             .export_source(rec)
             .and_then(|src| self.export_image_from(rec, src, depth, size, sharpening));
@@ -2606,6 +2727,8 @@ impl Engine {
     /// Encodes a full-resolution JPEG in memory without building a full f32 image.
     /// Does not touch the interactive result cache and clears source uploads afterward.
     pub fn export_jpeg_bytes(&self, rec: &EditRecord, quality: u8) -> Result<Vec<u8>> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let result = (|| {
             use image::ImageEncoder;
             let src = self.export_source(rec)?;
@@ -2639,6 +2762,8 @@ impl Engine {
     /// Samples one pixel at `pos` (Pt units of the frame at that point), at full resolution.
     /// `Final` renders only a small tile around `pos`.
     pub fn probe(&self, rec: &EditRecord, at: ProbePoint, pos: Pt) -> Result<Sample> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let long = self.source(rec)?.size.long_edge() as f32;
         let (size, data, origin) = match at {
             ProbePoint::Final => {
@@ -2679,6 +2804,8 @@ impl Engine {
 
     /// 256-bin histogram. Final = encoded output; Before/After = working values clipped to 0..1.
     pub fn histogram(&self, rec: &EditRecord, at: ProbePoint, scale: f32) -> Result<Histogram> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let data = match at {
             ProbePoint::Final => self.render_pixels(rec, RenderRequest::full(scale))?.0.data,
             ProbePoint::Before(id) => self.read_working(rec, scale, Some(Stop::Before(id)))?.1,
@@ -2716,6 +2843,8 @@ impl Engine {
     /// over a copy of the record. The input is rendered at the tool's
     /// [`crate::tool::Callbacks::bake_size`].
     pub fn bake(&self, rec: &EditRecord, inst: InstanceId) -> Result<Vec<(String, Blob)>> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let target = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
         let def = self.def(target)?;
         let Some(bake) = def.callbacks.bake.clone() else {
@@ -2854,6 +2983,8 @@ impl Engine {
 
     /// The tool's on-canvas handles, mapped to the final output frame.
     pub fn handles(&self, rec: &EditRecord, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let i = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
         let def = self.def(i)?;
         let Some(hf) = &def.callbacks.handles else {
@@ -2884,6 +3015,8 @@ impl Engine {
 
     /// Maps a final-output position back into `inst`'s own frame (for clicks and drags).
     pub fn screen_to_tool(&self, rec: &EditRecord, inst: InstanceId, pos: Pt) -> Result<Pt> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let src = self.source(rec)?;
         let plan = self.plan_for(rec, &src, 1.0, self.tool_data())?;
         let after = self.geometry_after(rec, &src, inst, &plan)?;
@@ -2907,6 +3040,8 @@ impl Engine {
     /// no geometry to explain it, or the raw block's lens corrections differ (they move
     /// pixels below the stack).
     pub fn output_map(&self, from: &EditRecord, to: &EditRecord) -> Result<Option<OutputMap>> {
+        let (from, to) = (self.runnable(from), self.runnable(to));
+        let (from, to) = (&*from, &*to);
         if from.source != to.source {
             return Ok(None);
         }
@@ -3003,6 +3138,8 @@ impl Engine {
         rec: &EditRecord,
         inst: InstanceId,
     ) -> Result<Option<Arc<ProbeValue>>> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let full = self.source(rec)?;
         let binned = self
             .binned_sources
@@ -3046,6 +3183,8 @@ impl Engine {
     /// and the value it needs (one frame) must not cost the uniform/atlas serialization of
     /// the whole stack.
     pub fn tool_ctx(&self, rec: &EditRecord, inst: InstanceId) -> Result<Ctx> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let src = self.source(rec)?;
         let data = self.tool_data();
         let frame = self

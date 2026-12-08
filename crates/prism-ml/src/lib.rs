@@ -21,7 +21,7 @@ mod manifest;
 mod runtime;
 mod store;
 
-pub use catalog::{CATALOG_URL, Catalog, CatalogEntry};
+pub use catalog::{CATALOG_URL, Catalog, CatalogEntry, fetch};
 pub use litert::Accelerator;
 pub use manifest::{
     Activation, Aspect, Device, Format, InputSpec, Kind, Layout, MATTING_DIST, MATTING_IMAGE,

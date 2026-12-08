@@ -14,6 +14,17 @@ use serde::Deserialize;
 use std::path::Path;
 use std::sync::Arc;
 
+/// The tool package format this build reads: the `tool.toml` grammar ([`ToolDef::from_files`])
+/// and the WGSL prelude and bindings the core assembles a package's shaders with
+/// ([`crate::wgsl`]). A tool source's index states the version each package needs
+/// (`requires.package`), and the app lists a package that needs a newer one as "Needs a
+/// newer Prism" instead of installing it.
+///
+/// Bump it when a package written for the new build could fail to load or compile on an
+/// older one: a new manifest key, tool kind or param kind, or a new prelude function or
+/// binding. Changes that only add checks, or touch nothing a package can name, don't need it.
+pub const PACKAGE_VERSION: u32 = 1;
+
 #[derive(Debug, thiserror::Error)]
 pub enum PackageError {
     #[error("missing file `{0}` in tool package")]

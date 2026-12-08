@@ -100,13 +100,30 @@ impl Registry {
         if self.tools.contains_key(&def.id) {
             return Err(RegisterError::Duplicate(def.id));
         }
+        self.check(&def)?;
+        self.tools.insert(def.id.clone(), Arc::new(def));
+        Ok(())
+    }
+
+    /// Registers `def` in place of the tool with its id, if there is one (an installed
+    /// package over a compiled-in built-in). A tool that fails the checks of
+    /// [`Self::add_tool`] leaves the registry as it was.
+    pub fn replace_tool(&mut self, def: ToolDef) -> Result<(), RegisterError> {
+        self.check(&def)?;
+        self.tools.insert(def.id.clone(), Arc::new(def));
+        Ok(())
+    }
+
+    /// Checks `def` as [`Self::add_tool`] does, its shaders assembled and validated, without
+    /// registering it.
+    pub fn check(&self, def: &ToolDef) -> Result<(), RegisterError> {
         let invalid = |msg: String| RegisterError::Invalid {
             tool: def.id.clone(),
             msg,
         };
-        check_schema(&def).map_err(invalid)?;
-        check_kind(&def).map_err(invalid)?;
-        for unit in self.units(&def)? {
+        check_schema(def).map_err(invalid)?;
+        check_kind(def).map_err(invalid)?;
+        for unit in self.units(def)? {
             let n: u32 = unit.workgroup.iter().product();
             if n > self.limits.max_workgroup_invocations {
                 return Err(RegisterError::Limits {
@@ -118,7 +135,6 @@ impl Registry {
                 });
             }
         }
-        self.tools.insert(def.id.clone(), Arc::new(def));
         Ok(())
     }
 

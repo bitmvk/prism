@@ -64,17 +64,22 @@ impl Catalog {
 
     /// Downloads and parses the catalog at `url`.
     pub fn fetch(url: &str) -> Result<Self> {
-        let mut resp = ureq::get(url)
-            .call()
-            .map_err(|e| MlError::Http(e.to_string()))?;
-        let body = resp
-            .body_mut()
-            .with_config()
-            .limit(4 << 20)
-            .read_to_vec()
-            .map_err(|e| MlError::Http(e.to_string()))?;
-        Self::parse(&body)
+        Self::parse(&fetch(url, 4 << 20)?)
     }
+}
+
+/// Downloads `url` into memory, refusing a body over `limit` bytes. The app's one HTTP
+/// client: the model catalog and the tool sources' indexes and packages come through here
+/// (model files stream to disk, [`crate::ModelStore::install`]).
+pub fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
+    let mut resp = ureq::get(url)
+        .call()
+        .map_err(|e| MlError::Http(e.to_string()))?;
+    resp.body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_vec()
+        .map_err(|e| MlError::Http(e.to_string()))
 }
 
 fn is_sha256(s: &str) -> bool {
