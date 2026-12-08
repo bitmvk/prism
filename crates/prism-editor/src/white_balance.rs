@@ -31,7 +31,9 @@ fn modes(def: &ToolDef) -> (Vec<String>, usize) {
     def.params
         .iter()
         .find_map(|p| match (&p.key[..], &p.kind) {
-            ("mode", ParamKind::Enum { options, default, .. }) => Some((options.clone(), *default)),
+            ("mode", ParamKind::Enum { options, default, .. }) => {
+                Some((options.iter().map(|o| o.label.clone()).collect(), *default))
+            }
             _ => None,
         })
         .unwrap_or_default()

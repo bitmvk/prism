@@ -366,10 +366,8 @@ fn float_spec(key: &str) -> ParamSpec {
             default: 0.0,
             min: 0.0,
             max: 1.0,
-            soft: None,
             unit: Unit::None,
         },
-        group: None,
         hidden: false,
         gesture: true,
     }
@@ -390,7 +388,6 @@ fn only_float_sliders_that_did_not_opt_out_take_part() {
         kind: ParamKind::Struct {
             fields: vec![float("inner"), out_opt.clone()],
         },
-        group: None,
         hidden: false,
         gesture: true,
     };
@@ -403,7 +400,6 @@ fn only_float_sliders_that_did_not_opt_out_take_part() {
             }),
             default_len: 2,
         },
-        group: None,
         hidden: false,
         gesture: true,
     };
@@ -413,7 +409,6 @@ fn only_float_sliders_that_did_not_opt_out_take_part() {
         kind: ParamKind::Wheel {
             default: Default::default(),
         },
-        group: None,
         hidden: false,
         gesture: true,
     };

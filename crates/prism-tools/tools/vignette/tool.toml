@@ -2,8 +2,6 @@ id = "builtin.vignette"
 version = 1
 name = "Vignette"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
 placement = "late"
 category = "effects"
 advisories = [{ after = "builtin.geometry" }]

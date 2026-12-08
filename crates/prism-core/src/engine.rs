@@ -1046,9 +1046,7 @@ impl Engine {
                                 format!("`{}` needs mosaic input; put it in the raw block", d.id),
                             ));
                         }
-                        if d.output == ToolOutput::Mask
-                            || matches!(d.kind, ToolKind::MaskModifier(_))
-                        {
+                        if d.output == ToolOutput::Mask {
                             issues.push(err(
                                 inst.id,
                                 format!("`{}` is a mask tool; use it inside a mask", d.id),
@@ -1085,8 +1083,7 @@ impl Engine {
                     StackEntry::Masked(ms) => {
                         for l in &ms.mask.layers {
                             if let Some(d) = check(&l.source, issues)
-                                && (d.output != ToolOutput::Mask
-                                    || matches!(d.kind, ToolKind::MaskModifier(_)))
+                                && (d.output != ToolOutput::Mask || d.input == InputKind::Mask)
                             {
                                 issues.push(err(
                                     l.source.id,
@@ -1096,7 +1093,7 @@ impl Engine {
                         }
                         for m in &ms.mask.modifiers {
                             if let Some(d) = check(m, issues)
-                                && !matches!(d.kind, ToolKind::MaskModifier(_))
+                                && d.input != InputKind::Mask
                             {
                                 issues
                                     .push(err(m.id, format!("`{}` is not a mask modifier", d.id)));
@@ -1439,7 +1436,7 @@ impl Engine {
         CoreRes {
             atlas,
             lut: lut_tex.create_view(&Default::default()),
-            data: storage(&self.gpu, bytemuck::cast_slice(&data), false),
+            data: storage(&self.gpu, bytemuck::cast_slice(&data)),
             no_probe_data: Img::upload(
                 &self.gpu,
                 Size::new(1, 1),
@@ -2857,9 +2854,13 @@ impl Engine {
             Some(ms) => Stop::Before(ms),
             None => Stop::Before(inst),
         };
-        let want =
-            (def.callbacks.bake_size.as_ref()).map(|f| f(&target.params, &self.tool_data()).max(1));
-        let long = self.source(rec)?.size.long_edge() as f32;
+        let src = self.source(rec)?;
+        // Before the render: the whole source at scale 1 (see `Callbacks::bake_size`).
+        let src_ctx =
+            Self::ctx_for_src(&src, 1.0, source_frame(src.size), self.tool_data(), None);
+        let want = (def.callbacks.bake_size.as_ref()).map(|f| f(&target.params, &src_ctx).max(1));
+        let long = src.size.long_edge() as f32;
+        drop(src);
         // The frame at the tool may be smaller than the source (a crop below it): render
         // once at the source's ratio, then again if the frame came out well short.
         let mut scale = want.map_or(1.0, |w| (w as f32 / long).min(1.0));
@@ -3580,7 +3581,7 @@ mod tests {
     use crate::color::Primaries;
     use crate::edit::SourceId;
     use crate::io::SourcePixels;
-    use crate::tool::{Callbacks, FilterGraph, Icon, Pass, Placement, TexDecl, TexFormat, TexRef};
+    use crate::tool::{Callbacks, FilterGraph, Icon, Pass, Placement, TexDecl, TexFormat};
 
     fn probe_tool() -> ToolDef {
         ToolDef {
@@ -3602,7 +3603,7 @@ mod tests {
                 passes: vec![Pass {
                     name: "add_probe".into(),
                     wgsl: "@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) { let dims = textureDimensions(core_out); if (id.x >= dims.x || id.y >= dims.y) { return; } let px = textureLoad(core_input, vec2i(id.xy), 0); textureStore(core_out, vec2i(id.xy), vec4f(px.rgb + vec3f(core_probe().x), px.a)); }".into(),
-                    reads: vec![TexRef::Input],
+                    reads: vec![],
                     writes: TexDecl {
                         name: "out".into(),
                         scale: 1.0,

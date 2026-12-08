@@ -2051,7 +2051,8 @@ pub(crate) fn encode_srgb_channel(v: f32) -> f32 {
 
 /// Computes all curve histograms in one pass over linear working-space RGBA pixels, each
 /// counting `weights[i]` (0..1; a mask's value) for pixel `i`, or 1 without weights.
-/// Matches `tone_curve/shader.wgsl` and `prelude.wgsl` (`core_encode_srgb` and `core_to_oklch`).
+/// Matches `tone_curve/shader.wgsl` and the core WGSL modules (`core_encode_srgb` in
+/// `core/srgb.wgsl`, `core_to_oklch` in `core/oklab.wgsl`).
 pub(crate) fn compute_curve_histogram(
     pixels: &[[f32; 4]],
     weights: Option<&[f32]>,

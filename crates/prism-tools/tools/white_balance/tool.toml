@@ -4,8 +4,6 @@ id = "builtin.white_balance"
 version = 2
 name = "White Balance"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
 placement = "early"
 category = "color"
 # White Balance runs before the tonal tools: a new instance goes below Tone.

@@ -3,7 +3,6 @@ version = 1
 name = "Highlight Clip"
 icon = "icon.svg"
 input = "mosaic"
-output = "image"
 placement = "early"
 category = "light"
 

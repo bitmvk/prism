@@ -370,7 +370,7 @@ fn luminance_range_mask_follows_the_image_below_it() {
 
 #[test]
 fn brush_strokes_from_the_stroke_callback() {
-    use prism_core::tool::{Phase, PointerKind, StrokeEvent};
+    use prism_core::tool::{Phase, StrokeEvent};
     let eng = engine();
     let mut rec = flat_record(&eng, "brush", 0.18);
     let base = render(&eng, &rec);
@@ -387,8 +387,6 @@ fn brush_strokes_from_the_stroke_callback() {
             phase,
             at: Pt::new(x, 0.375),
             pressure: 1.0,
-            tilt: None,
-            pointer: PointerKind::Stylus,
         };
         stroke(&mut src.params, &ctx, ev);
     }

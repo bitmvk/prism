@@ -33,7 +33,7 @@ fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {
         gain = 1.0 / (1.0 + r2 * (k.x + r2 * (k.y + r2 * k.z)));
     } else if (k.w == 2.0) {
         let period = vec2u(u32(core_probe_data(0u)), u32(core_probe_data(1u)));
-        let site = vec2u(ctx.px + core_globals.origin) % period;
+        let site = vec2u(ctx.px + core_origin()) % period;
         gain = grid_gain(site.y * period.x + site.x, ctx.pos / ctx.frame);
     }
     // No clamp: the CPU side only sends gains within `GAIN_RANGE`.

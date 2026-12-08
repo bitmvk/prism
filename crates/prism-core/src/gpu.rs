@@ -445,10 +445,8 @@ fn entry(binding: u32, b: &Bind) -> wgpu::BindGroupLayoutEntry {
             format: *f,
             view_dimension: wgpu::TextureViewDimension::D2,
         },
-        Bind::StorageRead | Bind::StorageRw => wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage {
-                read_only: *b == Bind::StorageRead,
-            },
+        Bind::StorageRead => wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
             has_dynamic_offset: false,
             min_binding_size: None,
         },
@@ -559,16 +557,13 @@ pub fn uniform(gpu: &GpuContext, bytes: &[u8]) -> wgpu::Buffer {
         })
 }
 
-pub fn storage(gpu: &GpuContext, bytes: &[u8], rw: bool) -> wgpu::Buffer {
-    let mut usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
-    if rw {
-        usage |= wgpu::BufferUsages::COPY_DST;
-    }
+/// A read-only storage buffer holding `bytes`.
+pub fn storage(gpu: &GpuContext, bytes: &[u8]) -> wgpu::Buffer {
     gpu.device
         .create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: bytes,
-            usage,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         })
 }
 

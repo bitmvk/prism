@@ -2,9 +2,7 @@ id = "builtin.mask.color"
 version = 1
 name = "Color Range"
 icon = "icon.svg"
-input = "rgb"
 output = "mask"
-placement = "middle"
 category = "masking"
 
 [kind]

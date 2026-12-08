@@ -6,9 +6,7 @@ version = 2
 name = "Brush"
 icon = "icon.svg"
 icon_from = "mode"
-input = "rgb"
 output = "mask"
-placement = "middle"
 category = "masking"
 
 [kind]

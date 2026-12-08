@@ -10,6 +10,20 @@ pub mod assemble;
 
 pub const PRELUDE: &str = include_str!("prelude.wgsl");
 
+/// The opt-in WGSL modules a shader pulls in with `#include "core/<name>.wgsl"` (see the
+/// prelude's header). The `core/` include prefix is reserved for them: a package's own files
+/// there are never read.
+const CORE_MODULES: [(&str, &str); 3] = [
+    ("core/oklab.wgsl", include_str!("core/oklab.wgsl")),
+    ("core/srgb.wgsl", include_str!("core/srgb.wgsl")),
+    ("core/cct.wgsl", include_str!("core/cct.wgsl")),
+];
+
+/// The source of core module `path` (`"core/oklab.wgsl"`), if there is one.
+pub fn core_module(path: &str) -> Option<&'static str> {
+    CORE_MODULES.iter().find(|(p, _)| *p == path).map(|(_, src)| *src)
+}
+
 /// Format of working-space images between tools.
 pub const WORKING: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 
@@ -97,7 +111,7 @@ fn data_ref() -> WTy {
 fn kind_ty(kind: &ParamKind, struct_name: &str) -> WTy {
     use ParamKind as K;
     match kind {
-        K::Float { .. } | K::Angle { .. } => WTy::F32,
+        K::Float { .. } => WTy::F32,
         K::Int { .. } => WTy::I32,
         K::Bool { .. } | K::Enum { .. } | K::Blob | K::Text { .. } => WTy::U32,
         K::Range { .. } => core_struct(
@@ -114,7 +128,7 @@ fn kind_ty(kind: &ParamKind, struct_name: &str) -> WTy {
         K::Matrix3 { .. } => WTy::Mat3,
         K::Point { .. } => WTy::Vec2,
         K::Rect { .. } => WTy::Vec4,
-        K::Path | K::Strokes | K::List { .. } => data_ref(),
+        K::Strokes | K::List { .. } => data_ref(),
         K::Lut3d => core_struct(
             "CoreLut3d",
             &[
@@ -301,7 +315,6 @@ pub fn list_item_ok(kind: &ParamKind) -> bool {
     use ParamKind as K;
     match kind {
         K::Float { .. }
-        | K::Angle { .. }
         | K::Int { .. }
         | K::Bool { .. }
         | K::Enum { .. }
@@ -403,12 +416,6 @@ fn write_value(
         (_, V::Matrix3(m)) => put_f32s(buf, off, &m.to_wgsl()),
         (_, V::Point(p)) => put_f32s(buf, off, &[p.x, p.y]),
         (_, V::Rect(r)) => put_f32s(buf, off, &[r.min.x, r.min.y, r.max.x, r.max.y]),
-        (_, V::Path(p)) => {
-            let pts = p.flatten();
-            let offset = cx.res.data.len() as u32;
-            pts.iter().for_each(|p| cx.res.data.extend([p.x, p.y]));
-            put_u32s(buf, off, &[offset, pts.len() as u32, 2]);
-        }
         (_, V::Strokes(s)) => {
             let dabs = stroke_dabs(s);
             let offset = cx.res.data.len() as u32;

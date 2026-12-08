@@ -489,6 +489,29 @@ fn a_layer_saved_before_invert_loads_unchanged() {
     assert_eq!(loaded, rec);
 }
 
+/// The tool API cleanup made Radial's `angle` a Float param (it was an Angle, saved as a
+/// float all along) and Feather an `input = "mask"` filter (it was a `mask_modifier`). A mask
+/// saved before, in its exact JSON form, still validates and renders the same.
+#[test]
+fn a_mask_saved_before_the_tool_api_cleanup_loads_and_renders_the_same() {
+    let eng = engine();
+    let mut rec = gray(&eng, "pre-cleanup", Size::new(256, 192), 0.25);
+    let l = ellipse(&eng, &mut rec);
+    let id = push_masked(&eng, &mut rec, vec![l]);
+    let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {
+        p.set("radius", 12.0f32)
+    });
+    stack_mut(&mut rec, id).mask.modifiers.push(feather);
+    let old = r#"{"float":25.0}"#;
+    let json = serde_json::to_string(&rec).unwrap();
+    assert!(json.contains(&format!(r#""angle":{old}"#)), "{json}");
+    let loaded: EditRecord = serde_json::from_str(&json).unwrap();
+    assert!(eng.validate(&loaded).is_empty(), "{:?}", eng.validate(&loaded));
+    let want = mask(&eng, &rec, id, FULL);
+    assert!(want.iter().any(|v| *v > 0.5) && want.iter().any(|v| *v < 0.01));
+    assert_eq!(mask(&eng, &loaded, id, FULL), want);
+}
+
 // ── brush ───────────────────────────────────────────────────────────
 
 /// A zigzag stroke, different for every `i`.

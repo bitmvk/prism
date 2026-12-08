@@ -2,8 +2,6 @@ id = "builtin.presence"
 version = 1
 name = "Presence"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
 placement = "early"
 category = "light"
 # A new Presence goes right after Tone: Exposure -> Levels -> Tone, then Presence.
@@ -23,7 +21,6 @@ pixel_when_default = ["presence.texture", "presence.clarity", "presence.dehaze"]
 [[kind.passes]]
 name = "dehaze_down"
 wgsl = "dehaze_down.wgsl"
-reads = ["input"]
 writes = { name = "dz_down", scale = 0.25, format = "rgba32f" }
 when = ["presence.dehaze"]
 
@@ -72,7 +69,7 @@ when = ["presence.dehaze"]
 [[kind.passes]]
 name = "dehaze_apply"
 wgsl = "dehaze_apply.wgsl"
-reads = ["input", "dz_ab_blur"]
+reads = ["dz_ab_blur"]
 writes = { name = "s1", format = "rgba32f" }
 when = ["presence.dehaze"]
 fallback = "input"

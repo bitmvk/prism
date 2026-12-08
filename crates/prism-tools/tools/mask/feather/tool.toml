@@ -2,13 +2,12 @@ id = "builtin.mask.feather"
 version = 1
 name = "Feather Mask"
 icon = "icon.svg"
-input = "rgb"
+input = "mask"
 output = "mask"
-placement = "middle"
 category = "masking"
 
 [kind]
-type = "mask_modifier"
+type = "filter"
 
 [[kind.passes]]
 name = "down"

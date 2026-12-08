@@ -1,3 +1,4 @@
+#include "core/cct.wgsl"
 // Treats the scene light as (temperature, tint) and adapts it to the white the pixels were
 // balanced for, `as_shot` (kelvin, tint): the scene light becomes neutral, and the as-shot
 // light itself is an exact no-op. Tint is in Lightroom units (3000 × Δuv, positive = a

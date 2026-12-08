@@ -26,7 +26,6 @@ use rune::{Color, Drag, El, Latest, Phase, Shape, Transition, Tx, Waker, el};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const LUMINANCE_RANGE: &str = "builtin.mask.luminance";
 /// Side of the square a pick averages, in preview pixels.
 const PICK_PX: f32 = 3.0;
 /// The loupe's radius and its distance from the finger, in points.
@@ -108,11 +107,10 @@ struct PreviewJob {
     mask: InstanceId,
 }
 
-/// Whether a parameter of `tool` takes a color or tone from the photo.
-fn samples(tool: &ToolId, kind: &ParamKind) -> bool {
+/// Whether a parameter takes a color or tone from the photo (its kind's `picker`).
+fn samples(kind: &ParamKind) -> bool {
     match kind {
-        ParamKind::Color { picker, .. } => *picker,
-        ParamKind::Range { .. } => tool.0 == LUMINANCE_RANGE,
+        ParamKind::Color { picker, .. } | ParamKind::Range { picker, .. } => *picker,
         _ => false,
     }
 }
@@ -726,8 +724,8 @@ impl Ctl<'_> {
         size: Size,
     ) -> Option<El> {
         let s = self.state;
-        let tool = &s.find_instance(self.id)?.tool;
-        samples(tool, kind).then(|| {
+        s.find_instance(self.id)?;
+        samples(kind).then(|| {
             let pick = Pick::Param(path.to_vec());
             let label = format!("Pick {label} from the photo");
             button(s, self.id, &crate::seg_path(path), &label, pick, size)

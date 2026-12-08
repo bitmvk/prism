@@ -11,7 +11,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     let d = vec2f(textureDimensions(blob_bitmap));
     let frame = core_frame_size();
-    let texel_px = frame / d * core_globals.scale * core_globals.long_edge;
+    let texel_px = frame / d * core_px_per_pt();
     let here = vec2f(px) + 0.5;
     let tp = core_px_to_pos(here) / frame * d - 0.5;
     let base = vec2i(floor(tp));

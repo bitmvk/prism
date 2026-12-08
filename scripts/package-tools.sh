@@ -105,7 +105,8 @@ def package(folder):
             if not m:
                 continue
             inc = norm(m.group(1))
-            if inc in files:
+            # `core/…` are the app's own WGSL modules (prism-core), never package files.
+            if inc in files or inc.startswith("core/"):
                 continue
             src = os.path.join(tools, inc)
             if not os.path.isfile(src):

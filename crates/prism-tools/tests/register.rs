@@ -61,7 +61,6 @@ fn registration_rejects_a_reader_of_a_conditional_pass() {
 [[kind.passes]]
 name = "a"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "a", format = "rgba32f" }
 when = ["a"]
 
@@ -87,7 +86,6 @@ fn registration_accepts_a_reader_gated_like_its_writer() {
 [[kind.passes]]
 name = "a"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "a", format = "rgba32f" }
 when = ["a"]
 
@@ -109,13 +107,11 @@ fn registration_rejects_a_fallback_with_a_mismatched_texture() {
 [[kind.passes]]
 name = "small"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "small", scale = 0.25, format = "rgba32f" }
 
 [[kind.passes]]
 name = "out"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "out", format = "rgba32f" }
 fallback = "small"
 "#;
@@ -135,7 +131,6 @@ fn registration_rejects_a_reduced_scale_fallback_to_input() {
 [[kind.passes]]
 name = "half"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "half", scale = 0.5, format = "rgba32f" }
 fallback = "input"
 

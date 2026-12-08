@@ -1,3 +1,5 @@
+#include "core/oklab.wgsl"
+#include "core/srgb.wgsl"
 // The four channel curves act on sRGB-encoded values in 0..1; values above 1 pass through.
 fn channel(v: f32, c: CoreCurve, m: CoreCurve) -> f32 {
     if (v > 1.0 || v < 0.0) { return v; }

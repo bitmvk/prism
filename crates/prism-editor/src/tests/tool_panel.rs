@@ -51,7 +51,6 @@ fn every_kind_tool() -> ToolDef {
         key: key.into(),
         label: key.into(),
         kind,
-        group: None,
         hidden: false,
         gesture: true,
     };
@@ -59,7 +58,6 @@ fn every_kind_tool() -> ToolDef {
         default: 2.5,
         min: -10.0,
         max: 10.0,
-        soft: None,
         unit: Unit::None,
     };
     def.params = vec![
@@ -73,7 +71,15 @@ fn every_kind_tool() -> ToolDef {
                 max: 9,
             },
         ),
-        spec("angle", ParamKind::Angle { default: 12.0 }),
+        spec(
+            "angle",
+            ParamKind::Float {
+                default: 12.0,
+                min: -180.0,
+                max: 180.0,
+                unit: Unit::Degrees,
+            },
+        ),
         spec(
             "nest",
             ParamKind::Struct {
@@ -88,6 +94,7 @@ fn every_kind_tool() -> ToolDef {
                     hi: 0.8,
                     feather: 0.1,
                 },
+                picker: false,
             },
         ),
         spec(
@@ -182,7 +189,6 @@ fn canvas_tool(id: &str, keys: &[&str]) -> ToolDef {
             kind: ParamKind::Point {
                 default: Pt::new(50.0, 50.0),
             },
-            group: None,
             hidden: false,
             gesture: true,
         })
@@ -2191,7 +2197,6 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
             default: Curve::identity(),
             periodic,
         },
-        group: None,
         hidden: false,
         gesture: true,
     };
@@ -2299,10 +2304,8 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
             default: 0.0,
             min: -100.0,
             max: 100.0,
-            soft: None,
             unit: Unit::None,
         },
-        group: None,
         hidden: false,
         gesture: true,
     };
@@ -2321,7 +2324,6 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
                 }),
                 default_len: 3,
             },
-            group: None,
             hidden: false,
             gesture: true,
         }],
@@ -2362,7 +2364,6 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
             default: Curve::identity(),
             periodic: false,
         },
-        group: None,
         hidden: false,
         gesture: true,
     };
@@ -2428,10 +2429,8 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
             default: 0.0,
             min: -1.0,
             max: 1.0,
-            soft: None,
             unit: Unit::None,
         },
-        group: None,
         hidden: false,
         gesture: true,
     };
@@ -2439,7 +2438,6 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
         key: "enabled".into(),
         label: "Enabled".into(),
         kind: ParamKind::Bool { default: true },
-        group: None,
         hidden: false,
         gesture: true,
     };
@@ -2452,7 +2450,6 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
             }),
             default_len: 2,
         },
-        group: None,
         hidden: false,
         gesture: true,
     };
@@ -3027,10 +3024,8 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
             default: 0.0,
             min: -10.0,
             max: 10.0,
-            soft: None,
             unit: Unit::None,
         },
-        group: None,
         hidden,
         gesture: true,
     };
@@ -3045,7 +3040,6 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
                 kind: ParamKind::Struct {
                     fields: vec![f("shown_field", false), f("hidden_field", true)],
                 },
-                group: None,
                 hidden: false,
                 gesture: true,
             },
@@ -3210,7 +3204,7 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
     }
 }
 
-/// The keys of tool `id`'s shown slider parameters (Float, Int and Angle, in structs too), in
+/// The keys of tool `id`'s shown slider parameters (Float and Int, in structs too), in
 /// panel order.
 fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {
     fn walk(id: InstanceId, specs: &[ParamSpec], path: &[Seg], out: &mut Vec<String>) {
@@ -3218,7 +3212,7 @@ fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {
             let mut at = path.to_vec();
             at.push(Seg::Key(p.key.clone()));
             match &p.kind {
-                ParamKind::Float { .. } | ParamKind::Int { .. } | ParamKind::Angle { .. } => {
+                ParamKind::Float { .. } | ParamKind::Int { .. } => {
                     out.push(param_key(id, &at))
                 }
                 ParamKind::Struct { fields } => walk(id, fields, &at, out),

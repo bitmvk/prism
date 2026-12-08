@@ -81,10 +81,10 @@ fn inv_transform(q: vec2f, in_frame: vec2f, g: Params_geometry) -> vec2f {
     let vertical = clamp(g.vertical + g.guide_vertical, -100.0, 100.0);
     let horizontal = clamp(g.horizontal + g.guide_horizontal, -100.0, 100.0);
     let rotate = clamp(g.rotate + g.guide_rotate, -45.0, 45.0);
-    // `lens_focal` is a fraction of the sensor diagonal (0 = unknown); the transform works
+    // `core_lens_focal()` is a fraction of the sensor diagonal (0 = unknown); the transform works
     // in long-edge units, so scale it by the frame's diagonal / long edge. Matches
     // `lens_focal` in prism-tools, including its clamp.
-    let lens = core_globals.lens_focal;
+    let lens = core_lens_focal();
     let focal = select(
         PERSP_FOCAL,
         clamp(lens * length(in_frame) / max(in_frame.x, in_frame.y), 0.05, 50.0),

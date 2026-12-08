@@ -4,9 +4,6 @@ id = "builtin.color_grading"
 version = 3
 name = "Color Grading"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
-placement = "middle"
 category = "color"
 
 identity_at_default = true

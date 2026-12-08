@@ -345,7 +345,6 @@ patterns = [[2, 2]]
 [[kind.passes]]
 name = "main"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "out", format = "rgba32f" }
 "#,
     )

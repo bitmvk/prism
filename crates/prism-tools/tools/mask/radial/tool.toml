@@ -2,9 +2,7 @@ id = "builtin.mask.radial"
 version = 1
 name = "Radial Gradient"
 icon = "icon.svg"
-input = "rgb"
 output = "mask"
-placement = "middle"
 category = "masking"
 
 [kind]
@@ -29,7 +27,7 @@ kind = { float = { default = 0.15, min = 0.001, max = 2.0 } }
 [[params]]
 key = "angle"
 label = "Angle"
-kind = { angle = { default = 0.0 } }
+kind = { float = { default = 0.0, min = -180.0, max = 180.0, unit = "degrees" } }
 
 [[params]]
 key = "feather"

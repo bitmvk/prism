@@ -2,8 +2,8 @@
 //! composed geometry chains and individual filter passes.
 
 pub use super::WORKING;
-use super::{PRELUDE, ShaderError, blob_keys, mangle, tool_decls, validate};
-use crate::tool::{FilterGraph, GeometryMap, Pass, TexFormat, TexRef, ToolDef, ToolKind};
+use super::{PRELUDE, ShaderError, mangle, tool_decls, validate};
+use crate::tool::{FilterGraph, Pass, TexFormat, TexRef, ToolDef, ToolKind};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Bind {
@@ -11,7 +11,6 @@ pub enum Bind {
     Texture,
     StorageTex(wgpu::TextureFormat),
     StorageRead,
-    StorageRw,
 }
 
 /// A complete shader plus the layout of its tool (group 1) and I/O (group 2) bindings.
@@ -37,7 +36,7 @@ pub fn tex_format(f: TexFormat) -> wgpu::TextureFormat {
     match f {
         TexFormat::Rgba16f => wgpu::TextureFormat::Rgba16Float,
         TexFormat::Rgba32f => wgpu::TextureFormat::Rgba32Float,
-        TexFormat::R32f | TexFormat::Reduction { .. } => wgpu::TextureFormat::R32Float,
+        TexFormat::R32f => wgpu::TextureFormat::R32Float,
     }
 }
 
@@ -93,14 +92,14 @@ pub fn pixel_unit(
         let (block, binds) = tool_block(def, i, g1.len() as u32, wgsl)?;
         src.push_str(&format!("\n// ── tool {i}: {} ──\n{block}\n", def.id));
         g1.extend(binds);
-        let ctx = format!("core_ctx(px, t{i}_params.core_frame)");
+        let ctx = format!("core_internal_ctx(px, t{i}_params.core_frame)");
         if mask_out {
             body.push_str(&format!(
                 "    let m = t{i}_apply(c, {ctx}, t{i}_params);\n    textureStore(core_out, px, vec4f(m, 0.0, 0.0, 1.0));\n    return;\n"
             ));
         } else {
             body.push_str(&format!(
-                "    c = core_blend(c, t{i}_apply(c, {ctx}, t{i}_params), t{i}_params.core_opacity, t{i}_params.core_blend);\n"
+                "    c = core_internal_blend(c, t{i}_apply(c, {ctx}, t{i}_params), t{i}_params.core_opacity, t{i}_params.core_blend);\n"
             ));
         }
     }
@@ -134,7 +133,7 @@ pub(crate) fn dab_unit(def: &ToolDef) -> Result<Unit, ShaderError> {
          \x20   if (id.x >= dims.x || id.y >= dims.y) {{ return; }}\n\
          \x20   let px = vec2i(id.xy) + core_globals.input_origin - core_globals.origin;\n\
          \x20   core_internal_dab_base_value = textureLoad(core_prior, px, 0).r;\n\
-         \x20   let m = t0_apply(vec4f(0.0), core_ctx(px, t0_params.core_frame), t0_params);\n\
+         \x20   let m = t0_apply(vec4f(0.0), core_internal_ctx(px, t0_params.core_frame), t0_params);\n\
          \x20   textureStore(core_out, vec2i(id.xy), vec4f(m, 0.0, 0.0, 1.0));\n}}\n",
         def.id
     );
@@ -153,15 +152,7 @@ pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
         let ToolKind::Geometry(g) = &def.kind else {
             return Err(ShaderError(format!("{} is not a Geometry tool", def.id)));
         };
-        let body = match &g.map {
-            GeometryMap::Analytic { inverse_wgsl } => inverse_wgsl.clone(),
-            GeometryMap::Displacement { field_param } => format!(
-                "fn inverse(out_pos: vec2f, ctx: PixelCtx, p: Params) -> vec2f {{\n\
-                 \x20   if (p.{field_param} == 0u) {{ return out_pos; }}\n\
-                 \x20   return out_pos + core_sample_frame(blob_{field_param}, out_pos, ctx.frame).xy;\n}}\n"
-            ),
-        };
-        let (block, binds) = tool_block(def, i, g1.len() as u32, &body)?;
+        let (block, binds) = tool_block(def, i, g1.len() as u32, &g.inverse_wgsl)?;
         src.push_str(&format!("\n// ── tool {i}: {} ──\n{block}\n", def.id));
         g1.extend(binds);
     }
@@ -185,7 +176,7 @@ pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
          \x20   var c = vec4f(1.0);\n\
          \x20   if (inside) {{\n\
          \x20       let t = q * core_globals.scale * core_globals.long_edge - vec2f(core_globals.input_origin) - 0.5;\n\
-         \x20       c = core_sample_bicubic_texel(core_input, t);\n\
+         \x20       c = core_internal_sample_bicubic_texel(core_input, t);\n\
          \x20   }}\n\
          \x20   textureStore(core_out, px, c);\n}}\n"
     ));
@@ -200,7 +191,7 @@ fn decl_of<'a>(graph: &'a FilterGraph, name: &str) -> Option<&'a crate::tool::Te
         .find(|w| w.name == name)
 }
 
-/// One pass of a Filter / MaskModifier tool. Group 2 = reads (in order), then the write.
+/// One pass of a Filter or Demosaic tool. Group 2 = reads (in order), then the write.
 pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit, ShaderError> {
     let mut src = String::from(PRELUDE);
     let (decls, n) = tool_decls(&def.params, 0);
@@ -212,15 +203,8 @@ pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit
     for r in &pass.reads {
         let b = g2.len();
         match r {
+            // Always bound in group 0 (the registry refuses it in `reads`).
             TexRef::Input => {}
-            TexRef::Param(key) => {
-                if !blob_keys(&def.params).contains(key) {
-                    return Err(ShaderError(format!(
-                        "pass `{}` reads unknown blob param `{key}`",
-                        pass.name
-                    )));
-                }
-            }
             TexRef::Mask => {
                 src.push_str(&format!(
                     "@group(2) @binding({b}) var core_mask: texture_2d<f32>;\n"
@@ -228,41 +212,26 @@ pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit
                 g2.push(Bind::Texture);
             }
             TexRef::Intermediate(name) => {
-                let d = decl_of(graph, name).ok_or_else(|| {
+                decl_of(graph, name).ok_or_else(|| {
                     ShaderError(format!(
                         "pass `{}` reads unknown intermediate `{name}`",
                         pass.name
                     ))
                 })?;
-                if matches!(d.format, TexFormat::Reduction { .. }) {
-                    src.push_str(&format!(
-                        "@group(2) @binding({b}) var<storage, read> buf_{name}: array<u32>;\n"
-                    ));
-                    g2.push(Bind::StorageRead);
-                } else {
-                    src.push_str(&format!(
-                        "@group(2) @binding({b}) var tex_{name}: texture_2d<f32>;\n"
-                    ));
-                    g2.push(Bind::Texture);
-                }
+                src.push_str(&format!(
+                    "@group(2) @binding({b}) var tex_{name}: texture_2d<f32>;\n"
+                ));
+                g2.push(Bind::Texture);
             }
         }
     }
     let b = g2.len();
-    match pass.writes.format {
-        TexFormat::Reduction { .. } => {
-            src.push_str(&format!("@group(2) @binding({b}) var<storage, read_write> core_out_buf: array<atomic<u32>>;\n"));
-            g2.push(Bind::StorageRw);
-        }
-        f => {
-            let fmt = tex_format(f);
-            src.push_str(&format!(
-                "@group(2) @binding({b}) var core_out: texture_storage_2d<{}, write>;\n",
-                wgsl_format(fmt)
-            ));
-            g2.push(Bind::StorageTex(fmt));
-        }
-    }
+    let fmt = tex_format(pass.writes.format);
+    src.push_str(&format!(
+        "@group(2) @binding({b}) var core_out: texture_storage_2d<{}, write>;\n",
+        wgsl_format(fmt)
+    ));
+    g2.push(Bind::StorageTex(fmt));
     src.push_str(&format!(
         "\n// ── {} / pass {} ──\n{}\n",
         def.id, pass.name, pass.wgsl

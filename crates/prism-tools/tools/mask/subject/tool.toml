@@ -11,9 +11,7 @@ id = "builtin.mask.subject"
 version = 1
 name = "Subject"
 icon = "icon.svg"
-input = "rgb"
 output = "mask"
-placement = "middle"
 category = "masking"
 
 [kind]
@@ -22,7 +20,6 @@ type = "filter"
 [[kind.passes]]
 name = "refine"
 wgsl = "refine.wgsl"
-reads = ["input"]
 writes = { name = "refined", format = "r32f" }
 
 [[kind.passes]]

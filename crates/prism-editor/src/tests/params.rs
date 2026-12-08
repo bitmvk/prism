@@ -32,7 +32,6 @@ fn nested_bool_params_toggle_on_and_off() {
         key: key.into(),
         label: key.into(),
         kind,
-        group: None,
         hidden: false,
         gesture: true,
     };

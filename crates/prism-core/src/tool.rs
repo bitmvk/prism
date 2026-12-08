@@ -1,7 +1,7 @@
 //! What an extension registers: a `ToolDef` is plain data (manifest, schema, WGSL)
 //! plus optional CPU callbacks. Rust packages and (later) Luau scripts build the same struct.
 
-use crate::geom::{Pt, PxRect, Rect, Size};
+use crate::geom::{Pt, Rect, Size};
 use crate::params::{
     ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, Params, check_value, kind_at,
 };
@@ -41,6 +41,9 @@ pub enum InputKind {
     /// Raw sensor mosaic. Only allowed inside the raw block.
     Mosaic,
     Rgb,
+    /// A mask stack's mask so far: the tool is a mask modifier (feather, grow, refine). It
+    /// outputs a mask, is a `Filter` tool and reads the mask as `mask` in its passes.
+    Mask,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,10 +96,9 @@ pub enum ToolKind {
         reads_image: bool,
     },
     /// One or more compute passes with intermediates; the pass writing `out` is the result.
+    /// With [`InputKind::Mask`] the tool is a mask modifier and its passes may read `mask`.
     Filter(FilterGraph),
     Geometry(GeometryDef),
-    /// Mask → mask (feather, grow, refine). Same pass model as `Filter`, reading `mask`.
-    MaskModifier(FilterGraph),
     /// Raw mosaic → camera RGB. Same pass model as `Filter`; `core_input` is the
     /// white-balanced mosaic (r channel) and `core_cfa(px)` gives each photosite's color.
     /// `out` must be rgba32f. The core applies the camera matrix afterwards.
@@ -112,10 +114,10 @@ pub struct DemosaicDef {
 }
 
 impl ToolKind {
-    /// The pass graph of Filter, MaskModifier and Demosaic tools.
+    /// The pass graph of Filter and Demosaic tools.
     pub fn graph(&self) -> Option<&FilterGraph> {
         match self {
-            ToolKind::Filter(g) | ToolKind::MaskModifier(g) => Some(g),
+            ToolKind::Filter(g) => Some(g),
             ToolKind::Demosaic(d) => Some(&d.graph),
             _ => None,
         }
@@ -141,12 +143,14 @@ pub struct FilterGraph {
 }
 
 /// One compute pass: `@compute fn main(@builtin(global_invocation_id) id: vec3u)`.
-/// Reads are bound as `core_input`, `core_mask`, `tex_<name>`, `buf_<name>`, `blob_<key>`;
-/// the write is bound as `core_out` (texture) or `core_out_buf` (reduction buffer).
+/// `core_input` (the tool's input) and every Blob param (`blob_<key>`) are always bound;
+/// `reads` adds `core_mask` and intermediates (`tex_<name>`). The write is `core_out`.
 #[derive(Clone, Debug)]
 pub struct Pass {
     pub name: String,
     pub wgsl: String,
+    /// `TexRef::Mask` or intermediates. `TexRef::Input` is refused: `core_input` is
+    /// always bound.
     pub reads: Vec<TexRef>,
     pub writes: TexDecl,
     /// When non-empty, the pass runs only if at least one listed parameter path differs
@@ -157,12 +161,14 @@ pub struct Pass {
     pub fallback: Option<TexRef>,
 }
 
+/// A texture a pass reads or falls back to: `"input"`, `"mask"` or an intermediate's name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TexRef {
+    /// The tool's input. Only as a `fallback`.
     Input,
+    /// The mask so far, for mask modifiers ([`InputKind::Mask`]).
     Mask,
     Intermediate(String),
-    Param(String),
 }
 
 #[derive(Clone, Debug)]
@@ -179,26 +185,15 @@ pub enum TexFormat {
     Rgba16f,
     Rgba32f,
     R32f,
-    /// Small storage buffer of `len` u32 atomics (statistics, histograms).
-    Reduction {
-        len: u32,
-    },
 }
 
 #[derive(Clone, Debug)]
 pub struct GeometryDef {
-    pub map: GeometryMap,
-    /// Crop / canvas-changing rotate. Not allowed inside a MaskStack.
-    pub changes_frame: bool,
-}
-
-#[derive(Clone, Debug)]
-pub enum GeometryMap {
     /// `fn inverse(out_pos: vec2f, ctx: PixelCtx, p: Params) -> vec2f` (output → input).
     /// Must agree with `Callbacks::inverse` on the CPU.
-    Analytic { inverse_wgsl: String },
-    /// Per-pixel offsets (Pt units) stored in a Blob param covering the input frame.
-    Displacement { field_param: String },
+    pub inverse_wgsl: String,
+    /// Crop / canvas-changing rotate. Not allowed inside a MaskStack.
+    pub changes_frame: bool,
 }
 
 /// Where a callback runs.
@@ -299,28 +294,23 @@ impl std::fmt::Debug for ToolData {
 
 pub type HandleId = String;
 
+/// What an on-canvas handle draws besides its grab point at [`Handle::at`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum HandleShape {
     Point,
+    /// A line from `at` to this point.
     Line(Pt),
-    Circle(f32),
+    /// An ellipse centred on `at`, radii in Pt units, `angle` in degrees.
     Ellipse { rx: f32, ry: f32, angle: f32 },
     Rect(Rect),
-    Path(Vec<Pt>),
 }
 
+/// An on-canvas handle ([`Callbacks::handles`]); `drag` gets its `id` back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Handle {
     pub id: HandleId,
     pub shape: HandleShape,
     pub at: Pt,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PointerKind {
-    Mouse,
-    Touch,
-    Stylus,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -330,13 +320,14 @@ pub enum Phase {
     End,
 }
 
+/// One step of a brush stroke ([`Callbacks::stroke`]). Pen tilt and pointer kind can join
+/// once stylus input does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StrokeEvent {
     pub phase: Phase,
     pub at: Pt,
+    /// 0..=1; 1 for touch.
     pub pressure: f32,
-    pub tilt: Option<f32>,
-    pub pointer: PointerKind,
 }
 
 /// CPU image handed to bake callbacks: working-space linear RGBA.
@@ -423,7 +414,7 @@ pub struct Blob {
     pub data: BlobData,
 }
 
-/// A blob's sample storage. `F32` holds arbitrary values (LUTs, displacement fields).
+/// A blob's sample storage. `F32` holds arbitrary values (LUTs, masks).
 /// `U8` holds values in 0..=1 quantised to 1/255 (masks), a quarter of the size.
 ///
 /// Saved untagged: `F32` as a JSON number array (the format before record version 3),
@@ -498,11 +489,10 @@ pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// Slow precompute (ML masks). Returns blobs keyed by Blob param; stored and frozen.
 pub type BakeFn =
     Arc<dyn Fn(BakeCtx) -> BoxFuture<Result<Vec<(String, Blob)>, String>> + Send + Sync>;
-/// Long edge, in pixels, a bake wants its input at for these params and the engine's tool
-/// data; see [`Callbacks::bake_size`].
-pub type BakeSizeFn = Arc<dyn Fn(&Params, &ToolData) -> u32 + Send + Sync>;
+/// Long edge, in pixels, a bake wants its input at for these params; see
+/// [`Callbacks::bake_size`].
+pub type BakeSizeFn = Arc<dyn Fn(&Params, &Ctx) -> u32 + Send + Sync>;
 pub type HaloFn = Arc<dyn Fn(&Params, &Ctx) -> u32 + Send + Sync>;
-pub type RoiFn = Arc<dyn Fn(&Params, &Ctx, PxRect) -> PxRect + Send + Sync>;
 pub type MapFn = Arc<dyn Fn(&Params, &Ctx, Pt) -> Pt + Send + Sync>;
 pub type BoundsFn = Arc<dyn Fn(&Params, &Ctx, Rect) -> Rect + Send + Sync>;
 pub type HandlesFn = Arc<dyn Fn(&Params, &Ctx) -> Vec<Handle> + Send + Sync>;
@@ -522,8 +512,6 @@ pub type OnChangeFn = Arc<dyn Fn(&mut Params, &Ctx, &ParamPath) + Send + Sync>;
 pub struct Callbacks {
     /// Pixels of context needed around the output (neighbourhood filters).
     pub halo: Option<HaloFn>,
-    /// Output region → input region (heal/clone read elsewhere).
-    pub input_roi: Option<RoiFn>,
     /// Geometry: output → input position. Required for Analytic geometry.
     pub inverse: Option<MapFn>,
     /// Geometry: input → output. Solved numerically from `inverse` if absent.
@@ -537,7 +525,8 @@ pub struct Callbacks {
     pub bake: Option<BakeFn>,
     /// The input size `bake` wants (a model's input resolution). The input is rendered
     /// with its long edge near this size, never above full resolution. Unset: full
-    /// resolution.
+    /// resolution. Runs before that render, so its `ctx` describes the whole source rendered
+    /// at scale 1 (`frame` the source's), not the tool's place in the stack.
     pub bake_size: Option<BakeSizeFn>,
     /// Keeps linked values consistent when one value changes (a Straighten slider that
     /// also sets the rotation, a toggle that recomputes a zoom). Runs exactly once per
@@ -569,15 +558,19 @@ impl std::fmt::Debug for Callbacks {
         f.debug_struct("Callbacks")
             .field("halo", &set(self.halo.is_some()))
             .field("inverse", &set(self.inverse.is_some()))
+            .field("forward", &set(self.forward.is_some()))
             .field("bounds", &set(self.bounds.is_some()))
             .field("handles", &set(self.handles.is_some()))
+            .field("drag", &set(self.drag.is_some()))
+            .field("stroke", &set(self.stroke.is_some()))
+            .field("migrate", &set(self.migrate.is_some()))
             .field("bake", &set(self.bake.is_some()))
             .field("bake_size", &set(self.bake_size.is_some()))
             .field("on_change", &set(self.on_change.is_some()))
             .field("frame_probe", &set(self.frame_probe.is_some()))
             .field("lens_warp", &set(self.lens_warp.is_some()))
             .field("identity", &set(self.identity.is_some()))
-            .finish_non_exhaustive()
+            .finish()
     }
 }
 
@@ -598,7 +591,7 @@ pub struct ToolDef {
     pub advisories: Vec<Advisory>,
     pub params: Vec<ParamSpec>,
     /// True when an instance at exactly `default_params()` is a no-op. The engine then
-    /// skips the instance entirely: no dispatch, no `halo`/`input_roi` contribution, no
+    /// skips the instance entirely: no dispatch, no `halo` contribution, no
     /// geometry step, and it does not break pixel/geometry fusion. Skipping must be
     /// invisible — a stack with the tool at its defaults renders exactly like the same
     /// stack without it. Cache keys are unchanged, so resetting a tool reuses everything
@@ -668,12 +661,12 @@ impl ToolDef {
     }
 
     /// Key of the Strokes param whose dabs the core may rasterize in parts: the only one of
-    /// a Pixel mask tool whose shader folds them from `core_internal_dab_base()` (see the prelude).
+    /// a Pixel mask tool whose shader folds them from `core_dab_base()` (see the prelude).
     pub(crate) fn dab_param(&self) -> Option<&str> {
         let ToolKind::Pixel { wgsl, .. } = &self.kind else {
             return None;
         };
-        if self.output != ToolOutput::Mask || !wgsl.contains("core_internal_dab_base()") {
+        if self.output != ToolOutput::Mask || !wgsl.contains("core_dab_base()") {
             return None;
         }
         let mut strokes = self

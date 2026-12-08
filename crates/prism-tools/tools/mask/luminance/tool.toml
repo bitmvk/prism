@@ -2,9 +2,7 @@ id = "builtin.mask.luminance"
 version = 1
 name = "Luminance Range"
 icon = "icon.svg"
-input = "rgb"
 output = "mask"
-placement = "middle"
 category = "masking"
 
 [kind]
@@ -18,4 +16,4 @@ reads_image = true
 [[params]]
 key = "range"
 label = "Range"
-kind = { range = { default = { lo = 0.25, hi = 0.75, feather = 0.1 } } }
+kind = { range = { default = { lo = 0.25, hi = 0.75, feather = 0.1 }, picker = true } }

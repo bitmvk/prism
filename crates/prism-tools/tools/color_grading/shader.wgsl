@@ -1,3 +1,5 @@
+#include "core/oklab.wgsl"
+#include "core/srgb.wgsl"
 // The fully saturated sRGB colour at a wheel hue: the HSV ramp with its corner every 60 degrees
 // rounded (a triangular average over +/-15 degrees). The app draws its colour wheel from the same
 // function and prism-tools' v1 migration has a CPU copy, so all three must change together.

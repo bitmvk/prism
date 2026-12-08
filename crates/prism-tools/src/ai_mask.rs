@@ -20,7 +20,7 @@
 use prism_core::Params;
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
-use prism_core::tool::{BakeCtx, Blob, BlobData, CpuImage, Ctx, ToolData};
+use prism_core::tool::{BakeCtx, Blob, BlobData, CpuImage, Ctx};
 use std::sync::Arc;
 
 /// The subject mask tool.
@@ -228,8 +228,8 @@ pub(crate) fn unbaked(p: &Params) -> bool {
     !matches!(p.0.get("bitmap"), Some(prism_core::ParamValue::Blob(Some(_))))
 }
 
-pub(crate) fn bake_size(p: &Params, data: &ToolData) -> u32 {
-    let Some(m) = data.get::<MaskModels>() else {
+pub(crate) fn bake_size(p: &Params, ctx: &Ctx) -> u32 {
+    let Some(m) = ctx.tool_data::<MaskModels>() else {
         return FALLBACK_INPUT;
     };
     let size = (m.runner)

@@ -527,7 +527,6 @@ fn bake_tool() -> ToolDef {
             key: "bits".into(),
             label: "Bits".into(),
             kind: ParamKind::Blob,
-            group: None,
             hidden: false,
             gesture: true,
         }],
@@ -621,7 +620,7 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
 fn bake_size_renders_the_input_at_the_asked_size() {
     let seen = Arc::new(std::sync::Mutex::new(None));
     let mut def = bake_tool();
-    def.callbacks.bake_size = Some(Arc::new(|_: &prism_core::Params, _: &ToolData| W / 2));
+    def.callbacks.bake_size = Some(Arc::new(|_: &prism_core::Params, _: &Ctx| W / 2));
     let inner = def.callbacks.bake.clone().unwrap();
     let log = seen.clone();
     def.callbacks.bake = Some(Arc::new(move |cx: BakeCtx| {
@@ -714,10 +713,8 @@ fn migrate_upgrades_old_params() {
             default: 0.0,
             min: 0.0,
             max: 1.0,
-            soft: None,
             unit: Default::default(),
         },
-        group: None,
         hidden: false,
         gesture: true,
     });
@@ -777,7 +774,6 @@ type = "filter"
 [[kind.passes]]
 name = "out"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "out", format = "rgba32f" }
 "#,
     )
@@ -896,7 +892,7 @@ fn mobile_limits_reject_large_workgroups() {
             "@compute @workgroup_size({wg})\nfn main(@builtin(global_invocation_id) id: vec3u) {{\n\
              textureStore(core_out, vec2i(id.xy), textureLoad(core_input, vec2i(id.xy), 0));\n}}"
         ),
-        reads: vec![TexRef::Input],
+        reads: vec![],
         writes: TexDecl {
             name: "out".into(),
             scale: 1.0,
@@ -1168,14 +1164,12 @@ type = "filter"
 [[kind.passes]]
 name = "a"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "a", format = "rgba32f" }
 when = ["a"]
 
 [[kind.passes]]
 name = "b"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "b", format = "rgba32f" }
 when = ["b"]
 fallback = "a"

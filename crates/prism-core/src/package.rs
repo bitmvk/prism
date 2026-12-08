@@ -2,13 +2,13 @@
 //! Callbacks are attached afterwards by Rust code (and later by `tool.luau`).
 //!
 //! `#include "path"` in WGSL resolves from the package root, never relative to the including
-//! file, so a shared helper is written the same way from every package file.
+//! file, so a shared helper is written the same way from every package file. Paths under
+//! `core/` name the app's opt-in WGSL modules instead ([`crate::wgsl::core_module`]).
 
 use crate::params::{ParamKind, ParamSpec, Params, Unit};
 use crate::tool::{
-    Advisory, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, GeometryDef, GeometryMap, HaloFn,
-    Icon, InputKind, Pass, Placement, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind,
-    ToolOutput,
+    Advisory, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, GeometryDef, HaloFn, Icon,
+    InputKind, Pass, Placement, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use serde::Deserialize;
 use std::path::Path;
@@ -21,8 +21,12 @@ use std::sync::Arc;
 /// newer Prism" instead of installing it.
 ///
 /// Bump it when a package written for the new build could fail to load or compile on an
-/// older one: a new manifest key, tool kind or param kind, or a new prelude function or
-/// binding. Changes that only add checks, or touch nothing a package can name, don't need it.
+/// older one: a new manifest key, tool kind or param kind, or a new function or binding in
+/// the prelude or a `core/` module. Changes that only add checks, or touch nothing a package
+/// can name, don't need it.
+///
+/// Still 1 after the tool API cleanup (`docs/plans/tool-api-cleanup.md`) changed the grammar:
+/// no package had been published yet, so nothing was written against the old one.
 pub const PACKAGE_VERSION: u32 = 1;
 
 #[derive(Debug, thiserror::Error)]
@@ -35,14 +39,23 @@ pub enum PackageError {
     Invalid(String),
 }
 
+/// `tool.toml`. Unknown keys are refused (here and in every table below), so a typo fails
+/// the load instead of being ignored.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Manifest {
     id: String,
     version: u32,
     name: String,
     icon: String,
+    /// `"rgb"` (the default), `"mosaic"` (raw block tools) or `"mask"` (mask modifiers).
+    #[serde(default = "rgb")]
     input: InputKind,
+    /// `"image"` (the default) or `"mask"` (mask sources and modifiers).
+    #[serde(default = "image")]
     output: ToolOutput,
+    /// Where a new instance goes: `"early"`, `"middle"` (the default) or `"late"`.
+    #[serde(default = "middle")]
     placement: Placement,
     /// The tools browser section: one of "light", "color", "effects", "detail", "optics",
     /// "geometry", "masking" (any other value is refused). Without it the tool is listed only
@@ -78,7 +91,7 @@ struct Manifest {
 /// `halo = 2`, or `halo = { param = "radius", factor = 3.0, add = 2 }` for
 /// `ceil(radius_in_render_px * factor + add)`.
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 enum HaloManifest {
     Const(u32),
     Param {
@@ -90,8 +103,9 @@ enum HaloManifest {
     },
 }
 
+/// `[kind]`: `type` is `"pixel"`, `"filter"`, `"demosaic"` or `"geometry"`.
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum KindManifest {
     Pixel {
         wgsl: String,
@@ -108,9 +122,6 @@ enum KindManifest {
         #[serde(default)]
         pixel_when_default: Vec<String>,
     },
-    MaskModifier {
-        passes: Vec<PassManifest>,
-    },
     Demosaic {
         passes: Vec<PassManifest>,
         /// CFA pattern sizes handled, e.g. `[[2, 2]]`. Omit for any pattern.
@@ -118,27 +129,19 @@ enum KindManifest {
         patterns: Vec<[u32; 2]>,
     },
     Geometry {
-        map: MapManifest,
-        #[serde(default)]
-        inverse_wgsl: Option<String>,
-        #[serde(default)]
-        field_param: Option<String>,
+        /// The inverse map, `fn inverse(out_pos: vec2f, ctx: PixelCtx, p: Params) -> vec2f`.
+        wgsl: String,
         #[serde(default)]
         changes_frame: bool,
     },
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum MapManifest {
-    Analytic,
-    Displacement,
-}
-
-#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PassManifest {
     name: String,
     wgsl: String,
+    /// Textures besides `core_input` (always bound): `"mask"` and intermediates.
     #[serde(default)]
     reads: Vec<String>,
     writes: WriteManifest,
@@ -149,6 +152,7 @@ struct PassManifest {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WriteManifest {
     name: String,
     #[serde(default = "one")]
@@ -164,14 +168,23 @@ fn one() -> f32 {
     1.0
 }
 
+fn rgb() -> InputKind {
+    InputKind::Rgb
+}
+
+fn image() -> ToolOutput {
+    ToolOutput::Image
+}
+
+fn middle() -> Placement {
+    Placement::Middle
+}
+
 fn tex_ref(s: &str) -> TexRef {
     match s {
         "input" => TexRef::Input,
         "mask" => TexRef::Mask,
-        _ => match s.strip_prefix("param:") {
-            Some(k) => TexRef::Param(k.to_string()),
-            None => TexRef::Intermediate(s.to_string()),
-        },
+        _ => TexRef::Intermediate(s.to_string()),
     }
 }
 
@@ -200,9 +213,10 @@ fn normalize_include(path: &str) -> Result<String, PackageError> {
 }
 
 /// Expands `#include "path"` lines in a WGSL source using `text`. Paths resolve from the
-/// package root, and each file is emitted at most once per shader (preventing duplicate
-/// declarations when two helpers include the same file). A trailing `// comment` after the
-/// closing quote is allowed. Cyclic includes return `PackageError::Invalid`.
+/// package root, except `core/…`, which are the core's opt-in modules. Each file is emitted
+/// at most once per shader (preventing duplicate declarations when two helpers include the
+/// same file). A trailing `// comment` after the closing quote is allowed. Cyclic includes
+/// return `PackageError::Invalid`.
 fn expand_wgsl(
     name: &str,
     text: &dyn Fn(&str) -> Result<String, PackageError>,
@@ -219,7 +233,12 @@ fn expand_wgsl(
                 "cyclic WGSL #include involving `{name}`"
             )));
         }
-        let src = text(name)?;
+        let src = match name.strip_prefix("core/") {
+            Some(_) => crate::wgsl::core_module(name)
+                .ok_or_else(|| PackageError::Invalid(format!("no core WGSL module `{name}`")))?
+                .to_string(),
+            None => text(name)?,
+        };
         stack.push(name.to_string());
         for line in src.lines() {
             let trimmed = line.trim();
@@ -373,35 +392,17 @@ impl ToolDef {
                 pixel_wgsl,
                 pixel_when_default,
             } => ToolKind::Filter(graph(passes, pixel_wgsl, pixel_when_default)?),
-            KindManifest::MaskModifier { passes } => {
-                ToolKind::MaskModifier(graph(passes, None, Vec::new())?)
-            }
             KindManifest::Demosaic { passes, patterns } => ToolKind::Demosaic(DemosaicDef {
                 graph: graph(passes, None, Vec::new())?,
                 patterns,
             }),
             KindManifest::Geometry {
-                map,
-                inverse_wgsl,
-                field_param,
+                wgsl: w,
                 changes_frame,
-            } => {
-                let map = match map {
-                    MapManifest::Analytic => GeometryMap::Analytic {
-                        inverse_wgsl: wgsl(&inverse_wgsl.ok_or_else(|| {
-                            PackageError::Invalid("analytic geometry needs `inverse_wgsl`".into())
-                        })?)?,
-                    },
-                    MapManifest::Displacement => GeometryMap::Displacement {
-                        field_param: field_param.ok_or_else(|| {
-                            PackageError::Invalid(
-                                "displacement geometry needs `field_param`".into(),
-                            )
-                        })?,
-                    },
-                };
-                ToolKind::Geometry(GeometryDef { map, changes_frame })
-            }
+            } => ToolKind::Geometry(GeometryDef {
+                inverse_wgsl: wgsl(&w)?,
+                changes_frame,
+            }),
         };
         let halo: Option<HaloFn> = match m.halo {
             None => None,
@@ -491,7 +492,6 @@ type = "filter"
 [[kind.passes]]
 name = "out"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "out", format = "rgba32f" }
 "#;
 
@@ -649,6 +649,112 @@ writes = { name = "out", format = "rgba32f" }
         .unwrap();
         ToolDef::from_dir(&pkg).unwrap();
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn input_output_and_placement_default_to_a_middle_rgb_image_tool() {
+        let toml = MANIFEST
+            .replace("input = \"rgb\"\n", "")
+            .replace("output = \"image\"\n", "")
+            .replace("placement = \"middle\"\n", "");
+        let files = [
+            ("tool.toml", toml.as_str()),
+            ("icon.svg", "<svg/>"),
+            ("main.wgsl", "fn main() {}\n"),
+        ];
+        let def = build(&files).unwrap();
+        assert_eq!(def.input, InputKind::Rgb);
+        assert_eq!(def.output, ToolOutput::Image);
+        assert_eq!(def.placement, Placement::Middle);
+    }
+
+    #[test]
+    fn unknown_manifest_keys_are_refused() {
+        let load = |toml: String| {
+            let files = [
+                ("tool.toml", toml.as_str()),
+                ("icon.svg", "<svg/>"),
+                ("main.wgsl", "fn main() {}\n"),
+            ];
+            build(&files).map(|_| ())
+        };
+        let typo = MANIFEST.replace("placement = ", "placment = ");
+        assert!(matches!(load(typo), Err(PackageError::Manifest(_))), "top level");
+        let kind = MANIFEST.replace("type = \"filter\"", "type = \"filter\"\npixel_wsgl = \"x\"");
+        assert!(matches!(load(kind), Err(PackageError::Manifest(_))), "[kind]");
+        let pass = MANIFEST.replace("wgsl = \"main.wgsl\"", "wgsl = \"main.wgsl\"\nwhen_ = []");
+        assert!(matches!(load(pass), Err(PackageError::Manifest(_))), "a pass");
+        let param = format!(
+            "{MANIFEST}\n[[params]]\nkey = \"a\"\nlabel = \"A\"\nhiden = true\n\
+             kind = {{ float = {{ default = 0.0, min = 0.0, max = 1.0 }} }}\n"
+        );
+        assert!(matches!(load(param), Err(PackageError::Manifest(_))), "a param");
+        let kind_field = format!(
+            "{MANIFEST}\n[[params]]\nkey = \"a\"\nlabel = \"A\"\n\
+             kind = {{ float = {{ default = 0.0, min = 0.0, max = 1.0, unti = \"stops\" }} }}\n"
+        );
+        assert!(matches!(load(kind_field), Err(PackageError::Manifest(_))), "a param kind");
+        // The old geometry and mask modifier grammar is gone.
+        let geometry = MANIFEST.replace(
+            "type = \"filter\"",
+            "type = \"geometry\"\nmap = \"analytic\"\ninverse_wgsl = \"main.wgsl\"",
+        );
+        assert!(matches!(load(geometry), Err(PackageError::Manifest(_))), "map");
+        let modifier = MANIFEST.replace("type = \"filter\"", "type = \"mask_modifier\"");
+        assert!(matches!(load(modifier), Err(PackageError::Manifest(_))), "mask_modifier");
+    }
+
+    #[test]
+    fn enum_options_take_a_label_or_a_key_and_label() {
+        let toml = format!(
+            "{MANIFEST}\n[[params]]\nkey = \"mode\"\nlabel = \"Mode\"\n\
+             kind = {{ enum = {{ default = 0, options = [\"As Shot\", \"4:5\", \"90°\", \
+             {{ key = \"custom_light\", label = \"Custom\" }}, {{ label = \"Fill Light\" }}] }} }}\n"
+        );
+        let files = [
+            ("tool.toml", toml.as_str()),
+            ("icon.svg", "<svg/>"),
+            ("main.wgsl", "fn main() {}\n"),
+        ];
+        let def = build(&files).unwrap();
+        let ParamKind::Enum { options, .. } = &def.params[0].kind else {
+            panic!("expected an enum")
+        };
+        let keys: Vec<_> = options.iter().map(|o| o.key.as_str()).collect();
+        let labels: Vec<_> = options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(keys, ["as_shot", "4_5", "90", "custom_light", "fill_light"]);
+        assert_eq!(labels, ["As Shot", "4:5", "90°", "Custom", "Fill Light"]);
+        // Saved edits keep the option's index.
+        let v = crate::params::ParamValue::Enum(3);
+        assert_eq!(serde_json::to_string(&v).unwrap(), r#"{"enum":3}"#);
+    }
+
+    #[test]
+    fn core_modules_are_included_from_the_app_not_the_package() {
+        let files = [
+            ("tool.toml", MANIFEST),
+            ("icon.svg", "<svg/>"),
+            (
+                "main.wgsl",
+                "#include \"core/oklab.wgsl\"\n#include \"./core/oklab.wgsl\"\nfn main() {}\n",
+            ),
+            ("core/oklab.wgsl", "// the package's own copy\n"),
+        ];
+        let def = build(&files).unwrap();
+        let ToolKind::Filter(graph) = &def.kind else {
+            panic!("expected a filter")
+        };
+        let wgsl = &graph.passes[0].wgsl;
+        assert_eq!(count(wgsl, "fn core_to_oklab("), 1, "{wgsl}");
+        assert!(!wgsl.contains("the package's own copy"), "{wgsl}");
+        let files = [
+            ("tool.toml", MANIFEST),
+            ("icon.svg", "<svg/>"),
+            ("main.wgsl", "#include \"core/nope.wgsl\"\nfn main() {}\n"),
+        ];
+        assert!(
+            matches!(build(&files), Err(PackageError::Invalid(m)) if m.contains("core/nope.wgsl"))
+        );
     }
 
     #[test]

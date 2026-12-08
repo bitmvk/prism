@@ -337,7 +337,7 @@ const LOCUS_KELVIN: (f64, f64) = (1667.0, 50000.0);
 /// `tint` here is the offset from the locus along its normal in units of 1e-4 Δuv (CIE 1960),
 /// positive = below the locus (magenta). White Balance names whites in [`Cct`]'s Lightroom
 /// units instead, which convert in [`Cct::xy`] (and in WGSL where the shader calls
-/// `core_cct_to_xy`).
+/// `core_cct_to_xy` from `core/cct.wgsl`).
 pub fn cct_to_xy(kelvin: f64, tint: f64) -> Chromaticity {
     // `t` is inside the domain, or one tangent step past its top.
     let planck = |t: f64| {

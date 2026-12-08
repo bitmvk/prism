@@ -11,8 +11,6 @@ id = "builtin.geometry"
 version = 6
 name = "Geometry"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
 placement = "late"
 category = "geometry"
 
@@ -20,8 +18,7 @@ identity_at_default = true
 
 [kind]
 type = "geometry"
-map = "analytic"
-inverse_wgsl = "inverse.wgsl"
+wgsl = "inverse.wgsl"
 changes_frame = true
 
 # Forward order (input -> output): distortion -> vertical/horizontal keystone -> rotate ->

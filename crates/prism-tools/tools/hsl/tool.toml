@@ -2,9 +2,6 @@ id = "builtin.hsl"
 version = 1
 name = "HSL"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
-placement = "middle"
 category = "color"
 
 identity_at_default = true

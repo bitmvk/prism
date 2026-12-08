@@ -63,15 +63,6 @@ impl Size {
     }
 }
 
-/// Integer pixel rectangle at render resolution.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PxRect {
-    pub x: i32,
-    pub y: i32,
-    pub w: u32,
-    pub h: u32,
-}
-
 /// Row-major 3×3 matrix. Color math runs in f64 on the CPU and is uploaded as f32.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mat3(pub [[f64; 3]; 3]);

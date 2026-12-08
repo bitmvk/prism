@@ -206,7 +206,7 @@ impl WbSchema {
             .iter()
             .find_map(|p| match (&p.key[..], &p.kind) {
                 ("mode", ParamKind::Enum { options, .. }) => {
-                    options.iter().position(|o| o == "Custom")
+                    options.iter().position(|o| o.key == "custom")
                 }
                 _ => None,
             })

@@ -5,7 +5,6 @@ version = 2
 name = "Lens Corrections"
 icon = "icon.svg"
 input = "mosaic"
-output = "image"
 placement = "early"
 category = "optics"
 

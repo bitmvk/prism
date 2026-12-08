@@ -2,9 +2,7 @@ id = "builtin.mask.linear"
 version = 1
 name = "Linear Gradient"
 icon = "icon.svg"
-input = "rgb"
 output = "mask"
-placement = "middle"
 category = "masking"
 
 [kind]

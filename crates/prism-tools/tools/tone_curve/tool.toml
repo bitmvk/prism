@@ -4,9 +4,6 @@ id = "builtin.tone_curve"
 version = 2
 name = "Tone Curve"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
-placement = "middle"
 category = "light"
 
 identity_at_default = true

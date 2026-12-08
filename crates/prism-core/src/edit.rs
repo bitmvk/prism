@@ -117,7 +117,7 @@ pub struct MaskLayer {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Mask {
     pub layers: Vec<MaskLayer>,
-    /// Instances of `MaskModifier` tools, applied in order after combining.
+    /// Instances of mask modifier tools (`input = "mask"`), applied in order after combining.
     pub modifiers: Vec<Instance>,
     pub invert: bool,
 }
@@ -160,7 +160,7 @@ pub struct EditRecord {
     /// Bottom (index 0) runs first. Order is user-controlled.
     pub stack: Vec<StackEntry>,
     pub output: OutputTarget,
-    /// Baked and frozen data (ML masks, frozen masks, LUTs, displacement fields).
+    /// Baked and frozen data (ML masks, frozen masks, LUTs).
     pub blobs: BTreeMap<BlobRef, Blob>,
     pub next_id: u64,
 }

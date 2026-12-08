@@ -1,3 +1,4 @@
+#include "core/srgb.wgsl"
 // The LUT is applied to sRGB values (Rec.709 primaries, sRGB curve): the usual .cube convention.
 fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {
     if (p.lut.present == 0u) { return px; }

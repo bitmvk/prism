@@ -2,8 +2,6 @@ id = "builtin.sharpen"
 version = 1
 name = "Sharpen"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
 placement = "late"
 category = "detail"
 
@@ -17,7 +15,6 @@ type = "filter"
 [[kind.passes]]
 name = "blur_h"
 wgsl = "blur_h.wgsl"
-reads = ["input"]
 writes = { name = "h", format = "rgba16f" }
 
 [[kind.passes]]
@@ -29,7 +26,7 @@ writes = { name = "blur", format = "rgba16f" }
 [[kind.passes]]
 name = "combine"
 wgsl = "combine.wgsl"
-reads = ["input", "blur"]
+reads = ["blur"]
 writes = { name = "out", format = "rgba32f" }
 
 [[params]]

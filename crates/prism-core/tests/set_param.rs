@@ -3,8 +3,8 @@
 
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{
-    BezierPath, ColorRamp, Curve, ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, Params,
-    PathPoint, RangeVal, Stroke, StrokePoint, WheelVal,
+    ColorRamp, Curve, ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, Params,
+    RangeVal, Stroke, StrokePoint, WheelVal,
 };
 use prism_core::tool::{
     Callbacks, Ctx, Icon, InputKind, OnChangeFn, Placement, ToolDef, ToolKind, ToolOutput,
@@ -17,7 +17,6 @@ fn spec(key: &str, kind: ParamKind) -> ParamSpec {
         key: key.into(),
         label: key.into(),
         kind,
-        group: None,
         hidden: false,
         gesture: true,
     }
@@ -28,7 +27,6 @@ fn float(default: f32, min: f32, max: f32) -> ParamKind {
         default,
         min,
         max,
-        soft: None,
         unit: Default::default(),
     }
 }
@@ -127,6 +125,7 @@ fn compound_tool() -> ToolDef {
                     hi: 1.0,
                     feather: 0.1,
                 },
+                picker: false,
             },
         ),
         spec(
@@ -148,7 +147,6 @@ fn compound_tool() -> ToolDef {
                 default: Mat3::IDENTITY,
             },
         ),
-        spec("path", ParamKind::Path),
         spec("strokes", ParamKind::Strokes),
         spec(
             "count",
@@ -335,17 +333,6 @@ fn compound_float_values_must_be_finite() {
             ])),
         ),
         (
-            "path",
-            ParamValue::Path(BezierPath {
-                closed: false,
-                points: vec![PathPoint {
-                    at: p,
-                    handle_in: Pt::default(),
-                    handle_out: Pt::default(),
-                }],
-            }),
-        ),
-        (
             "strokes",
             ParamValue::Strokes(vec![Stroke {
                 points: vec![StrokePoint {
@@ -360,7 +347,7 @@ fn compound_float_values_must_be_finite() {
         ),
     ];
     for path_s in [
-        "point", "rect", "color", "wheel", "range", "curve", "gradient", "matrix", "path",
+        "point", "rect", "color", "wheel", "range", "curve", "gradient", "matrix",
         "strokes",
     ] {
         let v = bad.remove(0).1;

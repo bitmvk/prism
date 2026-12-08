@@ -41,7 +41,7 @@ use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
 use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, Unit};
 use prism_core::tool::{
-    Ctx, DragFn, PointerKind, StrokeEvent, StrokeFn, ToolDef, ToolId, ToolKind,
+    Ctx, DragFn, StrokeEvent, StrokeFn, ToolDef, ToolId, ToolKind,
 };
 use prism_core::{Engine, Instance, Params};
 use rune::tok::{self, type_};
@@ -2202,8 +2202,6 @@ fn stroke_point(
         phase,
         at,
         pressure: 1.0,
-        tilt: None,
-        pointer: PointerKind::Touch,
     };
     (st.callback)(&mut st.scratch, &st.ctx, ev);
     st.dirty = true;
