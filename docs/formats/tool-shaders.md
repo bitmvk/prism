@@ -258,7 +258,7 @@ Shader errors name your file and line, through `#include`s and the app's generat
 
 ```
 lib/helper.wgsl:3: no definition in scope for identifier: `missing`
-  --> lib/helper.wgsl:3
+  --> lib/helper.wgsl:3: unknown identifier
    | fn helper(c: vec4f) -> vec4f { return c * missing; }
 ```
 
