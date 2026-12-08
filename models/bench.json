@@ -626,8 +626,7 @@
       "bytes": 139034476,
       "accelerators": [
         "cpu",
-        "gpu",
-        "npu"
+        "gpu"
       ],
       "reference": true
     },
@@ -653,32 +652,7 @@
       "bytes": 69761456,
       "accelerators": [
         "cpu",
-        "gpu",
-        "npu"
-      ]
-    },
-    {
-      "model": "FBA 512",
-      "id": "bench.fba-512-a16w8-npu",
-      "name": "FBA a16w8 NPU (512)",
-      "kind": "matting",
-      "format": "tflite",
-      "description": "16-bit activations, 8-bit weights; float stem, head and GroupNorm scaling",
-      "input": {
-        "name": "image",
-        "sizes": [
-          512
-        ]
-      },
-      "output": {
-        "index": 0,
-        "channel": 0
-      },
-      "url": "https://github.com/bitmvk/prism/releases/download/models-fba-litert-2/fba-512-a16w8-npu.tflite",
-      "sha256": "8ac470aba4c4cf7dad49a9074889aaf41b5e604fe9af803b6feeca228f1961f4",
-      "bytes": 36183464,
-      "accelerators": [
-        "npu"
+        "gpu"
       ]
     },
     {
@@ -703,8 +677,7 @@
       "bytes": 139034524,
       "accelerators": [
         "cpu",
-        "gpu",
-        "npu"
+        "gpu"
       ],
       "reference": true
     },
@@ -730,8 +703,7 @@
       "bytes": 69761504,
       "accelerators": [
         "cpu",
-        "gpu",
-        "npu"
+        "gpu"
       ]
     }
   ]

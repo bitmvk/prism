@@ -98,6 +98,8 @@ fn the_store_runs_a_tflite_model() {
     )
     .unwrap();
     assert_eq!(s.installed().len(), 1);
+    // A `.tflite` has no default target on the host (`Manifest::targets`).
+    s.set_targets("test.brightness", vec![Accelerator::Cpu]);
     let size = Size::new(64, 64);
     let image = CpuImage {
         size,
@@ -111,7 +113,7 @@ fn the_store_runs_a_tflite_model() {
             })
             .collect(),
     };
-    // A GPU model: without a GPU here (no GPU accelerator library), it runs on the CPU.
+    // On the CPU, as set above.
     {
         let mask = s
             .run(

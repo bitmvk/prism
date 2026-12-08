@@ -174,28 +174,6 @@
       "url": "https://github.com/bitmvk/prism/releases/download/models-fba-litert-1/fba-1024-fp16.tflite",
       "sha256": "42675c11f3bb122dd76368ec22b4ef2c03739036c25ce4fff2094341f66c2e23",
       "bytes": 69761504
-    },
-    {
-      "id": "fba-512-8bit",
-      "name": "FBA 8-bit (512)",
-      "kind": "matting",
-      "format": "tflite",
-      "runs_on": "npu",
-      "description": "Edge refinement (Matting) for hair and fur, in 512 px tiles. Runs on the NPU.",
-      "license": "MIT code; weights research-only",
-      "input": {
-        "name": "image",
-        "sizes": [
-          512
-        ]
-      },
-      "output": {
-        "index": 0,
-        "channel": 0
-      },
-      "url": "https://github.com/bitmvk/prism/releases/download/models-fba-litert-2/fba-512-a16w8-npu.tflite",
-      "sha256": "8ac470aba4c4cf7dad49a9074889aaf41b5e604fe9af803b6feeca228f1961f4",
-      "bytes": 36183464
     }
   ]
 }
