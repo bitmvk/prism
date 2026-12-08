@@ -677,15 +677,16 @@ pub fn validate(src: &str) -> Result<naga::Module, ShaderError> {
     Ok(module)
 }
 
-/// Validates `module` with every check on (as wgpu will).
+/// Validates `module` with every check on (as wgpu will). The error is boxed: it is large.
 pub(crate) fn validate_module(
     module: &naga::Module,
-) -> Result<naga::valid::ModuleInfo, naga::WithSpan<naga::valid::ValidationError>> {
+) -> Result<naga::valid::ModuleInfo, Box<naga::WithSpan<naga::valid::ValidationError>>> {
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),
     )
     .validate(module)
+    .map_err(Box::new)
 }
 
 /// Byte ranges of the comments in WGSL `src` (`// …` and nested `/* … */`).

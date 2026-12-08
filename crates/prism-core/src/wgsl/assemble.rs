@@ -421,7 +421,7 @@ pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit
         PassForm::Raw => "main",
         PassForm::Run => {
             let scalar = run_returns_scalar(&src, pass, args.len())?;
-            let mut call = format!("run(PassCtx(px, dims), core_internal_params");
+            let mut call = String::from("run(PassCtx(px, dims), core_internal_params");
             for a in &args {
                 call.push_str(&format!(", {a}"));
             }
