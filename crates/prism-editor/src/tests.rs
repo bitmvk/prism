@@ -226,6 +226,7 @@ pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
     reveal_in(rt, "export-options", key, 0.0);
     // Settings' page reaches under the system bar at the bottom.
     reveal_in(rt, "settings-body", key, 80.0);
+    reveal_in(rt, "settings-dialog-body", key, 0.0);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);

@@ -1,6 +1,6 @@
 //! AI masks in the editor: the installed models ([`prism_ml::ModelStore`], handed to the
-//! engine as the runner of `builtin.mask.subject`), Settings' AI models section (the remote
-//! catalog, downloads, removal, the default model), and Subject / Background layers: a new
+//! engine as the runner of `builtin.mask.subject`), Settings' AI masks page (the remote
+//! catalog, downloads, removal, the default model, edge refinement), and Subject / Background layers: a new
 //! one takes the default model ([`default_model`]), which its model dropdown changes (each
 //! model's "…" menu makes it the default or sets where it runs, [`Popup`]); its mask
 //! settings, its Make mask button, and the progress dialog of its run (a worker thread;
@@ -12,6 +12,7 @@
 use crate::Quality;
 use crate::jobs::Jobs;
 use crate::settings::Targets;
+use crate::settings_ui::radio_row;
 use crate::{State, ToastKind, tok, type_};
 use prism_core::edit::InstanceId;
 use prism_core::params::ParamValue;
@@ -434,93 +435,211 @@ fn remove_model(s: &mut State, id: &str) {
     s.ai.refresh();
 }
 
-// ── settings section ────────────────────────────────────────────────
+// ── Settings page ───────────────────────────────────────────────────
 
 fn megabytes(bytes: u64) -> String {
     format!("{:.0} MB", bytes as f64 / 1e6)
 }
 
-/// Settings' AI models section: every catalog model (and any installed one the catalog no
-/// longer lists) with Download, Cancel or Remove.
-pub(crate) fn settings_section(s: &State) -> El {
-    let t = tok::theme(true);
-    let mut c = col()
-        .key("settings-ai")
-        .w_full()
-        .pt(16.0)
-        .gap(2.0)
-        .child(text("AI masks").font(rune::TextStyle::new(17.0, 600.0)).color(t.text))
-        .child(
-            text("Subject and Background masks run a model on this device. Download the models you want to use; they stay on the device and work offline. New masks use the Default model; a mask can pick another from its model menu.")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        );
-    c = c.children(edge_refinement(s, "settings-ai-refine"));
-    c = c.children(matting_model(s, "settings-ai-matting").into_iter().flatten());
-    let catalog: Vec<CatalogEntry> = match &s.ai.catalog {
-        CatalogState::Loaded(c) => c.models.clone(),
-        _ => Vec::new(),
-    };
-    let mut ids: Vec<String> = catalog.iter().map(|e| e.manifest.id.clone()).collect();
-    for m in &s.ai.installed {
-        if !ids.contains(&m.manifest.id) {
-            ids.push(m.manifest.id.clone());
-        }
-    }
-    for id in ids {
-        let entry = catalog.iter().find(|e| e.manifest.id == id).cloned();
-        let installed = s.ai.installed_model(&id);
-        c = c.child(model_row(s, &id, entry, installed));
-    }
-    if s.ai.store.is_none() {
-        return c.child(
-            text("Models can't be kept on this device.")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        );
-    }
-    let status = match &s.ai.catalog {
-        CatalogState::NotLoaded => Some(("Show available models", true)),
-        CatalogState::Loading => Some(("Loading the list of models…", false)),
-        CatalogState::Failed(_) => Some(("Couldn't load the list of models. Try again", true)),
-        CatalogState::Loaded(_) => None,
-    };
-    if let Some((label, active)) = status {
-        let b = crate::segment_button("settings-ai-catalog".into(), label, false);
-        c = c.child(el().w_full().py(8.0).child(if active {
-            b.on_press(load_catalog)
-        } else {
-            b.disabled(true)
-        }));
-    }
-    if let CatalogState::Failed(e) = &s.ai.catalog {
-        c = c.child(
-            text(e.clone())
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        );
-    }
-    c
+/// The edge refinement choices: the setting, its label and its rows' key suffix.
+const REFINES: [(Refine, &str, &str); 4] = [
+    (Refine::Off, "Off", "off"),
+    (Refine::TwoPass, "2 passes", "two-pass"),
+    (Refine::Matting, "Matting", "matting"),
+    (Refine::TwoPassMatting, "2 passes + matting", "two-pass-matting"),
+];
+
+/// What edge refinement does, under its title.
+const REFINE_ABOUT: &str = "2 passes runs the model a second time on the area around the subject, for finer edges. It takes about twice as long. Matting refines the edge (hair, fur) with a matting model, downloaded below; it takes longer still. Applies to new masks and Redo mask.";
+
+/// What the matting model setting does, under its title.
+const MATTING_ABOUT: &str = "The model that mats the edge; each one's description is with its download below. One whose tiles are larger than the photo gives way to one that fits.";
+
+fn refine_label(r: Refine) -> &'static str {
+    REFINES.iter().find(|x| x.0 == r).map_or("Off", |x| x.1)
 }
 
-/// The Edge refinement setting: its title, its explanation, then a radio list, one row per
-/// choice (a radio mark and its label), keyed `{key}-off`, `{key}-two-pass`, `{key}-matting`
-/// and `{key}-two-pass-matting`. A list, not a segmented control: the four labels don't fit
-/// one row on a phone.
+/// The name of installed model `id`, or `id` itself.
+fn model_name(s: &State, id: &str) -> String {
+    s.ai
+        .installed_model(id)
+        .map_or_else(|| id.to_string(), |m| m.manifest.name.clone())
+}
+
+/// The installed subject models this device runs: the ones a mask can default to.
+fn default_candidates(s: &State) -> Vec<&Installed> {
+    (s.ai.subject_models().into_iter())
+        .filter(|m| m.manifest.can_run())
+        .collect()
+}
+
+/// The AI masks category's summary on the Settings list: the default model and edge
+/// refinement, or that no model is downloaded.
+pub(crate) fn settings_summary(s: &State) -> String {
+    let default = default_model(s);
+    if default.is_empty() {
+        return "No models downloaded".into();
+    }
+    format!(
+        "{} · Edge refinement: {}",
+        model_name(s, &default),
+        refine_label(s.settings.ai_refine).to_lowercase()
+    )
+}
+
+/// Settings' AI masks page: how masks are made (edge refinement, the matting file while
+/// matting is on, the default model), then every catalog model (and any installed one the
+/// catalog no longer lists) with Download, Cancel, Update or Remove, then the performance
+/// test ([`crate::ai_bench::section`]).
+pub(crate) fn settings_page(s: &State) -> Vec<El> {
+    use crate::settings_ui::{Tone, action_row, choice_row, group, note, section};
+    let mut out = vec![note(
+        "Subject and Background masks run a model on this device. Download the models you want to use; they stay on the device and work offline.",
+    )];
+    let mut masks = vec![choice_row(
+        "settings-ai-refine",
+        "Edge refinement",
+        refine_label(s.settings.ai_refine),
+        refine_choices,
+    )];
+    if s.settings.ai_refine.matting() && !matting_files(s).is_empty() {
+        let name = matting_choice(s).map(|id| model_name(s, &id)).unwrap_or_default();
+        masks.push(choice_row("settings-ai-matting", "Matting model", name, matting_choices));
+    }
+    if !default_candidates(s).is_empty() {
+        let name = model_name(s, &default_model(s));
+        masks.push(choice_row("settings-ai-default", "Default model", name, default_choices));
+    }
+    out.push(section("Masks"));
+    out.push(group(masks));
+    out.push(note(
+        "New masks use the default model; a mask can pick another from its model menu.",
+    ));
+
+    out.push(section("Models"));
+    if s.ai.store.is_none() {
+        out.push(note("Models can't be kept on this device."));
+    } else {
+        let catalog: Vec<CatalogEntry> = match &s.ai.catalog {
+            CatalogState::Loaded(c) => c.models.clone(),
+            _ => Vec::new(),
+        };
+        let mut ids: Vec<String> = catalog.iter().map(|e| e.manifest.id.clone()).collect();
+        for m in &s.ai.installed {
+            if !ids.contains(&m.manifest.id) {
+                ids.push(m.manifest.id.clone());
+            }
+        }
+        let mut rows: Vec<El> = (ids.iter())
+            .filter_map(|id| {
+                let entry = catalog.iter().find(|e| &e.manifest.id == id).cloned();
+                model_row(s, id, entry, s.ai.installed_model(id))
+            })
+            .collect();
+        let status = match &s.ai.catalog {
+            CatalogState::NotLoaded => Some(("Show available models", None, true)),
+            CatalogState::Loading => Some(("Loading the list of models…", None, false)),
+            CatalogState::Failed(e) => Some((
+                "Couldn't load the list of models",
+                Some(format!("{e}. Tap to try again.")),
+                true,
+            )),
+            CatalogState::Loaded(_) => None,
+        };
+        if let Some((label, detail, active)) = status {
+            let press: Option<crate::settings_ui::Press> = if active {
+                Some(std::rc::Rc::new(|s: &mut State, _: &mut rune::Tx| load_catalog(s)))
+            } else {
+                None
+            };
+            rows.push(action_row("settings-ai-catalog", label, detail, Tone::Plain, press));
+        }
+        if !rows.is_empty() {
+            out.push(group(rows));
+        }
+    }
+    out.extend(crate::ai_bench::section(s));
+    out
+}
+
+/// Settings' edge refinement dialog, rows keyed `settings-ai-refine-{off,two-pass,...}`.
+fn refine_choices(s: &State) -> crate::settings_ui::Choices {
+    crate::settings_ui::Choices {
+        title: "Edge refinement",
+        message: Some(REFINE_ABOUT.into()),
+        key: "settings-ai-refine",
+        options: (REFINES.into_iter())
+            .map(|(r, label, k)| {
+                crate::settings_ui::Choice::new(
+                    format!("settings-ai-refine-{k}"),
+                    label,
+                    s.settings.ai_refine == r,
+                    move |s| set_refine(s, r),
+                )
+            })
+            .collect(),
+        extra: Vec::new(),
+        ok: None,
+    }
+}
+
+/// Settings' matting model dialog: the installed matting files this device runs, keyed
+/// `settings-ai-matting-{id}`, the one bakes run marked.
+fn matting_choices(s: &State) -> crate::settings_ui::Choices {
+    let chosen = matting_choice(s);
+    crate::settings_ui::Choices {
+        title: "Matting model",
+        message: Some(MATTING_ABOUT.into()),
+        key: "settings-ai-matting",
+        options: (matting_files(s).into_iter())
+            .map(|m| {
+                let id = m.manifest.id.clone();
+                let on = chosen.as_deref() == Some(id.as_str());
+                crate::settings_ui::Choice::new(
+                    format!("settings-ai-matting-{id}"),
+                    m.manifest.name.clone(),
+                    on,
+                    move |s| set_matting(s, &id),
+                )
+            })
+            .collect(),
+        extra: Vec::new(),
+        ok: None,
+    }
+}
+
+/// Settings' default model dialog: the installed subject models this device runs, keyed
+/// `settings-ai-default-{id}`.
+fn default_choices(s: &State) -> crate::settings_ui::Choices {
+    let current = default_model(s);
+    crate::settings_ui::Choices {
+        title: "Default model",
+        message: Some("The model new Subject and Background masks use.".into()),
+        key: "settings-ai-default",
+        options: (default_candidates(s).into_iter())
+            .map(|m| {
+                let id = m.manifest.id.clone();
+                crate::settings_ui::Choice::new(
+                    format!("settings-ai-default-{id}"),
+                    m.manifest.name.clone(),
+                    current == id,
+                    move |s| set_default(s, &id),
+                )
+            })
+            .collect(),
+        extra: Vec::new(),
+        ok: None,
+    }
+}
+
+/// The Edge refinement setting of a layer's mask settings card: its title, its explanation,
+/// then a radio list, one row per choice, keyed `{key}-off`, `{key}-two-pass`,
+/// `{key}-matting` and `{key}-two-pass-matting`. A list, not a segmented control: the four
+/// labels don't fit one row on a phone.
 fn edge_refinement(s: &State, key: &str) -> [El; 3] {
     let t = tok::theme(true);
-    let rows = [
-        (Refine::Off, "Off", "off"),
-        (Refine::TwoPass, "2 passes", "two-pass"),
-        (Refine::Matting, "Matting", "matting"),
-        (Refine::TwoPassMatting, "2 passes + matting", "two-pass-matting"),
-    ]
-    .into_iter()
-    .map(|(r, label, k)| {
-        radio_row(format!("{key}-{k}"), label, s.settings.ai_refine == r)
+    let rows = REFINES.into_iter().map(|(r, label, k)| {
+        radio_row(format!("{key}-{k}"), label, None, s.settings.ai_refine == r)
             .on_press(move |s: &mut State| set_refine(s, r))
     });
     [
@@ -528,7 +647,7 @@ fn edge_refinement(s: &State, key: &str) -> [El; 3] {
             .font(type_::TITLE)
             .color(t.text)
             .pt(8.0),
-        text("2 passes runs the model a second time on the area around the subject, for finer edges. It takes about twice as long. Matting refines the edge (hair, fur) with a matting model, downloaded below; it takes longer still. Applies to new masks and Redo mask.")
+        text(REFINE_ABOUT)
             .font(type_::LABEL)
             .color(t.text_secondary)
             .wrap(),
@@ -541,9 +660,10 @@ fn edge_refinement(s: &State, key: &str) -> [El; 3] {
     ]
 }
 
-/// The Matting model setting, while edge refinement mats and a matting file is installed:
-/// its title, its explanation, then a radio list of the installed matting files this
-/// device runs, keyed `{key}-{id}`, the one bakes run marked ([`matting_choice`]).
+/// The Matting model setting of a layer's mask settings card, while edge refinement mats
+/// and a matting file is installed: its title, its explanation, then a radio list of the
+/// installed matting files this device runs, keyed `{key}-{id}`, the one bakes run marked
+/// ([`matting_choice`]).
 fn matting_model(s: &State, key: &str) -> Option<[El; 3]> {
     let t = tok::theme(true);
     let files = matting_files(s);
@@ -554,7 +674,7 @@ fn matting_model(s: &State, key: &str) -> Option<[El; 3]> {
     let rows = files.into_iter().map(|m| {
         let id = m.manifest.id.clone();
         let on = chosen.as_deref() == Some(id.as_str());
-        radio_row(format!("{key}-{id}"), &m.manifest.name, on)
+        radio_row(format!("{key}-{id}"), &m.manifest.name, None, on)
             .on_press(move |s: &mut State| set_matting(s, &id))
     });
     Some([
@@ -562,7 +682,7 @@ fn matting_model(s: &State, key: &str) -> Option<[El; 3]> {
             .font(type_::TITLE)
             .color(t.text)
             .pt(8.0),
-        text("The model that mats the edge; each one's description is with its download below. One whose tiles are larger than the photo gives way to one that fits.")
+        text(MATTING_ABOUT)
             .font(type_::LABEL)
             .color(t.text_secondary)
             .wrap(),
@@ -575,59 +695,24 @@ fn matting_model(s: &State, key: &str) -> Option<[El; 3]> {
     ])
 }
 
-/// A radio row of a settings list: a radio mark and `label`, keyed `key`, `on` when chosen.
-fn radio_row(key: String, label: &str, on: bool) -> El {
-    let t = tok::theme(true);
-    let accent = tok::accent(0, true);
-    let mark = el()
-        .size(20.0, 20.0)
-        .radius(10.0)
-        .center()
-        .border(2.0, if on { accent } else { t.text_secondary })
-        .children(on.then(|| el().size(10.0, 10.0).radius(5.0).fill(accent)))
-        .a11y_hidden();
-    row()
-        .key(key)
-        .w_full()
-        .h(REFINE_ROW_H)
-        .px(8.0)
-        .gap(12.0)
-        .center_y()
-        .radius(10.0)
-        .hover(t.hover)
-        .press(t.press)
-        .role("radio")
-        .checked(on)
-        .label(label)
-        .child(mark)
-        .child(
-            text(label.to_string())
-                .font(type_::BODY)
-                .color(t.text)
-                .min_w(0.0)
-                .shrink()
-                .truncate()
-                .a11y_hidden(),
-        )
-}
-
-/// A settings radio row's height ([`radio_row`]).
-const REFINE_ROW_H: f32 = 44.0;
-
 /// Why a model shows greyed out: an 8-bit file on a phone whose NPU can't run it.
 const CANT_RUN: &str = "This phone's NPU can't run this model.";
 
+/// A model's row on Settings' AI masks page, keyed `settings-ai-model-{id}`: its name, size,
+/// licence and whether it is installed, its description, and at the end Download, Cancel
+/// (while downloading), or Remove (with Update when the catalog has another file for it).
+/// `None` without a manifest.
 fn model_row(
     s: &State,
     id: &str,
     entry: Option<CatalogEntry>,
     installed: Option<&Installed>,
-) -> El {
+) -> Option<El> {
+    use crate::settings_ui::{Tone, row_button};
     let t = tok::theme(true);
-    let manifest = installed
+    let m = installed
         .map(|m| m.manifest.clone())
-        .or_else(|| entry.as_ref().map(|e| e.manifest.clone()));
-    let Some(m) = manifest else { return el() };
+        .or_else(|| entry.as_ref().map(|e| e.manifest.clone()))?;
     let size = installed
         .map(|i| i.bytes)
         .or_else(|| entry.as_ref().map(|e| e.bytes))
@@ -646,27 +731,23 @@ fn model_row(
         .gap(2.0)
         .child(
             text(m.name.clone())
-                .font(type_::TITLE)
+                .font(rune::TextStyle::new(16.0, 500.0))
                 .color(t.text)
-                .truncate(),
+                .wrap(),
         )
         .child(
             text(detail.join(" · "))
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .truncate(),
-        );
-    if !m.description.is_empty() {
-        info = info.child(
-            text(m.description.clone())
-                .font(type_::LABEL)
+                .font(rune::TextStyle::new(13.5, 400.0))
                 .color(t.text_secondary)
                 .wrap(),
         );
-    }
-    if !runs {
+    let notes = [
+        (!m.description.is_empty()).then(|| m.description.clone()),
+        (!runs).then(|| CANT_RUN.to_string()),
+    ];
+    for line in notes.into_iter().flatten() {
         info = info.child(
-            text(CANT_RUN)
+            text(line)
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .wrap(),
@@ -674,10 +755,14 @@ fn model_row(
     }
     let key = |what: &str| format!("settings-ai-{what}-{id}");
     let owned = id.to_string();
+    let remove = |owned: String| {
+        row_button(key("remove"), "Remove", Some(Tone::Danger))
+            .on_press(move |s: &mut State| remove_model(s, &owned))
+    };
     let action = match (s.ai.download_progress(id), installed, entry) {
         (Some(p), _, _) => {
             let pct = p.map_or("…".to_string(), |p| format!("{:.0}%", p * 100.0));
-            crate::segment_button(key("cancel"), &format!("Cancel {pct}"), true)
+            row_button(key("cancel"), &format!("Cancel {pct}"), None)
                 .on_press(move |s: &mut State| cancel_download(s, &owned))
         }
         // The catalog has another file for it (this device's format, a newer build):
@@ -685,45 +770,38 @@ fn model_row(
         (None, Some(i), Some(e))
             if i.bytes != e.bytes || i.manifest.format != e.manifest.format =>
         {
-            row()
+            col()
                 .gap(8.0)
+                .items_end()
                 .child(
-                    crate::segment_button(key("update"), "Update", true)
+                    row_button(key("update"), "Update", Some(Tone::Plain))
                         .on_press(move |s: &mut State| download(s, e.clone())),
                 )
-                .child(
-                    crate::segment_button(key("remove"), "Remove", false)
-                        .on_press(move |s: &mut State| remove_model(s, &owned)),
-                )
+                .child(remove(owned))
         }
-        (None, Some(_), _) => crate::segment_button(key("remove"), "Remove", false)
-            .on_press(move |s: &mut State| remove_model(s, &owned)),
+        (None, Some(_), _) => remove(owned),
         (None, None, Some(_)) if !runs => {
-            crate::segment_button(key("download"), "Download", false).disabled(true)
+            row_button(key("download"), "Download", Some(Tone::Plain))
+                .disabled(true)
+                .opacity(0.5)
         }
-        (None, None, Some(e)) => crate::segment_button(key("download"), "Download", false)
+        (None, None, Some(e)) => row_button(key("download"), "Download", Some(Tone::Plain))
             .on_press(move |s: &mut State| download(s, e.clone())),
         (None, None, None) => el(),
     };
-    // An installed subject model can be the default; the default shows lit.
-    let default = (runs && installed.is_some_and(|m| m.manifest.kind == Kind::Subject)).then(|| {
-        let on = default_model(s) == id;
-        let owned = id.to_string();
-        crate::segment_button(key("default"), "Default", on)
-            .role("radio")
-            .checked(on)
-            .on_press(move |s: &mut State| set_default(s, &owned))
-    });
-    row()
-        .key(format!("settings-ai-model-{id}"))
-        .opacity(if runs { 1.0 } else { 0.45 })
-        .w_full()
-        .py(8.0)
-        .gap(12.0)
-        .center_y()
-        .child(info)
-        .children(default)
-        .child(action)
+    Some(
+        row()
+            .key(format!("settings-ai-model-{id}"))
+            .opacity(if runs { 1.0 } else { 0.45 })
+            .w_full()
+            .min_h(56.0)
+            .px(16.0)
+            .py(12.0)
+            .gap(16.0)
+            .center_y()
+            .child(info)
+            .child(action),
+    )
 }
 
 /// The tool data AI mask bakes run with: the model store, the refinement setting and the

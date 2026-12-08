@@ -2,8 +2,8 @@
 //! ([`crate::app_data`]) and never part of a photo's edit. A plain struct with defaults, each
 //! field stored under its own key: a field missing or unreadable (an older or newer app) takes
 //! its default without touching the others. A new field needs its key in [`Settings::load`]
-//! and [`Settings::store`]. Changed on the Settings screen
-//! ([`crate::library_ui::settings_view`]) and, for the pins, the tool row.
+//! and [`Settings::store`]. Changed on the Settings screen ([`crate::settings_ui`]) and,
+//! for the pins, the tool row.
 
 use crate::export::{
     BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, ExportQuality, FileFormat,

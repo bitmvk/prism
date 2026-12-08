@@ -328,22 +328,22 @@ fn edge_refinement_is_a_radio_list_that_fits_a_narrow_phone() {
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.ai.popup, None);
-    rt.update(|s, _| s.lib.screen = crate::library_ui::Screen::Settings);
+    // On Settings' AI masks page, the Edge refinement row opens the same list in a dialog.
+    rt.update(|s, _| {
+        s.lib.screen = crate::library_ui::Screen::Settings;
+        s.lib.settings.page = Some("ai");
+    });
     rt.frame(1.0);
     assert_eq!(rt.state.lib.screen, crate::library_ui::Screen::Settings);
-    // The AI section is far down the page: scroll to it, as a finger would.
-    for _ in 0..60 {
-        if rt.find("settings-ai-refine-list").is_some() {
-            break;
-        }
-        let body = crate::tests::element_rect(&rt, "settings-body");
-        rt.wheel_xy(body[0] + body[2] * 0.5, body[1] + body[3] * 0.5, 0.0, -200.0);
-        rt.frame(1.0);
-    }
+    tap(&mut rt, "settings-ai-refine");
+    rt.frame(1.0);
     check(&rt, "settings-ai-refine", Refine::TwoPassMatting);
     tap(&mut rt, "settings-ai-refine-off");
     rt.frame(1.0);
     assert_eq!(rt.state.settings.ai_refine, Refine::Off);
+    assert!(rt.find("settings-dialog").is_none(), "a pick closes the dialog");
+    tap(&mut rt, "settings-ai-refine");
+    rt.frame(1.0);
     check(&rt, "settings-ai-refine", Refine::Off);
 }
 
@@ -478,6 +478,11 @@ fn settings_lists_installed_models_and_removes_one() {
         models: Vec::new(),
     });
     tap(&mut rt, "library-settings");
+    tap(&mut rt, "settings-cat-ai");
+    // Its Default model dialog lists it.
+    tap(&mut rt, "settings-ai-default");
+    tap(&mut rt, &format!("settings-ai-default-{MODEL_ID}"));
+    assert_eq!(rt.state.settings.default_model.as_deref(), Some(MODEL_ID));
     tap(&mut rt, &format!("settings-ai-remove-{MODEL_ID}"));
     assert!(rt.state.ai.subject_models().is_empty());
     assert!(rt.state.ai.store.as_ref().unwrap().installed().is_empty());
@@ -549,7 +554,9 @@ fn settings_offers_the_performance_test() {
         models: Vec::new(),
     });
     tap(&mut rt, "library-settings");
+    tap(&mut rt, "settings-cat-ai");
     assert!(rt.find("settings-ai-bench-run").is_some());
+    assert!(rt.find("settings-ai-bench-remove").is_some(), "its files can be removed");
     assert!(!rt.state.ai_bench.busy());
 }
 
@@ -572,6 +579,7 @@ fn a_model_with_a_newer_catalog_file_offers_update() {
             models: vec![entry],
         });
         tap(&mut rt, "library-settings");
+        tap(&mut rt, "settings-cat-ai");
         assert_eq!(
             rt.find(&format!("settings-ai-update-{MODEL_ID}")).is_some(),
             update
@@ -655,4 +663,27 @@ fn the_matting_model_list_picks_the_file_bakes_run() {
     assert_eq!(rt.state.settings.ai_matting.as_deref(), Some("modnet"));
     assert!(checked(&rt, "ai-matting-modnet") && !checked(&rt, "ai-matting-fba"));
     assert_eq!(mask_models(&rt.state).unwrap().matting.as_deref(), Some("modnet"));
+
+    // Settings' AI masks page shows the pick on its Matting model row, whose dialog picks
+    // another.
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| {
+        s.lib.screen = crate::library_ui::Screen::Settings;
+        s.lib.settings.page = Some("ai");
+    });
+    rt.frame(1.0);
+    let detail = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("settings-ai-matting-detail") && !e.exiting)
+        .and_then(|e| e.text);
+    assert_eq!(detail.as_deref(), Some("MODNet (512)"));
+    tap(&mut rt, "settings-ai-matting");
+    rt.frame(1.0);
+    assert!(checked(&rt, "settings-ai-matting-modnet"));
+    tap(&mut rt, "settings-ai-matting-fba");
+    rt.frame(1.0);
+    assert_eq!(rt.state.settings.ai_matting.as_deref(), Some("fba"));
+    assert_eq!(mask_models(&rt.state).unwrap().matting.as_deref(), Some("fba"));
 }

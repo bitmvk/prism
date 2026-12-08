@@ -1,4 +1,4 @@
-//! The export panel and the export options it shares with Settings.
+//! The export panel, and the export option pieces it shares with Settings.
 //!
 //! The panel hangs from the top of the editor: as tall as its content, up to the whole window,
 //! its options scrolling when they don't fit. It starts from the Settings defaults
@@ -6,8 +6,9 @@
 //! own export. Options a format can't use are replaced by a line saying why (quality of a
 //! lossless format, Re-editable outside JPEG, ...), so nothing silently does nothing.
 //!
-//! [`options`] builds the controls for one [`ExportChoice`] and a way to change it, which the
-//! panel points at its own choice and Settings at the defaults.
+//! [`options`] builds the panel's controls for one [`ExportChoice`] and a way to change it.
+//! Settings shows the defaults as settings rows instead ([`crate::settings_ui`]), sharing the
+//! custom size field ([`edge_field`]) and the option keys.
 
 use crate::export::{
     Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportQuality, FileFormat, Medium,
@@ -80,7 +81,7 @@ fn export(s: &mut State) {
 }
 
 /// What is wrong with the typed custom long edge `text`, if anything.
-fn edge_error(text: &str) -> Option<&'static str> {
+pub(crate) fn edge_error(text: &str) -> Option<&'static str> {
     let t = text.trim();
     if t.is_empty() {
         return Some("Type the long edge in pixels");
@@ -94,7 +95,7 @@ fn edge_error(text: &str) -> Option<&'static str> {
 
 /// Takes the custom long edge typed in [`State::export_edge`] when it is valid ([`edge_error`]
 /// says why not, under the field). Return in the field takes it, and so do the panel's Export
-/// and leaving Settings; text that isn't a size leaves the size as it was.
+/// and the OK of Settings' size dialog; text that isn't a size leaves the size as it was.
 pub(crate) fn commit_edge(s: &mut State, apply: Apply) {
     let Some(px) = s
         .export_edge
@@ -298,9 +299,40 @@ pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, app
     vec![format, quality, depth, size, space, sharpen, location, reeditable]
 }
 
+/// The custom long edge field while one is being typed ([`State::export_edge`]), keyed
+/// `{prefix}-size-field`, and under it what is wrong with the text (`{prefix}-size-error`).
+/// Return takes the size through `apply`.
+pub(crate) fn edge_field(s: &State, prefix: &str, apply: Apply) -> Vec<El> {
+    let t = tok::theme(true);
+    let error = s.export_edge.as_ref().and_then(|e| edge_error(&e.text));
+    let field = s.export_edge.as_ref().map(|edge| {
+        let valid = error.is_none();
+        let input = text_input(edge, TextStyle::new(17.0, 500.0))
+            .key(format!("{prefix}-size-field"))
+            .single_line()
+            .input_mode(InputMode::Numeric)
+            .label("Long edge in pixels")
+            .placeholder("Long edge in pixels".to_string(), t.text_secondary)
+            .color(t.text)
+            .w_full()
+            .invalid(!valid)
+            .on_edit(|s: &mut State| s.export_edge.get_or_insert_default())
+            .on_submit(move |s: &mut State, _| commit_edge(s, apply));
+        dialog_field(input, valid)
+    });
+    let error = error.map(|e| {
+        text(e)
+            .key(format!("{prefix}-size-error"))
+            .font(type_::LABEL)
+            .color(crate::value_entry::DANGER)
+            .role("alert")
+            .wrap()
+    });
+    field.into_iter().chain(error).collect()
+}
+
 /// Original, the preset long edges and Custom; Custom shows a field for the long edge.
 fn size_control(s: &State, c: &ExportChoice, prefix: &str, apply: Apply) -> El {
-    let t = tok::theme(true);
     let custom_open = s.export_edge.is_some();
     let current = c.size;
     let preset = |px| !custom_open && c.size == SizeChoice::LongEdge(px);
@@ -339,36 +371,11 @@ fn size_control(s: &State, c: &ExportChoice, prefix: &str, apply: Apply) -> El {
             }
         }),
     );
-    let error = s.export_edge.as_ref().and_then(|e| edge_error(&e.text));
-    let field = s.export_edge.as_ref().map(|edge| {
-        let valid = error.is_none();
-        let input = text_input(edge, TextStyle::new(17.0, 500.0))
-            .key(format!("{prefix}-size-field"))
-            .single_line()
-            .input_mode(InputMode::Numeric)
-            .label("Long edge in pixels")
-            .placeholder("Long edge in pixels".to_string(), t.text_secondary)
-            .color(t.text)
-            .w_full()
-            .invalid(!valid)
-            .on_edit(|s: &mut State| s.export_edge.get_or_insert_default())
-            .on_submit(move |s: &mut State, _| commit_edge(s, apply));
-        dialog_field(input, valid)
-    });
-    let error = error.map(|e| {
-        text(e)
-            .key(format!("{prefix}-size-error"))
-            .font(type_::LABEL)
-            .color(crate::value_entry::DANGER)
-            .role("alert")
-            .wrap()
-    });
     col()
         .w_full()
         .gap(6.0)
         .child(segments(buttons, 3))
-        .children(field)
-        .children(error)
+        .children(edge_field(s, prefix, apply))
 }
 
 /// An On/Off switch.
@@ -381,7 +388,7 @@ fn switch(key: String, on: bool, set: impl Fn(&mut State, bool) + Clone + 'stati
     ])
 }
 
-fn quality_key(q: ExportQuality) -> &'static str {
+pub(crate) fn quality_key(q: ExportQuality) -> &'static str {
     match q {
         ExportQuality::Smaller => "smaller",
         ExportQuality::High => "high",
@@ -390,7 +397,7 @@ fn quality_key(q: ExportQuality) -> &'static str {
     }
 }
 
-fn space_key(s: ColorSpaceChoice) -> &'static str {
+pub(crate) fn space_key(s: ColorSpaceChoice) -> &'static str {
     match s {
         ColorSpaceChoice::Srgb => "srgb",
         ColorSpaceChoice::DisplayP3 => "p3",
@@ -398,7 +405,7 @@ fn space_key(s: ColorSpaceChoice) -> &'static str {
     }
 }
 
-fn medium_key(m: Medium) -> &'static str {
+pub(crate) fn medium_key(m: Medium) -> &'static str {
     match m {
         Medium::Screen => "screen",
         Medium::MattePaper => "matte",
@@ -406,7 +413,7 @@ fn medium_key(m: Medium) -> &'static str {
     }
 }
 
-fn amount_key(a: Amount) -> &'static str {
+pub(crate) fn amount_key(a: Amount) -> &'static str {
     match a {
         Amount::Low => "low",
         Amount::Standard => "standard",

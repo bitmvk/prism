@@ -1,6 +1,6 @@
 //! The screens around the editor: the Library (where the app starts: the imported photos,
 //! newest first, each showing its current edit), the import picker (the phone's photos by
-//! album, with filters and multi-select) and Settings.
+//! album, with filters and multi-select); Settings is [`crate::settings_ui`].
 //!
 //! Flow: Library → Add → picker → select → Done imports them without edits and returns to the
 //! Library; a single photo opens straight in the editor instead.
@@ -21,10 +21,8 @@ use crate::jobs::{Job, Jobs};
 use crate::library::{self, Library, Photo, THUMB_BUCKETS, Written};
 use crate::library_batch::{self, Copied, Done, LeftOut};
 use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
-use crate::export::ExportLocation;
-use crate::settings::PhotoDrag;
 use crate::{
-    OpenFailure, State, ToastKind, export_ui, header_button, icon, modal_layers, pill_button,
+    OpenFailure, State, ToastKind, header_button, icon, modal_layers, pill_button,
     value_entry,
 };
 use rune::tok::{self, TextStyle, type_};
@@ -750,7 +748,9 @@ pub(crate) struct LibraryUi {
     opening: Option<(u64, u64)>,
     /// The platform's folder picker for the export location is open
     /// ([`Media::pick_export_folder`]); `poll` looks for its answer.
-    picking_folder: bool,
+    pub(crate) picking_folder: bool,
+    /// Where the Settings screen is ([`crate::settings_ui`]).
+    pub(crate) settings: crate::settings_ui::Nav,
     /// The library photo tapped while an export of a closed photo was finishing
     /// ([`State::finishing_export`]); `poll` opens it once that is done.
     pending_open: Option<u64>,
@@ -840,6 +840,7 @@ impl LibraryUi {
             opening: None,
             pending_open: None,
             picking_folder: false,
+            settings: Default::default(),
             saved_rev: 0,
             queued_rev: 0,
             seen_rev: (0, 0.0),
@@ -2494,7 +2495,7 @@ pub(crate) fn on_back(s: &mut State) -> bool {
                 show_library(s);
             }
         }
-        Screen::Settings => leave_settings(s),
+        Screen::Settings => crate::settings_ui::back(s),
         Screen::Editor => {
             if crate::panel_view(s) != crate::PanelView::Hidden {
                 crate::close_panels(s);
@@ -2633,7 +2634,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= land_batch(s);
-    changed |= land_folder_pick(s, tx);
+    changed |= crate::settings_ui::land_folder_pick(s, tx);
     s.lib.read_aspects();
     changed |= s.lib.commit_aspects(tx);
     for t in std::mem::take(&mut s.lib.placed_toasts) {
@@ -2872,7 +2873,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
         }
         bar.push(
             header_button(s, "library-settings", "ui:settings", "Settings", false)
-                .on_press(open_settings),
+                .on_press(crate::settings_ui::open),
         );
     }
     let body = if photos.is_empty() {
@@ -3932,246 +3933,6 @@ fn filter_sheet(s: &State) -> El {
         .child(row().w_full().child(new))
         .child(section("Date"))
         .child(dates)
-}
-
-/// Settings.
-pub(crate) fn settings_view(s: &State, area: [f32; 4]) -> El {
-    let t = tok::theme(true);
-    let st = &s.settings;
-    let bar = top_bar(vec![
-        header_button(s, "settings-back", "ui:back", "Back", false).on_press(leave_settings),
-        title("Settings"),
-        spacer(),
-    ]);
-    let group = |label: &str, hint: &str, control: El| {
-        col()
-            .w_full()
-            .gap(6.0)
-            .py(10.0)
-            .child(text(label.to_string()).font(type_::TITLE).color(t.text))
-            .children((!hint.is_empty()).then(|| {
-                text(hint.to_string())
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .wrap()
-            }))
-            .child(control)
-    };
-    let gestures = crate::segmented_control(
-        PhotoDrag::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, &g)| {
-                crate::segment_button(
-                    format!("setting-gesture-{i}"),
-                    g.label(),
-                    st.photo_drag == g,
-                )
-                .on_press(move |s: &mut State| set(s, |st| st.photo_drag = g))
-            })
-            .collect(),
-    );
-    // An On/Off switch for one setting.
-    let switch = |key: &str, on: bool, f: fn(&mut crate::settings::Settings, bool)| {
-        crate::segmented_control(vec![
-            crate::segment_button(format!("setting-{key}-on"), "On", on)
-                .on_press(move |s: &mut State| set(s, |st| f(st, true))),
-            crate::segment_button(format!("setting-{key}-off"), "Off", !on)
-                .on_press(move |s: &mut State| set(s, |st| f(st, false))),
-        ])
-    };
-    let vignette = switch("vignette", st.raw_vignette_correction, |st, v| {
-        st.raw_vignette_correction = v
-    });
-    let guides = crate::segmented_control(
-        crate::settings::UnappliedGuides::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, &g)| {
-                crate::segment_button(
-                    format!("setting-guides-{i}"),
-                    g.label(),
-                    st.unapplied_guides == g,
-                )
-                .on_press(move |s: &mut State| set(s, |st| st.unapplied_guides = g))
-            })
-            .collect(),
-    );
-    let body = col()
-        .key("settings-body")
-        .w_full()
-        .grow(1.0)
-        .px(16.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .child(group(
-            "Drag on the photo",
-            "With a tool open, one finger on the photo adjusts its sliders and two fingers pan. Choose whether one finger still adjusts once zoomed in, or pans.",
-            gestures,
-        ))
-        .child(group(
-            "Vignette correction for new RAW photos",
-            "Turns on lens vignette correction when a RAW photo is opened for the first time.",
-            vignette,
-        ))
-        .child(group(
-            "Unapplied guides when leaving",
-            "Guided Upright aligns the photo when you tap Done. Leaving its panel before that can ask, or always apply or discard the new guides.",
-            guides,
-        ))
-        .child(
-            col()
-                .key("settings-export")
-                .w_full()
-                .pt(16.0)
-                .gap(2.0)
-                .child(text("Export").font(TextStyle::new(17.0, 600.0)).color(t.text))
-                .child(
-                    text("Every export starts from these; the export panel changes only its own export. Library exports use them as they are.")
-                        .font(type_::LABEL)
-                        .color(t.text_secondary)
-                        .wrap(),
-                ),
-        )
-        .child(export_location(s))
-        .children(export_ui::options(
-            s,
-            &st.export_choice(),
-            s.lib.media.heic_supported(),
-            "setting-export",
-            apply_export,
-        ))
-        .child(crate::ai_masks::settings_section(s))
-        .child(crate::ai_bench::section(s));
-    let mut stack = el().w_full().grow(1.0).min_h(0.0).child(body);
-    if let Some(toast) = crate::toast_host(s) {
-        stack = stack.child(toast);
-    }
-    page(area, bar, stack)
-}
-
-/// Shows Settings, loading the list of downloadable AI models when it isn't yet (and models
-/// can be kept).
-fn open_settings(s: &mut State) {
-    s.lib.screen = Screen::Settings;
-    if s.ai.store.is_some()
-        && matches!(
-        s.ai.catalog,
-        crate::ai_masks::CatalogState::NotLoaded | crate::ai_masks::CatalogState::Failed(_)
-    ) {
-        crate::ai_masks::load_catalog(s);
-    }
-}
-
-/// Leaves Settings for the Library (its Back button, the system Back): a custom export size
-/// typed but not yet taken is taken first.
-fn leave_settings(s: &mut State) {
-    export_ui::commit_edge(s, apply_export);
-    s.export_edge = None;
-    show_library(s);
-}
-
-/// Changes the export defaults and keeps them.
-fn apply_export(s: &mut State, f: &dyn Fn(&mut crate::export::ExportChoice)) {
-    let mut c = s.settings.export_choice();
-    f(&mut c);
-    set(s, |st| st.set_export_choice(c));
-}
-
-/// Where exports go: the Prism album or a picked folder, a button choosing a folder and, for a
-/// folder, one going back to the album.
-fn export_location(s: &State) -> El {
-    let t = tok::theme(true);
-    let loc = &s.settings.export_location;
-    let choose = crate::segment_button("setting-export-folder".into(), "Choose folder", false)
-        .on_press_tx(choose_export_folder);
-    let album = (*loc != ExportLocation::PrismAlbum).then(|| {
-        crate::segment_button("setting-export-album".into(), "Use Prism album", false)
-            .on_press(|s: &mut State| set_location(s, ExportLocation::PrismAlbum))
-    });
-    col()
-        .key("setting-export-where")
-        .w_full()
-        .gap(6.0)
-        .py(8.0)
-        .child(text("Export location").font(type_::TITLE).color(t.text))
-        .child(
-            text(match loc {
-                ExportLocation::PrismAlbum => {
-                    "The Prism album (Pictures/Prism). A name already there gets a number added."
-                        .to_string()
-                }
-                ExportLocation::Folder { name, .. } => {
-                    format!("{name}. A name already there gets a number added.")
-                }
-            })
-            .key("setting-export-where-now")
-            .font(type_::LABEL)
-            .color(t.text_secondary)
-            .wrap(),
-        )
-        .child(crate::segmented_control(
-            std::iter::once(choose).chain(album).collect(),
-        ))
-}
-
-/// Asks for the export folder: the platform's picker, or Rune's folder dialog where it has
-/// none.
-fn choose_export_folder(s: &mut State, tx: &mut Tx) {
-    if s.lib.media.pick_export_folder() {
-        s.lib.picking_folder = true;
-        tx.wake_after(FOLDER_POLL);
-        return;
-    }
-    let options = FileDialogOptions {
-        title: "Export location".into(),
-        ..Default::default()
-    };
-    tx.open_folder(options, |s: &mut State, res, _tx: &mut Tx| match res {
-        Ok(Some(dir)) => {
-            let name = dir
-                .file_name()
-                .map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into());
-            let uri = dir.to_string_lossy().into_owned();
-            set_location(s, ExportLocation::Folder { uri, name });
-        }
-        Ok(None) => {}
-        Err(e) => s.show_toast(format!("Couldn't choose a folder: {e}"), ToastKind::Error),
-    });
-}
-
-/// How often `poll` looks for the platform folder picker's answer.
-const FOLDER_POLL: Duration = Duration::from_millis(250);
-
-/// Lands the platform folder picker's answer: the new export location (a cancel keeps the old
-/// one). True when it landed.
-fn land_folder_pick(s: &mut State, tx: &mut Tx) -> bool {
-    if !s.lib.picking_folder {
-        return false;
-    }
-    let Some(answer) = s.lib.media.picked_export_folder() else {
-        tx.wake_after(FOLDER_POLL);
-        return false;
-    };
-    s.lib.picking_folder = false;
-    if let Some(loc) = answer {
-        set_location(s, loc);
-    }
-    true
-}
-
-/// Makes `loc` the export location, giving up the kept permission on the folder it replaces.
-fn set_location(s: &mut State, loc: ExportLocation) {
-    let old = std::mem::replace(&mut s.settings.export_location, loc);
-    if matches!(old, ExportLocation::Folder { .. }) && old != s.settings.export_location {
-        s.lib.media.release_export_folder(&old);
-    }
-    crate::settings::save(s);
-}
-
-/// Changes a setting and keeps it.
-fn set(s: &mut State, f: impl FnOnce(&mut crate::settings::Settings)) {
-    f(&mut s.settings);
-    crate::settings::save(s);
 }
 
 #[cfg(test)]

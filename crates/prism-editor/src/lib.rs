@@ -91,7 +91,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     match s.lib.screen {
         library_ui::Screen::Library => return library_ui::library_view(s, cx.safe_area()),
         library_ui::Screen::Picker => return library_ui::picker_view(s, cx.safe_area()),
-        library_ui::Screen::Settings => return library_ui::settings_view(s, cx.safe_area()),
+        library_ui::Screen::Settings => return settings_ui::view(s, cx.safe_area()),
         library_ui::Screen::Editor => {}
     }
     let t = tok::theme(true);
@@ -313,6 +313,7 @@ mod pending_guides;
 mod photo_adjust;
 mod rename;
 mod settings;
+mod settings_ui;
 mod stack_move;
 mod tiles;
 mod tool_row;

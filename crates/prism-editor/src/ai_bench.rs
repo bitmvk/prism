@@ -7,7 +7,8 @@
 use crate::{State, tok, type_};
 use prism_ml::ModelStore;
 use prism_ml::bench::{BENCH_URL, BenchRow, BenchSpec};
-use rune::{El, Waker, col, row, text};
+use rune::{El, Waker, col, el, text};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -222,35 +223,48 @@ fn remove_files(s: &mut State) {
     sh.rev += 1;
 }
 
-/// The Performance test part of Settings' AI masks section.
-pub(crate) fn section(s: &State) -> El {
-    let t = tok::theme(true);
+/// The Performance test part of Settings' AI masks page: Run (what it does under it), where
+/// it is, the models to pick from and the results in one group, then Cancel or Remove test
+/// files apart in a group of their own.
+pub(crate) fn section(s: &State) -> Vec<El> {
+    use crate::settings_ui::{Tone, action_row, group, info_row, section};
     let b = &s.ai_bench;
-    let mut c = col()
-        .key("settings-ai-bench")
-        .w_full()
-        .pt(12.0)
-        .gap(4.0)
-        .child(text("Performance test").font(type_::TITLE).color(t.text))
-        .child(
-            text("Runs a model from several files (full precision, half precision, 8-bit) on this device's CPU, GPU and NPU, and lists how long each took and how close its mask is to the full-precision CPU run. Downloads the chosen model's test files the first time.")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        );
-    let Some(store) = &b.store else {
-        return c;
+    let action = |f: fn(&mut State)| -> Option<crate::settings_ui::Press> {
+        Some(Rc::new(move |s: &mut State, _: &mut rune::Tx| f(s)))
     };
+    let about = "Runs a model from several files (full precision, half precision, 8-bit) on this device's CPU, GPU and NPU, and lists how long each took and how close its mask is to the full-precision CPU run. Downloads the chosen model's test files the first time.";
+    let mut out = vec![section("Performance test")];
+    let Some(store) = &b.store else {
+        out.push(group(vec![action_row(
+            "settings-ai-bench-run",
+            "Run performance test",
+            Some(about.into()),
+            Tone::Plain,
+            None,
+        )]));
+        return out;
+    };
+    let shared = lock(&b.shared);
+    let busy = matches!(
+        shared.phase,
+        Phase::Loading | Phase::Downloading(..) | Phase::Running
+    );
+    let downloading = matches!(shared.phase, Phase::Downloading(..));
+    let mut rows = vec![action_row(
+        "settings-ai-bench-run",
+        "Run performance test",
+        Some(about.into()),
+        Tone::Plain,
+        if busy { None } else { action(start) },
+    )];
     // The app's folder (the test's own may not exist yet).
     if let Some(free) = store.dir().parent().and_then(prism_ml::free_bytes) {
-        c = c.child(
-            text(format!("{:.1} GB free on this device", free as f64 / 1e9))
-                .key("settings-ai-bench-free")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        );
+        rows.push(info_row(
+            "settings-ai-bench-free",
+            "Free space",
+            format!("{:.1} GB on this device", free as f64 / 1e9),
+        ));
     }
-    let shared = lock(&b.shared);
     let status = match &shared.phase {
         Phase::Idle => None,
         Phase::Loading => Some("Getting the test…".to_string()),
@@ -265,62 +279,48 @@ pub(crate) fn section(s: &State) -> El {
         Phase::Failed(e) => Some(format!("The test stopped: {e}")),
     };
     if let Some(st) = status {
-        c = c.child(
-            text(st)
-                .key("settings-ai-bench-status")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        );
+        rows.push(info_row("settings-ai-bench-status", "Status", st));
     }
     if let Phase::Choose(models) = &shared.phase {
         for (i, (name, bytes)) in models.iter().enumerate() {
-            let label = if *bytes == 0 {
-                name.clone()
-            } else {
-                format!("{name} · {:.0} MB to download", *bytes as f64 / 1e6)
-            };
+            let detail =
+                (*bytes > 0).then(|| format!("{:.0} MB to download", *bytes as f64 / 1e6));
             let name = name.clone();
-            c = c.child(
-                row().w_full().py(2.0).child(
-                    crate::segment_button(format!("settings-ai-bench-model-{i}"), &label, false)
-                        .on_press(move |s: &mut State| run_model(s, &name)),
-                ),
-            );
+            let label = format!("Test {name}");
+            rows.push(action_row(
+                &format!("settings-ai-bench-model-{i}"),
+                &label,
+                detail,
+                Tone::Plain,
+                Some(Rc::new(move |s: &mut State, _: &mut rune::Tx| run_model(s, &name))),
+            ));
         }
     }
     for (i, r) in shared.rows.iter().enumerate() {
-        c = c.child(result_row(i, r));
+        rows.push(result_row(i, r));
     }
-    let busy = matches!(
-        shared.phase,
-        Phase::Loading | Phase::Downloading(..) | Phase::Running
-    );
-    let downloading = matches!(shared.phase, Phase::Downloading(..));
     drop(shared);
-    let run = crate::segment_button("settings-ai-bench-run".into(), "Run test", false);
-    let mut buttons = row().w_full().gap(8.0).py(4.0);
-    buttons = buttons.child(if busy {
-        run.disabled(true)
-    } else {
-        run.on_press(start)
-    });
+    out.push(group(rows));
     if downloading {
-        buttons = buttons.child(
-            crate::segment_button("settings-ai-bench-cancel".into(), "Cancel", false)
-                .on_press(cancel),
-        );
+        out.push(el().h(12.0));
+        out.push(group(vec![action_row(
+            "settings-ai-bench-cancel",
+            "Cancel download",
+            None,
+            Tone::Plain,
+            action(cancel),
+        )]));
     } else if !busy {
-        buttons = buttons.child(
-            crate::segment_button(
-                "settings-ai-bench-remove".into(),
-                "Remove test files",
-                false,
-            )
-            .on_press(remove_files),
-        );
+        out.push(el().h(12.0));
+        out.push(group(vec![action_row(
+            "settings-ai-bench-remove",
+            "Remove test files",
+            Some("Frees the space the test's downloads take.".into()),
+            Tone::Danger,
+            action(remove_files),
+        )]));
     }
-    c.child(buttons)
+    out
 }
 
 fn result_row(i: usize, r: &BenchRow) -> El {
@@ -358,9 +358,14 @@ fn result_row(i: usize, r: &BenchRow) -> El {
     col()
         .key(format!("settings-ai-bench-row-{i}"))
         .w_full()
-        .py(6.0)
+        .px(16.0)
+        .py(12.0)
         .gap(2.0)
-        .child(text(r.label.clone()).font(type_::BODY).color(t.text))
+        .child(
+            text(r.label.clone())
+                .font(rune::TextStyle::new(15.0, 500.0))
+                .color(t.text),
+        )
         .child(
             text(detail)
                 .font(type_::LABEL)

@@ -152,8 +152,12 @@ fn zoomed_drags_adjust_or_pan_by_the_setting() {
 
     // "Adjust only when not zoomed", chosen on the Settings screen: one finger pans once
     // zoomed.
-    rt.update(|s, _| s.lib.screen = crate::library_ui::Screen::Settings);
+    rt.update(|s, _| {
+        s.lib.screen = crate::library_ui::Screen::Settings;
+        s.lib.settings.page = Some("general");
+    });
     rt.frame(1.0 / 60.0);
+    tap(&mut rt, "setting-gesture");
     tap(&mut rt, "setting-gesture-1");
     assert_eq!(rt.state.settings.photo_drag, PhotoDrag::AdjustWhenNotZoomed);
     rt.update(|s, _| s.lib.screen = crate::library_ui::Screen::Editor);

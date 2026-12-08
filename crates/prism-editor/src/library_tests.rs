@@ -275,6 +275,21 @@ fn app_at(media: Arc<FakeMedia>, dir: Option<&std::path::Path>, scale: f32) -> R
     rt
 }
 
+/// Opens the choice dialog of setting `row` and picks its choice `{row}-{choice}`.
+fn choose(rt: &mut Rt, row: &str, choice: &str) {
+    tap(rt, row);
+    tap(rt, &format!("{row}-{choice}"));
+}
+
+/// The text of the element keyed `key`.
+fn text_of(rt: &Rt, key: &str) -> String {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .and_then(|e| e.text)
+        .unwrap_or_else(|| panic!("no text `{key}`"))
+}
+
 fn has(rt: &Rt, key: &str) -> bool {
     rt.elements()
         .into_iter()
@@ -596,18 +611,25 @@ fn settings_change_and_are_kept() {
     let mut rt = app_on(phone(), Some(&dir));
     tap(&mut rt, "library-settings");
     assert_eq!(rt.state.lib.screen, Screen::Settings);
-    tap(&mut rt, "setting-export-quality-maximum");
-    tap(&mut rt, "setting-gesture-1");
-    tap(&mut rt, "setting-vignette-off");
+    tap(&mut rt, "settings-cat-export");
+    choose(&mut rt, "setting-export-quality", "maximum");
     assert!(!rt.state.settings.reeditable_export && !rt.state.settings.keep_location);
-    tap(&mut rt, "setting-export-reeditable-on");
-    tap(&mut rt, "setting-export-location-on");
+    tap(&mut rt, "setting-export-reeditable");
+    tap(&mut rt, "setting-export-location");
+    escape(&mut rt);
+    tap(&mut rt, "settings-cat-general");
+    choose(&mut rt, "setting-gesture", "1");
+    escape(&mut rt);
+    tap(&mut rt, "settings-cat-raw");
+    tap(&mut rt, "setting-vignette");
+    escape(&mut rt);
+    tap(&mut rt, "settings-cat-editing");
     assert_eq!(
         rt.state.settings.unapplied_guides,
         settings::UnappliedGuides::Ask,
         "unapplied guides ask by default"
     );
-    tap(&mut rt, "setting-guides-2");
+    choose(&mut rt, "setting-guides", "2");
     let st = &rt.state.settings;
     assert_eq!(st.unapplied_guides, settings::UnappliedGuides::Discard);
     assert_eq!(st.export_quality, crate::export::ExportQuality::Maximum);
@@ -619,6 +641,8 @@ fn settings_change_and_are_kept() {
         st,
         "kept on disk"
     );
+    escape(&mut rt);
+    assert_eq!(rt.state.lib.screen, Screen::Settings, "Back goes to the list first");
     escape(&mut rt);
     assert_eq!(rt.state.lib.screen, Screen::Library);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1250,16 +1274,20 @@ fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
     settle(&mut rt, "imported", quiet);
     // Defaults: 16-bit TIFF, a custom 80 px long edge.
     tap(&mut rt, "library-settings");
-    tap(&mut rt, "setting-export-format-tif");
-    tap(&mut rt, "setting-export-depth-high");
-    tap(&mut rt, "setting-export-size-custom");
+    tap(&mut rt, "settings-cat-export");
+    choose(&mut rt, "setting-export-format", "tif");
+    choose(&mut rt, "setting-export-depth", "high");
+    choose(&mut rt, "setting-export-size", "custom");
     rt.update(|s, _| s.export_edge = Some(rune::TextEdit::new("80")));
-    tap(&mut rt, "settings-back");
+    tap(&mut rt, "setting-export-size-ok");
     assert_eq!(
         rt.state.settings.export_size,
         crate::export::SizeChoice::LongEdge(80),
-        "leaving Settings takes the typed size"
+        "OK takes the typed size"
     );
+    tap(&mut rt, "settings-back");
+    tap(&mut rt, "settings-back");
+    assert_eq!(rt.state.lib.screen, Screen::Library);
     let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
     long_press(&mut rt, &format!("lib-photo-{a}"));
     tap(&mut rt, &format!("lib-photo-{c}"));
@@ -1293,17 +1321,20 @@ fn settings_choose_the_export_folder_and_go_back_to_the_album() {
     let dir = temp_dir("export-folder");
     let mut rt = app_on(media.clone(), Some(&dir));
     tap(&mut rt, "library-settings");
-    assert!(!has(&rt, "setting-export-album"), "already the album");
-    tap(&mut rt, "setting-export-folder");
+    tap(&mut rt, "settings-cat-export");
+    tap(&mut rt, "setting-export-where");
+    assert!(!has(&rt, "setting-export-where-current"), "the album, no folder yet");
+    tap(&mut rt, "setting-export-where-folder");
+    assert!(!has(&rt, "settings-dialog"), "the dialog gives way to the picker");
     settle(&mut rt, "the picked folder", |s| {
         s.settings.export_location == folder
     });
     rt.frame(0.0);
-    assert!(crate::tests::texts(&rt).iter().any(|t| t.starts_with("Exports.")));
+    assert_eq!(text_of(&rt, "setting-export-where-detail"), "Exports");
     // Kept across launches.
     let reloaded = app_on(phone(), Some(&dir));
     assert_eq!(reloaded.state.settings.export_location, folder);
-    tap(&mut rt, "setting-export-album");
+    choose(&mut rt, "setting-export-where", "album");
     assert_eq!(
         rt.state.settings.export_location,
         crate::export::ExportLocation::PrismAlbum
@@ -1320,14 +1351,16 @@ fn settings_choose_the_export_folder_and_go_back_to_the_album() {
 fn settings_hold_the_export_defaults() {
     let mut rt = app_on(phone(), None);
     tap(&mut rt, "library-settings");
-    tap(&mut rt, "setting-export-format-jxl");
-    tap(&mut rt, "setting-export-quality-lossless");
-    tap(&mut rt, "setting-export-depth-high");
-    tap(&mut rt, "setting-export-size-2048");
-    tap(&mut rt, "setting-export-space-rec2020");
-    tap(&mut rt, "setting-export-sharpen-glossy");
-    tap(&mut rt, "setting-export-amount-low");
-    tap(&mut rt, "setting-export-location-on");
+    tap(&mut rt, "settings-cat-export");
+    assert!(has(&rt, "setting-export-amount-na"), "no amount while sharpening is off");
+    choose(&mut rt, "setting-export-format", "jxl");
+    choose(&mut rt, "setting-export-quality", "lossless");
+    choose(&mut rt, "setting-export-depth", "high");
+    choose(&mut rt, "setting-export-size", "2048");
+    choose(&mut rt, "setting-export-space", "rec2020");
+    choose(&mut rt, "setting-export-sharpen", "glossy");
+    choose(&mut rt, "setting-export-amount", "low");
+    tap(&mut rt, "setting-export-location");
     use crate::export::*;
     let st = &rt.state.settings;
     assert_eq!(st.export_format, FileFormat::Jxl);
@@ -1345,19 +1378,168 @@ fn settings_hold_the_export_defaults() {
     assert!(has(&rt, "setting-export-reeditable-na"));
 }
 
+/// The size dialog's Custom opens a field: Back (or Cancel) drops what was typed, OK takes
+/// it, and the field doesn't come back once the dialog closes.
 #[test]
-fn leaving_settings_with_the_system_back_takes_a_typed_size() {
+fn the_size_dialog_takes_a_typed_size_with_ok_and_back_drops_it() {
+    use crate::export::SizeChoice;
     let mut rt = app_on(phone(), None);
     tap(&mut rt, "library-settings");
-    tap(&mut rt, "setting-export-size-custom");
+    tap(&mut rt, "settings-cat-export");
+    choose(&mut rt, "setting-export-size", "custom");
+    assert!(has(&rt, "settings-dialog"), "Custom keeps the dialog open");
+    assert!(has(&rt, "setting-export-size-field"));
     rt.update(|s, _| s.export_edge = Some(rune::TextEdit::new("3000")));
     escape(&mut rt);
-    assert_eq!(rt.state.lib.screen, Screen::Library);
-    assert_eq!(
-        rt.state.settings.export_size,
-        crate::export::SizeChoice::LongEdge(3000)
-    );
+    assert!(!has(&rt, "settings-dialog"));
+    assert_eq!(rt.state.lib.screen, Screen::Settings, "Back closed only the dialog");
+    assert_eq!(rt.state.settings.export_size, SizeChoice::Original);
     assert!(rt.state.export_edge.is_none(), "the field doesn't come back");
+
+    choose(&mut rt, "setting-export-size", "custom");
+    rt.update(|s, _| s.export_edge = Some(rune::TextEdit::new("12")));
+    rt.frame(0.0);
+    assert!(has(&rt, "setting-export-size-error"), "too small");
+    rt.update(|s, _| s.export_edge = Some(rune::TextEdit::new("3000")));
+    tap(&mut rt, "setting-export-size-ok");
+    assert!(!has(&rt, "settings-dialog"));
+    assert_eq!(rt.state.settings.export_size, SizeChoice::LongEdge(3000));
+    assert_eq!(text_of(&rt, "setting-export-size-detail"), "3000 px");
+    assert!(rt.state.export_edge.is_none());
+}
+
+/// The list's rows open their pages; Back (the system's or the top bar's) goes from a page
+/// to the list, then to the Library.
+#[test]
+fn settings_open_a_category_page_and_back_goes_to_the_list_then_the_library() {
+    let mut rt = app_on(phone(), None);
+    tap(&mut rt, "library-settings");
+    for id in ["general", "editing", "export", "raw", "ai", "about"] {
+        assert!(has(&rt, &format!("settings-cat-{id}")), "{id} listed");
+    }
+    assert_eq!(text_of(&rt, "settings-title"), "Settings");
+    tap(&mut rt, "settings-cat-raw");
+    assert!(has(&rt, "settings-page-raw"));
+    assert!(!has(&rt, "settings-cat-raw"), "the page replaces the list on a phone");
+    assert_eq!(text_of(&rt, "settings-title"), "RAW");
+    escape(&mut rt);
+    assert_eq!(rt.state.lib.screen, Screen::Settings);
+    assert!(has(&rt, "settings-cat-raw") && !has(&rt, "settings-page-raw"));
+    tap(&mut rt, "settings-cat-about");
+    assert_eq!(
+        text_of(&rt, "settings-about-version-detail"),
+        env!("CARGO_PKG_VERSION")
+    );
+    tap(&mut rt, "settings-back");
+    assert!(has(&rt, "settings-cat-about"));
+    tap(&mut rt, "settings-back");
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+    // Settings opens at its list again.
+    tap(&mut rt, "library-settings");
+    assert!(has(&rt, "settings-cat-raw"));
+}
+
+/// Each category's row sums up its current values, and follows them as they change.
+#[test]
+fn settings_summaries_follow_the_values() {
+    let mut rt = app_on(phone(), None);
+    tap(&mut rt, "library-settings");
+    assert_eq!(
+        text_of(&rt, "settings-cat-export-summary"),
+        "JPEG · High · Original size"
+    );
+    assert_eq!(text_of(&rt, "settings-cat-raw-summary"), "Vignette correction on");
+    assert_eq!(
+        text_of(&rt, "settings-cat-general-summary"),
+        "Drag on photo: Always adjust"
+    );
+    assert_eq!(text_of(&rt, "settings-cat-ai-summary"), "No models downloaded");
+    tap(&mut rt, "settings-cat-export");
+    choose(&mut rt, "setting-export-format", "png");
+    choose(&mut rt, "setting-export-size", "1080");
+    escape(&mut rt);
+    assert_eq!(text_of(&rt, "settings-cat-export-summary"), "PNG · 1080 px");
+    tap(&mut rt, "settings-cat-raw");
+    tap(&mut rt, "setting-vignette");
+    escape(&mut rt);
+    assert_eq!(text_of(&rt, "settings-cat-raw-summary"), "Vignette correction off");
+}
+
+/// A setting with several choices opens a radio dialog: the current one checked; Cancel
+/// and Back close it unchanged; a tap on a choice picks it and closes it.
+#[test]
+fn a_choice_dialog_shows_the_value_and_picks_one() {
+    let mut rt = app_on(phone(), None);
+    tap(&mut rt, "library-settings");
+    tap(&mut rt, "settings-cat-editing");
+    assert_eq!(text_of(&rt, "setting-guides-detail"), "Ask");
+    tap(&mut rt, "setting-guides");
+    assert!(has(&rt, "settings-dialog") && has(&rt, "setting-guides-list"));
+    fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if v["key"] == key {
+            return Some(v);
+        }
+        v["children"].as_array()?.iter().find_map(|c| find(c, key))
+    }
+    let checked = |rt: &Rt| -> Vec<bool> {
+        let json = rt.accessibility_json();
+        (0..3)
+            .map(|i| {
+                let key = format!("setting-guides-{i}");
+                let node = find(&json, &key).unwrap_or_else(|| panic!("no a11y node {key}"));
+                assert_eq!(node["role"], "radio-button", "{key}");
+                node["states"]
+                    .as_array()
+                    .is_some_and(|s| s.iter().any(|v| v == "checked"))
+            })
+            .collect()
+    };
+    assert_eq!(checked(&rt), [true, false, false]);
+    tap(&mut rt, "settings-dialog-cancel");
+    assert!(!has(&rt, "settings-dialog"));
+    tap(&mut rt, "setting-guides");
+    escape(&mut rt);
+    assert!(!has(&rt, "settings-dialog"));
+    assert!(has(&rt, "settings-page-editing"), "Back closed only the dialog");
+    assert_eq!(rt.state.settings.unapplied_guides, settings::UnappliedGuides::Ask);
+    tap(&mut rt, "setting-guides");
+    tap(&mut rt, "setting-guides-1");
+    assert!(!has(&rt, "settings-dialog"));
+    assert_eq!(rt.state.settings.unapplied_guides, settings::UnappliedGuides::Apply);
+    assert_eq!(text_of(&rt, "setting-guides-detail"), "Apply");
+    tap(&mut rt, "setting-guides");
+    assert_eq!(checked(&rt), [false, true, false]);
+}
+
+/// A desktop layout shows the list and the open page side by side: the first category's
+/// until another is picked; Back leaves from either.
+#[test]
+fn a_desktop_layout_shows_the_list_beside_the_page() {
+    let mut rt = app_on(phone(), None);
+    rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Desktop));
+    rt.set_viewport((1200.0, 800.0), 3.0);
+    rt.frame(0.0);
+    tap(&mut rt, "library-settings");
+    assert!(has(&rt, "settings-cat-general") && has(&rt, "settings-page-general"));
+    tap(&mut rt, "settings-cat-export");
+    assert!(has(&rt, "settings-cat-general") && has(&rt, "settings-page-export"));
+    assert!(!has(&rt, "settings-page-general"));
+    let list = crate::tests::element_rect(&rt, "settings-list");
+    let page = crate::tests::element_rect(&rt, "settings-body");
+    assert!(page[0] >= list[0] + list[2] - 0.5, "the page is beside the list");
+    escape(&mut rt);
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+}
+
+/// The About page's links open in the browser.
+#[test]
+fn about_links_open_the_source() {
+    let mut rt = app_on(phone(), None);
+    tap(&mut rt, "library-settings");
+    tap(&mut rt, "settings-cat-about");
+    tap(&mut rt, "settings-about-source");
+    let asked = rt.take_url_requests();
+    assert_eq!(asked, ["https://github.com/bitmvk/prism"]);
 }
 
 #[test]
@@ -1409,7 +1591,8 @@ fn without_a_platform_picker_the_export_folder_is_asked_with_a_folder_dialog() {
     let media = phone();
     let mut rt = app_on(media, None);
     tap(&mut rt, "library-settings");
-    tap(&mut rt, "setting-export-folder");
+    tap(&mut rt, "settings-cat-export");
+    choose(&mut rt, "setting-export-where", "folder");
     rt.frame(0.0);
     assert!(matches!(
         rt.file_dialog(),

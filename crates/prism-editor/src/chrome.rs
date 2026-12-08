@@ -104,6 +104,7 @@ pub(crate) const UI_ICONS: &[(&str, &str)] = &[
     ("grid", include_str!("../assets/ui/layout-grid.svg")),
     ("pin", include_str!("../assets/ui/pin.svg")),
     ("pin-off", include_str!("../assets/ui/pin-off.svg")),
+    ("info", include_str!("../assets/ui/info.svg")),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
