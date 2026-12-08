@@ -446,4 +446,4 @@ Decided with `docs/research/tool-shader-language.md`:
 10. **GPU lost while a tool ran:** skip that instance, the way a missing tool is skipped, and show a notice with a Retry option. The tool stays on.
 11. **Readable source:** packages ship readable WGSL source; this is a stated rule of the package format.
 
-Still open: the "Nice to have" items M3, M4, P4 and C4.
+12. **Nice to have (M3, M4, P4, C4):** all four are in the same cleanup.
