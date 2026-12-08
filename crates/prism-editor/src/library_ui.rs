@@ -778,6 +778,9 @@ pub(crate) struct LibraryUi {
     pub(crate) confirm_delete: bool,
     pub(crate) confirm_reset: bool,
     pub(crate) confirm_paste: Option<usize>,
+    /// Export's confirm dialog is open: the selected photos' edits use this many tools that
+    /// render leaves out ([`ask_export`]).
+    pub(crate) confirm_export: Option<usize>,
     /// Edits copied from a library photo, to paste onto others.
     pub(crate) copied: Option<Arc<Copied>>,
     /// The export, paste or reset running on the selected photos.
@@ -855,6 +858,7 @@ impl LibraryUi {
             confirm_delete: false,
             confirm_reset: false,
             confirm_paste: None,
+            confirm_export: None,
             copied: None,
             batch: None,
             batch_jobs: Jobs::new("prism-batch", 1),
@@ -2092,6 +2096,38 @@ fn ask_paste(s: &mut State) {
     }
 }
 
+/// Export: asks first when the selected photos' edits use tools render leaves out (missing,
+/// or older than the edit), as the editor's export does; else starts the batch.
+fn ask_export(s: &mut State) {
+    if s.lib.selection.is_empty() {
+        return;
+    }
+    let missing = missing_tools(s);
+    if missing > 0 {
+        s.lib.confirm_export = Some(missing);
+    } else {
+        start_batch(s, BatchKind::Export);
+    }
+}
+
+/// How many tools the selected photos' edits use that render leaves out
+/// ([`prism_core::Engine::skipped`]). Reads their records as Copy edits does; one it can't
+/// read counts none (its export reports it).
+fn missing_tools(s: &State) -> usize {
+    let Some(eng) = s.engine.as_ref() else {
+        return 0;
+    };
+    batch_targets(s)
+        .into_iter()
+        .filter_map(|id| {
+            let p = s.lib.library.get(id).filter(|p| p.edited)?;
+            let key = prism_core::edit::SourceId(Library::record_of(p)?.to_string());
+            s.lib.library.store_for(id).load(&key).ok().flatten()
+        })
+        .map(|rec| eng.skipped(&rec).len())
+        .sum()
+}
+
 /// Starts exporting, pasting onto or resetting the selected photos, leaving select mode.
 /// Export goes one photo at a time (each asks where to save); the others queue them all.
 /// What a batch exports: the Settings defaults, with a HEIC default as JPEG where the phone
@@ -2114,6 +2150,7 @@ pub(crate) fn exporting(s: &State) -> bool {
 fn start_batch(s: &mut State, kind: BatchKind) {
     s.lib.confirm_paste = None;
     s.lib.confirm_reset = false;
+    s.lib.confirm_export = None;
     if s.lib.batch.is_some() {
         return;
     }
@@ -2476,10 +2513,15 @@ fn reset_selected(s: &mut State) {
 pub(crate) fn on_back(s: &mut State) -> bool {
     match s.lib.screen {
         Screen::Library => {
-            if s.lib.confirm_delete || s.lib.confirm_reset || s.lib.confirm_paste.is_some() {
+            if s.lib.confirm_delete
+                || s.lib.confirm_reset
+                || s.lib.confirm_paste.is_some()
+                || s.lib.confirm_export.is_some()
+            {
                 s.lib.confirm_delete = false;
                 s.lib.confirm_reset = false;
                 s.lib.confirm_paste = None;
+                s.lib.confirm_export = None;
             } else if s.lib.selecting {
                 stop_selecting(s);
             } else {
@@ -2986,6 +3028,18 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
             |s: &mut State| start_batch(s, BatchKind::Paste),
         );
         out = out.children(modal_layers("paste", 0.55, card, [area[0], area[2]]));
+    } else if let Some(k) = lib.confirm_export {
+        let card = dialog(
+            "export-missing-dialog",
+            &crate::export_ui::missing_text(k),
+            "The photos export without them.",
+            "export-missing-cancel",
+            "export-missing-ok",
+            "Export anyway",
+            |s: &mut State| s.lib.confirm_export = None,
+            |s: &mut State| start_batch(s, BatchKind::Export),
+        );
+        out = out.children(modal_layers("export-missing", 0.55, card, [area[0], area[2]]));
     }
     out
 }
@@ -3112,11 +3166,7 @@ fn action_bar(s: &State) -> El {
                 "Export",
                 n > 0 && !s.export_running(),
             )
-            .on_press(|s: &mut State| {
-                if !s.lib.selection.is_empty() {
-                    start_batch(s, BatchKind::Export);
-                }
-            }),
+            .on_press(ask_export),
         )
         .child(action("library-copy", None, "Copy edits", n == 1).on_press(copy_edits))
         .child(

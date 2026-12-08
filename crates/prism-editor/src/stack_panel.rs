@@ -328,20 +328,14 @@ pub(crate) fn stack_row(
     handle: El,
 ) -> El {
     let id = entry.id();
-    let mut name = entry_label(eng, rec, entry);
     // A tool render skips (missing, or older than the edit) is drawn dimmed and says so; its
     // edit button explains, and offers to install it.
     let skipped = match entry {
-        StackEntry::Tool(inst) => eng.skip_of(inst).map(|why| (inst, why)),
+        StackEntry::Tool(inst) => crate::tool_sources_ui::skipped_name(s, eng, inst),
         StackEntry::Masked(_) => None,
     };
-    if let Some((inst, why)) = skipped {
-        let base = match inst.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-            Some(own) => own.to_string(),
-            None => crate::tool_sources::tool_name(s, &inst.tool.0),
-        };
-        name = crate::tool_sources_ui::skipped_label(&base, why);
-    }
+    let missing = skipped.is_some();
+    let name = skipped.unwrap_or_else(|| entry_label(eng, rec, entry));
     let delete_label = format!("Delete {name}");
     // The pencil means rename (beside the name), so the edit buttons use the icons of what
     // they open.
@@ -358,7 +352,6 @@ pub(crate) fn stack_row(
     };
     let row_btn =
         |key: &str, ic: &str, label: &str| entry_button(s, format!("{key}-{}", id.0), ic, label);
-    let missing = skipped.is_some();
     let edit = move |s: &mut State| {
         s.stack_drag = None;
         if missing {

@@ -3740,3 +3740,27 @@ fn a_pull_up_on_a_masks_tool_row_opens_layers() {
     settled(&mut rt);
     assert!(!has(&rt, "tool-row"), "Layers covers the row");
 }
+
+/// A layer whose tool is missing is named so in the Layers panel, as a stack row is; the mask
+/// renders without it, and opening it explains instead of opening its panel.
+#[test]
+fn a_layer_of_a_missing_tool_is_named_and_explains() {
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.radial");
+    let gone = add_layer_of(&mut rt, "builtin.mask.linear");
+    adjust(&mut rt);
+    rt.update(move |s, _| {
+        s.edit(Quality::Final, |rec| {
+            rec.find_mut(gone).unwrap().tool = prism_core::tool::ToolId::new("acme.gone");
+        });
+    });
+    settled(&mut rt);
+    let s = &rt.state;
+    assert_eq!(s.engine.as_ref().unwrap().skipped(s.rec.as_ref().unwrap()).len(), 1);
+    open_layers(&mut rt);
+    let texts = crate::tests::texts(&rt);
+    assert!(texts.iter().any(|t| t == "acme.gone (missing)"), "{texts:?}");
+    tap(&mut rt, &format!("mask-layer-edit-{}", gone.0));
+    assert!(has(&rt, "missing-dialog"));
+    assert_ne!(rt.state.masks.open_layer(), Some(gone));
+}

@@ -435,7 +435,18 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
         .gap(STACK_ROW_GAP);
     for (i, l) in m.mask.layers.iter().enumerate() {
         let id = l.source.id;
-        let name = instance_name(eng, rec, &l.source);
+        // A layer whose tool render skips is dimmed and says so, as stack rows do; opening it
+        // explains, and offers to install the tool.
+        let skipped = crate::tool_sources_ui::skipped_name(s, eng, &l.source);
+        let missing = skipped.is_some();
+        let name = skipped.unwrap_or_else(|| instance_name(eng, rec, &l.source));
+        let open = move |s: &mut State| {
+            if missing {
+                crate::tool_sources_ui::open_missing(s, id);
+            } else {
+                select_layer(s, id);
+            }
+        };
         let handle = reorder_handle(
             drag,
             id,
@@ -453,11 +464,12 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
                     &l.source.tool.0,
                     name.clone(),
                     combine_name(l.combine),
-                    l.source.enabled,
+                    l.source.enabled && !missing,
+                    missing,
                     id,
                 )
                 .key(format!("mask-layer-open-{}", id.0))
-                .on_press(move |s: &mut State| select_layer(s, id)),
+                .on_press(open),
             )
             .child(toggle_button(
                 s,
@@ -474,7 +486,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
                     "ui:raw",
                     &format!("Edit {name}"),
                 )
-                .on_press(move |s: &mut State| select_layer(s, id)),
+                .on_press(open),
             )
             .child(
                 entry_button(
@@ -824,13 +836,14 @@ fn dab_shape(r: f32, hardness: f32, strength: f32) -> Shape {
 
 /// A row's main part: icon, name and a small second line, pressable.
 /// The name of `renames` is a [`crate::rename::name_button`]: tapping it renames `renames`
-/// rather than pressing the row.
+/// rather than pressing the row. A `missing` tool's icon is dimmed, as in the stack.
 fn row_main(
     s: &State,
     icon_id: &str,
     name: String,
     detail: &str,
     enabled: bool,
+    missing: bool,
     renames: InstanceId,
 ) -> El {
     let t = tok::theme(true);
@@ -855,7 +868,7 @@ fn row_main(
         .h(STACK_ROW_H)
         .gap(2.0)
         .center_y()
-        .child(icon(s, icon_id, 20.0));
+        .child(icon(s, icon_id, 20.0).opacity(if missing { 0.4 } else { 1.0 }));
     // The name stays reachable for accessibility: it is its own (rename) button.
     r.radius(12.0)
         .hover(t.hover)

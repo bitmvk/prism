@@ -1310,6 +1310,38 @@ fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
     assert_eq!(eng.source_count(), 0, "the batch frees what it decoded");
 }
 
+/// A batch export whose photos' edits use a missing tool asks first, as the editor's export
+/// does; "Export anyway" exports them without it.
+#[test]
+fn a_batch_export_with_missing_tools_asks_first() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", quiet);
+    open_from_library(&mut rt, "fake:a");
+    edit_exposure(&mut rt, 1.0);
+    rt.update(|s, _| {
+        s.edit(Quality::Final, |rec| {
+            if let Some(prism_core::edit::StackEntry::Tool(i)) = rec.stack.first_mut() {
+                i.tool = prism_core::tool::ToolId::new("acme.gone");
+            }
+        });
+    });
+    settle(&mut rt, "edited", quiet);
+    leave_editor(&mut rt);
+    settle(&mut rt, "saved", quiet);
+    let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
+    long_press(&mut rt, &format!("lib-photo-{a}"));
+    tap(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, "library-export");
+    assert!(has(&rt, "export-missing-dialog"));
+    assert!(crate::tests::texts(&rt).iter().any(|t| t == "1 tool is missing and will be left out."));
+    assert!(rt.state.lib.batch.is_none(), "nothing exported yet");
+    tap(&mut rt, "export-missing-ok");
+    settle(&mut rt, "exported", |s| s.lib.batch.is_none() && quiet(s));
+    assert_eq!(toast_text(&rt.state), "Exported 2 photos");
+}
+
 #[test]
 fn settings_choose_the_export_folder_and_go_back_to_the_album() {
     let media = phone();

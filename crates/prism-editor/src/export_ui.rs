@@ -59,7 +59,7 @@ pub(crate) fn missing(s: &State) -> usize {
 }
 
 /// What the panel says before exporting an edit with tools left out.
-fn missing_text(n: usize) -> String {
+pub(crate) fn missing_text(n: usize) -> String {
     match n {
         1 => "1 tool is missing and will be left out.".into(),
         n => format!("{n} tools are missing and will be left out."),

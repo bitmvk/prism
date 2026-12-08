@@ -1,7 +1,8 @@
 # Plan: tool sources and Luau hooks
 
-Status: agreed with Vivek (2026-12-08); nothing is built yet. The **Decisions** at the
-end record his answers to the format questions.
+Status: step 1 done (sources with data-only tools, branch `tool-sources`); steps 2 and 3
+(Luau) are not started. The **Decisions** at the end record Vivek's answers to the format
+questions.
 
 Decided already:
 - A source publishes a `tools.json` index plus one zip per tool, as GitHub release assets.
@@ -107,10 +108,14 @@ A zip that fails any check is not installed, and the error is shown on its row.
 ## 4. Install and load
 
 - Files go to `<app data>/tools/<namespace>/<id>/<rev>/`. The previous rev stays until the
-  next update, so Revert has something to go back to.
+  next update, so Revert has something to go back to. Revert of a `builtin.*` package with
+  no previous rev removes the package, so the compiled-in tool is back.
 - At startup the registry loads the compiled-in built-ins, then every installed package.
-  An installed `builtin.*` package with a newer `version` or `rev` replaces the compiled-in
-  definition.
+  An installed `builtin.*` package replaces the compiled-in definition when its
+  `(version, rev)` is newer than the compiled-in one's.
+- **Compiled-in revs.** The app knows the `rev` of each compiled-in built-in from
+  `crates/prism-tools/tools/revs.json`, which the packaging script writes (section 8). The
+  default source offers a built-in as an update only when its `rev` is newer than that.
 - **Compiled Rust hooks on a downloaded built-in.** `attach_callbacks` attaches by id, so
   a downloaded `builtin.geometry` still gets the Rust geometry hooks. Those hooks belong
   to the app build. When a release changes a built-in's Rust hooks, the packaging script
@@ -122,15 +127,21 @@ A zip that fails any check is not installed, and the error is shown on its row.
 ## 5. Edits with tools the app doesn't have
 
 - **Tool missing** (never installed, or its source was removed): the instance stays in the
-  edit and the stack, drawn dimmed as "Grain (missing)". Render skips it. Its row's menu
-  offers "Install from <source>" when a known source lists the id. Saving the edit keeps
-  the instance and its params as they were. Today an unknown tool is a validation issue
-  and a render error (`EngineError::UnknownTool`), so this changes render and validation.
+  edit and the stack, drawn dimmed as "Grain (missing)" (its own name, else the tool's
+  last-known name, else the id). Render skips it and validation passes over it. Its row's
+  edit button opens a dialog that explains and offers "Install from <source>" when a source
+  that is on lists the id. Mask-layer rows get the same treatment. Saving the edit keeps
+  the instance and its params as they were.
 - **Tool older than the edit** (params `version` newer than the loaded definition, e.g.
-  after Revert): the same treatment, labelled "needs a newer Grain". Today this case isn't
-  handled; it needs the same skip.
-- **Export** of an edit with skipped tools asks first: "2 tools are missing and will be
-  left out."
+  after Revert): the same treatment, labelled "needs a newer Grain".
+- **A raw's demosaic** can't be skipped (nothing develops without it): a missing one is
+  still a validation error ("unknown tool …").
+- **Export** of an edit with skipped tools asks first: the first press of Export shows
+  "2 tools are missing and will be left out." in the panel, and the button becomes
+  "Export anyway". A Library batch export asks the same in a dialog, counting the tools
+  over the selected photos' edits.
+- **Re-editable JPEGs** whose embedded edit names an unknown tool open with the edit and
+  the tool kept as missing; before, they opened as a plain JPEG.
 
 ## 6. Settings: Tool sources page
 
@@ -280,14 +291,22 @@ Built-ins keep their Rust hooks. Luau is for downloaded tools.
 
 ## 8. Packaging the default source
 
-`scripts/package-tools.sh <version>` runs in the local release flow, after the APK build:
+`scripts/package-tools.sh <version> [--upload]` runs twice in the local release flow:
+dry (no flag) before the APK build, and with `--upload` once the release exists.
 
-1. Zip each `crates/prism-tools/tools/<id>` with its included `shared/` files.
-2. Work out `rev`: the previous release's `rev`, plus one when the zip's content hash
-   changed.
-3. Set `requires.app` for built-ins whose Rust hooks changed since the previous release
-   (by diff of their `attach_callbacks` arm, or a manual list).
-4. Write `tools.json` and `gh release upload` the zips and the index.
+1. Zip each tool folder of `crates/prism-tools/tools/` with its included `shared/` files.
+   The zips are stored, with sorted entries and fixed timestamps, so the same files always
+   give the same sha256.
+2. Work out `rev`: the previous release's `rev` (from its `tools.json`, via
+   `gh release download`), plus one when the zip's sha256 changed; 1 for a new tool.
+3. Set `requires.app` to this release for the built-ins listed in
+   `scripts/package-tools-hooks.txt` (a manual list of tools whose Rust hooks changed;
+   emptied after each release), and carry it over from the previous release otherwise.
+4. Write `dist/tools/<version>/` (the zips and `tools.json`) and
+   `crates/prism-tools/tools/revs.json` (the revs the app compiles in, section 4). The dry
+   run comes before the APK build so the APK carries this release's revs; commit
+   `revs.json` with the release.
+5. With `--upload`: `gh release upload` the zips and the index to `v<version>`.
 
 ## 9. Steps
 

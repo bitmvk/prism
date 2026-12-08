@@ -446,6 +446,21 @@ pub(crate) fn skipped_label(name: &str, why: Skip) -> String {
     }
 }
 
+/// The row name of `inst` when render skips it ([`skipped_label`] of its own name, else its
+/// tool's last-known name), or `None` when it runs. Stack rows and mask-layer rows use it.
+pub(crate) fn skipped_name(
+    s: &State,
+    eng: &prism_core::Engine,
+    inst: &prism_core::edit::Instance,
+) -> Option<String> {
+    let why = eng.skip_of(inst)?;
+    let base = match inst.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        Some(own) => own.to_string(),
+        None => ts::tool_name(s, &inst.tool.0),
+    };
+    Some(skipped_label(&base, why))
+}
+
 /// Opens the dialog of skipped instance `id`.
 pub(crate) fn open_missing(s: &mut State, id: prism_core::InstanceId) {
     s.sources.missing = Some(id);
