@@ -348,6 +348,39 @@ pub fn matte_with(
     Ok(compose(tri, &acc, &wsum))
 }
 
+/// A coarse-mask value [`guard`] counts as sure subject.
+const GUARD_SURE: f32 = 0.9;
+/// The share of a tile's sure-subject pixels that may come back below 0.5 before
+/// [`guard`] steps in. Hair tiles drop at most about 3% (the gaps between strands); a
+/// tile the model misread drops 40% or more.
+const GUARD_DROP: f32 = 0.05;
+/// Coarse values over which a guarded tile's floor rises from 0 to 1.
+const GUARD_RAMP: (f32, f32) = (0.7, 0.9);
+
+/// Checks one tile's `alpha` from a matting file that reads no trimap (MODNet) against
+/// the `coarse` mask's values on the tile (same size). Such a file sees only the tile, so
+/// a tile holding part of a body without a face can come back as background in large
+/// patches. When more than [`GUARD_DROP`] of the pixels the coarse mask is sure are
+/// subject come back below 0.5, the tile's alpha is floored by the coarse mask (0 below
+/// 0.7, rising to 1 at 0.9), so it keeps the model's strands outside the coarse
+/// subject and the coarse mask's subject inside it. Tiles that pass are left as they are.
+pub fn guard(alpha: &mut [f32], coarse: &[f32]) {
+    let (mut sure, mut dropped) = (0usize, 0usize);
+    for (a, c) in alpha.iter().zip(coarse) {
+        if *c >= GUARD_SURE {
+            sure += 1;
+            dropped += usize::from(*a < HARD_AT);
+        }
+    }
+    if dropped as f32 <= GUARD_DROP * sure as f32 {
+        return;
+    }
+    let (lo, hi) = GUARD_RAMP;
+    for (a, c) in alpha.iter_mut().zip(coarse) {
+        *a = a.max(((c - lo) / (hi - lo)).clamp(0.0, 1.0));
+    }
+}
+
 /// Final alpha: the blended tiles (`acc / wsum`) on unknown pixels, 0 / 1 on sure ones.
 fn compose(tri: &[u8], acc: &[f32], wsum: &[f32]) -> Vec<f32> {
     (0..tri.len())
@@ -533,5 +566,18 @@ mod tests {
     fn matte_refuses_an_image_smaller_than_the_tile() {
         let r = matte(&[0.0; 100 * 600], Size::new(100, 600), 512, |_| Ok(vec![]));
         assert!(r.is_err());
+    }
+
+    /// [`guard`] leaves a tile whose sure-subject pixels mostly stay subject, and floors a
+    /// tile that drops them by the coarse mask.
+    #[test]
+    fn guard_floors_only_a_misread_tile() {
+        let coarse = [1.0, 1.0, 1.0, 0.5, 0.0];
+        let mut fine = [1.0, 1.0, 1.0, 0.1, 0.6];
+        guard(&mut fine, &coarse);
+        assert_eq!(fine, [1.0, 1.0, 1.0, 0.1, 0.6]);
+        let mut misread = [0.0, 0.0, 1.0, 0.1, 0.6];
+        guard(&mut misread, &coarse);
+        assert_eq!(misread, [1.0, 1.0, 1.0, 0.1, 0.6]);
     }
 }

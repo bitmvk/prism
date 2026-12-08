@@ -34,6 +34,7 @@ const UNAPPLIED_GUIDES: &str = "settings.unapplied_guides";
 const DEFAULT_MODEL: &str = "settings.subject_model";
 const AI_REFINE: &str = "settings.ai_refine";
 const AI_TARGETS: &str = "settings.ai_targets";
+const AI_MATTING: &str = "settings.ai_matting";
 
 /// Where one model file runs: its targets in the order tried, each on or off.
 pub(crate) type Targets = Vec<(Accelerator, bool)>;
@@ -74,6 +75,9 @@ pub(crate) struct Settings {
     /// How an AI mask's bake refines the mask: passes of its model, and matting
     /// ([`prism_tools::ai_mask::Refine`]).
     pub(crate) ai_refine: Refine,
+    /// The matting file edge refinement runs when it fits the photo; `None` (or a file no
+    /// longer installed) for the default ([`crate::ai_masks::matting_choice`]).
+    pub(crate) ai_matting: Option<String>,
     /// Where each AI mask model file runs, by [`prism_ml::Manifest::file_key`], as the user
     /// set it; a file missing here runs on its defaults ([`crate::ai_masks::targets`]).
     pub(crate) ai_targets: BTreeMap<String, Targets>,
@@ -97,6 +101,7 @@ impl Default for Settings {
             unapplied_guides: UnappliedGuides::default(),
             default_model: None,
             ai_refine: Refine::Off,
+            ai_matting: None,
             ai_targets: BTreeMap::new(),
         }
     }
@@ -126,6 +131,7 @@ impl Settings {
             ai_refine: (p.get::<String>(AI_REFINE))
                 .and_then(|v| Refine::ALL.into_iter().find(|r| refine_key(*r) == v))
                 .unwrap_or(d.ai_refine),
+            ai_matting: p.get(AI_MATTING),
             ai_targets: p.get(AI_TARGETS).unwrap_or(d.ai_targets),
         }
     }
@@ -181,6 +187,12 @@ impl Settings {
         }
         if self.ai_targets != stored.ai_targets {
             p.set(AI_TARGETS, &self.ai_targets)?;
+        }
+        if self.ai_matting != stored.ai_matting {
+            match &self.ai_matting {
+                Some(id) => p.set(AI_MATTING, id)?,
+                None => p.remove(AI_MATTING)?,
+            }
         }
         if self.default_model != stored.default_model {
             match &self.default_model {
@@ -334,6 +346,19 @@ mod tests {
             Settings::load(&p).ai_targets["m:tflite:gpu"],
             [(Cpu, true), (Gpu, false), (Npu, true)]
         );
+    }
+
+    #[test]
+    fn the_matting_file_round_trips_and_clears() {
+        let mut p = Prefs::memory();
+        let mut s = Settings::load(&p);
+        assert_eq!(s.ai_matting, None);
+        s.ai_matting = Some("modnet-512".into());
+        s.store(&mut p).unwrap();
+        assert_eq!(Settings::load(&p).ai_matting.as_deref(), Some("modnet-512"));
+        s.ai_matting = None;
+        s.store(&mut p).unwrap();
+        assert_eq!(Settings::load(&p).ai_matting, None);
     }
 
     #[test]

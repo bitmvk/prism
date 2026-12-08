@@ -8,7 +8,9 @@ use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::tool::CpuImage;
 use prism_core::{Combine, Engine, ParamValue, Primaries, RenderRequest, Size};
-use prism_tools::ai_mask::{MaskModels, MaskRunner, ModelMask, Quality, Refine, SUBJECT};
+use prism_tools::ai_mask::{
+    MaskModels, MaskRunner, MattedTile, MattingModel, ModelMask, Quality, Refine, SUBJECT,
+};
 use std::sync::{Arc, Mutex};
 
 const W: u32 = 640;
@@ -373,6 +375,7 @@ fn two_pass_reruns_the_model_on_the_subject_crop() {
         eng.set_tool_data(MaskModels {
             runner: runner.clone(),
             refine,
+            matting: None,
         });
         let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
         eng.rebake(&mut rec, src).unwrap();
@@ -396,14 +399,31 @@ fn two_pass_reruns_the_model_on_the_subject_crop() {
 }
 
 
-/// Stand-in subject model (thresholds at its input size, long edge `input`) with a
-/// stand-in matting model of tile size `tiles` that answers 0.5 everywhere. Logs the
-/// subject runs' input sizes and each matting tile's (tile size, crop size, dist values).
+/// Stand-in subject model (thresholds at its input size, long edge `input`) with stand-in
+/// matting files `models` (id, tile size) that answer `answer` everywhere, reading the
+/// trimap when `trimap`. Logs the subject runs' input sizes and each matting tile's (file,
+/// crop size, dist values).
 struct WithMatting {
     input: u32,
-    tiles: Vec<u32>,
+    models: Vec<(&'static str, u32)>,
+    answer: f32,
+    trimap: bool,
     runs: Mutex<Vec<Size>>,
-    mattes: Mutex<Vec<(u32, Size, usize)>>,
+    mattes: Mutex<Vec<(String, Size, usize)>>,
+}
+
+impl WithMatting {
+    /// Files `models` answering 0.5 from the trimap.
+    fn new(input: u32, models: Vec<(&'static str, u32)>) -> Self {
+        Self {
+            input,
+            models,
+            answer: 0.5,
+            trimap: true,
+            runs: Mutex::default(),
+            mattes: Mutex::default(),
+        }
+    }
 }
 
 impl MaskRunner for WithMatting {
@@ -437,31 +457,49 @@ impl MaskRunner for WithMatting {
         Ok(ModelMask { size, values })
     }
 
-    fn matting_tiles(&self) -> Vec<u32> {
-        self.tiles.clone()
+    fn matting_models(&self) -> Vec<MattingModel> {
+        (self.models.iter())
+            .map(|(id, tile)| MattingModel {
+                id: id.to_string(),
+                tile: *tile,
+            })
+            .collect()
     }
 
     fn run_matting(
         &self,
-        tile: u32,
+        model: &str,
         image: &CpuImage,
         _: &WorkingSpace,
         dist: &[f32],
-    ) -> Result<Vec<f32>, String> {
+    ) -> Result<MattedTile, String> {
         self.mattes
             .lock()
             .unwrap()
-            .push((tile, image.size, dist.len()));
-        Ok(vec![0.5; (tile * tile) as usize])
+            .push((model.to_string(), image.size, dist.len()));
+        Ok(MattedTile {
+            alpha: vec![self.answer; (image.size.w * image.size.h) as usize],
+            trimap: self.trimap,
+        })
     }
 }
 
 /// Bakes a subject mask of a 1200×800 photo (a disk of radius 300 at its centre) with
-/// `runner` and `refine`; returns the baked bitmap's size and values (0..255).
-fn bake_matting(name: &str, runner: Arc<WithMatting>, refine: Refine) -> (Size, Vec<u8>) {
+/// `runner`, `refine` and preferred matting file `matting`; returns the baked bitmap's size
+/// and values (0..255).
+fn bake_matting(
+    name: &str,
+    runner: Arc<WithMatting>,
+    refine: Refine,
+    matting: Option<&str>,
+) -> (Size, Vec<u8>) {
     let (w, h) = (1200u32, 800u32);
     let eng = engine();
-    eng.set_tool_data(MaskModels { runner, refine });
+    eng.set_tool_data(MaskModels {
+        runner,
+        refine,
+        matting: matting.map(String::from),
+    });
     let data = (0..h)
         .flat_map(|y| (0..w).map(move |x| (x, y)))
         .map(|(x, y)| {
@@ -494,20 +532,15 @@ fn bake_matting(name: &str, runner: Arc<WithMatting>, refine: Refine) -> (Size, 
 /// keeps its alpha in the band and 0 / 1 outside it.
 #[test]
 fn matting_refines_the_band_in_tiles_at_twice_the_model_input() {
-    let runner = Arc::new(WithMatting {
-        input: 600,
-        tiles: vec![512, 1024],
-        runs: Mutex::default(),
-        mattes: Mutex::default(),
-    });
-    let (size, v) = bake_matting("ai-matting", runner.clone(), Refine::Matting);
+    let runner = Arc::new(WithMatting::new(600, vec![("m512", 512), ("m1024", 1024)]));
+    let (size, v) = bake_matting("ai-matting", runner.clone(), Refine::Matting, None);
     assert_eq!(*runner.runs.lock().unwrap(), [Size::new(1200, 800)]);
     assert_eq!(size, Size::new(1200, 800));
     let mattes = runner.mattes.lock().unwrap().clone();
     // A 3 × 2 grid of 512 px tiles; the disk's outline reaches all six.
     assert_eq!(mattes.len(), 6);
     assert!(
-        (mattes.iter()).all(|m| *m == (512, Size::new(512, 512), 2 * 512 * 512)),
+        (mattes.iter()).all(|m| *m == ("m512".into(), Size::new(512, 512), 2 * 512 * 512)),
         "{mattes:?}"
     );
     let at = |x: u32, y: u32| v[(y * 1200 + x) as usize];
@@ -522,27 +555,60 @@ fn matting_refines_the_band_in_tiles_at_twice_the_model_input() {
 /// no matting runs. Two passes plus matting runs both passes, then matting.
 #[test]
 fn matting_is_skipped_without_a_model_and_follows_two_passes() {
-    let runner = Arc::new(WithMatting {
-        input: 600,
-        tiles: vec![],
-        runs: Mutex::default(),
-        mattes: Mutex::default(),
-    });
-    let (size, _) = bake_matting("ai-matting-none", runner.clone(), Refine::Matting);
+    let runner = Arc::new(WithMatting::new(600, vec![]));
+    let (size, _) = bake_matting("ai-matting-none", runner.clone(), Refine::Matting, None);
     assert_eq!(size, Size::new(600, 400));
     assert!(runner.mattes.lock().unwrap().is_empty());
 
-    let runner = Arc::new(WithMatting {
-        input: 300,
-        tiles: vec![512],
-        runs: Mutex::default(),
-        mattes: Mutex::default(),
-    });
-    let (size, _) = bake_matting("ai-matting-two", runner.clone(), Refine::TwoPassMatting);
+    let runner = Arc::new(WithMatting::new(300, vec![("m512", 512)]));
+    let (size, _) =
+        bake_matting("ai-matting-two", runner.clone(), Refine::TwoPassMatting, None);
     // Rendered at 3 × 300 = 900 px: two passes, then matting at that size.
     let runs = runner.runs.lock().unwrap().clone();
     assert_eq!(runs.len(), 2, "{runs:?}");
     assert_eq!(runs[0], Size::new(900, 600));
     assert_eq!(size, Size::new(900, 600));
     assert!(!runner.mattes.lock().unwrap().is_empty());
+}
+
+/// The preferred matting file runs when its tiles fit; one whose tiles don't fit the
+/// input gives way to the largest file that does.
+#[test]
+fn matting_runs_the_preferred_file_when_it_fits() {
+    let files = || vec![("fba", 512), ("modnet", 512), ("big", 1024)];
+    let runner = Arc::new(WithMatting::new(600, files()));
+    bake_matting("ai-matting-pick", runner.clone(), Refine::Matting, Some("modnet"));
+    let mattes = runner.mattes.lock().unwrap().clone();
+    assert!(!mattes.is_empty() && mattes.iter().all(|m| m.0 == "modnet"), "{mattes:?}");
+
+    // 1024 px tiles don't fit an 800 px tall input: the first 512 px file runs.
+    let runner = Arc::new(WithMatting::new(600, files()));
+    bake_matting("ai-matting-big", runner.clone(), Refine::Matting, Some("big"));
+    let mattes = runner.mattes.lock().unwrap().clone();
+    assert!(!mattes.is_empty() && mattes.iter().all(|m| m.0 == "fba"), "{mattes:?}");
+}
+
+/// A file that reads no trimap and calls a tile background where the coarse mask is sure
+/// of the subject is guarded: the subject side of the band keeps the coarse mask, the other
+/// side keeps the file's alpha.
+#[test]
+fn a_tile_from_a_file_without_the_trimap_is_guarded_by_the_coarse_mask() {
+    let runner = Arc::new(WithMatting {
+        answer: 0.0,
+        trimap: false,
+        ..WithMatting::new(600, vec![("modnet", 512)])
+    });
+    let (_, v) = bake_matting("ai-matting-guard", runner, Refine::Matting, None);
+    let at = |x: u32, y: u32| v[(y * 1200 + x) as usize];
+    // The disk's outline is at x = 300 on the centre row; the band spans both sides.
+    assert_eq!(at(310, 400), 255, "inside the coarse subject");
+    assert_eq!(at(290, 400), 0, "outside it");
+
+    // The same answer from a file that reads the trimap is kept.
+    let runner = Arc::new(WithMatting {
+        answer: 0.0,
+        ..WithMatting::new(600, vec![("fba", 512)])
+    });
+    let (_, v) = bake_matting("ai-matting-trusted", runner, Refine::Matting, None);
+    assert_eq!(v[400 * 1200 + 310], 0);
 }

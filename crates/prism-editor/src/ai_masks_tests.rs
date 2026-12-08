@@ -598,3 +598,61 @@ fn matting_without_a_matting_model_makes_the_mask_and_says_so() {
     bakes_land(&mut rt);
     assert!(baked(&rt), "the mask is made without matting");
 }
+
+/// With matting on, the mask settings list the installed matting files under Edge
+/// refinement, the largest tiles marked until one is picked; a pick is saved and reaches
+/// bakes. Without matting the list is hidden.
+#[test]
+fn the_matting_model_list_picks_the_file_bakes_run() {
+    let mut rt = crate::tests::opened_at((320.0, 700.0));
+    with_store(&mut rt, "matting-list", false);
+    // Matting files are `.tflite`s, which only Android runs: list stand-ins in this
+    // build's format.
+    for (id, name, tile) in [("fba", "FBA (1024)", 1024), ("modnet", "MODNet (512)", 512)] {
+        let mut manifest: Manifest = serde_json::from_str(&format!(
+            r#"{{"id":"{id}","name":"{name}","kind":"matting","format":"tflite",
+                "input":{{"sizes":[{tile}]}},"output":{{"channel":0}}}}"#
+        ))
+        .unwrap();
+        manifest.format = prism_ml::Format::NATIVE;
+        rt.state.ai.installed.push(Installed { manifest, bytes: 1 });
+    }
+    let id = add_ai(&mut rt, "subject");
+    tap(&mut rt, &format!("ai-settings-{}", id.0));
+    rt.frame(1.0);
+    assert!(rt.find("ai-matting-list").is_none(), "hidden without matting");
+
+    tap(&mut rt, "ai-refine-matting");
+    rt.frame(1.0);
+    fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if v["key"] == key {
+            return Some(v);
+        }
+        v["children"].as_array()?.iter().find_map(|c| find(c, key))
+    }
+    let checked = |rt: &Rt, key: &str| {
+        let json = rt.accessibility_json();
+        let node = find(&json, key).unwrap_or_else(|| panic!("no a11y node {key}"));
+        node["states"].as_array().is_some_and(|s| s.iter().any(|v| v == "checked"))
+    };
+    assert!(checked(&rt, "ai-matting-fba") && !checked(&rt, "ai-matting-modnet"));
+    let refine = crate::tests::element_rect(&rt, "ai-refine-list");
+    let list = crate::tests::element_rect(&rt, "ai-matting-list");
+    assert!(list[1] >= refine[1] + refine[3] - 0.5, "below Edge refinement");
+
+    // The card scrolls: bring the row into it, as a finger would.
+    for _ in 0..20 {
+        let card = crate::tests::element_rect(&rt, "ai-dialog");
+        let r = crate::tests::element_rect(&rt, "ai-matting-modnet");
+        if r[1] + r[3] <= card[1] + card[3] - 12.0 {
+            break;
+        }
+        rt.wheel_xy(card[0] + card[2] * 0.5, card[1] + card[3] * 0.5, 0.0, -100.0);
+        rt.frame(1.0);
+    }
+    tap(&mut rt, "ai-matting-modnet");
+    rt.frame(1.0);
+    assert_eq!(rt.state.settings.ai_matting.as_deref(), Some("modnet"));
+    assert!(checked(&rt, "ai-matting-modnet") && !checked(&rt, "ai-matting-fba"));
+    assert_eq!(mask_models(&rt.state).unwrap().matting.as_deref(), Some("modnet"));
+}

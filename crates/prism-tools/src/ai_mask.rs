@@ -81,26 +81,63 @@ pub trait MaskRunner: Send + Sync {
         working: &WorkingSpace,
     ) -> Result<ModelMask, String>;
 
-    /// Tile sizes, in px, of the installed matting models this device runs; empty when
-    /// there is none (bakes then skip matting).
-    fn matting_tiles(&self) -> Vec<u32> {
+    /// The installed matting files this device runs, the one to prefer first among files
+    /// of the same tile size; empty when there is none (bakes then skip matting).
+    fn matting_models(&self) -> Vec<MattingModel> {
         Vec::new()
     }
 
-    /// Runs the matting model taking `tile` px tiles on one tile: `image` is the photo's
-    /// crop (`tile` × `tile`, linear RGBA in `working`), `dist` its `[2, tile, tile]`
-    /// distance maps ([`crate::matting::distances`]). Returns alpha, `tile × tile` values in
-    /// 0..=1. Blocks, like [`Self::run`].
+    /// Runs matting file `model` on one tile: `image` is the photo's crop (`tile` × `tile`,
+    /// linear RGBA in `working`), `dist` its `[2, tile, tile]` distance maps
+    /// ([`crate::matting::distances`]), which a file without that input doesn't read.
+    /// Returns the tile's alpha. Blocks, like [`Self::run`].
     fn run_matting(
         &self,
-        tile: u32,
+        model: &str,
         image: &CpuImage,
         working: &WorkingSpace,
         dist: &[f32],
-    ) -> Result<Vec<f32>, String> {
+    ) -> Result<MattedTile, String> {
         let _ = (image, working, dist);
-        Err(format!("no matting model takes {tile} px tiles"))
+        Err(format!("matting model `{model}` is not installed"))
     }
+}
+
+/// An installed matting file ([`MaskRunner::matting_models`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MattingModel {
+    pub id: String,
+    /// Its tile size, in px.
+    pub tile: u32,
+}
+
+/// One tile's alpha from a matting file ([`MaskRunner::run_matting`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MattedTile {
+    /// `tile × tile` values in 0..=1.
+    pub alpha: Vec<f32>,
+    /// Whether the file read the trimap's distance maps (FBA does, MODNet doesn't). A
+    /// tile from a file that didn't is checked against the coarse mask
+    /// ([`crate::matting::guard`]).
+    pub trimap: bool,
+}
+
+/// The matting file a bake of an input of `size` runs, from `models`: `preferred` when it
+/// is installed and its tiles fit the input, else the first file with the largest tile
+/// that fits ([`crate::matting::tile_for`]). `None` when none fits.
+pub fn matting_for<'a>(
+    models: &'a [MattingModel],
+    preferred: Option<&str>,
+    size: Size,
+) -> Option<&'a MattingModel> {
+    let tiles: Vec<u32> = models.iter().map(|m| m.tile).collect();
+    let fits = |m: &&MattingModel| crate::matting::tile_for(size, &[m.tile]).is_some();
+    (models.iter().filter(fits))
+        .find(|m| Some(m.id.as_str()) == preferred)
+        .or_else(|| {
+            let tile = crate::matting::tile_for(size, &tiles)?;
+            models.iter().find(|m| m.tile == tile)
+        })
 }
 
 /// How a bake makes the mask: one or two subject-model passes, then optionally matting.
@@ -141,6 +178,8 @@ impl Refine {
 pub struct MaskModels {
     pub runner: Arc<dyn MaskRunner>,
     pub refine: Refine,
+    /// The matting file to run when it fits ([`matting_for`]); `None` for the default.
+    pub matting: Option<String>,
 }
 
 impl MaskModels {
@@ -149,6 +188,7 @@ impl MaskModels {
         Self {
             runner,
             refine: Refine::Off,
+            matting: None,
         }
     }
 }
@@ -201,7 +241,7 @@ pub(crate) fn bake_size(p: &Params, data: &ToolData) -> u32 {
         size
     };
     // Without a matting model the bake skips matting: no need for the larger input.
-    if m.refine.matting() && !m.runner.matting_tiles().is_empty() {
+    if m.refine.matting() && !m.runner.matting_models().is_empty() {
         coarse.max(size * MATTING_INPUT)
     } else {
         coarse
@@ -240,7 +280,8 @@ pub(crate) fn bake(
             run(&cx.input)?
         };
         let mask = if models.refine.matting() {
-            refine_edges(&cx.input, &cx.working, mask, &*models.runner)?
+            let preferred = models.matting.as_deref();
+            refine_edges(&cx.input, &cx.working, mask, &*models.runner, preferred)?
         } else {
             mask
         };
@@ -354,9 +395,10 @@ pub(crate) fn two_pass(
 }
 
 /// Refines `coarse` by matting at `input`'s resolution ([`crate::matting::matte`]): the
-/// coarse mask is resampled to the input, its band runs through the runner's matting
-/// model in tiles of 1024 px when both sides of the input are at least that and a 1024
-/// model is installed, else 512. `coarse` comes back unchanged when no matting model is
+/// coarse mask is resampled to the input, and its band runs through the matting file
+/// [`matting_for`] picks (`preferred`, else the largest tiles that fit), tile by tile. A
+/// tile from a file that doesn't read the trimap is guarded by the coarse mask
+/// ([`crate::matting::guard`]). `coarse` comes back unchanged when no matting file is
 /// installed or the input is smaller than every installed tile size (a tile larger than the
 /// photo would need padding, which hurts badly).
 pub fn refine_edges(
@@ -364,10 +406,13 @@ pub fn refine_edges(
     working: &WorkingSpace,
     coarse: ModelMask,
     runner: &dyn MaskRunner,
+    preferred: Option<&str>,
 ) -> Result<ModelMask, String> {
-    let Some(tile) = crate::matting::tile_for(input.size, &runner.matting_tiles()) else {
+    let models = runner.matting_models();
+    let Some(model) = matting_for(&models, preferred, input.size) else {
         return Ok(coarse);
     };
+    let tile = model.tile;
     let size = input.size;
     let (fx, fy) = (
         coarse.size.w as f32 / size.w as f32,
@@ -388,7 +433,18 @@ pub fn refine_edges(
                 })
                 .collect(),
         };
-        runner.run_matting(t.size, &crop, working, t.dist)
+        let mut out = runner.run_matting(&model.id, &crop, working, t.dist)?;
+        if !out.trimap {
+            let n = t.size as usize;
+            let tile_coarse: Vec<f32> = (0..n)
+                .flat_map(|j| {
+                    let row = (t.y as usize + j) * w + t.x as usize;
+                    up[row..row + n].iter().copied()
+                })
+                .collect();
+            crate::matting::guard(&mut out.alpha, &tile_coarse);
+        }
+        Ok(out.alpha)
     })?;
     Ok(ModelMask { size, values })
 }

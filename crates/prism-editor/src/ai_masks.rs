@@ -249,8 +249,8 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
     if refine.two_pass() {
         timing += "+two_pass";
     }
-    if matting {
-        timing += "+matting";
+    if let Some(file) = matting.then(|| matting_choice(s)).flatten() {
+        timing += &format!("+matting:{file}");
     }
     s.ai.run = Some(Run {
         layer: id,
@@ -457,6 +457,7 @@ pub(crate) fn settings_section(s: &State) -> El {
                 .wrap(),
         );
     c = c.children(edge_refinement(s, "settings-ai-refine"));
+    c = c.children(matting_model(s, "settings-ai-matting").into_iter().flatten());
     let catalog: Vec<CatalogEntry> = match &s.ai.catalog {
         CatalogState::Loaded(c) => c.models.clone(),
         _ => Vec::new(),
@@ -511,7 +512,6 @@ pub(crate) fn settings_section(s: &State) -> El {
 /// one row on a phone.
 fn edge_refinement(s: &State, key: &str) -> [El; 3] {
     let t = tok::theme(true);
-    let accent = tok::accent(0, true);
     let rows = [
         (Refine::Off, "Off", "off"),
         (Refine::TwoPass, "2 passes", "two-pass"),
@@ -520,37 +520,7 @@ fn edge_refinement(s: &State, key: &str) -> [El; 3] {
     ]
     .into_iter()
     .map(|(r, label, k)| {
-        let on = s.settings.ai_refine == r;
-        let mark = el()
-            .size(20.0, 20.0)
-            .radius(10.0)
-            .center()
-            .border(2.0, if on { accent } else { t.text_secondary })
-            .children(on.then(|| el().size(10.0, 10.0).radius(5.0).fill(accent)))
-            .a11y_hidden();
-        row()
-            .key(format!("{key}-{k}"))
-            .w_full()
-            .h(REFINE_ROW_H)
-            .px(8.0)
-            .gap(12.0)
-            .center_y()
-            .radius(10.0)
-            .hover(t.hover)
-            .press(t.press)
-            .role("radio")
-            .checked(on)
-            .label(label)
-            .child(mark)
-            .child(
-                text(label)
-                    .font(type_::BODY)
-                    .color(t.text)
-                    .min_w(0.0)
-                    .shrink()
-                    .truncate()
-                    .a11y_hidden(),
-            )
+        radio_row(format!("{key}-{k}"), label, s.settings.ai_refine == r)
             .on_press(move |s: &mut State| set_refine(s, r))
     });
     [
@@ -571,7 +541,77 @@ fn edge_refinement(s: &State, key: &str) -> [El; 3] {
     ]
 }
 
-/// An Edge refinement row's height.
+/// The Matting model setting, while edge refinement mats and a matting file is installed:
+/// its title, its explanation, then a radio list of the installed matting files this
+/// device runs, keyed `{key}-{id}`, the one bakes run marked ([`matting_choice`]).
+fn matting_model(s: &State, key: &str) -> Option<[El; 3]> {
+    let t = tok::theme(true);
+    let files = matting_files(s);
+    if !s.settings.ai_refine.matting() || files.is_empty() {
+        return None;
+    }
+    let chosen = matting_choice(s);
+    let rows = files.into_iter().map(|m| {
+        let id = m.manifest.id.clone();
+        let on = chosen.as_deref() == Some(id.as_str());
+        radio_row(format!("{key}-{id}"), &m.manifest.name, on)
+            .on_press(move |s: &mut State| set_matting(s, &id))
+    });
+    Some([
+        text("Matting model")
+            .font(type_::TITLE)
+            .color(t.text)
+            .pt(8.0),
+        text("The model that mats the edge; each one's description is with its download below. One whose tiles are larger than the photo gives way to one that fits.")
+            .font(type_::LABEL)
+            .color(t.text_secondary)
+            .wrap(),
+        col()
+            .key(format!("{key}-list"))
+            .w_full()
+            .role("radiogroup")
+            .label("Matting model")
+            .children(rows),
+    ])
+}
+
+/// A radio row of a settings list: a radio mark and `label`, keyed `key`, `on` when chosen.
+fn radio_row(key: String, label: &str, on: bool) -> El {
+    let t = tok::theme(true);
+    let accent = tok::accent(0, true);
+    let mark = el()
+        .size(20.0, 20.0)
+        .radius(10.0)
+        .center()
+        .border(2.0, if on { accent } else { t.text_secondary })
+        .children(on.then(|| el().size(10.0, 10.0).radius(5.0).fill(accent)))
+        .a11y_hidden();
+    row()
+        .key(key)
+        .w_full()
+        .h(REFINE_ROW_H)
+        .px(8.0)
+        .gap(12.0)
+        .center_y()
+        .radius(10.0)
+        .hover(t.hover)
+        .press(t.press)
+        .role("radio")
+        .checked(on)
+        .label(label)
+        .child(mark)
+        .child(
+            text(label.to_string())
+                .font(type_::BODY)
+                .color(t.text)
+                .min_w(0.0)
+                .shrink()
+                .truncate()
+                .a11y_hidden(),
+        )
+}
+
+/// A settings radio row's height ([`radio_row`]).
 const REFINE_ROW_H: f32 = 44.0;
 
 /// Why a model shows greyed out: an 8-bit file on a phone whose NPU can't run it.
@@ -686,14 +726,48 @@ fn model_row(
         .child(action)
 }
 
-/// The tool data AI mask bakes run with: the model store and the refinement setting.
-/// `None` when the app has no model store.
+/// The tool data AI mask bakes run with: the model store, the refinement setting and the
+/// chosen matting file. `None` when the app has no model store.
 pub(crate) fn mask_models(s: &State) -> Option<MaskModels> {
     let store = s.ai.store.clone()?;
     Some(MaskModels {
         runner: store,
         refine: s.settings.ai_refine,
+        matting: s.settings.ai_matting.clone(),
     })
+}
+
+/// The installed matting files this device runs, in the store's order (GPU files before
+/// NPU ones of the same tile size, as [`prism_ml::ModelStore`]'s runner lists them).
+fn matting_files(s: &State) -> Vec<&Installed> {
+    let mut files: Vec<&Installed> = (s.ai.installed.iter())
+        .filter(|m| m.manifest.kind == Kind::Matting && m.manifest.can_run())
+        .collect();
+    files.sort_by_key(|m| m.manifest.runs_on != prism_ml::RunsOn::Gpu);
+    files
+}
+
+/// The matting file bakes run on a photo its tiles fit: the chosen one while it is
+/// installed, else the default ([`ai_mask::matting_for`]: the largest tiles). `None`
+/// without a matting file.
+pub(crate) fn matting_choice(s: &State) -> Option<String> {
+    let models: Vec<ai_mask::MattingModel> = (matting_files(s).into_iter())
+        .map(|m| ai_mask::MattingModel {
+            id: m.manifest.id.clone(),
+            tile: m.manifest.input.sizes[0],
+        })
+        .collect();
+    let any = prism_core::geom::Size::new(u32::MAX, u32::MAX);
+    ai_mask::matting_for(&models, s.settings.ai_matting.as_deref(), any).map(|m| m.id.clone())
+}
+
+/// Makes matting file `id` the one bakes run from now on (masks already baked keep theirs).
+fn set_matting(s: &mut State, id: &str) {
+    s.settings.ai_matting = Some(id.to_string());
+    crate::settings::save(s);
+    if let (Some(eng), Some(models)) = (&s.engine, mask_models(s)) {
+        eng.set_tool_data(models);
+    }
 }
 
 /// How many passes AI mask bakes run from now on (masks already baked keep theirs).
@@ -1057,6 +1131,7 @@ fn settings_card(s: &State, id: InstanceId) -> Option<[El; 2]> {
     let inst = s.find_instance(id)?;
     let t = tok::theme(true);
     let mut sections: Vec<El> = edge_refinement(s, "ai-refine").into();
+    sections.extend(matting_model(s, "ai-matting").into_iter().flatten());
     let current = layer_model(s, inst);
     if s.ai
         .installed_model(&current)

@@ -452,3 +452,25 @@ The owner accepted the window-reshape rewrite (6.7, question 1). BEN2 Base now c
 2. **One NPU partition.** Both NPU blockers can be removed without changing outputs: split each big FC into row chunks under 65,536, and do the stride-2 slice as reshape plus plain slice. Worth doing only if the phone's NPU row looks promising.
 3. **a16w8 accuracy.** Unknown cause. Next step would be per-layer comparison against fp32 on one photo.
 4. **Size.** 234 MB for fp16 on the phone.
+
+## 10. MODNet as a matting file (2026-12-08)
+
+(Section 9, FBA Matting, is on the `fba` branch.)
+
+**File.** The litert-community export (https://huggingface.co/litert-community/MODNet-LiteRT, Apache-2.0), re-hosted unchanged as [`models-modnet-litert-1/modnet-512-fp32.tflite`](https://github.com/bitmvk/prism/releases/tag/models-modnet-litert-1) (26 MB). It has one input, signature name `args_0`, NCHW `[1, 3, 512, 512]`, sRGB scaled to −1..1 (`mean` and `std` 0.5 in the catalog). The output is alpha, `[1, 1, 512, 512]`. It reads no trimap: the store passes the distance maps only to a file whose signature has a `dist` input (`ModelStore::infer_matting`). The catalog format is unchanged.
+
+**On the whole photo it is no use for edges.** The file's input is fixed at 512². A 4096 × 3072 portrait squeezed to that loses all strand detail.
+
+**Tiled as FBA is, it comes close to FBA in the hair** (owner's 12 MP portrait, the IS-Net coarse mask, the app's trimap with a 33 px band, 16 tiles of 512). Strands are a little thicker and softer. Host CPU: MODNet takes 0.56 s per tile, FBA fp16 3.9 s.
+
+**But it misreads whole tiles.** A tile holding part of the body with no head in it comes back as background in large patches: on the 4 body tiles, 42–47% of the pixels the coarse mask is sure of (≥ 0.9) fell below 0.5. Hair tiles drop 3% or less, which are the gaps between strands.
+
+**Guard (`matting::guard`).** It applies only to tiles from a file that reads no trimap. If more than 5% of the tile's sure-subject pixels drop below 0.5, the tile's alpha is floored by the coarse mask: 0 below 0.7, rising to 1 at 0.9. The other tiles keep the model's alpha. A per-pixel floor on every tile was tried and rejected: IS-Net is sure even across the gaps between strands, so the hair went back to IS-Net's blob.
+
+| Owner's portrait, band | Mean difference from FBA (app path) |
+|---|---|
+| MODNet tiled | 0.117 |
+| MODNet + per-pixel floor (every tile) | 0.044 (hair lost) |
+| MODNet + tile guard | 0.040 |
+
+**Open.** Phone GPU time is not measured; the card reports 60–80 ms per tile on a Pixel 8a. The 5% threshold was tuned on one portrait.

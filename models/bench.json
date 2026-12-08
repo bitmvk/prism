@@ -705,6 +705,42 @@
         "cpu",
         "gpu"
       ]
+    },
+    {
+      "model": "MODNet 512",
+      "id": "bench.modnet-512",
+      "name": "MODNet (512)",
+      "kind": "matting",
+      "format": "tflite",
+      "description": "portrait matting from the photo alone, fp32",
+      "input": {
+        "name": "args_0",
+        "sizes": [
+          512
+        ],
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          0.5,
+          0.5,
+          0.5
+        ]
+      },
+      "output": {
+        "index": 0,
+        "channel": 0
+      },
+      "url": "https://github.com/bitmvk/prism/releases/download/models-modnet-litert-1/modnet-512-fp32.tflite",
+      "sha256": "f7d1e9eca9562abddb60e4b0a3ed0c29441ef09cd621954978f1613914cc64bc",
+      "bytes": 26166776,
+      "accelerators": [
+        "cpu",
+        "gpu"
+      ],
+      "reference": true
     }
   ]
 }

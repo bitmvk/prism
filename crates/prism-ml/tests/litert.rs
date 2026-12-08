@@ -1,5 +1,6 @@
 //! LiteRT on the host with tiny real models (`fixtures/brightness.tflite`, the twin of
-//! `brightness.onnx`, and the two-input `fixtures/matting.tflite`). Needs the host's `libLiteRt.so`: `PRISM_LITERT_LIB`, or the one
+//! `brightness.onnx`, the two-input `fixtures/matting.tflite` and the one-input
+//! `fixtures/matting-image.tflite`). Needs the host's `libLiteRt.so`: `PRISM_LITERT_LIB`, or the one
 //! `scripts/fetch-litert.sh` puts under `target/litert/linux_x86_64/`; without it the tests
 //! say so and pass.
 
@@ -340,6 +341,9 @@ fn matting_fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting.tflite")
 }
 const MATTING_SHA: &str = "6b22f70397fd6aacd914c4f0009e5be10349e13c8ecf25d743694b20436c0633";
+/// `fixtures/matting-image.tflite` (`make_matting_image_tflite.py`): a stand-in for MODNet's
+/// tile file, input `image` only, alpha = the mean of its channels.
+const MATTING_IMAGE_SHA: &str = "17eedffd5a18279e0052afe170ac4ba0c498ac8203416483fbfe94be13ea8a98";
 const T: usize = 64;
 
 /// `dist` with every pixel `bg` px from the background and `fg` from the foreground.
@@ -395,8 +399,8 @@ fn matting_manifest(id: &str) -> prism_ml::Manifest {
     .unwrap()
 }
 
-/// The store runs an installed matting file on a tile and returns its alpha; a tile size
-/// no installed file takes is refused.
+/// The store runs an installed matting file on a tile and returns its alpha; a file that
+/// isn't installed is refused.
 #[test]
 fn the_store_runs_a_matting_tile() {
     if !have_litert() {
@@ -423,10 +427,32 @@ fn the_store_runs_a_matting_tile() {
     let ws = WorkingSpace::default();
     // A `.tflite` has no default target on the host ([`prism_ml::Manifest::targets`]).
     s.set_targets("test.matting", vec![Accelerator::Cpu]);
-    let alpha = s.run_matting(64, &image, &ws, &dist(3.0, 1.0)).unwrap();
-    assert_eq!(alpha.size, Size::new(64, 64));
-    assert!((alpha.values[0] - 0.75).abs() < 1e-4, "{}", alpha.values[0]);
-    assert!(s.run_matting(512, &image, &ws, &dist(3.0, 1.0)).is_err());
+    let out = s.run_matting("test.matting", &image, &ws, &dist(3.0, 1.0)).unwrap();
+    assert_eq!(out.alpha.len(), T * T);
+    assert!((out.alpha[0] - 0.75).abs() < 1e-4, "{}", out.alpha[0]);
+    assert!(out.trimap, "the file reads the distance maps");
+    assert!(s.run_matting("test.other", &image, &ws, &dist(3.0, 1.0)).is_err());
+
+    // A file that reads only the photo (as MODNet does) gets no distance maps.
+    let bytes = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting-image.tflite"),
+    )
+    .unwrap();
+    let mut src = bytes.as_slice();
+    s.install_from(
+        &matting_manifest("test.image-only"),
+        MATTING_IMAGE_SHA,
+        &mut src,
+        bytes.len() as u64,
+        &|_, _| {},
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    s.set_targets("test.image-only", vec![Accelerator::Cpu]);
+    let out = s.run_matting("test.image-only", &image, &ws, &dist(3.0, 1.0)).unwrap();
+    assert!(!out.trimap);
+    // The mean of the tile's sRGB channels: linear 0.2 is sRGB 0.4845.
+    assert!((out.alpha[0] - 0.4845).abs() < 1e-3, "{}", out.alpha[0]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

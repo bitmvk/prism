@@ -315,6 +315,8 @@ const MATTING_EDGE: u32 = 2000;
 struct MattingInput {
     size: Size,
     srgb: Vec<[f32; 3]>,
+    /// The mask the trimap is made from, for [`matting::guard`].
+    coarse: Vec<f32>,
     trimap: Vec<u8>,
     dist: Vec<f32>,
 }
@@ -341,6 +343,7 @@ impl MattingInput {
         Ok(Self {
             size: to,
             srgb: image::resample(srgb, size, to),
+            coarse: m,
             trimap,
             dist,
         })
@@ -384,13 +387,24 @@ fn run_matting_case(
             .collect();
         let sz = Size::new(t.size, t.size);
         let data = image::srgb_tensor(&crop, sz, &m.input, sz);
-        let name = m.input.name.as_deref().unwrap_or(crate::MATTING_IMAGE);
         let start = Instant::now();
         let out = store
-            .infer_named(m, accel, &[(name, &data), (crate::MATTING_DIST, t.dist)])
-            .and_then(|(dims, values)| mask_from_output(m, &dims, &values));
+            .infer_matting(m, accel, &data, t.dist)
+            .and_then(|((dims, values), trimap)| {
+                let mut alpha = mask_from_output(m, &dims, &values)?.values;
+                if !trimap {
+                    let coarse: Vec<f32> = (0..n)
+                        .flat_map(|j| {
+                            let row = (t.y as usize + j) * w + t.x as usize;
+                            input.coarse[row..row + n].iter().copied()
+                        })
+                        .collect();
+                    matting::guard(&mut alpha, &coarse);
+                }
+                Ok(alpha)
+            });
         times.push(start.elapsed().as_secs_f32());
-        out.map(|mask| mask.values).map_err(|e| {
+        out.map_err(|e| {
             let msg = e.to_string();
             failed = Some(e);
             msg

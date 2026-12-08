@@ -17,7 +17,7 @@ use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::tool::CpuImage;
 use prism_ml::{Manifest, ModelStore};
-use prism_tools::ai_mask::{MaskRunner, ModelMask, Quality, refine_edges};
+use prism_tools::ai_mask::{MaskRunner, MattedTile, MattingModel, ModelMask, Quality, refine_edges};
 use prism_tools::matting;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -116,8 +116,8 @@ fn manifest(tile: u32, file: &str) -> Manifest {
 
 /// The store as the matting runner: the app's [`MaskRunner`] offers `.tflite` matting
 /// files only where they are this build's format (Android), so on the host it lists the
-/// installed tile size itself and runs [`ModelStore::run_matting`].
-struct Matting<'a>(&'a ModelStore, u32);
+/// installed file (id, tile size) itself and runs [`ModelStore::run_matting`].
+struct Matting<'a>(&'a ModelStore, String, u32);
 
 impl MaskRunner for Matting<'_> {
     fn input_size(&self, _: &str, _: Quality) -> Option<u32> {
@@ -128,20 +128,21 @@ impl MaskRunner for Matting<'_> {
         Err("matting only".into())
     }
 
-    fn matting_tiles(&self) -> Vec<u32> {
-        vec![self.1]
+    fn matting_models(&self) -> Vec<MattingModel> {
+        vec![MattingModel {
+            id: self.1.clone(),
+            tile: self.2,
+        }]
     }
 
     fn run_matting(
         &self,
-        tile: u32,
+        model: &str,
         image: &CpuImage,
         working: &WorkingSpace,
         dist: &[f32],
-    ) -> Result<Vec<f32>, String> {
-        (self.0.run_matting(tile, image, working, dist))
-            .map(|m| m.values)
-            .map_err(|e| e.to_string())
+    ) -> Result<MattedTile, String> {
+        (self.0.run_matting(model, image, working, dist)).map_err(|e| e.to_string())
     }
 }
 
@@ -241,7 +242,8 @@ fn fba_files_match_the_pytorch_references() {
             let tri = matting::trimap(&coarse.values, img.size, matting::band_radius(img.size));
             let n = matting::tiles(&tri, img.size, tile, matting::margin(tile)).len();
             let t = std::time::Instant::now();
-            let alpha = refine_edges(img, &ws, coarse.clone(), &Matting(&store, tile)).unwrap();
+            let runner = Matting(&store, m.id.clone(), tile);
+            let alpha = refine_edges(img, &ws, coarse.clone(), &runner, None).unwrap();
             secs += t.elapsed().as_secs_f64();
             tiles += n;
             assert_eq!(alpha.size, img.size);

@@ -11,7 +11,7 @@ use crate::{MlError, Result};
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::tool::CpuImage;
-use prism_tools::ai_mask::{MaskRunner, ModelMask, Quality};
+use prism_tools::ai_mask::{MaskRunner, MattedTile, MattingModel, ModelMask, Quality};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -351,24 +351,22 @@ impl ModelStore {
             .collect()
     }
 
-    /// Runs the installed matting model taking `tile` px tiles on one tile: `image` its
-    /// crop of the photo, `dist` its distance maps (`[2, tile, tile]`). Returns alpha. With
-    /// two files of that size (16-bit and 8-bit), the GPU one runs: the 8-bit file is
-    /// unverified (study section 9.5).
+    /// Runs installed matting file `id` on one tile: `image` its crop of the photo, `dist`
+    /// its distance maps (`[2, tile, tile]`), which a file without that input (MODNet)
+    /// doesn't get. Returns the tile's alpha.
     pub fn run_matting(
         &self,
-        tile: u32,
+        id: &str,
         image: &CpuImage,
         working: &WorkingSpace,
         dist: &[f32],
-    ) -> Result<ModelMask> {
+    ) -> Result<MattedTile> {
         // Not only `can_run` ones: the host's tests run `.tflite` files too. An NPU file
         // the phone can't run is refused (no targets).
-        let mut models = self.matting_models();
-        models.retain(|m| m.input.sizes == [tile]);
-        models.sort_by_key(|m| m.runs_on != RunsOn::Gpu);
-        let m = (models.into_iter().next())
-            .ok_or_else(|| MlError::NotInstalled(format!("matting ({tile} px)")))?;
+        let m = (self.matting_models().into_iter())
+            .find(|m| m.id == id)
+            .ok_or_else(|| MlError::NotInstalled(format!("matting model `{id}`")))?;
+        let tile = m.input.sizes[0];
         let size = Size::new(tile, tile);
         if image.size != size {
             return Err(MlError::Runtime(format!(
@@ -381,12 +379,36 @@ impl ModelStore {
         if targets.is_empty() {
             return Err(MlError::Runtime(format!("this device can't run {}", m.name)));
         }
-        let image_name = m.input.name.as_deref().unwrap_or(MATTING_IMAGE);
-        let (shape, values) = try_in_order(&m.name, &targets, |accel| {
+        let ((shape, values), trimap) = try_in_order(&m.name, &targets, |accel| {
             self.load_on(&m, accel)?;
-            self.infer_named(&m, accel, &[(image_name, &data), (MATTING_DIST, dist)])
+            self.infer_matting(&m, accel, &data, dist)
         })?;
-        mask_from_output(&m, &shape, &values)
+        let alpha = mask_from_output(&m, &shape, &values)?.values;
+        Ok(MattedTile { alpha, trimap })
+    }
+
+    /// Runs matting file `m` on `accelerator` with a tile's input tensor `image` and its
+    /// distance maps `dist`, which only a file with a [`MATTING_DIST`] input gets. Returns
+    /// its output's shape and values, and whether it read `dist`.
+    pub(crate) fn infer_matting(
+        &self,
+        m: &Manifest,
+        accelerator: Accelerator,
+        image: &[f32],
+        dist: &[f32],
+    ) -> Result<((Vec<usize>, Vec<f32>), bool)> {
+        let trimap = match self.session(m, accelerator)? {
+            #[cfg(not(target_os = "android"))]
+            Session::Ort(_) => true, // refused by `infer_named`
+            Session::LiteRt(model) => lock(&model).input_names().iter().any(|n| n == MATTING_DIST),
+        };
+        let name = m.input.name.as_deref().unwrap_or(MATTING_IMAGE);
+        let out = if trimap {
+            self.infer_named(m, accelerator, &[(name, image), (MATTING_DIST, dist)])?
+        } else {
+            self.infer_named(m, accelerator, &[(name, image)])?
+        };
+        Ok((out, trimap))
     }
 
     /// Runs `m` (a `.tflite`) on `accelerator` with named inputs, and returns its mask
@@ -677,26 +699,27 @@ impl MaskRunner for ModelStore {
         Ok(ModelMask { size: to, values })
     }
 
-    fn matting_tiles(&self) -> Vec<u32> {
-        let mut tiles: Vec<u32> = (self.matting_models().iter())
-            .filter(|m| m.can_run())
-            .map(|m| m.input.sizes[0])
-            .collect();
-        tiles.sort_unstable();
-        tiles.dedup();
-        tiles
+    /// GPU files before NPU ones of the same tile size.
+    fn matting_models(&self) -> Vec<MattingModel> {
+        let mut models: Vec<Manifest> = self.matting_models();
+        models.retain(|m| m.can_run());
+        models.sort_by_key(|m| m.runs_on != RunsOn::Gpu);
+        (models.into_iter())
+            .map(|m| MattingModel {
+                tile: m.input.sizes[0],
+                id: m.id,
+            })
+            .collect()
     }
 
     fn run_matting(
         &self,
-        tile: u32,
+        model: &str,
         image: &CpuImage,
         working: &WorkingSpace,
         dist: &[f32],
-    ) -> std::result::Result<Vec<f32>, String> {
-        (self.run_matting(tile, image, working, dist))
-            .map(|m| m.values)
-            .map_err(|e| e.to_string())
+    ) -> std::result::Result<MattedTile, String> {
+        (self.run_matting(model, image, working, dist)).map_err(|e| e.to_string())
     }
 }
 
