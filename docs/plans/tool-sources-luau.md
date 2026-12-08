@@ -1,0 +1,322 @@
+# Plan: tool sources and Luau hooks
+
+Status: agreed with Vivek (2026-12-08); nothing is built yet. The **Decisions** at the
+end record his answers to the format questions.
+
+Decided already:
+- A source publishes a `tools.json` index plus one zip per tool, as GitHub release assets.
+- `bitmvk/prism` is the default source. The built-in tools stay in this repo and stay
+  compiled into the app, so a fresh install works offline.
+- The app checks the sources when it opens and shows an Update button. Nothing updates
+  on its own.
+- An edit that uses a tool the app doesn't have keeps the instance and skips it.
+- A downloaded tool can carry `tool.luau` with CPU hooks (this round).
+
+## 1. What a source is
+
+A source is a URL to a `tools.json`. Prism isn't tied to GitHub, so in settings the user
+can type any of these:
+
+- `owner/repo` or `github.com/owner/repo`: the app asks the GitHub API for the newest
+  release, prereleases included (`GET /repos/{owner}/{repo}/releases?per_page=1`), and reads
+  its `tools.json` asset. Prism's own releases are prereleases, so
+  `releases/latest/download/…` would miss them.
+- `gitlab.com/owner/repo`: the GitLab releases API
+  (`GET /api/v4/projects/{owner%2Frepo}/releases?per_page=1`), using the release link
+  named `tools.json`.
+- `codeberg.org/owner/repo`, or any Forgejo/Gitea host: the Gitea releases API
+  (`GET /api/v1/repos/{owner}/{repo}/releases?limit=1`).
+- A full `https://…/tools.json` URL: read as is. This covers self-hosted forges and plain
+  web hosting.
+
+Each forge is a small resolver from the typed address to the index URL, so adding one
+doesn't touch the rest. The packages themselves are WGSL, TOML and Luau, so the same zip
+runs on every platform Prism ships on (Android today, desktop later).
+
+The default source is `bitmvk/prism`. It can't be removed, only turned off.
+
+Unauthenticated GitHub API calls are limited to 60 an hour per IP. One call per source on
+open, at most once every 6 hours, stays far below that.
+
+## 2. `tools.json`
+
+```json
+{
+  "format": 1,
+  "name": "Prism built-ins",
+  "namespace": "builtin",
+  "tools": [
+    {
+      "id": "builtin.grain",
+      "rev": 7,
+      "name": "Grain",
+      "category": "effects",
+      "zip": "https://github.com/bitmvk/prism/releases/download/v0.10.150/builtin.grain.zip",
+      "sha256": "…",
+      "bytes": 18234,
+      "requires": { "package": 3, "luau": null, "app": "0.10.150" },
+      "notes": "Finer grain at low strength."
+    }
+  ]
+}
+```
+
+- `format`: the index format. The app skips an index whose format it doesn't know and
+  shows "Needs a newer Prism".
+- `namespace`: every tool id in the index must start with `<namespace>.`. Only the
+  default source may use `builtin`. Two added sources can't share a namespace; the second
+  one is refused when it's added. So a third-party source can't replace a built-in or
+  another source's tool.
+- `rev`: the release counter of the package, compared to offer updates. It is separate
+  from `tool.toml`'s `version`, which stays the params schema version that `migrate`
+  keys on. A shader fix bumps `rev` only. (Open question 2.)
+- `requires`:
+  - `package`: the `tool.toml`/WGSL format version (a new integer the app declares, and
+    bumps when the manifest grammar or the WGSL prelude grows).
+  - `luau`: the hook API version the tool's `tool.luau` uses, or null without one.
+  - `app`: an optional minimum app version, for anything the other two can't express.
+
+  Entries this app can't run are still listed, greyed, with "Needs a newer Prism".
+- `sha256` and `bytes`: a download that doesn't match is thrown away. `bytes` is shown
+  before downloading.
+
+## 3. The zip
+
+One tool folder, laid out as today plus `tool.luau`:
+
+```
+builtin.grain.zip
+  tool.toml
+  icon.svg
+  grain.wgsl
+  shared/…        (copied in; see below)
+  tool.luau       (optional)
+```
+
+`#include "path"` resolves from the package root, so the packaging script copies every
+`shared/` file a package includes into its zip. Each zip stands alone.
+
+The app checks a zip before installing it:
+- no absolute paths, no `..`;
+- under 4 MB unpacked;
+- `tool.toml`'s `id` matches the index entry;
+- it loads with `ToolDef::from_dir` and compiles its WGSL.
+
+A zip that fails any check is not installed, and the error is shown on its row.
+
+## 4. Install and load
+
+- Files go to `<app data>/tools/<namespace>/<id>/<rev>/`. The previous rev stays until the
+  next update, so Revert has something to go back to.
+- At startup the registry loads the compiled-in built-ins, then every installed package.
+  An installed `builtin.*` package with a newer `version` or `rev` replaces the compiled-in
+  definition.
+- **Compiled Rust hooks on a downloaded built-in.** `attach_callbacks` attaches by id, so
+  a downloaded `builtin.geometry` still gets the Rust geometry hooks. Those hooks belong
+  to the app build. When a release changes a built-in's Rust hooks, the packaging script
+  sets that tool's `requires.app` to the release version. Older apps then never pair the
+  new package with old hooks. Data-only built-ins don't need it.
+- Turning a source off or removing it unloads its tools. Built-ins fall back to the
+  compiled-in version.
+
+## 5. Edits with tools the app doesn't have
+
+- **Tool missing** (never installed, or its source was removed): the instance stays in the
+  edit and the stack, drawn dimmed as "Grain (missing)". Render skips it. Its row's menu
+  offers "Install from <source>" when a known source lists the id. Saving the edit keeps
+  the instance and its params as they were. Today an unknown tool is a validation issue
+  and a render error (`EngineError::UnknownTool`), so this changes render and validation.
+- **Tool older than the edit** (params `version` newer than the loaded definition, e.g.
+  after Revert): the same treatment, labelled "needs a newer Grain". Today this case isn't
+  handled; it needs the same skip.
+- **Export** of an edit with skipped tools asks first: "2 tools are missing and will be
+  left out."
+
+## 6. Settings: Tool sources page
+
+This page is part of the settings redesign (item 5).
+
+- **List of sources.** Each row shows the name, the URL, the last check time and a switch,
+  plus a badge such as "3 updates".
+- **A source's page** lists its tools with icon, name, installed rev and available rev.
+  Each tool has an Install, Update or Revert button; the page also has "Update all".
+  The `notes` text shows under a tool that has an update.
+- **Add source**: a field taking `owner/repo` or a URL. Adding shows the index's tools
+  first, with a note that tools from other sources run their own code on your photos.
+- **Check on open**: in the background, at most every 6 hours, and "Check now" on the page.
+  When there are updates, a dot appears on the settings button.
+
+## 7. Luau hooks
+
+### Runtime
+
+- [`mlua`](https://crates.io/crates/mlua) with the `luau` and `vendored` features. The
+  Luau sources are compiled with `cc`, which works with the NDK.
+- Every package with a `tool.luau` gets its own VM, so tools can't see each other.
+- The sandbox:
+  - `Lua::sandbox(true)` makes the globals read-only.
+  - No `io`, `os`, `require`, `loadstring`, `debug` or `collectgarbage`.
+  - Only `math`, `string`, `table`, `bit32`, `buffer`, `vector` and a `prism` table.
+- Memory: 16 MB per VM (`set_memory_limit`).
+- Time: Luau's interrupt callback stops a hook that runs too long. The limit is 20 ms per
+  call for geometry, interaction and params hooks, and 30 s for `bake`.
+- Hooks are `Fn + Send + Sync` and get called from render and UI threads. The VM sits
+  behind a `Mutex`, with mlua's `send` feature on. These hooks map points and handles,
+  never pixels (pixel math stays in WGSL), so lock contention is a non-issue.
+
+### The file
+
+```lua
+-- tool.luau
+local hooks = {}
+
+function hooks.halo(p, ctx)
+  return math.ceil(p.radius * ctx.scale * 3)
+end
+
+function hooks.handles(p, ctx)
+  return { { id = "center", at = p.center, kind = "point" } }
+end
+
+function hooks.drag(p, ctx, id, at)
+  if id == "center" then p.center = at end
+end
+
+function hooks.migrate(from, p)
+  if from < 2 then p.amount = (p.amount or 0) * 100 end
+  return p
+end
+
+return hooks
+```
+
+The module returns a table of hooks. An unknown key or a non-function value fails the
+load, and the tool is refused with that error.
+
+### Hooks in API 1
+
+| Hook | Luau signature | Notes |
+|---|---|---|
+| `halo` | `(p, ctx) -> integer` | |
+| `roi` | `(p, ctx, rect) -> rect` | |
+| `inverse`, `forward` | `(p, ctx, pt) -> pt` | |
+| `bounds` | `(p, ctx, rect) -> rect` | |
+| `handles` | `(p, ctx) -> {handle}` | |
+| `drag` | `(p, ctx, id, pt)` | mutates `p` |
+| `stroke` | `(p, ctx, ev)` | mutates `p`; `ev = {phase, at, pressure}` |
+| `migrate` | `(from, p) -> p` | |
+| `on_change` | `(p, ctx, path)` | mutates `p`; `path` is a string like `"curve.points"` |
+| `identity` | `(p) -> boolean` | |
+| `bake_size` | `(p) -> integer` | |
+| `bake` | `(input, p, ctx) -> {name = blob}` | see below |
+
+`lens_warp` and `frame_probe` stay Rust-only. They belong to the raw pipeline and read
+camera data that isn't exposed here.
+
+### Values
+
+- `p`: a plain table built from `Params`, keyed by param id, with nested groups as nested
+  tables. Floats, ints and angles are numbers; bools are booleans; an enum is its option's
+  id string; colours are `{r, g, b}`; points are `{x, y}`. Curves and other lists are
+  arrays of those.
+- **Write-back.** After a mutating hook, the table is converted back and checked against
+  the tool's `ParamSpec`s. Unknown keys and wrong types fail the call. Out-of-range numbers
+  are clamped, like a slider would.
+- `ctx`: `{scale, source_size = {w, h}, frame = {x0, y0, x1, y1}, as_shot = {kelvin, tint}
+  or nil}`, read-only. Lens data, shading and `ToolData` aren't exposed in API 1.
+- `pt` is `{x, y}` and `rect` is `{x0, y0, x1, y1}`, in the units the Rust hook gets.
+
+### `bake`
+
+- `input` is an image userdata in working-space linear RGBA. It offers `:size()`,
+  `:get(x, y)` and `:rows()`, plus bulk helpers that run in Rust: `prism.blur`,
+  `prism.resize`, `prism.histogram`.
+- `prism.blob(w, h, channels)` makes an output buffer with `:set(x, y, …)`.
+- `bake` returns `{name = blob}`, which becomes the tool's baked textures.
+- Interpreted Luau manages roughly tens of millions of simple operations a second. So
+  per-pixel loops over a full photo take seconds. The bulk helpers carry the heavy work,
+  and `bake_size` keeps the input small.
+- **ML from Luau** (in API 1, `bake` only). The calls work at the task level, through the
+  app's `MaskRunner`, not on raw tensors:
+  - `prism.ml.subject(img, {quality = "fast" | "best", model = id?})` returns an alpha
+    blob at the image's size. It runs the mask models the user installed, and the model
+    picked in the masks settings unless `model` is given.
+  - `prism.ml.matting(img, coarse, {model = id?})` refines a coarse alpha blob. It runs the
+    same trimap, tile and guard pipeline as edge refinement (`refine_edges`), with the
+    matting file picked in settings unless `model` is given.
+  - `prism.ml.models(kind)` lists the installed ids of a kind (`"subject"`, `"matting"`).
+
+  When no model is installed, a call returns `nil, "no subject model installed"`, and the
+  tool decides what to do with that. Time spent in these calls doesn't count toward
+  `bake`'s 30 s limit; only Luau time does.
+
+### Errors
+
+- A hook that errors or times out counts as "hook absent" for that call: identity
+  geometry, zero halo, no handles, unchanged params.
+- The first error per tool per session is shown as a toast ("Grain: tool.luau:12:
+  attempt to index nil"). After 5 errors, that tool's hooks are off until restart.
+- `migrate` is the exception: if it fails, the instance is skipped like a missing tool, so
+  bad params never reach a shader.
+
+### Versioning
+
+- The app declares the Luau API versions it supports (`LUAU_API = 1..=1`).
+- A package states its version in `tool.toml` (`[luau] api = 1`), and the index repeats it
+  as `requires.luau`.
+- **Compatibility rules:**
+  - Adding a hook or a `ctx` field doesn't need a new version.
+  - Changing or removing something does.
+  - The app keeps old versions working as long as it can.
+
+### Built-in tools
+
+Built-ins keep their Rust hooks. Luau is for downloaded tools.
+
+- **Port check:** one built-in hook gets ported to Luau as a conformance test, to prove the
+  API can express real tools. The candidates are `presence`'s halo and `tone_curve`'s
+  migrate.
+- **Test:** it runs both on the same inputs and expects the same outputs.
+
+## 8. Packaging the default source
+
+`scripts/package-tools.sh <version>` runs in the local release flow, after the APK build:
+
+1. Zip each `crates/prism-tools/tools/<id>` with its included `shared/` files.
+2. Work out `rev`: the previous release's `rev`, plus one when the zip's content hash
+   changed.
+3. Set `requires.app` for built-ins whose Rust hooks changed since the previous release
+   (by diff of their `attach_callbacks` arm, or a manual list).
+4. Write `tools.json` and `gh release upload` the zips and the index.
+
+## 9. Steps
+
+1. **Sources with data-only tools:**
+   - the index, downloads and checks;
+   - install, registry merge and Revert;
+   - missing-tool handling;
+   - the Tool sources settings page;
+   - the packaging script.
+
+   This step needs no Luau.
+2. **Luau runtime with every hook except `bake`:**
+   - the sandbox and limits;
+   - the value conversion;
+   - errors;
+   - the conformance port of one built-in;
+   - a sample third-party tool in `docs/examples/`.
+3. **Luau `bake`:** the image userdata, the bulk helpers and `prism.ml`.
+
+Each step ships on its own.
+
+## Decisions (Vivek, 2026-12-08)
+
+1. **Source address:** any forge, not only GitHub. `owner/repo` means GitHub; GitLab and
+   Forgejo/Gitea hosts and direct `tools.json` URLs work too (section 1).
+2. **`rev`:** a separate release counter next to the params `version`.
+3. **Namespaces:** one per source, `builtin` for the default source only, never shared.
+4. **Params in Luau:** plain tables, mutated in place and checked on write-back.
+5. **ML in `bake`:** in API 1, through `prism.ml` (section 7).
+6. **Download checks:** HTTPS plus the index's sha256. Signed indexes can come later if
+   third-party sources take off.
+7. **Warning on add:** a one-time confirm when adding a source other than the default one.
