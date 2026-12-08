@@ -341,7 +341,7 @@ fn hostile_records_open_the_plain_jpeg() {
     import_and_open(&mut rt, "fake:o");
     edit_exposure(&mut rt, 1.0);
     let rec = rt.state.rec.clone().unwrap();
-    let crafted: [(&str, Spoil); 3] = [
+    let crafted: [(&str, Spoil); 2] = [
         ("fake:blob", |r| {
             r.blobs.insert(
                 BlobRef("m".into()),
@@ -352,9 +352,6 @@ fn hostile_records_open_the_plain_jpeg() {
                     data: vec![0.0; 5].into(),
                 },
             );
-        }),
-        ("fake:tool", |r| {
-            first_tool(r).tool = ToolId::new("no-such-tool")
         }),
         ("fake:param", |r| {
             for v in first_tool(r).params.0.values_mut() {
@@ -372,6 +369,33 @@ fn hostile_records_open_the_plain_jpeg() {
         );
         opens_as_plain_jpeg(&mut rt, &media, uri, file);
     }
+}
+
+/// A record naming a tool this app doesn't have isn't hostile: it opens with the edit, and
+/// the instance is kept (render leaves it out, the stack shows it as missing).
+#[test]
+fn a_record_with_a_missing_tool_opens_with_the_tool_kept() {
+    let media = FakeMedia::with(vec![]);
+    let orig = camera_jpeg();
+    add(&media, "fake:o", "o.jpg", orig.clone());
+    let mut rt = app_on(media.clone(), None);
+    import_and_open(&mut rt, "fake:o");
+    edit_exposure(&mut rt, 1.0);
+    let mut rec = rt.state.rec.clone().unwrap();
+    first_tool(&mut rec).tool = ToolId::new("acme.no_such_tool");
+    let file = nd_export::tests::container_around(
+        &content_key(&orig),
+        &orig,
+        &nd_export::tests::record_item(&rec),
+    );
+    leave_editor(&mut rt);
+    add(&media, "fake:m", "m.jpg", file);
+    import_and_open(&mut rt, "fake:m");
+    let s = &rt.state;
+    let opened = s.rec.as_ref().unwrap();
+    assert_eq!(opened.source.id, content_key(&orig));
+    assert_eq!(opened.stack, rec.stack);
+    assert_eq!(s.engine.as_ref().unwrap().skipped(opened).len(), 1);
 }
 
 #[test]

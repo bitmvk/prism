@@ -1,0 +1,4 @@
+# Built-in tools whose Rust hooks (prism_tools::attach_callbacks) changed in the coming
+# release, one id per line. scripts/package-tools.sh sets their `requires.app` to the
+# release, so an older app never pairs the new package with its older hooks; later releases
+# carry it over. Empty this list after each release.

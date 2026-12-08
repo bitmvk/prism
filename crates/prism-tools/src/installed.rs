@@ -363,6 +363,30 @@ mod tests {
     use super::*;
     use crate::sources::Requires;
 
+    /// `tools/revs.json` (written by `scripts/package-tools.sh`) names exactly the built-ins.
+    #[test]
+    fn revs_cover_every_builtin() {
+        let revs: BTreeMap<String, u32> = serde_json::from_str(BUILTIN_REVS).unwrap();
+        let mut ids: Vec<String> = crate::tools().into_iter().map(|t| t.id.0).collect();
+        ids.sort();
+        assert_eq!(revs.keys().cloned().collect::<Vec<_>>(), ids);
+        assert!(revs.values().all(|&r| r >= 1));
+    }
+
+    /// The zips of a `scripts/package-tools.sh` dry run pass [`verify`] against its index.
+    /// Run with `PRISM_TOOLS_DIST=dist/tools/<version> cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn packaged_zips_verify() {
+        let dir = PathBuf::from(std::env::var("PRISM_TOOLS_DIST").unwrap());
+        let index = crate::sources::Index::parse(&std::fs::read(dir.join("tools.json")).unwrap()).unwrap();
+        assert!(!index.tools.is_empty());
+        for e in &index.tools {
+            let zip = std::fs::read(dir.join(format!("{}.zip", e.id))).unwrap();
+            verify(e, &zip).unwrap_or_else(|err| panic!("{}: {err}", e.id));
+        }
+    }
+
     /// The built-in grain package's files, its name changed to `name` and its params version
     /// to `version`, so a test can tell it from the compiled-in one.
     fn grain(name: &str, version: u32) -> Files {
