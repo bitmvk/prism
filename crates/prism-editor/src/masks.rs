@@ -4,7 +4,8 @@
 //! inset ([`rail`]). With no mask, the rail's "New mask" is all there is: no tool row, no
 //! panel. With a mask selected, the rail shows the top-level masks in the stack's order, which
 //! selecting one never changes: the selected one expanded in place (its body toggles its
-//! Layers panel, [`tap_layers`]; its ▾ opens its actions: rename, duplicate, delete), the
+//! Layers panel, [`tap_layers`], as a pull up on the tool row does; a long press on it opens its
+//! actions: rename, duplicate, delete), the
 //! others as thumbnails that select them (a long press on any opens its actions), and + making
 //! a new one. Masks nested in a mask's adjustments are reached from the stack. Above the rail,
 //! the editor's tool row and panels write to the selected mask's adjustments
@@ -1025,7 +1026,7 @@ pub(crate) fn close_panels_of_mode(s: &mut State) {
 
 /// A mask's thumbnail on the rail or its pin on the photo: selects mask `id`, which expands in
 /// place on the rail. The selected mask's pin does nothing (on the rail, its body toggles its
-/// Layers panel and its ▾ opens its actions).
+/// Layers panel and a long press opens its actions).
 pub(crate) fn press_mask(s: &mut State, id: InstanceId) {
     if s.masks.open_mask() != Some(id) {
         select_mask(s, Some(id));

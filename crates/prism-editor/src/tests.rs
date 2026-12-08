@@ -246,6 +246,27 @@ pub(super) fn toggle_stack(rt: &mut Runtime<State>) {
     rt.frame(1.0);
 }
 
+/// Drags up from the middle of element `key` by `moves` (each the travel since the press, a
+/// frame apart), rests `rest` seconds, and lifts: a pull up on the tool row
+/// ([`crate::pull_up_panel`]).
+pub(super) fn pull_up(rt: &mut Runtime<State>, key: &str, moves: &[f32], rest: f64) {
+    rt.frame(0.0);
+    past_stage_motion(rt);
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    for dy in moves {
+        rt.pointer_move(x, y - dy);
+        rt.frame(1.0 / 60.0);
+    }
+    if rest > 0.0 {
+        rt.frame(rest);
+    }
+    rt.pointer_up(x, y - moves.last().copied().unwrap_or(0.0));
+    rt.frame(1.0 / 60.0);
+}
+
 /// Closes the open panel the way a user does (panels have no close button): by tapping the
 /// cell or button that opened it again.
 pub(super) fn close_panel(rt: &mut Runtime<State>) {

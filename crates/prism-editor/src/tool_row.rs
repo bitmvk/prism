@@ -11,8 +11,8 @@
 
 use crate::{
     PANEL_HEADER_H, PanelParts, PanelView, Place, STACK_ROW_GAP, State, TOOL_CELL_H, TOOL_CELL_W,
-    TOOL_ICON, TOOL_ROW_H, addable, close_panels, panel_button, panel_view, place, tap_masks,
-    stack_cell, tap_raw, tap_tool, tool_cell, tool_instances,
+    TOOL_ICON, TOOL_ROW_H, addable, close_panels, panel_button, panel_view, place, pulls_up,
+    tap_masks, stack_cell, tap_raw, tap_tool, tool_cell, tool_instances,
 };
 use prism_core::Engine;
 use prism_core::edit::EditRecord;
@@ -704,7 +704,8 @@ fn open_cell(s: &mut State, id: &str) {
 /// small accent dot when not active (a pending tool not edited yet has none), as does Masks
 /// while the place holds a mask. All is
 /// highlighted while the browser is open or the open tool is not pinned. In the browser's edit
-/// mode the pinned cells wiggle, and drag instead of opening ([`pin_drag`]).
+/// mode the pinned cells wiggle, and drag instead of opening ([`pin_drag`]). With no panel
+/// open, a drag up on the row opens the last tool's panel ([`crate::pull_up_panel`]).
 pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -> El {
     let place = place(s);
     let open = panel_view(s);
@@ -724,12 +725,12 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
     let mut lead = Vec::new();
     if let Some(stack) = stack_cell(s) {
         lead.push("stack".to_string());
-        bar = bar.child(stack);
+        bar = bar.child(pulls_up(stack));
     }
     if place == Place::Stack && rec.raw.is_some() {
         let active = open == PanelView::Raw;
         lead.push("tool-raw".to_string());
-        bar = bar.child(
+        bar = bar.child(pulls_up(
             tool_cell(
                 s,
                 "tool-raw".into(),
@@ -739,7 +740,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
                 active,
             )
             .on_press(tap_raw),
-        );
+        ));
     }
     let offered = offered(s, eng);
     let shown = shown_pins(s, eng);
@@ -780,7 +781,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
             editable_pin(s, b, name, id, i, n)
         } else {
             let id = id.clone();
-            b.on_press(move |s: &mut State| open_cell(s, &id))
+            pulls_up(b.on_press(move |s: &mut State| open_cell(s, &id)))
         });
     }
     if editing {
@@ -800,13 +801,14 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         s.tools_open || unpinned_tool_open(s),
     )
     .on_press(tap_all);
-    // All stays at the trailing edge; the pins scroll before it.
+    // All stays at the trailing edge; the pins scroll before it. Every cell pulls the last
+    // tool's panel up ([`pulls_up`]).
     let cells = row()
         .w_full()
         .h(TOOL_ROW_H)
         .center_y()
         .child(bar.scroll_x())
-        .child(all);
+        .child(pulls_up(all));
     crate::bottom_row("tool-row", cells, bottom)
 }
 

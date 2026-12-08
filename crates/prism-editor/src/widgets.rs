@@ -2365,6 +2365,12 @@ pub(crate) fn is_curve_endpoint(c: &Curve, idx: usize, periodic: bool) -> bool {
     if periodic {
         return false;
     }
+    let (min_i, max_i) = curve_ends(c);
+    min_i == Some(idx) || max_i == Some(idx)
+}
+
+/// The indices of `c`'s leftmost and rightmost points (min X / max X; the first of equals).
+fn curve_ends(c: &Curve) -> (Option<usize>, Option<usize>) {
     let min_i = c
         .points
         .iter()
@@ -2378,16 +2384,31 @@ pub(crate) fn is_curve_endpoint(c: &Curve, idx: usize, periodic: bool) -> bool {
         .rev()
         .max_by(|a, b| a.1.x.total_cmp(&b.1.x))
         .map(|(i, _)| i);
-    min_i == Some(idx) || max_i == Some(idx)
+    (min_i, max_i)
+}
+
+/// Where the `default` curve has control point `i` of `c`, when that point is one of the
+/// default's: the default has a point at its index, and where that one is the default's
+/// leftmost or rightmost, it is `c`'s too. Points added later sit after the default's.
+pub(crate) fn default_point(c: &Curve, default: &Curve, i: usize) -> Option<Pt> {
+    let p = *default.points.get(i)?;
+    let (dl, dr) = curve_ends(default);
+    let (cl, cr) = curve_ends(c);
+    let holds = |d: Option<usize>, c: Option<usize>| d != Some(i) || c == Some(i);
+    (holds(dl, cl) && holds(dr, cr)).then_some(p)
 }
 
 /// An interactive tone curve:
 /// - Drag existing points (clamped to graph bounds, or wrapping X on periodic hue curves;
 ///   dragging off the graph never removes a point).
-/// - Drag empty graph space to add and position a point.
-/// - Double-tap an interior control point to remove it (endpoints are never removed).
+/// - A press on the curve's line (within [`HIT_R`] of it) adds a point there at once, on the
+///   curve so its shape stays, and dragging moves it.
+/// - Drag empty graph space off the line to add and position a point.
+/// - Double-tap a point of the schema default ([`default_point`]) to put it back where the
+///   default has it.
+/// - Double-tap any other interior control point to remove it (endpoints are never removed).
 /// - Double-tap empty graph space to reset the curve to its schema default.
-/// - A single tap without dragging never mutates the curve.
+/// - Otherwise a single tap without dragging never mutates the curve.
 #[allow(clippy::too_many_arguments)] // private widget plumbing: schema, value, geometry, scale
 pub(crate) fn curve(
     state: &State,
@@ -2475,7 +2496,11 @@ fn curve_with_style(
                     s.curve_drag = None;
                     let hit = nearest_curve_point(&c, d.x, d.y, rect, HIT_R);
                     if let Some(i) = hit {
-                        if !is_curve_endpoint(&c, i, periodic) {
+                        if let Some(p) = default_point(&c, &default, i) {
+                            // A point of the default goes back where the default has it.
+                            place_curve_point(&mut c, i, p.x, p.y, periodic);
+                            set_param_value(s, id, &path, ParamValue::Curve(c), Quality::Final);
+                        } else if !is_curve_endpoint(&c, i, periodic) {
                             c.points.remove(i);
                             set_param_value(s, id, &path, ParamValue::Curve(c), Quality::Final);
                         }
@@ -2491,16 +2516,32 @@ fn curve_with_style(
                     d.data = -2.0;
                     return;
                 }
-                // Save original curve without mutating: a plain tap does nothing.
+                // The original curve, for a cancel. A plain tap off the line does nothing.
                 s.curve_drag = Some(c.clone());
-                d.data = nearest_curve_point(&c, d.x, d.y, rect, HIT_R).map_or(-1.0, |i| i as f32);
+                d.data = match nearest_curve_point(&c, d.x, d.y, rect, HIT_R) {
+                    Some(i) => i as f32,
+                    None => match curve_line_hit(&c, periodic, d.x, d.y, rect, HIT_R) {
+                        // On the line: a point there at once, on the curve, for the drag.
+                        Some(x) => {
+                            c.points.push(Pt::new(x, c.eval(x, periodic).clamp(0.0, 1.0)));
+                            tx.instant();
+                            set_param_value(s, id, &path, ParamValue::Curve(c.clone()), Quality::Interactive);
+                            (c.points.len() - 1) as f32
+                        }
+                        None => -1.0,
+                    },
+                };
             }
             Phase::Move => {
                 if d.data == -2.0 {
                     return;
                 }
-                let moved = s.curve_drag.as_ref() != Some(&c);
-                if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
+                let start = s.curve_drag.as_ref();
+                let moved = start != Some(&c);
+                // The point the press added on the line waits for the slop as an untouched
+                // curve does.
+                let added = start.is_some_and(|o| o.points.len() < c.points.len());
+                if d.dx.hypot(d.dy) < DRAG_SLOP && (!moved || added) {
                     return;
                 }
                 if d.data == -1.0 {
@@ -2539,8 +2580,13 @@ fn curve_with_style(
                     return;
                 }
                 if d.data >= 0.0 {
-                    if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
-                        // Plain single tap on a point does nothing.
+                    let added = start.as_ref().is_some_and(|o| o.points.len() < c.points.len());
+                    if d.dx.hypot(d.dy) < DRAG_SLOP && (!moved || added) {
+                        // A plain tap on a point does nothing; one on the line keeps the
+                        // point it added where it is.
+                        if added {
+                            set_param_value(s, id, &path, ParamValue::Curve(c), Quality::Final);
+                        }
                         d.data = 0.0;
                         return;
                     }
@@ -2613,20 +2659,25 @@ struct CurveEdit<'a> {
     quality: Quality,
 }
 
-fn set_curve_point(edit: &mut CurveEdit<'_>, c: &mut Curve, i: usize, x: f32, y: f32) {
-    if let Some(p) = c.points.get_mut(i) {
-        let (vx, vy) = curve_local_value_for(x, y, edit.rect, edit.periodic);
-        p.x = vx;
-        p.y = vy;
-        // On a periodic hue curve, if both 0.0 and 1.0 seam points exist and one is edited at
-        // the seam, keep its opposite seam twin at the same Y so the periodic wrap stays smooth.
-        if edit.periodic && (vx <= 1e-4 || vx >= 1.0 - 1e-4) {
-            for (j, other) in c.points.iter_mut().enumerate() {
-                if j != i && (other.x <= 1e-4 || other.x >= 1.0 - 1e-4) {
-                    other.y = vy;
-                }
+/// Moves point `i` of `c` to curve-space `(vx, vy)`. On a periodic hue curve a point put at
+/// the seam (0.0 or 1.0) takes its opposite seam twin to the same Y, so the wrap stays smooth.
+fn place_curve_point(c: &mut Curve, i: usize, vx: f32, vy: f32, periodic: bool) {
+    let Some(p) = c.points.get_mut(i) else { return };
+    p.x = vx;
+    p.y = vy;
+    if periodic && (vx <= 1e-4 || vx >= 1.0 - 1e-4) {
+        for (j, other) in c.points.iter_mut().enumerate() {
+            if j != i && (other.x <= 1e-4 || other.x >= 1.0 - 1e-4) {
+                other.y = vy;
             }
         }
+    }
+}
+
+fn set_curve_point(edit: &mut CurveEdit<'_>, c: &mut Curve, i: usize, x: f32, y: f32) {
+    if i < c.points.len() {
+        let (vx, vy) = curve_local_value_for(x, y, edit.rect, edit.periodic);
+        place_curve_point(c, i, vx, vy, edit.periodic);
         set_param_value(
             edit.state,
             edit.id,
@@ -2691,6 +2742,46 @@ pub(crate) fn nearest_curve_point(
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| i)
+}
+
+/// The curve's line as the graph draws it: local points along it, across the whole graph.
+fn curve_line(c: &Curve, periodic: bool, rect: [f32; 4]) -> Vec<[f32; 2]> {
+    (0..=128)
+        .map(|i| {
+            let x = i as f32 / 128.0;
+            let y = c.eval(x, periodic).clamp(0.0, 1.0);
+            curve_value_local(x, y, rect)
+        })
+        .collect()
+}
+
+/// Curve-space X of the spot on the drawn line ([`curve_line`]) nearest `(x, y)`, when it is
+/// within `threshold` points.
+pub(crate) fn curve_line_hit(
+    c: &Curve,
+    periodic: bool,
+    x: f32,
+    y: f32,
+    rect: [f32; 4],
+    threshold: f32,
+) -> Option<f32> {
+    curve_line(c, periodic, rect)
+        .windows(2)
+        .map(|w| {
+            let ([ax, ay], [bx, by]) = (w[0], w[1]);
+            let (ux, uy) = (bx - ax, by - ay);
+            let len2 = ux * ux + uy * uy;
+            let t = if len2 > 0.0 {
+                (((x - ax) * ux + (y - ay) * uy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let (px, py) = (ax + t * ux, ay + t * uy);
+            (px, (px - x).hypot(py - y))
+        })
+        .filter(|&(_, d)| d <= threshold)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(px, _)| ((px - rect[0]) / rect[2]).clamp(0.0, 1.0))
 }
 
 fn draw_histogram_area(
@@ -2897,14 +2988,7 @@ fn curve_shape(
             t.separator,
         );
     }
-    let samples: Vec<[f32; 2]> = (0..=128)
-        .map(|i| {
-            let x = i as f32 / 128.0;
-            let y = c.eval(x, periodic).clamp(0.0, 1.0);
-            curve_value_local(x, y, rect)
-        })
-        .collect();
-    s = s.stroke(samples, 2.5, stroke);
+    s = s.stroke(curve_line(c, periodic, rect), 2.5, stroke);
     for p in &c.points {
         let at = curve_value_local(p.x, p.y, rect);
         s = s

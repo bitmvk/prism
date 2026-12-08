@@ -3,7 +3,10 @@
 use super::{DEFAULT_PINS, MASKS_CELL, Over, Source, move_pin, pins, toggle_pin};
 use crate::app_data::AppData;
 use crate::masks::tests::{Rt, settled};
-use crate::tests::{element_rect, opened, tap, toggle_stack};
+use crate::tests::{
+    close_panel, element_rect, idle, open_via, opened, photo_png2, pull_up, settle, tap,
+    toggle_stack,
+};
 use crate::{PanelView, State, panel_view};
 use rune::Runtime;
 
@@ -1083,4 +1086,80 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
     assert!(rt.state.pin_landed);
     tap(&mut rt, "pins-edit");
     assert!(!rt.state.pins_editing && !rt.state.pin_landed);
+}
+
+/// Travels up `step` points a frame, `n` frames.
+fn climb(step: f32, n: usize) -> Vec<f32> {
+    (1..=n).map(|i| step * i as f32).collect()
+}
+
+/// With no panel open, a pull up on the tool row opens the last tool used, the panel following
+/// the finger: let go past halfway, or flicked up, it stays open; short of halfway it drops
+/// back. With no tool used yet, nothing opens. The last tool is the app run's, across photos.
+#[test]
+fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
+    let mut rt = opened();
+    let row = element_rect(&rt, "tool-row");
+    pull_up(&mut rt, "tool-builtin.tone", &climb(8.0, 20), 0.3);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden, "no tool used yet");
+    assert!(rt.state.panel_swipe.is_none());
+    settled(&mut rt);
+    assert_eq!(element_rect(&rt, "tool-row"), row, "the row stays put");
+
+    tap(&mut rt, "tool-builtin.tone");
+    settled(&mut rt);
+    let PanelView::Tool(tone) = panel_view(&rt.state) else {
+        panic!("Tone opens")
+    };
+    let open = element_rect(&rt, "panel-frame");
+    close_panel(&mut rt);
+    settled(&mut rt);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
+
+    // Mid-pull the panel follows the finger; let go short of halfway, slowly, it drops back.
+    let (x, y) = rt.find("stack").unwrap();
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    for dy in climb(3.0, 10) {
+        rt.pointer_move(x, y - dy);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.panel_swipe.is_some(), "mid-pull");
+    assert_eq!(panel_view(&rt.state), PanelView::Tool(tone));
+    let shell = element_rect(&rt, "panel-shell");
+    assert!((shell[3] - 30.0).abs() < 9.0, "follows: {shell:?}");
+    rt.frame(0.3);
+    rt.pointer_up(x, y - 30.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden, "drops back");
+    settled(&mut rt);
+    assert_eq!(element_rect(&rt, "tool-row"), row);
+
+    // Past halfway, slowly, it stays open where a tap opens it.
+    let far = (open[3] * 0.6 / 8.0).ceil() as usize;
+    pull_up(&mut rt, "stack", &climb(8.0, far), 0.3);
+    assert_eq!(panel_view(&rt.state), PanelView::Tool(tone));
+    settled(&mut rt);
+    rt.frame(1.0);
+    let frame = element_rect(&rt, "panel-frame");
+    assert!((frame[1] - open[1]).abs() < 0.5, "{frame:?} as {open:?}");
+    close_panel(&mut rt);
+    settled(&mut rt);
+
+    // A quick flick up opens it though short, from any cell.
+    pull_up(&mut rt, "tool-builtin.presence", &[12.0, 24.0, 40.0], 0.0);
+    assert_eq!(panel_view(&rt.state), PanelView::Tool(tone));
+    close_panel(&mut rt);
+    settled(&mut rt);
+
+    // Another photo: the same tool.
+    open_via(&mut rt, "other.png", photo_png2());
+    settle(&mut rt, "second photo", |s| s.has_preview && idle(s) && s.name == "other.png");
+    settled(&mut rt);
+    pull_up(&mut rt, "stack", &climb(8.0, far), 0.3);
+    let PanelView::Tool(id) = panel_view(&rt.state) else {
+        panic!("a tool opens")
+    };
+    assert_eq!(rt.state.find_instance(id).unwrap().tool.0, "builtin.tone");
 }

@@ -91,16 +91,15 @@ pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
             let holder = mask_path(&rec.stack, sel.id)
                 .first()
                 .map(|&i| rec.stack[i].id());
-            let open = v.menu == Some(sel.id);
             let mut items = Vec::new();
             for m in top_masks(rec) {
                 if m.id == sel.id {
-                    items.push(current_item(s, eng, m, name_of(m.id), open, items.len()));
+                    items.push(current_item(s, eng, m, name_of(m.id), items.len()));
                     continue;
                 }
                 items.push(thumb(s, eng, m, name_of(m.id)));
                 if holder == Some(m.id) {
-                    items.push(current_item(s, eng, sel, name_of(sel.id), open, items.len()));
+                    items.push(current_item(s, eng, sel, name_of(sel.id), items.len()));
                 }
             }
             let list = row()
@@ -184,8 +183,6 @@ pub(super) const BAR_PAD: f32 = 4.0;
 pub(crate) const RAIL_H: f32 = THUMB + 2.0 * BAR_PAD;
 /// The widest the selected mask's name gets before it truncates.
 const CURRENT_NAME_W: f32 = 96.0;
-/// The width of the selected mask's ▾, a touch target.
-pub(crate) const MENU_HIT_W: f32 = 44.0;
 
 /// The icon of mask `m`'s first layer's tool.
 fn first_icon(eng: &Engine, m: &MaskStack) -> String {
@@ -213,19 +210,11 @@ fn mask_icon(s: &State, eng: &Engine, m: &MaskStack, size: f32) -> El {
 }
 
 /// The selected mask `m`, expanded in place on the rail (keyed as its thumbnail is, so it
-/// keeps its place): filled and ringed in the accent, its icon, its name and a small layers
-/// glyph ([`CURRENT`], which toggles its Layers panel, [`tap_layers`], lit while a panel of
-/// the Layers level shows), then ▾ (▴ while its actions menu is `open`), which opens the
-/// mask's actions ([`menu`]); a long press anywhere on it opens them too. It is the `index`th
-/// item of the strip: every item before it is a thumbnail, which [`reveal_current`] counts on.
-fn current_item(
-    s: &State,
-    eng: &Engine,
-    m: &MaskStack,
-    name: &str,
-    open: bool,
-    index: usize,
-) -> El {
+/// keeps its place): ringed in the accent, its icon and its name ([`CURRENT`]). A tap toggles
+/// its Layers panel ([`tap_layers`]; it is filled in the accent while a panel of the Layers
+/// level shows), a long press opens the mask's actions ([`menu`]). It is the `index`th item of
+/// the strip: every item before it is a thumbnail, which [`reveal_current`] counts on.
+fn current_item(s: &State, eng: &Engine, m: &MaskStack, name: &str, index: usize) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let hidden = if m.enabled { "" } else { ", hidden" };
@@ -234,11 +223,10 @@ fn current_item(
     let body = row()
         .key(CURRENT)
         .h_full()
-        .pl(10.0)
-        .pr(4.0)
+        .px(10.0)
         .gap(6.0)
         .center_y()
-        .corners([10.0, 0.0, 0.0, 10.0])
+        .radius(10.0)
         .fill(if lit {
             accent.alpha(0.3)
         } else {
@@ -259,22 +247,7 @@ fn current_item(
                 .truncate()
                 .a11y_hidden(),
         )
-        .child(icon(s, "ui:mask-layers", 16.0).a11y_hidden())
         .on_press(tap_layers)
-        .on_secondary_press(move |s: &mut State, _, _| set_menu(s, Some(id)));
-    let more = el()
-        .key(CURRENT_MENU)
-        .size(MENU_HIT_W, THUMB)
-        .center()
-        .corners([0.0, 10.0, 10.0, 0.0])
-        .hover(t.hover)
-        .press(t.press)
-        .role("button")
-        .has_popup(HasPopup::Menu)
-        .expanded(open)
-        .label(format!("{name} actions"))
-        .child(icon(s, if open { "ui:chevron-up" } else { "ui:chevron" }, 16.0).a11y_hidden())
-        .on_press(move |s: &mut State| set_menu(s, Some(id)))
         .on_secondary_press(move |s: &mut State, _, _| set_menu(s, Some(id)));
     row()
         .key(format!("mask-thumb-{}", id.0))
@@ -285,14 +258,11 @@ fn current_item(
         .border(RING, accent)
         .opacity(if m.enabled { 1.0 } else { 0.5 })
         .child(body)
-        .child(more)
         .on_layout_tx(move |s: &mut State, at, tx| reveal_current(s, id, index, at, tx))
 }
 
 /// The selected mask's body on the rail: its Layers toggle.
 pub(crate) const CURRENT: &str = "mask-current";
-/// The selected mask's ▾ on the rail: its actions.
-pub(crate) const CURRENT_MENU: &str = "mask-current-menu";
 
 /// Scrolls the rail's strip, easing, just far enough to show the selected mask `id` (laid out
 /// `at`, the `index`th item) the first time it is laid out since it was selected; every later
@@ -1300,8 +1270,8 @@ pub(super) fn set_menu(s: &mut State, menu: Option<InstanceId>) {
     }
 }
 
-/// The actions of a mask (the selected mask's ▾ on the rail, a long press on any mask there,
-/// or ⋯ in the Layers panel), while open, as a card just above the rail: rename, duplicate (a
+/// The actions of a mask (a long press on any mask on the rail, the selected one included, or
+/// ⋯ in the Layers panel), while open, as a card just above the rail: rename, duplicate (a
 /// top-level mask) and delete. Hide / Show, Invert and Feather are the Layers panel's
 /// ([`layers_header`]).
 pub(crate) fn menu(s: &State) -> Option<[El; 2]> {

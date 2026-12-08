@@ -316,8 +316,12 @@ pub struct State {
     pub(crate) axis_lock: HashMap<String, widgets::AxisLock>,
     /// The bottom panel's scroll carried on after such a vertical swipe lifts.
     pub(crate) panel_fling: widgets::PanelFling,
-    /// A finger on the bottom panel's header pulling the panel down ([`swipe_panel`]).
+    /// A finger on the bottom panel's header pulling the panel down ([`swipe_panel`]), or on
+    /// the tool row pulling it up ([`pull_up_panel`]).
     pub(crate) panel_swipe: Option<PanelSwipe>,
+    /// The tool whose panel opened last, for this app run (across photos): what a pull up on
+    /// the tool row opens ([`pull_up_panel`]).
+    pub(crate) last_tool: Option<ToolId>,
     /// How far the bottom panel is scrolled, from its last layout: a horizontal control whose
     /// drag turns vertical, or a finger panning the pins list, scrolls it on from there.
     pub(crate) panel_scroll: std::rc::Rc<Cell<PanelScroll>>,
@@ -633,6 +637,7 @@ impl State {
             axis_lock: HashMap::new(),
             panel_fling: widgets::PanelFling::default(),
             panel_swipe: None,
+            last_tool: None,
             panel_scroll: std::rc::Rc::new(Cell::new(PanelScroll::default())),
             slider_thumb_tap: None,
             slider_press_at: 0.0,
@@ -707,18 +712,25 @@ impl State {
     }
 
     /// Changes the open tool, ending any drag whose handler would otherwise write the
-    /// previously open instance.
+    /// previously open instance. Its tool is the last used ([`State::last_tool`]).
     pub(crate) fn set_selected(&mut self, id: Option<InstanceId>) {
         if self.selected != id {
             self.clear_drags();
         }
         self.selected = id;
+        if let Some(inst) = id.and_then(|id| self.find_instance(id)) {
+            self.last_tool = Some(inst.tool.clone());
+        }
     }
 
-    /// Replaces the pending tool, ending drags when the instance changes.
+    /// Replaces the pending tool, ending drags when the instance changes. Its tool is the
+    /// last used ([`State::last_tool`]).
     pub(crate) fn set_pending(&mut self, inst: Option<Instance>) {
         if self.pending.as_ref().map(|p| p.id) != inst.as_ref().map(|p| p.id) {
             self.clear_drags();
+        }
+        if let Some(inst) = &inst {
+            self.last_tool = Some(inst.tool.clone());
         }
         self.pending = inst;
     }

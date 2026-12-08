@@ -3,8 +3,8 @@
 use super::*;
 use crate::history::Dir;
 use crate::tests::{
-    element_rect, idle, open_via, opened, opened_at, photo_png2, reveal_in_layers, settle, settle_still, tap,
-    toast_text, toggle_stack,
+    element_rect, idle, open_via, opened, opened_at, photo_png2, pull_up, reveal_in_layers, settle, settle_still,
+    tap, toast_text, toggle_stack,
 };
 use rune::{Key, KeyEvent, Runtime, TouchPhase};
 
@@ -296,7 +296,6 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
         "tool-builtin.tone",
         "tool-row",
         CURRENT,
-        CURRENT_MENU,
         "mask-thumbs",
         "mask-row",
         "mask-row-hint",
@@ -543,19 +542,20 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
 }
 
 #[test]
-fn the_menu_button_a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() {
+fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
     let original = rt.state.masks.open_mask().unwrap();
-    // The selected mask's ▾ opens its actions, as a card just above the rail; ▾ turns ▴.
-    tap(&mut rt, CURRENT_MENU);
+    // A long press on the selected mask opens its actions, as a card just above the rail, and
+    // leaves its layer as it was (it doesn't toggle Layers).
+    long_press(&mut rt, CURRENT);
     assert_eq!(view_of(&rt.state).menu, Some(original));
     settled(&mut rt);
     let card = element_rect(&rt, "mask-menu");
     let rail = element_rect(&rt, "mask-rail");
     let gap = rail[1] - (card[1] + card[3]);
     assert!((0.0..=16.0).contains(&gap), "the card sits on the rail: {card:?} {rail:?}");
-    assert!(rt.state.masks.layer_selected(), "▾ leaves the layer as it was");
+    assert!(rt.state.masks.layer_selected(), "the long press didn't toggle Layers");
     tap(&mut rt, "mask-rename");
     assert_eq!(view_of(&rt.state).menu, None);
     assert_eq!(rt.state.rename.as_ref().map(|r| r.id), Some(original));
@@ -567,12 +567,9 @@ fn the_menu_button_a_long_press_or_the_layers_panel_opens_the_actions_rename_dup
         "Face, layers",
         "the selected mask shows the name, and says what it opens"
     );
-    assert_eq!(thumb_label(&rt, CURRENT_MENU), "Face actions");
-
-    // A long press on the selected mask opens them too, and leaves its layer as it was.
+    // Escape closes the actions.
     long_press(&mut rt, CURRENT);
     assert_eq!(view_of(&rt.state).menu, Some(original));
-    assert!(rt.state.masks.layer_selected(), "the long press didn't toggle Layers");
     escape(&mut rt);
     assert_eq!(view_of(&rt.state).menu, None);
 
@@ -623,7 +620,7 @@ fn the_menu_button_a_long_press_or_the_layers_panel_opens_the_actions_rename_dup
     assert_eq!(view_of(&rt.state).menu, None);
 
     // Delete leaves the other mask selected; deleting that leaves the rail's "New mask" alone.
-    tap(&mut rt, CURRENT_MENU);
+    long_press(&mut rt, CURRENT);
     tap(&mut rt, "mask-delete");
     settled(&mut rt);
     let rec = rt.state.rec.as_ref().unwrap();
@@ -634,7 +631,7 @@ fn the_menu_button_a_long_press_or_the_layers_panel_opens_the_actions_rename_dup
     assert_eq!(rt.state.masks.open_mask(), Some(original));
     // Delete, duplicate, add tool, rename, create.
     assert_eq!(steps(&rt.state), 5);
-    tap(&mut rt, CURRENT_MENU);
+    long_press(&mut rt, CURRENT);
     tap(&mut rt, "mask-delete");
     settled(&mut rt);
     assert_eq!(rt.state.masks.open_mask(), None);
@@ -2166,7 +2163,7 @@ fn until_in_strip(rt: &mut Rt, id: InstanceId) {
 }
 
 /// The mask rail is the bottom-most row, under the tool row: the masks (the selected one
-/// expanded: its body, the Layers entry, and its ▾) and +, one slim row whatever is selected
+/// expanded: the Layers entry) and +, one slim row whatever is selected
 /// or however many layers the mask has. The Layers panel, opened from the selected mask,
 /// covers the tool row, the rail staying under it; its buttons and layer rows are touch
 /// targets that fit a narrow phone.
@@ -2189,22 +2186,20 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         assert!((row[1] + row[3] - rail[1]).abs() < 0.5, "{size:?}: {row:?} on {rail:?}");
         assert!((rail[1] + rail[3] - size.1).abs() < 0.5, "{size:?}: {rail:?}");
         assert_rail_spans_the_window(&rt);
-        // Left to right: the selected mask (its body, then ▾), then +. No Layers button.
+        // Left to right: the selected mask, then +. No Layers button.
         assert!(!has(&rt, "mask-layers-button") && !has(&rt, "mask-layer-count"));
         let item = element_rect(&rt, &format!("mask-thumb-{}", mask.0));
         let body = element_rect(&rt, CURRENT);
-        let more = element_rect(&rt, CURRENT_MENU);
         let new = element_rect(&rt, "mask-new");
         let mut right = rail[0];
-        for r in [body, more, new] {
+        for r in [body, new] {
             assert!(r[0] >= right - 0.5, "{size:?}: {r:?} overlaps");
             assert!(r[1] >= rail[1] - 0.5 && r[1] + r[3] <= rail[1] + rail[3] + 0.5);
             right = r[0] + r[2];
         }
         assert!(right <= rail[0] + rail[2] + 0.5, "{size:?}: + ends at {right}");
-        assert!(body[0] >= item[0] - 0.5 && more[0] + more[2] <= item[0] + item[2] + 0.5);
+        assert!(body[0] >= item[0] - 0.5 && body[0] + body[2] <= item[0] + item[2] + 0.5);
         assert!(body[2] >= 48.0 && body[3] >= 48.0, "{size:?}: {body:?}");
-        assert!(more[2] >= 44.0 && more[3] >= 48.0, "{size:?}: {more:?}");
         assert_eq!(thumb_label(&rt, CURRENT), "Mask 1, layers");
         // Stack leads the tool row, Layers no longer in it.
         assert!(!has(&rt, "tool-layers"));
@@ -2460,7 +2455,7 @@ fn the_rail_never_moves_as_layers_opens_and_closes() {
 
 /// The selected mask on the rail is the Layers entry, a level at a time as Back goes: it opens
 /// Layers; from a layer's panel, or the feather's, it goes back to Layers; on Layers it closes
-/// it. Its ▾ opens the actions and leaves the level as it was.
+/// it. A long press on it opens the actions and leaves the level as it was.
 #[test]
 fn the_selected_mask_toggles_layers_and_goes_back_from_a_layer_first() {
     let mut rt = opened_at((390.0, 844.0));
@@ -2482,7 +2477,7 @@ fn the_selected_mask_toggles_layers_and_goes_back_from_a_layer_first() {
     assert!(matches!(crate::panel_view(&rt.state), PanelView::MaskFeather(_)));
     tap(&mut rt, CURRENT);
     assert!(layers_open(&rt.state), "from the feather: back to Layers");
-    tap(&mut rt, CURRENT_MENU);
+    long_press(&mut rt, CURRENT);
     assert!(view_of(&rt.state).menu.is_some() && layers_open(&rt.state));
     escape(&mut rt);
     assert!(view_of(&rt.state).menu.is_none() && layers_open(&rt.state));
@@ -2551,7 +2546,7 @@ fn the_type_dialog_fits_a_narrow_phone() {
 /// The selected mask on the rail toggles the Layers level, from an adjustment's panel too,
 /// without flashing the overlay; from a layer's panel it goes back to Layers first, selecting
 /// the mask again with its flash, as Back does. It is lit while a panel of the Layers level
-/// shows. Its ▾ opens the mask's actions and leaves Layers as
+/// shows. A long press on it opens the mask's actions and leaves Layers as
 /// it was; another mask's thumbnail selects it.
 #[test]
 fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
@@ -2590,8 +2585,8 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
     rt.frame(1.0);
     assert!(layers_open(&rt.state) && lit(&rt), "closed: the tap opens Layers");
 
-    // ▾ opens the actions; Layers stays.
-    tap(&mut rt, CURRENT_MENU);
+    // A long press opens the actions; Layers stays.
+    long_press(&mut rt, CURRENT);
     assert_eq!(view_of(&rt.state).menu, Some(first));
     assert!(layers_open(&rt.state));
     escape(&mut rt);
@@ -3464,7 +3459,7 @@ fn stack_leads_a_masks_tool_row_and_layers_is_the_rails() {
     let mut rt = opened_at((390.0, 844.0));
     rt.set_safe_area([0.0, 0.0, 24.0, 0.0]);
     enter_mode(&mut rt);
-    for key in ["tool-layers", CURRENT, CURRENT_MENU, "tool-row", "stack"] {
+    for key in ["tool-layers", CURRENT, "tool-row", "stack"] {
         assert!(!has(&rt, key), "no mask: no {key}");
     }
     add(&mut rt, "builtin.mask.radial");
@@ -3673,4 +3668,75 @@ fn the_masks_cell_has_a_dot_while_a_mask_exists() {
     settled(&mut rt);
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "in-stack-masks"));
+}
+
+/// The selected mask on the rail is its icon and name, with no layers glyph or menu button
+/// beside them: a tap still toggles Layers, and a long press opens its actions.
+#[test]
+fn the_selected_mask_has_no_glyph_or_menu_button_and_a_long_press_opens_its_actions() {
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.radial");
+    let mask = rt.state.masks.open_mask().unwrap();
+    let elements = rt.elements();
+    let path_of = |key: &str| {
+        let e = elements.iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting);
+        e.unwrap_or_else(|| panic!("no `{key}`")).path.clone()
+    };
+    let chip = path_of(&format!("mask-thumb-{}", mask.0));
+    let body = path_of(CURRENT);
+    let looks = [
+        path_of(&format!("mask-thumb-icon-{}", mask.0)),
+        path_of(&format!("mask-current-name-{}", mask.0)),
+    ];
+    let within = |p: &str, of: &str| p == of || p.starts_with(&format!("{of}/"));
+    let extra: Vec<&str> = elements
+        .iter()
+        .filter(|e| !e.exiting && within(&e.path, &chip) && e.path != chip && e.path != body)
+        .map(|e| e.path.as_str())
+        .filter(|p| !looks.iter().any(|l| within(p, l)))
+        .collect();
+    assert!(extra.is_empty(), "only the icon and the name: {extra:?}");
+    assert!(!has(&rt, "mask-current-menu"));
+
+    long_press(&mut rt, CURRENT);
+    assert_eq!(view_of(&rt.state).menu, Some(mask));
+    escape(&mut rt);
+    assert_eq!(view_of(&rt.state).menu, None);
+    // From the selected layer: back to Layers, then closed.
+    tap(&mut rt, CURRENT);
+    assert!(layers_open(&rt.state));
+    tap(&mut rt, CURRENT);
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
+}
+
+/// With Layers closed and no adjustment open, a pull up on the mask's tool row opens Layers,
+/// the row holding under the finger until it lets go; short of halfway it drops back.
+#[test]
+fn a_pull_up_on_a_masks_tool_row_opens_layers() {
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.radial");
+    adjust(&mut rt);
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
+    let short: Vec<f32> = (1..=10).map(|i| 3.0 * i as f32).collect();
+    pull_up(&mut rt, "stack", &short, 0.3);
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden, "drops back");
+    settled(&mut rt);
+    assert!(has(&rt, "tool-row"));
+
+    let (x, y) = rt.find("stack").unwrap();
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    for i in 1..=40 {
+        rt.pointer_move(x, y - 8.0 * i as f32);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(layers_open(&rt.state), "Layers opens under the finger");
+    assert!(has(&rt, "tool-row"), "the row holds while the finger does");
+    rt.frame(0.3);
+    rt.pointer_up(x, y - 320.0);
+    rt.frame(1.0 / 60.0);
+    assert!(layers_open(&rt.state));
+    settled(&mut rt);
+    assert!(!has(&rt, "tool-row"), "Layers covers the row");
 }

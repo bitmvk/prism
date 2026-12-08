@@ -644,7 +644,9 @@ pub(crate) fn panel_height(s: &State, view: PanelView) -> f32 {
 /// the rail shows) and under the panels of the Layers level, which cover it
 /// ([`masks::covers_tools`]).
 pub(crate) fn tool_row_shown(s: &State) -> bool {
-    !(s.masks.open() && (s.masks.open_mask().is_none() || masks::covers_tools(s)))
+    // A pull up from the row holds it until the finger lets go, Layers opening over it.
+    let pulling = s.panel_swipe.as_ref().is_some_and(|p| p.opening);
+    !(s.masks.open() && (s.masks.open_mask().is_none() || (masks::covers_tools(s) && !pulling)))
 }
 
 /// The height of the rows under the panel, the bottom safe-area inset included: the tool row
@@ -803,13 +805,25 @@ pub(crate) fn panel_width() -> f32 {
         .max(200.0)
 }
 
-/// A finger on the bottom panel's header pulling the panel down: where it was over the last
-/// [`SWIPE_WINDOW`] (clock, travel), for its speed, and the panel's height it pulls across.
+/// A finger on the bottom panel's header pulling the panel down, or on the tool row pulling it
+/// up: where it was over the last [`SWIPE_WINDOW`] (clock, travel down from the panel open),
+/// for its speed, and the panel's height it pulls across.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PanelSwipe {
     pub(crate) samples: Vec<(f64, f32)>,
     /// The panel's height on screen when the pull began (set on its first move).
     pub(crate) span: f32,
+    /// A pull up from the tool row opening the panel ([`pull_up_panel`]): it starts the whole
+    /// `span` down, at the panel closed.
+    pub(crate) opening: bool,
+}
+
+impl PanelSwipe {
+    /// The travel down from the panel open for a finger `dy` from where it pressed.
+    fn travel(&self, dy: f32) -> f32 {
+        let start = if self.opening { self.span } else { 0.0 };
+        (start + dy).clamp(0.0, self.span)
+    }
 }
 
 /// How far back from the lift a panel swipe measures the finger's speed, in seconds.
@@ -823,7 +837,9 @@ pub(crate) const SWIPE_FLICK_SPEED: f32 = 700.0;
 /// the photo above it growing and shrinking with it ([`StageAnim`] held at the finger's
 /// progress toward the panel closed). The lift carries on from there at the finger's speed
 /// to the panel closed or open: the way a flick goes, else whichever is nearer. A press on a
-/// header button that doesn't move stays that button's tap. Only in the phone layout.
+/// header button that doesn't move stays that button's tap. A cancelled pull goes back to
+/// where it started. Only in the phone layout. A pull up from the tool row runs here once it
+/// opened the panel ([`pull_up_panel`]).
 pub(crate) fn swipe_panel(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     if !s.phone() {
         return;
@@ -834,6 +850,7 @@ pub(crate) fn swipe_panel(s: &mut State, d: &mut Drag, tx: &mut Tx) {
             s.panel_swipe = Some(PanelSwipe {
                 samples: vec![(now, 0.0)],
                 span: 0.0,
+                opening: false,
             });
         }
         Phase::Move => {
@@ -844,7 +861,7 @@ pub(crate) fn swipe_panel(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 hold_panel(s, now);
             }
             let Some(p) = &mut s.panel_swipe else { return };
-            let dy = d.dy.clamp(0.0, p.span);
+            let dy = p.travel(d.dy);
             p.samples.push((now, dy));
             while p.samples.len() > 2 && p.samples[1].0 < now - SWIPE_WINDOW {
                 p.samples.remove(0);
@@ -858,7 +875,7 @@ pub(crate) fn swipe_panel(s: &mut State, d: &mut Drag, tx: &mut Tx) {
             tx.animated();
             let Some(mut p) = s.panel_swipe.take() else { return };
             // A lift away from the last move is one more.
-            let dy = d.dy.clamp(0.0, p.span);
+            let dy = p.travel(d.dy);
             if p.samples.last().is_some_and(|(_, y)| (dy - y).abs() > 0.5) && !d.cancelled() {
                 p.samples.push((now, dy));
                 if let Some(a) = s.stage_anim.as_mut().filter(|a| a.held && p.span > 0.0) {
@@ -881,16 +898,80 @@ pub(crate) fn swipe_panel(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 _ => (0.0, now),
             };
             let progress = release_panel(s, from, speed, p.span);
-            let close = if speed.abs() >= SWIPE_FLICK_SPEED {
+            let close = if d.cancelled() {
+                p.opening
+            } else if speed.abs() >= SWIPE_FLICK_SPEED {
                 speed > 0.0
             } else {
                 progress >= 0.5
             };
-            if close && !d.cancelled() {
+            if close {
                 close_open_panel(s);
             }
         }
     }
+}
+
+/// A drag on the tool row with no panel open: pulled up, it opens what the row's pull opens
+/// ([`open_pulled_panel`]) and the panel follows the finger, as a pull down on its header
+/// ([`swipe_panel`]) does in reverse: let go past halfway, or flicked up, it stays open; else
+/// it drops back closed. With nothing to open, nothing moves. Only in the phone layout.
+pub(crate) fn pull_up_panel(s: &mut State, d: &mut Drag, tx: &mut Tx) {
+    if !s.phone() {
+        return;
+    }
+    if d.phase == Phase::Move && s.panel_swipe.is_none() {
+        if d.dy >= 0.0 || panel_view(s) != PanelView::Hidden || !open_pulled_panel(s) {
+            return;
+        }
+        let now = tx.clock();
+        let span = hold_opened_panel(s, now);
+        s.panel_swipe = Some(PanelSwipe {
+            samples: vec![(now, span)],
+            span,
+            opening: true,
+        });
+    }
+    if d.phase != Phase::Down {
+        swipe_panel(s, d, tx);
+    }
+}
+
+/// Makes `e`, a cell of the tool row, take vertical drags as a pull up ([`pull_up_panel`]),
+/// leaving sideways ones to the row's scroll.
+pub(crate) fn pulls_up(e: El) -> El {
+    e.on_drag(pull_up_panel).touch_drag_axis(false)
+}
+
+/// Opens what a pull up on the tool row opens: in Mask mode the selected mask's Layers panel,
+/// else the last tool used ([`State::last_tool`]). Whether a panel shows now.
+fn open_pulled_panel(s: &mut State) -> bool {
+    if s.masks.open() {
+        masks::tap_layers(s);
+    } else if let Some(tool) = s.last_tool.clone() {
+        tap_tool(s, &tool);
+    }
+    panel_view(s) != PanelView::Hidden
+}
+
+/// Starts a pull up at `now` of the panel the state just opened: the controls and the photo
+/// held where they are (the panel closed), on their way back from the panel open, so the
+/// pull runs as a pull down from its far end. Returns the panel's height it pulls across.
+fn hold_opened_panel(s: &mut State, now: f64) -> f32 {
+    let (chrome, fit, _) = s.stage_now(now);
+    let open = [chrome[0], chrome_target(s)[1]];
+    let from = StageTarget {
+        chrome: open,
+        ..s.stage_target
+    };
+    let from_fit = from.fit(s.preview_aspect()).unwrap_or(fit);
+    s.stage_target.chrome = chrome;
+    s.sync_stage_target();
+    s.stage_anim = Some(StageAnim {
+        held: true,
+        ..StageAnim::run(open, from_fit, 1.0, None, now)
+    });
+    (open[1] - chrome[1]).max(0.0)
 }
 
 /// Starts a pull of the panel at `now`: the controls and the photo, from where they are, held

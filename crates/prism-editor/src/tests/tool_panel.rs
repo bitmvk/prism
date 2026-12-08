@@ -2019,6 +2019,108 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
     );
 }
 
+/// A press on the curve's line adds a point there at once, on the curve, and the drag moves
+/// it; a press off the line adds nothing until it drags. A double-tap on a point of the
+/// default puts it back where the default has it (its seam twin too on a hue curve), while one
+/// on any other interior point still removes it.
+#[test]
+fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_point() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
+    settle(&mut rt, "tone_curve added", idle);
+    let id = rt.state.selected.unwrap();
+    let curve_of = |rt: &Runtime<State>, path: &[Seg]| match current_value(&rt.state, id, path) {
+        Some(ParamValue::Curve(c)) => c.clone(),
+        other => panic!("expected curve, got {other:?}"),
+    };
+    let graph = |rt: &mut Runtime<State>, path: &[Seg]| {
+        let gk = format!("{}-graph", param_key(id, path));
+        reveal_in_panel(rt, &gk);
+        element_rect(rt, &gk)
+    };
+    // Window point of curve-space `(x, y)` on graph `gr`.
+    let at = |gr: [f32; 4], x: f32, y: f32| {
+        let p = widgets::curve_value_local(x, y, widgets::curve_graph_rect(gr[2], gr[3]));
+        (gr[0] + p[0], gr[1] + p[1])
+    };
+    let double_tap = |rt: &mut Runtime<State>, (x, y): (f32, f32)| {
+        rt.frame(1.0);
+        for _ in 0..2 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        }
+        settle(rt, "double-tap", idle);
+    };
+    let master = [Seg::Key("master".into())];
+    let gr = graph(&mut rt, &master);
+
+    // Off the line (the identity diagonal), a press alone adds nothing, nor does its tap.
+    let (x, y) = at(gr, 0.25, 0.9);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(curve_of(&rt, &master).points.len(), 2);
+    rt.pointer_up(x, y);
+    settle(&mut rt, "tap off the line", idle);
+    assert_eq!(curve_of(&rt, &master).points.len(), 2);
+
+    // A few points off the line still counts as on it: a point at once, on the curve.
+    let (x, y) = at(gr, 0.25, 0.25);
+    let y = y + 6.0;
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    let c = curve_of(&rt, &master);
+    assert_eq!(c.points.len(), 3, "{:?}", c.points);
+    let p = c.points[2];
+    assert!((p.x - p.y).abs() < 1e-3 && (0.2..0.3).contains(&p.x), "on the line: {p:?}");
+    // The drag moves it.
+    rt.pointer_move(x, y - 40.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x, y - 40.0);
+    settle(&mut rt, "added point dragged", idle);
+    let c = curve_of(&rt, &master);
+    assert_eq!(c.points.len(), 3, "{:?}", c.points);
+    assert!(c.points[2].y > c.points[2].x + 0.1, "dragged up: {:?}", c.points);
+
+    // A tap on the line keeps the point it added, where it was.
+    let (x, y) = at(gr, 0.8, curve_of(&rt, &master).eval(0.8, false));
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt, "tap on the line", idle);
+    assert_eq!(curve_of(&rt, &master).points.len(), 4);
+
+    // A moved default endpoint goes back on a double-tap; another interior point goes.
+    let moved = Curve {
+        points: vec![Pt::new(0.0, 0.3), Pt::new(1.0, 1.0), Pt::new(0.5, 0.75)],
+    };
+    rt.update(|s, _| set_param_value(s, id, &master, ParamValue::Curve(moved), Quality::Final));
+    settle(&mut rt, "moved endpoint", idle);
+    double_tap(&mut rt, at(gr, 0.0, 0.3));
+    let c = curve_of(&rt, &master);
+    assert_eq!(c.points, vec![Pt::new(0.0, 0.0), Pt::new(1.0, 1.0), Pt::new(0.5, 0.75)]);
+    double_tap(&mut rt, at(gr, 0.5, 0.75));
+    assert_eq!(curve_of(&rt, &master).points, Curve::identity().points);
+
+    // A hue curve's default seam point goes back to its flat default, with its twin.
+    rt.update(|s, _| s.select_curve(id, "", 6)); // hue_hue
+    rt.frame(0.0);
+    let hue = [Seg::Key("hue_hue".into())];
+    let raised = Curve {
+        points: vec![Pt::new(0.0, 0.8), Pt::new(1.0, 0.8), Pt::new(0.5, 0.3)],
+    };
+    rt.update(|s, _| set_param_value(s, id, &hue, ParamValue::Curve(raised), Quality::Final));
+    settle(&mut rt, "raised seam", idle);
+    let hgr = graph(&mut rt, &hue);
+    double_tap(&mut rt, at(hgr, 0.0, 0.8));
+    assert_eq!(
+        curve_of(&rt, &hue).points,
+        vec![Pt::new(0.0, 0.5), Pt::new(1.0, 0.5), Pt::new(0.5, 0.3)]
+    );
+}
+
 #[test]
 fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     let mut rt = opened();
