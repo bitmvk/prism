@@ -9,7 +9,8 @@ version = "0.10.144+settings"
 
 [workspace.dependencies]
 # Pinned to the wgpu Rune ships (its vendored wgpu-hal / naga are 30.0.1).
-wgpu = "=30.0.1"
+# `naga-ir`: shaders are handed over as naga IR, after Prism adds the loop budget to them.
+wgpu = { version = "=30.0.1", features = ["naga-ir"] }
 naga = { version = "=30.0.1", features = ["wgsl-in"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "exr"] }
 half = { version = "2", features = ["bytemuck"] }

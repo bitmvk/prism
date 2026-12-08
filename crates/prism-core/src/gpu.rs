@@ -170,6 +170,59 @@ impl GpuContext {
     }
 }
 
+/// One tool instance in a dispatch: what a device loss can be blamed on
+/// ([`InFlight::suspects`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GpuSuspect {
+    /// The photo whose edit holds the instance.
+    pub source: crate::edit::SourceId,
+    pub at: crate::edit::InstanceId,
+    pub tool: crate::tool::ToolId,
+}
+
+/// The dispatches the GPU hasn't finished yet, oldest first, each with the tool instances
+/// whose shaders it runs (none for core shaders).
+///
+/// One queue runs submissions in order, so when the device is lost, the oldest unfinished
+/// one is the one that was running: most likely the one that tripped the driver's watchdog.
+/// A dispatch leaves the list when wgpu reports its work done
+/// (`Queue::on_submitted_work_done`). wgpu notices finished work only when the queue is
+/// polled or submitted to, so a dispatch that finished just before the hang but wasn't
+/// noticed yet would be blamed instead; in practice the app's frames and the render's
+/// later dispatches keep polling during the seconds a hang takes to be detected.
+#[derive(Default)]
+pub struct InFlight {
+    next: std::sync::atomic::AtomicU64,
+    pending: Mutex<std::collections::VecDeque<(u64, Arc<[GpuSuspect]>)>>,
+}
+
+impl InFlight {
+    /// Records a dispatch just submitted to `gpu`'s queue, running `suspects`' shaders.
+    pub fn submitted(self: &Arc<Self>, gpu: &GpuContext, suspects: Arc<[GpuSuspect]>) {
+        let seq = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.pending.lock_ok().push_back((seq, suspects));
+        let (me, lost) = (Arc::downgrade(self), gpu.lost.clone());
+        gpu.queue.on_submitted_work_done(move || {
+            // A lost device's queue reports everything done when it is dropped; that must
+            // not clear the culprit.
+            if lost.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            if let Some(me) = me.upgrade() {
+                me.pending.lock_ok().retain(|(s, _)| *s > seq);
+            }
+        });
+    }
+
+    /// The tool instances of the oldest dispatch the GPU hasn't finished: after a device
+    /// loss, the ones it was running. Empty when nothing was in flight or a core shader was.
+    pub fn suspects(&self) -> Vec<GpuSuspect> {
+        (self.pending.lock_ok().front())
+            .map(|(_, s)| s.to_vec())
+            .unwrap_or_default()
+    }
+}
+
 /// A GPU image (texture + view) at render resolution.
 #[derive(Clone, Debug)]
 pub struct Img {
@@ -483,10 +536,25 @@ fn core_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
     e
 }
 
-/// Pipeline cache keyed by shader source.
-#[derive(Default)]
+/// Pipeline cache keyed by shader source (and whether the loop budget is on).
+///
+/// Shaders reach wgpu as naga IR (`ShaderSource::Naga`, wgpu's `naga-ir` feature): the unit's
+/// validated module with its loop budget added ([`Unit::shader`]), so nothing is parsed twice
+/// and the budget needs no trip back through WGSL text.
 pub struct PipelineCache {
     map: Mutex<HashMap<u64, Arc<Compiled>>>,
+    /// Whether tool pipelines get their loop budget. Always on in the app; a test switch
+    /// (`Engine::set_loop_budget`) compares renders without it.
+    budget: std::sync::atomic::AtomicBool,
+}
+
+impl Default for PipelineCache {
+    fn default() -> Self {
+        Self {
+            map: Default::default(),
+            budget: true.into(),
+        }
+    }
 }
 
 impl PipelineCache {
@@ -496,8 +564,15 @@ impl PipelineCache {
         self.map.lock_ok().len()
     }
 
+    /// Turns the loop budget of tool pipelines built from now on on or off (a test switch).
+    #[cfg(feature = "test-util")]
+    pub(crate) fn set_budget(&self, on: bool) {
+        self.budget.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn get(&self, gpu: &GpuContext, unit: &Unit) -> Arc<Compiled> {
-        let key = crate::util::hash_bytes(unit.src.as_bytes());
+        let budget = self.budget.load(std::sync::atomic::Ordering::Relaxed);
+        let key = crate::util::hash_bytes(unit.src.as_bytes()) ^ (budget && unit.budget.is_some()) as u64;
         if let Some(c) = self.map.lock_ok().get(&key) {
             return c.clone();
         }
@@ -528,7 +603,7 @@ impl PipelineCache {
         });
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(&unit.entry),
-            source: wgpu::ShaderSource::Wgsl(unit.src.clone().into()),
+            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(unit.shader(budget))),
         });
         let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,

@@ -84,6 +84,12 @@ struct Manifest {
     icon_from: Option<String>,
     #[serde(default)]
     halo: Option<HaloManifest>,
+    /// Loop iterations each invocation of the tool's shaders may run
+    /// ([`crate::wgsl::budget`]). Without it the tool gets
+    /// [`crate::wgsl::budget::DEFAULT_LOOP_BUDGET`]; at most
+    /// [`crate::wgsl::budget::MAX_LOOP_BUDGET`].
+    #[serde(default)]
+    loop_budget: Option<u32>,
     kind: KindManifest,
 }
 
@@ -212,15 +218,23 @@ fn normalize_include(path: &str) -> Result<String, PackageError> {
     Ok(parts.join("/"))
 }
 
+/// Largest a shader file may be with its includes expanded. The built-ins' largest is
+/// under 8 KB; the limit only keeps a package from making the app parse megabytes.
+pub const MAX_SHADER_BYTES: usize = 256 << 10;
+
 /// Expands `#include "path"` lines in a WGSL source using `text`. Paths resolve from the
 /// package root, except `core/…`, which are the core's opt-in modules. Each file is emitted
 /// at most once per shader (preventing duplicate declarations when two helpers include the
 /// same file). A trailing `// comment` after the closing quote is allowed. Cyclic includes
-/// return `PackageError::Invalid`.
+/// return `PackageError::Invalid`, and so does a result over [`MAX_SHADER_BYTES`].
+///
+/// The result keeps a source map: a [`crate::wgsl::line_marker`] wherever the text switches
+/// files, so shader errors name the author's file and line, not the expanded text's.
 fn expand_wgsl(
     name: &str,
     text: &dyn Fn(&str) -> Result<String, PackageError>,
 ) -> Result<String, PackageError> {
+    use crate::wgsl::line_marker;
     fn walk(
         name: &str,
         text: &dyn Fn(&str) -> Result<String, PackageError>,
@@ -233,34 +247,48 @@ fn expand_wgsl(
                 "cyclic WGSL #include involving `{name}`"
             )));
         }
+        // Where the include of `name` is, for errors about it.
+        let from = stack.last().map(|f| format!(" (included from `{f}`)")).unwrap_or_default();
         let src = match name.strip_prefix("core/") {
             Some(_) => crate::wgsl::core_module(name)
-                .ok_or_else(|| PackageError::Invalid(format!("no core WGSL module `{name}`")))?
+                .ok_or_else(|| PackageError::Invalid(format!("no core WGSL module `{name}`{from}")))?
                 .to_string(),
-            None => text(name)?,
+            None => text(name).map_err(|e| match e {
+                PackageError::MissingFile(f) => PackageError::MissingFile(format!("{f}{from}")),
+                e => e,
+            })?,
         };
         stack.push(name.to_string());
-        for line in src.lines() {
+        out.push_str(&line_marker(1, name));
+        out.push('\n');
+        for (i, line) in src.lines().enumerate() {
             let trimmed = line.trim();
             if let Some(rest) = trimmed.strip_prefix("#include") {
+                let malformed = || {
+                    PackageError::Invalid(format!(
+                        "{name}:{}: malformed #include: `{trimmed}`",
+                        i + 1
+                    ))
+                };
                 let rest = rest.trim_start();
                 let (inc, tail) = rest
                     .strip_prefix('"')
                     .and_then(|s| s.split_once('"'))
-                    .ok_or_else(|| {
-                        PackageError::Invalid(format!(
-                            "malformed #include in `{name}`: `{trimmed}`"
-                        ))
-                    })?;
+                    .ok_or_else(malformed)?;
                 let tail = tail.trim_start();
                 if !(tail.is_empty() || tail.starts_with("//")) {
-                    return Err(PackageError::Invalid(format!(
-                        "malformed #include in `{name}`: `{trimmed}`"
-                    )));
+                    return Err(malformed());
                 }
-                let inc = normalize_include(inc)?;
+                let inc = normalize_include(inc)
+                    .map_err(|e| PackageError::Invalid(format!("{name}:{}: {e}", i + 1)))?;
                 if included.insert(inc.clone()) {
                     walk(&inc, text, stack, included, out)?;
+                    // Back in this file: the next line is line i + 2.
+                    out.push_str(&line_marker(i + 2, name));
+                    out.push('\n');
+                } else {
+                    // Keep the line count: the include line becomes empty.
+                    out.push('\n');
                 }
             } else {
                 out.push_str(line);
@@ -275,6 +303,12 @@ fn expand_wgsl(
     let mut included = std::collections::HashSet::new();
     let name = normalize_include(name)?;
     walk(&name, text, &mut stack, &mut included, &mut out)?;
+    if out.len() > MAX_SHADER_BYTES {
+        return Err(PackageError::Invalid(format!(
+            "`{name}` is over {} KB with its includes",
+            MAX_SHADER_BYTES >> 10
+        )));
+    }
     Ok(out)
 }
 
@@ -425,6 +459,16 @@ impl ToolDef {
                 }))
             }
         };
+        let loop_budget = match m.loop_budget {
+            None => crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
+            Some(n @ 1..=crate::wgsl::budget::MAX_LOOP_BUDGET) => n,
+            Some(n) => {
+                return Err(PackageError::Invalid(format!(
+                    "`loop_budget = {n}`: it must be between 1 and {}",
+                    crate::wgsl::budget::MAX_LOOP_BUDGET
+                )));
+            }
+        };
         let callbacks = Callbacks {
             halo,
             ..Default::default()
@@ -444,6 +488,7 @@ impl ToolDef {
             identity_at_default: m.identity_at_default,
             option_icons,
             icon_from: m.icon_from,
+            loop_budget,
             kind,
             callbacks,
         })
@@ -635,7 +680,9 @@ writes = { name = "out", format = "rgba32f" }
         symlink(&outside, pkg.join("secret.wgsl")).unwrap();
 
         match ToolDef::from_dir(&pkg) {
-            Err(PackageError::MissingFile(name)) => assert_eq!(name, "secret.wgsl"),
+            Err(PackageError::MissingFile(name)) => {
+                assert_eq!(name, "secret.wgsl (included from `main.wgsl`)")
+            }
             other => panic!("expected the escaping include to be refused, got {other:?}"),
         }
 

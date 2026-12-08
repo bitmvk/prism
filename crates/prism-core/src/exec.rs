@@ -16,7 +16,7 @@ use crate::engine::{
     Engine, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, RenderStats, Result,
 };
 use crate::geom::{Pt, Rect, Size};
-use crate::gpu::{GpuContext, Img, Res, bind_group, uniform};
+use crate::gpu::{GpuContext, GpuSuspect, Img, Res, bind_group, uniform};
 use crate::io::{SourceImage, SourcePixels};
 use crate::params::{BlobRef, Params};
 use crate::raw::Original;
@@ -1160,11 +1160,14 @@ impl<'a> Exec<'a> {
         uniform(self.gpu(), &b)
     }
 
-    /// Dispatches `unit` over `grid` with `input` as `core_input`.
+    /// Dispatches `unit` over `grid` with `input` as `core_input`. `tools` are the instances
+    /// whose shaders `unit` runs (none for core shaders): what a device loss during it is
+    /// blamed on ([`crate::gpu::InFlight`]).
     #[allow(clippy::too_many_arguments)] // private plumbing: bind groups + placement
     fn dispatch(
         &mut self,
         unit: &Unit,
+        tools: &[&Instance],
         input: &Img,
         input_origin: [i32; 2],
         site: Site,
@@ -1210,6 +1213,14 @@ impl<'a> Exec<'a> {
             );
         }
         self.gpu().queue.submit([enc.finish()]);
+        let suspects = (tools.iter())
+            .map(|i| GpuSuspect {
+                source: self.rec.source.id.clone(),
+                at: i.id,
+                tool: i.tool.clone(),
+            })
+            .collect();
+        self.eng.in_flight.submitted(self.gpu(), suspects);
         self.stats.dispatches += 1;
     }
 
@@ -1305,6 +1316,7 @@ impl<'a> Exec<'a> {
         }
         self.dispatch(
             &unit,
+            tools,
             &input.img,
             input.origin,
             site,
@@ -1344,6 +1356,7 @@ impl<'a> Exec<'a> {
         };
         self.dispatch(
             &unit,
+            tools,
             &input.img,
             input.origin,
             site,
@@ -1443,7 +1456,7 @@ impl<'a> Exec<'a> {
                 }
                 g2.push(Res::Tex(&out.view));
                 let g1 = Self::g1(&defs, &bufs, &blobs);
-                self.dispatch(&unit, &input.img, input.origin, site, &g1, &g2, size);
+                self.dispatch(&unit, &[inst], &input.img, input.origin, site, &g1, &g2, size);
             }
             inter.insert(pass.writes.name.clone(), out);
         }
@@ -1472,6 +1485,7 @@ impl<'a> Exec<'a> {
         let ub = uniform(self.gpu(), u);
         self.dispatch(
             &unit,
+            &[],
             &input.img,
             input.origin,
             site,
@@ -1631,6 +1645,7 @@ impl<'a> Exec<'a> {
                 let site = self.site_of(input, self.scale);
                 self.dispatch(
                     &unit,
+                    &[inst],
                     &input.img,
                     r.origin(),
                     site,

@@ -8,14 +8,7 @@ fn unit(body: &str, g1: Vec<Bind>, g2: Vec<Bind>) -> Unit {
     let src = format!("{PRELUDE}\n{body}");
     let module =
         crate::wgsl::validate(&src).unwrap_or_else(|e| panic!("internal shader invalid:\n{e}"));
-    let workgroup = module.entry_points[0].workgroup_size;
-    Unit {
-        src,
-        g1,
-        g2,
-        entry: "main".into(),
-        workgroup,
-    }
+    Unit::core(src, module, g1, g2)
 }
 
 const WORK_OUT: Bind = Bind::StorageTex(WORKING);

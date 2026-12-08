@@ -12,7 +12,8 @@ use crate::util::LockExt;
 use crate::color::{BitDepth, OutputTarget, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
 use crate::export::{ExportDepth, ExportImage, ExportPixels, ExportSize, Sharpening};
 use crate::edit::{
-    Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, RawBlock, SourceRef, StackEntry,
+    Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, RawBlock, SourceId, SourceRef,
+    StackEntry,
 };
 use crate::exec::{
     CoreRes, Exec, Flow, Frame, Frm, LayerRaster, Plan, PlannedProbe, RangeInput, Region, Stop,
@@ -20,8 +21,8 @@ use crate::exec::{
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
-    GpuContext, GpuError, Img, PipelineCache, Res, bind_group, read_texture, read_texture_raw,
-    storage, uniform,
+    GpuContext, GpuError, GpuSuspect, Img, InFlight, PipelineCache, Res, bind_group,
+    read_texture, read_texture_raw, storage, uniform,
 };
 use crate::io::{Cfa, EditStore, IoError, LensWarp, SourceImage, SourceIo, SourcePixels};
 use crate::params::{BlobRef, ParamValue, Params};
@@ -36,7 +37,7 @@ use crate::wgsl::assemble::Unit;
 use crate::wgsl::{
     ATLAS_WIDTH, BlobLookup, LUT_SIZE, Resources, SerializeCtx, ShaderError, serialize_params,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -84,6 +85,9 @@ pub enum Skip {
     /// It was saved with a newer version of its tool (`saved`) than the one loaded
     /// (`loaded`), whose params it may not read (e.g. after a Revert).
     Newer { saved: u32, loaded: u32 },
+    /// The GPU was lost while it ran ([`Engine::gpu_loss_suspects`]), and the app skips it
+    /// until the user retries it ([`Engine::set_gpu_skips`]).
+    GpuLost,
 }
 
 /// An instance the engine skips, and why ([`Engine::skipped`]).
@@ -453,6 +457,11 @@ pub struct Engine {
     zero_tex: Img,
     /// Data tools read through [`Ctx::data`] ([`Self::set_tool_data`]).
     pub(crate) tool_data: Mutex<ToolData>,
+    /// The dispatches the GPU hasn't finished, for [`Self::gpu_loss_suspects`].
+    pub(crate) in_flight: Arc<InFlight>,
+    /// Instances render skips because the GPU was lost while they ran ([`Skip::GpuLost`]),
+    /// by photo.
+    gpu_skips: Mutex<HashSet<(SourceId, InstanceId)>>,
 }
 
 struct Lookup<'a>(&'a EditRecord);
@@ -574,6 +583,8 @@ impl Engine {
             max_megapixels: AtomicU32::new(SourceImage::DEFAULT_MAX_MEGAPIXELS),
             zero_tex,
             tool_data: Mutex::default(),
+            in_flight: Arc::default(),
+            gpu_skips: Mutex::default(),
         }
     }
 
@@ -603,9 +614,18 @@ impl Engine {
         eng
     }
 
-    /// Why render leaves `inst` out, or `None` when it runs: its tool isn't loaded, or is
-    /// older than the version `inst` was saved with.
-    pub fn skip_of(&self, inst: &Instance) -> Option<Skip> {
+    /// Why render leaves `inst` of `rec` out, or `None` when it runs: its tool isn't loaded,
+    /// is older than the version `inst` was saved with, or the GPU was lost while it ran.
+    pub fn skip_of(&self, rec: &EditRecord, inst: &Instance) -> Option<Skip> {
+        self.tool_skip(inst).or_else(|| {
+            (self.gpu_skips.lock_ok())
+                .contains(&(rec.source.id.clone(), inst.id))
+                .then_some(Skip::GpuLost)
+        })
+    }
+
+    /// [`Self::skip_of`] for the tool alone: missing or older than `inst`.
+    fn tool_skip(&self, inst: &Instance) -> Option<Skip> {
         match self.registry.tool(&inst.tool) {
             None => Some(Skip::Missing),
             Some(d) if inst.tool_version > d.version => Some(Skip::Newer {
@@ -627,7 +647,7 @@ impl Engine {
                 Some(Skipped {
                     at: i.id,
                     tool: i.tool.clone(),
-                    why: self.skip_of(i)?,
+                    why: self.skip_of(rec, i)?,
                 })
             })
             .collect()
@@ -652,7 +672,7 @@ impl Engine {
                 }
             }
         }
-        let runs = |i: &Instance| self.skip_of(i).is_none();
+        let runs = |i: &Instance| self.skip_of(rec, i).is_none();
         let mut out = rec.clone();
         if let Some(raw) = &mut out.raw {
             raw.tools.retain(|i| runs(i));
@@ -980,7 +1000,7 @@ impl Engine {
         };
         if let Some(raw) = &rec.raw {
             // Nothing develops without the demosaic, so it can't be skipped.
-            match self.skip_of(&raw.demosaic) {
+            match self.tool_skip(&raw.demosaic) {
                 Some(Skip::Missing) => issues.push(err(
                     Some(raw.demosaic.id),
                     format!("unknown tool `{}`", raw.demosaic.tool),
@@ -989,7 +1009,7 @@ impl Engine {
                     Some(raw.demosaic.id),
                     format!("saved with newer `{}` v{saved}", raw.demosaic.tool),
                 )),
-                None => {}
+                Some(Skip::GpuLost) | None => {}
             }
             if let Some(d) = check(&raw.demosaic, &mut issues) {
                 let cfa = src.and_then(|s| match &s.pixels {
@@ -2035,6 +2055,28 @@ impl Engine {
     /// True after the GPU device was lost; the engine must be recreated.
     pub fn is_gpu_lost(&self) -> bool {
         self.gpu.is_lost()
+    }
+
+    /// The tool instances the GPU was running when its device was lost: those of the oldest
+    /// dispatch it hadn't finished ([`InFlight`] explains why that one). Several when that
+    /// dispatch fused several pixel tools; empty when a core shader was running or nothing
+    /// was. Meaningful once [`Self::is_gpu_lost`]: until then it is whatever runs now.
+    pub fn gpu_loss_suspects(&self) -> Vec<GpuSuspect> {
+        self.in_flight.suspects()
+    }
+
+    /// Sets the instances render skips because the GPU was lost while they ran
+    /// ([`Skip::GpuLost`]), by photo. The app keeps this list across engines (a lost device
+    /// needs a new one) and drops an entry to retry it.
+    pub fn set_gpu_skips(&self, skips: impl IntoIterator<Item = (SourceId, InstanceId)>) {
+        *self.gpu_skips.lock_ok() = skips.into_iter().collect();
+    }
+
+    /// Turns the loop budget ([`crate::wgsl::budget`]) of tool pipelines built from now on
+    /// on or off. Tests compare renders without it; the app never turns it off.
+    #[cfg(feature = "test-util")]
+    pub fn set_loop_budget(&self, on: bool) {
+        self.pipelines.set_budget(on);
     }
 
     /// The exact output pixel region of `req` in the final frame.
@@ -3598,6 +3640,7 @@ mod tests {
             identity_at_default: false,
             option_icons: Default::default(),
             icon_from: None,
+            loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
             params: vec![],
             kind: ToolKind::Filter(FilterGraph {
                 passes: vec![Pass {

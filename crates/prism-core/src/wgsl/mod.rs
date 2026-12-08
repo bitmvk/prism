@@ -1,5 +1,10 @@
 //! WGSL code generation: the `Params` struct for a schema, its uniform byte layout,
-//! identifier mangling (so several tools can share one fused shader) and shader assembly.
+//! identifier mangling (so several tools can share one fused shader), shader assembly, the
+//! loop budget and the source map that points shader errors at the author's files.
+//!
+//! The tool shader contract (what a tool's WGSL may use) is written up for authors in
+//! `docs/formats/tool-shaders.md`, and versioned with the package format
+//! ([`crate::package::PACKAGE_VERSION`]).
 
 use crate::params::{ParamKind, ParamSpec, ParamValue, Params, Stroke, Unit};
 use regex::Regex;
@@ -7,6 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 pub mod assemble;
+pub mod budget;
 
 pub const PRELUDE: &str = include_str!("prelude.wgsl");
 
@@ -22,6 +28,38 @@ const CORE_MODULES: [(&str, &str); 3] = [
 /// The source of core module `path` (`"core/oklab.wgsl"`), if there is one.
 pub fn core_module(path: &str) -> Option<&'static str> {
     CORE_MODULES.iter().find(|(p, _)| *p == path).map(|(_, src)| *src)
+}
+
+/// The names the prelude and the core modules declare: the `core_*` names a tool may use
+/// without declaring them.
+fn core_names() -> &'static HashSet<String> {
+    static N: OnceLock<HashSet<String>> = OnceLock::new();
+    N.get_or_init(|| {
+        let mut src = String::from(PRELUDE);
+        for (_, m) in CORE_MODULES {
+            src.push_str(m);
+        }
+        declared_names(&naga::front::wgsl::parse_str(&src).expect("core modules parse"))
+    })
+}
+
+/// Refuses a tool-declared name in the `core_` namespace, which belongs to the app (the
+/// prelude, the core modules and generated code). `names` are the names a tool's WGSL
+/// declares, its `#include`d core modules' included.
+pub(crate) fn check_tool_names<'a>(
+    names: impl IntoIterator<Item = &'a String>,
+) -> Result<(), ShaderError> {
+    let mut bad: Vec<&str> = (names.into_iter())
+        .filter(|n| n.starts_with("core_") && !core_names().contains(*n))
+        .map(String::as_str)
+        .collect();
+    bad.sort();
+    match bad.first() {
+        None => Ok(()),
+        Some(n) => Err(ShaderError(format!(
+            "`{n}`: names starting with `core_` are reserved for the app"
+        ))),
+    }
 }
 
 /// Format of working-space images between tools.
@@ -200,15 +238,15 @@ fn struct_decls(t: &WTy, out: &mut Vec<String>) {
     }
 }
 
-/// Generated block for one tool: struct decls, the params uniform and blob bindings,
-/// starting at `binding` in group 1. Returns (source, number of bindings used).
-pub fn tool_decls(specs: &[ParamSpec], binding: u32) -> (String, u32) {
+/// Generated block for one tool: struct decls, the params uniform (named `uniform`) and blob
+/// bindings, starting at `binding` in group 1. Returns (source, number of bindings used).
+pub fn tool_decls(specs: &[ParamSpec], binding: u32, uniform: &str) -> (String, u32) {
     let ty = params_ty(specs);
     let mut decls = Vec::new();
     struct_decls(&ty, &mut decls);
     let mut src = decls.join("\n");
     src.push_str(&format!(
-        "\n@group(1) @binding({binding}) var<uniform> params: Params;\n"
+        "\n@group(1) @binding({binding}) var<uniform> {uniform}: Params;\n"
     ));
     let mut n = 1;
     for s in specs.iter().filter(|s| matches!(s.kind, ParamKind::Blob)) {
@@ -518,7 +556,7 @@ pub fn serialize_params(
     buf
 }
 
-// ── mangling & validation ───────────────────────────────────────────
+// ── declared names ──────────────────────────────────────────────────
 
 fn declared_names(m: &naga::Module) -> HashSet<String> {
     let mut s = HashSet::new();
@@ -545,24 +583,165 @@ fn prelude_names() -> &'static HashSet<String> {
 #[error("{0}")]
 pub struct ShaderError(pub String);
 
+// ── source map ──────────────────────────────────────────────────────
+
+/// A source-map marker: the line after it is line `line` of `file`. `#include` expansion
+/// ([`crate::package`]) and the assemblers put one wherever the text switches files, so an
+/// error in an assembled shader can name the author's file and line ([`locate`]). It is a
+/// comment, so it changes nothing else, and [`mangle`] leaves comments alone.
+pub fn line_marker(line: usize, file: &str) -> String {
+    format!("{MARKER}{line} \"{file}\"")
+}
+
+const MARKER: &str = "// #line ";
+
+/// The file and line that byte `offset` of an assembled `src` came from, by the last
+/// [`line_marker`] above it (`<shader>` and the plain line number without one), and the text
+/// of that line.
+pub fn locate(src: &str, offset: usize) -> (String, usize, &str) {
+    let offset = offset.min(src.len());
+    let at = src[..offset].matches('\n').count();
+    let mut file = "<shader>".to_string();
+    let mut base = (0, 1);
+    for (i, line) in src.lines().enumerate().take(at) {
+        if let Some(rest) = line.strip_prefix(MARKER)
+            && let Some((n, f)) = rest.split_once(' ')
+            && let Ok(n) = n.parse::<usize>()
+        {
+            file = f.trim_matches('"').to_string();
+            base = (i + 1, n);
+        }
+    }
+    let text = src.lines().nth(at).unwrap_or("");
+    (file, base.1 + at - base.0, text)
+}
+
+/// A naga error as text, with every location mapped to the author's file and line
+/// ([`locate`]): `file:line: message`, the source line, then the error's notes.
+fn report(src: &str, message: &str, spans: &[(std::ops::Range<usize>, String)], notes: &[String]) -> String {
+    let mut out = String::new();
+    match spans.first() {
+        Some((r, _)) => {
+            let (file, line, _) = locate(src, r.start);
+            out.push_str(&format!("{file}:{line}: {message}"));
+        }
+        None => out.push_str(message),
+    }
+    for (r, label) in spans {
+        let (file, line, text) = locate(src, r.start);
+        out.push_str(&format!("\n  --> {file}:{line}"));
+        if !label.is_empty() {
+            out.push_str(&format!(": {label}"));
+        }
+        out.push_str(&format!("\n   | {}", text.trim()));
+    }
+    for n in notes {
+        out.push_str(&format!("\n  = {n}"));
+    }
+    out
+}
+
+fn parse_error(src: &str, e: &naga::front::wgsl::ParseError) -> ShaderError {
+    let spans: Vec<_> = (e.labels())
+        .filter_map(|(s, l)| Some((s.to_range()?, l.to_string())))
+        .collect();
+    let notes: Vec<String> = e.notes().map(str::to_string).collect();
+    ShaderError(report(src, e.message(), &spans, &notes))
+}
+
+fn validation_error(src: &str, e: &naga::WithSpan<naga::valid::ValidationError>) -> ShaderError {
+    let spans: Vec<_> = (e.spans())
+        .filter_map(|(s, l)| Some((s.to_range()?, l.clone())))
+        .collect();
+    let mut notes = Vec::new();
+    let mut cause: &dyn std::error::Error = e.as_inner();
+    while let Some(next) = cause.source() {
+        notes.push(next.to_string());
+        cause = next;
+    }
+    ShaderError(report(src, &e.as_inner().to_string(), &spans, &notes))
+}
+
+// ── mangling & validation ───────────────────────────────────────────
+
 pub fn parse(src: &str) -> Result<naga::Module, ShaderError> {
-    naga::front::wgsl::parse_str(src).map_err(|e| ShaderError(e.emit_to_string(src)))
+    naga::front::wgsl::parse_str(src).map_err(|e| parse_error(src, &e))
 }
 
 pub fn validate(src: &str) -> Result<naga::Module, ShaderError> {
     let module = parse(src)?;
+    validate_module(&module).map_err(|e| validation_error(src, &e))?;
+    Ok(module)
+}
+
+/// Validates `module` with every check on (as wgpu will).
+pub(crate) fn validate_module(
+    module: &naga::Module,
+) -> Result<naga::valid::ModuleInfo, naga::WithSpan<naga::valid::ValidationError>> {
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),
     )
-    .validate(&module)
-    .map_err(|e| ShaderError(e.emit_to_string(src)))?;
-    Ok(module)
+    .validate(module)
+}
+
+/// Byte ranges of the comments in WGSL `src` (`// …` and nested `/* … */`).
+fn comments(src: &str) -> Vec<std::ops::Range<usize>> {
+    let b = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < b.len() {
+        match (b[i], b[i + 1]) {
+            (b'/', b'/') => {
+                let end = src[i..].find('\n').map_or(b.len(), |n| i + n);
+                out.push(i..end);
+                i = end;
+            }
+            (b'/', b'*') => {
+                let (start, mut depth) = (i, 0);
+                while i + 1 < b.len() {
+                    match (b[i], b[i + 1]) {
+                        (b'/', b'*') => (depth, i) = (depth + 1, i + 2),
+                        (b'*', b'/') => (depth, i) = (depth - 1, i + 2),
+                        _ => i += 1,
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                out.push(start..i.max(start + 2).min(b.len()));
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// `src` with its comments blanked out (replaced by spaces, newlines kept), for the
+/// textual checks of a tool's WGSL.
+pub(crate) fn without_comments(src: &str) -> String {
+    let mut out = src.to_string().into_bytes();
+    for r in comments(src) {
+        for c in &mut out[r] {
+            if *c != b'\n' {
+                *c = b' ';
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// Prefixes every identifier `block` declares with `prefix`, so several tools can live in
-/// one shader. Member accesses (`.name`) and attributes (`@name`) are left alone.
+/// one shader. Member accesses (`.name`), attributes (`@name`) and comments are left alone.
 pub fn mangle(block: &str, prefix: &str) -> Result<String, ShaderError> {
+    Ok(mangle_names(block, prefix)?.0)
+}
+
+/// [`mangle`], also returning the names `block` declares (before the prefix).
+pub(crate) fn mangle_names(
+    block: &str,
+    prefix: &str,
+) -> Result<(String, HashSet<String>), ShaderError> {
     let module = parse(&format!("{PRELUDE}\n{block}"))?;
     let names: HashSet<String> = declared_names(&module)
         .difference(prelude_names())
@@ -570,9 +749,13 @@ pub fn mangle(block: &str, prefix: &str) -> Result<String, ShaderError> {
         .collect();
     static IDENT: OnceLock<Regex> = OnceLock::new();
     let re = IDENT.get_or_init(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").unwrap());
+    let skip = comments(block);
     let mut out = String::with_capacity(block.len() + 64);
     let mut last = 0;
     for m in re.find_iter(block) {
+        if skip.iter().any(|r| r.contains(&m.start())) {
+            continue;
+        }
         let prev = block[..m.start()]
             .chars()
             .rev()
@@ -585,5 +768,33 @@ pub fn mangle(block: &str, prefix: &str) -> Result<String, ShaderError> {
         last = m.end();
     }
     out.push_str(&block[last..]);
-    Ok(out)
+    Ok((out, names))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_name_the_file_and_line_of_the_last_marker() {
+        let src = format!(
+            "fn a() {{}}\n{}\nfn b() {{}}\n\nfn c() -> f32 {{ return nope; }}\n",
+            line_marker(10, "grain/shader.wgsl")
+        );
+        let e = validate(&src).unwrap_err().0;
+        assert!(e.starts_with("grain/shader.wgsl:12: "), "{e}");
+        assert!(e.contains("return nope;"), "{e}");
+        let (file, line, _) = locate("x\ny\n", 2);
+        assert_eq!((file.as_str(), line), ("<shader>", 2));
+    }
+
+    #[test]
+    fn mangling_leaves_comments_alone() {
+        let block = "// helper: see helper.wgsl\nfn helper() -> f32 { /* helper */ return 1.0; }";
+        let m = mangle(block, "t0_").unwrap();
+        assert_eq!(
+            m,
+            "// helper: see helper.wgsl\nfn t0_helper() -> f32 { /* helper */ return 1.0; }"
+        );
+    }
 }

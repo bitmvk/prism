@@ -523,6 +523,7 @@ fn bake_tool() -> ToolDef {
         identity_at_default: false,
         option_icons: Default::default(),
         icon_from: None,
+        loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
         params: vec![ParamSpec {
             key: "bits".into(),
             label: "Bits".into(),
@@ -915,6 +916,7 @@ fn mobile_limits_reject_large_workgroups() {
         identity_at_default: false,
         option_icons: Default::default(),
         icon_from: None,
+        loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
         params: vec![],
         kind: ToolKind::Filter(FilterGraph {
             passes: vec![pass(wg)],

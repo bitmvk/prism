@@ -605,6 +605,10 @@ pub struct ToolDef {
     /// where an instance is shown (`icon_from = "mode"`): Brush shows the eraser while
     /// erasing. `None` keeps [`Self::icon`].
     pub icon_from: Option<String>,
+    /// Loop iterations each invocation of the tool's shaders may run before its loops exit
+    /// early ([`crate::wgsl::budget`]): [`crate::wgsl::budget::DEFAULT_LOOP_BUDGET`] unless
+    /// the manifest declares `loop_budget`, up to [`crate::wgsl::budget::MAX_LOOP_BUDGET`].
+    pub loop_budget: u32,
     pub kind: ToolKind,
     pub callbacks: Callbacks,
 }

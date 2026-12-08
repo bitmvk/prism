@@ -48,6 +48,13 @@ struct PixelCtx {
     frame: vec2f,  // the tool's input frame size, Pt units
 }
 
+// What a filter pass written as `fn run(ctx: PassCtx, p: Params, …) -> vec4f` gets for each
+// output pixel (docs/formats/tool-shaders.md).
+struct PassCtx {
+    px: vec2i,     // tile-local output pixel (texture coordinate of the pass's output)
+    size: vec2u,   // the output texture's size in px
+}
+
 struct CoreRange { lo: f32, hi: f32, feather: f32 }
 struct CoreWheel { hue: f32, sat: f32, lum: f32 }
 struct CoreCurve { row: u32, periodic: u32 }

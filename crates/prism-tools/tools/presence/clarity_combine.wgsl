@@ -1,10 +1,6 @@
 #include "shared/clarity.wgsl"
 
-@compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) id: vec3u) {
-    let dims = textureDimensions(core_out);
-    if (id.x >= dims.x || id.y >= dims.y) { return; }
-    let px = vec2i(id.xy);
-    let c = textureLoad(tex_s2, px, 0);
-    textureStore(core_out, px, clarity_combine(c, tex_cl_blur, px, params.presence.clarity));
+fn run(ctx: PassCtx, p: Params, s2: texture_2d<f32>, blur: texture_2d<f32>) -> vec4f {
+    let c = textureLoad(s2, ctx.px, 0);
+    return clarity_combine(c, blur, ctx.px, p.presence.clarity);
 }
