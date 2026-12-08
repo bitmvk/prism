@@ -186,7 +186,7 @@ function hooks.halo(p, ctx)
 end
 
 function hooks.handles(p, ctx)
-  return { { id = "center", at = p.center, kind = "point" } }
+  return { { id = "center", at = p.center, shape = "point" } }
 end
 
 function hooks.drag(p, ctx, id, at)
@@ -209,33 +209,38 @@ load, and the tool is refused with that error.
 | Hook | Luau signature | Notes |
 |---|---|---|
 | `halo` | `(p, ctx) -> integer` | |
-| `roi` | `(p, ctx, rect) -> rect` | |
 | `inverse`, `forward` | `(p, ctx, pt) -> pt` | |
 | `bounds` | `(p, ctx, rect) -> rect` | |
-| `handles` | `(p, ctx) -> {handle}` | |
+| `handles` | `(p, ctx) -> {handle}` | `handle = {id, at, shape}`, see Values |
 | `drag` | `(p, ctx, id, pt)` | mutates `p` |
 | `stroke` | `(p, ctx, ev)` | mutates `p`; `ev = {phase, at, pressure}` |
 | `migrate` | `(from, p) -> p` | |
 | `on_change` | `(p, ctx, path)` | mutates `p`; `path` is a string like `"curve.points"` |
 | `identity` | `(p) -> boolean` | |
-| `bake_size` | `(p) -> integer` | |
+| `bake_size` | `(p, ctx) -> integer` | `ctx` is the source at full resolution |
 | `bake` | `(input, p, ctx) -> {name = blob}` | see below |
 
 `lens_warp` and `frame_probe` stay Rust-only. They belong to the raw pipeline and read
-camera data that isn't exposed here.
+camera data that isn't exposed here. There is no `roi` hook: no tool reads outside its
+`halo` yet, and adding a hook later doesn't need a new API version.
 
 ### Values
 
 - `p`: a plain table built from `Params`, keyed by param id, with nested groups as nested
-  tables. Floats, ints and angles are numbers; bools are booleans; an enum is its option's
-  id string; colours are `{r, g, b}`; points are `{x, y}`. Curves and other lists are
-  arrays of those.
+  tables. Floats and ints are numbers; bools are booleans; an enum is its option's `key`
+  string (an option in `tool.toml` is `"Label"` or `{ key = "as_shot", label = "As Shot" }`,
+  and the key defaults to the label in snake_case); colours are `{r, g, b}`; points are
+  `{x, y}`. Curves and other lists are arrays of those. Saved edits keep storing an enum
+  as its option's index; the key is only how Luau sees it.
 - **Write-back.** After a mutating hook, the table is converted back and checked against
   the tool's `ParamSpec`s. Unknown keys and wrong types fail the call. Out-of-range numbers
   are clamped, like a slider would.
 - `ctx`: `{scale, source_size = {w, h}, frame = {x0, y0, x1, y1}, as_shot = {kelvin, tint}
   or nil}`, read-only. Lens data, shading and `ToolData` aren't exposed in API 1.
 - `pt` is `{x, y}` and `rect` is `{x0, y0, x1, y1}`, in the units the Rust hook gets.
+- A handle is `{id, at, shape}`, the fields of Rust's `Handle`. `shape` is `"point"`,
+  `{line = pt}` (the far end of a line from `at`), `{ellipse = {rx, ry, angle}}` or
+  `{rect = rect}`.
 
 ### `bake`
 
@@ -274,7 +279,8 @@ camera data that isn't exposed here.
 
 - The app declares the Luau API versions it supports (`LUAU_API = 1..=1`).
 - A package states its version in `tool.toml` (`[luau] api = 1`), and the index repeats it
-  as `requires.luau`.
+  as `requires.luau`. `tool.toml` refuses unknown keys, so the `[luau]` table is parsed
+  from the step that adds the Luau runtime (section 9), with a `PACKAGE_VERSION` bump.
 - **Compatibility rules:**
   - Adding a hook or a `ctx` field doesn't need a new version.
   - Changing or removing something does.

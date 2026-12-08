@@ -447,3 +447,27 @@ Decided with `docs/research/tool-shader-language.md`:
 11. **Readable source:** packages ship readable WGSL source; this is a stated rule of the package format.
 
 12. **Nice to have (M3, M4, P4, C4):** all four are in the same cleanup.
+
+## 8. Done (2026-12-08)
+
+Everything in section 5 is in, with the nice-to-haves (M3, M4, P4, C4, W3). Where the code
+differed from the proposal:
+
+- **M2:** mask modifiers are `input = "mask"` *filter* tools. A `pixel` mask modifier is
+  refused for now: the engine runs modifiers through the pass graph only.
+- **M4:** `"input"` is refused in `reads` (it was a no-op); it stays valid as a `fallback`.
+  The five built-ins that listed it no longer do.
+- **M3:** the built-ins drop the lines that equal the defaults.
+- **M5:** `deny_unknown_fields` covers the manifest, `[kind]`, passes, writes, `halo`,
+  `[[params]]` and every param kind. There's no `[luau]` table yet: it comes with the Luau
+  runtime, which bumps `PACKAGE_VERSION`.
+- **P5:** saved edits still store an enum's index; the key is for Luau. Keys must be
+  `[a-z0-9_]` and unique within the enum.
+- **W1:** `core_probe_len` stays. It goes with `core_probe_data` (a tool can't read the data
+  without its length), and a test and `ProbeValue`'s docs use it.
+- **W2:** besides the listed helpers, the CCT module's private helpers are
+  `core_internal_planck_xy`, `_xy_to_uv`, `_uv_to_xy` and `_xy_to_xyz`.
+- **W3:** the sRGB module is used by `presence/dehaze_common.wgsl`, not `shared/tone.wgsl`.
+- **C3:** `bake_size` runs before the bake's render, so its `ctx` is the whole source at
+  scale 1, not the tool's place in the stack.
+- **C4:** `tilt` and `pointer` are gone from `StrokeEvent`, and `PointerKind` with them.
