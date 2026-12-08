@@ -273,6 +273,7 @@ pub mod editor;
 // in every module) reach them as before the split; `pub` items stay public.
 mod chrome;
 mod gpu_image;
+mod gpu_loss;
 mod guided;
 mod open;
 mod params;

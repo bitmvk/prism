@@ -39,7 +39,7 @@ pub use engine::{
     RenderedPixels,
 };
 pub use geom::{Pt, Rect, Size};
-pub use gpu::GpuContext;
+pub use gpu::{GpuContext, GpuSuspect};
 pub use params::{ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathSeg};
 pub use registry::{DeviceLimits, Extension, RegisterError, Registry};
 pub use tool::{ToolDef, ToolId};

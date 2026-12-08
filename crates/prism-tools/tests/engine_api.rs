@@ -866,7 +866,7 @@ wgsl = "shader.wgsl"
         "{s:?}"
     );
 
-    // A broken shader is rejected with naga's message.
+    // A broken shader is rejected with naga's message, at its file and line.
     std::fs::write(
         dir.join("shader.wgsl"),
         "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px.rgb; }",
@@ -880,7 +880,7 @@ wgsl = "shader.wgsl"
     )
     .unwrap();
     match registry().load_dir(&dir) {
-        Err(RegisterError::Shader { msg, .. }) => assert!(msg.contains("error"), "{msg}"),
+        Err(RegisterError::Shader { msg, .. }) => assert!(msg.starts_with("shader.wgsl:1: "), "{msg}"),
         other => panic!("expected shader error, got {:?}", other.err()),
     }
 }

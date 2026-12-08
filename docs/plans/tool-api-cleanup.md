@@ -471,3 +471,36 @@ differed from the proposal:
 - **C3:** `bake_size` runs before the bake's render, so its `ctx` is the whole source at
   scale 1, not the tool's place in the stack.
 - **C4:** `tilt` and `pointer` are gone from `StrokeEvent`, and `PointerKind` with them.
+
+## 9. Shader safety (2026-12-08)
+
+Decisions 6, 7, 9, 10 and 11, with the "keep WGSL" plan of
+[tool-shader-language.md](../research/tool-shader-language.md). The contract is written up
+for authors in [tool-shaders.md](../formats/tool-shaders.md).
+
+- **Contract version:** the shader contract is versioned with the package format
+  (`PACKAGE_VERSION`, still 1), not with a number of its own: shaders only ship inside
+  packages, and the index already carries `requires.package`.
+- **Pass form (6):** a pass may be `fn run(ctx: PassCtx, p: Params, <one texture per
+  read>) -> vec4f` (or `-> f32`), and the app generates the entry point, the bounds check and
+  the store. Params and inputs are arguments, so the pass declares what it uses; `params`,
+  `tex_<name>` and `core_out` don't exist in this form. A pass with a `@compute` entry point
+  is the raw form, which keeps working. Sharpen, Presence's clarity passes, Subject's `out`
+  and the bilinear demosaic use the `run` form.
+- **Loop budget (7):** a naga IR pass (`wgsl/budget.rs`) adds a per-invocation counter to
+  every loop; shaders reach wgpu as naga IR (`ShaderSource::Naga`, wgpu's `naga-ir`
+  feature). 4096 iterations by default, for every tool; `loop_budget` in `tool.toml` up to
+  65536. The built-ins peak around 150.
+- **`#include` (9):** kept. Expansion and assembly keep a source map (line markers), so
+  errors name the author's file and line.
+- **GPU loss (10):** the engine tracks the dispatches the GPU hasn't finished; after a loss
+  the instances of the oldest one are skipped (`Skip::GpuLost`), preferring tools from other
+  sources than the built-ins when a fused dispatch ran several. The photo reopens with the
+  instance's notice and a Retry button.
+- **Readable source (11):** stated in the package format (tool-sources-luau.md, section 3,
+  and tool-shaders.md); `verify` refuses compiled shaders.
+- **Install checks:** `Registry::check`, which `verify` runs, checks each shader against the
+  contract (no bindings, `var<private>` only, no extra entry points, no `core_*`
+  declarations, no `core_globals`/`core_internal_*`, no `enable`/`requires`, at most 256 KB
+  expanded) and applies the budget pass.
+

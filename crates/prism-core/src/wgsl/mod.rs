@@ -595,6 +595,12 @@ pub fn line_marker(line: usize, file: &str) -> String {
 
 const MARKER: &str = "// #line ";
 
+/// The file and line a [`line_marker`] line names, if `line` is one.
+pub(crate) fn marker(line: &str) -> Option<(&str, usize)> {
+    let (n, f) = line.strip_prefix(MARKER)?.split_once(' ')?;
+    Some((f.trim_matches('"'), n.parse().ok()?))
+}
+
 /// The file and line that byte `offset` of an assembled `src` came from, by the last
 /// [`line_marker`] above it (`<shader>` and the plain line number without one), and the text
 /// of that line.
@@ -604,11 +610,8 @@ pub fn locate(src: &str, offset: usize) -> (String, usize, &str) {
     let mut file = "<shader>".to_string();
     let mut base = (0, 1);
     for (i, line) in src.lines().enumerate().take(at) {
-        if let Some(rest) = line.strip_prefix(MARKER)
-            && let Some((n, f)) = rest.split_once(' ')
-            && let Ok(n) = n.parse::<usize>()
-        {
-            file = f.trim_matches('"').to_string();
+        if let Some((f, n)) = marker(line) {
+            file = f.to_string();
             base = (i + 1, n);
         }
     }

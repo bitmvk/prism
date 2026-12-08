@@ -1,5 +1,9 @@
 # Shader language for Prism tools
 
+**Status (2026-12-08):** the recommended plan is in, with the owner's decisions; see
+[tool-api-cleanup.md, section 9](../plans/tool-api-cleanup.md) and the contract for authors,
+[tool-shaders.md](../formats/tool-shaders.md). Line references below are from before it.
+
 **Question.** Should Prism's tools keep WGSL for pixel math, or switch to something
 better, especially for users who write their own tools that are downloaded from third-party
 sources ([tool-sources-luau.md](../plans/tool-sources-luau.md))?

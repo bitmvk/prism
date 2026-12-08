@@ -214,6 +214,13 @@ impl InFlight {
         });
     }
 
+    /// Records a dispatch running `suspects` that never finishes, as a hung one would stay
+    /// (a test switch: a real hang can't be made on purpose).
+    #[cfg(feature = "test-util")]
+    pub(crate) fn hang(&self, suspects: Vec<GpuSuspect>) {
+        self.pending.lock_ok().push_front((0, suspects.into()));
+    }
+
     /// The tool instances of the oldest dispatch the GPU hasn't finished: after a device
     /// loss, the ones it was running. Empty when nothing was in flight or a core shader was.
     pub fn suspects(&self) -> Vec<GpuSuspect> {

@@ -2072,6 +2072,13 @@ impl Engine {
         *self.gpu_skips.lock_ok() = skips.into_iter().collect();
     }
 
+    /// Makes [`Self::gpu_loss_suspects`] report `suspects`, as if a dispatch running them had
+    /// hung (a test switch).
+    #[cfg(feature = "test-util")]
+    pub fn debug_hang(&self, suspects: Vec<GpuSuspect>) {
+        self.in_flight.hang(suspects);
+    }
+
     /// Turns the loop budget ([`crate::wgsl::budget`]) of tool pipelines built from now on
     /// on or off. Tests compare renders without it; the app never turns it off.
     #[cfg(feature = "test-util")]

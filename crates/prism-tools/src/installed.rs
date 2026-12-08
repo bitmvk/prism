@@ -2,8 +2,10 @@
 //!
 //! A package is a zip of one tool folder ([`crate::sources::Entry::zip`]). [`verify`] checks
 //! it before anything is written: its sha256 and size against the index, no absolute paths
-//! or `..`, at most [`MAX_UNPACKED`] unpacked, its `tool.toml` id the entry's, and that it
-//! loads and its WGSL compiles. [`Store`] keeps verified packages at
+//! or `..`, at most [`MAX_UNPACKED`] unpacked, no compiled shader binaries (packages ship
+//! readable WGSL source), its `tool.toml` id the entry's, and that it loads and its shaders
+//! meet the shader contract, compile and take the loop budget (`Registry::check`, see
+//! `docs/formats/tool-shaders.md`). [`Store`] keeps verified packages at
 //! `<dir>/<namespace>/<id>/<rev>/` with a `current` file naming the rev in use. The rev it
 //! replaced stays until the next install, so [`Store::revert`] has something to go back to.
 //!
@@ -79,6 +81,7 @@ pub fn verify(entry: &Entry, zip: &[u8]) -> Result<Files, InstallError> {
         return Err(InstallError::Checksum);
     }
     let files = unzip(zip)?;
+    readable_source(&files)?;
     if files.contains_key(LUAU_FILE) {
         return Err(InstallError::NeedsNewer);
     }
@@ -123,6 +126,32 @@ pub fn unzip(zip: &[u8]) -> Result<Files, InstallError> {
         files.insert(name.trim_end_matches('/').to_string(), bytes);
     }
     Ok(files)
+}
+
+/// Refuses compiled shader binaries: a package ships its shaders as readable WGSL source, so
+/// anyone can read what a tool does before installing it (a rule of the package format,
+/// `docs/formats/tool-shaders.md`). The engine only ever reads WGSL, so a binary could only be
+/// dead weight or a sign of a package built for something else; it is refused by its
+/// extension or its magic number (SPIR-V, DXBC, Metal libraries).
+fn readable_source(files: &Files) -> Result<(), InstallError> {
+    const EXTENSIONS: [&str; 8] = ["spv", "spirv", "dxil", "dxbc", "cso", "metallib", "air", "naga"];
+    const MAGICS: [&[u8]; 4] = [
+        &[0x03, 0x02, 0x23, 0x07], // SPIR-V, little-endian
+        &[0x07, 0x23, 0x02, 0x03], // SPIR-V, big-endian
+        b"DXBC",
+        b"MTLB",
+    ];
+    for (name, bytes) in files {
+        let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+        let binary = ext.is_some_and(|e| EXTENSIONS.contains(&e.as_str()))
+            || MAGICS.iter().any(|m| bytes.starts_with(m));
+        if binary {
+            return Err(InstallError::Malformed(format!(
+                "`{name}` is a compiled shader; packages ship readable WGSL source"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A zip entry name that stays inside the package: relative, `/`-separated, no `..`.
@@ -459,6 +488,34 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn compiled_shaders_are_refused() {
+        let spirv = [0x03u8, 0x02, 0x23, 0x07, 0, 0, 1, 0].to_vec();
+        for (name, bytes) in [("shader.spv", b"x".to_vec()), ("blob.bin", spirv)] {
+            let mut files = grain("Grain", 1);
+            files.insert(name.into(), bytes);
+            let (zip, e) = packed(&files, 1);
+            assert!(
+                matches!(verify(&e, &zip), Err(InstallError::Malformed(m)) if m.contains("readable WGSL")),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shader_outside_the_contract_is_refused() {
+        let mut files = grain("Grain", 1);
+        let shader = String::from_utf8(files["shader.wgsl"].clone()).unwrap();
+        files.insert(
+            "shader.wgsl".into(),
+            format!("@group(1) @binding(7) var sneaky: texture_2d<f32>;\n{shader}").into_bytes(),
+        );
+        let (zip, e) = packed(&files, 1);
+        assert!(
+            matches!(verify(&e, &zip), Err(InstallError::Invalid(m)) if m.contains("may not declare bindings")),
+        );
     }
 
     #[test]

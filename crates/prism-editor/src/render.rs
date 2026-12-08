@@ -1249,8 +1249,10 @@ impl State {
     }
 
     /// A lost GPU device: drop the engine, clear everything derived from it and start a
-    /// fresh one. The photo must be reopened on the new engine.
+    /// fresh one. When a tool was running, it is skipped from now on and the photo reopens
+    /// on the new engine ([`crate::gpu_loss`]); otherwise the photo must be reopened.
     pub(crate) fn engine_lost(&mut self) {
+        let blamed = crate::gpu_loss::blame(self);
         // The photo is dropped below: keep its edits first, unapplied guides settled.
         pending_guides::settle(self);
         library_ui::save_now(self);
@@ -1283,7 +1285,7 @@ impl State {
         self.original = None;
         self.open_key = None;
         self.export_panel = None;
-        self.show_toast("GPU reset — reopen the photo", ToastKind::Error);
+        crate::gpu_loss::notice(self, blamed);
         // Rune makes a new device and hands it over ([`State::gpu_arrived`]); tests have
         // their own.
         if let Some(gpu) = own_gpu() {
@@ -1318,6 +1320,7 @@ impl State {
     }
 
     pub(crate) fn set_engine(&mut self, eng: Arc<Engine>) {
+        crate::gpu_loss::engine_ready(self, &eng);
         self.app_data.apply_lens_profiles(&eng);
         crate::tool_sources::learn_tools(self, &eng);
         let raster = |icon: &Icon| match icon {
@@ -1338,6 +1341,7 @@ impl State {
             eng.set_tool_data(models);
         }
         self.engine = Some(eng);
+        crate::gpu_loss::reopen(self);
         if let Some(scene) = self.scene_pending.take() {
             scene(self);
         }

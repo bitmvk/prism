@@ -443,6 +443,7 @@ pub(crate) fn skipped_label(name: &str, why: Skip) -> String {
     match why {
         Skip::Missing => format!("{name} (missing)"),
         Skip::Newer { .. } => format!("needs a newer {name}"),
+        Skip::GpuLost => format!("{name} (stopped the GPU)"),
     }
 }
 
@@ -453,7 +454,7 @@ pub(crate) fn skipped_name(
     eng: &prism_core::Engine,
     inst: &prism_core::edit::Instance,
 ) -> Option<String> {
-    let why = eng.skip_of(inst)?;
+    let why = eng.skip_of(s.rec.as_ref()?, inst)?;
     let base = match inst.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         Some(own) => own.to_string(),
         None => ts::tool_name(s, &inst.tool.0),
@@ -475,7 +476,7 @@ fn close_missing(s: &mut State) {
 pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
     let id = s.sources.missing?;
     let (eng, inst) = (s.engine.as_ref()?, s.find_instance(id)?);
-    let why = eng.skip_of(inst)?;
+    let why = eng.skip_of(s.rec.as_ref()?, inst)?;
     let tool = inst.tool.0.clone();
     let name = ts::tool_name(s, &tool);
     let t = tok::theme(true);
@@ -488,9 +489,23 @@ pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
             format!("This edit needs a newer {name}"),
             format!("It was made with a newer version of {name} than the one here. Its changes are left out until it's updated; the edit keeps them."),
         ),
+        Skip::GpuLost => (
+            format!("{name} stopped the GPU"),
+            format!("The GPU stopped responding while {name} ran, so it's skipped for now. Its changes are left out; the edit keeps them. Retry runs it again."),
+        ),
     };
     let mut buttons =
         vec![dialog_button("missing-close", "Close", false).on_press(close_missing)];
+    if why == Skip::GpuLost {
+        buttons.push(
+            dialog_button("missing-retry", "Retry", true)
+                .on_press(move |s: &mut State| crate::gpu_loss::retry(s, id)),
+        );
+        let body = vec![text(body).font(type_::BODY).color(t.text_secondary).wrap()];
+        let card = dialog_card("missing-dialog", title.clone(), &title, body, buttons)
+            .modal(true, close_missing);
+        return Some(crate::modal_layers("missing", 0.55, card, [0.0; 2]));
+    }
     if let Some(address) = ts::source_listing(s, &tool) {
         let source = s.sources.source(&address).map(Source::name).unwrap_or_default();
         let installing = s.sources.installing.contains(&tool);

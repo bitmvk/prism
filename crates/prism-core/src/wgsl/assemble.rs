@@ -2,9 +2,10 @@
 //! composed geometry chains and individual filter passes.
 //!
 //! Every tool unit is checked against the tool shader contract (`docs/formats/tool-shaders.md`)
-//! as it is built ([`finish`]): tool code declares no bindings, no `workgroup` variables, no
-//! entry point of its own (except a raw pass's `main`) and no `core_*` names, and uses no
-//! `enable`/`requires` directive. The unit carries the loop budget its pipeline gets
+//! as it is built ([`finish`], [`check_text`]): tool code declares no bindings, no `workgroup`
+//! variables, no entry point of its own (except a raw pass's `main`) and no `core_*` names,
+//! names neither `core_globals` nor `core_internal_*`, and uses no `enable`/`requires`
+//! directive. The unit carries the loop budget its pipeline gets
 //! ([`super::budget`]). Each part of the source starts with a [`line_marker`], so errors
 //! name the author's file and line.
 
@@ -152,17 +153,36 @@ fn finish(
     Ok(unit)
 }
 
-/// Refuses `enable` and `requires` directives in a tool's WGSL: the app's prelude comes
-/// first, so a tool can't turn on language extensions.
-fn check_directives(wgsl: &str) -> Result<(), ShaderError> {
-    let text = without_comments(wgsl);
-    for word in ["enable", "requires"] {
-        if text
-            .lines()
-            .any(|l| l.trim_start().strip_prefix(word).is_some_and(|r| r.starts_with([' ', '\t'])))
-        {
-            return Err(ShaderError(format!(
-                "tool shaders may not use `{word}` directives"
+/// Textual checks of a tool's own WGSL (its package files; the `core/` modules it includes
+/// are the app's): no `enable` or `requires` directive (the app's prelude comes first, so a
+/// tool can't turn on language extensions), and no `core_globals` or `core_internal_*`,
+/// whose layout and behaviour may change without a contract version (tools use the
+/// `core_*` accessors).
+fn check_text(wgsl: &str, label: &str) -> Result<(), ShaderError> {
+    static INTERNAL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let internal = INTERNAL
+        .get_or_init(|| regex::Regex::new(r"\b(core_globals|core_internal_\w*)").unwrap());
+    // The file and line of each line come from the source map (`label` before a marker).
+    let (mut file, mut n) = (label.to_string(), 0);
+    for (code, raw) in without_comments(wgsl).lines().zip(wgsl.lines()) {
+        if let Some((f, l)) = super::marker(raw) {
+            (file, n) = (f.to_string(), l - 1);
+            continue;
+        }
+        n += 1;
+        if file.starts_with("core/") {
+            continue;
+        }
+        let at = |what: String| ShaderError(format!("{file}:{n}: {what}"));
+        for word in ["enable", "requires"] {
+            if code.trim_start().strip_prefix(word).is_some_and(|r| r.starts_with([' ', '\t'])) {
+                return Err(at(format!("tool shaders may not use `{word}` directives")));
+            }
+        }
+        if let Some(m) = internal.find(code) {
+            return Err(at(format!(
+                "`{}` is the app's; tool shaders use the `core_*` functions instead",
+                m.as_str()
             )));
         }
     }
@@ -170,15 +190,15 @@ fn check_directives(wgsl: &str) -> Result<(), ShaderError> {
 }
 
 /// One tool's mangled block (marker, generated decls, its WGSL) and its group-1 bindings.
-/// `label` names the tool's code in errors when it has no marker of its own (WGSL that
-/// didn't come from a package file).
+/// The tool's id names its code in errors when it has no marker of its own (WGSL that didn't
+/// come from a package file).
 fn tool_block(
     def: &ToolDef,
     i: usize,
     base: u32,
     body: &str,
 ) -> Result<(String, Vec<Bind>), ShaderError> {
-    check_directives(body)?;
+    check_text(body, &def.id.0)?;
     let (decls, n) = tool_decls(&def.params, base, "params");
     let src = format!(
         "{}\n{decls}\n{}\n{body}",
@@ -342,7 +362,7 @@ impl PassForm {
 
 /// One pass of a Filter or Demosaic tool. Group 2 = reads (in order), then the write.
 pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit, ShaderError> {
-    check_directives(&pass.wgsl)?;
+    check_text(&pass.wgsl, &format!("{} pass {}", def.id, pass.name))?;
     let form = PassForm::of(&pass.wgsl);
     let uniform = match form {
         PassForm::Raw => "params",

@@ -2636,3 +2636,62 @@ fn unreadable_headers_and_failed_reads_still_show_the_photos() {
         tile_of(rt, "fake:boom").is_some() && tile_of(rt, "fake:d").is_some()
     });
 }
+
+/// A GPU lost while a tool ran (decision 10): that instance is skipped like a missing tool,
+/// the photo comes back on the new engine with the tool's notice, and Retry runs it again.
+#[test]
+fn gpu_loss_skips_the_running_tool_until_retry() {
+    use prism_core::edit::{Instance, StackEntry};
+    use prism_core::engine::Skip;
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a"]);
+    settle(&mut rt, "open", |s| s.has_preview && quiet(s));
+    let photo = rt.state.lib.editing.expect("editing");
+    let mut at = None;
+    rt.update(|s, _| {
+        let rec = s.rec.as_mut().unwrap();
+        let id = rec.alloc_id();
+        let mut params = prism_core::Params::default();
+        params.set("amount", 60.0f32);
+        rec.stack.push(StackEntry::Tool(Instance {
+            id,
+            tool: prism_core::ToolId::new("builtin.grain"),
+            tool_version: 1,
+            enabled: true,
+            params,
+            opacity: 1.0,
+            blend: Default::default(),
+            name: None,
+        }));
+        s.edit_rev += 1;
+        s.render(crate::Quality::Final);
+        at = Some(id);
+    });
+    let at = at.unwrap();
+    settle(&mut rt, "rendered", |s| s.has_preview && quiet(s));
+    let source = rt.state.rec.as_ref().unwrap().source.id.clone();
+    rt.update(|s, _| {
+        s.engine.as_ref().unwrap().debug_hang(vec![prism_core::GpuSuspect {
+            source: source.clone(),
+            at,
+            tool: prism_core::ToolId::new("builtin.grain"),
+        }]);
+        s.engine_lost();
+    });
+    assert!(toast_text(&rt.state).contains("while Grain ran"), "{}", toast_text(&rt.state));
+    settle(&mut rt, "reopened", |s| {
+        s.lib.editing == Some(photo) && s.has_preview && quiet(s)
+    });
+    let skipped = |rt: &Rt| {
+        let s = &rt.state;
+        s.engine.as_ref().unwrap().skipped(s.rec.as_ref().unwrap())
+    };
+    assert_eq!(skipped(&rt).iter().map(|k| k.why).collect::<Vec<_>>(), [Skip::GpuLost]);
+    assert!(rt.state.rec.as_ref().unwrap().find(at).is_some(), "the instance stays");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "missing-dialog"), "the notice with Retry");
+    tap(&mut rt, "missing-retry");
+    settle(&mut rt, "rendered", |s| s.has_preview && quiet(s));
+    assert!(skipped(&rt).is_empty());
+    assert!(!has(&rt, "missing-dialog"));
+}

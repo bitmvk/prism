@@ -1,5 +1,7 @@
 //! Tool packages: a folder with `tool.toml` (manifest + param schema), an icon and WGSL.
-//! Callbacks are attached afterwards by Rust code (and later by `tool.luau`).
+//! Callbacks are attached afterwards by Rust code (and later by `tool.luau`). Packages ship
+//! their shaders as readable WGSL source (a rule of the format; `docs/formats/tool-shaders.md`
+//! is the shader contract).
 //!
 //! `#include "path"` in WGSL resolves from the package root, never relative to the including
 //! file, so a shared helper is written the same way from every package file. Paths under
@@ -25,8 +27,15 @@ use std::sync::Arc;
 /// the prelude or a `core/` module. Changes that only add checks, or touch nothing a package
 /// can name, don't need it.
 ///
-/// Still 1 after the tool API cleanup (`docs/plans/tool-api-cleanup.md`) changed the grammar:
-/// no package had been published yet, so nothing was written against the old one.
+/// It is also the version of the tool shader contract (`docs/formats/tool-shaders.md`): the
+/// shader forms, the prelude and `core/` modules, the generated names and the checks. The
+/// contract has no number of its own because shaders only ever ship inside packages: a second
+/// number would need its own field in the index and would move with this one anyway, since a
+/// contract change is a package change.
+///
+/// Still 1 after the tool API cleanup (`docs/plans/tool-api-cleanup.md`) changed the grammar
+/// and the shader contract got the `run` pass form, `PassCtx` and `loop_budget`: no package had
+/// been published yet, so nothing was written against the old one.
 pub const PACKAGE_VERSION: u32 = 1;
 
 #[derive(Debug, thiserror::Error)]

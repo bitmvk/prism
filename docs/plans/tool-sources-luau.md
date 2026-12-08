@@ -72,8 +72,9 @@ open, at most once every 6 hours, stays far below that.
   from `tool.toml`'s `version`, which stays the params schema version that `migrate`
   keys on. A shader fix bumps `rev` only. (Open question 2.)
 - `requires`:
-  - `package`: the `tool.toml`/WGSL format version (a new integer the app declares, and
-    bumps when the manifest grammar or the WGSL prelude grows).
+  - `package`: the `tool.toml`/WGSL format version (`PACKAGE_VERSION`, bumped when the
+    manifest grammar, the WGSL prelude or the shader contract grows; the shader contract
+    has no number of its own).
   - `luau`: the hook API version the tool's `tool.luau` uses, or null without one.
   - `app`: an optional minimum app version, for anything the other two can't express.
 
@@ -101,7 +102,11 @@ The app checks a zip before installing it:
 - no absolute paths, no `..`;
 - under 4 MB unpacked;
 - `tool.toml`'s `id` matches the index entry;
-- it loads with `ToolDef::from_dir` and compiles its WGSL.
+- it holds no compiled shader (SPIR-V, DXBC, Metal libraries, by extension or magic number):
+  **packages ship readable WGSL source**, a rule of the package format, so anyone can read
+  what a tool does before installing it;
+- it loads with `ToolDef::from_dir`, and each of its shaders meets the shader contract
+  ([tool-shaders.md](../formats/tool-shaders.md)), compiles and takes the loop budget.
 
 A zip that fails any check is not installed, and the error is shown on its row.
 
