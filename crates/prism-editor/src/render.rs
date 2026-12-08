@@ -1308,14 +1308,18 @@ impl State {
         self.start_engine(gpu);
     }
 
-    /// Builds an engine on `gpu` off the UI thread; `poll` installs it.
+    /// Builds an engine on `gpu`, with the built-ins and the installed tools of the sources
+    /// that are on, off the UI thread; `poll` installs it.
     pub(crate) fn start_engine(&mut self, gpu: GpuContext) {
-        self.startup
-            .request(gpu, |gpu| guard(move || make_engine(gpu), |e| e));
+        let tools = self.sources.tool_set();
+        self.startup.request(gpu, move |gpu| {
+            guard(move || make_engine_with(gpu, tools.registry()), |e| e)
+        });
     }
 
     pub(crate) fn set_engine(&mut self, eng: Arc<Engine>) {
         self.app_data.apply_lens_profiles(&eng);
+        crate::tool_sources::learn_tools(self, &eng);
         let raster = |icon: &Icon| match icon {
             Icon::Svg(svg) => svg_pixels(svg),
             Icon::Raster(png) => png_pixels(png),
@@ -1382,10 +1386,16 @@ pub(crate) fn own_gpu() -> Option<GpuContext> {
 }
 
 /// An engine with the built-in tools on `gpu`.
+#[cfg(test)]
 pub(crate) fn make_engine(gpu: GpuContext) -> Result<Arc<Engine>, String> {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins)
         .map_err(|e| e.to_string())?;
+    make_engine_with(gpu, reg)
+}
+
+/// An engine with `reg`'s tools on `gpu`, with the app's limits and budgets.
+pub(crate) fn make_engine_with(gpu: GpuContext, reg: Registry) -> Result<Arc<Engine>, String> {
     let eng = Engine::new(gpu, reg);
     eng.set_max_tile(MAX_TILE.min(eng.max_tile()));
     // Memory budgets: the cache and upload LRUs cap GPU memory, the megapixel limit is the
@@ -1702,6 +1712,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= library_ui::poll(s, clock, tx);
     changed |= ai_masks::poll(s);
     changed |= crate::ai_bench::poll(s);
+    changed |= crate::tool_sources::poll(s);
     if s.ai.run.is_some() {
         // The progress dialog's estimate moves on.
         tx.wake_after(Duration::from_millis(100));

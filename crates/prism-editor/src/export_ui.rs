@@ -24,6 +24,9 @@ use rune::{Color, El, InputMode, ScrollSpec, TextEdit, col, el, row, text, text_
 pub(crate) struct Panel {
     /// This export's options (the file name is [`State::export_name`]).
     pub(crate) choice: ExportChoice,
+    /// Export was pressed once with tools missing ([`missing`]): the panel says they will be
+    /// left out, and the next press exports.
+    pub(crate) warned: bool,
 }
 
 /// Changes the [`ExportChoice`] a set of [`options`] shows: `f` is applied to it.
@@ -40,7 +43,27 @@ pub(crate) fn open(s: &mut State, mut choice: ExportChoice, stem: &str) {
     name.focus = name.text.len();
     s.export_name = name;
     s.export_edge = None;
-    s.export_panel = Some(Panel { choice });
+    s.export_panel = Some(Panel {
+        choice,
+        warned: false,
+    });
+}
+
+/// How many tools of the open photo's edit render leaves out (missing, or older than the
+/// edit: [`prism_core::Engine::skipped`]).
+pub(crate) fn missing(s: &State) -> usize {
+    match (&s.engine, &s.rec) {
+        (Some(eng), Some(rec)) => eng.skipped(rec).len(),
+        _ => 0,
+    }
+}
+
+/// What the panel says before exporting an edit with tools left out.
+fn missing_text(n: usize) -> String {
+    match n {
+        1 => "1 tool is missing and will be left out.".into(),
+        n => format!("{n} tools are missing and will be left out."),
+    }
 }
 
 /// Closes the panel. False when it wasn't open.
@@ -66,9 +89,16 @@ fn blocked(s: &State) -> Option<&'static str> {
 }
 
 /// The panel's Export: takes a typed custom size, then exports and closes. Nothing happens
-/// while [`blocked`] (the panel says why).
+/// while [`blocked`] (the panel says why). With tools missing, the first press asks first:
+/// the panel says they will be left out.
 fn export(s: &mut State) {
     if blocked(s).is_some() {
+        return;
+    }
+    if missing(s) > 0
+        && let Some(p) = s.export_panel.as_mut().filter(|p| !p.warned)
+    {
+        p.warned = true;
         return;
     }
     commit_edge(s, apply_panel);
@@ -504,9 +534,14 @@ pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
-    let why = blocked(s);
-    let go = dialog_button("export-go", "Export", true);
-    let go = match why {
+    let missing = missing(s);
+    let warned = p.warned && missing > 0;
+    let why = match blocked(s) {
+        Some(b) => Some(("export-blocked", b.to_string())),
+        None => warned.then(|| ("export-missing", missing_text(missing))),
+    };
+    let go = dialog_button("export-go", if warned { "Export anyway" } else { "Export" }, true);
+    let go = match blocked(s) {
         Some(_) => go.disabled(true).opacity(0.38),
         None => go.on_press(export),
     };
@@ -515,9 +550,9 @@ pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         .pt(8.0)
         .gap(8.0)
         .center_y()
-        .children(why.map(|w| {
+        .children(why.map(|(key, w)| {
             text(w)
-                .key("export-blocked")
+                .key(key)
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .role("status")

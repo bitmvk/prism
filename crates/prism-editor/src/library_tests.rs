@@ -1715,7 +1715,9 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
     });
     rec.stack = vec![StackEntry::Tool(Instance {
         id: InstanceId(1),
-        tool: prism_core::ToolId("no-such-tool".into()),
+        // A mask tool in the main stack: an edit the engine refuses (a tool it doesn't
+        // have is only left out).
+        tool: prism_core::ToolId("builtin.mask.linear".into()),
         tool_version: 1,
         enabled: true,
         params: Default::default(),
@@ -1731,7 +1733,7 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
     settle(&mut rt, "refused", |s| s.lib.batch.is_none() && quiet(s));
     let msg = toast_text(&rt.state);
     assert!(
-        msg.contains("2 failed") && msg.contains("unknown tool"),
+        msg.contains("2 failed") && msg.contains("mask tool"),
         "{msg}"
     );
     for id in [a, c] {

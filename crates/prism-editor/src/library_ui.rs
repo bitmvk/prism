@@ -2871,8 +2871,19 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
                 ),
             );
         }
+        // A dot on Settings while a tool source has updates.
+        let updates = crate::tool_sources::has_updates(s);
+        let label = if updates { "Settings, tool updates available" } else { "Settings" };
         bar.push(
-            header_button(s, "library-settings", "ui:settings", "Settings", false)
+            header_button(s, "library-settings", "ui:settings", label, false)
+                .children(updates.then(|| {
+                    el().key("library-settings-dot")
+                        .size(9.0, 9.0)
+                        .radius(4.5)
+                        .absolute(crate::HEADER_H - 16.0, 9.0)
+                        .fill(tok::accent(0, true))
+                        .a11y_hidden()
+                }))
                 .on_press(crate::settings_ui::open),
         );
     }

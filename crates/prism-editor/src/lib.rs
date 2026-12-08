@@ -41,7 +41,9 @@ use prism_core::params::{
 use prism_core::tool::{
     Category, Ctx, Icon, InputKind, MapFn, ToolDef, ToolId, ToolKind, ToolOutput,
 };
-use prism_core::{Blend, DeviceLimits, Engine, GpuContext, Instance, Registry};
+use prism_core::{Blend, Engine, GpuContext, Instance, Registry};
+#[cfg(test)]
+use prism_core::DeviceLimits;
 use prism_tools::GUIDE_MAX;
 use rune::tok::{self, TextStyle, type_};
 use rune::{
@@ -74,9 +76,14 @@ fn setup(s: &mut State, waker: Waker) {
     s.masks.set_waker(waker.clone());
     s.ai.set_waker(waker.clone());
     s.ai_bench.set_waker(waker.clone());
+    s.sources.set_waker(waker.clone());
     eyedropper::set_waker(s, waker.clone());
     s.exported.set_waker(waker.clone());
     s.lib.set_waker(waker);
+    // The tool sources are checked as the app opens; tests reach no network.
+    if !cfg!(test) {
+        tool_sources::check_due(s);
+    }
     // In the app the engine waits for Rune's device ([`State::gpu_arrived`]); tests draw no
     // frames and build it on their own device now.
     if s.engine.is_none()
@@ -202,6 +209,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         masks::first_layer_dialog(s),
         pending_guides::dialog(s),
         ai_masks::run_dialog(s),
+        tool_sources_ui::missing_dialog(s),
     ];
     for layer in layers.into_iter().flatten() {
         body = body.children(layer);
@@ -317,6 +325,8 @@ mod settings_ui;
 mod stack_move;
 mod tiles;
 mod tool_row;
+mod tool_sources;
+mod tool_sources_ui;
 mod value_entry;
 mod white_balance;
 mod widgets;

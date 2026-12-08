@@ -255,6 +255,8 @@ pub struct State {
     pub(crate) settings: settings::Settings,
     /// AI masks: the installed models, downloads and running bakes ([`crate::ai_masks`]).
     pub(crate) ai: crate::ai_masks::AiMasks,
+    /// Tool sources, their indexes and the installed packages.
+    pub(crate) sources: crate::tool_sources::ToolSources,
     /// Settings' AI masks performance test.
     pub(crate) ai_bench: crate::ai_bench::Bench,
     /// The Library, import picker and Settings screens, and which screen shows.
@@ -515,6 +517,7 @@ impl State {
         let mut s = Self {
             settings: app_data.settings(),
             ai: crate::ai_masks::AiMasks::new(app_data.dir()),
+            sources: crate::tool_sources::ToolSources::new(app_data.dir()),
             ai_bench: crate::ai_bench::Bench::new(app_data.dir()),
             lib: library_ui::LibraryUi::new(app_data.dir(), media),
             engine: None,
