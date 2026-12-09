@@ -274,7 +274,9 @@ fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: LensProfileFor) -> mlua::Result<Tab
                     let mut c = Ctx::new(scale, source_size, frame);
                     c.lens = Some(lens()?);
                     c.data = data.clone();
-                    lookup(&c)
+                    // The lookup is host work (the first one loads the lens database):
+                    // it doesn't count toward the hook's time limit.
+                    crate::bake::paused(lua, || lookup(&c))
                 });
                 match p {
                     Some(p) => record(

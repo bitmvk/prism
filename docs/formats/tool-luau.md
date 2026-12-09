@@ -231,7 +231,8 @@ the first time a hook reads it, so a hook that doesn't read them doesn't pay for
 - `ctx.lens_profile`: `{lens, k = vector.create(k1, k2, k3), imported}`, the vignetting
   profile of the lens from the app's lens database (lensfun's, plus profiles the user
   imported, `imported` then true): the falloff `1 + k1 r² + k2 r⁴ + k3 r⁶`, `r` = 1 at the
-  frame's corners. Nil when the database has no profile for the camera and lens.
+  frame's corners. Nil when the database has no profile for the camera and lens. The
+  lookup doesn't count toward the hook's time limit.
 - `ctx.shading`: `{period = vector.create(w, h), grids}`, the lens shading gains the file
   carries (a DNG `GainMap`, a maker note table). `grids` has one grid per position in a
   `w × h` pattern of photosites, row-major (`vector.create(2, 2)`: one per Bayer site).

@@ -1356,6 +1356,36 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
     assert!(errs.len() == 1 && errs[0].contains("readonly"), "{errs:?}");
 }
 
+/// The `ctx.lens_profile` lookup is host work, like a bake's helpers: a slow one (the first
+/// loads the app's lens database) doesn't count toward the hook's time limit.
+#[test]
+fn a_slow_lens_profile_lookup_is_not_timed() {
+    use prism_core::io::LensInfo;
+    let app = App {
+        lens_profile: Arc::new(|_| {
+            std::thread::sleep(HOOK_TIME * 2);
+            Some(LensProfile { lens: "Slow".into(), k: [-0.25, 0.0, 0.0], imported: false })
+        }),
+        ..App::default()
+    };
+    // The loop after the read reaches the interrupt's clock check (every 256th tick), as
+    // RAW Vignette's does.
+    let src = r#"return { drag = function(p, ctx)
+      local pr = ctx.lens_profile
+      local n = 0
+      for i = 1, 10000 do n += i end
+      p.model = if pr then pr.lens .. "/" .. pr.k.x .. "/" .. n else "none"
+    end }"#;
+    let mut def = unattached("t.lens_slow", src).unwrap();
+    attach_with(&mut def, app).unwrap();
+    let mut c = ctx();
+    c.lens = Some(Arc::new(LensInfo { lens_model: "50mm".into(), ..LensInfo::default() }));
+    let mut p = def.default_params();
+    (def.callbacks.drag.as_ref().unwrap())(&mut p, &c, "profile", Pt::new(0.0, 0.0));
+    assert_eq!(text(&p), "Slow/-0.25/50005000", "{:?}", errors_of("t.lens_slow"));
+    assert!(errors_of("t.lens_slow").is_empty());
+}
+
 // ── maths ───────────────────────────────────────────────────────────
 
 #[test]

@@ -353,8 +353,8 @@ fn budget(lua: &Lua) -> mlua::Result<Arc<Budget>> {
         .ok_or_else(|| mlua::Error::runtime("no image budget"))
 }
 
-/// Runs host work `f` with the bake's clock paused.
-fn paused<R>(lua: &Lua, f: impl FnOnce() -> R) -> R {
+/// Runs host work `f` with the VM's clock paused (any hook's, not only a bake's).
+pub(crate) fn paused<R>(lua: &Lua, f: impl FnOnce() -> R) -> R {
     match lua.app_data_ref::<Clock>().map(|c| c.clone()) {
         Some(clock) => clock.pause(f),
         None => f(),
