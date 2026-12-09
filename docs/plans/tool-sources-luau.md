@@ -443,8 +443,8 @@ neither has been released.
   attach, so `prism_tools::attach_hooks` checks it (`ToolDef::check_bake`).
   `ToolDef::bake_mode` is what applies.
 - **Auto** bakes when the instance enters the record and after any param change: on
-  release, or after 0.4 s of a still finger mid-drag. Nothing declares which params a bake
-  reads, so every param change counts. An auto answer takes no undo step and lands only on
+  release, or after 0.4 s of a still finger mid-drag. Every param change counted until
+  `bake_params` (below). An auto answer takes no undo step and lands only on
   the params it baked for. It doesn't retry the params it failed on; a Bake again button
   does.
 - **Manual** gets a Bake button in the panel: "Not baked yet", "Settings changed since the
@@ -460,3 +460,11 @@ neither has been released.
   and changing their model or quality doesn't rerun them. They keep their own panel and
   progress dialog. Their other params (feather, shift edge, contrast) only change how the
   mask renders, so the generic "Settings changed since the last bake" would mislead.
+- **`bake_params = ["key", …]` in `tool.toml`** (Vivek's call, 2026-12-09, with the Luau
+  speed work): the top-level params whose change makes a bake stale. Absent, every param
+  counts; `[]` means the bake reads only the image. Each key must be a param, listed once,
+  and like `bake` it needs a bake hook (`ToolDef::check_bake`); `ToolDef::bake_reads` is
+  the test. The editor's bake signature hashes only those params, so auto bakes and the
+  stale note ignore the others. `docs/examples/subject-vignette` declares `[]`, so Amount
+  and Size no longer rerun its model. AI mask layers declare `["model", "quality"]`; their
+  panel is unchanged.

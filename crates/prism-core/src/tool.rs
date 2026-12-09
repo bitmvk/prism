@@ -634,6 +634,9 @@ pub struct ToolDef {
     /// `bake` in `tool.toml`, as declared: `None` when the manifest doesn't say.
     /// [`Self::bake_mode`] is what applies.
     pub bake: Option<BakeMode>,
+    /// `bake_params` in `tool.toml`: the top-level params whose change makes a bake stale.
+    /// `None` (absent) means every param ([`Self::bake_reads`]).
+    pub bake_params: Option<Vec<String>>,
     pub kind: ToolKind,
     pub callbacks: Callbacks,
 }
@@ -658,16 +661,24 @@ impl ToolDef {
         Some(self.bake.unwrap_or_default())
     }
 
-    /// Refuses a declared `bake` mode on a tool without a bake callback. Run once the
-    /// callbacks are attached (Rust or Luau).
+    /// Refuses a declared `bake` mode or `bake_params` on a tool without a bake callback.
+    /// Run once the callbacks are attached (Rust or Luau).
     pub fn check_bake(&self) -> Result<(), String> {
-        match self.bake {
-            Some(_) if self.callbacks.bake.is_none() => Err(
-                "`bake` in tool.toml needs a bake hook (a Rust callback or `bake` in tool.luau)"
-                    .into(),
-            ),
+        let needs = |key: &str| {
+            format!("`{key}` in tool.toml needs a bake hook (a Rust callback or `bake` in tool.luau)")
+        };
+        match (&self.bake, &self.bake_params) {
+            _ if self.callbacks.bake.is_some() => Ok(()),
+            (Some(_), _) => Err(needs("bake")),
+            (_, Some(_)) => Err(needs("bake_params")),
             _ => Ok(()),
         }
+    }
+
+    /// Whether a change of top-level param `key` (anywhere under it) makes a bake stale: it
+    /// is in [`Self::bake_params`], or the tool doesn't list them.
+    pub fn bake_reads(&self, key: &str) -> bool {
+        self.bake_params.as_ref().is_none_or(|keys| keys.iter().any(|k| k == key))
     }
 
     pub fn is_geometry(&self) -> bool {

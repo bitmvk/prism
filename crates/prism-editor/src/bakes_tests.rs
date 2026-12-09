@@ -33,7 +33,7 @@ const FAILS_AT: f32 = 0.9;
 
 /// A tool `id` whose Rust bake writes its `amount` into its `mask` blob (1 × 1), declared
 /// `mode` in its manifest (`None`: not declared, auto). An amount of [`FAILS_AT`] or more
-/// fails the bake.
+/// fails the bake. Its `gain` param doesn't reach the bake.
 fn rust_tool(id: &str, mode: Option<BakeMode>) -> (ToolDef, Arc<Fixture>) {
     let amount = ParamSpec {
         key: "amount".into(),
@@ -54,7 +54,12 @@ fn rust_tool(id: &str, mode: Option<BakeMode>) -> (ToolDef, Arc<Fixture>) {
         hidden: true,
         gesture: false,
     };
-    let mut def = test_tool(id, vec![amount, mask]);
+    let gain = ParamSpec {
+        key: "gain".into(),
+        label: "Gain".into(),
+        ..amount.clone()
+    };
+    let mut def = test_tool(id, vec![amount, gain, mask]);
     def.bake = mode;
     let fx = Arc::new(Fixture::default());
     let f = fx.clone();
@@ -355,6 +360,43 @@ fn a_manual_tool_bakes_on_its_button() {
     assert_eq!(text_of(&rt, &note).as_deref(), Some("Settings changed since the last bake"));
 }
 
+/// With `bake_params`, only the listed params make a bake stale: an auto tool doesn't bake
+/// again, nor a manual one say its settings changed, when another param changes.
+#[test]
+fn only_listed_bake_params_make_a_bake_stale() {
+    let set = |rt: &mut Rt, id: InstanceId, key: &str, v: f32| {
+        rt.state.edit(Quality::Final, |rec| rec.find_mut(id).unwrap().params.set(key, v));
+    };
+    let (mut auto, fx) = rust_tool(AUTO, None);
+    auto.bake_params = Some(vec!["amount".into()]);
+    let (mut manual, _) = rust_tool(MANUAL, Some(BakeMode::Manual));
+    manual.bake_params = Some(vec!["amount".into()]);
+    let mut rt = with_tools(vec![auto, manual]);
+    let id = add(&mut rt, AUTO);
+    bakes_land(&mut rt);
+    assert_eq!(fx.calls(), [0.0]);
+    set(&mut rt, id, "gain", 0.5);
+    frames(&mut rt, 2.0 * PAUSE);
+    bakes_land(&mut rt);
+    assert_eq!(fx.calls(), [0.0], "gain isn't a bake input");
+    set(&mut rt, id, "amount", 0.25);
+    bakes_land(&mut rt);
+    assert_eq!(fx.calls(), [0.0, 0.25], "amount is");
+
+    let m = add(&mut rt, MANUAL);
+    open_panel(&mut rt, MANUAL);
+    tap(&mut rt, &format!("bake-{}", m.0));
+    bakes_land(&mut rt);
+    let note = format!("bake-note-{}", m.0);
+    assert!(!shows(&rt, &note));
+    set(&mut rt, m, "gain", 0.5);
+    settled(&mut rt);
+    assert!(!shows(&rt, &note), "gain changed nothing the bake reads");
+    set(&mut rt, m, "amount", 0.5);
+    settled(&mut rt);
+    assert_eq!(text_of(&rt, &note).as_deref(), Some("Settings changed since the last bake"));
+}
+
 // ── the Luau example ────────────────────────────────────────────────
 
 /// Stand-in subject model `test.threshold`: 1 where the photo's green is over 0.2.
@@ -444,13 +486,15 @@ fn set_models(rt: &Rt, runner: Arc<dyn MaskRunner>) {
     eng.set_tool_data(MaskModels::new(runner));
 }
 
-/// The example bakes by itself once added, running `prism.ml.subject` on the app's models;
-/// when the bake fails (no model: `nil, err` from `prism.ml` turned into `error`) the panel
-/// says so and the last good subject stays.
+/// The example bakes by itself once added, running `prism.ml.subject` on the app's models.
+/// Its bake reads none of its params (`bake_params = []`), so changing Amount doesn't run
+/// the model again. When a bake fails (no model: `nil, err` from `prism.ml` turned into
+/// `error`) the panel says so, and Bake again keeps the last good subject when it fails.
 #[test]
 fn the_luau_example_bakes_as_an_auto_tool() {
     let def = vignette(false);
     assert_eq!(def.bake_mode(), Some(BakeMode::Auto));
+    assert_eq!(def.bake_params, Some(Vec::new()));
     let mut rt = with_tools(vec![def]);
     set_models(&rt, Arc::new(Threshold));
     let id = add(&mut rt, VIGNETTE);
@@ -458,15 +502,20 @@ fn the_luau_example_bakes_as_an_auto_tool() {
     let subject = blob(&rt, id, "subject").expect("the subject was baked");
     assert!(subject.width > 0 && subject.channels == 1, "a mask");
 
+    // A bake now would fail: none runs for an Amount change.
     set_models(&rt, Arc::new(NoModels));
     set_amount(&mut rt, id, 50.0, Quality::Final);
+    frames(&mut rt, 2.0 * PAUSE);
     bakes_land(&mut rt);
-    let e = rt.state.bakes.failed(id).expect("the bake failed").to_string();
+    assert!(rt.state.bakes.failed(id).is_none(), "no bake ran");
+    assert_eq!(blob(&rt, id, "subject"), Some(subject.clone()));
+
+    // A second instance bakes when added, and fails.
+    let other = add(&mut rt, VIGNETTE);
+    bakes_land(&mut rt);
+    let e = rt.state.bakes.failed(other).expect("the bake failed").to_string();
     assert!(e.contains("no subject model installed"), "{e}");
-    assert_eq!(blob(&rt, id, "subject"), Some(subject), "the last good bake stays");
-    open_panel(&mut rt, VIGNETTE);
-    let shown = text_of(&rt, &format!("bake-error-{}", id.0)).unwrap();
-    assert!(shown.contains("no subject model installed"), "{shown}");
+    assert_eq!(blob(&rt, id, "subject"), Some(subject), "the first keeps its bake");
 }
 
 /// The example declared manual waits for Bake.

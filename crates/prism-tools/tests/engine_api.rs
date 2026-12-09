@@ -526,6 +526,7 @@ fn bake_tool() -> ToolDef {
         loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
         luau: None,
         bake: None,
+        bake_params: None,
         params: vec![ParamSpec {
             key: "bits".into(),
             label: "Bits".into(),
@@ -921,6 +922,7 @@ fn mobile_limits_reject_large_workgroups() {
         loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
         luau: None,
         bake: None,
+        bake_params: None,
         params: vec![],
         kind: ToolKind::Filter(FilterGraph {
             passes: vec![pass(wg)],

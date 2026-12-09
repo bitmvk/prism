@@ -2,7 +2,9 @@
 # that leaves the subject alone. The bake finds the subject once with the app's mask model
 # (`prism.ml`) and freezes it in the `subject` blob; the shader darkens the frame's edges
 # everywhere else. It bakes on its own (`bake = "auto"`, the default) when added and after
-# its params change; `bake = "manual"` would give it a Bake button instead.
+# its params change; `bake = "manual"` would give it a Bake button instead. The bake reads
+# only the photo, none of the params: `bake_params = []` says so, so changing Amount or
+# Size doesn't run the model again.
 # crates/prism-tools/tests/luau_bake.rs checks it bakes and renders, and
 # crates/prism-editor/src/bakes_tests.rs runs it in the editor, in both modes.
 id = "example.subject_vignette"
@@ -12,6 +14,8 @@ icon = "icon.svg"
 placement = "late"
 category = "effects"
 identity_at_default = true
+
+bake_params = []
 
 [luau]
 api = 1

@@ -18,9 +18,11 @@
 //! its last good bake and its panel shows why. An auto tool doesn't retry the params it
 //! failed on.
 //!
-//! Tools don't say which params a bake reads, so any param change makes a bake stale. Each
-//! blob remembers the params it was baked for ([`Bakes::baked_for`]); one from before this
-//! session (a reopened edit) counts as current.
+//! A tool may list the params its bake reads (`bake_params` in `tool.toml`,
+//! [`ToolDef::bake_reads`]); then only their changes make a bake stale or start an auto
+//! bake. Without the list any param change does. Each blob remembers the params it was baked
+//! for ([`Bakes::baked_for`]); one from before this session (a reopened edit) counts as
+//! current.
 
 use crate::jobs::Jobs;
 use crate::{Quality, State, ToastKind, tok, type_};
@@ -135,7 +137,7 @@ impl Bakes {
         if refs.is_empty() {
             return Freshness::NotBaked;
         }
-        let sig = signature(inst);
+        let sig = signature(def, inst);
         let stale = refs.into_iter().any(|r| {
             (self.baked_for.get(&(inst.id, r.clone()))).is_some_and(|sigs| !sigs.contains(&sig))
         });
@@ -158,11 +160,12 @@ pub(crate) enum Freshness {
     Current,
 }
 
-/// What a bake of `inst` depends on, as far as the editor can tell: every param value but
-/// the blobs (what a bake writes).
-fn signature(inst: &Instance) -> u64 {
+/// What a bake of `inst` depends on, as far as the editor can tell: the values of the
+/// params its tool `def` says the bake reads ([`ToolDef::bake_reads`], all by default), but
+/// not the blobs (what a bake writes).
+fn signature(def: &ToolDef, inst: &Instance) -> u64 {
     let p: BTreeMap<&String, &ParamValue> = (inst.params.0.iter())
-        .filter(|(_, v)| !matches!(v, ParamValue::Blob(_)))
+        .filter(|(k, v)| !matches!(v, ParamValue::Blob(_)) && def.bake_reads(k))
         .collect();
     prism_core::util::hash_of(&p)
 }
@@ -182,7 +185,8 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
     for (k, v) in &ask.set {
         inst.params.set(k, v.clone());
     }
-    let sig = signature(inst);
+    let def = eng.registry().tool(&inst.tool)?;
+    let sig = signature(def, inst);
     cancel(s, id);
     s.bakes.errors.remove(&id);
     s.bakes.due.remove(&id);
@@ -347,6 +351,10 @@ fn land(s: &mut State, b: Landed) {
     let Some(inst) = s.rec.as_ref().and_then(|r| r.find(id)) else {
         return;
     };
+    let Some(def) = s.engine.as_ref().and_then(|e| e.registry().tool(&inst.tool)) else {
+        return;
+    };
+    let fresh = signature(def, inst) == req.sig;
     let keys: Vec<String> = blobs.iter().map(|(k, _)| k.clone()).collect();
     if req.ask.step {
         let set = req.ask.set;
@@ -360,7 +368,7 @@ fn land(s: &mut State, b: Landed) {
         });
     } else {
         // Only onto the params it baked for: when they changed since, a newer bake is due.
-        if signature(inst) != req.sig {
+        if !fresh {
             return;
         }
         let Some(rec) = &mut s.rec else { return };
@@ -404,7 +412,7 @@ fn schedule(s: &mut State, tx: &mut Tx) -> bool {
             let def = eng.registry().tool(&inst.tool)?;
             let stale = def.bake_mode() == Some(BakeMode::Auto)
                 && s.bakes.freshness(def, inst) != Freshness::Current;
-            stale.then(|| (inst.id, signature(inst), timing(def)))
+            stale.then(|| (inst.id, signature(def, inst), timing(def)))
         })
         .collect();
     s.bakes.due.retain(|id, _| wanted.iter().any(|w| w.0 == *id));

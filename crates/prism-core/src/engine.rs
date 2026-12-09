@@ -3692,6 +3692,7 @@ mod tests {
             loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
             luau: None,
             bake: None,
+            bake_params: None,
             params: vec![],
             kind: ToolKind::Filter(FilterGraph {
                 passes: vec![Pass {

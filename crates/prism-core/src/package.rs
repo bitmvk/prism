@@ -124,6 +124,11 @@ struct Manifest {
     /// [`ToolDef::check_bake`] refuses it once the callbacks are attached.
     #[serde(default)]
     bake: Option<BakeMode>,
+    /// The top-level params a bake reads (`bake_params = ["model"]`): only their changes
+    /// make a bake stale ([`ToolDef::bake_params`]). Every param when absent. Each must be a
+    /// param of the tool, listed once; like `bake`, it needs a bake hook.
+    #[serde(default)]
+    bake_params: Option<Vec<String>>,
     kind: KindManifest,
 }
 
@@ -528,6 +533,16 @@ impl ToolDef {
                 source: text(LUAU_FILE)?,
             }),
         };
+        if let Some(keys) = &m.bake_params {
+            for (i, key) in keys.iter().enumerate() {
+                if !m.params.iter().any(|p| &p.key == key) {
+                    return Err(PackageError::Invalid(format!("bake_params names unknown param `{key}`")));
+                }
+                if keys[..i].contains(key) {
+                    return Err(PackageError::Invalid(format!("bake_params lists `{key}` twice")));
+                }
+            }
+        }
         let callbacks = Callbacks {
             halo,
             ..Default::default()
@@ -550,6 +565,7 @@ impl ToolDef {
             loop_budget,
             luau,
             bake: m.bake,
+            bake_params: m.bake_params,
             kind,
             callbacks,
         })
@@ -705,6 +721,32 @@ writes = { name = "out", format = "rgba32f" }
         assert_eq!(manual.bake_mode(), None);
         assert!(manual.check_bake().is_err());
         assert!(with("").unwrap().check_bake().is_ok());
+    }
+
+    #[test]
+    fn bake_params_name_params_once() {
+        let with = |line: &str| {
+            let manifest = MANIFEST.replace("[kind]", &format!("{line}\n[kind]"))
+                + "[[params]]\nkey = \"amount\"\nlabel = \"Amount\"\n\
+                   kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }\n";
+            build(&[
+                ("tool.toml", manifest.as_str()),
+                ("icon.svg", "<svg/>"),
+                ("main.wgsl", "fn main() {}\n"),
+            ])
+        };
+        let all = with("").unwrap();
+        assert_eq!(all.bake_params, None);
+        assert!(all.bake_reads("amount") && all.bake_reads("anything"), "every param by default");
+        let one = with("bake_params = [\"amount\"]").unwrap();
+        assert!(one.bake_reads("amount") && !one.bake_reads("other"));
+        assert!(with("bake_params = []").unwrap().bake_params.is_some_and(|k| k.is_empty()));
+        let unknown = with("bake_params = [\"nope\"]").unwrap_err().to_string();
+        assert!(unknown.contains("unknown param `nope`"), "{unknown}");
+        let twice = with("bake_params = [\"amount\", \"amount\"]").unwrap_err().to_string();
+        assert!(twice.contains("`amount` twice"), "{twice}");
+        // Like `bake`, it needs a bake hook.
+        assert!(one.check_bake().unwrap_err().contains("bake_params"));
     }
 
     #[test]

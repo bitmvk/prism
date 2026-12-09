@@ -171,24 +171,30 @@ frozen in the edit (saved with it) until the next bake: the photo below changing
 rerun it. When the app bakes is up to `tool.toml`:
 
 ```toml
-bake = "manual"   # or "auto", the default
+bake = "manual"            # or "auto", the default
+bake_params = ["radius"]   # the params the bake reads; all of them when absent
 ```
 
-- `"auto"` (the default): the tool bakes once it is added, and again whenever its params
-  change: when the finger lifts off a slider, or after it holds still for 0.4 s mid-drag.
-  The app can't tell which params a bake reads, so any param change bakes again. A change
-  while a bake runs cancels it. These bakes take no undo step of their own: undo brings
-  back the params with the bake they had.
+- `"auto"` (the default): the tool bakes once it is added, and again whenever a param the
+  bake reads changes: when the finger lifts off a slider, or after it holds still for 0.4 s
+  mid-drag. A change while a bake runs cancels it. These bakes take no undo step of their
+  own: undo brings back the params with the bake they had.
 - `"manual"`: the tool's panel has a Bake button, and says "Not baked yet" or "Settings
   changed since the last bake" when it needs one. Each bake is an undo step. Pick it for a
-  slow bake, or one most params don't affect.
+  slow bake.
 
-The key is refused on a tool without a `bake` hook. While a bake runs the panel shows its
+`bake_params` lists the top-level param keys whose change makes the bake stale: a change
+anywhere inside a listed `struct` or `list` counts, and changes to the others neither bake
+again nor show "Settings changed". Without it the app can't tell what the bake reads, so
+every param counts. `bake_params = []` says the bake reads no params, only the image (the
+subject-vignette example). Each key must be a param of the tool, listed once.
+
+Both keys are refused on a tool without a `bake` hook. While a bake runs the panel shows its
 progress, timed against the same tool's last bake on the device. Until the first bake,
 every `blob` param is unset: the shader sees `p.<key> == 0u` and `blob_<key>` reads 0
 everywhere, so render something sensible for that case. The same rules apply to built-in
-tools whose bake is in Rust (AI mask layers are `"manual"`, with their own Make mask
-panel).
+tools whose bake is in Rust (AI mask layers are `"manual"` with `bake_params = ["model",
+"quality"]`, and have their own Make mask panel).
 
 ```lua
 function hooks.bake_size(p, ctx) return 1024 end
