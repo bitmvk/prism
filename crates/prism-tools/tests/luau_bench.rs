@@ -73,6 +73,14 @@ fn hook_calls() {
     let t_halo = per_call(20_000, || {
         std::hint::black_box(halo(&pp, &ctx));
     });
+    // A new `ctx` every call (two scales in turn): what converting `ctx` costs, which an
+    // unchanged one saves.
+    let ctx2 = Ctx::new(0.5, ctx.source_size, ctx.frame);
+    let mut flip = false;
+    let t_halo_ctx = per_call(20_000, || {
+        flip = !flip;
+        std::hint::black_box(halo(&pp, if flip { &ctx } else { &ctx2 }));
+    });
     // The halo from 4 threads at once: per call, from wall time.
     let n = 20_000u32;
     let t = Instant::now();
@@ -90,6 +98,7 @@ fn hook_calls() {
     println!("spotlight handles: {t_handles:?}/call");
     println!("spotlight drag:    {t_drag:?}/call");
     println!("presence halo:     {t_halo:?}/call");
+    println!("presence halo, ctx changing every call: {t_halo_ctx:?}/call");
     println!("presence halo ×4 threads: {t_halo4:?}/call (wall time / calls)");
 }
 

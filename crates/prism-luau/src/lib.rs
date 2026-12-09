@@ -33,10 +33,11 @@ use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, VmState};
 use prism_core::color::Cct;
 use prism_core::geom::{Rect, Size};
 use prism_core::params::{ParamPath, ParamSpec, Params};
-use prism_core::tool::{BakeCtx, Blob, Ctx, LuauScript, ToolDef, ToolId};
+use prism_core::io::{GainMap, LensInfo, LensWarp};
+use prism_core::tool::{BakeCtx, Blob, Ctx, LuauScript, ToolData, ToolDef, ToolId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 use values::{Conv, ctx_to_lua, params_from_lua, params_to_lua, pt_from_lua, pt_to_lua};
@@ -682,13 +683,19 @@ struct Cache {
     ctx: Option<(CtxKey, Value)>,
 }
 
-/// The parts of a [`Ctx`] that reach Luau ([`ctx_to_lua`]).
-#[derive(PartialEq)]
+/// What a [`Ctx`] is made of, to tell whether a cached `ctx` table still holds: its values,
+/// and which lens data and tool data it points to (not converted today, but the cached
+/// table must not outlive them once they are). The lens data is held weakly, so a cache
+/// keeps no photo's data alive, and no new data can take its address while it is cached.
 struct CtxKey {
     scale: f32,
     source_size: Size,
     frame: Rect,
     as_shot: Option<Cct>,
+    lens: Option<Weak<LensInfo>>,
+    shading: Option<Weak<GainMap>>,
+    lens_warp: Option<Weak<LensWarp>>,
+    data: ToolData,
 }
 
 impl CtxKey {
@@ -698,7 +705,30 @@ impl CtxKey {
             source_size: ctx.source_size,
             frame: ctx.frame,
             as_shot: ctx.as_shot,
+            lens: ctx.lens.as_ref().map(Arc::downgrade),
+            shading: ctx.shading.as_ref().map(Arc::downgrade),
+            lens_warp: ctx.lens_warp.as_ref().map(Arc::downgrade),
+            data: ctx.data.clone(),
         }
+    }
+
+    /// Whether `ctx` is the one this key was made of.
+    fn holds(&self, ctx: &Ctx) -> bool {
+        fn same<T>(w: &Option<Weak<T>>, a: &Option<Arc<T>>) -> bool {
+            match (w, a) {
+                (None, None) => true,
+                (Some(w), Some(a)) => std::ptr::eq(w.as_ptr(), Arc::as_ptr(a)),
+                _ => false,
+            }
+        }
+        self.scale.to_bits() == ctx.scale.to_bits()
+            && self.source_size == ctx.source_size
+            && self.frame == ctx.frame
+            && self.as_shot == ctx.as_shot
+            && same(&self.lens, &ctx.lens)
+            && same(&self.shading, &ctx.shading)
+            && same(&self.lens_warp, &ctx.lens_warp)
+            && self.data == ctx.data
     }
 }
 
@@ -735,16 +765,16 @@ impl Args<'_> {
         params_to_lua(self.lua, self.specs, p)
     }
 
-    /// `ctx` as a read-only table, the cached one while `ctx` is the same.
+    /// `ctx` as a read-only table: the VM's cached one while `ctx` is the same
+    /// ([`CtxKey::holds`]), else a new one, cached.
     fn ctx(&mut self, ctx: &Ctx) -> mlua::Result<Value> {
-        let key = CtxKey::of(ctx);
         if let Some((k, v)) = &self.cache.ctx
-            && *k == key
+            && k.holds(ctx)
         {
             return Ok(v.clone());
         }
         let v = ctx_to_lua(self.lua, ctx)?;
-        self.cache.ctx = Some((key, v.clone()));
+        self.cache.ctx = Some((CtxKey::of(ctx), v.clone()));
         Ok(v)
     }
 }

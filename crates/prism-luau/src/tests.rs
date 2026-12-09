@@ -340,6 +340,49 @@ fn read_only_hooks_get_a_frozen_up_to_date_table() {
     assert!(errors_of("t.cache").is_empty());
 }
 
+/// A VM keeps one read-only `ctx` table while the context is the same, and makes a new one
+/// when anything in it changes: values, lens data or tool data.
+#[test]
+fn ctx_is_cached_until_it_changes() {
+    let def = tool(
+        "t.ctx_cache",
+        r#"
+        local last = nil
+        return { halo = function(p, ctx)
+          local same = ctx == last
+          last = ctx
+          return (if same then 1000 else 0) + math.round(ctx.scale * 100)
+        end }
+        "#,
+    )
+    .unwrap();
+    let halo = def.callbacks.halo.as_ref().unwrap();
+    let p = def.default_params();
+    let a = ctx();
+    let lens = std::sync::Arc::new(prism_core::io::LensInfo::default());
+    let mut with_lens = a.clone();
+    with_lens.lens = Some(lens.clone());
+    let mut other_lens = a.clone();
+    other_lens.lens = Some(std::sync::Arc::new(prism_core::io::LensInfo::default()));
+    let mut with_data = a.clone();
+    with_data.data = a.data.with(7u32);
+    let scaled = Ctx::new(0.25, a.source_size, a.frame);
+    let calls = [
+        (&a, 50),
+        (&a, 1050),
+        (&scaled, 25),
+        (&a, 50),
+        (&with_lens, 50),
+        (&with_lens.clone(), 1050),
+        (&other_lens, 50),
+        (&with_data, 50),
+        (&with_data, 1050),
+    ];
+    for (i, (c, want)) in calls.into_iter().enumerate() {
+        assert_eq!(halo(&p, c), want, "call {i}: {:?}", errors_of("t.ctx_cache"));
+    }
+}
+
 #[test]
 fn geometry_handles_and_strokes_convert() {
     let def = tool(
