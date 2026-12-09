@@ -572,6 +572,33 @@ fn set_strokes(rec: &mut EditRecord, brush: InstanceId, s: &[Stroke]) {
         .set("strokes", s.to_vec());
 }
 
+/// A brush layer saved by Brush v1 (`erase` and `hardness`, before `mode` and `feather`),
+/// in its exact JSON form, opens as the v2 brush it upgrades to and masks the same.
+#[test]
+fn a_brush_saved_by_v1_opens_and_masks_the_same() {
+    let eng = engine();
+    let (mut rec, id, brush) = brush_record(&eng);
+    set_strokes(&mut rec, brush, &[wave(0, false), wave(1, true), wave(2, false)]);
+    let p = &mut rec.find_mut(brush).unwrap().params;
+    p.set("mode", ParamValue::Enum(1));
+    p.set("feather", 20.0f32);
+    let mut old = serde_json::to_value(&rec).unwrap();
+    let source = &mut old["stack"][1]["Masked"]["mask"]["layers"][0]["source"];
+    assert_eq!(source["tool"], "builtin.mask.brush");
+    source["tool_version"] = 1.into();
+    let params = source["params"].as_object_mut().unwrap();
+    assert_eq!(params.remove("mode"), Some(serde_json::json!({ "enum": 1 })));
+    assert_eq!(params.remove("feather"), Some(serde_json::json!({ "float": 20.0 })));
+    params.insert("erase".into(), serde_json::json!({ "bool": true }));
+    params.insert("hardness".into(), serde_json::json!({ "float": 80.0 }));
+    let mut loaded: EditRecord = serde_json::from_value(old).unwrap();
+    eng.upgrade(&mut loaded);
+    let upgraded = loaded.find(brush).unwrap();
+    assert_eq!(upgraded.tool_version, 2);
+    assert_eq!(upgraded.params, rec.find(brush).unwrap().params);
+    assert_eq!(mask(&eng, &loaded, id, FULL), mask(&eng, &rec, id, FULL));
+}
+
 #[test]
 fn incremental_brush_equals_a_full_rebuild() {
     let eng = engine();

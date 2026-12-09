@@ -2,16 +2,20 @@
 
 A tool package can carry `tool.luau`, a [Luau](https://luau.org) script with the tool's CPU
 hooks: on-canvas handles and drags, brush strokes, geometry maps, linked values, upgrades of
-params saved by older versions, and `bake`, which computes images once (a subject mask) for
-the shaders to read. Per-pixel rendering stays in WGSL ([tool-shaders.md](tool-shaders.md)).
-Only `bake` sees pixels.
+params saved by older versions, `probe`, a whole-frame statistic for the shaders, and
+`bake`, which computes images once (a subject mask) for the shaders to read. Per-pixel
+rendering stays in WGSL ([tool-shaders.md](tool-shaders.md)). Only `probe` and `bake` see
+pixels.
 
 Code: `crates/prism-luau/src/lib.rs` (VM, limits, hooks, errors), `values.rs` (value
-conversion) and `bake.rs` (images, helpers, `prism.ml`). Tests:
-`crates/prism-luau/src/tests.rs`, `crates/prism-tools/tests/luau_*.rs`, and in the editor
-`crates/prism-editor/src/bakes_tests.rs`. Example tools:
+conversion), `bake.rs` (images, helpers, `prism.ml`) and `maths.rs` (the maths
+primitives). Tests: `crates/prism-luau/src/tests.rs`, `crates/prism-tools/tests/luau_*.rs`,
+and in the editor `crates/prism-editor/src/bakes_tests.rs`. Example tools:
 [`docs/examples/spotlight`](../examples/spotlight) (handles, drag, migrate) and
 [`docs/examples/subject-vignette`](../examples/subject-vignette) (a bake with `prism.ml`).
+Most built-in tools have a `tool.luau` too (`crates/prism-tools/tools/*/tool.luau`), such as
+White Balance (`on_change`, `migrate`), the radial mask (handles, drag) and Presence
+(`halo`, `probe`).
 
 ## Declaring it
 
@@ -54,8 +58,9 @@ return hooks
 
 [`prism.d.luau`](prism.d.luau) declares the API's types for
 [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp): `prism`, `Ctx`, `Rect`, `Handle`,
-`Shape`, `StrokeEvent`, `Stroke`, `GradientStop`, `Image` and `Hooks<P>`, the table of
-hook signatures for a tool whose params table is `P`. Give luau-lsp the file as a
+`Shape`, `StrokeEvent`, `Stroke`, `GradientStop`, `Lens`, `LensProfile`, `Shading`,
+`GainGrid`, `Matrix`, `Image` and `Hooks<P>`, the table of hook signatures for a tool whose
+params table is `P`. Give luau-lsp the file as a
 definitions file and pick the standard platform (not Roblox). In VS Code's settings:
 
 ```json
@@ -82,10 +87,13 @@ end
 return hooks
 ```
 
-The app compiles the annotations but doesn't check them. They still pay at run time: native
-code skips type checks on arguments annotated `vector`, `number` or a table type, so write
-`vector` rather than an alias for points and colours. `Hooks`, `Ctx` and the rest only
-exist for luau-lsp. Both example tools are annotated this way.
+The app compiles the annotations but doesn't type-check them. They still pay at run time:
+native code specialises on arguments annotated `vector`, `number` or a table type, so write
+`vector` rather than an alias for points and colours. It checks those arguments when a
+function is entered, and runs the whole function interpreted (about 2× slower) if one
+doesn't match. So annotate only what the value really is. The compiler knows the types in
+`prism.d.luau` (`Ctx` and the others are tables, `Image` is userdata). Both example tools
+are annotated this way.
 
 ## Hooks
 
@@ -102,6 +110,8 @@ exist for luau-lsp. Both example tools are annotated this way.
 | `identity` | `(p) -> boolean` | false |
 | `bake_size` | `(p, ctx) -> integer` | full resolution |
 | `bake` | `(input, p, ctx) -> {name = image}` | the bake fails, see [bake](#bake) |
+| `probe` | `(p, ctx, img) -> stat, data` | stat 0, 0, 0, 0 and no data |
+| `probe_needed` | `(p, ctx) -> boolean` | true |
 
 - `halo`: pixels of context the shader reads around each output pixel. Set it in `tool.toml`
   (`halo = …`) or here, not both.
@@ -120,8 +130,10 @@ exist for luau-lsp. Both example tools are annotated this way.
   the full resolution. Its `ctx` is the whole source at scale 1, not the tool's place in the
   stack.
 - `bake` is described in its own section below.
+- `probe` computes a whole-frame statistic for the shaders, see [probe](#probe).
+  `probe_needed` comes only with it.
 
-`lens_warp` and `frame_probe` are for compiled built-ins only.
+`lens_warp` is for compiled built-ins only.
 
 ## Values
 
@@ -138,7 +150,8 @@ making one allocates nothing, `==` compares components, and arithmetic works per
   `at / ctx.frame.max` (whose `z` is 0 / 0) is a fine point.
 - `rect` is `{min = pt, max = pt}`, its top left and bottom right corners.
 - `ctx` is `{scale, source_size = vector.create(w, h), frame = rect, as_shot = {kelvin, tint}
-  or nil}`. `frame` is the tool's input frame (`frame.min` is 0, 0). `ctx` is read-only.
+  or nil}`, plus the lens data below. `frame` is the tool's input frame (`frame.min` is
+  0, 0). `ctx` is read-only.
 - A handle is `{id, at = pt, shape}`. `shape` is `"point"`, `{line = pt}` (a line from `at`
   to `pt`), `{ellipse = vector.create(rx, ry, angle)}` (centred on `at`, angle in degrees)
   or `{rect = rect}`.
@@ -185,6 +198,26 @@ Afterwards the app checks the changed table against the params in `tool.toml`:
 so keys the new version dropped must be set to nil. Old values convert by their own type;
 an enum the new version doesn't have under that key arrives as its 0-based index.
 
+### Lens data
+
+`ctx` also has the source's lens data, each nil when the file has none. Each is converted
+the first time a hook reads it, so a hook that doesn't read them doesn't pay for them.
+
+- `ctx.lens`: `{camera_make, camera_model, lens_make, lens_model, focal_length, f_number,
+  crop_factor}`, the camera and lens as the file names them. `lens_make` and `lens_model`
+  are empty when the file doesn't name the lens; `focal_length` (actual, in mm),
+  `f_number` and `crop_factor` (against 35 mm film) are nil when it doesn't say.
+- `ctx.lens_profile`: `{lens, k = vector.create(k1, k2, k3), imported}`, the vignetting
+  profile of the lens from the app's lens database (lensfun's, plus profiles the user
+  imported, `imported` then true): the falloff `1 + k1 r² + k2 r⁴ + k3 r⁶`, `r` = 1 at the
+  frame's corners. Nil when the database has no profile for the camera and lens.
+- `ctx.shading`: `{period = vector.create(w, h), grids}`, the lens shading gains the file
+  carries (a DNG `GainMap`, a maker note table). `grids` has one grid per position in a
+  `w × h` pattern of photosites, row-major (`vector.create(2, 2)`: one per Bayer site).
+  Each grid is `{points = vector.create(columns, rows), origin = pt, spacing = pt, gains}`:
+  `gains` is an array of `columns × rows` numbers, row by row, at positions `origin +
+  (i, j) * spacing` in fractions of the source frame's width and height (pixel centres).
+
 ### Numbers
 
 Luau numbers are doubles. Params, `ctx` and points are f32 in the app. Numbers reach the
@@ -198,8 +231,24 @@ compare it with `prism.f32(0.1)` or with a tolerance, not with `0.1`.
 `prism.f32(x)` rounds `x` to the nearest f32. Rounding after each `+ - * /` gives exactly
 what f32 arithmetic gives, which matters when a result lands on an integer edge before
 `math.ceil` or `math.floor`. `6 * 0.33333334` is 2.0000000400 as a double but exactly 2 in
-f32. The presence halo port (`crates/prism-tools/tests/luau/presence_halo.luau`) uses it to
-match the Rust hook on every input.
+f32. The built-in tools' scripts use it to match the Rust hooks they replaced on every
+input (Presence's `halo` in `crates/prism-tools/tools/presence/tool.luau`).
+
+### Maths
+
+Small functions of the app's own maths, in doubles, so a hook gets exactly the app's
+answers. A matrix is 3 rows of 3 numbers, `{{a, b, c}, {d, e, f}, {g, h, i}}` (like a
+`matrix3` param); a chromaticity is two numbers `x, y`. A wrong shape or a number that
+isn't finite raises an error.
+
+| Function | Returns |
+|---|---|
+| `prism.mat3_mul(a, b)` | the product `a · b` |
+| `prism.mat3_inverse(m)` | the inverse, or nil when the determinant is below 1e-14 |
+| `prism.solve3(a, b)` | `x` (3 numbers) with `a · x = b`, or nil when `a` is singular (a pivot below 1e-12) |
+| `prism.bradford(from_x, from_y, to_x, to_y)` | the Bradford adaptation (XYZ to XYZ) from one white to the other; `y` must be above 0 |
+| `prism.cct_to_xy(kelvin, tint)` | `x, y` of a white named as White Balance names it: kelvin (clamped to 1667 to 50000) and Lightroom's tint (positive toward green) |
+| `prism.xy_to_cct(x, y)` | the inverse, `kelvin, tint` |
 
 ## bake
 
@@ -271,7 +320,7 @@ Pixel coordinates are 0-based: `x` in `0 .. w - 1`, `y` in `0 .. h - 1`, top row
 | `img:rows()` | iterator: `for y, row in img:rows() do … end`, each `row` a `buffer` copy of the row, little-endian f32 samples with channels interleaved: channel `c` (0-based) of pixel `x` is `buffer.readf32(row, (x * channels + c) * 4)` |
 | `img:set_row(y, row)` | writes a whole row from a buffer laid out like `rows`' |
 
-`get` and `set` cost a call per pixel, and Luau runs some tens of millions of simple
+Images work in `probe` and `bake`. `get` and `set` cost a call per pixel, and Luau runs some tens of millions of simple
 operations a second, so a per-pixel loop over a 1024 px image takes about a second. Use the
 helpers below for whole-image work, `rows`/`set_row` for your own loops, and `bake_size`
 to keep the input small.
@@ -328,6 +377,44 @@ it doesn't hold up the other hooks. Top-level state isn't shared between the two
   Luau collects them; when the budget runs out the app collects first, then fails the call.
   A 4096 × 3072 RGBA `"f32"` image takes 192 MB.
 
+## probe
+
+`probe` computes one statistic of the whole frame, which every tile's shader then reads, so
+it is the same across tiles (Presence's Dehaze reads the haze colour this way).
+
+```lua
+function hooks.probe_needed(p, ctx) return p.strength ~= 0 end
+
+-- The brightest red in the frame.
+function hooks.probe(p, ctx, img)
+  if not img then return { 0 } end
+  local w = img:size()
+  local peak = 0
+  for _, row in img:rows() do
+    for x = 0, w - 1 do
+      peak = math.max(peak, buffer.readf32(row, x * 16))
+    end
+  end
+  return { peak }
+end
+```
+
+- `img` is the frame under the tool (what the tool would get as its input), small: at most
+  128 px on its long edge, in the working space's linear RGBA. Its methods are the
+  image's ([Images](#images), under bake).
+- `probe_needed` says whether `probe` needs `img` for these params. When it returns false
+  the app doesn't render the frame and `probe` gets nil. Without `probe_needed`, `img` is
+  always rendered.
+- `probe` returns `stat`, an array of 1 to 4 numbers (missing ones are 0), which the
+  shaders read as `core_probe()`, and optionally `data`, an array of up to 65536 numbers,
+  which they read as `core_probe_data(i)` (`core_probe_len()` of them). Numbers round to
+  f32 as they are: an infinity or NaN reaches the shader as one.
+- The app runs it before rendering, once per change of the params or of the frame under
+  the tool, and keeps the result. It runs in the same VMs and under the same 20 ms limit as
+  the other hooks, so keep the work per pixel small: a 128 × 128 frame is 16384 pixels.
+- `p` and `ctx` are read-only, as for `halo`. `ctx` describes the frame at probe size.
+- A failing `probe` counts as no probe: stat 0, 0, 0, 0 and no data.
+
 ## The sandbox
 
 Each package has its own Luau VMs, so tools can't see each other.
@@ -336,8 +423,8 @@ Each package has its own Luau VMs, so tools can't see each other.
 - Base functions: `assert`, `error`, `getmetatable`, `setmetatable`, `ipairs`, `pairs`,
   `next`, `pcall`, `xpcall`, `rawequal`, `rawget`, `rawset`, `rawlen`, `select`,
   `tonumber`, `tostring`, `type`, `typeof`, `unpack`, `_G`, `_VERSION`.
-- `prism`: `prism.api` (the API version the package declared), `prism.f32`, and the bake
-  functions (`prism.blob`, `prism.blur`, `prism.resize`, `prism.histogram`, `prism.ml`).
+- `prism`: `prism.api` (the API version the package declared), `prism.f32`, the
+  [maths](#maths) and the bake functions (`prism.blob`, `prism.blur`, `prism.resize`, `prism.histogram`, `prism.ml`).
 - Nothing else: no `io`, `os`, `require`, `loadstring`, `debug`, `collectgarbage`,
   `coroutine`, `print`. Globals and libraries are read-only.
 
@@ -371,6 +458,7 @@ skips its instance, as above.
 
 ## Built-in tools
 
-Built-ins keep their compiled Rust hooks. If a `builtin.*` package with Rust hooks also has a
-`tool.luau`, the Rust hooks win, and the script only has to load. A built-in without Rust
-hooks (such as Grain) gets its Luau hooks like any other tool.
+Most built-ins carry a `tool.luau` and get their hooks from it like any other tool.
+Geometry, RAW Vignette and the AI mask still have compiled Rust hooks until they move to
+Luau too (`docs/plans/luau-builtins.md`). If a `builtin.*` package with Rust hooks also has
+a `tool.luau`, the Rust hooks win, and the script only has to load.

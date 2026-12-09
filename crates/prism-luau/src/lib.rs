@@ -70,6 +70,16 @@ fn compiler() -> Compiler {
     Compiler::new().set_optimization_level(2).set_debug_level(1).set_type_info_level(1)
 }
 
+/// The table types `prism.d.luau` declares, for the compiler. It takes any type name it
+/// doesn't know for userdata, and native code checks a function's annotated arguments on
+/// entry: a hook with `ctx: Ctx` got a table, failed the check and ran interpreted, about 2×
+/// slower. Prepended to every `tool.luau`; an author's own alias of the same name wins.
+/// `Image` is userdata, so it needs none. Kept in step with `prism.d.luau` by a test.
+pub(crate) const HOST_TYPES: &str = "type Rect = {} type Lens = {} type LensProfile = {} \
+    type GainGrid = {} type Shading = {} type Ctx = {} type Matrix = {} type Shape = any \
+    type Handle = {} type StrokeEvent = {} type Stroke = {} type GradientStop = {} \
+    type Hooks<P> = {} ";
+
 /// Whether Luau compiles hooks to native code here: on x86-64 with AVX and on arm64.
 /// Elsewhere, or when the system refuses executable memory, they are interpreted (slower,
 /// same results).
@@ -343,8 +353,12 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
         limits,
         cache: Cache::default(),
     };
-    let chunk = vm.lua.load(script.source.as_str()).set_name("=tool.luau");
-    let returned: Value = vm.timed(|| chunk.eval()).map_err(err)?;
+    // Compiled (and to native code) before the clock starts: only the top level's run counts.
+    // HOST_TYPES goes on line 1, so the author's line numbers stay.
+    let source = format!("{HOST_TYPES}{}", script.source);
+    let chunk = vm.lua.load(source).set_name("=tool.luau");
+    let top = chunk.into_function().map_err(err)?;
+    let returned: Value = vm.timed(|| top.call(())).map_err(err)?;
     let Value::Table(table) = returned else {
         return Err(format!("tool.luau must return a table of hooks, not {}", values::type_of(&returned)));
     };

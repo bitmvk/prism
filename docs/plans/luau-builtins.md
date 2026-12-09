@@ -1,7 +1,9 @@
 # Plan: built-in tools in Luau, Rust tool hooks retired
 
-Status: agreed with Vivek (2026-12-09). In two parts: the speed work below (items 1–6, done:
-see "Done" under Speed), then the ports (not started). No release until this is done.
+Status: agreed with Vivek (2026-12-09). The speed work below (items 1–6) is done (see
+"Done" under Speed). The ports come in two parts: part 1 is done (see "Part 1: done"),
+part 2 (Geometry, RAW Vignette, the AI mask bake, deleting the Rust hook path, packaging)
+is next. No release until this is done.
 
 ## Decision
 

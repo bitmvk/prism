@@ -1225,3 +1225,17 @@ fn maths_primitives_give_the_apps_answers() {
     assert!(w.contains("from: y must be above 0"), "{w}");
     assert!(errors_of("t.maths").is_empty());
 }
+
+/// HOST_TYPES names every type `prism.d.luau` exports, so no annotation falls back to the
+/// compiler's userdata guess (which kept table-typed hooks out of native code).
+#[test]
+fn host_types_follow_prism_d_luau() {
+    let declared: Vec<&str> = include_str!("../../../docs/formats/prism.d.luau")
+        .lines()
+        .filter_map(|l| l.strip_prefix("export type "))
+        .map(|l| l.split([' ', '<']).next().unwrap())
+        .collect();
+    let host: Vec<&str> =
+        HOST_TYPES.split("type ").skip(1).map(|t| t.split([' ', '<']).next().unwrap()).collect();
+    assert_eq!(host, declared);
+}

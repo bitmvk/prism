@@ -228,7 +228,8 @@ load, and the tool is refused with that error.
 | `bake` | `(input, p, ctx) -> {name = blob}` | see below |
 
 `lens_warp` and `frame_probe` stay Rust-only. They belong to the raw pipeline and read
-camera data that isn't exposed here. There is no `roi` hook: no tool reads outside its
+camera data that isn't exposed here. (Since superseded: `frame_probe` is `probe` in Luau,
+and `ctx` has the lens data; see `docs/plans/luau-builtins.md`.) There is no `roi` hook: no tool reads outside its
 `halo` yet, and adding a hook later doesn't need a new API version.
 
 ### Values
@@ -295,7 +296,8 @@ camera data that isn't exposed here. There is no `roi` hook: no tool reads outsi
 
 ### Built-in tools
 
-Built-ins keep their Rust hooks. Luau is for downloaded tools.
+Built-ins keep their Rust hooks. Luau is for downloaded tools. (Since superseded:
+`docs/plans/luau-builtins.md` moves every built-in's hooks to Luau.)
 
 - **Port check:** one built-in hook gets ported to Luau as a conformance test, to prove the
   API can express real tools. The candidates are `presence`'s halo and `tone_curve`'s

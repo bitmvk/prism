@@ -1,12 +1,12 @@
 //! Luau hook timings (`docs/plans/luau-builtins.md`, "Speed"): hook-call microbenchmarks on
-//! the example tools and the presence halo port, and a bake looping over a 1 MP image. They
+//! the example tools and the built-in presence halo, and a bake looping over a 1 MP image. They
 //! print numbers and check nothing; run them with
 //! `cargo test --release -p prism-tools --test luau_bench -- --ignored --nocapture`.
 
 use prism_core::color::WorkingSpace;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{ParamValue, Params};
-use prism_core::tool::{BakeCtx, CpuImage, Ctx, LuauScript, ToolDef};
+use prism_core::tool::{BakeCtx, CpuImage, Ctx, ToolDef};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -31,15 +31,10 @@ fn example(name: &str) -> ToolDef {
     def
 }
 
-/// `builtin.presence` with its halo from the Luau port, and params with every stage on.
+/// `builtin.presence` (its hooks are its built-in `tool.luau`), and params with every stage
+/// on.
 fn presence() -> (ToolDef, Params) {
-    let mut def = prism_tools::tools().into_iter().find(|t| t.id.0 == "builtin.presence").unwrap();
-    def.callbacks = Default::default();
-    def.luau = Some(LuauScript {
-        api: 1,
-        source: include_str!("luau/presence_halo.luau").into(),
-    });
-    prism_luau::attach(&mut def).unwrap();
+    let def = prism_tools::tools().into_iter().find(|t| t.id.0 == "builtin.presence").unwrap();
     let mut p = def.default_params();
     let ParamValue::Struct(s) = p.0.get_mut("presence").unwrap() else {
         panic!("presence is a struct")

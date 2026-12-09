@@ -559,3 +559,115 @@ fn white_balance_migrate() {
     }
     no_hook_errors();
 }
+
+// ── timings ─────────────────────────────────────────────────────────
+
+/// The best of 5 rounds of `n` calls of `f`, per call.
+fn per_call(n: u32, mut f: impl FnMut()) -> std::time::Duration {
+    (0..5)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            for _ in 0..n {
+                f();
+            }
+            t.elapsed() / n
+        })
+        .min()
+        .unwrap()
+}
+
+/// Per-call times of the ported hooks, Rust then Luau (`docs/plans/luau-builtins.md`,
+/// "Speed"). Prints and checks nothing; run with
+/// `cargo test --release -p prism-tools --lib timings -- --ignored --nocapture`.
+#[test]
+#[ignore = "prints timings"]
+fn timings() {
+    let _turn = serial();
+    let c = ctx(0.25);
+    let show = |what: &str, rust: std::time::Duration, lua: std::time::Duration| {
+        println!("{what:<34} rust {rust:>10.2?}  luau {lua:>10.2?}");
+    };
+
+    let wb = tool("builtin.white_balance");
+    let (lua, rust) = (wb.callbacks.on_change.clone().unwrap(), rust::white_balance_on_change(&wb));
+    let mut shot = c.clone();
+    shot.as_shot = Some(prism_core::color::Cct { kelvin: 5200.0, tint: 8.0 });
+    let path = prism_core::ParamPath::parse("temperature");
+    let p = wb.default_params().with("mode", ParamValue::Enum(1)).with("temperature", 4800.0f32);
+    let mut q = p.clone();
+    let t_rust = per_call(20_000, || rust(&mut q, &shot, &path));
+    let mut q = p.clone();
+    let t_lua = per_call(20_000, || lua(&mut q, &shot, &path));
+    show("white balance on_change", t_rust, t_lua);
+
+    let radial = tool("builtin.mask.radial");
+    let p = radial.default_params().with("angle", 30.0f32);
+    let (lh, ld) = (radial.callbacks.handles.clone().unwrap(), radial.callbacks.drag.clone().unwrap());
+    show(
+        "radial handles",
+        per_call(20_000, || drop(std::hint::black_box(rust::radial_handles(&p, &c)))),
+        per_call(20_000, || drop(std::hint::black_box(lh(&p, &c)))),
+    );
+    let mut i = 0u32;
+    let mut q = p.clone();
+    let t_rust = per_call(20_000, || {
+        i += 1;
+        rust::radial_drag(&mut q, &c, "width", Pt::new(0.5 + (i % 100) as f32 * 0.002, 0.4));
+    });
+    let mut q = p.clone();
+    let t_lua = per_call(20_000, || {
+        i += 1;
+        ld(&mut q, &c, "width", Pt::new(0.5 + (i % 100) as f32 * 0.002, 0.4));
+    });
+    show("radial drag", t_rust, t_lua);
+
+    let brush = tool("builtin.mask.brush");
+    let stroke = brush.callbacks.stroke.clone().unwrap();
+    for n in [100, 1000, 10_000] {
+        let mut rng = Rng(12);
+        let strokes = vec![Stroke {
+            points: (0..n).map(|_| StrokePoint { at: rng.pt(0.0, 1.0), pressure: 1.0 }).collect(),
+            radius: 0.03,
+            hardness: 0.5,
+            flow: 1.0,
+            erase: false,
+        }];
+        let p = brush.default_params().with("strokes", strokes);
+        let ev = StrokeEvent { phase: Phase::Move, at: Pt::new(0.5, 0.5), pressure: 1.0 };
+        let rounds = (200_000 / n) as u32;
+        show(
+            &format!("brush stroke move, {n} points"),
+            per_call(rounds, || rust::brush_stroke(&mut p.clone(), &c, ev)),
+            per_call(rounds, || stroke(&mut p.clone(), &c, ev)),
+        );
+    }
+
+    let presence = tool("builtin.presence");
+    let fp = presence.callbacks.frame_probe.clone().unwrap();
+    let p = presence_params(&presence, 30.0, 0.0, 0.0);
+    for (w, h) in [(128, 85), (128, 128)] {
+        let pc = ProbeCtx {
+            input: probe_image(&mut Rng(13), w, h, 0, 0),
+            working: Default::default(),
+            ctx: ctx(0.03),
+        };
+        show(
+            &format!("presence probe, {w}×{h}"),
+            per_call(20, || drop(std::hint::black_box(rust::presence_airlight_probe(&pc)))),
+            per_call(20, || drop(std::hint::black_box((fp.compute)(&p, &pc)))),
+        );
+    }
+
+    let grading = tool("builtin.color_grading");
+    let migrate = grading.callbacks.migrate.clone().unwrap();
+    let v1 = Params::default()
+        .with("shadows", WheelVal { hue: 200.0, sat: 0.5, lum: 0.0 })
+        .with("midtones", WheelVal { hue: 30.0, sat: 0.3, lum: 0.0 })
+        .with("highlights", WheelVal { hue: 90.0, sat: 0.2, lum: 0.0 });
+    show(
+        "color grading migrate v1",
+        per_call(200, || drop(std::hint::black_box(rust::migrate_color_grading(1, v1.clone())))),
+        per_call(200, || drop(std::hint::black_box(migrate(1, v1.clone())))),
+    );
+    no_hook_errors();
+}
