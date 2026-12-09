@@ -255,6 +255,8 @@ pub struct State {
     pub(crate) settings: settings::Settings,
     /// AI masks: the installed models, downloads and running bakes ([`crate::ai_masks`]).
     pub(crate) ai: crate::ai_masks::AiMasks,
+    /// Bakes of tools with a bake callback, AI mask layers' included ([`crate::bakes`]).
+    pub(crate) bakes: crate::bakes::Bakes,
     /// Tool sources, their indexes and the installed packages.
     pub(crate) sources: crate::tool_sources::ToolSources,
     /// Instances skipped because the GPU was lost while they ran ([`crate::gpu_loss`]).
@@ -519,6 +521,7 @@ impl State {
         let mut s = Self {
             settings: app_data.settings(),
             ai: crate::ai_masks::AiMasks::new(app_data.dir()),
+            bakes: crate::bakes::Bakes::new(),
             sources: crate::tool_sources::ToolSources::new(app_data.dir()),
             gpu_loss: Default::default(),
             ai_bench: crate::ai_bench::Bench::new(app_data.dir()),

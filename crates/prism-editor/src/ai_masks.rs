@@ -3,11 +3,15 @@
 //! catalog, downloads, removal, the default model, edge refinement), and Subject / Background layers: a new
 //! one takes the default model ([`default_model`]), which its model dropdown changes (each
 //! model's "…" menu makes it the default or sets where it runs, [`Popup`]); its mask
-//! settings, its Make mask button, and the progress dialog of its run (a worker thread;
-//! Cancel stops the model mid-run).
+//! settings, its Make mask button, and the progress dialog of its run (Cancel stops the
+//! model mid-run).
 //!
-//! A run reads a copy of the record and its answer is written back as one undo step. The
-//! mask is frozen until the user makes it again: nothing below it changing reruns the model.
+//! The Subject tool is a manual bake tool (`bake = "manual"`), and its runs go through the
+//! editor's bakes ([`crate::bakes`]): a worker thread over a copy of the record, its answer
+//! written back as one undo step. The mask is frozen until the user makes it again: nothing
+//! below it changing reruns the model. Its panel is its own (the model dropdown, Make mask,
+//! the progress dialog) rather than the bake row other tools get: its other params only
+//! change how the mask renders, so the bake row's "settings changed" would mislead.
 
 use crate::Quality;
 use crate::jobs::Jobs;
@@ -16,7 +20,6 @@ use crate::settings_ui::radio_row;
 use crate::{State, ToastKind, tok, type_};
 use prism_core::edit::InstanceId;
 use prism_core::params::ParamValue;
-use prism_core::tool::Blob;
 use prism_ml::{Accelerator, Catalog, CatalogEntry, Installed, Kind, ModelStore};
 pub(crate) use prism_tools::ai_mask::SUBJECT;
 use prism_tools::ai_mask::{self, MaskModels, Quality as ModelQuality, Refine};
@@ -38,29 +41,12 @@ pub(crate) enum CatalogState {
     Failed(String),
 }
 
-/// A finished bake: the layer, which of its requests ([`AiMasks::baking`]) and for which
-/// photo, and its blobs or why it failed.
-struct Baked {
-    layer: InstanceId,
-    seq: u64,
-    open_gen: u64,
-    /// The model it ran.
-    model: String,
-    blobs: Result<Vec<(String, Blob)>, String>,
-}
-
-/// The run the progress dialog shows: the latest one asked for.
+/// The run the progress dialog shows: the latest one asked for, request `seq` of the layer's
+/// bake ([`crate::bakes::Bakes::running`]).
 pub(crate) struct Run {
     pub(crate) layer: InstanceId,
     seq: u64,
     model: String,
-    /// `State::clock` when it was asked for.
-    started: f64,
-    /// The key its time is kept under: the model, and its passes when more than one.
-    timing: String,
-    /// How long the same run took last time here (seconds), the progress estimate.
-    expected: Option<f32>,
-    token: Arc<AtomicBool>,
 }
 
 /// The card open over a Subject / Background layer's panel, for that layer. One at a time:
@@ -97,14 +83,6 @@ pub(crate) struct AiMasks {
     /// Bytes done and total of each running download.
     progress: Arc<Mutex<HashMap<String, (u64, u64)>>>,
     cancels: HashMap<String, Arc<AtomicBool>>,
-    /// Bakes, one at a time (a model holds a lot of memory), keyed by layer.
-    bakes: Jobs<Baked>,
-    /// Layers whose bake is queued or running, with their latest request: only its answer
-    /// is taken (the layer's model may have changed while an older one ran).
-    pub(crate) baking: HashMap<InstanceId, u64>,
-    next_seq: u64,
-    /// Why each layer's last run failed, shown in its panel until it runs again.
-    pub(crate) errors: HashMap<InstanceId, String>,
     /// The run the progress dialog shows.
     pub(crate) run: Option<Run>,
     /// The card open over a layer's panel.
@@ -125,10 +103,6 @@ impl AiMasks {
             downloads: Jobs::new("prism-model-download", 1),
             progress: Arc::default(),
             cancels: HashMap::new(),
-            bakes: Jobs::new("prism-mask-bake", 1),
-            baking: HashMap::new(),
-            next_seq: 0,
-            errors: HashMap::new(),
             run: None,
             popup: None,
             waker: None,
@@ -138,7 +112,6 @@ impl AiMasks {
     pub(crate) fn set_waker(&mut self, waker: Waker) {
         self.catalog_req.set_waker(waker.clone());
         self.downloads.set_waker(waker.clone());
-        self.bakes.set_waker(waker.clone());
         self.waker = Some(waker);
     }
 
@@ -204,17 +177,17 @@ fn layer_model(s: &State, inst: &prism_core::edit::Instance) -> String {
 
 // ── bakes ───────────────────────────────────────────────────────────
 
-/// Runs layer `id`'s model ([`layer_model`]) on a worker thread, on its targets
-/// ([`targets`]), under the progress dialog; its mask replaces the layer's when it lands
-/// (one undo step, which also keeps the model it ran). A bake already queued for the layer
-/// is replaced.
+/// Runs layer `id`'s model ([`layer_model`]) as a bake ([`crate::bakes::start`]), on its
+/// targets ([`targets`]), under the progress dialog; its mask replaces the layer's when it
+/// lands (one undo step, which also keeps the model it ran). A bake already queued or
+/// running for the layer is replaced.
 pub(crate) fn bake(s: &mut State, id: InstanceId) {
-    let (Some(eng), Some(mut rec), Some(store)) =
-        (s.engine.clone(), s.rec.clone(), s.ai.store.clone())
-    else {
+    let Some(store) = s.ai.store.clone() else {
         return;
     };
-    let Some(inst) = rec.find_mut(id) else { return };
+    let Some(inst) = s.rec.as_ref().and_then(|r| r.find(id)) else {
+        return;
+    };
     let model = layer_model(s, inst);
     if model.is_empty() {
         s.show_toast(
@@ -223,19 +196,11 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
         );
         return;
     }
-    inst.params.set("model", ParamValue::Text(model.clone()));
     // The model's targets, and the matting files' the bake may run ([`targets`]).
     let matting = s.ai.installed.iter().filter(|m| m.manifest.kind == prism_ml::Kind::Matting);
     for m in s.ai.installed_model(&model).into_iter().chain(matting) {
         store.set_targets(&m.manifest.id, enabled(&targets(s, &m.manifest)));
     }
-    let open_gen = s.open_gen.load(Ordering::SeqCst);
-    let open_gens = s.open_gen.clone();
-    s.ai.next_seq += 1;
-    let seq = s.ai.next_seq;
-    s.ai.baking.insert(id, seq);
-    s.ai.errors.remove(&id);
-    let token = Arc::new(AtomicBool::new(false));
     let refine = s.settings.ai_refine;
     // Without a matting model the bake skips matting (prism_tools::ai_mask::bake_size,
     // refine_edges); say so, and point to where one is downloaded.
@@ -246,6 +211,7 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
             ToastKind::Info,
         );
     }
+    // Its time is kept under the model, and its passes when more than one.
     let mut timing = model.clone();
     if refine.two_pass() {
         timing += "+two_pass";
@@ -253,92 +219,36 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
     if let Some(file) = matting.then(|| matting_choice(s)).flatten() {
         timing += &format!("+matting:{file}");
     }
-    s.ai.run = Some(Run {
-        layer: id,
-        seq,
-        model: model.clone(),
-        started: s.clock,
-        expected: s.app_data.model_secs(&timing),
+    let ask = crate::bakes::Ask {
         timing,
-        token: token.clone(),
-    });
-    s.ai.bakes.push_back(
-        format!("bake-{}", id.0),
-        Box::new(move || {
-            store.set_cancel(token.clone());
-            // Cancelled while queued, or another photo opened (its record is gone).
-            let blobs = if token.load(Ordering::SeqCst) {
-                Err(prism_ml::MlError::Cancelled.to_string())
-            } else if open_gens.load(Ordering::SeqCst) != open_gen {
-                Ok(Vec::new())
-            } else {
-                eng.bake(&rec, id).map_err(|e| e.to_string())
-            };
-            Ok(Baked {
-                layer: id,
-                seq,
-                open_gen,
-                model,
-                blobs,
-            })
-        }),
-    );
+        set: vec![("model".into(), ParamValue::Text(model.clone()))],
+        step: true,
+        toast: Some("Couldn't make the mask"),
+    };
+    if let Some(seq) = crate::bakes::start(s, id, ask) {
+        s.ai.run = Some(Run {
+            layer: id,
+            seq,
+            model,
+        });
+    }
 }
 
-/// Takes landed answers: bakes, the catalog, downloads. True when the view must be rebuilt.
+/// Takes landed answers: the catalog, downloads; closes the progress dialog once its run
+/// is over ([`crate::bakes::poll`] takes bakes). True when the view must be rebuilt.
 pub(crate) fn poll(s: &mut State) -> bool {
     let mut changed = false;
-    for (_, r) in s.ai.bakes.take_done() {
+    if (s.ai.run.as_ref()).is_some_and(|r| {
+        (s.bakes.running.get(&r.layer)).is_none_or(|q| q.seq != r.seq)
+    }) {
+        s.ai.run = None;
         changed = true;
-        // Jobs answers a panic as an error; the layer it was for is not known then.
-        let b = match r {
-            Ok(b) => b,
-            Err(e) => {
-                s.ai.baking.clear();
-                s.ai.run = None;
-                s.show_toast(format!("Couldn't make the mask: {e}"), ToastKind::Error);
-                continue;
-            }
-        };
-        if s.ai.baking.get(&b.layer) != Some(&b.seq) {
-            continue;
-        }
-        s.ai.baking.remove(&b.layer);
-        if let Some(run) = s.ai.run.take_if(|r| r.seq == b.seq)
-            && b.blobs.is_ok()
-        {
-            // The next run of this model shows its progress against this one.
-            let secs = (s.clock - run.started) as f32;
-            if secs > 0.0 {
-                let _ = s.app_data.set_model_secs(&run.timing, secs);
-            }
-        }
-        if b.open_gen != s.open_gen.load(Ordering::SeqCst) {
-            continue;
-        }
-        match b.blobs {
-            Ok(blobs) if s.rec.as_ref().is_some_and(|r| r.find(b.layer).is_some()) => {
-                s.edit(Quality::Final, |rec| {
-                    if let Some(inst) = rec.find_mut(b.layer) {
-                        inst.params.set("model", ParamValue::Text(b.model));
-                    }
-                    rec.set_baked(b.layer, blobs);
-                });
-            }
-            Ok(_) => {}
-            Err(e) => {
-                s.show_toast(format!("Couldn't make the mask: {e}"), ToastKind::Error);
-                s.ai.errors.insert(b.layer, e);
-            }
-        }
     }
     // A closed layer's cards go with it (undo, deletion).
     if (s.ai.popup.as_ref()).is_some_and(|p| s.find_instance(p.layer()).is_none()) {
         s.ai.popup = None;
         changed = true;
     }
-    // The progress dialog moves with the clock.
-    changed |= s.ai.run.is_some();
     if let Some(r) = s.ai.catalog_req.take() {
         s.ai.catalog = match r {
             Ok(c) => {
@@ -1321,7 +1231,7 @@ fn status_note(s: &State, id: InstanceId) -> Option<&'static str> {
 }
 
 fn failed(s: &State, id: InstanceId) -> bool {
-    s.ai.errors.contains_key(&id) && !s.ai.baking.contains_key(&id)
+    s.bakes.failed(id).is_some()
 }
 
 /// What a Subject / Background layer's panel shows over its sliders: its model dropdown and
@@ -1346,12 +1256,10 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
             ),
         );
     }
-    if failed(s, id)
-        && let Some(e) = s.ai.errors.get(&id)
-    {
+    if let Some(e) = s.bakes.failed(id) {
         c = c.child(
             el().w_full().h(ERROR_H).clip_soft(0.0).child(
-                text(e.clone())
+                text(e.to_string())
                     .key(format!("ai-error-{}", id.0))
                     .font(type_::LABEL)
                     .color(t.text_secondary)
@@ -1361,7 +1269,7 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
     }
     let make =
         crate::value_entry::dialog_button(&format!("ai-make-{}", id.0), "Make mask", true).w_full();
-    let make = if s.ai.baking.contains_key(&id) {
+    let make = if s.bakes.running.contains_key(&id) {
         make.disabled(true).opacity(0.45)
     } else {
         make.on_press(move |s: &mut State| bake(s, id))
@@ -1397,10 +1305,7 @@ pub(crate) fn cancel_run(s: &mut State) -> bool {
         return false;
     };
     // Its answer (Cancelled) is dropped when it lands: the layer is no longer waiting.
-    s.ai.baking.remove(&run.layer);
-    if let Some(store) = &s.ai.store {
-        store.cancel(&run.token);
-    }
+    crate::bakes::cancel(s, run.layer);
     true
 }
 
@@ -1408,21 +1313,12 @@ pub(crate) fn cancel_run(s: &mut State) -> bool {
 /// model's last run here; the first run has no estimate), and Cancel.
 pub(crate) fn run_dialog(s: &State) -> Option<[El; 2]> {
     let run = s.ai.run.as_ref()?;
+    let req = (s.bakes.running.get(&run.layer)).filter(|q| q.seq == run.seq)?;
     let t = tok::theme(true);
     let name =
         (s.ai.installed_model(&run.model)).map_or(run.model.clone(), |m| m.manifest.name.clone());
-    let elapsed = (s.clock - run.started).max(0.0) as f32;
-    let progress = run
-        .expected
-        .filter(|e| *e > 0.0)
-        .map(|e| (elapsed / e).min(0.99));
-    let detail = match (progress, run.expected) {
-        (Some(p), Some(e)) if p < 0.99 => {
-            format!("{name} · about {:.0} s left", (e - elapsed).max(1.0))
-        }
-        (Some(_), _) => format!("{name} · almost done"),
-        _ => format!("{name} · timing this device"),
-    };
+    let (progress, line) = crate::bakes::estimate(req, s.clock);
+    let detail = format!("{name} · {line}");
     let mut card = col()
         .key("ai-run-dialog")
         .role("dialog")
@@ -1455,20 +1351,7 @@ pub(crate) fn run_dialog(s: &State) -> Option<[El; 2]> {
                 .color(t.text_secondary),
         );
     if let Some(p) = progress {
-        let accent = tok::accent(0, true);
-        card = card.child(
-            row()
-                .key("ai-run-progress")
-                .role("progressbar")
-                .label(format!("{:.0}%", p * 100.0))
-                .w_full()
-                .h(6.0)
-                .radius(3.0)
-                .clip_soft(0.0)
-                .fill(t.control_off)
-                .child(el().h_full().grow(p.max(0.001)).radius(3.0).fill(accent))
-                .child(el().h_full().grow((1.0 - p).max(0.001))),
-        );
+        card = card.child(crate::bakes::progress_bar("ai-run-progress".into(), p));
     }
     card = card.child(
         crate::value_entry::dialog_button("ai-run-cancel", "Cancel", false).on_press(

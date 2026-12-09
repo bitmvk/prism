@@ -89,7 +89,7 @@ fn steps(rt: &Rt) -> usize {
 }
 
 fn bakes_land(rt: &mut Rt) {
-    settle(rt, "bakes", |s| s.ai.baking.is_empty());
+    settle(rt, "bakes", |s| s.bakes.running.is_empty());
     settled(rt);
 }
 
@@ -125,14 +125,14 @@ fn background_waits_for_make_mask_then_runs_its_model() {
     assert_eq!(l.source.name.as_deref(), Some("Background"));
     assert_eq!(ai_mask::model_of(&l.source.params), MODEL_ID);
     assert!(
-        rt.state.ai.baking.is_empty() && rt.state.ai.run.is_none(),
+        rt.state.bakes.running.is_empty() && rt.state.ai.run.is_none(),
         "nothing runs yet"
     );
     assert!(!baked(&rt));
     assert_eq!(overlay_peak(&rt), 0, "it selects nothing before its mask");
 
     tap(&mut rt, &format!("ai-make-{}", id.0));
-    assert!(rt.state.ai.baking.contains_key(&id));
+    assert!(rt.state.bakes.running.contains_key(&id));
     assert!(rt.state.ai.run.is_some(), "the progress dialog shows");
     assert_eq!(overlay_peak(&rt), 0, "nor while its model runs");
     bakes_land(&mut rt);
@@ -152,8 +152,9 @@ fn background_waits_for_make_mask_then_runs_its_model() {
     );
 
     tap(&mut rt, &format!("ai-make-{}", id.0));
-    let run = rt.state.ai.run.as_ref().unwrap();
-    assert!(run.expected.is_some(), "the second run shows progress");
+    assert!(rt.state.ai.run.is_some());
+    let req = &rt.state.bakes.running[&id];
+    assert!(req.expected.is_some(), "the second run shows progress");
     bakes_land(&mut rt);
     assert_eq!(steps(&rt), before + 2, "the same mask again is no new step");
 }
@@ -168,7 +169,7 @@ fn cancel_stops_the_run() {
     bake(&mut rt.state, id);
     assert!(run_dialog(&rt.state).is_some(), "the progress dialog shows");
     assert!(cancel_run(&mut rt.state));
-    assert!(rt.state.ai.run.is_none() && rt.state.ai.baking.is_empty());
+    assert!(rt.state.ai.run.is_none() && rt.state.bakes.running.is_empty());
     // Whatever the worker answers is dropped.
     for _ in 0..20 {
         rt.frame(1.0 / 60.0);
@@ -223,7 +224,7 @@ fn without_a_model_the_layer_says_to_download_one() {
     with_store(&mut rt, "none", true);
     let id = add_ai(&mut rt, "subject");
     assert_eq!(ai_mask::model_of(&layer(&rt).params), "");
-    assert!(rt.state.ai.baking.is_empty());
+    assert!(rt.state.bakes.running.is_empty());
     assert!(status_note(&rt.state, id).unwrap().contains("download"));
     assert!(!baked(&rt));
     rt.frame(1.0 / 60.0);
@@ -249,7 +250,7 @@ fn the_settings_dialog_changes_quality() {
         "the quality is the layer's"
     );
     assert!(
-        rt.state.ai.baking.is_empty(),
+        rt.state.bakes.running.is_empty(),
         "nothing runs until Make mask"
     );
     rt.key(KeyEvent::from(Key::Escape));
@@ -365,7 +366,7 @@ fn the_model_dropdown_switches_the_layers_model() {
     assert_eq!(ai_mask::model_of(&layer(&rt).params), OTHER_ID);
     assert_eq!(rt.state.ai.popup, None, "choosing closes the list");
     assert!(
-        rt.state.ai.baking.is_empty(),
+        rt.state.bakes.running.is_empty(),
         "nothing runs until Make mask"
     );
     // The button toggles the list.
@@ -501,7 +502,7 @@ fn only_the_latest_bake_of_a_layer_is_taken() {
     bake(&mut rt.state, id);
     bake(&mut rt.state, id);
     bakes_land(&mut rt);
-    assert!(!rt.state.ai.baking.contains_key(&id));
+    assert!(!rt.state.bakes.running.contains_key(&id));
     let rec = rt.state.rec.as_ref().unwrap();
     assert!(matches!(
         rec.find(id).unwrap().params.value("bitmap"),
@@ -532,7 +533,7 @@ fn the_default_model_is_set_in_settings_and_used_by_layers_without_one() {
         inst.params.set("model", ParamValue::Text(String::new()));
     });
     bake(&mut rt.state, id);
-    assert!(rt.state.ai.baking.contains_key(&id), "it runs the default");
+    assert!(rt.state.bakes.running.contains_key(&id), "it runs the default");
     bakes_land(&mut rt);
     let inst = rt.state.find_instance(id).unwrap();
     assert_eq!(ai_mask::model_of(&inst.params), MODEL_ID);

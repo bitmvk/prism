@@ -1007,6 +1007,8 @@ pub(crate) fn layer_panel(
     }
     if def.id.0 == crate::ai_masks::SUBJECT {
         c = c.child(crate::ai_masks::layer_status(s, id));
+    } else {
+        c = c.children(crate::bakes::status(s, def, id));
     }
     for spec in layer_specs(def) {
         let path = vec![Seg::Key(spec.key.clone())];
@@ -1084,8 +1086,8 @@ fn layer_specs(def: &ToolDef) -> Vec<&ParamSpec> {
 }
 
 /// The rows of layer `id`'s panel under its header, as [`layer_panel`] lays them out `width`
-/// wide: the combine row, the first layer's hint, an AI layer's status row, its controls and
-/// Layer strength.
+/// wide: the combine row, the first layer's hint, an AI layer's status row (another bake
+/// tool's bake row, [`crate::bakes::status`]), its controls and Layer strength.
 pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate::Rows> {
     use crate::Rows;
     let (m, _, def) = current_layer(s).filter(|(_, l, _)| l.source.id == id)?;
@@ -1094,7 +1096,7 @@ pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate:
         + if def.id.0 == crate::ai_masks::SUBJECT {
             crate::ai_masks::status_h(s, id)
         } else {
-            0.0
+            crate::bakes::status_h(s, def, id)
         };
     let controls = layer_specs(def)
         .into_iter()
