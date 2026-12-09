@@ -726,18 +726,7 @@ fn geometry_handles_and_drag() {
         let frame = FRAMES[i % FRAMES.len()];
         let p = geometry_params(&mut rng, &def, frame);
         let c = geometry_ctx(&mut rng, frame);
-        let rust_handles = {
-            let g = crate::GeomParams::from_params(&p);
-            let r = crate::effective_crop(&g, g.pre_crop_frame(frame));
-            let point = |id: &str, at| rust::point_handle(id, at);
-            vec![
-                prism_core::tool::Handle { id: "rect".into(), shape: prism_core::tool::HandleShape::Rect(r), at: r.center() },
-                point("tl", r.min),
-                point("tr", Pt::new(r.max.x, r.min.y)),
-                point("br", r.max),
-                point("bl", Pt::new(r.min.x, r.max.y)),
-            ]
-        };
+        let rust_handles = rust::geometry_handles(&p, &c);
         let a = handles(&p, &c);
         assert!(same(&a, &rust_handles), "{p:?}: {a:?} vs {rust_handles:?}");
         for id in ["rect", "tl", "tr", "br", "bl", "nothing"] {
@@ -1259,7 +1248,7 @@ fn timings() {
     let (mut q, mut r) = (p.clone(), p.clone());
     let t_rust = per_call(20_000, || {
         i += 1;
-        drop(std::hint::black_box(handles(&q, &c)));
+        drop(std::hint::black_box(rust::geometry_handles(&q, &c)));
         rust::geometry_drag(&mut q, &c, "br", Pt::new(0.7 + (i % 100) as f32 * 0.001, 0.55));
     });
     let t_lua = per_call(20_000, || {

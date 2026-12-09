@@ -22,10 +22,14 @@
 //! test-only, the reference the conformance tests hold the Luau port to.
 
 use prism_core::io::GainMap;
-use prism_core::tool::{CpuImage, Ctx, FrameProbe, LensWarpParts, ProbeCtx, ProbeValue};
-use prism_core::{ParamValue, Params};
-use std::f32::consts::{PI, TAU};
-use std::sync::Arc;
+use prism_core::tool::{Ctx, ProbeValue};
+#[cfg(test)]
+use {
+    prism_core::tool::{CpuImage, FrameProbe, LensWarpParts, ProbeCtx},
+    prism_core::{ParamValue, Params},
+    std::f32::consts::{PI, TAU},
+    std::sync::Arc,
+};
 
 /// Where the correction comes from, for the status line.
 #[derive(Clone, Debug, PartialEq)]
@@ -108,6 +112,7 @@ fn lens_profile(ctx: &Ctx) -> Option<crate::lensfun::Profile> {
 }
 
 /// Whether the `key` switch (`vignetting`, `distortion`, `chromatic_aberration`) is on.
+#[cfg(test)]
 fn switch(p: &Params, key: &str) -> bool {
     p.get::<bool>(key).unwrap_or(true)
 }

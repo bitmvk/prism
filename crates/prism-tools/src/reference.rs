@@ -883,7 +883,8 @@ pub(crate) fn fit_scale(p: &Params, ctx: &Ctx) -> (f32, bool) {
 /// constrained.
 pub(crate) fn geometry_is_untouched(p: &Params) -> bool {
     let g = GeomParams::from_params(p);
-    geometry_warps_default(&g) && !has_guides(p) && !g.scale_manual
+    let scale_manual = p.get_at_as::<bool>("geometry.scale_manual").unwrap_or(false);
+    geometry_warps_default(&g) && !has_guides(p) && !scale_manual
 }
 
 pub(crate) fn geometry_warps_default(g: &GeomParams) -> bool {
@@ -1034,6 +1035,19 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
             set(p, "geometry.constrain", ParamValue::Bool(false));
         }
     }
+}
+
+/// The crop box, to move, and its corners, to resize (pre-crop frame).
+pub(crate) fn geometry_handles(p: &Params, ctx: &Ctx) -> Vec<Handle> {
+    let g = GeomParams::from_params(p);
+    let r = effective_crop(&g, g.pre_crop_frame([ctx.frame.width(), ctx.frame.height()]));
+    vec![
+        Handle { id: "rect".into(), shape: HandleShape::Rect(r), at: r.center() },
+        point_handle("tl", r.min),
+        point_handle("tr", Pt::new(r.max.x, r.min.y)),
+        point_handle("br", r.max),
+        point_handle("bl", Pt::new(r.min.x, r.max.y)),
+    ]
 }
 
 /// Drags a crop handle to `pos` (pre-crop frame): a corner (`tl`, `tr`, `br`, `bl`) resizes

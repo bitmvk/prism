@@ -211,7 +211,6 @@ struct GeomParams {
     scale: f32,
     offset_x: f32,
     offset_y: f32,
-    scale_manual: bool,
     /// Guided Upright: solved offsets added to the manual sliders for rendering only.
     guide_vertical: f32,
     guide_horizontal: f32,
@@ -251,7 +250,6 @@ impl GeomParams {
             scale: f("geometry.scale", 100.0),
             offset_x: f("geometry.offset_x", 0.0),
             offset_y: f("geometry.offset_y", 0.0),
-            scale_manual: p.get_at_as("geometry.scale_manual").unwrap_or(false),
             guide_vertical: f("geometry.guide_vertical", 0.0),
             guide_horizontal: f("geometry.guide_horizontal", 0.0),
             guide_rotate: f("geometry.guide_rotate", 0.0),
@@ -432,7 +430,8 @@ fn distortion_k(g: &GeomParams, in_frame: [f32; 2], d: f32) -> (f32, f32) {
 }
 
 /// Input → output of the centred transform: distortion, keystone, rotate, aspect, scale,
-/// offset.
+/// offset. Only the tests' Rust reference maps forward; the app's helpers only invert.
+#[cfg(test)]
 fn fwd_transform(p: Pt, in_frame: [f32; 2], g: &GeomParams) -> Pt {
     if g.transform_is_identity() {
         return p;

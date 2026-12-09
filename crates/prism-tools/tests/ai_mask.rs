@@ -126,7 +126,8 @@ fn bake_fails_without_a_model_or_a_runner() {
     let mut rec = flat_record(&plain, "ai-no-runner", 0.5);
     let (_, src) = add_subject(&plain, &mut rec, false, |_| {});
     let e = plain.rebake(&mut rec, src).unwrap_err().to_string();
-    assert!(e.contains("not available"), "{e}");
+    // Without the app's models `prism.ml` has none installed.
+    assert!(e.contains("no subject model installed"), "{e}");
 }
 
 /// The photo-guided upsampling puts the 10 px mask texels' edge back on the photo's edge:

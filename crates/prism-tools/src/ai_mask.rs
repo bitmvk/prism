@@ -20,17 +20,21 @@
 use prism_core::Params;
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
-use prism_core::tool::{BakeCtx, Blob, BlobData, CpuImage, Ctx};
+use prism_core::tool::CpuImage;
+#[cfg(test)]
+use prism_core::tool::{BakeCtx, Blob, BlobData, Ctx};
 use std::sync::Arc;
 
 /// The subject mask tool.
 pub const SUBJECT: &str = "builtin.mask.subject";
 
 /// Input size asked for when no runner knows the model (the bake then fails anyway).
+#[cfg(test)]
 const FALLBACK_INPUT: u32 = 1024;
 
 /// Furthest the upsampling reads from a pixel, in render px: `MAX_REACH` in `common.wgsl`
 /// plus the quarter-texel spread of its guide samples (a texel is at most `MAX_REACH`).
+#[cfg(test)]
 const UPSAMPLE_REACH: u32 = 48 + 12 + 1;
 
 /// The tool's `quality` param: which of a model's input sizes to run at.
