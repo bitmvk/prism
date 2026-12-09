@@ -647,9 +647,17 @@ pub(crate) fn learn_tools(s: &mut State, eng: &Engine) {
         .learn(eng.registry().tools().map(|d| (d.id.0.as_str(), d.name.as_str())));
 }
 
-/// Takes landed checks, installs and reloads. True when the view must be rebuilt.
+/// Takes landed checks, installs and reloads, and toasts tool hook errors
+/// ([`prism_tools::luau::take_errors`]). True when the view must be rebuilt.
 pub(crate) fn poll(s: &mut State) -> bool {
     let mut changed = false;
+    // A tool's Luau hooks failed (its first error this session, or they were turned off).
+    let hook_errors = prism_tools::luau::take_errors();
+    if !hook_errors.is_empty() {
+        let msg: Vec<String> = hook_errors.iter().map(ToString::to_string).collect();
+        s.show_toast(msg.join("\n"), ToastKind::Error);
+        changed = true;
+    }
     for (key, r) in s.sources.checks.take_done() {
         changed = true;
         let (kind, address) = key.split_once(':').unwrap_or(("check", &key));

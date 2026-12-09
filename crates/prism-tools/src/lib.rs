@@ -20,6 +20,9 @@ pub mod lensfun;
 pub mod matting;
 pub mod sources;
 pub mod vignette_correction;
+/// The Luau hook runtime the installed packages' hooks run on ([`attach_hooks`]), for the app
+/// to show their errors ([`prism_luau::take_errors`]).
+pub use prism_luau as luau;
 
 /// Shared WGSL snippets included by multiple built-in tools (`#include "shared/..."`). They
 /// keep Presence's spatial (filter-pass) and fused (pixel-pass) paths on the exact same math.

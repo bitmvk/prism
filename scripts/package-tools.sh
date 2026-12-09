@@ -22,6 +22,8 @@
 #   (built-ins whose Rust hooks changed in this release), and carried over from the previous
 #   release otherwise, so an older app never pairs a newer package with its older hooks.
 # - requires.package: the app's PACKAGE_VERSION (crates/prism-core/src/package.rs).
+# - requires.luau: the Luau hook API of the tool's tool.luau, from `[luau] api` in its
+#   tool.toml; null without one.
 #
 # Needs: python3, and gh (signed in) for the previous release and the upload.
 set -euo pipefail
@@ -66,7 +68,7 @@ fi
 [ -n "$PREV_INDEX" ] || echo "no previous tools.json: every rev starts at 1"
 
 python3 -I - "$TOOLS" "$OUT" "$VERSION" "$TAG" "$PACKAGE_VERSION" "${PREV_INDEX:-}" "$HOOKS" <<'PY'
-import hashlib, json, os, re, sys, urllib.parse, zipfile
+import hashlib, json, os, re, sys, tomllib, urllib.parse, zipfile
 
 tools, out, version, tag, package_version, prev_path, hooks_path = sys.argv[1:8]
 prev = {}
@@ -137,8 +139,9 @@ for folder in folders:
     tid = manifest(toml, "id")
     if not tid or not tid.startswith("builtin."):
         sys.exit(f"{folder}: id `{tid}` is not a built-in id")
-    if "tool.luau" in files:
-        sys.exit(f"{folder}: tool.luau isn't supported yet")
+    luau = tomllib.loads(toml).get("luau", {}).get("api")
+    if (luau is None) != ("tool.luau" not in files):
+        sys.exit(f"{folder}: tool.luau and `[luau] api` in tool.toml go together")
     data = zip_bytes(files, os.path.join(out, f"{tid}.zip"))
     sha = hashlib.sha256(data).hexdigest()
     old = prev.get(tid)
@@ -146,7 +149,7 @@ for folder in folders:
     app = (old or {}).get("requires", {}).get("app")
     if tid in hooks:
         app = version
-    requires = {"package": int(package_version), "luau": None}
+    requires = {"package": int(package_version), "luau": luau}
     if app:
         requires["app"] = app
     entry = {
