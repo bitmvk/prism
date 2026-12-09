@@ -1,7 +1,8 @@
 # Plan: tool sources and Luau hooks
 
-Status: step 1 done (sources with data-only tools, branch `tool-sources`); steps 2 and 3
-(Luau) are not started. The **Decisions** at the end record Vivek's answers to the format
+Status: step 1 done (sources with data-only tools, branch `tool-sources`); step 2 done (the
+Luau runtime with every hook but `bake`, branch `luau-hooks`, section 10); step 3 (`bake`)
+not started. The **Decisions** at the end record Vivek's answers to the format
 questions.
 
 Decided already:
@@ -166,8 +167,9 @@ This page is part of the settings redesign (item 5).
 
 ### Runtime
 
-- [`mlua`](https://crates.io/crates/mlua) with the `luau` and `vendored` features. The
-  Luau sources are compiled with `cc`, which works with the NDK.
+- [`mlua`](https://crates.io/crates/mlua) with the `luau`, `vendored` and `send` features.
+  The Luau sources are compiled with `cc`, which works with the NDK (Luau is C++:
+  `scripts/build-apk.sh` sets `CXX_<target>` and links the static libc++).
 - Every package with a `tool.luau` gets its own VM, so tools can't see each other.
 - The sandbox:
   - `Lua::sandbox(true)` makes the globals read-only.
@@ -350,3 +352,36 @@ Each step ships on its own.
 6. **Download checks:** HTTPS plus the index's sha256. Signed indexes can come later if
    third-party sources take off.
 7. **Warning on add:** a one-time confirm when adding a source other than the default one.
+
+## 10. Step 2 done (2026-12-09)
+
+The Luau runtime is the `prism-luau` crate; authors' docs are
+[tool-luau.md](../formats/tool-luau.md), and `docs/examples/spotlight` is a sample tool.
+`PACKAGE_VERSION` is 2. Where the code differs from or adds to section 7:
+
+- **Built-ins with both.** Compiled hooks win for the whole tool: a built-in with Rust
+  hooks keeps them, and its package's `tool.luau` only has to load. Built-ins without Rust
+  hooks (Grain) get their Luau hooks. Mixing the two per hook would split one tool's
+  behaviour across two codebases (`prism_tools::attach_hooks`).
+- **f32 numbers.** Params, `ctx` and points are f32 in the app. They reach Luau as the
+  double nearest their shortest decimal (0.1, not 0.100000001), and `prism.f32(x)` rounds to
+  f32, so a port can do f32 arithmetic exactly. The conformance port, `presence`'s halo,
+  needs it: `ceil(6 * 0.33333334 * 3)` is 6 in f32 and 7 in doubles.
+- **Write-back details.** A key set to nil takes its default (so `migrate` drops an old key
+  by setting it to nil). A fractional `int` fails rather than rounding. Blob and LUT params
+  are read-only. In `migrate`, values of keys the new version doesn't have convert by their
+  own type, an enum as its 0-based index.
+- **`bake`** fails the load until step 3. `lens_warp` and `frame_probe` fail it too, with a
+  note that they are for compiled built-ins.
+- **`halo`** may be set in `tool.toml` or in `tool.luau`, not both.
+- **Migrate failure** is `Skip::MigrateFailed` ("Grain (can't read this edit)"). A failed
+  instance keeps its saved version and params; the engine remembers it per photo until the
+  record is upgraded again. A raw's demosaic can't be skipped, so a failed one is a
+  validation error.
+- **Error counts** are per tool id for the whole session (a process-wide table), so a
+  reinstalled tool stays off after 5 errors until restart. The app shows each tool's first
+  error and a note when its hooks are turned off.
+- **Install.** `verify` also refuses a package whose `[luau] api` differs from its index
+  entry's `requires.luau`. A `[luau]` table without `tool.luau`, or the reverse, fails the
+  load.
+- **Load time.** The script's top level gets the same 20 ms as a hook call.

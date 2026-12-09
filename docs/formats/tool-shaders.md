@@ -1,9 +1,9 @@
-# Tool shaders, contract version 1
+# Tool shaders, contract version 2
 
 This is the shader side of a Prism tool package: what a tool's WGSL may use, what the app
 puts around it and what it refuses. It is for people who write tools. The manifest
-(`tool.toml`) is described with the code in `crates/prism-core/src/package.rs`; tool sources
-and packages are in [tool-sources-luau.md](../plans/tool-sources-luau.md).
+(`tool.toml`) is described with the code in `crates/prism-core/src/package.rs`, Luau hooks in
+[tool-luau.md](tool-luau.md), and tool sources and packages in [tool-sources-luau.md](../plans/tool-sources-luau.md).
 
 Code: `crates/prism-core/src/wgsl/` (`prelude.wgsl`, `core/*.wgsl`, `assemble.rs`,
 `budget.rs`, `mod.rs`) and `crates/prism-core/src/package.rs`. Tests:
@@ -12,7 +12,8 @@ Code: `crates/prism-core/src/wgsl/` (`prelude.wgsl`, `core/*.wgsl`, `assemble.rs
 ## Version
 
 The contract is part of the package format, so it has the package format's version,
-`PACKAGE_VERSION` (`crates/prism-core/src/package.rs`, now 1). A tool source's index states
+`PACKAGE_VERSION` (`crates/prism-core/src/package.rs`, now 2; version 2 added `tool.luau`,
+[tool-luau.md](tool-luau.md), and changed nothing for shaders). A tool source's index states
 the version each package needs (`requires.package` in `tools.json`), and an app with an older
 version lists the package as "Needs a newer Prism" instead of installing it.
 
