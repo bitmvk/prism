@@ -3272,12 +3272,15 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
     );
 
     // 2. End-to-end caching & upstream-only refresh in the app:
-    //    Stack: Tone (early) -> Tone Curve (middle) -> Vignette (late).
+    //    Stack: Tone -> Tone Curve -> Vignette. A new tool goes on top, so they are added in
+    //    that order, and then the curve's panel is opened.
     let mut rt = opened();
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.tone"));
-        add_tool(s, &ToolId::new("builtin.vignette"));
         add_tool(s, &ToolId::new("builtin.tone_curve"));
+        let curve = s.selected;
+        add_tool(s, &ToolId::new("builtin.vignette"));
+        s.set_selected(curve);
     });
     settle(&mut rt, "curve histogram computed", |s| {
         idle(s) && s.curve_hist_renders == 1
