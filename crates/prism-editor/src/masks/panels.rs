@@ -1125,10 +1125,8 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
         rune::memo::layout_size("app").map_or(MENU_W, |[w, _]| w).min(MENU_W) - 2.0 * DIALOG_PAD;
     let cell_w = (inner - GAP * (PER_ROW as f32 - 1.0)) / PER_ROW as f32;
     let mut cells = Vec::new();
-    for tool in LAYER_TOOLS {
-        let Some(def) = eng.registry().tool(&ToolId::new(tool)) else {
-            continue;
-        };
+    for def in layer_tools(eng) {
+        let tool = def.id.clone();
         cells.push(
             crate::tool_cell_w(
                 s,
@@ -1139,7 +1137,7 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
                 false,
                 cell_w,
             )
-            .on_press(move |s: &mut State| pick(s, &ToolId::new(tool))),
+            .on_press(move |s: &mut State| pick(s, &tool)),
         );
     }
     for ty in AI_LAYER_TYPES {

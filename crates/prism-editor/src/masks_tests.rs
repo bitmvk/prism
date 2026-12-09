@@ -23,6 +23,11 @@ fn layer_of(s: &State) -> InstanceId {
     s.masks.open_layer().expect("a layer is selected")
 }
 
+/// The ids of the layer types the type dialog offers ([`layer_tools`]).
+fn layer_tool_ids(s: &State) -> Vec<String> {
+    layer_tools(s.engine.as_ref().unwrap()).into_iter().map(|d| d.id.0.clone()).collect()
+}
+
 pub(crate) fn layer_ids(s: &State) -> Vec<InstanceId> {
     mask_of(s).mask.layers.iter().map(|l| l.source.id).collect()
 }
@@ -314,7 +319,7 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     tap(&mut rt, "mask-new");
     assert_eq!(picker(&rt.state), Some(Picker::Create));
     element_rect(&rt, "mask-picker");
-    for tool in LAYER_TOOLS {
+    for tool in layer_tool_ids(&rt.state) {
         element_rect(&rt, &format!("mask-type-{tool}"));
     }
     escape(&mut rt);
@@ -367,11 +372,53 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     assert_eq!(picker(&rt.state), None);
 }
 
+/// The layer types come from the manifests: the built-ins in their order, then other mask
+/// sources in the Masking category by name (a downloaded type shows too, under its own name);
+/// not the feather (a modifier), the Subject (an AI type) or a tool without a category (the
+/// internal bitmap mask).
+#[test]
+fn the_layer_types_come_from_the_manifests() {
+    let luma = prism_tools::tools().into_iter().find(|d| d.id.0 == "builtin.mask.luminance").unwrap();
+    let copy = |id: &str, name: &str| {
+        let mut d = luma.clone();
+        d.id = ToolId::new(id);
+        d.name = name.into();
+        d
+    };
+    let mut hidden = copy("test.hidden", "Hidden");
+    hidden.category = None;
+    let extra = vec![copy("test.spot", "Spot"), copy("test.aardvark", "Aardvark"), hidden];
+    let mut rt = crate::tests::opened_with((390.0, 844.0), extra);
+    assert_eq!(
+        layer_tool_ids(&rt.state),
+        [
+            "builtin.mask.brush",
+            "builtin.mask.linear",
+            "builtin.mask.radial",
+            "builtin.mask.color",
+            "builtin.mask.luminance",
+            "test.aardvark",
+            "test.spot",
+        ]
+    );
+    let eng = rt.state.engine.clone().unwrap();
+    assert!(eng.registry().tool(&ToolId::new(prism_core::registry::BITMAP_MASK)).is_some());
+    enter_mode(&mut rt);
+    tap(&mut rt, "mask-new");
+    element_rect(&rt, "mask-type-test.aardvark");
+    assert!(!has(&rt, "mask-type-test.hidden"));
+    // Without a short name, the cell shows the tool's name.
+    assert_eq!(crate::tool_label(eng.registry().tool(&ToolId::new("test.spot")).unwrap()), "Spot");
+    tap(&mut rt, "mask-type-test.spot");
+    settled(&mut rt);
+    assert_eq!(mask_of(&rt.state).mask.layers[0].source.tool.0, "test.spot");
+}
+
 #[test]
 fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
     let mut rt = opened();
     rotate_photo(&mut rt);
-    for (i, tool) in LAYER_TOOLS.iter().enumerate() {
+    for (i, tool) in layer_tool_ids(&rt.state).iter().enumerate() {
         add(&mut rt, tool);
         assert!(!eyedropper::any_armed(&rt.state), "{tool}: the eyedropper starts off");
         let s = &rt.state;
@@ -2527,7 +2574,7 @@ fn the_type_dialog_fits_a_narrow_phone() {
     tap(&mut rt, "mask-new");
     assert_eq!(picker(&rt.state), Some(Picker::Create));
     rt.frame(1.0);
-    let keys = (LAYER_TOOLS.iter().map(|t| t.to_string()))
+    let keys = (layer_tool_ids(&rt.state).into_iter())
         .chain(AI_LAYER_TYPES.iter().map(|t| t.key.to_string()));
     let cells: Vec<[f32; 4]> = keys
         .map(|k| element_rect(&rt, &format!("mask-type-{k}")))

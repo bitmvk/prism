@@ -41,7 +41,7 @@ use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
 use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, Unit};
 use prism_core::tool::{
-    Ctx, DragFn, StrokeEvent, StrokeFn, ToolDef, ToolId, ToolKind,
+    Category, Ctx, DragFn, InputKind, StrokeEvent, StrokeFn, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use prism_core::{Engine, Instance, Params};
 use rune::tok::{self, type_};
@@ -59,15 +59,35 @@ use std::time::Duration;
 mod panels;
 pub(crate) use panels::*;
 
-/// The layer types a mask offers, in the type dialog's order.
-const LAYER_TOOLS: [&str; 5] = [
+/// The built-in layer types' order in the type dialog ([`layer_tools`]).
+const LAYER_ORDER: [&str; 5] = [
     "builtin.mask.brush",
     "builtin.mask.linear",
     "builtin.mask.radial",
     "builtin.mask.color",
     "builtin.mask.luminance",
 ];
-/// The type dialog's AI layer types, after [`LAYER_TOOLS`]. Background is an inverted Subject.
+
+/// The layer types a mask offers, from the tools' manifests: every mask source (a tool whose
+/// output is a mask, not a modifier taking one, such as the feather) in the Masking
+/// category, but the AI types' tools, which [`AI_LAYER_TYPES`] offer. A tool without a
+/// category is internal (the bitmap mask a frozen mask is made of) and isn't offered. In the
+/// type dialog's order: [`LAYER_ORDER`], then the others (downloaded ones) by name.
+pub(crate) fn layer_tools(eng: &Engine) -> Vec<&ToolDef> {
+    let mut defs: Vec<&ToolDef> = (eng.registry().tools())
+        .filter(|d| {
+            d.output == ToolOutput::Mask
+                && d.input != InputKind::Mask
+                && d.category == Some(Category::Masking)
+                && !AI_LAYER_TYPES.iter().any(|t| t.tool == d.id.0)
+        })
+        .collect();
+    let rank = |d: &ToolDef| LAYER_ORDER.iter().position(|t| *t == d.id.0).unwrap_or(LAYER_ORDER.len());
+    defs.sort_by(|a, b| (rank(a), &a.name, &a.id).cmp(&(rank(b), &b.name, &b.id)));
+    defs
+}
+
+/// The type dialog's AI layer types, after [`layer_tools`]. Background is an inverted Subject.
 pub(crate) const AI_LAYER_TYPES: [LayerType; 2] = [
     LayerType {
         key: "subject",
