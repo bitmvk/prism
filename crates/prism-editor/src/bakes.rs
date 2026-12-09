@@ -242,15 +242,14 @@ fn bake_now(s: &mut State, id: InstanceId) {
             place.insert(rec, inst);
         });
     }
-    let Some(inst) = s.rec.as_ref().and_then(|r| r.find(id)) else {
+    let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
         return;
     };
-    let Some(def) = (s.engine.as_ref()).and_then(|e| e.registry().tool(&inst.tool).cloned())
-    else {
+    let Some(def) = rec.find(id).and_then(|i| eng.registry().tool(&i.tool)) else {
         return;
     };
     let ask = Ask {
-        timing: timing(&def),
+        timing: timing(def),
         set: Vec::new(),
         step: def.bake_mode() == Some(BakeMode::Manual),
         toast: None,
@@ -284,7 +283,9 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             cancel(s, id);
         }
         let b = &mut s.bakes;
-        (b.errors.clear(), b.due.clear(), b.baked_for.clear());
+        b.errors.clear();
+        b.due.clear();
+        b.baked_for.clear();
         b.scanned = None;
         b.open_gen = open_gen;
         b.rev += 1;
