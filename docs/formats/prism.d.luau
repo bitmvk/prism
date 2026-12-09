@@ -13,6 +13,41 @@
 -- An axis-aligned rectangle: `min` is its top left corner, `max` its bottom right.
 export type Rect = { min: vector, max: vector }
 
+-- The camera and lens a photo was taken with, as its file names them (`ctx.lens`).
+export type Lens = {
+	camera_make: string,
+	camera_model: string,
+	-- Empty when the file doesn't name the lens (most fixed-lens cameras).
+	lens_make: string,
+	lens_model: string,
+	-- The actual (not 35 mm equivalent) focal length in mm.
+	focal_length: number?,
+	f_number: number?,
+	-- The sensor's crop factor against 35 mm film, when the file implies it.
+	crop_factor: number?,
+}
+
+-- The lens's vignetting profile from the app's lens database (`ctx.lens_profile`): the
+-- falloff `1 + k.x r² + k.y r⁴ + k.z r⁶`, `r` = 1 at the frame's corners.
+export type LensProfile = { lens: string, k: vector, imported: boolean }
+
+-- One grid of the file's lens shading gains. Positions are fractions of the source frame's
+-- width and height, at pixel centres; gains outside the grid repeat its edge values.
+export type GainGrid = {
+	-- Columns and rows, `vector.create(columns, rows)`.
+	points: vector,
+	-- The first (top left) point's position, and the distance between points.
+	origin: vector,
+	spacing: vector,
+	-- `columns × rows` gains, row by row.
+	gains: { number },
+}
+
+-- The file's lens shading gains (`ctx.shading`): one grid per position in a `period`
+-- (`vector.create(w, h)`) of photosites, row-major; `vector.create(2, 2)` is one per
+-- Bayer site.
+export type Shading = { period: vector, grids: { GainGrid } }
+
 -- What every hook but `migrate` and `identity` gets about where the tool runs. Read-only.
 export type Ctx = {
 	-- Render px per source px (1 is full resolution).
@@ -23,7 +58,14 @@ export type Ctx = {
 	frame: Rect,
 	-- The camera's as-shot white, nil for files without one.
 	as_shot: { kelvin: number, tint: number }?,
+	-- The source's lens data, nil when the file has none. Converted on first read.
+	lens: Lens?,
+	lens_profile: LensProfile?,
+	shading: Shading?,
 }
+
+-- A 3×3 matrix, row by row (`prism.mat3_mul`, `matrix3` params).
+export type Matrix = { { number } }
 
 -- How a handle is drawn: a dot, a line from `at` to a point, an ellipse centred on `at`
 -- (`vector.create(rx, ry, angle)`, angle in degrees) or a rectangle.
@@ -87,6 +129,12 @@ export type Hooks<P> = {
 	bake_size: ((p: P, ctx: Ctx) -> number)?,
 	-- Images for the tool's `blob` params, by param key.
 	bake: ((input: Image, p: P, ctx: Ctx) -> { [string]: Image })?,
+	-- A whole-frame statistic for the shaders (`core_probe()`): 1 to 4 numbers, and up to
+	-- 65536 more (`core_probe_data(i)`). `img` is the frame under the tool, small, or nil
+	-- when `probe_needed` said it isn't needed.
+	probe: ((p: P, ctx: Ctx, img: Image?) -> ({ number }, { number }?))?,
+	-- Whether `probe` needs `img`; without this hook it always does.
+	probe_needed: ((p: P, ctx: Ctx) -> boolean)?,
 }
 
 declare prism: {
@@ -94,6 +142,21 @@ declare prism: {
 	api: number,
 	-- `x` rounded to the nearest f32.
 	f32: (x: number) -> number,
+
+	-- Maths, in doubles, matching the app's own.
+
+	-- `a · b`.
+	mat3_mul: (a: Matrix, b: Matrix) -> Matrix,
+	-- The inverse, or nil when the determinant is below 1e-14.
+	mat3_inverse: (m: Matrix) -> Matrix?,
+	-- `x` with `a · x = b`, or nil when `a` is singular.
+	solve3: (a: Matrix, b: { number }) -> { number }?,
+	-- The Bradford adaptation (XYZ to XYZ) from white `from_x, from_y` to `to_x, to_y`.
+	bradford: (from_x: number, from_y: number, to_x: number, to_y: number) -> Matrix,
+	-- A white named as White Balance names it, as a chromaticity `x, y`.
+	cct_to_xy: (kelvin: number, tint: number) -> (number, number),
+	-- The inverse: `kelvin, tint`.
+	xy_to_cct: (x: number, y: number) -> (number?, number?),
 
 	-- The rest works only in `bake`.
 

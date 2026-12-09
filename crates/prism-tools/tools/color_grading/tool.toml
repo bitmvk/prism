@@ -8,6 +8,9 @@ category = "color"
 
 identity_at_default = true
 
+[luau]
+api = 1
+
 [kind]
 type = "pixel"
 wgsl = "shader.wgsl"

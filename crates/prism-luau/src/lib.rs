@@ -24,6 +24,7 @@
 //! migration, and the engine skips the instance (`Skip::MigrateFailed`).
 
 mod bake;
+mod maths;
 mod values;
 
 pub use bake::{MAX_SIDE, Ml, MlFor, MlKind, MlQuality};
@@ -34,7 +35,9 @@ use prism_core::color::Cct;
 use prism_core::geom::{Rect, Size};
 use prism_core::params::{ParamPath, ParamSpec, Params};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
-use prism_core::tool::{BakeCtx, Blob, Ctx, LuauScript, ToolData, ToolDef, ToolId};
+use prism_core::tool::{
+    BakeCtx, Blob, Ctx, FrameProbe, LuauScript, ProbeCtx, ToolData, ToolDef, ToolId,
+};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
@@ -86,10 +89,44 @@ fn note_native_code() {
 }
 
 /// The hooks a `tool.luau` may define (API 1).
-const HOOKS: [&str; 12] = [
+const HOOKS: [&str; 14] = [
     "halo", "inverse", "forward", "bounds", "handles", "drag", "stroke", "migrate", "on_change",
-    "identity", "bake_size", "bake",
+    "identity", "bake_size", "bake", "probe", "probe_needed",
 ];
+
+/// A lens's vignetting profile from the app's lens database (lensfun, and the user's
+/// imported profiles): what `ctx.lens_profile` holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LensProfile {
+    /// The lens' display name.
+    pub lens: String,
+    /// The falloff `1 + k1 r² + k2 r⁴ + k3 r⁶`, `r = 1` at the frame's corners.
+    pub k: [f32; 3],
+    /// Whether it comes from a profile the user imported.
+    pub imported: bool,
+}
+
+/// Looks up the lens profile of a context's lens ([`Ctx::lens`], with the user's profiles
+/// in [`Ctx::data`]); `prism-tools` implements it over its lensfun database.
+pub type LensProfileFor = Arc<dyn Fn(&Ctx) -> Option<LensProfile> + Send + Sync>;
+
+/// What hooks reach of the app beyond `ctx`: the mask models of `prism.ml` and the lens
+/// database of `ctx.lens_profile`.
+#[derive(Clone)]
+pub struct App {
+    pub ml: MlFor,
+    pub lens_profile: LensProfileFor,
+}
+
+impl Default for App {
+    /// No models and no lens profiles.
+    fn default() -> Self {
+        Self {
+            ml: Arc::new(|_| None),
+            lens_profile: Arc::new(|_| None),
+        }
+    }
+}
 
 /// The globals scripts see besides the libraries: Luau's base functions that can't reach
 /// outside the VM. Everything else (`require`, `loadstring`, `collectgarbage`, `getfenv`,
@@ -264,6 +301,7 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
     let f32_fn = lua.create_function(|_, x: f64| Ok(x as f32 as f64)).map_err(err)?;
     prism.raw_set("f32", f32_fn).map_err(err)?;
     bake::register(&lua, &prism).map_err(err)?;
+    maths::register(&lua, &prism).map_err(err)?;
     prism.set_readonly(true);
     globals.raw_set("prism", prism).map_err(err)?;
     let names: Vec<String> = (globals.pairs::<String, Value>())
@@ -279,8 +317,14 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
         epoch: Instant::now(),
     };
     let c = clock.clone();
+    // Luau calls this at every loop back edge and function entry. Reading the clock and the
+    // app data each time cost a loop about 40 ns an iteration, so only every 256th call
+    // checks: a few µs late at most.
+    let ticks = std::sync::atomic::AtomicU32::new(0);
     lua.set_interrupt(move |lua| {
-        if c.epoch.elapsed().as_nanos() as u64 > c.deadline.load(Ordering::Relaxed) {
+        if ticks.fetch_add(1, Ordering::Relaxed) % 256 != 0 {
+            Ok(VmState::Continue)
+        } else if c.epoch.elapsed().as_nanos() as u64 > c.deadline.load(Ordering::Relaxed) {
             Err(mlua::Error::runtime(format!("ran longer than {}", show(limits.time))))
         } else if (lua.app_data_ref::<bake::BakeState>())
             .is_some_and(|s| s.cancel.load(Ordering::Relaxed))
@@ -312,7 +356,8 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
         };
         let Some(hook) = HOOKS.iter().find(|h| **h == key) else {
             let why = match key.as_str() {
-                "lens_warp" | "frame_probe" => " (it is for compiled built-ins only)",
+                "lens_warp" => " (it is for compiled built-ins only)",
+                "frame_probe" => " (it is `probe` in Luau)",
                 _ => "",
             };
             return Err(format!("tool.luau: unknown hook `{}`{why}", if key.is_empty() { format!("{k:?}") } else { key }));
@@ -321,6 +366,9 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
             return Err(format!("tool.luau: hook `{hook}` is a {}, not a function", values::type_of(&v)));
         };
         vm.hooks.insert(hook, f);
+    }
+    if vm.hooks.contains_key("probe_needed") && !vm.hooks.contains_key("probe") {
+        return Err("tool.luau: `probe_needed` without `probe`".into());
     }
     Ok(vm)
 }
@@ -341,21 +389,22 @@ pub fn check(def: &ToolDef) -> Result<(), String> {
     load_hooks(def).map(|_| ())
 }
 
-/// [`attach_with`] without models: `prism.ml` finds none.
+/// [`attach_with`] without the app: `prism.ml` finds no models and `ctx.lens_profile` is
+/// nil.
 pub fn attach(def: &mut ToolDef) -> Result<(), String> {
-    attach_with(def, Arc::new(|_| None))
+    attach_with(def, App::default())
 }
 
-/// Turns `def`'s `tool.luau` into its callbacks; a tool without one is left as it is. A
-/// `bake` finds its `prism.ml` models through `ml`. Fails when the script doesn't load: it
-/// doesn't compile or run, doesn't return a table of known hooks, a hook isn't a function,
-/// or `halo` is set in `tool.toml` too.
-pub fn attach_with(def: &mut ToolDef, ml: MlFor) -> Result<(), String> {
-    attach_limited(def, ml, BAKE_LIMITS)
+/// Turns `def`'s `tool.luau` into its callbacks; a tool without one is left as it is. Hooks
+/// reach the app's models and lens profiles through `app`. Fails when the script doesn't
+/// load: it doesn't compile or run, doesn't return a table of known hooks, a hook isn't a
+/// function, `probe_needed` comes without `probe`, or `halo` is set in `tool.toml` too.
+pub fn attach_with(def: &mut ToolDef, app: App) -> Result<(), String> {
+    attach_limited(def, app, BAKE_LIMITS)
 }
 
 /// [`attach_with`], with the bake VM's limits given (tests shorten them).
-fn attach_limited(def: &mut ToolDef, ml: MlFor, bake_limits: Limits) -> Result<(), String> {
+fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<(), String> {
     let Some(luau) = def.luau.clone() else {
         return Ok(());
     };
@@ -369,10 +418,10 @@ fn attach_limited(def: &mut ToolDef, ml: MlFor, bake_limits: Limits) -> Result<(
         luau,
         bake_vm: Mutex::new(None),
         bake_limits,
-        ml,
+        app,
     });
     let cb = &mut def.callbacks;
-    for hook in has {
+    for &hook in &has {
         let s = s.clone();
         match hook {
             "halo" => {
@@ -465,6 +514,38 @@ fn attach_limited(def: &mut ToolDef, ml: MlFor, bake_limits: Limits) -> Result<(
                     .ok_or_else(|| format!("{}: migrate failed", s.name))
                 }))
             }
+            "probe" => {
+                // Without `probe_needed` the input is always developed.
+                let needed: prism_core::tool::ProbeNeededFn = if has.contains(&"probe_needed") {
+                    let s = s.clone();
+                    Arc::new(move |p, ctx| {
+                        s.call("probe_needed", |a, f| match f.call::<Value>((a.p(p)?, a.ctx(ctx)?))? {
+                            Value::Boolean(b) => Ok(b),
+                            v => conv(Err(format!("probe_needed: expected a boolean, got {}", values::type_of(&v)))),
+                        })
+                        .unwrap_or(true)
+                    })
+                } else {
+                    Arc::new(|_, _| true)
+                };
+                cb.frame_probe = Some(FrameProbe {
+                    needed,
+                    compute: Arc::new(move |p, pc: &ProbeCtx| {
+                        s.call(hook, |a, f| {
+                            // A 0×0 input is the one `probe_needed` said wasn't needed.
+                            let img = match pc.input.size.w * pc.input.size.h {
+                                0 => Value::Nil,
+                                _ => Value::UserData(a.lua.create_userdata(bake::Image::input(pc.input.clone()))?),
+                            };
+                            let r = f.call::<mlua::MultiValue>((a.p(p)?, a.ctx(&pc.ctx)?, img))?;
+                            conv(values::probe_from_lua(&r))
+                        })
+                        .unwrap_or_default()
+                    }),
+                });
+            }
+            // Attached with `probe`.
+            "probe_needed" => {}
             "bake" => {
                 // Runs on the thread that called `Engine::bake` (a worker), in its own VM.
                 cb.bake = Some(Arc::new(move |cx: BakeCtx| {
@@ -516,7 +597,7 @@ struct Script {
     /// The VM `bake` runs in, loaded on the first bake.
     bake_vm: Mutex<Option<Vm>>,
     bake_limits: Limits,
-    ml: MlFor,
+    app: App,
 }
 
 impl Script {
@@ -533,6 +614,7 @@ impl Script {
             lua: &vm.lua,
             specs: &self.specs,
             cache: &mut vm.cache,
+            lens_profile: &self.app.lens_profile,
         };
         match timed(&vm.clock, vm.limits.time, || f(&mut args, func)) {
             Ok(r) => Some(r),
@@ -593,13 +675,14 @@ impl Script {
         let lua = &vm.lua;
         lua.set_app_data(bake::BakeState {
             working: cx.working,
-            ml: (self.ml)(&cx.ctx),
+            ml: (self.app.ml)(&cx.ctx),
             cancel: cx.cancel.clone(),
         });
         let r = vm.timed(|| {
             let input = lua.create_userdata(bake::Image::input(cx.input))?;
             let p = params_to_lua(lua, &self.specs, &cx.params)?;
-            let out = func.call::<Value>((input, p, ctx_to_lua(lua, &cx.ctx)?))?;
+            let ctx = ctx_to_lua(lua, &cx.ctx, &self.app.lens_profile)?;
+            let out = func.call::<Value>((input, p, ctx))?;
             conv(bake::blobs_from_lua(&self.specs, &out))
         });
         lua.remove_app_data::<bake::BakeState>();
@@ -684,8 +767,8 @@ struct Cache {
 }
 
 /// What a [`Ctx`] is made of, to tell whether a cached `ctx` table still holds: its values,
-/// and which lens data and tool data it points to (not converted today, but the cached
-/// table must not outlive them once they are). The lens data is held weakly, so a cache
+/// and which lens data and tool data it points to (`ctx.lens`, `ctx.shading` and
+/// `ctx.lens_profile` are converted from them). The lens data is held weakly, so a cache
 /// keeps no photo's data alive, and no new data can take its address while it is cached.
 struct CtxKey {
     scale: f32,
@@ -737,11 +820,12 @@ struct Args<'a> {
     lua: &'a Lua,
     specs: &'a [ParamSpec],
     cache: &'a mut Cache,
+    lens_profile: &'a LensProfileFor,
 }
 
 impl Args<'_> {
     /// `p` for a hook that only reads it (all but `drag`, `stroke`, `on_change`, `migrate`
-    /// and `bake`): the VM's cached table, with only the params that changed since its last
+    /// and `bake`; `probe` and `probe_needed` read it): the VM's cached table, with only the params that changed since its last
     /// call converted again. It is read-only throughout, so a hook can't leave writes in it
     /// for the next call, and nothing is checked or written back afterwards.
     fn p(&mut self, p: &Params) -> mlua::Result<Table> {
@@ -772,7 +856,7 @@ impl Args<'_> {
         {
             return Ok(v.clone());
         }
-        let v = ctx_to_lua(self.lua, ctx)?;
+        let v = ctx_to_lua(self.lua, ctx, self.lens_profile)?;
         self.cache.ctx = Some((CtxKey::of(ctx), v.clone()));
         Ok(v)
     }

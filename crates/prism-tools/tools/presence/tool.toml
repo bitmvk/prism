@@ -13,6 +13,9 @@ identity_at_default = true
 # Saturation. When Texture, Clarity and Dehaze are all 0, `pixel_wgsl` runs as a single
 # fusable pixel pass (fusing with adjacent Pixel tools in the stack, Tone among them).
 # Otherwise only the non-default stages dispatch.
+[luau]
+api = 1
+
 [kind]
 type = "filter"
 pixel_wgsl = "pixel.wgsl"

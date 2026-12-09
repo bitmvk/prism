@@ -656,7 +656,7 @@ fn limited(id: &str, luau: &str, ml: Option<Arc<dyn Ml>>, time: Duration, buffer
         buffers,
         ..BAKE_LIMITS
     };
-    attach_limited(&mut def, Arc::new(move |_| ml.clone()), limits).unwrap();
+    attach_limited(&mut def, App { ml: Arc::new(move |_| ml.clone()), ..App::default() }, limits).unwrap();
     def
 }
 

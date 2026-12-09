@@ -9,6 +9,9 @@ icon_from = "mode"
 output = "mask"
 category = "masking"
 
+[luau]
+api = 1
+
 [kind]
 type = "pixel"
 wgsl = "shader.wgsl"

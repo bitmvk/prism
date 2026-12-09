@@ -17,8 +17,11 @@ use prism_core::params::{
     BlobRef, ColorRamp, Curve, ParamKind, ParamSpec, ParamValue, Params, RampStop, RangeVal,
     Stroke, StrokePoint, WheelVal,
 };
-use prism_core::tool::{Ctx, Handle, HandleShape, Phase, StrokeEvent};
+use crate::{LensProfile, LensProfileFor};
+use prism_core::io::{GainMap, LensInfo};
+use prism_core::tool::{Ctx, Handle, HandleShape, Phase, ProbeValue, StrokeEvent};
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock, Weak};
 
 /// A conversion result; the error names the value (`"center.x: expected a number"`).
 pub(crate) type Conv<T> = Result<T, String>;
@@ -213,8 +216,9 @@ pub(crate) fn rect_to_lua(lua: &Lua, r: Rect) -> mlua::Result<Value> {
 }
 
 /// `ctx` as a read-only table: `{scale, source_size = vector.create(w, h), frame = rect,
-/// as_shot = {kelvin, tint} or nil}`.
-pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx) -> mlua::Result<Value> {
+/// as_shot = {kelvin, tint} or nil}`, plus the lens data ([`lens_fields`]) when the source
+/// has any. `lens_profile` looks up `ctx.lens_profile`.
+pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx, lens_profile: &LensProfileFor) -> mlua::Result<Value> {
     let frozen = |v: Value| {
         if let Value::Table(t) = &v {
             t.set_readonly(true);
@@ -229,7 +233,7 @@ pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx) -> mlua::Result<Value> {
         )?),
         None => Value::Nil,
     };
-    Ok(frozen(record(
+    let v = record(
         lua,
         &[
             ("scale", f32_to_lua(ctx.scale)),
@@ -237,7 +241,123 @@ pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx) -> mlua::Result<Value> {
             ("frame", frozen(rect_to_lua(lua, ctx.frame)?)),
             ("as_shot", as_shot),
         ],
-    )?))
+    )?;
+    if let Value::Table(t) = &v
+        && (ctx.lens.is_some() || ctx.shading.is_some())
+    {
+        t.set_metatable(Some(lens_fields(lua, ctx, lens_profile.clone())?))?;
+    }
+    Ok(frozen(v))
+}
+
+/// The metatable that gives a `ctx` its lens data, converted on first access: `lens`
+/// (the camera and lens), `lens_profile` (the lensfun lookup) and `shading` (the file's
+/// gains). A field once converted is stored in `ctx` itself, so later reads cost nothing.
+/// The data is held weakly, like the `ctx` cache's key: a cached `ctx` keeps no photo's
+/// data alive, and reads nil once it is gone.
+fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: LensProfileFor) -> mlua::Result<Table> {
+    let lens = ctx.lens.as_ref().map(Arc::downgrade);
+    let shading = ctx.shading.as_ref().map(Arc::downgrade);
+    let data = ctx.data.clone();
+    let (scale, source_size, frame) = (ctx.scale, ctx.source_size, ctx.frame);
+    let profile: OnceLock<Option<LensProfile>> = OnceLock::new();
+    let index = lua.create_function(move |lua, (t, key): (Table, Value)| {
+        let Value::String(key) = key else {
+            return Ok(Value::Nil);
+        };
+        let lens = || lens.as_ref().and_then(Weak::upgrade);
+        let v = match &*key.to_str()? {
+            "lens" => match lens() {
+                Some(l) => lens_to_lua(lua, &l)?,
+                None => Value::Nil,
+            },
+            "lens_profile" => {
+                let p = profile.get_or_init(|| {
+                    let mut c = Ctx::new(scale, source_size, frame);
+                    c.lens = Some(lens()?);
+                    c.data = data.clone();
+                    lookup(&c)
+                });
+                match p {
+                    Some(p) => record(
+                        lua,
+                        &[
+                            ("lens", Value::String(lua.create_string(&p.lens)?)),
+                            ("k", vec3(p.k[0], p.k[1], p.k[2])),
+                            ("imported", Value::Boolean(p.imported)),
+                        ],
+                    )?,
+                    None => Value::Nil,
+                }
+            }
+            "shading" => match shading.as_ref().and_then(Weak::upgrade) {
+                Some(g) => shading_to_lua(lua, &g)?,
+                None => Value::Nil,
+            },
+            _ => return Ok(Value::Nil),
+        };
+        if !v.is_nil() {
+            freeze(&v);
+            t.set_readonly(false);
+            let r = t.raw_set(key, v.clone());
+            t.set_readonly(true);
+            r?;
+        }
+        Ok(v)
+    })?;
+    let mt = lua.create_table_with_capacity(0, 2)?;
+    mt.raw_set("__index", index)?;
+    // `getmetatable(ctx)` gives this instead of the table.
+    mt.raw_set("__metatable", false)?;
+    mt.set_readonly(true);
+    Ok(mt)
+}
+
+/// `ctx.lens`: `{camera_make, camera_model, lens_make, lens_model, focal_length, f_number,
+/// crop_factor}`, the numbers nil when the file doesn't say.
+fn lens_to_lua(lua: &Lua, l: &LensInfo) -> mlua::Result<Value> {
+    let s = |x: &str| lua.create_string(x).map(Value::String);
+    let n = |x: Option<f32>| x.map_or(Value::Nil, f32_to_lua);
+    record(
+        lua,
+        &[
+            ("camera_make", s(&l.camera_make)?),
+            ("camera_model", s(&l.camera_model)?),
+            ("lens_make", s(&l.lens_make)?),
+            ("lens_model", s(&l.lens_model)?),
+            ("focal_length", n(l.focal_length)),
+            ("f_number", n(l.f_number)),
+            ("crop_factor", n(l.crop_factor)),
+        ],
+    )
+}
+
+/// `ctx.shading`: `{period = vector.create(w, h), grids = {{points = vector.create(columns,
+/// rows), origin = pt, spacing = pt, gains = {number}}}}`, as [`GainMap`] has it.
+fn shading_to_lua(lua: &Lua, g: &GainMap) -> mlua::Result<Value> {
+    let grids = array(
+        lua,
+        g.grids.iter().map(|grid| {
+            let gains = lua.create_table_with_capacity(grid.gains.len(), 0)?;
+            for (i, x) in grid.gains.iter().enumerate() {
+                gains.raw_seti(i + 1, f32_to_lua(*x))?;
+            }
+            let v2 = |a: [f32; 2]| vec3(a[0], a[1], 0.0);
+            record(
+                lua,
+                &[
+                    ("points", vec3(grid.points[0] as f32, grid.points[1] as f32, 0.0)),
+                    ("origin", v2(grid.origin)),
+                    ("spacing", v2(grid.spacing)),
+                    ("gains", Value::Table(gains)),
+                ],
+            )
+        }),
+    )?;
+    record(
+        lua,
+        &[("period", vec3(g.period[0] as f32, g.period[1] as f32, 0.0)), ("grids", grids)],
+    )
 }
 
 /// A stroke event: `{phase = "begin" | "move" | "end", at = pt, pressure}`.
@@ -509,6 +629,38 @@ pub(crate) fn count_from_lua(v: &Value, path: &str) -> Conv<u32> {
         return Err(format!("{path}: expected a non-negative integer, got {x}"));
     }
     Ok(x as u32)
+}
+
+/// What `probe` returns: `stat`, an array of 1 to 4 numbers (the rest are 0), and `data`,
+/// nil or an array of up to [`ProbeValue::MAX_DATA`] numbers. They round to f32 as they
+/// are: an infinity or NaN reaches the shader as one, as from a Rust probe.
+pub(crate) fn probe_from_lua(r: &mlua::MultiValue) -> Conv<ProbeValue> {
+    let any = |v: &Value, path: String| match v {
+        Value::Integer(i) => Ok(*i as f32),
+        Value::Number(n) => Ok(*n as f32),
+        _ => Err(format!("{path}: expected a number, got {}", type_of(v))),
+    };
+    let mut vals = r.iter();
+    let stat_v = vals.next().cloned().unwrap_or(Value::Nil);
+    let data_v = vals.next().cloned().unwrap_or(Value::Nil);
+    let stat = items(&stat_v, "probe stat")?;
+    if !(1..=4).contains(&stat.len()) {
+        return Err(format!("probe stat: expected 1 to 4 numbers, got {}", stat.len()));
+    }
+    let mut out = ProbeValue::default();
+    for (i, v) in stat.iter().enumerate() {
+        out.stat[i] = any(v, format!("probe stat.{i}"))?;
+    }
+    if !data_v.is_nil() {
+        let data = items(&data_v, "probe data")?;
+        if data.len() > ProbeValue::MAX_DATA {
+            return Err(format!("probe data: {} numbers, the limit is {}", data.len(), ProbeValue::MAX_DATA));
+        }
+        out.data = (data.iter().enumerate())
+            .map(|(i, v)| any(v, format!("probe data.{i}")))
+            .collect::<Conv<_>>()?;
+    }
+    Ok(out)
 }
 
 // ── helpers ─────────────────────────────────────────────────────────

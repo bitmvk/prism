@@ -24,6 +24,9 @@ identity_at_default = true
 # OKLCH hue, the same convention as the HSL tool's band centers (sRGB red sits at ~29 °,
 # not 0 °); the color grading wheel uses HSV hues for tint *direction*, which is a
 # different quantity.
+[luau]
+api = 1
+
 [kind]
 type = "pixel"
 wgsl = "shader.wgsl"

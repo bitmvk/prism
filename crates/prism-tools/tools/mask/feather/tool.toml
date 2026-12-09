@@ -6,6 +6,9 @@ input = "mask"
 output = "mask"
 category = "masking"
 
+[luau]
+api = 1
+
 [kind]
 type = "filter"
 
