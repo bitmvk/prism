@@ -148,9 +148,10 @@ match the Rust hook on every input.
 
 ## bake
 
-`bake` runs when the app asks for it (for AI masks: when the layer is made, and on Redo
-mask), on a worker thread. Its result is frozen in the edit until the next bake: it does
-not rerun when params or the photo below change.
+`bake` runs when the app asks for it, on a worker thread (`Engine::bake`). Its result is
+frozen in the edit until the next bake: it does not rerun when params or the photo below
+change. The editor only offers bakes for AI mask layers so far; a button to bake a
+downloaded tool is still to come.
 
 ```lua
 function hooks.bake_size(p, ctx) return 1024 end
@@ -172,7 +173,8 @@ end
   their value. A key that isn't a `blob` param, or a value that isn't an image, fails the
   bake.
 - A failing bake (an error, a time-out, a bad result) changes nothing, and the app shows
-  its message. Bake failures don't count toward the 5 errors that turn a tool's hooks off.
+  its message. Bake failures don't count toward the 5 errors that turn a tool's hooks off,
+  but a tool whose hooks are off doesn't bake either.
 
 ### Images
 
@@ -272,8 +274,9 @@ rebuilt whenever the app reloads its tools.
 A hook that errors, runs out of time or memory, or returns a value of the wrong shape counts
 as absent for that call (the table above says what that means). An error raised by a
 `prism` function names the line that called it (`tool.luau:3: width must be …`). Caught
-with `pcall`, such an error is an object: use `tostring(e)` for its text. The first error of each
-tool in a session shows as a message, `Spotlight: tool.luau:12: attempt to index nil`.
+with `pcall`, such an error is an object: use `tostring(e)` for its text. The first error
+of each tool in a session shows as a message, `Spotlight: tool.luau:12: attempt to index
+nil`.
 After 5 errors the tool's hooks are off until the app restarts. A failing `migrate` also
 skips its instance, as above.
 

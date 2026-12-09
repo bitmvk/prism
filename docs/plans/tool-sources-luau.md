@@ -1,8 +1,8 @@
 # Plan: tool sources and Luau hooks
 
 Status: step 1 done (sources with data-only tools, branch `tool-sources`); step 2 done (the
-Luau runtime with every hook but `bake`, branch `luau-hooks`, section 10); step 3 (`bake`)
-not started. The **Decisions** at the end record Vivek's answers to the format
+Luau runtime with every hook but `bake`, branch `luau-hooks`, section 10); step 3 done
+(`bake`, branch `luau-bake`, section 11). The **Decisions** at the end record Vivek's answers to the format
 questions.
 
 Decided already:
@@ -385,3 +385,48 @@ The Luau runtime is the `prism-luau` crate; authors' docs are
   entry's `requires.luau`. A `[luau]` table without `tool.luau`, or the reverse, fails the
   load.
 - **Load time.** The script's top level gets the same 20 ms as a hook call.
+
+## 11. Step 3 done (2026-12-09)
+
+`bake` with images, the bulk helpers and `prism.ml` (`crates/prism-luau/src/bake.rs`);
+authors' docs in [tool-luau.md](../formats/tool-luau.md#bake), and
+`docs/examples/subject-vignette` is a sample bake tool. `LUAU_API` stays 1 and
+`PACKAGE_VERSION` stays 2: `bake` was always part of API 1 (section 7), and step 2 hasn't
+been released, so no app exists that loads API 1 without it. Where the code differs from
+or adds to section 7:
+
+- **A second VM for `bake`.** Section 7 assumed hooks never hold the VM for long. A bake
+  can take 30 s plus model time, and with one VM the tool's `halo` on the render thread
+  would wait for it. So `bake` runs in its own copy of the script, loaded on the first bake;
+  top-level state isn't shared between the two.
+- **Limits.** The bake VM gets 64 MB (`BAKE_MEMORY_LIMIT`) instead of 16. Pixels live in
+  Rust userdata, outside that heap, under their own budget of 512 MB of live images
+  (`BAKE_BUFFERS`, the input not counted); when it runs out the VM collects garbage and
+  tries again. The clock is paused around the helpers and `prism.ml`, not around the
+  cheap per-pixel methods.
+- **One image type.** "Image" and "blob" are the same userdata: the input is a 4-channel
+  image, `prism.blob(w, h, channels, format?)` makes one, any can be returned. `format`
+  (`"u8"`, the default, or `"f32"`) is new: it picks how a returned image is stored
+  (`BlobData::U8` or `F32`), so masks stay a quarter of the size in saved edits.
+- **Methods beyond the plan's:** `img:channels()` and `img:set_row(y, buffer)`. `rows()`
+  yields Luau `buffer`s of f32 samples. Coordinates are 0-based; histogram channels are
+  1-based (or `"luma"`).
+- **Helper signatures:** `prism.blur(img, sigma)` (three box blurs), `prism.resize(img, w,
+  h)` (bilinear up, tent-averaged down), `prism.histogram(img, channel, bins?)` (equal bins
+  over 0..1).
+- **Results** must be keys of the tool's `blob` params (`lut3d` isn't allowed); anything
+  else fails the bake. Bake failures go to the caller, not the toast queue, and don't count
+  toward the 5 errors; a tool whose hooks are off doesn't bake.
+- **`prism.ml`.** `subject` defaults to `quality = "best"` and runs one pass (the two-pass
+  setting is the AI mask tool's). `MaskRunner` gained `subject_models()` and `MaskModels` a
+  `subject` field (the settings' default model, refreshed when it changes), which
+  `prism-tools` turns into the `prism_luau::Ml` a bake sees (`attach_with`). Model failures
+  return `nil, message` like a missing model; bad arguments raise. `matting` on an image
+  smaller than every installed tile returns the coarse mask resized, as `refine_edges`
+  does.
+- **Outside `bake`** every bake function (not only `prism.ml`) raises "… is only available
+  in bake".
+- **Error lines.** An error raised by a `prism` function now names the calling line
+  (`tool.luau:3: …`), in every hook.
+- **Not built:** the editor has no control that bakes a downloaded tool; only AI mask layers
+  call `Engine::bake`. That UI is the next piece of work for bake tools to be usable.
