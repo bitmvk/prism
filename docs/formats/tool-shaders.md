@@ -81,7 +81,8 @@ point calls each tool's `apply` in turn.
 | `struct` | a generated struct `Params_<key>` with the fields' types |
 
 Fields whose names start with `core_` are the app's. A `blob` param `key` is also a texture,
-`blob_<key>: texture_2d<f32>`.
+`blob_<key>: texture_2d<f32>`. Until it is set (a tool's first bake) its field is `0u` and
+the texture reads 0.
 
 ## The shader forms
 

@@ -1,7 +1,10 @@
 # An example third-party tool with a Luau `bake` (docs/formats/tool-luau.md): a vignette
 # that leaves the subject alone. The bake finds the subject once with the app's mask model
 # (`prism.ml`) and freezes it in the `subject` blob; the shader darkens the frame's edges
-# everywhere else. crates/prism-tools/tests/luau_bake.rs checks it bakes and renders.
+# everywhere else. It bakes on its own (`bake = "auto"`, the default) when added and after
+# its params change; `bake = "manual"` would give it a Bake button instead.
+# crates/prism-tools/tests/luau_bake.rs checks it bakes and renders, and
+# crates/prism-editor/src/bakes_tests.rs runs it in the editor, in both modes.
 id = "example.subject_vignette"
 version = 1
 name = "Subject Vignette"
