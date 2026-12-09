@@ -134,6 +134,13 @@ struct Manifest {
     /// when absent. Checked like `bake_params`; it needs a `probe` hook.
     #[serde(default)]
     probe_params: Option<Vec<String>>,
+    /// The param path of the control the tool's eyedropper button sits on (`pick =
+    /// "temperature"`): a top-level param, or a field of a `struct` param (`"band.hue"`),
+    /// not a path through a `list`. A pick there runs the `pick` hook
+    /// (`docs/formats/tool-luau.md`), which this key needs, and which needs this key
+    /// ([`ToolDef::check_hooks`]).
+    #[serde(default)]
+    pick: Option<String>,
     kind: KindManifest,
 }
 
@@ -408,6 +415,19 @@ fn option_icons(
     Ok(out)
 }
 
+/// Whether dotted `path` names a param of `specs`, or a field of one of their struct params.
+fn names_field(specs: &[ParamSpec], path: &str) -> bool {
+    let (key, rest) = path.split_once('.').map_or((path, None), |(k, r)| (k, Some(r)));
+    let Some(spec) = specs.iter().find(|s| s.key == key) else {
+        return false;
+    };
+    match (rest, &spec.kind) {
+        (None, _) => true,
+        (Some(rest), ParamKind::Struct { fields }) => names_field(fields, rest),
+        _ => false,
+    }
+}
+
 impl ToolDef {
     /// Builds a tool from package files provided by `read` (relative names → bytes).
     pub fn from_files(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<ToolDef, PackageError> {
@@ -549,6 +569,13 @@ impl ToolDef {
                 }
             }
         }
+        if let Some(path) = &m.pick
+            && !names_field(&m.params, path)
+        {
+            return Err(PackageError::Invalid(format!(
+                "pick names `{path}`, which is not a param or a field of a struct param"
+            )));
+        }
         let callbacks = Callbacks {
             halo,
             ..Default::default()
@@ -573,6 +600,7 @@ impl ToolDef {
             bake: m.bake,
             bake_params: m.bake_params,
             probe_params: m.probe_params,
+            pick: m.pick,
             kind,
             callbacks,
         })
@@ -782,6 +810,43 @@ writes = { name = "out", format = "rgba32f" }
         assert!(twice.contains("`amount` twice"), "{twice}");
         // It needs a probe hook.
         assert!(one.check_hooks().unwrap_err().contains("probe_params"));
+    }
+
+    #[test]
+    fn pick_names_a_param_or_struct_field_and_needs_the_hook() {
+        let with = |line: &str| {
+            let manifest = MANIFEST.replace("[kind]", &format!("{line}\n[kind]"))
+                + "[[params]]\nkey = \"amount\"\nlabel = \"Amount\"\n\
+                   kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }\n\
+                   [[params]]\nkey = \"band\"\nlabel = \"Band\"\n\
+                   kind = { struct = { fields = [{ key = \"hue\", label = \"Hue\", \
+                   kind = { float = { default = 0.0, min = 0.0, max = 1.0 } } }] } }\n";
+            build(&[
+                ("tool.toml", manifest.as_str()),
+                ("icon.svg", "<svg/>"),
+                ("main.wgsl", "fn main() {}\n"),
+            ])
+        };
+        assert_eq!(with("").unwrap().pick, None);
+        let top = with("pick = \"amount\"").unwrap();
+        assert_eq!(top.pick.as_deref(), Some("amount"));
+        assert!(with("pick = \"band.hue\"").is_ok());
+        for bad in ["nope", "band.nope", "amount.x", "band"] {
+            let r = with(&format!("pick = \"{bad}\""));
+            if bad == "band" {
+                assert!(r.is_ok(), "a whole struct param is a param");
+                continue;
+            }
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains(&format!("pick names `{bad}`")), "{e}");
+        }
+        // The key needs the hook, and the hook the key.
+        assert!(top.check_hooks().unwrap_err().contains("`pick` in tool.toml"));
+        let mut hook = with("").unwrap();
+        hook.callbacks.pick = Some(Arc::new(|_, _, _, _| Default::default()));
+        assert!(hook.check_hooks().unwrap_err().contains("`pick` in tool.luau"));
+        hook.pick = Some("amount".into());
+        assert!(hook.check_hooks().is_ok());
     }
 
     #[test]

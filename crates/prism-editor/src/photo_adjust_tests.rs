@@ -194,7 +194,7 @@ fn no_adjustment_without_a_slider_panel_or_while_the_photo_takes_input() {
     // An armed eyedropper takes the photo's input.
     tap(&mut rt, "tool-builtin.white_balance");
     let id = open_id(&rt);
-    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
     assert!(eyedropper::any_armed(&rt.state));
     assert!(!start(&mut rt.state));
 }

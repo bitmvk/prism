@@ -6,9 +6,10 @@ use crate::masks::tests::{Rt, add, add_picking, adjust, on_photo, photo_rect, ro
 use crate::tests::{
     close_panel, element_rect, idle, open_via, opened, photo_png2, settle, tap, toast_text,
 };
-use crate::{entries_before, write_param};
+use crate::{entries_before, set_param, write_param};
 use prism_core::engine::ProbePoint;
 use prism_core::params::ParamPath;
+use prism_core::color::Cct;
 use rune::{FileHandle, Key, KeyEvent, TouchPhase};
 
 fn has_key(rt: &Rt, key: &str) -> bool {
@@ -66,50 +67,12 @@ fn expose(rt: &mut Rt, ev: f32) {
 }
 
 #[test]
-fn the_light_is_found_again_wherever_it_lies() {
-    // What a neutral surface looks like under (temp, tint), by the tool's own math.
-    let working = WorkingSpace::default();
-    let (temps, tints) = ((2000.0, 50000.0), (-150.0, 150.0));
-    let neutral = Cct::NEUTRAL.xy();
-    for (kelvin, tint) in [
-        (3200.0, 0.0),
-        (9500.0, 0.0),
-        (5000.0, -18.0),
-        (7000.0, 24.0),
-        (30000.0, 5.0),
-    ] {
-        let m = working
-            .to_xyz()
-            .inverse()
-            .unwrap()
-            .mul(&bradford(neutral, Cct { kelvin, tint }.xy()))
-            .mul(&working.to_xyz());
-        let rgb = m.apply([0.3; 3]).map(|v| v as f32);
-        let (t, n) = neutral_light(&working, rgb, neutral, temps, tints).unwrap();
-        assert!(
-            (f64::from(t) / kelvin - 1.0).abs() < 0.01,
-            "{t} for {kelvin}"
-        );
-        assert!((f64::from(n) - tint).abs() < 0.5, "{n} for {tint}");
-    }
-    // Past what the sliders reach: the end of the Temp range, Tint measured there.
-    let red = [0.6, 0.2, 0.01];
-    let (t, n) = neutral_light(&working, red, neutral, temps, tints).unwrap();
-    assert!((t - 2000.0).abs() < 1.0, "{t}");
-    let (_, at_2000) = neutral_light(&working, red, neutral, (2000.0, 2000.0), tints).unwrap();
-    assert!((n - at_2000).abs() < 1e-3, "{n} vs {at_2000}");
-    // A magenta cast is a magenta light: Lightroom's negative tint.
-    let (_, n) = neutral_light(&working, [0.5, 0.05, 0.5], neutral, temps, tints).unwrap();
-    assert_eq!(n, -150.0);
-}
-
-#[test]
 fn it_arms_and_disarms() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
     let id = rt.state.pending.as_ref().unwrap().id;
-    let button = format!("eyedropper-{}-neutral", id.0);
+    let button = format!("eyedropper-{}-#pick", id.0);
     let r = element_rect(&rt, &button);
     assert!(r[2] >= 48.0 && r[3] >= 48.0, "a 48 dp touch area: {r:?}");
     assert!(!has_key(&rt, "eyedropper-input"));
@@ -156,7 +119,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     });
     settled(&mut rt);
     let id = rt.state.pending.as_ref().unwrap().id;
-    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
     let p = element_rect(&rt, "preview");
     let c = (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5);
     let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
@@ -211,7 +174,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     // Two quick taps do not zoom while armed. Each pick disarms, so re-arm before the second:
     // an unarmed tap on the photo would (correctly) schedule hiding the controls.
     for _ in 0..2 {
-        tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+        tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
         tap_at(&mut rt, c);
     }
     assert!(
@@ -229,7 +192,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     });
     settled(&mut rt);
     let before = steps(&rt);
-    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
     tap_at(&mut rt, outside);
     settled(&mut rt);
     assert!(armed(&rt.state).is_some());
@@ -563,7 +526,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         tap(&mut rt, "tool-builtin.white_balance");
         settled(&mut rt);
         let id = rt.state.pending.as_ref().unwrap().id;
-        tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+        tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
         let uv = [0.5, 0.5];
         let pos = frame_pos(&rt, id, uv);
         tap_photo(&mut rt, uv);
@@ -587,7 +550,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
     let id = rt.state.pending.as_ref().unwrap().id;
-    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
     tap_photo(&mut rt, [0.5, 0.5]);
     settled(&mut rt);
     let tint = crate::current_scalar(&rt.state, id, &[Seg::Key("tint".into())]);
@@ -597,7 +560,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         tap(&mut rt, "tool-builtin.white_balance");
         settled(&mut rt);
         let id = rt.state.pending.as_ref().unwrap().id;
-        tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+        tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
         tap_photo(&mut rt, [0.5, 0.5]);
         settle(&mut rt, "its answer", |s| !is_busy(s) && s.toast.is_some());
         assert!(
@@ -645,7 +608,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
             photo_rect(&rt),
         )
         .unwrap();
-    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
     tap_at(&mut rt, at);
     settled(&mut rt);
     // The test photo is a fine gradient: the sample averages a few of its pixels.
@@ -654,10 +617,14 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let spread = |c: [f32; 3]| {
         c.iter().copied().fold(0.0, f32::max) / c.iter().copied().fold(f32::MAX, f32::min)
     };
+    // What the hook makes of the input there, at once.
     let working = rt.state.rec.as_ref().unwrap().working;
-    let neutral = Cct::NEUTRAL.xy();
-    let (t, n) =
-        neutral_light(&working, input, neutral, (2000.0, 50000.0), (-150.0, 150.0)).unwrap();
+    let def = rt.state.engine.as_ref().unwrap().registry().tool(&ToolId::new("builtin.white_balance")).unwrap();
+    let xyz = working.to_xyz_d65().apply(input.map(f64::from)).map(|v| v as f32);
+    let ctx = rt.state.instance_ctx(id).unwrap();
+    let want = (def.callbacks.pick.as_ref().unwrap())(&def.default_params(), &ctx, xyz, false);
+    let want = want.params.unwrap();
+    let (t, n) = (want.get::<f32>("temperature").unwrap(), want.get::<f32>("tint").unwrap());
     let get = |key: &str| crate::current_scalar(&rt.state, id, &[Seg::Key(key.into())]).unwrap();
     assert!(
         (get("temperature") / t - 1.0).abs() < 0.12,
@@ -690,7 +657,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     // (its own White Balance and the Geometry) and the mask's Tone.
     assert!(before.iter().all(|e| e.id() != mask));
     assert_eq!(before.len(), 3, "{before:?}");
-    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
     tap_photo(&mut rt, [0.5, 0.5]);
     settled(&mut rt);
     let entries = &crate::masks::find_stack(&rt.state.rec.as_ref().unwrap().stack, mask)
@@ -738,7 +705,7 @@ fn answers_for_what_is_gone_are_dropped() {
     settled(&mut rt);
     tap(&mut rt, "tool-builtin.white_balance");
     let id = rt.state.pending.as_ref().unwrap().id;
-    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
     tap_at(&mut rt, at);
     open_via(&mut rt, "other.png", photo_png2());
     settle(&mut rt, "second photo", |s| {
@@ -747,18 +714,6 @@ fn answers_for_what_is_gone_are_dropped() {
     settled(&mut rt);
     assert!(armed(&rt.state).is_none());
     assert!(rt.state.rec.as_ref().unwrap().stack.is_empty() && steps(&rt) == 0);
-}
-
-/// sRGB (255, 200, 150): red has clipped, though it reads well below 1 in the working space.
-#[test]
-fn a_clipped_channel_shows_in_rec709() {
-    let working = WorkingSpace::default();
-    let lin = |v: f32| ((v / 255.0 + 0.055) / 1.055).powf(2.4);
-    let rgb = rgb_matrix(&Primaries::REC709, &working.primaries)
-        .apply([255.0, 200.0, 150.0].map(|v| f64::from(lin(v))))
-        .map(|v| v as f32);
-    assert!(rgb[0] < NEUTRAL_MAX);
-    assert!(max_709(&working, rgb) > NEUTRAL_MAX_709);
 }
 
 /// Gives the open photo an as-shot white, as a camera raw file has (same id, so the record
@@ -920,7 +875,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
     let id = rt.state.pending.as_ref().unwrap().id;
-    let key = format!("eyedropper-{}-neutral", id.0);
+    let key = format!("eyedropper-{}-#pick", id.0);
     let temp = format!(
         "{}-value",
         crate::param_key(id, &[Seg::Key("temperature".into())])

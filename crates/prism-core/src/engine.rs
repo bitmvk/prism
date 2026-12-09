@@ -3712,6 +3712,7 @@ mod tests {
             bake: None,
             bake_params: None,
             probe_params: None,
+            pick: None,
             params: vec![],
             kind: ToolKind::Filter(FilterGraph {
                 passes: vec![Pass {

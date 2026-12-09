@@ -433,6 +433,7 @@ mod tests {
             bake: None,
             bake_params: None,
             probe_params: None,
+            pick: None,
             kind: ToolKind::Pixel {
                 wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return px.r; }"
                     .into(),

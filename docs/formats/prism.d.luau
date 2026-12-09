@@ -154,6 +154,14 @@ export type Hooks<P> = {
 	-- Which parts of the file's own lens correction the develop applies (a nil field is
 	-- false). Only RAW-stage tools.
 	lens_warp: ((p: P) -> { distortion: boolean?, chromatic_aberration: boolean? })?,
+	-- A short status line for the tool's panel. `probe` is the probe's stat (4 numbers, as
+	-- `core_probe()` reads them), nil while it isn't computed (or the tool has none); nil
+	-- back is no status, and while the probe is pending the panel keeps its last one.
+	status: ((p: P, ctx: Ctx, probe: { number }?) -> string?)?,
+	-- The eyedropper on the control `pick` in tool.toml names: `xyz` is the picked colour
+	-- as CIE XYZ with a D65 white, `raw` whether the photo is a raw mosaic. The params to
+	-- write (`p` is a new table it may change and return), or nil and a message to show.
+	pick: ((p: P, ctx: Ctx, xyz: vector, raw: boolean) -> (P?, string?))?,
 }
 
 declare prism: {

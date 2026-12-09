@@ -432,8 +432,9 @@ pub(crate) fn raw_lens_warp_rows(s: &State, eng: &Engine, rec: &EditRecord) -> V
     .collect()
 }
 
-/// The Vignetting switch; its description says where the correction comes from. New raw
-/// photos start with it on ([`DEFAULT_RAW_TOOLS`]).
+/// The Vignetting switch; its description is the tool's status line (its `status` hook),
+/// which says where the correction comes from. New raw photos start with it on
+/// ([`DEFAULT_RAW_TOOLS`]).
 pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
     let raw = rec.raw.as_ref()?;
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
@@ -448,24 +449,26 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
     let source = match cached {
         Some((rev, text)) if rev == s.edit_rev => text,
         _ => {
-            use prism_tools::vignette_correction::{Source, source};
+            let status = def.callbacks.status.as_ref()?;
             // Every raw instance sees the same source metadata; the demosaic always exists.
             let ctx = eng.tool_ctx(rec, raw.demosaic.id).ok()?;
+            // Without an instance every switch is off.
+            let params = match inst {
+                Some(i) => i.params.clone(),
+                None => (LENS_SWITCHES.iter()).fold(def.default_params(), |p, k| p.with(k, false)),
+            };
             // Cache-only: `None` until a render of this edit has computed the probe.
-            // With Vignetting off the probe holds no correction, not an empty estimate.
-            let probe = inst
-                .filter(|_| on)
-                .and_then(|i| eng.frame_probe_value(rec, i.id).ok().flatten());
-            let found = source(&ctx, true, probe.as_deref());
-            if on && probe.is_none() && found == Source::Estimated {
-                // Whether the estimate found anything is not known yet: show the last
-                // known status and ask again on the next frame.
-                cached.map_or_else(|| "…".to_string(), |(_, text)| text)
-            } else {
-                let text = found.to_string();
-                s.vignette_source
-                    .replace(Some((rec.source.clone(), s.edit_rev, text.clone())));
-                text
+            let probe = inst.and_then(|i| eng.frame_probe_value(rec, i.id).ok().flatten());
+            match status(&params, &ctx, probe.as_deref()) {
+                Some(text) => {
+                    s.vignette_source
+                        .replace(Some((rec.source.clone(), s.edit_rev, text.clone())));
+                    text
+                }
+                // Nothing to say until the probe is computed: show the last known status
+                // and ask again on the next frame.
+                None if probe.is_none() => cached.map_or_else(|| "…".to_string(), |(_, text)| text),
+                None => String::new(),
             }
         }
     };
@@ -475,7 +478,7 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
             "Vignetting",
             on,
             false,
-            Some(&source),
+            (!source.is_empty()).then_some(source.as_str()),
         )
         .on_press(|s: &mut State| toggle_lens_switch(s, "vignetting")),
     )

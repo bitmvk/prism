@@ -569,6 +569,77 @@ fn white_balance_migrate() {
     no_hook_errors();
 }
 
+/// The neutral eyedropper: the editor's Rust maths took the working-space colour, the hook
+/// takes it as XYZ (D65) in f32, so the answers agree closely, not to the bit: within 0.001
+/// mired and 0.001 of Tint, and with the same message. Colours within 1e-5 of a brightness
+/// threshold may fall either side of it and are skipped.
+#[test]
+fn white_balance_pick() {
+    let _turn = serial();
+    use prism_core::color::{Cct, Primaries, WorkingSpace, rgb_matrix};
+    let def = tool("builtin.white_balance");
+    let pick = def.callbacks.pick.clone().expect("Luau pick");
+    assert_eq!(def.pick.as_deref(), Some("temperature"));
+    let working = WorkingSpace::default();
+    let to_xyz = working.to_xyz_d65();
+    let to_709 = rgb_matrix(&working.primaries, &Primaries::REC709);
+    let mut rng = Rng(12);
+    let (mut picked, mut refused, mut edge, mut worst) = (0, 0, 0, (0.0f64, 0.0f32));
+    for i in 0..20_000 {
+        let mut c = ctx(0.25);
+        if !rng.chance(3) {
+            c.as_shot = Some(Cct {
+                kelvin: rng.value(2000.0, 50000.0, &[2000.0, 50000.0, 6500.0, 5003.7]) as f64,
+                tint: rng.value(-150.0, 150.0, &[0.0, -150.0, 150.0]) as f64,
+            });
+        }
+        let p = def
+            .default_params()
+            .with("mode", ParamValue::Enum(rng.below(2)))
+            .with("temperature", rng.value(2000.0, 50000.0, &[6500.0]))
+            .with("tint", rng.value(-150.0, 150.0, &[0.0]));
+        // Mostly greys with a cast, then strong colours, the dark and bright ends, and a
+        // colour outside the working space's gamut now and then.
+        let grey = rng.value(0.001, 1.0, &[0.003, 0.0045, 0.9, 0.96]);
+        let cast = [0.02, 0.2, 1.0][i % 3];
+        let mut rgb = [0; 3].map(|_| grey * (1.0 + rng.f32(-cast, cast)));
+        if rng.chance(40) {
+            rgb[rng.below(3)] = rng.f32(-0.05, 0.0);
+        }
+        let raw = rng.chance(2);
+        let want = rust::white_balance_pick(&def, &c, &working, rgb, raw);
+        let xyz = to_xyz.apply(rgb.map(f64::from)).map(|v| v as f32);
+        let got = pick(&p, &c, xyz, raw);
+        let max = rgb.into_iter().fold(f32::MIN, f32::max);
+        let max_709 = to_709.apply(rgb.map(f64::from)).into_iter().fold(f64::MIN, f64::max) as f32;
+        let near = |v: f32, t: f32| (v - t).abs() <= 1e-5 * t.max(1.0);
+        if near(max, 0.004) || near(max, 0.95) || (!raw && near(max_709, 0.99)) {
+            edge += 1;
+            continue;
+        }
+        match want {
+            Err(msg) => {
+                refused += 1;
+                assert_eq!(got.params, None, "{rgb:?} raw {raw}: {msg}");
+                assert_eq!(got.message.as_deref(), Some(msg), "{rgb:?} raw {raw}");
+            }
+            Ok((t, n)) => {
+                picked += 1;
+                assert_eq!(got.message, None, "{rgb:?}");
+                let q = got.params.unwrap_or_else(|| panic!("{rgb:?} raw {raw}: no params"));
+                let (qt, qn) = (q.get::<f32>("temperature").unwrap(), q.get::<f32>("tint").unwrap());
+                let mired = (1e6 / f64::from(qt) - 1e6 / f64::from(t)).abs();
+                worst = (worst.0.max(mired), worst.1.max((qn - n).abs()));
+                assert!(mired < 1e-3 && (qn - n).abs() < 1e-3, "{rgb:?} {:?}: {qt} {qn} vs {t} {n}", c.as_shot);
+                assert_eq!(q.value("mode"), p.value("mode"), "the mode is on_change's to switch");
+            }
+        }
+    }
+    println!("white balance pick: {picked} picked, {refused} refused, {edge} on an edge; worst {worst:?}");
+    assert!(picked > 5000 && refused > 1000, "{picked} {refused}");
+    no_hook_errors();
+}
+
 // ── geometry ────────────────────────────────────────────────────────
 
 /// Geometry's input frames (Pt units): landscape, portrait, square, 16:9.
@@ -1010,6 +1081,64 @@ fn vignette_switches_and_migrate() {
     no_hook_errors();
 }
 
+/// The panel's status line: the hook against what the panel showed with the Rust
+/// `source`: its text, or nothing (the last line kept) while an estimate's probe is pending.
+/// The panel passed no probe with Vignetting off; the hook gets it and ignores it.
+#[test]
+fn vignette_status() {
+    let _turn = serial();
+    use crate::vignette_correction::{Source, source};
+    use prism_core::tool::ProbeValue;
+    let def = tool("builtin.raw.vignette");
+    let status = def.callbacks.status.clone().expect("Luau status");
+    let mut rng = Rng(25);
+    let profiled = prism_core::io::LensInfo {
+        camera_make: "Sony".into(),
+        camera_model: "NEX-7".into(),
+        lens_make: "Sony".into(),
+        lens_model: "E 16mm F2.8".into(),
+        focal_length: Some(16.0),
+        f_number: Some(4.5),
+        crop_factor: None,
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for i in 0..3000 {
+        let mut c = ctx(0.03);
+        match i % 4 {
+            0 => c.shading = Some(std::sync::Arc::new(gain_map(&mut rng))),
+            1 => c.lens = Some(std::sync::Arc::new(profiled.clone())),
+            2 => {
+                let mut lens = profiled.clone();
+                lens.focal_length = Some(rng.f32(10.0, 300.0));
+                lens.lens_model = ["E 16mm F2.8", "unknown"][rng.below(2)].into();
+                c.lens = Some(std::sync::Arc::new(lens));
+            }
+            _ => {}
+        }
+        let on = !rng.chance(4);
+        let p = def.default_params().with("vignetting", on).with("distortion", rng.chance(2));
+        let probe: Option<ProbeValue> = match rng.below(4) {
+            0 => None,
+            1 => Some(ProbeValue::default()),
+            2 => Some([-0.3, 0.05, 0.0, 1.0].into()),
+            _ => Some(ProbeValue { stat: [0.0, 0.0, 0.0, 2.0], data: vec![1.0; 40] }),
+        };
+        let shown = probe.as_ref().filter(|_| on);
+        let found = source(&c, true, shown);
+        let want = if on && shown.is_none() && found == Source::Estimated {
+            None
+        } else {
+            Some(found.to_string())
+        };
+        let got = status(&p, &c, probe.as_ref());
+        assert_eq!(got, want, "{i} {p:?} {probe:?}");
+        seen.insert(want.map(|w| w.split(':').next().unwrap().to_string()));
+    }
+    // Every source came up.
+    assert_eq!(seen.len(), 5, "{seen:?}");
+    no_hook_errors();
+}
+
 // ── AI mask ─────────────────────────────────────────────────────────
 
 /// A subject model that thresholds the image's green at its own input size, with matting
@@ -1170,6 +1299,17 @@ fn timings() {
     let t_lua = per_call(20_000, || lua(&mut q, &shot, &path));
     show("white balance on_change", t_rust, t_lua);
 
+    // The neutral eyedropper: its 60-step search calls `prism.cct_to_xy` 120 times.
+    let pick = wb.callbacks.pick.clone().unwrap();
+    let working = prism_core::color::WorkingSpace::default();
+    let rgb = [0.4f32, 0.32, 0.25];
+    let xyz = working.to_xyz_d65().apply(rgb.map(f64::from)).map(|v| v as f32);
+    show(
+        "white balance pick",
+        per_call(2000, || { let _ = std::hint::black_box(rust::white_balance_pick(&wb, &shot, &working, rgb, true)); }),
+        per_call(2000, || { std::hint::black_box(pick(&p, &shot, xyz, true)); }),
+    );
+
     let radial = tool("builtin.mask.radial");
     let p = radial.default_params().with("angle", 30.0f32);
     let (lh, ld) = (radial.callbacks.handles.clone().unwrap(), radial.callbacks.drag.clone().unwrap());
@@ -1298,6 +1438,19 @@ fn timings() {
         per_call(20, || drop(std::hint::black_box((fp.compute)(&p, &pc)))),
     );
 
+    // The status line on a large gain map (one 64 × 48 grid per Bayer site): it checks the
+    // map is usable, as `probe_needed` does.
+    let status = vignette.callbacks.status.clone().unwrap();
+    let mut shaded = ctx(0.03);
+    let grid = prism_core::io::GainGrid { points: [64, 48], origin: [0.0, 0.0], spacing: [0.016, 0.021], gains: vec![1.5; 64 * 48] };
+    shaded.shading = Some(std::sync::Arc::new(prism_core::io::GainMap { period: [2, 2], grids: vec![grid; 4] }));
+    let probe = crate::vignette_correction::correction(&shaded, &CpuImage { size: Size::new(0, 0), data: vec![] });
+    show(
+        "vignette status, 4 × 64 × 48 gains",
+        per_call(20, || { std::hint::black_box(crate::vignette_correction::source(&shaded, true, Some(&probe))); }),
+        per_call(20, || { std::hint::black_box(status(&p, &shaded, Some(&probe))); }),
+    );
+
     let presence = tool("builtin.presence");
     let fp = presence.callbacks.frame_probe.clone().unwrap();
     let p = presence_params(&presence, 30.0, 0.0, 0.0);
@@ -1355,6 +1508,7 @@ fn bitmap_mask_package() {
         bake: None,
         bake_params: None,
         probe_params: None,
+        pick: None,
         kind: ToolKind::Pixel {
             wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
                    \x20   if (p.bitmap == 0u) { return 0.0; }\n\

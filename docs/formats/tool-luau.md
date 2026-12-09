@@ -14,9 +14,9 @@ and in the editor `crates/prism-editor/src/bakes_tests.rs`. Example tools:
 [`docs/examples/spotlight`](../examples/spotlight) (handles, drag, migrate) and
 [`docs/examples/subject-vignette`](../examples/subject-vignette) (a bake with `prism.ml`).
 Every built-in tool with hooks has a `tool.luau` too (`crates/prism-tools/tools/*/tool.luau`),
-such as White Balance (`on_change`, `migrate`), the radial mask (handles, drag), Presence
-(`halo`, `probe`), Geometry (the maps, the crop box, linked values) and the AI mask
-(`bake` with `prism.ml`).
+such as White Balance (`on_change`, `migrate`, `pick`), the radial mask (handles, drag),
+Presence (`halo`, `probe`), Lens Corrections (`probe`, `status`), Geometry (the maps, the
+crop box, linked values) and the AI mask (`bake` with `prism.ml`).
 
 ## Declaring it
 
@@ -114,6 +114,8 @@ are annotated this way.
 | `probe` | `(p, ctx, img) -> stat, data` | stat 0, 0, 0, 0 and no data |
 | `probe_needed` | `(p, ctx) -> boolean` | true |
 | `lens_warp` | `(p) -> {distortion, chromatic_aberration}` | neither applied |
+| `status` | `(p, ctx, probe) -> string?` | no status |
+| `pick` | `(p, ctx, xyz, raw) -> (p?, string?)` | nothing written, no message |
 
 - `halo`: pixels of context the shader reads around each output pixel. Set it in `tool.toml`
   (`halo = …`) or here, not both.
@@ -155,6 +157,15 @@ are annotated this way.
 - `lens_warp` is for RAW-stage tools: which parts of the lens correction the file carries
   the develop applies, `{distortion = boolean, chromatic_aberration = boolean}` (a missing
   field is false). RAW Vignette's switches work this way.
+- `status` is a short line of text for the tool's panel, such as where a correction comes
+  from (Lens Corrections: "Camera data", "Lens profile: …", "Estimated"). `probe` is the
+  `stat` of the tool's [probe](#probe) result, 4 numbers as `core_probe()` reads them
+  (missing ones 0), read-only; not its `data`. It is nil while the probe isn't computed,
+  and for a tool without one. Return nil for no status. While the probe is
+  pending, a nil keeps the panel's last line ("…" when there is none), so a status that
+  depends on the probe can wait for it. The app asks again when the edit or the probe
+  changes. For now only the RAW panel shows it (Lens Corrections' Vignetting row).
+- `pick` is described in its own section below.
 
 ## Values
 
@@ -459,6 +470,44 @@ end
 - `p` and `ctx` are read-only, as for `halo`. `ctx` describes the frame at probe size.
 - A failing `probe` counts as no probe: stat 0, 0, 0, 0 and no data.
 
+## pick
+
+`pick` is the tool's eyedropper. `tool.toml` names the control its button sits on:
+
+```toml
+pick = "temperature"   # a param, or a field of a struct param ("band.hue")
+```
+
+The key and the hook come together: either one alone fails the install. The path must name
+a param or a field of a struct param (not a path through a `list`). The button shows on a
+`float`, `color` or `range` control, in place of that control's own eyedropper.
+
+While the button is armed, one finger on the photo moves a sample point; lifting it picks
+the colour of what the tool's instance gets as its input there (averaged over a few
+pixels), and calls the hook:
+
+```lua
+function hooks.pick(p, ctx, xyz, raw)
+  if xyz.y < 0.004 then return nil, "Too dark to pick" end
+  p.exposure = math.log(0.18 / xyz.y, 2)
+  return p
+end
+```
+
+- `xyz` is the colour as CIE XYZ with a D65 white (`vector.create(X, Y, Z)`): the working
+  space's linear RGB converted, adapted with Bradford when that space's white isn't D65.
+- `raw` is whether the photo is a raw mosaic (a camera raw file), whose channels don't clip
+  the way a JPEG's do.
+- `p` is a new table the hook may change and return, as in `drag`.
+- It returns the params to write, or nil and an optional message, which the app shows to
+  the user as it is ("Too dark to pick"). Returned params are checked as `migrate`'s are
+  ([Values](#values)).
+- The app writes each top-level param that differs from the instance's value, in
+  `tool.toml` order, as edits of their own: `on_change` runs after each, and later ones
+  are compared with what the earlier writes left. The whole pick is one undo step.
+
+White Balance's neutral pick is one (`crates/prism-tools/tools/white_balance/tool.luau`).
+
 ## The sandbox
 
 Each package has its own Luau VMs, so tools can't see each other.
@@ -476,8 +525,8 @@ Each package has its own Luau VMs, so tools can't see each other.
 Limits:
 
 - 16 MB of memory per VM.
-- 20 ms per hook call, and for the script's top level when it loads. A hook still running
-  then is stopped.
+- 20 ms per hook call (`status` and `pick` included), and for the script's top level when
+  it loads. A hook still running then is stopped.
 - `probe` and `on_change` have 100 ms: they run once per change, not per frame drawn.
   `bake` has larger ones (see [probe](#probe) and [bake](#limits)).
 

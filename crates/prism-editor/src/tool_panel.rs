@@ -384,7 +384,7 @@ impl Ctl<'_> {
                 0.0,
                 *unit,
                 self.width,
-                self.neutral_eyedropper(&path),
+                self.eyedropper(label, kind, &path, eyedropper::Size::Label),
                 self.track_h,
             ),
             (K::Int { default, min, max }, V::Int(x)) => widgets::slider(

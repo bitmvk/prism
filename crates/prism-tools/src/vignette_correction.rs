@@ -17,21 +17,23 @@
 //! `data` (layout in [`encode_gain_map`]).
 //!
 //! The hooks are in the tool's `tool.luau`, which reads the file's shading and the lens
-//! profile through `ctx`. This module keeps what the app shows ([`source`]) and the
-//! helpers both share; the Rust hooks it had (`frame_probe`, `estimate` and the rest) are
-//! test-only, the reference the conformance tests hold the Luau port to.
+//! profile through `ctx`, and names the correction's source in the panel (`status`). This
+//! module keeps the helpers they share with the app's tests; the Rust hooks it had
+//! (`frame_probe`, `estimate`, `source` and the rest) are test-only, the reference the
+//! conformance tests hold the Luau port to.
 
 use prism_core::io::GainMap;
-use prism_core::tool::{Ctx, ProbeValue};
+use prism_core::tool::ProbeValue;
 #[cfg(test)]
 use {
-    prism_core::tool::{CpuImage, FrameProbe, LensWarpParts, ProbeCtx},
+    prism_core::tool::{CpuImage, Ctx, FrameProbe, LensWarpParts, ProbeCtx},
     prism_core::{ParamValue, Params},
     std::f32::consts::{PI, TAU},
     std::sync::Arc,
 };
 
 /// Where the correction comes from, for the status line.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     /// Shading data embedded in the file (a DNG GainMap opcode or a manufacturer makernote
@@ -47,6 +49,7 @@ pub enum Source {
     Unavailable,
 }
 
+#[cfg(test)]
 impl std::fmt::Display for Source {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -68,6 +71,7 @@ impl std::fmt::Display for Source {
 /// is a raw mosaic (the tool only runs on those). `probe` is the tool's probe value when
 /// known ([`prism_core::Engine::frame_probe_value`]): an estimate that came out empty is
 /// then `Unavailable`. Without it, the estimate path reports `Estimated`.
+#[cfg(test)]
 pub fn source(ctx: &Ctx, mosaic: bool, probe: Option<&ProbeValue>) -> Source {
     if !mosaic {
         return Source::Unavailable;
@@ -105,6 +109,7 @@ pub fn correction(ctx: &Ctx, input: &CpuImage) -> ProbeValue {
 
 /// The lens profile for the photo (a user profile or the embedded lensfun one), when its
 /// gains stay within [`GAIN_RANGE`].
+#[cfg(test)]
 fn lens_profile(ctx: &Ctx) -> Option<crate::lensfun::Profile> {
     let info = ctx.lens.as_deref()?;
     crate::lensfun::profile(info, crate::lensfun::user_profiles(ctx))
@@ -173,6 +178,7 @@ pub const GAIN_RANGE: [f32; 2] = [0.25, 8.0];
 
 /// Whether the radial falloff `k` keeps its gain `1 / c(r)` within [`GAIN_RANGE`] from
 /// the centre to the corners.
+#[cfg(test)]
 fn radial_in_range(k: [f32; 3]) -> bool {
     (0..=64).all(|i| {
         let c = falloff_at(k, i as f32 / 64.0);

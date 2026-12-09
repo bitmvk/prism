@@ -19,7 +19,7 @@ use prism_core::params::{
 };
 use crate::{LensProfile, LensProfileFor};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
-use prism_core::tool::{Ctx, Handle, HandleShape, LensWarpParts, Phase, ProbeValue, StrokeEvent};
+use prism_core::tool::{Ctx, Handle, HandleShape, LensWarpParts, Phase, Picked, ProbeValue, StrokeEvent};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -815,6 +815,36 @@ pub(crate) fn probe_from_lua(r: &mlua::MultiValue) -> Conv<ProbeValue> {
             .collect::<Conv<_>>()?;
     }
     Ok(out)
+}
+
+/// A probe result for `status`: its `stat`, 4 numbers, as `probe` returns it, read-only.
+/// Not its `data`, up to 65536 numbers to convert on every call.
+pub(crate) fn probe_stat_to_lua(lua: &Lua, v: &ProbeValue) -> mlua::Result<Value> {
+    let t = array(lua, v.stat.iter().map(|x| Ok(Value::Number(f64::from(*x)))))?;
+    freeze(&t);
+    Ok(t)
+}
+
+/// `vector.create(x, y, z)` of three f32s (`pick`'s colour).
+pub(crate) fn vec3_to_lua(v: [f32; 3]) -> Value {
+    vec3(v[0], v[1], v[2])
+}
+
+/// What `pick` returns: the params table (checked like `migrate`'s against `old`, what the
+/// hook got) or nil, then a message or nil.
+pub(crate) fn picked_from_lua(specs: &[ParamSpec], r: &mlua::MultiValue, old: &Params) -> Conv<Picked> {
+    let mut vals = r.iter();
+    let params = match vals.next() {
+        None | Some(Value::Nil) => None,
+        Some(Value::Table(t)) => Some(params_from_lua(specs, t, old)?),
+        Some(v) => return Err(format!("pick: expected the params table or nil, got {}", type_of(v))),
+    };
+    let message = match vals.next() {
+        None | Some(Value::Nil) => None,
+        Some(Value::String(m)) => Some(m.to_str().map_err(lua_err)?.to_string()),
+        Some(v) => return Err(format!("pick: expected a message (a string) or nil, got {}", type_of(v))),
+    };
+    Ok(Picked { params, message })
 }
 
 // ── helpers ─────────────────────────────────────────────────────────

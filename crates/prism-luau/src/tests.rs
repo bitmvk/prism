@@ -1,7 +1,7 @@
 use super::*;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{ParamValue, Stroke, StrokePoint};
-use prism_core::tool::{Ctx, HandleShape, Phase, StrokeEvent};
+use prism_core::tool::{Ctx, HandleShape, Phase, Picked, StrokeEvent};
 
 const PARAMS: &str = r#"
 [[params]]
@@ -1257,6 +1257,95 @@ fn a_bad_probe_counts_as_none() {
     assert!(e.contains("`probe_needed` without `probe`"), "{e}");
     let e = tool("t.frame_probe", "return { frame_probe = function() end }").unwrap_err();
     assert!(e.contains("it is `probe` in Luau"), "{e}");
+}
+
+// ── status and pick ─────────────────────────────────────────────────
+
+#[test]
+fn status_gets_the_probe_stat() {
+    let def = tool(
+        "t.status",
+        r#"
+        return { status = function(p, ctx, probe)
+          if not probe then return if p.on then nil else "no probe" end
+          if probe[4] == 1 then return 1 + true end
+          if probe[4] == 2 then return 5 end
+          return string.format("%g %g %g %g / %d", probe[1], probe[2], probe[3], probe[4], #probe)
+        end }
+        "#,
+    )
+    .unwrap();
+    let status = def.callbacks.status.as_ref().expect("status is attached");
+    let p = def.default_params();
+    assert_eq!(status(&p, &ctx(), None).as_deref(), Some("no probe"));
+    assert_eq!(status(&p.clone().with("on", true), &ctx(), None), None, "nil is no status");
+    let v = ProbeValue { stat: [0.5, 2.0, 0.0, 0.0], data: vec![3.0, 4.0] };
+    assert_eq!(status(&p, &ctx(), Some(&v)).as_deref(), Some("0.5 2 0 0 / 4"), "the stat, not the data");
+    assert!(errors_of("t.status").is_empty());
+    // An error, or something not a string, is no status.
+    assert_eq!(status(&p, &ctx(), Some(&[0.0, 0.0, 0.0, 1.0].into())), None);
+    assert_eq!(status(&p, &ctx(), Some(&[0.0, 0.0, 0.0, 2.0].into())), None);
+    let e = errors_of("t.status");
+    assert!(e.len() == 1 && e[0].contains("attempt to perform arithmetic"), "{e:?}");
+}
+
+#[test]
+fn status_and_pick_have_the_hook_limit() {
+    let def = tool(
+        "t.slow_status",
+        "return { status = function() while true do end end, pick = function() while true do end end }",
+    )
+    .unwrap();
+    let p = def.default_params();
+    let t = Instant::now();
+    assert_eq!((def.callbacks.status.as_ref().unwrap())(&p, &ctx(), None), None);
+    let spent = t.elapsed();
+    assert!(spent >= HOOK_TIME && spent < PROBE_TIME, "{spent:?}");
+    let t = Instant::now();
+    assert_eq!((def.callbacks.pick.as_ref().unwrap())(&p, &ctx(), [0.2; 3], false), Picked::default());
+    let spent = t.elapsed();
+    assert!(spent >= HOOK_TIME && spent < PROBE_TIME, "{spent:?}");
+    errors_of("t.slow_status");
+}
+
+#[test]
+fn pick_returns_checked_params_or_a_message() {
+    let def = tool(
+        "t.pick",
+        r#"
+        return { pick = function(p, ctx, xyz, raw)
+          if xyz.y < 0.01 then return nil, "Too dark to pick" end
+          if xyz.y > 0.9 then return nil end
+          if xyz.y > 0.8 then return { nope = 1 } end
+          p.amount = xyz.x - xyz.z
+          p.on = raw
+          return p
+        end }
+        "#,
+    )
+    .unwrap();
+    let pick = def.callbacks.pick.as_ref().expect("pick is attached");
+    let p = def.default_params().with("count", 3);
+    let r = pick(&p, &ctx(), [0.5, 0.3, 0.25], true);
+    assert_eq!(r.message, None);
+    let got = r.params.expect("params");
+    assert_eq!(got.get::<f32>("amount"), Some(0.25));
+    assert_eq!(got.get::<bool>("on"), Some(true));
+    assert_eq!(got.get::<i32>("count"), Some(3), "the rest as they were");
+    // Clamped like any write.
+    let got = pick(&p, &ctx(), [5.0, 0.3, 0.0], false).params.unwrap();
+    assert_eq!(got.get::<f32>("amount"), Some(1.0));
+    assert_eq!(got.get::<bool>("on"), Some(false));
+    assert_eq!(
+        pick(&p, &ctx(), [0.5, 0.001, 0.5], false),
+        Picked { params: None, message: Some("Too dark to pick".into()) }
+    );
+    assert_eq!(pick(&p, &ctx(), [0.5, 0.95, 0.5], false), Picked::default());
+    assert!(errors_of("t.pick").is_empty());
+    // Params that don't check out are a failure: nothing.
+    assert_eq!(pick(&p, &ctx(), [0.5, 0.85, 0.5], false), Picked::default());
+    let e = errors_of("t.pick");
+    assert!(e.len() == 1 && e[0].contains("nope"), "{e:?}");
 }
 
 // ── lens data ───────────────────────────────────────────────────────

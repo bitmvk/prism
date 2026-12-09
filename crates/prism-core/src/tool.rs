@@ -525,6 +525,19 @@ pub type MigrateFn = Arc<dyn Fn(u32, Params) -> Result<Params, String> + Send + 
 /// Runs after one value at `changed` was written through [`ToolDef::apply_param`]; may
 /// update other, linked values (see [`Callbacks::on_change`]).
 pub type OnChangeFn = Arc<dyn Fn(&mut Params, &Ctx, &ParamPath) + Send + Sync>;
+/// A short status line for the tool's panel, given its probe result when known; see
+/// [`Callbacks::status`].
+pub type StatusFn = Arc<dyn Fn(&Params, &Ctx, Option<&ProbeValue>) -> Option<String> + Send + Sync>;
+/// The eyedropper: what a pick of a colour (CIE XYZ, D65 white) makes of the params, on a
+/// raw mosaic photo or not; see [`Callbacks::pick`].
+pub type PickFn = Arc<dyn Fn(&Params, &Ctx, [f32; 3], bool) -> Picked + Send + Sync>;
+
+/// What a [`PickFn`] answers: the new params, or none and why (shown to the user).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picked {
+    pub params: Option<Params>,
+    pub message: Option<String>,
+}
 
 /// Optional CPU-side behaviour: the engine's seam to a tool's hooks. Only `prism-luau`
 /// builds these for tools, from their `tool.luau` (built-ins included), so most fields
@@ -572,6 +585,13 @@ pub struct Callbacks {
     /// Normal blending such an instance is skipped like an untouched one
     /// ([`crate::edit::Instance::is_identity`]).
     pub identity: Option<IdentityFn>,
+    /// A short status line for the tool's panel (where Lens Corrections' vignetting comes
+    /// from). Its probe result is `None` while it isn't computed; `None` back means no
+    /// status, or, while the probe is pending, that the panel keeps its last one.
+    pub status: Option<StatusFn>,
+    /// The eyedropper on the control [`ToolDef::pick`] names: the params a picked colour
+    /// gives, or a message (White Balance's neutral pick).
+    pub pick: Option<PickFn>,
 }
 
 impl std::fmt::Debug for Callbacks {
@@ -592,6 +612,8 @@ impl std::fmt::Debug for Callbacks {
             .field("frame_probe", &set(self.frame_probe.is_some()))
             .field("lens_warp", &set(self.lens_warp.is_some()))
             .field("identity", &set(self.identity.is_some()))
+            .field("status", &set(self.status.is_some()))
+            .field("pick", &set(self.pick.is_some()))
             .finish()
     }
 }
@@ -644,6 +666,10 @@ pub struct ToolDef {
     /// engine keeps a probe's result while only other params change. `None` (absent) means
     /// every param ([`Self::probe_key`]).
     pub probe_params: Option<Vec<String>>,
+    /// `pick` in `tool.toml`: the param path (`"temperature"`, `"band.hue"`) of the control
+    /// the tool's eyedropper button sits on. Set exactly when the tool has a
+    /// [`Callbacks::pick`] ([`Self::check_hooks`]).
+    pub pick: Option<String>,
     pub kind: ToolKind,
     pub callbacks: Callbacks,
 }
@@ -669,7 +695,8 @@ impl ToolDef {
     }
 
     /// Refuses a declared `bake` mode or `bake_params` on a tool without a bake callback,
-    /// and `probe_params` on one without a frame probe. Run once the callbacks are attached.
+    /// `probe_params` on one without a frame probe, and `pick` without a pick callback or
+    /// the reverse. Run once the callbacks are attached.
     pub fn check_hooks(&self) -> Result<(), String> {
         let needs = |key: &str, hook: &str| format!("`{key}` in tool.toml needs `{hook}` in tool.luau");
         if self.callbacks.bake.is_none() {
@@ -682,6 +709,13 @@ impl ToolDef {
         }
         if self.probe_params.is_some() && self.callbacks.frame_probe.is_none() {
             return Err(needs("probe_params", "probe"));
+        }
+        match (&self.pick, &self.callbacks.pick) {
+            (Some(_), None) => return Err(needs("pick", "pick")),
+            (None, Some(_)) => {
+                return Err("`pick` in tool.luau needs `pick = \"<param path>\"` in tool.toml".into());
+            }
+            _ => {}
         }
         Ok(())
     }

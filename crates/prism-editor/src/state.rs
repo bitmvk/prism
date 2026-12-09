@@ -389,8 +389,8 @@ pub struct State {
     /// where `prefix_sig` covers `source`, `raw`, and every stack entry strictly before `id`.
     /// Eliminates redundant `Engine::plan_for` calls on the UI thread during geometry drags.
     pub(crate) cached_tool_ctx: RefCell<Option<CachedToolCtx>>,
-    /// Vignette Correction's status line for the open photo, keyed by the source and the
-    /// edit revision it was worked out for, so the lens profile lookup does not run every
+    /// Lens Corrections' status line for the open photo (its `status` hook), keyed by the
+    /// source and the edit revision it was worked out for, so the hook does not run every
     /// frame.
     pub(crate) vignette_source: RefCell<Option<(prism_core::edit::SourceRef, u64, String)>>,
     /// Whether the open photo carries distortion and chromatic aberration data

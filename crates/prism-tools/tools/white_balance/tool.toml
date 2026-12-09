@@ -20,6 +20,9 @@ identity_at_default = true
 # two White Balance instances compound, the second correcting the first one's output again.
 # Temp and Tint ranges are Lightroom's, and the decoder clamps as-shot whites to them
 # (`Cct::KELVIN_RANGE` / `TINT_RANGE` must match).
+# The neutral eyedropper (`pick` in tool.luau) sits on Temp and sets Temp and Tint.
+pick = "temperature"
+
 [luau]
 api = 1
 

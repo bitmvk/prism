@@ -1,6 +1,7 @@
 --!strict
 -- builtin.raw.vignette (Lens Corrections): which parts of the file's lens warp the develop
--- applies, and the vignetting correction its shader divides photosites by.
+-- applies, the vignetting correction its shader divides photosites by, and the panel's line
+-- naming where that correction comes from.
 --
 -- The correction comes from the first source that has one:
 -- 1. the file's own shading gains (`ctx.shading`, a DNG GainMap or a maker note table), one
@@ -358,6 +359,27 @@ function hooks.probe(p: Params, ctx: Ctx, img: Image?): ({ number }, { number }?
 		return { 0 }
 	end
 	return { k[1], k[2], k[3], 1 }
+end
+
+-- The panel's status line: where the vignetting correction comes from. On the estimate's
+-- path it needs the probe: nil while that isn't computed (the panel keeps its last line),
+-- "Unavailable" when the estimate found no falloff. With Vignetting off the probe holds no
+-- correction, so it isn't read.
+function hooks.status(p: Params, ctx: Ctx, probe: { number }?): string?
+	if ctx.shading and encode_gain_map(ctx.shading) then
+		return "Camera data"
+	end
+	local profile = ctx.lens_profile
+	if profile and profile_k(ctx) then
+		return "Lens profile: " .. profile.lens .. (if profile.imported then " (imported)" else "")
+	end
+	if not on(p.vignetting) then
+		return "Estimated"
+	end
+	if not probe then
+		return nil
+	end
+	return if probe[4] == 0 then "Unavailable" else "Estimated"
 end
 
 -- The parts of the file's lens warp the develop applies.

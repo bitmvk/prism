@@ -110,9 +110,9 @@ fn note_native_code() {
 }
 
 /// The hooks a `tool.luau` may define (API 1).
-const HOOKS: [&str; 15] = [
+const HOOKS: [&str; 17] = [
     "halo", "inverse", "forward", "bounds", "handles", "drag", "stroke", "migrate", "on_change",
-    "identity", "bake_size", "bake", "probe", "probe_needed", "lens_warp",
+    "identity", "bake_size", "bake", "probe", "probe_needed", "lens_warp", "status", "pick",
 ];
 
 /// A lens's vignetting profile from the app's lens database (lensfun, and the user's
@@ -631,6 +631,34 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
             }
             // Attached with `probe`.
             "probe_needed" => {}
+            "status" => {
+                // Failing, it says nothing.
+                cb.status = Some(Arc::new(move |p, ctx, probe| {
+                    s.call(hook, |a, f| {
+                        let probe = match probe {
+                            Some(v) => values::probe_stat_to_lua(a.lua, v)?,
+                            None => Value::Nil,
+                        };
+                        match f.call::<Value>((a.p(p)?, a.ctx(ctx)?, probe))? {
+                            Value::Nil => Ok(None),
+                            Value::String(t) => Ok(Some(t.to_str()?.to_string())),
+                            v => conv(Err(format!("status: expected a string or nil, got {}", values::type_of(&v)))),
+                        }
+                    })
+                    .flatten()
+                }))
+            }
+            "pick" => {
+                // Failing, it changes nothing and says nothing (the error is reported).
+                cb.pick = Some(Arc::new(move |p, ctx, xyz, raw| {
+                    s.call(hook, |a, f| {
+                        let args = (a.fresh(p)?, a.ctx(ctx)?, values::vec3_to_lua(xyz), raw);
+                        let r = f.call::<mlua::MultiValue>(args)?;
+                        conv(values::picked_from_lua(&s.specs, &r, p))
+                    })
+                    .unwrap_or_default()
+                }))
+            }
             "bake" => {
                 // Runs on the thread that called `Engine::bake` (a worker), in its own VM.
                 cb.bake = Some(Arc::new(move |cx: BakeCtx| {

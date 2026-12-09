@@ -8,10 +8,20 @@
 
 use prism_core::geom::Rect;
 use prism_core::io::{PathSource, SourceImage};
-use prism_core::{Size, tool::Ctx};
-use prism_tools::vignette_correction::{Source, source};
+use prism_core::{Size, tool::{Ctx, ProbeValue}};
 use std::collections::BTreeMap;
 use std::path::Path;
+
+/// Lens Corrections' panel status, from its `status` hook, at its defaults.
+fn status(ctx: &Ctx, probe: Option<&ProbeValue>) -> Option<String> {
+    static DEF: std::sync::OnceLock<prism_core::ToolDef> = std::sync::OnceLock::new();
+    let def = DEF.get_or_init(|| {
+        (prism_tools::tools().into_iter())
+            .find(|d| d.id.0 == "builtin.raw.vignette")
+            .unwrap()
+    });
+    (def.callbacks.status.as_ref().unwrap())(&def.default_params(), ctx, probe)
+}
 
 fn ctx_for(img: &SourceImage) -> Ctx {
     let mut ctx = Ctx::new(
@@ -65,8 +75,8 @@ fn vendor_shading_tables_are_plausible_and_used() {
             eprintln!("{name}: no vendor shading table");
             let ctx = ctx_for(&img);
             assert_ne!(
-                source(&ctx, true, None),
-                Source::Camera,
+                status(&ctx, None).as_deref(),
+                Some("Camera data"),
                 "{name}: no table, but the tool claims camera data"
             );
             continue;
@@ -112,8 +122,8 @@ fn vendor_shading_tables_are_plausible_and_used() {
         );
         let ctx = ctx_for(&img);
         assert_eq!(
-            source(&ctx, true, None),
-            Source::Camera,
+            status(&ctx, None).as_deref(),
+            Some("Camera data"),
             "{name}: the tool must use the file's table"
         );
         eprintln!(
@@ -141,5 +151,5 @@ fn vendor_shading_tables_are_plausible_and_used() {
 fn a_file_without_shading_is_not_reported_as_camera() {
     let mut ctx = Ctx::new(1.0, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
     ctx.shading = None;
-    assert_ne!(source(&ctx, true, None), Source::Camera);
+    assert_ne!(status(&ctx, None).as_deref(), Some("Camera data"));
 }
