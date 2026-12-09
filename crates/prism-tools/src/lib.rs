@@ -1964,15 +1964,17 @@ fn infallible(f: fn(u32, Params) -> Params) -> MigrateFn {
 /// tool was tested with, and mixing the two per hook would make one tool run code from two
 /// places. A data-only built-in package (`builtin.grain`) gets its Luau hooks like any other.
 /// A Luau `bake` runs `prism.ml` on the engine's [`ai_mask::MaskModels`]. Fails when the
-/// `tool.luau` doesn't load.
+/// `tool.luau` doesn't load, or `tool.toml` declares a `bake` mode for a tool that ends up
+/// without a bake hook ([`ToolDef::check_bake`]).
 pub fn attach_hooks(def: &mut ToolDef) -> Result<(), String> {
     if attach_callbacks(def) {
-        return match def.luau {
-            Some(_) => prism_luau::check(def),
-            None => Ok(()),
-        };
+        if def.luau.is_some() {
+            prism_luau::check(def)?;
+        }
+    } else {
+        prism_luau::attach_with(def, Arc::new(luau_ml))?;
     }
-    prism_luau::attach_with(def, Arc::new(luau_ml))
+    def.check_bake()
 }
 
 /// The models a Luau bake's `prism.ml` runs: the engine's AI mask models, if set.

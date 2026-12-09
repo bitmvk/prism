@@ -231,9 +231,13 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
         epoch: Instant::now(),
     };
     let c = clock.clone();
-    lua.set_interrupt(move |_| {
+    lua.set_interrupt(move |lua| {
         if c.epoch.elapsed().as_nanos() as u64 > c.deadline.load(Ordering::Relaxed) {
             Err(mlua::Error::runtime(format!("ran longer than {}", show(limits.time))))
+        } else if (lua.app_data_ref::<bake::BakeState>())
+            .is_some_and(|s| s.cancel.load(Ordering::Relaxed))
+        {
+            Err(mlua::Error::runtime("cancelled"))
         } else {
             Ok(VmState::Continue)
         }
@@ -500,6 +504,7 @@ impl Script {
         lua.set_app_data(bake::BakeState {
             working: cx.working,
             ml: (self.ml)(&cx.ctx),
+            cancel: cx.cancel.clone(),
         });
         let r = vm.timed(|| {
             let input = lua.create_userdata(bake::Image::input(cx.input))?;

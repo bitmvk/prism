@@ -11,7 +11,7 @@
 
 use crate::params::{ParamKind, ParamSpec, Params, Unit};
 use crate::tool::{
-    Advisory, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, GeometryDef, HaloFn, Icon,
+    Advisory, BakeMode, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, GeometryDef, HaloFn, Icon,
     InputKind, LuauScript, Pass, Placement, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use serde::Deserialize;
@@ -119,6 +119,11 @@ struct Manifest {
     /// Required exactly when the package has a `tool.luau`.
     #[serde(default)]
     luau: Option<LuauManifest>,
+    /// When the app runs the tool's `bake`: `"auto"` (the default) or `"manual"`
+    /// ([`BakeMode`]). Allowed only on a tool with a bake hook, which this crate can't see:
+    /// [`ToolDef::check_bake`] refuses it once the callbacks are attached.
+    #[serde(default)]
+    bake: Option<BakeMode>,
     kind: KindManifest,
 }
 
@@ -544,6 +549,7 @@ impl ToolDef {
             icon_from: m.icon_from,
             loop_budget,
             luau,
+            bake: m.bake,
             kind,
             callbacks,
         })
@@ -678,6 +684,27 @@ writes = { name = "out", format = "rgba32f" }
         let next = LUAU_API.end() + 1;
         assert!(matches!(with(&format!("[luau]\napi = {next}\n"), true), Err(PackageError::LuauApi(n)) if n == next));
         assert!(with("[luau]\napi = 1\nentry = \"x\"\n", true).is_err(), "unknown keys");
+    }
+
+    #[test]
+    fn the_bake_key_names_a_mode() {
+        let with = |line: &str| {
+            let manifest = MANIFEST.replace("[kind]", &format!("{line}\n[kind]"));
+            build(&[
+                ("tool.toml", manifest.as_str()),
+                ("icon.svg", "<svg/>"),
+                ("main.wgsl", "fn main() {}\n"),
+            ])
+        };
+        assert_eq!(with("").unwrap().bake, None);
+        assert_eq!(with("bake = \"auto\"").unwrap().bake, Some(BakeMode::Auto));
+        assert_eq!(with("bake = \"manual\"").unwrap().bake, Some(BakeMode::Manual));
+        assert!(with("bake = \"later\"").is_err(), "only auto or manual");
+        // Without a bake callback no mode applies, and a declared one is refused.
+        let manual = with("bake = \"manual\"").unwrap();
+        assert_eq!(manual.bake_mode(), None);
+        assert!(manual.check_bake().is_err());
+        assert!(with("").unwrap().check_bake().is_ok());
     }
 
     #[test]

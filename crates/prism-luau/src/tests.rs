@@ -442,6 +442,7 @@ fn bake(def: &ToolDef) -> Result<Vec<(String, prism_core::tool::Blob)>, String> 
         working: WorkingSpace::default(),
         ctx: ctx(),
         params: def.default_params(),
+        cancel: Default::default(),
     };
     pollster::block_on((def.callbacks.bake.as_ref().expect("a bake"))(cx))
 }
@@ -682,6 +683,36 @@ fn host_calls_dont_count_toward_the_bake_time() {
     let e = bake(&slow).unwrap_err();
     assert!(e.contains("ran longer than 100 ms"), "{e}");
     assert!(t.elapsed() < Duration::from_secs(2));
+}
+
+/// Setting the bake's `cancel` flag stops a running script at its next instruction.
+#[test]
+fn a_cancelled_bake_stops() {
+    let def = limited(
+        "t.cancel",
+        "return { bake = function() while true do end end }",
+        None,
+        BAKE_TIME,
+        BAKE_BUFFERS,
+    );
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cx = BakeCtx {
+        input: input(),
+        working: WorkingSpace::default(),
+        ctx: ctx(),
+        params: def.default_params(),
+        cancel: cancel.clone(),
+    };
+    let flag = cancel.clone();
+    let stop = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let t = Instant::now();
+    let e = pollster::block_on((def.callbacks.bake.as_ref().unwrap())(cx)).unwrap_err();
+    stop.join().unwrap();
+    assert!(e.contains("cancelled"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(2), "well before the 30 s limit");
 }
 
 #[test]
