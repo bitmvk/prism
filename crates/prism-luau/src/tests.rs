@@ -292,6 +292,54 @@ fn a_bad_write_back_leaves_the_params_and_reports() {
     }
 }
 
+/// Read-only hooks share one cached params table per VM, kept up to date key by key. It is
+/// read-only throughout, so a hook's writes can't reach the next call.
+#[test]
+fn read_only_hooks_get_a_frozen_up_to_date_table() {
+    let def = tool(
+        "t.cache",
+        r#"
+        local seen = nil
+        return {
+          halo = function(p)
+            for _, write in {
+              function() p.amount = 1 end,
+              function() p.band.hue = 1 end,
+              function() p.box.min = vector.zero end,
+              function() table.insert(p.curve, vector.one) end,
+              function() rawset(p, "amount", 1) end,
+              function() setmetatable(p, {}) end,
+            } do
+              assert(not pcall(write), "p is read-only")
+            end
+            -- The same table each call: the cache.
+            assert(seen == nil or seen == p)
+            seen = p
+            return math.round(p.amount * 100) + 1000 * p.count + (if p.model == nil then 5000 else 0)
+          end,
+          drag = function(p) p.amount = 0.25; p.band.hue = 3 end,
+        }
+        "#,
+    )
+    .unwrap();
+    let (halo, drag) = (def.callbacks.halo.as_ref().unwrap(), def.callbacks.drag.as_ref().unwrap());
+    let a = def.default_params().with("amount", 0.5f32);
+    let mut b = a.clone().with("count", 3).with("amount", -0.1f32);
+    b.0.remove("model");
+    for _ in 0..2 {
+        // Alternating between two instances' params, each call sees its own.
+        assert_eq!(halo(&a, &ctx()), 1050, "{:?}", errors_of("t.cache"));
+        assert_eq!(halo(&b, &ctx()), 7990, "{:?}", errors_of("t.cache"));
+    }
+    // A mutating hook changes its own table, not the cached one.
+    let mut c = a.clone();
+    drag(&mut c, &ctx(), "x", Pt::new(0.0, 0.0));
+    assert_eq!(c.get::<f32>("amount"), Some(0.25));
+    assert_eq!(halo(&a, &ctx()), 1050);
+    assert_eq!(halo(&c, &ctx()), 1025);
+    assert!(errors_of("t.cache").is_empty());
+}
+
 #[test]
 fn geometry_handles_and_strokes_convert() {
     let def = tool(

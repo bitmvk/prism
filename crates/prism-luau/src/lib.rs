@@ -29,8 +29,10 @@ pub use bake::{MAX_SIDE, Ml, MlFor, MlKind, MlQuality};
 
 use mlua::chunk::Compiler;
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, VmState};
+use prism_core::color::Cct;
+use prism_core::geom::{Rect, Size};
 use prism_core::params::{ParamPath, ParamSpec, Params};
-use prism_core::tool::{BakeCtx, Blob, LuauScript, ToolDef, ToolId};
+use prism_core::tool::{BakeCtx, Blob, Ctx, LuauScript, ToolDef, ToolId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -198,22 +200,28 @@ impl Clock {
     }
 }
 
+/// Runs `f` with `time` on `clock` to finish.
+fn timed<R>(clock: &Clock, time: Duration, f: impl FnOnce() -> R) -> R {
+    let until = clock.epoch.elapsed() + time;
+    (clock.deadline).store(until.as_nanos() as u64, Ordering::Relaxed);
+    let r = f();
+    clock.deadline.store(u64::MAX, Ordering::Relaxed);
+    r
+}
+
 /// A sandboxed VM with the script's hooks.
 struct Vm {
     lua: Lua,
     hooks: HashMap<&'static str, Function>,
     clock: Clock,
     limits: Limits,
+    cache: Cache,
 }
 
 impl Vm {
     /// Runs `f` with the VM's time limit to finish.
     fn timed<R>(&self, f: impl FnOnce() -> R) -> R {
-        let until = self.clock.epoch.elapsed() + self.limits.time;
-        (self.clock.deadline).store(until.as_nanos() as u64, Ordering::Relaxed);
-        let r = f();
-        self.clock.deadline.store(u64::MAX, Ordering::Relaxed);
-        r
+        timed(&self.clock, self.limits.time, f)
     }
 
     /// What an error of this VM says ([`describe`]).
@@ -283,6 +291,7 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
         hooks: HashMap::new(),
         clock,
         limits,
+        cache: Cache::default(),
     };
     let chunk = vm.lua.load(script.source.as_str()).set_name("=tool.luau");
     let returned: Value = vm.timed(|| chunk.eval()).map_err(err)?;
@@ -362,8 +371,8 @@ fn attach_limited(def: &mut ToolDef, ml: MlFor, bake_limits: Limits) -> Result<(
         match hook {
             "halo" => {
                 cb.halo = Some(Arc::new(move |p, ctx| {
-                    s.call(hook, |lua, f| {
-                        let r = f.call::<Value>((s.p(lua, p)?, ctx_to_lua(lua, ctx)?))?;
+                    s.call(hook, |a, f| {
+                        let r = f.call::<Value>((a.p(p)?, a.ctx(ctx)?))?;
                         conv(values::count_from_lua(&r, "halo"))
                     })
                     .unwrap_or(0)
@@ -372,8 +381,8 @@ fn attach_limited(def: &mut ToolDef, ml: MlFor, bake_limits: Limits) -> Result<(
             "bake_size" => {
                 // Failing, it asks for nothing: the full resolution.
                 cb.bake_size = Some(Arc::new(move |p, ctx| {
-                    s.call(hook, |lua, f| {
-                        let r = f.call::<Value>((s.p(lua, p)?, ctx_to_lua(lua, ctx)?))?;
+                    s.call(hook, |a, f| {
+                        let r = f.call::<Value>((a.p(p)?, a.ctx(ctx)?))?;
                         conv(values::count_from_lua(&r, "bake_size"))
                     })
                     .unwrap_or(u32::MAX)
@@ -381,8 +390,8 @@ fn attach_limited(def: &mut ToolDef, ml: MlFor, bake_limits: Limits) -> Result<(
             }
             "inverse" | "forward" => {
                 let map: prism_core::tool::MapFn = Arc::new(move |p, ctx, pt| {
-                    s.call(hook, |lua, f| {
-                        let args = (s.p(lua, p)?, ctx_to_lua(lua, ctx)?, pt_to_lua(pt));
+                    s.call(hook, |a, f| {
+                        let args = (a.p(p)?, a.ctx(ctx)?, pt_to_lua(pt));
                         conv(pt_from_lua(&f.call::<Value>(args)?, hook))
                     })
                     .unwrap_or(pt)
@@ -395,8 +404,8 @@ fn attach_limited(def: &mut ToolDef, ml: MlFor, bake_limits: Limits) -> Result<(
             }
             "bounds" => {
                 cb.bounds = Some(Arc::new(move |p, ctx, rect| {
-                    s.call(hook, |lua, f| {
-                        let args = (s.p(lua, p)?, ctx_to_lua(lua, ctx)?, values::rect_to_lua(lua, rect)?);
+                    s.call(hook, |a, f| {
+                        let args = (a.p(p)?, a.ctx(ctx)?, values::rect_to_lua(a.lua, rect)?);
                         conv(values::rect_from_lua(&f.call::<Value>(args)?, "bounds"))
                     })
                     .unwrap_or(rect)
@@ -404,8 +413,8 @@ fn attach_limited(def: &mut ToolDef, ml: MlFor, bake_limits: Limits) -> Result<(
             }
             "handles" => {
                 cb.handles = Some(Arc::new(move |p, ctx| {
-                    s.call(hook, |lua, f| {
-                        let r = f.call::<Value>((s.p(lua, p)?, ctx_to_lua(lua, ctx)?))?;
+                    s.call(hook, |a, f| {
+                        let r = f.call::<Value>((a.p(p)?, a.ctx(ctx)?))?;
                         conv(values::handles_from_lua(&r))
                     })
                     .unwrap_or_default()
@@ -413,28 +422,28 @@ fn attach_limited(def: &mut ToolDef, ml: MlFor, bake_limits: Limits) -> Result<(
             }
             "drag" => {
                 cb.drag = Some(Arc::new(move |p, ctx, id, at| {
-                    s.mutate(hook, p, |lua, f, t| {
-                        f.call::<()>((t, ctx_to_lua(lua, ctx)?, id, pt_to_lua(at)))
+                    s.mutate(hook, p, |a, f, t| {
+                        f.call::<()>((t, a.ctx(ctx)?, id, pt_to_lua(at)))
                     })
                 }))
             }
             "stroke" => {
                 cb.stroke = Some(Arc::new(move |p, ctx, ev| {
-                    s.mutate(hook, p, |lua, f, t| {
-                        f.call::<()>((t, ctx_to_lua(lua, ctx)?, values::stroke_to_lua(lua, ev)?))
+                    s.mutate(hook, p, |a, f, t| {
+                        f.call::<()>((t, a.ctx(ctx)?, values::stroke_to_lua(a.lua, ev)?))
                     })
                 }))
             }
             "on_change" => {
                 cb.on_change = Some(Arc::new(move |p, ctx, path: &ParamPath| {
-                    s.mutate(hook, p, |lua, f, t| {
-                        f.call::<()>((t, ctx_to_lua(lua, ctx)?, path.to_string()))
+                    s.mutate(hook, p, |a, f, t| {
+                        f.call::<()>((t, a.ctx(ctx)?, path.to_string()))
                     })
                 }))
             }
             "identity" => {
                 cb.identity = Some(Arc::new(move |p| {
-                    s.call(hook, |lua, f| match f.call::<Value>(s.p(lua, p)?)? {
+                    s.call(hook, |a, f| match f.call::<Value>(a.p(p)?)? {
                         Value::Boolean(b) => Ok(b),
                         v => conv(Err(format!("identity: expected a boolean, got {}", values::type_of(&v)))),
                     })
@@ -443,7 +452,7 @@ fn attach_limited(def: &mut ToolDef, ml: MlFor, bake_limits: Limits) -> Result<(
             }
             "migrate" => {
                 cb.migrate = Some(Arc::new(move |from, p| {
-                    s.call(hook, |lua, f| match f.call::<Value>((from, s.p(lua, &p)?))? {
+                    s.call(hook, |a, f| match f.call::<Value>((from, a.fresh(&p)?))? {
                         Value::Table(t) => conv(params_from_lua(&s.specs, &t, &p)),
                         v => conv(Err(format!("migrate: expected the params table, got {}", values::type_of(&v)))),
                     })
@@ -506,16 +515,22 @@ struct Script {
 impl Script {
     /// Calls `hook` through `f`, timed. `None` when the tool's hooks are off or the call
     /// fails; a failure is reported ([`take_errors`]).
-    fn call<R>(&self, hook: &str, f: impl FnOnce(&Lua, &Function) -> mlua::Result<R>) -> Option<R> {
+    fn call<R>(&self, hook: &str, f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>) -> Option<R> {
         if hooks_off(&self.tool) {
             return None;
         }
-        let vm = self.vm.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.vm.lock().unwrap_or_else(|e| e.into_inner());
+        let vm = &mut *guard;
         let func = vm.hooks.get(hook)?;
-        match vm.timed(|| f(&vm.lua, func)) {
+        let mut args = Args {
+            lua: &vm.lua,
+            specs: &self.specs,
+            cache: &mut vm.cache,
+        };
+        match timed(&vm.clock, vm.limits.time, || f(&mut args, func)) {
             Ok(r) => Some(r),
             Err(e) => {
-                report(&self.tool, &self.name, vm.describe(&e));
+                report(&self.tool, &self.name, describe(&e, vm.limits.memory));
                 None
             }
         }
@@ -542,7 +557,8 @@ impl Script {
         });
         let r = vm.timed(|| {
             let input = lua.create_userdata(bake::Image::input(cx.input))?;
-            let out = func.call::<Value>((input, self.p(lua, &cx.params)?, ctx_to_lua(lua, &cx.ctx)?))?;
+            let p = params_to_lua(lua, &self.specs, &cx.params)?;
+            let out = func.call::<Value>((input, p, ctx_to_lua(lua, &cx.ctx)?))?;
             conv(bake::blobs_from_lua(&self.specs, &out))
         });
         lua.remove_app_data::<bake::BakeState>();
@@ -551,28 +567,100 @@ impl Script {
         r.map_err(|e| vm.describe(&e))
     }
 
-    /// Calls a hook that mutates params in place (`drag`, `stroke`, `on_change`): `f` gets the
-    /// params table, which is checked and written back to `p` afterwards. A failure leaves
-    /// `p` as it was.
+    /// Calls a hook that mutates params in place (`drag`, `stroke`, `on_change`): `f` gets a
+    /// fresh params table, which is checked and written back to `p` afterwards. A failure
+    /// leaves `p` as it was.
     fn mutate(
         &self,
         hook: &str,
         p: &mut Params,
-        f: impl FnOnce(&Lua, &Function, Table) -> mlua::Result<()>,
+        f: impl FnOnce(&mut Args, &Function, Table) -> mlua::Result<()>,
     ) {
-        let new = self.call(hook, |lua, func| {
-            let t = self.p(lua, p)?;
-            f(lua, func, t.clone())?;
-            conv(params_from_lua(&self.specs, &t, p))
+        let new = self.call(hook, |a, func| {
+            let t = a.fresh(p)?;
+            f(a, func, t.clone())?;
+            conv(params_from_lua(a.specs, &t, p))
         });
         if let Some(new) = new {
             *p = new;
         }
     }
+}
 
-    /// `p` as a Luau table.
-    fn p(&self, lua: &Lua, p: &Params) -> mlua::Result<Table> {
-        params_to_lua(lua, &self.specs, p)
+/// A VM's last converted arguments, reused while they still hold: hooks are called over and
+/// over with the same params and context (each frame of a drag, each tile of a render).
+#[derive(Default)]
+struct Cache {
+    /// The read-only params table the read-only hooks get, and the params it holds.
+    params: Option<(Params, Table)>,
+    /// The read-only `ctx` table and what it was made from.
+    ctx: Option<(CtxKey, Value)>,
+}
+
+/// The parts of a [`Ctx`] that reach Luau ([`ctx_to_lua`]).
+#[derive(PartialEq)]
+struct CtxKey {
+    scale: f32,
+    source_size: Size,
+    frame: Rect,
+    as_shot: Option<Cct>,
+}
+
+impl CtxKey {
+    fn of(ctx: &Ctx) -> Self {
+        Self {
+            scale: ctx.scale,
+            source_size: ctx.source_size,
+            frame: ctx.frame,
+            as_shot: ctx.as_shot,
+        }
+    }
+}
+
+/// What a hook call converts its arguments with: its VM and the VM's [`Cache`].
+struct Args<'a> {
+    lua: &'a Lua,
+    specs: &'a [ParamSpec],
+    cache: &'a mut Cache,
+}
+
+impl Args<'_> {
+    /// `p` for a hook that only reads it (all but `drag`, `stroke`, `on_change`, `migrate`
+    /// and `bake`): the VM's cached table, with only the params that changed since its last
+    /// call converted again. It is read-only throughout, so a hook can't leave writes in it
+    /// for the next call, and nothing is checked or written back afterwards.
+    fn p(&mut self, p: &Params) -> mlua::Result<Table> {
+        let r = match &mut self.cache.params {
+            Some((old, t)) => values::update_params(self.lua, self.specs, old, t, p).map(|_| t.clone()),
+            None => params_to_lua(self.lua, self.specs, p).map(|t| {
+                values::freeze(&Value::Table(t.clone()));
+                self.cache.params = Some((p.clone(), t.clone()));
+                t
+            }),
+        };
+        if r.is_err() {
+            // Half updated: start again next time.
+            self.cache.params = None;
+        }
+        r
+    }
+
+    /// `p` as a new table a hook may change.
+    fn fresh(&self, p: &Params) -> mlua::Result<Table> {
+        params_to_lua(self.lua, self.specs, p)
+    }
+
+    /// `ctx` as a read-only table, the cached one while `ctx` is the same.
+    fn ctx(&mut self, ctx: &Ctx) -> mlua::Result<Value> {
+        let key = CtxKey::of(ctx);
+        if let Some((k, v)) = &self.cache.ctx
+            && *k == key
+        {
+            return Ok(v.clone());
+        }
+        let v = ctx_to_lua(self.lua, ctx)?;
+        self.cache.ctx = Some((key, v.clone()));
+        Ok(v)
     }
 }
 

@@ -130,8 +130,12 @@ An enum option's key is its `key` in `tool.toml`, else its label in snake_case
 (`"As Shot"` is `as_shot`). A `matrix3`'s numbers and `as_shot` stay plain numbers: they
 are doubles in the app, and a vector would round them to f32.
 
-Hooks that change `p` change the table in place. Afterwards the app checks it against the
-params in `tool.toml`:
+In `drag`, `stroke` and `on_change`, `p` is a new table the hook changes in place
+(`migrate` changes and returns its own). In every other hook `p` is read-only, nested
+tables included, and the app may hand the same table to later calls, updated: don't keep
+it, and copy what you want to change. Changes to a read-only `p` raise an error.
+
+Afterwards the app checks the changed table against the params in `tool.toml`:
 
 - an unknown key or field fails the call;
 - a value of the wrong type fails the call (a table where a vector belongs too), and so

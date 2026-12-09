@@ -34,12 +34,60 @@ fn lua_err(e: mlua::Error) -> String {
 pub(crate) fn params_to_lua(lua: &Lua, specs: &[ParamSpec], p: &Params) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     for (key, v) in &p.0 {
-        let kind = (specs.iter().find(|s| &s.key == key))
-            .map(|s| &s.kind)
-            .filter(|k| k.accepts(v));
-        t.raw_set(key.as_str(), value_to_lua(lua, kind, v)?)?;
+        t.raw_set(key.as_str(), param_to_lua(lua, specs, key, v)?)?;
     }
     Ok(t)
+}
+
+/// Param `key`'s value `v`, as [`params_to_lua`] converts it.
+fn param_to_lua(lua: &Lua, specs: &[ParamSpec], key: &str, v: &ParamValue) -> mlua::Result<Value> {
+    let kind = (specs.iter().find(|s| s.key == key))
+        .map(|s| &s.kind)
+        .filter(|k| k.accepts(v));
+    value_to_lua(lua, kind, v)
+}
+
+/// Brings `t`, a read-only table of params `old` ([`freeze`]), up to `new`: converts only
+/// the params whose value changed, drops the ones `new` lacks, and leaves `old` equal to
+/// `new`. On an error `t` is half updated.
+pub(crate) fn update_params(
+    lua: &Lua,
+    specs: &[ParamSpec],
+    old: &mut Params,
+    t: &Table,
+    new: &Params,
+) -> mlua::Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    t.set_readonly(false);
+    let gone: Vec<String> = old.0.keys().filter(|k| !new.0.contains_key(*k)).cloned().collect();
+    for key in gone {
+        t.raw_set(key.as_str(), Value::Nil)?;
+        old.0.remove(&key);
+    }
+    for (key, v) in &new.0 {
+        if old.0.get(key) != Some(v) {
+            let lv = param_to_lua(lua, specs, key, v)?;
+            freeze(&lv);
+            t.raw_set(key.as_str(), lv)?;
+            old.0.insert(key.clone(), v.clone());
+        }
+    }
+    t.set_readonly(true);
+    Ok(())
+}
+
+/// Makes `v`, if it is a table, and every table in it read-only.
+pub(crate) fn freeze(v: &Value) {
+    if let Value::Table(t) = v
+        && !t.is_readonly()
+    {
+        for (_, x) in t.pairs::<Value, Value>().flatten() {
+            freeze(&x);
+        }
+        t.set_readonly(true);
+    }
 }
 
 fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Result<Value> {
