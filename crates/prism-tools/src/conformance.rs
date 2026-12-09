@@ -342,6 +342,7 @@ fn radial_handles_and_drag() {
             a.sin() == (a as f64).sin() as f32 && a.cos() == (a as f64).cos() as f32
         },
     );
+    println!("radial: {inexact} of 3000 angles compared loosely");
     assert!(inexact < 3000 / 20, "{inexact} of 3000 angles where Rust's sinf or cosf is off");
 }
 

@@ -134,6 +134,104 @@ profile, along with converting what `handles` returns.
   slider drag. Do it on desktop and on the phone.
 - Report the numbers. They don't gate the work, but they say what to optimise next.
 
+## Part 1: done (2026-12-09)
+
+### API additions
+
+All typed in `docs/formats/prism.d.luau` and documented in `docs/formats/tool-luau.md`.
+
+- **`probe(p, ctx, img: Image?) -> ({number}, {number}?)`**: the stat (1–4 numbers, the rest 0)
+  and optional data (up to 65536 numbers). It runs on the engine's small whole-frame image
+  (long edge ≤ 128 px). `img` is nil when the frame wasn't needed. A failed or malformed
+  probe counts as none.
+- **`probe_needed(p, ctx) -> boolean`**: whether the engine should develop the frame for
+  `probe`. If absent, it is always true; it is refused without `probe`. It stays a separate
+  hook because the engine must decide before developing the frame, so it can't be folded
+  into `probe`'s return.
+- **Lens data in `ctx`**, read-only and lazy: it is converted and frozen on first read.
+  - `ctx.lens`: camera and lens make and model, focal length, f-number, crop factor.
+  - `ctx.lens_profile`: `{lens, k = vector, imported}`, from the app's lensfun lookup
+    (`prism_tools::luau_app`).
+  - `ctx.shading`: the DNG gain maps, `{period, grids = {{points, origin, spacing, gains}}}`.
+  - `lens_warp` is deferred to part 2 (Geometry and RAW Vignette need it).
+- **Maths on `prism`**: `mat3_mul(a, b)`, `mat3_inverse(m) -> Matrix?`, `solve3(a, b) ->
+  {number}?`, `bradford(fx, fy, tx, ty) -> Matrix`, `cct_to_xy(kelvin, tint) -> (x, y)`,
+  `xy_to_cct(x, y) -> (kelvin, tint)`.
+  - They are f64, and match the app's Rust.
+  - A wrong shape or a non-finite number raises an error naming the argument.
+  - A singular matrix gives nil.
+  - `Mat3::solve` moved into prism-core for this.
+
+### Ports and conformance
+
+Each tool's `tool.luau` is in `crates/prism-tools/tools/`, and its `tool.toml` has
+`[luau] api = 1`. The Rust hooks are out of `attach_callbacks`. They are kept, test-only, in
+`crates/prism-tools/src/reference.rs`. The conformance tests in
+`crates/prism-tools/src/conformance.rs` run both on random and edge inputs (NaN, ±0, inf,
+huge, rounding edges) and compare f32-exact.
+
+| Tool | Hooks | Result |
+|---|---|---|
+| presence | halo, probe, probe_needed | exact; probe on sizes up to 128×128 with special values |
+| mask/feather | halo | exact |
+| mask/linear | handles, drag | exact |
+| mask/radial | handles, drag | exact, except 62 of 3000 angles compared to 1e-3 (see below) |
+| mask/brush | stroke, migrate | exact; a v1 edit opens and masks the same (`tests/masks.rs`) |
+| tone_curve | migrate | exact |
+| color_grading | migrate | exact |
+| white_balance | on_change, migrate | exact |
+
+### Speed
+
+Per call, release build on this PC. The first group comes from the `conformance::timings` test, the
+second from `tests/luau_bench.rs`.
+
+| Hook | Rust | Luau |
+|---|---|---|
+| white_balance on_change | 55 ns | 5.9 µs |
+| radial handles | 149 ns | 22.8 µs |
+| radial drag | 117 ns | 10.9 µs |
+| brush stroke move, 100 points | 0.59 µs | 51 µs |
+| brush stroke move, 1000 points | 1.2 µs | 268 µs |
+| brush stroke move, 10000 points | 8.2 µs | 2.6 ms |
+| presence probe, 128×85 | 0.39 ms | 3.8 ms |
+| presence probe, 128×128 | 0.62 ms | 5.8 ms |
+| color grading migrate v1 | 12.9 µs | 0.93 ms |
+
+| Step | handles | drag | halo | halo, ctx changing | halo, 4 threads | bake loop, 1 MP |
+|---|---|---|---|---|---|---|
+| Part 1 | 9.95 µs | 7.09 µs | 1.52 µs | 5.91 µs | 0.60 µs | 33 ms |
+
+The halo and bake rows got faster with the interrupt counter below. The bake loop went from
+91 to 33 ms.
+
+### Deviations and findings
+
+- **Host types.** The compiler takes a type name it doesn't know for userdata. Native code
+  checks annotated arguments on entry and runs the whole function interpreted on a
+  mismatch, so every hook typed `ctx: Ctx` ran about 2× slower. Fix: `HOST_TYPES` declares
+  `prism.d.luau`'s types to the compiler, and a test keeps the list in step.
+- **Interrupt.** Luau calls it at every loop back edge. It now checks the clock and the
+  cancel flag only every 256th call, which costs at most a few µs of lateness.
+- **Load timing.** Compiling and native codegen no longer count against the top level's
+  20 ms. Under a loaded test run they pushed the built-ins over it.
+- **Stroke points convert in bulk.** A stroke hook gets every point on each move. Through
+  mlua a point cost about 3.6 µs, so a Luau helper now packs and unpacks them through an f32
+  buffer. That took a move with 1000 points from 3.38 ms to 0.27 ms. The cost still grows
+  with the points in the mask.
+- **Radial and glibc.** glibc's `sinf`/`cosf` are not correctly rounded (about 1.3% of
+  inputs). Where Rust's result isn't the correctly rounded one, Luau (f64 then rounded)
+  can't match it. The test compares exactly where it is, and to 1e-3 elsewhere.
+- **WB doesn't use the maths primitives.** Its hooks only copy as-shot values. The
+  primitives are for Geometry and RAW Vignette in part 2.
+- **Open: the probe's speed.** The probe is about 10× Rust and runs on every Dehaze slider
+  step, because the probe cache keys on the params. On a phone it may come near the 20 ms
+  limit at 128². Options:
+  - a longer probe limit;
+  - a Rust min-filter primitive;
+  - an interrupt that costs nothing (`set_interrupt` plus a watchdog);
+  - re-probing only for the params the probe reads.
+
 ## Side effects
 
 - **Packaging:** `scripts/package-tools-hooks.txt` and the `requires.app` pinning for
