@@ -312,6 +312,7 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
     prism.raw_set("f32", f32_fn).map_err(err)?;
     bake::register(&lua, &prism).map_err(err)?;
     maths::register(&lua, &prism).map_err(err)?;
+    values::register_points(&lua).map_err(err)?;
     prism.set_readonly(true);
     globals.raw_set("prism", prism).map_err(err)?;
     let names: Vec<String> = (globals.pairs::<String, Value>())

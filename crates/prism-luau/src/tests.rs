@@ -265,6 +265,14 @@ fn hooks_see_and_write_plain_values() {
     assert_eq!(p.get::<prism_core::params::Curve>("curve").unwrap().points.len(), 3);
 }
 
+/// A hook body writing one stroke whose second point is `bad`.
+fn stroke(bad: &str) -> String {
+    format!(
+        "p.strokes = {{ {{ points = {{ {{ at = vector.one, pressure = 1 }}, {bad} }}, \
+         radius = 1, hardness = 1, flow = 1, erase = false }} }}"
+    )
+}
+
 #[test]
 fn a_bad_write_back_leaves_the_params_and_reports() {
     let cases = [
@@ -279,6 +287,13 @@ fn a_bad_write_back_leaves_the_params_and_reports() {
         ("p.mask = 'other'", "read-only"),
         ("p.stops[5] = 1", "no holes"),
         ("p.amount = 0/0", "finite"),
+        // Stroke points are read in bulk; a bad one still gets the precise error.
+        (&stroke("{ at = vector.zero }"), "strokes.0.points.1.pressure: expected a number"),
+        (&stroke("{ at = vector.zero, pressure = 1, z = 1 }"), "strokes.0.points.1: unknown field `z`"),
+        (&stroke("{ at = vector.zero, pressure = 1e39 }"), "strokes.0.points.1.pressure: 1000000000000000000000000000000000000000 is too large"),
+        (&stroke("{ at = vector.create(0, 0/0), pressure = 1 }"), "strokes.0.points.1.at.y: expected a finite"),
+        (&stroke("setmetatable({ at = vector.zero }, { __index = { pressure = 1 } })"), "pressure: expected a number"),
+        ("p.strokes = { { points = { [2] = 1 }, radius = 1, hardness = 1, flow = 1, erase = false } }", "no holes"),
     ];
     for (i, (body, want)) in cases.iter().enumerate() {
         let id = format!("t.write{i}");

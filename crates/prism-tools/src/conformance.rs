@@ -653,7 +653,7 @@ fn timings() {
         };
         show(
             &format!("presence probe, {w}×{h}"),
-            per_call(20, || drop(std::hint::black_box(rust::presence_airlight_probe(&pc)))),
+            per_call(20, || { std::hint::black_box(rust::presence_airlight_probe(&pc)); }),
             per_call(20, || drop(std::hint::black_box((fp.compute)(&p, &pc)))),
         );
     }

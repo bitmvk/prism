@@ -124,15 +124,11 @@ fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Re
         )?,
         V::Point(p) => pt_to_lua(*p),
         V::Rect(r) => rect_to_lua(lua, *r)?,
-        V::Strokes(strokes) => array(
+        V::Strokes(strokes) => {
+            array(
             lua,
             strokes.iter().map(|s| {
-                let points = array(
-                    lua,
-                    s.points.iter().map(|p| {
-                        record(lua, &[("at", pt_to_lua(p.at)), ("pressure", num(p.pressure))])
-                    }),
-                )?;
+                let points = points_to_lua(lua, &s.points)?;
                 record(
                     lua,
                     &[
@@ -144,7 +140,8 @@ fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Re
                     ],
                 )
             }),
-        )?,
+        )?
+        }
         V::Lut3d(r) | V::Blob(r) => match r {
             Some(r) => Value::String(lua.create_string(&r.0)?),
             None => Value::Nil,
@@ -193,7 +190,7 @@ fn record(lua: &Lua, fields: &[(&str, Value)]) -> mlua::Result<Value> {
 
 /// An array (1-based) of `items`.
 fn array(lua: &Lua, items: impl Iterator<Item = mlua::Result<Value>>) -> mlua::Result<Value> {
-    let t = lua.create_table()?;
+    let t = lua.create_table_with_capacity(items.size_hint().0, 0)?;
     for (i, v) in items.enumerate() {
         t.raw_seti(i + 1, v?)?;
     }
@@ -528,7 +525,10 @@ fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValu
 fn stroke_from_lua(v: &Value, path: &str) -> Conv<Stroke> {
     let [points, radius, hardness, flow, erase] =
         fields(v, ["points", "radius", "hardness", "flow", "erase"], path)?;
-    let points = items(&points, &format!("{path}.points"))?
+    let points = match points_from_lua(&points) {
+        Some(points) => points,
+        // Not valid points: read them again the long way, for the error.
+        None => items(&points, &format!("{path}.points"))?
         .iter()
         .enumerate()
         .map(|(i, p)| {
@@ -539,7 +539,8 @@ fn stroke_from_lua(v: &Value, path: &str) -> Conv<Stroke> {
                 pressure: float(&pressure, &format!("{path}.pressure"))?,
             })
         })
-        .collect::<Conv<_>>()?;
+        .collect::<Conv<_>>()?,
+    };
     Ok(Stroke {
         points,
         radius: float(&radius, &format!("{path}.radius"))?,
@@ -550,6 +551,99 @@ fn stroke_from_lua(v: &Value, path: &str) -> Conv<Stroke> {
             _ => return Err(format!("{path}.erase: expected a boolean")),
         },
     })
+}
+
+/// Converts stroke points in bulk, in Luau: they run to thousands per stroke, and a stroke
+/// hook gets them all on every move. Rust and Luau pass them as a buffer of f32 triples
+/// (x, y, pressure), which costs far less than table operations through mlua per point.
+const POINTS_LUAU: &str = r#"
+local create, readf32, writef32, len = buffer.create, buffer.readf32, buffer.writef32, buffer.len
+local new, typeof, next, rawget, rawlen = table.create, typeof, next, rawget, rawlen
+
+-- The buffer's points as `{at, pressure}` tables.
+local function unpack(b: buffer): { any }
+	local n = len(b) // 12
+	local points = new(n)
+	for i = 0, n - 1 do
+		local o = i * 12
+		points[i + 1] = {
+			at = vector.create(readf32(b, o), readf32(b, o + 4), 0),
+			pressure = readf32(b, o + 8),
+		}
+	end
+	return points
+end
+
+-- The points as a buffer, or nil unless `points` is an array of `{at = vector, pressure =
+-- number}` with no other keys (Rust then reads them the long way, for the error).
+local function pack(points: any): buffer?
+	if typeof(points) ~= "table" then
+		return nil
+	end
+	local n = rawlen(points)
+	local b = create(n * 12)
+	local count = 0
+	for k, p in next, points do
+		count += 1
+		if typeof(k) ~= "number" or k < 1 or k > n or k % 1 ~= 0 or typeof(p) ~= "table" then
+			return nil
+		end
+		local at, pressure = rawget(p, "at"), rawget(p, "pressure")
+		if typeof(at) ~= "vector" or typeof(pressure) ~= "number" then
+			return nil
+		end
+		local keys = 0
+		for _ in next, p do
+			keys += 1
+		end
+		if keys ~= 2 then
+			return nil
+		end
+		local o = (k - 1) * 12
+		writef32(b, o, at.x)
+		writef32(b, o + 4, at.y)
+		writef32(b, o + 8, pressure)
+	end
+	return if count == n then b else nil
+end
+
+return unpack, pack
+"#;
+
+/// Loads [`POINTS_LUAU`] into `lua`'s registry; before the sandbox hides any global.
+pub(crate) fn register_points(lua: &Lua) -> mlua::Result<()> {
+    let (unpack, pack): (mlua::Function, mlua::Function) =
+        lua.load(POINTS_LUAU).set_name("=prism.points").call(())?;
+    lua.set_named_registry_value("prism.unpack_points", unpack)?;
+    lua.set_named_registry_value("prism.pack_points", pack)
+}
+
+/// Stroke points as an array of `{at = vector, pressure = number}`.
+fn points_to_lua(lua: &Lua, points: &[StrokePoint]) -> mlua::Result<Value> {
+    let bytes: Vec<u8> = points
+        .iter()
+        .flat_map(|p| [p.at.x, p.at.y, p.pressure])
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let unpack: mlua::Function = lua.named_registry_value("prism.unpack_points")?;
+    unpack.call(lua.create_buffer(bytes)?)
+}
+
+/// Valid stroke points, read in bulk; `None` for anything else, including a number that
+/// isn't a finite f32.
+fn points_from_lua(v: &Value) -> Option<Vec<StrokePoint>> {
+    let Value::Table(t) = v else { return None };
+    let lua = t.weak_lua().try_upgrade()?;
+    let pack: mlua::Function = lua.named_registry_value("prism.pack_points").ok()?;
+    let bytes = pack.call::<Option<mlua::Buffer>>(t).ok()??.to_vec();
+    let f = |c: &[u8]| f32::from_le_bytes(c.try_into().unwrap());
+    (bytes.chunks_exact(12))
+        .map(|c| {
+            let [x, y, pressure] = [f(&c[..4]), f(&c[4..8]), f(&c[8..])];
+            (x.is_finite() && y.is_finite() && pressure.is_finite())
+                .then(|| StrokePoint { at: Pt::new(x, y), pressure })
+        })
+        .collect()
 }
 
 /// A vector's components, which must be finite; `path` names it in errors.
