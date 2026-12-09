@@ -60,7 +60,7 @@ pub(crate) struct Request {
     /// How long the same bake took last time here (seconds): the progress estimate.
     pub(crate) expected: Option<f32>,
     token: Arc<AtomicBool>,
-    ask: Ask,
+    pub(crate) ask: Ask,
 }
 
 /// Why an instance's last bake failed, and for which params.

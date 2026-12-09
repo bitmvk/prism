@@ -603,7 +603,7 @@ fn matting_without_a_matting_model_makes_the_mask_and_says_so() {
         toast.contains("No matting model") && toast.contains("Settings"),
         "{toast}"
     );
-    assert_eq!(rt.state.ai.run.as_ref().unwrap().timing, MODEL_ID);
+    assert_eq!(rt.state.bakes.running[&id].ask.timing, MODEL_ID);
     bakes_land(&mut rt);
     assert!(baked(&rt), "the mask is made without matting");
 }
