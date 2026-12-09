@@ -88,3 +88,48 @@ fn a_missing_demosaic_is_still_an_error() {
         |i| matches!(i, Issue::Error { msg, .. } if msg.contains("unknown tool `ann.demosaic`"))
     ));
 }
+
+/// An instance whose `migrate` fails (a Luau hook here) is kept as saved and skipped, like a
+/// missing tool; the other instances of the tool migrate and run.
+#[test]
+fn an_instance_whose_migrate_fails_is_skipped() {
+    let mut grain = prism_tools::tools().into_iter().find(|t| t.id.0 == "builtin.grain").unwrap();
+    grain.version = 2;
+    grain.luau = Some(prism_core::tool::LuauScript {
+        api: 1,
+        source: "return { migrate = function(from, p)\n\
+                   if p.amount > 50 then error('too strong for v2') end\n\
+                   p.amount = p.amount / 2\n\
+                   return p\n\
+                 end }"
+            .into(),
+    });
+    prism_luau::attach(&mut grain).unwrap();
+    let mut reg = registry();
+    reg.replace_tool(grain).unwrap();
+    let eng = prism_core::Engine::new(gpu(), reg);
+
+    let mut rec = pattern_record(&eng, "migrate-fails");
+    push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32));
+    push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 40.0f32));
+    for i in rec.instances_mut() {
+        i.tool_version = 1;
+    }
+    let saved = rec.clone();
+    eng.upgrade(&mut rec);
+    let insts = rec.instances();
+    assert_eq!(*insts[0], *saved.instances()[0], "the failed one stays as saved");
+    assert_eq!((insts[1].tool_version, insts[1].params.get::<f32>("amount")), (2, Some(20.0)));
+    let whys: Vec<Skip> = eng.skipped(&rec).iter().map(|s| s.why).collect();
+    assert_eq!(whys, [Skip::MigrateFailed]);
+    let issues = eng.validate(&rec);
+    assert!(issues.iter().all(|i| !matches!(i, Issue::Error { .. })), "{issues:?}");
+    let mut plain = rec.clone();
+    plain.stack.remove(0);
+    assert!(max_diff(&render(&eng, &rec), &render(&eng, &plain)) < 1e-6);
+    // A new engine for the same open record (tools installed meanwhile) keeps skipping it.
+    let again = eng.with_registry(registry());
+    assert!(again.skipped(&rec).iter().any(|s| s.why == Skip::MigrateFailed));
+    let errors = prism_luau::take_errors();
+    assert!(errors.iter().any(|e| e.message.contains("too strong for v2")), "{errors:?}");
+}
