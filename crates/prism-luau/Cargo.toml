@@ -9,3 +9,6 @@ prism-core = { path = "../prism-core" }
 # Luau, built from its vendored C++ sources with `cc` (works with the NDK); `send` lets a VM
 # sit behind a Mutex shared by render and UI threads.
 mlua = { version = "0.12", features = ["luau", "vendored", "send"] }
+
+[dev-dependencies]
+pollster.workspace = true

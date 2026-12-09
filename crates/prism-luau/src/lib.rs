@@ -3,9 +3,14 @@
 //!
 //! Every package gets its own VM, behind a `Mutex` since hooks are called from render and UI
 //! threads. The VM is sandboxed: only `math`, `string`, `table`, `bit32`, `buffer`, `vector`,
-//! the safe base functions and a read-only `prism` table (`api`, `f32`), with read-only globals
+//! the safe base functions and a read-only `prism` table, with read-only globals
 //! (`Lua::sandbox`). It may use [`MEMORY_LIMIT`] bytes, and each hook call (and the script's
 //! top level) runs at most [`HOOK_TIME`], stopped by Luau's interrupt callback.
+//!
+//! `bake` runs in a second VM of the same script, loaded on the first bake, so a bake running
+//! for seconds on a worker thread never blocks the tool's other hooks. Its limits are larger
+//! ([`BAKE_TIME`], [`BAKE_MEMORY_LIMIT`], [`BAKE_BUFFERS`]); see [`bake`] for its images, bulk
+//! helpers and `prism.ml`.
 //!
 //! A hook that errors or times out counts as absent for that call: no halo, identity
 //! geometry, no handles, params unchanged. The first error of each tool in a session is
@@ -13,11 +18,14 @@
 //! hooks are off until the app restarts. A failing `migrate` is the exception: it fails the
 //! migration, and the engine skips the instance (`Skip::MigrateFailed`).
 
+mod bake;
 mod values;
+
+pub use bake::{MAX_SIDE, Ml, MlFor, MlKind, MlQuality};
 
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, VmState};
 use prism_core::params::{ParamPath, ParamSpec, Params};
-use prism_core::tool::{ToolDef, ToolId};
+use prism_core::tool::{BakeCtx, Blob, LuauScript, ToolDef, ToolId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -28,13 +36,21 @@ use values::{Conv, ctx_to_lua, params_from_lua, params_to_lua, pt_from_lua, pt_t
 pub const MEMORY_LIMIT: usize = 16 << 20;
 /// How long one hook call may run.
 pub const HOOK_TIME: Duration = Duration::from_millis(20);
+/// How long one `bake` may run Luau code. Time in the bulk helpers and `prism.ml` doesn't
+/// count.
+pub const BAKE_TIME: Duration = Duration::from_secs(30);
+/// Memory a package's bake VM may use. Images live outside it ([`BAKE_BUFFERS`]); this holds
+/// the script's tables and the row buffers of `img:rows()`.
+pub const BAKE_MEMORY_LIMIT: usize = 64 << 20;
+/// Bytes of image data (4 per sample) a bake's live images may hold, besides its input.
+pub const BAKE_BUFFERS: usize = 512 << 20;
 /// Errors after which a tool's hooks are off until the app restarts.
 pub const MAX_ERRORS: u32 = 5;
 
-/// The hooks a `tool.luau` may define (API 1, without `bake` yet).
-const HOOKS: [&str; 11] = [
+/// The hooks a `tool.luau` may define (API 1).
+const HOOKS: [&str; 12] = [
     "halo", "inverse", "forward", "bounds", "handles", "drag", "stroke", "migrate", "on_change",
-    "identity", "bake_size",
+    "identity", "bake_size", "bake",
 ];
 
 /// The globals scripts see besides the libraries: Luau's base functions that can't reach
@@ -104,34 +120,94 @@ fn report(tool: &ToolId, name: &str, message: String) {
     }
 }
 
-/// A sandboxed VM with the script's hooks.
-struct Vm {
-    lua: Lua,
-    hooks: HashMap<&'static str, Function>,
-    /// When the running call must stop, in nanoseconds since `epoch`; `u64::MAX` when idle.
+/// What a VM may use.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    /// Per call, and for the script's top level.
+    time: Duration,
+    /// The VM's heap.
+    memory: usize,
+    /// Live image data ([`bake::Image`]).
+    buffers: usize,
+}
+
+/// The limits of the VM that runs every hook but `bake`.
+const HOOK_LIMITS: Limits = Limits {
+    time: HOOK_TIME,
+    memory: MEMORY_LIMIT,
+    buffers: 0,
+};
+
+/// The limits of the VM that runs `bake`.
+const BAKE_LIMITS: Limits = Limits {
+    time: BAKE_TIME,
+    memory: BAKE_MEMORY_LIMIT,
+    buffers: BAKE_BUFFERS,
+};
+
+/// A VM's clock: when the running call must stop. Kept in the VM's app data, so host
+/// functions can pause it ([`Clock::pause`]).
+#[derive(Clone)]
+struct Clock {
+    /// In nanoseconds since `epoch`; `u64::MAX` when idle.
     deadline: Arc<AtomicU64>,
     epoch: Instant,
 }
 
-impl Vm {
-    /// Runs `f` with [`HOOK_TIME`] to finish.
-    fn timed<R>(&self, f: impl FnOnce() -> R) -> R {
-        let until = self.epoch.elapsed() + HOOK_TIME;
-        self.deadline.store(until.as_nanos() as u64, Ordering::Relaxed);
+impl Clock {
+    /// Runs `f`, then moves the deadline on by the time it took: time in host work doesn't
+    /// count toward the call's limit.
+    fn pause<R>(&self, f: impl FnOnce() -> R) -> R {
+        let start = Instant::now();
         let r = f();
-        self.deadline.store(u64::MAX, Ordering::Relaxed);
+        let spent = start.elapsed().as_nanos() as u64;
+        let _ = (self.deadline).try_update(Ordering::Relaxed, Ordering::Relaxed, |d| {
+            Some(if d == u64::MAX { d } else { d.saturating_add(spent) })
+        });
         r
     }
 }
 
-/// Builds the sandboxed VM for `def`'s script and runs its top level. Fails when the script
-/// doesn't compile or run, or doesn't return a table of known hooks.
-fn load(def: &ToolDef) -> Result<Vm, String> {
-    let script = def.luau.as_ref().ok_or("the tool has no tool.luau")?;
-    let err = |e: mlua::Error| format!("tool.luau: {}", describe(&e));
+/// A sandboxed VM with the script's hooks.
+struct Vm {
+    lua: Lua,
+    hooks: HashMap<&'static str, Function>,
+    clock: Clock,
+    limits: Limits,
+}
+
+impl Vm {
+    /// Runs `f` with the VM's time limit to finish.
+    fn timed<R>(&self, f: impl FnOnce() -> R) -> R {
+        let until = self.clock.epoch.elapsed() + self.limits.time;
+        (self.clock.deadline).store(until.as_nanos() as u64, Ordering::Relaxed);
+        let r = f();
+        self.clock.deadline.store(u64::MAX, Ordering::Relaxed);
+        r
+    }
+
+    /// What an error of this VM says ([`describe`]).
+    fn describe(&self, e: &mlua::Error) -> String {
+        describe(e, self.limits.memory)
+    }
+}
+
+/// A duration for messages: "20 ms", "30 s".
+fn show(d: Duration) -> String {
+    if d.subsec_nanos() == 0 {
+        format!("{} s", d.as_secs())
+    } else {
+        format!("{} ms", d.as_millis())
+    }
+}
+
+/// Builds a sandboxed VM for `script` and runs its top level. Fails when the script doesn't
+/// compile or run, or doesn't return a table of known hooks.
+fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
+    let err = |e: mlua::Error| format!("tool.luau: {}", describe(&e, limits.memory));
     let libs = StdLib::MATH | StdLib::STRING | StdLib::TABLE | StdLib::BIT | StdLib::BUFFER | StdLib::VECTOR;
     let lua = Lua::new_with(libs, LuaOptions::default()).map_err(err)?;
-    lua.set_memory_limit(MEMORY_LIMIT).map_err(err)?;
+    lua.set_memory_limit(limits.memory).map_err(err)?;
     let globals = lua.globals();
     let prism = lua.create_table().map_err(err)?;
     prism.raw_set("api", script.api).map_err(err)?;
@@ -139,6 +215,7 @@ fn load(def: &ToolDef) -> Result<Vm, String> {
     // values gives exactly what f32 arithmetic gives, so a hook can match a Rust one.
     let f32_fn = lua.create_function(|_, x: f64| Ok(x as f32 as f64)).map_err(err)?;
     prism.raw_set("f32", f32_fn).map_err(err)?;
+    bake::register(&lua, &prism).map_err(err)?;
     prism.set_readonly(true);
     globals.raw_set("prism", prism).map_err(err)?;
     let names: Vec<String> = (globals.pairs::<String, Value>())
@@ -149,21 +226,25 @@ fn load(def: &ToolDef) -> Result<Vm, String> {
     }
     lua.sandbox(true).map_err(err)?;
 
-    let deadline = Arc::new(AtomicU64::new(u64::MAX));
-    let epoch = Instant::now();
-    let d = deadline.clone();
+    let clock = Clock {
+        deadline: Arc::new(AtomicU64::new(u64::MAX)),
+        epoch: Instant::now(),
+    };
+    let c = clock.clone();
     lua.set_interrupt(move |_| {
-        if epoch.elapsed().as_nanos() as u64 > d.load(Ordering::Relaxed) {
-            Err(mlua::Error::runtime(format!("ran longer than {} ms", HOOK_TIME.as_millis())))
+        if c.epoch.elapsed().as_nanos() as u64 > c.deadline.load(Ordering::Relaxed) {
+            Err(mlua::Error::runtime(format!("ran longer than {}", show(limits.time))))
         } else {
             Ok(VmState::Continue)
         }
     });
+    lua.set_app_data(clock.clone());
+    lua.set_app_data(bake::Budget::new(limits.buffers));
     let mut vm = Vm {
         lua,
         hooks: HashMap::new(),
-        deadline,
-        epoch,
+        clock,
+        limits,
     };
     let chunk = vm.lua.load(script.source.as_str()).set_name("=tool.luau");
     let returned: Value = vm.timed(|| chunk.eval()).map_err(err)?;
@@ -178,7 +259,6 @@ fn load(def: &ToolDef) -> Result<Vm, String> {
         };
         let Some(hook) = HOOKS.iter().find(|h| **h == key) else {
             let why = match key.as_str() {
-                "bake" => " (`bake` isn't supported by this app yet)",
                 "lens_warp" | "frame_probe" => " (it is for compiled built-ins only)",
                 _ => "",
             };
@@ -189,6 +269,14 @@ fn load(def: &ToolDef) -> Result<Vm, String> {
         };
         vm.hooks.insert(hook, f);
     }
+    Ok(vm)
+}
+
+/// Loads `def`'s script into the VM for its hooks, checked against `def`: `halo` may not be
+/// set in both files.
+fn load_hooks(def: &ToolDef) -> Result<Vm, String> {
+    let script = def.luau.as_ref().ok_or("the tool has no tool.luau")?;
+    let vm = load(script, HOOK_LIMITS)?;
     if vm.hooks.contains_key("halo") && def.callbacks.halo.is_some() {
         return Err("tool.luau: `halo` is also set in tool.toml".into());
     }
@@ -197,23 +285,38 @@ fn load(def: &ToolDef) -> Result<Vm, String> {
 
 /// Checks `def`'s `tool.luau` loads (see [`attach`]) without attaching it.
 pub fn check(def: &ToolDef) -> Result<(), String> {
-    load(def).map(|_| ())
+    load_hooks(def).map(|_| ())
 }
 
-/// Turns `def`'s `tool.luau` into its callbacks; a tool without one is left as it is. Fails
-/// when the script doesn't load: it doesn't compile or run, doesn't return a table of known
-/// hooks, a hook isn't a function, or `halo` is set in `tool.toml` too.
+/// [`attach_with`] without models: `prism.ml` finds none.
 pub fn attach(def: &mut ToolDef) -> Result<(), String> {
-    if def.luau.is_none() {
+    attach_with(def, Arc::new(|_| None))
+}
+
+/// Turns `def`'s `tool.luau` into its callbacks; a tool without one is left as it is. A
+/// `bake` finds its `prism.ml` models through `ml`. Fails when the script doesn't load: it
+/// doesn't compile or run, doesn't return a table of known hooks, a hook isn't a function,
+/// or `halo` is set in `tool.toml` too.
+pub fn attach_with(def: &mut ToolDef, ml: MlFor) -> Result<(), String> {
+    attach_limited(def, ml, BAKE_LIMITS)
+}
+
+/// [`attach_with`], with the bake VM's limits given (tests shorten them).
+fn attach_limited(def: &mut ToolDef, ml: MlFor, bake_limits: Limits) -> Result<(), String> {
+    let Some(luau) = def.luau.clone() else {
         return Ok(());
-    }
-    let vm = load(def)?;
+    };
+    let vm = load_hooks(def)?;
     let has: Vec<&'static str> = vm.hooks.keys().copied().collect();
     let s = Arc::new(Script {
         tool: def.id.clone(),
         name: def.name.clone(),
         specs: def.params.clone(),
         vm: Mutex::new(vm),
+        luau,
+        bake_vm: Mutex::new(None),
+        bake_limits,
+        ml,
     });
     let cb = &mut def.callbacks;
     for hook in has {
@@ -309,6 +412,13 @@ pub fn attach(def: &mut ToolDef) -> Result<(), String> {
                     .ok_or_else(|| format!("{}: migrate failed", s.name))
                 }))
             }
+            "bake" => {
+                // Runs on the thread that called `Engine::bake` (a worker), in its own VM.
+                cb.bake = Some(Arc::new(move |cx: BakeCtx| {
+                    let s = s.clone();
+                    Box::pin(async move { s.bake(cx) })
+                }))
+            }
             _ => unreachable!("HOOKS lists `{hook}`"),
         }
     }
@@ -321,12 +431,12 @@ fn conv<T>(r: Conv<T>) -> mlua::Result<T> {
 }
 
 /// What an error says, without mlua's wrapping (`"runtime error: "`, callback causes) and
-/// Luau's stack traceback.
-fn describe(e: &mlua::Error) -> String {
+/// Luau's stack traceback; `memory` is the VM's limit.
+fn describe(e: &mlua::Error, memory: usize) -> String {
     let s = match e {
         mlua::Error::RuntimeError(m) => m.clone(),
-        mlua::Error::CallbackError { cause, .. } => return describe(cause),
-        mlua::Error::MemoryError(_) => format!("used more than {} MB of memory", MEMORY_LIMIT >> 20),
+        mlua::Error::CallbackError { cause, .. } => return describe(cause, memory),
+        mlua::Error::MemoryError(_) => format!("used more than {} MB of memory", memory >> 20),
         e => e.to_string(),
     };
     s.lines().next().unwrap_or_default().to_string()
@@ -338,6 +448,11 @@ struct Script {
     name: String,
     specs: Vec<ParamSpec>,
     vm: Mutex<Vm>,
+    luau: LuauScript,
+    /// The VM `bake` runs in, loaded on the first bake.
+    bake_vm: Mutex<Option<Vm>>,
+    bake_limits: Limits,
+    ml: MlFor,
 }
 
 impl Script {
@@ -352,10 +467,39 @@ impl Script {
         match vm.timed(|| f(&vm.lua, func)) {
             Ok(r) => Some(r),
             Err(e) => {
-                report(&self.tool, &self.name, describe(&e));
+                report(&self.tool, &self.name, vm.describe(&e));
                 None
             }
         }
+    }
+
+    /// Runs `bake` on `cx` in the bake VM, timed with the clock paused in host calls. Its
+    /// `{name = image}` becomes blobs of the tool's `blob` params. A failure is returned to
+    /// the caller (the app shows it with the bake), not counted toward [`MAX_ERRORS`].
+    fn bake(&self, cx: BakeCtx) -> Result<Vec<(String, Blob)>, String> {
+        if hooks_off(&self.tool) {
+            return Err(format!("{}'s hooks are off after {MAX_ERRORS} errors", self.name));
+        }
+        let mut slot = self.bake_vm.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(load(&self.luau, self.bake_limits)?);
+        }
+        let vm = slot.as_ref().expect("loaded above");
+        let func = vm.hooks.get("bake").ok_or("tool.luau has no bake")?;
+        let lua = &vm.lua;
+        lua.set_app_data(bake::BakeState {
+            working: cx.working,
+            ml: (self.ml)(&cx.ctx),
+        });
+        let r = vm.timed(|| {
+            let input = lua.create_userdata(bake::Image::input(cx.input))?;
+            let out = func.call::<Value>((input, self.p(lua, &cx.params)?, ctx_to_lua(lua, &cx.ctx)?))?;
+            conv(bake::blobs_from_lua(&self.specs, &out))
+        });
+        lua.remove_app_data::<bake::BakeState>();
+        // Gives the images back to the budget.
+        let _ = lua.gc_collect();
+        r.map_err(|e| vm.describe(&e))
     }
 
     /// Calls a hook that mutates params in place (`drag`, `stroke`, `on_change`): `f` gets the

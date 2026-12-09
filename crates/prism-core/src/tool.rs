@@ -511,7 +511,7 @@ pub type MigrateFn = Arc<dyn Fn(u32, Params) -> Result<Params, String> + Send + 
 pub type OnChangeFn = Arc<dyn Fn(&mut Params, &Ctx, &ParamPath) + Send + Sync>;
 
 /// Optional CPU-side behaviour. Luau hooks (`prism-luau`) have the same signatures, except
-/// `bake` (not yet), `frame_probe` and `lens_warp` (Rust only).
+/// `frame_probe` and `lens_warp` (Rust only).
 #[derive(Clone, Default)]
 pub struct Callbacks {
     /// Pixels of context needed around the output (neighbourhood filters).

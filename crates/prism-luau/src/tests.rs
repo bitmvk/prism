@@ -95,12 +95,19 @@ kind = { list = { item = { float = { default = 0.5, min = 0.0, max = 1.0 } }, de
 
 /// A pixel tool `id` with every param kind and `luau` as its `tool.luau`.
 fn tool(id: &str, luau: &str) -> Result<ToolDef, String> {
+    let mut def = unattached(id, luau)?;
+    attach(&mut def)?;
+    Ok(def)
+}
+
+/// [`tool`] before its hooks are attached.
+fn unattached(id: &str, luau: &str) -> Result<ToolDef, String> {
     let toml = format!(
         "id = \"{id}\"\nversion = 2\nname = \"Test\"\nicon = \"i.svg\"\n\n[luau]\napi = 1\n\n\
          [kind]\ntype = \"pixel\"\nwgsl = \"s.wgsl\"\n{PARAMS}"
     );
     let luau = luau.to_string();
-    let mut def = ToolDef::from_files(&|n| match n {
+    let def = ToolDef::from_files(&|n| match n {
         "tool.toml" => Some(toml.clone().into_bytes()),
         "i.svg" => Some(b"<svg/>".to_vec()),
         "s.wgsl" => Some(b"fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }".to_vec()),
@@ -108,7 +115,6 @@ fn tool(id: &str, luau: &str) -> Result<ToolDef, String> {
         _ => None,
     })
     .map_err(|e| e.to_string())?;
-    attach(&mut def)?;
     Ok(def)
 }
 
@@ -164,7 +170,6 @@ fn a_bad_script_fails_the_load() {
         ("return 1", "must return a table"),
         ("return { halo = 1 }", "`halo` is a number"),
         ("return { roi = function() end }", "unknown hook `roi`"),
-        ("return { bake = function() end }", "isn't supported"),
         ("return { lens_warp = function() end }", "compiled built-ins"),
         ("return {", "tool.luau:1"),
         ("error('boom')", "boom"),
@@ -414,4 +419,328 @@ fn five_errors_turn_a_tools_hooks_off() {
     assert_eq!(errs.len(), 2, "the first error and the note: {errs:?}");
     assert!(errs[0].starts_with("tool.luau:2: nope"), "{errs:?}");
     assert!(errs[1].contains("turned off after 5 errors"), "{errs:?}");
+}
+
+// ── bake ────────────────────────────────────────────────────────────
+
+use prism_core::color::WorkingSpace;
+use prism_core::tool::{BakeCtx, BlobData, CpuImage};
+
+/// A 4×2 input whose pixel (x, y) is `(x / 4, y / 2, 0.5, 1)`.
+fn input() -> CpuImage {
+    let size = Size::new(4, 2);
+    let data = (0..2)
+        .flat_map(|y| (0..4).map(move |x| [x as f32 / 4.0, y as f32 / 2.0, 0.5, 1.0]))
+        .collect();
+    CpuImage { size, data }
+}
+
+/// Runs `def`'s bake on [`input`] at its default params.
+fn bake(def: &ToolDef) -> Result<Vec<(String, prism_core::tool::Blob)>, String> {
+    let cx = BakeCtx {
+        input: input(),
+        working: WorkingSpace::default(),
+        ctx: ctx(),
+        params: def.default_params(),
+    };
+    pollster::block_on((def.callbacks.bake.as_ref().expect("a bake"))(cx))
+}
+
+/// [`tool`] with `ml` as its models and its bake VM limited to `time` and `buffers`.
+fn limited(id: &str, luau: &str, ml: Option<Arc<dyn Ml>>, time: Duration, buffers: usize) -> ToolDef {
+    let mut def = unattached(id, luau).unwrap();
+    let limits = Limits {
+        time,
+        buffers,
+        ..BAKE_LIMITS
+    };
+    attach_limited(&mut def, Arc::new(move |_| ml.clone()), limits).unwrap();
+    def
+}
+
+/// Stand-in models: the subject is where red is at least a half; matting returns the coarse
+/// mask's mean everywhere. Each call sleeps `delay` first.
+struct FakeMl {
+    delay: Duration,
+}
+
+impl Ml for FakeMl {
+    fn models(&self, kind: MlKind) -> Vec<String> {
+        match kind {
+            MlKind::Subject => vec!["fake.subject".into()],
+            MlKind::Matting => vec!["fake.matting".into()],
+        }
+    }
+
+    fn subject(&self, image: &CpuImage, _: &WorkingSpace, q: MlQuality, model: Option<&str>) -> Result<Vec<f32>, String> {
+        std::thread::sleep(self.delay);
+        if model.is_some_and(|m| m != "fake.subject") {
+            return Err(format!("subject model `{}` is not installed", model.unwrap()));
+        }
+        assert_eq!(q, MlQuality::Best, "best is the default");
+        Ok(image.data.iter().map(|p| (p[0] >= 0.5) as u32 as f32).collect())
+    }
+
+    fn matting(&self, image: &CpuImage, _: &WorkingSpace, _: Size, coarse: &[f32], _: Option<&str>) -> Result<Vec<f32>, String> {
+        std::thread::sleep(self.delay);
+        let mean = coarse.iter().sum::<f32>() / coarse.len() as f32;
+        Ok(vec![mean; image.data.len()])
+    }
+}
+
+#[test]
+fn bake_returns_its_images_as_the_tools_blobs() {
+    let def = tool(
+        "t.bake",
+        r#"
+        return { bake = function(input, p, ctx)
+          local w, h = input:size()
+          assert(w == 4 and h == 2 and input:channels() == 4)
+          assert(ctx.scale == 0.5 and p.model == "a")
+          local r, g, b, a = input:get(3, 1)
+          assert(r == 0.75 and g == 0.5 and b == 0.5 and a == 1)
+          local out = prism.blob(w, h, 1)
+          for y, row in input:rows() do
+            for x = 0, w - 1 do
+              out:set(x, y, buffer.readf32(row, (x * 4 + 0) * 4))
+            end
+          end
+          assert(not pcall(function() input:get(4, 0) end), "outside the image")
+          return { mask = out }
+        end }
+        "#,
+    )
+    .unwrap();
+    let blobs = bake(&def).unwrap();
+    assert_eq!(blobs.len(), 1);
+    let (name, b) = &blobs[0];
+    assert_eq!((name.as_str(), b.width, b.height, b.channels), ("mask", 4, 2, 1));
+    // u8 by default: x / 4 quantised to 1/255.
+    assert_eq!(b.data, BlobData::U8(vec![0, 64, 128, 191, 0, 64, 128, 191]));
+}
+
+#[test]
+fn bake_images_keep_their_format_and_the_helpers_work() {
+    let def = tool(
+        "t.helpers",
+        r##"
+        return { bake = function(input)
+          local f = prism.blob(2, 1, 2, "f32")
+          f:set(0, 0, -1, 2)
+          f:set(1, 0, 3, 4)
+          assert(select("#", f:get(1, 0)) == 2)
+          -- Rows round-trip through set_row.
+          local copy = prism.blob(2, 1, 2, "f32")
+          for y, row in f:rows() do copy:set_row(y, row) end
+          assert(copy:get(1, 0) == 3)
+          -- Resize to the mean, blur keeps a flat image.
+          local small = prism.resize(input, 1, 1)
+          local r, g = small:get(0, 0)
+          assert(math.abs(r - 0.375) < 1e-6 and math.abs(g - 0.25) < 1e-6, r .. " " .. g)
+          local flat = prism.blur(prism.resize(small, 5, 5), 2)
+          assert(math.abs(flat:get(2, 2) - 0.375) < 1e-6)
+          -- Histogram of red: 0, 0.25, 0.5, 0.75 twice each, in 4 bins.
+          local h = prism.histogram(input, 1, 4)
+          assert(#h == 4 and h[1] == 2 and h[2] == 2 and h[3] == 2 and h[4] == 2)
+          local l = prism.histogram(input, "luma")
+          assert(#l == 256)
+          return { mask = copy }
+        end }
+        "##,
+    )
+    .unwrap();
+    let blobs = bake(&def).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(blobs[0].1.channels, 2);
+    assert_eq!(blobs[0].1.data, BlobData::F32(vec![-1.0, 2.0, 3.0, 4.0]));
+}
+
+#[test]
+fn bake_results_must_be_images_of_blob_params() {
+    let cases = [
+        ("return 1", "expected a table of images"),
+        ("return { amount = prism.blob(1, 1, 1) }", "`amount` is not a blob param"),
+        ("return { mask = 1 }", "`mask` must be an image"),
+        ("return { mask = prism.blob(1, 1, 5) }", "channels must be"),
+        ("return { mask = prism.blob(0, 1, 1) }", "width must be"),
+        ("error('nope')", "tool.luau:2: nope"),
+    ];
+    for (body, want) in cases {
+        let src = format!("return {{ bake = function(input)\n{body}\nend }}");
+        let def = tool("t.bad_bake", &src).unwrap();
+        let e = bake(&def).unwrap_err();
+        assert!(e.contains(want), "{body}: {e}");
+    }
+    assert!(errors_of("t.bad_bake").is_empty(), "bake errors go to the caller");
+}
+
+#[test]
+fn bake_functions_work_only_in_bake() {
+    let def = tool(
+        "t.outside",
+        r#"
+        local ok, e = pcall(prism.blob, 1, 1, 1)
+        assert(not ok and tostring(e):find("prism.blob is only available in bake"), e)
+        return {
+          halo = function()
+            local ok, e = pcall(prism.ml.subject, nil)
+            assert(not ok and tostring(e):find("prism.ml.subject is only available in bake"), e)
+            ok, e = pcall(prism.ml.models, "subject")
+            assert(not ok and tostring(e):find("only available in bake"), e)
+            return 1
+          end,
+          bake = function(input) return {} end,
+        }
+        "#,
+    )
+    .unwrap();
+    assert_eq!((def.callbacks.halo.as_ref().unwrap())(&def.default_params(), &ctx()), 1, "{:?}", errors_of("t.outside"));
+    assert_eq!(bake(&def).unwrap(), vec![]);
+}
+
+#[test]
+fn ml_without_models_returns_nil_and_why() {
+    let def = tool(
+        "t.no_ml",
+        r#"
+        return { bake = function(input)
+          assert(#prism.ml.models("subject") == 0 and #prism.ml.models("matting") == 0)
+          local m, e = prism.ml.subject(input)
+          assert(m == nil and e == "no subject model installed", e)
+          m, e = prism.ml.matting(input, prism.blob(4, 2, 1))
+          assert(m == nil and e == "no matting model installed", e)
+          assert(not pcall(prism.ml.models, "depth"), "unknown kinds fail")
+          return {}
+        end }
+        "#,
+    )
+    .unwrap();
+    bake(&def).unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test]
+fn ml_runs_the_models_at_the_images_size() {
+    let ml: Arc<dyn Ml> = Arc::new(FakeMl { delay: Duration::ZERO });
+    let def = limited(
+        "t.ml",
+        r#"
+        return { bake = function(input)
+          local ids = prism.ml.models("subject")
+          assert(#ids == 1 and ids[1] == "fake.subject")
+          local m = assert(prism.ml.subject(input))
+          assert(m:channels() == 1 and select(1, m:size()) == 4)
+          local none, e = prism.ml.subject(input, { model = "other" })
+          assert(none == nil and e:find("not installed"), e)
+          assert(not pcall(prism.ml.subject, input, { quality = "huge" }))
+          assert(not pcall(prism.ml.subject, input, { colour = 1 }))
+          assert(not pcall(prism.ml.subject, prism.blob(4, 2, 1)), "needs RGBA")
+          local refined = assert(prism.ml.matting(input, m, { model = "fake.matting" }))
+          assert(refined:get(0, 0) == 0.5)
+          return { mask = m }
+        end }
+        "#,
+        Some(ml),
+        BAKE_TIME,
+        BAKE_BUFFERS,
+    );
+    let blobs = bake(&def).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(blobs[0].1.data, BlobData::U8(vec![0, 0, 255, 255, 0, 0, 255, 255]));
+}
+
+#[test]
+fn host_calls_dont_count_toward_the_bake_time() {
+    // Each model call sleeps 3 times the bake's limit; Luau itself is quick.
+    let limit = Duration::from_millis(100);
+    let ml: Arc<dyn Ml> = Arc::new(FakeMl { delay: 3 * limit });
+    let def = limited(
+        "t.clock",
+        r#"
+        return { bake = function(input)
+          local m = assert(prism.ml.subject(input))
+          m = assert(prism.ml.matting(input, m))
+          return { mask = m }
+        end }
+        "#,
+        Some(ml.clone()),
+        limit,
+        BAKE_BUFFERS,
+    );
+    bake(&def).unwrap_or_else(|e| panic!("{e}"));
+    // Luau time still counts, before and after a host call.
+    let slow = limited(
+        "t.clock_slow",
+        r#"
+        return { bake = function(input)
+          prism.ml.subject(input)
+          while true do end
+        end }
+        "#,
+        Some(ml),
+        limit,
+        BAKE_BUFFERS,
+    );
+    let t = Instant::now();
+    let e = bake(&slow).unwrap_err();
+    assert!(e.contains("ran longer than 100 ms"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn bake_limits_stop_runaway_scripts() {
+    let def = limited(
+        "t.bake_time",
+        "return { bake = function() while true do end end }",
+        None,
+        Duration::from_millis(50),
+        BAKE_BUFFERS,
+    );
+    assert!(bake(&def).unwrap_err().contains("ran longer than 50 ms"));
+    // The bake VM's heap: 64 MB, above the hooks' 16.
+    let heap = tool(
+        "t.bake_heap",
+        r#"return { bake = function()
+          local s = string.rep("x", 32 * 1024 * 1024)
+          local t = string.rep("y", 48 * 1024 * 1024)
+          return {}
+        end }"#,
+    )
+    .unwrap();
+    let e = bake(&heap).unwrap_err();
+    assert!(e.contains("used more than 64 MB of memory"), "{e}");
+    // Images: 1 MB here, so two of 0.5 MB at a time. Dropped ones are collected when the
+    // budget runs out, and each bake starts with the whole budget again.
+    let budget = |id: &str, body: &str| {
+        let src = format!("return {{ bake = function()\n{body}\nreturn {{}}\nend }}");
+        limited(id, &src, None, BAKE_TIME, 1 << 20)
+    };
+    let dropped = budget("t.bake_dropped", "for i = 1, 20 do local b = prism.blob(256, 256, 2) end");
+    for _ in 0..2 {
+        bake(&dropped).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let kept = budget("t.bake_kept", "local keep = {}\nfor i = 1, 3 do keep[i] = prism.blob(256, 256, 2) end");
+    let e = bake(&kept).unwrap_err();
+    assert!(e.contains("images would use more than 1 MB"), "{e}");
+}
+
+#[test]
+fn a_bake_doesnt_hold_up_the_other_hooks() {
+    // The bake runs in its own VM: halo answers while a bake is still running.
+    let ml: Arc<dyn Ml> = Arc::new(FakeMl { delay: Duration::from_millis(300) });
+    let def = limited(
+        "t.parallel",
+        r#"return {
+          halo = function() return 2 end,
+          bake = function(input) prism.ml.subject(input); return {} end,
+        }"#,
+        Some(ml),
+        BAKE_TIME,
+        BAKE_BUFFERS,
+    );
+    std::thread::scope(|s| {
+        let running = s.spawn(|| bake(&def));
+        std::thread::sleep(Duration::from_millis(50));
+        let t = Instant::now();
+        assert_eq!((def.callbacks.halo.as_ref().unwrap())(&def.default_params(), &ctx()), 2);
+        assert!(t.elapsed() < Duration::from_millis(100));
+        running.join().unwrap().unwrap();
+    });
 }
