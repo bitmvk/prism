@@ -3607,6 +3607,7 @@ name = "prism-luau"
 version = "0.10.145+tool-sources"
 dependencies = [
  "mlua",
+ "pollster 0.4.0",
  "prism-core",
 ]
 
