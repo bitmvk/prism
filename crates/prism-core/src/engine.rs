@@ -3006,11 +3006,18 @@ impl Engine {
 
     /// Replaces a ministack's mask with a frozen bitmap of its current result. Uses the
     /// tiled mask renderer (at scale 1.0, in the stack's own input frame), so neither the
-    /// whole frame nor the guided-filter intermediates have to fit one texture.
+    /// whole frame nor the guided-filter intermediates have to fit one texture. Fails with
+    /// [`EngineError::UnknownTool`] when the [`BITMAP_MASK`] tool isn't registered.
     pub fn freeze_mask(&self, rec: &mut EditRecord, stack: InstanceId) -> Result<()> {
         if mask_index(&rec.stack, stack).is_none() {
             return Err(EngineError::UnknownInstance(stack));
         }
+        // The bitmap mask is a package (prism-tools' `mask/bitmap`), not part of the core.
+        let def = self
+            .registry
+            .tool(&crate::tool::ToolId::new(BITMAP_MASK))
+            .ok_or_else(|| EngineError::UnknownTool(BITMAP_MASK.into()))?
+            .clone();
         // Nothing above the stack runs, so the mask lies in the stack's own input frame.
         let mut upto = rec.clone();
         upto.stack = through_mask(&rec.stack, stack);
@@ -3022,11 +3029,6 @@ impl Engine {
             channels: 1,
             data: BlobData::u8_from(&data),
         });
-        let def = self
-            .registry
-            .tool(&crate::tool::ToolId::new(BITMAP_MASK))
-            .unwrap()
-            .clone();
         let mut source = rec.instance(&def);
         source.params.set("bitmap", ParamValue::Blob(Some(r)));
         let ms = rec.find_mask_stack_mut(stack).unwrap();

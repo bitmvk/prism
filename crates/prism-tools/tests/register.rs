@@ -48,7 +48,7 @@ fn all_builtins_register_and_validate() {
     if let Err(e) = reg.install(&prism_tools::Builtins) {
         panic!("{e}");
     }
-    // 25 = 24 built-in packages + the core bitmap mask. Basic is split into Tone and
+    // 25 built-in packages, the internal bitmap mask among them. Basic is split into Tone and
     // Presence; Vignette Correction joined the raw block; Subject is the AI mask.
     assert_eq!(reg.tools().count(), 25);
 }
@@ -148,26 +148,28 @@ writes = { name = "out", format = "rgba32f" }
     }
 }
 
-/// Every built-in sits in its tools browser category.
+/// Every built-in sits in its tools browser category, but the internal bitmap mask, which
+/// has none so that the app lists it nowhere.
 #[test]
 fn every_builtin_has_its_category() {
     use prism_core::tool::Category as C;
     let expected = |id: &str| match id {
-        "builtin.tone" | "builtin.presence" | "builtin.tone_curve" | "builtin.raw.highlight_clip" => C::Light,
+        prism_core::registry::BITMAP_MASK => None,
+        "builtin.tone" | "builtin.presence" | "builtin.tone_curve" | "builtin.raw.highlight_clip" => Some(C::Light),
         "builtin.white_balance"
         | "builtin.hsl"
         | "builtin.color_grading"
         | "builtin.channel_mixer"
         | "builtin.gradient_map"
-        | "builtin.lut" => C::Color,
-        "builtin.grain" | "builtin.vignette" => C::Effects,
-        "builtin.sharpen" | "builtin.demosaic.bilinear" | "builtin.demosaic.mhc" => C::Detail,
-        "builtin.raw.vignette" => C::Optics,
-        "builtin.geometry" => C::Geometry,
-        id if id.starts_with("builtin.mask.") => C::Masking,
+        | "builtin.lut" => Some(C::Color),
+        "builtin.grain" | "builtin.vignette" => Some(C::Effects),
+        "builtin.sharpen" | "builtin.demosaic.bilinear" | "builtin.demosaic.mhc" => Some(C::Detail),
+        "builtin.raw.vignette" => Some(C::Optics),
+        "builtin.geometry" => Some(C::Geometry),
+        id if id.starts_with("builtin.mask.") => Some(C::Masking),
         other => panic!("no expected category for {other}"),
     };
     for def in prism_tools::tools() {
-        assert_eq!(def.category, Some(expected(&def.id.0)), "{}", def.id);
+        assert_eq!(def.category, expected(&def.id.0), "{}", def.id);
     }
 }

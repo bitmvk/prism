@@ -123,6 +123,7 @@ fn packages() -> Vec<ToolDef> {
         package!("mask/brush", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg", "eraser.svg"]),
         package!("mask/luminance", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("mask/color", ["tool.toml", "shader.wgsl", "icon.svg"]),
+        package!("mask/bitmap", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!(
             "mask/subject",
             [

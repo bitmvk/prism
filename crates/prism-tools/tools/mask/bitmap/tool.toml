@@ -1,0 +1,19 @@
+# Bitmap mask: a mask frozen to a bitmap (`Engine::freeze_mask` makes one from a mask's
+# current result). Internal: it has no `category`, so the app offers it in no tool list.
+# Its id keeps the `core.` prefix it had when the core defined it, so saved edits load;
+# that also keeps it out of the built-in tool source (scripts/package-tools.sh), whose ids
+# all start `builtin.`.
+id = "core.bitmap_mask"
+version = 1
+name = "Bitmap mask"
+icon = "icon.svg"
+output = "mask"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "bitmap"
+label = "Bitmap"
+kind = "blob"

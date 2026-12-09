@@ -660,6 +660,27 @@ fn freeze_mask_uses_the_tiled_full_resolution_path() {
     assert!(d < U8_STEP, "frozen mask differs by {d}");
 }
 
+/// The bitmap mask is a package: without it registered, freezing fails and leaves the mask
+/// as it was.
+#[test]
+fn freeze_mask_needs_the_bitmap_mask_package() {
+    use prism_core::registry::{BITMAP_MASK, DeviceLimits, Registry};
+    let mut reg = Registry::new(DeviceLimits::MOBILE);
+    for t in prism_tools::tools().into_iter().filter(|t| t.id.0 != BITMAP_MASK) {
+        reg.add_tool(t).unwrap();
+    }
+    let eng = Engine::new(gpu(), reg);
+    let mut rec = step_record(&eng, "freeze-unregistered");
+    let l = range_layer(&eng, &mut rec, 0.3, 0.7);
+    let id = push_range(&eng, &mut rec, vec![l]);
+    let before = rec.clone();
+    match eng.freeze_mask(&mut rec, id) {
+        Err(prism_core::engine::EngineError::UnknownTool(t)) => assert_eq!(t, BITMAP_MASK),
+        other => panic!("expected an unknown tool, got {other:?}"),
+    }
+    assert_eq!(format!("{rec:?}"), format!("{before:?}"));
+}
+
 /// A crop above the mask does not change what `freeze_mask` stores: the bitmap covers the
 /// stack's whole (uncropped) input frame, and the cropped mask renders the same after it.
 #[test]

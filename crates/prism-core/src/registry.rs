@@ -53,18 +53,16 @@ pub struct Registry {
     limits: DeviceLimits,
 }
 
-/// Core-provided mask source used by `Engine::freeze_mask`.
+/// The mask source `Engine::freeze_mask` writes a frozen mask as. A package
+/// (`prism-tools`' `mask/bitmap`): freezing fails while it isn't registered.
 pub const BITMAP_MASK: &str = "core.bitmap_mask";
 
 impl Registry {
     pub fn new(limits: DeviceLimits) -> Self {
-        let mut r = Self {
+        Self {
             tools: BTreeMap::new(),
             limits,
-        };
-        r.add_tool(bitmap_mask_tool())
-            .expect("core tools are valid");
-        r
+        }
     }
 
     pub fn limits(&self) -> DeviceLimits {
@@ -407,40 +405,6 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn bitmap_mask_tool() -> ToolDef {
-    use crate::params::ParamSpec;
-    use crate::tool::*;
-    ToolDef {
-        id: ToolId::new(BITMAP_MASK),
-        version: 1,
-        name: "Bitmap mask".into(),
-        icon: Icon::Svg(r#"<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" fill="currentColor"/></svg>"#.into()),
-        input: InputKind::Rgb,
-        output: ToolOutput::Mask,
-        placement: Placement::Middle,
-        category: None,
-        gesture: true,
-        advisories: vec![],
-        params: vec![ParamSpec { key: "bitmap".into(), label: "Bitmap".into(), kind: ParamKind::Blob, hidden: false, gesture: true }],
-        identity_at_default: false,
-        option_icons: Default::default(),
-        icon_from: None,
-        loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
-        luau: None,
-        bake: None,
-        bake_params: None,
-        probe_params: None,
-        kind: ToolKind::Pixel {
-            wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
-                   \x20   if (p.bitmap == 0u) { return 0.0; }\n\
-                   \x20   return core_sample_frame(blob_bitmap, ctx.pos, ctx.frame).r;\n}\n"
-                .into(),
-            reads_image: false,
-        },
-        callbacks: Callbacks::default(),
-    }
 }
 
 #[cfg(test)]

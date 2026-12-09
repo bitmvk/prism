@@ -16,6 +16,8 @@
 #   shaders #include (includes resolve from the package root), so each zip stands alone.
 #   Zips are stored uncompressed with fixed timestamps: the same files always make the same
 #   bytes, so a zip's sha256 changes exactly when its content does.
+# - Tools whose id starts `core.` are the app's internal ones (the bitmap mask, which
+#   `Engine::freeze_mask` writes) and aren't packaged.
 # - rev: the previous release's rev (from its tools.json, `gh release download`), plus one
 #   when the zip's sha256 changed; 1 for a tool new to the index.
 # - requires.app: optional, the oldest app a package runs on. Carried over from the previous
@@ -132,6 +134,11 @@ for folder in folders:
     files = package(folder)
     toml = files["tool.toml"].decode()
     tid = manifest(toml, "id")
+    # `core.` tools are the app's internal ones (the bitmap mask): compiled in, never
+    # offered by the source.
+    if tid and tid.startswith("core."):
+        print(f"{tid}: internal, not packaged")
+        continue
     if not tid or not tid.startswith("builtin."):
         sys.exit(f"{folder}: id `{tid}` is not a built-in id")
     luau = tomllib.loads(toml).get("luau", {}).get("api")

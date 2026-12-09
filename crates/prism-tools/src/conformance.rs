@@ -1327,3 +1327,47 @@ fn timings() {
     );
     no_hook_errors();
 }
+
+/// The bitmap mask package (`tools/mask/bitmap`) is the Rust definition the core had
+/// (`bitmap_mask_tool` in `prism-core`'s registry), field for field, so frozen masks in saved
+/// edits load and render as before.
+#[test]
+fn bitmap_mask_package() {
+    use prism_core::params::{ParamKind, ParamSpec};
+    use prism_core::tool::*;
+    let old = ToolDef {
+        id: ToolId::new(prism_core::registry::BITMAP_MASK),
+        version: 1,
+        name: "Bitmap mask".into(),
+        icon: Icon::Svg(r#"<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" fill="currentColor"/></svg>"#.into()),
+        input: InputKind::Rgb,
+        output: ToolOutput::Mask,
+        placement: Placement::Middle,
+        category: None,
+        gesture: true,
+        advisories: vec![],
+        params: vec![ParamSpec { key: "bitmap".into(), label: "Bitmap".into(), kind: ParamKind::Blob, hidden: false, gesture: true }],
+        identity_at_default: false,
+        option_icons: Default::default(),
+        icon_from: None,
+        loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
+        luau: None,
+        bake: None,
+        bake_params: None,
+        probe_params: None,
+        kind: ToolKind::Pixel {
+            wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
+                   \x20   if (p.bitmap == 0u) { return 0.0; }\n\
+                   \x20   return core_sample_frame(blob_bitmap, ctx.pos, ctx.frame).r;\n}\n"
+                .into(),
+            reads_image: false,
+        },
+        callbacks: Callbacks::default(),
+    };
+    let mut new = tool(prism_core::registry::BITMAP_MASK);
+    // The package loader marks where its WGSL came from, for shader errors.
+    if let ToolKind::Pixel { wgsl, .. } = &mut new.kind {
+        *wgsl = wgsl.strip_prefix("// #line 1 \"shader.wgsl\"\n").expect("a #line mark").into();
+    }
+    assert_eq!(format!("{new:?}"), format!("{old:?}"));
+}

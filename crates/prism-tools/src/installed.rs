@@ -406,7 +406,10 @@ mod tests {
     #[test]
     fn revs_cover_every_builtin() {
         let revs: BTreeMap<String, u32> = serde_json::from_str(BUILTIN_REVS).unwrap();
-        let mut ids: Vec<String> = crate::tools().into_iter().map(|t| t.id.0).collect();
+        // Internal `core.` tools (the bitmap mask) aren't published, so they have no rev.
+        let mut ids: Vec<String> = (crate::tools().into_iter().map(|t| t.id.0))
+            .filter(|id| !id.starts_with("core."))
+            .collect();
         ids.sort();
         assert_eq!(revs.keys().cloned().collect::<Vec<_>>(), ids);
         assert!(revs.values().all(|&r| r >= 1));
