@@ -747,10 +747,9 @@ impl Args<'_> {
     fn p(&mut self, p: &Params) -> mlua::Result<Table> {
         let r = match &mut self.cache.params {
             Some((old, t)) => values::update_params(self.lua, self.specs, old, t, p).map(|_| t.clone()),
-            None => params_to_lua(self.lua, self.specs, p).map(|t| {
+            None => params_to_lua(self.lua, self.specs, p).inspect(|t| {
                 values::freeze(&Value::Table(t.clone()));
                 self.cache.params = Some((p.clone(), t.clone()));
-                t
             }),
         };
         if r.is_err() {

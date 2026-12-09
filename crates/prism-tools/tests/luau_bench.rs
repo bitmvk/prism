@@ -66,7 +66,7 @@ fn hook_calls() {
     let t_drag = per_call(20_000, || {
         i += 1;
         let x = 0.2 + (i % 100) as f32 * 0.005;
-        drag(&mut q, &ctx, if i % 2 == 0 { "center" } else { "edge" }, Pt::new(x, 0.4));
+        drag(&mut q, &ctx, if i.is_multiple_of(2) { "center" } else { "edge" }, Pt::new(x, 0.4));
     });
     let (pres, pp) = presence();
     let halo = pres.callbacks.halo.clone().unwrap();
