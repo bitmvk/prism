@@ -428,6 +428,7 @@ fn bitmap_mask_tool() -> ToolDef {
         option_icons: Default::default(),
         icon_from: None,
         loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
+        luau: None,
         kind: ToolKind::Pixel {
             wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
                    \x20   if (p.bitmap == 0u) { return 0.0; }\n\
@@ -461,6 +462,7 @@ mod tests {
             option_icons: Default::default(),
             icon_from: None,
             loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
+            luau: None,
             kind: ToolKind::Pixel {
                 wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return px.r; }"
                     .into(),

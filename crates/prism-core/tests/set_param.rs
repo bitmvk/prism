@@ -48,6 +48,7 @@ fn tool(on_change: Option<OnChangeFn>) -> ToolDef {
         option_icons: Default::default(),
         icon_from: None,
         loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
+        luau: None,
         params: vec![
             spec("a", float(0.0, -10.0, 10.0)),
             spec("b", float(0.0, 0.0, 100.0)),

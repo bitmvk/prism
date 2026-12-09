@@ -1,5 +1,6 @@
 //! What an extension registers: a `ToolDef` is plain data (manifest, schema, WGSL)
-//! plus optional CPU callbacks. Rust packages and (later) Luau scripts build the same struct.
+//! plus optional CPU callbacks. Rust code and Luau scripts (`prism-luau`) fill the same
+//! [`Callbacks`].
 
 use crate::geom::{Pt, Rect, Size};
 use crate::params::{
@@ -502,12 +503,15 @@ pub type StrokeFn = Arc<dyn Fn(&mut Params, &Ctx, StrokeEvent) + Send + Sync>;
 pub type LensWarpFn = Arc<dyn Fn(&Params) -> LensWarpParts + Send + Sync>;
 /// Whether a tool's params are an identity; see [`Callbacks::identity`].
 pub type IdentityFn = Arc<dyn Fn(&Params) -> bool + Send + Sync>;
-pub type MigrateFn = Arc<dyn Fn(u32, Params) -> Params + Send + Sync>;
+/// Brings params saved with tool version `from` to the current version. An error leaves the
+/// instance as it was saved and render skips it ([`crate::engine::Skip::MigrateFailed`]).
+pub type MigrateFn = Arc<dyn Fn(u32, Params) -> Result<Params, String> + Send + Sync>;
 /// Runs after one value at `changed` was written through [`ToolDef::apply_param`]; may
 /// update other, linked values (see [`Callbacks::on_change`]).
 pub type OnChangeFn = Arc<dyn Fn(&mut Params, &Ctx, &ParamPath) + Send + Sync>;
 
-/// Optional CPU-side behaviour. Same signatures will be exposed to Luau.
+/// Optional CPU-side behaviour. Luau hooks (`prism-luau`) have the same signatures, except
+/// `bake` (not yet), `frame_probe` and `lens_warp` (Rust only).
 #[derive(Clone, Default)]
 pub struct Callbacks {
     /// Pixels of context needed around the output (neighbourhood filters).
@@ -532,8 +536,7 @@ pub struct Callbacks {
     /// also sets the rotation, a toggle that recomputes a zoom). Runs exactly once per
     /// [`ToolDef::apply_param`] / [`crate::Engine::set_param`] call, after the new value
     /// is written: writes it makes do not run it again (no cascades), and its write to
-    /// `changed` itself is discarded. Data-only `tool.toml` tools will get the same hook
-    /// from Luau scripts later.
+    /// `changed` itself is discarded. Packages get it from `tool.luau`.
     pub on_change: Option<OnChangeFn>,
     /// Optional whole-frame statistic computed from a low-res probe image before tiling,
     /// delivered to the tool's shaders as `core_probe()`.
@@ -609,8 +612,19 @@ pub struct ToolDef {
     /// early ([`crate::wgsl::budget`]): [`crate::wgsl::budget::DEFAULT_LOOP_BUDGET`] unless
     /// the manifest declares `loop_budget`, up to [`crate::wgsl::budget::MAX_LOOP_BUDGET`].
     pub loop_budget: u32,
+    /// The package's Luau hooks (`tool.luau`), unrun: the `prism-luau` crate turns them into
+    /// [`Self::callbacks`]. `None` for tools without one.
+    pub luau: Option<LuauScript>,
     pub kind: ToolKind,
     pub callbacks: Callbacks,
+}
+
+/// A package's `tool.luau` and the hook API version it is written against
+/// ([`crate::package::LUAU_API`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LuauScript {
+    pub api: u32,
+    pub source: String,
 }
 
 impl ToolDef {

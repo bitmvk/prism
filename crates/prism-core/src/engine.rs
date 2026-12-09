@@ -88,6 +88,9 @@ pub enum Skip {
     /// The GPU was lost while it ran ([`Engine::gpu_loss_suspects`]), and the app skips it
     /// until the user retries it ([`Engine::set_gpu_skips`]).
     GpuLost,
+    /// Its tool's `migrate` failed when the record was upgraded ([`Engine::upgrade`]), so its
+    /// params are still the older version's, which the tool can't read.
+    MigrateFailed,
 }
 
 /// An instance the engine skips, and why ([`Engine::skipped`]).
@@ -462,6 +465,8 @@ pub struct Engine {
     /// Instances render skips because the GPU was lost while they ran ([`Skip::GpuLost`]),
     /// by photo.
     gpu_skips: Mutex<HashSet<(SourceId, InstanceId)>>,
+    /// Instances whose `migrate` failed ([`Skip::MigrateFailed`]), by photo.
+    migrate_skips: Mutex<HashSet<(SourceId, InstanceId)>>,
 }
 
 struct Lookup<'a>(&'a EditRecord);
@@ -585,6 +590,7 @@ impl Engine {
             tool_data: Mutex::default(),
             in_flight: Arc::default(),
             gpu_skips: Mutex::default(),
+            migrate_skips: Mutex::default(),
         }
     }
 
@@ -611,17 +617,28 @@ impl Engine {
         eng.proxy_enabled
             .store(self.proxy_enabled(), Ordering::Relaxed);
         *eng.tool_data.lock_ok() = self.tool_data();
+        // An open record isn't upgraded again, so its unmigrated instances stay skipped.
+        *eng.migrate_skips.lock_ok() = self.migrate_skips.lock_ok().clone();
         eng
     }
 
     /// Why render leaves `inst` of `rec` out, or `None` when it runs: its tool isn't loaded,
-    /// is older than the version `inst` was saved with, or the GPU was lost while it ran.
+    /// is older than the version `inst` was saved with, the GPU was lost while it ran, or its
+    /// `migrate` failed.
     pub fn skip_of(&self, rec: &EditRecord, inst: &Instance) -> Option<Skip> {
         self.tool_skip(inst).or_else(|| {
-            (self.gpu_skips.lock_ok())
-                .contains(&(rec.source.id.clone(), inst.id))
-                .then_some(Skip::GpuLost)
+            let key = (rec.source.id.clone(), inst.id);
+            if self.gpu_skips.lock_ok().contains(&key) {
+                Some(Skip::GpuLost)
+            } else {
+                self.migrate_failed(rec, inst).then_some(Skip::MigrateFailed)
+            }
         })
+    }
+
+    /// Whether `inst`'s `migrate` failed ([`Skip::MigrateFailed`]).
+    fn migrate_failed(&self, rec: &EditRecord, inst: &Instance) -> bool {
+        (self.migrate_skips.lock_ok()).contains(&(rec.source.id.clone(), inst.id))
     }
 
     /// [`Self::skip_of`] for the tool alone: missing or older than `inst`.
@@ -912,18 +929,30 @@ impl Engine {
 
     /// Runs `migrate` for instances saved with an older tool version, and raises an older
     /// record format to [`crate::edit::FORMAT_VERSION`] (its changes so far read as is).
+    /// An instance whose `migrate` fails stays as it was saved, and render skips it
+    /// ([`Skip::MigrateFailed`]) so its old params never reach the tool's shaders.
     pub fn upgrade(&self, rec: &mut EditRecord) {
         rec.format_version = rec.format_version.max(crate::edit::FORMAT_VERSION);
+        let mut failed = Vec::new();
         for inst in rec.instances_mut() {
             if let Some(def) = self.registry.tool(&inst.tool)
                 && inst.tool_version < def.version
             {
                 if let Some(m) = &def.callbacks.migrate {
-                    inst.params = m(inst.tool_version, std::mem::take(&mut inst.params));
+                    match m(inst.tool_version, inst.params.clone()) {
+                        Ok(p) => inst.params = p,
+                        Err(_) => {
+                            failed.push(inst.id);
+                            continue;
+                        }
+                    }
                 }
                 inst.tool_version = def.version;
             }
         }
+        let mut skips = self.migrate_skips.lock_ok();
+        skips.retain(|(src, _)| *src != rec.source.id);
+        skips.extend(failed.into_iter().map(|id| (rec.source.id.clone(), id)));
     }
 
     /// Where a new `tool` should be inserted in the top-level stack, from its `Placement`
@@ -983,7 +1012,7 @@ impl Engine {
         // An instance render skips ([`Skip`]) is not checked: it stays as it was saved.
         let check = |inst: &Instance, issues: &mut Vec<Issue>| -> Option<Arc<ToolDef>> {
             let def = self.registry.tool_arc(&inst.tool)?;
-            if inst.tool_version > def.version {
+            if inst.tool_version > def.version || self.migrate_failed(rec, inst) {
                 return None;
             }
             for (k, v) in &inst.params.0 {
@@ -1009,7 +1038,13 @@ impl Engine {
                     Some(raw.demosaic.id),
                     format!("saved with newer `{}` v{saved}", raw.demosaic.tool),
                 )),
-                Some(Skip::GpuLost) | None => {}
+                Some(Skip::GpuLost | Skip::MigrateFailed) | None => {}
+            }
+            if self.migrate_failed(rec, &raw.demosaic) {
+                issues.push(err(
+                    Some(raw.demosaic.id),
+                    format!("`{}` can't read this edit's settings", raw.demosaic.tool),
+                ));
             }
             if let Some(d) = check(&raw.demosaic, &mut issues) {
                 let cfa = src.and_then(|s| match &s.pixels {
@@ -3648,6 +3683,7 @@ mod tests {
             option_icons: Default::default(),
             icon_from: None,
             loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
+            luau: None,
             params: vec![],
             kind: ToolKind::Filter(FilterGraph {
                 passes: vec![Pass {

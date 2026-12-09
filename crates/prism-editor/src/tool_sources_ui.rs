@@ -444,6 +444,7 @@ pub(crate) fn skipped_label(name: &str, why: Skip) -> String {
         Skip::Missing => format!("{name} (missing)"),
         Skip::Newer { .. } => format!("needs a newer {name}"),
         Skip::GpuLost => format!("{name} (stopped the GPU)"),
+        Skip::MigrateFailed => format!("{name} (can't read this edit)"),
     }
 }
 
@@ -492,6 +493,10 @@ pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
         Skip::GpuLost => (
             format!("{name} stopped the GPU"),
             format!("The GPU stopped responding while {name} ran, so it's skipped for now. Its changes are left out; the edit keeps them. Retry runs it again."),
+        ),
+        Skip::MigrateFailed => (
+            format!("{name} can't read this edit"),
+            format!("This edit was made with an older version of {name}, and updating its settings failed. Its changes are left out; the edit keeps them."),
         ),
     };
     let mut buttons =

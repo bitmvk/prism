@@ -43,6 +43,10 @@ CC_PATH="$(ls -1 "$NDK_BIN/$TARGET"26-clang 2>/dev/null || ls -1 "$NDK_BIN/$TARG
 TARGET_ENV="${TARGET//-/_}"
 TARGET_UPPER="$(printf '%s' "$TARGET_ENV" | tr '[:lower:]' '[:upper:]')"
 export "CC_${TARGET_ENV}=$CC_PATH"
+# Luau (prism-luau) is C++, linked with the static libc++ as prism-jxl is (the APK ships no
+# libc++_shared.so).
+export "CXX_${TARGET_ENV}=$CC_PATH++"
+export "CXXSTDLIB_${TARGET_ENV}=c++_static"
 export "AR_${TARGET_ENV}=$NDK_BIN/llvm-ar"
 export "CARGO_TARGET_${TARGET_UPPER}_LINKER=$CC_PATH"
 

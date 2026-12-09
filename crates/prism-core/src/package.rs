@@ -1,5 +1,7 @@
-//! Tool packages: a folder with `tool.toml` (manifest + param schema), an icon and WGSL.
-//! Callbacks are attached afterwards by Rust code (and later by `tool.luau`). Packages ship
+//! Tool packages: a folder with `tool.toml` (manifest + param schema), an icon, WGSL and
+//! optionally `tool.luau` (CPU hooks, `docs/formats/tool-luau.md`). Callbacks are attached
+//! afterwards: by Rust code for built-ins, by the `prism-luau` crate from [`ToolDef::luau`]
+//! for the rest. This crate only reads the script; it never runs it. Packages ship
 //! their shaders as readable WGSL source (a rule of the format; `docs/formats/tool-shaders.md`
 //! is the shader contract).
 //!
@@ -10,7 +12,7 @@
 use crate::params::{ParamKind, ParamSpec, Params, Unit};
 use crate::tool::{
     Advisory, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, GeometryDef, HaloFn, Icon,
-    InputKind, Pass, Placement, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
+    InputKind, LuauScript, Pass, Placement, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use serde::Deserialize;
 use std::path::Path;
@@ -33,10 +35,21 @@ use std::sync::Arc;
 /// number would need its own field in the index and would move with this one anyway, since a
 /// contract change is a package change.
 ///
-/// Still 1 after the tool API cleanup (`docs/plans/tool-api-cleanup.md`) changed the grammar
-/// and the shader contract got the `run` pass form, `PassCtx` and `loop_budget`: no package had
-/// been published yet, so nothing was written against the old one.
-pub const PACKAGE_VERSION: u32 = 1;
+/// History:
+/// - 1: the first published format (tool sources, step 1), after the tool API cleanup
+///   (`docs/plans/tool-api-cleanup.md`) and the shader contract's `run` pass form, `PassCtx`
+///   and `loop_budget`.
+/// - 2: the `[luau]` table and `tool.luau` (Luau hooks, [`LUAU_API`]).
+pub const PACKAGE_VERSION: u32 = 2;
+
+/// The Luau hook API versions this build runs (`[luau] api` in `tool.toml`, `requires.luau`
+/// in a source's index). A package naming another version doesn't load. The API is
+/// described in `docs/formats/tool-luau.md`: adding a hook or a `ctx` field keeps the
+/// version, changing or removing anything needs a new one.
+pub const LUAU_API: std::ops::RangeInclusive<u32> = 1..=1;
+
+/// The file holding a package's Luau hooks.
+pub const LUAU_FILE: &str = "tool.luau";
 
 #[derive(Debug, thiserror::Error)]
 pub enum PackageError {
@@ -99,7 +112,19 @@ struct Manifest {
     /// [`crate::wgsl::budget::MAX_LOOP_BUDGET`].
     #[serde(default)]
     loop_budget: Option<u32>,
+    /// `[luau] api = 1`: the package has `tool.luau` hooks written against that API version.
+    /// Required exactly when the package has a `tool.luau`.
+    #[serde(default)]
+    luau: Option<LuauManifest>,
     kind: KindManifest,
+}
+
+/// `[luau]` in `tool.toml`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LuauManifest {
+    /// The Luau hook API version ([`LUAU_API`]).
+    api: u32,
 }
 
 /// Pixels of context a tool needs around each output pixel (drives tiling):
@@ -478,6 +503,27 @@ impl ToolDef {
                 )));
             }
         };
+        let luau = match (m.luau, read(LUAU_FILE)) {
+            (None, None) => None,
+            (Some(_), None) => return Err(PackageError::MissingFile(LUAU_FILE.into())),
+            (None, Some(_)) => {
+                return Err(PackageError::Invalid(format!(
+                    "`{LUAU_FILE}` needs `[luau] api = {}` in tool.toml",
+                    LUAU_API.end()
+                )));
+            }
+            (Some(LuauManifest { api }), Some(_)) if !LUAU_API.contains(&api) => {
+                return Err(PackageError::Invalid(format!(
+                    "`[luau] api = {api}`: this app runs Luau API {}..={}",
+                    LUAU_API.start(),
+                    LUAU_API.end()
+                )));
+            }
+            (Some(LuauManifest { api }), Some(_)) => Some(LuauScript {
+                api,
+                source: text(LUAU_FILE)?,
+            }),
+        };
         let callbacks = Callbacks {
             halo,
             ..Default::default()
@@ -498,6 +544,7 @@ impl ToolDef {
             option_icons,
             icon_from: m.icon_from,
             loop_budget,
+            luau,
             kind,
             callbacks,
         })

@@ -524,6 +524,7 @@ fn bake_tool() -> ToolDef {
         option_icons: Default::default(),
         icon_from: None,
         loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
+        luau: None,
         params: vec![ParamSpec {
             key: "bits".into(),
             label: "Bits".into(),
@@ -725,7 +726,7 @@ fn migrate_upgrades_old_params() {
         {
             p.0.insert("strength".into(), v);
         }
-        p
+        Ok(p)
     }));
     reg.add_tool(def.clone()).unwrap();
     let eng = prism_core::Engine::new(gpu(), reg);
@@ -917,6 +918,7 @@ fn mobile_limits_reject_large_workgroups() {
         option_icons: Default::default(),
         icon_from: None,
         loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
+        luau: None,
         params: vec![],
         kind: ToolKind::Filter(FilterGraph {
             passes: vec![pass(wg)],

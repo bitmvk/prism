@@ -284,13 +284,13 @@ fn white_balance_migrate(def: &ToolDef) -> MigrateFn {
             let temperature = p.get::<f32>("temperature").unwrap_or(t0);
             let tint = p.get::<f32>("tint").map_or(n0, |n| n * -0.3);
             if (temperature, tint) == (t0, n0) {
-                return wb.defaults.clone();
+                return Ok(wb.defaults.clone());
             }
             p.set("mode", ParamValue::Enum(wb.custom));
             p.set("temperature", temperature);
             p.set("tint", tint);
         }
-        p
+        Ok(p)
     })
 }
 
@@ -1948,6 +1948,11 @@ fn radial_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
     }
 }
 
+/// A `migrate` that can't fail.
+fn infallible(f: fn(u32, Params) -> Params) -> MigrateFn {
+    Arc::new(move |from, p| Ok(f(from, p)))
+}
+
 /// Attaches the compiled Rust callbacks of built-in tool `def.id`; other tools are left as
 /// they are. Keyed by id, so a downloaded package of a built-in (`builtin.geometry`) gets the
 /// same hooks as the compiled-in one.
@@ -1970,8 +1975,8 @@ pub fn attach_callbacks(def: &mut ToolDef) {
                 compute: Arc::new(|_, probe| presence_airlight_probe(probe).into()),
             });
         }
-        "builtin.color_grading" => cb.migrate = Some(Arc::new(migrate_color_grading)),
-        "builtin.tone_curve" => cb.migrate = Some(Arc::new(migrate_tone_curve)),
+        "builtin.color_grading" => cb.migrate = Some(infallible(migrate_color_grading)),
+        "builtin.tone_curve" => cb.migrate = Some(infallible(migrate_tone_curve)),
         "builtin.geometry" => {
             cb.inverse = Some(Arc::new(geometry_inverse));
             cb.forward = Some(Arc::new(geometry_forward));
@@ -2016,13 +2021,13 @@ pub fn attach_callbacks(def: &mut ToolDef) {
                 geometry_drag(p, ctx, id, pos);
             }));
             cb.on_change = Some(Arc::new(geometry_on_change));
-            cb.migrate = Some(Arc::new(migrate_geometry));
+            cb.migrate = Some(infallible(migrate_geometry));
         }
         "builtin.raw.vignette" => {
             cb.frame_probe = Some(vignette_correction::frame_probe());
             cb.lens_warp = Some(Arc::new(vignette_correction::lens_warp_parts));
             cb.identity = Some(Arc::new(vignette_correction::pixels_unchanged));
-            cb.migrate = Some(Arc::new(vignette_correction::migrate));
+            cb.migrate = Some(infallible(vignette_correction::migrate));
         }
         "builtin.mask.feather" => cb.halo = Some(Arc::new(feather_halo)),
         ai_mask::SUBJECT => {
@@ -2040,7 +2045,7 @@ pub fn attach_callbacks(def: &mut ToolDef) {
             cb.drag = Some(Arc::new(radial_drag));
         }
         "builtin.mask.brush" => {
-            cb.migrate = Some(Arc::new(migrate_brush));
+            cb.migrate = Some(infallible(migrate_brush));
             cb.stroke = Some(Arc::new(|p, _, ev| {
                 let mut strokes: Vec<Stroke> = p.get("strokes").unwrap_or_default();
                 let pt = StrokePoint {
