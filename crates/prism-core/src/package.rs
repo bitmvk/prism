@@ -57,6 +57,9 @@ pub enum PackageError {
     MissingFile(String),
     #[error("tool.toml: {0}")]
     Manifest(#[from] toml::de::Error),
+    /// `[luau] api` names a version outside [`LUAU_API`]: the package needs another app.
+    #[error("`[luau] api = {0}`: this app runs Luau API {start}..={end}", start = LUAU_API.start(), end = LUAU_API.end())]
+    LuauApi(u32),
     #[error("{0}")]
     Invalid(String),
 }
@@ -513,11 +516,7 @@ impl ToolDef {
                 )));
             }
             (Some(LuauManifest { api }), Some(_)) if !LUAU_API.contains(&api) => {
-                return Err(PackageError::Invalid(format!(
-                    "`[luau] api = {api}`: this app runs Luau API {}..={}",
-                    LUAU_API.start(),
-                    LUAU_API.end()
-                )));
+                return Err(PackageError::LuauApi(api));
             }
             (Some(LuauManifest { api }), Some(_)) => Some(LuauScript {
                 api,

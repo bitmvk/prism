@@ -39,7 +39,7 @@ pub(crate) fn params_to_lua(lua: &Lua, specs: &[ParamSpec], p: &Params) -> mlua:
 
 fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Result<Value> {
     use ParamValue as V;
-    let num = |x: f32| Value::Number(x as f64);
+    let num = f32_to_lua;
     Ok(match v {
         V::Float(x) => num(*x),
         V::Int(i) => Value::Number(*i as f64),
@@ -117,6 +117,16 @@ fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Re
     })
 }
 
+/// An `f32` as the Luau number closest to its shortest decimal form: `0.05f32` is `0.05`, not
+/// `0.0500000007…`. Scripts then compare and round the way the values read (`p.amount ==
+/// 0.1` holds for a slider at 0.1), and Rust hooks computing in `f32` and their ports in
+/// Luau's doubles agree at rounding edges (`ceil(40 * 0.05 * 1.5)` is 3 in both). Written
+/// back, the number casts to the same `f32`.
+fn f32_to_lua(x: f32) -> Value {
+    let wide = if x.is_finite() { x.to_string().parse().unwrap_or(x as f64) } else { x as f64 };
+    Value::Number(wide)
+}
+
 /// A table of named fields.
 fn record(lua: &Lua, fields: &[(&str, Value)]) -> mlua::Result<Value> {
     let t = lua.create_table_with_capacity(0, fields.len())?;
@@ -136,18 +146,18 @@ fn array(lua: &Lua, items: impl Iterator<Item = mlua::Result<Value>>) -> mlua::R
 }
 
 fn color_to_lua(lua: &Lua, c: [f32; 3]) -> mlua::Result<Value> {
-    let n = |x: f32| Value::Number(x as f64);
+    let n = f32_to_lua;
     record(lua, &[("r", n(c[0])), ("g", n(c[1])), ("b", n(c[2]))])
 }
 
 /// `{x, y}`.
 pub(crate) fn pt_to_lua(lua: &Lua, p: Pt) -> mlua::Result<Value> {
-    record(lua, &[("x", Value::Number(p.x as f64)), ("y", Value::Number(p.y as f64))])
+    record(lua, &[("x", f32_to_lua(p.x)), ("y", f32_to_lua(p.y))])
 }
 
 /// `{x0, y0, x1, y1}`.
 pub(crate) fn rect_to_lua(lua: &Lua, r: Rect) -> mlua::Result<Value> {
-    let n = |x: f32| Value::Number(x as f64);
+    let n = f32_to_lua;
     record(
         lua,
         &[("x0", n(r.min.x)), ("y0", n(r.min.y)), ("x1", n(r.max.x)), ("y1", n(r.max.y))],
@@ -180,7 +190,7 @@ pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx) -> mlua::Result<Value> {
     Ok(frozen(record(
         lua,
         &[
-            ("scale", Value::Number(ctx.scale as f64)),
+            ("scale", f32_to_lua(ctx.scale)),
             ("source_size", frozen(size)),
             ("frame", frozen(rect_to_lua(lua, ctx.frame)?)),
             ("as_shot", as_shot),
@@ -200,7 +210,7 @@ pub(crate) fn stroke_to_lua(lua: &Lua, ev: StrokeEvent) -> mlua::Result<Value> {
         &[
             ("phase", Value::String(lua.create_string(phase)?)),
             ("at", pt_to_lua(lua, ev.at)?),
-            ("pressure", Value::Number(ev.pressure as f64)),
+            ("pressure", f32_to_lua(ev.pressure)),
         ],
     )
 }

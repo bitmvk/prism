@@ -1953,16 +1953,34 @@ fn infallible(f: fn(u32, Params) -> Params) -> MigrateFn {
     Arc::new(move |from, p| Ok(f(from, p)))
 }
 
-/// Attaches the compiled Rust callbacks of built-in tool `def.id`; other tools are left as
-/// they are. Keyed by id, so a downloaded package of a built-in (`builtin.geometry`) gets the
-/// same hooks as the compiled-in one.
-pub fn attach_callbacks(def: &mut ToolDef) {
+/// Attaches a tool's hooks: the compiled Rust callbacks of a built-in with Rust hooks
+/// ([`attach_callbacks`]), else the package's Luau hooks (`tool.luau`, [`prism_luau`]).
+///
+/// Compiled hooks win: a built-in with Rust hooks keeps them, and a `tool.luau` in its
+/// package is only checked to load. They belong to the app build and are what the shipped
+/// tool was tested with, and mixing the two per hook would make one tool run code from two
+/// places. A data-only built-in package (`builtin.grain`) gets its Luau hooks like any other.
+/// Fails when the `tool.luau` doesn't load.
+pub fn attach_hooks(def: &mut ToolDef) -> Result<(), String> {
+    if attach_callbacks(def) {
+        return match def.luau {
+            Some(_) => prism_luau::check(def),
+            None => Ok(()),
+        };
+    }
+    prism_luau::attach(def)
+}
+
+/// Attaches the compiled Rust callbacks of built-in tool `def.id`, returning whether it has
+/// any; other tools are left as they are. Keyed by id, so a downloaded package of a built-in
+/// (`builtin.geometry`) gets the same hooks as the compiled-in one.
+pub fn attach_callbacks(def: &mut ToolDef) -> bool {
     if def.id.0 == "builtin.white_balance" {
         // Built from the manifest, which `def.callbacks` cannot be borrowed alongside.
         let (on_change, migrate) = (white_balance_on_change(def), white_balance_migrate(def));
         def.callbacks.on_change = Some(on_change);
         def.callbacks.migrate = Some(migrate);
-        return;
+        return true;
     }
     let cb = &mut def.callbacks;
     match def.id.0.as_str() {
@@ -2070,8 +2088,9 @@ pub fn attach_callbacks(def: &mut ToolDef) {
                 p.set("strokes", strokes);
             }));
         }
-        _ => {}
+        _ => return false,
     }
+    true
 }
 
 /// All built-in tool definitions with their callbacks.
@@ -2079,7 +2098,7 @@ pub fn tools() -> Vec<ToolDef> {
     packages()
         .into_iter()
         .map(|mut d| {
-            attach_callbacks(&mut d);
+            attach_hooks(&mut d).expect("the built-in tools' hooks load");
             d
         })
         .collect()

@@ -3,18 +3,20 @@
 //! A package is a zip of one tool folder ([`crate::sources::Entry::zip`]). [`verify`] checks
 //! it before anything is written: its sha256 and size against the index, no absolute paths
 //! or `..`, at most [`MAX_UNPACKED`] unpacked, no compiled shader binaries (packages ship
-//! readable WGSL source), its `tool.toml` id the entry's, and that it loads and its shaders
-//! meet the shader contract, compile and take the loop budget (`Registry::check`, see
-//! `docs/formats/tool-shaders.md`). [`Store`] keeps verified packages at
+//! readable WGSL source), its `tool.toml` id the entry's, that it loads with its hooks (a
+//! `tool.luau` must load, [`crate::attach_hooks`], and its `[luau] api` match the index's
+//! `requires.luau`) and its shaders meet the shader contract, compile and take the loop budget
+//! (`Registry::check`, see `docs/formats/tool-shaders.md`). [`Store`] keeps verified packages at
 //! `<dir>/<namespace>/<id>/<rev>/` with a `current` file naming the rev in use. The rev it
 //! replaced stays until the next install, so [`Store::revert`] has something to go back to.
 //!
 //! [`registry`] builds the registry the app runs: the compiled-in built-ins, then the
 //! installed packages. A package of a built-in id with a newer params version or rev
 //! ([`builtin_rev`]) replaces the compiled-in definition and still gets its compiled Rust
-//! callbacks ([`crate::attach_callbacks`] keys by id).
+//! callbacks ([`crate::attach_hooks`] keys them by id, and they win over a `tool.luau`).
 
 use crate::sources::Entry;
+use prism_core::package::PackageError;
 use prism_core::registry::{DeviceLimits, Registry};
 use prism_core::tool::{ToolDef, ToolId};
 use sha2::{Digest, Sha256};
@@ -27,8 +29,6 @@ pub const MAX_UNPACKED: u64 = 4 << 20;
 
 /// The file naming a package's rev in use.
 const CURRENT: &str = "current";
-/// A package's Luau hooks, which this build can't run.
-const LUAU_FILE: &str = "tool.luau";
 
 /// The rev each compiled-in built-in was released as, by id: `tools/revs.json`, which
 /// `scripts/package-tools.sh` writes when it works out the revs of a release.
@@ -82,15 +82,21 @@ pub fn verify(entry: &Entry, zip: &[u8]) -> Result<Files, InstallError> {
     }
     let files = unzip(zip)?;
     readable_source(&files)?;
-    if files.contains_key(LUAU_FILE) {
-        return Err(InstallError::NeedsNewer);
-    }
     let def = load(&files)?;
     if def.id.0 != entry.id {
         return Err(InstallError::WrongId {
             expected: entry.id.clone(),
             found: def.id.0,
         });
+    }
+    let api = def.luau.as_ref().map(|l| l.api);
+    if api != entry.requires.luau {
+        let say = |v: Option<u32>| v.map_or("none".to_string(), |v| v.to_string());
+        return Err(InstallError::Malformed(format!(
+            "its Luau API ({}) isn't the index's ({})",
+            say(api),
+            say(entry.requires.luau)
+        )));
     }
     Ok(files)
 }
@@ -166,12 +172,15 @@ fn safe_path(name: &str) -> bool {
             .all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
-/// Loads a package's tool from its `files` with its Rust callbacks, and checks that it
-/// registers (its WGSL compiles).
+/// Loads a package's tool from its `files` with its hooks ([`crate::attach_hooks`]), and
+/// checks that it registers (its WGSL compiles). A `[luau] api` this build doesn't run is
+/// [`InstallError::NeedsNewer`].
 fn load(files: &Files) -> Result<ToolDef, InstallError> {
-    let mut def = ToolDef::from_files(&|n| files.get(n).cloned())
-        .map_err(|e| InstallError::Invalid(e.to_string()))?;
-    crate::attach_callbacks(&mut def);
+    let mut def = ToolDef::from_files(&|n| files.get(n).cloned()).map_err(|e| match e {
+        PackageError::LuauApi(_) => InstallError::NeedsNewer,
+        e => InstallError::Invalid(e.to_string()),
+    })?;
+    crate::attach_hooks(&mut def).map_err(InstallError::Invalid)?;
     Registry::new(DeviceLimits::MOBILE)
         .check(&def)
         .map_err(|e| InstallError::Invalid(e.to_string()))?;
@@ -290,8 +299,8 @@ impl Store {
         }
     }
 
-    /// Loads every installed package of the namespaces `on` accepts, with its Rust callbacks.
-    /// A package that no longer loads is reported with why.
+    /// Loads every installed package of the namespaces `on` accepts, with its hooks
+    /// ([`crate::attach_hooks`]). A package that no longer loads is reported with why.
     pub fn load(&self, on: &dyn Fn(&str) -> bool) -> Vec<(Package, Result<ToolDef, String>)> {
         (self.installed().into_iter())
             .filter(|p| on(&p.namespace))
@@ -303,7 +312,7 @@ impl Store {
                         if d.id.0 != p.id {
                             return Err(format!("holds tool `{}`", d.id));
                         }
-                        crate::attach_callbacks(&mut d);
+                        crate::attach_hooks(&mut d)?;
                         Ok(d)
                     });
                 (p, def)
@@ -391,6 +400,7 @@ pub fn pack(files: &Files) -> (Vec<u8>, String) {
 mod tests {
     use super::*;
     use crate::sources::Requires;
+    use prism_core::package::PACKAGE_VERSION;
 
     /// `tools/revs.json` (written by `scripts/package-tools.sh`) names exactly the built-ins.
     #[test]
@@ -547,16 +557,84 @@ mod tests {
         assert!(matches!(verify(&e, &zip), Err(InstallError::Invalid(_))));
     }
 
-    #[test]
-    fn a_package_with_luau_hooks_needs_a_newer_prism() {
+    /// [`grain`] with `tool.luau` hooks `luau` written against Luau API `api`.
+    fn grain_luau(api: u32, luau: &str) -> Files {
         let mut files = grain("Grain", 1);
-        files.insert("tool.luau".into(), b"return {}".to_vec());
-        let (zip, e) = packed(&files, 1);
-        assert_eq!(verify(&e, &zip), Err(InstallError::NeedsNewer));
-        let (zip, mut e) = packed(&grain("Grain", 1), 1);
+        let toml = files.get_mut("tool.toml").unwrap();
+        toml.extend_from_slice(format!("\n[luau]\napi = {api}\n").as_bytes());
+        files.insert("tool.luau".into(), luau.as_bytes().to_vec());
+        files
+    }
+
+    const HALO: &str = "return { halo = function(p, ctx) return math.ceil(p.size * ctx.scale * 3) end }";
+
+    #[test]
+    fn a_package_with_luau_hooks_installs_and_runs_them() {
+        let (zip, mut e) = packed(&grain_luau(1, HALO), 1);
         e.requires.luau = Some(1);
+        e.requires.package = PACKAGE_VERSION;
+        assert!(e.runs_here());
         let store = Store::new(temp("luau"));
+        store.install("builtin", &e, &zip).unwrap();
+        let loaded = store.load(&|_| true);
+        let def = loaded[0].1.as_ref().unwrap();
+        let p = def.default_params().with("size", 2.0f32);
+        let ctx = prism_core::tool::Ctx::new(1.5, prism_core::geom::Size::new(10, 10), Default::default());
+        assert_eq!((def.callbacks.halo.as_ref().unwrap())(&p, &ctx), 9);
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn a_luau_package_is_checked_against_its_index_entry_and_this_app() {
+        // The index must state the package's Luau API.
+        let (zip, e) = packed(&grain_luau(1, HALO), 1);
+        assert!(matches!(verify(&e, &zip), Err(InstallError::Malformed(m)) if m.contains("Luau API")));
+        // An API this app doesn't run.
+        let next = prism_core::package::LUAU_API.end() + 1;
+        let (zip, mut e) = packed(&grain_luau(next, HALO), 1);
+        e.requires.luau = Some(next);
+        assert_eq!(verify(&e, &zip), Err(InstallError::NeedsNewer));
+        assert!(!e.runs_here());
+        let store = Store::new(temp("luau-next"));
         assert_eq!(store.install("builtin", &e, &zip), Err(InstallError::NeedsNewer));
+        // A script that doesn't load, and a tool.luau without [luau].
+        let (zip, mut e) = packed(&grain_luau(1, "return { halo = 3 }"), 1);
+        e.requires.luau = Some(1);
+        assert!(matches!(verify(&e, &zip), Err(InstallError::Invalid(m)) if m.contains("not a function")));
+        let mut files = grain("Grain", 1);
+        files.insert("tool.luau".into(), HALO.as_bytes().to_vec());
+        let (zip, e) = packed(&files, 1);
+        assert!(matches!(verify(&e, &zip), Err(InstallError::Invalid(m)) if m.contains("[luau]")));
+    }
+
+    /// A built-in with compiled hooks keeps them over its package's `tool.luau`, which must
+    /// still load.
+    #[test]
+    fn compiled_hooks_win_over_a_builtins_tool_luau() {
+        let files = |luau: &'static str| {
+            move |n: &str| -> Option<Vec<u8>> {
+                Some(match n {
+                    "tool.toml" => {
+                        let mut t = include_bytes!("../tools/geometry/tool.toml").to_vec();
+                        t.extend_from_slice(b"\n[luau]\napi = 1\n");
+                        t
+                    }
+                    "icon.svg" => include_bytes!("../tools/geometry/icon.svg").to_vec(),
+                    "inverse.wgsl" => include_bytes!("../tools/geometry/inverse.wgsl").to_vec(),
+                    "tool.luau" => luau.as_bytes().to_vec(),
+                    _ => return None,
+                })
+            }
+        };
+        let luau = "return { inverse = function(p, ctx, pt) return { x = 9, y = 9 } end }";
+        let mut geo = ToolDef::from_files(&files(luau)).unwrap();
+        crate::attach_hooks(&mut geo).unwrap();
+        let ctx = prism_core::tool::Ctx::new(1.0, prism_core::geom::Size::new(10, 10), Default::default());
+        let pt = prism_core::geom::Pt::new(0.25, 0.25);
+        let mapped = (geo.callbacks.inverse.as_ref().unwrap())(&geo.default_params(), &ctx, pt);
+        assert_eq!(mapped, pt, "the compiled geometry inverse, not the script's");
+        let mut broken = ToolDef::from_files(&files("return {")).unwrap();
+        assert!(crate::attach_hooks(&mut broken).is_err());
     }
 
     #[test]

@@ -11,7 +11,7 @@
 //! The default source, [`DEFAULT_SOURCE`], publishes the built-in tools; only it may use the
 //! `builtin` namespace ([`BUILTIN_NAMESPACE`]).
 
-use prism_core::package::PACKAGE_VERSION;
+use prism_core::package::{LUAU_API, PACKAGE_VERSION};
 use serde::{Deserialize, Serialize};
 
 /// The default source: Prism's own releases, which carry the built-in tools.
@@ -276,12 +276,12 @@ impl Index {
 }
 
 impl Entry {
-    /// Whether this app can run the package: its package format, no Luau hooks (this build
-    /// runs none) and its least app version. One it can't is listed as "Needs a newer
+    /// Whether this app can run the package: its package format, its Luau hook API
+    /// ([`LUAU_API`]) and its least app version. One it can't is listed as "Needs a newer
     /// Prism".
     pub fn runs_here(&self) -> bool {
         self.requires.package <= PACKAGE_VERSION
-            && self.requires.luau.is_none()
+            && self.requires.luau.is_none_or(|v| LUAU_API.contains(&v))
             && (self.requires.app.as_deref()).is_none_or(|v| version_at_least(APP_VERSION, v))
     }
 }
@@ -431,7 +431,8 @@ mod tests {
         };
         assert!(parse(r#"{"package":1}"#));
         assert!(!parse(&format!(r#"{{"package":{}}}"#, PACKAGE_VERSION + 1)));
-        assert!(!parse(r#"{"package":1,"luau":1}"#));
+        assert!(parse(r#"{"package":2,"luau":1}"#));
+        assert!(!parse(&format!(r#"{{"package":2,"luau":{}}}"#, LUAU_API.end() + 1)));
         assert!(!parse(r#"{"package":1,"app":"999.0.0"}"#));
     }
 

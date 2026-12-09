@@ -3637,6 +3637,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "pollster 0.4.0",
  "prism-core",
+ "prism-luau",
  "regex",
  "roxmltree 0.21.2",
  "serde",

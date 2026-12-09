@@ -3,7 +3,7 @@
 //!
 //! Every package gets its own VM, behind a `Mutex` since hooks are called from render and UI
 //! threads. The VM is sandboxed: only `math`, `string`, `table`, `bit32`, `buffer`, `vector`,
-//! the safe base functions and a read-only `prism` table, with read-only globals
+//! the safe base functions and a read-only `prism` table (`api`, `f32`), with read-only globals
 //! (`Lua::sandbox`). It may use [`MEMORY_LIMIT`] bytes, and each hook call (and the script's
 //! top level) runs at most [`HOOK_TIME`], stopped by Luau's interrupt callback.
 //!
@@ -135,6 +135,10 @@ fn load(def: &ToolDef) -> Result<Vm, String> {
     let globals = lua.globals();
     let prism = lua.create_table().map_err(err)?;
     prism.raw_set("api", script.api).map_err(err)?;
+    // `prism.f32(x)`: `x` rounded to the nearest f32. Rounding after each `+ - * /` of f32
+    // values gives exactly what f32 arithmetic gives, so a hook can match a Rust one.
+    let f32_fn = lua.create_function(|_, x: f64| Ok(x as f32 as f64)).map_err(err)?;
+    prism.raw_set("f32", f32_fn).map_err(err)?;
     prism.set_readonly(true);
     globals.raw_set("prism", prism).map_err(err)?;
     let names: Vec<String> = (globals.pairs::<String, Value>())

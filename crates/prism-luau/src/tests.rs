@@ -143,7 +143,7 @@ fn the_sandbox_has_only_the_safe_libraries() {
         function hooks.halo(p, ctx)
           for _, name in absent do assert(_G[name] == nil, name .. " is reachable") end
           for _, name in present do assert(_G[name] ~= nil, name .. " is missing") end
-          assert(prism.api == 1)
+          assert(prism.api == 1 and prism.f32(0.1) ~= 0.1 and prism.f32(0.5) == 0.5)
           assert(not pcall(function() math.floor = nil end), "libraries are read-only")
           assert(not pcall(function() prism.api = 2 end), "prism is read-only")
           assert(not pcall(function() ctx.scale = 2 end), "ctx is read-only")
