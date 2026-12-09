@@ -318,7 +318,9 @@ the renderer calls them.
   iterations under strong Distortion, then the Constrain fit, took over 20 ms. The script
   worked out the transform's sines and crop per point; it now does so once per transform
   (`warp_of`, `map_of`), with the same f32 values. The worst case found is 4 ms here, so
-  about 12–20 ms on a phone: close to the limit. No Rust primitive added.
+  about 12–20 ms on a phone: close to the limit. No Rust primitive added. Afterwards
+  `on_change` got 100 ms (`ON_CHANGE_TIME`), like `probe`: it runs once per edit, not per
+  frame. The other hooks keep 20 ms.
 - **Guided Upright and glibc.** The solve tries offsets of its own, so Rust's 1-ulp-off
   `sinf` can steer it elsewhere when the problem is ill-conditioned (guides that disagree,
   a long lens that leaves the keystone nearly free). The test then holds the two answers to

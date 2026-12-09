@@ -533,6 +533,25 @@ fn on_change_gets_the_path() {
     assert_eq!(p.get::<f32>("amount"), Some(0.5));
 }
 
+/// `on_change` runs once per edit, so it gets [`ON_CHANGE_TIME`] rather than [`HOOK_TIME`];
+/// `drag`, the other hook that changes `p`, keeps [`HOOK_TIME`].
+#[test]
+fn on_change_has_a_longer_limit() {
+    let spin = "function(p) if p.amount > 0.5 then while true do end end end";
+    let def = tool("t.change_slow", &format!("return {{ on_change = {spin}, drag = {spin} }}")).unwrap();
+    let mut p = def.default_params();
+    let t = Instant::now();
+    def.apply_param(&mut p, &ctx(), &"amount".into(), ParamValue::Float(1.0)).unwrap();
+    let spent = t.elapsed();
+    let errs = errors_of("t.change_slow");
+    assert!(errs.len() == 1 && errs[0].contains("ran longer than 100 ms"), "{errs:?}");
+    assert!(spent >= ON_CHANGE_TIME && spent < ON_CHANGE_TIME * 5, "{spent:?}");
+    let t = Instant::now();
+    (def.callbacks.drag.as_ref().unwrap())(&mut p, &ctx(), "x", Pt::new(0.0, 0.0));
+    let spent = t.elapsed();
+    assert!(spent >= HOOK_TIME && spent < ON_CHANGE_TIME, "{spent:?}");
+}
+
 #[test]
 fn migrate_returns_params_or_fails() {
     let def = tool(

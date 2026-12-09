@@ -6,7 +6,8 @@
 //! calls ([`Pool`]). A VM is sandboxed: only `math`, `string`, `table`, `bit32`, `buffer`,
 //! `vector`, the safe base functions and a read-only `prism` table, with read-only globals
 //! (`Lua::sandbox`). It may use [`MEMORY_LIMIT`] bytes, and each hook call (and the script's
-//! top level) runs at most [`HOOK_TIME`], stopped by Luau's interrupt callback.
+//! top level) runs at most [`HOOK_TIME`] (`probe` [`PROBE_TIME`], `on_change`
+//! [`ON_CHANGE_TIME`]), stopped by Luau's interrupt callback.
 //!
 //! Scripts are compiled at optimisation level 2 and run as native code where Luau supports
 //! it ([`native_code`]); elsewhere they are interpreted. The interrupt callback fires in
@@ -52,6 +53,9 @@ pub const HOOK_TIME: Duration = Duration::from_millis(20);
 /// How long one `probe` call may run: it reads a whole (small) frame, and runs once per
 /// change of what it reads, not per frame drawn.
 pub const PROBE_TIME: Duration = Duration::from_millis(100);
+/// How long one `on_change` call may run: it runs once per edit, not per frame drawn, and
+/// may solve (Geometry's Guided Upright).
+pub const ON_CHANGE_TIME: Duration = Duration::from_millis(100);
 /// Bytes of image data (4 per sample) a hook VM's live images may hold: the images a
 /// `probe` makes (`prism.blob`, `prism.min_filter`). Its input doesn't count.
 pub const PROBE_BUFFERS: usize = 16 << 20;
@@ -223,7 +227,8 @@ struct Limits {
     buffers: usize,
 }
 
-/// The limits of the VM that runs every hook but `bake` (`probe` gets [`PROBE_TIME`]).
+/// The limits of the VM that runs every hook but `bake` (`probe` gets [`PROBE_TIME`],
+/// `on_change` [`ON_CHANGE_TIME`]).
 const HOOK_LIMITS: Limits = Limits {
     time: HOOK_TIME,
     memory: MEMORY_LIMIT,
@@ -523,7 +528,7 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
             }
             "drag" => {
                 cb.drag = Some(Arc::new(move |p, ctx, id, at| {
-                    s.mutate(hook, p, |a, f, t| {
+                    s.mutate(hook, HOOK_TIME, p, |a, f, t| {
                         f.call::<()>((t, a.ctx(ctx)?, id, pt_to_lua(at)))
                     })
                 }))
@@ -554,7 +559,7 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
             }
             "on_change" => {
                 cb.on_change = Some(Arc::new(move |p, ctx, path: &ParamPath| {
-                    s.mutate(hook, p, |a, f, t| {
+                    s.mutate(hook, ON_CHANGE_TIME, p, |a, f, t| {
                         f.call::<()>((t, a.ctx(ctx)?, path.to_string()))
                     })
                 }))
@@ -782,16 +787,17 @@ impl Script {
         r.map_err(|e| vm.describe(&e))
     }
 
-    /// Calls a hook that mutates params in place (`drag`, `on_change`): `f` gets a
-    /// fresh params table, which is checked and written back to `p` afterwards. A failure
-    /// leaves `p` as it was.
+    /// Calls a hook that mutates params in place (`drag`, `on_change`), with `time` to
+    /// run: `f` gets a fresh params table, which is checked and written back to `p`
+    /// afterwards. A failure leaves `p` as it was.
     fn mutate(
         &self,
         hook: &str,
+        time: Duration,
         p: &mut Params,
         f: impl FnOnce(&mut Args, &Function, Table) -> mlua::Result<()>,
     ) {
-        let new = self.call(hook, |a, func| {
+        let new = self.call_timed(hook, time, |a, func| {
             let t = a.fresh(p)?;
             f(a, func, t.clone())?;
             conv(params_from_lua(a.specs, &t, p))

@@ -139,7 +139,8 @@ are annotated this way.
   end
   ```
 - `on_change` runs once after the app writes one value, at `path` (`"band.hue"`,
-  `"stops.0"`, 0-based list indices). Its write to `path` itself is dropped.
+  `"stops.0"`, 0-based list indices). Its write to `path` itself is dropped. It may run
+  for 100 ms ([Limits](#the-sandbox)), longer than the per-frame hooks.
 - `migrate` gets the params saved with tool version `from` and returns them for the current
   version. It is the only hook whose failure has a lasting effect: the instance keeps its
   saved params and the editor skips it, like a missing tool, so old params never reach the
@@ -476,7 +477,8 @@ Limits:
 - 16 MB of memory per VM.
 - 20 ms per hook call, and for the script's top level when it loads. A hook still running
   then is stopped.
-- `probe` has 100 ms, `bake` larger ones (see [probe](#probe) and [bake](#limits)).
+- `probe` and `on_change` have 100 ms: they run once per change, not per frame drawn.
+  `bake` has larger ones (see [probe](#probe) and [bake](#limits)).
 
 Hooks run on the app's render and UI threads, so keep them small. Each thread calls them
 in a VM of its own, made on its first call: up to 4 VMs per tool, each running your
