@@ -431,6 +431,7 @@ fn bitmap_mask_tool() -> ToolDef {
         luau: None,
         bake: None,
         bake_params: None,
+        probe_params: None,
         kind: ToolKind::Pixel {
             wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
                    \x20   if (p.bitmap == 0u) { return 0.0; }\n\
@@ -467,6 +468,7 @@ mod tests {
             luau: None,
             bake: None,
             bake_params: None,
+            probe_params: None,
             kind: ToolKind::Pixel {
                 wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return px.r; }"
                     .into(),

@@ -48,6 +48,12 @@ export type GainGrid = {
 -- Bayer site.
 export type Shading = { period: vector, grids: { GainGrid } }
 
+-- The lens correction the develop applies to the photo (`ctx.lens_warp`): per plane (R, G,
+-- B), captured radius / corrected radius at equally spaced corrected radii from 0 to 1,
+-- linearly interpolated. Radius 1 is the frame corner farthest from `centre`, which is in
+-- fractions of the frame's width and height. Green carries the distortion.
+export type LensWarp = { centre: vector, ratios: { { number } } }
+
 -- What every hook but `migrate` and `identity` gets about where the tool runs. Read-only.
 export type Ctx = {
 	-- Render px per source px (1 is full resolution).
@@ -62,6 +68,8 @@ export type Ctx = {
 	lens: Lens?,
 	lens_profile: LensProfile?,
 	shading: Shading?,
+	-- Nil when the develop corrects no distortion or chromatic aberration.
+	lens_warp: LensWarp?,
 }
 
 -- A 3×3 matrix, row by row (`prism.mat3_mul`, `matrix3` params).
@@ -77,14 +85,21 @@ export type Handle = { id: string, at: vector, shape: Shape }
 -- A brush event (`stroke`).
 export type StrokeEvent = { phase: "begin" | "move" | "end", at: vector, pressure: number }
 
+-- One point of a stroke.
+export type StrokePoint = { at: vector, pressure: number }
+
 -- The value of a `strokes` param: an array of these.
 export type Stroke = {
-	points: { { at: vector, pressure: number } },
+	points: { StrokePoint },
 	radius: number,
 	hardness: number,
 	flow: number,
 	erase: boolean,
 }
+
+-- What `prism.ml.subject` runs: a subject model (the first installed one by default) at
+-- a quality ("best" by default), and whether the app refines its edges.
+export type SubjectOptions = { quality: ("fast" | "balanced" | "best")?, model: string?, refine: boolean? }
 
 -- One stop of a `gradient` param.
 export type GradientStop = { pos: number, color: vector }
@@ -118,8 +133,9 @@ export type Hooks<P> = {
 	handles: ((p: P, ctx: Ctx) -> { Handle })?,
 	-- Changes `p` in place.
 	drag: ((p: P, ctx: Ctx, id: string, at: vector) -> ())?,
-	-- Changes `p` in place.
-	stroke: ((p: P, ctx: Ctx, ev: StrokeEvent) -> ())?,
+	-- What to add to the tool's `strokes` param: a new stroke, a point at the end of the
+	-- last stroke, or nil. `p` is read-only and lacks the strokes, which the app owns.
+	stroke: ((p: P, ctx: Ctx, ev: StrokeEvent) -> (Stroke | StrokePoint)?)?,
 	-- Changes `p` in place; `path` is the value the app wrote (`"band.hue"`, `"stops.0"`).
 	on_change: ((p: P, ctx: Ctx, path: string) -> ())?,
 	-- `p` holds the params saved by tool version `from`, which may not match `P`.
@@ -135,6 +151,9 @@ export type Hooks<P> = {
 	probe: ((p: P, ctx: Ctx, img: Image?) -> ({ number }, { number }?))?,
 	-- Whether `probe` needs `img`; without this hook it always does.
 	probe_needed: ((p: P, ctx: Ctx) -> boolean)?,
+	-- Which parts of the file's own lens correction the develop applies (a nil field is
+	-- false). Only RAW-stage tools.
+	lens_warp: ((p: P) -> { distortion: boolean?, chromatic_aberration: boolean? })?,
 }
 
 declare prism: {
@@ -158,7 +177,7 @@ declare prism: {
 	-- The inverse: `kelvin, tint`.
 	xy_to_cct: (x: number, y: number) -> (number?, number?),
 
-	-- The rest works only in `bake`.
+	-- The image functions work only in `probe` and `bake`.
 
 	-- A new image of zeros; `format` is how a returned image is stored ("u8" by default).
 	blob: (w: number, h: number, channels: number, format: ("u8" | "f32")?) -> Image,
@@ -168,12 +187,21 @@ declare prism: {
 	resize: (img: Image, w: number, h: number) -> Image,
 	-- Counts of one channel (1-based, or "luma") in `bins` equal bins over 0 to 1.
 	histogram: (img: Image, channel: number | "luma", bins: number?) -> { number },
+	-- Each channel's minimum over the `(2 radius + 1)²` square around each pixel, cut at the
+	-- image's edges; NaN counts as +infinity.
+	min_filter: (img: Image, radius: number) -> Image,
+	-- Only in `bake`.
 	ml: {
-		-- The subject's alpha at `img`'s size, or nil and why.
-		subject: (img: Image, opts: { quality: ("fast" | "best")?, model: string? }?) -> (Image?, string?),
+		-- The subject's alpha at `img`'s size, or nil and why. With `refine`, the app's own
+		-- edge refinement (its two-pass and matting settings) runs too, and the mask comes at
+		-- the size the model chose.
+		subject: (img: Image, opts: SubjectOptions?) -> (Image?, string?),
 		-- `coarse` refined along its edge at `img`'s size, or nil and why.
 		matting: (img: Image, coarse: Image, opts: { model: string? }?) -> (Image?, string?),
 		-- The installed model ids of a kind.
 		models: (kind: "subject" | "matting") -> { string },
+		-- The long edge, in px, `subject` wants its input at, or nil when the model isn't
+		-- installed. Also in `bake_size`.
+		input_size: (opts: SubjectOptions?) -> number?,
 	},
 }

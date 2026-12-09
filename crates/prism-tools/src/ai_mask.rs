@@ -217,6 +217,57 @@ impl MaskModels {
         let chosen = self.subject.as_ref().filter(|id| installed.contains(id));
         (chosen.or(installed.first()).cloned()).ok_or_else(|| "no subject model installed".into())
     }
+
+    /// The mask an AI mask layer bakes: `model` at `quality` over `input`, then the
+    /// refinement [`Self::refine`] asks for ([`two_pass`], [`refine_edges`]).
+    pub fn mask(&self, input: &CpuImage, working: &WorkingSpace, model: &str, quality: Quality) -> Result<ModelMask, String> {
+        let run = |image: &CpuImage| -> Result<ModelMask, String> {
+            let mask = self.runner.run(model, quality, image, working)?;
+            let n = mask.size.w as usize * mask.size.h as usize;
+            if mask.values.len() != n || n == 0 {
+                return Err(format!(
+                    "model `{model}` returned {} values for a {}×{} mask",
+                    mask.values.len(),
+                    mask.size.w,
+                    mask.size.h
+                ));
+            }
+            Ok(mask)
+        };
+        let mask = if self.refine.two_pass() { two_pass(input, run)? } else { run(input)? };
+        if self.refine.matting() {
+            refine_edges(input, working, mask, &*self.runner, self.matting.as_deref())
+        } else {
+            Ok(mask)
+        }
+    }
+
+    /// The input long edge [`Self::mask`] wants for `model` at `quality`: the model's, made
+    /// larger for the refinement ([`TWO_PASS_INPUT`], [`MATTING_INPUT`]) when `refine`.
+    /// `None` when the model isn't installed.
+    pub fn input_size(&self, model: &str, quality: Quality, refine: bool) -> Option<u32> {
+        let size = self.runner.input_size(model, quality)?;
+        if !refine {
+            return Some(size);
+        }
+        let coarse = if self.refine.two_pass() { size * TWO_PASS_INPUT } else { size };
+        // Without a matting model the bake skips matting: no need for the larger input.
+        Some(if self.refine.matting() && !self.runner.matting_models().is_empty() {
+            coarse.max(size * MATTING_INPUT)
+        } else {
+            coarse
+        })
+    }
+}
+
+impl From<prism_luau::MlQuality> for Quality {
+    fn from(q: prism_luau::MlQuality) -> Self {
+        match q {
+            prism_luau::MlQuality::Fast => Quality::Fast,
+            prism_luau::MlQuality::Balanced => Quality::Balanced,
+            prism_luau::MlQuality::Best => Quality::Best,
+        }
+    }
 }
 
 /// `prism.ml` in Luau bakes, on the app's mask models (`docs/formats/tool-luau.md`).
@@ -239,11 +290,7 @@ impl prism_luau::Ml for MaskModels {
         model: Option<&str>,
     ) -> Result<Vec<f32>, String> {
         let model = self.subject_model(model)?;
-        let quality = match quality {
-            prism_luau::MlQuality::Fast => Quality::Fast,
-            prism_luau::MlQuality::Best => Quality::Best,
-        };
-        let mask = self.runner.run(&model, quality, image, working)?;
+        let mask = self.runner.run(&model, quality.into(), image, working)?;
         if mask.values.len() != mask.size.w as usize * mask.size.h as usize || mask.values.is_empty() {
             return Err(format!("model `{model}` returned a malformed mask"));
         }
@@ -276,6 +323,31 @@ impl prism_luau::Ml for MaskModels {
         let preferred = model.or(self.matting.as_deref());
         let out = refine_edges(image, working, coarse, &*self.runner, preferred)?;
         Ok(resize(&out, image.size).values)
+    }
+
+    /// [`MaskModels::mask`]: `model` as given (the runner says when it isn't installed),
+    /// else the chosen one.
+    fn refined(
+        &self,
+        image: &CpuImage,
+        working: &WorkingSpace,
+        quality: prism_luau::MlQuality,
+        model: Option<&str>,
+    ) -> Result<(Size, Vec<f32>), String> {
+        let model = match model {
+            Some(m) => m.to_string(),
+            None => self.subject_model(None)?,
+        };
+        let mask = self.mask(image, working, &model, quality.into())?;
+        Ok((mask.size, mask.values))
+    }
+
+    fn input_size(&self, quality: prism_luau::MlQuality, model: Option<&str>, refine: bool) -> Option<u32> {
+        let model = match model {
+            Some(m) => m.to_string(),
+            None => self.subject_model(None).ok()?,
+        };
+        MaskModels::input_size(self, &model, quality.into(), refine)
     }
 }
 
@@ -323,13 +395,18 @@ pub fn model_of(p: &Params) -> String {
     }
 }
 
+// The tool's Rust hooks (`unbaked`, `bake_size`, `bake`, `halo`) are test-only: the
+// reference the conformance tests hold its `tool.luau` to.
+
 /// The tool's `identity`: no mask has been made yet (`bitmap` is empty). The engine then
 /// skips the layer as if it were not in its mask, inverted or not, so a Background (this
 /// layer inverted) selects nothing until its model's mask lands, then selects the inverse.
+#[cfg(test)]
 pub(crate) fn unbaked(p: &Params) -> bool {
     !matches!(p.0.get("bitmap"), Some(prism_core::ParamValue::Blob(Some(_))))
 }
 
+#[cfg(test)]
 pub(crate) fn bake_size(p: &Params, ctx: &Ctx) -> u32 {
     let Some(m) = ctx.tool_data::<MaskModels>() else {
         return FALLBACK_INPUT;
@@ -350,6 +427,7 @@ pub(crate) fn bake_size(p: &Params, ctx: &Ctx) -> u32 {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn bake(
     cx: BakeCtx,
 ) -> prism_core::tool::BoxFuture<Result<Vec<(String, Blob)>, String>> {
@@ -633,6 +711,7 @@ fn sample(mask: &ModelMask, x: f32, y: f32) -> f32 {
 
 /// Px the passes read around each output px: the upsampling's reach, then the feather's
 /// 3 sigma (1.5 radius).
+#[cfg(test)]
 pub(crate) fn halo(p: &Params, ctx: &Ctx) -> u32 {
     let feather = p.get::<f32>("feather").unwrap_or(0.0).max(0.0) * ctx.scale * 1.5;
     UPSAMPLE_REACH + feather.ceil() as u32 + 2

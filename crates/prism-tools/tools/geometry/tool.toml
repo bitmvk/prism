@@ -16,6 +16,10 @@ category = "geometry"
 
 identity_at_default = true
 
+# The hooks (point maps, crop handles, level linking, migrate) are in tool.luau.
+[luau]
+api = 1
+
 [kind]
 type = "geometry"
 wgsl = "inverse.wgsl"

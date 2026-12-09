@@ -33,7 +33,7 @@ use mlua::chunk::Compiler;
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, VmState};
 use prism_core::color::Cct;
 use prism_core::geom::{Rect, Size};
-use prism_core::params::{ParamPath, ParamSpec, Params};
+use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Params};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::tool::{
     BakeCtx, Blob, Ctx, FrameProbe, LuauScript, ProbeCtx, ToolData, ToolDef, ToolId,
@@ -43,12 +43,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
-use values::{Conv, ctx_to_lua, params_from_lua, params_to_lua, pt_from_lua, pt_to_lua};
+use values::{Conv, StrokeAdd, ctx_to_lua, params_from_lua, params_to_lua, pt_from_lua, pt_to_lua};
 
 /// Memory one VM may use.
 pub const MEMORY_LIMIT: usize = 16 << 20;
 /// How long one hook call may run.
 pub const HOOK_TIME: Duration = Duration::from_millis(20);
+/// How long one `probe` call may run: it reads a whole (small) frame, and runs once per
+/// change of what it reads, not per frame drawn.
+pub const PROBE_TIME: Duration = Duration::from_millis(100);
+/// Bytes of image data (4 per sample) a hook VM's live images may hold: the images a
+/// `probe` makes (`prism.blob`, `prism.min_filter`). Its input doesn't count.
+pub const PROBE_BUFFERS: usize = 16 << 20;
 /// How long one `bake` may run Luau code. Time in the bulk helpers and `prism.ml` doesn't
 /// count.
 pub const BAKE_TIME: Duration = Duration::from_secs(30);
@@ -76,8 +82,9 @@ fn compiler() -> Compiler {
 /// slower. Prepended to every `tool.luau`; an author's own alias of the same name wins.
 /// `Image` is userdata, so it needs none. Kept in step with `prism.d.luau` by a test.
 pub(crate) const HOST_TYPES: &str = "type Rect = {} type Lens = {} type LensProfile = {} \
-    type GainGrid = {} type Shading = {} type Ctx = {} type Matrix = {} type Shape = any \
-    type Handle = {} type StrokeEvent = {} type Stroke = {} type GradientStop = {} \
+    type GainGrid = {} type Shading = {} type LensWarp = {} type Ctx = {} type Matrix = {} \
+    type Shape = any type Handle = {} type StrokeEvent = {} type StrokePoint = {} \
+    type Stroke = {} type SubjectOptions = {} type GradientStop = {} \
     type Hooks<P> = {} ";
 
 /// Whether Luau compiles hooks to native code here: on x86-64 with AVX and on arm64.
@@ -99,9 +106,9 @@ fn note_native_code() {
 }
 
 /// The hooks a `tool.luau` may define (API 1).
-const HOOKS: [&str; 14] = [
+const HOOKS: [&str; 15] = [
     "halo", "inverse", "forward", "bounds", "handles", "drag", "stroke", "migrate", "on_change",
-    "identity", "bake_size", "bake", "probe", "probe_needed",
+    "identity", "bake_size", "bake", "probe", "probe_needed", "lens_warp",
 ];
 
 /// A lens's vignetting profile from the app's lens database (lensfun, and the user's
@@ -216,11 +223,11 @@ struct Limits {
     buffers: usize,
 }
 
-/// The limits of the VM that runs every hook but `bake`.
+/// The limits of the VM that runs every hook but `bake` (`probe` gets [`PROBE_TIME`]).
 const HOOK_LIMITS: Limits = Limits {
     time: HOOK_TIME,
     memory: MEMORY_LIMIT,
-    buffers: 0,
+    buffers: PROBE_BUFFERS,
 };
 
 /// The limits of the VM that runs `bake`.
@@ -236,6 +243,8 @@ const BAKE_LIMITS: Limits = Limits {
 struct Clock {
     /// In nanoseconds since `epoch`; `u64::MAX` when idle.
     deadline: Arc<AtomicU64>,
+    /// The running call's time limit in nanoseconds, for the message when it runs out.
+    limit: Arc<AtomicU64>,
     epoch: Instant,
 }
 
@@ -256,6 +265,7 @@ impl Clock {
 /// Runs `f` with `time` on `clock` to finish.
 fn timed<R>(clock: &Clock, time: Duration, f: impl FnOnce() -> R) -> R {
     let until = clock.epoch.elapsed() + time;
+    clock.limit.store(time.as_nanos() as u64, Ordering::Relaxed);
     (clock.deadline).store(until.as_nanos() as u64, Ordering::Relaxed);
     let r = f();
     clock.deadline.store(u64::MAX, Ordering::Relaxed);
@@ -325,6 +335,7 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
 
     let clock = Clock {
         deadline: Arc::new(AtomicU64::new(u64::MAX)),
+        limit: Arc::new(AtomicU64::new(limits.time.as_nanos() as u64)),
         epoch: Instant::now(),
     };
     let c = clock.clone();
@@ -336,7 +347,8 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
         if !ticks.fetch_add(1, Ordering::Relaxed).is_multiple_of(256) {
             Ok(VmState::Continue)
         } else if c.epoch.elapsed().as_nanos() as u64 > c.deadline.load(Ordering::Relaxed) {
-            Err(mlua::Error::runtime(format!("ran longer than {}", show(limits.time))))
+            let limit = Duration::from_nanos(c.limit.load(Ordering::Relaxed));
+            Err(mlua::Error::runtime(format!("ran longer than {}", show(limit))))
         } else if (lua.app_data_ref::<bake::BakeState>())
             .is_some_and(|s| s.cancel.load(Ordering::Relaxed))
         {
@@ -371,7 +383,6 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
         };
         let Some(hook) = HOOKS.iter().find(|h| **h == key) else {
             let why = match key.as_str() {
-                "lens_warp" => " (it is for compiled built-ins only)",
                 "frame_probe" => " (it is `probe` in Luau)",
                 _ => "",
             };
@@ -396,7 +407,20 @@ fn load_hooks(def: &ToolDef) -> Result<Vm, String> {
     if vm.hooks.contains_key("halo") && def.callbacks.halo.is_some() {
         return Err("tool.luau: `halo` is also set in tool.toml".into());
     }
+    if vm.hooks.contains_key("stroke") && strokes_param(&def.params).is_none() {
+        return Err("tool.luau: `stroke` needs exactly one `strokes` param in tool.toml".into());
+    }
     Ok(vm)
+}
+
+/// The key of the one top-level `strokes` param, which `stroke` adds to; `None` when there
+/// isn't exactly one.
+fn strokes_param(specs: &[ParamSpec]) -> Option<&str> {
+    let mut strokes = specs.iter().filter(|s| matches!(s.kind, ParamKind::Strokes));
+    match (strokes.next(), strokes.next()) {
+        (Some(s), None) => Some(&s.key),
+        _ => None,
+    }
 }
 
 /// Checks `def`'s `tool.luau` loads (see [`attach`]) without attaching it.
@@ -449,11 +473,18 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
                 }))
             }
             "bake_size" => {
-                // Failing, it asks for nothing: the full resolution.
+                // Failing, it asks for nothing: the full resolution. `prism.ml.models` and
+                // `prism.ml.input_size` work in it.
                 cb.bake_size = Some(Arc::new(move |p, ctx| {
                     s.call(hook, |a, f| {
-                        let r = f.call::<Value>((a.p(p)?, a.ctx(ctx)?))?;
-                        conv(values::count_from_lua(&r, "bake_size"))
+                        let args = (a.p(p)?, a.ctx(ctx)?);
+                        a.lua.set_app_data(bake::BakeState {
+                            ml: (s.app.ml)(ctx),
+                            cancel: Default::default(),
+                        });
+                        let r = f.call::<Value>(args);
+                        a.lua.remove_app_data::<bake::BakeState>();
+                        conv(values::count_from_lua(&r?, "bake_size"))
                     })
                     .unwrap_or(u32::MAX)
                 }))
@@ -498,10 +529,27 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
                 }))
             }
             "stroke" => {
+                // The app owns the strokes: the hook sees the other params and returns what
+                // to add, so a move costs the same however many points the strokes hold.
+                let key = strokes_param(&s.specs).expect("checked by load_hooks").to_string();
                 cb.stroke = Some(Arc::new(move |p, ctx, ev| {
-                    s.mutate(hook, p, |a, f, t| {
-                        f.call::<()>((t, a.ctx(ctx)?, values::stroke_to_lua(a.lua, ev)?))
-                    })
+                    let others = Params(p.0.iter().filter(|(k, _)| **k != key).map(|(k, v)| (k.clone(), v.clone())).collect());
+                    let add = s.call(hook, |a, f| {
+                        let r = f.call::<Value>((a.p(&others)?, a.ctx(ctx)?, values::stroke_to_lua(a.lua, ev)?))?;
+                        conv(values::stroke_add_from_lua(&r))
+                    });
+                    let Some(Some(add)) = add else { return };
+                    let strokes = p.0.entry(key.clone()).or_insert_with(|| ParamValue::Strokes(Vec::new()));
+                    match (strokes, add) {
+                        (ParamValue::Strokes(v), StrokeAdd::Stroke(new)) => v.push(new),
+                        (ParamValue::Strokes(v), StrokeAdd::Point(pt)) => {
+                            if let Some(last) = v.last_mut() {
+                                last.points.push(pt);
+                            }
+                        }
+                        // Not strokes: the instance's params are broken; leave them.
+                        _ => {}
+                    }
                 }))
             }
             "on_change" => {
@@ -509,6 +557,16 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
                     s.mutate(hook, p, |a, f, t| {
                         f.call::<()>((t, a.ctx(ctx)?, path.to_string()))
                     })
+                }))
+            }
+            "lens_warp" => {
+                // Failing, it applies nothing.
+                cb.lens_warp = Some(Arc::new(move |p| {
+                    s.call(hook, |a, f| {
+                        let r = f.call::<Value>(a.p(p)?)?;
+                        conv(values::lens_warp_from_lua(&r))
+                    })
+                    .unwrap_or_default()
                 }))
             }
             "identity" => {
@@ -546,14 +604,21 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
                 cb.frame_probe = Some(FrameProbe {
                     needed,
                     compute: Arc::new(move |p, pc: &ProbeCtx| {
-                        s.call(hook, |a, f| {
+                        s.call_timed(hook, PROBE_TIME, |a, f| {
                             // A 0×0 input is the one `probe_needed` said wasn't needed.
                             let img = match pc.input.size.w * pc.input.size.h {
                                 0 => Value::Nil,
                                 _ => Value::UserData(a.lua.create_userdata(bake::Image::input(pc.input.clone()))?),
                             };
-                            let r = f.call::<mlua::MultiValue>((a.p(p)?, a.ctx(&pc.ctx)?, img))?;
-                            conv(values::probe_from_lua(&r))
+                            let args = (a.p(p)?, a.ctx(&pc.ctx)?, img);
+                            // The image helpers work while it runs.
+                            a.lua.set_app_data(bake::Pixels { working: pc.working });
+                            let r = f.call::<mlua::MultiValue>(args);
+                            a.lua.remove_app_data::<bake::Pixels>();
+                            let r = conv(values::probe_from_lua(&r?));
+                            // Gives the images back to the budget.
+                            let _ = a.lua.gc_collect();
+                            r
                         })
                         .unwrap_or_default()
                     }),
@@ -619,6 +684,16 @@ impl Script {
     /// Calls `hook` through `f`, timed. `None` when the tool's hooks are off or the call
     /// fails; a failure is reported ([`take_errors`]).
     fn call<R>(&self, hook: &str, f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>) -> Option<R> {
+        self.call_timed(hook, HOOK_TIME, f)
+    }
+
+    /// [`Self::call`] with `time` to run.
+    fn call_timed<R>(
+        &self,
+        hook: &str,
+        time: Duration,
+        f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>,
+    ) -> Option<R> {
         if hooks_off(&self.tool) {
             return None;
         }
@@ -631,7 +706,7 @@ impl Script {
             cache: &mut vm.cache,
             lens_profile: &self.app.lens_profile,
         };
-        match timed(&vm.clock, vm.limits.time, || f(&mut args, func)) {
+        match timed(&vm.clock, time, || f(&mut args, func)) {
             Ok(r) => Some(r),
             Err(e) => {
                 report(&self.tool, &self.name, describe(&e, vm.limits.memory));
@@ -688,8 +763,8 @@ impl Script {
         let vm = slot.as_ref().expect("loaded above");
         let func = vm.hooks.get("bake").ok_or("tool.luau has no bake")?;
         let lua = &vm.lua;
+        lua.set_app_data(bake::Pixels { working: cx.working });
         lua.set_app_data(bake::BakeState {
-            working: cx.working,
             ml: (self.app.ml)(&cx.ctx),
             cancel: cx.cancel.clone(),
         });
@@ -701,12 +776,13 @@ impl Script {
             conv(bake::blobs_from_lua(&self.specs, &out))
         });
         lua.remove_app_data::<bake::BakeState>();
+        lua.remove_app_data::<bake::Pixels>();
         // Gives the images back to the budget.
         let _ = lua.gc_collect();
         r.map_err(|e| vm.describe(&e))
     }
 
-    /// Calls a hook that mutates params in place (`drag`, `stroke`, `on_change`): `f` gets a
+    /// Calls a hook that mutates params in place (`drag`, `on_change`): `f` gets a
     /// fresh params table, which is checked and written back to `p` afterwards. A failure
     /// leaves `p` as it was.
     fn mutate(
@@ -839,9 +915,9 @@ struct Args<'a> {
 }
 
 impl Args<'_> {
-    /// `p` for a hook that only reads it (all but `drag`, `stroke`, `on_change`, `migrate`
-    /// and `bake`; `probe` and `probe_needed` read it): the VM's cached table, with only the params that changed since its last
-    /// call converted again. It is read-only throughout, so a hook can't leave writes in it
+    /// `p` for a hook that only reads it (all but `drag`, `on_change`, `migrate` and `bake`;
+    /// `stroke` gets it without its strokes): the VM's cached table, with only the params
+    /// that changed since its last call converted again. It is read-only throughout, so a hook can't leave writes in it
     /// for the next call, and nothing is checked or written back afterwards.
     fn p(&mut self, p: &Params) -> mlua::Result<Table> {
         let r = match &mut self.cache.params {

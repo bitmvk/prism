@@ -102,9 +102,14 @@ fn tool(id: &str, luau: &str) -> Result<ToolDef, String> {
 
 /// [`tool`] before its hooks are attached.
 fn unattached(id: &str, luau: &str) -> Result<ToolDef, String> {
+    unattached_with(id, luau, PARAMS)
+}
+
+/// [`unattached`] with `params` (`[[params]]` tables) for its params.
+fn unattached_with(id: &str, luau: &str, params: &str) -> Result<ToolDef, String> {
     let toml = format!(
         "id = \"{id}\"\nversion = 2\nname = \"Test\"\nicon = \"i.svg\"\n\n[luau]\napi = 1\n\n\
-         [kind]\ntype = \"pixel\"\nwgsl = \"s.wgsl\"\n{PARAMS}"
+         [kind]\ntype = \"pixel\"\nwgsl = \"s.wgsl\"\n{params}"
     );
     let luau = luau.to_string();
     let def = ToolDef::from_files(&|n| match n {
@@ -170,7 +175,6 @@ fn a_bad_script_fails_the_load() {
         ("return 1", "must return a table"),
         ("return { halo = 1 }", "`halo` is a number"),
         ("return { roi = function() end }", "unknown hook `roi`"),
-        ("return { lens_warp = function() end }", "compiled built-ins"),
         ("return {", "tool.luau:1"),
         ("error('boom')", "boom"),
         ("while true do end", "ran longer"),
@@ -415,7 +419,13 @@ fn geometry_handles_and_strokes_convert() {
             }
           end,
           stroke = function(p, ctx, ev)
-            if ev.phase == "begin" then p.center = ev.at; p.amount = ev.pressure end
+            assert(p.strokes == nil and p.amount ~= nil, "the app owns the strokes")
+            if ev.phase == "begin" then
+              return { points = { { at = ev.at, pressure = ev.pressure } }, radius = p.amount, hardness = 1, flow = 1, erase = false }
+            elseif ev.phase == "move" then
+              return { at = ev.at * 2, pressure = 1 }
+            end
+            return nil
           end,
           identity = function(p) return p.on == false end,
           bake_size = function(p, ctx) return 512 end,
@@ -439,18 +449,76 @@ fn geometry_handles_and_strokes_convert() {
         ]
     );
     assert_eq!(h[0].at, Pt::new(0.5, 0.25));
+    // Each event adds what the hook returns: a stroke, a point to the last one, or nothing.
     let mut q = p.clone();
-    let ev = StrokeEvent {
-        phase: Phase::Begin,
-        at: Pt::new(0.7, 0.1),
-        pressure: 0.5,
-    };
-    (cb.stroke.as_ref().unwrap())(&mut q, &ctx(), ev);
-    assert_eq!((q.get::<Pt>("center"), q.get::<f32>("amount")), (Some(Pt::new(0.7, 0.1)), Some(0.5)));
+    let stroke = cb.stroke.as_ref().unwrap();
+    let ev = |phase, x: f32| StrokeEvent { phase, at: Pt::new(x, 0.1), pressure: 0.5 };
+    stroke(&mut q, &ctx(), ev(Phase::Move, 0.1));
+    assert_eq!(q, p, "a move before any stroke adds nothing");
+    for (phase, x) in [(Phase::Begin, 0.7), (Phase::Move, 0.2), (Phase::End, 0.3), (Phase::Begin, 0.4)] {
+        stroke(&mut q, &ctx(), ev(phase, x));
+    }
+    let strokes = q.get::<Vec<prism_core::params::Stroke>>("strokes").unwrap();
+    let amount = p.get::<f32>("amount").unwrap();
+    let point = |x: f32, y: f32, pressure: f32| prism_core::params::StrokePoint { at: Pt::new(x, y), pressure };
+    assert_eq!(strokes.len(), 2);
+    assert_eq!(strokes[0].points, [point(0.7, 0.1, 0.5), point(0.4, 0.2, 1.0)]);
+    assert_eq!((strokes[0].radius, strokes[1].points.len()), (amount, 1));
+    assert_eq!(q.0.len(), p.0.len(), "nothing else changes");
     assert!((cb.identity.as_ref().unwrap())(&p));
     assert_eq!((cb.bake_size.as_ref().unwrap())(&p, &ctx()), 512);
     assert!(cb.forward.is_none() && cb.drag.is_none());
     assert!(errors_of("t.geo").is_empty());
+}
+
+/// `stroke` returns a stroke, a point or nil; anything else is an error that adds nothing,
+/// and a tool needs exactly one `strokes` param for it.
+#[test]
+fn a_bad_stroke_result_adds_nothing() {
+    let cases = [
+        ("1", "expected a stroke, a point or nil, got number"),
+        ("{ at = vector.one }", "stroke.pressure: expected a number"),
+        ("{ at = vector.one, pressure = 1, z = 1 }", "unknown field `z`"),
+        ("{ points = {}, radius = 1 }", "stroke.hardness: expected a number"),
+    ];
+    for (i, (ret, want)) in cases.iter().enumerate() {
+        let id = format!("t.stroke{i}");
+        let def = tool(&id, &format!("return {{ stroke = function(p, ctx, ev) return {ret} end }}")).unwrap();
+        let mut p = def.default_params();
+        let before = p.clone();
+        let ev = StrokeEvent { phase: Phase::Begin, at: Pt::new(0.0, 0.0), pressure: 1.0 };
+        (def.callbacks.stroke.as_ref().unwrap())(&mut p, &ctx(), ev);
+        assert_eq!(p, before, "{ret}");
+        let errs = errors_of(&id);
+        assert!(errs.len() == 1 && errs[0].contains(want), "{ret}: {errs:?}");
+    }
+    let luau = "return { stroke = function() return nil end }";
+    let none = PARAMS.replace("kind = \"strokes\"", "kind = { text = { default = \"\" } }");
+    let two = format!("{PARAMS}\n[[params]]\nkey = \"more\"\nlabel = \"More\"\nkind = \"strokes\"\n");
+    for params in [none, two] {
+        let e = attach(&mut unattached_with("t.strokes", luau, &params).unwrap()).unwrap_err();
+        assert!(e.contains("`stroke` needs exactly one `strokes` param"), "{e}");
+    }
+}
+
+/// `lens_warp` names the parts of the source's warp to apply; a missing part is off, and a
+/// failing hook applies none.
+#[test]
+fn lens_warp_names_the_parts() {
+    use prism_core::tool::LensWarpParts;
+    let def = tool(
+        "t.warp",
+        "return { lens_warp = function(p) if p.amount > 0.9 then return 1 end return { distortion = p.on } end }",
+    )
+    .unwrap();
+    let f = def.callbacks.lens_warp.as_ref().unwrap();
+    let p = def.default_params();
+    let parts = |distortion| LensWarpParts { distortion, chromatic_aberration: false };
+    assert_eq!(f(&p.clone().with("on", true)), parts(true));
+    assert_eq!(f(&p.clone().with("on", false)), parts(false));
+    assert!(errors_of("t.warp").is_empty());
+    assert_eq!(f(&p.with("amount", 1.0f32)), LensWarpParts::default());
+    assert!(errors_of("t.warp")[0].contains("lens_warp: expected a table"));
 }
 
 #[test]
@@ -703,6 +771,53 @@ impl Ml for FakeMl {
         let mean = coarse.iter().sum::<f32>() / coarse.len() as f32;
         Ok(vec![mean; image.data.len()])
     }
+
+    /// A 2×1 mask: the quality's index, then the image's width.
+    fn refined(&self, image: &CpuImage, _: &WorkingSpace, q: MlQuality, model: Option<&str>) -> Result<(Size, Vec<f32>), String> {
+        self.input_size(q, model, true).ok_or("not installed")?;
+        Ok((Size::new(2, 1), vec![q as u32 as f32 / 2.0, image.size.w as f32 / 8.0]))
+    }
+
+    /// 256, 512 or 1024 px by quality, twice that refined.
+    fn input_size(&self, q: MlQuality, model: Option<&str>, refine: bool) -> Option<u32> {
+        let size = [256, 512, 1024][q as usize] * if refine { 2 } else { 1 };
+        model.is_none_or(|m| m == "fake.subject").then_some(size)
+    }
+}
+
+/// `prism.ml.subject` with `refine` gives the app's refined mask at its own size;
+/// `prism.ml.input_size` says what input it wants, in `bake_size` too.
+#[test]
+fn ml_refines_and_says_its_input_size() {
+    let fake: Arc<dyn Ml> = Arc::new(FakeMl { delay: Duration::ZERO });
+    let def = limited(
+        "t.refine",
+        r#"
+        local hooks = {}
+        function hooks.bake_size(p, ctx)
+          return prism.ml.input_size({ quality = "balanced", refine = true }) + (prism.ml.input_size({ model = "x" }) or 1)
+        end
+        function hooks.bake(input, p, ctx)
+          local m = assert(prism.ml.subject(input, { quality = "fast", refine = true }))
+          local w, h = m:size()
+          assert(w == 2 and h == 1, "the refined mask keeps its size")
+          assert(m:get(0, 0) == 0 and m:get(1, 0) == 0.5, tostring(m:get(1, 0)))
+          local none, why = prism.ml.subject(input, { model = "x", refine = true })
+          assert(none == nil and why == "not installed", why)
+          local ok, e = pcall(prism.ml.input_size, { quality = "great" })
+          assert(not ok and tostring(e):find("quality must be"), e)
+          return { mask = m }
+        end
+        return hooks
+        "#,
+        Some(fake),
+        BAKE_TIME,
+        BAKE_BUFFERS,
+    );
+    assert_eq!((def.callbacks.bake_size.as_ref().unwrap())(&def.default_params(), &ctx()), 1025);
+    let blobs = bake(&def).unwrap();
+    assert_eq!((blobs[0].1.width, blobs[0].1.height), (2, 1));
+    assert!(errors_of("t.refine").is_empty());
 }
 
 #[test]
@@ -796,7 +911,7 @@ fn bake_functions_work_only_in_bake() {
         "t.outside",
         r#"
         local ok, e = pcall(prism.blob, 1, 1, 1)
-        assert(not ok and tostring(e):find("prism.blob is only available in bake"), e)
+        assert(not ok and tostring(e):find("prism.blob is only available in probe and bake"), e)
         return {
           halo = function()
             local ok, e = pcall(prism.ml.subject, nil)
@@ -1048,6 +1163,48 @@ fn probe_runs_on_the_frame_and_gives_stat_and_data() {
     assert_eq!(v.stat, [4.0, 2.0, 0.75, 0.1]);
     assert_eq!(v.data, [1.0, 2.0, f32::INFINITY], "numbers pass as they are");
     assert!(errors_of("t.probe").is_empty());
+}
+
+/// `probe` may make images and use the helpers (not `prism.ml`), and runs up to
+/// [`PROBE_TIME`] rather than [`HOOK_TIME`].
+#[test]
+fn probe_has_the_image_helpers_and_a_longer_limit() {
+    let def = tool(
+        "t.probe_images",
+        r#"
+        local hooks = {}
+        function hooks.probe(p, ctx, img)
+          local ok, e = pcall(prism.ml.subject, img)
+          assert(not ok and tostring(e):find("only available in bake"), e)
+          local w, h = img:size()
+          local red = prism.blob(w, h, 1, "f32")
+          for y, row in img:rows() do
+            local b = buffer.create(w * 4)
+            for x = 0, w - 1 do
+              buffer.writef32(b, x * 4, buffer.readf32(row, x * 16))
+            end
+            red:set_row(y, b)
+          end
+          local m = prism.min_filter(red, 1)
+          if p.forever then
+            while true do end
+          end
+          return { m:get(1, 0), m:get(3, 1), select('#', m:get(0, 0)), m:channels() }
+        end
+        return hooks
+        "#,
+    )
+    .unwrap();
+    let fp = def.callbacks.frame_probe.as_ref().unwrap();
+    // Red is x / 4; the minimum over a 3×3 square is its leftmost column's.
+    let v = (fp.compute)(&def.default_params(), &probe_ctx(input()));
+    assert_eq!(v.stat, [0.0, 0.5, 1.0, 1.0], "{:?}", errors_of("t.probe_images"));
+    let t = Instant::now();
+    (fp.compute)(&def.default_params().with("forever", true), &probe_ctx(input()));
+    let spent = t.elapsed();
+    let errs = errors_of("t.probe_images");
+    assert!(errs.len() == 1 && errs[0].contains("ran longer than 100 ms"), "{errs:?}");
+    assert!(spent >= PROBE_TIME && spent < PROBE_TIME * 5, "{spent:?}");
 }
 
 #[test]

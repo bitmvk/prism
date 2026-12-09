@@ -86,7 +86,7 @@ fn rust_tool(id: &str, mode: Option<BakeMode>) -> (ToolDef, Arc<Fixture>) {
             Ok(vec![("mask".to_string(), blob)])
         })
     }));
-    def.check_bake().unwrap();
+    def.check_hooks().unwrap();
     (def, fx)
 }
 

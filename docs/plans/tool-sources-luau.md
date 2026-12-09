@@ -122,11 +122,11 @@ A zip that fails any check is not installed, and the error is shown on its row.
 - **Compiled-in revs.** The app knows the `rev` of each compiled-in built-in from
   `crates/prism-tools/tools/revs.json`, which the packaging script writes (section 8). The
   default source offers a built-in as an update only when its `rev` is newer than that.
-- **Compiled Rust hooks on a downloaded built-in.** `attach_callbacks` attaches by id, so
-  a downloaded `builtin.geometry` still gets the Rust geometry hooks. Those hooks belong
-  to the app build. When a release changes a built-in's Rust hooks, the packaging script
-  sets that tool's `requires.app` to the release version. Older apps then never pair the
-  new package with old hooks. Data-only built-ins don't need it.
+- **Hooks of a downloaded built-in.** Every tool gets its hooks from its own `tool.luau`
+  (since luau-builtins part 2; before, `attach_callbacks` attached Rust hooks by id and the
+  packaging script pinned `requires.app` for built-ins whose Rust hooks changed). A package
+  that needs app features an older app with the same Luau API lacks can still carry
+  `requires.app`, set by hand in the index.
 - Turning a source off or removing it unloads its tools. Built-ins fall back to the
   compiled-in version.
 
@@ -314,9 +314,9 @@ dry (no flag) before the APK build, and with `--upload` once the release exists.
    give the same sha256.
 2. Work out `rev`: the previous release's `rev` (from its `tools.json`, via
    `gh release download`), plus one when the zip's sha256 changed; 1 for a new tool.
-3. Set `requires.app` to this release for the built-ins listed in
-   `scripts/package-tools-hooks.txt` (a manual list of tools whose Rust hooks changed;
-   emptied after each release), and carry it over from the previous release otherwise.
+3. Carry `requires.app` over from the previous release's index, where it is set by hand
+   (optional; `scripts/package-tools-hooks.txt` and its automatic pins went with the Rust
+   hooks).
 4. Write `dist/tools/<version>/` (the zips and `tools.json`) and
    `crates/prism-tools/tools/revs.json` (the revs the app compiles in, section 4). The dry
    run comes before the APK build so the APK carries this release's revs; commit
@@ -361,10 +361,9 @@ The Luau runtime is the `prism-luau` crate; authors' docs are
 [tool-luau.md](../formats/tool-luau.md), and `docs/examples/spotlight` is a sample tool.
 `PACKAGE_VERSION` is 2. Where the code differs from or adds to section 7:
 
-- **Built-ins with both.** Compiled hooks win for the whole tool: a built-in with Rust
-  hooks keeps them, and its package's `tool.luau` only has to load. Built-ins without Rust
-  hooks (Grain) get their Luau hooks. Mixing the two per hook would split one tool's
-  behaviour across two codebases (`prism_tools::attach_hooks`).
+- **Built-ins with both.** Compiled hooks won for the whole tool: a built-in with Rust
+  hooks kept them, and its package's `tool.luau` only had to load. Gone since
+  luau-builtins part 2: every built-in's hooks are in its `tool.luau`.
 - **f32 numbers.** Params, `ctx` and points are f32 in the app. They reach Luau as the
   double nearest their shortest decimal (0.1, not 0.100000001), and `prism.f32(x)` rounds to
   f32, so a port can do f32 arithmetic exactly. The conformance port, `presence`'s halo,

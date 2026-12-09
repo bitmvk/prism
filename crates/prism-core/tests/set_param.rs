@@ -51,6 +51,7 @@ fn tool(on_change: Option<OnChangeFn>) -> ToolDef {
         luau: None,
         bake: None,
         bake_params: None,
+        probe_params: None,
         params: vec![
             spec("a", float(0.0, -10.0, 10.0)),
             spec("b", float(0.0, 0.0, 100.0)),

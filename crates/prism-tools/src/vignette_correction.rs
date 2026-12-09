@@ -3,7 +3,7 @@
 //!
 //! Distortion and lateral chromatic aberration come from the file alone
 //! ([`prism_core::io::SourceImage::lens_warp`]): the tool only tells the core which parts to
-//! apply ([`lens_warp_parts`]), and the core resamples the developed photo through them.
+//! apply (its `lens_warp` hook), and the core resamples the developed photo through them.
 //!
 //! The vignetting correction comes from, in order: the file's own shading gains ([`Ctx::shading`],
 //! applied as they are: one grid per CFA position, so colour shading and an off-centre
@@ -15,6 +15,11 @@
 //! Everything reaches the shader as the tool's frame probe ([`ProbeValue`]); `stat.w` is
 //! the mode: `0` no correction, `1` radial (`stat.xyz` = k1, k2, k3), `2` gain grids in
 //! `data` (layout in [`encode_gain_map`]).
+//!
+//! The hooks are in the tool's `tool.luau`, which reads the file's shading and the lens
+//! profile through `ctx`. This module keeps what the app shows ([`source`]) and the
+//! helpers both share; the Rust hooks it had (`frame_probe`, `estimate` and the rest) are
+//! test-only, the reference the conformance tests hold the Luau port to.
 
 use prism_core::io::GainMap;
 use prism_core::tool::{CpuImage, Ctx, FrameProbe, LensWarpParts, ProbeCtx, ProbeValue};
@@ -79,6 +84,7 @@ pub fn source(ctx: &Ctx, mosaic: bool, probe: Option<&ProbeValue>) -> Source {
 }
 
 /// The tool's probe value for a photo, from the first source that has a correction.
+#[cfg(test)]
 pub fn correction(ctx: &Ctx, input: &CpuImage) -> ProbeValue {
     if let Some(data) = ctx.shading.as_deref().and_then(encode_gain_map) {
         return ProbeValue {
@@ -108,6 +114,7 @@ fn switch(p: &Params, key: &str) -> bool {
 
 /// The tool's frame probe. The photo is only developed for an estimate: file shading and
 /// lens profiles come from metadata alone. With `vignetting` off it corrects nothing.
+#[cfg(test)]
 pub(crate) fn frame_probe() -> FrameProbe {
     FrameProbe {
         needed: Arc::new(|p: &Params, ctx: &Ctx| {
@@ -127,6 +134,7 @@ pub(crate) fn frame_probe() -> FrameProbe {
 
 /// The parts of the photo's lens warp the core applies for these params
 /// ([`prism_core::tool::Callbacks::lens_warp`]).
+#[cfg(test)]
 pub fn lens_warp_parts(p: &Params) -> LensWarpParts {
     LensWarpParts {
         distortion: switch(p, "distortion"),
@@ -136,6 +144,7 @@ pub fn lens_warp_parts(p: &Params) -> LensWarpParts {
 
 /// Whether the tool's pixel pass is an identity: with `vignetting` off it only drives the
 /// develop's lens warp ([`lens_warp_parts`]), so the engine skips its shader.
+#[cfg(test)]
 pub fn pixels_unchanged(p: &Params) -> bool {
     !switch(p, "vignetting")
 }
@@ -143,6 +152,7 @@ pub fn pixels_unchanged(p: &Params) -> bool {
 /// v1 → v2: instances saved before distortion and chromatic aberration correction existed
 /// keep correcting vignetting only, so old edits (crops, masks) do not move. New instances
 /// get every correction (the schema defaults).
+#[cfg(test)]
 pub(crate) fn migrate(from: u32, mut p: Params) -> Params {
     if from < 2 {
         p.0.insert("vignetting".into(), ParamValue::Bool(true));
@@ -217,6 +227,7 @@ pub fn falloff_at(k: [f32; 3], r: f32) -> f32 {
 
 /// Least-squares `k` for `c(r) - 1 = k1 r² + k2 r⁴ + k3 r⁶` over weighted `(r, c, weight)`
 /// samples, using the first `terms` coefficients (the rest are 0).
+#[cfg(test)]
 fn fit(samples: &[(f32, f32, f32)], terms: usize) -> Option<[f32; 3]> {
     let mut a = [[0.0f64; 3]; 3];
     let mut b = [0.0f64; 3];
@@ -257,6 +268,7 @@ fn fit(samples: &[(f32, f32, f32)], terms: usize) -> Option<[f32; 3]> {
 }
 
 /// A falloff that only brightens (never darkens) towards the edges, by at most `1 / floor`.
+#[cfg(test)]
 fn plausible(k: [f32; 3], floor: f32) -> bool {
     let mut prev = 1.0f32 + 1e-3;
     (0..=20).all(|i| {
@@ -268,6 +280,7 @@ fn plausible(k: [f32; 3], floor: f32) -> bool {
 }
 
 /// Largest correction an estimate may apply at the corners (1 EV).
+#[cfg(test)]
 const MAX_ESTIMATE_GAIN: f32 = 2.0;
 
 /// Estimates the falloff from a low-resolution linear RGB image of the photo, using the
@@ -277,6 +290,7 @@ const MAX_ESTIMATE_GAIN: f32 = 2.0;
 /// across sectors, and only the part of the slope that exceeds the sectors' disagreement
 /// counts. Scene gradients (sky, a lit wall) push sectors apart and so cancel themselves.
 /// `None` when the photo shows no consistent falloff.
+#[cfg(test)]
 pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
     let (w, h) = (img.size.w as usize, img.size.h as usize);
     if w < 16 || h < 16 || img.data.len() < w * h {
@@ -412,6 +426,7 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
     Some(k)
 }
 
+#[cfg(test)]
 fn median(v: &mut [f32]) -> f32 {
     v.sort_by(f32::total_cmp);
     let n = v.len();

@@ -7,23 +7,22 @@ type Params = { strokes: { Stroke }, size: number, feather: number, flow: number
 local f32 = prism.f32
 local hooks: Hooks<Params> = {}
 
--- A stroke starts with the brush's settings; each move adds a point to the last stroke.
-function hooks.stroke(p: Params, ctx: Ctx, ev: StrokeEvent)
+-- A stroke starts with the brush's settings; each move adds a point to the last stroke. The
+-- app owns `p.strokes` (it is nil here) and adds what this returns.
+function hooks.stroke(p: Params, ctx: Ctx, ev: StrokeEvent): (Stroke | StrokePoint)?
 	local point = { at = ev.at, pressure = ev.pressure }
 	if ev.phase == "begin" then
-		table.insert(p.strokes, {
+		return {
 			points = { point },
 			radius = p.size,
 			hardness = f32(1 - f32(f32(p.feather) / 100)),
 			flow = f32(f32(p.flow) / 100),
 			erase = p.mode == "erase",
-		})
+		}
 	elseif ev.phase == "move" then
-		local last = p.strokes[#p.strokes]
-		if last then
-			table.insert(last.points, point)
-		end
+		return point
 	end
+	return nil
 end
 
 -- v1 → v2: `erase` becomes `mode`, and `hardness` becomes `feather` = 100 − hardness. The

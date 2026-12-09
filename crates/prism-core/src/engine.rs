@@ -356,6 +356,16 @@ const RANGE_MASK_BUDGET: u64 = 128 << 20;
 /// Cached result: image, frame size (Pt) and tile origin.
 type CachedFrame = (Img, [f32; 2], [i32; 2]);
 
+/// A probe's cache keys and whether it needs its input ([`Engine::run_probe`]).
+#[derive(Clone, Copy)]
+struct Probe {
+    /// Of its input image.
+    key: u64,
+    /// Of its value.
+    stat_key: u64,
+    needed: bool,
+}
+
 /// What a probe walk does at each instance with a `FrameProbe`.
 #[derive(Clone, Copy)]
 enum ProbeMode {
@@ -432,7 +442,8 @@ pub struct Engine {
     pub(crate) analysis_bases: Mutex<HashMap<String, ProxyEntry>>,
     /// Low-resolution whole-frame working images for `FrameProbe` callbacks (CPU memory).
     probe_cache: Mutex<Lru<u64, Arc<CpuImage>>>,
-    /// Computed `FrameProbe` results, keyed by the probe input and the tool's params, so
+    /// Computed `FrameProbe` results, keyed by the probe input and the params the probe
+    /// reads ([`ToolDef::probe_key`]), so
     /// every tile of a render (and every render of an unchanged record) skips the CPU work.
     probe_stats: Mutex<Lru<u64, Arc<ProbeValue>>>,
     /// Developed, downscaled preview bases (scale < 1), keyed by `(source id, is_binned)`.
@@ -1736,36 +1747,41 @@ impl Engine {
         prefix: &[StackEntry],
         frame: Frame,
     ) -> Result<()> {
+        if matches!(walk.mode, ProbeMode::Lookup(id) if id != inst.id) {
+            return Ok(());
+        }
+        let warp = (!sees_captured_frame(def))
+            .then(|| self.lens_warp(input_rec, src))
+            .flatten();
+        let ctx = Self::ctx_for_src(src, walk.probe_scale, frame, walk.tool_data.clone(), warp.as_ref());
         let key = Self::probe_input_key(src, input_rec, prefix, walk.tool_data.generation());
-        let stat_key = mix(key, hash_of(&inst.params));
+        let needed = (fp.needed)(&inst.params, &ctx);
+        let stat_key = Self::probe_stat_key(key, def, &inst.params, needed);
         let value = match walk.mode {
-            ProbeMode::Lookup(id) if id != inst.id => return Ok(()),
             ProbeMode::Lookup(_) => match self.probe_stats.lock_ok().get(&stat_key) {
                 Some(v) => v,
                 None => return Ok(()),
             },
             ProbeMode::Compute => {
-                let warp = (!sees_captured_frame(def))
-                    .then(|| self.lens_warp(input_rec, src))
-                    .flatten();
-                let ctx = Self::ctx_for_src(
-                    src,
-                    walk.probe_scale,
-                    frame,
-                    walk.tool_data.clone(),
-                    warp.as_ref(),
-                );
-                self.run_probe(fp, inst, def, input_rec, src, prefix, walk.probe_scale, ctx)?
+                let probe = Probe { key, stat_key, needed };
+                self.run_probe(fp, inst, def, input_rec, src, prefix, walk.probe_scale, ctx, probe)?
             }
         };
         walk.probes.insert(inst.id, PlannedProbe::new(value));
         Ok(())
     }
 
-    /// One instance's probe value (from `probe_stats` when its input and params are
-    /// unchanged): `fp` run on `input_rec` with `prefix` as its stack. The input is only
-    /// developed when `fp.needed` asks for it. Fails when the value's data exceeds
-    /// [`ProbeValue::MAX_DATA`].
+    /// What a probe's cached value is keyed on: its input `key`, the params it reads
+    /// ([`ToolDef::probe_key`]) and whether it asked for the input (`needed`), so a probe
+    /// that reads no params still tells "no input" from "input".
+    fn probe_stat_key(key: u64, def: &ToolDef, params: &Params, needed: bool) -> u64 {
+        mix(key, mix(def.probe_key(params), needed as u64))
+    }
+
+    /// One instance's probe value (from `probe_stats` when its input and the params it reads
+    /// are unchanged): `fp` run on `input_rec` with `prefix` as its stack. The input is only
+    /// developed when `fp.needed` asked for it (`probe.needed`). Fails when the value's data
+    /// exceeds [`ProbeValue::MAX_DATA`].
     #[allow(clippy::too_many_arguments)]
     fn run_probe(
         &self,
@@ -1777,13 +1793,13 @@ impl Engine {
         prefix: &[StackEntry],
         probe_scale: f32,
         ctx: Ctx,
+        probe: Probe,
     ) -> Result<Arc<ProbeValue>> {
-        let key = Self::probe_input_key(src, input_rec, prefix, ctx.data.generation());
-        let stat_key = mix(key, hash_of(&inst.params));
+        let Probe { key, stat_key, needed } = probe;
         if let Some(v) = self.probe_stats.lock_ok().get(&stat_key) {
             return Ok(v);
         }
-        let input = if (fp.needed)(&inst.params, &ctx) {
+        let input = if needed {
             (*self.probe_input(input_rec, src, prefix, probe_scale, key, &ctx.data)?).clone()
         } else {
             CpuImage {
@@ -3693,6 +3709,7 @@ mod tests {
             luau: None,
             bake: None,
             bake_params: None,
+            probe_params: None,
             params: vec![],
             kind: ToolKind::Filter(FilterGraph {
                 passes: vec![Pass {

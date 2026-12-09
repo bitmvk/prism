@@ -18,8 +18,8 @@ use prism_core::params::{
     Stroke, StrokePoint, WheelVal,
 };
 use crate::{LensProfile, LensProfileFor};
-use prism_core::io::{GainMap, LensInfo};
-use prism_core::tool::{Ctx, Handle, HandleShape, Phase, ProbeValue, StrokeEvent};
+use prism_core::io::{GainMap, LensInfo, LensWarp};
+use prism_core::tool::{Ctx, Handle, HandleShape, LensWarpParts, Phase, ProbeValue, StrokeEvent};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -240,7 +240,7 @@ pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx, lens_profile: &LensProfileFor) ->
         ],
     )?;
     if let Value::Table(t) = &v
-        && (ctx.lens.is_some() || ctx.shading.is_some())
+        && (ctx.lens.is_some() || ctx.shading.is_some() || ctx.lens_warp.is_some())
     {
         t.set_metatable(Some(lens_fields(lua, ctx, lens_profile.clone())?))?;
     }
@@ -248,13 +248,14 @@ pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx, lens_profile: &LensProfileFor) ->
 }
 
 /// The metatable that gives a `ctx` its lens data, converted on first access: `lens`
-/// (the camera and lens), `lens_profile` (the lensfun lookup) and `shading` (the file's
-/// gains). A field once converted is stored in `ctx` itself, so later reads cost nothing.
+/// (the camera and lens), `lens_profile` (the lensfun lookup), `shading` (the file's
+/// gains) and `lens_warp` (the distortion the develop applied). A field once converted is stored in `ctx` itself, so later reads cost nothing.
 /// The data is held weakly, like the `ctx` cache's key: a cached `ctx` keeps no photo's
 /// data alive, and reads nil once it is gone.
 fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: LensProfileFor) -> mlua::Result<Table> {
     let lens = ctx.lens.as_ref().map(Arc::downgrade);
     let shading = ctx.shading.as_ref().map(Arc::downgrade);
+    let warp = ctx.lens_warp.as_ref().map(Arc::downgrade);
     let data = ctx.data.clone();
     let (scale, source_size, frame) = (ctx.scale, ctx.source_size, ctx.frame);
     let profile: OnceLock<Option<LensProfile>> = OnceLock::new();
@@ -289,6 +290,10 @@ fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: LensProfileFor) -> mlua::Result<Tab
             }
             "shading" => match shading.as_ref().and_then(Weak::upgrade) {
                 Some(g) => shading_to_lua(lua, &g)?,
+                None => Value::Nil,
+            },
+            "lens_warp" => match warp.as_ref().and_then(Weak::upgrade) {
+                Some(w) => lens_warp_to_lua(lua, &w)?,
                 None => Value::Nil,
             },
             _ => return Ok(Value::Nil),
@@ -355,6 +360,29 @@ fn shading_to_lua(lua: &Lua, g: &GainMap) -> mlua::Result<Value> {
         lua,
         &[("period", vec3(g.period[0] as f32, g.period[1] as f32, 0.0)), ("grids", grids)],
     )
+}
+
+/// `ctx.lens_warp`: `{centre = vector.create(x, y), ratios = {red, green, blue}}`, each
+/// plane's ratios an array of numbers, as [`LensWarp`] has them.
+fn lens_warp_to_lua(lua: &Lua, w: &LensWarp) -> mlua::Result<Value> {
+    let [cx, cy] = w.centre();
+    let ratios = array(lua, w.ratios().iter().map(|plane| array(lua, plane.iter().map(|x| Ok(f32_to_lua(*x))))))?;
+    record(lua, &[("centre", vec3(cx, cy, 0.0)), ("ratios", ratios)])
+}
+
+/// What a `lens_warp` hook returns, `{distortion = boolean, chromatic_aberration =
+/// boolean}` (a missing one is false).
+pub(crate) fn lens_warp_from_lua(v: &Value) -> Conv<LensWarpParts> {
+    let [distortion, chromatic_aberration] = fields(v, ["distortion", "chromatic_aberration"], "lens_warp")?;
+    let flag = |v: Value, key: &str| match v {
+        Value::Nil => Ok(false),
+        Value::Boolean(b) => Ok(b),
+        v => Err(format!("lens_warp.{key}: expected a boolean, got {}", type_of(&v))),
+    };
+    Ok(LensWarpParts {
+        distortion: flag(distortion, "distortion")?,
+        chromatic_aberration: flag(chromatic_aberration, "chromatic_aberration")?,
+    })
 }
 
 /// A stroke event: `{phase = "begin" | "move" | "end", at = pt, pressure}`.
@@ -522,6 +550,35 @@ fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValu
     })
 }
 
+/// What a `stroke` hook returns to add to the tool's strokes ([`stroke_add_from_lua`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum StrokeAdd {
+    /// A new stroke, after the others.
+    Stroke(Stroke),
+    /// A point at the end of the last stroke.
+    Point(StrokePoint),
+}
+
+/// A `stroke` hook's result: a stroke `{points, radius, hardness, flow, erase}`, a point
+/// `{at, pressure}`, or nil for nothing.
+pub(crate) fn stroke_add_from_lua(v: &Value) -> Conv<Option<StrokeAdd>> {
+    const WHAT: &str = "stroke";
+    let Value::Table(t) = v else {
+        return match v {
+            Value::Nil => Ok(None),
+            v => Err(format!("{WHAT}: expected a stroke, a point or nil, got {}", type_of(v))),
+        };
+    };
+    if t.contains_key("points").map_err(lua_err)? {
+        return stroke_from_lua(v, WHAT).map(|s| Some(StrokeAdd::Stroke(s)));
+    }
+    let [at, pressure] = fields(v, ["at", "pressure"], WHAT)?;
+    Ok(Some(StrokeAdd::Point(StrokePoint {
+        at: pt_from_lua(&at, &format!("{WHAT}.at"))?,
+        pressure: float(&pressure, &format!("{WHAT}.pressure"))?,
+    })))
+}
+
 fn stroke_from_lua(v: &Value, path: &str) -> Conv<Stroke> {
     let [points, radius, hardness, flow, erase] =
         fields(v, ["points", "radius", "hardness", "flow", "erase"], path)?;
@@ -553,8 +610,8 @@ fn stroke_from_lua(v: &Value, path: &str) -> Conv<Stroke> {
     })
 }
 
-/// Converts stroke points in bulk, in Luau: they run to thousands per stroke, and a stroke
-/// hook gets them all on every move. Rust and Luau pass them as a buffer of f32 triples
+/// Converts stroke points in bulk, in Luau: they run to thousands per stroke, and a hook
+/// that reads or writes a `strokes` param gets them all. Rust and Luau pass them as a buffer of f32 triples
 /// (x, y, pressure), which costs far less than table operations through mlua per point.
 const POINTS_LUAU: &str = r#"
 local create, readf32, writef32, len = buffer.create, buffer.readf32, buffer.writef32, buffer.len

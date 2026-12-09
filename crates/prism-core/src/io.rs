@@ -307,6 +307,17 @@ pub struct LensWarp {
 }
 
 impl LensWarp {
+    /// The optical centre, as fractions of the frame's width and height.
+    pub fn centre(&self) -> [f32; 2] {
+        self.centre
+    }
+
+    /// Per plane (R, G, B): captured radius / corrected radius, at equally spaced corrected
+    /// radii from 0 to 1 (see [`Self::source`] for how they are read).
+    pub fn ratios(&self) -> &[Vec<f32>; 3] {
+        &self.ratios
+    }
+
     /// Plane `plane`'s ratio at corrected radius `r` (clamped to 0..1); 1 for planes past
     /// blue.
     pub(crate) fn ratio(&self, plane: usize, r: f32) -> f32 {

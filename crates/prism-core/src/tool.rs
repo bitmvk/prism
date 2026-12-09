@@ -526,8 +526,11 @@ pub type MigrateFn = Arc<dyn Fn(u32, Params) -> Result<Params, String> + Send + 
 /// update other, linked values (see [`Callbacks::on_change`]).
 pub type OnChangeFn = Arc<dyn Fn(&mut Params, &Ctx, &ParamPath) + Send + Sync>;
 
-/// Optional CPU-side behaviour. Luau hooks (`prism-luau`) have the same signatures, except
-/// `frame_probe` and `lens_warp` (Rust only).
+/// Optional CPU-side behaviour: the engine's seam to a tool's hooks. Only `prism-luau`
+/// builds these for tools, from their `tool.luau` (built-ins included), so most fields
+/// mirror a Luau hook of the same name; `frame_probe` is `probe` and `probe_needed`, and
+/// `stroke` appends what the Luau `stroke` returns to the tool's `strokes` param. Tests
+/// set them directly.
 #[derive(Clone, Default)]
 pub struct Callbacks {
     /// Pixels of context needed around the output (neighbourhood filters).
@@ -637,6 +640,10 @@ pub struct ToolDef {
     /// `bake_params` in `tool.toml`: the top-level params whose change makes a bake stale.
     /// `None` (absent) means every param ([`Self::bake_reads`]).
     pub bake_params: Option<Vec<String>>,
+    /// `probe_params` in `tool.toml`: the top-level params the `probe` reads, so the
+    /// engine keeps a probe's result while only other params change. `None` (absent) means
+    /// every param ([`Self::probe_key`]).
+    pub probe_params: Option<Vec<String>>,
     pub kind: ToolKind,
     pub callbacks: Callbacks,
 }
@@ -661,17 +668,34 @@ impl ToolDef {
         Some(self.bake.unwrap_or_default())
     }
 
-    /// Refuses a declared `bake` mode or `bake_params` on a tool without a bake callback.
-    /// Run once the callbacks are attached (Rust or Luau).
-    pub fn check_bake(&self) -> Result<(), String> {
-        let needs = |key: &str| {
-            format!("`{key}` in tool.toml needs a bake hook (a Rust callback or `bake` in tool.luau)")
-        };
-        match (&self.bake, &self.bake_params) {
-            _ if self.callbacks.bake.is_some() => Ok(()),
-            (Some(_), _) => Err(needs("bake")),
-            (_, Some(_)) => Err(needs("bake_params")),
-            _ => Ok(()),
+    /// Refuses a declared `bake` mode or `bake_params` on a tool without a bake callback,
+    /// and `probe_params` on one without a frame probe. Run once the callbacks are attached.
+    pub fn check_hooks(&self) -> Result<(), String> {
+        let needs = |key: &str, hook: &str| format!("`{key}` in tool.toml needs `{hook}` in tool.luau");
+        if self.callbacks.bake.is_none() {
+            if self.bake.is_some() {
+                return Err(needs("bake", "bake"));
+            }
+            if self.bake_params.is_some() {
+                return Err(needs("bake_params", "bake"));
+            }
+        }
+        if self.probe_params.is_some() && self.callbacks.frame_probe.is_none() {
+            return Err(needs("probe_params", "probe"));
+        }
+        Ok(())
+    }
+
+    /// What a probe's cached result is keyed on besides its input: the params `probe`
+    /// reads ([`Self::probe_params`]), or all of them. A param not set reads as `None`.
+    pub fn probe_key(&self, params: &Params) -> u64 {
+        match &self.probe_params {
+            Some(keys) => {
+                let read: Vec<(&str, Option<&crate::params::ParamValue>)> =
+                    keys.iter().map(|k| (k.as_str(), params.0.get(k))).collect();
+                crate::util::hash_of(&read)
+            }
+            None => crate::util::hash_of(params),
         }
     }
 

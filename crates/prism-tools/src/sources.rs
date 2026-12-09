@@ -211,8 +211,8 @@ pub struct Requires {
     /// The Luau hook API its `tool.luau` uses; `None` without one.
     #[serde(default)]
     pub luau: Option<u32>,
-    /// A least app version, for what the other two can't say (changed Rust hooks of a
-    /// built-in).
+    /// A least app version, for what the other two can't say (a package that needs app
+    /// features an older app with the same Luau API lacks). Optional, set by hand.
     #[serde(default)]
     pub app: Option<String>,
 }

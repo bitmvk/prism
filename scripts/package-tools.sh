@@ -18,9 +18,9 @@
 #   bytes, so a zip's sha256 changes exactly when its content does.
 # - rev: the previous release's rev (from its tools.json, `gh release download`), plus one
 #   when the zip's sha256 changed; 1 for a tool new to the index.
-# - requires.app: set to <version> for the tools listed in scripts/package-tools-hooks.txt
-#   (built-ins whose Rust hooks changed in this release), and carried over from the previous
-#   release otherwise, so an older app never pairs a newer package with its older hooks.
+# - requires.app: optional, the oldest app a package runs on. Carried over from the previous
+#   release's index; set it there by hand (in the uploaded tools.json) when a package needs
+#   app features an older app with the same Luau API lacks.
 # - requires.package: the app's PACKAGE_VERSION (crates/prism-core/src/package.rs).
 # - requires.luau: the Luau hook API of the tool's tool.luau, from `[luau] api` in its
 #   tool.toml; null without one.
@@ -44,7 +44,6 @@ done
 TAG="v$VERSION"
 TOOLS="$ROOT/crates/prism-tools/tools"
 OUT="$ROOT/dist/tools/$VERSION"
-HOOKS="$ROOT/scripts/package-tools-hooks.txt"
 PACKAGE_VERSION="$(sed -n 's/^pub const PACKAGE_VERSION: u32 = \([0-9]*\);/\1/p' "$ROOT/crates/prism-core/src/package.rs")"
 [ -n "$PACKAGE_VERSION" ] || { echo "PACKAGE_VERSION not found" >&2; exit 1; }
 
@@ -67,18 +66,14 @@ if command -v gh >/dev/null; then
 fi
 [ -n "$PREV_INDEX" ] || echo "no previous tools.json: every rev starts at 1"
 
-python3 -I - "$TOOLS" "$OUT" "$VERSION" "$TAG" "$PACKAGE_VERSION" "${PREV_INDEX:-}" "$HOOKS" <<'PY'
+python3 -I - "$TOOLS" "$OUT" "$VERSION" "$TAG" "$PACKAGE_VERSION" "${PREV_INDEX:-}" <<'PY'
 import hashlib, json, os, re, sys, tomllib, urllib.parse, zipfile
 
-tools, out, version, tag, package_version, prev_path, hooks_path = sys.argv[1:8]
+tools, out, version, tag, package_version, prev_path = sys.argv[1:7]
 prev = {}
 if prev_path:
     with open(prev_path) as f:
         prev = {t["id"]: t for t in json.load(f).get("tools", [])}
-hooks = set()
-if os.path.exists(hooks_path):
-    with open(hooks_path) as f:
-        hooks = {l.strip() for l in f if l.strip() and not l.startswith("#")}
 
 INCLUDE = re.compile(r'^\s*#include\s+"([^"]+)"')
 
@@ -147,8 +142,6 @@ for folder in folders:
     old = prev.get(tid)
     rev = 1 if old is None else old["rev"] + (old["sha256"] != sha)
     app = (old or {}).get("requires", {}).get("app")
-    if tid in hooks:
-        app = version
     requires = {"package": int(package_version), "luau": luau}
     if app:
         requires["app"] = app
@@ -169,9 +162,6 @@ for folder in folders:
     revs[tid] = rev
     print(f"{tid}: rev {rev}{' (changed)' if old and old['sha256'] != sha else ''}, {len(data)} bytes")
 
-unknown = hooks - set(revs)
-if unknown:
-    sys.exit(f"package-tools-hooks.txt names unknown tools: {', '.join(sorted(unknown))}")
 index = {"format": 1, "name": "Prism built-ins", "namespace": "builtin", "tools": entries}
 with open(os.path.join(out, "tools.json"), "w") as f:
     json.dump(index, f, indent=2)

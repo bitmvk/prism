@@ -1,12 +1,13 @@
-# Subject: a mask made by a segmentation model. The model runs once, in the `bake`
-# callback (see src/ai_mask.rs), and its low-resolution mask is frozen in `bitmap`; it is
-# not rerun when anything below changes, only when the user asks (Make mask): `bake =
-# "manual"`. Its params besides `model` and `quality` only change how the mask renders.
+# Subject: a mask made by a segmentation model. The model runs once, in the `bake` hook
+# (tool.luau, through `prism.ml`; the models and their refinement are in src/ai_mask.rs),
+# and its low-resolution mask is frozen in `bitmap`; it is not rerun when anything below
+# changes, only when the user asks (Make mask): `bake = "manual"`. Its params besides
+# `model` and `quality` only change how the mask renders.
 #
 # The passes lift that mask to render resolution by joint bilateral upsampling guided by
 # the photo, so its edges land on the photo's edges, then apply the fine-tune controls in
 # Photoshop's order: feather, shift edge, contrast. "Background" is this layer inverted.
-# Until `bitmap` is made the layer is skipped (its `identity` callback), so neither selects
+# Until `bitmap` is made the layer is skipped (its `identity` hook), so neither selects
 # anything before its model runs, inverted or not.
 id = "builtin.mask.subject"
 version = 1
@@ -18,6 +19,9 @@ bake = "manual"
 # What the bake reads: the model and its input size. Feather, Shift Edge and Edge Contrast
 # only change how the mask renders.
 bake_params = ["model", "quality"]
+
+[luau]
+api = 1
 
 [kind]
 type = "filter"

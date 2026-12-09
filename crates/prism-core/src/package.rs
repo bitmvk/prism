@@ -129,6 +129,11 @@ struct Manifest {
     /// param of the tool, listed once; like `bake`, it needs a bake hook.
     #[serde(default)]
     bake_params: Option<Vec<String>>,
+    /// The top-level params `probe` reads (`probe_params = ["dehaze"]`): the engine keeps a
+    /// probe's result while only other params change ([`ToolDef::probe_params`]). Every param
+    /// when absent. Checked like `bake_params`; it needs a `probe` hook.
+    #[serde(default)]
+    probe_params: Option<Vec<String>>,
     kind: KindManifest,
 }
 
@@ -533,13 +538,14 @@ impl ToolDef {
                 source: text(LUAU_FILE)?,
             }),
         };
-        if let Some(keys) = &m.bake_params {
+        for (name, keys) in [("bake_params", &m.bake_params), ("probe_params", &m.probe_params)] {
+            let Some(keys) = keys else { continue };
             for (i, key) in keys.iter().enumerate() {
                 if !m.params.iter().any(|p| &p.key == key) {
-                    return Err(PackageError::Invalid(format!("bake_params names unknown param `{key}`")));
+                    return Err(PackageError::Invalid(format!("{name} names unknown param `{key}`")));
                 }
                 if keys[..i].contains(key) {
-                    return Err(PackageError::Invalid(format!("bake_params lists `{key}` twice")));
+                    return Err(PackageError::Invalid(format!("{name} lists `{key}` twice")));
                 }
             }
         }
@@ -566,6 +572,7 @@ impl ToolDef {
             luau,
             bake: m.bake,
             bake_params: m.bake_params,
+            probe_params: m.probe_params,
             kind,
             callbacks,
         })
@@ -719,8 +726,8 @@ writes = { name = "out", format = "rgba32f" }
         // Without a bake callback no mode applies, and a declared one is refused.
         let manual = with("bake = \"manual\"").unwrap();
         assert_eq!(manual.bake_mode(), None);
-        assert!(manual.check_bake().is_err());
-        assert!(with("").unwrap().check_bake().is_ok());
+        assert!(manual.check_hooks().is_err());
+        assert!(with("").unwrap().check_hooks().is_ok());
     }
 
     #[test]
@@ -746,7 +753,35 @@ writes = { name = "out", format = "rgba32f" }
         let twice = with("bake_params = [\"amount\", \"amount\"]").unwrap_err().to_string();
         assert!(twice.contains("`amount` twice"), "{twice}");
         // Like `bake`, it needs a bake hook.
-        assert!(one.check_bake().unwrap_err().contains("bake_params"));
+        assert!(one.check_hooks().unwrap_err().contains("bake_params"));
+    }
+
+    #[test]
+    fn probe_params_name_params_once_and_key_the_probe() {
+        let with = |line: &str| {
+            let manifest = MANIFEST.replace("[kind]", &format!("{line}\n[kind]"))
+                + "[[params]]\nkey = \"amount\"\nlabel = \"Amount\"\n\
+                   kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }\n\
+                   [[params]]\nkey = \"other\"\nlabel = \"Other\"\n\
+                   kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }\n";
+            build(&[
+                ("tool.toml", manifest.as_str()),
+                ("icon.svg", "<svg/>"),
+                ("main.wgsl", "fn main() {}\n"),
+            ])
+        };
+        let p = |amount: f32, other: f32| Params::default().with("amount", amount).with("other", other);
+        let all = with("").unwrap();
+        assert_ne!(all.probe_key(&p(0.5, 0.0)), all.probe_key(&p(0.5, 1.0)), "every param by default");
+        let one = with("probe_params = [\"amount\"]").unwrap();
+        assert_eq!(one.probe_key(&p(0.5, 0.0)), one.probe_key(&p(0.5, 1.0)));
+        assert_ne!(one.probe_key(&p(0.5, 0.0)), one.probe_key(&p(0.25, 0.0)));
+        let unknown = with("probe_params = [\"nope\"]").unwrap_err().to_string();
+        assert!(unknown.contains("probe_params names unknown param `nope`"), "{unknown}");
+        let twice = with("probe_params = [\"amount\", \"amount\"]").unwrap_err().to_string();
+        assert!(twice.contains("`amount` twice"), "{twice}");
+        // It needs a probe hook.
+        assert!(one.check_hooks().unwrap_err().contains("probe_params"));
     }
 
     #[test]

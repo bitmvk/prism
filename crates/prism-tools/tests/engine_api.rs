@@ -527,6 +527,7 @@ fn bake_tool() -> ToolDef {
         luau: None,
         bake: None,
         bake_params: None,
+        probe_params: None,
         params: vec![ParamSpec {
             key: "bits".into(),
             label: "Bits".into(),
@@ -923,6 +924,7 @@ fn mobile_limits_reject_large_workgroups() {
         luau: None,
         bake: None,
         bake_params: None,
+        probe_params: None,
         params: vec![],
         kind: ToolKind::Filter(FilterGraph {
             passes: vec![pass(wg)],

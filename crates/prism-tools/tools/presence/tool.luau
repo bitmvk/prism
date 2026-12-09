@@ -42,13 +42,14 @@ end
 
 -- The atmospheric light for Dehaze (He et al.'s dark-channel prior, as darktable has it),
 -- from the frame before Presence at probe size (Tone and White Balance already applied):
--- 1. the dark channel, min(r, g, b) over a square patch (a separable min filter);
+-- 1. the dark channel, min(r, g, b) over a square patch (`prism.min_filter`);
 -- 2. the mean colour of the brightest 0.1 % of dark-channel pixels, each channel at least
 --    0.02 so near-black frames don't divide by zero.
 --
 -- It matches the Rust hook it replaced on every input: min(r, g, b) ignores NaN channels
 -- (Rust's `f32::min`), and negative, -0 and NaN minimums count as +0, so the patch minimums
--- are exact in any order and ties rank by position alone.
+-- are exact in any order and ties rank by position alone. It reads no params (tool.toml's
+-- `probe_params = []`): only `probe_needed` reads Dehaze.
 function hooks.probe(p: Params, ctx: Ctx, img: Image?): { number }
 	if not img then
 		return { 1, 1, 1, 1 }
@@ -58,10 +59,10 @@ function hooks.probe(p: Params, ctx: Ctx, img: Image?): { number }
 	if n == 0 then
 		return { 1, 1, 1, 1 }
 	end
-	-- Pixel i's (0-based) values at byte i * 4.
-	local dc0 = buffer.create(n * 4)
+	-- min(r, g, b) per pixel, at least +0.
+	local dark = prism.blob(w, h, 1, "f32")
+	local line = buffer.create(w * 4)
 	for y, row in img:rows() do
-		local base = y * w * 4
 		for x = 0, w - 1 do
 			local o = x * 16
 			local m = buffer.readf32(row, o)
@@ -73,35 +74,21 @@ function hooks.probe(p: Params, ctx: Ctx, img: Image?): { number }
 			if m ~= m or c < m then
 				m = c
 			end
-			buffer.writef32(dc0, base + x * 4, if m > 0 then m else 0)
+			buffer.writef32(line, x * 4, if m > 0 then m else 0)
 		end
+		dark:set_row(y, line)
 	end
-
 	local r = math.clamp(math.round(f32(math.max(w, h) * f32(0.015))), 1, 3)
-	local min_h = buffer.create(n * 4)
-	for y = 0, h - 1 do
-		local row = y * w
-		for x = 0, w - 1 do
-			local m = math.huge
-			for xi = math.max(x - r, 0), math.min(x + r, w - 1) do
-				m = math.min(m, buffer.readf32(dc0, (row + xi) * 4))
-			end
-			buffer.writef32(min_h, (row + x) * 4, m)
-		end
-	end
+	dark = prism.min_filter(dark, r)
 
-	-- The vertical pass, keeping the `k` brightest pixels, best first (ties by position: the
-	-- pixels come in order), by insertion.
+	-- The `k` brightest pixels, best first (ties by position: the pixels come in order), by
+	-- insertion.
 	local k = math.clamp(math.ceil(f32(n * f32(0.001))), 1, n)
 	local top_dark: { number }, top_at: { number } = table.create(k), table.create(k)
 	local count = 0
-	for y = 0, h - 1 do
-		local y0, y1 = math.max(y - r, 0), math.min(y + r, h - 1)
+	for y, row in dark:rows() do
 		for x = 0, w - 1 do
-			local m = math.huge
-			for yi = y0, y1 do
-				m = math.min(m, buffer.readf32(min_h, (yi * w + x) * 4))
-			end
+			local m = buffer.readf32(row, x * 4)
 			if count < k or m > top_dark[k] then
 				local at = if count < k then count + 1 else k
 				count = at

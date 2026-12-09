@@ -9,10 +9,13 @@ placement = "early"
 category = "optics"
 
 # Automatic lens corrections. Vignetting comes from the file's shading data, a lensfun lens
-# profile or an estimate (see prism-tools `vignette_correction.rs`) and arrives as the frame
-# probe. Distortion and lateral chromatic aberration come from the file's own lens data
+# profile or an estimate (`probe` in tool.luau; the lens database and the file's data reach
+# it through `ctx`) and arrives as the frame probe. Distortion and lateral chromatic aberration come from the file's own lens data
 # (DNG warp opcodes, Sony and Fujifilm tables); the core applies them while developing the
-# photo, before every other tool, so nothing photo-derived is stored here.
+# photo, before every other tool (`lens_warp`), so nothing photo-derived is stored here.
+[luau]
+api = 1
+
 [kind]
 type = "pixel"
 wgsl = "shader.wgsl"

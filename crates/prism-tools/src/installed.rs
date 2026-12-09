@@ -12,8 +12,8 @@
 //!
 //! [`registry`] builds the registry the app runs: the compiled-in built-ins, then the
 //! installed packages. A package of a built-in id with a newer params version or rev
-//! ([`builtin_rev`]) replaces the compiled-in definition and still gets its compiled Rust
-//! callbacks ([`crate::attach_hooks`] keys them by id, and they win over a `tool.luau`).
+//! ([`builtin_rev`]) replaces the compiled-in definition, hooks included: every tool gets
+//! them from its own `tool.luau` ([`crate::attach_hooks`]).
 
 use crate::sources::Entry;
 use prism_core::package::PackageError;
@@ -607,18 +607,13 @@ mod tests {
         assert!(matches!(verify(&e, &zip), Err(InstallError::Invalid(m)) if m.contains("[luau]")));
     }
 
-    /// A built-in with compiled hooks keeps them over its package's `tool.luau`, which must
-    /// still load.
+    /// A built-in's package gets its hooks from its own `tool.luau`, which must load.
     #[test]
-    fn compiled_hooks_win_over_a_builtins_tool_luau() {
+    fn a_builtins_hooks_come_from_its_tool_luau() {
         let files = |luau: &'static str| {
             move |n: &str| -> Option<Vec<u8>> {
                 Some(match n {
-                    "tool.toml" => {
-                        let mut t = include_bytes!("../tools/geometry/tool.toml").to_vec();
-                        t.extend_from_slice(b"\n[luau]\napi = 1\n");
-                        t
-                    }
+                    "tool.toml" => include_bytes!("../tools/geometry/tool.toml").to_vec(),
                     "icon.svg" => include_bytes!("../tools/geometry/icon.svg").to_vec(),
                     "inverse.wgsl" => include_bytes!("../tools/geometry/inverse.wgsl").to_vec(),
                     "tool.luau" => luau.as_bytes().to_vec(),
@@ -626,18 +621,18 @@ mod tests {
                 })
             }
         };
-        let luau = "return { inverse = function(p, ctx, pt) return { x = 9, y = 9 } end }";
+        let luau = "return { inverse = function(p, ctx, pt) return vector.create(9, 9) end }";
         let mut geo = ToolDef::from_files(&files(luau)).unwrap();
         crate::attach_hooks(&mut geo).unwrap();
         let ctx = prism_core::tool::Ctx::new(1.0, prism_core::geom::Size::new(10, 10), Default::default());
         let pt = prism_core::geom::Pt::new(0.25, 0.25);
         let mapped = (geo.callbacks.inverse.as_ref().unwrap())(&geo.default_params(), &ctx, pt);
-        assert_eq!(mapped, pt, "the compiled geometry inverse, not the script's");
+        assert_eq!(mapped, prism_core::geom::Pt::new(9.0, 9.0), "the package's own inverse");
         let mut broken = ToolDef::from_files(&files("return {")).unwrap();
         assert!(crate::attach_hooks(&mut broken).is_err());
     }
 
-    /// `bake` in tool.toml needs a bake hook, Rust or Luau; with one, the mode applies.
+    /// `bake` in tool.toml needs a bake hook; with one, the mode applies.
     #[test]
     fn the_bake_key_needs_a_bake_hook() {
         use prism_core::tool::BakeMode;
@@ -661,7 +656,7 @@ mod tests {
         };
         let mut plain = grain("bake = \"manual\"", None);
         let e = crate::attach_hooks(&mut plain).unwrap_err();
-        assert!(e.contains("needs a bake hook"), "{e}");
+        assert!(e.contains("needs `bake` in tool.luau"), "{e}");
         let mut auto = grain("", Some("return { bake = function() return {} end }"));
         crate::attach_hooks(&mut auto).unwrap();
         assert_eq!(auto.bake_mode(), Some(BakeMode::Auto), "auto by default");
@@ -671,7 +666,7 @@ mod tests {
         );
         crate::attach_hooks(&mut manual).unwrap();
         assert_eq!(manual.bake_mode(), Some(BakeMode::Manual));
-        // A Rust bake: the AI mask's, declared manual in its tool.toml.
+        // The AI mask's, declared manual in its tool.toml.
         let subject = crate::tools().into_iter().find(|d| d.id.0 == crate::ai_mask::SUBJECT);
         assert_eq!(subject.unwrap().bake_mode(), Some(BakeMode::Manual));
     }
@@ -730,10 +725,11 @@ mod tests {
         let (reg, _) = registry(DeviceLimits::MOBILE, vec![(old, 99)]);
         assert_eq!(reg.tool(&ToolId::new("builtin.grain")).unwrap().name, "Grain");
 
-        // A downloaded geometry package gets the compiled geometry hooks.
+        // A downloaded geometry package gets its hooks from its tool.luau.
         let files = |n: &str| -> Option<Vec<u8>> {
             Some(match n {
                 "tool.toml" => include_bytes!("../tools/geometry/tool.toml").to_vec(),
+                "tool.luau" => include_bytes!("../tools/geometry/tool.luau").to_vec(),
                 "icon.svg" => include_bytes!("../tools/geometry/icon.svg").to_vec(),
                 "inverse.wgsl" => include_bytes!("../tools/geometry/inverse.wgsl").to_vec(),
                 _ => return None,
@@ -741,7 +737,7 @@ mod tests {
         };
         let mut geo = ToolDef::from_files(&files).unwrap();
         assert!(geo.callbacks.inverse.is_none());
-        crate::attach_callbacks(&mut geo);
+        crate::attach_hooks(&mut geo).unwrap();
         let (reg, errors) = registry(DeviceLimits::MOBILE, vec![(geo, 99)]);
         assert!(errors.is_empty(), "{errors:?}");
         let g = reg.tool(&ToolId::new("builtin.geometry")).unwrap();

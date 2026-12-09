@@ -13,9 +13,10 @@ primitives). Tests: `crates/prism-luau/src/tests.rs`, `crates/prism-tools/tests/
 and in the editor `crates/prism-editor/src/bakes_tests.rs`. Example tools:
 [`docs/examples/spotlight`](../examples/spotlight) (handles, drag, migrate) and
 [`docs/examples/subject-vignette`](../examples/subject-vignette) (a bake with `prism.ml`).
-Most built-in tools have a `tool.luau` too (`crates/prism-tools/tools/*/tool.luau`), such as
-White Balance (`on_change`, `migrate`), the radial mask (handles, drag) and Presence
-(`halo`, `probe`).
+Every built-in tool with hooks has a `tool.luau` too (`crates/prism-tools/tools/*/tool.luau`),
+such as White Balance (`on_change`, `migrate`), the radial mask (handles, drag), Presence
+(`halo`, `probe`), Geometry (the maps, the crop box, linked values) and the AI mask
+(`bake` with `prism.ml`).
 
 ## Declaring it
 
@@ -104,7 +105,7 @@ are annotated this way.
 | `bounds` | `(p, ctx, rect) -> rect` | the rect unchanged |
 | `handles` | `(p, ctx) -> {handle}` | no handles |
 | `drag` | `(p, ctx, id, pt)`, changes `p` | `p` unchanged |
-| `stroke` | `(p, ctx, ev)`, changes `p` | `p` unchanged |
+| `stroke` | `(p, ctx, ev) -> stroke or point or nil` | nothing added |
 | `on_change` | `(p, ctx, path)`, changes `p` | `p` unchanged |
 | `migrate` | `(from, p) -> p` | the instance is skipped |
 | `identity` | `(p) -> boolean` | false |
@@ -112,13 +113,31 @@ are annotated this way.
 | `bake` | `(input, p, ctx) -> {name = image}` | the bake fails, see [bake](#bake) |
 | `probe` | `(p, ctx, img) -> stat, data` | stat 0, 0, 0, 0 and no data |
 | `probe_needed` | `(p, ctx) -> boolean` | true |
+| `lens_warp` | `(p) -> {distortion, chromatic_aberration}` | neither applied |
 
 - `halo`: pixels of context the shader reads around each output pixel. Set it in `tool.toml`
   (`halo = …`) or here, not both.
 - `inverse` maps an output position to the input, `forward` the other way (geometry tools).
   `bounds` gives the output frame of an input frame.
 - `drag` gets the `id` of the handle being dragged and where it is now.
-- `stroke` gets `ev = {phase = "begin" | "move" | "end", at = pt, pressure}`.
+- `stroke` paints the tool's `strokes` param (a tool with `stroke` has exactly one, at the
+  top level). It gets `ev = {phase = "begin" | "move" | "end", at = pt, pressure}` and
+  returns what to add: a stroke (`{points, radius, hardness, flow, erase}`) starts a new
+  one, a point (`{at = pt, pressure}`) goes on the end of the last stroke, nil adds
+  nothing. The app keeps the strokes: `p` is read-only and lacks them, so a move costs the
+  same however much is painted.
+
+  ```lua
+  function hooks.stroke(p, ctx, ev)
+    local point = { at = ev.at, pressure = ev.pressure }
+    if ev.phase == "begin" then
+      return { points = { point }, radius = p.size, hardness = 1, flow = 1, erase = false }
+    elseif ev.phase == "move" then
+      return point
+    end
+    return nil
+  end
+  ```
 - `on_change` runs once after the app writes one value, at `path` (`"band.hue"`,
   `"stops.0"`, 0-based list indices). Its write to `path` itself is dropped.
 - `migrate` gets the params saved with tool version `from` and returns them for the current
@@ -132,8 +151,9 @@ are annotated this way.
 - `bake` is described in its own section below.
 - `probe` computes a whole-frame statistic for the shaders, see [probe](#probe).
   `probe_needed` comes only with it.
-
-`lens_warp` is for compiled built-ins only.
+- `lens_warp` is for RAW-stage tools: which parts of the lens correction the file carries
+  the develop applies, `{distortion = boolean, chromatic_aberration = boolean}` (a missing
+  field is false). RAW Vignette's switches work this way.
 
 ## Values
 
@@ -180,7 +200,7 @@ An enum option's key is its `key` in `tool.toml`, else its label in snake_case
 (`"As Shot"` is `as_shot`). A `matrix3`'s numbers and `as_shot` stay plain numbers: they
 are doubles in the app, and a vector would round them to f32.
 
-In `drag`, `stroke` and `on_change`, `p` is a new table the hook changes in place
+In `drag` and `on_change`, `p` is a new table the hook changes in place
 (`migrate` changes and returns its own). In every other hook `p` is read-only, nested
 tables included, and the app may hand the same table to later calls, updated: don't keep
 it, and copy what you want to change. Changes to a read-only `p` raise an error.
@@ -217,6 +237,14 @@ the first time a hook reads it, so a hook that doesn't read them doesn't pay for
   Each grid is `{points = vector.create(columns, rows), origin = pt, spacing = pt, gains}`:
   `gains` is an array of `columns × rows` numbers, row by row, at positions `origin +
   (i, j) * spacing` in fractions of the source frame's width and height (pixel centres).
+- `ctx.lens_warp`: `{centre = vector.create(x, y), ratios = {red, green, blue}}`, the
+  distortion and chromatic aberration correction the develop applies to the photo (the
+  parts the RAW tools' `lens_warp` turned on). Each plane is an array of captured radius /
+  corrected radius at equally spaced corrected radii from 0 to 1, linearly interpolated;
+  radius 1 is the frame corner farthest from `centre`, which is in fractions of the
+  frame's width and height. Green carries the distortion. Corrected position `q` shows
+  captured image when `centre + (q - centre) * green(r)` lands inside the frame; Geometry
+  reads it to keep its crop off the blank edges.
 
 ### Numbers
 
@@ -335,8 +363,9 @@ They run in the app's code, and their time doesn't count toward the 30 s limit.
 | `prism.blur(img, sigma)` | `img` blurred by a Gaussian of `sigma` px (three box blurs, the same cost at any `sigma`), edges clamped |
 | `prism.resize(img, w, h)` | `img` resampled to `w × h`: bilinear when enlarging, averaged when shrinking |
 | `prism.histogram(img, channel, bins?)` | an array of `bins` (default 256, up to 4096) counts of equal bins over 0 to 1; values outside land in the end bins. `channel` is a 1-based channel number, or `"luma"` (working-space luminance) for an image of 3 or 4 channels |
+| `prism.min_filter(img, radius)` | each channel's minimum over the `(2 radius + 1)²` square around each pixel, cut at the image's edges (a dark channel); NaN counts as +infinity. `radius` 0 to 16384 |
 
-`blur` and `resize` return a new image with `img`'s channels and format. The input's format
+`blur`, `resize` and `min_filter` return a new image with `img`'s channels and format. The input's format
 is `"f32"`; ML masks are `"u8"`.
 
 ### `prism.ml`
@@ -344,11 +373,17 @@ is `"f32"`; ML masks are `"u8"`.
 The app's AI mask models, the ones the user installed in the masks settings. Calls work at
 the task level, not on tensors:
 
-- `prism.ml.subject(img, {quality = "fast" | "best", model = id})` returns the subject's
-  alpha: a 1-channel `"u8"` image at `img`'s size, 1 on the subject. `img` must have 4
-  channels. `quality` picks the model's input size (default `"best"`). Without `model` it
-  runs the model chosen in settings (else the first installed). It is one pass of the
-  model; the two-pass setting of AI masks doesn't apply.
+- `prism.ml.subject(img, {quality = "fast" | "balanced" | "best", model = id, refine =
+  boolean})` returns the subject's alpha: a 1-channel `"u8"` image at `img`'s size, 1 on
+  the subject. `img` must have 4 channels. `quality` picks the model's input size (default
+  `"best"`). Without `model` it runs the model chosen in settings (else the first
+  installed). Without `refine` it is one pass of the model. With `refine = true` the app
+  refines it as AI masks do, by their settings (a second pass over the subject, matting
+  along its edge), and the mask comes at the size the refinement made, not `img`'s.
+- `prism.ml.input_size({quality, model, refine})` is the long edge, in px, `subject` wants
+  its input at with those options (larger with `refine`, for the second pass and
+  matting), or nil when the model isn't installed. It works in `bake_size` too, to ask for
+  that input.
 - `prism.ml.matting(img, coarse, {model = id})` refines `coarse` (a 1-channel image of any
   size, such as `subject`'s) along its edge at `img`'s resolution, tile by tile, as the
   masks' edge refinement does, and returns it at `img`'s size. Without `model` it runs the
@@ -361,8 +396,9 @@ installed"` / `"no matting model installed"`, a `model` that isn't installed, or
 that failed. The tool decides what then; the example fails the bake with the message.
 Bad arguments raise an error.
 
-All of `prism.blob`, the helpers and `prism.ml` work only inside `bake`; elsewhere they
-raise "… is only available in bake".
+`prism.blob` and the helpers work in `probe` and `bake`, `prism.ml` only in `bake`
+(`models` and `input_size` in `bake_size` too); elsewhere they raise "… is only available
+in …".
 
 ### Limits
 
@@ -409,9 +445,15 @@ end
   shaders read as `core_probe()`, and optionally `data`, an array of up to 65536 numbers,
   which they read as `core_probe_data(i)` (`core_probe_len()` of them). Numbers round to
   f32 as they are: an infinity or NaN reaches the shader as one.
-- The app runs it before rendering, once per change of the params or of the frame under
-  the tool, and keeps the result. It runs in the same VMs and under the same 20 ms limit as
-  the other hooks, so keep the work per pixel small: a 128 × 128 frame is 16384 pixels.
+- The app runs it before rendering, once per change of the frame under the tool or of the
+  params `probe` reads, and keeps the result. `probe_params = ["key", ...]` in `tool.toml`
+  lists the top-level params it reads (each a param of the tool, listed once; refused
+  without a `probe` hook); without it every param counts. `probe_params = []` says it reads
+  none (Presence's, whose `probe_needed` alone reads Dehaze). `probe_needed`'s answer is
+  checked on every change, whatever the list says.
+- It runs in the same VMs as the other hooks, with a longer limit: 100 ms, and 16 MB for
+  images. `prism.blob` and the helpers work in it ([Helpers](#helpers)): use them, or
+  `rows`/`set_row`, for whole-image work. A 128 × 128 frame is 16384 pixels.
 - `p` and `ctx` are read-only, as for `halo`. `ctx` describes the frame at probe size.
 - A failing `probe` counts as no probe: stat 0, 0, 0, 0 and no data.
 
@@ -424,7 +466,8 @@ Each package has its own Luau VMs, so tools can't see each other.
   `next`, `pcall`, `xpcall`, `rawequal`, `rawget`, `rawset`, `rawlen`, `select`,
   `tonumber`, `tostring`, `type`, `typeof`, `unpack`, `_G`, `_VERSION`.
 - `prism`: `prism.api` (the API version the package declared), `prism.f32`, the
-  [maths](#maths) and the bake functions (`prism.blob`, `prism.blur`, `prism.resize`, `prism.histogram`, `prism.ml`).
+  [maths](#maths) and the image functions (`prism.blob`, `prism.blur`, `prism.resize`,
+  `prism.histogram`, `prism.min_filter`, `prism.ml`).
 - Nothing else: no `io`, `os`, `require`, `loadstring`, `debug`, `collectgarbage`,
   `coroutine`, `print`. Globals and libraries are read-only.
 
@@ -433,7 +476,7 @@ Limits:
 - 16 MB of memory per VM.
 - 20 ms per hook call, and for the script's top level when it loads. A hook still running
   then is stopped.
-- `bake` has larger ones (see [bake](#limits)).
+- `probe` has 100 ms, `bake` larger ones (see [probe](#probe) and [bake](#limits)).
 
 Hooks run on the app's render and UI threads, so keep them small. Each thread calls them
 in a VM of its own, made on its first call: up to 4 VMs per tool, each running your
@@ -458,7 +501,9 @@ skips its instance, as above.
 
 ## Built-in tools
 
-Most built-ins carry a `tool.luau` and get their hooks from it like any other tool.
-Geometry, RAW Vignette and the AI mask still have compiled Rust hooks until they move to
-Luau too (`docs/plans/luau-builtins.md`). If a `builtin.*` package with Rust hooks also has
-a `tool.luau`, the Rust hooks win, and the script only has to load.
+Every built-in gets its hooks from its `tool.luau`, like any other tool, whether compiled in
+or downloaded as a package. What only the app can do stays in its code and reaches the
+scripts through `ctx` and `prism`: the lens database and the file's shading and lens
+correction (`ctx.lens_profile`, `ctx.shading`, `ctx.lens_warp`), the AI mask models and
+their refinement (`prism.ml`). The scripts match the Rust hooks they replaced, held to
+them by `crates/prism-tools/src/conformance.rs` (`docs/plans/luau-builtins.md`).
