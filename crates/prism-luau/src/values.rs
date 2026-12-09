@@ -637,7 +637,8 @@ fn points_from_lua(v: &Value) -> Option<Vec<StrokePoint>> {
     let pack: mlua::Function = lua.named_registry_value("prism.pack_points").ok()?;
     let bytes = pack.call::<Option<mlua::Buffer>>(t).ok()??.to_vec();
     let f = |c: &[u8]| f32::from_le_bytes(c.try_into().unwrap());
-    (bytes.chunks_exact(12))
+    let (triples, _) = bytes.as_chunks::<12>();
+    (triples.iter())
         .map(|c| {
             let [x, y, pressure] = [f(&c[..4]), f(&c[4..8]), f(&c[8..])];
             (x.is_finite() && y.is_finite() && pressure.is_finite())

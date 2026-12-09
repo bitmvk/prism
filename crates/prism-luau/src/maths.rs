@@ -83,7 +83,7 @@ fn matrix_to_lua(lua: &Lua, m: Mat3) -> mlua::Result<Table> {
 /// A chromaticity `x, y`: finite, with `y > 0` (whites are divided by `y`).
 fn xy(x: f64, y: f64, what: &str) -> mlua::Result<Chromaticity> {
     finite(x, what)?;
-    if !(finite(y, what)? > 0.0) {
+    if finite(y, what)? <= 0.0 {
         return err(format!("{what}: y must be above 0, not {y}"));
     }
     Ok(Chromaticity::new(x, y))

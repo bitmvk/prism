@@ -333,7 +333,7 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
     // checks: a few µs late at most.
     let ticks = std::sync::atomic::AtomicU32::new(0);
     lua.set_interrupt(move |lua| {
-        if ticks.fetch_add(1, Ordering::Relaxed) % 256 != 0 {
+        if !ticks.fetch_add(1, Ordering::Relaxed).is_multiple_of(256) {
             Ok(VmState::Continue)
         } else if c.epoch.elapsed().as_nanos() as u64 > c.deadline.load(Ordering::Relaxed) {
             Err(mlua::Error::runtime(format!("ran longer than {}", show(limits.time))))

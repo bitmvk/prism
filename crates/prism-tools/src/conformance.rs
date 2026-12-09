@@ -217,7 +217,7 @@ fn feather_halo() {
 
 /// Runs `handles` and `drag` of the Luau tool and the Rust reference on `n` random params,
 /// each dragged by every id at random positions (and an unknown id, which changes nothing).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn handles_and_drags(
     id: &str,
     ids: &[&str],
