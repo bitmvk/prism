@@ -1,7 +1,7 @@
 # Plan: built-in tools in Luau, Rust tool hooks retired
 
-Status: agreed with Vivek (2026-12-09). Not started. It starts after the bake-in-the-editor
-work lands, in two parts: the speed work below (items 1–6), then the ports. No release until this is done.
+Status: agreed with Vivek (2026-12-09). In two parts: the speed work below (items 1–6, done:
+see "Done" under Speed), then the ports (not started). No release until this is done.
 
 ## Decision
 
@@ -83,6 +83,48 @@ the final API.
 6. **One VM per render thread**, instead of one VM per package behind a `Mutex`.
 7. **Later, if startup is slow:** compile `tool.luau` to bytecode once at install and load
    that.
+
+### Done (2026-12-09)
+
+Items 1–6 are in (branch `luau-speed`). What the code settled:
+
+- **Vectors.** Points are `vector.create(x, y)` (z is 0, ignored coming back), colours,
+  ranges, wheels and ellipse shapes 3-vectors, `ctx.source_size` a vector. A rect is
+  `{min = vector, max = vector}` rather than `vector4` (which would make every vector four
+  wide and name `x1` `.z`) or a packed `vector(x0, y0, x1)` plus a number. `matrix3` rows
+  and `as_shot` stay numbers: they are f64, and vectors are f32. Vector components read as
+  f32, so `p.tone.x == 0.1` is false; `prism.f32(0.1)` matches.
+- **Native code.** mlua's `luau-jit`; the interrupt fires at loop back edges in native
+  code, so the 20 ms, 30 s and cancel limits hold (`native_loops_still_stop`).
+  `prism_luau::native_code()` says whether this CPU gets it, and the first VM logs when it
+  doesn't; Luau interprets anything it can't compile, including when the system refuses
+  executable memory (Luau maps pages writable, then executable, never both). Untested on a
+  phone yet. It adds about 650 KB to `libprism_android.so` (51.7 → 52.4 MB).
+- **Types** are `docs/formats/prism.d.luau`, for luau-lsp.
+- **Compiler:** optimisation 2, debug 1, type info for all functions.
+- **Less conversion.** Read-only hooks (all but `drag`, `stroke`, `on_change`, `migrate`,
+  `bake`) get one frozen params table per VM, updated key by key; `ctx` is cached per VM
+  while its values, lens/shading/warp `Arc`s and `ToolData` are unchanged. The hook seam
+  carries no instance id, so the cache is per VM and compares values: alternating
+  instances stay correct and only cost a fuller update.
+- **VMs per thread:** up to 4 per package (`MAX_VMS`), made on a thread's first call; a
+  thread gets back the VM it used last. Top-level state is per VM.
+- **`bake_params`** in `tool.toml` (added on the way, see tool-sources-luau.md section 12).
+
+Desktop numbers (`crates/prism-tools/tests/luau_bench.rs`, release, this PC), per call:
+
+| Step | handles | drag | halo | halo, 4 threads | bake loop, 1 MP |
+|---|---|---|---|---|---|
+| Baseline | 30.6 µs | 19.9 µs | 14.1 µs | 19.8 µs | 172 ms |
+| Vectors | 18.0 | 11.7 | 11.3 | 18.2 | 178 |
+| O2 | 17.6 | 11.3 | 11.2 | 18.0 | 155 |
+| Native code | 17.5 | 11.2 | 11.0 | 17.8 | 88 |
+| Params and ctx reuse | 9.9 | 7.0 | 1.8 | 3.2 | 97 |
+| VM per thread | 10.1 | 7.3 | 2.1 | 0.68 | 91 |
+
+With `ctx` changing every call the halo takes 6.7 µs against 2.1 µs: building `ctx`'s
+three tables costs about 4.6 µs, so table creation through mlua is the next thing to
+profile, along with converting what `handles` returns.
 
 ### Measuring
 

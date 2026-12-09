@@ -50,6 +50,43 @@ end
 return hooks
 ```
 
+### Types
+
+[`prism.d.luau`](prism.d.luau) declares the API's types for
+[luau-lsp](https://github.com/JohnnyMorganz/luau-lsp): `prism`, `Ctx`, `Rect`, `Handle`,
+`Shape`, `StrokeEvent`, `Stroke`, `GradientStop`, `Image` and `Hooks<P>`, the table of
+hook signatures for a tool whose params table is `P`. Give luau-lsp the file as a
+definitions file and pick the standard platform (not Roblox). In VS Code's settings:
+
+```json
+{
+  "luau-lsp.platform.type": "standard",
+  "luau-lsp.types.definitionFiles": { "@prism": "path/to/prism.d.luau" }
+}
+```
+
+On the command line: `luau-lsp analyze --platform standard --definitions
+@prism=path/to/prism.d.luau tool.luau`. Then type your params once and annotate the
+hooks:
+
+```lua
+--!strict
+type Params = { center: vector, radius: number }
+
+local hooks: Hooks<Params> = {}
+
+function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector)
+  if id == "center" then p.center = at / ctx.frame.max end
+end
+
+return hooks
+```
+
+The app compiles the annotations but doesn't check them. They still pay at run time: native
+code skips type checks on arguments annotated `vector`, `number` or a table type, so write
+`vector` rather than an alias for points and colours. `Hooks`, `Ctx` and the rest only
+exist for luau-lsp. Both example tools are annotated this way.
+
 ## Hooks
 
 | Hook | Signature | When it fails |
