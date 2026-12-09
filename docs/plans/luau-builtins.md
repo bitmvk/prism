@@ -1,9 +1,8 @@
 # Plan: built-in tools in Luau, Rust tool hooks retired
 
-Status: agreed with Vivek (2026-12-09). The speed work below (items 1–6) is done (see
-"Done" under Speed). The ports come in two parts: part 1 is done (see "Part 1: done"),
-part 2 (Geometry, RAW Vignette, the AI mask bake, deleting the Rust hook path, packaging)
-is next. No release until this is done.
+Status: agreed with Vivek (2026-12-09). Done: the speed work (items 1–6, "Done" under
+Speed), part 1 ("Part 1: done") and part 2 ("Part 2: done"). Every built-in's hooks are in
+its `tool.luau`; the Rust hook path is gone.
 
 ## Decision
 
@@ -231,6 +230,109 @@ The halo and bake rows got faster with the interrupt counter below. The bake loo
   - a Rust min-filter primitive;
   - an interrupt that costs nothing (`set_interrupt` plus a watchdog);
   - re-probing only for the params the probe reads.
+
+## Part 2: done (2026-12-09)
+
+### API additions
+
+All typed in `prism.d.luau` and documented in `tool-luau.md`. `LUAU_API` stays 1.
+
+- **`probe_params = ["key", ...]`** in `tool.toml`, like `bake_params`: each key a param of
+  the tool, listed once, and refused without a `probe` hook. The probe cache keys on the
+  listed params only, plus `probe_needed`'s answer, which is now asked on every walk.
+- **`prism.min_filter(img, radius) -> Image`**: each channel's minimum over the
+  `(2r + 1)²` square, cut at the edges; NaN counts as +infinity. Two passes of a running
+  minimum (monotone deque), so its cost doesn't grow with `radius`.
+- **`probe` gets 100 ms** (`PROBE_TIME`) instead of 20 ms, 16 MB for images, and
+  `prism.blob`, the helpers and `rows`/`set_row` (they were bake-only).
+- **`stroke(p, ctx, ev) -> (Stroke | StrokePoint)?`**: what to add, not the whole param.
+  A stroke starts a new one, a point goes on the end of the last stroke, nil adds nothing.
+  The app owns the strokes: `p` is read-only and lacks them, so a move costs the same at
+  any mask size. A tool with `stroke` needs exactly one top-level `strokes` param.
+- **`lens_warp(p) -> {distortion: boolean?, chromatic_aberration: boolean?}`**, a missing
+  field false. It takes only `p`: the engine asks it before developing, without a `ctx`.
+- **`ctx.lens_warp`**: `{centre = vector, ratios = {red, green, blue}}`, the correction the
+  develop applies (`LensWarp`'s model; `LensWarp::centre` and `ratios` are now public).
+  Geometry's Constrain crop ports `LensWarp::covers` on top of it.
+- **`prism.ml`**: `quality = "balanced"`; `refine = true` runs the app's refinement (two
+  passes, matting, by the mask settings) and returns the mask at its own size;
+  `prism.ml.input_size(opts)` gives the input long edge, usable in `bake_size`.
+
+### Ports and conformance
+
+| Tool | Hooks | Result |
+|---|---|---|
+| geometry | inverse, forward, bounds | exact where Rust's `sinf`/`cosf`/`exp2f` are correctly rounded; 609 of 4000 random params compared to 1e-3 |
+| geometry | handles, drag | exact (3000 params × 6 ids × 4 positions) |
+| geometry | on_change | exact where the maths is; 577 of 3000 to 1e-3, of which 19 Guided Upright solves to 1e-2 or to the same guide cost |
+| geometry | migrate | exact, v1–v6 |
+| presence | probe (now `min_filter`) | exact, as in part 1 |
+| mask/brush | stroke (new API) | exact |
+| raw/vignette | probe, probe_needed | exact for the shading and lens profile paths; the estimate exact in 353 of 362, the rest to 1e-4 |
+| raw/vignette | lens_warp, identity, migrate | exact |
+| mask/subject | halo, identity, bake | exact, every refinement setting × with and without matting files |
+| mask/subject | bake_size | exact for an installed model (see deviations) |
+
+Old records: Geometry v1–v5 and RAW Vignette v1 go through both `migrate`s
+(`geometry_migrate`, `vignette_switches_and_migrate`); the render tests in
+`crates/prism-tools/tests` (geometry, lens_warp, vignette_correction, ai_mask, masks) pass
+unchanged on the Luau hooks.
+
+The Rust hooks are test-only now:
+
+- Geometry's in `reference.rs`. The maps they share with the app's Crop & Rotate helpers
+  (`GeomParams`, `effective_crop`, `covers_crop`, `geometry_crop_view`, ...) stay in
+  `lib.rs`, so that maths exists twice, in Rust for the app's view and in Luau for the hooks.
+- RAW Vignette's (`frame_probe`, `estimate`, ...) and the AI mask's (`halo`, `bake`,
+  `bake_size`, `unbaked`) are `#[cfg(test)]` in place, next to their unit tests and the
+  helpers the app still uses (`source`, `encode_gain_map`, `MaskModels::mask`).
+
+### Speed
+
+`conformance::timings`, release, this PC, per call:
+
+| Hook | Rust | Luau |
+|---|---|---|
+| brush stroke move, 100 points | 0.26 µs | 5.4 µs |
+| brush stroke move, 1000 points | 0.68 µs | 5.3 µs |
+| brush stroke move, 10000 points | 4.9 µs | 5.3 µs |
+| geometry inverse, per point | 2.4 µs | 3.8 µs |
+| geometry forward, per point | 2.4 µs | 3.9 µs |
+| geometry crop drag (handles + drag) | 5.0 µs | 82 µs |
+| geometry on_change, Constrain fit | 13 µs | 106 µs |
+| geometry on_change, Guided Upright worst case | 0.55 ms | 4.0 ms |
+| vignette probe, estimate, 128×85 | 0.66 ms | 10.8 ms |
+| presence probe, 128×85 | 0.39 ms | 1.17 ms (3.8 ms in part 1) |
+| presence probe, 128×128 | 0.62 ms | 1.76 ms (5.8 ms in part 1) |
+
+The map rows include reading the params (`GeomParams::new` in Rust, `geom` in Luau), as
+the renderer calls them.
+
+### Deviations and findings
+
+- **Presence's `probe_params` is `[]`, not its Dehaze params.** Its only param is the
+  `presence` struct, so a key list can't single out Dehaze. Its `probe` reads no params and
+  its `probe_needed` reads Dehaze; with `probe_needed`'s answer in the cache key, `[]`
+  re-probes exactly when Dehaze turns on or off.
+- **Geometry hit the 20 ms hook limit.** A Guided Upright solve that runs all 64
+  iterations under strong Distortion, then the Constrain fit, took over 20 ms. The script
+  worked out the transform's sines and crop per point; it now does so once per transform
+  (`warp_of`, `map_of`), with the same f32 values. The worst case found is 4 ms here, so
+  about 12–20 ms on a phone: close to the limit. No Rust primitive added.
+- **Guided Upright and glibc.** The solve tries offsets of its own, so Rust's 1-ulp-off
+  `sinf` can steer it elsewhere when the problem is ill-conditioned (guides that disagree,
+  a long lens that leaves the keystone nearly free). The test then holds the two answers to
+  1e-2, or to the same guide cost.
+- **Nested defaults on write-back.** Luau's write-back fills a missing struct field with
+  its default (a guide's `enabled`, `geometry.constrain`), where the Rust hooks left it
+  out. Both read the same, so the tests give every field.
+- **AI mask, uninstalled model.** `bake_size` returns 1024 where Rust returned 1024 × the
+  refinement's factor; the bake then fails either way. Without the app's models, the bake
+  fails with "no subject model installed" instead of "AI masks are not available here".
+- **RAW Vignette's estimate** takes `ln`, `exp` and `atan2` (glibc's f32 ones are not
+  always correctly rounded), so it matches to 1e-4 where they aren't.
+- **`requires.app`** stays in the index format, optional, carried over between releases
+  and set by hand; nothing sets it automatically any more.
 
 ## Side effects
 
