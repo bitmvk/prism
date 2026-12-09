@@ -23,6 +23,7 @@ mod values;
 
 pub use bake::{MAX_SIDE, Ml, MlFor, MlKind, MlQuality};
 
+use mlua::chunk::Compiler;
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, VmState};
 use prism_core::params::{ParamPath, ParamSpec, Params};
 use prism_core::tool::{BakeCtx, Blob, LuauScript, ToolDef, ToolId};
@@ -46,6 +47,13 @@ pub const BAKE_MEMORY_LIMIT: usize = 64 << 20;
 pub const BAKE_BUFFERS: usize = 512 << 20;
 /// Errors after which a tool's hooks are off until the app restarts.
 pub const MAX_ERRORS: u32 = 5;
+
+/// How every `tool.luau` is compiled: optimisation level 2 (inlining, loop unrolling), debug
+/// level 1 (line numbers, so errors still name the author's line), and type information for
+/// all functions, so native code can use the author's annotations.
+fn compiler() -> Compiler {
+    Compiler::new().set_optimization_level(2).set_debug_level(1).set_type_info_level(1)
+}
 
 /// The hooks a `tool.luau` may define (API 1).
 const HOOKS: [&str; 12] = [
@@ -208,6 +216,7 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
     let libs = StdLib::MATH | StdLib::STRING | StdLib::TABLE | StdLib::BIT | StdLib::BUFFER | StdLib::VECTOR;
     let lua = Lua::new_with(libs, LuaOptions::default()).map_err(err)?;
     lua.set_memory_limit(limits.memory).map_err(err)?;
+    lua.set_compiler(compiler());
     let globals = lua.globals();
     let prism = lua.create_table().map_err(err)?;
     prism.raw_set("api", script.api).map_err(err)?;

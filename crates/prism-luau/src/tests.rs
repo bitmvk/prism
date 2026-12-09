@@ -410,6 +410,33 @@ fn a_runaway_hook_is_stopped_and_counts_as_absent() {
     assert!(!hooks_off(&ToolId::new("t.slow")));
 }
 
+/// Compiled at optimisation level 2, a helper gets inlined into its caller, and its errors
+/// still name the line they are on.
+#[test]
+fn errors_name_the_authors_line_at_o2() {
+    let src = "local function check(x)\n\
+                 if x > 1 then\n\
+                   error('too big')\n\
+                 end\n\
+                 return x\n\
+               end\n\
+               local function grow(v)\n\
+                 return v * nil\n\
+               end\n\
+               return {\n\
+                 halo = function(p) return check(p.count + 1) end,\n\
+                 handles = function(p) return grow(p.center) end,\n\
+               }";
+    let def = tool("t.lines", src).unwrap();
+    assert_eq!((def.callbacks.halo.as_ref().unwrap())(&def.default_params(), &ctx()), 0);
+    let errs = errors_of("t.lines");
+    assert!(errs.len() == 1 && errs[0].starts_with("tool.luau:3: too big"), "{errs:?}");
+    let def = tool("t.lines2", src).unwrap();
+    assert!((def.callbacks.handles.as_ref().unwrap())(&def.default_params(), &ctx()).is_empty());
+    let errs = errors_of("t.lines2");
+    assert!(errs.len() == 1 && errs[0].starts_with("tool.luau:8: attempt to perform arithmetic"), "{errs:?}");
+}
+
 #[test]
 fn five_errors_turn_a_tools_hooks_off() {
     let def = tool(
