@@ -7,6 +7,10 @@
 //! (`Lua::sandbox`). It may use [`MEMORY_LIMIT`] bytes, and each hook call (and the script's
 //! top level) runs at most [`HOOK_TIME`], stopped by Luau's interrupt callback.
 //!
+//! Scripts are compiled at optimisation level 2 and run as native code where Luau supports
+//! it ([`native_code`]); elsewhere they are interpreted. The interrupt callback fires in
+//! native code too, at function entries and loop back edges, so the time limits hold.
+//!
 //! `bake` runs in a second VM of the same script, loaded on the first bake, so a bake running
 //! for seconds on a worker thread never blocks the tool's other hooks. Its limits are larger
 //! ([`BAKE_TIME`], [`BAKE_MEMORY_LIMIT`], [`BAKE_BUFFERS`]); see [`bake`] for its images, bulk
@@ -53,6 +57,24 @@ pub const MAX_ERRORS: u32 = 5;
 /// all functions, so native code can use the author's annotations.
 fn compiler() -> Compiler {
     Compiler::new().set_optimization_level(2).set_debug_level(1).set_type_info_level(1)
+}
+
+/// Whether Luau compiles hooks to native code here: on x86-64 with AVX and on arm64.
+/// Elsewhere, or when the system refuses executable memory, they are interpreted (slower,
+/// same results).
+pub fn native_code() -> bool {
+    // SAFETY: a query of the CPU and build; it touches no VM.
+    unsafe { mlua::ffi::luau_codegen_supported() != 0 }
+}
+
+/// Logs once, the first time a VM is made, when hooks will be interpreted.
+fn note_native_code() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if !native_code() {
+            eprintln!("prism: Luau native code isn't supported here; tool hooks are interpreted");
+        }
+    });
 }
 
 /// The hooks a `tool.luau` may define (API 1).
@@ -217,6 +239,9 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
     let lua = Lua::new_with(libs, LuaOptions::default()).map_err(err)?;
     lua.set_memory_limit(limits.memory).map_err(err)?;
     lua.set_compiler(compiler());
+    // Native code for every chunk loaded from now on (mlua skips it where unsupported).
+    note_native_code();
+    lua.enable_jit(true);
     let globals = lua.globals();
     let prism = lua.create_table().map_err(err)?;
     prism.raw_set("api", script.api).map_err(err)?;

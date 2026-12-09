@@ -437,6 +437,44 @@ fn errors_name_the_authors_line_at_o2() {
     assert!(errs.len() == 1 && errs[0].starts_with("tool.luau:8: attempt to perform arithmetic"), "{errs:?}");
 }
 
+/// Native code still checks the interrupt at loop back edges: an arithmetic loop that never
+/// calls anything stops at the hook limit, the bake limit and on cancel.
+#[test]
+fn native_loops_still_stop() {
+    assert!(native_code(), "the test machine runs native code (x86-64 with AVX, or arm64)");
+    let spin = "local x = 0\nfor i = 1, math.huge do x = (x + i * 0.5) % 7 end\nreturn x";
+    let def = tool("t.native", &format!("return {{ halo = function() {spin} end }}")).unwrap();
+    let t = Instant::now();
+    assert_eq!((def.callbacks.halo.as_ref().unwrap())(&def.default_params(), &ctx()), 0);
+    assert!(t.elapsed() < Duration::from_millis(500));
+    let errs = errors_of("t.native");
+    assert!(errs.len() == 1 && errs[0].contains("ran longer than 20 ms"), "{errs:?}");
+
+    let src = format!("return {{ bake = function() {spin} end }}");
+    let def = limited("t.native_bake", &src, None, Duration::from_millis(100), BAKE_BUFFERS);
+    let t = Instant::now();
+    let e = bake(&def).unwrap_err();
+    assert!(e.contains("ran longer than 100 ms") && t.elapsed() < Duration::from_secs(2), "{e}");
+
+    let def = limited("t.native_cancel", &src, None, BAKE_TIME, BAKE_BUFFERS);
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cx = BakeCtx {
+        input: input(),
+        working: WorkingSpace::default(),
+        ctx: ctx(),
+        params: def.default_params(),
+        cancel: cancel.clone(),
+    };
+    let stop = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let t = Instant::now();
+    let e = pollster::block_on((def.callbacks.bake.as_ref().unwrap())(cx)).unwrap_err();
+    stop.join().unwrap();
+    assert!(e.contains("cancelled") && t.elapsed() < Duration::from_secs(2), "{e}");
+}
+
 #[test]
 fn five_errors_turn_a_tools_hooks_off() {
     let def = tool(
