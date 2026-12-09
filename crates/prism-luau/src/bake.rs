@@ -304,6 +304,9 @@ impl UserData for Image {
 pub(crate) struct BakeState {
     pub working: WorkingSpace,
     pub ml: Option<Arc<dyn Ml>>,
+    /// The caller's [`prism_core::tool::BakeCtx::cancel`]: the VM's interrupt stops the
+    /// bake once it is set.
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn state(lua: &Lua, what: &str) -> mlua::Result<(WorkingSpace, Option<Arc<dyn Ml>>)> {

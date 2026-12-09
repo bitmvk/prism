@@ -8,7 +8,8 @@ Only `bake` sees pixels.
 
 Code: `crates/prism-luau/src/lib.rs` (VM, limits, hooks, errors), `values.rs` (value
 conversion) and `bake.rs` (images, helpers, `prism.ml`). Tests:
-`crates/prism-luau/src/tests.rs`, `crates/prism-tools/tests/luau_*.rs`. Example tools:
+`crates/prism-luau/src/tests.rs`, `crates/prism-tools/tests/luau_*.rs`, and in the editor
+`crates/prism-editor/src/bakes_tests.rs`. Example tools:
 [`docs/examples/spotlight`](../examples/spotlight) (handles, drag, migrate) and
 [`docs/examples/subject-vignette`](../examples/subject-vignette) (a bake with `prism.ml`).
 
@@ -148,10 +149,29 @@ match the Rust hook on every input.
 
 ## bake
 
-`bake` runs when the app asks for it, on a worker thread (`Engine::bake`). Its result is
-frozen in the edit until the next bake: it does not rerun when params or the photo below
-change. The editor only offers bakes for AI mask layers so far; a button to bake a
-downloaded tool is still to come.
+`bake` runs on a worker thread (`Engine::bake`), one bake at a time, and its result is
+frozen in the edit (saved with it) until the next bake: the photo below changing doesn't
+rerun it. When the app bakes is up to `tool.toml`:
+
+```toml
+bake = "manual"   # or "auto", the default
+```
+
+- `"auto"` (the default): the tool bakes once it is added, and again whenever its params
+  change: when the finger lifts off a slider, or after it holds still for 0.4 s mid-drag.
+  The app can't tell which params a bake reads, so any param change bakes again. A change
+  while a bake runs cancels it. These bakes take no undo step of their own: undo brings
+  back the params with the bake they had.
+- `"manual"`: the tool's panel has a Bake button, and says "Not baked yet" or "Settings
+  changed since the last bake" when it needs one. Each bake is an undo step. Pick it for a
+  slow bake, or one most params don't affect.
+
+The key is refused on a tool without a `bake` hook. While a bake runs the panel shows its
+progress, timed against the same tool's last bake on the device. Until the first bake,
+every `blob` param is unset: the shader sees `p.<key> == 0u` and `blob_<key>` reads 0
+everywhere, so render something sensible for that case. The same rules apply to built-in
+tools whose bake is in Rust (AI mask layers are `"manual"`, with their own Make mask
+panel).
 
 ```lua
 function hooks.bake_size(p, ctx) return 1024 end
@@ -172,8 +192,9 @@ end
   whole frame (`core_sample_frame`). Images can be any size; params not in the table keep
   their value. A key that isn't a `blob` param, or a value that isn't an image, fails the
   bake.
-- A failing bake (an error, a time-out, a bad result) changes nothing, and the app shows
-  its message. Bake failures don't count toward the 5 errors that turn a tool's hooks off,
+- A failing bake (an error, a time-out, a bad result) changes nothing: the tool keeps its
+  last good bake, and its panel shows the message with Bake (Bake again for an auto tool,
+  which doesn't retry the same params by itself). Bake failures don't count toward the 5 errors that turn a tool's hooks off,
   but a tool whose hooks are off doesn't bake either.
 
 ### Images
@@ -240,6 +261,8 @@ raise "… is only available in bake".
 it doesn't hold up the other hooks. Top-level state isn't shared between the two.
 
 - 30 s of Luau time. Time inside the helpers and `prism.ml` doesn't count.
+- A bake the app no longer wants (superseded or cancelled) stops at its next Luau
+  instruction, and a model call it is in stops too.
 - 64 MB for the VM's own memory (tables, strings, row buffers).
 - 512 MB for images (4 bytes a sample), besides the input. Images you drop are freed when
   Luau collects them; when the budget runs out the app collects first, then fails the call.

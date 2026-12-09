@@ -344,6 +344,22 @@ pub struct BakeCtx {
     pub working: crate::color::WorkingSpace,
     pub ctx: Ctx,
     pub params: Params,
+    /// Set when the caller no longer wants the answer (the bake was superseded or
+    /// cancelled): a long bake may stop early and fail. Luau bakes stop at their next
+    /// instruction.
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// When the app runs a tool's `bake` (`bake = "auto" | "manual"` in `tool.toml`). Only a
+/// tool with a bake callback may declare it ([`ToolDef::check_bake`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BakeMode {
+    /// When the tool is added, and again after its params change, once they settle.
+    #[default]
+    Auto,
+    /// When the user asks (the tool's Bake button).
+    Manual,
 }
 
 /// Low-resolution whole-frame input handed to a [`FrameProbe`] callback (working-space
@@ -615,6 +631,9 @@ pub struct ToolDef {
     /// The package's Luau hooks (`tool.luau`), unrun: the `prism-luau` crate turns them into
     /// [`Self::callbacks`]. `None` for tools without one.
     pub luau: Option<LuauScript>,
+    /// `bake` in `tool.toml`, as declared: `None` when the manifest doesn't say.
+    /// [`Self::bake_mode`] is what applies.
+    pub bake: Option<BakeMode>,
     pub kind: ToolKind,
     pub callbacks: Callbacks,
 }
@@ -630,6 +649,25 @@ pub struct LuauScript {
 impl ToolDef {
     pub fn default_params(&self) -> Params {
         Params::defaults(&self.params)
+    }
+
+    /// When the app bakes this tool: as declared ([`Self::bake`], [`BakeMode::Auto`] by
+    /// default) when it has a bake callback, else never (`None`).
+    pub fn bake_mode(&self) -> Option<BakeMode> {
+        self.callbacks.bake.as_ref()?;
+        Some(self.bake.unwrap_or_default())
+    }
+
+    /// Refuses a declared `bake` mode on a tool without a bake callback. Run once the
+    /// callbacks are attached (Rust or Luau).
+    pub fn check_bake(&self) -> Result<(), String> {
+        match self.bake {
+            Some(_) if self.callbacks.bake.is_none() => Err(
+                "`bake` in tool.toml needs a bake hook (a Rust callback or `bake` in tool.luau)"
+                    .into(),
+            ),
+            _ => Ok(()),
+        }
     }
 
     pub fn is_geometry(&self) -> bool {

@@ -7,8 +7,9 @@ use super::*;
 /// Cached input [`Ctx`] entry for the currently open tool on the UI thread.
 pub(crate) type CachedToolCtx = (u64, InstanceId, bool, u64, Ctx);
 
-/// [`State::rows_cache`] key: the panel view, its controls' width bits and `edit_rev`.
-pub(crate) type RowsKey = (PanelView, u32, u64);
+/// [`State::rows_cache`] key: the panel view, its controls' width bits, `edit_rev` and the
+/// bakes' revision ([`crate::bakes::Bakes::rev`]: a bake row's height).
+pub(crate) type RowsKey = (PanelView, u32, u64, u64);
 
 /// [`State::prefix_sig`] cache entry: `(open_gen, edit_rev, id, pending, tool)` and the
 /// signature computed for it.
@@ -890,6 +891,7 @@ pub(crate) fn tool_panel(
     if white_balance::is_white_balance(&inst.tool) {
         c = c.child(white_balance::rows(s, def, id, width));
     }
+    c = c.children(crate::bakes::status(s, def, id));
 
     if tabbed(def) {
         let open = active_tab(s, id, def).map(|t| t.key.clone());
@@ -1121,9 +1123,10 @@ pub(crate) fn control_rows(kind: &ParamKind, width: f32) -> Option<Rows> {
 /// The plain rows under the header of panel `view` (a tool's, a mask feather's or a mask
 /// layer's), White Balance's own rows included; `None` for other panels and for tools with
 /// groups, tabs or controls of unknown height. Several callers ask each frame, so the answer is
-/// kept until the view, the panel's width or the record changes ([`State::rows_cache`]).
+/// kept until the view, the panel's width, the record or a bake's state changes
+/// ([`State::rows_cache`]).
 pub(crate) fn panel_rows(s: &State, view: PanelView) -> Option<Rows> {
-    let key = (view, panel_width().to_bits(), s.edit_rev);
+    let key = (view, panel_width().to_bits(), s.edit_rev, s.bakes.rev);
     if let Some((k, rows)) = s.rows_cache.get()
         && k == key
     {
@@ -1151,7 +1154,7 @@ pub(crate) fn model_rows(s: &State, view: PanelView, width: f32) -> Option<Rows>
         white_balance::rows_height(s, id)
     } else {
         0.0
-    };
+    } + crate::bakes::status_h(s, def, id);
     kinds.iter().try_fold(Rows::fixed(wb), |rows, k| {
         Some(rows + control_rows(k, width)?)
     })

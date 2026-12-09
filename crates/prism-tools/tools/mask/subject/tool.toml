@@ -1,6 +1,7 @@
 # Subject: a mask made by a segmentation model. The model runs once, in the `bake`
 # callback (see src/ai_mask.rs), and its low-resolution mask is frozen in `bitmap`; it is
-# not rerun when anything below changes, only when the user asks (Redo mask).
+# not rerun when anything below changes, only when the user asks (Make mask): `bake =
+# "manual"`. Its params besides `model` and `quality` only change how the mask renders.
 #
 # The passes lift that mask to render resolution by joint bilateral upsampling guided by
 # the photo, so its edges land on the photo's edges, then apply the fine-tune controls in
@@ -13,6 +14,7 @@ name = "Subject"
 icon = "icon.svg"
 output = "mask"
 category = "masking"
+bake = "manual"
 
 [kind]
 type = "filter"

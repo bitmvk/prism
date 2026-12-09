@@ -2914,7 +2914,7 @@ impl Engine {
     /// Runs the tool's `bake` on the image at its position and freezes the result.
     /// Blocks until the bake finishes; see [`Self::bake`] to run it off the UI thread.
     pub fn rebake(&self, rec: &mut EditRecord, inst: InstanceId) -> Result<()> {
-        let blobs = self.bake(rec, inst)?;
+        let blobs = self.bake(rec, inst, Arc::default())?;
         rec.set_baked(inst, blobs);
         Ok(())
     }
@@ -2922,8 +2922,14 @@ impl Engine {
     /// Runs instance `inst`'s `bake` on the image at its position and returns its blobs,
     /// for [`EditRecord::set_baked`]. Reads `rec` only, so it can run on a worker thread
     /// over a copy of the record. The input is rendered at the tool's
-    /// [`crate::tool::Callbacks::bake_size`].
-    pub fn bake(&self, rec: &EditRecord, inst: InstanceId) -> Result<Vec<(String, Blob)>> {
+    /// [`crate::tool::Callbacks::bake_size`]. Setting `cancel` tells the bake its answer is
+    /// no longer wanted ([`BakeCtx::cancel`]).
+    pub fn bake(
+        &self,
+        rec: &EditRecord,
+        inst: InstanceId,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Vec<(String, Blob)>> {
         let rec = self.runnable(rec);
         let rec = &*rec;
         let target = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
@@ -2977,6 +2983,7 @@ impl Engine {
             working: rec.working,
             ctx,
             params: target.params.clone(),
+            cancel,
         }))
         .map_err(EngineError::Other)
     }
@@ -3684,6 +3691,7 @@ mod tests {
             icon_from: None,
             loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
             luau: None,
+            bake: None,
             params: vec![],
             kind: ToolKind::Filter(FilterGraph {
                 passes: vec![Pass {

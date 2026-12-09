@@ -637,6 +637,45 @@ mod tests {
         assert!(crate::attach_hooks(&mut broken).is_err());
     }
 
+    /// `bake` in tool.toml needs a bake hook, Rust or Luau; with one, the mode applies.
+    #[test]
+    fn the_bake_key_needs_a_bake_hook() {
+        use prism_core::tool::BakeMode;
+        // A pixel tool with a blob param, `bake` (when given) and `luau` (when given).
+        let grain = |bake: &str, luau: Option<&str>| {
+            let table = if luau.is_some() { "[luau]\napi = 1\n" } else { "" };
+            let toml = format!(
+                "id = \"t.bake\"\nversion = 1\nname = \"T\"\nicon = \"i.svg\"\n{bake}\n{table}\n\
+                 [kind]\ntype = \"pixel\"\nwgsl = \"s.wgsl\"\n\n\
+                 [[params]]\nkey = \"m\"\nlabel = \"M\"\nkind = \"blob\"\n"
+            );
+            let luau = luau.map(str::to_string);
+            ToolDef::from_files(&|n| match n {
+                "tool.toml" => Some(toml.clone().into_bytes()),
+                "i.svg" => Some(b"<svg/>".to_vec()),
+                "s.wgsl" => Some(b"fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }".to_vec()),
+                "tool.luau" => luau.clone().map(String::into_bytes),
+                _ => None,
+            })
+            .unwrap()
+        };
+        let mut plain = grain("bake = \"manual\"", None);
+        let e = crate::attach_hooks(&mut plain).unwrap_err();
+        assert!(e.contains("needs a bake hook"), "{e}");
+        let mut auto = grain("", Some("return { bake = function() return {} end }"));
+        crate::attach_hooks(&mut auto).unwrap();
+        assert_eq!(auto.bake_mode(), Some(BakeMode::Auto), "auto by default");
+        let mut manual = grain(
+            "bake = \"manual\"",
+            Some("return { bake = function() return {} end }"),
+        );
+        crate::attach_hooks(&mut manual).unwrap();
+        assert_eq!(manual.bake_mode(), Some(BakeMode::Manual));
+        // A Rust bake: the AI mask's, declared manual in its tool.toml.
+        let subject = crate::tools().into_iter().find(|d| d.id.0 == crate::ai_mask::SUBJECT);
+        assert_eq!(subject.unwrap().bake_mode(), Some(BakeMode::Manual));
+    }
+
     #[test]
     fn install_keeps_the_previous_rev_for_revert() {
         let dir = temp("revert");
