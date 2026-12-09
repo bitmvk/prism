@@ -1,14 +1,16 @@
 # Tool hooks in Luau, API 1
 
 A tool package can carry `tool.luau`, a [Luau](https://luau.org) script with the tool's CPU
-hooks: on-canvas handles and drags, brush strokes, geometry maps, linked values, and
-upgrades of params saved by older versions. Pixel work stays in WGSL
-([tool-shaders.md](tool-shaders.md)). Hooks move points and params around. They never touch
-pixels.
+hooks: on-canvas handles and drags, brush strokes, geometry maps, linked values, upgrades of
+params saved by older versions, and `bake`, which computes images once (a subject mask) for
+the shaders to read. Per-pixel rendering stays in WGSL ([tool-shaders.md](tool-shaders.md)).
+Only `bake` sees pixels.
 
-Code: `crates/prism-luau/src/lib.rs` (VM, limits, hooks, errors) and `values.rs` (value
-conversion). Tests: `crates/prism-luau/src/tests.rs`, `crates/prism-tools/tests/luau_*.rs`.
-A complete example tool is in [`docs/examples/spotlight`](../examples/spotlight).
+Code: `crates/prism-luau/src/lib.rs` (VM, limits, hooks, errors), `values.rs` (value
+conversion) and `bake.rs` (images, helpers, `prism.ml`). Tests:
+`crates/prism-luau/src/tests.rs`, `crates/prism-tools/tests/luau_*.rs`. Example tools:
+[`docs/examples/spotlight`](../examples/spotlight) (handles, drag, migrate) and
+[`docs/examples/subject-vignette`](../examples/subject-vignette) (a bake with `prism.ml`).
 
 ## Declaring it
 
@@ -61,6 +63,7 @@ return hooks
 | `migrate` | `(from, p) -> p` | the instance is skipped |
 | `identity` | `(p) -> boolean` | false |
 | `bake_size` | `(p, ctx) -> integer` | full resolution |
+| `bake` | `(input, p, ctx) -> {name = image}` | the bake fails, see [bake](#bake) |
 
 - `halo`: pixels of context the shader reads around each output pixel. Set it in `tool.toml`
   (`halo = …`) or here, not both.
@@ -75,8 +78,10 @@ return hooks
   saved params and the editor skips it, like a missing tool, so old params never reach the
   shader.
 - `identity` says the params leave the pixels unchanged though they aren't the defaults.
-- `bake_size` is the long edge a bake wants its input at. `bake` itself isn't in this app
-  yet, and a script defining it fails to load.
+- `bake_size` is the long edge a bake wants its input at; the input is never larger than
+  the full resolution. Its `ctx` is the whole source at scale 1, not the tool's place in the
+  stack.
+- `bake` is described in its own section below.
 
 `lens_warp` and `frame_probe` are for compiled built-ins only.
 
@@ -141,6 +146,103 @@ what f32 arithmetic gives, which matters when a result lands on an integer edge 
 f32. The presence halo port (`crates/prism-tools/tests/luau/presence_halo.luau`) uses it to
 match the Rust hook on every input.
 
+## bake
+
+`bake` runs when the app asks for it (for AI masks: when the layer is made, and on Redo
+mask), on a worker thread. Its result is frozen in the edit until the next bake: it does
+not rerun when params or the photo below change.
+
+```lua
+function hooks.bake_size(p, ctx) return 1024 end
+
+function hooks.bake(input, p, ctx)
+  local mask, why = prism.ml.subject(input)
+  if not mask then error(why) end
+  local w, h = mask:size()
+  return { subject = prism.blur(mask, math.max(w, h) / 200) }
+end
+```
+
+- `input` is the image under the tool (what the tool would get as its input), in the
+  working space's linear RGBA, rendered with its long edge near `bake_size`.
+- `ctx` is the tool's context at that render (`scale` is the input's px per source px).
+- It returns a table `{key = image}`. Each key must be a `blob` param of the tool, and each
+  image becomes that param's value: the shaders read it as `blob_<key>`, stretched over the
+  whole frame (`core_sample_frame`). Images can be any size; params not in the table keep
+  their value. A key that isn't a `blob` param, or a value that isn't an image, fails the
+  bake.
+- A failing bake (an error, a time-out, a bad result) changes nothing, and the app shows
+  its message. Bake failures don't count toward the 5 errors that turn a tool's hooks off.
+
+### Images
+
+An image is `w × h` pixels of 1 to 4 channels, each a number. The input has 4 (r, g, b, a).
+Pixel coordinates are 0-based: `x` in `0 .. w - 1`, `y` in `0 .. h - 1`, top row first.
+
+| Method | |
+|---|---|
+| `img:size()` | `w, h` |
+| `img:channels()` | 1 to 4 |
+| `img:get(x, y)` | the pixel's channels, `r, g, b, a` for the input |
+| `img:set(x, y, ...)` | sets the pixel; give exactly one value per channel |
+| `img:rows()` | iterator: `for y, row in img:rows() do … end`, each `row` a `buffer` copy of the row, little-endian f32 samples with channels interleaved: channel `c` (0-based) of pixel `x` is `buffer.readf32(row, (x * channels + c) * 4)` |
+| `img:set_row(y, row)` | writes a whole row from a buffer laid out like `rows`' |
+
+`get` and `set` cost a call per pixel, and Luau runs some tens of millions of simple
+operations a second, so a per-pixel loop over a 1024 px image takes about a second. Use the
+helpers below for whole-image work, `rows`/`set_row` for your own loops, and `bake_size`
+to keep the input small.
+
+### Helpers
+
+They run in the app's code, and their time doesn't count toward the 30 s limit.
+
+| Function | Returns |
+|---|---|
+| `prism.blob(w, h, channels, format?)` | a new image of zeros, `w` and `h` up to 16384, `channels` 1 to 4. `format` is how a returned image is stored: `"u8"` (default: values 0 to 1, clamped and stored in steps of 1/255, a quarter of the size; right for masks) or `"f32"` (any value) |
+| `prism.blur(img, sigma)` | `img` blurred by a Gaussian of `sigma` px (three box blurs, the same cost at any `sigma`), edges clamped |
+| `prism.resize(img, w, h)` | `img` resampled to `w × h`: bilinear when enlarging, averaged when shrinking |
+| `prism.histogram(img, channel, bins?)` | an array of `bins` (default 256, up to 4096) counts of equal bins over 0 to 1; values outside land in the end bins. `channel` is a 1-based channel number, or `"luma"` (working-space luminance) for an image of 3 or 4 channels |
+
+`blur` and `resize` return a new image with `img`'s channels and format. The input's format
+is `"f32"`; ML masks are `"u8"`.
+
+### `prism.ml`
+
+The app's AI mask models, the ones the user installed in the masks settings. Calls work at
+the task level, not on tensors:
+
+- `prism.ml.subject(img, {quality = "fast" | "best", model = id})` returns the subject's
+  alpha: a 1-channel `"u8"` image at `img`'s size, 1 on the subject. `img` must have 4
+  channels. `quality` picks the model's input size (default `"best"`). Without `model` it
+  runs the model chosen in settings (else the first installed). It is one pass of the
+  model; the two-pass setting of AI masks doesn't apply.
+- `prism.ml.matting(img, coarse, {model = id})` refines `coarse` (a 1-channel image of any
+  size, such as `subject`'s) along its edge at `img`'s resolution, tile by tile, as the
+  masks' edge refinement does, and returns it at `img`'s size. Without `model` it runs the
+  matting file chosen in settings. When `img` is smaller than every installed file's tiles,
+  it returns `coarse` resampled to `img`'s size.
+- `prism.ml.models(kind)` lists the installed ids of `kind`, `"subject"` or `"matting"`.
+
+`subject` and `matting` return `nil, message` when they can't run: `"no subject model
+installed"` / `"no matting model installed"`, a `model` that isn't installed, or a model
+that failed. The tool decides what then; the example fails the bake with the message.
+Bad arguments raise an error.
+
+All of `prism.blob`, the helpers and `prism.ml` work only inside `bake`; elsewhere they
+raise "… is only available in bake".
+
+### Limits
+
+`bake` runs in a VM of its own, a second copy of your script loaded on the first bake, so
+it doesn't hold up the other hooks. Top-level state isn't shared between the two.
+
+- 30 s of Luau time. Time inside the helpers and `prism.ml` doesn't count.
+- 64 MB for the VM's own memory (tables, strings, row buffers).
+- 512 MB for images (4 bytes a sample), besides the input. Images you drop are freed when
+  Luau collects them; when the budget runs out the app collects first, then fails the call.
+  A 4096 × 3072 RGBA `"f32"` image takes 192 MB.
+
 ## The sandbox
 
 Each package has its own Luau VM, so tools can't see each other.
@@ -149,7 +251,8 @@ Each package has its own Luau VM, so tools can't see each other.
 - Base functions: `assert`, `error`, `getmetatable`, `setmetatable`, `ipairs`, `pairs`,
   `next`, `pcall`, `xpcall`, `rawequal`, `rawget`, `rawset`, `rawlen`, `select`,
   `tonumber`, `tostring`, `type`, `typeof`, `unpack`, `_G`, `_VERSION`.
-- `prism`: `prism.api` (the API version the package declared) and `prism.f32`.
+- `prism`: `prism.api` (the API version the package declared), `prism.f32`, and the bake
+  functions (`prism.blob`, `prism.blur`, `prism.resize`, `prism.histogram`, `prism.ml`).
 - Nothing else: no `io`, `os`, `require`, `loadstring`, `debug`, `collectgarbage`,
   `coroutine`, `print`. Globals and libraries are read-only.
 
@@ -158,6 +261,7 @@ Limits:
 - 16 MB of memory per VM.
 - 20 ms per hook call, and for the script's top level when it loads. A hook still running
   then is stopped.
+- `bake` has larger ones (see [bake](#limits)).
 
 Hooks run on the app's render and UI threads, one call at a time per tool, so keep them
 small. Top-level `local` state persists between calls, but don't rely on it: the VM is
@@ -166,7 +270,9 @@ rebuilt whenever the app reloads its tools.
 ## Errors
 
 A hook that errors, runs out of time or memory, or returns a value of the wrong shape counts
-as absent for that call (the table above says what that means). The first error of each
+as absent for that call (the table above says what that means). An error raised by a
+`prism` function names the line that called it (`tool.luau:3: width must be …`). Caught
+with `pcall`, such an error is an object: use `tostring(e)` for its text. The first error of each
 tool in a session shows as a message, `Spotlight: tool.luau:12: attempt to index nil`.
 After 5 errors the tool's hooks are off until the app restarts. A failing `migrate` also
 skips its instance, as above.
