@@ -657,6 +657,30 @@ writes = { name = "out", format = "rgba32f" }
     }
 
     #[test]
+    fn the_luau_table_goes_with_tool_luau() {
+        let with = |table: &str, script: bool| {
+            let manifest = MANIFEST.replace("[kind]", &format!("{table}\n[kind]"));
+            let mut files = vec![
+                ("tool.toml", manifest.as_str()),
+                ("icon.svg", "<svg/>"),
+                ("main.wgsl", "fn main() {}\n"),
+            ];
+            if script {
+                files.push((LUAU_FILE, "return {}"));
+            }
+            build(&files)
+        };
+        let def = with("[luau]\napi = 1\n", true).unwrap();
+        assert_eq!(def.luau, Some(LuauScript { api: 1, source: "return {}".into() }));
+        assert!(with("", false).unwrap().luau.is_none());
+        assert!(matches!(with("[luau]\napi = 1\n", false), Err(PackageError::MissingFile(_))));
+        assert!(matches!(with("", true), Err(PackageError::Invalid(m)) if m.contains("[luau]")));
+        let next = LUAU_API.end() + 1;
+        assert!(matches!(with(&format!("[luau]\napi = {next}\n"), true), Err(PackageError::LuauApi(n)) if n == next));
+        assert!(with("[luau]\napi = 1\nentry = \"x\"\n", true).is_err(), "unknown keys");
+    }
+
+    #[test]
     fn includes_are_normalised_before_dedup_and_allow_trailing_comments() {
         let files = [
             ("tool.toml", MANIFEST),

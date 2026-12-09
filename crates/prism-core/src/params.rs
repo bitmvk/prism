@@ -1,7 +1,7 @@
 //! Schema-driven tool parameters.
 //!
 //! A tool declares `ParamSpec`s; the schema drives the generated UI, the sidecar format,
-//! the WGSL `Params` struct and (later) the Luau bindings. Values live in `Params`.
+//! the WGSL `Params` struct and the Luau hooks' tables (`prism-luau`). Values live in `Params`.
 
 use crate::geom::{Mat3, Pt, Rect};
 use serde::{Deserialize, Serialize};
