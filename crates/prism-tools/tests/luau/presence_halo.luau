@@ -1,13 +1,19 @@
+--!strict
 -- builtin.presence's halo (crates/prism-tools/src/lib.rs, `presence_halo`) in Luau: the
 -- conformance port that shows the hook API can express a real tool (luau_conformance.rs).
 -- Pixels of context each active stage needs; sequential stages add up.
 --
 -- The Rust hook computes in f32, so this port rounds each step with `prism.f32` to give the
 -- same answers where a product lands on an integer (6 * 0.33333334 is exactly 2 in f32).
-local f32 = prism.f32
-local hooks = {}
+--
+-- The types (`Hooks`, `Ctx`) are in docs/formats/prism.d.luau. `Params` lists only the
+-- fields this hook reads.
+type Params = { presence: { dehaze: number, texture: number, clarity: number } }
 
-function hooks.halo(p, ctx)
+local f32 = prism.f32
+local hooks: Hooks<Params> = {}
+
+function hooks.halo(p: Params, ctx: Ctx): number
   local s = p.presence
   local halo = 0
   if s.dehaze ~= 0 then

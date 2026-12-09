@@ -91,12 +91,20 @@ return hooks
 Positions are in Pt units: fractions of the original photo's long edge, origin at the
 frame's top left.
 
-- `pt` is `{x, y}`, `rect` is `{x0, y0, x1, y1}`.
-- `ctx` is `{scale, source_size = {w, h}, frame = rect, as_shot = {kelvin, tint} or nil}`.
-  `frame` is the tool's input frame (`x0` and `y0` are 0). `ctx` is read-only.
+Points, colours and the other short runs of numbers are Luau
+[`vector`](https://luau.org/library#vector-library)s. A vector is a value, like a number:
+making one allocates nothing, `==` compares components, and arithmetic works per component
+(`p.center * ctx.frame.max`). Make one with `vector.create(x, y)` (`z` is 0) or
+`vector.create(x, y, z)`, and read it with `.x`, `.y`, `.z`.
+
+- `pt` is `vector.create(x, y)`. Its `z` is 0 coming in, and ignored going back, so
+  `at / ctx.frame.max` (whose `z` is 0 / 0) is a fine point.
+- `rect` is `{min = pt, max = pt}`, its top left and bottom right corners.
+- `ctx` is `{scale, source_size = vector.create(w, h), frame = rect, as_shot = {kelvin, tint}
+  or nil}`. `frame` is the tool's input frame (`frame.min` is 0, 0). `ctx` is read-only.
 - A handle is `{id, at = pt, shape}`. `shape` is `"point"`, `{line = pt}` (a line from `at`
-  to `pt`), `{ellipse = {rx, ry, angle}}` (centred on `at`, angle in degrees) or
-  `{rect = rect}`.
+  to `pt`), `{ellipse = vector.create(rx, ry, angle)}` (centred on `at`, angle in degrees)
+  or `{rect = rect}`.
 
 `p` is a plain table keyed by param `key`:
 
@@ -106,12 +114,12 @@ frame's top left.
 | `bool` | boolean |
 | `enum` | the option's key, `"as_shot"` |
 | `text` | string |
-| `color` | `{r, g, b}` |
+| `color` | `vector.create(r, g, b)` |
 | `point`, `rect` | `pt`, `rect` |
-| `range` | `{lo, hi, feather}` |
-| `wheel` | `{hue, sat, lum}` |
+| `range` | `vector.create(lo, hi, feather)` |
+| `wheel` | `vector.create(hue, sat, lum)` |
 | `curve` | array of `pt` |
-| `gradient` | array of `{pos, color = {r, g, b}}` |
+| `gradient` | array of `{pos, color = vector.create(r, g, b)}` |
 | `matrix3` | 3 rows of 3 numbers |
 | `strokes` | array of `{points = {{at = pt, pressure}}, radius, hardness, flow, erase}` |
 | `blob`, `lut3d` | the blob's name or nil, read-only |
@@ -119,14 +127,15 @@ frame's top left.
 | `list` | an array of its items |
 
 An enum option's key is its `key` in `tool.toml`, else its label in snake_case
-(`"As Shot"` is `as_shot`).
+(`"As Shot"` is `as_shot`). A `matrix3`'s numbers and `as_shot` stay plain numbers: they
+are doubles in the app, and a vector would round them to f32.
 
 Hooks that change `p` change the table in place. Afterwards the app checks it against the
 params in `tool.toml`:
 
 - an unknown key or field fails the call;
-- a value of the wrong type fails the call, and so does a fractional `int`, NaN or
-  infinity;
+- a value of the wrong type fails the call (a table where a vector belongs too), and so
+  does a fractional `int`, NaN or infinity;
 - `float` and `int` values out of range are clamped, as a slider would;
 - a key or field set to nil takes its default;
 - a blob or LUT param can't change.
@@ -137,9 +146,13 @@ an enum the new version doesn't have under that key arrives as its 0-based index
 
 ### Numbers
 
-Luau numbers are doubles. Params, `ctx` and points are f32 in the app, and they reach the
+Luau numbers are doubles. Params, `ctx` and points are f32 in the app. Numbers reach the
 script as the double nearest their shortest decimal form: a slider at 0.1 reads `0.1`, so
 `p.amount == 0.1` holds. Written back, numbers round to f32.
+
+A vector's components are f32, and arithmetic on vectors is f32 arithmetic. A component
+read out is that f32 as a double: a colour's red at 0.1 reads 0.10000000149011612, so
+compare it with `prism.f32(0.1)` or with a tolerance, not with `0.1`.
 
 `prism.f32(x)` rounds `x` to the nearest f32. Rounding after each `+ - * /` gives exactly
 what f32 arithmetic gives, which matters when a result lands on an integer edge before

@@ -348,7 +348,7 @@ fn attach_limited(def: &mut ToolDef, ml: MlFor, bake_limits: Limits) -> Result<(
             "inverse" | "forward" => {
                 let map: prism_core::tool::MapFn = Arc::new(move |p, ctx, pt| {
                     s.call(hook, |lua, f| {
-                        let args = (s.p(lua, p)?, ctx_to_lua(lua, ctx)?, pt_to_lua(lua, pt)?);
+                        let args = (s.p(lua, p)?, ctx_to_lua(lua, ctx)?, pt_to_lua(pt));
                         conv(pt_from_lua(&f.call::<Value>(args)?, hook))
                     })
                     .unwrap_or(pt)
@@ -380,7 +380,7 @@ fn attach_limited(def: &mut ToolDef, ml: MlFor, bake_limits: Limits) -> Result<(
             "drag" => {
                 cb.drag = Some(Arc::new(move |p, ctx, id, at| {
                     s.mutate(hook, p, |lua, f, t| {
-                        f.call::<()>((t, ctx_to_lua(lua, ctx)?, id, pt_to_lua(lua, at)?))
+                        f.call::<()>((t, ctx_to_lua(lua, ctx)?, id, pt_to_lua(at)))
                     })
                 }))
             }

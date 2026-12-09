@@ -153,7 +153,7 @@ fn the_sandbox_has_only_the_safe_libraries() {
           assert(not pcall(function() math.floor = nil end), "libraries are read-only")
           assert(not pcall(function() prism.api = 2 end), "prism is read-only")
           assert(not pcall(function() ctx.scale = 2 end), "ctx is read-only")
-          assert(not pcall(function() ctx.frame.x1 = 2 end), "ctx is read-only throughout")
+          assert(not pcall(function() ctx.frame.max = vector.one end), "ctx is read-only throughout")
           return 7
         end
         return hooks
@@ -227,19 +227,23 @@ fn hooks_see_and_write_plain_values() {
         return {
           drag = function(p, ctx, id, at)
             assert(p.mode == "as_shot")
-            assert(p.tone.g > 0.19 and p.tone.g < 0.21)
-            assert(p.box.x1 == 1 and #p.curve == 2 and p.curve[2].y == 1)
-            assert(p.range.hi > 0.79 and p.matrix[2][2] == 1 and p.model == "a")
+            assert(typeof(p.tone) == "vector" and p.tone.y == prism.f32(0.2))
+            assert(p.box.max == vector.create(1, 0.5) and #p.curve == 2 and p.curve[2].y == 1)
+            assert(p.range.y > 0.79 and p.matrix[2][2] == 1 and p.model == "a")
             assert(#p.stops == 2 and p.band.on == true)
-            assert(ctx.source_size.w == 4000 and ctx.frame.y1 == 0.75 and ctx.as_shot == nil)
+            assert(ctx.source_size == vector.create(4000, 3000) and ctx.frame.max.y == 0.75)
+            assert(ctx.as_shot == nil)
             p.center = at
+            p.tone = p.tone * 2
+            -- `z` is 0 / 0 here: a point's `z` is ignored.
+            p.box = { min = vector.create(0.1, 0.2), max = at / ctx.frame.max }
             p.mode = "custom"
             p.amount = 5          -- clamped to 1
             p.count = -3          -- clamped to 0
             p.band.hue = 90
             p.stops[3] = 0.25
             p.ramp = nil          -- back to its default
-            table.insert(p.curve, 2, { x = 0.5, y = 0.6 })
+            table.insert(p.curve, 2, vector.create(0.5, 0.6))
           end,
         }
         "#,
@@ -250,6 +254,9 @@ fn hooks_see_and_write_plain_values() {
     (def.callbacks.drag.as_ref().unwrap())(&mut p, &ctx(), "c", Pt::new(0.3, 0.4));
     assert!(errors_of("t.values").is_empty(), "{:?}", errors_of("t.values"));
     assert_eq!(p.get::<Pt>("center"), Some(Pt::new(0.3, 0.4)));
+    assert_eq!(p.get::<[f32; 3]>("tone"), Some([0.2, 0.4, 0.6]));
+    let b = Rect::new(Pt::new(0.1, 0.2), Pt::new(0.3, 0.4 / 0.75));
+    assert_eq!(p.get::<Rect>("box"), Some(b));
     assert_eq!(p.get::<usize>("mode"), Some(1));
     assert_eq!(p.get::<f32>("amount"), Some(1.0));
     assert_eq!(p.get::<i32>("count"), Some(0));
@@ -265,8 +272,10 @@ fn a_bad_write_back_leaves_the_params_and_reports() {
         ("p.amount = 'x'", "amount: expected a number"),
         ("p.count = 1.5", "count: expected an integer"),
         ("p.mode = 'other'", "not one of as_shot, custom"),
-        ("p.center = { x = 1 }", "center.y: expected a number"),
-        ("p.center.z = 1", "center: unknown field `z`"),
+        ("p.center = { x = 1, y = 1 }", "center: expected a vector, got table"),
+        ("p.tone = vector.create(1, 0/0, 1)", "tone.y: expected a finite number"),
+        ("p.box.mid = 1", "box: unknown field `mid`"),
+        ("p.box = { min = 1 }", "box.min: expected a vector, got number"),
         ("p.mask = 'other'", "read-only"),
         ("p.stops[5] = 1", "no holes"),
         ("p.amount = 0/0", "finite"),
@@ -289,13 +298,13 @@ fn geometry_handles_and_strokes_convert() {
         "t.geo",
         r#"
         return {
-          inverse = function(p, ctx, pt) return { x = pt.x * 2, y = pt.y + ctx.scale } end,
-          bounds = function(p, ctx, r) return { x0 = r.x0, y0 = r.y0, x1 = r.x1 / 2, y1 = r.y1 } end,
+          inverse = function(p, ctx, pt) return vector.create(pt.x * 2, pt.y + ctx.scale) end,
+          bounds = function(p, ctx, r) return { min = r.min, max = r.max * vector.create(0.5, 1) } end,
           handles = function(p, ctx)
             return {
               { id = "c", at = p.center, shape = "point" },
-              { id = "l", at = p.center, shape = { line = { x = 1, y = 1 } } },
-              { id = "e", at = p.center, shape = { ellipse = { rx = 0.1, ry = 0.2, angle = 30 } } },
+              { id = "l", at = p.center, shape = { line = vector.one } },
+              { id = "e", at = p.center, shape = { ellipse = vector.create(0.1, 0.2, 30) } },
               { id = "r", at = p.center, shape = { rect = p.box } },
             }
           end,

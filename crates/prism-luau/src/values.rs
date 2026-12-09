@@ -5,8 +5,13 @@
 //! against the tool's [`ParamSpec`]s: an unknown key or field and a value of the wrong type
 //! fail, a missing key or field takes its default, and out-of-range floats and ints are
 //! clamped like a slider would. Blob and LUT params can't be changed from Luau.
+//!
+//! Points, colours and the other runs of up to three f32s are Luau `vector`s (values, so
+//! they cost no allocation); a rect is `{min = vector, max = vector}`. A point's `z` is 0
+//! going out and ignored coming back. Runs of f64s (`matrix3` rows, `as_shot`) stay
+//! numbers, which vectors would round to f32.
 
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, Table, Value, Vector};
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{
     BlobRef, ColorRamp, Curve, ParamKind, ParamSpec, ParamValue, Params, RampStop, RangeVal,
@@ -50,16 +55,15 @@ fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Re
             }
             _ => Value::Number(*i as f64),
         },
-        V::Range(r) => record(lua, &[("lo", num(r.lo)), ("hi", num(r.hi)), ("feather", num(r.feather))])?,
-        V::Color(c) => color_to_lua(lua, *c)?,
-        V::Wheel(w) => {
-            record(lua, &[("hue", num(w.hue)), ("sat", num(w.sat)), ("lum", num(w.lum))])?
-        }
-        V::Curve(c) => array(lua, c.points.iter().map(|p| pt_to_lua(lua, *p)))?,
+        V::Range(r) => vec3(r.lo, r.hi, r.feather),
+        V::Color(c) => vec3(c[0], c[1], c[2]),
+        V::Wheel(w) => vec3(w.hue, w.sat, w.lum),
+        V::Curve(c) => array(lua, c.points.iter().map(|p| Ok(pt_to_lua(*p))))?,
         V::Gradient(g) => array(
             lua,
             g.stops.iter().map(|s| {
-                record(lua, &[("pos", num(s.pos)), ("color", color_to_lua(lua, s.color)?)])
+                let [r, g, b] = s.color;
+                record(lua, &[("pos", num(s.pos)), ("color", vec3(r, g, b))])
             }),
         )?,
         V::Matrix3(m) => array(
@@ -67,7 +71,7 @@ fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Re
             m.0.iter()
                 .map(|row| array(lua, row.iter().map(|x| Ok(Value::Number(*x))))),
         )?,
-        V::Point(p) => pt_to_lua(lua, *p)?,
+        V::Point(p) => pt_to_lua(*p),
         V::Rect(r) => rect_to_lua(lua, *r)?,
         V::Strokes(strokes) => array(
             lua,
@@ -75,7 +79,7 @@ fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Re
                 let points = array(
                     lua,
                     s.points.iter().map(|p| {
-                        record(lua, &[("at", pt_to_lua(lua, p.at)?), ("pressure", num(p.pressure))])
+                        record(lua, &[("at", pt_to_lua(p.at)), ("pressure", num(p.pressure))])
                     }),
                 )?;
                 record(
@@ -145,26 +149,22 @@ fn array(lua: &Lua, items: impl Iterator<Item = mlua::Result<Value>>) -> mlua::R
     Ok(Value::Table(t))
 }
 
-fn color_to_lua(lua: &Lua, c: [f32; 3]) -> mlua::Result<Value> {
-    let n = f32_to_lua;
-    record(lua, &[("r", n(c[0])), ("g", n(c[1])), ("b", n(c[2]))])
+/// `vector.create(x, y, z)`.
+fn vec3(x: f32, y: f32, z: f32) -> Value {
+    Value::Vector(Vector::new(x, y, z))
 }
 
-/// `{x, y}`.
-pub(crate) fn pt_to_lua(lua: &Lua, p: Pt) -> mlua::Result<Value> {
-    record(lua, &[("x", f32_to_lua(p.x)), ("y", f32_to_lua(p.y))])
+/// `vector.create(x, y)`.
+pub(crate) fn pt_to_lua(p: Pt) -> Value {
+    vec3(p.x, p.y, 0.0)
 }
 
-/// `{x0, y0, x1, y1}`.
+/// `{min = pt, max = pt}`.
 pub(crate) fn rect_to_lua(lua: &Lua, r: Rect) -> mlua::Result<Value> {
-    let n = f32_to_lua;
-    record(
-        lua,
-        &[("x0", n(r.min.x)), ("y0", n(r.min.y)), ("x1", n(r.max.x)), ("y1", n(r.max.y))],
-    )
+    record(lua, &[("min", pt_to_lua(r.min)), ("max", pt_to_lua(r.max))])
 }
 
-/// `ctx` as a read-only table: `{scale, source_size = {w, h}, frame = rect,
+/// `ctx` as a read-only table: `{scale, source_size = vector.create(w, h), frame = rect,
 /// as_shot = {kelvin, tint} or nil}`.
 pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx) -> mlua::Result<Value> {
     let frozen = |v: Value| {
@@ -173,13 +173,7 @@ pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx) -> mlua::Result<Value> {
         }
         v
     };
-    let size = record(
-        lua,
-        &[
-            ("w", Value::Number(ctx.source_size.w as f64)),
-            ("h", Value::Number(ctx.source_size.h as f64)),
-        ],
-    )?;
+    let size = vec3(ctx.source_size.w as f32, ctx.source_size.h as f32, 0.0);
     let as_shot = match ctx.as_shot {
         Some(c) => frozen(record(
             lua,
@@ -191,7 +185,7 @@ pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx) -> mlua::Result<Value> {
         lua,
         &[
             ("scale", f32_to_lua(ctx.scale)),
-            ("source_size", frozen(size)),
+            ("source_size", size),
             ("frame", frozen(rect_to_lua(lua, ctx.frame)?)),
             ("as_shot", as_shot),
         ],
@@ -209,7 +203,7 @@ pub(crate) fn stroke_to_lua(lua: &Lua, ev: StrokeEvent) -> mlua::Result<Value> {
         lua,
         &[
             ("phase", Value::String(lua.create_string(phase)?)),
-            ("at", pt_to_lua(lua, ev.at)?),
+            ("at", pt_to_lua(ev.at)),
             ("pressure", f32_to_lua(ev.pressure)),
         ],
     )
@@ -272,12 +266,12 @@ fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValu
             V::Enum(i)
         }
         K::Range { .. } => {
-            let [lo, hi, feather] = floats(&v, ["lo", "hi", "feather"], path)?;
+            let [lo, hi, feather] = vec3_from_lua(&v, path)?;
             V::Range(RangeVal { lo, hi, feather })
         }
-        K::Color { .. } => V::Color(color(&v, path)?),
+        K::Color { .. } => V::Color(vec3_from_lua(&v, path)?),
         K::Wheel { .. } => {
-            let [hue, sat, lum] = floats(&v, ["hue", "sat", "lum"], path)?;
+            let [hue, sat, lum] = vec3_from_lua(&v, path)?;
             V::Wheel(WheelVal { hue, sat, lum })
         }
         K::Curve { .. } => V::Curve(Curve {
@@ -296,7 +290,7 @@ fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValu
                     let [pos, c] = fields(s, ["pos", "color"], &path)?;
                     Ok(RampStop {
                         pos: float(&pos, &format!("{path}.pos"))?,
-                        color: color(&c, &format!("{path}.color"))?,
+                        color: vec3_from_lua(&c, &format!("{path}.color"))?,
                     })
                 })
                 .collect::<Conv<_>>()?,
@@ -390,20 +384,39 @@ fn stroke_from_lua(v: &Value, path: &str) -> Conv<Stroke> {
     })
 }
 
-/// `{x, y}`.
+/// A vector's components, which must be finite; `path` names it in errors.
+fn vector(v: &Value, n: usize, path: &str) -> Conv<[f32; 3]> {
+    let Value::Vector(v) = v else {
+        return Err(format!("{path}: expected a vector, got {}", type_of(v)));
+    };
+    let c = [v.x(), v.y(), v.z()];
+    for (x, name) in c.iter().zip(["x", "y", "z"]).take(n) {
+        if !x.is_finite() {
+            return Err(format!("{path}.{name}: expected a finite number"));
+        }
+    }
+    Ok(c)
+}
+
+/// A vector of three finite components (colour, range, wheel, ellipse).
+fn vec3_from_lua(v: &Value, path: &str) -> Conv<[f32; 3]> {
+    vector(v, 3, path)
+}
+
+/// A point: a vector whose `x` and `y` are finite; `z` is ignored.
 pub(crate) fn pt_from_lua(v: &Value, path: &str) -> Conv<Pt> {
-    let [x, y] = floats(v, ["x", "y"], path)?;
+    let [x, y, _] = vector(v, 2, path)?;
     Ok(Pt::new(x, y))
 }
 
-/// `{x0, y0, x1, y1}`.
+/// `{min = pt, max = pt}`.
 pub(crate) fn rect_from_lua(v: &Value, path: &str) -> Conv<Rect> {
-    let [x0, y0, x1, y1] = floats(v, ["x0", "y0", "x1", "y1"], path)?;
-    Ok(Rect::new(Pt::new(x0, y0), Pt::new(x1, y1)))
+    let [min, max] = fields(v, ["min", "max"], path)?;
+    Ok(Rect::new(pt_from_lua(&min, &format!("{path}.min"))?, pt_from_lua(&max, &format!("{path}.max"))?))
 }
 
 /// An array of handles `{id, at, shape}`; `shape` is `"point"`, `{line = pt}`,
-/// `{ellipse = {rx, ry, angle}}` or `{rect = rect}`.
+/// `{ellipse = vector.create(rx, ry, angle)}` or `{rect = rect}`.
 pub(crate) fn handles_from_lua(v: &Value) -> Conv<Vec<Handle>> {
     (items(v, "handles")?.iter().enumerate())
         .map(|(i, h)| {
@@ -431,7 +444,7 @@ fn shape_from_lua(v: &Value, path: &str) -> Conv<HandleShape> {
             Ok(HandleShape::Line(pt_from_lua(&l, &format!("{path}.line"))?))
         }
         (Value::Nil, e, Value::Nil) if !e.is_nil() => {
-            let [rx, ry, angle] = floats(&e, ["rx", "ry", "angle"], &format!("{path}.ellipse"))?;
+            let [rx, ry, angle] = vec3_from_lua(&e, &format!("{path}.ellipse"))?;
             Ok(HandleShape::Ellipse { rx, ry, angle })
         }
         (Value::Nil, Value::Nil, r) if !r.is_nil() => {
@@ -491,20 +504,6 @@ fn string(v: &Value, path: &str) -> Conv<String> {
         Value::String(s) => Ok(s.to_str().map_err(lua_err)?.to_string()),
         _ => Err(format!("{path}: expected a string, got {}", type_of(v))),
     }
-}
-
-fn color(v: &Value, path: &str) -> Conv<[f32; 3]> {
-    floats(v, ["r", "g", "b"], path)
-}
-
-/// The named number fields of a table, all required.
-fn floats<const N: usize>(v: &Value, keys: [&str; N], path: &str) -> Conv<[f32; N]> {
-    let vals = fields(v, keys, path)?;
-    let mut out = [0.0; N];
-    for (i, (k, x)) in keys.iter().zip(&vals).enumerate() {
-        out[i] = float(x, &format!("{path}.{k}"))?;
-    }
-    Ok(out)
 }
 
 /// The fields `keys` of a table (nil when absent); any other key fails.

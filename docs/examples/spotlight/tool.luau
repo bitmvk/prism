@@ -1,40 +1,47 @@
+--!strict
 -- Spotlight's hooks: two handles on the photo, the centre and a point on the disc's edge.
--- Positions are in Pt units (fractions of the original's long edge); `ctx.frame` is the
--- frame the tool sees, `{x0 = 0, y0 = 0, x1, y1}`.
-local hooks = {}
+-- Positions are in Pt units (fractions of the original's long edge), as vectors;
+-- `ctx.frame` is the frame the tool sees, `{min = vector.zero, max = its size}`.
+--
+-- The types (`Hooks`, `Ctx`, `Handle`) are in docs/formats/prism.d.luau, for luau-lsp; the
+-- app ignores them. Annotating points as `vector` lets native code skip type checks.
+type Params = { amount: number, center: vector, radius: number, feather: number }
 
-local function short_edge(ctx)
-  return math.min(ctx.frame.x1, ctx.frame.y1)
+local hooks: Hooks<Params> = {}
+
+local function short_edge(ctx: Ctx): number
+  return math.min(ctx.frame.max.x, ctx.frame.max.y)
 end
 
-local function center_of(p, ctx)
-  return { x = p.center.x * ctx.frame.x1, y = p.center.y * ctx.frame.y1 }
+-- `p.center` is a fraction of the frame: scaled by its size, it is a position.
+local function center_of(p: Params, ctx: Ctx): vector
+  return p.center * ctx.frame.max
 end
 
-function hooks.handles(p, ctx)
+function hooks.handles(p: Params, ctx: Ctx): { Handle }
   local c = center_of(p, ctx)
   local r = p.radius * short_edge(ctx)
   return {
     -- The centre draws the disc's outline.
-    { id = "center", at = c, shape = { ellipse = { rx = r, ry = r, angle = 0 } } },
+    { id = "center", at = c, shape = { ellipse = vector.create(r, r, 0) } },
     -- The edge handle sits right of the centre, joined to it by a line.
-    { id = "edge", at = { x = c.x + r, y = c.y }, shape = { line = c } },
+    { id = "edge", at = c + vector.create(r, 0), shape = { line = c } },
   }
 end
 
-function hooks.drag(p, ctx, id, at)
+function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector)
   if id == "center" then
-    p.center = { x = at.x / ctx.frame.x1, y = at.y / ctx.frame.y1 }
+    -- `z` comes out as 0 / 0, which the app ignores for a point.
+    p.center = at / ctx.frame.max
   elseif id == "edge" then
-    local c = center_of(p, ctx)
-    local d = math.sqrt((at.x - c.x) ^ 2 + (at.y - c.y) ^ 2)
     -- Out of range is clamped to 0.02..1 on the way back.
-    p.radius = d / short_edge(ctx)
+    p.radius = vector.magnitude(at - center_of(p, ctx)) / short_edge(ctx)
   end
 end
 
--- v1 had `strength`, 0..1; v2 has `amount`, -100..100.
-function hooks.migrate(from, p)
+-- v1 had `strength`, 0..1; v2 has `amount`, -100..100. `p` holds v1's params, so it isn't
+-- a `Params` yet.
+function hooks.migrate(from: number, p: any): Params
   if from < 2 then
     p.amount = (p.strength or 0) * 100
     p.strength = nil
