@@ -1,7 +1,7 @@
 # Plan: built-in tools in Luau, Rust tool hooks retired
 
 Status: agreed with Vivek (2026-12-09). Not started. It starts after the bake-in-the-editor
-work lands. No release until this is done.
+work lands, in two parts: the speed work below (items 1–6), then the ports. No release until this is done.
 
 ## Decision
 
@@ -57,6 +57,34 @@ uses them moves to Luau.
 - **Order:** the Rust hooks are deleted only after their port's conformance test passes.
 
 ## Speed
+
+Agreed with Vivek on 2026-12-09. This work comes first, so the ports are written against
+the final API.
+
+1. **`vector` in the Luau API.** Points, rects, colours, handle positions and probe stats
+   become Luau `vector`s instead of tables, e.g. `p.center.x` and `vector.create(x, y, 0)`.
+   It's a value type, so there's no allocation per call, and native code uses SIMD for it.
+   Nothing with Luau has been released, so this needs no version bump.
+2. **Native code generation.**
+   - Turn on mlua's `luau-jit` and call `enable_jit(true)`.
+   - Test that a native infinite loop still hits the 20 ms and 30 s limits through the
+     interrupt callback. Check that it runs on arm64 Android, and measure the size it adds
+     to `libprism_android.so`.
+3. **Type annotations.**
+   - The built-in `tool.luau` files annotate their hook parameters, so native code can skip
+     type checks.
+   - The app ships a type definition file for `prism`, `ctx` and the hook signatures, so
+     authors get completion and errors in luau-lsp.
+4. **Compiler optimisation level 2, debug level 1,** so error lines stay right.
+5. **Less conversion per call:**
+   - keep each instance's params table between calls and update only the params that
+     changed;
+   - read-only hooks (`halo`, `bounds`, `identity`, `probe`) skip the write-back check.
+6. **One VM per render thread**, instead of one VM per package behind a `Mutex`.
+7. **Later, if startup is slow:** compile `tool.luau` to bytecode once at install and load
+   that.
+
+### Measuring
 
 - Measure before and after: a crop drag, a full render with Geometry on, and a White Balance
   slider drag. Do it on desktop and on the phone.
