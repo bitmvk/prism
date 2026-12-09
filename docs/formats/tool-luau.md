@@ -287,7 +287,7 @@ it doesn't hold up the other hooks. Top-level state isn't shared between the two
 
 ## The sandbox
 
-Each package has its own Luau VM, so tools can't see each other.
+Each package has its own Luau VMs, so tools can't see each other.
 
 - Libraries: `math`, `string`, `table`, `bit32`, `buffer`, `vector`.
 - Base functions: `assert`, `error`, `getmetatable`, `setmetatable`, `ipairs`, `pairs`,
@@ -305,9 +305,15 @@ Limits:
   then is stopped.
 - `bake` has larger ones (see [bake](#limits)).
 
-Hooks run on the app's render and UI threads, one call at a time per tool, so keep them
-small. Top-level `local` state persists between calls, but don't rely on it: the VM is
-rebuilt whenever the app reloads its tools.
+Hooks run on the app's render and UI threads, so keep them small. Each thread calls them
+in a VM of its own, made on its first call: up to 4 VMs per tool, each running your
+script's top level once. So top-level `local` state belongs to one VM: calls from another
+thread don't see it, and every VM is rebuilt whenever the app reloads its tools. Use it for
+constants and caches, not for state calls must share.
+
+Scripts are compiled with optimisation (inlining included; errors still name your line)
+and run as native code on x86-64 and arm64, where the system allows it; elsewhere they are
+interpreted, with the same results.
 
 ## Errors
 

@@ -1,9 +1,10 @@
 //! Luau hooks of tool packages: a package's `tool.luau` ([`ToolDef::luau`]) run as its
 //! [`prism_core::tool::Callbacks`]. The format for authors is `docs/formats/tool-luau.md`.
 //!
-//! Every package gets its own VM, behind a `Mutex` since hooks are called from render and UI
-//! threads. The VM is sandboxed: only `math`, `string`, `table`, `bit32`, `buffer`, `vector`,
-//! the safe base functions and a read-only `prism` table, with read-only globals
+//! Every package gets its own VMs, one per thread calling its hooks (render and UI threads),
+//! up to [`MAX_VMS`]: made when a thread first calls, so threads don't wait on each other's
+//! calls ([`Pool`]). A VM is sandboxed: only `math`, `string`, `table`, `bit32`, `buffer`,
+//! `vector`, the safe base functions and a read-only `prism` table, with read-only globals
 //! (`Lua::sandbox`). It may use [`MEMORY_LIMIT`] bytes, and each hook call (and the script's
 //! top level) runs at most [`HOOK_TIME`], stopped by Luau's interrupt callback.
 //!
@@ -35,11 +36,12 @@ use prism_core::params::{ParamPath, ParamSpec, Params};
 use prism_core::tool::{BakeCtx, Blob, Ctx, LuauScript, ToolDef, ToolId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 use values::{Conv, ctx_to_lua, params_from_lua, params_to_lua, pt_from_lua, pt_to_lua};
 
-/// Memory one package's VM may use.
+/// Memory one VM may use.
 pub const MEMORY_LIMIT: usize = 16 << 20;
 /// How long one hook call may run.
 pub const HOOK_TIME: Duration = Duration::from_millis(20);
@@ -51,6 +53,9 @@ pub const BAKE_TIME: Duration = Duration::from_secs(30);
 pub const BAKE_MEMORY_LIMIT: usize = 64 << 20;
 /// Bytes of image data (4 per sample) a bake's live images may hold, besides its input.
 pub const BAKE_BUFFERS: usize = 512 << 20;
+/// Most VMs one package's hooks run in at once, besides the bake VM. Each holds a copy of the
+/// script's state, up to [`MEMORY_LIMIT`].
+pub const MAX_VMS: usize = 4;
 /// Errors after which a tool's hooks are off until the app restarts.
 pub const MAX_ERRORS: u32 = 5;
 
@@ -359,7 +364,7 @@ fn attach_limited(def: &mut ToolDef, ml: MlFor, bake_limits: Limits) -> Result<(
         tool: def.id.clone(),
         name: def.name.clone(),
         specs: def.params.clone(),
-        vm: Mutex::new(vm),
+        pool: Pool::new(vm),
         luau,
         bake_vm: Mutex::new(None),
         bake_limits,
@@ -504,7 +509,8 @@ struct Script {
     tool: ToolId,
     name: String,
     specs: Vec<ParamSpec>,
-    vm: Mutex<Vm>,
+    /// The VMs every hook but `bake` runs in.
+    pool: Pool,
     luau: LuauScript,
     /// The VM `bake` runs in, loaded on the first bake.
     bake_vm: Mutex<Option<Vm>>,
@@ -519,8 +525,8 @@ impl Script {
         if hooks_off(&self.tool) {
             return None;
         }
-        let mut guard = self.vm.lock().unwrap_or_else(|e| e.into_inner());
-        let vm = &mut *guard;
+        let mut lease = self.lease()?;
+        let vm = lease.vm.as_mut().expect("held until dropped");
         let func = vm.hooks.get(hook)?;
         let mut args = Args {
             lua: &vm.lua,
@@ -533,6 +539,40 @@ impl Script {
                 report(&self.tool, &self.name, describe(&e, vm.limits.memory));
                 None
             }
+        }
+    }
+
+    /// A VM for this thread from the pool: the one it used last, else a new one while there
+    /// are fewer than [`MAX_VMS`], else any idle one, else the first one another thread gives
+    /// back. `None` when a new VM fails to load (reported; the script ran differently than
+    /// when it was attached, such as past the time limit).
+    fn lease(&self) -> Option<VmLease<'_>> {
+        let me = std::thread::current().id();
+        let pool = &self.pool;
+        let mut st = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let idle = match st.idle.iter().position(|(t, _)| *t == me) {
+                Some(i) => Some(i),
+                None if st.made >= MAX_VMS => st.idle.len().checked_sub(1),
+                None => None,
+            };
+            if let Some(i) = idle {
+                let vm = st.idle.swap_remove(i).1;
+                return Some(VmLease { pool, vm: Some(vm) });
+            }
+            if st.made < MAX_VMS {
+                st.made += 1;
+                drop(st);
+                return match load(&self.luau, HOOK_LIMITS) {
+                    Ok(vm) => Some(VmLease { pool, vm: Some(vm) }),
+                    Err(e) => {
+                        pool.state.lock().unwrap_or_else(|e| e.into_inner()).made -= 1;
+                        report(&self.tool, &self.name, e);
+                        None
+                    }
+                };
+            }
+            st = pool.freed.wait(st).unwrap_or_else(|e| e.into_inner());
         }
     }
 
@@ -583,6 +623,51 @@ impl Script {
         });
         if let Some(new) = new {
             *p = new;
+        }
+    }
+}
+
+/// A package's hook VMs ([`Script::lease`]).
+struct Pool {
+    state: Mutex<PoolState>,
+    /// Signalled when a VM is given back.
+    freed: Condvar,
+}
+
+struct PoolState {
+    /// The VMs no call is using, each with the thread that used it last.
+    idle: Vec<(ThreadId, Vm)>,
+    /// VMs made, idle or in use.
+    made: usize,
+}
+
+impl Pool {
+    /// A pool holding `vm`, the one loaded to check the script.
+    fn new(vm: Vm) -> Self {
+        let state = PoolState {
+            idle: vec![(std::thread::current().id(), vm)],
+            made: 1,
+        };
+        Self {
+            state: Mutex::new(state),
+            freed: Condvar::new(),
+        }
+    }
+}
+
+/// A VM taken from a [`Pool`], given back when dropped.
+struct VmLease<'a> {
+    pool: &'a Pool,
+    vm: Option<Vm>,
+}
+
+impl Drop for VmLease<'_> {
+    fn drop(&mut self) {
+        if let Some(vm) = self.vm.take() {
+            let mut st = self.pool.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.idle.push((std::thread::current().id(), vm));
+            drop(st);
+            self.pool.freed.notify_one();
         }
     }
 }

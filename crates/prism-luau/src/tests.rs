@@ -523,6 +523,42 @@ fn native_loops_still_stop() {
     assert!(e.contains("cancelled") && t.elapsed() < Duration::from_secs(2), "{e}");
 }
 
+/// Each thread calling a tool's hooks gets its own VM (its own top-level state), made on
+/// its first call, up to `MAX_VMS`; past that, threads share the idle ones.
+#[test]
+fn each_thread_gets_its_own_vm_up_to_the_cap() {
+    let def = tool("t.threads", "local calls = 0\nreturn { halo = function() calls += 1; return calls end }").unwrap();
+    let halo = def.callbacks.halo.clone().unwrap();
+    let p = def.default_params();
+    let call = || halo(&p, &ctx());
+    assert_eq!((call(), call(), call()), (1, 2, 3), "this thread keeps its VM");
+    // New threads, one after another: the first `MAX_VMS - 1` get new VMs (this thread has
+    // one), later ones reuse an idle one.
+    let firsts: Vec<u32> = (0..2 * MAX_VMS).map(|_| std::thread::scope(|s| s.spawn(call).join().unwrap())).collect();
+    assert_eq!(firsts.iter().filter(|n| **n == 1).count(), MAX_VMS - 1, "{firsts:?}");
+    assert_eq!(call(), 4, "this thread still gets its own VM back");
+    // Many threads at once: they wait for a free VM rather than fail.
+    std::thread::scope(|s| {
+        for _ in 0..3 * MAX_VMS {
+            s.spawn(|| (0..50).for_each(|_| assert!(call() > 0)));
+        }
+    });
+    assert!(errors_of("t.threads").is_empty());
+}
+
+/// Error counts are per tool, whichever VM the errors happened in.
+#[test]
+fn errors_count_per_tool_across_vms() {
+    let def = tool("t.vms_off", "return { halo = function() error('nope') end }").unwrap();
+    let halo = def.callbacks.halo.clone().unwrap();
+    let p = def.default_params();
+    for _ in 0..MAX_ERRORS {
+        std::thread::scope(|s| s.spawn(|| assert_eq!(halo(&p, &ctx()), 0)).join().unwrap());
+    }
+    assert!(hooks_off(&ToolId::new("t.vms_off")));
+    assert_eq!(errors_of("t.vms_off").len(), 2, "the first error and the note");
+}
+
 #[test]
 fn five_errors_turn_a_tools_hooks_off() {
     let def = tool(
