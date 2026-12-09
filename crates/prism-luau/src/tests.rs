@@ -977,3 +977,251 @@ fn a_bake_doesnt_hold_up_the_other_hooks() {
     });
 }
 
+
+// ── probe ───────────────────────────────────────────────────────────
+
+use prism_core::tool::ProbeValue;
+
+/// The `model` text param.
+fn text(p: &Params) -> String {
+    match p.value("model") {
+        Some(ParamValue::Text(s)) => s.clone(),
+        v => panic!("model is {v:?}"),
+    }
+}
+
+/// A probe context on `img` (the 0×0 one when the probe said it doesn't need it).
+fn probe_ctx(img: CpuImage) -> ProbeCtx {
+    ProbeCtx {
+        input: img,
+        working: WorkingSpace::default(),
+        ctx: ctx(),
+    }
+}
+
+fn no_image() -> CpuImage {
+    CpuImage {
+        size: Size::new(0, 0),
+        data: Vec::new(),
+    }
+}
+
+#[test]
+fn probe_runs_on_the_frame_and_gives_stat_and_data() {
+    let def = tool(
+        "t.probe",
+        r#"
+        local hooks = {}
+        function hooks.probe_needed(p, ctx) return p.on end
+        function hooks.probe(p, ctx, img)
+          if not img then return { 7 } end
+          local w, h = img:size()
+          local r = img:get(w - 1, h - 1)
+          return { w, h, r, 0.1 }, { 1, 2, math.huge }
+        end
+        return hooks
+        "#,
+    )
+    .unwrap();
+    let fp = def.callbacks.frame_probe.as_ref().expect("probe becomes the frame probe");
+    let p = def.default_params();
+    let on = p.clone().with("on", true);
+    assert!(!(fp.needed)(&p, &ctx()) && (fp.needed)(&on, &ctx()));
+    let v = (fp.compute)(&p, &probe_ctx(no_image()));
+    assert_eq!(v, ProbeValue { stat: [7.0, 0.0, 0.0, 0.0], data: vec![] });
+    let v = (fp.compute)(&on, &probe_ctx(input()));
+    assert_eq!(v.stat, [4.0, 2.0, 0.75, 0.1]);
+    assert_eq!(v.data, [1.0, 2.0, f32::INFINITY], "numbers pass as they are");
+    assert!(errors_of("t.probe").is_empty());
+}
+
+#[test]
+fn probe_without_probe_needed_always_gets_the_frame() {
+    let def = tool("t.probe_always", "return { probe = function(p, ctx, img) return { if img then 1 else 0 } end }").unwrap();
+    let fp = def.callbacks.frame_probe.as_ref().unwrap();
+    assert!((fp.needed)(&def.default_params(), &ctx()));
+    assert_eq!((fp.compute)(&def.default_params(), &probe_ctx(input())).stat[0], 1.0);
+}
+
+#[test]
+fn a_bad_probe_counts_as_none() {
+    for (i, (body, why)) in [
+        ("return {}", "expected 1 to 4 numbers"),
+        ("return { 1, 2, 3, 4, 5 }", "expected 1 to 4 numbers"),
+        ("return { 1 }, { 'x' }", "probe data.0: expected a number"),
+        ("return 1", "expected an array"),
+        ("error('no')", "no"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("t.bad_probe{i}");
+        let def = tool(&id, &format!("return {{ probe = function(p, ctx, img) {body} end }}")).unwrap();
+        let fp = def.callbacks.frame_probe.as_ref().unwrap();
+        assert_eq!((fp.compute)(&def.default_params(), &probe_ctx(input())), ProbeValue::default());
+        let errs = errors_of(&id);
+        assert!(errs.len() == 1 && errs[0].contains(why), "{body}: {errs:?}");
+    }
+    let e = tool("t.needed_alone", "return { probe_needed = function() return true end }").unwrap_err();
+    assert!(e.contains("`probe_needed` without `probe`"), "{e}");
+    let e = tool("t.frame_probe", "return { frame_probe = function() end }").unwrap_err();
+    assert!(e.contains("it is `probe` in Luau"), "{e}");
+}
+
+// ── lens data ───────────────────────────────────────────────────────
+
+/// A tool whose `drag` writes what `ctx` holds under `id` into `p.model`.
+const LENS_READER: &str = r#"
+return { drag = function(p, ctx, id, at)
+  local function show(v) return if v == nil then "nil" else tostring(v) end
+  if id == "lens" then
+    local l = ctx.lens
+    p.model = if l then table.concat({ l.camera_make, l.camera_model, l.lens_make, l.lens_model,
+      show(l.focal_length), show(l.f_number), show(l.crop_factor) }, "/") else "none"
+  elseif id == "profile" then
+    local pr = ctx.lens_profile
+    p.model = if pr then pr.lens .. "/" .. pr.k.x .. "," .. pr.k.y .. "," .. pr.k.z .. "/" .. tostring(pr.imported) else "none"
+  elseif id == "shading" then
+    local s = ctx.shading
+    if s then
+      local g = s.grids[2]
+      p.model = table.concat({ s.period.x, s.period.y, #s.grids, g.points.x, g.points.y, g.origin.x,
+        g.spacing.y, #g.gains, g.gains[2] }, " ")
+    else
+      p.model = "none"
+    end
+  elseif id == "same" then
+    p.model = tostring(rawequal(ctx.lens, ctx.lens))
+  elseif id == "meta" then
+    p.model = tostring(getmetatable(ctx))
+  elseif id == "write" then
+    ctx.lens.focal_length = 1
+  end
+end }
+"#;
+
+#[test]
+fn ctx_lens_data_is_converted_once_on_first_read() {
+    use prism_core::io::{GainGrid, GainMap, LensInfo};
+    use std::sync::atomic::AtomicUsize;
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let counted = lookups.clone();
+    let app = App {
+        lens_profile: Arc::new(move |ctx| {
+            counted.fetch_add(1, Ordering::Relaxed);
+            let lens = ctx.lens.as_ref()?;
+            Some(LensProfile {
+                lens: format!("{} lens", lens.camera_model),
+                k: [-0.25, 0.5, 0.0],
+                imported: true,
+            })
+        }),
+        ..App::default()
+    };
+    let mut def = unattached("t.lens", LENS_READER).unwrap();
+    attach_with(&mut def, app).unwrap();
+    let drag = def.callbacks.drag.clone().unwrap();
+    let read = |c: &Ctx, id: &str| {
+        let mut p = def.default_params();
+        drag(&mut p, c, id, Pt::new(0.0, 0.0));
+        text(&p)
+    };
+
+    let plain = ctx();
+    for id in ["lens", "profile", "shading"] {
+        assert_eq!(read(&plain, id), "none", "{id}");
+    }
+    assert_eq!(lookups.load(Ordering::Relaxed), 0, "no lens, no lookup");
+
+    let mut c = ctx();
+    c.lens = Some(Arc::new(LensInfo {
+        camera_make: "Make".into(),
+        camera_model: "Cam".into(),
+        lens_make: String::new(),
+        lens_model: "50mm".into(),
+        focal_length: Some(50.0),
+        f_number: None,
+        crop_factor: Some(1.5),
+    }));
+    let grid = |n: u32, g: f32| GainGrid {
+        points: [n, 2],
+        origin: [0.0, 0.0],
+        spacing: [0.5, 1.0],
+        gains: vec![g; n as usize * 2],
+    };
+    c.shading = Some(Arc::new(GainMap {
+        period: [2, 1],
+        grids: vec![grid(2, 1.0), grid(3, 1.5)],
+    }));
+    assert_eq!(read(&c, "lens"), "Make/Cam//50mm/50/nil/1.5");
+    assert_eq!(read(&c, "profile"), "Cam lens/-0.25,0.5,0/true");
+    assert_eq!(read(&c, "profile"), "Cam lens/-0.25,0.5,0/true");
+    assert_eq!(lookups.load(Ordering::Relaxed), 1, "the lookup runs once per ctx");
+    assert_eq!(read(&c, "shading"), "2 1 2 3 2 0 1 6 1.5");
+    assert_eq!(read(&c, "same"), "true", "a field once read is kept");
+    assert_eq!(read(&c, "meta"), "false", "the metatable is hidden");
+    read(&c, "write");
+    let errs = errors_of("t.lens");
+    assert!(errs.len() == 1 && errs[0].contains("readonly"), "{errs:?}");
+}
+
+// ── maths ───────────────────────────────────────────────────────────
+
+#[test]
+fn maths_primitives_give_the_apps_answers() {
+    use prism_core::color::{Cct, Chromaticity, bradford};
+    use prism_core::geom::Mat3;
+    let def = tool(
+        "t.maths",
+        r#"
+        local A = { { 2, 1, 0.5 }, { -1, 3, 0.25 }, { 0.5, 0.125, 4 } }
+        local B = { { 0.3, -1, 2 }, { 1, 0.5, 0 }, { 0, 2, 1.5 } }
+        return { drag = function(p, ctx, id, at)
+          if id == "mul" then p.matrix = prism.mat3_mul(A, B)
+          elseif id == "inverse" then p.matrix = prism.mat3_inverse(A)
+          elseif id == "singular" then p.on = prism.mat3_inverse({ { 1, 2, 3 }, { 2, 4, 6 }, { 0, 0, 1 } }) == nil
+            and prism.solve3({ { 1, 2, 3 }, { 2, 4, 6 }, { 0, 0, 1 } }, { 1, 2, 3 }) == nil
+          elseif id == "solve" then p.matrix = { prism.solve3(A, { 1, -2, 0.5 }), { 0, 0, 0 }, { 0, 0, 0 } }
+          elseif id == "bradford" then
+            local x, y = prism.cct_to_xy(3200, 12)
+            p.matrix = prism.bradford(x, y, 0.3127, 0.329)
+          elseif id == "cct" then
+            local x, y = prism.cct_to_xy(4300, -6)
+            local k, t = prism.xy_to_cct(x, y)
+            p.matrix = { { x, y, 0 }, { k, t, 0 }, { 0, 0, 0 } }
+          else
+            -- "bad <name>": calls prism.<name> with bad arguments.
+            local ok, e = pcall(prism[string.sub(id, 5)], table.unpack(at.x == 1 and { { { 1, 2 } } }
+              or at.x == 2 and { { { 1, 0 / 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } } }
+              or { 0.3, 0, 0.3, 0.3 }))
+            p.model = if ok then "ok" else tostring(e)
+          end
+        end }
+        "#,
+    )
+    .unwrap();
+    let drag = def.callbacks.drag.clone().unwrap();
+    let run = |id: &str, x: f32| {
+        let mut p = def.default_params();
+        drag(&mut p, &ctx(), id, Pt::new(x, 0.0));
+        p
+    };
+    let m = |id: &str| run(id, 0.0).get::<Mat3>("matrix").unwrap();
+    let a = Mat3([[2.0, 1.0, 0.5], [-1.0, 3.0, 0.25], [0.5, 0.125, 4.0]]);
+    let b = Mat3([[0.3, -1.0, 2.0], [1.0, 0.5, 0.0], [0.0, 2.0, 1.5]]);
+    assert_eq!(m("mul"), a.mul(&b));
+    assert_eq!(m("inverse"), a.inverse().unwrap());
+    assert_eq!(m("solve").0[0], a.solve([1.0, -2.0, 0.5]).unwrap());
+    assert_eq!(run("singular", 0.0).get::<bool>("on"), Some(true));
+    let w = Cct { kelvin: 3200.0, tint: 12.0 }.xy();
+    assert_eq!(m("bradford"), bradford(w, Chromaticity::new(0.3127, 0.329)));
+    let xy = Cct { kelvin: 4300.0, tint: -6.0 }.xy();
+    let back = Cct::from_xy(xy).unwrap();
+    assert_eq!(m("cct").0[..2], [[xy.x, xy.y, 0.0], [back.kelvin, back.tint, 0.0]]);
+    let why = |id: &str, x: f32| text(&run(id, x));
+    assert!(why("bad mat3_mul", 1.0).contains("a must be a matrix (3 rows of 3 numbers)"));
+    assert!(why("bad mat3_inverse", 2.0).contains("m row 1 must be a finite number"));
+    let w = why("bad bradford", 3.0);
+    assert!(w.contains("from: y must be above 0"), "{w}");
+    assert!(errors_of("t.maths").is_empty());
+}
