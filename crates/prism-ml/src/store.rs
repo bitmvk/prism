@@ -699,6 +699,14 @@ impl MaskRunner for ModelStore {
         Ok(ModelMask { size: to, values })
     }
 
+    fn subject_models(&self) -> Vec<String> {
+        (self.installed().into_iter())
+            .map(|i| i.manifest)
+            .filter(|m| m.kind == Kind::Subject && m.can_run())
+            .map(|m| m.id)
+            .collect()
+    }
+
     /// GPU files before NPU ones of the same tile size.
     fn matting_models(&self) -> Vec<MattingModel> {
         let mut models: Vec<Manifest> = self.matting_models();

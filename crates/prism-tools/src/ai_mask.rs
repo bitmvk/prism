@@ -81,6 +81,13 @@ pub trait MaskRunner: Send + Sync {
         working: &WorkingSpace,
     ) -> Result<ModelMask, String>;
 
+    /// The ids of the installed subject models this device runs; empty when there is none.
+    /// Only Luau bakes list them (`prism.ml.models`), so a runner without them still runs
+    /// [`SUBJECT`] bakes.
+    fn subject_models(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The installed matting files this device runs, the one to prefer first among files
     /// of the same tile size; empty when there is none (bakes then skip matting).
     fn matting_models(&self) -> Vec<MattingModel> {
@@ -180,6 +187,10 @@ pub struct MaskModels {
     pub refine: Refine,
     /// The matting file to run when it fits ([`matting_for`]); `None` for the default.
     pub matting: Option<String>,
+    /// The subject model chosen in settings, which Luau bakes run unless they name one
+    /// (`prism.ml.subject`); while it isn't installed, the first installed. [`SUBJECT`]
+    /// layers keep their own model in their params.
+    pub subject: Option<String>,
 }
 
 impl MaskModels {
@@ -189,8 +200,99 @@ impl MaskModels {
             runner,
             refine: Refine::Off,
             matting: None,
+            subject: None,
         }
     }
+
+    /// The subject model a Luau bake runs: `model`, else the chosen one while installed,
+    /// else the first installed.
+    fn subject_model(&self, model: Option<&str>) -> Result<String, String> {
+        let installed = self.runner.subject_models();
+        if let Some(id) = model {
+            return match installed.iter().any(|m| m == id) {
+                true => Ok(id.to_string()),
+                false => Err(format!("subject model `{id}` is not installed")),
+            };
+        }
+        let chosen = self.subject.as_ref().filter(|id| installed.contains(id));
+        (chosen.or(installed.first()).cloned()).ok_or_else(|| "no subject model installed".into())
+    }
+}
+
+/// `prism.ml` in Luau bakes, on the app's mask models (`docs/formats/tool-luau.md`).
+impl prism_luau::Ml for MaskModels {
+    fn models(&self, kind: prism_luau::MlKind) -> Vec<String> {
+        match kind {
+            prism_luau::MlKind::Subject => self.runner.subject_models(),
+            prism_luau::MlKind::Matting => {
+                (self.runner.matting_models().into_iter()).map(|m| m.id).collect()
+            }
+        }
+    }
+
+    /// One pass of the model (no two-pass refinement), lifted to the image's size.
+    fn subject(
+        &self,
+        image: &CpuImage,
+        working: &WorkingSpace,
+        quality: prism_luau::MlQuality,
+        model: Option<&str>,
+    ) -> Result<Vec<f32>, String> {
+        let model = self.subject_model(model)?;
+        let quality = match quality {
+            prism_luau::MlQuality::Fast => Quality::Fast,
+            prism_luau::MlQuality::Best => Quality::Best,
+        };
+        let mask = self.runner.run(&model, quality, image, working)?;
+        if mask.values.len() != mask.size.w as usize * mask.size.h as usize || mask.values.is_empty() {
+            return Err(format!("model `{model}` returned a malformed mask"));
+        }
+        Ok(resize(&mask, image.size).values)
+    }
+
+    /// [`refine_edges`] with `model`, else the chosen matting file. An image smaller than
+    /// every installed tile size gets `coarse` back, lifted to its size.
+    fn matting(
+        &self,
+        image: &CpuImage,
+        working: &WorkingSpace,
+        coarse_size: Size,
+        coarse: &[f32],
+        model: Option<&str>,
+    ) -> Result<Vec<f32>, String> {
+        let installed = self.runner.matting_models();
+        if installed.is_empty() {
+            return Err("no matting model installed".into());
+        }
+        if let Some(id) = model
+            && !installed.iter().any(|m| m.id == id)
+        {
+            return Err(format!("matting model `{id}` is not installed"));
+        }
+        let coarse = ModelMask {
+            size: coarse_size,
+            values: coarse.to_vec(),
+        };
+        let preferred = model.or(self.matting.as_deref());
+        let out = refine_edges(image, working, coarse, &*self.runner, preferred)?;
+        Ok(resize(&out, image.size).values)
+    }
+}
+
+/// `mask` resampled bilinearly to `size` ([`sample`]); unchanged when it is that size.
+fn resize(mask: &ModelMask, size: Size) -> ModelMask {
+    if mask.size == size {
+        return mask.clone();
+    }
+    let (fx, fy) = (
+        mask.size.w as f32 / size.w as f32,
+        mask.size.h as f32 / size.h as f32,
+    );
+    let values = (0..size.h)
+        .flat_map(|j| (0..size.w).map(move |i| (i, j)))
+        .map(|(i, j)| sample(mask, (i as f32 + 0.5) * fx, (j as f32 + 0.5) * fy))
+        .collect();
+    ModelMask { size, values }
 }
 
 /// Input long edge a two-pass bake asks for, in model input sizes: a crop a third of the

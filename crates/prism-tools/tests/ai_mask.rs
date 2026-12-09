@@ -15,43 +15,10 @@ use std::sync::{Arc, Mutex};
 
 const W: u32 = 640;
 const H: u32 = 480;
-/// The stand-in model's input size: one mask texel covers 10 photo px.
-const MODEL_INPUT: u32 = 64;
 
 /// A disk: the "subject" on a dark background.
 fn inside(x: f32, y: f32) -> bool {
     (x - 300.0).powi(2) + (y - 250.0).powi(2) < 150.0f32.powi(2)
-}
-
-/// Stand-in segmentation model: thresholds luminance, like a perfect model at its own
-/// resolution. Logs the input sizes it was run at.
-struct Threshold(Mutex<Vec<(String, Quality, Size)>>);
-
-impl MaskRunner for Threshold {
-    fn input_size(&self, model: &str, _: Quality) -> Option<u32> {
-        (model == "test.threshold").then_some(MODEL_INPUT)
-    }
-
-    fn run(
-        &self,
-        model: &str,
-        quality: Quality,
-        image: &CpuImage,
-        _: &WorkingSpace,
-    ) -> Result<ModelMask, String> {
-        self.0
-            .lock()
-            .unwrap()
-            .push((model.into(), quality, image.size));
-        Ok(ModelMask {
-            size: image.size,
-            values: image
-                .data
-                .iter()
-                .map(|p| if p[1] > 0.2 { 1.0 } else { 0.0 })
-                .collect(),
-        })
-    }
 }
 
 fn setup(name: &str) -> (Engine, EditRecord, Arc<Threshold>) {
@@ -376,6 +343,7 @@ fn two_pass_reruns_the_model_on_the_subject_crop() {
             runner: runner.clone(),
             refine,
             matting: None,
+            subject: None,
         });
         let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
         eng.rebake(&mut rec, src).unwrap();
@@ -499,6 +467,7 @@ fn bake_matting(
         runner,
         refine,
         matting: matting.map(String::from),
+        subject: None,
     });
     let data = (0..h)
         .flat_map(|y| (0..w).map(move |x| (x, y)))

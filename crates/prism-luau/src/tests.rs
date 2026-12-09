@@ -561,7 +561,7 @@ fn bake_results_must_be_images_of_blob_params() {
         ("return { amount = prism.blob(1, 1, 1) }", "`amount` is not a blob param"),
         ("return { mask = 1 }", "`mask` must be an image"),
         ("return { mask = prism.blob(1, 1, 5) }", "channels must be"),
-        ("return { mask = prism.blob(0, 1, 1) }", "width must be"),
+        ("return { mask = prism.blob(0, 1, 1) }", "tool.luau:2: width must be"),
         ("error('nope')", "tool.luau:2: nope"),
     ];
     for (body, want) in cases {
@@ -744,3 +744,4 @@ fn a_bake_doesnt_hold_up_the_other_hooks() {
         running.join().unwrap().unwrap();
     });
 }
+

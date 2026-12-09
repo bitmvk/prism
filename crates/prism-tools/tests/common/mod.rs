@@ -237,3 +237,41 @@ pub fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
         -0.004_196_086_3 * l3 - 0.703_418_6 * m3 + 1.707_614_7 * s3,
     ]
 }
+
+/// The [`Threshold`] model's input size: one mask texel covers 10 px of a 640 px photo.
+pub const MODEL_INPUT: u32 = 64;
+
+/// Stand-in segmentation model `test.threshold`: thresholds green, like a perfect model at
+/// its own resolution. Logs the inputs it was run at.
+pub struct Threshold(pub std::sync::Mutex<Vec<(String, prism_tools::ai_mask::Quality, prism_core::Size)>>);
+
+impl prism_tools::ai_mask::MaskRunner for Threshold {
+    fn input_size(&self, model: &str, _: prism_tools::ai_mask::Quality) -> Option<u32> {
+        (model == "test.threshold").then_some(MODEL_INPUT)
+    }
+
+    fn subject_models(&self) -> Vec<String> {
+        vec!["test.threshold".into()]
+    }
+
+    fn run(
+        &self,
+        model: &str,
+        quality: prism_tools::ai_mask::Quality,
+        image: &prism_core::tool::CpuImage,
+        _: &prism_core::color::WorkingSpace,
+    ) -> Result<prism_tools::ai_mask::ModelMask, String> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((model.into(), quality, image.size));
+        Ok(prism_tools::ai_mask::ModelMask {
+            size: image.size,
+            values: image
+                .data
+                .iter()
+                .map(|p| if p[1] > 0.2 { 1.0 } else { 0.0 })
+                .collect(),
+        })
+    }
+}

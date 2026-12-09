@@ -812,6 +812,7 @@ pub(crate) fn mask_models(s: &State) -> Option<MaskModels> {
         runner: store,
         refine: s.settings.ai_refine,
         matting: s.settings.ai_matting.clone(),
+        subject: s.settings.default_model.clone(),
     })
 }
 
@@ -861,6 +862,10 @@ fn set_refine(s: &mut State, r: Refine) {
 fn set_default(s: &mut State, id: &str) {
     s.settings.default_model = Some(id.to_string());
     crate::settings::save(s);
+    // Luau bakes run it too (`prism.ml.subject`).
+    if let (Some(eng), Some(models)) = (&s.engine, mask_models(s)) {
+        eng.set_tool_data(models);
+    }
 }
 
 // ── where a model runs ──────────────────────────────────────────────

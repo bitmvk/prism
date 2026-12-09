@@ -431,11 +431,21 @@ fn conv<T>(r: Conv<T>) -> mlua::Result<T> {
 }
 
 /// What an error says, without mlua's wrapping (`"runtime error: "`, callback causes) and
-/// Luau's stack traceback; `memory` is the VM's limit.
+/// Luau's stack traceback; `memory` is the VM's limit. An error a `prism` function raised
+/// gets the script line that called it (`tool.luau:3: width must be …`).
 fn describe(e: &mlua::Error, memory: usize) -> String {
     let s = match e {
         mlua::Error::RuntimeError(m) => m.clone(),
-        mlua::Error::CallbackError { cause, .. } => return describe(cause, memory),
+        mlua::Error::CallbackError { cause, traceback } => {
+            let m = describe(cause, memory);
+            let line = (traceback.lines().map(str::trim))
+                .find_map(|l| l.strip_prefix("tool.luau:"))
+                .and_then(|l| l.split(':').next());
+            return match line {
+                Some(n) if !m.starts_with("tool.luau:") => format!("tool.luau:{n}: {m}"),
+                _ => m,
+            };
+        }
         mlua::Error::MemoryError(_) => format!("used more than {} MB of memory", memory >> 20),
         e => e.to_string(),
     };
