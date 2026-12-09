@@ -217,9 +217,7 @@ impl Image {
         }
         Ok(CpuImage {
             size: self.size,
-            data: (self.data.chunks_exact(4))
-                .map(|p| [p[0], p[1], p[2], p[3]])
-                .collect(),
+            data: self.data.as_chunks::<4>().0.to_vec(),
         })
     }
 
@@ -289,8 +287,8 @@ impl UserData for Image {
             }
             let bytes = buf.to_vec();
             let row = &mut img.data[y * n..(y + 1) * n];
-            for (d, b) in row.iter_mut().zip(bytes.chunks_exact(4)) {
-                *d = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            for (d, b) in row.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *d = f32::from_le_bytes(*b);
             }
             Ok(())
         });
