@@ -244,7 +244,7 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, St
     ctx.eng.clear_sources();
     let platform = ctx.platform.as_deref();
     let (_, rec) = open_plan(&ctx.eng, &plan, store, &key, &ctx.raw_tools, platform)?;
-    let file = Some(plan.linked.clone().unwrap_or(handle));
+    let file = Some(plan.linked_original.clone().unwrap_or(handle));
     let original = nd_export::Original::new(plan.id.clone(), &plan.bytes, file);
     Ok(Open { key, rec, original })
 }

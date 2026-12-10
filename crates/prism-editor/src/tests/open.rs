@@ -243,7 +243,7 @@ fn a_superseded_open_result_is_ignored() {
             notice: None,
         }))
     });
-    rt.update(|s, _| s.open_result(Err(OpenErr::cleared("stale", stale_gen))));
+    rt.update(|s, _| s.open_result(Err(OpenErr::after_previous_released("stale", stale_gen))));
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }

@@ -442,7 +442,7 @@ fn exif_for(
     original: Option<&Original>,
     keep_location: bool,
 ) -> (Option<Vec<u8>>, Option<Notice>) {
-    let Some(t) = original.and_then(|o| o.exif.as_deref()) else {
+    let Some(t) = original.and_then(|o| o.exif_tiff.as_deref()) else {
         return (None, None);
     };
     match crate::exif::for_export(t, img.size.w, img.size.h, keep_location) {
