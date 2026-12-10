@@ -3516,6 +3516,10 @@ name = "prism-jxl"
 version = "0.10.144+settings"
 
 [[package]]
+name = "prism-lint"
+version = "0.10.144+settings"
+
+[[package]]
 name = "prism-ml"
 version = "0.10.144+settings"
 dependencies = [

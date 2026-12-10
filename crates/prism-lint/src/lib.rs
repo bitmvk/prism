@@ -1,0 +1,364 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const NO_COMMENTS_RULE: &str = "comments are not allowed in Prism: the code must explain itself \
+through names, types and structure. Instead of commenting, rename, extract a function or a named \
+constant, introduce a type, or write a test that pins the behaviour.";
+
+const SKIPPED_DIRS: [&str; 3] = ["target", "libjxl", ".git"];
+const MAX_REPORTED: usize = 50;
+
+pub fn deny_comments_in_build_script(paths_from_manifest: &[&str]) {
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("run from build.rs"));
+    let roots: Vec<PathBuf> = paths_from_manifest.iter().map(|p| manifest.join(p)).collect();
+    for root in &roots {
+        println!("cargo::rerun-if-changed={}", root.display());
+    }
+    let comments = find_comments(&roots);
+    if comments.is_empty() {
+        return;
+    }
+    println!("cargo::error={NO_COMMENTS_RULE}");
+    for comment in comments.iter().take(MAX_REPORTED) {
+        println!("cargo::error=comment at {}:{}", comment.file.display(), comment.line);
+    }
+    if comments.len() > MAX_REPORTED {
+        println!("cargo::error=... and {} more", comments.len() - MAX_REPORTED);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Comment {
+    pub file: PathBuf,
+    pub line: usize,
+}
+
+pub fn find_comments(roots: &[PathBuf]) -> Vec<Comment> {
+    let mut files = Vec::new();
+    for root in roots {
+        collect_files(root, &mut files);
+    }
+    files.sort();
+    let mut comments = Vec::new();
+    for file in files {
+        let Some(syntax) = Syntax::of(&file) else { continue };
+        let Ok(source) = fs::read_to_string(&file) else { continue };
+        for line in comment_lines(&source, syntax) {
+            comments.push(Comment { file: file.clone(), line });
+        }
+    }
+    comments
+}
+
+fn collect_files(path: &Path, files: &mut Vec<PathBuf>) {
+    if path.is_file() {
+        files.push(path.to_path_buf());
+        return;
+    }
+    let is_skipped = path.file_name().is_some_and(|name| SKIPPED_DIRS.iter().any(|s| name == *s));
+    let Ok(entries) = fs::read_dir(path) else { return };
+    if is_skipped {
+        return;
+    }
+    for entry in entries.flatten() {
+        collect_files(&entry.path(), files);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Syntax {
+    SlashComments,
+    TomlHashComments,
+    ShellHashComments,
+    XmlComments,
+}
+
+impl Syntax {
+    pub fn of(path: &Path) -> Option<Self> {
+        if path.file_name()? == "CMakeLists.txt" {
+            return Some(Self::ShellHashComments);
+        }
+        let extension = path.extension()?.to_str()?;
+        match extension {
+            "rs" | "wgsl" | "kt" | "c" | "h" => Some(Self::SlashComments),
+            "toml" => Some(Self::TomlHashComments),
+            "sh" | "py" => Some(Self::ShellHashComments),
+            "xml" => Some(Self::XmlComments),
+            _ => None,
+        }
+    }
+}
+
+pub fn comment_lines(source: &str, syntax: Syntax) -> Vec<usize> {
+    let mut lines = match syntax {
+        Syntax::SlashComments => slash_comment_lines(source),
+        Syntax::TomlHashComments => hash_comment_lines(source, HashRule::Anywhere),
+        Syntax::ShellHashComments => hash_comment_lines(source, HashRule::WordStart),
+        Syntax::XmlComments => xml_comment_lines(source),
+    };
+    lines.dedup();
+    lines
+}
+
+struct Cursor<'a> {
+    chars: &'a [char],
+    at: usize,
+    line: usize,
+}
+
+impl Cursor<'_> {
+    fn peek(&self, offset: usize) -> Option<char> {
+        self.chars.get(self.at + offset).copied()
+    }
+
+    fn starts_with(&self, text: &str) -> bool {
+        text.chars().enumerate().all(|(i, c)| self.peek(i) == Some(c))
+    }
+
+    fn advance(&mut self) -> Option<char> {
+        let c = self.peek(0)?;
+        self.at += 1;
+        if c == '\n' {
+            self.line += 1;
+        }
+        Some(c)
+    }
+
+    fn advance_by(&mut self, count: usize) {
+        for _ in 0..count {
+            self.advance();
+        }
+    }
+
+    fn previous_is_identifier(&self) -> bool {
+        self.at > 0 && is_identifier_char(self.chars[self.at - 1])
+    }
+}
+
+fn is_identifier_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn slash_comment_lines(source: &str) -> Vec<usize> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut cursor = Cursor { chars: &chars, at: 0, line: 1 };
+    let mut lines = Vec::new();
+    while let Some(c) = cursor.peek(0) {
+        if cursor.starts_with("//") {
+            lines.push(cursor.line);
+            while cursor.peek(0).is_some_and(|c| c != '\n') {
+                cursor.advance();
+            }
+        } else if cursor.starts_with("/*") {
+            skip_block_comment(&mut cursor, &mut lines);
+        } else if let Some(hashes) = raw_string_opening(&cursor) {
+            skip_raw_string(&mut cursor, hashes, &mut lines);
+        } else if c == '"' {
+            skip_string(&mut cursor, "\"", Escapes::Honoured, &mut lines);
+        } else if c == '\'' {
+            skip_char_literal_or_lifetime(&mut cursor);
+        } else {
+            cursor.advance();
+        }
+    }
+    lines
+}
+
+fn skip_block_comment(cursor: &mut Cursor, lines: &mut Vec<usize>) {
+    let mut depth = 0;
+    while cursor.peek(0).is_some() {
+        if cursor.starts_with("/*") {
+            depth += 1;
+            lines.push(cursor.line);
+            cursor.advance_by(2);
+        } else if cursor.starts_with("*/") {
+            depth -= 1;
+            cursor.advance_by(2);
+            if depth == 0 {
+                return;
+            }
+        } else {
+            lines.push(cursor.line);
+            cursor.advance();
+        }
+    }
+}
+
+struct RawStringOpening {
+    prefix_len: usize,
+    hashes: usize,
+}
+
+fn raw_string_opening(cursor: &Cursor) -> Option<RawStringOpening> {
+    if cursor.previous_is_identifier() {
+        return None;
+    }
+    let prefix_len = ["br", "cr", "r"].iter().find(|p| cursor.starts_with(p))?.len();
+    let hashes = (prefix_len..).take_while(|&i| cursor.peek(i) == Some('#')).count();
+    (cursor.peek(prefix_len + hashes) == Some('"')).then_some(RawStringOpening { prefix_len, hashes })
+}
+
+fn skip_raw_string(cursor: &mut Cursor, opening: RawStringOpening, lines: &mut Vec<usize>) {
+    cursor.advance_by(opening.prefix_len + opening.hashes);
+    let closing: String = std::iter::once('"').chain(std::iter::repeat_n('#', opening.hashes)).collect();
+    skip_string(cursor, &closing, Escapes::Ignored, lines);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Escapes {
+    Honoured,
+    Ignored,
+}
+
+fn skip_string(cursor: &mut Cursor, closing: &str, escapes: Escapes, embedded_comments: &mut Vec<usize>) {
+    cursor.advance();
+    let mut at_line_start = false;
+    while cursor.peek(0).is_some() && !cursor.starts_with(closing) {
+        let c = cursor.advance().unwrap_or_default();
+        if c == '\\' && escapes == Escapes::Honoured {
+            cursor.advance();
+        } else if c == '\n' {
+            at_line_start = true;
+        } else if at_line_start && !c.is_whitespace() {
+            at_line_start = false;
+            if c == '/' && cursor.peek(0) == Some('/') {
+                embedded_comments.push(cursor.line);
+            }
+        }
+    }
+    cursor.advance_by(closing.chars().count());
+}
+
+fn skip_escaped_char_literal(cursor: &mut Cursor) {
+    cursor.advance_by(3);
+    while cursor.advance().is_some_and(|c| c != '\'') {}
+}
+
+fn skip_char_literal_or_lifetime(cursor: &mut Cursor) {
+    if cursor.peek(1) == Some('\\') {
+        skip_escaped_char_literal(cursor);
+    } else if cursor.peek(2) == Some('\'') {
+        cursor.advance_by(3);
+    } else {
+        cursor.advance();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HashRule {
+    Anywhere,
+    WordStart,
+}
+
+fn hash_comment_lines(source: &str, rule: HashRule) -> Vec<usize> {
+    let mut lines = Vec::new();
+    let mut open_multiline_quote: Option<&str> = None;
+    for (index, line) in source.lines().enumerate() {
+        let line_number = index + 1;
+        let is_shebang = line_number == 1 && line.starts_with("#!");
+        if is_shebang {
+            continue;
+        }
+        let chars: Vec<char> = line.chars().collect();
+        let mut at = 0;
+        while at < chars.len() {
+            let rest: String = chars[at..].iter().collect();
+            if let Some(quote) = open_multiline_quote {
+                match rest.find(quote) {
+                    Some(end) => {
+                        at += rest[..end].chars().count() + 3;
+                        open_multiline_quote = None;
+                    }
+                    None => at = chars.len(),
+                }
+                continue;
+            }
+            if let Some(quote) = ["\"\"\"", "'''"].into_iter().find(|q| rest.starts_with(q)) {
+                open_multiline_quote = Some(quote);
+                at += 3;
+                continue;
+            }
+            let c = chars[at];
+            if c == '"' || c == '\'' {
+                at += 1;
+                while at < chars.len() && chars[at] != c {
+                    at += if chars[at] == '\\' { 2 } else { 1 };
+                }
+                at += 1;
+                continue;
+            }
+            let starts_word = at == 0 || chars[at - 1].is_whitespace();
+            if c == '#' && (rule == HashRule::Anywhere || starts_word) {
+                lines.push(line_number);
+                break;
+            }
+            at += 1;
+        }
+    }
+    lines
+}
+
+fn xml_comment_lines(source: &str) -> Vec<usize> {
+    let line_of = |offset: usize| source[..offset].matches('\n').count() + 1;
+    let mut lines = Vec::new();
+    let mut rest_from = 0;
+    while let Some(start) = source[rest_from..].find("<!--").map(|i| i + rest_from) {
+        let end = source[start..].find("-->").map_or(source.len(), |i| start + i + 3);
+        lines.extend(line_of(start)..=line_of(end));
+        rest_from = end;
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slash(source: &str) -> Vec<usize> {
+        comment_lines(source, Syntax::SlashComments)
+    }
+
+    #[test]
+    fn finds_line_doc_and_block_comments() {
+        assert_eq!(slash("a\n// x\n/// y\n//! z\nb /* c\nd */ e\n"), vec![2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn nested_block_comments_end_at_the_outer_close() {
+        assert_eq!(slash("/* /* */ still */\ncode\n"), vec![1]);
+    }
+
+    #[test]
+    fn slashes_inside_strings_and_chars_are_code() {
+        assert_eq!(slash("let u = \"https://x\";\nlet c = '/';\nlet b = '\\\\'; let q = '\\'';\nlet e = \"\\\"//\";\n"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn lifetimes_do_not_open_char_literals() {
+        assert_eq!(slash("fn f<'a>(x: &'a str) {}\n// c\n"), vec![2]);
+    }
+
+    #[test]
+    fn strings_hide_slashes_except_shader_line_comments() {
+        let source = "let s = r#\"a // \"b\" \"#;\nlet w = r\"\n  // shader note\n  x\";\nlet r#type = 1;\nconst S: &str = \"\n// wgsl\nx\";\n";
+        assert_eq!(slash(source), vec![3, 7]);
+    }
+
+    #[test]
+    fn toml_hash_outside_strings_is_a_comment() {
+        let source = "a = \"#x\" # c\n# d\nb = '''\n# kept\n'''\n";
+        assert_eq!(comment_lines(source, Syntax::TomlHashComments), vec![1, 2]);
+    }
+
+    #[test]
+    fn xml_comments_cover_every_line_they_span() {
+        let source = "<a>\n<!-- one\ntwo -->\n<b/>\n";
+        assert_eq!(comment_lines(source, Syntax::XmlComments), vec![2, 3]);
+    }
+
+    #[test]
+    fn shell_hash_counts_only_at_word_start_and_skips_shebang() {
+        let source = "#!/bin/bash\necho ${#x} $#\n  # c\nx=1 # d\n";
+        assert_eq!(comment_lines(source, Syntax::ShellHashComments), vec![3, 4]);
+    }
+}
