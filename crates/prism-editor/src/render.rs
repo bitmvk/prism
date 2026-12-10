@@ -1398,12 +1398,26 @@ pub(crate) fn original_fit_record(rec: &EditRecord) -> EditRecord {
 }
 
 pub(crate) fn without_mask(eng: &Engine, mut rec: EditRecord, mask: InstanceId) -> EditRecord {
-    let Some((level, at)) = level_holding_mut(&mut rec.stack, mask)
-        .filter(|(level, at)| matches!(level[*at], StackEntry::Masked(_)))
-    else {
-        return rec;
+    let names_a_mask = level_holding_mut(&mut rec.stack, mask)
+        .is_some_and(|(level, at)| matches!(level[at], StackEntry::Masked(_)));
+    if names_a_mask {
+        disable_from_mask_onwards(eng, &mut rec.stack, mask);
+    }
+    rec
+}
+
+fn disable_from_mask_onwards(eng: &Engine, entries: &mut [StackEntry], mask: InstanceId) {
+    let Some(at) = entries.iter().position(|e| e.holds(mask)) else {
+        return;
     };
-    for e in &mut level[at..] {
+    let first_disabled = match &mut entries[at] {
+        StackEntry::Masked(enclosing) if enclosing.id() != mask => {
+            disable_from_mask_onwards(eng, &mut enclosing.entries, mask);
+            at + 1
+        }
+        _ => at,
+    };
+    for e in &mut entries[first_disabled..] {
         match e {
             StackEntry::Tool(i) => {
                 if !eng.registry().tool(&i.tool).is_some_and(|d| d.is_geometry()) {
@@ -1413,7 +1427,6 @@ pub(crate) fn without_mask(eng: &Engine, mut rec: EditRecord, mask: InstanceId) 
             StackEntry::Masked(m) => m.enabled = false,
         }
     }
-    rec
 }
 
 pub(crate) fn original_zoomed_record(eng: &Engine, rec: &EditRecord) -> EditRecord {

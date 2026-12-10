@@ -3621,3 +3621,37 @@ fn phone_sized_opened() -> Runtime<State> {
     settle(&mut rt, "phone photo", |s| s.has_preview && idle(s));
     rt
 }
+
+#[test]
+fn hiding_a_nested_mask_disables_what_follows_it_at_every_enclosing_level() {
+    let eng = crate::tests::engine_with(Vec::new());
+    let id = InstanceId::for_test;
+    let tool = |n: u64| StackEntry::Tool(Instance::for_test(id(n), ToolId::new("builtin.tone")));
+    let geometry = StackEntry::Tool(Instance::for_test(id(9), ToolId::new("builtin.geometry")));
+    let masked = |n: u64, entries: Vec<StackEntry>| {
+        StackEntry::Masked(MaskStack::for_test(id(n), prism_core::edit::Mask::default(), entries))
+    };
+    let mut rec = EditRecord::new(SourceRef {
+        id: SourceId("nested-masks".into()),
+        content_hash: 0,
+    });
+    rec.stack = vec![
+        tool(1),
+        masked(2, vec![tool(3), masked(4, vec![tool(5)]), tool(6)]),
+        tool(7),
+        geometry,
+    ];
+    let hidden = without_mask(&eng, rec, id(4));
+    let mut enabled = Vec::new();
+    prism_core::edit::walk_entries(&hidden.stack, |e, _| {
+        let (id, on) = match e {
+            prism_core::edit::Node::Instance(i, _) => (i.id(), i.enabled),
+            prism_core::edit::Node::Mask(m) => (m.id(), m.enabled),
+        };
+        if on {
+            enabled.push(id);
+        }
+        std::ops::ControlFlow::<()>::Continue(())
+    });
+    assert_eq!(enabled, vec![id(1), id(2), id(3), id(5), id(9)]);
+}
