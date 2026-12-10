@@ -88,15 +88,10 @@ fn radial_map(frame: &Frame, gain: impl Fn(f32) -> f32) -> Option<GainMap> {
             gains.push(g);
         }
     }
-    Some(GainMap {
-        period: [1, 1],
-        grids: vec![GainGrid {
-            points: [GRID_SIDE, GRID_SIDE],
-            origin: [0.0, 0.0],
-            spacing: [1.0 / (GRID_SIDE - 1) as f32; 2],
-            gains,
-        }],
-    })
+    let spacing = [1.0 / (GRID_SIDE - 1) as f32; 2];
+    let grid = GainGrid::new([GRID_SIDE, GRID_SIDE], [0.0, 0.0], spacing, gains)
+        .expect("one gain per point of the vignette grid");
+    Some(GainMap::single(grid))
 }
 
 fn fuji_gains(bytes: &[u8], frame: &Frame) -> Option<Radial> {
@@ -511,9 +506,9 @@ mod tests {
     fn sony_params_become_a_radial_gain_map() {
         let gm =
             shading(&sony_file(&SONY_VALUES, Some(257), true), &sony_frame()).expect("sony map");
-        assert_eq!(gm.period, [1, 1]);
-        let grid = &gm.grids[0];
-        assert_eq!(grid.points, [GRID_SIDE, GRID_SIDE]);
+        assert_eq!(gm.period(), [1, 1]);
+        let grid = &gm.grids()[0];
+        assert_eq!(grid.points(), [GRID_SIDE, GRID_SIDE]);
         let centre = grid.gain_at(0.5, 0.5);
         assert!((centre - 1.0).abs() < 0.01, "{centre}");
         let corner = grid.gain_at(0.0, 0.0);
@@ -550,7 +545,7 @@ mod tests {
             11i16, 0, 64, 352, 784, 1296, 1792, 2288, 2768, 3280, 3824, 4416,
         ];
         let gm = shading(&sony_file(&values, Some(257), true), &sony_frame()).expect("sony map");
-        let grid = &gm.grids[0];
+        let grid = &gm.grids()[0];
         assert!((grid.gain_at(0.5, 0.5) - 1.0).abs() < 0.01);
         let want = 1.0 + 4416.0 / 16384.0;
         assert!((grid.gain_at(0.0, 0.0) - want).abs() < 0.01);
@@ -560,7 +555,7 @@ mod tests {
     fn sony_big_endian_files_are_read() {
         let gm =
             shading(&sony_file(&SONY_VALUES, Some(257), false), &sony_frame()).expect("sony map");
-        let corner = gm.grids[0].gain_at(0.0, 0.0);
+        let corner = gm.grids()[0].gain_at(0.0, 0.0);
         assert!((corner - (1.0 + 6144.0 / 16384.0)).abs() < 0.01, "{corner}");
     }
 
@@ -636,7 +631,7 @@ mod tests {
     fn fuji_params_become_a_normalised_radial_map() {
         let file = raf(&fuji_radii(), &FUJI_FALLOFF, 3749.0, true);
         let gm = shading(&file, &fuji_frame()).expect("fuji map");
-        let grid = &gm.grids[0];
+        let grid = &gm.grids()[0];
         let centre = grid.gain_at(0.5, 0.5);
         assert!((centre - 1.0).abs() < 0.01, "{centre}");
         let corner = grid.gain_at(0.0, 0.0);
@@ -649,7 +644,7 @@ mod tests {
     fn fuji_big_endian_files_are_read() {
         let file = raf(&fuji_radii(), &FUJI_FALLOFF, 3749.0, false);
         let gm = shading(&file, &fuji_frame()).expect("fuji map");
-        let corner = gm.grids[0].gain_at(0.0, 0.0);
+        let corner = gm.grids()[0].gain_at(0.0, 0.0);
         assert!((corner - 100.0 / 67.46).abs() < 0.03, "{corner}");
     }
 
@@ -778,7 +773,7 @@ mod tests {
     fn olympus_curve_becomes_a_radial_gain_map() {
         let gm = shading(&orf(&OLYMPUS_CURVE, None, false, true), &olympus_frame())
             .expect("olympus map");
-        let grid = &gm.grids[0];
+        let grid = &gm.grids()[0];
         let centre = grid.gain_at(0.5, 0.5);
         assert!((centre - 8208.0 / 8192.0).abs() < 0.01, "{centre}");
         let corner = grid.gain_at(0.0, 0.0);
@@ -794,7 +789,7 @@ mod tests {
         for (om, le) in [(true, true), (true, false), (false, false)] {
             let gm = shading(&orf(&OLYMPUS_CURVE, None, om, le), &olympus_frame())
                 .unwrap_or_else(|| panic!("om {om} le {le}"));
-            let corner = gm.grids[0].gain_at(1.0, 1.0);
+            let corner = gm.grids()[0].gain_at(1.0, 1.0);
             assert!((corner - 14730.0 / 8192.0).abs() < 0.01, "{corner}");
         }
     }
@@ -880,7 +875,7 @@ mod tests {
             ..sony_frame()
         };
         let gm = radial_map(&f, |r| 1.0 + r).expect("map");
-        let grid = &gm.grids[0];
+        let grid = &gm.grids()[0];
         let expected = |u: f32, v: f32| {
             let (sx, sy) = (v * 6000.0, (1.0 - u) * 4000.0);
             let r = ((sx - 3000.0).powi(2) + (sy - 2000.0).powi(2)).sqrt()

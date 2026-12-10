@@ -59,22 +59,15 @@ local function radial_in_range(k: { number }): boolean
 end
 
 -- The shading gains as probe data for the shader, or nil when they aren't a usable
--- correction (no grids, a gain outside the range, too large): `period w, period h`, then
+-- correction (a gain outside the range, too large): `period w, period h`, then
 -- per grid (row-major over the period) `columns, rows, origin u, origin v, spacing u,
 -- spacing v, offset of its gains`, then the gains.
 local function encode_gain_map(g: Shading): { number }?
 	local pw, ph = g.period.x, g.period.y
-	local cells = pw * ph
-	if cells == 0 or #g.grids ~= cells then
-		return nil
-	end
 	local out = { pw, ph }
-	local offset = 2 + GRID_HEADER * cells
+	local offset = 2 + GRID_HEADER * #g.grids
 	for _, grid in g.grids do
 		local nx, ny = grid.points.x, grid.points.y
-		if nx == 0 or ny == 0 or #grid.gains ~= nx * ny then
-			return nil
-		end
 		for _, v in { nx, ny, grid.origin.x, grid.origin.y, grid.spacing.x, grid.spacing.y, offset } do
 			table.insert(out, v)
 		end

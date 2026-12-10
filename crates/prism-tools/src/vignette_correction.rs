@@ -145,38 +145,31 @@ const GRID_HEADER: usize = 7;
 const PERIOD_HEADER_W_H: usize = 2;
 
 pub fn encode_gain_map(g: &GainMap) -> Option<Vec<f32>> {
-    let [pw, ph] = g.period;
-    let cells = (pw * ph) as usize;
-    if cells == 0 || g.grids.len() != cells {
-        return None;
-    }
+    let [pw, ph] = g.period();
     let mut out = vec![pw as f32, ph as f32];
-    let mut offset = PERIOD_HEADER_W_H + GRID_HEADER * cells;
-    for grid in &g.grids {
-        let [nx, ny] = grid.points;
-        if nx == 0 || ny == 0 || grid.gains.len() != (nx * ny) as usize {
-            return None;
-        }
+    let mut offset = PERIOD_HEADER_W_H + GRID_HEADER * g.grids().len();
+    for grid in g.grids() {
+        let ([nx, ny], origin, spacing) = (grid.points(), grid.origin(), grid.spacing());
         out.extend([
             nx as f32,
             ny as f32,
-            grid.origin[0],
-            grid.origin[1],
-            grid.spacing[0],
-            grid.spacing[1],
+            origin[0],
+            origin[1],
+            spacing[0],
+            spacing[1],
             offset as f32,
         ]);
-        offset += grid.gains.len();
+        offset += grid.gains().len();
     }
-    for grid in &g.grids {
+    for grid in g.grids() {
         if !grid
-            .gains
+            .gains()
             .iter()
             .all(|v| (GAIN_RANGE[0]..=GAIN_RANGE[1]).contains(v))
         {
             return None;
         }
-        out.extend(&grid.gains);
+        out.extend(grid.gains());
     }
     (out.len() <= ProbeValue::MAX_DATA).then_some(out)
 }
@@ -453,17 +446,9 @@ mod tests {
     }
 
     #[test]
-    fn gain_maps_encode_their_grids_and_reject_unusable_ones() {
-        let grid = |g: f32| GainGrid {
-            points: [2, 1],
-            origin: [0.25, 0.5],
-            spacing: [0.5, 1.0],
-            gains: vec![g, 2.0 * g],
-        };
-        let gm = GainMap {
-            period: [2, 1],
-            grids: vec![grid(1.0), grid(1.5)],
-        };
+    fn gain_maps_encode_their_grids_and_reject_out_of_range_or_oversized_ones() {
+        let grid = |g: f32| GainGrid::new([2, 1], [0.25, 0.5], [0.5, 1.0], vec![g, 2.0 * g]).unwrap();
+        let gm = GainMap::new([2, 1], vec![grid(1.0), grid(1.5)]).unwrap();
         let data = encode_gain_map(&gm).unwrap();
         let first_gains = PERIOD_HEADER_W_H + 2 * GRID_HEADER;
         assert_eq!(
@@ -477,24 +462,16 @@ mod tests {
             .concat()
         );
         for v in [f32::NAN, 9.0, 0.2, 0.0] {
-            let mut bad = gm.clone();
-            bad.grids[1].gains[0] = v;
+            let bad_grid = GainGrid::new([2, 1], [0.25, 0.5], [0.5, 1.0], vec![v, 3.0]).unwrap();
+            let bad = GainMap::new([2, 1], vec![grid(1.0), bad_grid]).unwrap();
             assert_eq!(
                 encode_gain_map(&bad),
                 None,
                 "gains outside GAIN_RANGE reject the map rather than being clamped: {v}"
             );
         }
-        let mut bad = gm.clone();
-        bad.grids.pop();
-        assert_eq!(encode_gain_map(&bad), None);
-        let mut big = gm;
-        big.grids[0] = GainGrid {
-            points: [300, 300],
-            origin: [0.0, 0.0],
-            spacing: [1.0 / 299.0, 1.0 / 299.0],
-            gains: vec![1.0; 90_000],
-        };
+        let dense = GainGrid::new([300, 300], [0.0, 0.0], [1.0 / 299.0, 1.0 / 299.0], vec![1.0; 90_000]).unwrap();
+        let big = GainMap::new([2, 1], vec![dense, grid(1.5)]).unwrap();
         assert_eq!(encode_gain_map(&big), None, "over ProbeValue::MAX_DATA");
     }
 
@@ -587,15 +564,7 @@ mod tests {
         }));
         let s = source(&c, true, Some(&none));
         assert_eq!(s.to_string(), "Lens profile: Sony E 16mm f/2.8");
-        c.shading = Some(Arc::new(GainMap {
-            period: [1, 1],
-            grids: vec![GainGrid {
-                points: [3, 1],
-                origin: [0.0, 0.5],
-                spacing: [0.5, 1.0],
-                gains: vec![1.5, 1.0, 1.5],
-            }],
-        }));
+        c.shading = Some(Arc::new(GainMap::new([1, 1], vec![GainGrid::new([3, 1], [0.0, 0.5], [0.5, 1.0], vec![1.5, 1.0, 1.5]).unwrap()]).unwrap()));
         assert_eq!(source(&c, true, None).to_string(), "Camera data");
         assert_eq!(Source::Estimated.to_string(), "Estimated");
         assert_eq!(Source::Unavailable.to_string(), "Unavailable");

@@ -295,18 +295,18 @@ fn lens_to_lua(lua: &Lua, l: &LensInfo) -> mlua::Result<Value> {
 fn shading_to_lua(lua: &Lua, g: &GainMap) -> mlua::Result<Value> {
     let grids = array(
         lua,
-        g.grids.iter().map(|grid| {
-            let gains = lua.create_table_with_capacity(grid.gains.len(), 0)?;
-            for (i, x) in grid.gains.iter().enumerate() {
+        g.grids().iter().map(|grid| {
+            let gains = lua.create_table_with_capacity(grid.gains().len(), 0)?;
+            for (i, x) in grid.gains().iter().enumerate() {
                 gains.raw_seti(i + 1, f32_to_lua(*x))?;
             }
             let v2 = |a: [f32; 2]| vec3(a[0], a[1], 0.0);
             record(
                 lua,
                 &[
-                    ("points", vec3(grid.points[0] as f32, grid.points[1] as f32, 0.0)),
-                    ("origin", v2(grid.origin)),
-                    ("spacing", v2(grid.spacing)),
+                    ("points", vec3(grid.points()[0] as f32, grid.points()[1] as f32, 0.0)),
+                    ("origin", v2(grid.origin())),
+                    ("spacing", v2(grid.spacing())),
                     ("gains", Value::Table(gains)),
                 ],
             )
@@ -314,7 +314,7 @@ fn shading_to_lua(lua: &Lua, g: &GainMap) -> mlua::Result<Value> {
     )?;
     record(
         lua,
-        &[("period", vec3(g.period[0] as f32, g.period[1] as f32, 0.0)), ("grids", grids)],
+        &[("period", vec3(g.period()[0] as f32, g.period()[1] as f32, 0.0)), ("grids", grids)],
     )
 }
 

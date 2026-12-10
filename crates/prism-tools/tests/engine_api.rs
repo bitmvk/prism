@@ -9,7 +9,7 @@ use prism_core::params::{ParamKind, ParamSpec, ParamValue};
 use prism_core::tool::*;
 use prism_core::{
     BitDepth, ColorSpace, Combine, DeviceLimits, Engine, OutputTarget, Primaries, Pt, Rect,
-    RegisterError, Registry, RenderRequest, Size, TransferFn,
+    RegisterError, Registry, RenderRequest, Size, TransferFn, TransferTable,
 };
 use std::sync::Arc;
 
@@ -235,7 +235,7 @@ fn export_matches_screen_and_embeds_icc() {
     let cs = ColorSpace::from_icc(&icc).unwrap();
     assert_eq!(cs.transfer, TransferFn::Srgb);
     assert!(
-        (cs.primaries.r.x - 0.64).abs() < 1e-3 && (cs.primaries.white.x - 0.3127).abs() < 1e-3,
+        (cs.primaries.r().x - 0.64).abs() < 1e-3 && (cs.primaries.white().x - 0.3127).abs() < 1e-3,
         "{cs:?}"
     );
     let file = image::DynamicImage::from_decoder(dec).unwrap().to_rgba8();
@@ -1078,7 +1078,7 @@ fn output_targets_match_the_cpu_reference() {
     let mut rec = flat_record(&eng, "targets", 0.3);
     let table: Vec<f32> = (0..256).map(|i| (i as f32 / 255.0).powf(2.0)).collect();
     rec.output = OutputTarget {
-        space: ColorSpace::new("table", Primaries::REC709, TransferFn::Table(table.into())),
+        space: ColorSpace::new("table", Primaries::REC709, TransferFn::Table(TransferTable::new(table).unwrap())),
         bit_depth: BitDepth::F16,
         dither: false,
         peak_nits: None,

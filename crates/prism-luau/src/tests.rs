@@ -1358,16 +1358,8 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
         f_number: None,
         crop_factor: Some(1.5),
     }));
-    let grid = |n: u32, g: f32| GainGrid {
-        points: [n, 2],
-        origin: [0.0, 0.0],
-        spacing: [0.5, 1.0],
-        gains: vec![g; n as usize * 2],
-    };
-    c.shading = Some(Arc::new(GainMap {
-        period: [2, 1],
-        grids: vec![grid(2, 1.0), grid(3, 1.5)],
-    }));
+    let grid = |n: u32, g: f32| GainGrid::new([n, 2], [0.0, 0.0], [0.5, 1.0], vec![g; n as usize * 2]).unwrap();
+    c.shading = Some(Arc::new(GainMap::new([2, 1], vec![grid(2, 1.0), grid(3, 1.5)]).unwrap()));
     assert_eq!(read(&c, "lens"), "Make/Cam//50mm/50/nil/1.5");
     assert_eq!(read(&c, "profile"), "Cam lens/-0.25,0.5,0/true");
     assert_eq!(read(&c, "profile"), "Cam lens/-0.25,0.5,0/true");

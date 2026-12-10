@@ -94,15 +94,9 @@ fn camera_gain_map_flattens_the_falloff() {
         })
         .collect();
     let rec = record(&eng, "vig-camera", K, |img| {
-        img.shading = Some(Arc::new(GainMap {
-            period: [1, 1],
-            grids: vec![GainGrid {
-                points: [nx, ny],
-                origin: [0.0, 0.0],
-                spacing: [1.0 / (nx - 1) as f32, 1.0 / (ny - 1) as f32],
-                gains,
-            }],
-        }));
+        let spacing = [1.0 / (nx - 1) as f32, 1.0 / (ny - 1) as f32];
+        let grid = GainGrid::new([nx, ny], [0.0, 0.0], spacing, gains).unwrap();
+        img.shading = Some(Arc::new(GainMap::single(grid)));
     });
     check(&eng, rec, 0.04);
 }
@@ -153,11 +147,7 @@ fn shading_map() -> GainMap {
     let (nx, ny) = (41u32, 31u32);
     let grids = [(0, 0), (1, 0), (0, 1), (1, 1)]
         .into_iter()
-        .map(|site| GainGrid {
-            points: [nx, ny],
-            origin: [0.0, 0.0],
-            spacing: [1.0 / (nx - 1) as f32, 1.0 / (ny - 1) as f32],
-            gains: (0..ny)
+        .map(|site| GainGrid::new([nx, ny], [0.0, 0.0], [1.0 / (nx - 1) as f32, 1.0 / (ny - 1) as f32], (0..ny)
                 .flat_map(|j| (0..nx).map(move |i| (i, j)))
                 .map(|(i, j)| {
                     1.0 / shading_falloff(
@@ -166,13 +156,9 @@ fn shading_map() -> GainMap {
                         j as f32 / (ny - 1) as f32,
                     )
                 })
-                .collect(),
-        })
+                .collect()).unwrap())
         .collect();
-    GainMap {
-        period: [2, 2],
-        grids,
-    }
+    GainMap::new([2, 2], grids).unwrap()
 }
 
 fn shaded_record(eng: &Engine, name: &str) -> EditRecord {

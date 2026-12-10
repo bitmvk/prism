@@ -180,7 +180,7 @@ pub(crate) fn white_balance_pick(
     ));
     let as_shot = Cct { kelvin: as_shot_kelvin.into(), tint: as_shot_tint.into() }.xy();
     let xyz = working.to_xyz().apply(rgb.map(f64::from));
-    let scene_light_xyz = bradford(working.primaries.white, as_shot).apply(xyz);
+    let scene_light_xyz = bradford(working.primaries.white(), as_shot).apply(xyz);
     let sum: f64 = scene_light_xyz.iter().sum();
     if scene_light_xyz.iter().any(|v| !v.is_finite() || *v <= 0.0) {
         return Err("That color can't be made neutral");

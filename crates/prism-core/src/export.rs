@@ -388,7 +388,7 @@ enum Cicp {
 
 fn cicp_primaries(p: &Primaries) -> Option<Cicp> {
     let close = |a: &Primaries, b: &Primaries| {
-        [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.white, b.white)]
+        [(a.r(), b.r()), (a.g(), b.g()), (a.b(), b.b()), (a.white(), b.white())]
             .iter()
             .all(|(x, y)| (x.x - y.x).abs() < 1e-4 && (x.y - y.y).abs() < 1e-4)
     };

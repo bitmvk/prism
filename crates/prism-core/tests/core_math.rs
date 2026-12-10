@@ -1,6 +1,6 @@
 
 use prism_core::color::{
-    Cct, Chromaticity, ColorSpace, IccParametric, Primaries, TransferFn, bradford, cct_to_xy,
+    Cct, Chromaticity, ColorSpace, IccParametric, Primaries, TransferFn, TransferTable, bradford, cct_to_xy,
     rgb_matrix,
 };
 use prism_core::geom::{Mat3, Pt, homography, solve_inverse};
@@ -39,7 +39,7 @@ fn matrices_roundtrip_and_adapt() {
         "Bradford adaptation keeps D65 white neutral in ProPhoto's D50: {w:?}"
     );
     assert_eq!(
-        bradford(Primaries::REC709.white, Primaries::REC709.white)
+        bradford(Primaries::REC709.white(), Primaries::REC709.white())
             .apply([1.0, 2.0, 3.0])
             .map(|v| (v * 1e6).round()),
         [1e6, 2e6, 3e6]
@@ -59,10 +59,8 @@ fn transfer_functions_roundtrip() {
         f: 0.0,
     });
     let table = TransferFn::Table(
-        (0..1024)
-            .map(|i| (i as f32 / 1023.0).powf(1.8))
-            .collect::<Vec<_>>()
-            .into(),
+        TransferTable::new((0..1024).map(|i| (i as f32 / 1023.0).powf(1.8)).collect::<Vec<_>>())
+            .unwrap(),
     );
     for tf in [
         TransferFn::Linear,
@@ -96,9 +94,9 @@ fn icc_write_parse_roundtrip() {
         let cs = ColorSpace::builtin(name).unwrap();
         let back = ColorSpace::from_icc(&prism_core::icc::write(&cs)).unwrap();
         for (a, b) in [
-            (cs.primaries.r, back.primaries.r),
-            (cs.primaries.g, back.primaries.g),
-            (cs.primaries.white, back.primaries.white),
+            (cs.primaries.r(), back.primaries.r()),
+            (cs.primaries.g(), back.primaries.g()),
+            (cs.primaries.white(), back.primaries.white()),
         ] {
             assert!(
                 close(a.x, b.x, 2e-4) && close(a.y, b.y, 2e-4),

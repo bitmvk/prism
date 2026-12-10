@@ -1967,7 +1967,7 @@ impl<'a> Exec<'a> {
                 let rgb = self.run_graph(&raw.demosaic, &linear, None, 1.0)?;
                 linear = Frm { img: rgb, ..linear };
                 let xyz_to_working = self.rec.working.to_xyz().inverse().unwrap();
-                let adapt = bradford(Chromaticity::D65, self.rec.working.primaries.white);
+                let adapt = bradford(Chromaticity::D65, self.rec.working.primaries.white());
                 xyz_to_working.mul(&adapt).mul(&m.cam_to_xyz)
             }
         };

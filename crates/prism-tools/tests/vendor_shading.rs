@@ -77,7 +77,7 @@ fn vendor_shading_tables_are_plausible_and_used() {
         found += 1;
         *shaded.entry(ext).or_default() += 1;
         let grid = map
-            .grids
+            .grids()
             .first()
             .unwrap_or_else(|| panic!("{name}: no gain grid"));
         let centre = grid.gain_at(0.5, 0.5);

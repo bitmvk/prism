@@ -20,15 +20,68 @@ impl Chromaticity {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum ColorError {
+    #[error("primaries {0:?} do not span a colour space")]
+    DegeneratePrimaries([Chromaticity; 4]),
+    #[error("a transfer table interpolates between at least {MIN_TRANSFER_TABLE_SAMPLES} samples, not {0}")]
+    TransferTableTooShort(usize),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "PrimariesFields")]
 pub struct Primaries {
-    pub r: Chromaticity,
-    pub g: Chromaticity,
-    pub b: Chromaticity,
-    pub white: Chromaticity,
+    r: Chromaticity,
+    g: Chromaticity,
+    b: Chromaticity,
+    white: Chromaticity,
+}
+
+#[derive(Deserialize)]
+struct PrimariesFields {
+    r: Chromaticity,
+    g: Chromaticity,
+    b: Chromaticity,
+    white: Chromaticity,
+}
+
+impl TryFrom<PrimariesFields> for Primaries {
+    type Error = ColorError;
+    fn try_from(f: PrimariesFields) -> Result<Primaries, ColorError> {
+        Primaries::new(f.r, f.g, f.b, f.white)
+    }
 }
 
 impl Primaries {
+    pub fn new(
+        r: Chromaticity,
+        g: Chromaticity,
+        b: Chromaticity,
+        white: Chromaticity,
+    ) -> Result<Primaries, ColorError> {
+        let p = Primaries { r, g, b, white };
+        match p.checked_to_xyz() {
+            Some(_) => Ok(p),
+            None => Err(ColorError::DegeneratePrimaries([r, g, b, white])),
+        }
+    }
+
+    pub fn r(&self) -> Chromaticity {
+        self.r
+    }
+
+    pub fn g(&self) -> Chromaticity {
+        self.g
+    }
+
+    pub fn b(&self) -> Chromaticity {
+        self.b
+    }
+
+    pub fn white(&self) -> Chromaticity {
+        self.white
+    }
+
     pub const REC709: Primaries = Primaries {
         r: Chromaticity::new(0.64, 0.33),
         g: Chromaticity::new(0.30, 0.60),
@@ -67,17 +120,19 @@ impl Primaries {
     };
 
     pub fn to_xyz(&self) -> Mat3 {
+        self.checked_to_xyz().expect("Primaries::new refuses primaries that span no colour space")
+    }
+
+    fn checked_to_xyz(&self) -> Option<Mat3> {
         let (r, g, b) = (self.r.to_xyz(), self.g.to_xyz(), self.b.to_xyz());
-        let m = Mat3::from_cols(r, g, b);
-        let s = m
-            .inverse()
-            .expect("degenerate primaries")
-            .apply(self.white.to_xyz());
-        Mat3::from_cols(
+        let s = Mat3::from_cols(r, g, b).inverse()?.apply(self.white.to_xyz());
+        let m = Mat3::from_cols(
             [r[0] * s[0], r[1] * s[0], r[2] * s[0]],
             [g[0] * s[1], g[1] * s[1], g[2] * s[1]],
             [b[0] * s[2], b[1] * s[2], b[2] * s[2]],
-        )
+        );
+        let finite = m.0.iter().flatten().all(|v| v.is_finite());
+        (finite && m.inverse().is_some()).then_some(m)
     }
 }
 
@@ -148,7 +203,49 @@ pub enum TransferFn {
     Pq,
     Hlg,
     Parametric(IccParametric),
-    Table(Arc<[f32]>),
+    Table(TransferTable),
+}
+
+const MIN_TRANSFER_TABLE_SAMPLES: usize = 2;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Arc<[f32]>", into = "Arc<[f32]>")]
+pub struct TransferTable(Arc<[f32]>);
+
+impl TransferTable {
+    pub fn new(samples: impl Into<Arc<[f32]>>) -> Result<TransferTable, ColorError> {
+        let samples = samples.into();
+        if samples.len() < MIN_TRANSFER_TABLE_SAMPLES {
+            return Err(ColorError::TransferTableTooShort(samples.len()));
+        }
+        Ok(TransferTable(samples))
+    }
+
+    pub fn samples(&self) -> &[f32] {
+        &self.0
+    }
+
+    fn decode(&self, v: f64) -> f64 {
+        let t = &self.0;
+        let last = t.len() - 1;
+        let x = v.clamp(0.0, 1.0) * last as f64;
+        let i = (x.floor() as usize).min(last - 1);
+        let f = x - i as f64;
+        t[i] as f64 * (1.0 - f) + t[i + 1] as f64 * f
+    }
+}
+
+impl TryFrom<Arc<[f32]>> for TransferTable {
+    type Error = ColorError;
+    fn try_from(samples: Arc<[f32]>) -> Result<TransferTable, ColorError> {
+        TransferTable::new(samples)
+    }
+}
+
+impl From<TransferTable> for Arc<[f32]> {
+    fn from(t: TransferTable) -> Arc<[f32]> {
+        t.0
+    }
 }
 
 const PQ_M1: f64 = 2610.0 / 16384.0;
@@ -186,13 +283,7 @@ impl TransferFn {
                 }
             }
             TransferFn::Parametric(p) => p.decode(v),
-            TransferFn::Table(t) => {
-                let n = t.len() - 1;
-                let x = v.clamp(0.0, 1.0) * n as f64;
-                let i = (x.floor() as usize).min(n.saturating_sub(1));
-                let f = x - i as f64;
-                t[i] as f64 * (1.0 - f) + t[(i + 1).min(n)] as f64 * f
-            }
+            TransferFn::Table(t) => t.decode(v),
         }
     }
 
@@ -272,7 +363,7 @@ pub fn rgb_matrix(from: &Primaries, to: &Primaries) -> Mat3 {
     };
     to.to_xyz()
         .inverse()
-        .unwrap()
+        .expect("Primaries::new keeps only invertible XYZ matrices")
         .mul(&adapt)
         .mul(&from.to_xyz())
 }
@@ -440,10 +531,10 @@ impl WorkingSpace {
     }
 
     pub fn to_xyz_d65(&self) -> Mat3 {
-        let adapt = if self.primaries.white == Chromaticity::D65 {
+        let adapt = if self.primaries.white() == Chromaticity::D65 {
             Mat3::IDENTITY
         } else {
-            bradford(self.primaries.white, Chromaticity::D65)
+            bradford(self.primaries.white(), Chromaticity::D65)
         };
         adapt.mul(&self.to_xyz())
     }
@@ -525,5 +616,34 @@ mod tests {
         let hlg = TransferFn::Hlg.encode(HLG_SDR_WHITE_SCENE_LIGHT);
         assert!((hlg - 0.75).abs() < 1e-4, "HLG reference white is signal 0.75: {hlg}");
         assert!((pq - 0.58).abs() < 1e-2, "BT.2408 203 nits is PQ signal 0.58: {pq}");
+    }
+
+    #[test]
+    fn every_named_primaries_pass_the_checked_constructor() {
+        for p in [
+            Primaries::REC709,
+            Primaries::DISPLAY_P3,
+            Primaries::REC2020,
+            Primaries::PROPHOTO,
+            Primaries::ACES_AP1,
+            Primaries::ADOBE_RGB,
+        ] {
+            assert_eq!(Primaries::new(p.r, p.g, p.b, p.white), Ok(p));
+        }
+    }
+
+    #[test]
+    fn collinear_primaries_and_one_sample_transfer_tables_do_not_load() {
+        let srgb = serde_json::to_value(OutputTarget::default()).unwrap();
+        let mut collinear = srgb.clone();
+        collinear["space"]["primaries"]["b"] = serde_json::json!({ "x": 0.47, "y": 0.465 });
+        let err = serde_json::from_value::<OutputTarget>(collinear).unwrap_err();
+        assert!(err.to_string().contains("do not span a colour space"), "{err}");
+        let mut short = srgb.clone();
+        short["space"]["transfer"] = serde_json::json!({ "Table": [0.5] });
+        let err = serde_json::from_value::<OutputTarget>(short).unwrap_err();
+        assert!(err.to_string().contains("at least 2 samples, not 1"), "{err}");
+        assert_eq!(serde_json::from_value::<OutputTarget>(srgb).unwrap(), OutputTarget::default());
+        assert_eq!(TransferTable::new(Vec::new()), Err(ColorError::TransferTableTooShort(0)));
     }
 }

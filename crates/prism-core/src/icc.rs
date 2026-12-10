@@ -1,6 +1,8 @@
-use crate::color::{Chromaticity, ColorSpace, IccParametric, Primaries, TransferFn, bradford};
+use crate::color::{
+    Chromaticity, ColorError, ColorSpace, IccParametric, Primaries, TransferFn, TransferTable,
+    bradford,
+};
 use crate::geom::Mat3;
-use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum IccError {
@@ -8,6 +10,8 @@ pub enum IccError {
     Malformed,
     #[error("ICC profile is not a matrix/TRC RGB profile (missing tag {0})")]
     MissingTag(&'static str),
+    #[error("ICC profile describes no usable colour space: {0}")]
+    Unusable(#[from] ColorError),
 }
 
 const D50: Chromaticity = Chromaticity::D50;
@@ -56,7 +60,7 @@ fn trc(t: &[u8]) -> Result<TransferFn, IccError> {
                     let table: Result<Vec<f32>, _> = (0..n)
                         .map(|i| be_u16(t, 12 + 2 * i).map(|v| v as f32 / 65535.0))
                         .collect();
-                    Ok(TransferFn::Table(Arc::from(table?)))
+                    Ok(TransferFn::Table(TransferTable::new(table?)?))
                 }
             }
         }
@@ -135,12 +139,12 @@ pub fn parse(b: &[u8]) -> Result<ColorSpace, IccError> {
             (bradford(w, D50).inverse().unwrap(), w)
         }
     };
-    let primaries = Primaries {
-        r: chroma(undo_d50_adaptation_of_colorants.apply(r)),
-        g: chroma(undo_d50_adaptation_of_colorants.apply(g)),
-        b: chroma(undo_d50_adaptation_of_colorants.apply(bl)),
+    let primaries = Primaries::new(
+        chroma(undo_d50_adaptation_of_colorants.apply(r)),
+        chroma(undo_d50_adaptation_of_colorants.apply(g)),
+        chroma(undo_d50_adaptation_of_colorants.apply(bl)),
         white,
-    };
+    )?;
     Ok(ColorSpace {
         name: "icc".into(),
         primaries,
@@ -219,7 +223,7 @@ fn trc_tag(tf: &TransferFn) -> Vec<u8> {
 }
 
 pub fn write(space: &ColorSpace) -> Vec<u8> {
-    let to_d50 = bradford(space.primaries.white, D50);
+    let to_d50 = bradford(space.primaries.white(), D50);
     let m = to_d50.mul(&space.primaries.to_xyz());
     let col = |i: usize| [m.0[0][i], m.0[1][i], m.0[2][i]];
     let mut chad = b"sf32\0\0\0\0".to_vec();

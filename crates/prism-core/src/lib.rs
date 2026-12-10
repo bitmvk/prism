@@ -20,7 +20,10 @@ mod vendor_warp;
 mod warp;
 pub mod wgsl;
 
-pub use color::{BitDepth, ColorSpace, OutputTarget, Primaries, TransferFn, WorkingSpace};
+pub use color::{
+    BitDepth, ColorError, ColorSpace, OutputTarget, Primaries, TransferFn, TransferTable,
+    WorkingSpace,
+};
 pub use edit::{
     Blend, Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, StackEntry,
 };

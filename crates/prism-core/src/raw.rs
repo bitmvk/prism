@@ -620,7 +620,8 @@ fn dng_lens_warp(raw: &RawImage, dev: &Develop, list3: Option<&[u8]>) -> Option<
 }
 
 pub(crate) fn binnable(g: &GainMap, cfa: &Cfa) -> bool {
-    cfa.width.is_multiple_of(g.period[0].max(1)) && cfa.height.is_multiple_of(g.period[1].max(1))
+    let [pw, ph] = g.period();
+    cfa.width.is_multiple_of(pw) && cfa.height.is_multiple_of(ph)
 }
 
 fn shading(raw: &RawImage, dev: &Develop, lists: &[Option<Vec<u8>>; 2]) -> Option<GainMap> {
@@ -2030,7 +2031,7 @@ mod tests {
         assert!((lens.crop_factor.unwrap() - 24.0 / 6.9).abs() < 1e-4);
 
         let gm = img.shading.as_ref().expect("gain map");
-        assert_eq!(gm.period, [2, 2]);
+        assert_eq!(gm.period(), [2, 2]);
         let SourcePixels::Mosaic(m) = &img.pixels else {
             panic!("CFA source")
         };
@@ -2114,7 +2115,7 @@ mod tests {
         assert!(w.ratio(0, 1.0) > w.ratio(2, 1.0));
         assert!((w.ratio(0, 1.0) - 1.0).abs() < 1e-4, "{}", w.ratio(0, 1.0));
         let gm = img.shading.as_ref().expect("radial gains");
-        assert_eq!(gm.period, [1, 1]);
+        assert_eq!(gm.period(), [1, 1]);
         assert!(gm.gain_at(0, 0, img.size) > 1.3);
         let binned = bin_source_image(&img, 2);
         assert_eq!(binned.lens_warp, img.lens_warp);
@@ -2123,15 +2124,9 @@ mod tests {
     #[test]
     fn binned_sources_keep_only_shading_whose_period_divides_the_cfa() {
         use crate::io::GainGrid;
-        let grid = GainGrid {
-            points: [1, 1],
-            origin: [0.5, 0.5],
-            spacing: [1.0, 1.0],
-            gains: vec![1.5],
-        };
-        let map = |period: [u32; 2]| GainMap {
-            period,
-            grids: vec![grid.clone(); (period[0] * period[1]) as usize],
+        let grid = GainGrid::new([1, 1], [0.5, 0.5], [1.0, 1.0], vec![1.5]).unwrap();
+        let map = |period: [u32; 2]| {
+            GainMap::new(period, vec![grid.clone(); (period[0] * period[1]) as usize]).unwrap()
         };
         let source = |g: GainMap| {
             let mut img = SourceImage::new(

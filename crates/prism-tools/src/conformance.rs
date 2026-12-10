@@ -905,21 +905,19 @@ fn vignetted(rng: &mut Rng, w: u32, h: u32, k: [f32; 3]) -> CpuImage {
 }
 
 fn gain_map(rng: &mut Rng) -> prism_core::io::GainMap {
-    let period = [[1, 1], [2, 2], [2, 1], [0, 1]][rng.below(4)];
-    let cells = (period[0] * period[1]) as usize + usize::from(rng.chance(20));
-    let grids = (0..cells)
+    let period = [[1, 1], [2, 2], [2, 1]][rng.below(3)];
+    let grids = (0..period[0] * period[1])
         .map(|_| {
             let points = [1 + rng.below(40) as u32, 1 + rng.below(30) as u32];
-            let n = (points[0] * points[1]) as usize - usize::from(rng.chance(30));
-            prism_core::io::GainGrid {
-                points,
-                origin: [rng.uniform(-0.1, 0.1), rng.uniform(-0.1, 0.1)],
-                spacing: [rng.uniform(0.01, 0.5), rng.uniform(0.01, 0.5)],
-                gains: (0..n).map(|_| rng.uniform_or_edge(0.9, 2.5, &[0.25, 8.0, 8.5, 0.2])).collect(),
-            }
+            let gains = (0..points[0] * points[1])
+                .map(|_| rng.uniform_or_edge(0.9, 2.5, &[0.25, 8.0, 8.5, 0.2]))
+                .collect();
+            let origin = [rng.uniform(-0.1, 0.1), rng.uniform(-0.1, 0.1)];
+            let spacing = [rng.uniform(0.01, 0.5), rng.uniform(0.01, 0.5)];
+            prism_core::io::GainGrid::new(points, origin, spacing, gains).unwrap()
         })
         .collect();
-    prism_core::io::GainMap { period, grids }
+    prism_core::io::GainMap::new(period, grids).unwrap()
 }
 
 #[test]
@@ -1338,8 +1336,8 @@ fn timings() {
 
     let status = vignette.callbacks.status.clone().unwrap();
     let mut shaded = ctx(0.03);
-    let grid = prism_core::io::GainGrid { points: [64, 48], origin: [0.0, 0.0], spacing: [0.016, 0.021], gains: vec![1.5; 64 * 48] };
-    shaded.shading = Some(std::sync::Arc::new(prism_core::io::GainMap { period: [2, 2], grids: vec![grid; 4] }));
+    let grid = prism_core::io::GainGrid::new([64, 48], [0.0, 0.0], [0.016, 0.021], vec![1.5; 64 * 48]).unwrap();
+    shaded.shading = Some(std::sync::Arc::new(prism_core::io::GainMap::new([2, 2], vec![grid; 4]).unwrap()));
     let probe = crate::vignette_correction::correction(&shaded, &CpuImage { size: Size::new(0, 0), data: vec![] });
     show(
         "vignette status, 4 × 64 × 48 gains",

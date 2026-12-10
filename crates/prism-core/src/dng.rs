@@ -34,12 +34,13 @@ impl OpcodeGainMap {
             .step_by(np)
             .copied()
             .collect();
-        GainGrid {
-            points: [self.points_h, self.points_v],
-            origin: [self.origin_h as f32, self.origin_v as f32],
-            spacing: [self.spacing_h as f32, self.spacing_v as f32],
+        GainGrid::new(
+            [self.points_h, self.points_v],
+            [self.origin_h as f32, self.origin_v as f32],
+            [self.spacing_h as f32, self.spacing_v as f32],
             gains,
-        }
+        )
+        .expect("parse_gain_map checked the point and plane counts against the gains")
     }
 }
 
@@ -264,26 +265,24 @@ pub(crate) fn to_gain_map(lists: &[(Stage, Layout, Vec<OpcodeGainMap>)]) -> Opti
                 let grid = &frame_space_planes[mi][map_plane as usize];
                 cell = Some(match cell {
                     None => grid.clone(),
-                    Some(prev) => multiply(prev, grid),
+                    Some(prev) => prev.times(grid),
                 });
             }
-            grids.push(cell.unwrap_or_else(|| GainGrid {
-                points: [1, 1],
-                origin: [0.5, 0.5],
-                spacing: [1.0, 1.0],
-                gains: vec![1.0],
+            grids.push(cell.unwrap_or_else(|| {
+                GainGrid::new([1, 1], [0.5, 0.5], [1.0, 1.0], vec![1.0])
+                    .expect("one point holds one gain")
             }));
         }
     }
-    Some(GainMap { period, grids })
+    Some(GainMap::new(period, grids).expect("one grid per cell of the period"))
 }
 
 fn to_frame(g: &GainGrid, l: &Layout) -> GainGrid {
     let stage_to_crop_pixel_centre_fractions = |i: usize| {
         let k = l.stage[i] as f32 / l.crop[i] as f32;
         (
-            g.origin[i] * k - l.crop_origin[i] as f32 / l.crop[i] as f32,
-            g.spacing[i] * k,
+            g.origin()[i] * k - l.crop_origin[i] as f32 / l.crop[i] as f32,
+            g.spacing()[i] * k,
         )
     };
     let crop_axes = [
@@ -293,14 +292,14 @@ fn to_frame(g: &GainGrid, l: &Layout) -> GainGrid {
     let (swap, flip_x, flip_y) = l.orientation.fractional();
     let flips = [flip_x, flip_y];
     let crop_axis_read_by_frame_axis = if swap { [1, 0] } else { [0, 1] };
-    let n = g.points.map(|p| p as usize);
+    let n = g.points().map(|p| p as usize);
     let mut origin = [0.0; 2];
     let mut spacing = [0.0; 2];
     let mut points = [0; 2];
     for a in 0..2 {
         let c = crop_axis_read_by_frame_axis[a];
         let (o, s) = crop_axes[c];
-        points[a] = g.points[c];
+        points[a] = g.points()[c];
         spacing[a] = s;
         origin[a] = if flips[c] {
             1.0 - (o + s * (n[c] - 1) as f32)
@@ -308,7 +307,7 @@ fn to_frame(g: &GainGrid, l: &Layout) -> GainGrid {
             o
         };
     }
-    let mut gains = Vec::with_capacity(g.gains.len());
+    let mut gains = Vec::with_capacity(g.gains().len());
     for b in 0..points[1] as usize {
         for a in 0..points[0] as usize {
             let mut idx = [0usize; 2];
@@ -319,27 +318,10 @@ fn to_frame(g: &GainGrid, l: &Layout) -> GainGrid {
                     idx[c] = n[c] - 1 - idx[c];
                 }
             }
-            gains.push(g.gains[idx[1] * n[0] + idx[0]]);
+            gains.push(g.gains()[idx[1] * n[0] + idx[0]]);
         }
     }
-    GainGrid {
-        points,
-        origin,
-        spacing,
-        gains,
-    }
-}
-
-fn multiply(mut a: GainGrid, b: &GainGrid) -> GainGrid {
-    let nx = a.points[0] as usize;
-    for (i, g) in a.gains.iter_mut().enumerate() {
-        let (x, y) = ((i % nx) as f32, (i / nx) as f32);
-        *g *= b.gain_at(
-            a.origin[0] + a.spacing[0] * x,
-            a.origin[1] + a.spacing[1] * y,
-        );
-    }
-    a
+    GainGrid::new(points, origin, spacing, gains).expect("reorienting a grid keeps its point count")
 }
 
 fn lcm(a: u32, b: u32) -> u32 {
@@ -670,32 +652,26 @@ pub(crate) fn vignette_grid(vignettes: &[(OpcodeVignette, StageFrame)]) -> Optio
     if gains.iter().all(|g| (g - 1.0).abs() < 1e-3) {
         return None;
     }
-    Some(GainGrid {
-        points: [n, n],
-        origin: [0.0, 0.0],
-        spacing: [1.0 / (n - 1) as f32; 2],
-        gains,
-    })
+    Some(
+        GainGrid::new([n, n], [0.0, 0.0], [1.0 / (n - 1) as f32; 2], gains)
+            .expect("one gain per point of the vignette grid"),
+    )
 }
 
 pub(crate) fn with_radial(map: Option<GainMap>, radial: GainGrid) -> GainMap {
     match map {
-        None => GainMap {
-            period: [1, 1],
-            grids: vec![radial],
-        },
-        Some(mut m) => {
-            let dense = |a: &GainGrid| a.points[0] as u64 * a.points[1] as u64;
-            let on_denser: u64 = m.grids.iter().map(|g| dense(g).max(dense(&radial))).sum();
-            let may_grow = on_denser <= ProbeValue::MAX_DATA as u64;
-            for g in &mut m.grids {
-                *g = if !may_grow || dense(g) >= dense(&radial) {
-                    multiply(g.clone(), &radial)
+        None => GainMap::single(radial),
+        Some(m) => {
+            let dense = |a: &GainGrid| a.gains().len();
+            let on_denser: usize = m.grids().iter().map(|g| dense(g).max(dense(&radial))).sum();
+            let may_grow = on_denser <= ProbeValue::MAX_DATA;
+            m.map_grids(|g| {
+                if !may_grow || dense(&g) >= dense(&radial) {
+                    g.times(&radial)
                 } else {
-                    multiply(radial.clone(), g)
-                };
-            }
-            m
+                    radial.clone().times(&g)
+                }
+            })
         }
     }
 }
@@ -844,7 +820,7 @@ pub(crate) mod tests {
                 cfa_period: [2, 2],
             };
             let gm = to_gain_map(&[(Stage::Cfa, layout, maps.clone())]).unwrap();
-            assert_eq!(gm.period, [2, 2]);
+            assert_eq!(gm.period(), [2, 2]);
             let size = if o.transposes() {
                 Size::new(ch, cw)
             } else {
@@ -896,7 +872,7 @@ pub(crate) mod tests {
             cfa_period: [2, 2],
         };
         let gm = to_gain_map(&[(Stage::Rgb, layout, maps)]).unwrap();
-        assert_eq!(gm.period, [2, 2], "pitch 1, but per-colour planes repeat with the CFA");
+        assert_eq!(gm.period(), [2, 2], "pitch 1, but per-colour planes repeat with the CFA");
         let size = Size::new(4, 4);
         assert_eq!(gm.gain_at(0, 0, size), 2.0);
         assert_eq!(gm.gain_at(1, 0, size), 3.0);
@@ -1255,21 +1231,13 @@ pub(crate) mod tests {
         let r2 = (150.5f64.powi(2) + 100.5f64.powi(2)) / (150f64.powi(2) + 100f64.powi(2));
         let want = 1.0 + 0.4 * r2 - 0.1 * r2 * r2 + 0.05 * r2 * r2 * r2;
         assert!((grid.gain_at(0.0, 0.0) as f64 - want).abs() < 1e-3);
-        let site = |g: f32| GainGrid {
-            points: [1, 1],
-            origin: [0.5, 0.5],
-            spacing: [1.0, 1.0],
-            gains: vec![g],
-        };
-        let map = GainMap {
-            period: [2, 1],
-            grids: vec![site(1.0), site(2.0)],
-        };
+        let site = |g: f32| GainGrid::new([1, 1], [0.5, 0.5], [1.0, 1.0], vec![g]).unwrap();
+        let map = GainMap::new([2, 1], vec![site(1.0), site(2.0)]).unwrap();
         let both = with_radial(Some(map), grid.clone());
-        assert_eq!(both.period, [2, 1]);
+        assert_eq!(both.period(), [2, 1]);
         let corner = grid.gain_at(0.0, 0.0);
-        assert!((both.grids[1].gain_at(0.0, 0.0) - 2.0 * corner).abs() < 1e-4);
-        assert!((both.grids[0].gain_at(0.5, 0.5) - 1.0).abs() < 1e-4);
+        assert!((both.grids()[1].gain_at(0.0, 0.0) - 2.0 * corner).abs() < 1e-4);
+        assert!((both.grids()[0].gain_at(0.5, 0.5) - 1.0).abs() < 1e-4);
         assert!(parse_vignettes(&opcode_list(&[(FIX_VIGNETTE_RADIAL_ID, vec![0; 55])])).is_empty(), "malformed parameters are ignored");
     }
 
@@ -1292,21 +1260,13 @@ pub(crate) mod tests {
         assert!(grid([9.0, 0.0, 0.0, 0.0, 0.0]).is_none());
         assert!(grid([-0.9, 0.0, 0.0, 0.0, 0.0]).is_none());
         let radial = grid([0.4, 0.0, 0.0, 0.0, 0.0]).unwrap();
-        let cell = GainGrid {
-            points: [2, 2],
-            origin: [0.0, 0.0],
-            spacing: [1.0, 1.0],
-            gains: vec![2.0; 4],
-        };
-        let map = GainMap {
-            period: [8, 8],
-            grids: vec![cell; 64],
-        };
+        let cell = GainGrid::new([2, 2], [0.0, 0.0], [1.0, 1.0], vec![2.0; 4]).unwrap();
+        let map = GainMap::new([8, 8], vec![cell; 64]).unwrap();
         let both = with_radial(Some(map), radial.clone());
-        let total: usize = both.grids.iter().map(|g| g.gains.len()).sum();
+        let total: usize = both.grids().iter().map(|g| g.gains().len()).sum();
         assert_eq!(total, 64 * 4);
         assert!(total <= ProbeValue::MAX_DATA);
-        assert!((both.grids[5].gain_at(0.0, 0.0) - 2.0 * radial.gain_at(0.0, 0.0)).abs() < 1e-4);
+        assert!((both.grids()[5].gain_at(0.0, 0.0) - 2.0 * radial.gain_at(0.0, 0.0)).abs() < 1e-4);
     }
 
     #[test]

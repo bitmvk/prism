@@ -202,23 +202,89 @@ pub struct LensInfo {
     pub crop_factor: Option<f32>,
 }
 
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum GainMapError {
+    #[error("a gain map repeats over at least one pixel each way, not a period of {0:?}")]
+    EmptyPeriod([u32; 2]),
+    #[error("a gain map with period {period:?} holds {expected} grids, not {found}")]
+    GridCount {
+        period: [u32; 2],
+        expected: u64,
+        found: usize,
+    },
+    #[error("a gain grid has at least one point each way, not {0:?}")]
+    EmptyGrid([u32; 2]),
+    #[error("a gain grid of {points:?} points holds {expected} gains, not {found}")]
+    GainCount {
+        points: [u32; 2],
+        expected: u64,
+        found: usize,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GainMap {
-    pub period: [u32; 2],
-    pub grids: Vec<GainGrid>,
+    period: [u32; 2],
+    grids: Vec<GainGrid>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GainGrid {
-    pub points: [u32; 2],
-    pub origin: [f32; 2],
-    pub spacing: [f32; 2],
-    pub gains: Vec<f32>,
+    points: [u32; 2],
+    origin: [f32; 2],
+    spacing: [f32; 2],
+    gains: Vec<f32>,
+}
+
+fn cell_count(n: [u32; 2]) -> u64 {
+    n[0] as u64 * n[1] as u64
 }
 
 impl GainGrid {
+    pub fn new(
+        points: [u32; 2],
+        origin: [f32; 2],
+        spacing: [f32; 2],
+        gains: Vec<f32>,
+    ) -> Result<GainGrid, GainMapError> {
+        if points.contains(&0) {
+            return Err(GainMapError::EmptyGrid(points));
+        }
+        let expected = cell_count(points);
+        if gains.len() as u64 != expected {
+            return Err(GainMapError::GainCount { points, expected, found: gains.len() });
+        }
+        Ok(GainGrid { points, origin, spacing, gains })
+    }
+
+    pub fn points(&self) -> [u32; 2] {
+        self.points
+    }
+
+    pub fn origin(&self) -> [f32; 2] {
+        self.origin
+    }
+
+    pub fn spacing(&self) -> [f32; 2] {
+        self.spacing
+    }
+
+    pub fn gains(&self) -> &[f32] {
+        &self.gains
+    }
+
+    pub(crate) fn times(mut self, other: &GainGrid) -> GainGrid {
+        let nx = self.points[0] as usize;
+        let ([ox, oy], [sx, sy]) = (self.origin, self.spacing);
+        for (i, g) in self.gains.iter_mut().enumerate() {
+            let (x, y) = ((i % nx) as f32, (i / nx) as f32);
+            *g *= other.gain_at(ox + sx * x, oy + sy * y);
+        }
+        self
+    }
+
     pub fn gain_at(&self, u: f32, v: f32) -> f32 {
-        let [nx, ny] = self.points.map(|n| n.max(1) as usize);
+        let [nx, ny] = self.points.map(|n| n as usize);
         let axis = |p: f32, o: f32, s: f32, n: usize| {
             let t = ((p - o) / s).clamp(0.0, (n - 1) as f32);
             let i = (t.floor() as usize).min(n.saturating_sub(2));
@@ -234,8 +300,36 @@ impl GainGrid {
 }
 
 impl GainMap {
+    pub fn new(period: [u32; 2], grids: Vec<GainGrid>) -> Result<GainMap, GainMapError> {
+        if period.contains(&0) {
+            return Err(GainMapError::EmptyPeriod(period));
+        }
+        let expected = cell_count(period);
+        if grids.len() as u64 != expected {
+            return Err(GainMapError::GridCount { period, expected, found: grids.len() });
+        }
+        Ok(GainMap { period, grids })
+    }
+
+    pub fn single(grid: GainGrid) -> GainMap {
+        GainMap { period: [1, 1], grids: vec![grid] }
+    }
+
+    pub fn period(&self) -> [u32; 2] {
+        self.period
+    }
+
+    pub fn grids(&self) -> &[GainGrid] {
+        &self.grids
+    }
+
+    pub(crate) fn map_grids(mut self, f: impl FnMut(GainGrid) -> GainGrid) -> GainMap {
+        self.grids = self.grids.into_iter().map(f).collect();
+        self
+    }
+
     pub fn gain_at(&self, x: u32, y: u32, size: Size) -> f32 {
-        let [pw, ph] = self.period.map(|p| p.max(1));
+        let [pw, ph] = self.period;
         let grid = &self.grids[((y % ph) * pw + x % pw) as usize];
         grid.gain_at(
             (x as f32 + 0.5) / size.w.max(1) as f32,
@@ -609,5 +703,37 @@ mod saved_record_tests {
     fn a_saved_record_with_an_id_at_or_past_next_id_is_a_typed_load_error() {
         let err = load_saved("past", vec![tool(3)], 3).unwrap_err();
         assert!(matches!(err, RecordError::Ids(IdError::NotBelowNext { next_id: 3, .. })), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod gain_map_tests {
+    use super::*;
+
+    fn flat(points: [u32; 2]) -> GainGrid {
+        GainGrid::new(points, [0.0, 0.0], [1.0, 1.0], vec![1.0; (points[0] * points[1]) as usize])
+            .unwrap()
+    }
+
+    #[test]
+    fn a_gain_map_holds_one_grid_per_cell_of_a_nonempty_period() {
+        assert_eq!(GainMap::new([0, 1], vec![]), Err(GainMapError::EmptyPeriod([0, 1])));
+        assert_eq!(
+            GainMap::new([2, 2], vec![flat([1, 1]); 3]),
+            Err(GainMapError::GridCount { period: [2, 2], expected: 4, found: 3 })
+        );
+        assert_eq!(GainMap::new([2, 1], vec![flat([1, 1]); 2]).unwrap().grids().len(), 2);
+    }
+
+    #[test]
+    fn a_gain_grid_holds_one_gain_per_point() {
+        assert_eq!(
+            GainGrid::new([2, 0], [0.0; 2], [1.0; 2], vec![]),
+            Err(GainMapError::EmptyGrid([2, 0]))
+        );
+        assert_eq!(
+            GainGrid::new([2, 2], [0.0; 2], [1.0; 2], vec![1.0; 3]),
+            Err(GainMapError::GainCount { points: [2, 2], expected: 4, found: 3 })
+        );
     }
 }
