@@ -1,11 +1,13 @@
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::LensWarp;
-use prism_core::params::{OptionKey, ParamPath, ParamSchema, ParamValue};
+use prism_core::params::{ParamPath, ParamSchema, ParamValue};
 use prism_core::registry::{Extension, RegisterError, Registry};
 use prism_core::tool::{Ctx, ToolDef};
 use prism_core::Params;
 use std::sync::Arc;
 
+#[macro_use]
+mod option_enum;
 pub mod ai_mask;
 #[cfg(test)]
 mod conformance;
@@ -158,19 +160,64 @@ const LENS_FOCAL_MAX: f32 = 1000.0;
 const FOCAL_RANGE: (f32, f32) = (0.05, 50.0);
 const DISTORT_MAX_K: f32 = 0.25;
 const OUTSIDE: Pt = Pt { x: -1e6, y: -1e6 };
-pub(crate) const ASPECT_KEYS: [&str; 8] = ["original", "free", "1_1", "4_5", "5_7", "3_4", "2_3", "9_16"];
-pub(crate) const ORIENTATION_KEYS: [&str; 3] = ["auto", "landscape", "portrait"];
-pub(crate) const TURN_KEYS: [&str; 4] = ["0", "90", "180", "270"];
-const ASPECT_FREE: usize = 1;
 
-pub fn geometry_quarter_turns(p: &Params) -> usize {
-    option_index_at(p, "crop.rotate90", &TURN_KEYS)
+option_enum!(pub enum CropAspect default Original {
+    Original = "original",
+    Free = "free",
+    Square = "1_1",
+    FourByFive = "4_5",
+    FiveBySeven = "5_7",
+    ThreeByFour = "3_4",
+    TwoByThree = "2_3",
+    NineBySixteen = "9_16",
+});
+
+option_enum!(pub enum CropOrientation default Auto {
+    Auto = "auto",
+    Landscape = "landscape",
+    Portrait = "portrait",
+});
+
+option_enum!(pub enum RightAngleTurn default Upright {
+    Upright = "0",
+    Quarter = "90",
+    Half = "180",
+    ThreeQuarter = "270",
+});
+
+impl CropAspect {
+    fn width_over_height(self, pre_frame: [f32; 2]) -> Option<f32> {
+        match self {
+            Self::Free => None,
+            Self::Original => Some(pre_frame[0] / pre_frame[1].max(1e-6)),
+            Self::Square => Some(1.0),
+            Self::FourByFive => Some(4.0 / 5.0),
+            Self::FiveBySeven => Some(5.0 / 7.0),
+            Self::ThreeByFour => Some(3.0 / 4.0),
+            Self::TwoByThree => Some(2.0 / 3.0),
+            Self::NineBySixteen => Some(9.0 / 16.0),
+        }
+    }
 }
 
-fn option_index_at(p: &Params, path: &str, keys: &[&str]) -> usize {
-    (p.at_as::<OptionKey>(&prism_core::ParamPath::from(path)))
-        .and_then(|chosen| keys.iter().position(|k| chosen == **k))
-        .unwrap_or(0)
+impl CropOrientation {
+    pub fn is_landscape(self, pre_frame: [f32; 2]) -> bool {
+        match self {
+            Self::Landscape => true,
+            Self::Portrait => false,
+            Self::Auto => pre_frame[0] >= pre_frame[1],
+        }
+    }
+}
+
+impl RightAngleTurn {
+    pub fn swaps_axes(self) -> bool {
+        matches!(self, Self::Quarter | Self::ThreeQuarter)
+    }
+}
+
+pub fn geometry_turn(p: &Params) -> RightAngleTurn {
+    RightAngleTurn::chosen_at(p, &ParamPath::from("crop.rotate90"))
 }
 const SCALE_RANGE: (f32, f32) = (50.0, 400.0);
 const VERTICAL_RANGE: (f32, f32) = (-100.0, 100.0);
@@ -181,9 +228,9 @@ pub const GUIDE_MAX: usize = 4;
 #[derive(Clone, Copy, Debug)]
 struct GeomParams {
     crop_rect: Rect,
-    crop_aspect: usize,
-    orientation: usize,
-    rotate90: usize,
+    crop_aspect: CropAspect,
+    orientation: CropOrientation,
+    rotate90: RightAngleTurn,
     flip_h: bool,
     flip_v: bool,
     distortion: f32,
@@ -215,9 +262,9 @@ impl GeomParams {
             crop_rect: p
                 .at_as(&prism_core::ParamPath::from("crop.rect"))
                 .unwrap_or_else(|| Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))),
-            crop_aspect: option_index_at(p, "crop.aspect", &ASPECT_KEYS),
-            orientation: option_index_at(p, "crop.orientation", &ORIENTATION_KEYS),
-            rotate90: option_index_at(p, "crop.rotate90", &TURN_KEYS),
+            crop_aspect: CropAspect::chosen_at(p, &ParamPath::from("crop.aspect")),
+            orientation: CropOrientation::chosen_at(p, &ParamPath::from("crop.orientation")),
+            rotate90: RightAngleTurn::chosen_at(p, &ParamPath::from("crop.rotate90")),
             flip_h: p.at_as(&prism_core::ParamPath::from("crop.flip_h")).unwrap_or(false),
             flip_v: p.at_as(&prism_core::ParamPath::from("crop.flip_v")).unwrap_or(false),
             distortion: f("geometry.distortion", 0.0),
@@ -262,7 +309,7 @@ impl GeomParams {
     }
 
     fn pre_crop_frame(&self, in_frame: [f32; 2]) -> [f32; 2] {
-        if (self.rotate90 & 1) != 0 {
+        if self.rotate90.swaps_axes() {
             [in_frame[1], in_frame[0]]
         } else {
             in_frame
@@ -292,28 +339,12 @@ fn lens_focal(ctx: &Ctx, in_frame: [f32; 2]) -> f32 {
 }
 
 pub fn geometry_target_aspect(
-    aspect: usize,
-    orientation: usize,
+    aspect: CropAspect,
+    orientation: CropOrientation,
     pre_frame: [f32; 2],
 ) -> Option<f32> {
-    if aspect == ASPECT_FREE {
-        return None;
-    }
-    let r = match aspect {
-        2 => 1.0,
-        3 => 4.0 / 5.0,
-        4 => 5.0 / 7.0,
-        5 => 3.0 / 4.0,
-        6 => 2.0 / 3.0,
-        7 => 9.0 / 16.0,
-        _ => pre_frame[0] / pre_frame[1].max(1e-6),
-    };
-    let landscape = match orientation {
-        1 => true,
-        2 => false,
-        _ => pre_frame[0] >= pre_frame[1],
-    };
-    Some(if landscape {
+    let r = aspect.width_over_height(pre_frame)?;
+    Some(if orientation.is_landscape(pre_frame) {
         r.max(1.0 / r)
     } else {
         r.min(1.0 / r)
@@ -322,10 +353,6 @@ pub fn geometry_target_aspect(
 
 pub fn geometry_pre_crop_frame(p: &Params, frame: Rect) -> [f32; 2] {
     GeomParams::from_params(p).pre_crop_frame([frame.width(), frame.height()])
-}
-
-fn target_aspect(aspect: usize, orientation: usize, pre_frame: [f32; 2]) -> Option<f32> {
-    geometry_target_aspect(aspect, orientation, pre_frame)
 }
 
 fn effective_crop(g: &GeomParams, pre_frame: [f32; 2]) -> Rect {
@@ -340,7 +367,7 @@ fn effective_crop(g: &GeomParams, pre_frame: [f32; 2]) -> Rect {
         finite_or(g.crop_rect.max.y, pre_frame[1]).clamp(lo.y, pre_frame[1]),
     );
     let size = [(hi.x - lo.x).max(1e-4), (hi.y - lo.y).max(1e-4)];
-    let Some(ar) = target_aspect(g.crop_aspect, g.orientation, pre_frame) else {
+    let Some(ar) = geometry_target_aspect(g.crop_aspect, g.orientation, pre_frame) else {
         return Rect::new(lo, Pt::new(lo.x + size[0], lo.y + size[1]));
     };
     let cur = size[0] / size[1];
@@ -359,21 +386,21 @@ fn effective_crop(g: &GeomParams, pre_frame: [f32; 2]) -> Rect {
     )
 }
 
-fn fwd_rotate90(p: Pt, frame: [f32; 2], rot90: usize) -> Pt {
-    match rot90 & 3 {
-        1 => Pt::new(frame[1] - p.y, p.x),
-        2 => Pt::new(frame[0] - p.x, frame[1] - p.y),
-        3 => Pt::new(p.y, frame[0] - p.x),
-        _ => p,
+fn fwd_rotate90(p: Pt, frame: [f32; 2], turn: RightAngleTurn) -> Pt {
+    match turn {
+        RightAngleTurn::Upright => p,
+        RightAngleTurn::Quarter => Pt::new(frame[1] - p.y, p.x),
+        RightAngleTurn::Half => Pt::new(frame[0] - p.x, frame[1] - p.y),
+        RightAngleTurn::ThreeQuarter => Pt::new(p.y, frame[0] - p.x),
     }
 }
 
-fn inv_rotate90(q: Pt, frame: [f32; 2], rot90: usize) -> Pt {
-    match rot90 & 3 {
-        1 => Pt::new(q.y, frame[1] - q.x),
-        2 => Pt::new(frame[0] - q.x, frame[1] - q.y),
-        3 => Pt::new(frame[0] - q.y, q.x),
-        _ => q,
+fn inv_rotate90(q: Pt, frame: [f32; 2], turn: RightAngleTurn) -> Pt {
+    match turn {
+        RightAngleTurn::Upright => q,
+        RightAngleTurn::Quarter => Pt::new(q.y, frame[1] - q.x),
+        RightAngleTurn::Half => Pt::new(frame[0] - q.x, frame[1] - q.y),
+        RightAngleTurn::ThreeQuarter => Pt::new(frame[0] - q.y, q.x),
     }
 }
 
@@ -622,7 +649,7 @@ pub fn geometry_uncropped(schema: &ParamSchema, p: &Params) -> Option<Params> {
         "crop",
         "rect",
         ParamValue::Rect(default_crop_rect()),
-    ) || !set_struct_field(schema, &mut out, "crop", "aspect", ParamValue::Enum(ASPECT_KEYS[ASPECT_FREE].into()))
+    ) || !set_struct_field(schema, &mut out, "crop", "aspect", ParamValue::Enum(CropAspect::Free.key().into()))
     {
         return None;
     }
@@ -752,26 +779,18 @@ mod tests {
     use prism_core::{Pt, Size};
 
     #[test]
-    fn geometry_option_key_tables_match_the_manifest() {
+    fn geometry_option_enums_match_the_manifest() {
         let def = tools().into_iter().find(|d| d.id.0 == "builtin.geometry").unwrap();
         let Some(ParamKind::Struct { fields }) =
             def.params.iter().find(|p| p.key == "crop").map(|p| &p.kind)
         else {
             panic!("geometry has a `crop` struct");
         };
-        for (field, table) in [
-            ("aspect", &ASPECT_KEYS[..]),
-            ("orientation", &ORIENTATION_KEYS[..]),
-            ("rotate90", &TURN_KEYS[..]),
-        ] {
-            let Some(ParamKind::Enum { options, .. }) =
-                fields.iter().find(|f| f.key == field).map(|f| &f.kind)
-            else {
-                panic!("crop.{field} is an enum");
-            };
-            let keys: Vec<&str> = options.iter().map(|o| o.key.as_str()).collect();
-            assert_eq!(keys, table, "crop.{field}");
-        }
+        let field = |key: &str| &fields.iter().find(|f| f.key == key).unwrap().kind;
+        use crate::option_enum::assert_matches_manifest;
+        assert_matches_manifest(field("aspect"), CropAspect::ALL, CropAspect::key, "crop.aspect");
+        assert_matches_manifest(field("orientation"), CropOrientation::ALL, CropOrientation::key, "crop.orientation");
+        assert_matches_manifest(field("rotate90"), RightAngleTurn::ALL, RightAngleTurn::key, "crop.rotate90");
     }
 
     #[test]
@@ -835,7 +854,7 @@ mod tests {
         let base = geom_defaults();
         let straight = solve_guide_offsets(&base, GUIDE_FRAME, &guides);
         let mut turned = base;
-        turned.rotate90 = 1;
+        turned.rotate90 = RightAngleTurn::Quarter;
         turned.flip_h = true;
         let rotated = solve_guide_offsets(&turned, GUIDE_FRAME, &guides);
         for i in 0..3 {

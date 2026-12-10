@@ -2812,8 +2812,9 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
     let (_, _, stp) = a11y_node(&rt, &format!("{orient_base}-2"));
     assert!(stp.contains(&"checked".to_string()), "{stp:?}");
 
-    let land = prism_tools::geometry_target_aspect(3, 1, [320.0, 200.0]);
-    let port = prism_tools::geometry_target_aspect(3, 2, [320.0, 200.0]);
+    use prism_tools::{CropAspect, CropOrientation};
+    let land = prism_tools::geometry_target_aspect(CropAspect::FourByFive, CropOrientation::Landscape, [320.0, 200.0]);
+    let port = prism_tools::geometry_target_aspect(CropAspect::FourByFive, CropOrientation::Portrait, [320.0, 200.0]);
     let (lw, lh) = widgets::aspect_box_dims(land, true, 20.0);
     let (pw, ph) = widgets::aspect_box_dims(port, false, 20.0);
     assert!(

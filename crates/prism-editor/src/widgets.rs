@@ -8,10 +8,10 @@ use prism_core::geom::{Mat3, Pt, Rect, Size};
 use prism_core::params::{
     Curve, EnumOption, OptionKey, ParamKind, ParamPath, ParamSpec, ParamValue, PathSeg, RangeVal, Unit,
     WheelVal,
-    option_index,
 };
 use prism_core::tool::{Ctx, DragFn, HandleShape, ToolDef};
 use prism_core::{Params, WorkingSpace};
+use prism_tools::{CropAspect, CropOrientation, RightAngleTurn};
 use rune::{
     Color, Curve as MotionCurve, Direction, Drag, Easing, El, LineCap, Phase, Pixels, Shadow,
     Live, Shape, Spring, TextStyle, canvas_with, col, el, row, text, tok, tok::type_,
@@ -3280,8 +3280,8 @@ pub(crate) fn aspect_picker(
     orient_options: &[EnumOption],
     orient_chosen: &OptionKey,
 ) -> El {
-    let aspect_idx = option_index(aspect_options, aspect_chosen).unwrap_or(0);
-    let orient_idx = option_index(orient_options, orient_chosen).unwrap_or(0);
+    let orientation = CropOrientation::from_key(orient_chosen.as_str())
+        .unwrap_or_else(|| panic!("{orient_path} holds `{orient_chosen}`, one of its options"));
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
 
@@ -3305,27 +3305,23 @@ pub(crate) fn aspect_picker(
             } else {
                 [3.0, 2.0]
             };
-            let rot90 = state
+            let turn = state
                 .find_instance(id)
-                .map_or(0, |i| prism_tools::geometry_quarter_turns(&i.params));
-            if (rot90 & 1) != 0 {
+                .map_or_else(RightAngleTurn::default, |i| prism_tools::geometry_turn(&i.params));
+            if turn.swaps_axes() {
                 [raw[1], raw[0]]
             } else {
                 raw
             }
         });
 
-    let landscape_free = match orient_idx {
-        1 => true,
-        2 => false,
-        _ => pre_frame[0] >= pre_frame[1],
-    };
+    let landscape_free = orientation.is_landscape(pre_frame);
 
     let orient_buttons = orient_options
         .iter()
         .enumerate()
         .map(|(n, o)| {
-            let selected = n == orient_idx;
+            let selected = o.key == *orient_chosen;
             let p = orient_path.clone();
             let key = format!("{}-{n}", param_key(id, orient_path));
             let option = ParamValue::Enum(o.key.clone());
@@ -3353,8 +3349,10 @@ pub(crate) fn aspect_picker(
         let mut r = row().w_full().gap(6.0);
         for (idx, opt) in aspect_options[chunk_start..end].iter().enumerate() {
             let idx = chunk_start + idx;
-            let selected = idx == aspect_idx;
-            let ar = prism_tools::geometry_target_aspect(idx, orient_idx, pre_frame);
+            let selected = opt.key == *aspect_chosen;
+            let option_aspect = CropAspect::from_key(opt.key.as_str())
+                .unwrap_or_else(|| panic!("{aspect_path} option `{}` is a CropAspect", opt.key));
+            let ar = prism_tools::geometry_target_aspect(option_aspect, orientation, pre_frame);
             let stroke = if selected {
                 Color::WHITE
             } else {

@@ -18,29 +18,15 @@ const GUIDE_SPREAD_PX: u32 = COMMON_WGSL_MAX_REACH_PX / 4;
 #[cfg(test)]
 const UPSAMPLE_REACH: u32 = COMMON_WGSL_MAX_REACH_PX + GUIDE_SPREAD_PX + 1;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Quality {
-    Fast,
-    Balanced,
-    Best,
-}
+option_enum!(pub enum Quality default Balanced {
+    Fast = "fast",
+    Balanced = "balanced",
+    Best = "best",
+});
 
 impl Quality {
-    pub const ALL: [Quality; 3] = [Quality::Fast, Quality::Balanced, Quality::Best];
-
     pub fn of(p: &Params) -> Self {
-        let chosen = p.get::<prism_core::params::OptionKey>("quality");
-        (Self::ALL.into_iter())
-            .find(|q| chosen.as_ref().is_some_and(|k| *k == *q.key()))
-            .unwrap_or(Self::Balanced)
-    }
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Fast => "fast",
-            Self::Balanced => "balanced",
-            Self::Best => "best",
-        }
+        Self::chosen_at(p, &prism_core::ParamPath::key("quality"))
     }
 }
 
@@ -624,6 +610,13 @@ mod tests {
             size,
             data: vec![[0.5; 4]; (size.w * size.h) as usize],
         }
+    }
+
+    #[test]
+    fn quality_matches_the_manifest() {
+        let def = crate::tools().into_iter().find(|d| d.id.0 == SUBJECT).unwrap();
+        let kind = &def.params.iter().find(|p| p.key == "quality").unwrap().kind;
+        crate::option_enum::assert_matches_manifest(kind, Quality::ALL, Quality::key, "quality");
     }
 
     #[test]
