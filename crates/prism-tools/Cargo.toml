@@ -23,3 +23,6 @@ image.workspace = true
 pollster.workspace = true
 serde_json.workspace = true
 wgpu.workspace = true
+
+[build-dependencies]
+prism-lint = { path = "../prism-lint" }

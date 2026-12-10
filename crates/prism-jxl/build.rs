@@ -7,6 +7,7 @@ const PINNED_NDK_VERSION: &str = "29.0.14206865";
 const OUT_DIR_DEPTH_BELOW_PROFILE_DIR: usize = 3;
 
 fn main() {
+    prism_lint::deny_comments_in_build_script(&["build.rs", "src", "shim", "Cargo.toml"]);
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let target = env::var("TARGET").unwrap();
