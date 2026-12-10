@@ -274,13 +274,7 @@ fn land(s: &mut State, b: Landed) {
     let id = b.id;
     let blobs = match b.blobs {
         Ok(blobs) => blobs,
-        Err(e) => {
-            if let Some(what) = req.ask.failure_toast_prefix {
-                s.show_toast(format!("{what}: {e}"), ToastKind::Error);
-            }
-            s.bakes.errors.insert(id, Failure { sig: req.sig, message: e });
-            return;
-        }
+        Err(e) => return fail(s, id, &req, e),
     };
     let Some(inst) = s.rec.as_ref().and_then(|r| r.find(id)) else {
         return;
@@ -293,27 +287,40 @@ fn land(s: &mut State, b: Landed) {
     };
     let baked_for_current_params = signature(def, inst) == req.sig;
     let keys: Vec<String> = blobs.iter().map(|(k, _)| k.clone()).collect();
-    if req.ask.own_undo_step {
-        let set = req.ask.params_to_set;
+    let stored = if req.ask.own_undo_step {
+        let set = req.ask.params_to_set.clone();
+        let mut stored = Ok(false);
         s.edit(Quality::Final, |rec| {
             if let Some(inst) = rec.find_mut(id) {
                 write_asked(def, &mut inst.params, set);
             }
-            let _ = rec.set_baked(def, id, blobs);
+            stored = rec.set_baked(def, id, blobs);
         });
+        stored
     } else {
         if !baked_for_current_params {
             return;
         }
         let Some(rec) = &mut s.rec else { return };
         let before = rec.find(id).map(|i| i.params.clone());
-        let _ = rec.set_baked(def, id, blobs);
+        let stored = rec.set_baked(def, id, blobs);
         if rec.find(id).map(|i| i.params.clone()) != before {
             s.edit_rev += 1;
             s.render(Quality::Final);
         }
+        stored
+    };
+    if let Err(e) = stored {
+        return fail(s, id, &req, e.to_string());
     }
     remember(s, id, &keys, req.sig);
+}
+
+fn fail(s: &mut State, id: InstanceId, req: &Request, message: String) {
+    if let Some(what) = req.ask.failure_toast_prefix {
+        s.show_toast(format!("{what}: {message}"), ToastKind::Error);
+    }
+    s.bakes.errors.insert(id, Failure { sig: req.sig, message });
 }
 
 fn write_asked(def: &ToolDef, params: &mut Params, asked: impl IntoIterator<Item = (String, ParamValue)>) {

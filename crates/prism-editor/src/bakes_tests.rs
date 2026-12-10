@@ -22,6 +22,8 @@ impl Fixture {
 }
 
 const AMOUNT_THAT_FAILS_THE_BAKE: f32 = 0.9;
+const AMOUNT_THAT_BAKES_A_KEY_THE_TOOL_LACKS: f32 = 0.7;
+const KEY_THE_TOOL_LACKS: &str = "not_a_param";
 
 fn rust_tool(id: &str, mode: Option<BakeMode>) -> (ToolDef, Arc<Fixture>) {
     let amount = ParamSpec {
@@ -72,7 +74,8 @@ fn rust_tool(id: &str, mode: Option<BakeMode>) -> (ToolDef, Arc<Fixture>) {
                 channels: 1,
                 data: BlobData::F32(vec![a]),
             };
-            Ok(vec![("mask".to_string(), blob)])
+            let key = if a == AMOUNT_THAT_BAKES_A_KEY_THE_TOOL_LACKS { KEY_THE_TOOL_LACKS } else { "mask" };
+            Ok(vec![(key.to_string(), blob)])
         })
     }));
     def.check_hooks().unwrap();
@@ -269,6 +272,19 @@ fn a_failed_bake_keeps_the_last_good_one_says_why_and_is_not_retried() {
     assert_eq!(baked(&rt, id), Some(0.25));
     assert!(rt.state.bakes.failed(id).is_none());
     assert!(!shows(&rt, &format!("bake-status-{}", id.number())), "nothing to show");
+}
+
+#[test]
+fn a_bake_the_record_refuses_to_store_is_a_failure_that_says_why() {
+    let (def, _fx) = rust_tool(AUTO, None);
+    let mut rt = with_tools(vec![def]);
+    let id = add(&mut rt, AUTO);
+    bakes_land(&mut rt);
+    set_amount(&mut rt, id, AMOUNT_THAT_BAKES_A_KEY_THE_TOOL_LACKS, Quality::Final);
+    bakes_land(&mut rt);
+    assert_eq!(baked(&rt, id), Some(0.0), "the last good bake stays");
+    let why = rt.state.bakes.failed(id).expect("the refused bake is a failure");
+    assert!(why.contains(KEY_THE_TOOL_LACKS), "{why}");
 }
 
 #[test]
