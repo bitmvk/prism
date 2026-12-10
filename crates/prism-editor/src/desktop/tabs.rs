@@ -39,7 +39,7 @@ impl Tab {
 
     fn icon(self) -> &'static str {
         match self {
-            Tab::Geometry => tool_list::GEOMETRY,
+            Tab::Geometry => crate::editor::GEOMETRY,
             Tab::Edit => "ui:adjust",
             Tab::Masks => "ui:mask",
             Tab::Export => "ui:export",
@@ -82,7 +82,7 @@ impl Tab {
         match self {
             Tab::Geometry => {
                 close_panels(s);
-                open_cell(s, tool_list::GEOMETRY);
+                open_cell(s, crate::editor::GEOMETRY);
             }
             Tab::Masks => {
                 close_panels(s);

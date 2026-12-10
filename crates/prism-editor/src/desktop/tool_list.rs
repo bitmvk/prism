@@ -1,4 +1,5 @@
 use super::*;
+use crate::editor::GEOMETRY;
 use crate::tool_row::{CATEGORIES, Cell, offered, open_cell};
 use rune::{Edge, GrowthSpec, Transition};
 
@@ -6,7 +7,6 @@ const USED_DOT: f32 = 6.0;
 const CHEVRON: f32 = 12.0;
 const ACTION: f32 = 22.0;
 const ACTION_ICON: f32 = 14.0;
-pub(super) const GEOMETRY: &str = "builtin.geometry";
 
 fn open_tool(s: &State) -> Option<ToolId> {
     match panel_view(s) {
