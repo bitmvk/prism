@@ -1,6 +1,5 @@
 #include "dehaze_common.wgsl"
 
-// Guided filter stage 1 (vertical mean) -> linear coefficients (a, b).
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);

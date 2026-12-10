@@ -1,15 +1,3 @@
-//! Brush timing: what one more stroke costs on a mask that already holds many.
-//!
-//! Renders a 1600×1200 source (scale 1) with one brush-masked exposure: first with all the
-//! strokes already painted (cold), then after each appended stroke, then after each small
-//! extension of the last stroke (a drag tick).
-//!
-//! Env knobs:
-//!   BENCH_STROKES           strokes painted before the first append (default 199)
-//!   BENCH_DABS              dabs per stroke (default 100)
-//!   BENCH_APPENDS           appended strokes to time (default 5)
-//!   BENCH_TICKS             drag ticks to time (default 20)
-
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::params::{Stroke, StrokePoint};
@@ -21,7 +9,6 @@ use std::time::Instant;
 
 const W: u32 = 1600;
 const H: u32 = 1200;
-/// Brush radius in Pt (24 px): a dab every 6 px.
 const RADIUS: f32 = 0.015;
 
 fn env(k: &str, d: usize) -> usize {
@@ -31,12 +18,10 @@ fn env(k: &str, d: usize) -> usize {
         .unwrap_or(d)
 }
 
-/// The `i`-th stroke: a zigzag of `dabs` dabs, spread over the frame.
 fn stroke(i: usize, dabs: usize) -> Stroke {
     let step = RADIUS * 0.25;
     let x0 = 0.05 + (i * 37 % 60) as f32 / 100.0;
     let y0 = 0.03 + (i * 53 % 67) as f32 / 100.0;
-    // Four dabs per point-to-point segment, slightly longer than 4 steps.
     let points = (0..=dabs / 4)
         .map(|k| StrokePoint {
             at: Pt::new(

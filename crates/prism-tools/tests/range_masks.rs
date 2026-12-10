@@ -1,6 +1,3 @@
-//! Range masks are evaluated once at a fixed analysis resolution, then sampled or
-//! guided-upsampled at render scale: preview and export must select the same regions.
-
 mod common;
 use common::*;
 use prism_core::edit::{EditRecord, InstanceId, MaskLayer, SourceId, StackEntry};
@@ -10,12 +7,7 @@ use prism_core::{Combine, Engine, Primaries, RenderRequest, Size};
 
 const W: u32 = 2560;
 const H: u32 = 1920;
-/// Hard luminance step. The analysis grid is 0.8 px per source px, so this lands exactly
-/// on an analysis texel boundary; the full-resolution guide then puts the edge back on the
-/// source pixel boundary.
 const EDGE: u32 = 1000;
-/// Most a frozen mask may differ from the live one: it is stored as u8, rounded to the
-/// nearest 1/255.
 const U8_STEP: f32 = 0.5 / 255.0 + 1e-4;
 const FULL: RenderRequest = RenderRequest {
     roi: None,
@@ -49,7 +41,6 @@ fn record_with(
 
 fn step_record(eng: &Engine, name: &str) -> EditRecord {
     record_with(eng, name, Size::new(W, H), |x, _| {
-        // 0.05 encodes to ~0.25, 0.4 to ~0.66: a hard cut through the mask's range.
         let v = if x < EDGE { 0.05 } else { 0.4 };
         [v, v * 0.9, v * 0.8]
     })
@@ -82,7 +73,6 @@ fn noisy_record(eng: &Engine, name: &str) -> EditRecord {
 }
 
 fn color_record(eng: &Engine, name: &str) -> EditRecord {
-    // Equal Rec.709 luminance on both sides: only chroma separates red from green.
     record_with(eng, name, Size::new(W, H), |x, _| {
         if x < EDGE {
             [0.8, 0.0, 0.0]
@@ -160,7 +150,6 @@ fn preview_and_export_select_the_same_regions() {
     let l = range_layer(&eng, &mut rec, 0.3, 0.7);
     let id = push_range(&eng, &mut rec, vec![l]);
 
-    // The real preview scale is below the analysis grid; export is above it.
     let (pw, ph, preview) = mask(&eng, &rec, id, RenderRequest::full(0.5));
     let (ew, eh, export) = mask(&eng, &rec, id, FULL);
     assert_eq!((ew, eh), (W, H));
@@ -186,7 +175,6 @@ fn preview_and_export_select_the_same_regions() {
     assert_eq!(flips, 0, "{flips} region flips, mean abs error {mean}");
     assert!(mean < 2e-3, "mean abs error {mean}");
 
-    // Freezing keeps the full-resolution result.
     let before = export.clone();
     eng.freeze_mask(&mut rec, id).unwrap();
     let (_, _, frozen) = mask(&eng, &rec, id, FULL);
@@ -214,7 +202,6 @@ fn export_edges_are_sharper_than_bilinear_upsampling() {
         guided_soft * 4 < plain_soft,
         "guided: {guided_soft} partial px, bilinear: {plain_soft}"
     );
-    // Both must select the same side of the hard luminance step.
     for y in 0..H as usize {
         for x in (EDGE as usize - 8)..(EDGE as usize + 8) {
             let i = y * W as usize + x;
@@ -275,7 +262,6 @@ fn unrelated_edits_reuse_the_analysis_and_only_the_edited_layer_reruns() {
     };
     assert_eq!(render(&rec), (1, 2), "first render analyzes once");
 
-    // A tool above the mask changes neither the stack below nor the mask.
     set_field(
         &mut rec.find_mut(above).unwrap().params,
         "tone",
@@ -284,8 +270,6 @@ fn unrelated_edits_reuse_the_analysis_and_only_the_edited_layer_reruns() {
     );
     assert_eq!(render(&rec), (1, 2), "edit above");
 
-    // Changing one range layer reruns that layer only, not the analysis input or the
-    // other layer.
     rec.find_mut(first_id).unwrap().params.set(
         "range",
         RangeVal {
@@ -296,7 +280,6 @@ fn unrelated_edits_reuse_the_analysis_and_only_the_edited_layer_reruns() {
     );
     assert_eq!(render(&rec), (1, 3), "one layer changed");
 
-    // Density and invert are combine-time, so they reuse the layer's analysis mask too.
     rec.find_mask_stack_mut(id).unwrap().mask.layers[0].density = 0.5;
     rec.find_mask_stack_mut(id).unwrap().mask.layers[0].invert = true;
     assert_eq!(render(&rec), (1, 3), "density/invert");
@@ -352,8 +335,6 @@ fn unaligned_diagonal_and_noisy_edges_still_agree() {
         let id = push_range(&eng, &mut rec, vec![l]);
         let (mean, flips, pw, ph, _, export) = agreement(&eng, &rec, id);
         assert!(mean < 3e-2, "{name}: mean abs error {mean}");
-        // A guide whose own threshold sits in noise legitimately shifts boundary pixels;
-        // the smooth/un-aligned cases must not.
         let bound = if name == "noisy" { 40 } else { 200 };
         assert!(
             flips * bound < (pw * ph) as usize,
@@ -472,7 +453,6 @@ fn range_mask_with_feather_tiles_equally() {
 fn nested_mask_prefix_includes_outer_entries_before_it() {
     let eng = engine();
     let mut rec = step_record(&eng, "nested-range");
-    // The outer entry brightens the dark side into the range before the inner mask runs.
     let bright = inst(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 2.0f32)
     });
@@ -487,10 +467,11 @@ fn nested_mask_prefix_includes_outer_entries_before_it() {
     );
     rec.stack.push(StackEntry::Masked(outer));
     let m = mask(&eng, &rec, inner_id, FULL).2;
-    // The left side is 0.05 linear (0.25 encoded) before the +2 EV entry, 0.2 (0.48)
-    // after it, so the range selects it.
-    assert!(m[(100 * W + 100) as usize] > 0.9);
-    // Without the preceding entry it is outside the range.
+    assert!(
+        m[(100 * W + 100) as usize] > 0.9,
+        "the left side is 0.05 linear (0.25 encoded) before the +2 EV entry, 0.2 (0.48) after it, \
+         so the range selects it"
+    );
     let mut plain = rec.clone();
     plain.stack.clear();
     let l = range_layer(&eng, &mut plain, 0.3, 0.7);
@@ -582,7 +563,7 @@ fn binned_preview_and_export_select_the_same_regions() {
 #[test]
 fn small_result_cache_budget_does_not_thrash_the_analysis() {
     let eng = engine();
-    eng.set_cache_budget(1 << 10); // far below an analysis input + its masks
+    eng.set_cache_budget(1 << 10);
     let mut rec = step_record(&eng, "small-budget");
     let first = range_layer(&eng, &mut rec, 0.3, 0.7);
     let second = range_layer(&eng, &mut rec, 0.0, 1.0);
@@ -660,8 +641,6 @@ fn freeze_mask_uses_the_tiled_full_resolution_path() {
     assert!(d < U8_STEP, "frozen mask differs by {d}");
 }
 
-/// A crop above the mask does not change what `freeze_mask` stores: the bitmap covers the
-/// stack's whole (uncropped) input frame, and the cropped mask renders the same after it.
 #[test]
 fn freeze_mask_ignores_geometry_above_the_stack() {
     use prism_core::geom::{Pt, Rect};
@@ -671,7 +650,7 @@ fn freeze_mask_ignores_geometry_above_the_stack() {
     let l = range_layer(&eng, &mut rec, 0.3, 0.7);
     let id = push_range(&eng, &mut rec, vec![l]);
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", 1usize); // Free
+        set_field(p, "crop", "aspect", 1usize);
         let r = Rect::new(Pt::new(0.3, 0.1), Pt::new(0.8, 0.6));
         set_field(p, "crop", "rect", r);
     });

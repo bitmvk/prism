@@ -1,7 +1,4 @@
 id = "builtin.mask.brush"
-# v2: the `erase` bool became `mode` (Brush | Erase, shown as icons; the panel shows the
-# selected mode's icon), and `hardness` became `feather` = 100 − hardness, so a higher
-# Feather is softer. Strokes keep the hardness they were painted with.
 version = 2
 name = "Brush"
 icon = "icon.svg"
@@ -20,7 +17,6 @@ key = "strokes"
 label = "Strokes"
 kind = "strokes"
 
-# Settings for new strokes (Pt units for size, so strokes stay attached to content).
 [[params]]
 key = "size"
 label = "Size"

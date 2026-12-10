@@ -1,4 +1,3 @@
-// Band centers in Oklch hue degrees.
 const CENTERS = array<f32, 8>(25.0, 55.0, 100.0, 140.0, 195.0, 255.0, 295.0, 340.0);
 
 fn hue_dist(a: f32, b: f32) -> f32 {

@@ -1,13 +1,3 @@
-//! Timing for a raw with a color-range mask stack under Sharpen, with the app's phone
-//! budgets: fit renders (1600 px Final, 800 px Interactive, 400 px Quick, all from the
-//! 1600 px proxy) and zoomed 1:1 tile batches, cold and warm.
-//!
-//! Env knobs:
-//!   BENCH_W, BENCH_H   source size (default 6000×4000)
-//!   BENCH_DESKTOP=1    desktop budgets instead of phone budgets
-//!   BENCH_RAW_EDIT=1   re-pick the demosaic, so the raw block differs from the app's
-//!                      press-and-hold original only by its instance id
-
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
 use prism_core::{
@@ -34,7 +24,6 @@ fn main() {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     let eng = Engine::new(gpu, reg);
-    // The app's make_engine().
     eng.set_max_tile(2048.min(eng.max_tile()));
     if env("BENCH_DESKTOP", 0) == 1 {
         eng.set_cache_budget(256 << 20);
@@ -67,7 +56,6 @@ fn main() {
         ))
         .unwrap();
     if env("BENCH_RAW_EDIT", 0) == 1 {
-        // Re-pick the same demosaic: same pixels, but a new instance id in the raw block.
         eng.set_demosaic(&mut rec, &ToolId::new("builtin.demosaic.mhc"))
             .unwrap();
     }
@@ -137,7 +125,6 @@ fn main() {
         );
     };
 
-    // Stage 2 (binned quick develop), as the app opens a big raw, then Stage 3.
     time(
         "open stage 2: binned fit final",
         &rec,
@@ -150,7 +137,6 @@ fn main() {
         fit_req(1600.0).binned(),
     );
     set_amount(&mut rec, 0.0);
-    // Open: Final fit with the mask but Sharpen at its identity default.
     time("open: fit final (sharpen=0)", &rec, fit_req(1600.0));
     time("fit final again", &rec, fit_req(1600.0));
     set_amount(&mut rec, 150.0);
@@ -174,7 +160,6 @@ fn main() {
             st.cache_hits
         );
     }
-    // The app's original_fit_record: an empty stack on the photo's own raw block.
     let mut orig = EditRecord::new(rec.source.clone());
     orig.working = rec.working;
     orig.output = rec.output.clone();
@@ -200,7 +185,6 @@ fn main() {
     );
     builds("edit");
 
-    // Zoomed 1:1: one ~1024² tile batch from the centre, as tiles.rs requests it.
     let px = 1024.0 / long;
     let roi = Rect::new(Pt::new(0.4, 0.3), Pt::new(0.4 + px, 0.3 + px));
     let zoom = RenderRequest {

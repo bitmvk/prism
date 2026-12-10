@@ -1,4 +1,3 @@
-// Post-crop vignette: centered on the frame at this point in the stack.
 fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {
     if (p.amount == 0.0) { return px; }
     let half_frame = ctx.frame * 0.5;

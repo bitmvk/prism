@@ -1,11 +1,3 @@
-//! Real camera raw files with manufacturer lens-shading tables. Set `PRISM_RAW_SAMPLES` to a
-//! folder of raw files to run; every supported raw that carries a vendor table is checked
-//! for a plausible radial gain map and for the vignette tool choosing it as its source, and
-//! every supported raw without one must not claim camera data. Coverage guard: for each
-//! vendor with a table reader (ARW, RAF, ORF), a folder holding its files must yield at
-//! least one table; single files may have none (an ORF without lens data, or an E-M1 II
-//! ORF whose second 0x080a curve is skipped).
-
 use prism_core::geom::Rect;
 use prism_core::io::{PathSource, SourceImage};
 use prism_core::{Size, tool::Ctx};
@@ -60,8 +52,6 @@ fn vendor_shading_tables_are_plausible_and_used() {
         };
         let name = path.file_name().unwrap().to_string_lossy();
         let Some(map) = &img.shading else {
-            // Expected for some files: an ORF without a lens (no electronic contacts) writes
-            // an all-zero curve, and an E-M1 II ORF with a second curve is skipped.
             eprintln!("{name}: no vendor shading table");
             let ctx = ctx_for(&img);
             assert_ne!(
@@ -83,8 +73,6 @@ fn vendor_shading_tables_are_plausible_and_used() {
             .unwrap_or_else(|| panic!("{name}: no gain grid"));
         let centre = grid.gain_at(0.5, 0.5);
         assert!((centre - 1.0).abs() < 0.02, "{name}: centre gain {centre}");
-        // A radial correction leaves the centre flat and never darkens the corners. Some
-        // lenses barely vignette (the RX100 VII's table peaks at 1.0014), so any rise counts.
         let corners = [
             grid.gain_at(0.0, 0.0),
             grid.gain_at(1.0, 0.0),
@@ -125,8 +113,6 @@ fn vendor_shading_tables_are_plausible_and_used() {
         found > 0,
         "expected at least one vendor shading table in {dir}"
     );
-    // Coverage: if the folder has samples from a supported vendor, at least one of them
-    // must have produced a table. RW2 is skipped by design (flag only).
     for ext in ["ARW", "RAF", "ORF"] {
         let n = seen.get(ext).copied().unwrap_or(0);
         let m = shaded.get(ext).copied().unwrap_or(0);
@@ -136,7 +122,6 @@ fn vendor_shading_tables_are_plausible_and_used() {
     }
 }
 
-/// The tool's source for a file without a table falls back; this is a compile/API check.
 #[test]
 fn a_file_without_shading_is_not_reported_as_camera() {
     let mut ctx = Ctx::new(1.0, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));

@@ -8,8 +8,6 @@ placement = "early"
 category = "detail"
 halo = 2
 
-# Gradient-corrected linear interpolation (Malvar, He, Cutler 2004): sharper than
-# bilinear with fewer color fringes. Bayer (2×2) only.
 [kind]
 type = "demosaic"
 patterns = [[2, 2]]

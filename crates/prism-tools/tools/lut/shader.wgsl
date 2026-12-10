@@ -1,4 +1,3 @@
-// The LUT is applied to sRGB values (Rec.709 primaries, sRGB curve): the usual .cube convention.
 fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {
     if (p.lut.present == 0u) { return px; }
     let e = core_encode_srgb(clamp(core_to_srgb_linear(px.rgb), vec3f(0.0), vec3f(1.0)));

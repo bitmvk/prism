@@ -6,15 +6,10 @@ input = "rgb"
 output = "image"
 placement = "early"
 category = "light"
-# A new Presence goes right after Tone: Exposure -> Levels -> Tone, then Presence.
 advisories = [{ after = "builtin.tone" }]
 
 identity_at_default = true
 
-# Lightroom's Presence group. Processing order: Dehaze -> Texture -> Clarity -> Vibrance &
-# Saturation. When Texture, Clarity and Dehaze are all 0, `pixel_wgsl` runs as a single
-# fusable pixel pass (fusing with adjacent Pixel tools in the stack, Tone among them).
-# Otherwise only the non-default stages dispatch.
 [kind]
 type = "filter"
 pixel_wgsl = "pixel.wgsl"

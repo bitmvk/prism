@@ -1,7 +1,5 @@
 #include "dehaze_common.wgsl"
 
-// Full-res recovery J = (I - A) / max(t, t0) + A using the fast guided filter's upsampled
-// (mean_a, mean_b) against the full-res guide. Negative values add atmospheric haze.
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
@@ -21,7 +19,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     var rgb = c.rgb;
     if (s > 0.0) {
         let recovered = (c.rgb - air) / t + air;
-        // Guard against negative-light artifacts without clipping HDR highlights.
         rgb = max(recovered, min(c.rgb, vec3f(0.0)));
     } else {
         let amt = -s;

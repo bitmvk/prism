@@ -1,7 +1,3 @@
-//! The core's lens warp stage end to end: `builtin.raw.vignette`'s distortion and chromatic
-//! aberration switches resample the developed photo through the source's
-//! [`LensWarp`], per colour plane, before every other tool.
-
 mod common;
 
 use common::{engine, push};
@@ -18,13 +14,10 @@ const W: u32 = 160;
 const H: u32 = 120;
 const TOOL: &str = "builtin.raw.vignette";
 
-/// The captured scene at continuous source position `(x, y)` (px): smooth, so demosaic and
-/// resampling are near exact.
 fn scene(x: f32, y: f32) -> f32 {
     0.25 + 0.12 * (x * 0.09).sin() * (y * 0.11).cos() + 0.1 * x / W as f32
 }
 
-/// Ratios sampled at 33 radii from per-plane functions of `r`.
 fn warp(centre: [f32; 2], f: impl Fn(usize, f32) -> f32) -> LensWarp {
     LensWarp::for_tests(
         centre,
@@ -32,7 +25,6 @@ fn warp(centre: [f32; 2], f: impl Fn(usize, f32) -> f32) -> LensWarp {
     )
 }
 
-/// Barrel-correcting distortion (no blank edges) with red and blue spread apart.
 fn barrel() -> LensWarp {
     warp([0.45, 0.55], |p, r| {
         let g = 1.0 - 0.06 * r * r;
@@ -40,12 +32,10 @@ fn barrel() -> LensWarp {
     })
 }
 
-/// A grey mosaic of `scene` with `w` as its lens warp, rendered linear.
 fn record(eng: &Engine, name: &str, w: Option<LensWarp>) -> EditRecord {
     record_of(eng, name, [W, H], scene, w)
 }
 
-/// [`record`] of any size and scene.
 fn record_of(
     eng: &Engine,
     name: &str,
@@ -80,7 +70,6 @@ fn record_of(
     rec
 }
 
-/// `rec` with the lens corrections tool, its switches set by `f`.
 fn with_tool(
     eng: &Engine,
     mut rec: EditRecord,
@@ -103,7 +92,6 @@ fn render(eng: &Engine, rec: &EditRecord) -> Pixels {
     render_at(eng, rec, RenderRequest::full(1.0))
 }
 
-/// Largest error against `want(x, y, plane)` over pixels at least `border` px inside.
 fn max_error(p: &Pixels, border: u32, want: impl Fn(f32, f32, usize) -> f32) -> f32 {
     let mut worst = 0.0f32;
     for y in border..p.size.h - border {
@@ -118,7 +106,6 @@ fn max_error(p: &Pixels, border: u32, want: impl Fn(f32, f32, usize) -> f32) -> 
     worst
 }
 
-/// What a correct develop shows at `(x, y)` for plane `c` under `w` (`None`: unwarped).
 fn expected(w: Option<&LensWarp>, x: f32, y: f32, c: usize) -> f32 {
     match w {
         Some(w) => {
@@ -141,7 +128,6 @@ fn each_plane_is_read_where_the_lens_put_it() {
     let out = render(&eng, &rec);
     let err = max_error(&out, 3, |x, y, c| expected(Some(&w), x, y, c));
     assert!(err < 0.006, "corrected: {err}");
-    // And it really moved: the unwarped scene is far off.
     let off = max_error(&out, 3, |x, y, c| expected(None, x, y, c));
     assert!(off > 0.03, "warp had no visible effect: {off}");
 }
@@ -159,25 +145,21 @@ fn switches_choose_distortion_chromatic_aberration_or_neither() {
             p.set("chromatic_aberration", ca);
         }
     };
-    // Neither: exactly the render without a warp.
     let off = render(&eng, &with_tool(&eng, rec.clone(), set(false, false)));
     assert!(
         diff(&off, &plain) < 1e-6,
         "both off: {}",
         diff(&off, &plain)
     );
-    // Distortion only: every plane follows green.
     let d = render(&eng, &with_tool(&eng, rec.clone(), set(true, false)));
     let err = max_error(&d, 3, |x, y, _| expected(Some(&w), x, y, 1));
     assert!(err < 0.006, "distortion only: {err}");
-    // CA only: green stays, red and blue land on green's captured position.
     let ca = render(&eng, &with_tool(&eng, rec.clone(), set(false, true)));
     let size = [W as f32, H as f32];
     let err = max_error(&ca, 3, |x, y, c| {
         if c == 1 {
             return scene(x, y);
         }
-        // The corrected position whose green was captured at (x, y).
         let mut p = [x, y];
         for _ in 0..30 {
             let g = w.test_source(1, size, p);
@@ -202,7 +184,6 @@ fn tiles_and_the_preview_proxy_match_the_whole_frame() {
         diff(&whole, &tiled)
     );
 
-    // A half-scale preview through the proxy equals the direct develop (f16 proxy).
     let req = RenderRequest::full(0.5).develop_at(0.5);
     eng.set_proxy_enabled(false);
     let direct = render_at(&eng, &rec, req);
@@ -213,7 +194,6 @@ fn tiles_and_the_preview_proxy_match_the_whole_frame() {
         "proxy: {}",
         diff(&direct, &proxied)
     );
-    // Downscaled, the scene is still read through the warp.
     let w = barrel();
     let err = max_error(&direct, 2, |x, y, c| {
         expected(Some(&w), 2.0 * x, 2.0 * y, c)
@@ -221,8 +201,6 @@ fn tiles_and_the_preview_proxy_match_the_whole_frame() {
     assert!(err < 0.01, "half scale: {err}");
 }
 
-/// Pincushion correction reaches past the captured frame: those pixels are blank (opaque
-/// white), the rest is image.
 fn pincushion() -> LensWarp {
     warp([0.5, 0.5], |_, r| 1.0 + 0.08 * r * r)
 }
@@ -248,8 +226,6 @@ fn constrained_geometry_crops_out_the_blank_corners() {
         |_| {},
     );
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    // Constrain crop is on by default: re-running the switch (what the app's refit after a
-    // lens-warp change does) fits the scale.
     let on = ParamValue::Bool(true);
     eng.set_param(&mut rec, id, &ParamPath::parse("geometry.constrain"), on)
         .unwrap();
@@ -264,7 +240,6 @@ fn constrained_geometry_crops_out_the_blank_corners() {
         .count();
     assert_eq!(white, 0, "blank pixels left after Constrain");
 
-    // Without the warp the same crop needs no zoom.
     let mut rec = record(&eng, "warp-constrain-none", Some(pincushion()));
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let on = ParamValue::Bool(true);
@@ -293,7 +268,6 @@ fn version_one_instances_keep_vignetting_only() {
     assert_eq!(p.get::<bool>("vignetting"), Some(true));
     assert_eq!(p.get::<bool>("distortion"), Some(false));
     assert_eq!(p.get::<bool>("chromatic_aberration"), Some(false));
-    // So the upgraded record renders exactly as before.
     let plain = with_tool(
         &eng,
         record(&eng, "warp-migrate-plain", Some(barrel())),
@@ -306,8 +280,6 @@ fn version_one_instances_keep_vignetting_only() {
     assert!(diff(&render(&eng, &rec), &plain) < 1e-6);
 }
 
-/// Tiled renders (96 px tiles of a 320×240 frame) of `rec` equal its whole-frame render; corner tiles of a
-/// strong warp read nothing inside the capture at all.
 fn assert_tiles_match(eng: &Engine, rec: &EditRecord, what: &str) {
     let whole = render(eng, rec);
     eng.set_max_tile(96);
@@ -323,7 +295,6 @@ fn assert_tiles_match(eng: &Engine, rec: &EditRecord, what: &str) {
 #[test]
 fn strong_warps_and_chromatic_aberration_alone_tile_like_the_whole_frame() {
     let eng = engine();
-    // Pincushion correction to 1.8× at the corners: corner tiles map wholly outside.
     let pin = warp([0.5, 0.5], |_, r| 1.0 + 0.8 * r * r);
     let rec = with_tool(
         &eng,
@@ -331,7 +302,6 @@ fn strong_warps_and_chromatic_aberration_alone_tile_like_the_whole_frame() {
         |_| {},
     );
     assert_tiles_match(&eng, &rec, "pincushion");
-    // Strong barrel correction: edges reach farthest where they cross the axes.
     let barrel_strong = warp([0.4, 0.6], |p, r| {
         (1.0 - 0.3 * r * r) * [1.0 + 0.01 * r, 1.0, 1.0 - 0.01 * r][p]
     });
@@ -341,7 +311,6 @@ fn strong_warps_and_chromatic_aberration_alone_tile_like_the_whole_frame() {
         |_| {},
     );
     assert_tiles_match(&eng, &rec, "barrel");
-    // Chromatic aberration only.
     let rec = with_tool(
         &eng,
         record_of(&eng, "tile-ca", [320, 240], scene, Some(barrel())),
@@ -376,10 +345,8 @@ fn a_preview_proxy_developed_in_tiles_matches_one_developed_whole() {
     assert!(diff(&whole, &tiled) < 1e-5, "{}", diff(&whole, &tiled));
 }
 
-/// ALIGN padding past a frame that is not a multiple of it repeats the edge as the plain
-/// develop does, so a halo filter (Sharpen) sees no white there.
 #[test]
-fn padding_repeats_the_edge_under_a_warp() {
+fn padding_repeats_the_edge_under_a_warp_so_halo_filters_see_no_white() {
     let eng = engine();
     let size = [157, 117];
     let noop = warp([0.5, 0.5], |_, _| 1.0);
@@ -413,9 +380,6 @@ fn padding_repeats_the_edge_under_a_warp() {
     assert!(worst < 1e-4, "last column/row differ by {worst}");
 }
 
-/// Downscaling through a warp averages each output pixel's whole footprint, which the warp
-/// stretches (radially by `k + r·k'`): fine detail averages out as when the full-size
-/// corrected image is averaged down, instead of aliasing.
 #[test]
 fn downscaled_warps_average_the_stretched_footprint() {
     let fine = |x: f32, y: f32| 0.3 + 0.2 * (x * 1.9).sin() * (y * 1.7).sin();
@@ -430,12 +394,10 @@ fn downscaled_warps_average_the_stretched_footprint() {
     );
     let full = render(&eng, &rec);
     let quarter = render_at(&eng, &rec, RenderRequest::full(0.25).develop_at(0.25));
-    // Reference: the full-size render averaged over each output pixel's 4×4 block.
     let (qw, qh) = (quarter.size.w, quarter.size.h);
     let (mut se, mut n) = (0.0f64, 0usize);
     for y in 0..qh {
         for x in 0..qw {
-            // The outer ring, where the warp stretches the footprint most.
             let (u, v) = (x as f32 / qw as f32 - 0.5, y as f32 / qh as f32 - 0.5);
             if (u * u + v * v).sqrt() < 0.3 {
                 continue;
@@ -464,12 +426,10 @@ fn downscaled_warps_average_the_stretched_footprint() {
     let rms = (se / n.max(1) as f64).sqrt();
     eprintln!("downscale rms vs averaged full size: {rms:.4} over {n} samples");
     assert!(n > 1000, "{n}");
-    // 0.0008 with the stretched footprint; a fixed `inv` box (the footprint without the
-    // warp) gives 0.0033 here.
-    assert!(rms < 0.0018, "aliasing: rms {rms}");
+    assert!(rms < 0.0018, "0.0008 with the stretched footprint; a fixed `inv` box (the footprint without the warp) \
+         gives 0.0033 here: aliasing: rms {rms}");
 }
 
-/// With Vignetting off the tool only drives the lens warp: its pixel pass is skipped.
 #[test]
 fn vignetting_off_skips_the_tools_pixel_pass() {
     let stats = |vignetting: bool| {
@@ -487,6 +447,5 @@ fn vignetting_off_skips_the_tools_pixel_pass() {
         off.dispatches,
         on.dispatches
     );
-    // The flat test scene has no vignetting estimate to apply either way.
-    assert!(diff(&on_px, &off_px) < 1e-3, "{}", diff(&on_px, &off_px));
+    assert!(diff(&on_px, &off_px) < 1e-3, "the flat test scene has no vignetting estimate to apply either way: {}", diff(&on_px, &off_px));
 }

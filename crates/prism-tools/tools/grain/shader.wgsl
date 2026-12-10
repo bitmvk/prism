@@ -1,7 +1,6 @@
-// Value noise keyed on source pixels, so the grain pattern is identical at every zoom.
 fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {
     if (p.amount == 0.0) { return px; }
-    let cell = (p.size / ctx.scale) / core_globals.long_edge; // grain cell in Pt units
+    let cell = (p.size / ctx.scale) / core_globals.long_edge;
     let g = ctx.pos / cell;
     let i = floor(g);
     let f = smoothstep(vec2f(0.0), vec2f(1.0), g - i);

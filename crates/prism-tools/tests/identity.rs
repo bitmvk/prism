@@ -1,5 +1,3 @@
-//! `identity_at_default`: an untouched tool must cost nothing and be invisible.
-
 mod common;
 use common::*;
 use prism_core::edit::StackEntry;
@@ -8,10 +6,8 @@ use prism_core::geom::Mat3;
 use prism_core::params::{BlobRef, Curve, ParamValue, WheelVal};
 use prism_core::{Combine, Engine, Params, RenderRequest, ToolId};
 
-/// (tool id, param key, value that moves the param off its default)
 type FlaggedTool = (&'static str, &'static str, fn() -> ParamValue);
 
-/// Every built-in flagged `identity_at_default`, in registry (id) order.
 const FLAGGED: &[FlaggedTool] = &[
     ("builtin.channel_mixer", "matrix", || {
         ParamValue::Matrix3(Mat3::diag([1.2, 1.0, 1.0]))
@@ -47,7 +43,6 @@ const FLAGGED: &[FlaggedTool] = &[
     }),
 ];
 
-/// The `presence` struct of `builtin.presence` with only clarity off its default.
 fn presence_clarity() -> ParamValue {
     ParamValue::Struct(
         [
@@ -63,7 +58,6 @@ fn presence_clarity() -> ParamValue {
     )
 }
 
-/// The `tone` struct of `builtin.tone` with only exposure off its default.
 fn tone_exposure() -> ParamValue {
     ParamValue::Struct(
         [
@@ -80,7 +74,6 @@ fn tone_exposure() -> ParamValue {
     )
 }
 
-/// The `geometry` struct with only its rotation off the default.
 fn geometry_rotate() -> ParamValue {
     ParamValue::Struct(
         [
@@ -107,7 +100,6 @@ fn geometry_rotate() -> ParamValue {
     )
 }
 
-/// Eight HSL bands with only the red band's saturation lifted off its default.
 fn hsl_band() -> ParamValue {
     let band = |sat: f32| {
         ParamValue::Struct(
@@ -147,7 +139,6 @@ fn builtins_mark_their_noop_defaults() {
     let expected: Vec<&str> = FLAGGED.iter().map(|(t, _, _)| *t).collect();
     assert_eq!(flagged, expected);
 
-    // Defaults that visibly change the image, and tools the raw path always needs.
     for t in [
         "builtin.gradient_map",
         "builtin.mask.linear",
@@ -171,7 +162,6 @@ fn flagged_defaults_are_invisible() {
     let eng = engine();
     let base = render(&eng, &pattern_record(&eng, "identity-base"));
     for (tool, _, _) in FLAGGED {
-        // Same source id, so replacing it also clears caches: each case renders fresh.
         let mut rec = pattern_record(&eng, "identity-base");
         push(&eng, &mut rec, tool, |_| {});
         let out = render(&eng, &rec);
@@ -219,7 +209,6 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
     });
     let (first, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
 
-    // Reset == exactly the manifest defaults, as the UI does.
     let def = eng
         .registry()
         .tool(&ToolId::new("builtin.sharpen"))
@@ -237,7 +226,6 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
         "sharpen 50 must have changed pixels"
     );
 
-    // Same pixels as a stack that never had the tool.
     let mut plain = pattern_record(&eng, "reset-plain");
     push(&eng, &mut plain, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
@@ -248,14 +236,11 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
         "reset sharpen must be invisible"
     );
 
-    // Moving a slider wakes it up again.
     rec.find_mut(sharpen).unwrap().params.set("amount", 10.0f32);
     let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert!(s.dispatches > 0, "edited tool must rerun: {s:?}");
 }
 
-/// Entries that leave the image alone (identity, disabled, no-op ministack) don't store it
-/// in the result cache again.
 #[test]
 fn unchanged_entries_are_not_cached_twice() {
     let eng = engine();
@@ -289,7 +274,6 @@ fn unchanged_entries_are_not_cached_twice() {
         "unchanged entries must not be counted again"
     );
 
-    // Their keys fall back to the last image that was produced.
     let (again, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!((s.dispatches, s.cache_hits), (0, 1), "{s:?}");
     assert_eq!(again.data, out.data);
@@ -328,7 +312,6 @@ fn noop_ministack_skips_the_mask_and_mix() {
     let base = pattern_record(&eng, "mini-base");
     let (base_out, base_stats) = eng.render_pixels(&base, RenderRequest::full(1.0)).unwrap();
 
-    // A real mask in front of an untouched tool: mix(input, input, mask) is the input.
     let mut rec = pattern_record(&eng, "mini-noop");
     let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
         p.set("feather", 10.0f32)
@@ -355,7 +338,6 @@ fn noop_ministack_skips_the_mask_and_mix() {
         "no-op ministack must cost no mask/mix pass: {s:?} vs {base_stats:?}"
     );
 
-    // Editing the inner tool brings the whole ministack back.
     set_field(
         &mut rec.find_mut(exposure_id).unwrap().params,
         "tone",
@@ -401,7 +383,6 @@ fn defaults_roundtrip_through_serialization() {
             def.id
         );
 
-        // What a slider reset does: write every declared default back.
         let mut reset = Params::default();
         for spec in &def.params {
             reset.set(&spec.key, spec.kind.default_value());
@@ -417,7 +398,7 @@ fn skipped_tools_do_not_break_fusion() {
     push(&eng, &mut rec, "builtin.geometry", |p| {
         set_field(p, "geometry", "rotate", 5.0f32);
     });
-    push(&eng, &mut rec, "builtin.geometry", |_| {}); // skipped
+    push(&eng, &mut rec, "builtin.geometry", |_| {});
     push(&eng, &mut rec, "builtin.geometry", |p| {
         set_field(p, "crop", "aspect", 1usize);
         set_field(
@@ -437,7 +418,7 @@ fn skipped_tools_do_not_break_fusion() {
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
-    push(&eng, &mut rec, "builtin.tone_curve", |_| {}); // skipped
+    push(&eng, &mut rec, "builtin.tone_curve", |_| {});
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
     });

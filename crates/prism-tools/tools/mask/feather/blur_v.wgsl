@@ -5,7 +5,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
     if (id.x >= dims.x || id.y >= dims.y) { return; }
     if (!at_full_size()) {
-        // Tiles start at multiples of 8 px, so 1/8 size px line up across tiles.
         let p = (vec2f(id.xy) + 0.5) / 8.0 - 0.5;
         let i = vec2i(floor(p));
         let f = p - floor(p);

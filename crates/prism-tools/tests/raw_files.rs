@@ -1,6 +1,3 @@
-//! Real camera raw files. Set PRISM_RAW_SAMPLES to a folder of raw files to run;
-//! set PRISM_RAW_OUT to also write a JPEG preview of each for visual inspection.
-
 mod common;
 use common::*;
 use prism_core::color::Cct;
@@ -53,13 +50,11 @@ fn decodes_and_renders_real_raw_files() {
             mean.iter().all(|m| *m > 0.03 && *m < 0.97),
             "{path:?}: implausible brightness {mean:?}"
         );
-        // Neutral-ish overall: no channel more than 2.5× another (catches swapped CFA / missing WB).
         let (lo, hi) = (
             mean.iter().cloned().fold(1.0, f32::min),
             mean.iter().cloned().fold(0.0, f32::max),
         );
         assert!(hi / lo < 2.5, "{path:?}: strong color cast {mean:?}");
-        // Tiling is invisible on real data too: force small tiles and compare.
         let tiled_eng = engine();
         tiled_eng.set_max_tile(1024);
         let (_, trec) = tiled_eng.open(&PathSource(path.clone()), &store).unwrap();
@@ -90,7 +85,6 @@ fn decodes_and_renders_real_raw_files() {
                 _ => 0,
             }
         );
-        // Probing works at full resolution on the demosaiced image.
         let s = eng
             .probe(&rec, ProbePoint::Final, Pt::new(0.5, 0.3))
             .unwrap();
@@ -108,9 +102,6 @@ fn decodes_and_renders_real_raw_files() {
     }
 }
 
-/// White Balance's As Shot values for each real file (the sample set is daylight-ish
-/// shots): a plausible temperature and tint in Lightroom units (D65 ≈ 6504 K / +10), inside
-/// the sliders' ranges, and Custom at those values renders exactly like As Shot.
 #[test]
 fn real_raw_files_have_a_plausible_as_shot_white() {
     let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") else {

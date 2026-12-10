@@ -1,6 +1,5 @@
 #include "shared/presence.wgsl"
 
-// Post-effect Presence stage (Vibrance + Saturation) when any spatial effect is active.
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);

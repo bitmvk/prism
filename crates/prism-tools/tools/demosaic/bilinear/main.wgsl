@@ -3,7 +3,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
     if (id.x >= dims.x || id.y >= dims.y) { return; }
     let px = vec2i(id.xy);
-    // 3×3 is enough for Bayer; larger patterns (X-Trans) need 5×5 to find every color.
     var r = 1;
     if (max(core_globals.cfa_size.x, core_globals.cfa_size.y) > 2u) { r = 2; }
     var sum = vec3f(0.0);

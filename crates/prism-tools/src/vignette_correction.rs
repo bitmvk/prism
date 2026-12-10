@@ -1,40 +1,18 @@
-//! Automatic lens corrections (`builtin.raw.vignette`), a raw block tool with three
-//! switches: `vignetting`, `distortion` and `chromatic_aberration`.
-//!
-//! Distortion and lateral chromatic aberration come from the file alone
-//! ([`prism_core::io::SourceImage::lens_warp`]): the tool only tells the core which parts to
-//! apply ([`lens_warp_parts`]), and the core resamples the developed photo through them.
-//!
-//! The vignetting correction comes from, in order: the file's own shading gains ([`Ctx::shading`],
-//! applied as they are: one grid per CFA position, so colour shading and an off-centre
-//! falloff are corrected too), the lensfun profile of its lens ([`crate::lensfun`]), or an
-//! estimate from the photo itself. Lens profiles and estimates are a radial falloff
-//! `c(r) = 1 + k1 r² + k2 r⁴ + k3 r⁶` around the frame centre (`r = 1` at the corners) that
-//! photosites are divided by.
-//!
-//! Everything reaches the shader as the tool's frame probe ([`ProbeValue`]); `stat.w` is
-//! the mode: `0` no correction, `1` radial (`stat.xyz` = k1, k2, k3), `2` gain grids in
-//! `data` (layout in [`encode_gain_map`]).
-
 use prism_core::io::GainMap;
 use prism_core::tool::{CpuImage, Ctx, FrameProbe, LensWarpParts, ProbeCtx, ProbeValue};
 use prism_core::{ParamValue, Params};
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
-/// Where the correction comes from, for the status line.
+const PROBE_MODE_NONE: f32 = 0.0;
+const PROBE_MODE_RADIAL_K_IN_XYZ: f32 = 1.0;
+const PROBE_MODE_GAIN_GRIDS_IN_DATA: f32 = 2.0;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
-    /// Shading data embedded in the file (a DNG GainMap opcode or a manufacturer makernote
-    /// table).
     Camera,
-    /// A lensfun profile for the named lens; `imported` when it is a user lens profile
-    /// ([`crate::lensfun::set_lens_profiles`]).
     LensProfile { lens: String, imported: bool },
-    /// Estimated from the photo.
     Estimated,
-    /// Nothing to correct with: not a raw mosaic photo, or the estimate found no
-    /// consistent falloff.
     Unavailable,
 }
 
@@ -55,10 +33,6 @@ impl std::fmt::Display for Source {
     }
 }
 
-/// Which source the tool uses for a photo with this context. `mosaic` is whether the photo
-/// is a raw mosaic (the tool only runs on those). `probe` is the tool's probe value when
-/// known ([`prism_core::Engine::frame_probe_value`]): an estimate that came out empty is
-/// then `Unavailable`. Without it, the estimate path reports `Estimated`.
 pub fn source(ctx: &Ctx, mosaic: bool, probe: Option<&ProbeValue>) -> Source {
     if !mosaic {
         return Source::Unavailable;
@@ -73,45 +47,41 @@ pub fn source(ctx: &Ctx, mosaic: bool, probe: Option<&ProbeValue>) -> Source {
         };
     }
     match probe {
-        Some(v) if v.stat[3] == 0.0 => Source::Unavailable,
+        Some(v) if v.stat[3] == PROBE_MODE_NONE => Source::Unavailable,
         _ => Source::Estimated,
     }
 }
 
-/// The tool's probe value for a photo, from the first source that has a correction.
 pub fn correction(ctx: &Ctx, input: &CpuImage) -> ProbeValue {
     if let Some(data) = ctx.shading.as_deref().and_then(encode_gain_map) {
         return ProbeValue {
-            stat: [0.0, 0.0, 0.0, 2.0],
+            stat: [0.0, 0.0, 0.0, PROBE_MODE_GAIN_GRIDS_IN_DATA],
             data,
         };
     }
-    let radial = lens_profile(ctx).map(|p| p.k).or_else(|| estimate(input));
+    let radial = lens_profile(ctx).map(|p| p.k_r1_at_photo_corners).or_else(|| estimate(input));
     match radial {
-        Some([k1, k2, k3]) => [k1, k2, k3, 1.0].into(),
+        Some([k1, k2, k3]) => [k1, k2, k3, PROBE_MODE_RADIAL_K_IN_XYZ].into(),
         None => ProbeValue::default(),
     }
 }
 
-/// The lens profile for the photo (a user profile or the embedded lensfun one), when its
-/// gains stay within [`GAIN_RANGE`].
 fn lens_profile(ctx: &Ctx) -> Option<crate::lensfun::Profile> {
     let info = ctx.lens.as_deref()?;
     crate::lensfun::profile(info, crate::lensfun::user_profiles(ctx))
-        .filter(|p| radial_in_range(p.k))
+        .filter(|p| gains_in_range_else_unused_rather_than_clamped(p.k_r1_at_photo_corners))
 }
 
-/// Whether the `key` switch (`vignetting`, `distortion`, `chromatic_aberration`) is on.
 fn switch(p: &Params, key: &str) -> bool {
     p.get::<bool>(key).unwrap_or(true)
 }
 
-/// The tool's frame probe. The photo is only developed for an estimate: file shading and
-/// lens profiles come from metadata alone. With `vignetting` off it corrects nothing.
 pub(crate) fn frame_probe() -> FrameProbe {
     FrameProbe {
         needed: Arc::new(|p: &Params, ctx: &Ctx| {
-            switch(p, "vignetting")
+            let develop_only_for_an_estimate_as_shading_and_profiles_are_metadata =
+                switch(p, "vignetting");
+            develop_only_for_an_estimate_as_shading_and_profiles_are_metadata
                 && ctx.shading.as_deref().and_then(encode_gain_map).is_none()
                 && lens_profile(ctx).is_none()
         }),
@@ -125,8 +95,6 @@ pub(crate) fn frame_probe() -> FrameProbe {
     }
 }
 
-/// The parts of the photo's lens warp the core applies for these params
-/// ([`prism_core::tool::Callbacks::lens_warp`]).
 pub fn lens_warp_parts(p: &Params) -> LensWarpParts {
     LensWarpParts {
         distortion: switch(p, "distortion"),
@@ -134,17 +102,13 @@ pub fn lens_warp_parts(p: &Params) -> LensWarpParts {
     }
 }
 
-/// Whether the tool's pixel pass is an identity: with `vignetting` off it only drives the
-/// develop's lens warp ([`lens_warp_parts`]), so the engine skips its shader.
 pub fn pixels_unchanged(p: &Params) -> bool {
     !switch(p, "vignetting")
 }
 
-/// v1 → v2: instances saved before distortion and chromatic aberration correction existed
-/// keep correcting vignetting only, so old edits (crops, masks) do not move. New instances
-/// get every correction (the schema defaults).
 pub(crate) fn migrate(from: u32, mut p: Params) -> Params {
-    if from < 2 {
+    let v1_keeps_vignetting_only_so_old_crops_and_masks_do_not_move = from < 2;
+    if v1_keeps_vignetting_only_so_old_crops_and_masks_do_not_move {
         p.0.insert("vignetting".into(), ParamValue::Bool(true));
         p.0.insert("distortion".into(), ParamValue::Bool(false));
         p.0.insert("chromatic_aberration".into(), ParamValue::Bool(false));
@@ -152,26 +116,19 @@ pub(crate) fn migrate(from: u32, mut p: Params) -> Params {
     p
 }
 
-/// The gains a correction may apply, `[min, max]`. Sources whose gains leave this range
-/// are not used (rather than clamped), so the shader applies them unchanged.
 pub const GAIN_RANGE: [f32; 2] = [0.25, 8.0];
 
-/// Whether the radial falloff `k` keeps its gain `1 / c(r)` within [`GAIN_RANGE`] from
-/// the centre to the corners.
-fn radial_in_range(k: [f32; 3]) -> bool {
+fn gains_in_range_else_unused_rather_than_clamped(k: [f32; 3]) -> bool {
     (0..=64).all(|i| {
         let c = falloff_at(k, i as f32 / 64.0);
         c > 0.0 && (GAIN_RANGE[0]..=GAIN_RANGE[1]).contains(&(1.0 / c))
     })
 }
 
-/// Floats per grid header in [`encode_gain_map`]'s layout.
-const GRID_HEADER: usize = 7;
+const GRID_HEADER_COLUMNS_ROWS_ORIGIN_UV_SPACING_UV_GAINS_OFFSET: usize = 7;
+const GRID_HEADER: usize = GRID_HEADER_COLUMNS_ROWS_ORIGIN_UV_SPACING_UV_GAINS_OFFSET;
+const PERIOD_HEADER_W_H: usize = 2;
 
-/// `g` as probe data for the shader (`shader.wgsl`), or `None` when it is not a usable
-/// correction (no grids, a gain outside [`GAIN_RANGE`], or too large):
-/// `[period w, period h]`, then per grid (row-major over the period) `[columns, rows,
-/// origin u, origin v, spacing u, spacing v, offset of its gains]`, then the gains.
 pub fn encode_gain_map(g: &GainMap) -> Option<Vec<f32>> {
     let [pw, ph] = g.period;
     let cells = (pw * ph) as usize;
@@ -179,7 +136,7 @@ pub fn encode_gain_map(g: &GainMap) -> Option<Vec<f32>> {
         return None;
     }
     let mut out = vec![pw as f32, ph as f32];
-    let mut offset = 2 + GRID_HEADER * cells;
+    let mut offset = PERIOD_HEADER_W_H + GRID_HEADER * cells;
     for grid in &g.grids {
         let [nx, ny] = grid.points;
         if nx == 0 || ny == 0 || grid.gains.len() != (nx * ny) as usize {
@@ -209,14 +166,11 @@ pub fn encode_gain_map(g: &GainMap) -> Option<Vec<f32>> {
     (out.len() <= ProbeValue::MAX_DATA).then_some(out)
 }
 
-/// `c(r)` for coefficients `k`.
 pub fn falloff_at(k: [f32; 3], r: f32) -> f32 {
     let r2 = r * r;
     1.0 + r2 * (k[0] + r2 * (k[1] + r2 * k[2]))
 }
 
-/// Least-squares `k` for `c(r) - 1 = k1 r² + k2 r⁴ + k3 r⁶` over weighted `(r, c, weight)`
-/// samples, using the first `terms` coefficients (the rest are 0).
 fn fit(samples: &[(f32, f32, f32)], terms: usize) -> Option<[f32; 3]> {
     let mut a = [[0.0f64; 3]; 3];
     let mut b = [0.0f64; 3];
@@ -230,7 +184,6 @@ fn fit(samples: &[(f32, f32, f32)], terms: usize) -> Option<[f32; 3]> {
             }
         }
     }
-    // Gaussian elimination with partial pivoting on the `terms × terms` system.
     for col in 0..terms {
         let piv = (col..terms).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
         if a[piv][col].abs() < 1e-12 {
@@ -256,8 +209,7 @@ fn fit(samples: &[(f32, f32, f32)], terms: usize) -> Option<[f32; 3]> {
     k.iter().all(|v| v.is_finite()).then_some(k)
 }
 
-/// A falloff that only brightens (never darkens) towards the edges, by at most `1 / floor`.
-fn plausible(k: [f32; 3], floor: f32) -> bool {
+fn only_brightens_towards_edges_by_at_most_1_over_floor(k: [f32; 3], floor: f32) -> bool {
     let mut prev = 1.0f32 + 1e-3;
     (0..=20).all(|i| {
         let c = falloff_at(k, i as f32 / 20.0);
@@ -267,23 +219,14 @@ fn plausible(k: [f32; 3], floor: f32) -> bool {
     })
 }
 
-/// Largest correction an estimate may apply at the corners (1 EV).
-const MAX_ESTIMATE_GAIN: f32 = 2.0;
+const MAX_ESTIMATE_GAIN_1_EV: f32 = 2.0;
 
-/// Estimates the falloff from a low-resolution linear RGB image of the photo, using the
-/// radial gradient symmetry of natural scenes: without vignetting, log brightness changes
-/// along rays from the centre are as often positive as negative, so a consistent negative
-/// median slope is lens falloff. The median is taken per ring and angular sector, then
-/// across sectors, and only the part of the slope that exceeds the sectors' disagreement
-/// counts. Scene gradients (sky, a lit wall) push sectors apart and so cancel themselves.
-/// `None` when the photo shows no consistent falloff.
 pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
     let (w, h) = (img.size.w as usize, img.size.h as usize);
     if w < 16 || h < 16 || img.data.len() < w * h {
         return None;
     }
-    // Log luminance, with unusable pixels (black, clipped) as NaN, then a 3×3 box blur.
-    let lum: Vec<f32> = img.data[..w * h]
+    let log_luminance_with_black_and_clipped_as_nan: Vec<f32> = img.data[..w * h]
         .iter()
         .map(|p| {
             let y = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
@@ -295,6 +238,7 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
             }
         })
         .collect();
+    let lum = log_luminance_with_black_and_clipped_as_nan;
     let at = |x: usize, y: usize| lum[y * w + x];
     let mut smooth = vec![f32::NAN; w * h];
     for y in 1..h - 1 {
@@ -313,10 +257,9 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
     let (fw, fh) = (w as f32, h as f32);
     let half_diag = 0.5 * (fw * fw + fh * fh).sqrt();
     let mut cells: Vec<Vec<f32>> = vec![Vec::new(); RINGS * SECTORS];
-    // Slopes per direction (horizontal, vertical, diagonal) in a radius band every
-    // direction reaches, for the isotropy check below.
-    let band = (0.2, fw.min(fh) * 0.5 / half_diag);
-    let mut by_dir: [Vec<f32>; 3] = Default::default();
+    let radius_band_every_direction_reaches = (0.2, fw.min(fh) * 0.5 / half_diag);
+    let band = radius_band_every_direction_reaches;
+    let mut slopes_horizontal_vertical_diagonal: [Vec<f32>; 3] = Default::default();
     let s = |x: usize, y: usize| smooth[y * w + x];
     for y in 2..h - 2 {
         for x in 2..w - 2 {
@@ -333,8 +276,8 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
             if r < 0.08 {
                 continue;
             }
-            // Slope of log brightness per unit r.
-            let radial = (gx * dx + gy * dy) / d * half_diag;
+ let radial_log_brightness_slope_per_unit_r = (gx * dx + gy * dy) / d * half_diag;
+            let radial = radial_log_brightness_slope_per_unit_r;
             let ring = ((r * RINGS as f32) as usize).min(RINGS - 1);
             let angle = dy.atan2(dx) + PI;
             let sector = ((angle / TAU * SECTORS as f32) as usize).min(SECTORS - 1);
@@ -348,15 +291,13 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
                 } else {
                     2
                 };
-                by_dir[dir].push(radial);
+                slopes_horizontal_vertical_diagonal[dir].push(radial);
             }
         }
     }
-    // Per ring: the median over sectors of the sector medians (scene structure on one
-    // side cancels), shrunk by the sectors' spread. The innermost ring is too close to the
-    // centre for a direction and counts as flat.
     let mut slopes: Vec<Option<f32>> = vec![None; RINGS];
-    slopes[0] = Some(0.0);
+    let innermost_ring_is_too_close_to_the_centre_for_a_direction = Some(0.0);
+    slopes[0] = innermost_ring_is_too_close_to_the_centre_for_a_direction;
     for ring in 1..RINGS {
         let mut v: Vec<f32> = cells[ring * SECTORS..(ring + 1) * SECTORS]
             .iter_mut()
@@ -369,32 +310,30 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
         let m = median(&mut v);
         let mut dev: Vec<f32> = v.iter().map(|x| (x - m).abs()).collect();
         let spread = median(&mut dev);
-        slopes[ring] = Some(m.signum() * (m.abs() - 0.25 * spread).max(0.0));
+        let median_of_sector_medians_shrunk_by_their_spread_so_one_sided_scenes_cancel =
+            m.signum() * (m.abs() - 0.25 * spread).max(0.0);
+        slopes[ring] = Some(median_of_sector_medians_shrunk_by_their_spread_so_one_sided_scenes_cancel);
     }
-    if slopes.iter().flatten().count() < 4 || by_dir.iter().any(|d| d.len() < 30) {
+    if slopes.iter().flatten().count() < 4 || slopes_horizontal_vertical_diagonal.iter().any(|d| d.len() < 30) {
         return None;
     }
-    // Isotropy: a lens darkens every direction alike; a horizon band or a lit wall does
-    // not. The weakest direction's falloff over the strongest scales the correction (no
-    // correction below 1/2, full above 4/5).
-    let falls = by_dir.map(|mut d| (-median(&mut d)).max(0.0));
+    let falls = slopes_horizontal_vertical_diagonal.map(|mut d| (-median(&mut d)).max(0.0));
     let strongest = falls.iter().copied().fold(0.0f32, f32::max);
     if strongest <= 0.0 {
         return None;
     }
     let weakest = falls.iter().copied().fold(f32::MAX, f32::min);
-    let confidence = ((weakest / strongest - 0.4) / 0.3).clamp(0.0, 1.0);
-    // Integrate the slope from the centre outwards: log c(r) at each ring's outer edge.
-    // Rings without data (a frame's corners only reach the last ring) keep the last slope.
+    let isotropy_as_a_lens_darkens_every_direction_alike_unlike_a_lit_wall =
+        ((weakest / strongest - 0.4) / 0.3).clamp(0.0, 1.0);
+    let confidence = isotropy_as_a_lens_darkens_every_direction_alike_unlike_a_lit_wall;
     let mut samples = Vec::new();
     let mut log_c = 0.0f32;
     let mut last = 0.0f32;
     for (ring, slope) in slopes.iter().enumerate() {
-        if let Some(sl) = slope {
-            last = *sl;
-        }
-        // Lens falloff never brightens outwards: positive slopes are scene content.
-        log_c += confidence * last.min(0.0) / RINGS as f32;
+        let rings_without_data_keep_the_last_slope = slope.unwrap_or(last);
+        last = rings_without_data_keep_the_last_slope;
+        let lens_falloff_never_brightens_outwards = last.min(0.0);
+        log_c += confidence * lens_falloff_never_brightens_outwards / RINGS as f32;
         samples.push(((ring + 1) as f32 / RINGS as f32, log_c.exp(), 1.0));
     }
     samples.push((0.0, 1.0, 1.0));
@@ -403,11 +342,11 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
         return None;
     }
     let k = fit(&samples, 2)?;
-    if !plausible(k, 1.0 / MAX_ESTIMATE_GAIN) {
-        // A shape the polynomial cannot follow monotonically: fall back to r² alone.
-        let k1 = fit(&samples, 1)?;
-        let k1 = [k1[0].max(1.0 / MAX_ESTIMATE_GAIN - 1.0), 0.0, 0.0];
-        return plausible(k1, 1.0 / MAX_ESTIMATE_GAIN - 1e-3).then_some(k1);
+    if !only_brightens_towards_edges_by_at_most_1_over_floor(k, 1.0 / MAX_ESTIMATE_GAIN_1_EV) {
+        let r2_alone_as_the_polynomial_cannot_follow_this_monotonically = fit(&samples, 1)?;
+        let k1 = r2_alone_as_the_polynomial_cannot_follow_this_monotonically;
+        let k1 = [k1[0].max(1.0 / MAX_ESTIMATE_GAIN_1_EV - 1.0), 0.0, 0.0];
+        return only_brightens_towards_edges_by_at_most_1_over_floor(k1, 1.0 / MAX_ESTIMATE_GAIN_1_EV - 1e-3).then_some(k1);
     }
     Some(k)
 }
@@ -426,7 +365,6 @@ fn median(v: &mut [f32]) -> f32 {
 mod tests {
     use super::*;
 
-    /// Distance from the centre of a `w × h` frame at pixel centre `(x, y)`, 1 at the corners.
     fn radius(x: f32, y: f32, w: f32, h: f32) -> f32 {
         let (dx, dy) = (x - w * 0.5, y - h * 0.5);
         (dx * dx + dy * dy).sqrt() / (0.5 * (w * w + h * h).sqrt())
@@ -443,15 +381,12 @@ mod tests {
         )
     }
 
-    /// A natural-ish scene: soft-edged patches of different brightness (most of the frame
-    /// is flat, edges are sparse) with fine low-contrast texture.
     fn scene(x: f32, y: f32) -> f32 {
         let hash = |i: i32, j: i32| {
             let h = (i.wrapping_mul(73_856_093) ^ j.wrapping_mul(19_349_663)) as u32;
             let h = h.wrapping_mul(2_654_435_761);
             (h >> 8) as f32 / (1 << 24) as f32
         };
-        // Patches on a skewed grid, 0.5-2 stops apart, with soft (≈1.5 px) edges.
         let (u, v) = (x * 0.9 + y * 0.25, y * 0.95 - x * 0.2);
         let cell = 0.6;
         let (fi, fj) = (u / cell, v / cell);
@@ -482,10 +417,11 @@ mod tests {
 
     #[test]
     fn radial_falloffs_must_stay_within_the_gain_range() {
-        assert!(radial_in_range([-0.5, 0.0, 0.0])); // 2× at the corners
-        assert!(!radial_in_range([-0.9, 0.0, 0.0])); // 10×
-        assert!(!radial_in_range([4.0, 0.0, 0.0])); // darkens to 1/5
-        assert!(!radial_in_range([-1.2, 0.0, 0.0])); // negative falloff
+        let ok = gains_in_range_else_unused_rather_than_clamped;
+        assert!(ok([-0.5, 0.0, 0.0]), "2× at the corners");
+        assert!(!ok([-0.9, 0.0, 0.0]), "10×");
+        assert!(!ok([4.0, 0.0, 0.0]), "darkens to 1/5");
+        assert!(!ok([-1.2, 0.0, 0.0]), "negative falloff");
     }
 
     #[test]
@@ -516,7 +452,7 @@ mod tests {
             grids: vec![grid(1.0), grid(1.5)],
         };
         let data = encode_gain_map(&gm).unwrap();
-        let first_gains = 2 + 2 * GRID_HEADER;
+        let first_gains = PERIOD_HEADER_W_H + 2 * GRID_HEADER;
         assert_eq!(
             data,
             [
@@ -527,11 +463,14 @@ mod tests {
             ]
             .concat()
         );
-        // Gains outside GAIN_RANGE (or not finite) reject the map rather than being clamped.
         for v in [f32::NAN, 9.0, 0.2, 0.0] {
             let mut bad = gm.clone();
             bad.grids[1].gains[0] = v;
-            assert_eq!(encode_gain_map(&bad), None, "{v}");
+            assert_eq!(
+                encode_gain_map(&bad),
+                None,
+                "gains outside GAIN_RANGE reject the map rather than being clamped: {v}"
+            );
         }
         let mut bad = gm.clone();
         bad.grids.pop();
@@ -571,8 +510,6 @@ mod tests {
         assert!(g < 1.05, "plain texture: {g}");
     }
 
-    /// Strong sky-like gradients without vignetting must stay weak: a vertical gradient
-    /// either way, and a bright horizon band darkening towards the top and bottom.
     #[test]
     fn estimate_stays_weak_on_scene_gradients() {
         let (w, h) = (128u32, 85u32);
@@ -592,7 +529,6 @@ mod tests {
         }
     }
 
-    /// Real falloff under a sky gradient: the estimate may weaken but never over-correct.
     #[test]
     fn estimate_never_overcorrects_vignetting_under_a_sky() {
         let (w, h) = (128u32, 85u32);
@@ -610,13 +546,12 @@ mod tests {
     #[test]
     fn estimates_are_bounded() {
         let (w, h) = (128u32, 85u32);
-        // Far more falloff than the estimate may correct.
         let img = image(w, h, |x, y| {
             let r = radius(x, y, w as f32, h as f32);
             scene(x / 40.0, y / 40.0) * (1.0 - 0.85 * r * r)
         });
         let g = corner_gain(estimate(&img));
-        assert!(g <= MAX_ESTIMATE_GAIN + 1e-3 && g > 1.3, "{g}");
+        assert!(g <= MAX_ESTIMATE_GAIN_1_EV + 1e-3 && g > 1.3, "{g}");
     }
 
     #[test]
@@ -624,7 +559,6 @@ mod tests {
         let mut c = ctx(6000, 4000);
         assert_eq!(source(&c, false, None), Source::Unavailable);
         assert_eq!(source(&c, true, None), Source::Estimated);
-        // An estimate that found nothing.
         let none = ProbeValue::default();
         assert_eq!(source(&c, true, Some(&none)), Source::Unavailable);
         let some = ProbeValue::from([-0.3, 0.0, 0.0, 1.0]);

@@ -1,6 +1,3 @@
-// Dual-sigma horizontal Gaussian blur of log2 luminance around middle gray (0.18).
-// Small sigma (1.5 source px) removes pixel-scale noise; large sigma (6.0 source px)
-// bounds the band-pass so low frequencies and broad halos stay untouched.
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);

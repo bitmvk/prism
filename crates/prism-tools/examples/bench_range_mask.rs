@@ -1,18 +1,3 @@
-//! Range-mask analysis cost on a large photo: the first preview develops the fixed
-//! 2048 px analysis input and evaluates each layer once; later previews reuse both, and a
-//! full-resolution mask export guided-upsamples the cached analysis.
-//!
-//! Env knobs:
-//!   BENCH_W, BENCH_H      source size (default 8192×6144 ≈ 50 MP)
-//!   BENCH_LONG            preview long edge in px (default 1600)
-//!   BENCH_TILE            max tile px (default 2048)
-//!   BENCH_CACHE_MB        result-cache budget (default 64)
-//!   BENCH_UPLOAD_MB       source-upload budget (default 48)
-//!   BENCH_EXPORT          1 = also time a full-resolution mask export (default 1)
-//!   BENCH_RGB             1 = RGB source instead of a raw mosaic (default 0)
-//!   BENCH_ZOOM_LONG       zoomed-in preview long edge, above the 2048 analysis (default 2200)
-//!   BENCH_BELOW_N         edit-below slider ticks (default 10)
-
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
 use prism_core::params::RangeVal;
@@ -122,7 +107,6 @@ fn main() {
             })
             .collect()
     } else {
-        // A mosaic only carries one channel; the mask sees the developed RGB.
         Vec::new()
     };
     let img = if rgb {
@@ -254,8 +238,6 @@ fn main() {
     });
     stats("after below");
 
-    // Zoomed-in preview: render scale is above the analysis grid, so this is the guided
-    // path (the normal 1600 preview samples the analysis mask directly).
     let zoom_scale = (zoom_long / full.long_edge().max(1) as f32).min(1.0);
     let zoom = RenderRequest::full(zoom_scale).develop_at(zoom_scale);
     timed("zoomed preview, cold (develop + guided)", || {
@@ -278,8 +260,6 @@ fn main() {
     });
     stats("after zoom range");
 
-    // Edit-below drag: each tick reruns the prefix over the cached analysis base (compare
-    // against the parent commit for the old redevelop-per-tick cost).
     let drag = below_drag(&eng, &mut rec, below, preview, below_n);
     eprintln!("edit-below drag ({below_n} ticks): {drag:.1} ms/tick");
     stats("after below drags");
@@ -296,8 +276,6 @@ fn main() {
         });
         stats("after second export");
 
-        // Same stack and full-resolution develop with a vector mask instead: isolates
-        // the guided-filter passes (the analysis itself is cached).
         let mut plain = rec.clone();
         let def = eng
             .registry()

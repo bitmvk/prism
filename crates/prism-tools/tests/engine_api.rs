@@ -1,6 +1,3 @@
-//! Engine API surface: validation, raw, export, screen path, cache, probes, handles,
-//! bake/freeze, migration, packages, limits, stores and output targets.
-
 mod common;
 use common::*;
 use prism_core::edit::{SourceId, StackEntry};
@@ -32,13 +29,11 @@ fn errors(issues: &[Issue]) -> usize {
 #[test]
 fn validation_rules() {
     let eng = engine();
-    // Mask tool in the main stack, unknown param.
     let mut rec = pattern_record(&eng, "val");
     push(&eng, &mut rec, "builtin.mask.radial", |_| {});
     push(&eng, &mut rec, "builtin.tone", |p| p.set("bogus", 1.0f32));
     assert_eq!(errors(&eng.validate(&rec)), 2, "{:?}", eng.validate(&rec));
 
-    // Frame-changing geometry inside a ministack.
     let mut rec = pattern_record(&eng, "val");
     let geom = inst(&eng, &mut rec, "builtin.geometry", |_| {});
     let src = inst(&eng, &mut rec, "builtin.mask.radial", |_| {});
@@ -52,7 +47,6 @@ fn validation_rules() {
     assert_eq!(errors(&eng.validate(&rec)), 1);
     assert!(eng.render_pixels(&rec, RenderRequest::full(1.0)).is_err());
 
-    // Advisory only: Vignette after Geometry is warned about but never blocks.
     let mut rec = pattern_record(&eng, "val");
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -20.0f32)
@@ -82,9 +76,6 @@ fn insert_index_follows_placement() {
     assert_eq!(at(&rec, "builtin.tone_curve"), 1);
     assert_eq!(at(&rec, "builtin.geometry"), 2);
 
-    // Vignette declares `after = "builtin.geometry"`: inserting vignette after geometry
-    // places it after, and inserting geometry when vignette is already present places
-    // geometry BEFORE vignette so vignette always runs on the post-geometry frame.
     let mut rec = pattern_record(&eng, "ins-adv");
     push(&eng, &mut rec, "builtin.geometry", |_| {});
     assert_eq!(at(&rec, "builtin.vignette"), 1);
@@ -132,7 +123,6 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
     for c in 0..3 {
         assert!((s[c] - want).abs() <= 1.0 / 255.0 + 1e-6, "{s:?} vs {want}");
     }
-    // Highlight clip in the raw block clips the photosites before demosaic.
     let mut rec = mosaic_record(&eng, "raw-white", |_, _| 1.0);
     let def = eng
         .registry()
@@ -151,7 +141,6 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
         "{s:?}"
     );
 
-    // An RGB tool in the raw block is rejected.
     let ex = rec.instance(
         eng.registry()
             .tool(&prism_core::ToolId::new("builtin.tone"))
@@ -161,9 +150,6 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
     assert_eq!(errors(&eng.validate(&rec)), 1);
 }
 
-/// `frame_at` must know raw-block instances: the demosaic and every mosaic tool before it
-/// see the source frame, not `UnknownInstance`. A raw tool's `on_change` runs through the
-/// same `tool_ctx` path.
 #[test]
 fn raw_block_instances_have_a_source_frame_context() {
     let mut def = prism_tools::tools()
@@ -239,7 +225,6 @@ fn export_matches_screen_and_embeds_icc() {
     let png = dir.join("out.png");
     eng.export(&rec, &png, ExportFormat::Png8).unwrap();
 
-    // File bytes.
     use image::ImageDecoder;
     let mut dec = image::codecs::png::PngDecoder::new(std::io::BufReader::new(
         std::fs::File::open(&png).unwrap(),
@@ -254,7 +239,6 @@ fn export_matches_screen_and_embeds_icc() {
     );
     let file = image::DynamicImage::from_decoder(dec).unwrap().to_rgba8();
 
-    // Screen bytes: render into an Rgba8Unorm texture like a swapchain image.
     let size = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
     let tex = eng.gpu().device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -277,7 +261,6 @@ fn export_matches_screen_and_embeds_icc() {
         assert_eq!(s8, f.0, "pixel {i}: screen and file differ");
     }
 
-    // 16-bit and JPEG exports work.
     eng.export(&rec, &dir.join("out16.png"), ExportFormat::Png16)
         .unwrap();
     let p16 = image::open(dir.join("out16.png")).unwrap().to_rgba16();
@@ -294,14 +277,11 @@ fn export_matches_screen_and_embeds_icc() {
     assert_eq!(image::open(dir.join("out.jpg")).unwrap().width(), W);
 }
 
-/// `export_image` scales to the asked long edge exactly, never enlarges, renders 16-bit when
-/// asked, and the new formats export through `export` too.
 #[test]
 fn export_image_sizes_to_the_long_edge_without_upscaling() {
     use prism_core::{ExportDepth, ExportPixels, ExportSize};
     let eng = engine();
     let rec = pattern_record(&eng, "export-size");
-    // W x H = 64 x 48: a 32 px long edge halves it.
     let half = eng
         .export_image(&rec, ExportDepth::Eight, ExportSize::LongEdge(32), None)
         .unwrap();
@@ -391,7 +371,6 @@ fn a_stale_render_is_abandoned_between_stack_entries() {
     let mut rec = pattern_record(&eng, "abandon");
     push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 1.0f32));
     push(&eng, &mut rec, "builtin.geometry", |p| set_field(p, "crop", "rotate90", 1usize));
-    // First, before anything is cached (a cached result has nothing left to abandon).
     let err = eng
         .render_texture_unless(&rec, RenderRequest::full(1.0), &|| true)
         .unwrap_err();
@@ -412,14 +391,12 @@ fn output_map_lines_up_two_records_through_their_geometry() {
     let mut plain = pattern_record(&eng, "output-map");
     let geom = push(&eng, &mut plain, "builtin.geometry", |_| {});
 
-    // The same geometry lines up exactly, whatever else differs.
     let mut toned = plain.clone();
     push(&eng, &mut toned, "builtin.tone", |_| {});
     let map = eng.output_map(&plain, &toned).unwrap().unwrap();
     assert!(map.is_identity());
     assert!((map.to_aspect() - W as f32 / H as f32).abs() < 1e-5);
 
-    // Rotated 90° clockwise: output (x, y) of the H×W frame reads (y, H - x).
     let mut rotated = plain.clone();
     set_field(&mut rotated.find_mut(geom).unwrap().params, "crop", "rotate90", 1usize);
     let map = eng.output_map(&plain, &rotated).unwrap().unwrap();
@@ -428,8 +405,6 @@ fn output_map_lines_up_two_records_through_their_geometry() {
     let from = map.to_from([0.25, 0.1]);
     assert!(close(from, [0.1, 0.75]), "{from:?}");
 
-    // Cropped: the corners of the cropped output are the crop rect (in Pt, the long edge
-    // is 1) in the uncropped 1 × 0.75 frame.
     let mut cropped = plain.clone();
     let p = &mut cropped.find_mut(geom).unwrap().params;
     set_field(p, "crop", "aspect", 1usize);
@@ -437,12 +412,10 @@ fn output_map_lines_up_two_records_through_their_geometry() {
     let map = eng.output_map(&plain, &cropped).unwrap().unwrap();
     assert!(close(map.to_from([0.0, 0.0]), [0.25, 0.125 / 0.75]));
     assert!(close(map.to_from([1.0, 1.0]), [0.75, 0.625 / 0.75]));
-    // And back: the uncropped output's corners lie outside the cropped one.
     let map = eng.output_map(&cropped, &plain).unwrap().unwrap();
     assert!(close(map.to_from([0.25, 0.125 / 0.75]), [0.0, 0.0]));
     assert!(close(map.to_from([0.0, 0.0]), [-0.5, -0.25]));
 
-    // Another photo can't be lined up.
     let other = pattern_record(&eng, "output-map-other");
     assert!(eng.output_map(&plain, &other).unwrap().is_none());
 }
@@ -479,11 +452,10 @@ fn handles_map_through_geometry_above_and_back() {
 
     let hs = eng.handles(&rec, src_id).unwrap();
     let start = hs.iter().find(|h| h.id == "start").unwrap().at;
-    // After crop the start is at (0.15, 0.175) in a 0.5×0.5 frame; rotating 90° clockwise
-    // sends (x, y) to (0.5 - y, x) = (0.325, 0.15).
     assert!(
         (start.x - 0.325).abs() < 1e-4 && (start.y - 0.15).abs() < 1e-4,
-        "{start:?}"
+        "after crop the start is at (0.15, 0.175) in a 0.5×0.5 frame; rotating 90° clockwise \
+         sends (x, y) to (0.5 - y, x) = (0.325, 0.15): {start:?}"
     );
     let back = eng.screen_to_tool(&rec, src_id, start).unwrap();
     assert!(
@@ -491,7 +463,6 @@ fn handles_map_through_geometry_above_and_back() {
         "{back:?}"
     );
 
-    // Dragging the geometry crop corner through its callback.
     let geom_id = rec.stack[1].id();
     let def = eng
         .registry()
@@ -501,7 +472,6 @@ fn handles_map_through_geometry_above_and_back() {
     let ctx = eng.tool_ctx(&rec, geom_id).unwrap();
     let geom = rec.find_mut(geom_id).unwrap();
     (def.callbacks.drag.as_ref().unwrap())(&mut geom.params, &ctx, "br", Pt::new(0.5, 0.5));
-    // Crop is now 0.25 × 0.375 (16 × 24 px); the 90° rotate swaps it to 24 × 16 px.
     assert_eq!(
         eng.render_size(&rec, RenderRequest::full(1.0)).unwrap(),
         Size::new(24, 16)
@@ -539,7 +509,6 @@ fn bake_tool() -> ToolDef {
             reads_image: false,
         },
         callbacks: Callbacks {
-            // Pretend ML: select pixels whose red channel is above 0.5 (linear).
             bake: Some(Arc::new(|cx: BakeCtx| {
                 Box::pin(async move {
                     let data = cx
@@ -603,7 +572,6 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
         "dark side not selected"
     );
 
-    // Freezing the whole mask into a bitmap renders the same.
     eng.freeze_mask(&mut rec, ms_id).unwrap();
     let StackEntry::Masked(ms) = &rec.stack[0] else {
         panic!()
@@ -615,8 +583,6 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
     assert!(max_diff(&render(&eng, &rec), &baked) <= 1.0 / 255.0 + 1e-6);
 }
 
-/// `bake_size` renders the bake's input near the asked long edge, not at full resolution,
-/// and the half-size mask still lines up with the photo.
 #[test]
 fn bake_size_renders_the_input_at_the_asked_size() {
     let seen = Arc::new(std::sync::Mutex::new(None));
@@ -755,8 +721,6 @@ fn migrate_upgrades_old_params() {
     assert_eq!(errors(&eng.validate(&rec)), 0);
 }
 
-/// A stack Filter tool reads its frame probe's data with `core_probe_data`, and the stat
-/// with `core_probe()`, as `Engine::frame_probe_value` reports them.
 #[test]
 fn filter_tools_read_frame_probe_data() {
     let dir = tmp("probe-data");
@@ -783,7 +747,6 @@ writes = { name = "out", format = "rgba32f" }
     )
     .unwrap();
     std::fs::write(dir.join("icon.png"), [0x89, b'P', b'N', b'G']).unwrap();
-    // Out = input × (the last data value + the stat's x), and black unless there are 5000.
     std::fs::write(
         dir.join("main.wgsl"),
         "@compute @workgroup_size(8, 8)\n\
@@ -799,7 +762,6 @@ writes = { name = "out", format = "rgba32f" }
     .unwrap();
     let mut reg = registry();
     let id = reg.load_dir(&dir).unwrap();
-    // 5000 values span two rows of the probe data texture; the last one is 2.
     let mut def = reg.tool(&id).unwrap().clone();
     def.id = ToolId::new("user.probe_data_cb");
     def.callbacks.frame_probe = Some(FrameProbe {
@@ -869,7 +831,6 @@ wgsl = "shader.wgsl"
         "{s:?}"
     );
 
-    // A broken shader is rejected with naga's message.
     std::fs::write(
         dir.join("shader.wgsl"),
         "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px.rgb; }",
@@ -976,7 +937,6 @@ fn lut_hsl_grading_and_gradient_map_change_the_image() {
     let eng = engine();
     let base = render(&eng, &pattern_record(&eng, "looks"));
 
-    // Identity and inverting 2³ .cube LUTs.
     let cube = |f: fn(f32) -> f32| {
         let mut s = String::from("LUT_3D_SIZE 2\n");
         for b in 0..2 {
@@ -1008,7 +968,6 @@ fn lut_hsl_grading_and_gradient_map_change_the_image() {
         }
     }
 
-    // HSL: −100 saturation in every band → neutral.
     let mut rec = pattern_record(&eng, "looks");
     let band = |sat: f32| {
         ParamValue::Struct(
@@ -1027,7 +986,6 @@ fn lut_hsl_grading_and_gradient_map_change_the_image() {
         "desaturated: {p:?}"
     );
 
-    // Color grading shadows wheel moves dark pixels, not the brightest ones.
     let mut rec = pattern_record(&eng, "looks");
     push(&eng, &mut rec, "builtin.color_grading", |p| {
         p.set(
@@ -1052,7 +1010,6 @@ fn lut_hsl_grading_and_gradient_map_change_the_image() {
         d(63, 47)
     );
 
-    // Gradient map to a two-color ramp.
     let mut rec = pattern_record(&eng, "looks");
     push(&eng, &mut rec, "builtin.gradient_map", |p| {
         p.set(
@@ -1107,7 +1064,6 @@ fn output_targets_match_the_cpu_reference() {
             );
         }
     }
-    // Arbitrary ICC curves go through the encode table path.
     let mut rec = flat_record(&eng, "targets", 0.3);
     let table: Vec<f32> = (0..256).map(|i| (i as f32 / 255.0).powf(2.0)).collect();
     rec.output = OutputTarget {
@@ -1139,9 +1095,6 @@ fn dither_varies_codes_but_keeps_the_mean() {
     );
 }
 
-/// A Filter tool whose second pass falls back to an intermediate that its writer may skip:
-/// registration accepts it (the fallback's format and scale match), but running it with
-/// both `when` params at their defaults leaves the fallback missing.
 fn conditional_fallback_tool() -> ToolDef {
     let manifest = r#"
 id = "test.conditional"
@@ -1261,8 +1214,6 @@ fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
     let mask_id = ms.id;
     rec.stack.push(StackEntry::Masked(ms));
 
-    // As a version 1 build saved it: the version, a mask's name always a string, no names on
-    // instances.
     let mut json = serde_json::to_value(&rec).unwrap();
     json["format_version"] = 1.into();
     assert!(json["stack"][0]["Tool"].get("name").is_none());

@@ -1,14 +1,8 @@
-//! Upload accounting for exports. `DebugStats::uploaded_bytes` is a process-wide counter, so
-//! these tests live in their own test binary: tests running in parallel in the same process
-//! would add their uploads to the measured window.
-
 mod common;
 use common::*;
 use prism_core::engine::ExportFormat;
 use prism_core::{Pt, Rect, RenderRequest, Size};
 
-/// An export is neither cached nor proxied, so a tight crop must not request (upload and
-/// develop) the whole input frame just because the render covers the whole output frame.
 #[test]
 fn exporting_a_tight_crop_does_not_upload_the_whole_input_frame() {
     let eng = engine();
@@ -45,10 +39,10 @@ fn exporting_a_tight_crop_does_not_upload_the_whole_input_frame() {
         output.w < 64 && output.h < 64,
         "tight crop output {output:?}"
     );
-    // The whole 1024×768 frame as Rgba32Float is 12 MiB; the crop needs a tiny region.
     assert!(
         uploaded < 1_000_000,
-        "export uploaded {uploaded} bytes for a {}×{} crop of a {w}×{h} source",
+        "the whole 1024×768 frame as Rgba32Float is 12 MiB; the crop needs a tiny region: export \
+         uploaded {uploaded} bytes for a {}×{} crop of a {w}×{h} source",
         output.w,
         output.h
     );

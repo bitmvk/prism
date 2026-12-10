@@ -1,6 +1,5 @@
 #include "dehaze_common.wgsl"
 
-// Guided filter stage 1 (horizontal mean of g, t, g*g, g*t).
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);

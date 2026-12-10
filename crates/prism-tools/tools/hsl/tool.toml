@@ -13,7 +13,6 @@ identity_at_default = true
 type = "pixel"
 wgsl = "shader.wgsl"
 
-# Eight bands: red, orange, yellow, green, aqua, blue, purple, magenta.
 [[params]]
 key = "bands"
 label = "Bands"

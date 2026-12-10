@@ -27,7 +27,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {\n\
     textureStore(core_out, p, textureLoad(core_input, p, 0));\n\
 }";
 
-/// A Filter tool with the shared params and `passes` appended to its manifest.
 fn build(passes: &str) -> ToolDef {
     let toml = format!("{MANIFEST}\n[kind]\ntype = \"filter\"\n{passes}");
     let files: Vec<(&str, Vec<u8>)> = vec![
@@ -48,15 +47,16 @@ fn all_builtins_register_and_validate() {
     if let Err(e) = reg.install(&prism_tools::Builtins) {
         panic!("{e}");
     }
-    // 25 = 24 built-in packages + the core bitmap mask. Basic is split into Tone and
-    // Presence; Vignette Correction joined the raw block; Subject is the AI mask.
-    assert_eq!(reg.tools().count(), 25);
+    assert_eq!(
+        reg.tools().count(),
+        25,
+        "25 = 24 built-in packages + the core bitmap mask. Basic is split into Tone and Presence; \
+         Vignette Correction joined the raw block; Subject is the AI mask"
+    );
 }
 
 #[test]
 fn registration_rejects_a_reader_of_a_conditional_pass() {
-    // `a` is written only when param `a` differs from its default and has no fallback,
-    // but `out` always reads it: with `a` at its default every render would panic.
     let passes = r#"
 [[kind.passes]]
 name = "a"
@@ -82,7 +82,6 @@ writes = { name = "out", format = "rgba32f" }
 
 #[test]
 fn registration_accepts_a_reader_gated_like_its_writer() {
-    // Same graph, but `out` only runs when `a` does, so `a` is always present when read.
     let passes = r#"
 [[kind.passes]]
 name = "a"
@@ -103,8 +102,6 @@ when = ["a"]
 
 #[test]
 fn registration_rejects_a_fallback_with_a_mismatched_texture() {
-    // `small` is quarter-scale, so aliasing it into a full-scale `out` would bind a
-    // texture the pass did not declare (and sample it at the wrong density).
     let passes = r#"
 [[kind.passes]]
 name = "small"
@@ -130,7 +127,6 @@ fallback = "small"
 
 #[test]
 fn registration_rejects_a_reduced_scale_fallback_to_input() {
-    // `input` is the full-scale working image, so a half-scale pass cannot alias it.
     let passes = r#"
 [[kind.passes]]
 name = "half"
@@ -153,7 +149,6 @@ writes = { name = "out", format = "rgba32f" }
     }
 }
 
-/// Every built-in sits in its tools browser category.
 #[test]
 fn every_builtin_has_its_category() {
     use prism_core::tool::Category as C;
