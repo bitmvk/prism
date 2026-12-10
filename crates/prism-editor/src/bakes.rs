@@ -345,7 +345,7 @@ fn schedule(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     };
     let history = &s.history;
-    (s.bakes.baked_for).retain(|(_, r), _| rec.blobs.contains_key(r) || history.holds_blob(r));
+    (s.bakes.baked_for).retain(|(_, r), _| rec.blobs().contains(r) || history.holds_blob(r));
     let wanted: Vec<(InstanceId, u64, String)> = (rec.instances().into_iter())
         .filter_map(|inst| {
             let def = eng.registry().tool(&inst.tool)?;

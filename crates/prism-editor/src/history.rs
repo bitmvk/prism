@@ -1,12 +1,10 @@
 use crate::{Quality, State, eyedropper, header_button, masks, open_tool, value_entry};
 use prism_core::edit::{EditRecord, InstanceId, MaskStack, Node, RawBlock, StackEntry, walk_entries};
 use std::ops::ControlFlow;
+use prism_core::edit::Blobs;
 use prism_core::params::{BlobRef, ParamKind, ParamSpec, ParamValue};
-use prism_core::tool::Blob;
 use prism_core::{Engine, Instance};
 use rune::{El, Tx};
-use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 const UNDO_STEPS_PER_PHOTO: usize = 100;
@@ -20,7 +18,7 @@ const CANCELLED_GESTURE_POLLS: u8 = 3;
 struct Step {
     raw: Option<RawBlock>,
     stack: Vec<StackEntry>,
-    blobs: BTreeMap<BlobRef, Arc<Blob>>,
+    blobs: Blobs,
     label: Option<String>,
 }
 
@@ -29,7 +27,7 @@ impl Step {
         Self {
             raw: rec.raw.clone(),
             stack: rec.stack.clone(),
-            blobs: rec.blobs.clone(),
+            blobs: rec.blobs().clone(),
             label: None,
         }
     }
@@ -41,7 +39,7 @@ impl Step {
     fn restore(self, rec: &mut EditRecord) {
         rec.raw = self.raw;
         rec.stack = self.stack;
-        rec.blobs = self.blobs;
+        rec.restore_blobs(self.blobs);
     }
 }
 
@@ -92,7 +90,7 @@ impl History {
     }
 
     pub(crate) fn holds_blob(&self, r: &BlobRef) -> bool {
-        self.undo.iter().chain(&self.redo).any(|step| step.blobs.contains_key(r))
+        self.undo.iter().chain(&self.redo).any(|step| step.blobs.contains(r))
     }
 
     pub(crate) fn join_last(&mut self) {

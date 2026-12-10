@@ -114,10 +114,10 @@ fn amount(rt: &Rt, id: InstanceId) -> f32 {
     rt.state.find_instance(id).unwrap().params.get::<f32>("amount").unwrap()
 }
 
-fn blob(rt: &Rt, id: InstanceId, key: &str) -> Option<std::sync::Arc<Blob>> {
+fn blob(rt: &Rt, id: InstanceId, key: &str) -> Option<Blob> {
     let rec = rt.state.rec.as_ref()?;
     match rec.find(id)?.params.value(key)? {
-        ParamValue::Blob(Some(r)) => rec.blobs.get(r).cloned(),
+        ParamValue::Blob(Some(r)) => rec.blobs().get(r).cloned(),
         _ => None,
     }
 }
@@ -500,11 +500,35 @@ fn undo_restores_the_bake_that_a_rebake_dropped_from_the_record() {
         });
         settled(&mut rt);
     }
-    assert_eq!(rt.state.rec.as_ref().unwrap().blobs.len(), 1, "the replaced bake is dropped");
+    assert_eq!(rt.state.rec.as_ref().unwrap().blobs().len(), 1, "the replaced bake is dropped");
     tap(&mut rt, "undo");
     settled(&mut rt);
-    assert_eq!(blob(&rt, id, "subject").as_deref(), Some(&mask(0.25)));
-    assert_eq!(rt.state.rec.as_ref().unwrap().blobs.len(), 1);
+    assert_eq!(blob(&rt, id, "subject").as_ref(), Some(&mask(0.25)));
+    assert_eq!(rt.state.rec.as_ref().unwrap().blobs().len(), 1);
+}
+
+#[test]
+fn deleting_a_baked_tool_drops_its_blob_and_undo_brings_it_back() {
+    let mut rt = with_tools(vec![vignette(true)]);
+    let id = add(&mut rt, VIGNETTE_MANUAL);
+    let mask = Blob {
+        width: 1,
+        height: 1,
+        channels: 1,
+        data: BlobData::F32(vec![0.5]),
+    };
+    let eng = rt.state.engine.clone().unwrap();
+    let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
+    rt.state.edit(Quality::Final, |rec| {
+        rec.set_baked(&def, id, vec![("subject".into(), mask.clone())]).unwrap();
+    });
+    settled(&mut rt);
+    rt.state.edit(Quality::Final, |rec| rec.stack.retain(|e| e.id() != id));
+    settled(&mut rt);
+    assert!(rt.state.rec.as_ref().unwrap().blobs().is_empty(), "no param references the bake any more");
+    tap(&mut rt, "undo");
+    settled(&mut rt);
+    assert_eq!(blob(&rt, id, "subject"), Some(mask));
 }
 
 #[test]

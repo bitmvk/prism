@@ -1,18 +1,20 @@
 use super::{EditRecord, IdError};
 use crate::params::ParamKind;
 use crate::registry::Registry;
-use crate::tool::ToolId;
+use crate::tool::{Blob, ToolId};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 type Migration = fn(&mut Value, &Registry) -> Result<(), String>;
 
 pub const FIRST_FORMAT_VERSION: u32 = 1;
 
-const MIGRATIONS: [Migration; 4] = [
+const MIGRATIONS: [Migration; 5] = [
     fields_added_with_serde_defaults,
     fields_added_with_serde_defaults,
     enums_saved_by_option_key,
     luts_saved_as_blobs,
+    blobs_keyed_by_a_fixed_hash,
 ];
 
 pub const FORMAT_VERSION: u32 = FIRST_FORMAT_VERSION + MIGRATIONS.len() as u32;
@@ -104,6 +106,41 @@ fn lut_tag_to_blob(value: &mut Value) {
     match tag.as_str() {
         "struct" => inner.as_object_mut().into_iter().flat_map(|o| o.values_mut()).for_each(lut_tag_to_blob),
         "list" => inner.as_array_mut().into_iter().flatten().for_each(lut_tag_to_blob),
+        _ => {}
+    }
+}
+
+fn blobs_keyed_by_a_fixed_hash(json: &mut Value, _: &Registry) -> Result<(), String> {
+    let Some(saved) = json.get_mut("blobs").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    let mut renamed = BTreeMap::new();
+    for (old, blob) in std::mem::take(saved) {
+        let parsed: Blob = serde_json::from_value(blob.clone()).map_err(|e| format!("blob `{old}`: {e}"))?;
+        let new = parsed.content_ref().0;
+        saved.insert(new.clone(), blob);
+        renamed.insert(old, new);
+    }
+    for_each_saved_instance(json, &mut |inst| {
+        for value in inst.get_mut("params").and_then(Value::as_object_mut).into_iter().flat_map(|p| p.values_mut()) {
+            rename_blob_refs(value, &renamed);
+        }
+    });
+    Ok(())
+}
+
+fn rename_blob_refs(value: &mut Value, renamed: &BTreeMap<String, String>) {
+    let Some((tag, inner)) = value.as_object_mut().filter(|o| o.len() == 1).and_then(|o| o.iter_mut().next()) else {
+        return;
+    };
+    match tag.as_str() {
+        "blob" => {
+            if let Some(new) = inner.as_str().and_then(|old| renamed.get(old)) {
+                *inner = Value::String(new.clone());
+            }
+        }
+        "struct" => inner.as_object_mut().into_iter().flat_map(|o| o.values_mut()).for_each(|v| rename_blob_refs(v, renamed)),
+        "list" => inner.as_array_mut().into_iter().flatten().for_each(|v| rename_blob_refs(v, renamed)),
         _ => {}
     }
 }

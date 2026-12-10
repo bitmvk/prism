@@ -630,6 +630,7 @@ impl State {
                 self.live_edit = None;
             }
             f(rec);
+            rec.drop_unreferenced_blobs();
             self.history.after_edit(rec, quality, self.engine.as_deref());
             if before.as_ref() != Some(rec) {
                 self.edit_rev += 1;

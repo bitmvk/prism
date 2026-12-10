@@ -681,7 +681,7 @@ fn freeze_mask_ignores_geometry_above_the_stack() {
     let Some(prism_core::ParamValue::Blob(Some(r))) = bitmap.value("bitmap") else {
         panic!("no bitmap");
     };
-    let blob = &rec.blobs[r];
+    let blob = rec.blobs().get(r).unwrap();
     assert_eq!((blob.width, blob.height), (W, H), "whole input frame");
     let (_, _, after) = mask(&eng, &rec, id, FULL);
     let d = before

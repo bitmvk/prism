@@ -315,7 +315,7 @@ struct Lookup<'a>(&'a EditRecord);
 
 impl BlobLookup for Lookup<'_> {
     fn lut(&self, r: &BlobRef) -> Option<Vec<[f32; 3]>> {
-        let b = self.0.blobs.get(r)?;
+        let b = self.0.blobs().get(r)?;
         let n = b.width as usize;
         if b.channels < 3 || b.height as usize != n * n {
             return None;
@@ -896,7 +896,7 @@ impl Engine {
             ControlFlow::Continue(())
         });
         let max = self.gpu.device.limits().max_texture_dimension_2d;
-        for (r, b) in &rec.blobs {
+        for (r, b) in rec.blobs().iter() {
             let len = b.width as u64 * b.height as u64 * b.channels as u64;
             let fits = (1..=max).contains(&b.width) && (1..=max).contains(&b.height);
             if !(1..=4).contains(&b.channels) || !fits || b.data.len() as u64 != len {
@@ -1232,7 +1232,7 @@ impl Engine {
         if let Some(t) = self.blob_tex.lock_ok().get(r) {
             return t.clone();
         }
-        let Some(b) = rec.blobs.get(r) else {
+        let Some(b) = rec.blobs().get(r) else {
             return self.zero_tex.clone();
         };
         let ch = b.channels.max(1) as usize;

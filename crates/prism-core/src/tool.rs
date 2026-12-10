@@ -335,6 +335,10 @@ pub enum BlobData {
     U8(#[serde(with = "base64_bytes")] Vec<u8>),
 }
 
+const BLOB_KEY_XXH64_SEED: u64 = 0;
+const BLOB_KEY_F32_TAG: u8 = 0;
+const BLOB_KEY_U8_TAG: u8 = 1;
+
 impl Blob {
     pub fn content_ref(&self) -> crate::params::BlobRef {
         let Blob {
@@ -343,15 +347,21 @@ impl Blob {
             channels,
             data,
         } = self;
-        let mut h = std::hash::DefaultHasher::new();
-        (width, height, channels).hash(&mut h);
+        const _: () = assert!(
+            cfg!(target_endian = "little"),
+            "a blob's saved key hashes its f32 values as little-endian bytes"
+        );
+        let mut h = twox_hash::XxHash64::with_seed(BLOB_KEY_XXH64_SEED);
+        h.write(&width.to_le_bytes());
+        h.write(&height.to_le_bytes());
+        h.write(&[*channels]);
         match data {
             BlobData::F32(v) => {
-                0u8.hash(&mut h);
+                h.write(&[BLOB_KEY_F32_TAG]);
                 h.write(bytemuck::cast_slice(v));
             }
             BlobData::U8(v) => {
-                1u8.hash(&mut h);
+                h.write(&[BLOB_KEY_U8_TAG]);
                 h.write(v);
             }
         }

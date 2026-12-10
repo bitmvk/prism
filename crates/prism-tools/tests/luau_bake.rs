@@ -63,7 +63,7 @@ fn the_example_bakes_the_subject_and_spares_it() {
     let Some(ParamValue::Blob(Some(r))) = rec.find(id).unwrap().params.value("subject").cloned() else {
         panic!("no subject blob");
     };
-    let blob = &rec.blobs[&r];
+    let blob = rec.blobs().get(&r).unwrap();
     assert_eq!((blob.width, blob.height, blob.channels), (W, H, 1));
     let BlobData::U8(v) = &blob.data else {
         panic!("a mask is stored as u8");

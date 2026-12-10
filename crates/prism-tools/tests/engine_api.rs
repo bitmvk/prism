@@ -566,7 +566,7 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
         "not baked yet: empty mask"
     );
     eng.rebake(&mut rec, src_id).unwrap();
-    assert_eq!(rec.blobs.len(), 1);
+    assert_eq!(rec.blobs().len(), 1);
     let baked = render(&eng, &rec);
     assert!(
         px(&baked, 63, 10)[0] < px(&base, 63, 10)[0] - 0.1,
@@ -651,10 +651,11 @@ fn mask_modifier_feathers_edges() {
     let soft_count = |rec: &mut prism_core::EditRecord| {
         let mut r = rec.clone();
         eng.freeze_mask(&mut r, ms_id).unwrap();
-        r.blobs
-            .values()
+        r.blobs()
+            .iter()
             .next()
             .unwrap()
+            .1
             .data
             .to_f32()
             .into_iter()

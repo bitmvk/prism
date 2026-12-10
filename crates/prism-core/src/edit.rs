@@ -5,11 +5,12 @@ use crate::tool::{Blob, ToolDef, ToolId};
 use crate::util::{ContentHash, mix};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::ops::ControlFlow;
 
+mod blobs;
 mod format;
 mod walk;
+pub use blobs::Blobs;
 pub use format::{FIRST_FORMAT_VERSION, FORMAT_VERSION, RecordError, SavedRecord};
 pub use walk::{
     Node, Role, Slot, index_holding, index_holding_mask, level_holding_mut, retain_entries,
@@ -207,7 +208,7 @@ pub struct EditRecord {
     pub raw: Option<RawBlock>,
     pub stack: Vec<StackEntry>,
     pub output: OutputTarget,
-    pub blobs: BTreeMap<BlobRef, Arc<Blob>>,
+    blobs: Blobs,
     pub(crate) next_id: u64,
 }
 
@@ -244,7 +245,6 @@ impl Serialize for EditRecord {
             output,
             blobs: (blobs.iter())
                 .filter(|(r, _)| referenced.contains(r))
-                .map(|(r, blob)| (r, &**blob))
                 .collect(),
             next_id: *next_id,
         }
@@ -279,7 +279,7 @@ impl EditRecord {
             raw,
             stack,
             output,
-            blobs: blobs.into_iter().map(|(r, b)| (r, Arc::new(b))).collect(),
+            blobs: Blobs::from_saved(blobs),
             next_id,
         })
     }
@@ -291,7 +291,7 @@ impl EditRecord {
             raw: None,
             stack: Vec::new(),
             output: OutputTarget::default(),
-            blobs: BTreeMap::new(),
+            blobs: Blobs::default(),
             next_id: 1,
         }
     }
@@ -319,10 +319,22 @@ impl EditRecord {
         entry
     }
 
+    pub fn blobs(&self) -> &Blobs {
+        &self.blobs
+    }
+
+    pub fn restore_blobs(&mut self, blobs: Blobs) {
+        self.blobs = blobs;
+    }
+
+    pub fn paste_stack(&mut self, stack: &[StackEntry], blobs: &Blobs) {
+        self.stack = stack.iter().map(|e| self.adopt(e.clone())).collect();
+        self.blobs.merge(blobs);
+        self.drop_unreferenced_blobs();
+    }
+
     fn admit_loaded(&mut self) -> Result<(), IdError> {
-        self.check_ids()?;
-        self.rekey_blobs();
-        Ok(())
+        self.check_ids()
     }
 
     fn referenced_blobs(&self) -> BTreeSet<&BlobRef> {
@@ -339,32 +351,11 @@ impl EditRecord {
     }
 
     pub fn drop_unreferenced_blobs(&mut self) {
-        let referenced: BTreeSet<BlobRef> = self.referenced_blobs().into_iter().cloned().collect();
-        self.blobs.retain(|r, _| referenced.contains(r));
-    }
-
-    fn rekey_blobs(&mut self) {
-        let renamed: BTreeMap<BlobRef, BlobRef> = (self.blobs.iter())
-            .map(|(old, blob)| (old.clone(), blob.content_ref()))
-            .filter(|(old, new)| old != new)
-            .collect();
-        if renamed.is_empty() {
+        if self.blobs.is_empty() {
             return;
         }
-        self.blobs = std::mem::take(&mut self.blobs)
-            .into_iter()
-            .map(|(old, blob)| (renamed.get(&old).cloned().unwrap_or(old), blob))
-            .collect();
-        self.walk_mut(|i, _| {
-            for v in i.params.values_mut() {
-                v.for_each_blob_ref_mut(&mut |r| {
-                    if let Some(new) = renamed.get(r) {
-                        *r = new.clone();
-                    }
-                });
-            }
-            ControlFlow::<()>::Continue(())
-        });
+        let referenced: BTreeSet<BlobRef> = self.referenced_blobs().into_iter().cloned().collect();
+        self.blobs.retain_referenced(&referenced);
     }
 
     pub fn check_ids(&self) -> Result<(), IdError> {
@@ -410,9 +401,7 @@ impl EditRecord {
     }
 
     pub fn put_blob(&mut self, blob: Blob) -> BlobRef {
-        let r = blob.content_ref();
-        self.blobs.insert(r.clone(), Arc::new(blob));
-        r
+        self.blobs.put(blob)
     }
 
     pub fn set_baked(
@@ -704,7 +693,7 @@ wgsl = "main.wgsl"
         rec.set_baked(&baking_tool(), id, vec![("bitmap".into(), mask(0.25))]).unwrap();
         rec.set_baked(&baking_tool(), id, vec![("bitmap".into(), mask(0.75))]).unwrap();
         let now = mask(0.75).content_ref();
-        assert_eq!(rec.blobs.keys().collect::<Vec<_>>(), [&now]);
+        assert_eq!(rec.blobs().iter().map(|(r, _)| r).collect::<Vec<_>>(), [&now]);
         assert_eq!(
             rec.find(id).unwrap().params.value("bitmap"),
             Some(&ParamValue::Blob(Some(now)))
@@ -716,7 +705,7 @@ wgsl = "main.wgsl"
         let (mut rec, id) = record_with_a_tool();
         rec.set_baked(&baking_tool(), id, vec![("bitmap".into(), mask(0.5))]).unwrap();
         let copy = rec.clone();
-        let (r, blob) = rec.blobs.iter().next().unwrap();
-        assert!(Arc::ptr_eq(blob, &copy.blobs[r]));
+        let (r, _) = rec.blobs().iter().next().unwrap();
+        assert!(rec.blobs().shares_pixels_with(copy.blobs(), r));
     }
 }

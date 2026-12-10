@@ -102,7 +102,7 @@ fn bake_runs_the_model_at_its_input_size_and_stores_a_u8_mask() {
             Size::new(MODEL_INPUT, 48)
         )]
     );
-    let blob = rec.blobs.values().next().unwrap();
+    let blob = rec.blobs().iter().next().unwrap().1;
     assert!(matches!(blob.data, prism_core::tool::BlobData::U8(_)));
     assert_eq!((blob.width, blob.height), (MODEL_INPUT, 48));
 }
@@ -130,7 +130,7 @@ fn guided_lift_follows_the_photo_edge() {
     eng.rebake(&mut rec, src).unwrap();
     let guided = mask(&eng, &rec, ms);
 
-    let blob = rec.blobs.values().next().unwrap();
+    let blob = rec.blobs().iter().next().unwrap().1;
     let (bw, bh) = (blob.width as f32, blob.height as f32);
     let at = |x: i32, y: i32| {
         let x = x.clamp(0, bw as i32 - 1) as usize;
@@ -329,7 +329,7 @@ fn two_pass_reruns_the_model_on_the_subject_crop() {
         });
         let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
         eng.rebake(&mut rec, src).unwrap();
-        let blob = rec.blobs.values().next().unwrap();
+        let blob = rec.blobs().iter().next().unwrap().1;
         let log = runner.0.lock().unwrap().clone();
         (log, (blob.width, blob.height), error(&mask(&eng, &rec, ms)))
     };
@@ -461,7 +461,7 @@ fn bake_matting(
         .unwrap();
     let (_, src) = add_subject(&eng, &mut rec, false, |_| {});
     eng.rebake(&mut rec, src).unwrap();
-    let blob = rec.blobs.values().next().unwrap();
+    let blob = rec.blobs().iter().next().unwrap().1;
     let values = match &blob.data {
         prism_core::tool::BlobData::U8(v) => v.to_vec(),
         other => panic!("{other:?}"),

@@ -626,37 +626,62 @@ mod saved_record_tests {
         admit(SavedRecord::from_json(&serde_json::to_vec(&saved).unwrap()).unwrap())
     }
 
-    #[test]
-    fn blobs_saved_under_an_old_key_are_rekeyed_by_their_content_on_load() {
+    fn saved_with_blob_key(format_version: u32, key: &str) -> (SavedRecord, crate::tool::Blob) {
         let blob = crate::tool::Blob {
             width: 1,
             height: 1,
             channels: 1,
             data: crate::tool::BlobData::U8(vec![7]),
         };
-        let old = crate::params::BlobRef("json-hash-from-an-older-build".into());
-        let StackEntry::Tool(mut baked) = tool(1) else {
-            unreachable!()
-        };
-        baked.params.set("bitmap", crate::params::ParamValue::Blob(Some(old.clone())));
         let mut rec = EditRecord::new(SourceRef {
             id: SourceId("rekey".into()),
             content_hash: 0,
         });
+        let r = rec.put_blob(blob.clone());
+        let StackEntry::Tool(mut baked) = tool(rec.alloc_id().number()) else {
+            unreachable!()
+        };
+        baked.params.set("bitmap", crate::params::ParamValue::Blob(Some(r.clone())));
         rec.stack = vec![StackEntry::Tool(baked)];
-        rec.next_id = 2;
-        rec.blobs.insert(old, blob.clone().into());
-        let dir = std::env::temp_dir().join(format!("prism-saved-record-{}-rekey", std::process::id()));
-        let store = CatalogStore { dir };
-        store.save(&rec.source.id, &rec).unwrap();
-        let loaded = admit(store.load(&rec.source.id).unwrap().unwrap()).unwrap();
-        let _ = std::fs::remove_dir_all(&store.dir);
+        let saved = String::from_utf8(serde_json::to_vec(&rec).unwrap()).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&saved.replace(&r.0, key)).unwrap();
+        json["format_version"] = format_version.into();
+        (SavedRecord::from_value(json), blob)
+    }
+
+    #[test]
+    fn blobs_saved_under_a_format_5_key_are_rekeyed_by_their_content_on_load() {
+        let (saved, blob) = saved_with_blob_key(5, "siphash-key-from-format-5");
+        let loaded = admit(saved).unwrap();
         let new = blob.content_ref();
-        assert_eq!(loaded.blobs.keys().collect::<Vec<_>>(), [&new]);
+        assert_eq!(loaded.blobs().iter().map(|(r, _)| r).collect::<Vec<_>>(), [&new]);
         assert_eq!(
             loaded.find(InstanceId(1)).unwrap().params.value("bitmap"),
             Some(&crate::params::ParamValue::Blob(Some(new)))
         );
+    }
+
+    #[test]
+    fn a_current_format_blob_key_is_trusted_without_rehashing_the_blob() {
+        let (saved, _) = saved_with_blob_key(crate::edit::FORMAT_VERSION, "key-as-saved");
+        let loaded = admit(saved).unwrap();
+        assert_eq!(
+            loaded.blobs().iter().map(|(r, _)| r.0.as_str()).collect::<Vec<_>>(),
+            ["key-as-saved"]
+        );
+    }
+
+    const PINNED_KEY_OF_A_2X1_U8_BLOB: &str = "b73d8b53df9cce3e";
+
+    #[test]
+    fn a_blob_key_is_a_fixed_xxh64_of_its_shape_and_bytes() {
+        let blob = crate::tool::Blob {
+            width: 2,
+            height: 1,
+            channels: 1,
+            data: crate::tool::BlobData::U8(vec![1, 2]),
+        };
+        assert_eq!(blob.content_ref().0, PINNED_KEY_OF_A_2X1_U8_BLOB);
     }
 
     #[test]
@@ -678,7 +703,7 @@ mod saved_record_tests {
         };
         baked.params.set("bitmap", crate::params::ParamValue::Blob(Some(used.clone())));
         rec.stack = vec![StackEntry::Tool(baked)];
-        assert!(rec.blobs.contains_key(&orphan));
+        assert!(rec.blobs().contains(&orphan));
         let saved = serde_json::to_value(&rec).unwrap();
         let saved_refs: Vec<&String> = saved["blobs"].as_object().unwrap().keys().collect();
         assert_eq!(saved_refs, [&used.0]);

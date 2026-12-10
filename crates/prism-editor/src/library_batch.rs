@@ -6,12 +6,11 @@ use crate::export::{ExportChoice, ExportLocation};
 use crate::media::Media;
 use prism_core::Engine;
 use prism_core::Registry;
-use prism_core::edit::{EditRecord, Instance, SourceId, StackEntry, retain_entries};
+use prism_core::edit::{Blobs, EditRecord, Instance, SourceId, StackEntry, retain_entries};
 use prism_core::engine::RenderRequest;
 use prism_core::io::EditStore;
-use prism_core::params::{BlobBinding, BlobRef};
+use prism_core::params::BlobBinding;
 use rune::FileHandle;
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
@@ -25,7 +24,7 @@ pub(crate) struct Ctx {
 #[derive(Clone)]
 pub(crate) struct Copied {
     stack: Vec<StackEntry>,
-    blobs: BTreeMap<BlobRef, Arc<prism_core::tool::Blob>>,
+    blobs: Blobs,
     pub(crate) left_out: LeftOut,
 }
 
@@ -63,16 +62,14 @@ impl Copied {
         let mut copied = rec.with_stack(stack);
         copied.drop_unreferenced_blobs();
         Some(Self {
+            blobs: copied.blobs().clone(),
             stack: copied.stack,
-            blobs: copied.blobs,
             left_out,
         })
     }
 
     pub(crate) fn paste_into(&self, rec: &mut EditRecord) {
-        rec.stack = self.stack.iter().map(|e| rec.adopt(e.clone())).collect();
-        rec.blobs.extend(self.blobs.clone());
-        rec.drop_unreferenced_blobs();
+        rec.paste_stack(&self.stack, &self.blobs);
     }
 }
 
@@ -350,16 +347,22 @@ mod tests {
 
     #[test]
     fn masks_and_tools_holding_the_photos_pixels_are_left_out() {
-        let blob = |name: &str| ParamValue::Blob(Some(BlobRef(name.into())));
+        let mut from = record();
+        let mut put = |v: f32| {
+            ParamValue::Blob(Some(from.put_blob(prism_core::tool::Blob {
+                width: 1,
+                height: 1,
+                channels: 1,
+                data: vec![v].into(),
+            })))
+        };
+        let (frozen_bitmap, stamp, lut_data) = (put(1.0), put(2.0), put(3.0));
         let mut frozen = instance(3, "bitmap");
-        frozen.params.set("bitmap", blob("b1"));
+        frozen.params.set("bitmap", frozen_bitmap);
         let mut lut = instance(6, "lut");
-        lut.params.set("lut", ParamValue::Blob(Some(BlobRef("l1".into()))));
+        lut.params.set("lut", lut_data.clone());
         let mut baked = instance(7, "heal");
-        baked.params.set(
-            "stamp",
-            blob("b2"),
-        );
+        baked.params.set("stamp", stamp);
         let masked = |id: u64, source: Instance| {
             StackEntry::Masked(MaskStack::for_test(
                 InstanceId::for_test(id),
@@ -376,7 +379,6 @@ mod tests {
                 vec![StackEntry::Tool(instance(id + 10, "exposure"))],
             ))
         };
-        let mut from = record();
         from.stack = vec![
             StackEntry::Tool(instance(1, "exposure")),
             masked(2, frozen),
@@ -384,21 +386,15 @@ mod tests {
             StackEntry::Tool(lut),
             StackEntry::Tool(baked),
         ];
-        for b in ["b1", "b2", "l1"] {
-            let data = prism_core::tool::Blob {
-                width: 1,
-                height: 1,
-                channels: 1,
-                data: vec![0.0].into(),
-            };
-            from.blobs.insert(BlobRef(b.into()), data.into());
-        }
         let c = Copied::of(&registry(), &from).unwrap();
         assert_eq!(c.left_out, LeftOut { masks: 1, tools: 1 });
         assert_eq!(c.stack.len(), 3, "exposure, the gradient mask and the LUT");
+        let ParamValue::Blob(Some(lut_ref)) = lut_data else {
+            unreachable!()
+        };
         assert_eq!(
-            c.blobs.keys().map(|b| b.0.as_str()).collect::<Vec<_>>(),
-            ["l1"],
+            c.blobs.iter().map(|(r, _)| r).collect::<Vec<_>>(),
+            [&lut_ref],
             "only the data still used"
         );
         assert_eq!(
@@ -415,7 +411,7 @@ mod tests {
         let mut only = record();
         only.stack = vec![masked(2, {
             let mut f = instance(3, "bitmap");
-            f.params.set("bitmap", blob("b1"));
+            f.params.set("bitmap", ParamValue::Blob(Some(prism_core::params::BlobRef("unsaved".into()))));
             f
         })];
         assert!(Copied::of(&registry(), &only).is_none(), "nothing left once pixel data is out: nothing to copy");

@@ -471,9 +471,6 @@ impl Params {
             _ => None,
         }
     }
-    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut ParamValue> {
-        self.0.values_mut()
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -641,17 +638,6 @@ impl ParamValue {
             ParamValue::Blob(Some(r)) => f(r),
             ParamValue::Struct(fields) => fields.values().for_each(|v| v.for_each_blob_ref(f)),
             ParamValue::List(items) => items.iter().for_each(|v| v.for_each_blob_ref(f)),
-            _ => {}
-        }
-    }
-
-    pub(crate) fn for_each_blob_ref_mut(&mut self, f: &mut impl FnMut(&mut BlobRef)) {
-        match self {
-            ParamValue::Blob(Some(r)) => f(r),
-            ParamValue::Struct(fields) => {
-                fields.values_mut().for_each(|v| v.for_each_blob_ref_mut(f))
-            }
-            ParamValue::List(items) => items.iter_mut().for_each(|v| v.for_each_blob_ref_mut(f)),
             _ => {}
         }
     }
