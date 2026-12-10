@@ -3685,20 +3685,20 @@ fn only_new_tile_coverage_fades_in() {
         );
     };
     put(&mut cache, slot, 1);
-    assert!(cache.get(&slot).unwrap().fades, "new coverage fades in");
+    assert!(cache.get(&slot).unwrap().fades_in_over_fit, "new coverage fades in");
     put(&mut cache, slot, 2);
-    assert!(!cache.get(&slot).unwrap().fades, "a replacement swaps in at once");
+    assert!(!cache.get(&slot).unwrap().fades_in_over_fit, "a replacement swaps in at once");
     // The level above, over ground the first one covers: no fade.
     let finer = tiles::TileSlot { level: 3, ..slot };
     put(&mut cache, finer, 2);
-    assert!(!cache.get(&finer).unwrap().fades, "another level already covers it");
+    assert!(!cache.get(&finer).unwrap().fades_in_over_fit, "another level already covers it");
     let original = tiles::TileSlot {
         ns: tiles::TileNamespace::Original,
         tx: 5,
         ..slot
     };
     put(&mut cache, original, 2);
-    assert!(!cache.get(&original).unwrap().fades, "the held original swaps in");
+    assert!(!cache.get(&original).unwrap().fades_in_over_fit, "the held original swaps in");
 }
 
 /// Perf probe (ignored; run with `--ignored --nocapture`): UI-thread time per step of a Tone

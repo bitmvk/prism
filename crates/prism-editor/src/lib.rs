@@ -1,33 +1,3 @@
-
-//! Prism's editor app, shared by the Android shell (`crates/prism-android`, which brings the
-//! platform's media as a [`Shell`]) and desktop shells, which build their own layout from
-//! the [`editor`] API. `prism-phone` (`src/bin`) runs the phone layout on a desktop.
-//!
-//! The app starts on the Library of imported photos ([`library_ui`]): Add imports photos from the phone's albums, and tapping one opens it in the
-//! editor, where its edits are saved to the library as they are made. In the editor: stack the
-//! built-in tools (camera raw, JPEG, PNG, TIFF) and export a JPEG.
-//!
-//! The phone layout ([`Layout::Phone`]): back to the Library (top left), undo, redo and export (top right), the photo,
-//! then a bar of Stack, the pinned tools and All at its end ([`tool_row`]) and, only while a tool, the RAW
-//! settings, the tools browser or the stack is open, that panel (as tall as its content up to
-//! about a third of the screen; slider rows
-//! pack tighter to fit, and what still doesn't fit scrolls). Tapping a tool icon opens it for editing; a tool
-//! that is not in the stack yet is added on its first real change, so opening and closing a
-//! panel leaves the stack untouched. Tapping the active icon again closes it; the Stack cell
-//! lists the stack for reordering (adjustments also drag into and out of masks, [`stack_move`]), toggling and
-//! deleting. With a panel open, a tap on the photo or the stage around it closes the panel, as
-//! does swiping the panel's header down; with none open, a single tap on the photo hides
-//! everything but the photo, and a tap anywhere on it shows them again. Dragging on it adjusts
-//! the open tool's sliders ([`photo_adjust`]). Mask mode ([`masks`]) swaps the header for its own and puts a rail of
-//! the masks under the tool row: with a mask selected, the tool row and panels edit its
-//! adjustments (another list of tools, [`Place`]); its Layers panel and a layer's panel cover
-//! the tool row. Undo
-//! and redo span both ([`history`]), and an eyedropper button stands by every control that
-//! takes a color or tone from the photo ([`eyedropper`]). Controls are generated from each tool's parameter schema, so
-//! tools added later as packages get controls without app changes. Rendering runs on worker
-//! threads (`rune::Latest`) through the Prism core on its own wgpu device; the preview shows
-//! exactly the sRGB pixels the export encodes.
-
 use prism_core::color::{BitDepth, OutputTarget};
 use prism_core::edit::{
     EditRecord, InstanceId, MaskStack, RawBlock, SourceId, SourceRef, StackEntry,
@@ -77,8 +47,6 @@ fn setup(s: &mut State, waker: Waker) {
     eyedropper::set_waker(s, waker.clone());
     s.exported.set_waker(waker.clone());
     s.lib.set_waker(waker);
-    // In the app the engine waits for Rune's device ([`State::gpu_arrived`]); tests draw no
-    // frames and build it on their own device now.
     if s.engine.is_none()
         && let Some(gpu) = own_gpu()
     {
@@ -96,12 +64,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let t = tok::theme(true);
     let k = Kit::neutral(true);
-    // Physical pixels per point: baked widgets (the wheel disc) and zoomed ROI renders need it.
     let scale = cx.env().scale.max(0.5);
-    // Rune exposes the window's size only through layout, so this is the last frame's: a
-    // rotation caps the panel by the old height for one frame.
     if let Some([_, h]) = rune::memo::layout_size("app") {
-        s.window_h.set(h);
+        s.last_layout_window_h.set(h);
     }
     let [top, right, bottom, left] = cx.safe_area();
     s.safe_bottom.set(bottom);
@@ -124,15 +89,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .pr(right)
         .pl(left)
         .fill(t.bg);
-    // The controls above and below the photo sit in slots as high as they are now, as they
-    // move ([`State::chrome_now`]): the top bar slides out of the top one, and the bottom
-    // row out of the bottom one, under the panel.
     let [above, below] = s.chrome_now();
     let header = chrome.then(|| {
         if mask_mode {
             masks::header(s)
         } else if s.rec.is_none() && s.open_in_flight {
-            // Coming in with a photo opening from the Library.
             library_ui::chrome_in(header(s), -12.0)
         } else {
             header(s)
@@ -149,8 +110,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .frame_motion(Anim::INSTANT)
             .children(header),
     );
-    // Mask mode's rail goes under its tool row, and takes the bottom inset. No row leaves
-    // the bottom inset empty.
     let row = match (&s.engine, &s.rec) {
         _ if !chrome => None,
         (Some(eng), Some(rec)) if mask_mode => {
@@ -158,9 +117,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             Some(masks::bottom_bar(s, tools, bottom))
         }
         (Some(eng), Some(rec)) => Some(tool_bar(s, eng, rec, bottom)),
-        // Opening: the row's place ([`chrome_target`] counts it), coming in with the header,
-        // so the stage the photo flies onto ([`library_ui::stage_photo`]) keeps its size once
-        // the tools fill it (the same element, so they show in place).
         _ if s.open_in_flight => Some(library_ui::chrome_in(
             bottom_row("tool-row", row().w_full().h(TOOL_ROW_H), bottom),
             12.0,
@@ -179,7 +135,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(panel_shell(s, content, (below - under_panel).max(0.0)))
             .child(row.frame_motion(Anim::INSTANT)),
     );
-    // Dialogs with a text field stay clear of the system bars and the on-screen keyboard.
     let keyboard = cx.keyboard_inset();
     let keyboard = if keyboard.is_finite() {
         keyboard.max(0.0)
@@ -187,7 +142,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         0.0
     };
     let avoid = [top, bottom.max(keyboard)];
-    // A tool cell lifted in the tools browser's edit mode floats over everything.
     if chrome && let Some(eng) = &s.engine {
         body = body.children(tool_row::drag_ghost(s, eng));
     }
@@ -209,13 +163,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     body
 }
 
-/// Android's Back (and Escape). In the editor: closes the export panel, else shows hidden
-/// controls, else answers the first-layer warning with Cancel, else closes the mask type
-/// dialog (and the AI mask dialogs, cancelling a running model), else puts an armed eyedropper away, else puts Add guide away, else returns from the
-/// Guided panel to Geometry, else in Mask mode closes what is open, one thing per Back, and
-/// leaves the mode once nothing is ([`masks::back`]); then (and on the other screens) closes
-/// the open panel or goes back toward the Library ([`library_ui::on_back`]).
-/// Text-entry dialogs take the key themselves.
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     if ev.key != Key::Escape {
         return false;
@@ -240,15 +187,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     library_ui::on_back(s)
 }
 
-/// The editor app for shell `S` ([`Shell`]: the Android app, `prism-phone`, a desktop app),
-/// ready to `run`. Its compositor draws the photo from the engine's GPU textures
-/// ([`gpu_image`]); `--scene photo` opens `$PRISM_SNAP_FILE` ([`scene_photo`]).
 pub fn app<S: Shell>() -> rune::App<State> {
     rune::App::new(app_spec::<S>()).compositor(PhotoCompositor::default())
 }
 
-/// [`app`]'s definition without the compositor: tests run it headless, where no frame is
-/// drawn, and override its fields.
 pub(crate) fn app_spec<S: Shell>() -> AppSpec<State> {
     AppSpec {
         setup: Some(setup),
@@ -261,8 +203,6 @@ pub(crate) fn app_spec<S: Shell>() -> AppSpec<State> {
 
 pub mod editor;
 
-// The editor's areas. Their items are glob-imported here, so `crate::` paths (and `use super::*`
-// in every module) reach them as before the split; `pub` items stay public.
 mod chrome;
 mod gpu_image;
 mod guided;

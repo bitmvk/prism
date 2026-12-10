@@ -1734,12 +1734,12 @@ fn the_desktop_layout_turns_off_the_phone_only_interactions() {
         panic!("Tone opens")
     };
     assert!(rt.state.stage_anim.is_none());
-    rt.state.window_h.set(300.0);
+    rt.state.last_layout_window_h.set(300.0);
     assert!(
         panel_height(&rt.state, PanelView::Tool(id)) > 100.0,
         "no cap at a third of the window"
     );
-    rt.state.window_h.set(0.0);
+    rt.state.last_layout_window_h.set(0.0);
 
     tap_photo(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "a tap leaves the panel");

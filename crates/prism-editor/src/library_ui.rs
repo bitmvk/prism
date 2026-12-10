@@ -1367,7 +1367,7 @@ fn poll_flight(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn show_library(s: &mut State) {
-    if s.lib.screen == Screen::Editor && crate::pending_guides::hold(s, show_library) {
+    if s.lib.screen == Screen::Editor && crate::pending_guides::defer_until_settled(s, show_library) {
         return;
     }
     if s.lib.screen == Screen::Editor {

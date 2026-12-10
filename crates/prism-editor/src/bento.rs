@@ -1,39 +1,10 @@
-//! The Library's bento layout: every photo at its own aspect ratio, uncropped, in full-width
-//! bands with exact gutters and no gaps. Pure (no UI), so it is tested on its own.
-//!
-//! - A band is a guillotine [`Template`]: a split tree where `H(..)` puts its children side by
-//!   side and `V(..)` stacks them. A leaf's aspect (w/h) is its photo's; with gutter `g`,
-//!   every subtree's width is affine in its height, `w = A·h + B`, so fixing the band's width
-//!   fixes every tile's size exactly ([`Node::span`], [`Node::place`]).
-//! - Bands are chosen one at a time: each template is filled with the next photos, those
-//!   breaking the band limits ([`Limits`]) are rejected, and one of the rest is picked at
-//!   random by weight, never the previous band's template nor a second big band in a row
-//!   (unless only that would fit). A choice after which no template fits the next photos is
-//!   taken only when every choice is like that (one band of lookahead). Fallbacks (one photo
-//!   full width, two side by side) make sure there is always a band.
-//!   Outliers fall out of the limits: a panorama only fits as a row of its own (alone, or
-//!   above or below a row of others), a tall photo as a column beside the rest.
-//! - The random choice is seeded by the band's index, and a band's choice depends only on the
-//!   next [`SETTLED`] photos (its own and the next band's). Bands are laid from the *end* of
-//!   the list (the oldest photo, as the Library lists newest first) and shown in list order:
-//!   an import adds photos at the front and never moves the bands of photos more than
-//!   [`SETTLED`] older than the newest before it; a removal or a changed aspect re-lays the
-//!   bands from that photo toward the front. [`Layout`] keeps the bands between changes and
-//!   re-lays only those.
-
 use std::sync::OnceLock;
 
-/// Seed of the Library's layout.
 pub(crate) const LIBRARY_SEED: u64 = 0x0050_5249_534d;
-/// Most photos a template takes.
 pub(crate) const MAX_PHOTOS: usize = 10;
-/// How many photos a band's choice sees: its own and the next band's (the lookahead).
-const SETTLED: usize = 2 * MAX_PHOTOS;
-/// Aspect ratios outside this range are treated as its bounds (a corrupt size can't make a
-/// tile vanish).
+const PHOTOS_SEEN_PER_BAND_CHOICE: usize = 2 * MAX_PHOTOS;
 const ASPECT_RANGE: (f32, f32) = (0.1, 10.0);
 
-/// A split tree: a photo, or children side by side (`H`) or stacked (`V`).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Node {
     Leaf,
@@ -42,7 +13,6 @@ pub(crate) enum Node {
 }
 
 impl Node {
-    /// Parses `x` (a photo), `H(..)` and `V(..)`, children separated by commas.
     fn parse(src: &str) -> Node {
         fn node(s: &[u8], at: &mut usize) -> Node {
             let c = s[*at];
@@ -79,7 +49,6 @@ impl Node {
         n
     }
 
-    /// Photos in the tree.
     pub(crate) fn leaves(&self) -> usize {
         match self {
             Node::Leaf => 1,
@@ -87,7 +56,6 @@ impl Node {
         }
     }
 
-    /// The tree mirrored left to right.
     fn mirrored(&self) -> Node {
         match self {
             Node::Leaf => Node::Leaf,
@@ -96,8 +64,6 @@ impl Node {
         }
     }
 
-    /// `(A, B)` with the subtree's width `w = A·h + B` at height `h`, its leaves taking the
-    /// aspects `aspects` (in leaf order, consumed) and gutter `g` between siblings.
     fn span(&self, aspects: &mut std::slice::Iter<'_, f32>, g: f32) -> (f32, f32) {
         match self {
             Node::Leaf => (*aspects.next().expect("an aspect per leaf"), 0.0),
@@ -110,7 +76,6 @@ impl Node {
                 }
                 (a, b)
             }
-            // Each child is `w` wide, so `h_i = (w - B_i) / A_i` and `h = Σ h_i + g (n-1)`.
             Node::V(kids) => {
                 let (mut inv, mut off) = (0.0, 0.0);
                 for k in kids {
@@ -124,8 +89,6 @@ impl Node {
         }
     }
 
-    /// Places the subtree in `rect` (`x, y, w, h`), pushing one rectangle per leaf, in leaf
-    /// order.
     fn place(&self, rect: [f32; 4], aspects: &[f32], g: f32, out: &mut Vec<[f32; 4]>) {
         let [x, y, w, h] = rect;
         match self {
@@ -136,7 +99,6 @@ impl Node {
                 for (i, k) in kids.iter().enumerate() {
                     let n = k.leaves();
                     let (ka, kb) = k.span(&mut aspects[used..used + n].iter(), g);
-                    // The last child takes what is left, so rounding never leaves a gap.
                     let kw = if i + 1 == kids.len() {
                         x + w - at
                     } else {
@@ -167,18 +129,14 @@ impl Node {
     }
 }
 
-/// A band shape.
 #[derive(Clone, Debug)]
 pub(crate) struct Template {
     pub(crate) name: &'static str,
     pub(crate) root: Node,
-    /// Relative chance of being picked among the valid ones.
     pub(crate) weight: f32,
-    /// Also tried mirrored left to right.
     pub(crate) mirrors: bool,
 }
 
-/// Every band shape: the 13 of the reference catalog, then more for variety.
 pub(crate) fn templates() -> &'static [Template] {
     static ALL: OnceLock<Vec<Template>> = OnceLock::new();
     ALL.get_or_init(|| {
@@ -189,9 +147,6 @@ pub(crate) fn templates() -> &'static [Template] {
             mirrors,
         };
         vec![
-            // The reference catalog.
-            // Big tiles are the rule (pairs, heroes, a photo alone); the dense shapes (quad,
-            // six, twoHeroes, heroNine) come now and then.
             t("pair", "H(x,x)", 2.0, false),
             t("trio", "H(x,x,x)", 1.5, false),
             t("quad", "H(x,x,x,x)", 0.4, false),
@@ -205,7 +160,6 @@ pub(crate) fn templates() -> &'static [Template] {
             t("centerStage", "H(V(x,x),x,V(x,x))", 1.5, false),
             t("heroNine", "H(x,V(H(x,x,x),H(x,x,x),H(x,x,x)))", 0.3, true),
             t("spotlight", "x", 2.0, false),
-            // More shapes.
             t("columns23", "H(V(x,x),V(x,x,x))", 0.8, true),
             t("heroOverPair", "H(x,V(H(x,x),x))", 2.0, true),
             t("rows32", "V(H(x,x,x),H(x,x))", 0.8, false),
@@ -219,7 +173,6 @@ pub(crate) fn templates() -> &'static [Template] {
             t("columns222", "H(V(x,x),V(x,x),V(x,x))", 0.5, false),
             t("trioOverPano", "V(H(x,x,x),x)", 0.8, false),
             t("pairBesideStack", "H(x,x,V(x,x,x))", 0.8, true),
-            // Rows a panorama can take, whichever end of the band it falls at.
             t("stack2", "V(x,x)", 0.5, false),
             t("pairOverPano", "V(H(x,x),x)", 0.8, false),
             t("panoOverQuad", "V(x,H(x,x,x,x))", 0.6, false),
@@ -227,62 +180,50 @@ pub(crate) fn templates() -> &'static [Template] {
     })
 }
 
-/// What a band may look like, from the band width.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
-    /// Gutter between tiles and between bands, in points.
     pub(crate) gutter: f32,
-    /// Band height as a fraction of its width.
-    pub(crate) min_height: f32,
-    pub(crate) max_height: f32,
-    /// Narrowest tile: a fraction of the width, and never under `min_tile_pt`.
-    pub(crate) min_tile: f32,
-    pub(crate) min_tile_pt: f32,
-    /// Lowest tile, the same way.
-    pub(crate) min_tile_h: f32,
+    pub(crate) min_height_of_width: f32,
+    pub(crate) max_height_of_width: f32,
+    pub(crate) min_tile_w_of_width: f32,
+    pub(crate) min_tile_w_pt: f32,
+    pub(crate) min_tile_h_of_width: f32,
     pub(crate) min_tile_h_pt: f32,
-    /// A band at least this high (fraction of the width) is big: never two in a row.
-    pub(crate) big: f32,
-    /// A panorama (wider than this) spans the band's width, and a tall photo (narrower than
-    /// `tall`) its height, to `outlier_span` of it: a row or a column of its own.
-    pub(crate) panorama: f32,
-    pub(crate) tall: f32,
-    pub(crate) outlier_span: f32,
+    pub(crate) big_band_min_height_of_width: f32,
+    pub(crate) panorama_min_aspect: f32,
+    pub(crate) tall_max_aspect: f32,
+    pub(crate) outlier_min_span_of_band: f32,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
             gutter: 3.0,
-            min_height: 0.3,
-            max_height: 1.2,
-            // 56 pt at a 390 pt phone: just enough for six photos in a row.
-            min_tile: 0.14,
-            min_tile_pt: 56.0,
-            min_tile_h: 0.12,
+            min_height_of_width: 0.3,
+            max_height_of_width: 1.2,
+            min_tile_w_of_width: 0.14,
+            min_tile_w_pt: 56.0,
+            min_tile_h_of_width: 0.12,
             min_tile_h_pt: 48.0,
-            big: 0.7,
-            panorama: 2.2,
-            tall: 0.6,
-            outlier_span: 0.9,
+            big_band_min_height_of_width: 0.7,
+            panorama_min_aspect: 2.2,
+            tall_max_aspect: 0.6,
+            outlier_min_span_of_band: 0.9,
         }
     }
 }
 
 impl Limits {
-    /// The narrowest and lowest a tile may be at band width `width`.
     fn min_tile_size(&self, width: f32) -> (f32, f32) {
         (
-            (self.min_tile * width).max(self.min_tile_pt).min(width),
-            (self.min_tile_h * width).max(self.min_tile_h_pt),
+            (self.min_tile_w_of_width * width).max(self.min_tile_w_pt).min(width),
+            (self.min_tile_h_of_width * width).max(self.min_tile_h_pt),
         )
     }
 }
 
-/// One photo's place in its band, relative to the band's top left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Tile {
-    /// The photo's index in the list given to [`layout`].
     pub(crate) index: usize,
     pub(crate) x: f32,
     pub(crate) y: f32,
@@ -290,18 +231,14 @@ pub(crate) struct Tile {
     pub(crate) h: f32,
 }
 
-/// One full-width band.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Band {
-    /// Its template (`None`: a fallback).
     pub(crate) template: Option<&'static str>,
     pub(crate) mirrored: bool,
     pub(crate) height: f32,
-    /// In reading order (the list's order).
     pub(crate) tiles: Vec<Tile>,
 }
 
-/// Small deterministic generator (SplitMix64), seeded per band.
 struct Rng(u64);
 
 impl Rng {
@@ -313,7 +250,6 @@ impl Rng {
         )
     }
 
-    /// Uniform in `[0, 1)`.
     fn next(&mut self) -> f32 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
@@ -324,8 +260,6 @@ impl Rng {
     }
 }
 
-/// Solves `root` filled with `aspects` (leaf order) at `width`: each leaf's rectangle and the
-/// band height.
 pub(crate) fn solve(root: &Node, aspects: &[f32], width: f32, gutter: f32) -> (f32, Vec<[f32; 4]>) {
     let (a, b) = root.span(&mut aspects.iter(), gutter);
     let height = (width - b) / a;
@@ -334,28 +268,25 @@ pub(crate) fn solve(root: &Node, aspects: &[f32], width: f32, gutter: f32) -> (f
     (height, rects)
 }
 
-/// Whether a solved band keeps `limits` at `width`.
 fn fits(height: f32, rects: &[[f32; 4]], width: f32, l: &Limits) -> bool {
     let (min_w, min_h) = l.min_tile_size(width);
     height.is_finite()
-        && height >= l.min_height * width
-        && height <= l.max_height * width
+        && height >= l.min_height_of_width * width
+        && height <= l.max_height_of_width * width
         && rects.iter().all(|r| {
             let a = r[2] / r[3];
             r[2] >= min_w - 1e-3
                 && r[3] >= min_h - 1e-3
-                && (a <= l.panorama || r[2] >= l.outlier_span * width)
-                && (a >= l.tall || r[3] >= l.outlier_span * height)
+                && (a <= l.panorama_min_aspect || r[2] >= l.outlier_min_span_of_band * width)
+                && (a >= l.tall_max_aspect || r[3] >= l.outlier_min_span_of_band * height)
         })
 }
 
-/// The Library's layout of photos with `aspects` (w/h, in list order) at `width`.
 #[cfg(test)]
 pub(crate) fn layout(aspects: &[f32], width: f32) -> Vec<Band> {
     layout_with(aspects, width, LIBRARY_SEED, &Limits::default())
 }
 
-/// [`layout`] with its seed and limits.
 #[cfg(test)]
 pub(crate) fn layout_with(aspects: &[f32], width: f32, seed: u64, l: &Limits) -> Vec<Band> {
     let mut laid = Vec::new();
@@ -364,16 +295,11 @@ pub(crate) fn layout_with(aspects: &[f32], width: f32, seed: u64, l: &Limits) ->
     laid
 }
 
-/// The Library's layout kept between changes: a change re-lays only the bands whose choice
-/// saw a changed photo (see the module docs), so an import, a removal or a newly known aspect
-/// ratio costs a few bands, not the whole library.
 pub(crate) struct Layout {
     seed: u64,
     limits: Limits,
     width: f32,
-    /// The photos' aspect ratios, in list order.
     aspects: Vec<f32>,
-    /// The bands, from the end of the list (the order they are laid in).
     laid: Vec<Band>,
 }
 
@@ -390,12 +316,8 @@ impl Default for Layout {
 }
 
 impl Layout {
-    /// The layout of photos with `aspects` (w/h, in list order) at `width`, in list order:
-    /// the same bands as a layout from scratch, re-laying only from the first band whose
-    /// choice saw a photo that changed since the last call.
     pub(crate) fn update(&mut self, aspects: &[f32], width: f32) -> Vec<Band> {
         let width = width.max(1.0);
-        // Photos unchanged at the end of the list (the end the bands are laid from).
         let same = if width == self.width {
             self.aspects
                 .iter()
@@ -406,19 +328,17 @@ impl Layout {
         } else {
             0
         };
-        // Keep the bands whose choice saw only unchanged photos.
         let mut seen = 0;
         let keep = self
             .laid
             .iter()
             .take_while(|b| {
-                let ok = seen + SETTLED <= same;
+                let ok = seen + PHOTOS_SEEN_PER_BAND_CHOICE <= same;
                 seen += b.tiles.len();
                 ok
             })
             .count();
         self.laid.truncate(keep);
-        // Their photos' places in the list moved by the photos added or removed in front.
         let shift = aspects.len() as isize - self.aspects.len() as isize;
         if shift != 0 {
             for t in self.laid.iter_mut().flat_map(|b| b.tiles.iter_mut()) {
@@ -432,9 +352,6 @@ impl Layout {
     }
 }
 
-/// Lays bands of the photos with `aspects` (list order) at `width` from the end of the list,
-/// after the bands already in `laid` (those of the last photos, in the order laid), until
-/// every photo has one.
 fn lay(aspects: &[f32], width: f32, seed: u64, l: &Limits, laid: &mut Vec<Band>) {
     let n = aspects.len();
     let width = width.max(1.0);
@@ -446,21 +363,17 @@ fn lay(aspects: &[f32], width: f32, seed: u64, l: &Limits, laid: &mut Vec<Band>)
             1.0
         }
     };
-    // `start` counts the photos laid, from the end.
     let mut start: usize = laid.iter().map(|b| b.tiles.len()).sum();
     let mut prev = laid
         .last()
-        .map(|b| (b.template.unwrap_or(""), b.height >= l.big * width));
+        .map(|b| (b.template.unwrap_or(""), b.height >= l.big_band_min_height_of_width * width));
     while start < n {
         let end = n - start;
         let mut rng = Rng::new(seed, laid.len() as u64);
         let mut options = candidates(&aspect, end, width, l, prev, false);
         if options.is_empty() {
-            // Only the previous band's template (or a second big band) fits, as in a run of
-            // panoramas: better that than a fallback.
             options = candidates(&aspect, end, width, l, None, false);
         }
-        // Lookahead: keep the choices after which the next band has a template too.
         let ok: Vec<bool> = options
             .iter()
             .map(|o| {
@@ -488,14 +401,11 @@ fn lay(aspects: &[f32], width: f32, seed: u64, l: &Limits, laid: &mut Vec<Band>)
             options.swap_remove(at).1
         };
         start += pick.tiles.len();
-        prev = Some((pick.template.unwrap_or(""), pick.height >= l.big * width));
+        prev = Some((pick.template.unwrap_or(""), pick.height >= l.big_band_min_height_of_width * width));
         laid.push(pick);
     }
 }
 
-/// The bands that may come next, each with its weight: every template (and mirror) filled
-/// with the photos just before index `end`, within the limits, never `prev`'s template nor a
-/// second big band. With `any`, stops at the first one found.
 fn candidates(
     aspect: &dyn Fn(usize) -> f32,
     end: usize,
@@ -524,7 +434,7 @@ fn candidates(
             if !fits(height, &rects, width, l) {
                 continue;
             }
-            let big = height >= l.big * width;
+            let big = height >= l.big_band_min_height_of_width * width;
             if prev.is_some_and(|(name, was_big)| name == t.name || (big && was_big)) {
                 continue;
             }
@@ -565,17 +475,13 @@ fn band(
     }
 }
 
-/// The band of the photos just before index `end` when no template fits: one photo full
-/// width, or two side by side when that height is nearer the limits and neither tile is
-/// narrower or lower than the limits allow. The width is always filled, so a lone tall photo
-/// may be taller than the height limit.
 fn fallback(aspect: &dyn Fn(usize) -> f32, end: usize, width: f32, l: &Limits) -> Band {
     let miss = |h: f32| {
         let r = h / width;
-        if r < l.min_height {
-            l.min_height / r
-        } else if r > l.max_height {
-            r / l.max_height
+        if r < l.min_height_of_width {
+            l.min_height_of_width / r
+        } else if r > l.max_height_of_width {
+            r / l.max_height_of_width
         } else {
             1.0
         }
@@ -601,7 +507,16 @@ mod tests {
 
     const W: f32 = 400.0;
 
-    /// A deterministic mix of photo shapes, weighted like a phone's library.
+    #[test]
+    fn narrowest_tile_fits_six_photos_but_not_seven_in_a_390pt_phone_row() {
+        let l = Limits::default();
+        let phone_w = 390.0;
+        let (min_w, _) = l.min_tile_size(phone_w);
+        let row = |n: f32| n * min_w + (n - 1.0) * l.gutter;
+        assert!(row(6.0) <= phone_w);
+        assert!(row(7.0) > phone_w);
+    }
+
     fn mix(n: usize, seed: u64) -> Vec<f32> {
         let mut rng = Rng::new(seed, 7);
         (0..n)
@@ -625,7 +540,6 @@ mod tests {
         bands.iter().flat_map(|b| b.tiles.clone()).collect()
     }
 
-    /// Each tile keeps its photo's aspect within 0.5%.
     fn assert_exact(bands: &[Band], aspects: &[f32]) {
         for t in all_tiles(bands) {
             let want = aspects[t.index].clamp(ASPECT_RANGE.0, ASPECT_RANGE.1);
@@ -638,7 +552,6 @@ mod tests {
         }
     }
 
-    /// The tiles of each band cover it exactly with gutters between them: no overlap, no gap.
     fn assert_tiled(bands: &[Band], g: f32) {
         for b in bands {
             let area: f32 = b.tiles.iter().map(|t| t.w * t.h).sum();
@@ -657,8 +570,6 @@ mod tests {
                     );
                 }
             }
-            // Covered area = band minus gutters: check that every point off the gutters is
-            // in a tile by sampling a grid.
             let steps = 60;
             for sy in 0..steps {
                 for sx in 0..steps {
@@ -676,7 +587,6 @@ mod tests {
         }
     }
 
-    /// Every photo is in exactly one tile, the bands in list order.
     fn assert_complete(bands: &[Band], n: usize) {
         let idx: Vec<usize> = all_tiles(bands).iter().map(|t| t.index).collect();
         assert_eq!(idx, (0..n).collect::<Vec<_>>());
@@ -709,7 +619,6 @@ mod tests {
                 assert_tiled(&bands, 3.0);
             }
         }
-        // The reference's heroStack and centerStage are these trees.
         let tree = |n: &str| &ts.iter().find(|t| t.name == n).unwrap().root;
         use Node::*;
         assert_eq!(*tree("heroStack"), H(vec![Leaf, V(vec![Leaf, Leaf])]));
@@ -721,10 +630,8 @@ mod tests {
 
     #[test]
     fn the_solve_is_exact_with_gutters() {
-        // heroStack: a 3:2 hero beside two stacked 3:2 photos, 3 pt gutters.
         let root = Node::parse("H(x,V(x,x))");
         let (h, r) = solve(&root, &[1.5, 1.5, 1.5], W, 3.0);
-        // Stack: w = (h - 3) / 2 · 1.5; hero: 1.5 h; sum + 3 = W.
         let want = (W - 3.0 + 2.25) / (1.5 + 0.75);
         assert!((h - want).abs() < 1e-3, "{h} vs {want}");
         assert!((r[1][3] + r[2][3] + 3.0 - h).abs() < 1e-3);
@@ -742,11 +649,9 @@ mod tests {
             assert_exact(&bands, &aspects);
             assert_tiled(&bands, l.gutter);
             for (i, b) in bands.iter().enumerate() {
-                // Only a fallback may break the height limits; no tile is below the minimum,
-                // but a single photo filling the width.
                 if b.template.is_some() {
                     assert!(
-                        b.height >= l.min_height * W - 1e-2 && b.height <= l.max_height * W + 1e-2
+                        b.height >= l.min_height_of_width * W - 1e-2 && b.height <= l.max_height_of_width * W + 1e-2
                     );
                 }
                 if b.tiles.len() > 1 {
@@ -755,16 +660,14 @@ mod tests {
                     }
                 }
                 if let Some(next) = bands.get(i + 1) {
-                    // Laid from the end (`next` first), so the rules hold between neighbours
-                    // either way; they give way only when nothing else would fit.
                     let repeat = b.template == next.template
-                        || (b.height >= l.big * W && next.height >= l.big * W);
+                        || (b.height >= l.big_band_min_height_of_width * W && next.height >= l.big_band_min_height_of_width * W);
                     if let (Some(_), Some(next_name)) = (b.template, next.template)
                         && repeat
                     {
                         let aspect = |i: usize| aspects[i].clamp(ASPECT_RANGE.0, ASPECT_RANGE.1);
                         let end = b.tiles.last().unwrap().index + 1;
-                        let prev = (next_name, next.height >= l.big * W);
+                        let prev = (next_name, next.height >= l.big_band_min_height_of_width * W);
                         assert!(
                             candidates(&aspect, end, W, &l, Some(prev), true).is_empty(),
                             "{b:?} repeats {next:?} though something else fits"
@@ -793,8 +696,6 @@ mod tests {
             let older = &all[all.len() - old..];
             let before = layout(older, W);
             let after = layout(&all[all.len() - old - added..], W);
-            // A band is settled once SETTLED photos lie before its end in the old list (its
-            // choice saw everything it looks at).
             let mut seen = 0;
             let settled: Vec<&Band> = before
                 .iter()
@@ -802,7 +703,7 @@ mod tests {
                 .take_while(|b| {
                     let first = b.tiles[0].index;
                     seen += b.tiles.len();
-                    first >= SETTLED
+                    first >= PHOTOS_SEEN_PER_BAND_CHOICE
                 })
                 .collect();
             assert!(seen > 0 && !settled.is_empty());
@@ -821,7 +722,6 @@ mod tests {
     fn outliers_fall_out_of_the_solve() {
         let (mut wide, mut column) = (0, 0);
         for seed in 0..50 {
-            // A panorama among ordinary photos mostly gets a row to itself.
             let mut aspects = mix(40, seed);
             aspects[20] = 3.2;
             let bands = layout(&aspects, W);
@@ -831,7 +731,6 @@ mod tests {
                 .unwrap();
             let pano = b.tiles.iter().find(|t| t.index == 20).unwrap();
             wide += usize::from(pano.w > 0.95 * W);
-            // A tall photo mostly stands as a full-height column beside others.
             let mut aspects = mix(40, seed + 100);
             aspects[20] = 0.4;
             let bands = layout(&aspects, W);
@@ -853,7 +752,6 @@ mod tests {
     #[test]
     fn there_is_always_a_band() {
         let g = Limits::default().gutter;
-        // Extreme shapes no template takes: everything still lands, exactly.
         for aspects in [
             vec![0.1; 7],
             vec![10.0; 5],
@@ -872,7 +770,6 @@ mod tests {
 
     #[test]
     fn a_lone_tall_photo_fills_the_width_at_its_own_aspect() {
-        // Newest photo left alone above settled bands, and taller than the height limit.
         let mut aspects = vec![0.45];
         aspects.extend(mix(30, 5));
         for bands in [layout(&[0.45], W), layout(&aspects, W)] {
@@ -897,7 +794,7 @@ mod tests {
             assert_exact(&bands, &aspects);
             for b in &bands {
                 assert!(b.template.is_some(), "{n} panoramas: a fallback {b:?}");
-                assert!(b.height >= l.min_height * W - 1e-2);
+                assert!(b.height >= l.min_height_of_width * W - 1e-2);
             }
         }
     }
@@ -911,19 +808,15 @@ mod tests {
             assert_eq!(got, layout(aspects, width));
         };
         check(&all[100..], W);
-        // Imports at the front.
         check(&all[90..], W);
         check(&all[..], W);
-        // A removal in the middle and at the end.
         let mut v = all.clone();
         v.remove(200);
         check(&v, W);
         v.pop();
         check(&v, W);
-        // An aspect becoming known.
         v[150] = 0.5;
         check(&v, W);
-        // Another width.
         check(&v, 360.0);
         check(&[], 360.0);
         check(&v[..5], 360.0);
@@ -937,20 +830,15 @@ mod tests {
         let bands = kept.update(&aspects, 390.0);
         let full = t.elapsed();
         assert_complete(&bands, aspects.len());
-        // An import of one photo re-lays a few bands.
         let mut more = vec![1.5];
         more.extend_from_slice(&aspects);
         let t = std::time::Instant::now();
         kept.update(&more, 390.0);
         let one = t.elapsed();
-        // Generous: debug builds on a busy machine.
         assert!(full.as_secs_f32() < 20.0, "a full layout took {full:?}");
         assert!(one.as_secs_f32() < 1.0, "an import took {one:?}");
     }
 
-    /// The density report: template frequencies over 5,000 mixed photos at 390 pt and the
-    /// average photos per band, and a picture of 60 of them at `BENTO_PNG` (if set).
-    /// `cargo test -p prism-editor bento::tests::density_report -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn density_report() {

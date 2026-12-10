@@ -1,9 +1,3 @@
-//! Typing a number into a control: tapping a slider's value label (or a matrix cell) opens a
-//! modal dialog with a numeric field. The text is checked as the user types, in the units the
-//! label shows, against the control's range and the core's own validation
-//! ([`ToolDef::check_param`]); OK (or Return) writes it through [`crate::set_param`], the same
-//! path a drag takes, so linked values, `on_change` and pending-instance commit behave alike.
-
 use crate::{Quality, Seg, State, current_value, set_at, set_param, split_path};
 use prism_core::ParamError;
 use prism_core::edit::InstanceId;
@@ -11,7 +5,6 @@ use prism_core::params::Unit;
 use rune::tok::{self, TextStyle, type_};
 use rune::{Color, El, InputMode, ScrollSpec, TextEdit, col, el, row, text, text_input};
 
-/// Error ink, as the error toast's dot.
 pub(crate) const DANGER: Color = Color {
     r: 0.90,
     g: 0.30,
@@ -19,8 +12,6 @@ pub(crate) const DANGER: Color = Color {
     a: 1.0,
 };
 
-/// How a control's number is shown: in `unit`, as the parameter value times `scale` (100 for
-/// a 0..1 saturation the label shows as a percent), with `decimals` digits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Units {
     pub unit: Unit,
@@ -29,7 +20,6 @@ pub(crate) struct Units {
 }
 
 impl Units {
-    /// The parameter's own units, at the precision [`crate::slider_text`] uses for the label.
     pub(crate) fn of_slider(unit: Unit, range: (f32, f32), step: f32) -> Self {
         let whole_step = step >= 1.0 && step.fract() == 0.0;
         let whole_range =
@@ -48,7 +38,6 @@ impl Units {
         }
     }
 
-    /// A 0..1 value shown as a whole percent.
     pub(crate) const PERCENT_OF_ONE: Self = Self {
         unit: Unit::Percent,
         scale: 100.0,
@@ -66,8 +55,6 @@ impl Units {
         }
     }
 
-    /// `v` (in parameter units) as display text without the unit suffix, trailing zeros
-    /// trimmed ("6500", "0.35", "-20").
     fn number(self, v: f32) -> String {
         let s = format!("{:.*}", self.decimals, v * self.scale);
         let s = if s.contains('.') {
@@ -79,22 +66,16 @@ impl Units {
     }
 }
 
-/// One number a value dialog edits.
 #[derive(Clone, Debug)]
 pub(crate) struct ValueField {
     pub id: InstanceId,
-    /// The control's path, with the component step for Wheel, Matrix… numbers.
     pub path: Vec<Seg>,
     pub label: String,
-    /// Allowed values, in parameter units (the control's range).
     pub range: (f32, f32),
     pub units: Units,
-    /// Whole numbers only (Int parameters).
     pub whole: bool,
 }
 
-/// Opens the dialog for `field` at clock time `now`, prefilled with its current value
-/// (selected, so typing replaces it).
 pub(crate) fn open(s: &mut State, field: ValueField, now: f64) {
     let Some(v) = crate::current_scalar(s, field.id, &field.path) else {
         return;
@@ -112,9 +93,6 @@ pub(crate) fn close(s: &mut State) {
     s.value_text = TextEdit::default();
 }
 
-/// Applies the typed value when it is valid, and closes the dialog; an invalid value keeps
-/// it open (OK is disabled then; Return lands here too). The label's rounded value left as it
-/// was writes nothing, so OK alone never rounds the stored value.
 pub(crate) fn apply(s: &mut State) {
     let Some(field) = s.value_entry.clone() else {
         return;
@@ -123,10 +101,10 @@ pub(crate) fn apply(s: &mut State) {
         return;
     };
     let current = crate::current_scalar(s, field.id, &field.path);
-    if current.map(|c| field.units.number(c)).as_deref() != Some(s.value_text.text.trim()) {
-        // What the write stores: `set_at` may normalise it (a hue of 360° is 0°).
+    let text_is_the_unedited_label = current.map(|c| field.units.number(c)).as_deref() == Some(s.value_text.text.trim());
+    if !text_is_the_unedited_label {
         let (_, comps) = split_path(&field.path);
-        let expected = current_value(s, field.id, &field.path)
+        let normalised_by_set_at = current_value(s, field.id, &field.path)
             .filter(|_| !matches!(field.path[..], [Seg::Density]))
             .cloned()
             .and_then(|mut value| {
@@ -136,7 +114,7 @@ pub(crate) fn apply(s: &mut State) {
             .unwrap_or(v);
         set_param(s, field.id, &field.path, v, Quality::Final);
         let written = crate::current_scalar(s, field.id, &field.path)
-            .is_some_and(|c| (c - expected).abs() <= 1e-4 * expected.abs().max(1.0));
+            .is_some_and(|c| (c - normalised_by_set_at).abs() <= 1e-4 * normalised_by_set_at.abs().max(1.0));
         if !written {
             s.show_toast("That value couldn't be applied", crate::ToastKind::Error);
         }
@@ -144,9 +122,6 @@ pub(crate) fn apply(s: &mut State) {
     close(s);
 }
 
-/// Parses `input` (display units, optionally followed by the field's own unit, `.` or `,`
-/// decimals) and returns the value in parameter units, or the message to show under the
-/// field. A comma in a whole-number field is refused: "6,500" would be ambiguous.
 pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, String> {
     let t = input.trim().to_lowercase().replace('\u{2212}', "-");
     let suffix = f.units.suffix().trim().to_lowercase();
@@ -173,21 +148,19 @@ pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, Strin
             f.units.suffix()
         )
     };
-    // Compare in display units at display precision, so the shown bounds are accepted.
-    let shown = |v: f32| {
+    let at_display_precision = |v: f32| {
         f.units
             .number(v)
             .parse::<f32>()
             .unwrap_or(v * f.units.scale)
     };
-    if x < shown(f.range.0) || x > shown(f.range.1) {
+    if x < at_display_precision(f.range.0) || x > at_display_precision(f.range.1) {
         return Err(between(f.range.0, f.range.1));
     }
     let v = v.clamp(f.range.0, f.range.1);
     if matches!(f.path[..], [Seg::Density]) {
         return Ok(v);
     }
-    // The core's check on the whole value the write would produce.
     let (schema, comps) = split_path(&f.path);
     let def = s
         .find_instance(f.id)
@@ -205,7 +178,6 @@ pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, Strin
     }
 }
 
-/// A text button at the bottom of a dialog.
 pub(crate) fn dialog_button(key: &str, label: &str, primary: bool) -> El {
     let t = tok::theme(true);
     el().key(key.to_string())
@@ -232,7 +204,6 @@ pub(crate) fn dialog_button(key: &str, label: &str, primary: bool) -> El {
         )
 }
 
-/// A dialog's single-line text field box around `input`.
 pub(crate) fn dialog_field(input: El, valid: bool) -> El {
     let t = tok::theme(true);
     row()
@@ -246,10 +217,6 @@ pub(crate) fn dialog_field(input: El, valid: bool) -> El {
         .child(input)
 }
 
-/// The modal dialog over the whole window, when one is open: a scrim and a centred card with
-/// the parameter name, its range, the field, an inline error, and Cancel / OK. `avoid` is what
-/// covers the window's top and bottom (system bars, the on-screen keyboard), which the card
-/// stays clear of.
 pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
     let f = s.value_entry.as_ref()?;
     let t = tok::theme(true);
@@ -261,18 +228,10 @@ pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         f.units.number(f.range.1),
         f.units.suffix()
     );
-    // Android's decimal keypad has no minus key; signed ranges get the text keyboard.
-    let mode = if f.range.0 < 0.0 {
-        InputMode::Text
-    } else if f.whole {
-        InputMode::Numeric
-    } else {
-        InputMode::Decimal
-    };
     let input = text_input(&s.value_text, TextStyle::new(17.0, 500.0))
         .key("value-entry-field")
         .single_line()
-        .input_mode(mode)
+        .input_mode(keyboard_for(f))
         .label(format!("{} value", f.label))
         .color(t.text)
         .w_full()
@@ -311,20 +270,28 @@ pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         body,
         vec![cancel, ok],
     )
-    // The second tap of a double-tap on the label lands on the scrim: don't dismiss then.
     .modal_tx(true, |s: &mut State, tx| {
-        if tx.clock().max(s.clock) - s.value_entry_opened > crate::DOUBLE_TAP_WINDOW_SECS {
-            close(s);
-        }
+        close_unless_within_opening_double_tap(s, tx.clock())
     });
     Some(crate::modal_layers("value-entry", 0.55, card, avoid))
 }
 
-/// A dialog's card: `title`, `body` and a row of `buttons` at the bottom right. A tap on its
-/// background stays on it. When the
-/// window is too short for it (a landscape phone with the keyboard up), the card shrinks to the
-/// space [`crate::modal_layers`] leaves and only its body scrolls, so the title and the
-/// buttons stay in view.
+fn keyboard_for(f: &ValueField) -> InputMode {
+    if f.range.0 < 0.0 {
+        InputMode::Text
+    } else if f.whole {
+        InputMode::Numeric
+    } else {
+        InputMode::Decimal
+    }
+}
+
+fn close_unless_within_opening_double_tap(s: &mut State, now: f64) {
+    if now.max(s.clock) - s.value_entry_opened > crate::DOUBLE_TAP_WINDOW_SECS {
+        close(s);
+    }
+}
+
 pub(crate) fn dialog_card(
     key: &str,
     label: String,
@@ -383,5 +350,21 @@ mod tests {
         assert_eq!(Units::PERCENT_OF_ONE.number(0.42), "42");
         let plain = Units::of_slider(Unit::None, (-100.0, 100.0), 0.0);
         assert_eq!(plain.number(-20.0), "-20");
+    }
+
+    #[test]
+    fn signed_ranges_get_the_text_keyboard_because_the_decimal_keypad_has_no_minus() {
+        let field = |range, whole| ValueField {
+            id: InstanceId(0),
+            path: Vec::new(),
+            label: String::new(),
+            range,
+            units: Units::PERCENT_OF_ONE,
+            whole,
+        };
+        assert_eq!(keyboard_for(&field((-1.0, 1.0), false)), InputMode::Text);
+        assert_eq!(keyboard_for(&field((-100.0, 100.0), true)), InputMode::Text);
+        assert_eq!(keyboard_for(&field((0.0, 1.0), false)), InputMode::Decimal);
+        assert_eq!(keyboard_for(&field((0.0, 100.0), true)), InputMode::Numeric);
     }
 }

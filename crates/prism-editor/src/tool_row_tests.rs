@@ -764,7 +764,7 @@ fn a_mask_adjustments_row_and_browser_leave_out_masks_and_geometry_and_have_no_e
 #[test]
 fn tool_row_panels_have_no_close_button_and_stay_within_a_third_of_the_window() {
     let mut rt = opened();
-    let window_h = 844.0;
+    let last_layout_window_h = 844.0;
     for key in [
         "tool-builtin.color_grading",
         "tool-builtin.tone_curve",
@@ -776,7 +776,7 @@ fn tool_row_panels_have_no_close_button_and_stay_within_a_third_of_the_window() 
         assert_ne!(panel_view(&rt.state), PanelView::Hidden, "{key} opened");
         let shell = element_rect(&rt, "panel-shell");
         assert!(
-            shell[3] <= (window_h / 3.0_f32).floor() + 0.5,
+            shell[3] <= (last_layout_window_h / 3.0_f32).floor() + 0.5,
             "{key}: panel {} tall",
             shell[3]
         );

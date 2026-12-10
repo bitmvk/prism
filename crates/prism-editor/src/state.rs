@@ -446,7 +446,7 @@ pub struct State {
     pub(crate) icons: HashMap<String, Pixels>,
     /// The window's height in points from the last layout (0 before the first), which caps
     /// the panel's height ([`panel_height`]).
-    pub(crate) window_h: Cell<f32>,
+    pub(crate) last_layout_window_h: Cell<f32>,
     /// The layout the shell asked for ([`Layout`]).
     pub(crate) layout: Layout,
     /// Which collapsible sections are open, by the shell's keys ([`crate::editor::expanded`]).
@@ -675,7 +675,7 @@ impl State {
             engine_epoch: 0,
             render_lock: Arc::new(Mutex::new(())),
             icons,
-            window_h: Cell::new(0.0),
+            last_layout_window_h: Cell::new(0.0),
             layout: Layout::Phone,
             expanded: HashSet::new(),
             photo_histogram: RefCell::new(None),
@@ -912,7 +912,7 @@ impl State {
     /// Opens the export panel: the Settings defaults and the photo's name, changed for this
     /// export only.
     pub(crate) fn open_export_panel(&mut self) {
-        if self.rec.is_none() || pending_guides::hold(self, |s| s.open_export_panel()) {
+        if self.rec.is_none() || pending_guides::defer_until_settled(self, |s| s.open_export_panel()) {
             return;
         }
         let stem = export::stem(&self.name).to_string();

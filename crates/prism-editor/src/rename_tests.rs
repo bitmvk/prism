@@ -339,11 +339,11 @@ fn default_mask_names_are_unique_across_nested_masks() {
     assert_eq!(titles, ["Mask 1", "Mask 3", "Mask 2", "Mask 4"]);
 }
 
-fn assert_clear_of(rt: &Rt, keys: &[&str], window_h: f32, inset: f32) {
+fn assert_clear_of(rt: &Rt, keys: &[&str], last_layout_window_h: f32, inset: f32) {
     for key in keys {
         let r = element_rect(rt, key);
         assert!(
-            r[1] + r[3] <= window_h - inset + 0.5,
+            r[1] + r[3] <= last_layout_window_h - inset + 0.5,
             "{key} is above the keyboard: {r:?}"
         );
         assert!(r[1] >= -0.5, "{key} is on screen: {r:?}");
@@ -356,7 +356,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "render", idle);
     let id = rec(&rt).stack[0].id();
-    let window_h = 844.0;
+    let last_layout_window_h = 844.0;
     let keyboard = 330.0;
     rt.set_keyboard_inset(keyboard);
 
@@ -375,7 +375,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     assert_clear_of(
         &rt,
         &["value-entry-dialog", "value-entry-field", "value-entry-ok"],
-        window_h,
+        last_layout_window_h,
         keyboard,
     );
     tap(&mut rt, "value-entry-cancel");
@@ -385,7 +385,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     assert_clear_of(
         &rt,
         &["rename-dialog", "rename-field", "rename-ok"],
-        window_h,
+        last_layout_window_h,
         keyboard,
     );
 
@@ -393,7 +393,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     rt.frame(1.0 / 60.0);
     let r = element_rect(&rt, "rename-dialog");
     let mid = r[1] + r[3] * 0.5;
-    assert!((mid - window_h * 0.5).abs() < 40.0, "centred: {r:?}");
+    assert!((mid - last_layout_window_h * 0.5).abs() < 40.0, "centred: {r:?}");
 }
 
 #[test]

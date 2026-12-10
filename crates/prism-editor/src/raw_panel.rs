@@ -52,7 +52,7 @@ impl State {
 
 /// Opens or closes the RAW settings panel as its own tool-bar entry.
 pub(crate) fn tap_raw(s: &mut State) {
-    if pending_guides::hold(s, tap_raw) {
+    if pending_guides::defer_until_settled(s, tap_raw) {
         return;
     }
     if s.rec.as_ref().is_some_and(|r| r.raw.is_some()) {

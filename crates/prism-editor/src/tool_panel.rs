@@ -907,7 +907,7 @@ pub(crate) fn tool_panel(
                 let selected = open.as_deref() == Some(spec.key.as_str());
                 segment_button(format!("tab-{}-{}", id.0, spec.key), &spec.label, selected)
                     .on_press(move |s: &mut State| {
-                        pending_guides::then(s, move |s| {
+                        pending_guides::after_settled(s, move |s| {
                             s.tabs.insert(id, n);
                             leave_guided(s);
                         });

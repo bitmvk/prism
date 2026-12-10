@@ -1345,7 +1345,7 @@ pub(crate) fn tap_closes_panel(s: &State) -> bool {
 /// mask is selected again).
 pub(crate) fn close_open_panel(s: &mut State) {
     // Unapplied guides ask first; a swipe that opens the dialog springs the panel back.
-    if pending_guides::hold(s, close_open_panel) {
+    if pending_guides::defer_until_settled(s, close_open_panel) {
         return;
     }
     leave_guided(s);

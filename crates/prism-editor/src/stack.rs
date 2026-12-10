@@ -206,7 +206,7 @@ pub(crate) fn topmost(s: &State, tool: &ToolId) -> Option<InstanceId> {
 /// defaults. A pending tool is only inserted on its first real parameter change.
 pub(crate) fn tap_tool(s: &mut State, tool: &ToolId) {
     let again = tool.clone();
-    if pending_guides::hold(s, move |s| tap_tool(s, &again)) {
+    if pending_guides::defer_until_settled(s, move |s| tap_tool(s, &again)) {
         return;
     }
     let open = match panel_view(s) {
