@@ -1115,7 +1115,7 @@ pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance, pending: Option
     (
         &rec.source.id,
         &rec.raw,
-        entries_before(rec, inst, pending),
+        entries_rendered_before(rec, inst, pending),
         enclosing_masks,
     )
         .content_hash()

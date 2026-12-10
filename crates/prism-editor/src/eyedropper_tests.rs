@@ -4,7 +4,7 @@ use crate::masks::tests::{Rt, add, add_picking, adjust, on_photo, photo_rect, ro
 use crate::tests::{
     close_panel, element_rect, idle, open_via, opened, photo_png2, settle, tap, toast_text,
 };
-use crate::{entries_before, set_param, write_param};
+use crate::{entries_rendered_before, set_param, write_param};
 use prism_core::engine::ProbePoint;
 use prism_core::params::ParamPath;
 use prism_core::color::Cct;
@@ -618,7 +618,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     settled(&mut rt);
     let id = rt.state.pending.as_ref().unwrap().id();
     let s = &rt.state;
-    let before = entries_before(
+    let before = entries_rendered_before(
         s.rec.as_ref().unwrap(),
         s.find_instance(id).unwrap(),
         s.pending_place(id),

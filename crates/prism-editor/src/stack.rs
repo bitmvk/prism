@@ -37,7 +37,7 @@ pub(crate) fn place(s: &State) -> Place {
     s.masks.open_mask().map_or(Place::Stack, Place::Mask)
 }
 
-pub(crate) fn entries_before<'a>(
+pub(crate) fn entries_rendered_before<'a>(
     rec: &'a EditRecord,
     inst: &Instance,
     pending: Option<Place>,
@@ -45,7 +45,7 @@ pub(crate) fn entries_before<'a>(
     let before = |id: InstanceId| {
         walk_entries(&rec.stack, |n, slot| {
             if n.id() == id {
-                ControlFlow::Break(slot.entries_before())
+                ControlFlow::Break(slot.entries_rendered_before())
             } else {
                 ControlFlow::Continue(())
             }
@@ -68,7 +68,7 @@ pub(crate) fn input_record(
     inst: &Instance,
     pending: Option<Place>,
 ) -> EditRecord {
-    let stack = entries_before(rec, inst, pending)
+    let stack = entries_rendered_before(rec, inst, pending)
         .into_iter()
         .cloned()
         .collect();

@@ -58,11 +58,11 @@ impl<'a, 's> Slot<'a, 's> {
         &self.entries[self.index]
     }
 
-    pub fn before(&self) -> &'a [StackEntry] {
+    pub fn siblings_before(&self) -> &'a [StackEntry] {
         &self.entries[..self.index]
     }
 
-    pub fn after(&self) -> &'a [StackEntry] {
+    pub fn siblings_after(&self) -> &'a [StackEntry] {
         &self.entries[self.index + 1..]
     }
 
@@ -85,10 +85,10 @@ impl<'a, 's> Slot<'a, 's> {
         self.levels().last().map_or(self.index, |s| s.index)
     }
 
-    pub fn entries_before(&self) -> Vec<&'a StackEntry> {
+    pub fn entries_rendered_before(&self) -> Vec<&'a StackEntry> {
         let mut levels: Vec<&Slot<'a, 's>> = self.levels().collect();
         levels.reverse();
-        levels.into_iter().flat_map(|s| s.before()).collect()
+        levels.into_iter().flat_map(|s| s.siblings_before()).collect()
     }
 }
 
@@ -444,11 +444,11 @@ mod tests {
     }
 
     #[test]
-    fn entries_before_a_nested_tool_are_every_outer_level_then_its_own() {
+    fn entries_rendered_before_a_nested_tool_are_every_outer_level_then_its_own() {
         let rec = record();
         let before = walk_entries(&rec.stack, |n, slot| {
             if n.id() == InstanceId(11) {
-                ControlFlow::Break(slot.entries_before().iter().map(|e| e.id().0).collect())
+                ControlFlow::Break(slot.entries_rendered_before().iter().map(|e| e.id().0).collect())
             } else {
                 ControlFlow::Continue(())
             }

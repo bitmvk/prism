@@ -1374,7 +1374,7 @@ fn a_masked_curves_histogram_reads_what_the_mask_sees() {
     });
     let s = &rt.state;
     let rec = s.rec.as_ref().unwrap();
-    let before = crate::entries_before(
+    let before = crate::entries_rendered_before(
         rec,
         s.find_instance(id).unwrap(),
         s.pending_place(id),

@@ -241,7 +241,7 @@ pub(crate) struct RangeInput {
 fn prefix_before(entries: &[StackEntry], id: InstanceId) -> Option<Vec<StackEntry>> {
     walk_entries(entries, |n, slot| match n {
         Node::Mask(m) if m.id == id => {
-            ControlFlow::Break(slot.entries_before().into_iter().cloned().collect())
+            ControlFlow::Break(slot.entries_rendered_before().into_iter().cloned().collect())
         }
         _ => ControlFlow::Continue(()),
     })
@@ -1503,7 +1503,7 @@ impl<'a> Exec<'a> {
         let entries_key = self
             .plan
             .render_keys
-            .entries_before(&self.rec.stack, ms.id)
+            .key_of_entries_rendered_before(&self.rec.stack, ms.id)
             .ok_or(crate::engine::EngineError::UnknownInstance(ms.id))?;
         let key = mix(
             Engine::probe_input_key_for_entries(
@@ -2407,7 +2407,7 @@ impl<'a> Exec<'a> {
     fn geometry_above(&self, id: InstanceId) -> Result<(bool, Vec<&'a Instance>)> {
         let found = walk_entries(&self.rec.stack, |n, slot| match n {
             Node::Mask(m) if m.id == id => {
-                let after = slot.levels().flat_map(|level| level.after());
+                let after = slot.levels().flat_map(|level| level.siblings_after());
                 ControlFlow::Break((m.mask.invert, after.collect::<Vec<_>>()))
             }
             _ => ControlFlow::Continue(()),

@@ -487,10 +487,10 @@ impl RenderKeys {
         key
     }
 
-    pub(crate) fn entries_before(&self, entries: &[StackEntry], id: InstanceId) -> Option<u64> {
+    pub(crate) fn key_of_entries_rendered_before(&self, entries: &[StackEntry], id: InstanceId) -> Option<u64> {
         walk_entries(entries, |n, slot| match n {
             Node::Mask(m) if m.id == id => {
-                let before = slot.entries_before();
+                let before = slot.entries_rendered_before();
                 let len = before.len() as u64;
                 ControlFlow::Break(
                     before
@@ -593,7 +593,7 @@ mod render_keys_tests {
     fn prefix(entries: &[StackEntry], id: InstanceId) -> Vec<StackEntry> {
         walk_entries(entries, |n, slot| match n {
             Node::Mask(m) if m.id == id => {
-                ControlFlow::Break(slot.entries_before().into_iter().cloned().collect())
+                ControlFlow::Break(slot.entries_rendered_before().into_iter().cloned().collect())
             }
             _ => ControlFlow::Continue(()),
         })
@@ -620,7 +620,7 @@ mod render_keys_tests {
         let keys = RenderKeys::of_stack(&rec.stack);
         for id in [2, 4] {
             assert_eq!(
-                keys.entries_before(&rec.stack, InstanceId(id)),
+                keys.key_of_entries_rendered_before(&rec.stack, InstanceId(id)),
                 Some(entries_render_key(&prefix(&rec.stack, InstanceId(id)))),
                 "prefix of mask {id}"
             );
