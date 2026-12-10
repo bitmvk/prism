@@ -1,6 +1,6 @@
 use crate::geom::{Pt, Rect, Size};
 use crate::params::{
-    ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, Params, check_value, kind_at,
+    ParamError, ParamKind, ParamPath, ParamSchema, ParamValue, Params, check_value, kind_at,
 };
 use serde::{Deserialize, Serialize};
 use std::any::{Any, TypeId};
@@ -109,7 +109,7 @@ impl DemosaicDef {
 pub struct FilterGraph {
     pub passes: Vec<Pass>,
     pub pixel_wgsl: Option<String>,
-    pub pixel_when_default: Vec<String>,
+    pub pixel_when_default: Vec<ParamPath>,
 }
 
 #[derive(Clone, Debug)]
@@ -118,7 +118,7 @@ pub struct Pass {
     pub wgsl: String,
     pub reads: Vec<TexRef>,
     pub writes: TexDecl,
-    pub when: Vec<String>,
+    pub when: Vec<ParamPath>,
     pub fallback: Option<TexRef>,
 }
 
@@ -468,7 +468,7 @@ pub struct ToolDef {
     pub category: Option<Category>,
     pub gesture: bool,
     pub advisories: Vec<Advisory>,
-    pub params: Vec<ParamSpec>,
+    pub params: ParamSchema,
     pub identity_at_default: bool,
     pub option_icons: HashMap<String, Icon>,
     pub icon_from: Option<String>,
@@ -490,7 +490,12 @@ pub struct LuauScript {
 
 impl ToolDef {
     pub fn default_params(&self) -> Params {
-        Params::defaults(&self.params)
+        self.params.defaults().clone()
+    }
+
+    pub fn reports_identity(&self, params: &Params) -> bool {
+        let untouched = self.identity_at_default && self.params.all_default(params);
+        untouched || self.callbacks.identity.as_ref().is_some_and(|f| f(params))
     }
 
     pub fn bake_mode(&self) -> Option<BakeMode> {
@@ -557,15 +562,6 @@ impl ToolDef {
         icons.get(i).map(String::as_str)
     }
 
-    pub(crate) fn param_is_default(&self, params: &Params, path: &str) -> bool {
-        let p = ParamPath::parse(path);
-        let Some(kind) = kind_at(&self.params, &p) else {
-            return true;
-        };
-        let default = kind.default_value();
-        params.at(&p).is_none_or(|v| *v == default)
-    }
-
     pub(crate) fn uses_pixel_fast_path(&self, params: &Params) -> bool {
         let ToolKind::Filter(g) = &self.kind else {
             return false;
@@ -575,7 +571,7 @@ impl ToolDef {
         }
         g.pixel_when_default
             .iter()
-            .all(|path| self.param_is_default(params, path))
+            .all(|path| self.params.is_default_at(params, path))
     }
 
     pub(crate) fn dab_param(&self) -> Option<&str> {
@@ -608,7 +604,7 @@ impl ToolDef {
             || pass
                 .when
                 .iter()
-                .any(|path| !self.param_is_default(params, path))
+                .any(|path| !self.params.is_default_at(params, path))
     }
 
     pub fn check_param(&self, path: &ParamPath, value: &ParamValue) -> Result<(), ParamError> {

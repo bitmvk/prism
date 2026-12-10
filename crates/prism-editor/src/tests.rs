@@ -514,7 +514,7 @@ pub(super) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
         reads_image: false,
     };
     def.callbacks = Default::default();
-    def.params = params;
+    def.params = params.into();
     def
 }
 

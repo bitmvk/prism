@@ -483,6 +483,78 @@ impl Params {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParamSchema {
+    specs: Vec<ParamSpec>,
+    defaults: Params,
+}
+
+impl ParamSchema {
+    pub fn new(specs: Vec<ParamSpec>) -> Self {
+        let defaults = Params::defaults(&specs);
+        Self { specs, defaults }
+    }
+
+    pub fn defaults(&self) -> &Params {
+        &self.defaults
+    }
+
+    pub fn into_specs(self) -> Vec<ParamSpec> {
+        self.specs
+    }
+
+    pub fn all_default(&self, params: &Params) -> bool {
+        self.specs.iter().all(|spec| {
+            let default = &self.defaults.0[&spec.key];
+            params.0.get(&spec.key).is_none_or(|v| v.matches_default(default))
+        })
+    }
+
+    pub fn is_default_at(&self, params: &Params, path: &ParamPath) -> bool {
+        let Some(value) = params.at(path) else {
+            return true;
+        };
+        match self.defaults.at(path) {
+            Some(default) => value.matches_default(default),
+            None => kind_at(&self.specs, path).is_none_or(|k| value.matches_default(&k.default_value())),
+        }
+    }
+}
+
+impl From<Vec<ParamSpec>> for ParamSchema {
+    fn from(specs: Vec<ParamSpec>) -> Self {
+        Self::new(specs)
+    }
+}
+
+impl std::ops::Deref for ParamSchema {
+    type Target = [ParamSpec];
+
+    fn deref(&self) -> &[ParamSpec] {
+        &self.specs
+    }
+}
+
+impl<'a> IntoIterator for &'a ParamSchema {
+    type Item = &'a ParamSpec;
+    type IntoIter = std::slice::Iter<'a, ParamSpec>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.specs.iter()
+    }
+}
+
+impl ParamValue {
+    pub fn matches_default(&self, default: &ParamValue) -> bool {
+        match (self, default) {
+            (ParamValue::Struct(fields), ParamValue::Struct(defaults)) => {
+                defaults.iter().all(|(k, d)| fields.get(k).is_none_or(|v| v.matches_default(d)))
+            }
+            _ => self == default,
+        }
+    }
+}
+
 pub trait FromParam: Sized {
     fn from_param(v: &ParamValue) -> Option<Self>;
 }

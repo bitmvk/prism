@@ -1,4 +1,4 @@
-use crate::params::{ParamKind, ParamSpec, Params, Unit};
+use crate::params::{ParamKind, ParamPath, ParamSpec, Params, Unit};
 use crate::tool::{
     Advisory, BakeMode, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, GeometryDef, HaloFn, Icon,
     InputKind, LuauScript, Pass, Placement, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
@@ -364,7 +364,7 @@ impl ToolDef {
                             scale: p.writes.scale,
                             format: p.writes.format,
                         },
-                        when: p.when,
+                        when: p.when.iter().map(|w| ParamPath::parse(w)).collect(),
                         fallback: p.fallback.as_deref().map(tex_ref),
                     })
                 })
@@ -373,7 +373,7 @@ impl ToolDef {
             Ok(FilterGraph {
                 passes,
                 pixel_wgsl,
-                pixel_when_default,
+                pixel_when_default: pixel_when_default.iter().map(|w| ParamPath::parse(w)).collect(),
             })
         };
         let kind = match m.kind {
@@ -482,7 +482,7 @@ impl ToolDef {
             category: m.category,
             gesture: m.gesture,
             advisories: m.advisories,
-            params: m.params,
+            params: m.params.into(),
             identity_at_default: m.identity_at_default,
             option_icons,
             icon_from: m.icon_from,

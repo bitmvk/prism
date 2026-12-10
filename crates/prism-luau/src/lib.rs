@@ -8,7 +8,7 @@ use mlua::chunk::Compiler;
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, VmState};
 use prism_core::color::Cct;
 use prism_core::geom::{Rect, Size};
-use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Params};
+use prism_core::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::tool::{
     BakeCtx, Blob, Ctx, FrameProbe, LuauScript, ProbeCtx, ToolData, ToolDef, ToolId,
@@ -580,7 +580,7 @@ fn describe(e: &mlua::Error, heap_limit_bytes: usize) -> String {
 struct Script {
     tool: ToolId,
     name: String,
-    specs: Vec<ParamSpec>,
+    specs: ParamSchema,
     pool: Pool,
     luau: LuauScript,
     bake_vm: Mutex<Option<Vm>>,

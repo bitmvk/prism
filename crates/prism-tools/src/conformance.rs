@@ -1371,7 +1371,7 @@ fn bitmap_mask_package_equals_the_former_core_definition_so_saved_masks_load() {
         category: None,
         gesture: true,
         advisories: vec![],
-        params: vec![ParamSpec { key: "bitmap".into(), label: "Bitmap".into(), kind: ParamKind::Blob, hidden: false, gesture: true }],
+        params: vec![ParamSpec { key: "bitmap".into(), label: "Bitmap".into(), kind: ParamKind::Blob, hidden: false, gesture: true }].into(),
         identity_at_default: false,
         option_icons: Default::default(),
         icon_from: None,

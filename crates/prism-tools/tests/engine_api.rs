@@ -505,7 +505,7 @@ fn bake_tool() -> ToolDef {
             kind: ParamKind::Blob,
             hidden: false,
             gesture: true,
-        }],
+        }].into(),
         kind: ToolKind::Pixel {
             wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
                    if (p.bits == 0u) { return 0.0; }\n\
@@ -678,7 +678,8 @@ fn migrate_upgrades_old_params() {
     let mut def = bake_tool();
     def.id = prism_core::ToolId::new("test.renamed");
     def.version = 2;
-    def.params.push(ParamSpec {
+    let mut specs = def.params.into_specs();
+    specs.push(ParamSpec {
         key: "strength".into(),
         label: "Strength".into(),
         kind: ParamKind::Float {
@@ -690,6 +691,7 @@ fn migrate_upgrades_old_params() {
         hidden: false,
         gesture: true,
     });
+    def.params = specs.into();
     def.callbacks.migrate = Some(Arc::new(|from, mut p| {
         if from < 2
             && let Some(v) = p.0.remove("amount")
@@ -888,7 +890,7 @@ fn mobile_limits_reject_large_workgroups() {
         bake_params: None,
         probe_params: None,
         pick: None,
-        params: vec![],
+        params: vec![].into(),
         kind: ToolKind::Filter(FilterGraph {
             passes: vec![pass(wg)],
             pixel_wgsl: None,

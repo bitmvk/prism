@@ -286,8 +286,7 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
     }
     if let Some(g) = def.kind.graph() {
         for path in &g.pixel_when_default {
-            if crate::params::kind_at(&def.params, &crate::params::ParamPath::parse(path)).is_none()
-            {
+            if crate::params::kind_at(&def.params, path).is_none() {
                 return Err(format!(
                     "`pixel_when_default` refers to unknown param `{path}`"
                 ));
@@ -303,9 +302,7 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
                 ));
             }
             for path in &p.when {
-                if crate::params::kind_at(&def.params, &crate::params::ParamPath::parse(path))
-                    .is_none()
-                {
+                if crate::params::kind_at(&def.params, path).is_none() {
                     return Err(format!(
                         "pass `{}`: `when` refers to unknown param `{path}`",
                         p.name
@@ -415,7 +412,7 @@ mod tests {
             category: None,
             gesture: true,
             advisories: vec![],
-            params: vec![],
+            params: vec![].into(),
             identity_at_default: false,
             option_icons: Default::default(),
             icon_from: None,
@@ -513,7 +510,7 @@ mod tests {
                 },
                 hidden: false,
                 gesture: true,
-            }];
+            }].into();
             Registry::new(DeviceLimits::MOBILE)
                 .add_tool(def)
                 .map_err(|e| e.to_string())

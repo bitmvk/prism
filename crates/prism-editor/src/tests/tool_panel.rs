@@ -40,7 +40,7 @@ fn every_kind_tool() -> ToolDef {
     let temperature = prism_tools::tools()
         .into_iter()
         .find(|d| d.id.0 == "builtin.white_balance")
-        .and_then(|d| d.params.into_iter().find(|p| p.key == "temperature"))
+        .and_then(|d| d.params.into_specs().into_iter().find(|p| p.key == "temperature"))
         .unwrap();
     let spec = |key: &str, kind: ParamKind| ParamSpec {
         key: key.into(),
@@ -134,7 +134,8 @@ fn every_kind_tool() -> ToolDef {
                 default: Rect::new(Pt::new(60.0, 60.0), Pt::new(90.0, 90.0)),
             },
         ),
-    ];
+    ]
+    .into();
     def
 }
 

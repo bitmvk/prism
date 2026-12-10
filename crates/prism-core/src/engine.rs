@@ -3216,7 +3216,7 @@ mod tests {
             bake_params: None,
             probe_params: None,
             pick: None,
-            params: vec![],
+            params: vec![].into(),
             kind: ToolKind::Filter(FilterGraph {
                 passes: vec![Pass {
                     name: "add_probe".into(),

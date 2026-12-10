@@ -57,20 +57,7 @@ pub struct Instance {
 impl Instance {
     pub fn is_identity(&self, def: &ToolDef) -> bool {
         let full_opacity_normal_blend = self.opacity == 1.0 && self.blend == Blend::Normal;
-        full_opacity_normal_blend
-            && (self.untouched_identity_at_default_tool(def)
-                || self.callback_reports_identity_params(def))
-    }
-
-    fn untouched_identity_at_default_tool(&self, def: &ToolDef) -> bool {
-        def.identity_at_default && self.params == def.default_params()
-    }
-
-    fn callback_reports_identity_params(&self, def: &ToolDef) -> bool {
-        def.callbacks
-            .identity
-            .as_ref()
-            .is_some_and(|f| f(&self.params))
+        full_opacity_normal_blend && def.reports_identity(&self.params)
     }
 }
 

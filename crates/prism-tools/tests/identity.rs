@@ -503,3 +503,30 @@ fn probes_see_a_skipped_tool_as_a_noop() {
         "the skipped tool does not change the final probe"
     );
 }
+
+#[test]
+fn a_record_saved_before_a_param_or_struct_field_existed_is_still_identity() {
+    let reg = registry();
+    for (tool, _, _) in FLAGGED {
+        let def = reg.tool(&ToolId::new(tool)).unwrap();
+        for spec in def.params.iter() {
+            let mut without_param = def.default_params();
+            without_param.0.remove(&spec.key);
+            assert!(def.reports_identity(&without_param), "{tool} saved before `{}`", spec.key);
+            let Some(ParamValue::Struct(fields)) = def.default_params().0.remove(&spec.key) else {
+                continue;
+            };
+            for field in fields.keys() {
+                let mut without_field = def.default_params();
+                if let Some(ParamValue::Struct(f)) = without_field.0.get_mut(&spec.key) {
+                    f.remove(field);
+                }
+                assert!(
+                    def.reports_identity(&without_field),
+                    "{tool} saved before `{}.{field}`",
+                    spec.key
+                );
+            }
+        }
+    }
+}

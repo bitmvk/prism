@@ -874,7 +874,7 @@ mod tests {
 
     fn float_range(def: &ToolDef, group: Option<&str>, key: &str) -> (f32, f32) {
         let specs = match group {
-            None => &def.params,
+            None => &def.params[..],
             Some(g) => match &def.params.iter().find(|p| p.key == g).unwrap().kind {
                 ParamKind::Struct { fields } => fields,
                 other => panic!("{g}: {other:?}"),
