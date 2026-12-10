@@ -77,6 +77,10 @@ impl History {
         self.steps(dir).len()
     }
 
+    pub(crate) fn holds_blob(&self, r: &BlobRef) -> bool {
+        self.undo.iter().chain(&self.redo).any(|step| step.blobs.contains_key(r))
+    }
+
     pub(crate) fn join_last(&mut self) {
         if !self.undo.is_empty() {
             self.in_gesture = true;

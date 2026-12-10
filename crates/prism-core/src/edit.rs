@@ -1,5 +1,6 @@
 use crate::color::{OutputTarget, WorkingSpace};
-use crate::params::{BlobRef, ParamPath, ParamValue, Params};
+use crate::params::{BlobBinding, BlobRef, ParamPath, ParamValue, Params};
+use crate::registry::Registry;
 use crate::tool::{Blob, ToolDef, ToolId};
 use crate::util::{ContentHash, mix};
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,10 @@ use std::ops::ControlFlow;
 mod format;
 mod walk;
 pub use format::{FIRST_FORMAT_VERSION, FORMAT_VERSION, RecordError, SavedRecord};
-pub use walk::{Node, Role, Slot, index_holding, index_holding_mask, walk_entries};
+pub use walk::{
+    Node, Role, Slot, index_holding, index_holding_mask, level_holding_mut, retain_entries,
+    take_entry, walk_entries,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct InstanceId(pub(crate) u64);
@@ -81,6 +85,14 @@ impl Instance {
     pub fn is_identity(&self, def: &ToolDef) -> bool {
         let full_opacity_normal_blend = self.opacity == 1.0 && self.blend == Blend::Normal;
         full_opacity_normal_blend && def.reports_identity(&self.params)
+    }
+
+    pub fn for_each_blob<'a>(&'a self, registry: &Registry, f: &mut impl FnMut(&'a BlobRef, BlobBinding)) {
+        match registry.tool(&self.tool) {
+            Some(def) => def.params.for_each_blob(&self.params, f),
+            None => (self.params.values())
+                .for_each(|v| v.for_each_blob_ref(&mut |r| f(r, BlobBinding::UnregisteredTool))),
+        }
     }
 }
 

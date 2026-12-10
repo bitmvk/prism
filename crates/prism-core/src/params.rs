@@ -588,6 +588,7 @@ impl ParamSchema {
 pub enum BlobBinding {
     Data,
     Lut3d,
+    UnregisteredTool,
 }
 
 #[must_use = "a replaced value is either kept or rolled back"]

@@ -1398,30 +1398,21 @@ pub(crate) fn original_fit_record(rec: &EditRecord) -> EditRecord {
 }
 
 pub(crate) fn without_mask(eng: &Engine, mut rec: EditRecord, mask: InstanceId) -> EditRecord {
-    fn walk(eng: &Engine, entries: &mut [StackEntry], mask: InstanceId) -> bool {
-        let Some(at) = entries.iter_mut().position(|e| match e {
-            StackEntry::Masked(m) if m.id == mask => {
-                m.enabled = false;
-                true
-            }
-            StackEntry::Masked(m) => walk(eng, &mut m.entries, mask),
-            StackEntry::Tool(_) => false,
-        }) else {
-            return false;
-        };
-        for e in &mut entries[at + 1..] {
-            match e {
-                StackEntry::Tool(i) => {
-                    if !eng.registry().tool(&i.tool).is_some_and(|d| d.is_geometry()) {
-                        i.enabled = false;
-                    }
+    let Some((level, at)) = level_holding_mut(&mut rec.stack, mask)
+        .filter(|(level, at)| matches!(level[*at], StackEntry::Masked(_)))
+    else {
+        return rec;
+    };
+    for e in &mut level[at..] {
+        match e {
+            StackEntry::Tool(i) => {
+                if !eng.registry().tool(&i.tool).is_some_and(|d| d.is_geometry()) {
+                    i.enabled = false;
                 }
-                StackEntry::Masked(m) => m.enabled = false,
             }
+            StackEntry::Masked(m) => m.enabled = false,
         }
-        true
     }
-    walk(eng, &mut rec.stack, mask);
     rec
 }
 

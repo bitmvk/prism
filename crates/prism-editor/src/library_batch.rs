@@ -6,7 +6,7 @@ use crate::export::{ExportChoice, ExportLocation};
 use crate::media::Media;
 use prism_core::Engine;
 use prism_core::Registry;
-use prism_core::edit::{EditRecord, Instance, SourceId, StackEntry};
+use prism_core::edit::{EditRecord, Instance, SourceId, StackEntry, retain_entries};
 use prism_core::engine::RenderRequest;
 use prism_core::io::EditStore;
 use prism_core::params::{BlobBinding, BlobRef};
@@ -78,32 +78,26 @@ impl Copied {
 
 fn without_pixel_derived_entries(registry: &Registry, stack: &[StackEntry], left_out: &mut LeftOut) -> Vec<StackEntry> {
     let holds_pixel_derived_blob = |i: &Instance| holds_pixel_derived_blob(registry, i);
-    let mut out = Vec::with_capacity(stack.len());
-    for e in stack {
-        match e {
-            StackEntry::Tool(i) if holds_pixel_derived_blob(i) => left_out.tools += 1,
-            StackEntry::Tool(_) => out.push(e.clone()),
-            StackEntry::Masked(m) => {
-                let mask = m.mask.layers.iter().map(|l| &l.source);
-                if mask.chain(&m.mask.modifiers).any(holds_pixel_derived_blob) {
-                    left_out.masks += 1;
-                    continue;
-                }
-                let mut m = m.clone();
-                m.entries = without_pixel_derived_entries(registry, &m.entries, left_out);
-                out.push(StackEntry::Masked(m));
-            }
+    let mut out = stack.to_vec();
+    retain_entries(&mut out, &mut |e| match e {
+        StackEntry::Tool(i) => {
+            let left = holds_pixel_derived_blob(i);
+            left_out.tools += usize::from(left);
+            !left
         }
-    }
+        StackEntry::Masked(m) => {
+            let mut parts = m.mask.layers.iter().map(|l| &l.source).chain(&m.mask.modifiers);
+            let left = parts.any(holds_pixel_derived_blob);
+            left_out.masks += usize::from(left);
+            !left
+        }
+    });
     out
 }
 
 fn holds_pixel_derived_blob(registry: &Registry, i: &Instance) -> bool {
     let mut holds = false;
-    match registry.tool(&i.tool) {
-        Some(def) => def.params.for_each_blob(&i.params, &mut |_, binding| holds |= binding == BlobBinding::Data),
-        None => i.params.values().for_each(|v| v.for_each_blob_ref(&mut |_| holds = true)),
-    }
+    i.for_each_blob(registry, &mut |_, binding| holds |= binding != BlobBinding::Lut3d);
     holds
 }
 

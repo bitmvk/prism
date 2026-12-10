@@ -279,15 +279,7 @@ pub(crate) fn remove_entry(s: &mut State, id: InstanceId) {
     s.curve_histograms
         .retain(|(instance, _), _| *instance != id);
     s.tabs.remove(&id);
-    fn remove(entries: &mut Vec<StackEntry>, id: InstanceId) {
-        entries.retain(|e| e.id() != id);
-        for e in entries {
-            if let StackEntry::Masked(m) = e {
-                remove(&mut m.entries, id);
-            }
-        }
-    }
-    s.edit(Quality::Final, |rec| remove(&mut rec.stack, id));
+    s.edit(Quality::Final, |rec| drop(take_entry(&mut rec.stack, id)));
 }
 
 pub(crate) fn reset_entry(s: &mut State, id: InstanceId) {
@@ -414,17 +406,8 @@ pub(crate) fn move_entry(s: &mut State, id: InstanceId, to: Place, at: usize) ->
     let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
         return false;
     };
-    fn take(entries: &mut Vec<StackEntry>, id: InstanceId) -> Option<StackEntry> {
-        if let Some(i) = entries.iter().position(|e| e.id() == id) {
-            return Some(entries.remove(i));
-        }
-        entries.iter_mut().find_map(|e| match e {
-            StackEntry::Masked(m) => take(&mut m.entries, id),
-            StackEntry::Tool(_) => None,
-        })
-    }
     let mut candidate = rec.clone();
-    let Some(entry) = take(&mut candidate.stack, id) else {
+    let Some(entry) = take_entry(&mut candidate.stack, id) else {
         return false;
     };
     if matches!(to, Place::Mask(_)) && !moves_between_lists(&eng, &entry) {

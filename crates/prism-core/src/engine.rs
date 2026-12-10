@@ -501,25 +501,19 @@ impl Engine {
         if self.skipped(rec).is_empty() {
             return std::borrow::Cow::Borrowed(rec);
         }
-        fn keep(entries: &mut Vec<StackEntry>, runs: &dyn Fn(&Instance) -> bool) {
-            entries.retain(|e| match e {
-                StackEntry::Tool(i) => runs(i),
-                StackEntry::Masked(_) => true,
-            });
-            for e in entries {
-                if let StackEntry::Masked(m) = e {
-                    m.mask.layers.retain(|l| runs(&l.source));
-                    m.mask.modifiers.retain(|i| runs(i));
-                    keep(&mut m.entries, runs);
-                }
-            }
-        }
         let runs = |i: &Instance| self.skip_of(rec, i).is_none();
         let mut out = rec.clone();
         if let Some(raw) = &mut out.raw {
             raw.tools.retain(|i| runs(i));
         }
-        keep(&mut out.stack, &runs);
+        crate::edit::retain_entries(&mut out.stack, &mut |e| match e {
+            StackEntry::Tool(i) => runs(i),
+            StackEntry::Masked(m) => {
+                m.mask.layers.retain(|l| runs(&l.source));
+                m.mask.modifiers.retain(|i| runs(i));
+                true
+            }
+        });
         std::borrow::Cow::Owned(out)
     }
 

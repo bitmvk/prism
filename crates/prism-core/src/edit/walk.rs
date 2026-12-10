@@ -166,18 +166,31 @@ pub(super) fn for_each_id_mut(entry: &mut StackEntry, f: &mut impl FnMut(&mut In
     }
 }
 
-fn entry_mut_in(entries: &mut [StackEntry], id: InstanceId) -> Option<&mut StackEntry> {
+pub fn retain_entries(entries: &mut Vec<StackEntry>, keep: &mut impl FnMut(&mut StackEntry) -> bool) {
+    entries.retain_mut(|e| keep(e));
     for e in entries {
-        if e.id() == id {
-            return Some(e);
-        }
-        if let StackEntry::Masked(m) = e
-            && let Some(found) = entry_mut_in(&mut m.entries, id)
-        {
-            return Some(found);
+        if let StackEntry::Masked(m) = e {
+            retain_entries(&mut m.entries, keep);
         }
     }
-    None
+}
+
+pub fn level_holding_mut(
+    entries: &mut Vec<StackEntry>,
+    id: InstanceId,
+) -> Option<(&mut Vec<StackEntry>, usize)> {
+    if let Some(at) = entries.iter().position(|e| e.id() == id) {
+        return Some((entries, at));
+    }
+    entries.iter_mut().find_map(|e| match e {
+        StackEntry::Masked(m) => level_holding_mut(&mut m.entries, id),
+        StackEntry::Tool(_) => None,
+    })
+}
+
+pub fn take_entry(entries: &mut Vec<StackEntry>, id: InstanceId) -> Option<StackEntry> {
+    let (level, at) = level_holding_mut(entries, id)?;
+    Some(level.remove(at))
 }
 
 impl StackEntry {
@@ -312,7 +325,8 @@ impl EditRecord {
     }
 
     pub fn entry_mut(&mut self, id: InstanceId) -> Option<&mut StackEntry> {
-        entry_mut_in(&mut self.stack, id)
+        let (level, at) = level_holding_mut(&mut self.stack, id)?;
+        Some(&mut level[at])
     }
 
     pub fn find_mask_stack_mut(&mut self, id: InstanceId) -> Option<&mut MaskStack> {
@@ -440,6 +454,33 @@ mod tests {
             }
         });
         assert_eq!(before, Some(vec![3, 7]));
+    }
+
+    #[test]
+    fn retain_entries_filters_every_level_it_keeps() {
+        let mut rec = record();
+        let mut asked = Vec::new();
+        retain_entries(&mut rec.stack, &mut |e| {
+            asked.push(e.id().0);
+            !matches!(e.id().0, 7 | 12)
+        });
+        assert_eq!(asked, [3, 4, 12, 7, 8, 11], "each level, then the levels inside what it kept");
+        let ids = |entries: &[StackEntry]| entries.iter().map(|e| e.id().0).collect::<Vec<_>>();
+        assert_eq!(ids(&rec.stack), [3, 4]);
+        assert_eq!(ids(&rec.find_mask_stack(InstanceId(4)).unwrap().entries), [8]);
+        let mut rec = record();
+        retain_entries(&mut rec.stack, &mut |e| e.id().0 != 4);
+        assert_eq!(ids(&rec.stack), [3, 12], "a dropped mask stack takes its entries with it");
+    }
+
+    #[test]
+    fn take_entry_lifts_an_entry_out_of_whichever_level_holds_it() {
+        let mut rec = record();
+        assert_eq!(take_entry(&mut rec.stack, InstanceId(11)).map(|e| e.id()), Some(InstanceId(11)));
+        assert!(rec.find_mask_stack(InstanceId(8)).unwrap().entries.is_empty());
+        assert!(take_entry(&mut rec.stack, InstanceId(9)).is_none(), "a mask source is not an entry");
+        let (level, at) = level_holding_mut(&mut rec.stack, InstanceId(8)).unwrap();
+        assert_eq!((level.len(), at), (2, 1));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use crate::jobs::Jobs;
 use crate::{Quality, State, ToastKind, tok, type_};
 use prism_core::edit::{Instance, InstanceId};
-use prism_core::params::{BlobRef, ParamKind, ParamPath, ParamValue, Params};
+use prism_core::params::{BlobBinding, BlobRef, ParamPath, ParamValue, Params};
 use prism_core::tool::{BakeMode, Blob, ToolDef};
 use prism_core::util::ContentHash;
 use rune::{El, Tx, Waker, col, el, row, text};
@@ -77,13 +77,12 @@ impl Bakes {
     }
 
     pub(crate) fn freshness(&self, def: &ToolDef, inst: &Instance) -> Freshness {
-        let refs: Vec<&BlobRef> = (def.params.iter())
-            .filter(|p| matches!(p.kind, ParamKind::Blob))
-            .filter_map(|p| match inst.params.value(&p.key) {
-                Some(ParamValue::Blob(Some(r))) => Some(r),
-                _ => None,
-            })
-            .collect();
+        let mut refs: Vec<&BlobRef> = Vec::new();
+        def.params.for_each_blob(&inst.params, &mut |r, binding| {
+            if binding == BlobBinding::Data {
+                refs.push(r);
+            }
+        });
         if refs.is_empty() {
             return Freshness::NotBaked;
         }
@@ -345,6 +344,8 @@ fn schedule(s: &mut State, tx: &mut Tx) -> bool {
     let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
         return false;
     };
+    let history = &s.history;
+    (s.bakes.baked_for).retain(|(_, r), _| rec.blobs.contains_key(r) || history.holds_blob(r));
     let wanted: Vec<(InstanceId, u64, String)> = (rec.instances().into_iter())
         .filter_map(|inst| {
             let def = eng.registry().tool(&inst.tool)?;
