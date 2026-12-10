@@ -424,7 +424,7 @@ impl EditRecord {
         for (path, value, blob) in baked {
             self.put_blob(blob);
             let target = self.find_mut(inst).expect("checked above");
-            def.params.write_result(&mut target.params, &path, value)?;
+            def.params.write_computed_value(&mut target.params, &path, value)?;
         }
         self.drop_unreferenced_blobs();
         Ok(true)

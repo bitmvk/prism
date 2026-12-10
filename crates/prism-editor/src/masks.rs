@@ -14,7 +14,7 @@ use prism_core::util::ContentHash;
 use std::ops::ControlFlow;
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
-use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, Unit};
+use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, StrokeEdit, Unit};
 use prism_core::tool::{
     Category, Ctx, DragFn, InputKind, StrokeEvent, StrokeFn, ToolDef, ToolId, ToolKind, ToolOutput,
 };
@@ -521,13 +521,13 @@ fn new_layer(rec: &mut EditRecord, def: &ToolDef, combine: Combine) -> MaskLayer
 }
 
 fn create_mask(s: &mut State, tool: &ToolId) -> Option<(InstanceId, InstanceId)> {
-    create_mask_with(s, tool, |_, _| {})
+    create_mask_with(s, tool, |_, _, _| {})
 }
 
 pub(crate) fn create_mask_with(
     s: &mut State,
     tool: &ToolId,
-    init: impl FnOnce(&ToolDef, &mut MaskLayer),
+    init: impl FnOnce(&Engine, &mut EditRecord, InstanceId),
 ) -> Option<(InstanceId, InstanceId)> {
     let eng = s.engine.clone()?;
     let def = eng.registry().tool(tool).cloned()?;
@@ -538,13 +538,20 @@ pub(crate) fn create_mask_with(
     s.edit(Quality::Final, |rec| {
         let idx = Place::Stack.insert_index(rec);
         let mut m = rec.mask_stack("", Mask::default());
-        let mut l = new_layer(rec, &def, Combine::Add);
-        init(&def, &mut l);
-        added = Some((m.id(), l.source.id()));
+        let l = new_layer(rec, &def, Combine::Add);
+        let id = l.source.id();
+        added = Some((m.id(), id));
         m.mask.layers.push(l);
         rec.stack.insert(idx, StackEntry::Masked(m));
+        init(&eng, rec, id);
     });
     added
+}
+
+fn layer_mut(rec: &mut EditRecord, id: InstanceId) -> Option<&mut MaskLayer> {
+    let mask = rec.mask_holding(id)?.id();
+    let m = rec.find_mask_stack_mut(mask)?;
+    m.mask.layers.iter_mut().find(|l| l.source.id() == id)
 }
 
 pub(crate) fn add_layer(s: &mut State, tool: &ToolId, combine: Combine) {
@@ -552,14 +559,14 @@ pub(crate) fn add_layer(s: &mut State, tool: &ToolId, combine: Combine) {
         let model = crate::ai_masks::default_model(s);
         return add_ai_layer(s, AI_LAYER_TYPES[0], Some(combine), model);
     }
-    add_layer_with(s, tool, combine, |_, _| {});
+    add_layer_with(s, tool, combine, |_, _, _| {});
 }
 
 fn add_layer_with(
     s: &mut State,
     tool: &ToolId,
     combine: Combine,
-    init: impl FnOnce(&ToolDef, &mut MaskLayer),
+    init: impl FnOnce(&Engine, &mut EditRecord, InstanceId),
 ) {
     let Some(eng) = s.engine.clone() else { return };
     let Some(def) = eng.registry().tool(tool).cloned() else {
@@ -570,13 +577,13 @@ fn add_layer_with(
     };
     let mut added = None;
     s.edit(Quality::Final, |rec| {
-        let mut layer = new_layer(rec, &def, combine);
-        init(&def, &mut layer);
-        added = Some(layer.source.id());
-        if let Some(m) = rec.find_mask_stack_mut(mask) {
-            m.mask.layers.push(layer);
-            make_first_enabled_layer_add(m);
-        }
+        let layer = new_layer(rec, &def, combine);
+        let id = layer.source.id();
+        let Some(m) = rec.find_mask_stack_mut(mask) else { return };
+        m.mask.layers.push(layer);
+        make_first_enabled_layer_add(m);
+        added = Some(id);
+        init(&eng, rec, id);
     });
     if let Some(id) = added {
         layer_added(s, id, &def);
@@ -883,11 +890,12 @@ fn pick(s: &mut State, tool: &ToolId) {
 
 pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, model: String) {
     let tool = ToolId::new(ty.tool);
-    let init = move |def: &ToolDef, l: &mut MaskLayer| {
-        l.invert = ty.invert;
-        l.source.name = Some(ty.name.to_string());
-        let model = ParamValue::Text(model);
-        let _ = def.params.write_result(&mut l.source.params, &ParamPath::key("model"), model);
+    let init = move |eng: &Engine, rec: &mut EditRecord, id: InstanceId| {
+        if let Some(l) = layer_mut(rec, id) {
+            l.invert = ty.invert;
+            l.source.name = Some(ty.name.to_string());
+        }
+        let _ = eng.set_param(rec, id, &ParamPath::key("model"), ParamValue::Text(model));
     };
     match join {
         Some(combine) => add_layer_with(s, &tool, combine, init),
@@ -1586,12 +1594,14 @@ impl Mapping {
             None => index_holding(&rec.stack, inst.id())?,
         };
         let mut stand_in = inst.clone();
+        let def = eng.registry().tool(&inst.tool)?;
         let strokes_keys: Vec<String> = (inst.params.iter())
             .filter(|(_, v)| matches!(v, ParamValue::Strokes(_)))
             .map(|(k, _)| k.to_string())
             .collect();
         for key in strokes_keys {
-            stand_in.params.strokes_mut(&key).expect("collected as strokes").clear();
+            let cleared = StrokeEdit::ReplaceAfter { keep: 0, with: &[] };
+            def.params.edit_strokes(&mut stand_in.params, &key, cleared).ok()?;
         }
         let stand_in = match layer(rec, inst.id()) {
             Some((m, _)) => {
@@ -1757,13 +1767,17 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
     };
     let img = s.zoom.image_rect(stage[0], stage[1], aspect);
     let mut scratch = l.source.params.clone();
-    let base = strokes_mut(&mut scratch).map_or(0, |strokes| std::mem::take(strokes).len());
+    let base = strokes_of(&scratch).len();
+    if let Some(key) = strokes_key(&scratch).map(str::to_string) {
+        let cleared = StrokeEdit::ReplaceAfter { keep: 0, with: &[] };
+        def.params.edit_strokes(&mut scratch, &key, cleared).expect("the key holds this tool's strokes");
+    }
     let radius = brush_radius_pt(&l.source.params, &s.zoom, stage, aspect);
     if let Some(ParamKind::Float { max, .. }) =
         def.params.iter().find(|p| p.key == "size").map(|p| &p.kind)
         && let Some(r) = tool_length(&map, &eng, at, radius, img)
     {
-        let _ = def.params.write_result(&mut scratch, &ParamPath::key("size"), ParamValue::Float(r.min(*max)));
+        let _ = def.params.write_computed_value(&mut scratch, &ParamPath::key("size"), ParamValue::Float(r.min(*max)));
     }
     let layer = map.id;
     if let Some(v) = &mut s.masks.view {
@@ -1812,20 +1826,22 @@ fn stroke_point(
     st.dirty = true;
 }
 
-fn strokes_mut(params: &mut Params) -> Option<&mut Vec<Stroke>> {
-    let key = strokes_key(params)?.to_string();
-    params.strokes_mut(&key)
+fn strokes_of(params: &Params) -> &[Stroke] {
+    strokes_key(params).and_then(|key| params.strokes(key)).unwrap_or_default()
 }
 
 fn strokes_key(params: &Params) -> Option<&str> {
     params.iter().find(|(_, v)| matches!(v, ParamValue::Strokes(_))).map(|(k, _)| k)
 }
 
-fn write_strokes(rec: &mut EditRecord, layer: InstanceId, base: usize, live: &[Stroke]) {
-    if let Some(strokes) = rec.find_mut(layer).and_then(|i| strokes_mut(&mut i.params)) {
-        strokes.truncate(base);
-        strokes.extend_from_slice(live);
-    }
+fn write_strokes(eng: &Engine, rec: &mut EditRecord, layer: InstanceId, base: usize, live: &[Stroke]) {
+    let Some(inst) = rec.find_mut(layer) else { return };
+    let Some(def) = eng.registry().tool(&inst.tool) else { return };
+    let Some(key) = strokes_key(&inst.params).map(str::to_string) else { return };
+    let edit = StrokeEdit::ReplaceAfter { keep: base, with: live };
+    def.params
+        .edit_strokes(&mut inst.params, &key, edit)
+        .expect("a live stroke is finite: its points come from the stage");
 }
 
 fn flush_stroke(s: &mut State) {
@@ -1842,17 +1858,19 @@ fn flush_stroke(s: &mut State) {
     }
     st.dirty = false;
     let (layer, base) = (st.layer, st.strokes_before);
-    let live = strokes_mut(&mut st.scratch).cloned().unwrap_or_default();
-    edit_live(s, |rec| write_strokes(rec, layer, base, &live));
+    let live = strokes_of(&st.scratch).to_vec();
+    let Some(eng) = s.engine.clone() else { return };
+    edit_live(s, |rec| write_strokes(&eng, rec, layer, base, &live));
 }
 
 fn end_stroke(s: &mut State) {
-    let Some(mut st) = s.masks.view.as_mut().and_then(|v| v.stroke.take()) else {
+    let Some(st) = s.masks.view.as_mut().and_then(|v| v.stroke.take()) else {
         return;
     };
-    let live = strokes_mut(&mut st.scratch).cloned().unwrap_or_default();
+    let live = strokes_of(&st.scratch).to_vec();
+    let Some(eng) = s.engine.clone() else { return };
     s.edit(Quality::Final, |rec| {
-        write_strokes(rec, st.layer, st.strokes_before, &live)
+        write_strokes(&eng, rec, st.layer, st.strokes_before, &live)
     });
 }
 
@@ -1860,9 +1878,11 @@ fn cancel_stroke(s: &mut State) {
     let Some(st) = s.masks.view.as_mut().and_then(|v| v.stroke.take()) else {
         return;
     };
-    if st.moved {
+    if st.moved
+        && let Some(eng) = s.engine.clone()
+    {
         s.edit(Quality::Final, |rec| {
-            write_strokes(rec, st.layer, st.strokes_before, &[])
+            write_strokes(&eng, rec, st.layer, st.strokes_before, &[])
         });
     }
 }

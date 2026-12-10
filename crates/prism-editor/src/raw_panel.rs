@@ -299,11 +299,12 @@ pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
     };
     s.edit(Quality::Final, |rec| {
         let on = lens_switch_on(rec, key);
-        let fresh = rec.instance(&def);
-        let Some(raw) = rec.raw.as_mut() else { return };
-        match raw.tools.iter().position(|t| t.tool == def.id) {
-            Some(i) => {
-                switch(&def, &mut raw.tools[i].params, key, !on);
+        let Some(raw) = rec.raw.as_ref() else { return };
+        match raw.tools.iter().find(|t| t.tool == def.id).map(|t| t.id()) {
+            Some(id) => {
+                choose_lens_switch(&eng, rec, id, key, !on);
+                let raw = rec.raw.as_mut().expect("checked above");
+                let i = (raw.tools.iter().position(|t| t.id() == id)).expect("set_param keeps the instance");
                 let p = &raw.tools[i].params;
                 if LENS_SWITCHES
                     .iter()
@@ -314,11 +315,12 @@ pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
                 }
             }
             None => {
-                let mut inst = fresh;
+                let fresh = rec.instance(&def);
+                let id = fresh.id();
+                rec.raw.as_mut().expect("checked above").tools.push(fresh);
                 for k in LENS_SWITCHES {
-                    switch(&def, &mut inst.params, k, k == key);
+                    choose_lens_switch(&eng, rec, id, k, k == key);
                 }
-                raw.tools.push(inst);
             }
         }
         if refits {
@@ -327,9 +329,14 @@ pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
     });
 }
 
+fn choose_lens_switch(eng: &Engine, rec: &mut EditRecord, id: InstanceId, key: &str, on: bool) {
+    eng.set_param(rec, id, &ParamPath::key(key), ParamValue::Bool(on))
+        .expect("lens corrections are switched by bool params of a raw tool in the record");
+}
+
 fn switch(def: &ToolDef, params: &mut Params, key: &str, on: bool) {
     def.params
-        .write_result(params, &ParamPath::key(key), ParamValue::Bool(on))
+        .write_computed_value(params, &ParamPath::key(key), ParamValue::Bool(on))
         .expect("lens corrections are switched by bool params");
 }
 

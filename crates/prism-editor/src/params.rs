@@ -272,7 +272,7 @@ pub(crate) fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
             continue;
         };
         let write = |i: &mut Instance, path: &str, v: ParamValue| {
-            let _ = def.params.write_result(&mut i.params, &ParamPath::from(path), v);
+            let _ = def.params.write_computed_value(&mut i.params, &ParamPath::from(path), v);
         };
         if let Ok(ctx) = eng.tool_ctx(rec, id)
             && let Some(i) = rec.find_mut(id)

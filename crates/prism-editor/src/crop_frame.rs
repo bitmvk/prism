@@ -41,7 +41,7 @@ pub(crate) fn write_crop_rect(s: &State, tool: &ToolId, params: &mut Params, rec
     let Some(ParamValue::Struct(_)) = params.value("crop") else {
         return None;
     };
-    def.params.write_result(params, &rect_path(), rect).ok()
+    def.params.write_computed_value(params, &rect_path(), rect).ok()
 }
 
 pub(crate) fn shown_value(s: &State, id: InstanceId, path: &ParamPath) -> Option<ParamValue> {

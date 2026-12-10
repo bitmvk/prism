@@ -440,6 +440,20 @@ impl ParamKind {
     }
 }
 
+pub enum StrokeEdit<'a> {
+    Begin(Stroke),
+    AddPoint(StrokePoint),
+    ReplaceAfter { keep: usize, with: &'a [Stroke] },
+}
+
+fn point_is_finite(p: &StrokePoint) -> bool {
+    p.at.x.is_finite() && p.at.y.is_finite() && p.pressure.is_finite()
+}
+
+fn stroke_is_finite(s: &Stroke) -> bool {
+    s.radius.is_finite() && s.hardness.is_finite() && s.flow.is_finite() && s.points.iter().all(point_is_finite)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Params(BTreeMap<String, ParamValue>);
 
@@ -487,8 +501,8 @@ impl Params {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-    pub fn strokes_mut(&mut self, key: &str) -> Option<&mut Vec<Stroke>> {
-        match self.0.get_mut(key)? {
+    pub fn strokes(&self, key: &str) -> Option<&[Stroke]> {
+        match self.0.get(key)? {
             ParamValue::Strokes(strokes) => Some(strokes),
             _ => None,
         }
@@ -523,7 +537,7 @@ impl ParamSchema {
         self.specs
     }
 
-    pub fn write_result(
+    pub fn write_computed_value(
         &self,
         params: &mut Params,
         path: &ParamPath,
@@ -531,6 +545,40 @@ impl ParamSchema {
     ) -> Result<(), ParamError> {
         self.check(path, &value)?;
         self.replace_at(params, path, value).map(|_| ())
+    }
+
+    pub fn edit_strokes(&self, params: &mut Params, key: &str, edit: StrokeEdit) -> Result<(), ParamError> {
+        let path = ParamPath::key(key);
+        match self.kind_at(&path) {
+            Some(ParamKind::Strokes) => {}
+            Some(_) => return Err(ParamError::WrongKind { path: key.into() }),
+            None => return Err(ParamError::UnknownPath(key.into())),
+        }
+        let added_are_finite = match &edit {
+            StrokeEdit::Begin(stroke) => stroke_is_finite(stroke),
+            StrokeEdit::AddPoint(point) => point_is_finite(point),
+            StrokeEdit::ReplaceAfter { with, .. } => with.iter().all(stroke_is_finite),
+        };
+        if !added_are_finite {
+            return Err(ParamError::NotFinite { path: key.into() });
+        }
+        let slot = params.0.entry(key.to_string()).or_insert_with(|| ParamValue::Strokes(Vec::new()));
+        let ParamValue::Strokes(strokes) = slot else {
+            return Err(ParamError::WrongKind { path: key.into() });
+        };
+        match edit {
+            StrokeEdit::Begin(stroke) => strokes.push(stroke),
+            StrokeEdit::AddPoint(point) => {
+                if let Some(last) = strokes.last_mut() {
+                    last.points.push(point);
+                }
+            }
+            StrokeEdit::ReplaceAfter { keep, with } => {
+                strokes.truncate(keep);
+                strokes.extend_from_slice(with);
+            }
+        }
+        Ok(())
     }
 
     pub fn params_from(
@@ -888,14 +936,7 @@ fn floats_are_finite(v: &ParamValue) -> bool {
         V::Rect(r) => {
             r.min.x.is_finite() && r.min.y.is_finite() && r.max.x.is_finite() && r.max.y.is_finite()
         }
-        V::Strokes(strokes) => strokes.iter().all(|s| {
-            s.radius.is_finite()
-                && s.hardness.is_finite()
-                && s.flow.is_finite()
-                && s.points
-                    .iter()
-                    .all(|p| p.at.x.is_finite() && p.at.y.is_finite() && p.pressure.is_finite())
-        }),
+        V::Strokes(strokes) => strokes.iter().all(stroke_is_finite),
         V::Float(_)
         | V::Int(_)
         | V::UnresolvedEnumIndex(_)
@@ -999,6 +1040,54 @@ impl Params {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stroke_schema() -> ParamSchema {
+        let spec = |key: &str, kind| ParamSpec {
+            key: key.into(),
+            label: key.into(),
+            kind,
+            hidden: false,
+            gesture: true,
+        };
+        ParamSchema::new(vec![
+            spec("strokes", ParamKind::Strokes),
+            spec("size", ParamKind::Bool { default: false }),
+        ])
+    }
+
+    fn stroke(x: f32) -> Stroke {
+        Stroke {
+            points: vec![StrokePoint { at: Pt::new(x, 0.0), pressure: 1.0 }],
+            radius: 1.0,
+            hardness: 1.0,
+            flow: 1.0,
+            erase: false,
+        }
+    }
+
+    #[test]
+    fn stroke_edits_append_in_place_and_refuse_what_the_schema_does_not_hold() {
+        let schema = stroke_schema();
+        let mut p = Params::default();
+        schema.edit_strokes(&mut p, "strokes", StrokeEdit::Begin(stroke(1.0))).unwrap();
+        let point = StrokePoint { at: Pt::new(2.0, 0.0), pressure: 0.5 };
+        schema.edit_strokes(&mut p, "strokes", StrokeEdit::AddPoint(point)).unwrap();
+        assert_eq!(p.strokes("strokes").unwrap()[0].points.len(), 2, "the point joins the last stroke");
+        let nan = StrokePoint { at: Pt::new(f32::NAN, 0.0), pressure: 1.0 };
+        let before = p.clone();
+        assert!(matches!(
+            schema.edit_strokes(&mut p, "strokes", StrokeEdit::AddPoint(nan)),
+            Err(ParamError::NotFinite { .. })
+        ));
+        assert!(matches!(
+            schema.edit_strokes(&mut p, "size", StrokeEdit::Begin(stroke(0.0))),
+            Err(ParamError::WrongKind { .. })
+        ));
+        assert_eq!(p, before, "a refused stroke edit changes nothing");
+        let kept = [stroke(3.0)];
+        schema.edit_strokes(&mut p, "strokes", StrokeEdit::ReplaceAfter { keep: 0, with: &kept }).unwrap();
+        assert_eq!(p.strokes("strokes"), Some(&kept[..]));
+    }
 
     fn curve(points: &[(f32, f32)]) -> Curve {
         Curve {

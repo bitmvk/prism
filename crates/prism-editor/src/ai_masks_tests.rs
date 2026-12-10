@@ -58,10 +58,8 @@ fn mask_layer(rt: &Rt) -> prism_core::edit::MaskLayer {
 fn enter_mode_with_subject(rt: &mut Rt) -> InstanceId {
     crate::masks::tests::enter_mode(rt);
     let ty = crate::masks::AI_LAYER_TYPES[0];
-    let init = |_: &prism_core::tool::ToolDef, l: &mut prism_core::edit::MaskLayer| {
-        l.source
-            .params
-            .set("model", ParamValue::Text(MODEL_ID.into()));
+    let init = |_: &prism_core::Engine, rec: &mut prism_core::edit::EditRecord, id| {
+        rec.find_mut(id).unwrap().params.set("model", ParamValue::Text(MODEL_ID.into()));
     };
     let tool = prism_core::ToolId::new(ty.tool);
     let (_, id) = crate::masks::create_mask_with(&mut rt.state, &tool, init).unwrap();

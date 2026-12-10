@@ -739,18 +739,14 @@ pub(crate) fn close_dialog(s: &mut State) -> bool {
 fn choose(s: &mut State, id: InstanceId, model: Option<String>, quality: Option<ModelQuality>) {
     let Some(eng) = s.engine.clone() else { return };
     s.edit(Quality::Final, |rec| {
-        if let Some(inst) = rec.find_mut(id)
-            && let Some(def) = eng.registry().tool(&inst.tool)
-        {
-            let mut write = |key: &str, v: ParamValue| {
-                let _ = def.params.write_result(&mut inst.params, &ParamPath::key(key), v);
-            };
-            if let Some(m) = &model {
-                write("model", ParamValue::Text(m.clone()));
-            }
-            if let Some(q) = quality {
-                write("quality", ParamValue::Enum(q.key().into()));
-            }
+        let mut choose = |key: &str, v: ParamValue| {
+            let _ = eng.set_param(rec, id, &ParamPath::key(key), v);
+        };
+        if let Some(m) = &model {
+            choose("model", ParamValue::Text(m.clone()));
+        }
+        if let Some(q) = quality {
+            choose("quality", ParamValue::Enum(q.key().into()));
         }
     });
 }

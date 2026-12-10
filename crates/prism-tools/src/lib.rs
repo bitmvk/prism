@@ -607,7 +607,7 @@ fn set_struct_field(schema: &ParamSchema, p: &mut Params, group: &str, key: &str
         return false;
     };
     let path = ParamPath::key(group).field(key);
-    schema.write_result(p, &path, v).is_ok()
+    schema.write_computed_value(p, &path, v).is_ok()
 }
 
 fn default_crop_rect() -> Rect {

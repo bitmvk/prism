@@ -8,7 +8,7 @@ use mlua::chunk::Compiler;
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, VmState};
 use prism_core::color::Cct;
 use prism_core::geom::{Rect, Size};
-use prism_core::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params};
+use prism_core::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, StrokeEdit};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::tool::{
     BakeCtx, Blob, Ctx, FrameProbe, LuauScript, ProbeCtx, ToolData, ToolDef, ToolId,
@@ -428,20 +428,12 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
                         conv(values::stroke_add_from_lua(&r))
                     });
                     let Some(Some(add)) = add else { return };
-                    if p.strokes_mut(&key).is_none() {
-                        let path = ParamPath::key(&key);
-                        s.specs
-                            .write_result(p, &path, ParamValue::Strokes(Vec::new()))
-                            .expect("load_hooks checked that the key is a strokes param");
-                    }
-                    let strokes = p.strokes_mut(&key).expect("written above as strokes");
-                    match add {
-                        StrokeAdd::Stroke(new) => strokes.push(new),
-                        StrokeAdd::Point(pt) => {
-                            if let Some(last) = strokes.last_mut() {
-                                last.points.push(pt);
-                            }
-                        }
+                    let edit = match add {
+                        StrokeAdd::Stroke(new) => StrokeEdit::Begin(new),
+                        StrokeAdd::Point(pt) => StrokeEdit::AddPoint(pt),
+                    };
+                    if let Err(e) = s.specs.edit_strokes(p, &key, edit) {
+                        report(&s.tool, &s.name, format!("stroke: {e}"));
                     }
                 }))
             }

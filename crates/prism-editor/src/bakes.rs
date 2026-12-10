@@ -319,7 +319,7 @@ fn land(s: &mut State, b: Landed) {
 fn write_asked(def: &ToolDef, params: &mut Params, asked: impl IntoIterator<Item = (String, ParamValue)>) {
     for (key, value) in asked {
         def.params
-            .write_result(params, &ParamPath::key(&key), value)
+            .write_computed_value(params, &ParamPath::key(&key), value)
             .expect("a bake asks only for values of its tool's params");
     }
 }

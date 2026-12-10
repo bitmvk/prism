@@ -2572,7 +2572,7 @@ impl Engine {
             data: BlobData::u8_from(&data),
         });
         let mut source = rec.instance(&def);
-        def.params.write_result(&mut source.params, &crate::params::ParamPath::from("bitmap"), ParamValue::Blob(Some(r)))?;
+        def.params.write_computed_value(&mut source.params, &crate::params::ParamPath::from("bitmap"), ParamValue::Blob(Some(r)))?;
         let ms = rec.find_mask_stack_mut(stack).unwrap();
         ms.mask = Mask {
             layers: vec![MaskLayer {

@@ -46,7 +46,7 @@ pub(crate) fn shown(def: &ToolDef, p: &Params, ctx: &Ctx) -> Params {
     let mut shown = p.clone();
     for (key, v) in [("temperature", temperature), ("tint", tint)] {
         def.params
-            .write_result(&mut shown, &ParamPath::key(key), ParamValue::Float(v))
+            .write_computed_value(&mut shown, &ParamPath::key(key), ParamValue::Float(v))
             .expect("temperature and tint are float params");
     }
     shown
@@ -58,14 +58,9 @@ pub(crate) fn settle(def: &ToolDef, ctx: &Ctx, changed: &ParamPath, p: &mut Para
         && !in_as_shot(def, p)
         && values(p) == as_shot(def, ctx)
     {
-        let defaults = def.default_params();
-        for key in ["mode", "temperature", "tint"] {
-            if let Some(v) = defaults.value(key) {
-                def.params
-                    .write_result(p, &ParamPath::key(key), v.clone())
-                    .expect("a default is a valid value of its param");
-            }
-        }
+        let as_shot_mode = (def.params.defaults().value("mode").cloned())
+            .expect("White Balance has a mode param");
+        let _ = def.apply_param(p, ctx, &ParamPath::key("mode"), as_shot_mode);
     }
 }
 
