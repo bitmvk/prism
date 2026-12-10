@@ -353,7 +353,6 @@ pub enum ParamValue {
     Point(Pt),
     Rect(Rect),
     Strokes(Vec<Stroke>),
-    Lut3d(Option<BlobRef>),
     Blob(Option<BlobRef>),
     Text(String),
     Struct(BTreeMap<String, ParamValue>),
@@ -378,7 +377,7 @@ impl ParamKind {
             K::Point { default } => V::Point(*default),
             K::Rect { default } => V::Rect(*default),
             K::Strokes => V::Strokes(Vec::new()),
-            K::Lut3d => V::Lut3d(None),
+            K::Lut3d => V::Blob(None),
             K::Blob => V::Blob(None),
             K::Text { default } => V::Text(default.clone()),
             K::Struct { fields } => V::Struct(
@@ -407,8 +406,7 @@ impl ParamKind {
             | (K::Point { .. }, V::Point(_))
             | (K::Rect { .. }, V::Rect(_))
             | (K::Strokes, V::Strokes(_))
-            | (K::Lut3d, V::Lut3d(_))
-            | (K::Blob, V::Blob(_))
+            | (K::Blob | K::Lut3d, V::Blob(_))
             | (K::Text { .. }, V::Text(_)) => true,
             (K::Enum { options, .. }, V::Enum(key)) => option_index(options, key).is_some(),
             (K::Struct { fields }, V::Struct(m)) => fields
@@ -555,6 +553,19 @@ impl ParamSchema {
         })
     }
 
+    pub fn for_each_blob<'a>(&self, params: &'a Params, f: &mut impl FnMut(&'a BlobRef, BlobBinding)) {
+        for spec in &self.specs {
+            let binding = match spec.kind {
+                ParamKind::Blob => BlobBinding::Data,
+                ParamKind::Lut3d => BlobBinding::Lut3d,
+                _ => continue,
+            };
+            if let Some(ParamValue::Blob(Some(r))) = params.value(&spec.key) {
+                f(r, binding);
+            }
+        }
+    }
+
     pub fn all_default(&self, params: &Params) -> bool {
         self.specs.iter().all(|spec| {
             let default = &self.defaults.0[&spec.key];
@@ -571,6 +582,12 @@ impl ParamSchema {
             None => kind_at(&self.specs, path).is_none_or(|k| value.matches_default(&k.default_value())),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlobBinding {
+    Data,
+    Lut3d,
 }
 
 #[must_use = "a replaced value is either kept or rolled back"]
@@ -620,7 +637,7 @@ impl<'a> IntoIterator for &'a ParamSchema {
 impl ParamValue {
     pub fn for_each_blob_ref<'a>(&'a self, f: &mut impl FnMut(&'a BlobRef)) {
         match self {
-            ParamValue::Blob(Some(r)) | ParamValue::Lut3d(Some(r)) => f(r),
+            ParamValue::Blob(Some(r)) => f(r),
             ParamValue::Struct(fields) => fields.values().for_each(|v| v.for_each_blob_ref(f)),
             ParamValue::List(items) => items.iter().for_each(|v| v.for_each_blob_ref(f)),
             _ => {}
@@ -629,7 +646,7 @@ impl ParamValue {
 
     pub(crate) fn for_each_blob_ref_mut(&mut self, f: &mut impl FnMut(&mut BlobRef)) {
         match self {
-            ParamValue::Blob(Some(r)) | ParamValue::Lut3d(Some(r)) => f(r),
+            ParamValue::Blob(Some(r)) => f(r),
             ParamValue::Struct(fields) => {
                 fields.values_mut().for_each(|v| v.for_each_blob_ref_mut(f))
             }
@@ -683,7 +700,7 @@ param_conv!(Mat3, Matrix3 => Matrix3);
 param_conv!(Pt, Point => Point);
 param_conv!(Rect, Rect => Rect);
 param_conv!(Vec<Stroke>, Strokes => Strokes);
-param_conv!(Option<BlobRef>, Blob | Lut3d => Blob);
+param_conv!(Option<BlobRef>, Blob => Blob);
 param_conv!(Vec<ParamValue>, List => List);
 param_conv!(BTreeMap<String, ParamValue>, Struct => Struct);
 
@@ -866,7 +883,6 @@ fn floats_are_finite(v: &ParamValue) -> bool {
         | V::Int(_)
         | V::Bool(_)
         | V::Enum(_)
-        | V::Lut3d(_)
         | V::Blob(_)
         | V::Text(_)
         | V::Struct(_)

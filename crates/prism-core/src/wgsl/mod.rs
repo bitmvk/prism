@@ -451,7 +451,7 @@ fn write_value(
                 &[offset, items.len() as u32, stride_probe.len() as u32],
             );
         }
-        (_, V::Lut3d(r)) => {
+        (K::Lut3d, V::Blob(r)) => {
             let lut = r.as_ref().and_then(|r| cx.blobs.lut(r));
             match lut {
                 Some(l) => {

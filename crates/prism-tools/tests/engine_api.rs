@@ -965,7 +965,7 @@ fn lut_hsl_grading_and_gradient_map_change_the_image() {
         let mut rec = pattern_record(&eng, "looks");
         let r = rec.put_blob(cube(f));
         push(&eng, &mut rec, "builtin.lut", |p| {
-            p.set("lut", ParamValue::Lut3d(Some(r)))
+            p.set("lut", ParamValue::Blob(Some(r)))
         });
         let out = render(&eng, &rec);
         if invert {

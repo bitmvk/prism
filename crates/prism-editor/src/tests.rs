@@ -503,7 +503,7 @@ pub(crate) fn engine_with(extra: Vec<ToolDef>) -> Arc<Engine> {
     Arc::new(Engine::new(shared_test_gpu_context().unwrap(), reg))
 }
 
-pub(super) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
+pub(crate) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
     let mut def = prism_tools::tools()
         .into_iter()
         .find(|d| d.id.0 == "builtin.tone")

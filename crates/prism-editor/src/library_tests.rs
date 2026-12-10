@@ -1654,7 +1654,7 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
         blend: Default::default(),
         name: None,
     })];
-    rt.state.lib.copied = Some(Arc::new(crate::library_batch::Copied::of(&rec).unwrap()));
+    rt.state.lib.copied = Some(Arc::new(crate::library_batch::Copied::of(rt.state.engine.as_ref().unwrap().registry(), &rec).unwrap()));
     long_press(&mut rt, &format!("lib-photo-{a}"));
     tap(&mut rt, &format!("lib-photo-{c}"));
     tap(&mut rt, "library-paste");

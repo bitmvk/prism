@@ -121,7 +121,7 @@ fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Re
             }),
         )?
         }
-        V::Lut3d(r) | V::Blob(r) => match r {
+        V::Blob(r) => match r {
             Some(r) => Value::String(lua.create_string(&r.0)?),
             None => Value::Nil,
         },
@@ -373,13 +373,13 @@ fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValu
             _ => return Err(format!("{path}: expected a blob name or nil")),
         };
         let was = match old {
-            Some(V::Blob(r) | V::Lut3d(r)) => r.clone(),
+            Some(V::Blob(r)) => r.clone(),
             _ => None,
         };
         if new != was {
             return Err(format!("{path}: blob params are read-only"));
         }
-        return Ok(if let K::Blob = kind { V::Blob(new) } else { V::Lut3d(new) });
+        return Ok(V::Blob(new));
     }
     if v.is_nil() {
         return Ok(kind.default_value());

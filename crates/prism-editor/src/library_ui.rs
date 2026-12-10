@@ -1625,7 +1625,7 @@ fn copy_edits(s: &mut State) {
         None => Ok(None),
     };
     match rec {
-        Ok(rec) => match rec.as_ref().and_then(Copied::of) {
+        Ok(rec) => match rec.as_ref().and_then(|rec| Copied::of(eng.registry(), rec)) {
             Some(c) => {
                 s.lib.copied = Some(Arc::new(c));
                 s.lib.selection.clear();

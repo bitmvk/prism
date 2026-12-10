@@ -8,10 +8,11 @@ type Migration = fn(&mut Value, &Registry) -> Result<(), String>;
 
 pub const FIRST_FORMAT_VERSION: u32 = 1;
 
-const MIGRATIONS: [Migration; 3] = [
+const MIGRATIONS: [Migration; 4] = [
     fields_added_with_serde_defaults,
     fields_added_with_serde_defaults,
     enums_saved_by_option_key,
+    luts_saved_as_blobs,
 ];
 
 pub const FORMAT_VERSION: u32 = FIRST_FORMAT_VERSION + MIGRATIONS.len() as u32;
@@ -74,6 +75,35 @@ fn enum_index_to_key(kind: Option<&ParamKind>, value: &mut Value) {
                 enum_index_to_key(item, v);
             }
         }
+        _ => {}
+    }
+}
+
+fn luts_saved_as_blobs(json: &mut Value, _: &Registry) -> Result<(), String> {
+    for_each_saved_instance(json, &mut |inst| {
+        for value in inst.get_mut("params").and_then(Value::as_object_mut).into_iter().flat_map(|p| p.values_mut()) {
+            lut_tag_to_blob(value);
+        }
+    });
+    Ok(())
+}
+
+const SAVED_LUT_TAG: &str = "lut3d";
+
+fn lut_tag_to_blob(value: &mut Value) {
+    let Some(tagged) = value.as_object_mut().filter(|o| o.len() == 1) else {
+        return;
+    };
+    if let Some(blob) = tagged.remove(SAVED_LUT_TAG) {
+        tagged.insert("blob".into(), blob);
+        return;
+    }
+    let Some((tag, inner)) = tagged.iter_mut().next() else {
+        return;
+    };
+    match tag.as_str() {
+        "struct" => inner.as_object_mut().into_iter().flat_map(|o| o.values_mut()).for_each(lut_tag_to_blob),
+        "list" => inner.as_array_mut().into_iter().flatten().for_each(lut_tag_to_blob),
         _ => {}
     }
 }
@@ -233,5 +263,26 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(json[VERSION_FIELD], FORMAT_VERSION);
+    }
+
+    #[test]
+    fn a_format_4_lut_value_opens_as_a_blob_reference_wherever_it_sits() {
+        let mut params = serde_json::json!({
+            "lut": { "lut3d": "abc" },
+            "group": { "struct": { "lut3d": { "lut3d": null }, "amount": { "float": 1.0 } } },
+            "looks": { "list": [{ "lut3d": "def" }] },
+        });
+        for value in params.as_object_mut().unwrap().values_mut() {
+            lut_tag_to_blob(value);
+        }
+        assert_eq!(
+            params,
+            serde_json::json!({
+                "lut": { "blob": "abc" },
+                "group": { "struct": { "lut3d": { "blob": null }, "amount": { "float": 1.0 } } },
+                "looks": { "list": [{ "blob": "def" }] },
+            }),
+            "a struct field named like the old tag keeps its name"
+        );
     }
 }

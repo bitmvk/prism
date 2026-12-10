@@ -23,7 +23,7 @@ const FLAGGED: &[FlaggedTool] = &[
     ("builtin.grain", "amount", || ParamValue::Float(30.0)),
     ("builtin.hsl", "bands", hsl_band),
     ("builtin.lut", "lut", || {
-        ParamValue::Lut3d(Some(BlobRef("missing".into())))
+        ParamValue::Blob(Some(BlobRef("missing".into())))
     }),
     ("builtin.presence", "presence", presence_clarity),
     ("builtin.sharpen", "amount", || ParamValue::Float(80.0)),

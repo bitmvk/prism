@@ -5,10 +5,11 @@ use crate::{PREVIEW_LONG_EDGE, content_key, export, guard, open_bytes};
 use crate::export::{ExportChoice, ExportLocation};
 use crate::media::Media;
 use prism_core::Engine;
-use prism_core::edit::{EditRecord, SourceId, StackEntry};
+use prism_core::Registry;
+use prism_core::edit::{EditRecord, Instance, SourceId, StackEntry};
 use prism_core::engine::RenderRequest;
 use prism_core::io::EditStore;
-use prism_core::params::{BlobRef, ParamValue};
+use prism_core::params::{BlobBinding, BlobRef};
 use rune::FileHandle;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -53,9 +54,9 @@ impl LeftOut {
 }
 
 impl Copied {
-    pub(crate) fn of(rec: &EditRecord) -> Option<Self> {
+    pub(crate) fn of(registry: &Registry, rec: &EditRecord) -> Option<Self> {
         let mut left_out = LeftOut::default();
-        let stack = without_pixel_derived_entries(&rec.stack, &mut left_out);
+        let stack = without_pixel_derived_entries(registry, &rec.stack, &mut left_out);
         if stack.is_empty() {
             return None;
         }
@@ -75,7 +76,8 @@ impl Copied {
     }
 }
 
-fn without_pixel_derived_entries(stack: &[StackEntry], left_out: &mut LeftOut) -> Vec<StackEntry> {
+fn without_pixel_derived_entries(registry: &Registry, stack: &[StackEntry], left_out: &mut LeftOut) -> Vec<StackEntry> {
+    let holds_pixel_derived_blob = |i: &Instance| holds_pixel_derived_blob(registry, i);
     let mut out = Vec::with_capacity(stack.len());
     for e in stack {
         match e {
@@ -88,7 +90,7 @@ fn without_pixel_derived_entries(stack: &[StackEntry], left_out: &mut LeftOut) -
                     continue;
                 }
                 let mut m = m.clone();
-                m.entries = without_pixel_derived_entries(&m.entries, left_out);
+                m.entries = without_pixel_derived_entries(registry, &m.entries, left_out);
                 out.push(StackEntry::Masked(m));
             }
         }
@@ -96,16 +98,13 @@ fn without_pixel_derived_entries(stack: &[StackEntry], left_out: &mut LeftOut) -
     out
 }
 
-fn holds_pixel_derived_blob(i: &prism_core::edit::Instance) -> bool {
-    fn holds(v: &ParamValue) -> bool {
-        match v {
-            ParamValue::Blob(r) => r.is_some(),
-            ParamValue::Struct(m) => m.values().any(holds),
-            ParamValue::List(l) => l.iter().any(holds),
-            _ => false,
-        }
+fn holds_pixel_derived_blob(registry: &Registry, i: &Instance) -> bool {
+    let mut holds = false;
+    match registry.tool(&i.tool) {
+        Some(def) => def.params.for_each_blob(&i.params, &mut |_, binding| holds |= binding == BlobBinding::Data),
+        None => i.params.values().for_each(|v| v.for_each_blob_ref(&mut |_| holds = true)),
     }
-    i.params.values().any(holds)
+    holds
 }
 
 pub(crate) enum Done {
@@ -271,7 +270,8 @@ fn render_thumb(eng: &Engine, rec: &EditRecord, long_edge: u32) -> Result<Thumb,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use prism_core::edit::{Instance, InstanceId, Mask, MaskLayer, MaskStack, SourceRef};
+    use prism_core::edit::{InstanceId, Mask, MaskLayer, MaskStack, SourceRef};
+    use prism_core::params::{ParamKind, ParamSpec, ParamValue};
 
     fn instance(id: u64, tool: &str) -> Instance {
         Instance {
@@ -284,6 +284,25 @@ mod tests {
             blend: Default::default(),
             name: None,
         }
+    }
+
+    fn registry() -> Registry {
+        let spec = |key: &str, kind| ParamSpec {
+            key: key.into(),
+            label: key.into(),
+            kind,
+            hidden: false,
+            gesture: true,
+        };
+        let mut registry = Registry::new(prism_core::DeviceLimits::DESKTOP);
+        for def in [
+            crate::tests::test_tool("bitmap", vec![spec("bitmap", ParamKind::Blob)]),
+            crate::tests::test_tool("lut", vec![spec("lut", ParamKind::Lut3d)]),
+            crate::tests::test_tool("heal", vec![spec("stamp", ParamKind::Blob)]),
+        ] {
+            registry.add_tool(def).unwrap();
+        }
+        registry
     }
 
     fn record() -> EditRecord {
@@ -328,8 +347,8 @@ mod tests {
                 entries: vec![StackEntry::Tool(contrast)],
             }),
         ];
-        assert!(Copied::of(&record()).is_none(), "no edits, nothing to copy");
-        let copied = Copied::of(&from).unwrap();
+        assert!(Copied::of(&registry(), &record()).is_none(), "no edits, nothing to copy");
+        let copied = Copied::of(&registry(), &from).unwrap();
 
         let mut to = record();
         let targets_own = [to.alloc_id(), to.alloc_id()];
@@ -356,13 +375,11 @@ mod tests {
         let mut frozen = instance(3, "bitmap");
         frozen.params.set("bitmap", blob("b1"));
         let mut lut = instance(6, "lut");
-        lut.params.set("lut", ParamValue::Lut3d(Some(BlobRef("l1".into()))));
+        lut.params.set("lut", ParamValue::Blob(Some(BlobRef("l1".into()))));
         let mut baked = instance(7, "heal");
         baked.params.set(
-            "spots",
-            ParamValue::List(vec![ParamValue::Struct(
-                [("patch".to_string(), blob("b2"))].into(),
-            )]),
+            "stamp",
+            blob("b2"),
         );
         let masked = |id: u64, source: Instance| {
             StackEntry::Masked(MaskStack {
@@ -400,7 +417,7 @@ mod tests {
             };
             from.blobs.insert(BlobRef(b.into()), data.into());
         }
-        let c = Copied::of(&from).unwrap();
+        let c = Copied::of(&registry(), &from).unwrap();
         assert_eq!(c.left_out, LeftOut { masks: 1, tools: 1 });
         assert_eq!(c.stack.len(), 3, "exposure, the gradient mask and the LUT");
         assert_eq!(
@@ -425,6 +442,6 @@ mod tests {
             f.params.set("bitmap", blob("b1"));
             f
         })];
-        assert!(Copied::of(&only).is_none(), "nothing left once pixel data is out: nothing to copy");
+        assert!(Copied::of(&registry(), &only).is_none(), "nothing left once pixel data is out: nothing to copy");
     }
 }
