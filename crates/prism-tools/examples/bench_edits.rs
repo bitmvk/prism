@@ -1,21 +1,3 @@
-//! Headless edit/render timing bench for the "preview gets slower with every slider
-//! tick" report. Opens a synthetic source at camera-raw scale, builds an edit stack,
-//! resets the non-exposure tools, then repeatedly changes exposure and renders the
-//! preview scale the Android app uses.
-//!
-//! Env knobs:
-//!   BENCH_W, BENCH_H        source size (default 8192×6144 ≈ 50 MP)
-//!   BENCH_N                 exposure ticks (default 300)
-//!   BENCH_LONG              preview long edge in px; 0 = render full scale (default 1600)
-//!   BENCH_CACHE_MB          result-cache budget (default 64, the Android value)
-//!   BENCH_UPLOAD_MB         source-upload budget (default 48, the Android value)
-//!   BENCH_TILE              max tile px (default 2048, the Android value)
-//!   BENCH_TOOLS             comma list (default exposure,tone,presence,sharpen)
-//!   BENCH_RESET             1 = reset non-exposure tools to defaults before the loop
-//!   BENCH_RGB               1 = RGB source instead of a raw mosaic
-//!   BENCH_EVERY             log every Nth tick (default 10)
-//!   BENCH_CROP              share of each side a centered crop keeps (default 1, no crop)
-
 use prism_core::Primaries;
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
@@ -102,7 +84,6 @@ fn main() {
     eng.set_cache_budget(cache_mb << 20);
     eng.set_upload_budget(upload_mb << 20);
     eng.set_max_tile(tile);
-    // BENCH_PROXY=0 reproduces the pre-proxy per-tile develop (for before/after runs).
     eng.set_proxy_enabled(env_bool("BENCH_PROXY", true));
 
     eprintln!(
@@ -119,7 +100,6 @@ fn main() {
 
     let t0 = Instant::now();
     let img = if rgb {
-        // 4 f32 per px: keep sizes modest or this alone is gigabytes.
         let data: Vec<[f32; 4]> = (0..h as usize)
             .flat_map(|y| {
                 (0..w as usize).map(move |x| {
@@ -170,8 +150,6 @@ fn main() {
     for t in &tools {
         ids.push((t.clone(), add_tool(&eng, &mut rec, &format!("builtin.{t}"))));
     }
-    // Give the reset tools non-default params first (as if the user had moved their
-    // sliders), then reset them: the instance stays in the stack and keeps running.
     for (name, id) in &ids {
         let inst = rec.find_mut(*id).unwrap();
         match name.as_str() {
@@ -238,14 +216,12 @@ fn main() {
         let iu = i as usize;
         let v = -2.0 + 4.0 * (i as f32 / (n.max(2) - 1) as f32);
         rec.find_mut(exposure).unwrap().params.set("exposure", v);
-        // The app computes render_size every tick (a full plan + validation pass).
         let _full = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
         let up0 = eng.debug_stats().uploaded_bytes;
         let t = Instant::now();
         let (px, st) = eng
             .render_pixels(&rec, RenderRequest::full(scale))
             .unwrap_or_else(|e| panic!("render {i}: {e}"));
-        // Same CPU float→u8 work the app used to do before handing pixels to the UI.
         let _rgba: Vec<u8> = px
             .data
             .iter()
@@ -289,8 +265,6 @@ fn main() {
     );
     let d = eng.debug_stats();
     eprintln!("final state: {d:?}");
-    // Re-render with the same parameters: should be fully cached unless the budget
-    // cannot hold the stack.
     let t = Instant::now();
     let (_, st) = eng.render_pixels(&rec, RenderRequest::full(scale)).unwrap();
     eprintln!(

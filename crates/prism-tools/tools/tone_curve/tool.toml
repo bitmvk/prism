@@ -1,6 +1,4 @@
 id = "builtin.tone_curve"
-# v2: adds the Luminance, Lum vs Sat and hue-range curves (Hue vs Hue/Sat/Lum) next to the
-# RGB / per-channel point curves. v1 records get the new curves at their neutral defaults.
 version = 2
 name = "Tone Curve"
 icon = "icon.svg"
@@ -8,22 +6,6 @@ category = "light"
 
 identity_at_default = true
 
-# Every curve is a separate top-level Curve param so the UI can show one tab per curve.
-#
-# Point curves (RGB, Red, Green, Blue, Luminance) default to the identity diagonal.
-# The "vs" curves are flat at 0.5, which is no change:
-#   - Luminance:        x = OKLab L, y = new L. a/b are untouched (hue and chroma stay).
-#   - Lum vs Sat:       x = OKLab L, y = 0.5 + half the OKLab chroma multiplier
-#                       (0.5 = 1x, 1.0 = 2x, 0.0 = grey).
-#   - Hue vs Hue:       x = OKLCH hue (periodic, 0..1 turns), y = 0.5 + hue shift / 360°
-#                       (0.5 = no shift, ±180 ° at the ends).
-#   - Hue vs Sat:       x = OKLCH hue, y = 0.5 + half the chroma multiplier.
-#   - Hue vs Lum:       x = OKLCH hue, y = 0.5 + half the L multiplier (weighted by chroma,
-#                       so neutrals are untouched).
-# Hue curves are periodic: hue 0 and 1 are the same point, and the curve wraps. Hue x is
-# OKLCH hue, the same convention as the HSL tool's band centers (sRGB red sits at ~29 °,
-# not 0 °); the color grading wheel uses HSV hues for tint *direction*, which is a
-# different quantity.
 [luau]
 api = 1
 

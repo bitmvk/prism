@@ -5,8 +5,6 @@ license.workspace = true
 version.workspace = true
 publish = false
 
-# Model-driven inference for AI masks: manifests, the remote catalog, downloads and an
-# ONNX Runtime runner. Implements prism-tools' `MaskRunner`.
 [dependencies]
 prism-core = { path = "../prism-core" }
 prism-tools = { path = "../prism-tools" }
@@ -16,16 +14,15 @@ toml.workspace = true
 thiserror.workspace = true
 sha2 = "0.10"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
-# LiteRT is loaded at run time (`litert.rs`).
 libloading = "0.8"
-# Decodes the performance test's photo.
 image.workspace = true
 libc = "0.2"
 
-# ONNX Runtime, desktop only (it links the prebuilt library ort downloads at build time);
-# Android runs .tflite models on LiteRT.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-rustls", "api-22"] }
 
 [dev-dependencies]
 prism-core = { path = "../prism-core", features = ["test-util"] }
+
+[build-dependencies]
+prism-lint = { path = "../prism-lint" }

@@ -1,6 +1,3 @@
-// `#include "core/oklab.wgsl"`: Oklab and its polar form Oklch, from the working space.
-
-// Oklab via XYZ (D65).
 fn core_to_oklab(rgb: vec3f) -> vec3f {
     let xyz = core_to_xyz(rgb);
     let lms = xyz * mat3x3f(
@@ -27,14 +24,12 @@ fn core_from_oklab(lab: vec3f) -> vec3f {
     return core_from_xyz(xyz);
 }
 
-// LCh: L, chroma, hue in degrees 0..360.
 fn core_to_oklch(rgb: vec3f) -> vec3f {
     let lab = core_to_oklab(rgb);
     let c = length(lab.yz);
-    // atan2(0, 0) is undefined (and NaN on some mobile Vulkan drivers): a neutral has no
-    // hue, so pin it to 0 instead of letting NaN propagate through the hue curves.
     var h = 0.0;
-    if (c > 1e-8) {
+    let is_neutral = c <= 1e-8;
+    if (!is_neutral) {
         h = degrees(atan2(lab.z, lab.y));
         if (h < 0.0) { h += 360.0; }
     }

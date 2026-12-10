@@ -5,8 +5,6 @@ license.workspace = true
 version.workspace = true
 publish = false
 
-# The Android app: a thin shell over prism-editor. The library name is what
-# AndroidManifest.xml and scripts/build-apk.sh load (libprism_android.so).
 [lib]
 name = "prism_android"
 crate-type = ["cdylib", "rlib"]
@@ -15,6 +13,8 @@ crate-type = ["cdylib", "rlib"]
 prism-editor = { path = "../prism-editor" }
 rune.workspace = true
 
-# The photo library's media bridge (MediaStore through `android/PrismMedia.kt`).
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+
+[build-dependencies]
+prism-lint = { path = "../prism-lint" }

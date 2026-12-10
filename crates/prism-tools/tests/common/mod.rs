@@ -10,26 +10,15 @@ use prism_core::{
 };
 use std::sync::OnceLock;
 
-/// How far two renders of the same edit may differ when only the tiling, the region of
-/// interest or the stage split changes. The math is the same, but drivers contract floating
-/// point (FMA) differently between shader variants and tile origins: Mesa 26.2's lavapipe
-/// (LLVM 23) moves results by up to about two 8-bit codes where older ones were bit exact.
-/// A seam, a misplaced tile or a missing halo differs by far more.
 pub const DRIVER_TOL: f32 = 0.01;
 
-/// The same allowance for one pixel run through mathematically identical shader code
-/// (a fused tool against the separate ones): float contraction alone.
 pub const FLOAT_TOL: f32 = 1e-3;
 
-/// [`DRIVER_TOL`] for renders with Dehaze: its guided filter divides by a local variance
-/// plus a small epsilon, which magnifies the drivers' rounding in flat areas (Mesa 26.2's
-/// lavapipe: 0.025 between tilings at half scale).
 pub const DEHAZE_TOL: f32 = 0.03;
 
 pub const W: u32 = 64;
 pub const H: u32 = 48;
 
-/// One shared GPU device for all tests in a binary (lavapipe in CI).
 pub fn gpu() -> GpuContext {
     static G: OnceLock<GpuContext> = OnceLock::new();
     G.get_or_init(|| GpuContext::headless().expect("a GPU adapter (lavapipe is fine)"))
@@ -54,7 +43,6 @@ pub fn srgb_decode(v: f32) -> f32 {
     }
 }
 
-/// 8-bit sRGB test pattern: horizontal red ramp, vertical green ramp, blue = 128.
 pub fn pattern_u8() -> Vec<[u8; 4]> {
     (0..H)
         .flat_map(|y| {
@@ -70,12 +58,10 @@ pub fn pattern_u8() -> Vec<[u8; 4]> {
         .collect()
 }
 
-/// The pattern as a linear Rec.709 source, registered with the engine.
 pub fn pattern_record(eng: &Engine, name: &str) -> EditRecord {
     pattern_record_with_lens(eng, name, None)
 }
 
-/// [`pattern_record`] with camera/lens metadata (for focal-length-dependent tools).
 pub fn pattern_record_with_lens(
     eng: &Engine,
     name: &str,
@@ -104,7 +90,6 @@ pub fn pattern_record_with_lens(
     rec
 }
 
-/// Uniform linear-gray source.
 pub fn flat_record(eng: &Engine, name: &str, v: f32) -> EditRecord {
     let img = SourceImage::new(
         SourceId(name.into()),
@@ -190,7 +175,6 @@ pub fn max_diff(a: &prism_core::engine::Pixels, b: &prism_core::engine::Pixels) 
         .fold(0.0, f32::max)
 }
 
-/// Sets a field inside a Struct parameter (e.g. `set_field(p, "crop", "rect", rect)`).
 pub fn set_field(p: &mut Params, group: &str, key: &str, v: impl Into<prism_core::ParamValue>) {
     let Some(prism_core::ParamValue::Struct(m)) = p.0.get_mut(group) else {
         panic!("missing struct param `{group}`");
@@ -198,8 +182,6 @@ pub fn set_field(p: &mut Params, group: &str, key: &str, v: impl Into<prism_core
     m.insert(key.to_string(), v.into());
 }
 
-/// Björn Ottosson's OKLab for a linear Rec.709 (== linear sRGB) colour, matching the
-/// shader's `core_to_oklab` for the tests' working space.
 pub fn oklab(rgb: [f32; 3]) -> [f32; 3] {
     let [r, g, b] = rgb;
     let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
@@ -212,20 +194,17 @@ pub fn oklab(rgb: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// OKLab for a linear Rec.709 colour: `[L, chroma, hue in degrees 0..360]`.
 pub fn oklch(rgb: [f32; 3]) -> [f32; 3] {
     let lab = oklab(rgb);
     let h = lab[2].atan2(lab[1]).to_degrees().rem_euclid(360.0);
     [lab[0], lab[1].hypot(lab[2]), h]
 }
 
-/// Linear Rec.709 for an OKLCH colour (`[L, chroma, hue degrees]`).
 pub fn from_oklch([l, c, h]: [f32; 3]) -> [f32; 3] {
     let (s, co) = h.to_radians().sin_cos();
     from_oklab([l, c * co, c * s])
 }
 
-/// Linear Rec.709 for an OKLab colour.
 pub fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
     let lp = l + 0.396_337_78 * a + 0.215_803_76 * b;
     let mp = l - 0.105_561_346 * a - 0.063_854_17 * b;
@@ -238,11 +217,8 @@ pub fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// The [`Threshold`] model's input size: one mask texel covers 10 px of a 640 px photo.
 pub const MODEL_INPUT: u32 = 64;
 
-/// Stand-in segmentation model `test.threshold`: thresholds green, like a perfect model at
-/// its own resolution. Logs the inputs it was run at.
 pub struct Threshold(pub std::sync::Mutex<Vec<(String, prism_tools::ai_mask::Quality, prism_core::Size)>>);
 
 impl prism_tools::ai_mask::MaskRunner for Threshold {

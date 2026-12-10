@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/prism-core", "crates/prism-tools", "crates/prism-ml", "crates/prism-editor", "crates/prism-android", "crates/prism-jxl", "crates/prism-luau"]
+members = ["crates/prism-lint", "crates/prism-core", "crates/prism-tools", "crates/prism-ml", "crates/prism-editor", "crates/prism-android", "crates/prism-jxl", "crates/prism-luau"]
 
 [workspace.package]
 edition = "2024"
@@ -8,8 +8,6 @@ license = "MIT"
 version = "0.10.147+arm64-fix"
 
 [workspace.dependencies]
-# Pinned to the wgpu Rune ships (its vendored wgpu-hal / naga are 30.0.1).
-# `naga-ir`: shaders are handed over as naga IR, after Prism adds the loop budget to them.
 wgpu = { version = "=30.0.1", features = ["naga-ir"] }
 naga = { version = "=30.0.1", features = ["wgsl-in"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "exr"] }
@@ -31,7 +29,6 @@ lto = "thin"
 codegen-units = 4
 strip = true
 
-# Rune's patched dependencies; every Rune line must use the same rev.
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }
 sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }

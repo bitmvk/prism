@@ -1,5 +1,3 @@
-//! Tool panels: every control kind, sliders, wheels, curves and value entry.
-
 use super::*;
 
 #[test]
@@ -7,7 +5,6 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
     let tools: Vec<ToolId> = tool_order(&eng).iter().map(|d| d.id.clone()).collect();
-    // White Balance, Tone and Presence among them: at least 12 offered image tools.
     assert!(tools.len() >= 12, "{tools:?}");
     assert!(tools.contains(&ToolId::new("builtin.white_balance")));
     for t in &tools {
@@ -16,8 +13,6 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
             "{t} has no rasterized icon"
         );
     }
-    // Open every tool through its icon handler (pending, stack stays empty), build its panel,
-    // and also verify explicit insertion renders cleanly with no panics.
     for t in &tools {
         rt.update(|s, _| tap_tool(s, t));
         rt.frame(0.0);
@@ -143,8 +138,6 @@ fn every_kind_tool() -> ToolDef {
     def
 }
 
-/// The panel's controls for [`every_kind_tool`], under a 200×200 pt stand-in for the photo
-/// (a 100×100 frame) carrying the on-canvas handles: the app's widgets without a GPU.
 fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
     let k = Kit::neutral(true);
     let def = every_kind_tool();
@@ -179,7 +172,6 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
     c
 }
 
-/// One test tool with Point parameters, for the mid-drag tool-switch regression.
 fn canvas_tool(id: &str, keys: &[&str]) -> ToolDef {
     let params = keys
         .iter()
@@ -196,8 +188,6 @@ fn canvas_tool(id: &str, keys: &[&str]) -> ToolDef {
     test_tool(id, params)
 }
 
-/// Shows only the selected instance's on-canvas overlay: switching tools replaces the
-/// overlay exactly like the real panel does.
 fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
     let id = s.selected.unwrap_or(InstanceId(0));
     let def = if id == InstanceId(1) {
@@ -274,15 +264,12 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
         .find(&format!("on-canvas-{}", a.0))
         .expect("tool A overlay");
     let (ox, oy) = (cx - 100.0, cy - 100.0);
-    // Tool A's second Point is at (70, 70) in a 100×100 frame over a 200×200 overlay.
     let (hx, hy) = (ox + 140.0, oy + 140.0);
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx + 4.0, hy + 4.0);
     rt.frame(1.0 / 60.0);
 
-    // Switch to tool B mid-drag: its overlay has only one target, so a stale target index
-    // would be out of bounds (or, with matching paths, write B's value).
     rt.update(|s, _| s.set_selected(Some(b)));
     rt.frame(0.0);
     rt.pointer_move(hx + 20.0, hy + 20.0);
@@ -313,7 +300,6 @@ fn double_tap_defaults_come_from_each_param_kind() {
     let range = |lo, hi, feather| V::Range(RangeVal { lo, hi, feather });
     let wheel = |hue, sat, lum| V::Wheel(WheelVal { hue, sat, lum });
 
-    // Every parameter starts away from its default.
     let mut rec = record_with(id, "test.every_kind");
     let point = Pt::new(25.0, 75.0);
     let rect = Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0));
@@ -347,10 +333,8 @@ fn double_tap_defaults_come_from_each_param_kind() {
         s.rec = Some(rec);
     });
 
-    // Two quick taps at `(x, y)`; the value at `path` must become `want`.
     let resets_at =
         |rt: &mut Runtime<State>, element: &str, x: f32, y: f32, path: &[Seg], want: ParamValue| {
-            // Let any earlier tap age out, so clicks are counted from one again.
             rt.frame(1.0);
             assert_ne!(
                 current_value(&rt.state, id, path),
@@ -377,7 +361,6 @@ fn double_tap_defaults_come_from_each_param_kind() {
     };
     let at = |path: &[Seg]| param_key(id, path);
 
-    // Scalar sliders reset ONLY when double-tap lands on the thumb.
     rt.frame(0.0);
     for (path, cur, (lo, hi), want) in [
         (
@@ -415,7 +398,6 @@ fn double_tap_defaults_come_from_each_param_kind() {
         let cy = r[1] + r[3] * 0.5;
         resets_at(&mut rt, &k, thumb_x, cy, &path, want);
     }
-    // Range bar resets when double-tap lands on a handle (lo = 0.4).
     let path = [key("range")];
     let bar_k = format!("{}-bar", at(&path));
     let bar_r = elem_rect(&rt, &bar_k);
@@ -428,7 +410,6 @@ fn double_tap_defaults_come_from_each_param_kind() {
         &path,
         range(0.2, 0.8, 0.1),
     );
-    // Wheel resets when double-tap lands on the puck (hue = 10°, sat = 0.9).
     let path = [key("wheel")];
     let disc_k = format!("{}-disc", at(&path));
     let disc_r = elem_rect(&rt, &disc_k);
@@ -444,7 +425,6 @@ fn double_tap_defaults_come_from_each_param_kind() {
         &path,
         wheel(120.0, 0.4, -0.2),
     );
-    // Curve resets on double-tap on empty graph space; matrix cell resets on double-tap.
     let path = [key("curve")];
     let graph_k = format!("{}-graph", at(&path));
     let (gx, gy) = rt.find(&graph_k).unwrap();
@@ -459,8 +439,6 @@ fn double_tap_defaults_come_from_each_param_kind() {
     let path = [key("matrix")];
     let mat_k = format!("{}-4", at(&path));
     let (mx, my) = rt.find(&mat_k).unwrap();
-    // Double-tapping cell 4 ([1][1]) resets ONLY that cell to its schema default (1.0),
-    // leaving the other modified cells (0.5) intact.
     resets_at(
         &mut rt,
         &mat_k,
@@ -476,7 +454,6 @@ fn double_tap_defaults_come_from_each_param_kind() {
         resets_at(&mut rt, &element, x + offset[0], y + offset[1], path, want);
     };
     let centre = [0.0, 0.0];
-    // The colour control resets from its button.
     let path = [key("color")];
     resets(
         format!("{}-reset", at(&path)),
@@ -484,7 +461,6 @@ fn double_tap_defaults_come_from_each_param_kind() {
         &path,
         V::Color([0.25, 0.5, 0.75]),
     );
-    // On-canvas handles sit at twice their frame position from the stand-in's top left.
     let handle = |p: Pt| [p.x * 2.0 - 100.0, p.y * 2.0 - 100.0];
     resets(
         format!("on-canvas-{}", id.0),
@@ -550,7 +526,6 @@ fn wheel_and_curve_math_maps_values() {
     );
 }
 
-/// OKLab distance ×100 between two encoded sRGB colours.
 fn oklab_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let lab = |srgb: [f32; 3]| {
         let color = rune::Color {
@@ -568,18 +543,16 @@ fn oklab_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 #[test]
 fn wheel_reference_matches_the_measured_samples() {
-    // docs/research/reference-wheel-samples.json: 144 5×5 averages from the reference wheel,
-    // as [hue°, radius fraction, sRGB bytes]. Hue is counter-clockwise from +x.
-    let samples: Vec<(f32, f32, [u8; 3])> = serde_json::from_str(include_str!(
-        "../../../../docs/research/reference-wheel-samples.json"
-    ))
-    .expect("the reference sample fixture parses");
+    let reference_5x5_averages: Vec<(f32, f32, [u8; 3])> =
+        serde_json::from_str(include_str!("data/reference-wheel-samples.json"))
+            .expect("the reference sample fixture parses");
+    let samples = &reference_5x5_averages;
     assert_eq!(samples.len(), 144);
     let mut total = 0.0f32;
     let mut worst = 0.0f32;
-    for &(hue, radius, want) in &samples {
-        let want = want.map(|v| v as f32 / 255.0);
-        let de = oklab_distance(widgets::wheel_srgb(hue, radius), want);
+    for &(hue_deg_ccw_from_x, radius_frac, srgb_bytes) in samples {
+        let want = srgb_bytes.map(|v| v as f32 / 255.0);
+        let de = oklab_distance(widgets::wheel_srgb(hue_deg_ccw_from_x, radius_frac), want);
         total += de;
         worst = worst.max(de);
     }
@@ -591,7 +564,6 @@ fn wheel_reference_matches_the_measured_samples() {
     );
 }
 
-/// HSV hue in degrees of an encoded sRGB colour with some chroma.
 fn hsv_hue([r, g, b]: [f32; 3]) -> f32 {
     let max = r.max(g).max(b);
     let chroma = max - r.min(g).min(b);
@@ -605,15 +577,12 @@ fn hsv_hue([r, g, b]: [f32; 3]) -> f32 {
     (sector * 60.0).rem_euclid(360.0)
 }
 
-/// Signed shortest turn from `b` to `a`, in degrees.
 fn hue_difference(a: f32, b: f32) -> f32 {
     (a - b + 180.0).rem_euclid(360.0) - 180.0
 }
 
 #[test]
 fn wheel_hue_is_the_angle() {
-    // Even hue spacing: the colour baked at any screen angle (counter-clockwise from +x) has
-    // that angle as its HSV hue, which is the number the tool stores.
     let size = 672u32;
     let r = size as f32 * 0.5;
     let pixels = widgets::bake_wheel(size);
@@ -626,7 +595,6 @@ fn wheel_hue_is_the_angle() {
                 let y = (r - a.sin() * ring * r) as u32;
                 let i = ((y * w + x) * 4) as usize;
                 let rgb = [0, 1, 2].map(|c| rgba[i + c] as f32 / 255.0);
-                // The angle of the sampled pixel's centre, not the requested one.
                 let (dx, dy) = (x as f32 + 0.5 - r, y as f32 + 0.5 - r);
                 let angle = (-dy).atan2(dx).to_degrees();
                 worst = worst.max(hue_difference(hsv_hue(rgb), angle).abs());
@@ -637,14 +605,12 @@ fn wheel_hue_is_the_angle() {
     assert!(worst < 1.5, "a baked hue is {worst:.2}° off its angle");
 }
 
-/// OKLab of an encoded sRGB colour.
 fn oklab_of(srgb: [f32; 3]) -> [f32; 3] {
     let [r, g, b] = srgb.map(rune::color::srgb_decode);
     let [l, a, b, _] = rune::Color { r, g, b, a: 1.0 }.to_oklab();
     [l, a, b]
 }
 
-/// OKLab hue of an encoded sRGB colour, in degrees.
 fn oklab_hue(srgb: [f32; 3]) -> f32 {
     let [_, a, b] = oklab_of(srgb);
     b.atan2(a).to_degrees()
@@ -652,9 +618,7 @@ fn oklab_hue(srgb: [f32; 3]) -> f32 {
 
 #[test]
 fn wheel_hue_ramp_is_the_applied_tint() {
-    // Colour under the puck = applied tint, measured through the engine: a grey photo graded
-    // with a wheel at `hue` moves toward the OKLab hue of the wheel's saturated colour there.
-    let eng = make_engine(gpu_context().unwrap()).expect("GPU");
+    let eng = make_engine(shared_test_gpu_context().unwrap()).expect("GPU");
     let mut rec = eng
         .add_source(prism_core::io::SourceImage::new(
             SourceId("grey".into()),
@@ -701,9 +665,6 @@ fn wheel_hue_ramp_is_the_applied_tint() {
 
 #[test]
 fn wheel_rim_stays_near_the_applied_tint() {
-    // The rim is that saturated colour under the fitted saturation and value, which leave the
-    // HSV hue alone. The value hardly moves the OKLab hue, but a saturation below 1 mixes in
-    // white in encoded sRGB, which bends it: about 1° on average, and up to 6° in azure-blue.
     let mut total = 0.0f32;
     let mut worst = 0.0f32;
     for degrees in 0..360 {
@@ -728,8 +689,6 @@ fn wheel_rim_stays_near_the_applied_tint() {
 
 #[test]
 fn wheel_has_no_ridges_at_the_hue_corners() {
-    // A plain HSV ramp turns sharply every 60°, which shows as spokes from the centre. Colour
-    // against angle has to bend gently instead: the second difference over 1° steps stays small.
     let sharpest = |colour: &dyn Fn(f32) -> [f32; 3]| {
         (0..1440)
             .map(|i| {
@@ -741,11 +700,8 @@ fn wheel_has_no_ridges_at_the_hue_corners() {
             })
             .fold(0.0, f32::max)
     };
-    // The rounded ramp peaks at 1/900 per channel; a plain HSV corner gives 1/60.
     let ramp = sharpest(&widgets::hue_srgb);
     assert!(ramp < 0.0015, "the hue ramp bends by {ramp} per degree²");
-    // On the disc the sharpest bend left is 0.004, where the fitted saturation clips at 1; the
-    // plain ramp reached 0.014 on the rim.
     for radius in [0.25, 0.5, 0.75, 1.0] {
         let disc = sharpest(&|hue| widgets::wheel_srgb(hue, radius));
         assert!(disc < 0.005, "the disc bends by {disc} at radius {radius}");
@@ -754,7 +710,6 @@ fn wheel_has_no_ridges_at_the_hue_corners() {
 
 #[test]
 fn wheel_centre_is_white_and_colours_stay_in_gamut() {
-    // The centre is white, which makes the puck's dark dot legible there at any hue.
     for hue in [0.0, 90.0, 210.0, 359.0] {
         let [l, a, b, _] = widgets::wheel_color(hue, 0.0).to_oklab();
         assert!(l > 0.999, "centre lightness at {hue}°: {l}");
@@ -765,8 +720,6 @@ fn wheel_centre_is_white_and_colours_stay_in_gamut() {
         assert_eq!(widgets::wheel_srgb(hue, 0.0), [1.0; 3]);
     }
 
-    // HSV with S,V in 0..1 cannot leave sRGB, but sweep anyway so a future fit change
-    // cannot start clipping flats into the rim.
     for hue in (0..360).step_by(5) {
         for sat in [0.0, 0.25, 0.5, 0.75, 1.0] {
             for v in widgets::wheel_srgb(hue as f32, sat) {
@@ -781,9 +734,6 @@ fn wheel_centre_is_white_and_colours_stay_in_gamut() {
 
 #[test]
 fn wheel_disc_has_no_colour_seams() {
-    // Bake at the 224 pt disc's 3× physical size and check every right/down neighbour inside
-    // the antialiased rim. The Bayer dither adds at most an LSB; the rest is the fitted
-    // gradient, which changes by under two levels per pixel everywhere, the centre included.
     let size = 672;
     let pixels = widgets::bake_wheel(size);
     let mut worst = 0u8;
@@ -833,12 +783,10 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
         v => panic!("shadows wheel: {v:?}"),
     };
 
-    // In a phone's panel (a third of the window) the Hue slider sits beside the wheel.
     let h = element_rect(&rt, &param_key(id, &hue));
     let disc = element_rect(&rt, &format!("p{}-shadows-disc", id.0));
     assert!(h[0] > disc[0] + disc[2], "beside the wheel: {h:?} {disc:?}");
 
-    // Its value, in degrees, can be typed exactly; the disc's saturation stays.
     rt.update(|s, _| {
         set_param(
             s,
@@ -861,7 +809,6 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
         "{w:?}"
     );
 
-    // A tap right of the thumb steps the hue up.
     rt.frame(1.0);
     reveal_in_panel(&mut rt, &param_key(id, &hue));
     let h = element_rect(&rt, &param_key(id, &hue));
@@ -871,7 +818,6 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     rt.frame(1.0 / 60.0);
     assert!(wheel(&rt).hue > 200.0, "{:?}", wheel(&rt));
 
-    // 360° is stored as 0°, the default: applied without an error toast.
     rt.frame(1.0);
     tap(&mut rt, &format!("{}-value", param_key(id, &hue)));
     type_value(&mut rt, "360");
@@ -882,7 +828,6 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     rt.update(|s, _| set_param(s, id, &hue, 360.0, Quality::Final));
     assert_eq!(wheel(&rt).hue, 0.0, "a drag to the end too");
 
-    // Dimmed while saturation is 0, where the hue does nothing.
     let opacity = |rt: &mut Runtime<State>| {
         rt.frame(1.0 / 60.0);
         let key = param_key(id, &hue);
@@ -904,7 +849,6 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     });
     assert!((opacity(&mut rt) - widgets::HUE_IDLE_OPACITY).abs() < 1e-3);
 
-    // Each wheel has its own.
     tap(&mut rt, &widgets::wheel_swatch_key(id, &[], 1));
     let mid_hue = [Seg::Key("midtones".into()), Seg::Comp(0)];
     assert!(rt.find(&param_key(id, &mid_hue)).is_some());
@@ -922,7 +866,6 @@ fn wheel_double_tap_resets_to_default() {
         .find(&format!("p{}-shadows-disc", id.0))
         .expect("shadows disc");
     let path = [Seg::Key("shadows".into())];
-    // Single tap off-centre must NOT jump the puck.
     let (tx, ty) = (cx + 50.0, cy - 30.0);
     rt.pointer_down(tx, ty);
     rt.pointer_up(tx, ty);
@@ -933,7 +876,6 @@ fn wheel_double_tap_resets_to_default() {
         "a single tap on the wheel disc does not jump the puck"
     );
 
-    // Drag off-centre so hue and sat move relatively away from default.
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
     rt.pointer_move(cx + 50.0, cy - 30.0);
@@ -944,7 +886,6 @@ fn wheel_double_tap_resets_to_default() {
     };
     assert!(moved.sat > 0.2, "drag moved the puck: {moved:?}");
 
-    // Double-tap off-centre: tap 1 must not jump, and tap 2 resets to default.
     rt.frame(1.0);
     rt.pointer_down(tx, ty);
     rt.pointer_up(tx, ty);
@@ -1007,7 +948,6 @@ fn slider_tap_on_the_thumb_does_nothing() {
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
     let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
-    // The default 0 EV puts the thumb at the centre of the track.
     rt.frame(0.0);
     let (cx, cy) = rt.find(&param_key(id, &path)).expect("exposure slider");
     rt.frame(1.0);
@@ -1023,7 +963,6 @@ fn slider_tap_on_the_thumb_does_nothing() {
 
 #[test]
 fn slider_tap_step_clamps_at_the_range_ends_and_ignores_the_thumb() {
-    // Exposure is -5..5, so the continuous slider's tap step is 0.1.
     assert_eq!(
         widgets::slider_tap_value(4.95, 200.0, 100.0, (-5.0, 5.0), 0.0),
         Some(5.0),
@@ -1039,8 +978,6 @@ fn slider_tap_step_clamps_at_the_range_ends_and_ignores_the_thumb() {
         None,
         "a tap on the thumb does not step"
     );
-    // Tap within the generous 24 dp phone thumb hit radius (|300 - 280| = 20 <= 24) is ignored;
-    // tap cleanly outside it (|310 - 280| = 30 > 24) steps by the integer schema step of 1.
     assert_eq!(
         widgets::slider_tap_value(8.0, 300.0, 280.0, (0.0, 9.0), 1.0),
         None
@@ -1053,8 +990,6 @@ fn slider_tap_step_clamps_at_the_range_ends_and_ignores_the_thumb() {
 
 #[test]
 fn color_grading_saturation_slider_and_fourth_global_wheel() {
-    // 1. Unit-check Lightroom wheel ordering: Global always moves to the 4th tab even if
-    //    listed first in the schema.
     let make = |k: &str, l: &str| widgets::WheelEntry {
         label: l.into(),
         value: WheelVal::default(),
@@ -1071,14 +1006,12 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
     let labels: Vec<&str> = wheels.iter().map(|w| w.label.as_str()).collect();
     assert_eq!(labels, ["Shadows", "Midtones", "Highlights", "Global"]);
 
-    // 2. End-to-end with the real builtin.color_grading panel (4 wheels + Sat & Lum sliders).
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
     let id = rt.state.selected.expect("color grading selected");
     rt.frame(0.0);
 
-    // All 4 swatches exist and sit on one horizontal row.
     let mut ys = Vec::new();
     for i in 0..4 {
         let (_, y) = rt
@@ -1091,7 +1024,6 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
         "4 swatches sit neatly on one row: {ys:?}"
     );
 
-    // Select the 4th (Global) swatch and verify its disc + Saturation + Luminance sliders render.
     tap(&mut rt, &widgets::wheel_swatch_key(id, &[], 3));
     rt.frame(0.0);
     let global_path = [Seg::Key("global".into())];
@@ -1101,7 +1033,6 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
     assert!(rt.find(&param_key(id, &sat_path)).is_some());
     assert!(rt.find(&param_key(id, &lum_path)).is_some());
 
-    // Two-way binding: drag the wheel puck first to set hue + sat, then adjust via Sat slider.
     let (cx, cy) = rt.find(&format!("p{}-global-disc", id.0)).unwrap();
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
@@ -1122,7 +1053,6 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
         "Saturation slider reflects puck sat"
     );
 
-    // Drag the Saturation slider right -> wheel sat increases while hue stays preserved.
     reveal_in_panel(&mut rt, &param_key(id, &sat_path));
     let (sx, sy) = rt.find(&param_key(id, &sat_path)).unwrap();
     rt.frame(1.0);
@@ -1143,7 +1073,6 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
         "Saturation slider keeps hue intact"
     );
 
-    // Double-tapping the Saturation thumb resets sat to 0.0 without altering hue/lum.
     let track = element_rect(&rt, &param_key(id, &sat_path));
     let thumb_x = track[0]
         + widgets::SLIDER_KNOB_D * 0.5
@@ -1191,7 +1120,6 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
         "Constrain is off for uncoverable settings"
     );
     let key = param_key(id, &constrain);
-    // Switch to the Geometry tab where Constrain crop now lives.
     tap(&mut rt, &format!("tab-{}-geometry", id.0));
     rt.frame(0.0);
     assert!(rt.find(&key).is_some(), "Constrain switch");
@@ -1218,7 +1146,6 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
         "the disabled toggle stays off"
     );
 
-    // Once the transform is coverable again, the same switch is enabled.
     rt.update(|s, _| {
         for (key, _) in extremes {
             set_param(s, id, &path(key), 0.0, Quality::Final);
@@ -1243,10 +1170,8 @@ fn slider_drag_back_to_its_start_does_not_step_on_release() {
     settle(&mut rt, "exposure set", idle);
     rt.frame(0.0);
     let (cx, cy) = rt.find(&param_key(id, &path)).expect("exposure slider");
-    let start_x = cx - 80.0; // off the thumb, so the press is a drag, not a tap on it
+    let start_x = cx - 80.0;
 
-    // The value follows the finger from the press (`widgets::axis_move`), so the press is
-    // where it is back at its start.
     let back = start_x;
     rt.frame(1.0);
     rt.pointer_down(start_x, cy);
@@ -1292,11 +1217,8 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
     rt.frame(0.0);
     let key = format!("{}-bar", param_key(id, &path));
     let (cx, cy) = rt.find(&key).expect("range bar");
-    // Right of the 0.8 handle (near the right end of the 330 pt bar) and off it, so a
-    // release there without the drag would step it like a tap.
     let hi_x = cx + 91.0 + 20.0;
 
-    // Back where the value started: at the press (`widgets::axis_move`).
     let back = hi_x;
     rt.frame(1.0);
     rt.pointer_down(hi_x, cy);
@@ -1345,7 +1267,6 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
     let key = format!("{}-bar", param_key(id, &path));
     let (cx, cy) = rt.find(&key).expect("range bar");
     let before = current_value(&rt.state, id, &path).cloned();
-    // On the 0.8 handle, first sideways (Rune hands such a finger to the bar), then up.
     let (x, y) = (cx + 91.0, cy);
     let mut t = 10.0;
     rt.touch(1, rune::TouchPhase::Started, x, y, t);
@@ -1361,17 +1282,13 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
 
 #[test]
 fn slider_labels_are_whole_for_whole_unitless_ranges() {
-    // Lightroom-style: unitless -100..100 and 0..100 sliders show an integer, not "22.00".
-    assert_eq!(slider_text(22.0, Unit::None, (-100.0, 100.0), 0.0), "22");
+    assert_eq!(slider_text(22.0, Unit::None, (-100.0, 100.0), 0.0), "22", "lightroom-style: unitless -100..100 and 0..100 sliders show an integer, not \"22.00\"");
     assert_eq!(slider_text(-5.0, Unit::None, (0.0, 100.0), 0.0), "-5");
     assert_eq!(slider_text(4.0, Unit::None, (1.0, 64.0), 0.0), "4");
-    // An integral step is whole even in a narrow range (Int sliders pass step 1).
-    assert_eq!(slider_text(2.0, Unit::None, (0.0, 3.0), 1.0), "2");
-    // Narrow continuous ranges keep decimals (0..1 blends, 0.5..10 radii).
-    assert_eq!(slider_text(0.25, Unit::None, (0.0, 1.0), 0.0), "0.25");
+    assert_eq!(slider_text(2.0, Unit::None, (0.0, 3.0), 1.0), "2", "an integral step is whole even in a narrow range (Int sliders pass step 1)");
+    assert_eq!(slider_text(0.25, Unit::None, (0.0, 1.0), 0.0), "0.25", "narrow continuous ranges keep decimals (0..1 blends, 0.5..10 radii)");
     assert_eq!(slider_text(1.5, Unit::None, (0.5, 10.0), 0.0), "1.50");
-    // Units keep their own precision.
-    assert_eq!(slider_text(0.35, Unit::Stops, (-5.0, 5.0), 0.0), "+0.35 EV");
+    assert_eq!(slider_text(0.35, Unit::Stops, (-5.0, 5.0), 0.0), "+0.35 EV", "units keep their own precision");
     assert_eq!(
         slider_text(12.0, Unit::Degrees, (-45.0, 45.0), 0.0),
         "12.0°"
@@ -1387,13 +1304,10 @@ fn slider_labels_are_whole_for_whole_unitless_ranges() {
     );
 }
 
-/// Tone and Presence are separate tools: Tone shows its Tone and Levels sections as one
-/// scrolling list (no tabs), Presence its five sliders; each edits only its own instance.
 #[test]
 fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     let mut rt = opened();
 
-    // Tapping Tone opens it pending as one scrolling list with divided sections (NO tabs).
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.0);
     let id = rt.state.pending.as_ref().expect("tone opens pending").id;
@@ -1426,7 +1340,6 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     }
     assert!(rt.find(&format!("p{}-presence.texture", id.0)).is_none());
 
-    // Editing through set_param promotes Tone into rec.stack and updates the preview.
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     rt.update(|s, _| {
         set_param(
@@ -1444,7 +1357,6 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_ne!(after, before, "Tone's exposure changed the preview");
 
-    // Double-tap on Exposure thumb resets Exposure back to 0.0 (at the top of Tone).
     let exp_key = format!("p{}-tone.exposure", id.0);
     let exp_rect = rt
         .elements()
@@ -1473,7 +1385,6 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
         Some(0.0)
     );
 
-    // Presence is its own layer, added right after Tone.
     tap(&mut rt, "tool-builtin.presence");
     rt.frame(0.0);
     let pid = rt.state.pending.as_ref().expect("presence opens pending").id;
@@ -1514,19 +1425,13 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     assert_eq!(params.get_at_as::<f32>("presence.dehaze"), Some(40.0));
 }
 
-/// A double-tap on a slider's thumb resets it however the first tap went: with the finger
-/// wobbling a few points (which used to nudge the value and break Rune's click run), or held
-/// a moment before lifting. The first tap never changes the value; two taps too far apart in
-/// time are two taps, a long hold is not a double-tap's first tap, and a nudge past the tap
-/// slop moves the value.
 #[test]
 fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let id = InstanceId(1);
     let fp = [Seg::Key("float".into())];
     let mut rec = record_with(id, "test.every_kind");
-    // The on-canvas handles need their point and rect.
     rec.find_mut(id).unwrap().params = Params::default()
-        .with("float", ParamValue::Float(4.0)) // default 2.5, range -10..10
+        .with("float", ParamValue::Float(4.0))
         .with("point", ParamValue::Point(Pt::new(50.0, 50.0)))
         .with(
             "rect",
@@ -1554,7 +1459,6 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
         .unwrap()
         .rect;
     let cy = fr[1] + fr[3] * 0.5;
-    // Value 4.0 of -10..10: the thumb is at t = 0.7.
     let thumb_x = fr[0] + 0.7 * (fr[2] - widgets::SLIDER_KNOB_D) + widgets::SLIDER_KNOB_D * 0.5;
     let reset_to_4 = |rt: &mut Runtime<State>| {
         rt.update(|s, _| {
@@ -1564,7 +1468,6 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     };
     let value = |rt: &Runtime<State>| current_scalar(&rt.state, id, &fp).unwrap();
 
-    // 1. A first tap that wobbles 5 pt sideways (past the drag slop, inside the tap slop).
     rt.frame(1.0);
     rt.pointer_down(thumb_x, cy);
     rt.frame(1.0 / 60.0);
@@ -1580,7 +1483,6 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     rt.frame(1.0 / 60.0);
     assert_eq!(value(&rt), 2.5, "the second tap reset the slider");
 
-    // 2. A first tap held 0.3 s before lifting, then a quick second tap.
     reset_to_4(&mut rt);
     rt.pointer_down(thumb_x, cy);
     rt.frame(1.0 / 60.0);
@@ -1593,7 +1495,6 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     rt.frame(1.0 / 60.0);
     assert_eq!(value(&rt), 2.5, "a quick second tap after a held first one resets");
 
-    // 2b. A long hold (reading the value), then a tap, is not a double-tap.
     reset_to_4(&mut rt);
     rt.pointer_down(thumb_x, cy);
     rt.frame(1.0 / 60.0);
@@ -1605,8 +1506,6 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     rt.frame(1.0 / 60.0);
     assert_eq!(value(&rt), 4.0, "a hold then a tap does not reset");
 
-    // 2c. A deliberate 8 pt nudge from the thumb (past the tap slop, short of the axis
-    // decision) moves the value.
     reset_to_4(&mut rt);
     rt.pointer_down(thumb_x, cy);
     rt.frame(1.0 / 60.0);
@@ -1618,7 +1517,6 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     rt.frame(1.0 / 60.0);
     assert!(value(&rt) > 4.0, "the nudge applied: {}", value(&rt));
 
-    // 3. Two thumb taps further apart than the double-tap window are two plain taps.
     reset_to_4(&mut rt);
     rt.pointer_down(thumb_x, cy);
     rt.pointer_up(thumb_x, cy);
@@ -1629,7 +1527,6 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     rt.frame(1.0 / 60.0);
     assert_eq!(value(&rt), 4.0, "slow taps do not reset");
 
-    // 4. A real drag from the thumb still moves the value, and is not a double-tap's first tap.
     reset_to_4(&mut rt);
     rt.pointer_down(thumb_x, cy);
     rt.pointer_move(thumb_x + 20.0, cy);
@@ -1657,9 +1554,9 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
 
     let mut rec = record_with(id, "test.every_kind");
     rec.find_mut(id).unwrap().params = Params::default()
-        .with("float", V::Float(4.0)) // default 2.5, range -10..10
-        .with("range", range(0.35, 0.65, 0.1)) // default 0.2..0.8
-        .with("wheel", wheel(45.0, 0.75, 0.0)) // default 120, 0.4, -0.2
+        .with("float", V::Float(4.0))
+        .with("range", range(0.35, 0.65, 0.1))
+        .with("wheel", wheel(45.0, 0.75, 0.0))
         .with("point", V::Point(Pt::new(50.0, 50.0)))
         .with(
             "rect",
@@ -1688,13 +1585,10 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
             .rect
     };
 
-    // 1. Scalar slider: off-thumb double-tap = two step-taps (no reset); on-thumb = reset.
     let fp = [key("float")];
     let fk = param_key(id, &fp);
     let fr = elem_rect(&rt, &fk);
     let fcy = fr[1] + fr[3] * 0.5;
-    // 1a. A first tap just outside the thumb steps the value and moves the thumb under
-    // the same pointer x; the quick second tap must step again, not reset.
     let travel = fr[2] - widgets::SLIDER_KNOB_D;
     let old_thumb = fr[0] + 0.7 * travel + widgets::SLIDER_KNOB_D * 0.5;
     let near_x = old_thumb + widgets::SLIDER_THUMB_HIT_R + 1.0;
@@ -1719,7 +1613,6 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
             .set("float", 4.0f32)
     });
     rt.frame(0.0);
-    // Value 4.0 -> thumb at t = 0.7; tap far left at t = 0.15 -> steps down twice by 0.2.
     let off_x = fr[0] + fr[2] * 0.15;
     rt.frame(1.0);
     for _ in 0..2 {
@@ -1745,13 +1638,11 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         "on-thumb double-tap resets slider to default"
     );
 
-    // 2. Range bar: off-handle double-tap steps instead of resetting; on-handle resets.
     let rp = [key("range")];
     let rk = format!("{}-bar", param_key(id, &rp));
     let rr = elem_rect(&rt, &rk);
     let rcy = rr[1] + rr[3] * 0.5;
     let span = rr[2] - 32.0;
-    // Tap far left (0.05) away from lo handle (0.35): steps lo down twice without resetting.
     let off_rx = rr[0] + 16.0 + 0.05 * span;
     rt.frame(1.0);
     for _ in 0..2 {
@@ -1767,7 +1658,6 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         (cur_lo - 0.33).abs() < 1e-3,
         "off-handle double-tap stepped range lo twice (0.01 each) instead of resetting: {cur_lo}"
     );
-    // Double-tap on the hi handle (0.65): resets range to schema default (0.2..0.8).
     let hi_x = rr[0] + 16.0 + 0.65 * span;
     rt.frame(1.0);
     for _ in 0..2 {
@@ -1781,7 +1671,6 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         "on-handle double-tap resets range bar to default"
     );
 
-    // 3. Color wheel: off-puck double-tap leaves wheel unchanged; on-puck resets.
     let wp = [key("wheel")];
     let wk = format!("{}-disc", param_key(id, &wp));
     let wr = elem_rect(&rt, &wk);
@@ -1791,7 +1680,6 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
     let angle = 45.0f32.to_radians();
     let puck_x = cx + angle.cos() * 0.75 * radius;
     let puck_y = cy - angle.sin() * 0.75 * radius;
-    // Opposite side of the wheel from the puck (far outside 24 dp puck hit radius).
     let off_wx = cx - angle.cos() * 0.6 * radius;
     let off_wy = cy + angle.sin() * 0.6 * radius;
     rt.frame(1.0);
@@ -1825,8 +1713,6 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
     settle(&mut rt, "tone_curve added", idle);
     let id = rt.state.selected.unwrap();
 
-    // 1. Standard curve (`master`): add an interior point, then drag it far off-graph -> clamps,
-    //    NEVER deletes the point!
     let master_path = [Seg::Key("master".into())];
     rt.update(|s, _| {
         set_param_value(
@@ -1852,7 +1738,6 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
     let mid_y = gr[1] + 0.5 * gr[3];
     rt.frame(1.0);
     rt.pointer_down(mid_x, mid_y);
-    // Drag way above the top and past the right edge of the graph.
     rt.pointer_move(gr[0] + gr[2] + 120.0, gr[1] - 120.0);
     rt.frame(1.0 / 60.0);
     rt.pointer_up(gr[0] + gr[2] + 120.0, gr[1] - 120.0);
@@ -1875,7 +1760,6 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
         c.points
     );
 
-    // 2. Double-tap on endpoints NEVER deletes them; double-tap on an interior point deletes ONLY it.
     rt.update(|s, _| {
         set_param_value(
             s,
@@ -1888,7 +1772,6 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
         )
     });
     settle(&mut rt, "3-point curve", idle);
-    // Double-tap left endpoint (0, 0) -> bottom-left of graph.
     rt.frame(1.0);
     for _ in 0..2 {
         rt.pointer_down(gr[0] + 2.0, gr[1] + gr[3] - 2.0);
@@ -1905,7 +1788,6 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
         3,
         "double-tapping an endpoint must never delete it"
     );
-    // Double-tap the interior point (0.5, 0.65) -> deletes ONLY that point.
     let ix = gr[0] + 0.5 * gr[2];
     let iy = gr[1] + (1.0 - 0.65) * gr[3];
     rt.frame(1.0);
@@ -1926,8 +1808,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
         after_del.points
     );
 
-    // 3. Periodic hue curve (`hue_hue`): dragging past X > 1 wraps X into [0, 1) and never deletes.
-    rt.update(|s, _| s.select_curve(id, "", 6)); // hue_hue
+    rt.update(|s, _| s.select_curve(id, "", 6));
     rt.frame(0.0);
     let hh_path = [Seg::Key("hue_hue".into())];
     rt.update(|s, _| {
@@ -1955,7 +1836,6 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
     let py_start = hgr[1] + hgr[3] * 0.5;
     rt.frame(1.0);
     rt.pointer_down(px_start, py_start);
-    // Drag right by 0.30 of inner graph width -> 0.85 + 0.30 = 1.15 -> wraps to ~0.15!
     rt.pointer_move(px_start + 0.30 * inner_w, py_start - 20.0);
     rt.frame(1.0 / 60.0);
     rt.pointer_up(px_start + 0.30 * inner_w, py_start - 20.0);
@@ -1976,8 +1856,6 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
         hc.points
     );
 
-    // 4. A vertical drag on the right-seam handle keeps it at x = 1.0 instead of folding it
-    // onto the left seam twin at x = 0.0 (which made the right handle vanish).
     rt.update(|s, _| {
         set_param_value(
             s,
@@ -2025,10 +1903,6 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
     );
 }
 
-/// A press on the curve's line adds a point there at once, on the curve, and the drag moves
-/// it; a press off the line adds nothing until it drags. A double-tap on a point of the
-/// default puts it back where the default has it (its seam twin too on a hue curve), while one
-/// on any other interior point still removes it.
 #[test]
 fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_point() {
     let mut rt = opened();
@@ -2044,7 +1918,6 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
         reveal_in_panel(rt, &gk);
         element_rect(rt, &gk)
     };
-    // Window point of curve-space `(x, y)` on graph `gr`.
     let at = |gr: [f32; 4], x: f32, y: f32| {
         let p = widgets::curve_value_local(x, y, widgets::curve_graph_rect(gr[2], gr[3]));
         (gr[0] + p[0], gr[1] + p[1])
@@ -2061,7 +1934,6 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     let master = [Seg::Key("master".into())];
     let gr = graph(&mut rt, &master);
 
-    // Off the line (the identity diagonal), a press alone adds nothing, nor does its tap.
     let (x, y) = at(gr, 0.25, 0.9);
     rt.frame(1.0);
     rt.pointer_down(x, y);
@@ -2071,7 +1943,6 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     settle(&mut rt, "tap off the line", idle);
     assert_eq!(curve_of(&rt, &master).points.len(), 2);
 
-    // A few points off the line still counts as on it: a point at once, on the curve.
     let (x, y) = at(gr, 0.25, 0.25);
     let y = y + 6.0;
     rt.frame(1.0);
@@ -2081,7 +1952,6 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     assert_eq!(c.points.len(), 3, "{:?}", c.points);
     let p = c.points[2];
     assert!((p.x - p.y).abs() < 1e-3 && (0.2..0.3).contains(&p.x), "on the line: {p:?}");
-    // The drag moves it.
     rt.pointer_move(x, y - 40.0);
     rt.frame(1.0 / 60.0);
     rt.pointer_up(x, y - 40.0);
@@ -2090,7 +1960,6 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     assert_eq!(c.points.len(), 3, "{:?}", c.points);
     assert!(c.points[2].y > c.points[2].x + 0.1, "dragged up: {:?}", c.points);
 
-    // A tap on the line keeps the point it added, where it was.
     let (x, y) = at(gr, 0.8, curve_of(&rt, &master).eval(0.8, false));
     rt.frame(1.0);
     rt.pointer_down(x, y);
@@ -2098,7 +1967,6 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     settle(&mut rt, "tap on the line", idle);
     assert_eq!(curve_of(&rt, &master).points.len(), 4);
 
-    // A moved default endpoint goes back on a double-tap; another interior point goes.
     let moved = Curve {
         points: vec![Pt::new(0.0, 0.3), Pt::new(1.0, 1.0), Pt::new(0.5, 0.75)],
     };
@@ -2110,8 +1978,7 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     double_tap(&mut rt, at(gr, 0.5, 0.75));
     assert_eq!(curve_of(&rt, &master).points, Curve::identity().points);
 
-    // A hue curve's default seam point goes back to its flat default, with its twin.
-    rt.update(|s, _| s.select_curve(id, "", 6)); // hue_hue
+    rt.update(|s, _| s.select_curve(id, "", 6));
     rt.frame(0.0);
     let hue = [Seg::Key("hue_hue".into())];
     let raised = Curve {
@@ -2135,7 +2002,6 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     let id = rt.state.selected.unwrap();
     rt.frame(0.0);
 
-    // All 9 curves in `builtin.tone_curve` appear as schema-driven tabs, with ONLY 1 graph mounted.
     for i in 0..9 {
         assert!(
             rt.find(&widgets::curve_tab_key(id, &[], i)).is_some(),
@@ -2149,7 +2015,6 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
         .count();
     assert_eq!(graphs_at_start, 1, "only one curve editor shown at a time");
 
-    // Tapping a visible tab (`red`, index 1) switches to Red curve.
     tap(&mut rt, &widgets::curve_tab_key(id, &[], 1));
     rt.frame(0.0);
     let red_path = [Seg::Key("red".into())];
@@ -2159,7 +2024,6 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
         "Red graph shown after tapping R tab"
     );
 
-    // Select a periodic hue curve (`hue_sat`, index 7): mounts OKLCH hue strip underneath.
     rt.update(|s, _| s.select_curve(id, "", 7));
     rt.frame(0.0);
     let hs_path = [Seg::Key("hue_sat".into())];
@@ -2174,10 +2038,8 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
         "periodic hue curve draws hue gradient strip underneath"
     );
 
-    // Close and reopen the panel -> remembers Hue vs Sat selection per instance.
     close_panel(&mut rt);
     rt.frame(0.0);
-    // Its cell is past the right edge: scroll the tool row to its end first.
     let (tx, ty) = rt.find("tools").expect("tool row");
     rt.wheel_xy(tx, ty, -1000.0, 0.0);
     rt.frame(1.0);
@@ -2189,7 +2051,6 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
         "curve tab selection remembered per instance"
     );
 
-    // Schema-driven check: a synthetic tool with 3 curves automatically renders 3 tabs.
     let spec_curve = |k: &str, periodic: bool| ParamSpec {
         key: k.into(),
         label: k.into(),
@@ -2243,7 +2104,6 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
     rt.frame(0.0);
 
     let parent = [Seg::Key("bands".into())];
-    // 8 round colour swatch buttons (Red..Magenta) and one band's 3 sliders shown at a time.
     for i in 0..8 {
         assert!(
             rt.find(&widgets::band_swatch_key(id, &parent, i)).is_some(),
@@ -2275,8 +2135,6 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
         "only selected band's sliders are mounted"
     );
 
-    // Select Green swatch (index 3): switches header to "Green", shows Green's Hue/Sat/Lum,
-    // and edits Green's Hue cleanly.
     tap(&mut rt, &widgets::band_swatch_key(id, &parent, 3));
     rt.frame(0.0);
     assert_eq!(name_text(&rt).as_deref(), Some("Green"));
@@ -2285,7 +2143,6 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
     settle(&mut rt, "hsl green hue edit", idle);
     assert_eq!(current_scalar(&rt.state, id, &green_hue), Some(12.0));
 
-    // Close and reopen HSL -> remembers Green selection per instance.
     close_panel(&mut rt);
     rt.frame(0.0);
     tap(&mut rt, "tool-builtin.hsl");
@@ -2296,7 +2153,6 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
         "HSL band selection remembered per instance"
     );
 
-    // Schema-driven check: synthetic List<Struct> with 3 bands automatically renders 3 swatches.
     let f = |k: &str, l: &str| ParamSpec {
         key: k.into(),
         label: l.into(),
@@ -2486,7 +2342,6 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
     });
     crt.frame(0.0);
 
-    // Not the HSL colour-band UI (a bool field would silently disappear there).
     assert!(
         crt.find(&widgets::band_swatch_key(
             cid,
@@ -2496,7 +2351,6 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
         .is_none(),
         "non-float list struct must not use colour-band swatches"
     );
-    // The generic editor renders every field of every item.
     for i in 0..2 {
         for (field, key) in [("hue", "hue"), ("enabled", "enabled")] {
             let p = [
@@ -2534,8 +2388,6 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
     settle(&mut rt, "matrix edited", idle);
     rt.frame(1.0);
 
-    // Double-tap cell [1][1] (comp 4) with 18 pt finger offset (> 4 pt CLICK_SLOP):
-    // must reset ONLY [1][1] to 1.0 while keeping [0][0] == 1.4 and [0][1] == 0.2.
     let cell4_key = format!("{}-4", param_key(id, &mat_path));
     let (cx, cy) = rt.find(&cell4_key).expect("matrix cell 4");
     rt.pointer_down(cx - 9.0, cy - 4.0);
@@ -2559,7 +2411,6 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
         "other cells must stay untouched: {after:?}"
     );
 
-    // Dragging cell [0][0] followed immediately by a single tap must NOT reset it.
     let cell0_key = format!("{}-0", param_key(id, &mat_path));
     let (c0x, c0y) = rt.find(&cell0_key).expect("matrix cell 0");
     rt.frame(1.0);
@@ -2571,7 +2422,6 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
         Some(ParamValue::Matrix3(m)) => m.0[0][0],
         _ => panic!("expected Matrix3"),
     };
-    // 0.01 a point, all 25 since the press.
     assert!(
         (dragged_val - 1.65).abs() < 0.05,
         "dragged cell 0: {dragged_val}"
@@ -2595,7 +2445,6 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
 fn value_dialog_converts_display_units_and_handles_matrix_cells() {
     let mut rt = opened();
 
-    // A wheel's Saturation shows a percent of a 0..1 value: typed percent converts back.
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
     let cg = rt.state.selected.expect("color grading");
@@ -2613,7 +2462,6 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
     let got = current_scalar(&rt.state, cg, &sat).unwrap();
     assert!((got - 0.4).abs() < 1e-6, "40% is 0.4, got {got}");
 
-    // Int controls take whole numbers only.
     let whole = value_entry::ValueField {
         id: cg,
         path: sat.to_vec(),
@@ -2627,8 +2475,6 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
         "Enter a whole number"
     );
 
-    // A matrix cell: a single tap (no second tap within the double-tap window) opens the
-    // dialog for that coefficient; the double-tap reset still works as before.
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
     settle(&mut rt, "channel mixer", idle);
     let cm = rt.state.selected.expect("channel mixer");
@@ -2656,8 +2502,6 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
     }
 }
 
-/// Asserts that every mounted slider's value ends at its track's right edge, on its name's
-/// centre line, with the name starting at the track's left edge. Returns how many it checked.
 fn check_slider_heads(rt: &Runtime<State>) -> usize {
     let els = rt.elements();
     let mut checked = 0;
@@ -2699,7 +2543,6 @@ fn check_slider_heads(rt: &Runtime<State>) -> usize {
                 && (text_rect[3] - name_rect[3]).abs() < 0.5,
             "{key}: value {text_rect:?} shares the name's line {name_rect:?}"
         );
-        // The thumb sits on the track's centre line, 26 dp under the name's.
         assert!(
             (centre(track)
                 - centre(name_rect)
@@ -2716,7 +2559,6 @@ fn check_slider_heads(rt: &Runtime<State>) -> usize {
 #[test]
 fn slider_values_share_the_right_edge_and_the_names_line() {
     let mut rt = opened();
-    // Plain sliders, short ("22") and long ("+0.35 EV") values.
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     let id = rt.state.selected.unwrap();
     let tone = |k: &str| [Seg::Key("tone".into()), Seg::Key(k.into())];
@@ -2726,14 +2568,11 @@ fn slider_values_share_the_right_edge_and_the_names_line() {
     });
     settle(&mut rt, "tone", idle);
     rt.frame(0.5);
-    // Tone's six sliders and Levels' two.
-    assert_eq!(check_slider_heads(&rt), 8);
-    // Percent and wheel sliders, then gradient tracks.
+    assert_eq!(check_slider_heads(&rt), 8, "tone's six sliders and Levels' two");
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
     rt.frame(0.5);
-    // Hue, Saturation, Luminance, Balance.
-    assert_eq!(check_slider_heads(&rt), 4);
+    assert_eq!(check_slider_heads(&rt), 4, "hue, Saturation, Luminance, Balance");
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.hsl")));
     settle(&mut rt, "hsl", idle);
     rt.frame(0.5);
@@ -2747,7 +2586,6 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
     let id = rt.state.selected.unwrap();
     let exposure = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
     let contrast = [Seg::Key("tone".into()), Seg::Key("contrast".into())];
-    // Both thumbs at the right end, under the value labels.
     rt.update(|s, _| {
         set_param(s, id, &exposure, 5.0, Quality::Final);
         set_param(s, id, &contrast, 100.0, Quality::Final);
@@ -2766,7 +2604,6 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
             current_scalar(&rt.state, id, &contrast).unwrap(),
         )
     };
-    // One tap, far enough in time from the last that no pair makes a double-tap.
     let tap_at = |rt: &mut Runtime<State>, x: f32, y: f32| {
         rt.frame(1.0);
         rt.pointer_down(x, y);
@@ -2774,7 +2611,6 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
         rt.frame(1.0 / 60.0);
     };
 
-    // Value labels win over both neighbouring tracks, even under a thumb, edge to edge.
     for (path, name) in [(&exposure, "Exposure"), (&contrast, "Contrast")] {
         let label = element_rect(&rt, &format!("{}-value", param_key(id, path)));
         assert!((label[3] - widgets::VALUE_HIT_H).abs() < 0.1, "{label:?}");
@@ -2789,7 +2625,6 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
         }
     }
 
-    // A thumb's visible part is never covered by a label: double-tapping its edges resets it.
     for dy in [-9.0, 9.0] {
         rt.update(|s, _| set_param(s, id, &exposure, 5.0, Quality::Final));
         rt.frame(1.0);
@@ -2806,7 +2641,6 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
         );
     }
 
-    // Off the thumb, the track zone steps its own slider...
     let left_x = track[0] + 30.0;
     for (n, dy) in [-15.0, 15.0].into_iter().enumerate() {
         tap_at(&mut rt, left_x, mid + dy);
@@ -2816,7 +2650,6 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
             "{dy}: {e} {c}"
         );
     }
-    // ...but the overhang over either name line does nothing, for taps and drags.
     let before = values(&rt);
     for dy in [-20.0, 20.0] {
         tap_at(&mut rt, left_x, mid + dy);
@@ -2829,7 +2662,6 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
     assert_eq!(values(&rt), before);
     assert!(rt.state.value_entry.is_none());
 
-    // The thumb itself drags from its whole 48 dp, over the name lines too.
     for dy in [-22.0, 22.0] {
         rt.update(|s, _| set_param(s, id, &exposure, 0.0, Quality::Final));
         rt.frame(1.0);
@@ -2852,7 +2684,6 @@ fn constrain_switch_appears_only_in_geometry_section() {
     let constrain_path = [Seg::Key("geometry".into()), Seg::Key("constrain".into())];
     let toggle_key = param_key(id, &constrain_path);
 
-    // Crop & Rotate is the initial tab: Constrain crop switch must NOT appear here.
     rt.frame(1.0 / 60.0);
     assert!(
         rt.find(&toggle_key).is_none(),
@@ -2863,7 +2694,6 @@ fn constrain_switch_appears_only_in_geometry_section() {
         "Crop & Rotate has no Constrain crop switch"
     );
 
-    // Geometry tab: Constrain crop switch appears here and defaults to ON.
     tap(&mut rt, &format!("tab-{}-geometry", id.0));
     rt.frame(1.0 / 60.0);
     assert!(
@@ -2889,7 +2719,6 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
 
     rt.frame(1.0 / 60.0);
 
-    // Accessibility: grid is radio-group, cells are radio-button with "Aspect <name>" labels.
     fn find_a11y<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
         if v["key"] == key {
             return Some(v);
@@ -2920,7 +2749,6 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
     assert_eq!(og_role, "radio-group");
     assert_eq!(og_label.as_deref(), Some("Orientation"));
 
-    // All 8 aspect cells fit inside a 320 dp viewport without horizontal overflow, in 2 rows of 4.
     let expected_labels = [
         "Original", "Free", "1:1", "4:5", "5:7", "3:4", "2:3", "9:16",
     ];
@@ -2952,11 +2780,9 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
         }
         rects.push(el.rect);
     }
-    // 4×2 grid: row 0 (0..4) shares y, row 1 (4..8) sits below row 0.
-    assert!((rects[0][1] - rects[3][1]).abs() < 1.0);
+    assert!((rects[0][1] - rects[3][1]).abs() < 1.0, "4×2 grid: row 0 (0..4) shares y, row 1 (4..8) sits below row 0");
     assert!(rects[4][1] > rects[0][1] + rects[0][3] - 1.0);
 
-    // Orientation defaults to Auto (0) and fits inside 320 dp.
     for (idx, name) in ["Auto", "Landscape", "Portrait"].iter().enumerate() {
         let key = format!("{orient_base}-{idx}");
         let el = rt
@@ -2977,7 +2803,6 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
         );
     }
 
-    // Tapping "4:5" (index 3) selects it; tapping "Portrait" (index 2) updates orientation.
     tap(&mut rt, &format!("{aspect_base}-3"));
     settle(&mut rt, "aspect 4:5", idle);
     assert_eq!(
@@ -3004,7 +2829,6 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
     let (_, _, stp) = a11y_node(&rt, &format!("{orient_base}-2"));
     assert!(stp.contains(&"checked".to_string()), "{stp:?}");
 
-    // Drawn box proportions flip between Landscape and Portrait for non-square ratios.
     let land = prism_tools::geometry_target_aspect(3, 1, [320.0, 200.0]);
     let port = prism_tools::geometry_target_aspect(3, 2, [320.0, 200.0]);
     let (lw, lh) = widgets::aspect_box_dims(land, true, 20.0);
@@ -3090,8 +2914,6 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
     );
 }
 
-/// Constrain crop switches off on the Geometry tab without touching a slider; Crop &
-/// Rotate then straightens without zooming, and a later Geometry edit leaves it off.
 #[test]
 fn constrain_switches_off_before_any_geometry_edit_and_stays_off() {
     let mut rt = opened();
@@ -3135,8 +2957,6 @@ fn constrain_switches_off_before_any_geometry_edit_and_stays_off() {
     assert!(!switch_on(&mut rt, &toggle), "still off");
 }
 
-/// Color Grading's wheel group and Tone Curve's curve group show whole, without scrolling, in a
-/// panel capped at a third of the window, with every touch target at least 48 points.
 #[test]
 fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
     for size in [(390.0, 844.0), (360.0, 640.0), (320.0, 700.0)] {
@@ -3175,7 +2995,6 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
             path.push(Seg::Comp(c));
             let key = param_key(id, &path);
             let r = target(&rt, &key);
-            // The control's hit area overhangs its row; its thumb (centred) must show.
             let mid = r[1] + r[3] * 0.5;
             let knob = widgets::SLIDER_KNOB_D * 0.5;
             inside(&rt, &key, mid - knob, mid + knob);
@@ -3204,8 +3023,6 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
     }
 }
 
-/// The keys of tool `id`'s shown slider parameters (Float and Int, in structs too), in
-/// panel order.
 fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {
     fn walk(id: InstanceId, specs: &[ParamSpec], path: &[Seg], out: &mut Vec<String>) {
         for p in specs.iter().filter(|p| !p.hidden) {
@@ -3233,9 +3050,6 @@ fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {
     out
 }
 
-/// Plain slider panels are as tall as their rows, up to a third of the window; slider rows pack
-/// to fit when that makes them fit whole, else the panel scrolls full-size rows. Tone stays at
-/// `PANEL_H` and scrolls (accepted: its sections aren't modelled and it has too many rows).
 #[test]
 fn plain_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     for size in [(390.0, 844.0), (360.0, 640.0), (320.0, 700.0)] {
@@ -3261,8 +3075,6 @@ fn settle_frames(rt: &mut Runtime<State>) {
     }
 }
 
-/// Hiding, showing or deleting a guide applies at once, together with any unapplied
-/// guides.
 #[test]
 fn hide_and_delete_apply_at_once_with_whatever_is_pending() {
     let mut rt = opened();

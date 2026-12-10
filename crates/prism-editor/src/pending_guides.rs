@@ -1,21 +1,3 @@
-//! Guided Upright's unapplied guides. Adding a guide or moving one in the Guided panel
-//! changes only a list kept here, in UI state: the record keeps the guides as they were at
-//! the last Apply, so the photo keeps that alignment and nothing half-applied reaches it.
-//! New guides are drawn and mapped through that applied transform (guides live in the input
-//! frame). Apply writes the list as one edit (one undo step); deleting, hiding or showing a
-//! guide writes at once, together with whatever was pending.
-//!
-//! Leaving the panel with unapplied guides (Back, a swipe or tap that closes it, the tool
-//! row, Export, the Library) asks Apply, Discard or Cancel ([`dialog`]), unless the
-//! "Unapplied guides when leaving" setting ([`UnappliedGuides`]) already answers. A teardown
-//! with no one to ask (the app paused, the GPU lost) settles them by the setting, applying
-//! at Ask ([`settle`]); any other way the panel closes does the same ([`poll`]).
-//!
-//! Unapplied guides are always the newest change: any other value change applies them
-//! first, as their own undo step (`write_param`; in the panel that is Constrain crop, and
-//! every way out settles them). So Undo drops them, and Redo waits while there are any, as
-//! after any new change.
-
 use std::rc::Rc;
 
 use prism_core::edit::{Instance, InstanceId};
@@ -24,19 +6,16 @@ use rune::*;
 use crate::settings::UnappliedGuides;
 use crate::{Guide, Quality, State, icon, instance_guides, modal_layers, tok, type_, value_entry};
 
-/// Guides of `instance` changed since the last Apply.
 pub(crate) struct Pending {
     pub(crate) instance: InstanceId,
     pub(crate) guides: Vec<Guide>,
 }
 
-/// The leave dialog: what waits for the answer, and its "Remember my choice" switch.
 pub(crate) struct LeaveDialog {
-    then: Rc<dyn Fn(&mut State)>,
+    after_answer: Rc<dyn Fn(&mut State)>,
     remember: bool,
 }
 
-/// The guides the Guided panel shows for `inst`: the pending list, else the applied one.
 pub(crate) fn shown(s: &State, inst: &Instance) -> Vec<Guide> {
     match &s.guides_pending {
         Some(p) if p.instance == inst.id => p.guides.clone(),
@@ -44,12 +23,10 @@ pub(crate) fn shown(s: &State, inst: &Instance) -> Vec<Guide> {
     }
 }
 
-/// Whether instance `id` has unapplied guides.
 pub(crate) fn pending(s: &State, id: InstanceId) -> bool {
     s.guides_pending.as_ref().is_some_and(|p| p.instance == id)
 }
 
-/// Keeps `guides` as instance `id`'s unapplied list (none when it equals the applied one).
 pub(crate) fn stage(s: &mut State, id: InstanceId, guides: Vec<Guide>) {
     let applied = s.find_instance(id).map(instance_guides);
     s.guides_pending = (applied.as_ref() != Some(&guides)).then_some(Pending {
@@ -58,7 +35,6 @@ pub(crate) fn stage(s: &mut State, id: InstanceId, guides: Vec<Guide>) {
     });
 }
 
-/// Writes `guides` as instance `id`'s list (solving and aligning), dropping what was pending.
 pub(crate) fn apply(s: &mut State, id: InstanceId, guides: &[Guide]) {
     s.guides_pending = None;
     if s.find_instance(id).is_some_and(|i| instance_guides(i) != guides) {
@@ -66,23 +42,17 @@ pub(crate) fn apply(s: &mut State, id: InstanceId, guides: &[Guide]) {
     }
 }
 
-/// Apply: applies the pending guides.
-pub(crate) fn done(s: &mut State) {
+pub(crate) fn apply_pending(s: &mut State) {
     if let Some(p) = s.guides_pending.take() {
         apply(s, p.instance, &p.guides);
     }
 }
 
-/// Drops the pending guides: the panel shows the guides as they were at the last Apply.
 pub(crate) fn discard(s: &mut State) -> bool {
     s.guides_pending.take().is_some()
 }
 
-/// Settles pending guides before leaving the Guided panel. With the setting at Apply or
-/// Discard it does that and returns false: the caller goes on. At Ask it opens the dialog,
-/// which runs `then` once answered Apply or Discard, and returns true: the caller stops.
-/// False when nothing is pending.
-pub(crate) fn hold(s: &mut State, then: impl Fn(&mut State) + 'static) -> bool {
+pub(crate) fn defer_until_settled(s: &mut State, then: impl Fn(&mut State) + 'static) -> bool {
     if s.guides_leave.is_some() {
         return true;
     }
@@ -90,13 +60,13 @@ pub(crate) fn hold(s: &mut State, then: impl Fn(&mut State) + 'static) -> bool {
         return false;
     }
     match s.settings.unapplied_guides {
-        UnappliedGuides::Apply => done(s),
+        UnappliedGuides::Apply => apply_pending(s),
         UnappliedGuides::Discard => {
             discard(s);
         }
         UnappliedGuides::Ask => {
             s.guides_leave = Some(LeaveDialog {
-                then: Rc::new(then),
+                after_answer: Rc::new(then),
                 remember: false,
             });
             return true;
@@ -105,17 +75,14 @@ pub(crate) fn hold(s: &mut State, then: impl Fn(&mut State) + 'static) -> bool {
     false
 }
 
-/// Runs `f` once pending guides are settled ([`hold`]): now, or after the dialog.
-pub(crate) fn then(s: &mut State, f: impl Fn(&mut State) + 'static) {
+pub(crate) fn after_settled(s: &mut State, f: impl Fn(&mut State) + 'static) {
     let f = Rc::new(f);
     let later = f.clone();
-    if !hold(s, move |s| later(s)) {
+    if !defer_until_settled(s, move |s| later(s)) {
         f(s);
     }
 }
 
-/// Answers the leave dialog: applies or discards, keeps the answer as the setting when
-/// "Remember my choice" is on, then does what waited.
 fn answer(s: &mut State, apply_them: bool) {
     let Some(d) = s.guides_leave.take() else {
         return;
@@ -129,20 +96,17 @@ fn answer(s: &mut State, apply_them: bool) {
         crate::settings::save(s);
     }
     if apply_them {
-        done(s);
+        apply_pending(s);
     } else {
         discard(s);
     }
-    (d.then)(s);
+    (d.after_answer)(s);
 }
 
-/// Answers the leave dialog with Cancel, when it is open: the guides stay pending.
 pub(crate) fn cancel_dialog(s: &mut State) -> bool {
     s.guides_leave.take().is_some()
 }
 
-/// Pending guides whose panel closed some other way (a path that does not [`hold`]) are
-/// settled ([`settle`]), so they never linger unseen.
 pub(crate) fn poll(s: &mut State) {
     let Some(id) = s.guides_pending.as_ref().map(|p| p.instance) else {
         return;
@@ -152,9 +116,6 @@ pub(crate) fn poll(s: &mut State) {
     }
 }
 
-/// Settles pending guides with no one to ask: discards them when the setting is Discard
-/// (or their instance is gone), else applies them. An open leave dialog is dropped. Returns
-/// whether anything was pending.
 pub(crate) fn settle(s: &mut State) -> bool {
     s.guides_leave = None;
     let Some(id) = s.guides_pending.as_ref().map(|p| p.instance) else {
@@ -163,20 +124,17 @@ pub(crate) fn settle(s: &mut State) -> bool {
     if s.find_instance(id).is_none() || s.settings.unapplied_guides == UnappliedGuides::Discard {
         discard(s);
     } else {
-        done(s);
+        apply_pending(s);
     }
     true
 }
 
-/// The app went to the background (Android's pause or stop arrives as the window losing
-/// focus): settle pending guides and keep the edits, since the process may not come back.
 pub(crate) fn on_window_focus(s: &mut State, focused: bool, _: &mut Tx) {
     if !focused && settle(s) {
         crate::library_ui::save_now(s);
     }
 }
 
-/// The Apply footer's height (its button and bottom padding) while instance `id` shows it.
 pub(crate) fn footer_height(s: &State, id: InstanceId) -> f32 {
     if s.guided_open == Some(id) && pending(s, id) {
         DONE_H + crate::PANEL_PAD_B
@@ -187,7 +145,6 @@ pub(crate) fn footer_height(s: &State, id: InstanceId) -> f32 {
 
 const DONE_H: f32 = 48.0;
 
-/// The Guided panel's full-width Apply button, while instance `id` has unapplied guides.
 pub(crate) fn done_button(s: &State, id: InstanceId) -> Option<El> {
     if !pending(s, id) {
         return None;
@@ -211,11 +168,10 @@ pub(crate) fn done_button(s: &State, id: InstanceId) -> Option<El> {
                     .color(Color::WHITE)
                     .a11y_hidden(),
             )
-            .on_press(done),
+            .on_press(apply_pending),
     )
 }
 
-/// The leave dialog, while it waits: Apply, Discard or Cancel, and "Remember my choice".
 pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
     let d = s.guides_leave.as_ref()?;
     let t = tok::theme(true);

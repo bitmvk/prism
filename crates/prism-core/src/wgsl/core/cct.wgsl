@@ -1,9 +1,4 @@
-// `#include "core/cct.wgsl"`: correlated color temperature (kelvin + tint) and Bradford
-// chromatic adaptation.
-
-// Planckian locus (Kim et al.) + tint (±150 ≈ ±0.015 Δuv, positive = magenta).
-fn core_internal_planck_xy(t_in: f32) -> vec2f {
-    let t = t_in; // inside `cct_to_xy`'s domain (or one tangent step past its top)
+fn core_internal_planck_xy(t: f32) -> vec2f {
     let t1 = 1.0 / t;
     var x: f32;
     if (t <= 4000.0) {
@@ -25,20 +20,20 @@ fn core_internal_planck_xy(t_in: f32) -> vec2f {
 fn core_internal_xy_to_uv(p: vec2f) -> vec2f { let d = -2.0 * p.x + 12.0 * p.y + 3.0; return vec2f(4.0 * p.x, 6.0 * p.y) / d; }
 fn core_internal_uv_to_xy(p: vec2f) -> vec2f { let d = 2.0 * p.x - 8.0 * p.y + 4.0; return vec2f(3.0 * p.x, 2.0 * p.y) / d; }
 
-// `cct_to_xy`: `tint` in 1e-4 Δuv toward magenta. White Balance's (Lightroom) tint `t` is
-// `-t / 0.3` here.
-fn core_cct_to_xy(kelvin: f32, tint: f32) -> vec2f {
-    let k = clamp(kelvin, 1667.0, 50000.0); // `cct_to_xy`'s domain, extrapolated past 25000 K
+fn core_cct_to_xy(kelvin: f32, tint_1e4_duv_toward_magenta: f32) -> vec2f {
+    let locus_kelvin_domain = vec2f(1667.0, 50000.0);
+    let k = clamp(kelvin, locus_kelvin_domain.x, locus_kelvin_domain.y);
     let uv = core_internal_xy_to_uv(core_internal_planck_xy(k));
-    let uv2 = core_internal_xy_to_uv(core_internal_planck_xy(k * 1.002)); // relative: f32 at 50000 K
+    let tangent_step_kelvin_ratio = 1.002;
+    let uv2 = core_internal_xy_to_uv(core_internal_planck_xy(k * tangent_step_kelvin_ratio));
     let tangent = normalize(uv2 - uv);
-    let normal = vec2f(-tangent.y, tangent.x);
-    return core_internal_uv_to_xy(uv + normal * (tint * 1e-4)); // normal points to the magenta side
+    let magenta_normal = vec2f(-tangent.y, tangent.x);
+    let locus_tint_unit_duv = 1e-4;
+    return core_internal_uv_to_xy(uv + magenta_normal * (tint_1e4_duv_toward_magenta * locus_tint_unit_duv));
 }
 
 fn core_internal_xy_to_xyz(p: vec2f) -> vec3f { return vec3f(p.x / p.y, 1.0, (1.0 - p.x - p.y) / p.y); }
 
-// Bradford adaptation of a working-space color between two white chromaticities.
 fn core_adapt(rgb: vec3f, from_white: vec2f, to_white: vec2f) -> vec3f {
     let b = mat3x3f(vec3f(0.8951, -0.7502, 0.0389), vec3f(0.2664, 1.7135, -0.0685), vec3f(-0.1614, 0.0367, 1.0296));
     let bi = mat3x3f(vec3f(0.9869929, 0.4323053, -0.0085287), vec3f(-0.1470543, 0.5183603, 0.0400428), vec3f(0.1599627, 0.0492912, 0.9684867));

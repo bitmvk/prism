@@ -10,7 +10,6 @@ category = "light"
 type = "pixel"
 wgsl = "shader.wgsl"
 
-# Clips every photosite at the threshold so partially clipped highlights stay neutral.
 [[params]]
 key = "threshold"
 label = "Threshold"

@@ -1,6 +1,3 @@
-//! Tiling must be invisible: any tile size renders the same pixels.
-//! Also: user-selectable / user-programmable demosaicing.
-
 mod common;
 use common::*;
 use prism_core::edit::{EditRecord, SourceId, StackEntry};
@@ -12,8 +9,6 @@ use prism_core::{Combine, Engine, Primaries, Pt, Rect, RenderRequest, Size, Tool
 const TW: u32 = 400;
 const TH: u32 = 272;
 
-/// Detailed linear test image: smooth color gradients times luminance detail (a fine
-/// sinusoid and hard-edged checks). Detail is shared by all channels, as in real photos.
 fn texture(x: u32, y: u32) -> [f32; 3] {
     let (fx, fy) = (x as f32 / TW as f32, y as f32 / TH as f32);
     let wave = 0.75 + 0.25 * (x as f32 * 0.45).sin() * (y as f32 * 0.35).cos();
@@ -45,7 +40,6 @@ fn textured(eng: &Engine, name: &str) -> EditRecord {
     .unwrap()
 }
 
-/// Same texture, sampled through a CFA (as a camera sensor would).
 fn mosaiced(eng: &Engine, name: &str, cfa: Cfa) -> EditRecord {
     let data = (0..TH)
         .flat_map(|y| (0..TW).map(move |x| (x, y)))
@@ -66,8 +60,6 @@ fn mosaiced(eng: &Engine, name: &str, cfa: Cfa) -> EditRecord {
     .unwrap()
 }
 
-/// A stack touching every executor path: fused pixels, filters with halos (one with a
-/// quarter-res pyramid), geometry, a feathered ministack with a nested local edit.
 fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
     push(eng, rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.4f32)
@@ -131,9 +123,6 @@ fn render_with(
     if let Some(t) = max_tile {
         eng.set_max_tile(t);
     }
-    // These tests exercise source-bounded tiling; disable the scale < 1 preview proxy so
-    // downscaled renders tile by their full-res source exactly as full-scale ones do (the
-    // proxy path is covered by tests/proxy.rs).
     eng.set_proxy_enabled(false);
     let rec = build(&eng);
     eng.render_pixels(&rec, req)
@@ -153,9 +142,6 @@ fn tiled_renders_equal_untiled_renders() {
         busy_stack(eng, &mut rec);
         rec
     };
-    // max_tile bounds every texture, including the halo around each tile. Presence's clarity
-    // stage is a fixed 40-source-px local contrast (76 px halo at scale 1.0), so the caps
-    // below are larger than a small-radius clarity would need.
     for (scale, tiles) in [(1.0, [336, 320]), (0.5, [384, 352])] {
         let req = RenderRequest::full(scale);
         let (whole, s1) = render_with(None, build, req);
@@ -183,7 +169,6 @@ fn tiled_roi_and_screen_path_match() {
         rec
     };
     let (whole, _) = render_with(None, build, RenderRequest::full(1.0));
-    // A region of interest, rendered tiled, equals the same pixels of the full render.
     let roi = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.7, 0.45));
     let (part, s) = render_with(
         Some(320),
@@ -205,7 +190,6 @@ fn tiled_roi_and_screen_path_match() {
             assert!(d < DRIVER_TOL, "roi px ({x},{y}): {a:?} vs {b:?}");
         }
     }
-    // Rendering tiled into one texture (the screen path) gives the same bytes.
     let eng = engine();
     eng.set_max_tile(320);
     let rec = build(&eng);
@@ -269,23 +253,20 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
         ids(&Cfa::bayer("RGGB")),
         ["builtin.demosaic.mhc", "builtin.demosaic.bilinear"]
     );
-    // X-Trans-like 6×6 pattern: only the any-pattern bilinear applies.
     let xtrans = Cfa::new(
         6,
         6,
         vec![
-            1, 1, 0, 1, 1, 2, //
-            1, 1, 2, 1, 1, 0, //
-            2, 0, 1, 0, 2, 1, //
-            1, 1, 2, 1, 1, 0, //
-            1, 1, 0, 1, 1, 2, //
+            1, 1, 0, 1, 1, 2,
+            1, 1, 2, 1, 1, 0,
+            2, 0, 1, 0, 2, 1,
+            1, 1, 2, 1, 1, 0,
+            1, 1, 0, 1, 1, 2,
             0, 2, 1, 2, 0, 1,
         ],
     );
     assert_eq!(ids(&xtrans), ["builtin.demosaic.bilinear"]);
 
-    // Bayer defaults to MHC; both GPU algorithms match CPU references of the published
-    // kernels pixel for pixel (8-bit output).
     let mut rec = mosaiced(&eng, "pick", Cfa::bayer("RGGB"));
     assert_eq!(
         rec.raw.as_ref().unwrap().demosaic.tool.0,
@@ -307,7 +288,6 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
             .sum::<f32>()
     };
 
-    // X-Trans gets bilinear; MHC is rejected for it.
     let mut x = mosaiced(&eng, "xtrans", xtrans);
     assert_eq!(
         x.raw.as_ref().unwrap().demosaic.tool.0,
@@ -350,7 +330,6 @@ writes = { name = "out", format = "rgba32f" }
     )
     .unwrap();
     std::fs::write(dir.join("icon.svg"), "<svg/>").unwrap();
-    // Each pixel takes R, G, B from its own 2×2 Bayer cell (averaging the two greens).
     std::fs::write(
         dir.join("main.wgsl"),
         r#"
@@ -382,7 +361,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     eng.set_demosaic(&mut rec, &id).unwrap();
     let out = render(&eng, &rec);
     let truth = render(&eng, &textured(&eng, "user-truth"));
-    // Flat areas are reproduced; the 2×2 cells are visible as blockiness.
     let p = |img: &Pixels| px(img, 40, 30);
     for c in 0..3 {
         assert!(
@@ -392,7 +370,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             p(&truth)
         );
     }
-    // Tiled render of a user demosaic equals untiled.
     eng.set_max_tile(96);
     let tiled = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert!(tiled.1.tiles > 1);
@@ -401,7 +378,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 
 type Demosaic = fn(&dyn Fn(i32, i32) -> f32, &dyn Fn(i32, i32) -> usize, i32, i32) -> [f32; 3];
 
-/// Malvar-He-Cutler (2004) kernels, straight from the paper.
 fn reference_mhc(
     l: &dyn Fn(i32, i32) -> f32,
     cfa: &dyn Fn(i32, i32) -> usize,
@@ -434,7 +410,6 @@ fn reference_mhc(
     rgb.map(|v| v.max(0.0))
 }
 
-/// Distance-weighted 3×3 same-color average, own color exact.
 fn reference_bilinear(
     l: &dyn Fn(i32, i32) -> f32,
     cfa: &dyn Fn(i32, i32) -> usize,
@@ -480,8 +455,6 @@ fn check_against_reference(out: &Pixels, pattern: &Cfa, f: Demosaic, name: &str)
         ) as usize
     };
     let mut worst = 0.0f32;
-    // Interior only: at the border the GPU clamps the sample, the reference clamps the
-    // coordinate (same value, but the color lookup differs on odd-sized edges).
     for y in 2..TH as i32 - 2 {
         for x in 2..TW as i32 - 2 {
             let want = f(&l, &cfa, x, y).map(srgb8);

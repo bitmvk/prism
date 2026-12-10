@@ -1,8 +1,3 @@
-//! End-to-end tests for `builtin.tone` (Exposure, Levels, Tone) and `builtin.presence`
-//! (Dehaze, Texture, Clarity, Vibrance, Saturation), and `builtin.white_balance`: the stage
-//! math, pixel fusion, conditional filter execution, tiling invariance, Dehaze physics and
-//! Texture frequency selectivity. (`tone_presence.rs` checks them against the old Basic.)
-
 mod common;
 use common::*;
 use prism_core::edit::{EditRecord, SourceId};
@@ -15,7 +10,6 @@ use prism_core::{
 const TW: u32 = 384;
 const TH: u32 = 240;
 
-/// A Tone instance followed by a Presence instance, as the editor adds them.
 #[derive(Clone, Copy)]
 struct Pair {
     tone: prism_core::InstanceId,
@@ -30,7 +24,6 @@ impl Pair {
         }
     }
 
-    /// Writes `path` on the tool that owns it (`presence.*` on Presence, else Tone).
     fn set(self, eng: &Engine, rec: &mut EditRecord, path: &str, v: f32) {
         let id = if path.starts_with("presence.") {
             self.presence
@@ -46,7 +39,6 @@ fn set_path(eng: &Engine, rec: &mut EditRecord, id: prism_core::InstanceId, path
         .unwrap_or_else(|e| panic!("set {path} = {v}: {e}"));
 }
 
-/// `probe_after / probe_before` on channel `c` at the centre of `rec`.
 fn ratio(eng: &Engine, rec: &EditRecord, id: prism_core::InstanceId, c: usize) -> f32 {
     let before = eng
         .probe(rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
@@ -59,7 +51,6 @@ fn ratio(eng: &Engine, rec: &EditRecord, id: prism_core::InstanceId, c: usize) -
     after[c] / before[c]
 }
 
-/// Detailed RGB test image spanning shadows, midtones, highlights and saturated colors.
 fn rich_scene(eng: &Engine, name: &str, w: u32, h: u32) -> EditRecord {
     let data = (0..h)
         .flat_map(|y| {
@@ -91,7 +82,6 @@ fn rich_scene(eng: &Engine, name: &str, w: u32, h: u32) -> EditRecord {
             SourcePixels::Rgb(data),
         ))
         .unwrap();
-    // Unquantized F16 output so equivalence checks test true floating-point agreement (< 1e-6).
     rec.output.bit_depth = BitDepth::F16;
     rec
 }
@@ -125,15 +115,10 @@ fn raw_scene(eng: &Engine, name: &str) -> EditRecord {
     rec
 }
 
-/// Tone and Presence are the only home of these stages, so these check the stage math
-/// against its documented definition: exposure in stops, the log-luminance tone response,
-/// neutral white balance at 6500 K (the White Balance tool), OKLCH presence, and clarity as
-/// local contrast.
 #[test]
 fn tone_presence_stages_match_their_known_math() {
     let eng = engine();
 
-    // 1. Exposure: +ev stops multiply working-space linear light by 2^ev.
     for ev in [-1.75f32, 0.65, 2.25] {
         let mut rec = flat_record(&eng, "tp-exp", 0.18);
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
@@ -148,7 +133,6 @@ fn tone_presence_stages_match_their_known_math() {
         }
     }
 
-    // 2. Tone: works in stops around middle gray (0.18).
     let tone = |name: &str, value: f32, path: &str, slider: f32, want: f32| {
         let mut rec = flat_record(&eng, name, value);
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
@@ -161,10 +145,8 @@ fn tone_presence_stages_match_their_known_math() {
             );
         }
     };
-    // Contrast +100 doubles the distance from middle gray (+2 EV → +1 stop, -2 EV → -1).
     tone("tp-contrast-hi", 0.18 * 4.0, "tone.contrast", 100.0, 2.0);
     tone("tp-contrast-lo", 0.18 / 4.0, "tone.contrast", 100.0, 0.5);
-    // Highlights -100 pulls a +4 EV pixel down one stop; shadows +100 lifts -4 EV.
     tone(
         "tp-highlights",
         0.18 * 16.0,
@@ -173,12 +155,9 @@ fn tone_presence_stages_match_their_known_math() {
         0.5,
     );
     tone("tp-shadows", 0.18 / 16.0, "tone.shadows", 100.0, 2.0);
-    // Whites +100 lifts +4 EV one stop; blacks -100 crushes -6 EV one stop.
     tone("tp-whites", 0.18 * 16.0, "tone.whites", 100.0, 2.0);
     tone("tp-blacks", 0.18 / 64.0, "tone.blacks", -100.0, 0.5);
 
-    // 3. White balance: neutral at 6500 K, and the slider direction is the physical one
-    // (a lower scene temperature cools the corrected image, positive tint goes magenta).
     {
         let mut rec = flat_record(&eng, "tp-wb-neutral", 0.3);
         let id = push(&eng, &mut rec, "builtin.white_balance", |_| {});
@@ -217,7 +196,6 @@ fn tone_presence_stages_match_their_known_math() {
             "positive (Lightroom) tint names a green light: the image turns magenta"
         );
     }
-    // The same stage on a raw mosaic (the raw block develops first, then the tool runs).
     {
         let base = raw_scene(&eng, "tp-wb-raw");
         let mut rec = raw_scene(&eng, "tp-wb-raw");
@@ -228,7 +206,6 @@ fn tone_presence_stages_match_their_known_math() {
         assert!(d > 0.01, "raw White Balance changed nothing: {d}");
     }
 
-    // 4. Presence: saturation -100 is grey; vibrance lifts low chroma more than high chroma.
     {
         let mut rec = rich_scene(&eng, "tp-grey", 96, 64);
         let id = push(&eng, &mut rec, "builtin.presence", |_| {});
@@ -246,9 +223,9 @@ fn tone_presence_stages_match_their_known_math() {
                 .abs()
                 .max((c[1] - c[2]).abs())
                 .max((c[0] - c[2]).abs());
-            // The OKLab matrices are rounded to 10 digits; a neutral round trip leaves a
-            // ~1e-3 relative channel spread (the same for every neutral colour).
-            assert!(d < 1.5e-3, "saturation -100 left chroma {d} at ({x},{y})");
+            assert!(d < 1.5e-3, "the OKLab matrices are rounded to 10 digits; a neutral round trip leaves a ~1e-3 \
+                 relative channel spread (the same for every neutral colour): saturation -100 \
+                 left chroma {d} at ({x},{y})");
         }
     }
     let spread = |name: &str, rgb: [f32; 3], vibrance: f32| {
@@ -282,7 +259,6 @@ fn tone_presence_stages_match_their_known_math() {
         "vibrance must favour low chroma: low {low:.3}, high {high:.3}"
     );
 
-    // 5. Clarity is local contrast: a flat frame is untouched, structure is boosted.
     {
         let mut flat = flat_record(&eng, "tp-clarity-flat", 0.18);
         let id = push(&eng, &mut flat, "builtin.presence", |_| {});
@@ -310,10 +286,6 @@ fn tone_presence_stages_match_their_known_math() {
     }
 }
 
-/// The stage order is Exposure → Levels → Tone (Tone), then Dehaze → Texture → Clarity →
-/// Vibrance & Saturation (Presence). With a spatial effect active Vibrance/Saturation move from
-/// Presence's fused pixel pass into `post.wgsl`. Running one Presence per stage must produce
-/// the identical image, so both paths hold the same math.
 #[test]
 fn presence_post_path_matches_one_instance_per_stage() {
     const PRE: [(&str, f32); 8] = [
@@ -327,7 +299,6 @@ fn presence_post_path_matches_one_instance_per_stage() {
         ("tone.blacks", -20.0),
     ];
 
-    /// Tone with the PRE stages, then one Presence per group of `effects`.
     fn record(eng: &Engine, name: &str, effects: &[&[(&str, f32)]]) -> EditRecord {
         let mut rec = rich_scene(eng, name, 256, 192);
         let tone = push(eng, &mut rec, "builtin.tone", |_| {});
@@ -344,8 +315,6 @@ fn presence_post_path_matches_one_instance_per_stage() {
     }
 
     let eng = engine();
-    // Vibrance and saturation are one OKLCH round trip in `apply_presence`: keep them on one
-    // instance so the comparison is about the post pass, not float re-rounding.
     let vib: &[(&str, f32)] = &[("presence.vibrance", 35.0), ("presence.saturation", -15.0)];
     for effect in [
         ("presence.texture", 60.0),
@@ -361,8 +330,6 @@ fn presence_post_path_matches_one_instance_per_stage() {
     }
 }
 
-/// Levels-style Black/White Point: linear remap before Tone, in scene-referred working
-/// space. Defaults are an exact no-op; a closed gap stays finite and non-negative.
 #[test]
 fn tone_presence_black_and_white_points_remap_before_tone() {
     let eng = engine();
@@ -370,7 +337,6 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
         ((v - black / 100.0) / ((white - black) / 100.0).max(1e-3)).max(0.0)
     };
 
-    // Default is exact identity.
     {
         let mut rec = flat_record(&eng, "levels-default", 0.3);
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
@@ -385,7 +351,6 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
         assert_eq!(before, after);
     }
 
-    // Remap correctness: black 20 % / white 100 % maps 0.2 → 0.0 and 0.6 → 0.5.
     {
         let mut rec = flat_record(&eng, "levels-remap", 0.6);
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
@@ -418,7 +383,6 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
         }
     }
 
-    // Extremes and a closed gap: finite, non-negative, no NaN in the rendered output.
     for (black, white) in [(100.0f32, 0.0f32), (100.0, 100.0), (0.0, 0.0)] {
         let mut rec = pattern_record(&eng, "levels-extreme");
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
@@ -437,16 +401,10 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
     }
 }
 
-/// Dehaze's airlight is a whole-frame statistic. It must not depend on whether a preview
-/// proxy exists, on the render scale, on the ROI, or on caching (exports): every path has
-/// to divide by the same atmospheric light.
 #[test]
 fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
     let eng = engine();
-    // A 512 px long edge has a 0.25 probe scale, so a 0.5 fit proxy is fine enough for the
-    // old probe path to have reused it.
     let mut rec = rich_scene(&eng, "dehaze-airlight", 512, 384);
-    // White Balance and Tone below Presence are part of the probe input.
     push(&eng, &mut rec, "builtin.white_balance", |p| {
         p.set("mode", ParamValue::Enum(1));
         p.set("temperature", 7000.0f32);
@@ -461,17 +419,13 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
     }
     let fit = RenderRequest::full(0.5);
 
-    // Direct develop reference (no proxy at all).
     eng.set_proxy_enabled(false);
     let (direct, _) = eng.render_pixels(&rec, fit).unwrap();
 
-    // First proxy render: the probe runs before the proxy is built.
     eng.set_proxy_enabled(true);
     let (first, _) = eng.render_pixels(&rec, fit).unwrap();
     assert_eq!(eng.debug_stats().proxy_builds, 1, "the fit proxy was built");
 
-    // Drop the result and probe caches but keep the proxy: the render must come out
-    // identical. Before the fix the second probe read the proxy and changed the airlight.
     eng.clear_caches();
     let (second, _) = eng.render_pixels(&rec, fit).unwrap();
     assert_eq!(
@@ -479,11 +433,9 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
         "the airlight changed once the preview proxy existed"
     );
 
-    // The f16 proxy base is the only allowed difference from a direct develop.
     let d = max_diff(&first, &direct);
     assert!(d < 0.02, "proxy fit differs from direct by {d}");
 
-    // A ROI tile at fit uses the same whole-frame airlight and base.
     eng.clear_caches();
     let (full, _) = eng.render_pixels(&rec, fit).unwrap();
     let roi = Rect::new(Pt::new(0.25, 0.25), Pt::new(0.75, 0.75));
@@ -512,8 +464,6 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
     }
     assert!(worst < DRIVER_TOL, "dehaze fit ROI differs from full by {worst}");
 
-    // Full scale with the finer proxy cached vs proxy disabled: identical, because a
-    // full-scale render never uses the proxy for its base either.
     eng.set_proxy_enabled(true);
     eng.clear_caches();
     let (cached_full, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
@@ -525,7 +475,6 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
         "full-scale render changed its airlight because a proxy was cached"
     );
 
-    // The export path (caching off) sees the same airlight as the cached render.
     eng.set_proxy_enabled(true);
     let (size, rgb8, _) = eng.render_rgb8(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!(size, cached_full.size);
@@ -542,8 +491,6 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
 fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
     let eng = engine();
 
-    // Tone and a pixel-only Presence fuse with adjacent Pixel tools (White Balance below,
-    // Vignette above) into a single fused pixel unit.
     let mut rec = rich_scene(&eng, "tp-fuse", 96, 64);
     push(&eng, &mut rec, "builtin.white_balance", |p| {
         p.set("mode", ParamValue::Enum(1));
@@ -562,8 +509,6 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
         "White Balance + Tone + pixel-only Presence + Vignette must fuse into 1 pixel unit: {stats:?}"
     );
 
-    // Filter passes only run when non-zero: compare dispatch counts for Texture alone vs
-    // Texture + Clarity + Dehaze.
     let mut tex_only = rich_scene(&eng, "tp-tex-only", 96, 64);
     let id = push(&eng, &mut tex_only, "builtin.presence", |_| {});
     set_path(&eng, &mut tex_only, id, "presence.texture", 40.0);
@@ -580,10 +525,10 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
         .render_pixels(&all_fx, RenderRequest::full(1.0))
         .unwrap();
 
-    // Base resample (1) + texture_h + texture_v + texture_combine (3) = 4 dispatches.
     assert_eq!(
         s_tex.dispatches, 4,
-        "texture-only Presence must skip dehaze, clarity, post and filter_blend: {s_tex:?}"
+        "base resample (1) + texture_h + texture_v + texture_combine (3) = 4 dispatches: \
+         texture-only Presence must skip dehaze, clarity, post and filter_blend: {s_tex:?}"
     );
     assert!(
         s_all.dispatches > s_tex.dispatches + 8,
@@ -652,8 +597,6 @@ fn presence_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
         }
     }
 
-    // ROI render of Dehaze matches the corresponding region of the full render (proving the
-    // whole-frame airlight probe is ROI-invariant as well as tile-invariant).
     let eng = engine();
     eng.set_proxy_enabled(false);
     let mut rec = rich_scene(&eng, "dehaze-roi", TW, TH);
@@ -684,11 +627,11 @@ fn presence_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
             }
         }
     }
-    // Bit exact on most drivers; Mesa 26.2's lavapipe differs by 0.0014. A probe that
-    // missed the ROI would move the airlight, and the whole region, by far more.
     assert!(
         worst < DRIVER_TOL,
-        "dehaze ROI differs from full render by {worst}"
+        "bit exact on most drivers; Mesa 26.2's lavapipe differs by 0.0014. A probe that missed \
+         the ROI would move the airlight, and the whole region, by far more: dehaze ROI differs \
+         from full render by {worst}"
     );
 }
 
@@ -715,8 +658,6 @@ fn luma_stddev(img: &Pixels) -> f32 {
 fn dehaze_reduces_haze_and_negative_dehaze_adds_it() {
     let eng = engine();
     let (w, h) = (256u32, 192u32);
-    // Synthetic clean scene with distinct dark/bright foreground and a bright hazy horizon.
-    // Apply physical atmospheric scattering I = J * t + A * (1 - t).
     let airlight = [0.75f32, 0.78, 0.85];
     let data: Vec<[f32; 4]> = (0..h)
         .flat_map(|y| {
@@ -724,10 +665,8 @@ fn dehaze_reduces_haze_and_negative_dehaze_adds_it() {
                 let fx = x as f32 / w as f32;
                 let fy = y as f32 / h as f32;
                 if fy < 0.25 {
-                    // Pure atmospheric sky band at the top.
                     [airlight[0], airlight[1], airlight[2], 1.0]
                 } else {
-                    // Foreground colorful pattern with genuine dark channels.
                     let checker = if ((x / 16) + (y / 16)).is_multiple_of(2) {
                         1.0
                     } else {
@@ -738,7 +677,6 @@ fn dehaze_reduces_haze_and_negative_dehaze_adds_it() {
                         (0.04 + 0.55 * (1.0 - fx)) * checker,
                         0.02 + 0.35 * ((x as f32 * 0.2).sin() * 0.5 + 0.5) * checker,
                     ];
-                    // Deeper haze near the horizon (fy=0.25), lighter closer (fy=1.0).
                     let t = 0.35 + 0.25 * ((fy - 0.25) / 0.75);
                     [
                         j[0] * t + airlight[0] * (1.0 - t),
@@ -808,14 +746,11 @@ fn texture_changes_mid_frequencies_more_than_high_or_low() {
     let eng = engine();
     let (w, h) = (256u32, 64u32);
 
-    // Measure the RMS change in interior luminance produced by Texture on a pure sinusoidal
-    // grating of spatial period `period_px` centered on middle gray (0.18 linear).
     let response = |period_px: f32, texture: f32| -> (f32, f32) {
         let freq = std::f32::consts::TAU / period_px;
         let data: Vec<[f32; 4]> = (0..h)
             .flat_map(|_| {
                 (0..w).map(move |x| {
-                    // Multiplicative modulation in log2 luminance (±0.35 stops around 0.18).
                     let v = 0.18 * (0.35 * (x as f32 * freq).sin()).exp2();
                     [v, v, v, 1.0]
                 })
@@ -837,7 +772,6 @@ fn texture_changes_mid_frequencies_more_than_high_or_low() {
         set_path(&eng, &mut rec, id, "presence.texture", texture);
         let after = render(&eng, &rec);
 
-        // Interior strip away from borders (x in 32..w-32, y in 16..h-16).
         let mut diff_sq = 0.0f64;
         let mut base_var = 0.0f64;
         let mut out_var = 0.0f64;
@@ -858,7 +792,6 @@ fn texture_changes_mid_frequencies_more_than_high_or_low() {
         (rms_delta, amp_ratio)
     };
 
-    // High frequency (2.5 px — fine noise), Mid frequency (16 px — texture), Low frequency (128 px).
     let (hi_pos, _) = response(2.5, 80.0);
     let (mid_pos, mid_amp_pos) = response(16.0, 80.0);
     let (lo_pos, _) = response(128.0, 80.0);
@@ -886,8 +819,6 @@ fn texture_changes_mid_frequencies_more_than_high_or_low() {
     );
 }
 
-/// Optional visual artifact generator (set `PRISM_BASIC_DEMO_DIR` to write a synthetic hazy
-/// mountain landscape input plus side-by-side before/after crops for Dehaze and Texture).
 #[test]
 fn render_tone_presence_visual_crops() {
     let Ok(out_dir) = std::env::var("PRISM_BASIC_DEMO_DIR") else {
@@ -897,7 +828,6 @@ fn render_tone_presence_visual_crops() {
     std::fs::create_dir_all(&dir).unwrap();
     let eng = engine();
 
-    // Synthesize a 960×640 hazy mountain + textured foreground scene in linear Rec.709.
     let (w, h) = (960u32, 640u32);
     let hash2 = |ix: i32, iy: i32| -> f32 {
         let mut n = (ix.wrapping_mul(374_761_393) ^ iy.wrapping_mul(668_265_263)) as u32;
@@ -924,7 +854,6 @@ fn render_tone_presence_visual_crops() {
         let fy = y as f32 / h as f32;
         for x in 0..w {
             let fx = x as f32 / w as f32;
-            // Ridgelinks for three mountain ranges.
             let ridge_far =
                 0.34 - 0.10 * (fx * 5.2 + 0.5).sin().abs() - 0.04 * smooth_noise(fx * 9.0, 1.3);
             let ridge_mid =
@@ -933,7 +862,6 @@ fn render_tone_presence_visual_crops() {
                 0.68 - 0.05 * (fx * 4.0 + 0.2).sin() - 0.03 * smooth_noise(fx * 18.0, 9.1);
 
             let (j, t) = if fy < ridge_far {
-                // Hazy sky gradient.
                 let sky_t = (fy / ridge_far.max(0.01)).clamp(0.0, 1.0);
                 let sky = [
                     0.35 + 0.35 * sky_t,
@@ -942,11 +870,9 @@ fn render_tone_presence_visual_crops() {
                 ];
                 (sky, 0.25)
             } else if fy < ridge_mid {
-                // Distant pine ridge (heavily hazed).
                 let tex = 0.65 + 0.7 * fbm(x as f32 / 14.0, y as f32 / 14.0);
                 ([0.07 * tex, 0.12 * tex, 0.14 * tex], 0.32)
             } else if fy < ridge_near {
-                // Midground forested slopes with rich mid-frequency foliage texture.
                 let foliage = 0.55
                     + 0.45 * smooth_noise(x as f32 / 8.0, y as f32 / 8.0)
                     + 0.25 * smooth_noise(x as f32 / 3.5, y as f32 / 3.5);
@@ -960,7 +886,6 @@ fn render_tone_presence_visual_crops() {
                     0.50,
                 )
             } else {
-                // Foreground rocky meadow with crisp medium-scale stone/grass texture + fine noise.
                 let med = smooth_noise(x as f32 / 7.0, y as f32 / 7.0);
                 let fine = hash2(x as i32, y as i32) - 0.5;
                 let rock = (0.45 + 0.85 * med + 0.06 * fine).clamp(0.05, 1.5);
@@ -1003,13 +928,11 @@ fn render_tone_presence_visual_crops() {
         .save(dir.join("hazy_landscape.png"))
         .unwrap();
 
-    // Dehaze +75 vs Before (crop across sky + distant/mid mountain ridges).
     let mut dz_rec = make("demo-dehaze");
     let did = push(&eng, &mut dz_rec, "builtin.presence", |_| {});
     set_path(&eng, &mut dz_rec, did, "presence.dehaze", 75.0);
     let dz_px = render(&eng, &dz_rec);
 
-    // Texture +85 vs Before (crop across textured foreground meadow + mid foliage).
     let mut tx_rec = make("demo-texture");
     let tid = push(&eng, &mut tx_rec, "builtin.presence", |_| {});
     set_path(&eng, &mut tx_rec, tid, "presence.texture", 85.0);
@@ -1057,8 +980,6 @@ fn render_tone_presence_visual_crops() {
     );
 }
 
-/// The panel schemas follow Lightroom's Basic panel: Tone (with Levels as a final extra
-/// section), then Presence.
 #[test]
 fn tone_and_presence_schemas_match_lightroom_section_order() {
     use prism_core::params::ParamKind;

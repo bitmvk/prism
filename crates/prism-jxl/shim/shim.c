@@ -1,6 +1,3 @@
-/* Prism's encode shim over libjxl: one flat call (src/lib.rs mirrors PrismJxlParams), so no
- * libjxl struct layout has to be repeated in Rust. Encodes one frame, optionally with an Exif
- * box, into a malloc'ed buffer the caller frees with prism_jxl_free. */
 #include <jxl/encode.h>
 #include <jxl/thread_parallel_runner.h>
 #include <stdint.h>
@@ -11,27 +8,21 @@
 typedef struct {
   uint32_t width;
   uint32_t height;
-  /* 3 (RGB) or 4 (RGBA), interleaved. */
   uint32_t channels;
-  /* 8 (uint8 samples) or 16 (native-endian uint16 samples). */
   uint32_t bits;
-  /* Non-zero: mathematically lossless; else lossy at `quality`. */
   int32_t lossless;
-  /* 0..100, as libjxl's JxlEncoderDistanceFromQuality. */
   float quality;
-  /* libjxl effort, 1..10. */
   int32_t effort;
-  /* An enum colour encoding (JxlPrimaries / JxlTransferFunction, D65 white), used when
-   * icc_len is 0. transfer 65535 is a pure gamma: encoded = linear^gamma. */
   int32_t primaries;
   int32_t transfer;
-  double gamma;
+  double encoding_gamma;
   const uint8_t *icc;
   size_t icc_len;
-  /* An Exif box's contents (4-byte offset, then the TIFF block), or none. */
-  const uint8_t *exif;
-  size_t exif_len;
+  const uint8_t *exif_box;
+  size_t exif_box_len;
 } PrismJxlParams;
+
+enum { INITIAL_OUTPUT_CAPACITY = 1 << 20 };
 
 static int fail(char *err, size_t err_len, const char *what, JxlEncoder *enc) {
   snprintf(err, err_len, "%s (libjxl error %d)", what, enc ? (int)JxlEncoderGetError(enc) : 0);
@@ -40,7 +31,6 @@ static int fail(char *err, size_t err_len, const char *what, JxlEncoder *enc) {
 
 void prism_jxl_free(uint8_t *out) { free(out); }
 
-/* Returns 1 with *out / *out_len set, or 0 with a message in err. */
 int prism_jxl_encode(const PrismJxlParams *p, const void *pixels, size_t pixels_len,
                      uint8_t **out, size_t *out_len, char *err, size_t err_len) {
   int ok = 0;
@@ -57,7 +47,7 @@ int prism_jxl_encode(const PrismJxlParams *p, const void *pixels, size_t pixels_
     ok = fail(err, err_len, "threads", enc);
     goto done;
   }
-  if (p->exif_len > 0 && JxlEncoderUseBoxes(enc) != JXL_ENC_SUCCESS) {
+  if (p->exif_box_len > 0 && JxlEncoderUseBoxes(enc) != JXL_ENC_SUCCESS) {
     ok = fail(err, err_len, "boxes", enc);
     goto done;
   }
@@ -89,7 +79,7 @@ int prism_jxl_encode(const PrismJxlParams *p, const void *pixels, size_t pixels_
     c.white_point = JXL_WHITE_POINT_D65;
     c.primaries = (JxlPrimaries)p->primaries;
     c.transfer_function = (JxlTransferFunction)p->transfer;
-    c.gamma = p->gamma;
+    c.gamma = p->encoding_gamma;
     c.rendering_intent = JXL_RENDERING_INTENT_RELATIVE;
     if (JxlEncoderSetColorEncoding(enc, &c) != JXL_ENC_SUCCESS) {
       ok = fail(err, err_len, "colour encoding", enc);
@@ -113,8 +103,8 @@ int prism_jxl_encode(const PrismJxlParams *p, const void *pixels, size_t pixels_
     goto done;
   }
 
-  if (p->exif_len > 0) {
-    if (JxlEncoderAddBox(enc, "Exif", p->exif, p->exif_len, JXL_FALSE) != JXL_ENC_SUCCESS) {
+  if (p->exif_box_len > 0) {
+    if (JxlEncoderAddBox(enc, "Exif", p->exif_box, p->exif_box_len, JXL_FALSE) != JXL_ENC_SUCCESS) {
       ok = fail(err, err_len, "Exif box", enc);
       goto done;
     }
@@ -129,7 +119,7 @@ int prism_jxl_encode(const PrismJxlParams *p, const void *pixels, size_t pixels_
   }
   JxlEncoderCloseInput(enc);
 
-  size_t cap = 1 << 20, size = 0;
+  size_t cap = INITIAL_OUTPUT_CAPACITY, size = 0;
   buf = malloc(cap);
   for (;;) {
     if (!buf) {

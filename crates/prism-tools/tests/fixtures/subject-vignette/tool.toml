@@ -1,0 +1,32 @@
+id = "example.subject_vignette"
+version = 1
+name = "Subject Vignette"
+icon = "icon.svg"
+placement = "late"
+category = "effects"
+identity_at_default = true
+
+bake_params = []
+
+[luau]
+api = 1
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "amount"
+label = "Amount"
+kind = { float = { default = 0.0, min = 0.0, max = 100.0 } }
+
+[[params]]
+key = "size"
+label = "Size"
+kind = { float = { default = 50.0, min = 1.0, max = 100.0 } }
+
+[[params]]
+key = "subject"
+label = "Subject"
+kind = "blob"
+hidden = true

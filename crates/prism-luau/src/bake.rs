@@ -1,17 +1,3 @@
-//! Images in Luau (`docs/formats/tool-luau.md`, "bake" and "probe"): the image userdata, the
-//! bulk helpers (`prism.blob`, `prism.blur`, `prism.resize`, `prism.histogram`,
-//! `prism.min_filter`) and `prism.ml`.
-//!
-//! Pixels stay in Rust: an [`Image`] is userdata holding `w × h × channels` f32 samples, so a
-//! photo doesn't land in the VM's heap. What a bake allocates is counted against
-//! [`crate::BAKE_BUFFERS`] instead ([`Budget`]). The helpers and `prism.ml` run in Rust with
-//! the bake's clock paused ([`crate::Clock::pause`]): only Luau time counts toward
-//! [`crate::BAKE_TIME`].
-//!
-//! The helpers work while a `probe` or a bake runs ([`Pixels`] is set), `prism.ml` only in a
-//! bake ([`BakeState`]; `models` and `input_size` in `bake_size` too). Elsewhere they raise
-//! "prism.blob is only available in probe and bake". Methods of an image work whenever.
-
 use crate::Clock;
 use mlua::{AnyUserData, Lua, Table, UserData, UserDataMethods, UserDataRef, Value, Variadic};
 use prism_core::color::WorkingSpace;
@@ -21,22 +7,12 @@ use prism_core::tool::{Blob, BlobData, CpuImage, Ctx};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-/// Longest side of an image a script makes (`prism.blob`, `prism.resize`).
 pub const MAX_SIDE: u32 = 16384;
-/// Most bins `prism.histogram` counts into.
 const MAX_BINS: usize = 4096;
 
-// ── ML ──────────────────────────────────────────────────────────────
-
-/// What `prism.ml` runs on: the app's installed mask models (`prism-tools` implements it
-/// over its `MaskRunner`). Errors become `nil, message` in Luau.
 pub trait Ml: Send + Sync {
-    /// The installed ids of `kind` this device runs.
     fn models(&self, kind: MlKind) -> Vec<String>;
 
-    /// The subject of `image` (linear RGBA in `working`): one alpha in 0..=1 per pixel,
-    /// row-major. Runs `model`, else the model chosen in the app's settings. Fails with
-    /// "no subject model installed" when there is none, or when `model` isn't installed.
     fn subject(
         &self,
         image: &CpuImage,
@@ -45,10 +21,6 @@ pub trait Ml: Send + Sync {
         model: Option<&str>,
     ) -> Result<Vec<f32>, String>;
 
-    /// `coarse` (`coarse_size` alphas) refined along its edge by matting at `image`'s
-    /// resolution: one alpha per pixel of `image`. Runs `model`, else the matting file
-    /// chosen in the app's settings. Fails with "no matting model installed" when there is
-    /// none, or when `model` isn't installed.
     fn matting(
         &self,
         image: &CpuImage,
@@ -58,10 +30,6 @@ pub trait Ml: Send + Sync {
         model: Option<&str>,
     ) -> Result<Vec<f32>, String>;
 
-    /// The subject of `image` as the app's AI mask layers make it: `model` (else the chosen
-    /// one) at `quality`, then the refinement set in the app's settings (a second pass over
-    /// the subject, matting along its edge). The mask comes at the size that leaves it (the
-    /// model's output, the two-pass grid, or `image`'s after matting), as `(size, alphas)`.
     fn refined(
         &self,
         image: &CpuImage,
@@ -70,20 +38,15 @@ pub trait Ml: Send + Sync {
         model: Option<&str>,
     ) -> Result<(Size, Vec<f32>), String>;
 
-    /// The long edge, in px, of the input `model` (else the chosen one) takes at `quality`,
-    /// with `refine` the larger input the app's refinement asks for; `None` when the model
-    /// isn't installed.
     fn input_size(&self, quality: MlQuality, model: Option<&str>, refine: bool) -> Option<u32>;
 }
 
-/// A kind of model `prism.ml.models` lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MlKind {
     Subject,
     Matting,
 }
 
-/// `prism.ml.subject`'s `quality`: which of a model's input sizes it runs at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MlQuality {
     Fast,
@@ -91,30 +54,24 @@ pub enum MlQuality {
     Best,
 }
 
-/// Finds a bake's [`Ml`] in its context (the app's mask models in its tool data); `None`
-/// where there are none, and `prism.ml` then has no models.
 pub type MlFor = Arc<dyn Fn(&Ctx) -> Option<Arc<dyn Ml>> + Send + Sync>;
 
-// ── memory ──────────────────────────────────────────────────────────
-
-/// Bytes of image data a VM's live images may hold.
 pub(crate) struct Budget {
-    live: AtomicUsize,
-    cap: usize,
+    live_bytes: AtomicUsize,
+    cap_bytes: usize,
 }
 
 impl Budget {
-    pub(crate) fn new(cap: usize) -> Arc<Self> {
+    pub(crate) fn new(cap_bytes: usize) -> Arc<Self> {
         Arc::new(Self {
-            live: AtomicUsize::new(0),
-            cap,
+            live_bytes: AtomicUsize::new(0),
+            cap_bytes,
         })
     }
 
-    /// Reserves `bytes`, or fails when that would pass the cap.
     fn lease(self: &Arc<Self>, bytes: usize) -> mlua::Result<Lease> {
-        let ok = self.live.try_update(Ordering::Relaxed, Ordering::Relaxed, |live| {
-            live.checked_add(bytes).filter(|n| *n <= self.cap)
+        let ok = self.live_bytes.try_update(Ordering::Relaxed, Ordering::Relaxed, |live| {
+            live.checked_add(bytes).filter(|n| *n <= self.cap_bytes)
         });
         match ok {
             Ok(_) => Ok(Lease {
@@ -123,13 +80,12 @@ impl Budget {
             }),
             Err(_) => Err(mlua::Error::runtime(format!(
                 "images would use more than {} MB",
-                self.cap >> 20
+                self.cap_bytes >> 20
             ))),
         }
     }
 }
 
-/// An image's share of its VM's [`Budget`], given back when the image is collected.
 struct Lease {
     budget: Arc<Budget>,
     bytes: usize,
@@ -137,34 +93,25 @@ struct Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.budget.live.fetch_sub(self.bytes, Ordering::Relaxed);
+        self.budget.live_bytes.fetch_sub(self.bytes, Ordering::Relaxed);
     }
 }
 
-// ── the image ───────────────────────────────────────────────────────
-
-/// How an image is stored when a bake returns it as a blob.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Format {
-    /// Values in 0..=1, quantised to 1/255 (masks); a quarter of the size.
     U8,
-    /// Any value.
     F32,
 }
 
-/// `w × h × channels` f32 samples, row-major with channels interleaved: the bake's input
-/// (working-space linear RGBA, [`Format::F32`]), and every image a script makes.
 pub(crate) struct Image {
     size: Size,
     channels: usize,
     format: Format,
     data: Vec<f32>,
-    /// `None` for the input, which the engine made.
     _lease: Option<Lease>,
 }
 
 impl Image {
-    /// The bake's input, without a copy.
     pub(crate) fn input(img: CpuImage) -> Self {
         Self {
             size: img.size,
@@ -175,8 +122,6 @@ impl Image {
         }
     }
 
-    /// A new image of `size × channels` samples made by `fill` (given the zeroed data),
-    /// leased from the bake's budget before anything is allocated.
     fn make(
         lua: &Lua,
         size: Size,
@@ -185,16 +130,7 @@ impl Image {
         fill: impl FnOnce(&mut Vec<f32>),
     ) -> mlua::Result<Self> {
         let n = size.w as usize * size.h as usize * channels;
-        let budget = budget(lua)?;
-        // Luau's collector doesn't see the images' data: when the budget runs out, collect the
-        // images the script dropped and try again.
-        let lease = match budget.lease(n * 4) {
-            Ok(l) => l,
-            Err(_) => {
-                lua.gc_collect()?;
-                budget.lease(n * 4)?
-            }
-        };
+        let lease = lease_collecting_dropped_images(lua, &budget(lua)?, n * size_of::<f32>())?;
         let mut data = vec![0.0; n];
         fill(&mut data);
         Ok(Self {
@@ -206,7 +142,6 @@ impl Image {
         })
     }
 
-    /// Index of pixel (`x`, `y`)'s first sample; fails outside the image.
     fn at(&self, x: f64, y: f64) -> mlua::Result<usize> {
         let (w, h) = (self.size.w as f64, self.size.h as f64);
         if !(x.fract() == 0.0 && y.fract() == 0.0 && (0.0..w).contains(&x) && (0.0..h).contains(&y)) {
@@ -222,12 +157,10 @@ impl Image {
         self.size.w as usize * self.channels
     }
 
-    /// A row index, checked.
     fn row(&self, y: f64) -> mlua::Result<usize> {
         self.at(0.0, y).map(|i| i / self.row_len().max(1))
     }
 
-    /// The image as RGBA for the models; it must have 4 channels.
     fn cpu(&self, what: &str) -> mlua::Result<CpuImage> {
         if self.channels != 4 {
             return Err(mlua::Error::runtime(format!(
@@ -241,7 +174,6 @@ impl Image {
         })
     }
 
-    /// The image as a blob for the edit record.
     pub(crate) fn to_blob(&self) -> Blob {
         Blob {
             width: self.size.w,
@@ -277,8 +209,6 @@ impl UserData for Image {
             }
             Ok(())
         });
-        // `for y, row in img:rows()`: each row as a buffer of little-endian f32 samples,
-        // channels interleaved (`buffer.readf32(row, (x * channels + c) * 4)`). A copy.
         m.add_function("rows", |lua, ud: AnyUserData| {
             let h = ud.borrow::<Image>()?.size.h;
             let next = AtomicU32::new(0);
@@ -294,7 +224,6 @@ impl UserData for Image {
                 Ok((Value::Number(y as f64), Value::Buffer(lua.create_buffer(bytes)?)))
             })
         });
-        // `img:set_row(y, row)`: row `y` from a buffer laid out as `rows` gives it.
         m.add_method_mut("set_row", |_, img, (y, buf): (f64, mlua::Buffer)| {
             let y = img.row(y)?;
             let n = img.row_len();
@@ -318,29 +247,21 @@ impl UserData for Image {
     }
 }
 
-// ── the call's state ────────────────────────────────────────────────
-
-/// Set in the VM's app data while a `probe` or `bake` runs: the image helpers work then.
 pub(crate) struct Pixels {
     pub working: WorkingSpace,
 }
 
-/// What `prism.ml` needs, set in the VM's app data while a bake (or `bake_size`) runs.
 pub(crate) struct BakeState {
     pub ml: Option<Arc<dyn Ml>>,
-    /// The caller's [`prism_core::tool::BakeCtx::cancel`]: the VM's interrupt stops the
-    /// bake once it is set.
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// The working space of the running `probe` or `bake`; an error elsewhere.
 fn pixels(lua: &Lua, what: &str) -> mlua::Result<WorkingSpace> {
     (lua.app_data_ref::<Pixels>())
         .map(|p| p.working)
         .ok_or_else(|| mlua::Error::runtime(format!("{what} is only available in probe and bake")))
 }
 
-/// The running bake's models; an error elsewhere.
 fn ml_state(lua: &Lua, what: &str) -> mlua::Result<Option<Arc<dyn Ml>>> {
     (lua.app_data_ref::<BakeState>())
         .map(|s| s.ml.clone())
@@ -353,7 +274,6 @@ fn budget(lua: &Lua) -> mlua::Result<Arc<Budget>> {
         .ok_or_else(|| mlua::Error::runtime("no image budget"))
 }
 
-/// Runs host work `f` with the VM's clock paused (any hook's, not only a bake's).
 pub(crate) fn paused<R>(lua: &Lua, f: impl FnOnce() -> R) -> R {
     match lua.app_data_ref::<Clock>().map(|c| c.clone()) {
         Some(clock) => clock.pause(f),
@@ -361,7 +281,6 @@ pub(crate) fn paused<R>(lua: &Lua, f: impl FnOnce() -> R) -> R {
     }
 }
 
-/// Argument `n` of `what` as an image.
 fn image_arg(v: &Value, what: &str, n: usize) -> mlua::Result<UserDataRef<Image>> {
     match v {
         Value::UserData(ud) if ud.is::<Image>() => ud.borrow::<Image>(),
@@ -372,7 +291,6 @@ fn image_arg(v: &Value, what: &str, n: usize) -> mlua::Result<UserDataRef<Image>
     }
 }
 
-/// A whole number in `lo..=hi`, for sizes and counts.
 fn count(v: f64, lo: u32, hi: u32, what: &str) -> mlua::Result<u32> {
     if v.fract() != 0.0 || !(lo as f64..=hi as f64).contains(&v) {
         return Err(mlua::Error::runtime(format!("{what} must be a whole number in {lo}..={hi}, not {v}")));
@@ -380,7 +298,6 @@ fn count(v: f64, lo: u32, hi: u32, what: &str) -> mlua::Result<u32> {
     Ok(v as u32)
 }
 
-/// The fields of an options table, checked against `keys`.
 fn options(t: Option<Table>, keys: &[&str], what: &str) -> mlua::Result<Vec<Value>> {
     let Some(t) = t else {
         return Ok(vec![Value::Nil; keys.len()]);
@@ -403,10 +320,6 @@ fn opt_string(v: Value, what: &str) -> mlua::Result<Option<String>> {
     }
 }
 
-// ── prism.* ─────────────────────────────────────────────────────────
-
-/// Adds the image functions to `prism`: `blob`, `blur`, `resize`, `histogram`,
-/// `min_filter` and the `ml` table.
 pub(crate) fn register(lua: &Lua, prism: &Table) -> mlua::Result<()> {
     prism.raw_set("blob", lua.create_function(blob)?)?;
     prism.raw_set("blur", lua.create_function(blur)?)?;
@@ -423,8 +336,6 @@ pub(crate) fn register(lua: &Lua, prism: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
-/// `prism.blob(w, h, channels, format?)`: a new image of zeros; `format` is `"u8"` (the
-/// default) or `"f32"`.
 fn blob(lua: &Lua, (w, h, channels, format): (f64, f64, f64, Option<String>)) -> mlua::Result<Value> {
     pixels(lua, "prism.blob")?;
     let size = Size::new(count(w, 1, MAX_SIDE, "width")?, count(h, 1, MAX_SIDE, "height")?);
@@ -438,8 +349,6 @@ fn blob(lua: &Lua, (w, h, channels, format): (f64, f64, f64, Option<String>)) ->
     lua.create_userdata(img).map(Value::UserData)
 }
 
-/// `prism.blur(img, sigma)`: a Gaussian blur of `sigma` px (three box blurs), edges
-/// clamped; a new image like `img`.
 fn blur(lua: &Lua, (src, sigma): (Value, f64)) -> mlua::Result<Value> {
     pixels(lua, "prism.blur")?;
     let src = image_arg(&src, "prism.blur", 1)?;
@@ -455,8 +364,6 @@ fn blur(lua: &Lua, (src, sigma): (Value, f64)) -> mlua::Result<Value> {
     lua.create_userdata(img).map(Value::UserData)
 }
 
-/// `prism.resize(img, w, h)`: `img` resampled to `w × h` (bilinear when enlarging, a
-/// tent filter as wide as the step when shrinking); a new image like `img`.
 fn resize(lua: &Lua, (src, w, h): (Value, f64, f64)) -> mlua::Result<Value> {
     pixels(lua, "prism.resize")?;
     let src = image_arg(&src, "prism.resize", 1)?;
@@ -469,9 +376,6 @@ fn resize(lua: &Lua, (src, w, h): (Value, f64, f64)) -> mlua::Result<Value> {
     lua.create_userdata(img).map(Value::UserData)
 }
 
-/// `prism.histogram(img, channel, bins?)`: counts of channel `channel` (1-based, or
-/// `"luma"`: working-space luminance of a 3- or 4-channel image) in `bins` (default 256)
-/// equal bins over 0..=1; values outside land in the end bins, NaN in none.
 fn histogram(lua: &Lua, (src, channel, bins): (Value, Value, Option<f64>)) -> mlua::Result<Table> {
     let working = pixels(lua, "prism.histogram")?;
     let src = image_arg(&src, "prism.histogram", 1)?;
@@ -508,9 +412,6 @@ fn histogram(lua: &Lua, (src, channel, bins): (Value, Value, Option<f64>)) -> ml
     lua.create_sequence_from(counts.into_iter().map(|n| n as f64))
 }
 
-/// `prism.min_filter(img, radius)`: each channel's minimum over the `(2 radius + 1)²` square
-/// around each pixel, the square cut at the image's edges; NaN samples count as +infinity.
-/// A new image like `img`.
 fn min_filter(lua: &Lua, (src, radius): (Value, f64)) -> mlua::Result<Value> {
     pixels(lua, "prism.min_filter")?;
     let src = image_arg(&src, "prism.min_filter", 1)?;
@@ -526,7 +427,6 @@ fn min_filter(lua: &Lua, (src, radius): (Value, f64)) -> mlua::Result<Value> {
     lua.create_userdata(img).map(Value::UserData)
 }
 
-/// `prism.ml.models(kind)`: the installed ids of `"subject"` or `"matting"` models.
 fn ml_models(lua: &Lua, kind: String) -> mlua::Result<Table> {
     let ml = ml_state(lua, "prism.ml.models")?;
     let kind = match kind.as_str() {
@@ -538,7 +438,6 @@ fn ml_models(lua: &Lua, kind: String) -> mlua::Result<Table> {
     lua.create_sequence_from(ids)
 }
 
-/// An ML call's result: a 1-channel u8 image at `size`, else `nil, message`.
 fn ml_result(lua: &Lua, size: Size, r: Result<Vec<f32>, String>) -> mlua::Result<(Value, Option<String>)> {
     let values = match r {
         Ok(v) if v.len() == size.w as usize * size.h as usize => v,
@@ -549,8 +448,6 @@ fn ml_result(lua: &Lua, size: Size, r: Result<Vec<f32>, String>) -> mlua::Result
     Ok((Value::UserData(lua.create_userdata(img)?), None))
 }
 
-/// `prism.ml.subject`'s and `prism.ml.input_size`'s options: `{quality = "fast" |
-/// "balanced" | "best", model = id, refine = boolean}`.
 fn subject_options(opts: Option<Table>, what: &str) -> mlua::Result<(MlQuality, Option<String>, bool)> {
     let [quality, model, refine]: [Value; 3] =
         options(opts, &["quality", "model", "refine"], what)?.try_into().unwrap();
@@ -572,8 +469,6 @@ fn subject_options(opts: Option<Table>, what: &str) -> mlua::Result<(MlQuality, 
     Ok((quality, opt_string(model, "model")?, refine))
 }
 
-/// `prism.ml.subject(img, {quality, model, refine})`: the subject's alpha at `img`'s size
-/// (with `refine`, at the size the app's refinement leaves it), or `nil, message`.
 fn ml_subject(lua: &Lua, (src, opts): (Value, Option<Table>)) -> mlua::Result<(Value, Option<String>)> {
     const WHAT: &str = "prism.ml.subject";
     let ml = ml_state(lua, WHAT)?;
@@ -594,9 +489,6 @@ fn ml_subject(lua: &Lua, (src, opts): (Value, Option<Table>)) -> mlua::Result<(V
     paused(lua, || ml_result(lua, src.size, r))
 }
 
-/// `prism.ml.input_size({quality, model, refine})`: the long edge `prism.ml.subject` with
-/// these options wants its image at, or nil when the model isn't installed. Works in
-/// `bake_size` too.
 fn ml_input_size(lua: &Lua, opts: Option<Table>) -> mlua::Result<Option<u32>> {
     const WHAT: &str = "prism.ml.input_size";
     let ml = ml_state(lua, WHAT)?;
@@ -604,8 +496,6 @@ fn ml_input_size(lua: &Lua, opts: Option<Table>) -> mlua::Result<Option<u32>> {
     Ok(ml.and_then(|ml| paused(lua, || ml.input_size(quality, model.as_deref(), refine))))
 }
 
-/// `prism.ml.matting(img, coarse, {model = id})`: `coarse` (a 1-channel image) refined
-/// along its edge, at `img`'s size, or `nil, message`.
 fn ml_matting(lua: &Lua, (src, coarse, opts): (Value, Value, Option<Table>)) -> mlua::Result<(Value, Option<String>)> {
     const WHAT: &str = "prism.ml.matting";
     let ml = ml_state(lua, WHAT)?;
@@ -625,10 +515,6 @@ fn ml_matting(lua: &Lua, (src, coarse, opts): (Value, Value, Option<Table>)) -> 
     paused(lua, || ml_result(lua, src.size, r))
 }
 
-// ── what a bake returns ─────────────────────────────────────────────
-
-/// A bake's result, `{name = image}`, as blobs of the tool's `blob` params, sorted by
-/// name.
 pub(crate) fn blobs_from_lua(specs: &[ParamSpec], v: &Value) -> Result<Vec<(String, Blob)>, String> {
     let Value::Table(t) = v else {
         return Err(format!("bake: expected a table of images, got {}", crate::values::type_of(v)));
@@ -650,27 +536,31 @@ pub(crate) fn blobs_from_lua(specs: &[ParamSpec], v: &Value) -> Result<Vec<(Stri
     Ok(out)
 }
 
-// ── pixel work ──────────────────────────────────────────────────────
+fn lease_collecting_dropped_images(lua: &Lua, budget: &Arc<Budget>, bytes: usize) -> mlua::Result<Lease> {
+    match budget.lease(bytes) {
+        Ok(l) => Ok(l),
+        Err(_) => {
+            lua.gc_collect()?;
+            budget.lease(bytes)
+        }
+    }
+}
 
-/// Blurs `data` (`size × ch`) in place: three box blurs per axis, which together approach
-/// a Gaussian of `sigma` px and cost the same at any `sigma`. Edges are clamped.
 fn gaussian(data: &mut [f32], size: Size, ch: usize, sigma: f64) {
     let (w, h) = (size.w as usize, size.h as usize);
     for r in box_radii(sigma) {
         if r == 0 {
             continue;
         }
-        // Rows: `h` lines of `w` px, px `ch` apart; then columns.
         box_lines(data, h, w, ch, w * ch, ch, r);
         box_lines(data, w, h, w * ch, ch, ch, r);
     }
 }
 
-/// Radii of the three box blurs approaching a Gaussian of `sigma` (widths `2r + 1` whose
-/// variances add up to `sigma²`, after W. Wells, "Efficient synthesis of Gaussian filters by
-/// cascaded uniform filters", 1986).
-fn box_radii(sigma: f64) -> [usize; 3] {
-    let n = 3.0;
+const BOX_BLUR_PASSES: usize = 3;
+
+fn box_radii(sigma: f64) -> [usize; BOX_BLUR_PASSES] {
+    let n = BOX_BLUR_PASSES as f64;
     let ideal = (12.0 * sigma * sigma / n + 1.0).sqrt();
     let mut lo = ideal.floor() as i64;
     if lo % 2 == 0 {
@@ -685,15 +575,13 @@ fn box_radii(sigma: f64) -> [usize; 3] {
     })
 }
 
-/// One box blur of radius `r` along `lines` lines of `len` px: line `i`'s px `j`, channel
-/// `c`, is at `i * line_step + j * step + c`.
-fn box_lines(data: &mut [f32], lines: usize, len: usize, step: usize, line_step: usize, ch: usize, r: usize) {
+fn box_lines(data: &mut [f32], lines: usize, len: usize, px_step: usize, line_step: usize, ch: usize, r: usize) {
     let mut line = vec![0.0f32; len];
     let at = |j: i64| j.clamp(0, len as i64 - 1) as usize;
     let k = 1.0 / (2 * r + 1) as f64;
     for i in 0..lines {
         for c in 0..ch {
-            let idx = |j: usize| i * line_step + j * step + c;
+            let idx = |j: usize| i * line_step + j * px_step + c;
             for (j, v) in line.iter_mut().enumerate() {
                 *v = data[idx(j)];
             }
@@ -706,41 +594,34 @@ fn box_lines(data: &mut [f32], lines: usize, len: usize, step: usize, line_step:
     }
 }
 
-/// A running minimum of radius `r` along `lines` lines of `len` px, laid out as for
-/// [`box_lines`]: each px becomes the least of the px within `r` of it on its line (NaN as
-/// +infinity). A monotone queue of candidates, so it costs the same at any `r`.
-fn min_lines(data: &mut [f32], lines: usize, len: usize, step: usize, line_step: usize, ch: usize, r: usize) {
-    let key = |v: f32| if v.is_nan() { f32::INFINITY } else { v };
+fn min_lines(data: &mut [f32], lines: usize, len: usize, px_step: usize, line_step: usize, ch: usize, r: usize) {
+    let nan_as_infinity = |v: f32| if v.is_nan() { f32::INFINITY } else { v };
     let mut line = vec![0.0f32; len];
-    // Indices into `line`, their values increasing from front to back.
-    let mut queue = std::collections::VecDeque::with_capacity(len);
+    let mut increasing_candidates = std::collections::VecDeque::with_capacity(len);
     for i in 0..lines {
         for c in 0..ch {
-            let idx = |j: usize| i * line_step + j * step + c;
+            let idx = |j: usize| i * line_step + j * px_step + c;
             for (j, v) in line.iter_mut().enumerate() {
-                *v = key(data[idx(j)]);
+                *v = nan_as_infinity(data[idx(j)]);
             }
-            queue.clear();
-            // Px `j` enters when the window of px `j - r` is computed.
+            increasing_candidates.clear();
             for j in 0..len + r {
                 if j < len {
-                    while queue.back().is_some_and(|&b: &usize| line[b] >= line[j]) {
-                        queue.pop_back();
+                    while increasing_candidates.back().is_some_and(|&b: &usize| line[b] >= line[j]) {
+                        increasing_candidates.pop_back();
                     }
-                    queue.push_back(j);
+                    increasing_candidates.push_back(j);
                 }
                 let Some(out) = j.checked_sub(r) else { continue };
-                while queue.front().is_some_and(|&f| f + r < out) {
-                    queue.pop_front();
+                while increasing_candidates.front().is_some_and(|&f| f + r < out) {
+                    increasing_candidates.pop_front();
                 }
-                data[idx(out)] = line[queue[0]];
+                data[idx(out)] = line[increasing_candidates[0]];
             }
         }
     }
 }
 
-/// The source px and weights each of `dst` output px reads along an axis of `src` px: a
-/// tent as wide as the step when shrinking (bilinear when enlarging), edges clamped.
 fn taps(src: u32, dst: u32) -> Vec<Vec<(usize, f32)>> {
     let scale = src as f64 / dst as f64;
     let s = scale.max(1.0);
@@ -760,7 +641,6 @@ fn taps(src: u32, dst: u32) -> Vec<Vec<(usize, f32)>> {
         .collect()
 }
 
-/// `data` (`size × ch`) resampled to `to`, rows then columns ([`taps`]).
 fn resample(data: &[f32], size: Size, ch: usize, to: Size) -> Vec<f32> {
     let (w, h, tw, th) = (size.w as usize, size.h as usize, to.w as usize, to.h as usize);
     let tx = taps(size.w, to.w);
@@ -801,7 +681,6 @@ mod tests {
         let mut flat = vec![0.25; 9 * 7 * 2];
         gaussian(&mut flat, size, 2, 3.0);
         assert!(flat.iter().all(|v| (v - 0.25).abs() < 1e-6));
-        // A dot spreads out symmetrically.
         let mut dot = vec![0.0; 9 * 7];
         dot[3 * 9 + 4] = 1.0;
         gaussian(&mut dot, size, 1, 2.0);
@@ -852,17 +731,13 @@ mod tests {
 
     #[test]
     fn resample_is_bilinear_up_and_averages_down() {
-        // Same size: unchanged.
         let data: Vec<f32> = (0..12).map(|v| v as f32).collect();
-        assert_eq!(resample(&data, Size::new(4, 3), 1, Size::new(4, 3)), data);
-        // 2 px to 4: bilinear between texel centres, edges clamped.
+        assert_eq!(resample(&data, Size::new(4, 3), 1, Size::new(4, 3)), data, "same size: unchanged");
         let up = resample(&[0.0, 1.0], Size::new(2, 1), 1, Size::new(4, 1));
-        assert_eq!(up, vec![0.0, 0.25, 0.75, 1.0]);
-        // 4 px to 2: each output is a tent over its pair and their neighbours.
+        assert_eq!(up, vec![0.0, 0.25, 0.75, 1.0], "enlarging: bilinear between texel centres, edges clamped");
         let down = resample(&[0.0, 0.0, 1.0, 1.0], Size::new(4, 1), 1, Size::new(2, 1));
-        assert_eq!(down, vec![0.125, 0.875]);
-        // 4 to 1: the mean.
+        assert_eq!(down, vec![0.125, 0.875], "shrinking: a tent over each pair and its neighbours");
         let one = resample(&[0.0, 1.0, 2.0, 3.0], Size::new(4, 1), 1, Size::new(1, 1));
-        assert!((one[0] - 1.5).abs() < 1e-6);
+        assert!((one[0] - 1.5).abs() < 1e-6, "shrinking to 1 px: the mean");
     }
 }

@@ -1,6 +1,3 @@
-//! White Balance's As Shot and Custom modes against a source's as-shot white
-//! (`SourceImage::as_shot`, which the raw decoder fills; set by hand here).
-
 mod common;
 use common::*;
 use prism_core::color::{Cct, Chromaticity, Primaries, bradford, cct_to_xy, rgb_matrix};
@@ -14,7 +11,6 @@ const WB: &str = "builtin.white_balance";
 const AS_SHOT: ParamValue = ParamValue::Enum(0);
 const CUSTOM: ParamValue = ParamValue::Enum(1);
 
-/// The test pattern (linear Rec.709) as a source whose develop balanced for `as_shot`.
 fn scene(eng: &Engine, name: &str, as_shot: Option<Cct>) -> EditRecord {
     let data = pattern_u8()
         .iter()
@@ -24,7 +20,6 @@ fn scene(eng: &Engine, name: &str, as_shot: Option<Cct>) -> EditRecord {
     source(eng, name, data, as_shot)
 }
 
-/// A source of one linear Rec.709 color.
 fn flat(eng: &Engine, name: &str, rgb: [f32; 3], as_shot: Option<Cct>) -> EditRecord {
     let data = vec![[rgb[0], rgb[1], rgb[2], 1.0]; (W * H) as usize];
     source(eng, name, data, as_shot)
@@ -42,7 +37,6 @@ fn source(eng: &Engine, name: &str, data: Vec<[f32; 4]>, as_shot: Option<Cct>) -
     eng.add_source(img).unwrap()
 }
 
-/// Writes one value through the engine, which runs White Balance's `on_change`.
 fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, key: &str, v: ParamValue) {
     eng.set_param(rec, id, &ParamPath::parse(key), v)
         .unwrap_or_else(|e| panic!("set {key}: {e}"));
@@ -68,8 +62,6 @@ const DAYLIGHT: Cct = Cct {
     tint: 12.0,
 };
 
-/// As Shot changes nothing, and Custom at the as-shot Temp and Tint renders the same, also
-/// for a white past the sliders' ranges once clamped as the decoder clamps it.
 #[test]
 fn as_shot_and_custom_at_the_as_shot_values_render_the_photo_unchanged() {
     let eng = engine();
@@ -90,7 +82,6 @@ fn as_shot_and_custom_at_the_as_shot_values_render_the_photo_unchanged() {
             "{name}: As Shot is a no-op"
         );
 
-        // Choosing Custom starts from the as-shot values.
         set(&eng, &mut rec, id, "mode", CUSTOM);
         let p = &rec.find(id).unwrap().params;
         assert_eq!(p.get::<f32>("temperature"), Some(white.kelvin as f32));
@@ -102,8 +93,6 @@ fn as_shot_and_custom_at_the_as_shot_values_render_the_photo_unchanged() {
         );
     }
 
-    // Off the exact values the adaptation runs, and from the as-shot white to itself it is
-    // still the identity.
     let base = render(&eng, &scene(&eng, "wb-base", Some(DAYLIGHT)));
     let mut rec = scene(&eng, "wb-base", Some(DAYLIGHT));
     let id = push(&eng, &mut rec, WB, |_| {});
@@ -112,8 +101,6 @@ fn as_shot_and_custom_at_the_as_shot_values_render_the_photo_unchanged() {
     assert!(d < 2e-3, "Custom next to the as-shot white differs by {d}");
 }
 
-/// A gray surface under scene light `light`, as a develop balanced for `as_shot` delivers it:
-/// Bradford from the as-shot white to D65 (the develop's working white), in linear Rec.709.
 fn gray_under(light: Cct, as_shot: Cct) -> [f32; 3] {
     let xyz = light.xy().to_xyz().map(|v| v * 0.3);
     let developed = bradford(as_shot.xy(), Chromaticity::D65).apply(xyz);
@@ -121,8 +108,6 @@ fn gray_under(light: Cct, as_shot: Cct) -> [f32; 3] {
     to_709.apply(developed).map(|v| v as f32)
 }
 
-/// Custom names the scene light absolutely: copied onto photos shot with different as-shot
-/// whites, it neutralizes the same light in each. As Shot copied anywhere changes nothing.
 #[test]
 fn custom_is_the_same_scene_light_on_every_photo() {
     let eng = engine();
@@ -159,15 +144,12 @@ fn custom_is_the_same_scene_light_on_every_photo() {
             spread(before) > 0.05,
             "{name}: the surface starts tinted {before:?}"
         );
-        // Pasted: the same params on another photo.
         rec.find_mut(id).unwrap().params = custom.clone();
         let out = after(&eng, &rec, id);
         assert!(spread(out) < 2e-3, "{name}: {out:?} is not neutral");
     }
 }
 
-/// White Balance's linked values: As Shot never stores photo values, Custom starts from
-/// them, and a slider moved in As Shot switches to Custom from what the panel showed.
 #[test]
 fn mode_and_values_stay_linked() {
     let eng = engine();
@@ -192,7 +174,6 @@ fn mode_and_values_stay_linked() {
         "As Shot is the identity default"
     );
 
-    // Without an as-shot white (JPEG, PNG…) the neutral 6500 K / 0 stands in for it.
     let mut jpeg = flat(&eng, "wb-link-jpeg", [0.3; 3], None);
     let id = push(&eng, &mut jpeg, WB, |_| {});
     set(&eng, &mut jpeg, id, "tint", ParamValue::Float(20.0));
@@ -209,8 +190,6 @@ fn mode_and_values_stay_linked() {
     );
 }
 
-/// v1's math on one linear Rec.709 color, on the CPU: Bradford from the scene light (v1
-/// tint units, `cct_to_xy`'s) to the locus at 6500 K, in the working space.
 fn v1_render(
     working: prism_core::color::WorkingSpace,
     rgb: [f32; 3],
@@ -230,7 +209,6 @@ fn v1_render(
         .apply(rgb.map(f64::from))
 }
 
-/// A v1 White Balance instance with `(temperature, tint)` in v1 units, upgraded.
 fn upgraded(
     eng: &Engine,
     name: &str,
@@ -251,10 +229,6 @@ fn upgraded(
     (rec, id)
 }
 
-/// v1 Temp and Tint were relative (6500 K / 0 = no change), Tint in 1e-4 Δuv toward
-/// magenta: a changed v1 instance becomes Custom with the same Temp and Tint × -0.3
-/// (Lightroom units) and, on a file without an as-shot white, the same pixels. An unchanged
-/// one becomes the As Shot default.
 #[test]
 fn v1_records_upgrade_to_custom_with_the_same_render() {
     let eng = engine();
@@ -283,10 +257,6 @@ fn v1_records_upgrade_to_custom_with_the_same_render() {
     }
 }
 
-/// On a camera raw file the upgrade does NOT keep the render: v2's Custom adapts from the
-/// photo's as-shot white, v1 adapted to 6500 K / 0, and the params-only migration cannot see
-/// the photo. This documents the shift until the owner decides on passing the as-shot white
-/// to migrations.
 #[test]
 fn v1_raw_records_shift_on_upgrade() {
     let eng = engine();

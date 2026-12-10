@@ -1,5 +1,3 @@
-//! Tool instances: adding, switching and deleting them.
-
 use super::*;
 
 #[test]
@@ -11,11 +9,9 @@ fn tapping_icons_adds_selects_and_edits() {
         instances(&rt.state).is_empty(),
         "opening a tool without editing leaves the stack empty"
     );
-    // Closing without changes leaves the stack untouched.
     tap(&mut rt, "tool-builtin.tone");
     assert!(instances(&rt.state).is_empty());
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    // Re-open pending and make a real edit: now it enters the stack.
     tap(&mut rt, "tool-builtin.tone");
     let id = rt.state.pending.as_ref().expect("pending again").id;
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
@@ -32,7 +28,6 @@ fn tapping_icons_adds_selects_and_edits() {
     assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
     assert_eq!(rt.state.selected, Some(id));
     assert!(rt.state.pending.is_none());
-    // Tapping the active icon closes its panel; tapping again re-selects it without adding twice.
     tap(&mut rt, "tool-builtin.tone");
     assert_eq!(instances(&rt.state).len(), 1);
     assert_eq!(rt.state.selected, None, "the active icon deselects");
@@ -46,7 +41,6 @@ fn tapping_icons_adds_selects_and_edits() {
         mean(&after) > mean(&before) + 10.0,
         "exposure brightened the preview"
     );
-    // Reset keeps the already-added instance in the stack, and the enable toggle works.
     tap(&mut rt, &format!("reset-{}", id.0));
     assert_eq!(
         instances(&rt.state).len(),
@@ -80,7 +74,6 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
         "first wheel by default"
     );
 
-    // One wheel at a time: only the selected wheel's disc is in the tree.
     rt.frame(0.0);
     assert!(rt.find(&format!("p{}-shadows-disc", first.0)).is_some());
     assert!(rt.find(&format!("p{}-midtones-disc", first.0)).is_none());
@@ -94,7 +87,6 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
     );
     assert!(rt.find(&format!("p{}-midtones-disc", first.0)).is_some());
 
-    // A second instance of the same tool starts on its own first wheel.
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "second color grading", idle);
     let second = rt.state.selected.expect("second instance selected");
@@ -107,7 +99,6 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
     );
 }
 
-/// The ids of the stack's top-level `tool` instances, bottom to top.
 fn tool_ids(s: &State, tool: &str) -> Vec<InstanceId> {
     tool_instances(&s.rec.as_ref().unwrap().stack, &ToolId::new(tool))
         .into_iter()
@@ -121,7 +112,6 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     let tone = ToolId::new("builtin.tone");
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
 
-    // Add Tone #1 and edit it. Even a single instance shows the dropdown (for Delete).
     rt.update(|s, _| add_tool(s, &tone));
     settle(&mut rt, "tone 1 added", idle);
     let id1 = rt.state.selected.expect("tone 1 selected");
@@ -130,7 +120,6 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     rt.frame(0.0);
     assert!(rt.find("instance-dropdown-builtin.tone").is_some());
 
-    // '+' commits a default Tone #2 right away (above #1, per `insert_index`) and opens it.
     tap(&mut rt, &format!("add-instance-{}", id1.0));
     settle(&mut rt, "tone 2 added", idle);
     assert!(
@@ -148,7 +137,6 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     );
     assert_eq!(current_scalar(&rt.state, id2, &exp_path), Some(0.0));
 
-    // The dropdown lists both, top of the stack first, and switches on tap.
     tap(&mut rt, "instance-dropdown-builtin.tone");
     assert!(rt.state.instance_menu);
     let y = |rt: &Runtime<State>, id: InstanceId| {
@@ -168,7 +156,6 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     assert_eq!(rt.state.selected, Some(id1));
     assert_eq!(current_scalar(&rt.state, id1, &exp_path), Some(1.0));
 
-    // Opening a tool from the tool bar keeps the pending-until-first-change behaviour.
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.vignette")));
     rt.frame(0.5);
     assert!(
@@ -176,14 +163,12 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
         "tool bar opens a pending instance"
     );
     assert!(tool_ids(&rt.state, "builtin.vignette").is_empty());
-    // '+' on that pending tool commits a fresh instance instead.
     let pending = rt.state.pending.as_ref().unwrap().id;
     tap(&mut rt, &format!("add-instance-{}", pending.0));
     settle(&mut rt, "vignette added", idle);
     assert!(rt.state.pending.is_none());
     assert_eq!(tool_ids(&rt.state, "builtin.vignette").len(), 1);
 
-    // Toolbar tap opens the topmost existing Tone; the stack's Edit opens the exact one.
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.5);
     assert_eq!(
@@ -217,7 +202,6 @@ fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
     rt.update(|s, _| switch_instance(s, b));
     rt.frame(0.5);
 
-    // Deleting the open middle instance moves to the nearest one (a tie: the one below).
     tap(&mut rt, "instance-dropdown-builtin.tone");
     tap(&mut rt, &format!("instance-delete-{}", b.0));
     settle(&mut rt, "b deleted", idle);
@@ -228,14 +212,12 @@ fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
         "the list stays open while instances remain"
     );
 
-    // Deleting another instance keeps the open one.
     tap(&mut rt, &format!("instance-delete-{}", c.0));
     settle(&mut rt, "c deleted", idle);
     assert_eq!(tool_ids(&rt.state, "builtin.tone"), [a]);
     assert_eq!(rt.state.selected, Some(a));
 
-    // Deleting the last one leaves the tool open on a fresh pending instance.
-    assert!(rt.find("instance-dropdown-builtin.tone").is_some());
+    assert!(rt.find("instance-dropdown-builtin.tone").is_some(), "deleting the last one leaves the tool open on a fresh pending instance");
     tap(&mut rt, &format!("instance-delete-{}", a.0));
     settle(&mut rt, "a deleted", idle);
     assert!(tool_ids(&rt.state, "builtin.tone").is_empty());

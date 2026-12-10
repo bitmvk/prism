@@ -1,9 +1,6 @@
-//! The RAW panel: lens profiles, lens corrections and vignetting.
-
 use super::*;
 
 impl State {
-    /// Imports the lens profile file `name` (lensfun XML) and applies it. Not an edit.
     pub(crate) fn add_lens_profile(&mut self, name: &str, bytes: &[u8]) {
         match self.app_data.add_lens_profile(name, bytes) {
             Ok(name) => {
@@ -17,7 +14,6 @@ impl State {
         }
     }
 
-    /// Deletes the imported lens profile file `name`. Not an edit.
     pub(crate) fn remove_lens_profile(&mut self, name: &str) {
         match self.app_data.remove_lens_profile(name) {
             Ok(()) => self.lens_profiles_changed(),
@@ -25,8 +21,6 @@ impl State {
         }
     }
 
-    /// Hands the imported lens profiles to the engine and shows the photo with them: the
-    /// same record now renders differently, like an edit that takes no undo step.
     pub(crate) fn lens_profiles_changed(&mut self) {
         let Some(eng) = self.engine.clone() else {
             return;
@@ -50,9 +44,8 @@ impl State {
     }
 }
 
-/// Opens or closes the RAW settings panel as its own tool-bar entry.
 pub(crate) fn tap_raw(s: &mut State) {
-    if pending_guides::hold(s, tap_raw) {
+    if pending_guides::defer_until_settled(s, tap_raw) {
         return;
     }
     if s.rec.as_ref().is_some_and(|r| r.raw.is_some()) {
@@ -118,7 +111,6 @@ pub(crate) fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<Pan
     ))
 }
 
-/// The RAW panel's entry to the imported lens profiles.
 pub(crate) fn lens_profiles_row(s: &State) -> El {
     let t = tok::theme(true);
     let n = s.app_data.lens_profiles().len();
@@ -156,8 +148,6 @@ pub(crate) fn lens_profiles_row(s: &State) -> El {
         .on_press(|s: &mut State| s.lens_profiles_open = true)
 }
 
-/// The imported lens profile files (lensfun XML), each with a delete button, and adding one
-/// through the system file picker. Shown in the RAW panel.
 pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
     let t = tok::theme(true);
     let add = panel_button(s, "lens-profile-add".into(), "ui:add", "Add lens profile").on_press_tx(
@@ -276,15 +266,10 @@ pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
     PanelParts::new(header, list)
 }
 
-/// The raw block's automatic lens corrections tool: vignetting, distortion and chromatic
-/// aberration, each with its own switch.
 pub(crate) const VIGNETTE_CORRECTION: &str = "builtin.raw.vignette";
 
-/// Lens Corrections' switches (param keys), in the RAW panel's order.
 pub(crate) const LENS_SWITCHES: [&str; 3] = ["vignetting", "distortion", "chromatic_aberration"];
 
-/// Whether Lens Corrections' `key` switch is on in `rec`: the tool is in the raw block and
-/// the switch is set there.
 pub(crate) fn lens_switch_on(rec: &EditRecord, key: &str) -> bool {
     rec.raw.as_ref().is_some_and(|r| {
         r.tools
@@ -294,18 +279,6 @@ pub(crate) fn lens_switch_on(rec: &EditRecord, key: &str) -> bool {
     })
 }
 
-/// Flips Lens Corrections' `key` switch as one edit. The tool is in the raw block exactly
-/// while one of its switches is on (Distortion and Chromatic aberration count only when the
-/// file has that data): turning a switch on without it adds it with only that switch on,
-/// turning the last one off removes it (so a photo without corrections has no instance, as
-/// before the switches existed).
-///
-/// Distortion moves the corrected frame's valid area, so when the file has distortion data
-/// a constrained Geometry is fitted again in the same edit (never zoomed out: see
-/// [`refit_constrained_geometry`]). Chromatic aberration only moves red and blue, which
-/// never leaves blank pixels, and other switches change nothing Geometry covers. This lives
-/// here rather than in a tool callback: `on_change` sees only its own instance, and no hook
-/// runs when the raw block changes.
 pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
     let Some(eng) = s.engine.clone() else { return };
     let available = s
@@ -314,8 +287,6 @@ pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
         .map(|rec| lens_warp_available(s, &eng, rec))
         .unwrap_or_default();
     let refits = key == "distortion" && available[0];
-    // A switch counts as on only when it does something: Distortion and Chromatic
-    // aberration show off on a file without that data.
     let shown_on = move |p: &prism_core::Params, i: usize, k: &str| {
         p.get::<bool>(k).unwrap_or(true) && (i == 0 || available[i - 1])
     };
@@ -356,10 +327,6 @@ pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
     });
 }
 
-/// Which of distortion and chromatic aberration the open photo's file carries: asks the
-/// engine which warp a raw block with only that switch on would apply, as the context of
-/// an untouched Geometry right after it (the first stack tool sees the developed frame;
-/// raw block tools see the captured photo and carry no warp).
 pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> [bool; 2] {
     if let Some((src, found)) = s.lens_warp_available.borrow().as_ref()
         && *src == rec.source
@@ -393,8 +360,6 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
     found
 }
 
-/// The Distortion and Chromatic aberration switches; each says whether the file carries
-/// that correction. Without it the switch shows off and cannot be pressed.
 pub(crate) fn raw_lens_warp_rows(s: &State, eng: &Engine, rec: &EditRecord) -> Vec<El> {
     if rec.raw.is_none() {
         return vec![];
@@ -432,9 +397,6 @@ pub(crate) fn raw_lens_warp_rows(s: &State, eng: &Engine, rec: &EditRecord) -> V
     .collect()
 }
 
-/// The Vignetting switch; its description is the tool's status line (its `status` hook),
-/// which says where the correction comes from. New raw photos start with it on
-/// ([`DEFAULT_RAW_TOOLS`]).
 pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
     let raw = rec.raw.as_ref()?;
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
@@ -450,14 +412,11 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
         Some((rev, text)) if rev == s.edit_rev => text,
         _ => {
             let status = def.callbacks.status.as_ref()?;
-            // Every raw instance sees the same source metadata; the demosaic always exists.
             let ctx = eng.tool_ctx(rec, raw.demosaic.id).ok()?;
-            // Without an instance every switch is off.
             let params = match inst {
                 Some(i) => i.params.clone(),
                 None => (LENS_SWITCHES.iter()).fold(def.default_params(), |p, k| p.with(k, false)),
             };
-            // Cache-only: `None` until a render of this edit has computed the probe.
             let probe = inst.and_then(|i| eng.frame_probe_value(rec, i.id).ok().flatten());
             match status(&params, &ctx, probe.as_deref()) {
                 Some(text) => {
@@ -465,8 +424,6 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
                         .replace(Some((rec.source.clone(), s.edit_rev, text.clone())));
                     text
                 }
-                // Nothing to say until the probe is computed: show the last known status
-                // and ask again on the next frame.
                 None if probe.is_none() => cached.map_or_else(|| "…".to_string(), |(_, text)| text),
                 None => String::new(),
             }

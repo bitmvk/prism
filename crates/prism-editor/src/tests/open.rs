@@ -1,5 +1,3 @@
-//! Opening photos (and their failures) and exporting them.
-
 use super::*;
 
 #[test]
@@ -17,7 +15,6 @@ fn same_named_photos_get_distinct_ids_and_release_the_previous_source() {
     );
     assert_eq!(eng.source_count(), 1);
 
-    // The same display name with different bytes is a different photo.
     open_via(&mut rt, "IMG_0001.JPG", photo_png2());
     settle(&mut rt, "second photo", |s| {
         idle(s) && s.preview.with_rgba(|w, h, _| (w, h)) == Some((240, 160))
@@ -54,7 +51,6 @@ fn export_writes_the_file_straight_to_the_export_location() {
     let saved = image::load_from_memory(&f.bytes).unwrap();
     assert_eq!((saved.width(), saved.height()), (320, 200));
 
-    // Again: the name is taken, so it gets a number.
     export_now(&mut rt);
     settle(&mut rt, "written again", |s| exports_of(s).len() == 2);
     assert_eq!(exported_files(&rt)[1].name, format!("{stem} (1).jpg"));
@@ -64,8 +60,6 @@ fn export_writes_the_file_straight_to_the_export_location() {
 fn a_failed_export_never_creates_the_output_file() {
     let mut rt = opened();
     settle(&mut rt, "render", idle);
-    // Take the photo's pixels away from the engine: the export render fails, and nothing
-    // is written because the file is only created once its bytes exist.
     rt.state.engine.as_ref().unwrap().clear_sources();
     export_now(&mut rt);
     settle(&mut rt, "export failure", |s| {
@@ -77,7 +71,6 @@ fn a_failed_export_never_creates_the_output_file() {
 #[test]
 fn early_open_failures_keep_the_current_photo_and_its_edits() {
     let mut rt = opened();
-    // An edit on the current photo, landed.
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "render", idle);
     let id = rt.state.selected.expect("exposure selected");
@@ -94,8 +87,6 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     let edits = instances(&rt.state);
 
-    // An empty file fails before the engine is ever touched: the photo, its edits and
-    // its preview stay exactly as they were, and only a transient toast reports it.
     open_via(&mut rt, "empty.png", Vec::new());
     settle(&mut rt, "early open failure", |s| {
         toast_text(s).starts_with("Could not open") && idle(s)
@@ -132,7 +123,6 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
         "the engine still holds the photo's source"
     );
 
-    // The kept photo still edits and renders after the failure.
     rt.update(|s, _| {
         set_param(
             s,
@@ -159,11 +149,8 @@ fn a_decode_failure_after_the_release_clears_the_released_photo() {
     settle(&mut rt, "failed open", |s| {
         toast_text(s).starts_with("Could not open") && idle(s)
     });
-    // The open released the previous photo's pixels before decoding, so the app shows
-    // the empty state rather than a photo that can no longer render.
-    assert!(rt.state.rec.is_none());
+    assert!(rt.state.rec.is_none(), "the open released the previous photo's pixels before decoding, so the app shows the empty state rather than a photo that can no longer render");
     assert!(!rt.state.has_preview);
-    // A good photo still opens cleanly afterwards.
     open_via(&mut rt, "again.png", photo_png());
     settle(&mut rt, "recovered", |s| s.has_preview && idle(s));
     assert_eq!(
@@ -176,10 +163,9 @@ fn a_decode_failure_after_the_release_clears_the_released_photo() {
 
 #[test]
 fn a_superseded_open_never_wipes_the_newer_photos_source() {
-    let eng = make_engine(gpu_context().unwrap()).expect("GPU");
+    let eng = make_engine(shared_test_gpu_context().unwrap()).expect("GPU");
     let gens = Arc::new(AtomicU64::new(0));
     let lock = Mutex::new(());
-    // The current photo, opened as open generation 0.
     let current = open_photo(
         &eng,
         &gens,
@@ -190,8 +176,6 @@ fn a_superseded_open_never_wipes_the_newer_photos_source() {
     .expect("open");
     assert_eq!(eng.source_count(), 1);
 
-    // A newer open (generation 1) superseded this one; when the stale worker finally
-    // runs it must bail before touching the engine.
     gens.fetch_add(1, Ordering::SeqCst);
     let stale = open_photo(
         &eng,
@@ -206,7 +190,6 @@ fn a_superseded_open_never_wipes_the_newer_photos_source() {
         1,
         "it never cleared or replaced the source"
     );
-    // The photo on screen still renders: its source was never released from under it.
     let size = eng
         .render_size(&current.rec, RenderRequest::full(1.0))
         .expect("the current photo's source is intact");
@@ -220,7 +203,6 @@ fn a_superseded_open_result_is_ignored() {
     let kept = rt.state.rec.as_ref().unwrap().source.id.clone();
     let stale_gen = rt.state.open_gen.load(Ordering::SeqCst);
 
-    // A newer open (or a GPU reset) bumped the generation this answer belongs to.
     rt.update(|s, _| {
         s.open_gen.fetch_add(1, Ordering::SeqCst);
     });
@@ -235,19 +217,13 @@ fn a_superseded_open_result_is_ignored() {
             open_gen: stale_gen,
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
-    rt.update(|s, _| s.open_result(Err(OpenErr::cleared("stale", stale_gen))));
+    rt.update(|s, _| s.open_result(Err(OpenErr::after_previous_released("stale", stale_gen))));
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }
-    // Neither the success nor the failure of the stale open touched anything.
     assert_eq!(
         rt.state.rec.as_ref().unwrap().source.id,
         kept,
@@ -265,7 +241,6 @@ fn a_superseded_open_result_is_ignored() {
     );
     assert_eq!(rt.state.frame_px, (320, 200));
 
-    // A current-generation answer still lands.
     rt.update(|s, _| {
         let rec = s.rec.clone().unwrap();
         s.open_result(Ok(Opened {
@@ -274,12 +249,7 @@ fn a_superseded_open_result_is_ignored() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     settle(&mut rt, "fresh open lands", idle);
@@ -322,7 +292,6 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     );
     s.selected = None;
 
-    // RAW is its own entry; without a raw block it cannot show.
     s.raw_open = true;
     assert_eq!(panel_view(&s), PanelView::Hidden);
     let rec = s.rec.as_mut().unwrap();
@@ -348,8 +317,6 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     );
 }
 
-/// Adds a crop that keeps the left half of the frame, closes its panel and waits for the
-/// final render. Returns the geometry instance.
 fn crop_to_half(rt: &mut Runtime<State>) -> InstanceId {
     let full_width = preview_width(&rt.state);
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
@@ -391,7 +358,6 @@ fn crop_to_half(rt: &mut Runtime<State>) -> InstanceId {
 
 #[test]
 fn proxied_overcap_raw_opens_cleanly_and_exports_full_res() {
-    // End-to-end through the real app: cap at 1 MP, open a 1.2 MP (1200×1000) Bayer DNG.
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
@@ -406,7 +372,6 @@ fn proxied_overcap_raw_opens_cleanly_and_exports_full_res() {
     rt.update(|s, _| remove_entry(s, crop));
     settle(&mut rt, "crop removed", idle);
 
-    // Export still produces the full-resolution 1200×1000 JPEG, not the 600×500 proxy.
     let eng = rt.state.engine.clone().unwrap();
     let rec = rt.state.rec.clone().unwrap();
     let jpeg = eng.export_jpeg_bytes(&rec, 92).expect("full-res export");
@@ -447,8 +412,6 @@ fn opening_a_new_photo_resets_the_geometry_panel_tab() {
     );
 }
 
-/// Opens a portrait (200×320) photo: on a phone it is height-limited, so a panel opening
-/// below it shrinks it.
 fn portrait_opened() -> Runtime<State> {
     let img = image::RgbImage::from_fn(200, 320, |x, y| {
         image::Rgb([(x * 255 / 199) as u8, (y * 255 / 319) as u8, 90])
@@ -468,14 +431,12 @@ fn opening_a_panel_never_clips_the_shrinking_photo() {
     let mut rt = portrait_opened();
     rt.frame(0.5);
     let scale = rt.window_scale();
-    // The photo is the largest image drawn this frame.
     let photo = |rt: &Runtime<State>| {
         drawn_photos(rt)
             .into_iter()
             .filter(|(r, _)| r[2] >= 40.0 * scale)
             .max_by(|(a, _), (b, _)| (a[2] * a[3]).total_cmp(&(b[2] * b[3])))
     };
-    // Tap by hand so the tap's own frame is checked too.
     rt.frame(0.0);
     let mut prev_h = photo(&rt).expect("photo drawn before the tap").0[3];
     let (x, y) = rt.find("tool-builtin.tone").expect("tone tool button");
@@ -490,7 +451,6 @@ fn opening_a_panel_never_clips_the_shrinking_photo() {
             continue;
         };
         let [_, y, _, h] = photo.0;
-        // It shrinks smoothly: no frame jumps it to another size and back.
         assert!(
             h <= prev_h + 1.0 && h >= prev_h * 0.8,
             "frame {step}: photo height jumped {prev_h} -> {h}"
@@ -516,7 +476,6 @@ fn the_first_open_shows_opening_instead_of_the_empty_state() {
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
     assert!(texts(&rt).iter().any(|t| t == "No photo yet"));
-    // Holding the render lock keeps the open worker from finishing.
     let lock = rt.state.render_lock.clone();
     let held = lock.lock().unwrap();
     open_via(&mut rt, "photo.png", photo_png());
@@ -541,7 +500,6 @@ fn an_export_shows_progress_until_its_bytes_land() {
     let mut rt = opened();
     rt.frame(0.0);
     assert!(rt.find("render-indicator").is_none(), "idle: no indicator");
-    // Holding the render lock keeps the export worker from finishing.
     let lock = rt.state.render_lock.clone();
     let held = lock.lock().unwrap();
     export_now(&mut rt);
@@ -593,7 +551,6 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
     let (role, st) = states(&rt, "instance-dropdown-builtin.tone");
     assert_eq!(role, "button");
     assert!(st.contains(&"collapsed".to_string()), "{st:?}");
-    // Opening the list makes the panel inert (a modal), so the list is what remains.
     tap(&mut rt, "instance-dropdown-builtin.tone");
     let (role, _) = states(&rt, "instance-list");
     assert_eq!(role, "radio-group");
@@ -606,8 +563,6 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
     let (role, _) = states(&rt, &format!("instance-delete-{}", id1.0));
     assert_eq!(role, "button");
 
-    // 48 dp targets for the dropdown's rows and their delete buttons; the dropdown itself is a
-    // panel-header control, which is 40 dp tall.
     for (key, min_h) in [
         (
             "instance-dropdown-builtin.tone".to_string(),
@@ -626,7 +581,6 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     let mut rt = opened();
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
 
-    // Tone opens pending; its Exposure label opens the dialog prefilled with the label value.
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.5);
     let id = rt.state.pending.as_ref().expect("pending Tone").id;
@@ -643,7 +597,6 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
         .expect("range text");
     assert_eq!(range.text.as_deref(), Some("-5 to 5 EV"));
 
-    // Invalid text: an inline error, OK does nothing, the dialog stays open.
     let error = |rt: &Runtime<State>| {
         rt.elements()
             .into_iter()
@@ -663,7 +616,6 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     assert!(rt.state.value_entry.is_some());
     assert!(rt.state.pending.is_some(), "nothing was written");
 
-    // A valid value applies through set_param: the pending Tone commits to the stack.
     type_value(&mut rt, "+1.5 EV");
     assert_eq!(error(&rt), None);
     tap(&mut rt, "value-entry-ok");
@@ -676,12 +628,10 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
     assert_eq!(current_scalar(&rt.state, id, &exp_path), Some(1.5));
 
-    // OK on the untouched, rounded prefill keeps the exact stored value.
     rt.update(|s, _| set_param(s, id, &exp_path, 1.504, Quality::Final));
     settle(&mut rt, "fine exposure", idle);
     tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
     assert_eq!(rt.state.value_text.text, "1.5");
-    // A foreign unit or a thousands comma is not a number.
     let field = rt.state.value_entry.clone().unwrap();
     assert!(value_entry::check(&rt.state, &field, "1.5 abc").is_err());
     assert_eq!(value_entry::check(&rt.state, &field, "1,5"), Ok(1.5));
@@ -698,7 +648,6 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     rt.update(|s, _| set_param(s, id, &exp_path, 1.5, Quality::Final));
     settle(&mut rt, "exposure restored", idle);
 
-    // Cancel closes without writing.
     tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
     assert_eq!(rt.state.value_text.text, "1.5");
     type_value(&mut rt, "-2");
@@ -706,7 +655,6 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     assert!(rt.state.value_entry.is_none());
     assert_eq!(current_scalar(&rt.state, id, &exp_path), Some(1.5));
 
-    // Return (the field's submit) applies too, in Kelvin on White Balance.
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.white_balance")));
     rt.frame(0.5);
     let wb = rt.state.pending.as_ref().expect("pending White Balance").id;
@@ -774,7 +722,6 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
     tap(&mut rt, "tool-builtin.tone");
     check(&mut rt, "open Tone", PANEL_H);
     tap(&mut rt, "tool-builtin.color_grading");
-    // At most a third of the window.
     check(
         &mut rt,
         "switch to Color Grading",

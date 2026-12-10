@@ -1,5 +1,3 @@
-//! The RAW panel: demosaic, vignette correction and lens profiles.
-
 use super::*;
 
 #[test]
@@ -34,12 +32,7 @@ fn raw_mosaic_offers_demosaic_choice() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -63,7 +56,6 @@ fn raw_mosaic_offers_demosaic_choice() {
             .tool,
         bilinear
     );
-    // The choice is an undo step like any edit.
     let demosaic = |rt: &Runtime<State>| {
         rt.state
             .rec
@@ -88,7 +80,6 @@ fn raw_mosaic_offers_demosaic_choice() {
         rt.state.toast
     );
 
-    // RAW settings have their own tool-bar entry, and closing them hides the panel.
     rt.frame(0.0);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     tap(&mut rt, "tool-raw");
@@ -134,18 +125,12 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
     tap(&mut rt, "tool-raw");
     assert_eq!(panel_view(&rt.state), PanelView::Raw);
-    // Let the panel finish opening so the whole row is on screen.
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
@@ -179,7 +164,6 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
     tap(&mut rt, "raw-vignette");
     settle(&mut rt, "uncorrected render", idle);
     assert_eq!(on(&rt), 0);
-    // Each toggle is an undo step.
     tap(&mut rt, "undo");
     settle(&mut rt, "undone", idle);
     assert_eq!(on(&rt), 1);
@@ -192,7 +176,6 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
     let eng = rt.state.engine.clone().unwrap();
-    // A flat frame without camera or lens data: nothing to estimate.
     let rec = eng
         .add_source(SourceImage::new(
             SourceId("raw-flat".into()),
@@ -214,12 +197,7 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -242,9 +220,6 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
     );
 }
 
-/// Newly opened raw photos have Lens Corrections on (vignetting, distortion and chromatic
-/// aberration); the RAW panel's switches still turn each off, and the tool leaves the raw
-/// block with the last one.
 #[test]
 fn vignette_correction_is_on_for_newly_opened_raws() {
     let mut rt = runtime();
@@ -277,8 +252,6 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     for key in ["vignetting", "distortion", "chromatic_aberration"] {
         assert_eq!(switch(&rt, key), Some(true), "{key} starts on");
     }
-    // The synthetic DNG carries no warp opcode: those switches show off, as unavailable,
-    // and tapping them does nothing.
     assert!(
         texts(&rt).iter().any(|t| t == "Not in this file"),
         "{:?}",
@@ -289,7 +262,6 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     settle(&mut rt, "unavailable", idle);
     assert_eq!(switch(&rt, "distortion"), Some(true), "nothing to press");
     assert_eq!(rt.state.history.len(history::Dir::Undo), 0);
-    // Vignetting is the only switch doing anything, so turning it off removes the tool.
     reveal_panel_row(&mut rt, "raw-vignette");
     tap(&mut rt, "raw-vignette");
     settle(&mut rt, "uncorrected", idle);
@@ -303,15 +275,11 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
         Some(false),
         "only the tapped switch"
     );
-    // Non-raw photos have no raw block to add it to.
     open_via(&mut rt, "test.png", photo_png());
     settle(&mut rt, "png open", |s| s.has_preview && idle(s));
     assert!(rt.state.rec.as_ref().unwrap().raw.is_none());
 }
 
-/// A raw photo whose file carries a pincushion correction with lateral CA, with two
-/// Geometry instances: `manual` zoomed in by hand to 150 % with Constrain on, `auto`
-/// at its defaults (Constrain on) at 100 %.
 fn warped_raw(eng: &Engine) -> (EditRecord, InstanceId, InstanceId) {
     use prism_core::io::{Cfa, LensWarp, Mosaic, SourceImage, SourcePixels};
     let mut img = SourceImage::new(
@@ -360,9 +328,6 @@ fn warped_raw(eng: &Engine) -> (EditRecord, InstanceId, InstanceId) {
     (rec, ids.0, ids.1)
 }
 
-/// With lens data in the file the Distortion and Chromatic aberration switches are live.
-/// Turning Distortion on fits a constrained Geometry again (only ever zooming in, never
-/// below a Scale set by hand); Chromatic aberration never refits.
 #[test]
 fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
     let mut rt = runtime();
@@ -377,12 +342,7 @@ fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -409,15 +369,11 @@ fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
         settle(rt, key, idle);
     };
     assert_eq!(scale(&rt, auto), 100.0);
-    // Chromatic aberration does not refit (the default, constrained Geometry would zoom in).
     press(&mut rt, "raw-chromatic-aberration");
     assert_eq!(scale(&rt, auto), 100.0, "CA toggles never refit");
-    // Distortion off: the uncorrected frame is covered at the current Scales.
     press(&mut rt, "raw-distortion");
     assert_eq!(scale(&rt, auto), 100.0);
     assert_eq!(scale(&rt, manual), 150.0);
-    // Distortion on: the corrected frame has blank corners; the default Geometry zooms
-    // in to crop them out, the hand-set 150 % already does and stays.
     press(&mut rt, "raw-distortion");
     let fitted = scale(&rt, auto);
     assert!(fitted > 100.5, "refit to {fitted}");
@@ -426,7 +382,6 @@ fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
         150.0,
         "a hand-set Scale is never lowered"
     );
-    // Off again: the automatic Scale follows the refit back out; the hand-set one stays.
     press(&mut rt, "raw-distortion");
     assert!(
         (scale(&rt, auto) - 100.0).abs() < 0.01,
@@ -434,7 +389,6 @@ fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
         scale(&rt, auto)
     );
     assert_eq!(scale(&rt, manual), 150.0);
-    // The switches still add and remove the tool: vignetting off leaves nothing on.
     let count = |rt: &Runtime<State>| {
         let raw = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap();
         raw.tools
@@ -448,7 +402,6 @@ fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
     assert_eq!(count(&rt), 1);
 }
 
-/// A lensfun XML file with one camera and one lens calibrated with `k1`.
 fn lens_xml(k1: f32) -> String {
     format!(
         r#"<?xml version="1.0"?>
@@ -464,7 +417,6 @@ fn lens_xml(k1: f32) -> String {
     )
 }
 
-/// A flat raw mosaic shot with the Testmaker lens, Vignette Correction on.
 fn testmaker_raw(eng: &Engine, id: &str) -> EditRecord {
     use prism_core::io::{Cfa, LensInfo, Mosaic, SourceImage, SourcePixels};
     let mut img = SourceImage::new(
@@ -501,7 +453,6 @@ fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
     assert!(data.lens_profiles().is_empty());
     assert!(!data.hide_first_layer_warning());
 
-    // Invalid files are refused with a reason and leave nothing behind.
     let err = data
         .add_lens_profile("notes.xml", b"just text")
         .unwrap_err();
@@ -514,7 +465,6 @@ fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
     assert!(data.lens_profiles().is_empty());
     assert!(!dir.join("lens-profiles/notes.xml").exists());
 
-    // A valid one is copied in under a safe name, and replaced by a file of the same name.
     let name = data
         .add_lens_profile("../My Lens.XML", lens_xml(-0.3).as_bytes())
         .unwrap();
@@ -529,7 +479,6 @@ fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
         .unwrap();
     data.set_hide_first_layer_warning().unwrap();
 
-    // Everything is there after a restart; a damaged file is listed (to delete) but unused.
     std::fs::write(dir.join("lens-profiles/broken.xml"), "<lensdatabase>").unwrap();
     let mut data = AppData::load(Some(&dir));
     let names: Vec<&str> = data
@@ -539,10 +488,10 @@ fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
         .collect();
     assert_eq!(names, ["My Lens.xml", "a.xml", "broken.xml"]);
     assert!(data.lens_profiles()[2].profiles.is_err());
-    let k1 = data.lens_profiles()[0].profiles.as_ref().unwrap().lenses[0].entries[0].k[0];
+    let k1 = data.lens_profiles()[0].profiles.as_ref().unwrap().lenses[0].entries[0].k_r1_at_calibration_crop_corners[0];
     assert_eq!(k1, -0.4);
     assert!(data.hide_first_layer_warning());
-    let eng = make_engine(gpu_context().unwrap()).unwrap();
+    let eng = make_engine(shared_test_gpu_context().unwrap()).unwrap();
     data.apply_lens_profiles(&eng);
 
     data.remove_lens_profile("broken.xml").unwrap();
@@ -558,8 +507,6 @@ fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The RAW panel lists the imported lens profiles; Add copies a picked file in and Delete
-/// removes it, each applied to the photo at once and neither an undo step.
 #[test]
 fn raw_panel_imports_and_deletes_lens_profiles() {
     use crate::app_data::AppData;
@@ -577,12 +524,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -657,7 +599,6 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         "{:?}",
         texts(&rt)
     );
-    // The probe was computed with the profile (k1 = -0.3, radial).
     let inst = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap().tools[0].id;
     let value = eng
         .frame_probe_value(rt.state.rec.as_ref().unwrap(), inst)
@@ -665,8 +606,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         .unwrap();
     assert_eq!(value.stat, [-0.3, 0.0, 0.0, 1.0]);
 
-    // Loaded at startup and handed to a new engine.
-    let fresh = make_engine(gpu_context().unwrap()).unwrap();
+    let fresh = make_engine(shared_test_gpu_context().unwrap()).unwrap();
     let rec = testmaker_raw(&fresh, "raw-testmaker-2");
     rt.update(|s, _| {
         s.app_data = AppData::load(Some(&dir));
@@ -682,7 +622,6 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     );
     rt.update(|s, _| s.set_engine(eng.clone()));
 
-    // Delete: gone from the list, the folder and the photo.
     reveal_panel_row(&mut rt, "raw-lens-profiles");
     tap(&mut rt, "raw-lens-profiles");
     tap(&mut rt, "lens-profile-delete-0");
@@ -700,9 +639,6 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// v5 Geometry records upgraded to v6 refit under a lens warp (`refit_constrained_geometry`)
-/// exactly when v5 did: an untouched one whose switch read off (v5 constrained it anyway)
-/// zooms in to crop the blank corners; a touched one with the switch off keeps its Scale.
 #[test]
 fn v5_geometry_refits_under_a_lens_warp_as_before() {
     let mut rt = runtime();
@@ -738,7 +674,6 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
         ],
     );
     eng.upgrade(&mut rec);
-    // Distortion on: the corrected frame has blank corners.
     let raw = rec.raw.as_mut().unwrap();
     let lens = eng
         .registry()

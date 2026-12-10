@@ -1,10 +1,11 @@
 [package]
 name = "prism-jxl"
 edition.workspace = true
-# Prism's binding is MIT. It builds and statically links the vendored libjxl (BSD-3-Clause)
-# with its bundled highway (Apache-2.0 OR BSD-3-Clause), brotli (MIT) and skcms (BSD-3-Clause).
 license = "MIT AND BSD-3-Clause"
 version.workspace = true
 publish = false
 links = "jxl"
 description = "Prism's own encode-only binding to libjxl (JPEG XL)"
+
+[build-dependencies]
+prism-lint = { path = "../prism-lint" }

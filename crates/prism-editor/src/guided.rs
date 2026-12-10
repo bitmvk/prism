@@ -1,17 +1,11 @@
-//! Guided geometry: the guides on the photo and the Guided panel.
-
 use super::*;
 
-/// How long a guide picked in the Guided panel's list flashes on the photo.
 pub(crate) const GUIDE_FLASH_SECS: f64 = 0.6;
 
-/// Dash and gap lengths, in points, of a guide's dotted continuation to the photo's edges.
-pub(crate) const GUIDE_DASH: f32 = 6.0;
+pub(crate) const GUIDE_EXTENSION_DASH_PT: f32 = 6.0;
 
-pub(crate) const GUIDE_GAP: f32 = 5.0;
+pub(crate) const GUIDE_EXTENSION_GAP_PT: f32 = 5.0;
 
-/// A Guided Upright guide in the geometry tool's input frame (pre-transform). A hidden
-/// guide (`enabled` false) stays in the list but is left out of the solve.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Guide {
     pub(crate) start: Pt,
@@ -19,51 +13,34 @@ pub(crate) struct Guide {
     pub(crate) enabled: bool,
 }
 
-/// What a Guided Upright drag edits.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum GuideTarget {
-    /// A new guide, created in the local list once the drag crosses the touch slop.
     New,
-    /// An existing guide's endpoint (0 = start, 1 = end).
     Endpoint(usize, usize),
 }
 
-/// Active Guided Upright drag. The guide list is edited locally and mapped through the
-/// params snapshot taken at Down; nothing is written to the tool until Up, so the solve
-/// cannot move the transform under the finger.
 #[derive(Clone, Debug)]
 pub(crate) struct GuideDrag {
     pub(crate) instance: InstanceId,
     pub(crate) target: GuideTarget,
-    /// The guide list as it looks during the drag (committed list plus the local edit).
     pub(crate) guides: Vec<Guide>,
-    /// The instance params at Down: mapping and drawing stay in this transform.
-    pub(crate) params: Params,
-    /// Where a new guide started, in input-frame coordinates.
-    pub(crate) anchor: Pt,
-    /// Whether the drag crossed the touch slop: the new guide has been added to `guides`,
-    /// or the dragged endpoint follows the finger. A tap on an endpoint handle (which may
-    /// sit where its guide leaves the screen) leaves the guide as it is.
-    pub(crate) created: bool,
-    /// The displayed image rect `[x, y, w, h]` and output frame the drag maps through.
-    pub(crate) img: [f32; 4],
+    pub(crate) params_at_down: Params,
+    pub(crate) new_guide_start: Pt,
+    pub(crate) past_touch_slop: bool,
+    pub(crate) img_rect: [f32; 4],
     pub(crate) out_frame: Rect,
 }
 
-/// Opens the Guided panel on geometry instance `id`: its guides can be picked and edited,
-/// and Add guide arms drawing new ones.
 pub(crate) fn open_guided(s: &mut State, id: InstanceId) {
     s.guided_open = Some(id);
     s.guide_armed = false;
     s.guide_selected = None;
-    s.guide_flash_until = 0.0;
+    s.guide_flash_until_secs = 0.0;
     s.guide_drag = None;
     s.instance_menu = false;
     s.clear_photo_tap();
 }
 
-/// Closes the Guided panel (Back, or the system back key), returning to the Geometry tab.
-/// Returns whether it was open.
 pub(crate) fn leave_guided(s: &mut State) -> bool {
     if s.guided_open.is_none() {
         return false;
@@ -71,25 +48,21 @@ pub(crate) fn leave_guided(s: &mut State) -> bool {
     s.guided_open = None;
     s.guide_armed = false;
     s.guide_selected = None;
-    s.guide_flash_until = 0.0;
+    s.guide_flash_until_secs = 0.0;
     s.guide_drag = None;
     true
 }
 
-/// Back from the Guided panel, once its unapplied guides are settled
-/// ([`pending_guides::then`]). Returns whether it was open.
 pub(crate) fn back_from_guided(s: &mut State) -> bool {
     if s.guided_open.is_none() {
         return false;
     }
-    pending_guides::then(s, |s| {
+    pending_guides::after_settled(s, |s| {
         leave_guided(s);
     });
     true
 }
 
-/// Selects guide `index` of instance `id` (or none), remembering the list's length so an
-/// undo or redo that changes it clears the selection (`State::guide_selected_len`).
 pub(crate) fn select_guide(s: &mut State, id: InstanceId, index: Option<usize>) {
     s.guide_selected = index;
     s.guide_selected_len = s
@@ -97,13 +70,6 @@ pub(crate) fn select_guide(s: &mut State, id: InstanceId, index: Option<usize>) 
         .map_or(0, |i| pending_guides::shown(s, i).len());
 }
 
-/// Guided Upright's own panel, opened from the Geometry tab: Back to Geometry, a full-width
-/// Add guide row, one stack-style row per guide with show/hide and delete, and last the
-/// Geometry tab's Constrain crop switch (the same setting). Picking a row selects its
-/// guide, which is highlighted (and briefly flashes) on the photo. While it is open,
-/// dragging an endpoint edits that guide; after Add guide, a drag on the photo draws a new
-/// one. Those two wait for Done, pinned under the rows while any are unapplied
-/// ([`pending_guides`]); hide, show and delete apply at once, with whatever was pending.
 pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
     let t = tok::theme(true);
     let id = inst.id;
@@ -121,7 +87,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
                 "Back to Geometry",
             )
             .on_press(|s: &mut State| {
-                pending_guides::then(s, |s| {
+                pending_guides::after_settled(s, |s| {
                     leave_guided(s);
                 });
             }),
@@ -138,7 +104,6 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
                 .role("heading"),
         );
     let full = guides.len() >= GUIDE_MAX;
-    // Armed and with room: an undo or redo can reach four guides while armed.
     let drawing = s.guide_armed && !full;
     let add = row()
         .key(format!("guide-add-{}", id.0))
@@ -187,8 +152,6 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         .gap(STACK_ROW_GAP)
         .pt(STACK_ROW_GAP)
         .child(add);
-    // Labels follow how a guide looks on the photo (after rotate 90°, flips and the
-    // transform), not its input-frame direction.
     let map = s
         .engine
         .as_ref()
@@ -215,7 +178,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         );
         let select = move |s: &mut State| {
             select_guide(s, id, Some(i));
-            s.guide_flash_until = s.clock + GUIDE_FLASH_SECS;
+            s.guide_flash_until_secs = s.clock + GUIDE_FLASH_SECS;
         };
         list = list.child(
             entry_row(format!("guide-row-{i}"), s.guide_selected == Some(i))
@@ -275,10 +238,6 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
     PanelParts::new(header, list).with_footer(pending_guides::done_button(s, id))
 }
 
-/// Add guide: arms drawing one guide on the photo (press where it starts, drag along the
-/// edge, release where it ends), or puts it away when already armed. Drawing that guide
-/// puts it away, so each further guide takes another tap; Back puts it away too. At four
-/// guides ([`GUIDE_MAX`]) it does not arm.
 pub(crate) fn add_guide(s: &mut State, id: InstanceId) {
     let count = s
         .find_instance(id)
@@ -287,7 +246,6 @@ pub(crate) fn add_guide(s: &mut State, id: InstanceId) {
     s.clear_photo_tap();
 }
 
-/// The guide list stored in a geometry instance's `geometry.guides`, shown and hidden.
 pub(crate) fn instance_guides(inst: &Instance) -> Vec<Guide> {
     let Some(ParamValue::List(items)) = inst.params.get_at("geometry.guides") else {
         return Vec::new();
@@ -328,8 +286,6 @@ pub(crate) fn guides_value(guides: &[Guide]) -> ParamValue {
     )
 }
 
-/// Writes the whole guide list through the core, so the tool's `on_change` re-solves the
-/// hidden Guided Upright offsets.
 pub(crate) fn write_guides(s: &mut State, id: InstanceId, guides: &[Guide], quality: Quality) {
     set_param_value(
         s,
@@ -340,10 +296,8 @@ pub(crate) fn write_guides(s: &mut State, id: InstanceId, guides: &[Guide], qual
     );
 }
 
-/// A guide's two endpoints on screen (stage points).
 pub(crate) type GuideSegment = ([f32; 2], [f32; 2]);
 
-/// Each guide's endpoints on screen, `None` for a hidden guide (it takes no touches).
 pub(crate) fn guide_screen_segments(
     guides: &[Guide],
     params: &Params,
@@ -365,9 +319,6 @@ pub(crate) fn guide_screen_segments(
         .collect()
 }
 
-/// Liang–Barsky: the parameter range `(t0, t1)` of the infinite line through `a` (t = 0) and
-/// `b` (t = 1) inside the rect `r` (`[x, y, w, h]`); `None` when it misses the rect or the
-/// ends coincide.
 pub(crate) fn line_range(a: [f32; 2], b: [f32; 2], r: [f32; 4]) -> Option<(f32, f32)> {
     let d = [b[0] - a[0], b[1] - a[1]];
     if d[0].hypot(d[1]) < 1e-3 || r[2] <= 0.0 || r[3] <= 0.0 {
@@ -393,14 +344,10 @@ pub(crate) fn line_range(a: [f32; 2], b: [f32; 2], r: [f32; 4]) -> Option<(f32, 
     (t0 <= t1).then_some((t0, t1))
 }
 
-/// Whether a guide endpoint's handle shows: it is at its true position on the stage
-/// (`[w, h]`). A handle off the stage (zoomed or panned away, or cropped beyond the stage's
-/// edge) is not drawn; its guide line still runs to the edge.
 pub(crate) fn handle_on_stage(p: [f32; 2], [w, h]: [f32; 2]) -> bool {
     p[0].is_finite() && p[1].is_finite() && (0.0..=w).contains(&p[0]) && (0.0..=h).contains(&p[1])
 }
 
-/// The intersection of two `[x, y, w, h]` rects (zero-sized when they do not overlap).
 pub(crate) fn clip_rect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let x0 = a[0].max(b[0]);
     let y0 = a[1].max(b[1]);
@@ -409,9 +356,6 @@ pub(crate) fn clip_rect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
 }
 
-/// The parts of the infinite line through `a` and `b` that lie inside the rect `img`
-/// (`[x, y, w, h]`) beyond each end: `(edge, a)` and `(b, edge)`, each only as far as it
-/// stays inside. Empty when the line misses the rect or the ends coincide.
 pub(crate) fn guide_extensions(a: [f32; 2], b: [f32; 2], img: [f32; 4]) -> Vec<GuideSegment> {
     let Some((t0, t1)) = line_range(a, b, img) else {
         return Vec::new();
@@ -428,11 +372,8 @@ pub(crate) fn guide_extensions(a: [f32; 2], b: [f32; 2], img: [f32; 4]) -> Vec<G
     out
 }
 
-/// The most dashes one extension draws; a longer one gets longer dashes and gaps.
 pub(crate) const MAX_DASHES: f32 = 200.0;
 
-/// `from → to` cut into dashes of `dash` points with `gap` points between them, stretched
-/// so there are at most [`MAX_DASHES`].
 pub(crate) fn dashes(from: [f32; 2], to: [f32; 2], dash: f32, gap: f32) -> Vec<[[f32; 2]; 2]> {
     let len = (to[0] - from[0]).hypot(to[1] - from[1]);
     if len <= 0.0 {
@@ -474,8 +415,6 @@ pub(crate) fn nearest_guide(segments: &[Option<GuideSegment>], x: f32, y: f32) -
         .map(|(i, _)| i)
 }
 
-/// The nearest guide endpoint with a handle (on the `stage`, [`handle_on_stage`]) within the
-/// standard canvas hit radius.
 pub(crate) fn nearest_guide_endpoint(
     segments: &[Option<GuideSegment>],
     stage: [f32; 2],
@@ -496,7 +435,6 @@ pub(crate) fn nearest_guide_endpoint(
         .map(|(i, endpoint, _)| (i, endpoint))
 }
 
-/// The final-output position under a stage point (`img` is the displayed image rect).
 pub(crate) fn screen_to_output(x: f32, y: f32, img: [f32; 4], out_frame: Rect) -> Option<Pt> {
     if img[2] <= 0.0 || img[3] <= 0.0 {
         return None;
@@ -514,8 +452,6 @@ pub(crate) fn clamp_to_frame(p: Pt, frame: Rect) -> Pt {
     )
 }
 
-/// Guided Upright over the previewed output: guide lines and endpoint handles, plus
-/// the input layer that draws new guides and drags endpoints.
 pub(crate) fn guide_canvas(
     s: &State,
     id: InstanceId,
@@ -526,27 +462,20 @@ pub(crate) fn guide_canvas(
     hide_visuals: bool,
 ) -> Option<(El, El)> {
     let aspect = lay.aspect;
-    // Unapplied guides draw through the applied transform the photo still shows.
     let guides = pending_guides::shown(s, inst);
     let armed = s.guided_open == Some(id);
     if guides.is_empty() && !armed {
         return None;
     }
-    // The selected guide is highlighted while the Guided panel is open, and flashes for a
-    // moment after it is picked in the list (`flash` runs 1 → 0).
     let selected = s.guide_selected.filter(|_| armed);
-    let flash = ((s.guide_flash_until - s.clock) / GUIDE_FLASH_SECS).clamp(0.0, 1.0) as f32;
+    let flash = ((s.guide_flash_until_secs - s.clock) / GUIDE_FLASH_SECS).clamp(0.0, 1.0) as f32;
     let forward = def.callbacks.forward.clone()?;
     let inverse = def.callbacks.inverse.clone()?;
-    // While dragging, draw the local guide list through the params snapshot taken at Down.
-    // Reading the live params here would make the solve chase the finger.
     let drag = s.guide_drag.as_ref().filter(|cd| cd.instance == id);
     let (draw_guides, draw_params) = match drag {
-        Some(cd) => (cd.guides.clone(), cd.params.clone()),
+        Some(cd) => (cd.guides.clone(), cd.params_at_down.clone()),
         None => (guides.clone(), inst.params.clone()),
     };
-    // `forward` returns coordinates in the final output (crop undone and re-origined), so
-    // the display frame is the effective crop's size, not its position in the pre-crop frame.
     let out_frame = def
         .callbacks
         .bounds
@@ -556,8 +485,6 @@ pub(crate) fn guide_canvas(
             Rect::from_size(r.width().max(1e-4), r.height().max(1e-4))
         })
         .unwrap_or(ctx.frame);
-    // Endpoint handles of the shown guides: separate elements that keep their size while
-    // the photo scales live ([`widgets::handle_el`]).
     let lines = s.line_layer(lay);
     let handles: Vec<[f32; 2]> = if hide_visuals {
         Vec::new()
@@ -593,14 +520,11 @@ pub(crate) fn guide_canvas(
                 let b = widgets::image_to_local(b, out_frame, img);
                 let is_selected = selected == Some(i);
                 if is_selected && flash > 0.0 {
-                    // Two quick pulses of a wide accent glow (dimmer for a hidden guide).
                     let pulse = (flash * std::f32::consts::PI * 4.0).sin().abs() * flash;
                     let strength = if guide.enabled { 0.6 } else { 0.35 };
                     shape = shape.stroke(vec![a, b], 8.0, accent.alpha(strength * pulse));
                 }
                 if !guide.enabled {
-                    // Hidden: a faint line (faint accent when selected), no handles; it is
-                    // not in the solve.
                     let line = if is_selected {
                         accent.alpha(0.6)
                     } else {
@@ -609,11 +533,9 @@ pub(crate) fn guide_canvas(
                     shape = shape.stroke(vec![a, b], 1.0, line);
                     continue;
                 }
-                // Dotted continuation past both ends to the photo's edges, so the guide can
-                // be laid along a whole wall or horizon. Clipped to what is on screen.
                 let visible = clip_rect(img, [0.0, 0.0, w, h]);
                 for (from, to) in guide_extensions(a, b, visible) {
-                    for dash in dashes(from, to, GUIDE_DASH, GUIDE_GAP) {
+                    for dash in dashes(from, to, GUIDE_EXTENSION_DASH_PT, GUIDE_EXTENSION_GAP_PT) {
                         shape = shape
                             .stroke(dash.to_vec(), 2.0, Color::BLACK.alpha(0.45))
                             .stroke(dash.to_vec(), 1.0, Color::WHITE.alpha(0.85));
@@ -663,8 +585,6 @@ pub(crate) fn guide_canvas(
                     let segments = guide_screen_segments(
                         &committed, &params, &drag_ctx, out_frame, img, &forward,
                     );
-                    // Double-tapping a shown guide (including one of its endpoint handles)
-                    // removes it.
                     if d.clicks >= 2
                         && let Some(i) = nearest_guide(&segments, d.x, d.y)
                     {
@@ -687,10 +607,10 @@ pub(crate) fn guide_canvas(
                             instance: id,
                             target: GuideTarget::Endpoint(index, endpoint),
                             guides: committed,
-                            params,
-                            anchor: Pt::default(),
-                            created: false,
-                            img,
+                            params_at_down: params,
+                            new_guide_start: Pt::default(),
+                            past_touch_slop: false,
+                            img_rect: img,
                             out_frame,
                         });
                         return;
@@ -701,19 +621,17 @@ pub(crate) fn guide_canvas(
                         return;
                     };
                     let at = clamp_to_frame(drag_inverse(&params, &drag_ctx, out), drag_ctx.frame);
-                    // Drawing is armed by Add guide; at four guides a drag pans instead.
                     if s.guided_open == Some(id) && s.guide_armed && committed.len() < GUIDE_MAX {
                         s.clear_photo_tap();
                         s.cancel_original_speculation();
-                        // The guide is added on the first Move, so a tap does not write.
                         s.guide_drag = Some(GuideDrag {
                             instance: id,
                             target: GuideTarget::New,
                             guides: committed,
-                            params,
-                            anchor: at,
-                            created: false,
-                            img,
+                            params_at_down: params,
+                            new_guide_start: at,
+                            past_touch_slop: false,
+                            img_rect: img,
                             out_frame,
                         });
                         return;
@@ -733,18 +651,18 @@ pub(crate) fn guide_canvas(
                         s.guide_drag = None;
                         return;
                     }
-                    let Some(out) = screen_to_output(d.x, d.y, cd.img, cd.out_frame) else {
+                    let Some(out) = screen_to_output(d.x, d.y, cd.img_rect, cd.out_frame) else {
                         return;
                     };
                     let at =
-                        clamp_to_frame(drag_inverse(&cd.params, &drag_ctx, out), drag_ctx.frame);
+                        clamp_to_frame(drag_inverse(&cd.params_at_down, &drag_ctx, out), drag_ctx.frame);
                     match cd.target {
                         GuideTarget::Endpoint(index, endpoint) => {
-                            if !cd.created {
+                            if !cd.past_touch_slop {
                                 if d.dx.hypot(d.dy) < widgets::DRAG_SLOP {
                                     return;
                                 }
-                                cd.created = true;
+                                cd.past_touch_slop = true;
                             }
                             if let Some(guide) = cd.guides.get_mut(index) {
                                 if endpoint == 0 {
@@ -755,7 +673,7 @@ pub(crate) fn guide_canvas(
                             }
                         }
                         GuideTarget::New => {
-                            if !cd.created {
+                            if !cd.past_touch_slop {
                                 if d.dx.hypot(d.dy) < widgets::DRAG_SLOP {
                                     return;
                                 }
@@ -764,11 +682,11 @@ pub(crate) fn guide_canvas(
                                     return;
                                 }
                                 cd.guides.push(Guide {
-                                    start: cd.anchor,
+                                    start: cd.new_guide_start,
                                     end: at,
                                     enabled: true,
                                 });
-                                cd.created = true;
+                                cd.past_touch_slop = true;
                             } else if let Some(guide) = cd.guides.last_mut() {
                                 guide.end = at;
                             }
@@ -788,13 +706,13 @@ pub(crate) fn guide_canvas(
                     if cd.instance != id || d.cancelled() {
                         return;
                     }
-                    if let Some(out) = screen_to_output(d.x, d.y, cd.img, cd.out_frame) {
+                    if let Some(out) = screen_to_output(d.x, d.y, cd.img_rect, cd.out_frame) {
                         let at = clamp_to_frame(
-                            drag_inverse(&cd.params, &drag_ctx, out),
+                            drag_inverse(&cd.params_at_down, &drag_ctx, out),
                             drag_ctx.frame,
                         );
                         match cd.target {
-                            GuideTarget::Endpoint(index, endpoint) if cd.created => {
+                            GuideTarget::Endpoint(index, endpoint) if cd.past_touch_slop => {
                                 if let Some(guide) = cd.guides.get_mut(index) {
                                     if endpoint == 0 {
                                         guide.start = at;
@@ -803,7 +721,7 @@ pub(crate) fn guide_canvas(
                                     }
                                 }
                             }
-                            GuideTarget::New if cd.created => {
+                            GuideTarget::New if cd.past_touch_slop => {
                                 if let Some(guide) = cd.guides.last_mut() {
                                     guide.end = at;
                                 }
@@ -811,13 +729,11 @@ pub(crate) fn guide_canvas(
                             GuideTarget::Endpoint(..) | GuideTarget::New => {}
                         }
                     }
-                    // Added or moved guides wait for Done.
-                    if cd.created {
+                    if cd.past_touch_slop {
                         pending_guides::stage(s, id, cd.guides.clone());
                     }
-                    if matches!(cd.target, GuideTarget::New) && cd.created {
+                    if matches!(cd.target, GuideTarget::New) && cd.past_touch_slop {
                         select_guide(s, id, cd.guides.len().checked_sub(1));
-                        // One guide per Add guide tap: drawing it puts drawing away.
                         s.guide_armed = false;
                     }
                 }

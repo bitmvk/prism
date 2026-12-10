@@ -1,16 +1,3 @@
-//! Values between Rust and Luau: params, `ctx`, points, rects, handles and stroke events
-//! (`docs/formats/tool-luau.md`, "Values").
-//!
-//! Params go to Luau as plain tables keyed by param id. Coming back, a table is checked
-//! against the tool's [`ParamSpec`]s: an unknown key or field and a value of the wrong type
-//! fail, a missing key or field takes its default, and out-of-range floats and ints are
-//! clamped like a slider would. Blob and LUT params can't be changed from Luau.
-//!
-//! Points, colours and the other runs of up to three f32s are Luau `vector`s (values, so
-//! they cost no allocation); a rect is `{min = vector, max = vector}`. A point's `z` is 0
-//! going out and ignored coming back. Runs of f64s (`matrix3` rows, `as_shot`) stay
-//! numbers, which vectors would round to f32.
-
 use mlua::{Lua, Table, Value, Vector};
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{
@@ -23,17 +10,12 @@ use prism_core::tool::{Ctx, Handle, HandleShape, LensWarpParts, Phase, Picked, P
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, Weak};
 
-/// A conversion result; the error names the value (`"center.x: expected a number"`).
 pub(crate) type Conv<T> = Result<T, String>;
 
 fn lua_err(e: mlua::Error) -> String {
     e.to_string()
 }
 
-// ── Rust → Luau ─────────────────────────────────────────────────────
-
-/// `p` as a table. A value whose key isn't in `specs` or doesn't fit its kind (`migrate`
-/// gets the older version's params) converts by its own type, an enum as its option index.
 pub(crate) fn params_to_lua(lua: &Lua, specs: &[ParamSpec], p: &Params) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     for (key, v) in &p.0 {
@@ -42,7 +24,6 @@ pub(crate) fn params_to_lua(lua: &Lua, specs: &[ParamSpec], p: &Params) -> mlua:
     Ok(t)
 }
 
-/// Param `key`'s value `v`, as [`params_to_lua`] converts it.
 fn param_to_lua(lua: &Lua, specs: &[ParamSpec], key: &str, v: &ParamValue) -> mlua::Result<Value> {
     let kind = (specs.iter().find(|s| s.key == key))
         .map(|s| &s.kind)
@@ -50,9 +31,6 @@ fn param_to_lua(lua: &Lua, specs: &[ParamSpec], key: &str, v: &ParamValue) -> ml
     value_to_lua(lua, kind, v)
 }
 
-/// Brings `t`, a read-only table of params `old` ([`freeze`]), up to `new`: converts only
-/// the params whose value changed, drops the ones `new` lacks, and leaves `old` equal to
-/// `new`. On an error `t` is half updated.
 pub(crate) fn update_params(
     lua: &Lua,
     specs: &[ParamSpec],
@@ -81,7 +59,6 @@ pub(crate) fn update_params(
     Ok(())
 }
 
-/// Makes `v`, if it is a table, and every table in it read-only.
 pub(crate) fn freeze(v: &Value) {
     if let Value::Table(t) = v
         && !t.is_readonly()
@@ -169,17 +146,11 @@ fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Re
     })
 }
 
-/// An `f32` as the Luau number closest to its shortest decimal form: `0.05f32` is `0.05`, not
-/// `0.0500000007…`. Scripts then compare and round the way the values read (`p.amount ==
-/// 0.1` holds for a slider at 0.1), and Rust hooks computing in `f32` and their ports in
-/// Luau's doubles agree at rounding edges (`ceil(40 * 0.05 * 1.5)` is 3 in both). Written
-/// back, the number casts to the same `f32`.
 fn f32_to_lua(x: f32) -> Value {
     let wide = if x.is_finite() { x.to_string().parse().unwrap_or(x as f64) } else { x as f64 };
     Value::Number(wide)
 }
 
-/// A table of named fields.
 fn record(lua: &Lua, fields: &[(&str, Value)]) -> mlua::Result<Value> {
     let t = lua.create_table_with_capacity(0, fields.len())?;
     for (k, v) in fields {
@@ -188,7 +159,6 @@ fn record(lua: &Lua, fields: &[(&str, Value)]) -> mlua::Result<Value> {
     Ok(Value::Table(t))
 }
 
-/// An array (1-based) of `items`.
 fn array(lua: &Lua, items: impl Iterator<Item = mlua::Result<Value>>) -> mlua::Result<Value> {
     let t = lua.create_table_with_capacity(items.size_hint().0, 0)?;
     for (i, v) in items.enumerate() {
@@ -197,24 +167,18 @@ fn array(lua: &Lua, items: impl Iterator<Item = mlua::Result<Value>>) -> mlua::R
     Ok(Value::Table(t))
 }
 
-/// `vector.create(x, y, z)`.
 fn vec3(x: f32, y: f32, z: f32) -> Value {
     Value::Vector(Vector::new(x, y, z))
 }
 
-/// `vector.create(x, y)`.
 pub(crate) fn pt_to_lua(p: Pt) -> Value {
     vec3(p.x, p.y, 0.0)
 }
 
-/// `{min = pt, max = pt}`.
 pub(crate) fn rect_to_lua(lua: &Lua, r: Rect) -> mlua::Result<Value> {
     record(lua, &[("min", pt_to_lua(r.min)), ("max", pt_to_lua(r.max))])
 }
 
-/// `ctx` as a read-only table: `{scale, source_size = vector.create(w, h), frame = rect,
-/// as_shot = {kelvin, tint} or nil}`, plus the lens data ([`lens_fields`]) when the source
-/// has any. `lens_profile` looks up `ctx.lens_profile`.
 pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx, lens_profile: &LensProfileFor) -> mlua::Result<Value> {
     let frozen = |v: Value| {
         if let Value::Table(t) = &v {
@@ -247,11 +211,6 @@ pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx, lens_profile: &LensProfileFor) ->
     Ok(frozen(v))
 }
 
-/// The metatable that gives a `ctx` its lens data, converted on first access: `lens`
-/// (the camera and lens), `lens_profile` (the lensfun lookup), `shading` (the file's
-/// gains) and `lens_warp` (the distortion the develop applied). A field once converted is stored in `ctx` itself, so later reads cost nothing.
-/// The data is held weakly, like the `ctx` cache's key: a cached `ctx` keeps no photo's
-/// data alive, and reads nil once it is gone.
 fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: LensProfileFor) -> mlua::Result<Table> {
     let lens = ctx.lens.as_ref().map(Arc::downgrade);
     let shading = ctx.shading.as_ref().map(Arc::downgrade);
@@ -274,8 +233,6 @@ fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: LensProfileFor) -> mlua::Result<Tab
                     let mut c = Ctx::new(scale, source_size, frame);
                     c.lens = Some(lens()?);
                     c.data = data.clone();
-                    // The lookup is host work (the first one loads the lens database):
-                    // it doesn't count toward the hook's time limit.
                     crate::bake::paused(lua, || lookup(&c))
                 });
                 match p {
@@ -311,14 +268,11 @@ fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: LensProfileFor) -> mlua::Result<Tab
     })?;
     let mt = lua.create_table_with_capacity(0, 2)?;
     mt.raw_set("__index", index)?;
-    // `getmetatable(ctx)` gives this instead of the table.
     mt.raw_set("__metatable", false)?;
     mt.set_readonly(true);
     Ok(mt)
 }
 
-/// `ctx.lens`: `{camera_make, camera_model, lens_make, lens_model, focal_length, f_number,
-/// crop_factor}`, the numbers nil when the file doesn't say.
 fn lens_to_lua(lua: &Lua, l: &LensInfo) -> mlua::Result<Value> {
     let s = |x: &str| lua.create_string(x).map(Value::String);
     let n = |x: Option<f32>| x.map_or(Value::Nil, f32_to_lua);
@@ -336,8 +290,6 @@ fn lens_to_lua(lua: &Lua, l: &LensInfo) -> mlua::Result<Value> {
     )
 }
 
-/// `ctx.shading`: `{period = vector.create(w, h), grids = {{points = vector.create(columns,
-/// rows), origin = pt, spacing = pt, gains = {number}}}}`, as [`GainMap`] has it.
 fn shading_to_lua(lua: &Lua, g: &GainMap) -> mlua::Result<Value> {
     let grids = array(
         lua,
@@ -364,16 +316,12 @@ fn shading_to_lua(lua: &Lua, g: &GainMap) -> mlua::Result<Value> {
     )
 }
 
-/// `ctx.lens_warp`: `{centre = vector.create(x, y), ratios = {red, green, blue}}`, each
-/// plane's ratios an array of numbers, as [`LensWarp`] has them.
 fn lens_warp_to_lua(lua: &Lua, w: &LensWarp) -> mlua::Result<Value> {
     let [cx, cy] = w.centre();
     let ratios = array(lua, w.ratios().iter().map(|plane| array(lua, plane.iter().map(|x| Ok(f32_to_lua(*x))))))?;
     record(lua, &[("centre", vec3(cx, cy, 0.0)), ("ratios", ratios)])
 }
 
-/// What a `lens_warp` hook returns, `{distortion = boolean, chromatic_aberration =
-/// boolean}` (a missing one is false).
 pub(crate) fn lens_warp_from_lua(v: &Value) -> Conv<LensWarpParts> {
     let [distortion, chromatic_aberration] = fields(v, ["distortion", "chromatic_aberration"], "lens_warp")?;
     let flag = |v: Value, key: &str| match v {
@@ -387,7 +335,6 @@ pub(crate) fn lens_warp_from_lua(v: &Value) -> Conv<LensWarpParts> {
     })
 }
 
-/// A stroke event: `{phase = "begin" | "move" | "end", at = pt, pressure}`.
 pub(crate) fn stroke_to_lua(lua: &Lua, ev: StrokeEvent) -> mlua::Result<Value> {
     let phase = match ev.phase {
         Phase::Begin => "begin",
@@ -404,10 +351,6 @@ pub(crate) fn stroke_to_lua(lua: &Lua, ev: StrokeEvent) -> mlua::Result<Value> {
     )
 }
 
-// ── Luau → Rust ─────────────────────────────────────────────────────
-
-/// Params from table `t`, checked against `specs` (see the module docs). `old` is what the
-/// hook got, for the read-only blob params.
 pub(crate) fn params_from_lua(specs: &[ParamSpec], t: &Table, old: &Params) -> Conv<Params> {
     only_keys(t, &specs.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), "", "param")?;
     let mut out = BTreeMap::new();
@@ -552,17 +495,12 @@ fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValu
     })
 }
 
-/// What a `stroke` hook returns to add to the tool's strokes ([`stroke_add_from_lua`]).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum StrokeAdd {
-    /// A new stroke, after the others.
     Stroke(Stroke),
-    /// A point at the end of the last stroke.
     Point(StrokePoint),
 }
 
-/// A `stroke` hook's result: a stroke `{points, radius, hardness, flow, erase}`, a point
-/// `{at, pressure}`, or nil for nothing.
 pub(crate) fn stroke_add_from_lua(v: &Value) -> Conv<Option<StrokeAdd>> {
     const WHAT: &str = "stroke";
     let Value::Table(t) = v else {
@@ -586,7 +524,6 @@ fn stroke_from_lua(v: &Value, path: &str) -> Conv<Stroke> {
         fields(v, ["points", "radius", "hardness", "flow", "erase"], path)?;
     let points = match points_from_lua(&points) {
         Some(points) => points,
-        // Not valid points: read them again the long way, for the error.
         None => items(&points, &format!("{path}.points"))?
         .iter()
         .enumerate()
@@ -612,9 +549,6 @@ fn stroke_from_lua(v: &Value, path: &str) -> Conv<Stroke> {
     })
 }
 
-/// Converts stroke points in bulk, in Luau: they run to thousands per stroke, and a hook
-/// that reads or writes a `strokes` param gets them all. Rust and Luau pass them as a buffer of f32 triples
-/// (x, y, pressure), which costs far less than table operations through mlua per point.
 const POINTS_LUAU: &str = r#"
 local create, readf32, writef32, len = buffer.create, buffer.readf32, buffer.writef32, buffer.len
 local new, typeof, next, rawget, rawlen = table.create, typeof, next, rawget, rawlen
@@ -669,7 +603,6 @@ end
 return unpack, pack
 "#;
 
-/// Loads [`POINTS_LUAU`] into `lua`'s registry; before the sandbox hides any global.
 pub(crate) fn register_points(lua: &Lua) -> mlua::Result<()> {
     let (unpack, pack): (mlua::Function, mlua::Function) =
         lua.load(POINTS_LUAU).set_name("=prism.points").call(())?;
@@ -677,7 +610,6 @@ pub(crate) fn register_points(lua: &Lua) -> mlua::Result<()> {
     lua.set_named_registry_value("prism.pack_points", pack)
 }
 
-/// Stroke points as an array of `{at = vector, pressure = number}`.
 fn points_to_lua(lua: &Lua, points: &[StrokePoint]) -> mlua::Result<Value> {
     let bytes: Vec<u8> = points
         .iter()
@@ -688,8 +620,6 @@ fn points_to_lua(lua: &Lua, points: &[StrokePoint]) -> mlua::Result<Value> {
     unpack.call(lua.create_buffer(bytes)?)
 }
 
-/// Valid stroke points, read in bulk; `None` for anything else, including a number that
-/// isn't a finite f32.
 fn points_from_lua(v: &Value) -> Option<Vec<StrokePoint>> {
     let Value::Table(t) = v else { return None };
     let lua = t.weak_lua().try_upgrade()?;
@@ -706,7 +636,6 @@ fn points_from_lua(v: &Value) -> Option<Vec<StrokePoint>> {
         .collect()
 }
 
-/// A vector's components, which must be finite; `path` names it in errors.
 fn vector(v: &Value, n: usize, path: &str) -> Conv<[f32; 3]> {
     let Value::Vector(v) = v else {
         return Err(format!("{path}: expected a vector, got {}", type_of(v)));
@@ -720,25 +649,20 @@ fn vector(v: &Value, n: usize, path: &str) -> Conv<[f32; 3]> {
     Ok(c)
 }
 
-/// A vector of three finite components (colour, range, wheel, ellipse).
 fn vec3_from_lua(v: &Value, path: &str) -> Conv<[f32; 3]> {
     vector(v, 3, path)
 }
 
-/// A point: a vector whose `x` and `y` are finite; `z` is ignored.
 pub(crate) fn pt_from_lua(v: &Value, path: &str) -> Conv<Pt> {
     let [x, y, _] = vector(v, 2, path)?;
     Ok(Pt::new(x, y))
 }
 
-/// `{min = pt, max = pt}`.
 pub(crate) fn rect_from_lua(v: &Value, path: &str) -> Conv<Rect> {
     let [min, max] = fields(v, ["min", "max"], path)?;
     Ok(Rect::new(pt_from_lua(&min, &format!("{path}.min"))?, pt_from_lua(&max, &format!("{path}.max"))?))
 }
 
-/// An array of handles `{id, at, shape}`; `shape` is `"point"`, `{line = pt}`,
-/// `{ellipse = vector.create(rx, ry, angle)}` or `{rect = rect}`.
 pub(crate) fn handles_from_lua(v: &Value) -> Conv<Vec<Handle>> {
     (items(v, "handles")?.iter().enumerate())
         .map(|(i, h)| {
@@ -776,7 +700,6 @@ fn shape_from_lua(v: &Value, path: &str) -> Conv<HandleShape> {
     }
 }
 
-/// A non-negative integer (`halo`, `bake_size`).
 pub(crate) fn count_from_lua(v: &Value, path: &str) -> Conv<u32> {
     let x = num(v, path)?;
     if x.fract() != 0.0 || x < 0.0 || x > u32::MAX as f64 {
@@ -785,9 +708,6 @@ pub(crate) fn count_from_lua(v: &Value, path: &str) -> Conv<u32> {
     Ok(x as u32)
 }
 
-/// What `probe` returns: `stat`, an array of 1 to 4 numbers (the rest are 0), and `data`,
-/// nil or an array of up to [`ProbeValue::MAX_DATA`] numbers. They round to f32 as they
-/// are: an infinity or NaN reaches the shader as one, as from a Rust probe.
 pub(crate) fn probe_from_lua(r: &mlua::MultiValue) -> Conv<ProbeValue> {
     let any = |v: &Value, path: String| match v {
         Value::Integer(i) => Ok(*i as f32),
@@ -817,21 +737,16 @@ pub(crate) fn probe_from_lua(r: &mlua::MultiValue) -> Conv<ProbeValue> {
     Ok(out)
 }
 
-/// A probe result for `status`: its `stat`, 4 numbers, as `probe` returns it, read-only.
-/// Not its `data`, up to 65536 numbers to convert on every call.
 pub(crate) fn probe_stat_to_lua(lua: &Lua, v: &ProbeValue) -> mlua::Result<Value> {
     let t = array(lua, v.stat.iter().map(|x| Ok(Value::Number(f64::from(*x)))))?;
     freeze(&t);
     Ok(t)
 }
 
-/// `vector.create(x, y, z)` of three f32s (`pick`'s colour).
 pub(crate) fn vec3_to_lua(v: [f32; 3]) -> Value {
     vec3(v[0], v[1], v[2])
 }
 
-/// What `pick` returns: the params table (checked like `migrate`'s against `old`, what the
-/// hook got) or nil, then a message or nil.
 pub(crate) fn picked_from_lua(specs: &[ParamSpec], r: &mlua::MultiValue, old: &Params) -> Conv<Picked> {
     let mut vals = r.iter();
     let params = match vals.next() {
@@ -847,9 +762,6 @@ pub(crate) fn picked_from_lua(specs: &[ParamSpec], r: &mlua::MultiValue, old: &P
     Ok(Picked { params, message })
 }
 
-// ── helpers ─────────────────────────────────────────────────────────
-
-/// A value's Luau type, as scripts know it (mlua tells whole numbers apart as "integer").
 pub(crate) fn type_of(v: &Value) -> &'static str {
     match v {
         Value::Integer(_) => "number",
@@ -857,7 +769,6 @@ pub(crate) fn type_of(v: &Value) -> &'static str {
     }
 }
 
-/// A finite number.
 fn num(v: &Value, path: &str) -> Conv<f64> {
     let x = match v {
         Value::Integer(i) => *i as f64,
@@ -870,7 +781,6 @@ fn num(v: &Value, path: &str) -> Conv<f64> {
     Ok(x)
 }
 
-/// A number that fits an `f32`.
 fn float(v: &Value, path: &str) -> Conv<f32> {
     f32_of(num(v, path)?, path)
 }
@@ -890,7 +800,6 @@ fn string(v: &Value, path: &str) -> Conv<String> {
     }
 }
 
-/// The fields `keys` of a table (nil when absent); any other key fails.
 fn fields<const N: usize>(v: &Value, keys: [&str; N], path: &str) -> Conv<[Value; N]> {
     let Value::Table(t) = v else {
         return Err(format!("{path}: expected a table, got {}", type_of(v)));
@@ -903,7 +812,6 @@ fn fields<const N: usize>(v: &Value, keys: [&str; N], path: &str) -> Conv<[Value
     Ok(out)
 }
 
-/// Fails on a key of `t` that isn't one of `keys`.
 fn only_keys(t: &Table, keys: &[&str], path: &str, what: &str) -> Conv<()> {
     for pair in t.pairs::<Value, Value>() {
         let (k, _) = pair.map_err(lua_err)?;
@@ -920,7 +828,6 @@ fn only_keys(t: &Table, keys: &[&str], path: &str, what: &str) -> Conv<()> {
     Ok(())
 }
 
-/// The items of an array (a table keyed 1..=n).
 fn items(v: &Value, path: &str) -> Conv<Vec<Value>> {
     let Value::Table(t) = v else {
         return Err(format!("{path}: expected an array, got {}", type_of(v)));

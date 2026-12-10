@@ -1,5 +1,3 @@
-//! CPU-only tests for the single-value write path: `ToolDef::apply_param` (which
-//! `Engine::set_param` runs for instances in a record) and the `on_change` callback.
 
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{
@@ -31,8 +29,7 @@ fn float(default: f32, min: f32, max: f32) -> ParamKind {
     }
 }
 
-/// `a` (-10..10), `b` (0..100), `mode` (3 options), `group.{x, y}` (-1..1), `list` of floats.
-fn tool(on_change: Option<OnChangeFn>) -> ToolDef {
+fn tool_with_a_b_mode_group_and_list(on_change: Option<OnChangeFn>) -> ToolDef {
     ToolDef {
         id: ToolId::new("test.linked"),
         version: 1,
@@ -92,10 +89,8 @@ fn tool(on_change: Option<OnChangeFn>) -> ToolDef {
     }
 }
 
-/// One parameter of every compound kind that carries floats, plus an integer at the edge of
-/// f32's exact range.
-fn compound_tool() -> ToolDef {
-    let mut def = tool(None);
+fn tool_with_every_float_compound_kind_and_an_int_at_the_f32_exact_limit() -> ToolDef {
+    let mut def = tool_with_a_b_mode_group_and_list(None);
     def.id = ToolId::new("test.compound");
     def.params = vec![
         spec(
@@ -183,13 +178,16 @@ fn param_paths_parse_and_print_in_dotted_form() {
     let p = path("bands.3.sat");
     assert_eq!(p.to_string(), "bands.3.sat");
     assert!(p.is("bands.3.sat") && p.is_under("bands") && !p.is_under("band"));
-    // A numeric first segment is still a key (top-level keys are names).
-    assert_eq!(path("0").0, vec![prism_core::PathSeg::Key("0".into())]);
+    assert_eq!(
+        path("0").0,
+        vec![prism_core::PathSeg::Key("0".into())],
+        "a numeric first segment is still a key, because top-level keys are names"
+    );
 }
 
 #[test]
 fn apply_param_validates_against_the_schema() {
-    let def = tool(None);
+    let def = tool_with_a_b_mode_group_and_list(None);
     let mut p = def.default_params();
     let before = p.clone();
     let err = |path_s: &str, v: ParamValue| {
@@ -232,7 +230,6 @@ fn apply_param_validates_against_the_schema() {
         err("list.1", ParamValue::Float(2.0)),
         ParamError::OutOfRange { .. }
     ));
-    // A whole struct is checked field by field.
     let bad_group = ParamValue::Struct(
         [("x", 0.5f32), ("y", 5.0)]
             .into_iter()
@@ -242,22 +239,20 @@ fn apply_param_validates_against_the_schema() {
     assert!(
         matches!(err("group", bad_group), ParamError::OutOfRange { path, .. } if path == "group.y")
     );
-    // Failed writes leave the params alone; good ones land at the path, range ends included.
     def.apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(-10.0))
-        .unwrap();
+        .expect("range ends are included");
     def.apply_param(&mut p, &ctx(), &path("list.1"), ParamValue::Float(1.0))
         .unwrap();
     assert_eq!(p.get_at_as::<f32>("a"), Some(-10.0));
     assert_eq!(p.get_at_as::<f32>("list.1"), Some(1.0));
-    assert_eq!(p.get_at("b"), before.get_at("b"));
+    assert_eq!(p.get_at("b"), before.get_at("b"), "failed writes left the params alone");
 }
 
 #[test]
 fn partial_struct_values_fail_without_panicking() {
-    let def = tool(None);
+    let def = tool_with_a_b_mode_group_and_list(None);
     let mut p = def.default_params();
     let before = p.clone();
-    // A struct value missing one of the kind's declared fields is an error, not a panic.
     let partial = ParamValue::Struct(
         [("x", 0.5f32)]
             .into_iter()
@@ -273,15 +268,14 @@ fn partial_struct_values_fail_without_panicking() {
     );
     assert_eq!(p, before, "a failed write changes nothing");
 
-    // An on_change that removes a field is caught the same way and rolled back.
-    let bad = tool(Some(Arc::new(|p: &mut Params, _: &Ctx, _: &ParamPath| {
+    let bad_on_change_removes_a_field = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &mut Params, _: &Ctx, _: &ParamPath| {
         if let Some(ParamValue::Struct(m)) = p.0.get_mut("group") {
             m.remove("y");
         }
     })));
-    let mut p = bad.default_params();
+    let mut p = bad_on_change_removes_a_field.default_params();
     let before = p.clone();
-    let err = bad
+    let err = bad_on_change_removes_a_field
         .apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(1.0))
         .unwrap_err();
     assert!(
@@ -293,7 +287,7 @@ fn partial_struct_values_fail_without_panicking() {
 
 #[test]
 fn compound_float_values_must_be_finite() {
-    let def = compound_tool();
+    let def = tool_with_every_float_compound_kind_and_an_int_at_the_f32_exact_limit();
     let nan = f32::NAN;
     let p = Pt::new(nan, 0.0);
     let mut bad = vec![
@@ -363,8 +357,6 @@ fn compound_float_values_must_be_finite() {
             "{path_s}: {err:?}"
         );
     }
-    // The same failure through `apply_param` leaves the params untouched (a NaN rect used to
-    // reach `effective_crop` and panic in `clamp`).
     let mut params = def.default_params();
     let before = params.clone();
     let err = def
@@ -376,12 +368,15 @@ fn compound_float_values_must_be_finite() {
         )
         .unwrap_err();
     assert!(matches!(err, ParamError::NotFinite { .. }));
-    assert_eq!(params, before, "a rejected NaN rect changes nothing");
+    assert_eq!(
+        params, before,
+        "a rejected NaN rect changes nothing, so it never reaches effective_crop's clamp"
+    );
 }
 
 #[test]
 fn integer_bounds_compare_without_losing_precision() {
-    let def = compound_tool();
+    let def = tool_with_every_float_compound_kind_and_an_int_at_the_f32_exact_limit();
     let mut params = def.default_params();
     let err = def
         .apply_param(
@@ -407,7 +402,7 @@ fn integer_bounds_compare_without_losing_precision() {
 
 #[test]
 fn on_change_that_deletes_the_changed_list_item_rolls_back() {
-    let def = tool(Some(Arc::new(|p: &mut Params, _: &Ctx, _: &ParamPath| {
+    let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &mut Params, _: &Ctx, _: &ParamPath| {
         p.set("list", Vec::<ParamValue>::new());
     })));
     let mut p = def.default_params();
@@ -426,8 +421,7 @@ fn on_change_that_deletes_the_changed_list_item_rolls_back() {
 fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
     let calls = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = calls.clone();
-    // Links `a` → `b` (b = 10 a) and `b` → `a`: a cascade would loop or run twice.
-    let def = tool(Some(Arc::new(
+    let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(
         move |p: &mut Params, cx: &Ctx, changed: &ParamPath| {
             seen.lock().unwrap().push(changed.to_string());
             assert_eq!(cx.frame.height(), 0.75, "on_change gets the caller's ctx");
@@ -457,15 +451,17 @@ fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
         vec!["a".to_string(), "group.x".to_string()],
         "one call per write, nested paths passed as written"
     );
-    // A failed validation never reaches on_change.
     let _ = def.apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(99.0));
-    assert_eq!(calls.lock().unwrap().len(), 2);
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        2,
+        "a failed validation never reaches on_change"
+    );
 }
 
 #[test]
 fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
-    // Tries to overwrite the changed value and also links `mode`.
-    let def = tool(Some(Arc::new(
+    let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(
         |p: &mut Params, _: &Ctx, changed: &ParamPath| {
             if changed.is("a") {
                 p.set("a", 0.0f32);
@@ -479,13 +475,12 @@ fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
     assert_eq!(p.get::<f32>("a"), Some(3.0), "the written value stands");
     assert_eq!(p.get::<usize>("mode"), Some(2), "other writes are kept");
 
-    // A callback that leaves an out-of-range value fails the whole write.
-    let bad = tool(Some(Arc::new(|p: &mut Params, _: &Ctx, _: &ParamPath| {
+    let bad_on_change_leaves_b_out_of_range = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &mut Params, _: &Ctx, _: &ParamPath| {
         p.set("b", 1000.0f32);
     })));
-    let mut p = bad.default_params();
+    let mut p = bad_on_change_leaves_b_out_of_range.default_params();
     let before = p.clone();
-    let e = bad
+    let e = bad_on_change_leaves_b_out_of_range
         .apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(1.0))
         .unwrap_err();
     assert!(
@@ -500,7 +495,7 @@ fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
 
 #[test]
 fn tools_without_on_change_just_write() {
-    let def = tool(None);
+    let def = tool_with_a_b_mode_group_and_list(None);
     let mut p = def.default_params();
     def.apply_param(&mut p, &ctx(), &path("mode"), ParamValue::Enum(1))
         .unwrap();

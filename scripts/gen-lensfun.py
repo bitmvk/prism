@@ -45,9 +45,7 @@ def clean(s):
     return s.replace("\t", " ").replace("\n", " ")
 
 
-# lfLens::GuessParameters (libs/lensfun/lens.cpp): focal ranges in lens names, as
-# (regex, min focal group, max focal group, min aperture group).
-NAME_PATTERNS = [
+LFLENS_GUESS_PARAMETERS_NAME_PATTERNS = [
     (re.compile(r"[^:]*?([0-9]+[0-9.]*)[-]?([0-9]+[0-9.]*)?(mm)\s+(f/|f|1/|1:)?([0-9.]+)(-[0-9.]+)?.*"), 1, 2, 5),
     (re.compile(r".*?1:([0-9.]+)[-]?([0-9.]+)?\s+([0-9.]+)[-]?([0-9.]+)?(mm)?.*"), 3, 4, 1),
     (re.compile(r".*?([0-9.]+)[-]?([0-9.]+)?[\s]*/[\s]*([0-9.]+)[-]?([0-9.]+)?.*"), 3, 4, 1),
@@ -83,7 +81,7 @@ def focal_range(lens, model):
     lo, hi = float("inf"), float("-inf")
     if (not min_a or not min_f) and not any(w in model for w in NOT_A_LENS) \
             and not EXTENDER.fullmatch(model):
-        for pattern, i_min, i_max, _ in NAME_PATTERNS:
+        for pattern, i_min, i_max, _ in LFLENS_GUESS_PARAMETERS_NAME_PATTERNS:
             m = pattern.fullmatch(model)
             if m:
                 if m.group(i_min) is not None:
@@ -137,14 +135,13 @@ def main():
     db = root / "data/db"
     cameras, lenses, entries = [], [], []
     trees = [ET.parse(path).getroot() for path in sorted(db.glob("*.xml"))]
-    # Interchangeable mounts are declared with <mount>; a fixed lens has a camera-specific one.
-    declared = {text(m, "name") for tree in trees for m in tree.iter("mount")}
+    interchangeable_mounts = {text(m, "name") for tree in trees for m in tree.iter("mount")}
     for tree in trees:
         for cam in tree.iter("camera"):
             maker, model, mount = text(cam, "maker"), text(cam, "model"), text(cam, "mount")
             crop = text(cam, "cropfactor")
             if maker and model and mount and crop:
-                fixed = int(mount not in declared)
+                fixed = int(mount not in interchangeable_mounts)
                 cameras.append(
                     f"C\t{clean(maker)}\t{clean(model)}\t{clean(mount)}\t{crop}\t{fixed}"
                 )

@@ -1,4 +1,3 @@
-// Works on log2 luminance around middle gray (0.18) and scales RGB by the luminance ratio.
 fn apply_tone(
     px: vec4f,
     contrast: f32,

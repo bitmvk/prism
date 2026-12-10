@@ -1,7 +1,5 @@
 #include "dehaze_common.wgsl"
 
-// Vertical 1D min filter -> raw transmission t = 1 - omega * dark, packed with guide for
-// the guided filter: (g, t, g*g, g*t).
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);

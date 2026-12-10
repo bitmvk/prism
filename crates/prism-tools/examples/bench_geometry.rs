@@ -1,11 +1,3 @@
-//! Geometry drag latency on a 50 MP synthetic raw, measured the way the app drives it:
-//! one `Engine::set_param` per pointer tick (which runs the tool's `on_change`, i.e.
-//! Constrain's `fit_scale`), then `render_pixels_native` at the app's interactive preview
-//! scale from the cached 1600 px proxy. The crop view render is measured too, by feeding the
-//! record through `prism_tools::geometry_uncropped` exactly like `preview_record` does.
-//!
-//! Env: BENCH_N samples (default 12), BENCH_W/BENCH_H source size (default 8192×6144).
-
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
 use prism_core::{
@@ -13,7 +5,6 @@ use prism_core::{
 };
 use std::time::Instant;
 
-/// The app's preview constants (`crates/prism-editor/src/render.rs`).
 const PREVIEW_LONG_EDGE: f32 = 1600.0;
 const INTERACTIVE_LONG_EDGE: f32 = PREVIEW_LONG_EDGE / 2.0;
 
@@ -43,7 +34,6 @@ fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, path: &str, v: ParamV
     t.elapsed().as_secs_f64() * 1000.0
 }
 
-/// One interactive preview frame from the cached proxy, like the app's `render_preview`.
 fn preview(eng: &Engine, rec: &EditRecord, long_edge: f32) -> (f64, f64, Stats) {
     let t = Instant::now();
     let frame = eng.render_size(rec, RenderRequest::full(1.0)).unwrap();
@@ -115,8 +105,6 @@ fn main() {
     );
     let mut rec = eng.add_source(img).unwrap();
 
-    // A realistic edit stack: Tone and Presence with a few non-default stages, a tone curve,
-    // then geometry (late) like the app.
     let tone = add_tool(&eng, &mut rec, "builtin.tone");
     let presence = add_tool(&eng, &mut rec, "builtin.presence");
     for (id, path, v) in [
@@ -138,7 +126,6 @@ fn main() {
     set(&eng, &mut rec, curve, "master", ParamValue::Curve(master));
     let geom = add_tool(&eng, &mut rec, "builtin.geometry");
 
-    // A 70 % centre crop so Constrain has something to refit.
     let long = w.max(h) as f32;
     let frame = [w as f32 / long, h as f32 / long];
     let keep = 0.7f32;
@@ -155,7 +142,6 @@ fn main() {
         )),
     );
 
-    // Warm the proxy and every pipeline the drag will touch.
     let t = Instant::now();
     let _ = preview(&eng, &rec, PREVIEW_LONG_EDGE);
     eprintln!(
@@ -170,8 +156,6 @@ fn main() {
         d.cache_bytes as f64 / (1 << 20) as f64
     );
 
-    // The UI-thread cost `Engine::set_param` pays before any render: `tool_ctx` runs the
-    // whole plan (validation + uniform/atlas serialization) just to learn the input frame.
     let mut ctx_ms = Vec::new();
     for _ in 0..n {
         let t = Instant::now();
@@ -192,7 +176,6 @@ fn main() {
     }
     let mut runs: Vec<Drag> = Vec::new();
 
-    // (label, slider path, from, to, crop view?, constrain on?)
     let cases: [(&str, &str, f32, f32, bool, bool); 9] = [
         ("straighten fit", "crop.straighten", 0.0, 12.0, false, true),
         (
@@ -255,7 +238,6 @@ fn main() {
     ];
 
     for (label, path, from, to, crop_view, constrain) in cases {
-        // Reset to a fixed starting point.
         set(&eng, &mut rec, geom, path, ParamValue::Float(from));
         set(
             &eng,
@@ -265,7 +247,6 @@ fn main() {
             ParamValue::Bool(constrain),
         );
         if constrain {
-            // Re-fit for the starting value, then enable.
             set(&eng, &mut rec, geom, path, ParamValue::Float(from));
         }
         let view = |rec: &EditRecord| -> EditRecord {
@@ -331,7 +312,6 @@ fn main() {
         );
     }
 
-    // One Final frame (release) in the normal view, for comparison.
     let (final_ms, _, _) = preview(&eng, &rec, PREVIEW_LONG_EDGE);
     println!("\nfinal 1600 px release frame: {final_ms:.1} ms");
     let d = eng.debug_stats();

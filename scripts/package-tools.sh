@@ -1,34 +1,18 @@
 #!/usr/bin/env bash
-# Packages the built-in tools as the default tool source (docs/plans/tool-sources-luau.md,
-# section 8): one zip per tool and a tools.json index, in dist/tools/<version>/.
-#
-# Usage: scripts/package-tools.sh <version> [--upload]
-#   <version>  the release, as in Cargo.toml and the tag without its `v` (0.10.150+grain)
-#   --upload   uploads the zips and tools.json to the release `v<version>` (gh release
-#              upload). Without it the script only builds them (a dry run).
-#
-# Run it without --upload before building the APK: it also writes
-# crates/prism-tools/tools/revs.json, the revs the app compiles in for its built-ins
-# (prism_tools::installed::builtin_rev), so the app doesn't offer its own tools as updates.
-# Commit that file with the release. Run it again with --upload once the release exists.
-#
-# - Each zip holds a tool folder of crates/prism-tools/tools/ and the shared/ WGSL files its
-#   shaders #include (includes resolve from the package root), so each zip stands alone.
-#   Zips are stored uncompressed with fixed timestamps: the same files always make the same
-#   bytes, so a zip's sha256 changes exactly when its content does.
-# - Tools whose id starts `core.` are the app's internal ones (the bitmap mask, which
-#   `Engine::freeze_mask` writes) and aren't packaged.
-# - rev: the previous release's rev (from its tools.json, `gh release download`), plus one
-#   when the zip's sha256 changed; 1 for a tool new to the index.
-# - requires.app: optional, the oldest app a package runs on. Carried over from the previous
-#   release's index; set it there by hand (in the uploaded tools.json) when a package needs
-#   app features an older app with the same Luau API lacks.
-# - requires.package: the app's PACKAGE_VERSION (crates/prism-core/src/package.rs).
-# - requires.luau: the Luau hook API of the tool's tool.luau, from `[luau] api` in its
-#   tool.toml; null without one.
-#
-# Needs: python3, and gh (signed in) for the previous release and the upload.
 set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+usage: scripts/package-tools.sh <version> [--upload]
+  <version>  the release, as in Cargo.toml and the tag without its `v` (0.10.150+grain)
+  --upload   uploads the zips and tools.json to the release `v<version>`; without it the
+             zips, tools.json and crates/prism-tools/tools/revs.json are only written
+Writes one zip per built-in tool and a tools.json index to dist/tools/<version>/, and
+crates/prism-tools/tools/revs.json, which the APK compiles in: run it without --upload
+before building the APK, commit revs.json, then run it with --upload once the release
+exists. Needs python3, and gh (signed in) for the previous release's index and the upload.
+USAGE
+}
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION=""
@@ -41,7 +25,7 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-[ -n "$VERSION" ] || { echo "usage: scripts/package-tools.sh <version> [--upload]" >&2; exit 2; }
+[ -n "$VERSION" ] || { usage >&2; exit 2; }
 
 TAG="v$VERSION"
 TOOLS="$ROOT/crates/prism-tools/tools"
@@ -54,7 +38,6 @@ mkdir -p "$OUT"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# The newest other release with a tools.json: its revs and requires.app carry over.
 PREV_INDEX=""
 if command -v gh >/dev/null; then
   for tag in $(gh release list --limit 30 --json tagName --jq '.[].tagName' 2>/dev/null || true); do
@@ -89,8 +72,18 @@ def manifest(text, key):
     m = re.search(rf'^{key}\s*=\s*"([^"]*)"', text, re.M)
     return m.group(1) if m else None
 
-def package(folder):
-    """The package's files: the folder's, plus the shared files its WGSL includes."""
+def is_app_core_module(include):
+    return include.startswith("core/")
+
+def is_app_internal_tool(tid):
+    return tid.startswith("core.")
+
+def next_rev(prev_entry, sha):
+    if prev_entry is None:
+        return 1
+    return prev_entry["rev"] + (prev_entry["sha256"] != sha)
+
+def files_with_shared_includes(folder):
     files = {}
     for dirpath, _, names in os.walk(folder):
         for n in names:
@@ -104,8 +97,7 @@ def package(folder):
             if not m:
                 continue
             inc = norm(m.group(1))
-            # `core/…` are the app's own WGSL modules (prism-core), never package files.
-            if inc in files or inc.startswith("core/"):
+            if inc in files or is_app_core_module(inc):
                 continue
             src = os.path.join(tools, inc)
             if not os.path.isfile(src):
@@ -115,8 +107,7 @@ def package(folder):
             queue.append(inc)
     return files
 
-def zip_bytes(files, path):
-    """A stored zip of `files`, sorted, with fixed timestamps: the same files, the same bytes."""
+def reproducible_zip(files, path):
     with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
         for name in sorted(files):
             info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
@@ -131,12 +122,10 @@ folders = sorted(
     if "tool.toml" in names and os.path.relpath(d, tools).split(os.sep)[0] != "shared"
 )
 for folder in folders:
-    files = package(folder)
+    files = files_with_shared_includes(folder)
     toml = files["tool.toml"].decode()
     tid = manifest(toml, "id")
-    # `core.` tools are the app's internal ones (the bitmap mask): compiled in, never
-    # offered by the source.
-    if tid and tid.startswith("core."):
+    if tid and is_app_internal_tool(tid):
         print(f"{tid}: internal, not packaged")
         continue
     if not tid or not tid.startswith("builtin."):
@@ -144,10 +133,10 @@ for folder in folders:
     luau = tomllib.loads(toml).get("luau", {}).get("api")
     if (luau is None) != ("tool.luau" not in files):
         sys.exit(f"{folder}: tool.luau and `[luau] api` in tool.toml go together")
-    data = zip_bytes(files, os.path.join(out, f"{tid}.zip"))
+    data = reproducible_zip(files, os.path.join(out, f"{tid}.zip"))
     sha = hashlib.sha256(data).hexdigest()
     old = prev.get(tid)
-    rev = 1 if old is None else old["rev"] + (old["sha256"] != sha)
+    rev = next_rev(old, sha)
     app = (old or {}).get("requires", {}).get("app")
     requires = {"package": int(package_version), "luau": luau}
     if app:

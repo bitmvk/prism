@@ -1,28 +1,17 @@
-//! Prism's busy indicator: a prism splitting light. A white beam enters from the left, a
-//! triangle tumbles where it lands, and six coloured rays fan out to the right, lighting up
-//! one after another. Every part moves on a renderer-owned loop, so a spinning indicator
-//! costs no rebuilds. Use it wherever Prism waits on long work.
-
 use rune::color::oklch;
 use rune::{Color, Cycle, El, LineCap, LoopSpec, Shape, canvas_with, el};
 
-/// The rays' hues (oklch degrees), red to violet.
-const HUES: [f32; 6] = [25.0, 65.0, 105.0, 150.0, 245.0, 300.0];
-/// How far the fan opens either side of the beam (radians).
-const SPREAD: f32 = 0.5;
-/// One ray's opacity through its turn: dim, a quick flash, a slow fade.
-static STOPS: [(f32, f32); 4] = [(0.0, 0.15), (0.1, 1.0), (0.55, 0.15), (1.0, 0.15)];
-/// Seconds for the flash to run along the fan, and for the prism's turn.
-const SWEEP: f32 = 1.2;
-const TURN: f64 = 2.8;
+const RAY_HUES_OKLCH_DEG: [f32; 6] = [25.0, 65.0, 105.0, 150.0, 245.0, 300.0];
+const FAN_HALF_ANGLE_RAD: f32 = 0.5;
+static RAY_OPACITY_DIM_FLASH_FADE: [(f32, f32); 4] = [(0.0, 0.15), (0.1, 1.0), (0.55, 0.15), (1.0, 0.15)];
+const FAN_SWEEP_SECS: f32 = 1.2;
+const PRISM_TURN_SECS: f64 = 2.8;
 
-/// A spinner `size` points square; `fill` is the prism's body (the surface behind it, so the
-/// rays seem to come out of it).
-pub(crate) fn prism_spinner(key: &str, size: f32, fill: Color) -> El {
+pub(crate) fn prism_spinner(key: &str, size: f32, prism_body_fill: Color) -> El {
     let line = (size * 0.035).max(1.5);
     let mut root = el().key(key.to_string()).size(size, size).a11y_hidden();
-    for (k, hue) in HUES.iter().copied().enumerate() {
-        let angle = -SPREAD + 2.0 * SPREAD * k as f32 / (HUES.len() - 1) as f32;
+    for (k, hue) in RAY_HUES_OKLCH_DEG.iter().copied().enumerate() {
+        let angle = -FAN_HALF_ANGLE_RAD + 2.0 * FAN_HALF_ANGLE_RAD * k as f32 / (RAY_HUES_OKLCH_DEG.len() - 1) as f32;
         let color = oklch(0.74, 0.17, hue);
         root = root.child(
             canvas_with(move |[w, h], _| {
@@ -35,9 +24,9 @@ pub(crate) fn prism_spinner(key: &str, size: f32, fill: Color) -> El {
             .absolute(0.0, 0.0)
             .size(size, size)
             .looping(LoopSpec::cycle(Cycle {
-                period: SWEEP,
-                phase: -(k as f32) / HUES.len() as f32 * 0.5,
-                stops: &STOPS,
+                period: FAN_SWEEP_SECS,
+                phase: -(k as f32) / RAY_HUES_OKLCH_DEG.len() as f32 * 0.5,
+                stops: &RAY_OPACITY_DIM_FLASH_FADE,
                 still: 0.7,
                 fps: Cycle::DISPLAY_RATE,
             })),
@@ -63,7 +52,7 @@ pub(crate) fn prism_spinner(key: &str, size: f32, fill: Color) -> El {
             [c[0] + r * a.cos(), c[1] + r * a.sin()]
         };
         let tri = vec![corner(0), corner(1), corner(2)];
-        Shape::new().fill(tri.clone(), fill).stroke_with(
+        Shape::new().fill(tri.clone(), prism_body_fill).stroke_with(
             tri,
             true,
             line * 1.2,
@@ -74,6 +63,6 @@ pub(crate) fn prism_spinner(key: &str, size: f32, fill: Color) -> El {
     .key(format!("{key}-prism"))
     .absolute(0.0, 0.0)
     .size(size, size)
-    .looping(LoopSpec::rotation(TURN));
+    .looping(LoopSpec::rotation(PRISM_TURN_SECS));
     root.child(beam).child(prism)
 }

@@ -1,6 +1,3 @@
-// `#include "core/srgb.wgsl"`: linear sRGB / Rec.709 primaries and the sRGB transfer curve.
-
-// Working space ↔ linear sRGB / Rec.709 (D65), for tools with sRGB conventions (.cube LUTs).
 fn core_to_srgb_linear(rgb: vec3f) -> vec3f {
     return core_to_xyz(rgb) * mat3x3f(
         vec3f(3.2404542, -1.5371385, -0.4985314),
@@ -14,7 +11,6 @@ fn core_from_srgb_linear(rgb: vec3f) -> vec3f {
         vec3f(0.0193339, 0.1191920, 0.9503041)));
 }
 
-// The sRGB transfer curve (encode: linear → display values).
 fn core_encode_srgb(x: vec3f) -> vec3f {
     return select(1.055 * pow(max(x, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3f(0.0031308));
 }

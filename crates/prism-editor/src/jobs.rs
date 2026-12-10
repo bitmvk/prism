@@ -1,11 +1,3 @@
-//! A keyed queue of background jobs on a few threads of its own: the library's file writes
-//! (one thread, so writes never overlap) and thumbnail loading (a small pool). Queuing a job
-//! under a key that is still queued replaces that job, so repeated requests coalesce. Answers
-//! wait in [`Jobs::take_done`] and the waker tells the UI to poll.
-//!
-//! Dropping the queue lets its threads finish what is queued (call [`Jobs::clear`] first to
-//! abandon it) and then end.
-
 use rune::Waker;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -18,7 +10,6 @@ struct Shared<T> {
     work: Condvar,
     done: Mutex<Vec<(String, Result<T, String>)>>,
     waker: Mutex<Option<Waker>>,
-    /// Jobs running right now.
     running: AtomicUsize,
     closed: AtomicBool,
 }
@@ -35,7 +26,6 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl<T: Send + 'static> Jobs<T> {
-    /// A queue run by up to `threads` threads named `name` (started on first use).
     pub(crate) fn new(name: &'static str, threads: usize) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -56,7 +46,6 @@ impl<T: Send + 'static> Jobs<T> {
         *lock(&self.shared.waker) = Some(waker);
     }
 
-    /// Queues `job` last, or in the place of the queued job with the same key.
     pub(crate) fn push_back(&self, key: String, job: Job<T>) {
         let mut q = lock(&self.shared.queue);
         match q.iter_mut().find(|(k, _)| *k == key) {
@@ -67,24 +56,20 @@ impl<T: Send + 'static> Jobs<T> {
         self.wake_worker();
     }
 
-    /// Edits the queue in place (reordering, dropping, adding several at once).
     pub(crate) fn with_queue<R>(&self, f: impl FnOnce(&mut VecDeque<(String, Job<T>)>) -> R) -> R {
         let r = f(&mut lock(&self.shared.queue));
         self.wake_worker();
         r
     }
 
-    /// Drops every job not started yet.
     pub(crate) fn clear(&self) {
         lock(&self.shared.queue).clear();
     }
 
-    /// The answers landed since the last call, in the order they finished.
     pub(crate) fn take_done(&self) -> Vec<(String, Result<T, String>)> {
         std::mem::take(&mut *lock(&self.shared.done))
     }
 
-    /// Jobs are queued or running, or answers wait to be taken.
     pub(crate) fn busy(&self) -> bool {
         !lock(&self.shared.queue).is_empty()
             || self.shared.running.load(Ordering::SeqCst) > 0
@@ -174,7 +159,6 @@ mod tests {
                 Ok(0)
             }),
         );
-        // Wait until "first" runs, so the rest stay queued behind it.
         while jobs.shared.running.load(Ordering::SeqCst) == 0 {
             std::thread::yield_now();
         }

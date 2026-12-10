@@ -1,7 +1,3 @@
-//! The Rust hooks the built-ins ported to Luau had (`docs/plans/luau-builtins.md`): kept
-//! only as the reference the conformance tests ([`crate::conformance`]) hold each
-//! `tool.luau` to. The app runs the Luau hooks.
-
 use prism_core::color::{Cct, Chromaticity, Primaries, WorkingSpace, bradford, rgb_matrix};
 use prism_core::geom::{Pt, rotate};
 use prism_core::params::{Curve, ParamKind, ParamValue, Stroke, StrokePoint, WheelVal};
@@ -11,30 +7,22 @@ use prism_core::tool::{
 use prism_core::Params;
 use std::sync::Arc;
 
-// ── tone curve migration ───────────────────────────────────────────
-
-/// Tone curve v1 → v2: fills the Luminance point curve (identity) and the four "vs" curves
-/// (flat at 0.5 = no change).
 pub(crate) fn migrate_tone_curve(from: u32, mut p: Params) -> Params {
     if from >= 2 {
         return p;
     }
     p.0.entry("luminance".into())
         .or_insert_with(|| ParamValue::Curve(Curve::identity()));
+    const VS_CURVE_FLAT_AT_NO_CHANGE: f32 = 0.5;
     for key in ["lum_sat", "hue_hue", "hue_sat", "hue_lum"] {
         p.0.entry(key.into())
-            .or_insert_with(|| ParamValue::Curve(Curve::flat(0.5)));
+            .or_insert_with(|| ParamValue::Curve(Curve::flat(VS_CURVE_FLAT_AT_NO_CHANGE)));
     }
     p
 }
 
-// ── brush ──────────────────────────────────────────────────────────
-
-/// Brush's `mode` option that erases.
 pub(crate) const BRUSH_ERASE: usize = 1;
 
-/// Brush v1 → v2: `erase` becomes `mode`, and `hardness` becomes `feather` = 100 − hardness.
-/// The painted strokes carry their own hardness and stay as they are.
 pub(crate) fn migrate_brush(from: u32, mut p: Params) -> Params {
     if from >= 2 {
         return p;
@@ -48,10 +36,6 @@ pub(crate) fn migrate_brush(from: u32, mut p: Params) -> Params {
     p
 }
 
-// ── white balance ──────────────────────────────────────────────────
-
-/// What White Balance's callbacks need from its manifest: its defaults (As Shot is the
-/// `mode` default, with the neutral Temp and Tint) and the `mode` option that is Custom.
 pub(crate) struct WbSchema {
     defaults: Params,
     custom: usize,
@@ -79,7 +63,6 @@ impl WbSchema {
         p.get::<usize>("mode") == Some(self.custom)
     }
 
-    /// `(Temp, Tint)` of `p`.
     fn values(p: &Params) -> (f32, f32) {
         (
             p.get::<f32>("temperature").unwrap_or_default(),
@@ -87,8 +70,10 @@ impl WbSchema {
         )
     }
 
-    /// The white Custom adapts from (the shader's `core_as_shot()`): the source's as-shot
-    /// white, else the default (neutral) Temp and Tint.
+    fn identity_defaults(&self) -> (f32, f32) {
+        Self::values(&self.defaults)
+    }
+
     fn as_shot(&self, ctx: &Ctx) -> (f32, f32) {
         ctx.as_shot
             .map(|c| (c.kelvin as f32, c.tint as f32))
@@ -96,13 +81,6 @@ impl WbSchema {
     }
 }
 
-/// Keeps White Balance's mode and values consistent (its `on_change`):
-/// - Choosing As Shot resets Temp and Tint to their defaults, so an As Shot instance is at
-///   its (identity) defaults and nothing photo-specific is saved or copied.
-/// - Choosing Custom starts from the as-shot values, so the photo does not change. (Every
-///   write of the mode runs this: the app writes Custom only when it is not already chosen.)
-/// - Moving Temp or Tint in As Shot switches to Custom; the other value takes its as-shot
-///   value, so both continue from what the panel showed.
 pub(crate) fn white_balance_on_change(def: &ToolDef) -> OnChangeFn {
     let wb = WbSchema::of(def);
     Arc::new(move |p, ctx, changed| {
@@ -111,11 +89,13 @@ pub(crate) fn white_balance_on_change(def: &ToolDef) -> OnChangeFn {
             if custom {
                 wb.as_shot(ctx)
             } else {
-                WbSchema::values(&wb.defaults)
+                wb.identity_defaults()
             }
         } else if !custom && (changed.is("temperature") || changed.is("tint")) {
-            // The changed value itself is kept by the core; only the other one is linked.
-            p.set("mode", ParamValue::Enum(wb.custom));
+            p.set(
+                "mode",
+                ParamValue::Enum(wb.custom),
+            );
             wb.as_shot(ctx)
         } else {
             return;
@@ -125,23 +105,18 @@ pub(crate) fn white_balance_on_change(def: &ToolDef) -> OnChangeFn {
     })
 }
 
-/// White Balance v1 → v2. v1's Temp and Tint were relative to the photo's colors (6500 K /
-/// 0 = no change) and its Tint counted 1e-4 Δuv toward magenta; v2's Tint is Lightroom's
-/// (3000 × Δuv, positive = green), so it is scaled by -0.3. A v1 instance off the defaults
-/// becomes Custom with those values, others the As Shot default.
-///
-/// That renders the same on a file without an as-shot white (JPEG, PNG…), where Custom
-/// adapts from 6500 K / 0 as v1 did. A camera raw file's Custom adapts from its as-shot
-/// white instead, so its old edits shift: keeping them needs the as-shot white, which a
-/// params-only migration does not get ([`v1_light_on`] is the conversion it would apply).
 pub(crate) fn white_balance_migrate(def: &ToolDef) -> MigrateFn {
     let wb = WbSchema::of(def);
     Arc::new(move |from, mut p| {
         if from < 2 {
             let (t0, n0) = WbSchema::values(&wb.defaults);
             let temperature = p.get::<f32>("temperature").unwrap_or(t0);
-            let tint = p.get::<f32>("tint").map_or(n0, |n| n * -0.3);
-            if (temperature, tint) == (t0, n0) {
+            const V1_MAGENTA_1E4_DUV_TO_LIGHTROOM_GREEN_3000_DUV: f32 = -0.3;
+            let tint = p
+                .get::<f32>("tint")
+                .map_or(n0, |n| n * V1_MAGENTA_1E4_DUV_TO_LIGHTROOM_GREEN_3000_DUV);
+            let at_v1_defaults = (temperature, tint) == (t0, n0);
+            if at_v1_defaults {
                 return Ok(wb.defaults.clone());
             }
             p.set("mode", ParamValue::Enum(wb.custom));
@@ -152,12 +127,10 @@ pub(crate) fn white_balance_migrate(def: &ToolDef) -> MigrateFn {
     })
 }
 
-/// The Custom light that renders like v1's relative `light` (Lightroom tint units) on a
-/// photo balanced for `as_shot`. v1 scaled the Bradford cone responses by neutral / light,
-/// v2 by as_shot / light', so light' is `light` adapted from the neutral 6500 K / 0 to
-/// `as_shot`. (Up to overall brightness: both name lights at luminance 1, so the result
-/// differs by the luminance the adaptation gives `light`, a few percent at most.)
-pub(crate) fn v1_light_on(light: Cct, as_shot: Cct) -> Option<Cct> {
+pub(crate) fn v1_light_on(
+    light: Cct,
+    as_shot: Cct,
+) -> Option<Cct> {
     let xyz =
         prism_core::color::bradford(Cct::NEUTRAL.xy(), as_shot.xy()).apply(light.xy().to_xyz());
     let sum: f64 = xyz.iter().sum();
@@ -167,9 +140,6 @@ pub(crate) fn v1_light_on(light: Cct, as_shot: Cct) -> Option<Cct> {
     ))
 }
 
-/// White Balance's neutral eyedropper as the editor had it: `(temperature, tint)` that make
-/// the working-space colour `rgb` neutral, or the message it showed. `raw` is whether the
-/// photo is a raw mosaic.
 pub(crate) fn white_balance_pick(
     def: &ToolDef,
     ctx: &Ctx,
@@ -196,43 +166,34 @@ pub(crate) fn white_balance_pick(
     if max > NEUTRAL_MAX || (!raw && max_709() > NEUTRAL_MAX_709) {
         return Err("Too bright to pick");
     }
-    // The same (decode-clamped) as-shot white the shader adapts to.
     let defaults = def.default_params();
-    let (kelvin, tint) = ctx.as_shot.map(|c| (c.kelvin as f32, c.tint as f32)).unwrap_or((
+    let (as_shot_kelvin, as_shot_tint) = ctx.as_shot.map(|c| (c.kelvin as f32, c.tint as f32)).unwrap_or((
         defaults.get::<f32>("temperature").unwrap(),
         defaults.get::<f32>("tint").unwrap(),
     ));
-    let as_shot = Cct { kelvin: kelvin.into(), tint: tint.into() }.xy();
-    // The scene light White Balance must adapt from to make `rgb` neutral: the responses
-    // of `rgb` scaled by what `as_shot` has over the output white.
+    let as_shot = Cct { kelvin: as_shot_kelvin.into(), tint: as_shot_tint.into() }.xy();
     let xyz = working.to_xyz().apply(rgb.map(f64::from));
-    let light = bradford(working.primaries.white, as_shot).apply(xyz);
-    let sum: f64 = light.iter().sum();
-    if light.iter().any(|v| !v.is_finite() || *v <= 0.0) {
+    let scene_light_xyz = bradford(working.primaries.white, as_shot).apply(xyz);
+    let sum: f64 = scene_light_xyz.iter().sum();
+    if scene_light_xyz.iter().any(|v| !v.is_finite() || *v <= 0.0) {
         return Err("That color can't be made neutral");
     }
-    let xy = Chromaticity::new(light[0] / sum, light[1] / sum);
+    let xy = Chromaticity::new(scene_light_xyz[0] / sum, scene_light_xyz[1] / sum);
     let c = Cct::from_xy_within(xy, (temps.0.into(), temps.1.into()))
         .ok_or("That color can't be made neutral")?;
     Ok((c.kelvin as f32, (c.tint as f32).clamp(tints.0, tints.1)))
 }
 
-// ── color grading migration ─────────────────────────────────────────
-
-/// CPU copy of `hue_srgb` in `color_grading/shader.wgsl`: the fully saturated sRGB colour at a
-/// wheel hue, which is the HSV ramp with its 60° corners rounded over ±15°.
 pub(crate) fn hue_srgb(hue: f32) -> [f32; 3] {
-    // Red, green and blue peak at 0°, 120° and 240°.
-    [0.0, 120.0, 240.0].map(|peak| {
-        // Distance from the channel's peak in 60° sectors, 0..3. The plain ramp turns at 1 and 2.
-        let away = ((hue - peak + 180.0).rem_euclid(360.0) - 180.0).abs() / 60.0;
-        let near = |corner: f32| (1.0 - (away - corner).abs() * 4.0).max(0.0).powi(3);
-        (2.0 - away).clamp(0.0, 1.0) + (near(2.0) - near(1.0)) / 24.0
+    const RGB_PEAK_HUES: [f32; 3] = [0.0, 120.0, 240.0];
+    RGB_PEAK_HUES.map(|peak| {
+        let sectors_of_60_from_peak = ((hue - peak + 180.0).rem_euclid(360.0) - 180.0).abs() / 60.0;
+        let hsv_corner_rounded_over_15_deg =
+            |corner: f32| (1.0 - (sectors_of_60_from_peak - corner).abs() * 4.0).max(0.0).powi(3);
+        (2.0 - sectors_of_60_from_peak).clamp(0.0, 1.0) + (hsv_corner_rounded_over_15_deg(2.0) - hsv_corner_rounded_over_15_deg(1.0)) / 24.0
     })
 }
 
-/// The OKLab angle, in degrees 0..360, that colour grading tints toward at a wheel hue: the CPU
-/// side of `tint` in `color_grading/shader.wgsl`.
 pub(crate) fn tint_angle(hue: f32) -> f32 {
     let [r, g, b] = hue_srgb(hue).map(|v| {
         if v <= 0.04045 {
@@ -241,17 +202,19 @@ pub(crate) fn tint_angle(hue: f32) -> f32 {
             ((v + 0.055) / 1.055).powf(2.4)
         }
     });
-    // Björn Ottosson's linear sRGB → OKLab.
+    let [a, b] = ottosson_linear_srgb_to_oklab_ab(r, g, b);
+    b.atan2(a).to_degrees().rem_euclid(360.0)
+}
+
+fn ottosson_linear_srgb_to_oklab_ab(r: f32, g: f32, b: f32) -> [f32; 2] {
     let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
     let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
     let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
     let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
     let b = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
-    b.atan2(a).to_degrees().rem_euclid(360.0)
+    [a, b]
 }
 
-/// The wheel hue whose [`tint_angle`] is `angle`. One turn of the hue is one turn of the angle,
-/// from red back to red and never backwards, so bisecting the angle travelled from red finds it.
 pub(crate) fn hue_for_tint_angle(angle: f32) -> f32 {
     let red = tint_angle(0.0);
     let travel = |hue: f32| (tint_angle(hue) - red).rem_euclid(360.0);
@@ -268,20 +231,9 @@ pub(crate) fn hue_for_tint_angle(angle: f32) -> f32 {
     ((lo + hi) * 0.5).rem_euclid(360.0)
 }
 
-/// Colour grading migration:
-/// - v1 → v2: converts each wheel's `hue` from OKLab tint angle to HSV wheel hue (preserving the
-///   rendered tint; untouched wheels with `sat == 0` stay at default).
-/// - v2 → v3: adds the `global` wheel at its default (`WheelVal::default()`).
 pub(crate) fn migrate_color_grading(from: u32, mut p: Params) -> Params {
     if from < 2 {
-        for key in ["shadows", "midtones", "highlights"] {
-            if let Some(mut wheel) = p.get::<WheelVal>(key)
-                && wheel.sat != 0.0
-            {
-                wheel.hue = hue_for_tint_angle(wheel.hue);
-                p.set(key, wheel);
-            }
-        }
+        color_grading_v1_to_v2(&mut p);
     }
     if from < 3 && !p.0.contains_key("global") {
         p.set("global", WheelVal::default());
@@ -289,10 +241,18 @@ pub(crate) fn migrate_color_grading(from: u32, mut p: Params) -> Params {
     p
 }
 
-// ── presence (halo + dark-channel airlight probe) ──────────────────────
+fn color_grading_v1_to_v2(p: &mut Params) {
+    for key in ["shadows", "midtones", "highlights"] {
+        let untouched = |w: &WheelVal| w.sat == 0.0;
+        if let Some(mut wheel) = p.get::<WheelVal>(key)
+            && !untouched(&wheel)
+        {
+            wheel.hue = hue_for_tint_angle(wheel.hue);
+            p.set(key, wheel);
+        }
+    }
+}
 
-/// Halo in render pixels needed around each tile for the currently active spatial stages of
-/// `builtin.presence`. Sequential stages sum their halos; inactive (zero) stages contribute 0.
 pub(crate) fn presence_halo(p: &Params, ctx: &Ctx) -> u32 {
     let f = |k: &str| p.get_at_as::<f32>(k).unwrap_or(0.0);
     let mut halo = 0u32;
@@ -312,13 +272,6 @@ pub(crate) fn presence_halo(p: &Params, ctx: &Ctx) -> u32 {
     halo
 }
 
-/// Tile-consistent atmospheric light (airlight) estimate for `builtin.presence`'s Dehaze
-/// stage (He et al. / darktable dark-channel prior):
-/// 1. Reads the low-res whole-frame working-space probe image: the stack below Presence, so
-///    Tone (and White Balance) there are already applied, as in the pixels entering Dehaze.
-/// 2. Computes the dark channel `min_{patch} min(r, g, b)` via a separable 2D min filter.
-/// 3. Averages the RGB values of the brightest 0.1% dark-channel pixels (clamped >= 0.02 per
-///    channel to avoid division by zero on near-black frames).
 pub(crate) fn presence_airlight_probe(probe: &ProbeCtx) -> [f32; 4] {
     let w = probe.input.size.w as usize;
     let h = probe.input.size.h as usize;
@@ -331,7 +284,7 @@ pub(crate) fn presence_airlight_probe(probe: &ProbeCtx) -> [f32; 4] {
         .iter()
         .map(|px| [px[0], px[1], px[2]])
         .collect();
-    let dc0: Vec<f32> = rgb_img
+    let dark_channel_before_patch_min: Vec<f32> = rgb_img
         .iter()
         .map(|c| c[0].min(c[1]).min(c[2]).max(0.0))
         .collect();
@@ -345,7 +298,7 @@ pub(crate) fn presence_airlight_probe(probe: &ProbeCtx) -> [f32; 4] {
             let x1 = (x as isize + r).min(w as isize - 1) as usize;
             let mut m = f32::INFINITY;
             for xi in x0..=x1 {
-                m = m.min(dc0[row + xi]);
+                m = m.min(dark_channel_before_patch_min[row + xi]);
             }
             min_h[row + x] = m;
         }
@@ -363,7 +316,8 @@ pub(crate) fn presence_airlight_probe(probe: &ProbeCtx) -> [f32; 4] {
         }
     }
 
-    let k = ((n as f32 * 0.001).ceil() as usize).clamp(1, n);
+    const BRIGHTEST_DARK_CHANNEL_SHARE: f32 = 0.001;
+    let k = ((n as f32 * BRIGHTEST_DARK_CHANNEL_SHARE).ceil() as usize).clamp(1, n);
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| dark[b].total_cmp(&dark[a]).then_with(|| a.cmp(&b)));
 
@@ -374,24 +328,27 @@ pub(crate) fn presence_airlight_probe(probe: &ProbeCtx) -> [f32; 4] {
         }
     }
     let inv = 1.0 / k as f64;
+    const MIN_AIRLIGHT: f64 = 0.02;
     [
-        (sum[0] * inv).max(0.02) as f32,
-        (sum[1] * inv).max(0.02) as f32,
-        (sum[2] * inv).max(0.02) as f32,
+        (sum[0] * inv).max(MIN_AIRLIGHT) as f32,
+        (sum[1] * inv).max(MIN_AIRLIGHT) as f32,
+        (sum[2] * inv).max(MIN_AIRLIGHT) as f32,
         1.0,
     ]
 }
 
-/// Px the mask feather reads around each output px (see `mask/feather/common.wgsl`): its
-/// 3 sigma (1.5 radius), plus the 8 px blocks the 1/8 size path rounds to and interpolates.
-/// That path starts above 64 px; one less allows for rounding.
 pub(crate) fn feather_halo(p: &Params, ctx: &Ctx) -> u32 {
-    let reach = p.get::<f32>("radius").unwrap_or(0.0) * ctx.scale * 1.5;
-    let extra = if reach > 63.0 { 24.0 } else { 2.0 };
+    const THREE_SIGMA_IN_RADII: f32 = 1.5;
+    const EIGHTH_SIZE_MIN_REACH: f32 = 63.0;
+    const EIGHTH_SIZE_PAD: f32 = 24.0;
+    let reach = p.get::<f32>("radius").unwrap_or(0.0) * ctx.scale * THREE_SIGMA_IN_RADII;
+    let extra = if reach > EIGHTH_SIZE_MIN_REACH {
+        EIGHTH_SIZE_PAD
+    } else {
+        2.0
+    };
     (reach + extra).max(0.0).ceil() as u32
 }
-
-// ── mask handles ────────────────────────────────────────────────────
 
 pub(crate) fn point_handle(id: &str, at: Pt) -> Handle {
     Handle {
@@ -412,7 +369,6 @@ pub(crate) fn midpoint(a: Pt, b: Pt) -> Pt {
     Pt::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
 }
 
-/// `start` (carrying the gradient line), `end` and `move`, halfway between them.
 pub(crate) fn linear_handles(p: &Params, _: &Ctx) -> Vec<Handle> {
     let (start, end) = linear_ends(p);
     vec![
@@ -440,20 +396,15 @@ pub(crate) fn linear_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
     }
 }
 
-/// Pt between the top of the ellipse and the `rotation` handle above it.
-pub(crate) const ROTATION_GAP: f32 = 0.04;
-/// Range of the radial mask's radii (keep in sync with tool.toml).
+const ROTATION_HANDLE_GAP_ABOVE_ELLIPSE_TOP_PT: f32 = 0.04;
 pub(crate) const RADIUS_RANGE: (f32, f32) = (0.001, 2.0);
 
-/// The radial mask's ellipse. "Local" positions are Pt offsets from its center along its own
-/// axes; Pt is isotropic, so turning them needs no aspect correction.
 pub(crate) struct Ellipse {
     center: Pt,
     rx: f32,
     ry: f32,
     angle: f32,
-    /// Feather share of the radius, 0..1.
-    feather: f32,
+    feather_share_of_radius: f32,
 }
 
 impl Ellipse {
@@ -464,7 +415,7 @@ impl Ellipse {
             rx: f("radius_x"),
             ry: f("radius_y"),
             angle: f("angle"),
-            feather: f("feather") / 100.0,
+            feather_share_of_radius: f("feather") / 100.0,
         }
     }
 
@@ -479,8 +430,6 @@ impl Ellipse {
     }
 }
 
-/// `center` (carrying the ellipse), `width` and `height` on its edge, `rotation` beyond its
-/// top and `feather` where the full effect ends, opposite `width` (on the center at 100 %).
 pub(crate) fn radial_handles(p: &Params, _: &Ctx) -> Vec<Handle> {
     let e = Ellipse::from_params(p);
     vec![
@@ -495,10 +444,10 @@ pub(crate) fn radial_handles(p: &Params, _: &Ctx) -> Vec<Handle> {
         },
         point_handle("width", e.to_frame(Pt::new(e.rx, 0.0))),
         point_handle("height", e.to_frame(Pt::new(0.0, e.ry))),
-        point_handle("rotation", e.to_frame(Pt::new(0.0, -e.ry - ROTATION_GAP))),
+        point_handle("rotation", e.to_frame(Pt::new(0.0, -e.ry - ROTATION_HANDLE_GAP_ABOVE_ELLIPSE_TOP_PT))),
         point_handle(
             "feather",
-            e.to_frame(Pt::new(-e.rx * (1.0 - e.feather), 0.0)),
+            e.to_frame(Pt::new(-e.rx * (1.0 - e.feather_share_of_radius), 0.0)),
         ),
     ]
 }
@@ -511,10 +460,10 @@ pub(crate) fn radial_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
         "center" => p.set("center", pos),
         "width" => p.set("radius_x", radius(local.x)),
         "height" => p.set("radius_y", radius(local.y)),
-        // The handle points up at 0°; on the center itself there is no direction.
         "rotation" if pos.dist(e.center) > 1e-6 => {
             let d = Pt::new(pos.x - e.center.x, pos.y - e.center.y);
-            p.set("angle", d.x.atan2(-d.y).to_degrees());
+            let angle_deg = d.x.atan2(-d.y).to_degrees();
+            p.set("angle", angle_deg);
         }
         "feather" => {
             let r = (local.x / e.rx).hypot(local.y / e.ry);
@@ -524,10 +473,6 @@ pub(crate) fn radial_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
     }
 }
 
-// ── brush stroke ───────────────────────────────────────────────────
-
-/// Brush's `stroke`: a stroke starts with the brush's settings; each move adds a point to
-/// the last stroke.
 pub(crate) fn brush_stroke(p: &mut Params, _: &Ctx, ev: StrokeEvent) {
     let mut strokes: Vec<Stroke> = p.get("strokes").unwrap_or_default();
     let pt = StrokePoint {
@@ -552,11 +497,6 @@ pub(crate) fn brush_stroke(p: &mut Params, _: &Ctx, ev: StrokeEvent) {
     p.set("strokes", strokes);
 }
 
-// ── geometry ───────────────────────────────────────────────────────
-//
-// Geometry's hooks as they were in Rust. The maps they share with the app's Crop & Rotate
-// helpers (`GeomParams`, `effective_crop`, `covers_crop`, ...) stay in the crate root.
-
 use crate::{
     effective_crop, fwd_rotate90, fwd_transform, inverse_geom, set_struct_field,
     target_aspect, covers_crop, default_crop_rect, geometry_constrain, GeomParams, OUTSIDE,
@@ -565,15 +505,12 @@ use crate::{
 use prism_core::geom::Rect;
 use prism_core::ParamPath;
 
-/// One Guided Upright guide, both endpoints in the tool's input frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Guide {
     pub(crate) start: Pt,
     pub(crate) end: Pt,
 }
 
-/// The well-formed guides stored in `geometry.guides`, at most [`GUIDE_MAX`], each with
-/// whether it is shown (`enabled`). Malformed entries are skipped.
 pub(crate) fn stored_guides(p: &Params) -> Vec<(Guide, bool)> {
     let Some(ParamValue::List(items)) = p.get_at("geometry.guides") else {
         return Vec::new();
@@ -602,7 +539,6 @@ pub(crate) fn stored_guides(p: &Params) -> Vec<(Guide, bool)> {
         .collect()
 }
 
-/// The guides the solve uses: the shown ones of [`stored_guides`].
 pub(crate) fn guides_from(p: &Params) -> Vec<Guide> {
     stored_guides(p)
         .into_iter()
@@ -610,14 +546,10 @@ pub(crate) fn guides_from(p: &Params) -> Vec<Guide> {
         .collect()
 }
 
-/// Whether there is any guide, shown or hidden ([`stored_guides`]).
 pub(crate) fn has_guides(p: &Params) -> bool {
     !stored_guides(p).is_empty()
 }
 
-/// Which frame axis a guide should end up parallel to, in the transform's own (input)
-/// frame. Crop rotate 90°/flips happen after the transform and only turn the corrected
-/// image, so they do not change which keystone axis a guide needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GuideAxis {
     Vertical,
@@ -634,9 +566,6 @@ pub(crate) fn guide_axis(guide: &Guide) -> GuideAxis {
     }
 }
 
-/// How far a guide is from lying on the axis it should, after the transform: the sine of
-/// its angle error. Dividing by the guide's own transformed length keeps a long guide from
-/// dominating a short one.
 pub(crate) fn guide_residual(g: &GeomParams, in_frame: [f32; 2], guide: &Guide, axis: GuideAxis) -> f64 {
     let a = fwd_transform(guide.start, in_frame, g);
     let b = fwd_transform(guide.end, in_frame, g);
@@ -649,7 +578,8 @@ pub(crate) fn guide_residual(g: &GeomParams, in_frame: [f32; 2], guide: &Guide, 
         GuideAxis::Vertical => dx,
         GuideAxis::Horizontal => dy,
     };
-    (diff / len) as f64
+    let sine_error = diff / len;
+    sine_error as f64
 }
 
 pub(crate) fn with_guide_offsets(base: &GeomParams, x: [f64; 3]) -> GeomParams {
@@ -660,7 +590,6 @@ pub(crate) fn with_guide_offsets(base: &GeomParams, x: [f64; 3]) -> GeomParams {
     g
 }
 
-/// The guide offsets may not push the rendered total out of the visible sliders' ranges.
 pub(crate) fn guide_bounds(base: &GeomParams) -> [[f64; 2]; 3] {
     let bound = |lo: f32, hi: f32, manual: f32, field: (f32, f32)| {
         let lo = (lo - manual).max(field.0);
@@ -699,37 +628,16 @@ pub(crate) fn guide_residuals(
         .collect()
 }
 
-/// Least-squares solve of the three hidden offsets (vertical, horizontal, rotate) so every
-/// guide becomes vertical or horizontal in the transform's own frame. Each guide's target
-/// axis is whichever it is closer to in the input frame ([`guide_axis`]).
-/// - One guide solves rotation only (one line cannot fix a keystone).
-/// - Two or more solve rotation plus whichever keystone axes their guides call for; a
-///   keystone no guide asks for stays at zero.
-///
-/// Levenberg–Marquardt from zero with forward-difference Jacobians, clamped to the slider
-/// ranges. `REG` is a tiny Tikhonov term that only keeps the normal equations solvable when
-/// the guides leave an offset free (e.g. one vertical + one horizontal guide: 2 residuals,
-/// 3 unknowns); it is too small to pick a minimum-norm answer, so such a mix returns
-/// whichever exact solution the iteration reaches from zero, in practice a nearby one.
-///
-/// The manual perspective/rotation sliders are treated as zero, so the offsets depend only
-/// on the guides, Distortion and the lens focal; rendering adds the manual values on top.
 pub(crate) fn solve_guide_offsets(base: &GeomParams, in_frame: [f32; 2], guides: &[Guide]) -> [f32; 3] {
     const REG: f64 = 1e-9;
     if guides.is_empty() {
         return [0.0; 3];
     }
-    let mut solve_base = *base;
-    solve_base.vertical = 0.0;
-    solve_base.horizontal = 0.0;
-    solve_base.rotate = 0.0;
-    solve_base.guide_vertical = 0.0;
-    solve_base.guide_horizontal = 0.0;
-    solve_base.guide_rotate = 0.0;
+    let solve_base = without_manual_sliders(base);
     let axes: Vec<GuideAxis> = guides.iter().map(guide_axis).collect();
     let mut active = [true; 3];
-    if guides.len() == 1 {
-        // A single guide can only level; keystone would be underdetermined.
+    let single_guide = guides.len() == 1;
+    if single_guide {
         active[0] = false;
         active[1] = false;
     } else {
@@ -828,10 +736,17 @@ pub(crate) fn solve_guide_offsets(base: &GeomParams, in_frame: [f32; 2], guides:
     [x[0] as f32, x[1] as f32, x[2] as f32]
 }
 
-/// Refreshes the hidden guided offsets, when `solve`, for the current guides; without a
-/// solve it only clears them when the list is empty. Manual sliders are not consulted: the
-/// offsets depend on the guides (and distortion/focal) and rendering adds the manual values
-/// on top.
+fn without_manual_sliders(base: &GeomParams) -> GeomParams {
+    let mut solve_base = *base;
+    solve_base.vertical = 0.0;
+    solve_base.horizontal = 0.0;
+    solve_base.rotate = 0.0;
+    solve_base.guide_vertical = 0.0;
+    solve_base.guide_horizontal = 0.0;
+    solve_base.guide_rotate = 0.0;
+    solve_base
+}
+
 pub(crate) fn update_guide_solution(p: &mut Params, ctx: &Ctx, solve: bool) {
     let in_frame = [ctx.frame.width(), ctx.frame.height()];
     let guides = guides_from(p);
@@ -878,12 +793,6 @@ pub(crate) fn geometry_forward(p: &Params, ctx: &Ctx, in_pos: Pt) -> Pt {
     Pt::new(q.x - crop.min.x, q.y - crop.min.y)
 }
 
-/// Constrain crop: the smallest `geometry.scale` (percent, 0.01 steps) at or above 100 % at
-/// which the transformed image covers the effective crop. 100 exactly whenever 100 % already
-/// covers (crop/rotate/flip alone never uncover anything). Constrain only zooms in: it never
-/// pulls a small crop below 100 %. Returns `(scale, covered)`: at [`SCALE_RANGE`]'s maximum
-/// the crop can still be uncovered for extreme transforms, and then Constrain is switched off
-/// so the toggle never lies.
 pub(crate) fn fit_scale(p: &Params, ctx: &Ctx) -> (f32, bool) {
     let in_frame = [ctx.frame.width(), ctx.frame.height()];
     let g = GeomParams::new(p, ctx);
@@ -903,11 +812,9 @@ pub(crate) fn fit_scale(p: &Params, ctx: &Ctx) -> (f32, bool) {
     if !covers(hi_pct) {
         return (hi_pct, false);
     }
-    // Coverage only grows with scale above 100 %: seed the bracket from the current value so
-    // a drag that changed the crop slightly converges in a couple of steps instead of the
-    // whole range.
     let (mut lo, mut hi) = (base, hi_pct);
-    let current = g.scale.clamp(lo, hi);
+    let current =
+        g.scale.clamp(lo, hi);
     if current > lo && current < hi {
         if covers(current) {
             hi = current;
@@ -926,11 +833,6 @@ pub(crate) fn fit_scale(p: &Params, ctx: &Ctx) -> (f32, bool) {
     (((hi * 100.0).ceil() / 100.0).clamp(base, hi_pct), true)
 }
 
-/// Whether every Geometry-section field except `constrain` is untouched (all warp fields at
-/// default, no guides, shown or hidden, and `scale` was not set by hand). `geometry.rotate` is linked to Crop
-/// & Rotate's Straighten and does not count as a Geometry edit. Up to v5, cropping was
-/// always constrained while this held; the v6 migration uses it to keep those records
-/// constrained.
 pub(crate) fn geometry_is_untouched(p: &Params) -> bool {
     let g = GeomParams::from_params(p);
     let scale_manual = p.get_at_as::<bool>("geometry.scale_manual").unwrap_or(false);
@@ -946,23 +848,6 @@ pub(crate) fn geometry_warps_default(g: &GeomParams) -> bool {
         && g.offset_y == 0.0
 }
 
-/// Level linking (the tool's `on_change`):
-/// - Straighten and `geometry.rotate` are one value shown at both levels, including whole-
-///   struct writes to `crop` or `geometry`.
-/// - Rotate 90° resets the crop rect (it lived in the old orientation).
-/// - Flips mirror the crop rect in the pre-crop frame, so the same content stays framed.
-/// - Constrain crop (`geometry.constrain`) belongs to the Geometry tab: while on, a Geometry
-///   change that can uncover the cropped output (a warp slider, Rotate, the guides) sets
-///   `geometry.scale` to [`fit_scale`]; switching it on fits, switching it off returns to
-///   100 % (the warps may then leave empty corners). Lowering Scale below the fit by hand
-///   turns `geometry.constrain` off when it was on. If the crop cannot be covered even at the
-///   maximum scale, Scale stays at the maximum and `geometry.constrain` is turned off.
-///   Crop & Rotate changes never refit: its view shows the photo at 100 %
-///   ([`geometry_crop_view`]), so a crop rect written there takes Scale back to 100 %.
-/// - Guided Upright solves the hidden `guide_*` offsets (added to the manual sliders for
-///   rendering only) whenever the guide list or Distortion changes. Zeroing the manual
-///   sliders when the first guide is drawn is the app's job: `on_change` cannot see the
-///   previous guide list.
 pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
     let in_frame = [ctx.frame.width(), ctx.frame.height()];
     let set = |p: &mut Params, path: &str, v: ParamValue| {
@@ -976,13 +861,7 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
         let v = get(p, "crop.straighten", 0.0);
         set(p, "geometry.rotate", ParamValue::Float(v));
     } else if changed.is("geometry") {
-        // The changed whole `geometry` struct (including `scale`, `scale_manual`, the
-        // guides and `constrain`) is restored after `on_change`, so only the linked
-        // `crop.straighten` field outside it can sync. Whole-struct writes therefore skip
-        // the guided re-solve and Constrain fitting.
-        let v = get(p, "geometry.rotate", 0.0);
-        set(p, "crop.straighten", ParamValue::Float(v));
-        return;
+        return sync_straighten(p);
     } else if changed.is("crop.straighten") {
         let v = get(p, "crop.straighten", 0.0);
         set(p, "geometry.rotate", ParamValue::Float(v));
@@ -990,7 +869,11 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
         let v = get(p, "geometry.rotate", 0.0);
         set(p, "crop.straighten", ParamValue::Float(v));
     } else if changed.is("crop.rotate90") {
-        set(p, "crop.rect", ParamValue::Rect(default_crop_rect()));
+        set(
+            p,
+            "crop.rect",
+            ParamValue::Rect(default_crop_rect()),
+        );
     } else if changed.is("crop.flip_h") || changed.is("crop.flip_v") {
         let g = GeomParams::from_params(p);
         let pre = g.pre_crop_frame(in_frame);
@@ -999,9 +882,9 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
                 g.crop_rect.min.x.clamp(0.0, pre[0]),
                 g.crop_rect.max.x.clamp(0.0, pre[0]),
             );
-            if g.crop_rect.min.x <= 0.0 && g.crop_rect.max.x >= pre[0] {
-                // The full width is framed: mirroring it would write the sentinel out of
-                // bounds, and the content is the same either way.
+            let full_width =
+                g.crop_rect.min.x <= 0.0 && g.crop_rect.max.x >= pre[0];
+            if full_width {
                 g.crop_rect
             } else {
                 Rect::new(
@@ -1014,7 +897,9 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
                 g.crop_rect.min.y.clamp(0.0, pre[1]),
                 g.crop_rect.max.y.clamp(0.0, pre[1]),
             );
-            if g.crop_rect.min.y <= 0.0 && g.crop_rect.max.y >= pre[1] {
+            let full_height =
+                g.crop_rect.min.y <= 0.0 && g.crop_rect.max.y >= pre[1];
+            if full_height {
                 g.crop_rect
             } else {
                 Rect::new(
@@ -1023,21 +908,20 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
                 )
             }
         };
-        set(p, "crop.rect", ParamValue::Rect(r));
+        set(
+            p,
+            "crop.rect",
+            ParamValue::Rect(r),
+        );
     }
-    // Guided Upright: guides and offsets live in the transform's input frame, so crop
-    // rotate 90°/flips/rect never need a re-solve. Only the guides and Distortion (applied
-    // before the keystone) move where a guide lands; Aspect, Scale and Offset scale or
-    // shift along the frame axes and keep a vertical line vertical.
+    let guide_inputs_moved =
+        changed.is("geometry.guides") || changed.is("geometry.distortion");
     update_guide_solution(
         p,
         ctx,
-        changed.is("geometry.guides") || changed.is("geometry.distortion"),
+        guide_inputs_moved,
     );
     let constrain = geometry_constrain(p);
-    // Only the Geometry tab's changes refit: Crop & Rotate (the `crop` fields, Straighten
-    // included) works on the photo at 100 % and leaves Constrain alone; leaving it with
-    // white in the box switches Constrain off (the app's job).
     let uncovers = [
         "geometry.distortion",
         "geometry.vertical",
@@ -1052,10 +936,9 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
     .any(|k| changed.is(k));
     if changed.is("geometry.constrain") {
         if constrain {
-            let (scale, _) = fit_scale(p, ctx);
+            let (scale, _) =
+                fit_scale(p, ctx);
             set(p, "geometry.scale", ParamValue::Float(scale));
-            // Enabling Constrain when even 400 % cannot cover is refused by the app, which
-            // disables the toggle in that state; `on_change` cannot rewrite `changed`.
         } else {
             set(p, "geometry.scale", ParamValue::Float(100.0));
         }
@@ -1064,16 +947,13 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
         let sc = get(p, "geometry.scale", 100.0);
         let manual = sc != 100.0;
         set(p, "geometry.scale_manual", ParamValue::Bool(manual));
-        // A reset to 100 cannot write the fitted Scale here: the core restores the value at
-        // `changed`. The app re-runs the Constrain switch (still on) after a reset, so the
-        // `geometry.constrain` branch writes the fit in the same edit.
         if manual && constrain && sc < fit_scale(p, ctx).0 {
             set(p, "geometry.constrain", ParamValue::Bool(false));
         }
     } else if changed.is("crop.rect") {
-        // The box is set in the Crop & Rotate view, over the photo at 100 % with Constrain
-        // on ([`geometry_crop_view`]): Scale goes back to 100 % with it.
-        if constrain && get(p, "geometry.scale", 100.0) > 100.0 {
+        let zoomed_in =
+            constrain && get(p, "geometry.scale", 100.0) > 100.0;
+        if zoomed_in {
             set(p, "geometry.scale", ParamValue::Float(100.0));
             set(p, "geometry.scale_manual", ParamValue::Bool(false));
         }
@@ -1087,7 +967,11 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
     }
 }
 
-/// The crop box, to move, and its corners, to resize (pre-crop frame).
+fn sync_straighten(p: &mut Params) {
+    let v = p.get_at_as::<f32>("geometry.rotate").unwrap_or(0.0);
+    set_struct_field(p, "crop", "straighten", ParamValue::Float(v));
+}
+
 pub(crate) fn geometry_handles(p: &Params, ctx: &Ctx) -> Vec<Handle> {
     let g = GeomParams::from_params(p);
     let r = effective_crop(&g, g.pre_crop_frame([ctx.frame.width(), ctx.frame.height()]));
@@ -1100,9 +984,6 @@ pub(crate) fn geometry_handles(p: &Params, ctx: &Ctx) -> Vec<Handle> {
     ]
 }
 
-/// Drags a crop handle to `pos` (pre-crop frame): a corner (`tl`, `tr`, `br`, `bl`) resizes
-/// against the opposite corner, keeping the aspect preset, anywhere in the frame; `rect`
-/// moves the whole box so its centre is at `pos`, keeping its size ([`crop_move`]).
 pub(crate) fn geometry_drag(p: &mut Params, ctx: &Ctx, id: &str, pos: Pt) {
     let frame = ctx.frame;
     let g = GeomParams::from_params(p);
@@ -1150,8 +1031,6 @@ pub(crate) fn geometry_drag(p: &mut Params, ctx: &Ctx, id: &str, pos: Pt) {
     set_struct_field(p, "crop", "rect", ParamValue::Rect(next));
 }
 
-/// The crop box `r` (effective, pre-crop frame) moved so its centre is at `pos`, kept
-/// inside the frame. Constrain crop does not limit it: it acts on the Geometry tab only.
 pub(crate) fn crop_move(p: &Params, ctx: &Ctx, r: Rect, pos: Pt) -> Rect {
     let pre = GeomParams::from_params(p).pre_crop_frame([ctx.frame.width(), ctx.frame.height()]);
     let (w, h) = (r.width().min(pre[0]), r.height().min(pre[1]));
@@ -1160,23 +1039,27 @@ pub(crate) fn crop_move(p: &Params, ctx: &Ctx, r: Rect, pos: Pt) -> Rect {
     Rect::new(Pt::new(x, y), Pt::new(x + w, y + h))
 }
 
-/// Geometry v1 → v2 → v3 → v4 → v5 → v6.
-/// - v1 → v2: v1 had `crop.{rect, aspect, portrait}`, `rotate.{straighten, rotate90,
-///   flip_h, flip_v}` and `perspective.{vertical, horizontal, rotate, aspect, scale, offset_*}`,
-///   and straighten shrank the frame. v2 keeps the frame, so every migrated v1 record starts
-///   with Constrain crop ON: that is the closest match to v1's auto-crop, and re-fitting
-///   reproduces a covered output.
-/// - v2 → v3: `constrain` moves from `crop` to `geometry` (default false). Any existing
-///   `crop.constrain` value is moved to `geometry.constrain` and removed from `crop`.
-/// - v3 → v4: adds the hidden fields at their defaults: `scale_manual` false, no guides or
-///   solved offsets (no saved user edits existed).
-/// - v4 → v5: each guide gets `enabled` true (all v4 guides were shown and solved).
-/// - v5 → v6: `constrain` defaults to true and is the only source of truth. v5 constrained
-///   while Geometry was untouched whatever `constrain` said, so such a record gets true; any
-///   other record keeps its stored value (missing meant v5's default, false), written out so
-///   the new default does not change it. Scale was already fitted, so renders are unchanged.
 pub(crate) fn migrate_geometry(from: u32, mut p: Params) -> Params {
     if from < 2 {
+        p = geometry_v1_to_v2(&p);
+    }
+    if from < 3 {
+        geometry_v2_to_v3(&mut p);
+    }
+    if from < 4 {
+        geometry_v3_to_v4(&mut p);
+    }
+    if from < 5 {
+        geometry_v4_to_v5(&mut p);
+    }
+    if from < 6 {
+        geometry_v5_to_v6(&mut p);
+    }
+    p
+}
+
+fn geometry_v1_to_v2(p: &Params) -> Params {
+    {
         let f = |k: &str, d: f32| p.get_at_as::<f32>(k).unwrap_or(d);
         let b = |k: &str| p.get_at_as::<bool>(k).unwrap_or(false);
         let aspect: usize = p.get_at_as("crop.aspect").unwrap_or(0).min(7);
@@ -1230,25 +1113,33 @@ pub(crate) fn migrate_geometry(from: u32, mut p: Params) -> Params {
                     .collect(),
             ),
         );
-        p = out;
+        out
     }
-    if from < 3 {
+}
+
+fn geometry_v2_to_v3(p: &mut Params) {
+    {
         let old = match p.0.get_mut("crop") {
             Some(ParamValue::Struct(m)) => m.remove("constrain"),
             _ => None,
         };
         let constrain = matches!(old, Some(ParamValue::Bool(true)));
-        set_struct_field(&mut p, "geometry", "constrain", ParamValue::Bool(constrain));
+        set_struct_field(p, "geometry", "constrain", ParamValue::Bool(constrain));
     }
-    if from < 4 {
-        set_struct_field(&mut p, "geometry", "scale_manual", ParamValue::Bool(false));
-        set_struct_field(&mut p, "geometry", "guides", ParamValue::List(Vec::new()));
+}
+
+fn geometry_v3_to_v4(p: &mut Params) {
+    {
+        set_struct_field(p, "geometry", "scale_manual", ParamValue::Bool(false));
+        set_struct_field(p, "geometry", "guides", ParamValue::List(Vec::new()));
         for key in ["guide_vertical", "guide_horizontal", "guide_rotate"] {
-            set_struct_field(&mut p, "geometry", key, ParamValue::Float(0.0));
+            set_struct_field(p, "geometry", key, ParamValue::Float(0.0));
         }
     }
-    if from < 5
-        && let Some(ParamValue::Struct(geometry)) = p.0.get_mut("geometry")
+}
+
+fn geometry_v4_to_v5(p: &mut Params) {
+    if let Some(ParamValue::Struct(geometry)) = p.0.get_mut("geometry")
         && let Some(ParamValue::List(guides)) = geometry.get_mut("guides")
     {
         for guide in guides {
@@ -1258,12 +1149,18 @@ pub(crate) fn migrate_geometry(from: u32, mut p: Params) -> Params {
             }
         }
     }
-    if from < 6 {
-        let constrain = geometry_is_untouched(&p)
-            || p.get_at_as::<bool>("geometry.constrain").unwrap_or(false);
-        set_struct_field(&mut p, "geometry", "constrain", ParamValue::Bool(constrain));
-    }
-    p
+}
+
+fn geometry_v5_to_v6(p: &mut Params) {
+    let constrain = geometry_is_untouched(p)
+        || p.get_at_as::<bool>("geometry.constrain")
+            .unwrap_or(false);
+    set_struct_field(
+        p,
+        "geometry",
+        "constrain",
+        ParamValue::Bool(constrain),
+    );
 }
 
 mod tests {
@@ -1282,9 +1179,6 @@ mod tests {
         assert_eq!(kept, p, "v2 params are left alone");
     }
 
-    /// [`v1_light_on`] keeps v1's render on a photo with an as-shot white: Custom at the
-    /// converted light scales the Bradford cones like v1's light did (up to one factor for
-    /// all three), and without an as-shot white (6500 K / 0) it is the light itself.
     #[test]
     fn v1_light_on_keeps_the_cone_ratio() {
         use prism_core::color::bradford;

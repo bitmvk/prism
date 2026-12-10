@@ -1,6 +1,3 @@
-//! Instances whose tool isn't loaded, or is older than the edit: render and validation skip
-//! them, and the record keeps them as saved.
-
 mod common;
 use common::*;
 use prism_core::edit::{EditRecord, StackEntry};
@@ -8,8 +5,6 @@ use prism_core::engine::{Skip, Skipped};
 use prism_core::tool::ToolId;
 use prism_core::{Combine, Issue, RenderRequest};
 
-/// A record with a vignette, plus a missing tool and a too-new one at the top level and
-/// inside a mask; and the same record without them.
 fn records(eng: &prism_core::Engine) -> (EditRecord, EditRecord) {
     let mut plain = pattern_record(eng, "missing");
     push(eng, &mut plain, "builtin.vignette", |p| p.set("amount", -30.0f32));
@@ -41,10 +36,8 @@ fn render_skips_missing_and_too_new_tools() {
             ("builtin.grain", Skip::Newer { saved: 99, loaded: 1 }),
         ]
     );
-    // Not validation errors: the instances only sit out.
     let issues = eng.validate(&rec);
-    assert!(issues.iter().all(|i| !matches!(i, Issue::Error { .. })), "{issues:?}");
-    // The render is the record's without them (the mask, now empty, changes nothing).
+    assert!(issues.iter().all(|i| !matches!(i, Issue::Error { .. })), "skipped instances are not validation errors: {issues:?}");
     let got = render(&eng, &rec);
     let want = render(&eng, &plain);
     assert!(max_diff(&got, &want) < 1e-6, "{}", max_diff(&got, &want));
@@ -89,8 +82,6 @@ fn a_missing_demosaic_is_still_an_error() {
     ));
 }
 
-/// An instance whose `migrate` fails (a Luau hook here) is kept as saved and skipped, like a
-/// missing tool; the other instances of the tool migrate and run.
 #[test]
 fn an_instance_whose_migrate_fails_is_skipped() {
     let mut grain = prism_tools::tools().into_iter().find(|t| t.id.0 == "builtin.grain").unwrap();
@@ -127,9 +118,8 @@ fn an_instance_whose_migrate_fails_is_skipped() {
     let mut plain = rec.clone();
     plain.stack.remove(0);
     assert!(max_diff(&render(&eng, &rec), &render(&eng, &plain)) < 1e-6);
-    // A new engine for the same open record (tools installed meanwhile) keeps skipping it.
     let again = eng.with_registry(registry());
-    assert!(again.skipped(&rec).iter().any(|s| s.why == Skip::MigrateFailed));
+    assert!(again.skipped(&rec).iter().any(|s| s.why == Skip::MigrateFailed), "a new engine for the same open record keeps skipping it");
     let errors = prism_luau::take_errors();
     assert!(errors.iter().any(|e| e.message.contains("too strong for v2")), "{errors:?}");
 }

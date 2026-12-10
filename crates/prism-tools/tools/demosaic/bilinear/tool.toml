@@ -7,8 +7,6 @@ placement = "early"
 category = "detail"
 halo = 2
 
-# Works with any CFA pattern (Bayer, X-Trans, …): each missing color is a
-# distance-weighted average of nearby photosites of that color.
 [kind]
 type = "demosaic"
 

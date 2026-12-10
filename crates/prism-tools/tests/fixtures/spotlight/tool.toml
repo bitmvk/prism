@@ -1,8 +1,4 @@
-# An example third-party tool with Luau hooks (docs/formats/tool-luau.md): a soft disc of
-# light whose centre and radius are dragged on the photo. Its tool source's namespace would
-# be `example`; crates/prism-tools/tests/luau_example.rs checks it installs and runs.
 id = "example.spotlight"
-# v2 renamed `strength` to `amount` and made it a percentage (tool.luau's `migrate`).
 version = 2
 name = "Spotlight"
 icon = "icon.svg"
@@ -22,15 +18,12 @@ key = "amount"
 label = "Amount"
 kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
 
-# Where the disc is, as a fraction of the frame (0.5, 0.5 is its middle), so the default
-# suits every aspect ratio. Set by dragging; hidden from the sliders.
 [[params]]
 key = "center"
 label = "Center"
 hidden = true
 kind = { point = { default = { x = 0.5, y = 0.5 } } }
 
-# The disc's radius as a fraction of the frame's short edge.
 [[params]]
 key = "radius"
 label = "Radius"

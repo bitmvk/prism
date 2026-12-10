@@ -1,7 +1,3 @@
-//! Headless tests of tool sources: checks, the Settings pages, installs, Revert, adding and
-//! removing a source, and edits with missing tools. A fake fetcher answers from a map of
-//! URLs, so no test reaches the network.
-
 use super::*;
 use crate::masks::tests::{Rt, temp_app_dir};
 use crate::tests::{opened, settle, tap, texts, toggle_stack};
@@ -15,7 +11,6 @@ const PRISM_INDEX: &str = "https://x.test/prism/tools.json";
 const ANN_RELEASES: &str = "https://codeberg.org/api/v1/repos/ann/looks/releases?limit=1";
 const ANN_INDEX: &str = "https://x.test/ann/tools.json";
 
-/// The built-in grain package as tool `id` named `name`.
 fn grain_as(id: &str, name: &str) -> Files {
     let toml = include_str!("../../prism-tools/tools/grain/tool.toml")
         .replace("id = \"builtin.grain\"", &format!("id = \"{id}\""))
@@ -27,8 +22,6 @@ fn grain_as(id: &str, name: &str) -> Files {
     ])
 }
 
-/// A fake web: the releases lists and indexes of Prism's source and Ann's (Codeberg), and
-/// the zips they list: Prism's `builtin.grain` at rev 2 ("Grain II"), Ann's `ann.glow`.
 fn web() -> HashMap<String, Vec<u8>> {
     let mut web = HashMap::new();
     let release = |index: &str| format!(r#"[{{"assets":[{{"name":"tools.json","browser_download_url":"{index}"}}]}}]"#);
@@ -62,7 +55,6 @@ fn fake(web: HashMap<String, Vec<u8>>) -> Fetch {
     })
 }
 
-/// Gives the app tool sources kept in a fresh folder, answered by `web`.
 fn with_sources(rt: &mut Rt, name: &str, web: HashMap<String, Vec<u8>>) -> std::path::PathBuf {
     let dir = temp_app_dir(&format!("sources-{name}"));
     let mut sources = ToolSources::new(Some(&dir));
@@ -88,8 +80,7 @@ fn has(rt: &Rt, key: &str) -> bool {
         .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
 }
 
-/// No check, install or reload under way.
-fn quiet(s: &State) -> bool {
+fn no_check_install_or_reload_running(s: &State) -> bool {
     s.sources.checking.is_empty() && s.sources.installing.is_empty() && !s.sources.reload.is_pending()
 }
 
@@ -103,13 +94,12 @@ fn a_check_offers_an_update_that_installs_and_reverts() {
     let mut rt = app();
     with_sources(&mut rt, "update", web());
     rt.update(|s, _| check_due(s));
-    settle(&mut rt, "checked", quiet);
+    settle(&mut rt, "checked", no_check_install_or_reload_running);
     assert!(has_updates(&rt.state));
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "library-settings-dot"), "a dot on Settings");
-    // A check that ran just now isn't due again.
     rt.update(|s, _| check_due(s));
-    assert!(rt.state.sources.checking.is_empty());
+    assert!(rt.state.sources.checking.is_empty(), "a check that ran just now is not due again");
 
     tap(&mut rt, "library-settings");
     assert!(texts(&rt).iter().any(|t| t.contains("1 update")), "{:?}", texts(&rt));
@@ -120,25 +110,22 @@ fn a_check_offers_an_update_that_installs_and_reverts() {
     assert!(has(&rt, "settings-source-update-all"));
     tap(&mut rt, "settings-tool-update-builtin.grain");
     settle(&mut rt, "installed", |s| {
-        quiet(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
+        no_check_install_or_reload_running(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
     });
     assert!(!has_updates(&rt.state));
-    // The compiled geometry hooks are untouched; the new grain is the package's.
     let p = rt.state.sources.store.as_ref().unwrap().get("builtin", "builtin.grain");
     assert_eq!(p.map(|p| p.rev), Some(2));
 
-    // Revert goes back to the compiled-in grain.
     rt.frame(1.0 / 60.0);
     tap(&mut rt, "settings-tool-revert-builtin.grain");
     settle(&mut rt, "reverted", |s| {
-        quiet(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain")
+        no_check_install_or_reload_running(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain")
     });
     assert!(has_updates(&rt.state));
 
-    // Turning the default source off unloads its package; it can't be removed.
     rt.update(|s, _| install(s, DEFAULT_SOURCE, "builtin.grain"));
     settle(&mut rt, "installed again", |s| {
-        quiet(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
+        no_check_install_or_reload_running(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
     });
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "settings-source-remove"));
@@ -146,7 +133,7 @@ fn a_check_offers_an_update_that_installs_and_reverts() {
     assert!(rt.state.sources.source(DEFAULT_SOURCE).is_some());
     tap(&mut rt, "settings-source-on");
     settle(&mut rt, "unloaded", |s| {
-        quiet(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain")
+        no_check_install_or_reload_running(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain")
     });
     assert!(!rt.state.sources.source(DEFAULT_SOURCE).unwrap().on);
 }
@@ -158,9 +145,9 @@ fn a_bad_download_is_refused_and_shown_on_its_row() {
     w.insert("https://x.test/builtin.grain.zip".into(), b"not a zip".to_vec());
     with_sources(&mut rt, "bad", w);
     rt.update(|s, _| check_due(s));
-    settle(&mut rt, "checked", quiet);
+    settle(&mut rt, "checked", no_check_install_or_reload_running);
     rt.update(|s, _| install(s, DEFAULT_SOURCE, "builtin.grain"));
-    settle(&mut rt, "refused", quiet);
+    settle(&mut rt, "refused", no_check_install_or_reload_running);
     let e = rt.state.sources.errors.get("builtin.grain").expect("the error is kept");
     assert!(e.contains("damaged"), "{e}");
     assert_eq!(tool_name_loaded(&rt.state, "builtin.grain").as_deref(), Some("Grain"));
@@ -190,17 +177,15 @@ fn adding_a_source_shows_its_tools_and_asks_once() {
 
     tap(&mut rt, "settings-tool-install-ann.glow");
     settle(&mut rt, "installed", |s| {
-        quiet(s) && tool_name_loaded(s, "ann.glow").as_deref() == Some("Glow")
+        no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").as_deref() == Some("Glow")
     });
     assert!(dir.join("tools/ann/ann.glow/1/tool.toml").exists());
 
-    // Kept: a new start reads the same sources, names and warning.
     let back = ToolSources::new(Some(&dir));
     assert!(back.source(added).is_some() && back.warned);
     assert_eq!(back.names.get("ann.glow").map(String::as_str), Some("Glow"));
     assert!(back.tool_set().registry().tool(&ToolId::new("ann.glow")).is_some());
 
-    // The same address again, or another source of the same namespace, is refused.
     rt.update(|s, _| {
         open_add(s);
         s.sources.field = TextEdit::new("codeberg.org/ann/looks");
@@ -215,14 +200,13 @@ fn adding_a_source_shows_its_tools_and_asks_once() {
     assert!(matches!(&rt.state.sources.adding, Some(Adding::Failed(m)) if m.contains("`ann`")));
     rt.update(|s, _| s.sources.adding = None);
 
-    // Off unloads its tools; removing it deletes them.
     rt.update(|s, _| set_on(s, added, false));
-    settle(&mut rt, "off", |s| quiet(s) && tool_name_loaded(s, "ann.glow").is_none());
+    settle(&mut rt, "off", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_none());
     rt.update(|s, _| set_on(s, added, true));
-    settle(&mut rt, "on", |s| quiet(s) && tool_name_loaded(s, "ann.glow").is_some());
+    settle(&mut rt, "on", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_some());
     rt.frame(1.0 / 60.0);
     tap(&mut rt, "settings-source-remove");
-    settle(&mut rt, "removed", |s| quiet(s) && tool_name_loaded(s, "ann.glow").is_none());
+    settle(&mut rt, "removed", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_none());
     assert!(rt.state.sources.source(added).is_none());
     assert!(!dir.join("tools/ann").exists());
 }
@@ -234,15 +218,13 @@ fn an_index_this_app_cant_read_is_listed_greyed() {
     w.insert(PRISM_INDEX.into(), br#"{"format":2,"name":"Future","namespace":"builtin"}"#.to_vec());
     with_sources(&mut rt, "future", w);
     rt.update(|s, _| check_due(s));
-    settle(&mut rt, "checked", quiet);
+    settle(&mut rt, "checked", no_check_install_or_reload_running);
     tap(&mut rt, "library-settings");
     tap(&mut rt, "settings-cat-tools");
     let detail = texts(&rt).into_iter().find(|t| t.contains("bitmvk/prism")).unwrap();
     assert!(detail.contains(crate::tool_sources_ui::NEEDS_NEWER), "{detail}");
 }
 
-/// Adds an instance of tool `tool` (made from the grain built-in's) to the open photo's
-/// stack.
 fn add_instance(rt: &mut Rt, tool: &str) -> prism_core::InstanceId {
     let tool = tool.to_string();
     rt.update(move |s, _| {
@@ -269,7 +251,6 @@ fn add_instance(rt: &mut Rt, tool: &str) -> prism_core::InstanceId {
 fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
     let mut rt = opened();
     with_sources(&mut rt, "missing", web());
-    // The app knows Ann's source and the name of her tool, but hasn't installed it.
     rt.update(|s, _| {
         open_add(s);
         s.sources.field = TextEdit::new("codeberg.org/ann/looks");
@@ -287,11 +268,10 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
     toggle_stack(&mut rt);
     assert!(texts(&rt).iter().any(|t| t == "Glow (missing)"), "{:?}", texts(&rt));
 
-    // Export asks first.
     rt.update(|s, _| s.open_export_panel());
     rt.frame(1.0 / 60.0);
     tap(&mut rt, "export-go");
-    assert!(has(&rt, "export-missing"));
+    assert!(has(&rt, "export-missing"), "export asks first");
     assert!(texts(&rt).iter().any(|t| t == "1 tool is missing and will be left out."));
     assert!(rt.state.export_panel.is_some(), "nothing exported yet");
     rt.update(|s, _| s.export_panel = None);
@@ -300,7 +280,7 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
     tap(&mut rt, &format!("stack-edit-{}", id.0));
     assert!(has(&rt, "missing-dialog"));
     tap(&mut rt, "missing-install");
-    settle(&mut rt, "installed", |s| quiet(s) && tool_name_loaded(s, "ann.glow").is_some());
+    settle(&mut rt, "installed", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_some());
     settle(&mut rt, "rendered", crate::tests::idle);
     let s = &rt.state;
     assert!(s.engine.as_ref().unwrap().skipped(s.rec.as_ref().unwrap()).is_empty());
@@ -322,7 +302,6 @@ fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
     settle(&mut rt, "rendered", crate::tests::idle);
     toggle_stack(&mut rt);
     assert!(texts(&rt).iter().any(|t| t == "needs a newer Grain"), "{:?}", texts(&rt));
-    // Saving keeps the instance and its params as they were.
     let rec = rt.state.rec.clone().unwrap();
     let back: prism_core::EditRecord =
         serde_json::from_str(&serde_json::to_string(&rec).unwrap()).unwrap();

@@ -1,10 +1,3 @@
-//! Android's MediaStore as the library's [`Media`], through `android/app/prism/editor/PrismMedia.kt`.
-//! Prism's activity attaches it before Rune builds the app's state, handing over the JavaVM.
-//!
-//! A stopgap: Rune exposes no media access (nor JNI) to apps yet, so this bridge is Prism's
-//! own (`PrismActivity`, `PrismMedia.kt`, this file). When Rune offers media access, Prism
-//! switches to it by replacing this implementation of [`Media`]; nothing else uses the bridge.
-
 #![allow(unsafe_code)]
 
 use jni::objects::{
@@ -21,14 +14,23 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The JavaVM and `PrismMedia`'s class: looked up once on the UI thread, since a native worker
-/// thread's class loader cannot find app classes.
 static BRIDGE: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
 
-/// How many times the activity resumed.
-static RESUMES: AtomicU64 = AtomicU64::new(0);
+static ACTIVITY_RESUMES: AtomicU64 = AtomicU64::new(0);
 
-/// `PrismMedia.nativeAttach()`: keeps the VM and the class for later calls from any thread.
+const ANDROID_UIDS_PER_USER: u32 = 100_000;
+
+const ACCESS_FULL: i32 = 2;
+const ACCESS_SELECTED_PHOTOS: i32 = 1;
+
+const FD_PHOTO_GONE: i32 = -1;
+
+const BRIDGE_ERROR_PREFIX: char = '!';
+
+const PICKED_FOLDER_FIELD_SEPARATOR: char = '\u{1f}';
+
+const PIXEL_ROWS_HEADER_BYTES: usize = 12;
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeAttach<'local>(
     env: JNIEnv<'local>,
@@ -44,18 +46,14 @@ pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeAttach<'local>(
     let _ = BRIDGE.set((vm, class));
 }
 
-/// `PrismMedia.nativeResumed()`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeResumed<'local>(
     _env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) {
-    RESUMES.fetch_add(1, Ordering::SeqCst);
+    ACTIVITY_RESUMES.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Runs `f` with a JNIEnv for this thread and `PrismMedia`'s class. A native thread is
-/// attached to the VM once and stays attached (detached when it ends). A Java exception
-/// becomes an error (and is cleared). Every local reference `f` makes is freed on return.
 fn with_bridge<R>(
     f: impl FnOnce(&mut JNIEnv, &JClass) -> jni::errors::Result<R>,
 ) -> Result<R, String> {
@@ -72,14 +70,10 @@ fn with_bridge<R>(
     r.map_err(|e| e.to_string())
 }
 
-/// `Context.getFilesDir()`; without the bridge (not attached yet, or attaching failed), the
-/// usual internal-storage path, [`proc_files_dir`].
 fn files_dir() -> Option<PathBuf> {
     bridge_files_dir().or_else(proc_files_dir)
 }
 
-/// `/data/user/<user>/<package>/files`: the process name is the package, and an app's uid is
-/// `user * 100000 + app id`. Misses apps moved to adoptable storage (`/mnt/expand/...`).
 fn proc_files_dir() -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let cmdline = std::fs::read("/proc/self/cmdline").ok()?;
@@ -89,7 +83,7 @@ fn proc_files_dir() -> Option<PathBuf> {
         eprintln!("prism: unexpected Android package name {package:?}");
         return None;
     }
-    let user = std::fs::metadata("/proc/self").ok()?.uid() / 100_000;
+    let user = std::fs::metadata("/proc/self").ok()?.uid() / ANDROID_UIDS_PER_USER;
     let data_dir = PathBuf::from(format!("/data/user/{user}/{package}"));
     if !data_dir.is_dir() {
         eprintln!("prism: Android data dir {} not found", data_dir.display());
@@ -98,7 +92,6 @@ fn proc_files_dir() -> Option<PathBuf> {
     Some(data_dir.join("files"))
 }
 
-/// `Context.getFilesDir()`, or `None` when the bridge isn't attached or has none.
 fn bridge_files_dir() -> Option<PathBuf> {
     with_bridge(|env, c| {
         let obj = env
@@ -116,9 +109,7 @@ fn bridge_files_dir() -> Option<PathBuf> {
 
 pub(crate) struct MediaStore;
 
-/// A decoded image as `PrismMedia.decodeImage` lays it out: width, height and row bytes
-/// (big-endian), then rows of premultiplied RGBA, made straight RGBA.
-fn bridge_pixels(b: &[u8]) -> Result<Thumb, String> {
+fn straight_rgba_from_premultiplied_rows(b: &[u8]) -> Result<Thumb, String> {
     let bad = || "bad image from the platform".to_string();
     let be = |at: usize| -> Option<usize> {
         Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize)
@@ -128,7 +119,7 @@ fn bridge_pixels(b: &[u8]) -> Result<Thumb, String> {
         be(4).ok_or_else(bad)?,
         be(8).ok_or_else(bad)?,
     );
-    let rows = b.get(12..).ok_or_else(bad)?;
+    let rows = b.get(PIXEL_ROWS_HEADER_BYTES..).ok_or_else(bad)?;
     if stride < width * 4 || rows.len() < stride * height {
         return Err(bad());
     }
@@ -136,12 +127,12 @@ fn bridge_pixels(b: &[u8]) -> Result<Thumb, String> {
     for row in rows.chunks_exact(stride).take(height) {
         for p in row[..width * 4].as_chunks::<4>().0 {
             let a = p[3];
-            let un = |c: u8| match a {
+            let unpremultiply = |c: u8| match a {
                 255 => c,
                 0 => 0,
                 _ => ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8,
             };
-            rgba.extend([un(p[0]), un(p[1]), un(p[2]), a]);
+            rgba.extend([unpremultiply(p[0]), unpremultiply(p[1]), unpremultiply(p[2]), a]);
         }
     }
     Ok(Thumb {
@@ -151,9 +142,7 @@ fn bridge_pixels(b: &[u8]) -> Result<Thumb, String> {
     })
 }
 
-/// An image the Kotlin side returned (`PrismMedia.rgba`): width and height (big-endian u32),
-/// then RGBA.
-fn bridge_rgba(b: &[u8]) -> Result<Thumb, String> {
+fn straight_rgba_after_size_header(b: &[u8]) -> Result<Thumb, String> {
     let (Some(w), Some(h), Some(rgba)) = (b.get(0..4), b.get(4..8), b.get(8..)) else {
         return Err("bad image from the platform".into());
     };
@@ -172,8 +161,8 @@ fn bridge_rgba(b: &[u8]) -> Result<Thumb, String> {
 impl Media for MediaStore {
     fn access(&self) -> Access {
         match with_bridge(|env, c| env.call_static_method(c, "access", "()I", &[])?.i()) {
-            Ok(2) => Access::Full,
-            Ok(1) => Access::Partial,
+            Ok(ACCESS_FULL) => Access::Full,
+            Ok(ACCESS_SELECTED_PHOTOS) => Access::Partial,
             _ => Access::None,
         }
     }
@@ -194,7 +183,7 @@ impl Media for MediaStore {
     }
 
     fn resumes(&self) -> u64 {
-        RESUMES.load(Ordering::SeqCst)
+        ACTIVITY_RESUMES.load(Ordering::SeqCst)
     }
 
     fn files_dir(&self) -> Option<PathBuf> {
@@ -216,8 +205,7 @@ impl Media for MediaStore {
     }
 
     fn open(&self, uri: &str, name: &str) -> Result<FileHandle, String> {
-        // Opening once checks the photo is still there; the handle opens it again per read.
-        drop(open_fd(uri)?);
+        check_openable(uri)?;
         let name = if name.is_empty() { uri } else { name };
         Ok(FileHandle::from_provider(
             name.to_string(),
@@ -244,11 +232,9 @@ impl Media for MediaStore {
             }
             env.convert_byte_array(JByteArray::from(obj)).map(Some)
         })?;
-        bytes.map(|b| bridge_rgba(&b)).transpose()
+        bytes.map(|b| straight_rgba_after_size_header(&b)).transpose()
     }
 
-    /// The file goes to Kotlin as a direct buffer over `bytes` and the pixels come back in
-    /// one (`PrismMedia.decodeImage`): neither is copied onto the Java heap.
     fn decode_image(
         &self,
         bytes: &[u8],
@@ -256,7 +242,6 @@ impl Media for MediaStore {
         max_pixels: u64,
     ) -> Result<Option<Thumb>, String> {
         with_bridge(|env, c| {
-            // SAFETY: the buffer lives for this call only, and Kotlin only reads it.
             let file =
                 unsafe { env.new_direct_byte_buffer(bytes.as_ptr().cast_mut(), bytes.len()) }?;
             let obj = env
@@ -277,9 +262,8 @@ impl Media for MediaStore {
             let out = JByteBuffer::from(obj);
             let at = env.get_direct_buffer_address(&out)?;
             let len = env.get_direct_buffer_capacity(&out)?;
-            // SAFETY: the buffer is Kotlin's, alive (referenced from this local frame).
             let px = unsafe { std::slice::from_raw_parts(at, len) };
-            Ok(Some(bridge_pixels(px)))
+            Ok(Some(straight_rgba_from_premultiplied_rows(px)))
         })?
         .transpose()
     }
@@ -320,15 +304,13 @@ impl Media for MediaStore {
                 .l()?;
             Ok(String::from(env.get_string(&JString::from(obj))?))
         })?;
-        if let Some(e) = uri.strip_prefix('!') {
+        if let Some(e) = uri.strip_prefix(BRIDGE_ERROR_PREFIX) {
             return Err(e.to_string());
         }
         let written = write_fd(&uri, bytes);
-        let finished = finish_export(&uri, mime, written.is_ok());
+        let stored_name = finish_export(&uri, mime, written.is_ok());
         written?;
-        // The name the storage gave it (MediaStore renames a name another app holds), or ours
-        // when it can't tell.
-        match finished? {
+        match stored_name? {
             Some(n) if !n.is_empty() => Ok(n),
             _ => Ok(name),
         }
@@ -355,7 +337,7 @@ impl Media for MediaStore {
         .ok()??;
         Some(
             answer
-                .split_once('\u{1f}')
+                .split_once(PICKED_FOLDER_FIELD_SEPARATOR)
                 .map(|(uri, name)| ExportLocation::Folder {
                     uri: uri.to_string(),
                     name: name.to_string(),
@@ -363,7 +345,6 @@ impl Media for MediaStore {
         )
     }
 
-    /// Asked once per process: walking the codec list is slow, and views ask on every build.
     fn heic_supported(&self) -> bool {
         static HEIC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *HEIC.get_or_init(|| {
@@ -434,8 +415,6 @@ impl Media for MediaStore {
         r
     }
 
-    /// One query of every image's `_ID`. Only with full access: with none, or only the
-    /// selected photos, a photo missing from the list may just be one the app can't see.
     fn exists(&self, uris: &[String]) -> Vec<Exists> {
         if self.access() != Access::Full {
             return vec![Exists::Unknown; uris.len()];
@@ -457,18 +436,20 @@ impl Media for MediaStore {
             .map(|uri| match media_store_id(uri) {
                 Some(id) if ids.contains(&id) => Exists::Present,
                 Some(_) => Exists::Gone,
-                // Not a MediaStore image URI: open it to see.
-                None => match open_fd(uri) {
-                    Ok(_) => Exists::Present,
-                    Err(OpenFdError::Gone) => Exists::Gone,
-                    Err(OpenFdError::Other(_)) => Exists::Unknown,
-                },
+                None => exists_by_opening(uri),
             })
             .collect()
     }
 }
 
-/// The names in the export location (`tree`, or the Prism album).
+fn exists_by_opening(uri: &str) -> Exists {
+    match open_fd(uri) {
+        Ok(_) => Exists::Present,
+        Err(OpenFdError::Gone) => Exists::Gone,
+        Err(OpenFdError::Unavailable(_)) => Exists::Unknown,
+    }
+}
+
 fn export_names(tree: Option<&str>) -> Result<Vec<String>, String> {
     with_bridge(|env, c| {
         let jtree = match tree {
@@ -491,7 +472,6 @@ fn export_names(tree: Option<&str>) -> Result<Vec<String>, String> {
         for i in 0..env.get_array_length(&arr)? {
             let s = JString::from(env.get_object_array_element(&arr, i)?);
             names.push(String::from(env.get_string(&s)?));
-            // A folder may hold more names than the local frame has room for.
             env.delete_local_ref(s)?;
         }
         Ok(Some(names))
@@ -499,7 +479,6 @@ fn export_names(tree: Option<&str>) -> Result<Vec<String>, String> {
     .ok_or_else(|| "the export location can't be read".into())
 }
 
-/// Writes `bytes` to the export file `uri`.
 fn write_fd(uri: &str, bytes: &[u8]) -> Result<(), String> {
     let fd = with_bridge(|env, c| {
         let juri = env.new_string(uri)?;
@@ -515,17 +494,12 @@ fn write_fd(uri: &str, bytes: &[u8]) -> Result<(), String> {
         return Err("the export file can't be opened".into());
     }
     use std::io::Write;
-    use std::os::fd::FromRawFd;
-    // SAFETY: `detachFd()` handed this process sole ownership of the open descriptor.
-    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut f = file_from_detached_fd(fd);
     f.write_all(bytes)
         .and_then(|_| f.sync_all())
         .map_err(|e| format!("write failed: {e}"))
 }
 
-/// Publishes (or, when not `ok`, deletes) the export file `uri`; its name when published.
-/// Ends the export `uri` ([`PrismMedia.finishExport`]): when `ok`, publishes it and gives its
-/// name (`Some("")` when that can't be read) or why it couldn't be published; else deletes it.
 fn finish_export(uri: &str, mime: &str, ok: bool) -> Result<Option<String>, String> {
     with_bridge(|env, c| {
         let (juri, jmime) = (env.new_string(uri)?, env.new_string(mime)?);
@@ -546,29 +520,26 @@ fn finish_export(uri: &str, mime: &str, ok: bool) -> Result<Option<String>, Stri
         }
         Ok(Some(String::from(env.get_string(&JString::from(obj))?)))
     })?
-    .map_or(Ok(None), |n| match n.strip_prefix('!') {
+    .map_or(Ok(None), |n| match n.strip_prefix(BRIDGE_ERROR_PREFIX) {
         Some(e) => Err(e.to_string()),
         None => Ok(Some(n)),
     })
 }
 
 enum OpenFdError {
-    /// The photo is no longer there.
     Gone,
-    /// It can't be opened now (no bridge, no permission, I/O).
-    Other(String),
+    Unavailable(String),
 }
 
 impl From<OpenFdError> for String {
     fn from(e: OpenFdError) -> String {
         match e {
             OpenFdError::Gone => "the photo is no longer there".into(),
-            OpenFdError::Other(e) => e,
+            OpenFdError::Unavailable(e) => e,
         }
     }
 }
 
-/// Opens `uri` for reading through the content resolver.
 fn open_fd(uri: &str) -> Result<std::fs::File, OpenFdError> {
     let fd = with_bridge(|env, c| {
         let juri = env.new_string(uri)?;
@@ -580,19 +551,23 @@ fn open_fd(uri: &str) -> Result<std::fs::File, OpenFdError> {
         )?
         .i()
     })
-    .map_err(OpenFdError::Other)?;
+    .map_err(OpenFdError::Unavailable)?;
     match fd {
-        -1 => Err(OpenFdError::Gone),
-        fd if fd < 0 => Err(OpenFdError::Other("the photo can't be opened now".into())),
-        fd => {
-            use std::os::fd::FromRawFd;
-            // SAFETY: `detachFd()` handed this process sole ownership of the open descriptor.
-            Ok(unsafe { std::fs::File::from_raw_fd(fd) })
-        }
+        FD_PHOTO_GONE => Err(OpenFdError::Gone),
+        fd if fd < 0 => Err(OpenFdError::Unavailable("the photo can't be opened now".into())),
+        fd => Ok(file_from_detached_fd(fd)),
     }
 }
 
-/// A photo read by its content URI, opened afresh for every read.
+fn check_openable(uri: &str) -> Result<(), OpenFdError> {
+    open_fd(uri).map(drop)
+}
+
+fn file_from_detached_fd(fd: i32) -> std::fs::File {
+    use std::os::fd::FromRawFd;
+    unsafe { std::fs::File::from_raw_fd(fd) }
+}
+
 struct ContentUri(String);
 
 impl FileHandleProvider for ContentUri {
@@ -603,7 +578,7 @@ impl FileHandleProvider for ContentUri {
                 std::io::ErrorKind::NotFound,
                 "the photo is no longer there",
             )),
-            Err(OpenFdError::Other(e)) => Err(std::io::Error::other(e)),
+            Err(OpenFdError::Unavailable(e)) => Err(std::io::Error::other(e)),
         }
     }
 }

@@ -1,9 +1,6 @@
-//! Small shared helpers.
-
 use serde::Serialize;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-/// Stable 64-bit hash of any serializable value (used for cache keys and blob ids).
 pub fn hash_of<T: Serialize + ?Sized>(v: &T) -> u64 {
     let bytes = serde_json::to_vec(v).expect("serializable");
     hash_bytes(&bytes)
@@ -21,22 +18,14 @@ pub fn mix(a: u64, b: u64) -> u64 {
     h.finish()
 }
 
-/// Least-recently-used cache bounded by a byte budget (entries refresh on every hit).
-///
-/// O(1) `put`/`get`/evict: a `HashMap` maps each key to a node index in a doubly linked
-/// list (stored in a `Vec` with a free list), so evicting the least-recently-used entry
-/// and touching a hit never scan the whole cache (the previous `Vec::retain`/`remove(0)`
-/// implementation was O(n), which thrashed once render working sets passed their budget).
 pub struct Lru<K, V> {
     map: std::collections::HashMap<K, usize>,
     entries: Vec<Option<Entry<K, V>>>,
-    free: Vec<usize>,
-    /// Most-recently-used end of the list; `NIL` when empty.
-    head: usize,
-    /// Least-recently-used end; `NIL` when empty.
-    tail: usize,
-    bytes: u64,
-    budget: u64,
+    free_slots: Vec<usize>,
+    most_recent: usize,
+    least_recent: usize,
+    used_bytes: u64,
+    budget_bytes: u64,
 }
 
 struct Entry<K, V> {
@@ -47,34 +36,34 @@ struct Entry<K, V> {
     next: usize,
 }
 
-const NIL: usize = usize::MAX;
+const NO_ENTRY: usize = usize::MAX;
 
 impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
-    pub fn new(budget: u64) -> Self {
+    pub fn new(budget_bytes: u64) -> Self {
         Self {
             map: Default::default(),
             entries: Vec::new(),
-            free: Vec::new(),
-            head: NIL,
-            tail: NIL,
-            bytes: 0,
-            budget,
+            free_slots: Vec::new(),
+            most_recent: NO_ENTRY,
+            least_recent: NO_ENTRY,
+            used_bytes: 0,
+            budget_bytes,
         }
     }
 
-    pub fn set_budget(&mut self, budget: u64) {
-        self.budget = budget;
-        self.evict();
+    pub fn set_budget(&mut self, budget_bytes: u64) {
+        self.budget_bytes = budget_bytes;
+        self.evict_least_recent_over_budget();
     }
 
     pub fn budget(&self) -> u64 {
-        self.budget
+        self.budget_bytes
     }
 
     pub fn get(&mut self, k: &K) -> Option<V> {
         let idx = *self.map.get(k)?;
         let v = self.entries[idx].as_ref()?.value.clone();
-        self.detach(idx);
+        self.unlink(idx);
         self.push_front(idx);
         Some(v)
     }
@@ -85,16 +74,15 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
 
     pub fn put(&mut self, k: K, v: V, bytes: u64) {
         if let Some(&idx) = self.map.get(&k) {
-            // Replace in place, then refresh to the front.
             let slot = self.entries[idx].as_mut().unwrap();
-            self.bytes -= slot.bytes;
+            self.used_bytes -= slot.bytes;
             slot.value = v;
             slot.bytes = bytes;
-            self.bytes += bytes;
-            self.detach(idx);
+            self.used_bytes += bytes;
+            self.unlink(idx);
             self.push_front(idx);
         } else {
-            let idx = self.free.pop().unwrap_or_else(|| {
+            let idx = self.free_slots.pop().unwrap_or_else(|| {
                 self.entries.push(None);
                 self.entries.len() - 1
             });
@@ -102,17 +90,16 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
                 key: k.clone(),
                 value: v,
                 bytes,
-                prev: NIL,
-                next: NIL,
+                prev: NO_ENTRY,
+                next: NO_ENTRY,
             });
             self.map.insert(k, idx);
-            self.bytes += bytes;
+            self.used_bytes += bytes;
             self.push_front(idx);
         }
-        self.evict();
+        self.evict_least_recent_over_budget();
     }
 
-    /// Drops every entry whose key does not satisfy `keep`.
     pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
         let mut drop = Vec::new();
         for (i, e) in self.entries.iter().enumerate() {
@@ -130,14 +117,14 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
     pub fn clear(&mut self) {
         self.map.clear();
         self.entries.clear();
-        self.free.clear();
-        self.head = NIL;
-        self.tail = NIL;
-        self.bytes = 0;
+        self.free_slots.clear();
+        self.most_recent = NO_ENTRY;
+        self.least_recent = NO_ENTRY;
+        self.used_bytes = 0;
     }
 
     pub fn bytes(&self) -> u64 {
-        self.bytes
+        self.used_bytes
     }
 
     pub fn len(&self) -> usize {
@@ -148,28 +135,27 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
         self.map.is_empty()
     }
 
-    /// Removes `idx` from the list, frees its slot and subtracts its bytes.
     fn remove(&mut self, idx: usize) {
-        self.detach(idx);
+        self.unlink(idx);
         if let Some(e) = self.entries[idx].take() {
             self.map.remove(&e.key);
-            self.bytes -= e.bytes;
+            self.used_bytes -= e.bytes;
         }
-        self.free.push(idx);
+        self.free_slots.push(idx);
     }
 
-    fn detach(&mut self, idx: usize) {
+    fn unlink(&mut self, idx: usize) {
         let (prev, next) = {
             let e = self.entries[idx].as_ref().unwrap();
             (e.prev, e.next)
         };
-        if prev == NIL {
-            self.head = next;
+        if prev == NO_ENTRY {
+            self.most_recent = next;
         } else {
             self.entries[prev].as_mut().unwrap().next = next;
         }
-        if next == NIL {
-            self.tail = prev;
+        if next == NO_ENTRY {
+            self.least_recent = prev;
         } else {
             self.entries[next].as_mut().unwrap().prev = prev;
         }
@@ -177,29 +163,24 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
 
     fn push_front(&mut self, idx: usize) {
         let e = self.entries[idx].as_mut().unwrap();
-        e.prev = NIL;
-        e.next = self.head;
-        if self.head == NIL {
-            self.tail = idx;
+        e.prev = NO_ENTRY;
+        e.next = self.most_recent;
+        if self.most_recent == NO_ENTRY {
+            self.least_recent = idx;
         } else {
-            self.entries[self.head].as_mut().unwrap().prev = idx;
+            self.entries[self.most_recent].as_mut().unwrap().prev = idx;
         }
-        self.head = idx;
+        self.most_recent = idx;
     }
 
-    /// Drops least-recently-used entries over budget (always keeps the newest one).
-    fn evict(&mut self) {
-        while self.bytes > self.budget && self.map.len() > 1 {
-            let old = self.tail;
+    fn evict_least_recent_over_budget(&mut self) {
+        while self.used_bytes > self.budget_bytes && self.map.len() > 1 {
+            let old = self.least_recent;
             self.remove(old);
         }
     }
 }
 
-/// Locks a mutex even when a thread panicked while holding it. The engine catches panics
-/// from renders (a tile batch, a background job) and goes on; its locks guard caches and
-/// counters that stay usable, so a later lock must not turn one caught panic into a crash
-/// (`lock().unwrap()` would panic on the poisoned mutex, on whatever thread is next).
 pub trait LockExt<T: ?Sized> {
     fn lock_ok(&self) -> std::sync::MutexGuard<'_, T>;
 }
@@ -215,7 +196,6 @@ mod lock_tests {
     use super::LockExt;
     use std::sync::{Arc, Mutex};
 
-    /// A panic while a lock is held (a render the engine caught) leaves the lock usable.
     #[test]
     fn a_lock_poisoned_by_a_caught_panic_still_locks() {
         let m = Arc::new(Mutex::new(1));

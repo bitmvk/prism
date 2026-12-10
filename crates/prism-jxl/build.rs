@@ -1,24 +1,13 @@
-//! Builds the vendored libjxl (encoder side, static) and Prism's shim with CMake, for the host
-//! or, through the NDK's CMake toolchain file, for Android.
-//!
-//! Needs `cmake` (3.16+; `$CMAKE` overrides the binary) and a C/C++ compiler. Ninja is used
-//! when it is on the PATH. For Android the NDK is found from `$ANDROID_NDK_HOME`,
-//! `$ANDROID_NDK_ROOT`, the `CC_<target>` compiler's path, or else [`NDK_VERSION`] in
-//! `$ANDROID_HOME/ndk` (default `~/Android/Sdk/ndk`), so two machines build the same library.
-//!
-//! The build is always Release: a debug libjxl would make every test export crawl. Being the
-//! same for every Cargo profile variant, it is kept beside the profile's output
-//! (`target/[<triple>/]<profile>/prism-jxl-cmake`) rather than in `OUT_DIR`, so a check, a test
-//! and a clippy build of one target share one libjxl build instead of each making their own.
-
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The NDK used when the environment names none (as `scripts/build-apk.sh`).
-const NDK_VERSION: &str = "29.0.14206865";
+const PINNED_NDK_VERSION: &str = "29.0.14206865";
+
+const OUT_DIR_DEPTH_BELOW_PROFILE_DIR: usize = 3;
 
 fn main() {
+    prism_lint::deny_comments_in_build_script(&["build.rs", "src", "shim", "Cargo.toml"]);
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let target = env::var("TARGET").unwrap();
@@ -38,11 +27,7 @@ fn main() {
     }
 
     let cmake = env::var("CMAKE").unwrap_or_else(|_| "cmake".into());
-    // `OUT_DIR` is `<profile dir>/build/prism-jxl-<hash>/out`.
-    let build = out
-        .ancestors()
-        .nth(3)
-        .map_or_else(|| out.join("build"), |p| p.join("prism-jxl-cmake"));
+    let build = cmake_build_dir_shared_across_profile(&out);
     std::fs::create_dir_all(&build).unwrap();
 
     let mut cfg = Command::new(&cmake);
@@ -75,13 +60,12 @@ fn main() {
     }
     cfg.arg("-DJPEGXL_ENABLE_SKCMS=ON")
         .arg("-DJPEGXL_BUNDLE_LIBPNG=OFF");
-    // Fewer SIMD variants: each one compiles the hot code again.
-    let skip: &[&str] = match arch.as_str() {
+    let skipped_simd_targets: &[&str] = match arch.as_str() {
         "x86_64" => &["AVX3", "AVX3_DL", "AVX3_ZEN4", "AVX3_SPR"],
         "aarch64" => &["SVE", "SVE2", "SVE_256", "SVE2_128"],
         _ => &[],
     };
-    for t in skip {
+    for t in skipped_simd_targets {
         cfg.arg(format!("-DJPEGXL_ENABLE_HWY_{t}=OFF"));
     }
     if which("ninja").is_some() {
@@ -91,7 +75,7 @@ fn main() {
         let ndk = find_ndk(&target).unwrap_or_else(|| {
             panic!(
                 "prism-jxl: no Android NDK found for {target}: set ANDROID_NDK_HOME or install \
-                 NDK {NDK_VERSION}"
+                 NDK {PINNED_NDK_VERSION}"
             )
         });
         let abi = match arch.as_str() {
@@ -126,17 +110,7 @@ fn main() {
     for dir in ["", "libjxl/lib", "libjxl/third_party/highway", "libjxl/third_party/brotli"] {
         println!("cargo:rustc-link-search=native={}", build.join(dir).display());
     }
-    // Dependents first: static libraries resolve left to right.
-    for lib in [
-        "prism_jxl_shim",
-        "jxl_threads",
-        "jxl",
-        "jxl_cms",
-        "hwy",
-        "brotlienc",
-        "brotlidec",
-        "brotlicommon",
-    ] {
+    for lib in static_libs_dependents_first() {
         println!("cargo:rustc-link-lib=static={lib}");
     }
     match os.as_str() {
@@ -148,6 +122,26 @@ fn main() {
         "windows" => {}
         _ => println!("cargo:rustc-link-lib=stdc++"),
     }
+}
+
+fn cmake_build_dir_shared_across_profile(out_dir: &Path) -> PathBuf {
+    out_dir
+        .ancestors()
+        .nth(OUT_DIR_DEPTH_BELOW_PROFILE_DIR)
+        .map_or_else(|| out_dir.join("build"), |p| p.join("prism-jxl-cmake"))
+}
+
+fn static_libs_dependents_first() -> [&'static str; 8] {
+    [
+        "prism_jxl_shim",
+        "jxl_threads",
+        "jxl",
+        "jxl_cms",
+        "hwy",
+        "brotlienc",
+        "brotlidec",
+        "brotlicommon",
+    ]
 }
 
 fn run(cmd: &mut Command, cmake: &str) {
@@ -163,8 +157,6 @@ fn which(bin: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// The NDK root: from the environment, the target's C compiler path
-/// (`<ndk>/toolchains/llvm/prebuilt/<host>/bin/...`), or the SDK's [`NDK_VERSION`].
 fn find_ndk(target: &str) -> Option<PathBuf> {
     let is_ndk = |p: &Path| p.join("build/cmake/android.toolchain.cmake").is_file();
     for v in ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"] {
@@ -182,5 +174,5 @@ fn find_ndk(target: &str) -> Option<PathBuf> {
     let sdk = env::var_os("ANDROID_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join("Android/Sdk")))?;
-    Some(sdk.join("ndk").join(NDK_VERSION)).filter(|p| is_ndk(p))
+    Some(sdk.join("ndk").join(PINNED_NDK_VERSION)).filter(|p| is_ndk(p))
 }

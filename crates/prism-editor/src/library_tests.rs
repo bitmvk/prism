@@ -1,49 +1,32 @@
-//! Headless tests of the Library, the import picker and Settings, on a fake media source.
-
 use super::*;
 use crate::library::THUMB_BUCKETS;
 use crate::library_ui::{LibraryUi, Screen};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
-use crate::tests::{idle, settle, settle_still, tap, toast_text};
+use crate::tests::{idle, settle, tap, toast_text};
 use rune::{Env, Runtime};
 use std::sync::atomic::AtomicBool;
 
 type Rt = Runtime<State>;
 
-/// The phone's photos, in memory.
 #[derive(Default)]
 struct FakeMedia {
     access: Mutex<Option<Access>>,
-    /// Access the system dialog grants when asked.
     grants: bool,
     asked: AtomicU64,
     settings_opened: AtomicU64,
     items: Mutex<Vec<(MediaItem, Vec<u8>)>>,
-    /// Times the app came back to the foreground.
     resumes: AtomicU64,
-    /// Thumbnails fail this many more times (a busy media source).
     thumb_failures: AtomicU64,
-    /// Existence checks can't tell (an I/O error).
     exists_unknown: AtomicBool,
-    /// The app's private files folder the platform names.
     files: Option<std::path::PathBuf>,
-    /// Gives a system thumbnail of every photo as MediaStore does for raws: the stored image,
-    /// never turned by its orientation.
     system_thumbs: AtomicBool,
-    /// The long edge system thumbnails never exceed, whatever is asked for (0: none), as
-    /// MediaStore keeps one at about half the screen.
     system_cap: std::sync::atomic::AtomicU32,
-    /// System thumbnails of photos the app can't read (as MediaStore has of raws it can't).
     system_only: Mutex<HashMap<String, Vec<u8>>>,
-    /// Full-size decodes by [`Media::decode_image`] (for the editor).
     platform_opens: AtomicU64,
     exports: crate::media::ExportSink,
-    /// Opens of these uris wait until [`FakeMedia::release`] (a photo whose read is under
-    /// way); each one that waited is in `held`.
     gate: Mutex<HashSet<String>>,
     gate_opened: std::sync::Condvar,
     held: Mutex<Vec<String>>,
-    /// Opens of these uris panic (a broken media source), failing the job reading them.
     panics: Mutex<HashSet<String>>,
 }
 
@@ -57,7 +40,6 @@ impl FakeMedia {
         })
     }
 
-    /// Holds opens of `uris` until [`FakeMedia::release`].
     fn hold(&self, uris: &[&str]) {
         let mut gate = self.gate.lock().unwrap();
         gate.extend(uris.iter().map(|u| u.to_string()));
@@ -76,7 +58,6 @@ impl FakeMedia {
         self.items.lock().unwrap().retain(|(i, _)| i.uri != uri);
     }
 
-    /// Another app rewrites the photo's file.
     fn rewrite(&self, uri: &str, f: impl FnOnce(&mut Vec<u8>)) {
         let mut items = self.items.lock().unwrap();
         let (_, bytes) = items.iter_mut().find(|(i, _)| i.uri == uri).unwrap();
@@ -170,7 +151,6 @@ impl Media for FakeMedia {
         let name = if name.is_empty() { &item.name } else { name };
         Ok(FileHandle::from_bytes(name.to_string(), bytes.clone()))
     }
-    /// The platform reads [`heic`] files (which the app can't), as Android's ImageDecoder does.
     fn decode_image(
         &self,
         bytes: &[u8],
@@ -191,10 +171,8 @@ impl Media for FakeMedia {
     }
 }
 
-/// The `ftyp` box a HEIC file starts with.
 const HEIC_BOX: &[u8] = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
 
-/// A "HEIC" only [`FakeMedia::decode_image`] reads: `png` behind a HEIC's first box.
 fn heic(png: &[u8]) -> Vec<u8> {
     [HEIC_BOX, png].concat()
 }
@@ -219,7 +197,6 @@ fn item(uri: &str, name: &str, album: &str, date: i64) -> MediaItem {
     }
 }
 
-/// Four photos in three albums: two PNGs, a "RAW" (a PNG named .dng) and an old JPEG name.
 fn phone() -> Arc<FakeMedia> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -252,12 +229,10 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// The app on `media`, its library kept in `dir` (in memory without one), with its engine.
 fn app_on(media: Arc<FakeMedia>, dir: Option<&std::path::Path>) -> Rt {
     app_at(media, dir, 3.0)
 }
 
-/// [`app_on`] at `scale` physical pixels per point.
 fn app_at(media: Arc<FakeMedia>, dir: Option<&std::path::Path>, scale: f32) -> Rt {
     let mut rt = rune::App::new(crate::tests::phone_app()).headless_runtime((390.0, 844.0), Env::new(true, scale));
     rt.update(|s, _| {
@@ -275,13 +250,11 @@ fn app_at(media: Arc<FakeMedia>, dir: Option<&std::path::Path>, scale: f32) -> R
     rt
 }
 
-/// Opens the choice dialog of setting `row` and picks its choice `{row}-{choice}`.
 fn choose(rt: &mut Rt, row: &str, choice: &str) {
     tap(rt, row);
     tap(rt, &format!("{row}-{choice}"));
 }
 
-/// The text of the element keyed `key`.
 fn text_of(rt: &Rt, key: &str) -> String {
     rt.elements()
         .into_iter()
@@ -305,7 +278,6 @@ fn escape(rt: &mut Rt) {
     rt.frame(1.0 / 60.0);
 }
 
-/// Opens the picker and waits for the phone's photos.
 fn open_picker(rt: &mut Rt) {
     tap(rt, "library-add");
     assert_eq!(rt.state.lib.screen, Screen::Picker);
@@ -338,7 +310,6 @@ fn library_uris(s: &State) -> Vec<String> {
         .collect()
 }
 
-/// Imports `uris` through the picker: select, Done, OK.
 fn import(rt: &mut Rt, uris: &[&str]) {
     open_picker(rt);
     for uri in uris {
@@ -366,7 +337,6 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
     }
     assert_eq!(rt.state.lib.picker.albums.len(), 3);
 
-    // Location panel: All plus each album with its count; choosing one narrows the grid.
     tap(&mut rt, "picker-location");
     assert!(has(&rt, "album-all") && has(&rt, "album-raw") && has(&rt, "album-files"));
     let camera = rt
@@ -385,7 +355,6 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
     tap(&mut rt, "album-all");
     assert_eq!(visible_uris(&rt.state).len(), 4);
 
-    // Filters: types present, date, not yet imported.
     tap(&mut rt, "picker-filter");
     assert!(has(&rt, "filter-kind-RAW") && has(&rt, "filter-kind-PNG"));
     assert!(!has(&rt, "filter-kind-HEIC"), "only the types present");
@@ -408,7 +377,6 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
     );
     assert_eq!(rt.state.lib.screen, Screen::Picker);
 
-    // Multi-select in tap order; Done imports them at once.
     tap(&mut rt, "pick-fake:c");
     tap(&mut rt, "pick-fake:a");
     tap(&mut rt, "pick-fake:b");
@@ -434,7 +402,6 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
             .all(|p| !p.edited && p.source.is_none())
     );
 
-    // Their thumbnails load in the background.
     settle(&mut rt, "thumbnails", quiet);
     rt.frame(1.0 / 60.0);
     settle(&mut rt, "thumbnails", quiet);
@@ -443,14 +410,12 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
     let px = element_pixels(&rt, &format!("lib-photo-{id}"));
     assert_eq!(px, (100, 160), "c.png's own thumbnail");
 
-    // Not yet imported hides them next time.
     open_picker(&mut rt);
     tap(&mut rt, "picker-filter");
     tap(&mut rt, "filter-new");
     assert_eq!(visible_uris(&rt.state), ["fake:b", "fake:d"]);
 }
 
-/// The size of the image a mounted element shows.
 fn element_pixels(rt: &Rt, key: &str) -> (u32, u32) {
     let id: u64 = key.rsplit('-').next().unwrap().parse().unwrap();
     let px = rt.state.lib_thumb(id).expect("thumbnail requested");
@@ -473,7 +438,6 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
     let source = crate::library_ui::source_of(&rt.state, id).expect("record noted");
     assert_eq!(source, rt.state.rec.as_ref().unwrap().source.id);
 
-    // An edit is saved once it rests, without leaving the editor.
     tap(&mut rt, "tool-builtin.tone");
     let tool = rt.state.pending.as_ref().unwrap().id;
     rt.update(|s, _| {
@@ -496,7 +460,6 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
                 .is_some_and(|r| !r.stack.is_empty())
     });
 
-    // Back to the Library: marked edited, thumbnail of the edit written.
     tap(&mut rt, "library");
     assert_eq!(rt.state.lib.screen, Screen::Library);
     settle(&mut rt, "thumbnail saved", quiet);
@@ -504,7 +467,6 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
     assert!(rt.state.lib.library.has_thumb(id));
     drop(rt);
 
-    // A new launch: the library and the edits are still there.
     let mut rt = app_on(media, Some(&dir));
     assert_eq!(library_uris(&rt.state), ["fake:b"]);
     tap(&mut rt, &format!("lib-photo-{id}"));
@@ -512,7 +474,6 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
     settle(&mut rt, "reopen", |s| s.has_preview && quiet(s));
     let rec = rt.state.rec.as_ref().unwrap();
     assert_eq!(rec.stack.len(), 1, "the saved edit came back");
-    // Back from the editor goes to the Library.
     escape(&mut rt);
     assert_eq!(rt.state.lib.screen, Screen::Library);
     let _ = std::fs::remove_dir_all(&dir);
@@ -525,7 +486,6 @@ fn a_missing_original_is_shown_and_never_opened() {
     import(&mut rt, &["fake:a", "fake:c"]);
     settle(&mut rt, "imported", quiet);
     media.remove("fake:a");
-    // Coming back to the app looks again.
     media.resumes.fetch_add(1, Ordering::SeqCst);
     settle(&mut rt, "missing check", |s| {
         quiet(s) && !s.lib.missing.is_empty()
@@ -574,7 +534,6 @@ fn access_is_asked_for_and_a_refusal_offers_the_settings() {
     assert!(has(&rt, "picker-access"), "refused: still asking");
     tap(&mut rt, "picker-settings");
     assert_eq!(media.settings_opened.load(Ordering::SeqCst), 1);
-    // Granted in the settings: the picker notices and lists the photos.
     media.set_access(Access::Full);
     settle(&mut rt, "photos listed", |s| s.lib.picker.items.is_some());
     rt.frame(1.0 / 60.0);
@@ -599,7 +558,6 @@ fn library_photos_are_selected_and_removed_without_touching_the_originals() {
     assert_eq!(library_uris(&rt.state), ["fake:c"]);
     assert!(!rt.state.lib.selecting);
     assert_eq!(media.items().unwrap().len(), 4, "originals untouched");
-    // Back leaves select mode before the app.
     tap(&mut rt, "library-select");
     escape(&mut rt);
     assert!(!rt.state.lib.selecting);
@@ -613,8 +571,7 @@ fn settings_change_and_are_kept() {
     assert_eq!(rt.state.lib.screen, Screen::Settings);
     tap(&mut rt, "settings-cat-export");
     choose(&mut rt, "setting-export-quality", "maximum");
-    assert!(!rt.state.settings.reeditable_export && !rt.state.settings.keep_location);
-    tap(&mut rt, "setting-export-reeditable");
+    assert!(!rt.state.settings.keep_location);
     tap(&mut rt, "setting-export-location");
     escape(&mut rt);
     tap(&mut rt, "settings-cat-general");
@@ -635,7 +592,7 @@ fn settings_change_and_are_kept() {
     assert_eq!(st.export_quality, crate::export::ExportQuality::Maximum);
     assert_eq!(st.photo_drag, settings::PhotoDrag::AdjustWhenNotZoomed);
     assert!(!st.raw_vignette_correction);
-    assert!(st.reeditable_export && st.keep_location);
+    assert!(st.keep_location);
     assert_eq!(
         &app_data::AppData::load(Some(&dir)).settings(),
         st,
@@ -673,7 +630,6 @@ fn a_failed_open_after_another_photo_leaves_both_untouched() {
     );
     assert_eq!(rt.state.lib.editing, None);
 
-    // c can't be read any more: its open fails before touching anything.
     media.remove("fake:c");
     tap(&mut rt, &format!("lib-photo-{c}"));
     settle(&mut rt, "open fails and c is found gone", |s| {
@@ -696,23 +652,19 @@ fn a_finished_edit_is_saved_at_once_and_a_drag_once_it_rests() {
     import(&mut rt, &["fake:a"]);
     settle(&mut rt, "open", |s| s.has_preview && quiet(s));
     let source = rt.state.rec.as_ref().unwrap().source.id.clone();
-    // The record a reopen would load is the one in the editor.
     let saved = |s: &State| s.lib.library.store().load(&source).ok().flatten() == s.rec;
     tap(&mut rt, "tool-builtin.tone");
     let tool = rt.state.pending.as_ref().unwrap().id;
     let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
 
-    // A drag under way: not saved at once…
     rt.update(|s, _| set_param(s, tool, &path, 0.7, Quality::Interactive));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.history.in_gesture());
     assert!(!saved(&rt.state));
-    // …but once it rests.
     rt.frame(1.0);
     rt.frame(1.0 / 60.0);
     assert!(saved(&rt.state));
 
-    // A finished step: saved on the next poll.
     rt.update(|s, _| set_param(s, tool, &path, 0.9, Quality::Final));
     assert!(!saved(&rt.state));
     rt.frame(1.0 / 60.0);
@@ -742,10 +694,8 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
     settle(&mut rt, "imported", quiet);
     let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
 
-    // Access taken away: nothing can be told, and the Library offers to allow it again.
     media.set_access(Access::None);
     media.remove("fake:a");
-    // Access changed: checked again, and nothing can be told.
     settle(&mut rt, "check without access", |s| {
         quiet(s) && s.lib.unknown().len() == 2
     });
@@ -755,11 +705,9 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
     tap(&mut rt, &format!("lib-photo-{c}"));
     assert!(rt.state.rec.is_none(), "no access: not opened");
 
-    // An I/O error can't tell either.
     media.exists_unknown.store(true, Ordering::SeqCst);
     media.set_access(Access::Full);
     settle(&mut rt, "check with errors", quiet);
-    // Frames enough for an answer that was ready but not taken to land.
     for _ in 0..20 {
         rt.frame(1.0 / 60.0);
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -768,9 +716,7 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
     assert!(rt.state.lib.missing.is_empty());
     assert!(!has(&rt, "library-no-access"));
 
-    // Checked again later: now a is known gone, c there.
     media.exists_unknown.store(false, Ordering::SeqCst);
-    // Up to 30 s of wall time (as `settle`), however slow the check job.
     for _ in 0..3000 {
         rt.frame(1.0 / 30.0);
         if rt.state.lib.missing.contains(&a) {
@@ -802,7 +748,6 @@ fn files_picked_while_photos_are_selected_join_the_import() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Opens library photo `uri` from the Library and waits for it.
 fn open_from_library(rt: &mut Rt, uri: &str) {
     let id = photo_id(&rt.state, uri);
     let key = format!("lib-photo-{id}");
@@ -812,7 +757,6 @@ fn open_from_library(rt: &mut Rt, uri: &str) {
     settle(rt, "open", |s| s.has_preview && quiet(s));
 }
 
-/// Sets Tone's exposure as one finished step (adding Tone, or editing the one there).
 fn edit_exposure(rt: &mut Rt, x: f32) {
     tap(rt, "tool-builtin.tone");
     let tool = rt
@@ -833,7 +777,6 @@ fn edit_exposure(rt: &mut Rt, x: f32) {
     });
 }
 
-/// Backs out of the editor (closing an open tool panel first) to the Library.
 fn leave_editor(rt: &mut Rt) {
     escape(rt);
     if rt.state.lib.screen == Screen::Editor {
@@ -856,7 +799,6 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     leave_editor(&mut rt);
     settle(&mut rt, "saved", quiet);
 
-    // Another app appends to the file (as when it adds metadata): its content key changes.
     media.rewrite("fake:a", |b| b.extend_from_slice(b"appended metadata"));
     rt.state.toast = None;
     open_from_library(&mut rt, "fake:a");
@@ -872,7 +814,6 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
         Some(key.clone())
     );
 
-    // Edited further: still the entry's record. The toast was a one-time notice.
     edit_exposure(&mut rt, 0.5);
     let stack = rt.state.rec.as_ref().unwrap().stack.clone();
     leave_editor(&mut rt);
@@ -886,8 +827,6 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     leave_editor(&mut rt);
     settle(&mut rt, "saved", quiet);
 
-    // The library's content-keyed store (what an entry opens with before its first open) finds
-    // no edits for these bytes: the edits live under the entry's record key.
     let bytes = media.open("fake:a", "").unwrap().read_bytes().unwrap();
     rt.update(|s, _| {
         let store = s.lib.library.store();
@@ -897,7 +836,6 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
     leave_editor(&mut rt);
 
-    // Removing the photo deletes its edits and thumbnail; the original stays.
     let record = prism_core::io::CatalogStore {
         dir: dir.join("library/edits"),
     }
@@ -920,7 +858,6 @@ fn an_export_still_rendering_when_the_editor_is_left_finishes() {
     let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a"]);
     settle(&mut rt, "open", |s| s.has_preview && quiet(s));
-    // Holding the render lock keeps the export from finishing before the editor is left.
     let lock = rt.state.render_lock.clone();
     let held = lock.lock().unwrap();
     crate::tests::export_now(&mut rt);
@@ -937,7 +874,6 @@ fn an_export_still_rendering_when_the_editor_is_left_finishes() {
     assert_eq!(files.len(), 1);
     assert!(files[0].bytes.starts_with(&[0xFF, 0xD8]));
     assert!(!rt.state.closed_export);
-    // Then its pixels are freed (on a worker, under the render lock).
     let eng = rt.state.engine.clone().unwrap();
     wait_for(&mut rt, "the pixels freed", |_| eng.source_count() == 0);
 }
@@ -959,7 +895,6 @@ fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     crate::tests::export_now(&mut rt);
     rt.frame(1.0 / 60.0);
     leave_editor(&mut rt);
-    // Opening another photo would free the exported one's pixels: it waits.
     let c = photo_id(&rt.state, "fake:c");
     tap(&mut rt, &format!("lib-photo-{c}"));
     assert_eq!(rt.state.lib.screen, Screen::Library);
@@ -988,7 +923,6 @@ fn the_app_keeps_its_data_in_the_folder_the_media_source_names() {
     assert_eq!(app_data::default_dir(&media), Some(dir));
 }
 
-/// Steps frames until `done` holds of the runtime (an element shown, a dialog asked for).
 fn wait_for(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) {
     for _ in 0..3000 {
         rt.frame(1.0 / 60.0);
@@ -1000,21 +934,14 @@ fn wait_for(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) {
     panic!("timed out waiting for {what}");
 }
 
-/// Re-editable exports opened through the library.
-#[path = "nd_export_tests.rs"]
-mod nd_export_tests;
-
-/// The size of the thumbnail loaded under `key` (`l:<id>` or `m:<uri>`).
 fn thumb_size(rt: &Rt, key: &str) -> Option<(u32, u32)> {
     rt.state.lib_thumb_key(key)?.with_rgba(|w, h, _| (w, h))
 }
 
-/// Library photo `id`'s aspect ratio, once known.
 fn aspect(rt: &Rt, id: u64) -> Option<f32> {
     rt.state.lib.library.get(id)?.aspect
 }
 
-/// An element's laid-out rectangle.
 fn rect_of(rt: &Rt, key: &str) -> [f32; 4] {
     rt.elements()
         .into_iter()
@@ -1023,7 +950,6 @@ fn rect_of(rt: &Rt, key: &str) -> [f32; 4] {
         .rect
 }
 
-/// A finger held on element `key` until it long-presses, then lifted.
 fn long_press(rt: &mut Rt, key: &str) {
     rt.frame(0.0);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
@@ -1043,7 +969,6 @@ fn raw_and_jpeg_thumbnails_are_upright_in_the_picker_and_the_library() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    // MediaStore's thumbnails ignore the raws' orientation; the app makes those itself.
     let mut items = Vec::new();
     for o in [1u16, 3, 6, 8] {
         items.push((
@@ -1071,13 +996,10 @@ fn raw_and_jpeg_thumbnails_are_upright_in_the_picker_and_the_library() {
     let portrait = |name: &str| name.contains('6') || name.contains('8');
     for (it, _) in &items {
         let (w, h) = thumb_size(&rt, &format!("m:{}", it.uri)).unwrap();
-        // A JPEG's system thumbnail is the one shown (a phone turns JPEGs itself; here the
-        // fake doesn't, so only raws are checked in the picker).
         if it.kind == MediaKind::Raw {
             assert_eq!(h > w, portrait(&it.name), "picker {}: {w}×{h}", it.name);
         }
     }
-    // Files picked with the system picker are copies: decoded by the app, JPEGs too.
     escape(&mut rt);
     let raws: Vec<&str> = uris
         .iter()
@@ -1100,7 +1022,6 @@ fn raw_and_jpeg_thumbnails_are_upright_in_the_picker_and_the_library() {
     for (id, name) in &lib {
         let a = aspect(&rt, *id).unwrap();
         assert_eq!(a < 1.0, portrait(name), "library {name}: aspect {a}");
-        // The tile has the photo's own (upright) shape.
         let key = format!("lib-photo-{id}");
         wait_for(&mut rt, &key, |rt| rt.find(&key).is_some());
         let r = rect_of(&rt, &key);
@@ -1135,7 +1056,6 @@ fn the_library_lays_photos_out_uncropped_at_their_own_aspect() {
         assert!(((r[2] / r[3]) / a - 1.0).abs() < 0.01, "{uri}: {r:?}");
         rects.push(r);
     }
-    // Tiles never overlap, and every row of tiles spans the width.
     for (i, a) in rects.iter().enumerate() {
         for b in &rects[i + 1..] {
             let ox = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
@@ -1162,7 +1082,6 @@ fn a_long_press_starts_selecting_and_select_all_and_back_end_it() {
     assert_eq!(rt.state.lib.selection.ids(), [ids[1]]);
     assert_eq!(rt.state.rec, None, "a long press doesn't open");
     assert!(has(&rt, "library-actions") && !has(&rt, "library-add"));
-    // Taps toggle.
     tap(&mut rt, &format!("lib-photo-{}", ids[0]));
     tap(&mut rt, &format!("lib-photo-{}", ids[1]));
     assert_eq!(rt.state.lib.selection.ids(), [ids[0]]);
@@ -1190,7 +1109,6 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
         photo_id(&rt.state, "fake:c"),
         photo_id(&rt.state, "fake:d"),
     );
-    // Copy needs exactly one photo with edits.
     long_press(&mut rt, &format!("lib-photo-{c}"));
     tap(&mut rt, "library-copy");
     assert!(toast_text(&rt.state).contains("no edits"));
@@ -1224,17 +1142,14 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
             .unwrap();
         assert_eq!(tools(&rec.stack), tools(&stack), "{}", p.name);
     }
-    // The pasted photo's thumbnail is its new render, kept for the next launch.
     assert!(thumb_size(&rt, &format!("l:{c}")).is_some() && before.is_some());
     rt.state.lib.library.flush();
     assert!(rt.state.lib.library.has_thumb(c));
-    // Opening it shows the pasted edits.
     open_from_library(&mut rt, "fake:c");
     assert_eq!(tools(&rt.state.rec.as_ref().unwrap().stack), tools(&stack));
     leave_editor(&mut rt);
     settle(&mut rt, "left", quiet);
 
-    // Reset asks once, naming the count, then removes the edits and keeps the photos.
     long_press(&mut rt, &format!("lib-photo-{c}"));
     tap(&mut rt, &format!("lib-photo-{d}"));
     tap(&mut rt, "library-reset");
@@ -1272,7 +1187,6 @@ fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
     let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
     settle(&mut rt, "imported", quiet);
-    // Defaults: 16-bit TIFF, a custom 80 px long edge.
     tap(&mut rt, "library-settings");
     tap(&mut rt, "settings-cat-export");
     choose(&mut rt, "setting-export-format", "tif");
@@ -1310,8 +1224,6 @@ fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
     assert_eq!(eng.source_count(), 0, "the batch frees what it decoded");
 }
 
-/// A batch export whose photos' edits use a missing tool asks first, as the editor's export
-/// does; "Export anyway" exports them without it.
 #[test]
 fn a_batch_export_with_missing_tools_asks_first() {
     let media = phone();
@@ -1363,7 +1275,6 @@ fn settings_choose_the_export_folder_and_go_back_to_the_album() {
     });
     rt.frame(0.0);
     assert_eq!(text_of(&rt, "setting-export-where-detail"), "Exports");
-    // Kept across launches.
     let reloaded = app_on(phone(), Some(&dir));
     assert_eq!(reloaded.state.settings.export_location, folder);
     choose(&mut rt, "setting-export-where", "album");
@@ -1406,12 +1317,8 @@ fn settings_hold_the_export_defaults() {
     );
     assert!(st.keep_location);
     assert_eq!(st.export_location, ExportLocation::PrismAlbum);
-    // Re-editable is JPEG only here too.
-    assert!(has(&rt, "setting-export-reeditable-na"));
 }
 
-/// The size dialog's Custom opens a field: Back (or Cancel) drops what was typed, OK takes
-/// it, and the field doesn't come back once the dialog closes.
 #[test]
 fn the_size_dialog_takes_a_typed_size_with_ok_and_back_drops_it() {
     use crate::export::SizeChoice;
@@ -1440,8 +1347,6 @@ fn the_size_dialog_takes_a_typed_size_with_ok_and_back_drops_it() {
     assert!(rt.state.export_edge.is_none());
 }
 
-/// The list's rows open their pages; Back (the system's or the top bar's) goes from a page
-/// to the list, then to the Library.
 #[test]
 fn settings_open_a_category_page_and_back_goes_to_the_list_then_the_library() {
     let mut rt = app_on(phone(), None);
@@ -1466,12 +1371,10 @@ fn settings_open_a_category_page_and_back_goes_to_the_list_then_the_library() {
     assert!(has(&rt, "settings-cat-about"));
     tap(&mut rt, "settings-back");
     assert_eq!(rt.state.lib.screen, Screen::Library);
-    // Settings opens at its list again.
     tap(&mut rt, "library-settings");
     assert!(has(&rt, "settings-cat-raw"));
 }
 
-/// Each category's row sums up its current values, and follows them as they change.
 #[test]
 fn settings_summaries_follow_the_values() {
     let mut rt = app_on(phone(), None);
@@ -1497,8 +1400,6 @@ fn settings_summaries_follow_the_values() {
     assert_eq!(text_of(&rt, "settings-cat-raw-summary"), "Vignette correction off");
 }
 
-/// A setting with several choices opens a radio dialog: the current one checked; Cancel
-/// and Back close it unchanged; a tap on a choice picks it and closes it.
 #[test]
 fn a_choice_dialog_shows_the_value_and_picks_one() {
     let mut rt = app_on(phone(), None);
@@ -1543,8 +1444,6 @@ fn a_choice_dialog_shows_the_value_and_picks_one() {
     assert_eq!(checked(&rt), [false, true, false]);
 }
 
-/// A desktop layout shows the list and the open page side by side: the first category's
-/// until another is picked; Back leaves from either.
 #[test]
 fn a_desktop_layout_shows_the_list_beside_the_page() {
     let mut rt = app_on(phone(), None);
@@ -1563,7 +1462,6 @@ fn a_desktop_layout_shows_the_list_beside_the_page() {
     assert_eq!(rt.state.lib.screen, Screen::Library);
 }
 
-/// The About page's links open in the browser.
 #[test]
 fn about_links_open_the_source() {
     let mut rt = app_on(phone(), None);
@@ -1665,7 +1563,6 @@ fn removing_from_the_library_asks_once_and_keeps_the_files() {
     assert!(has(&rt, "library-empty"));
 }
 
-/// The tools of a stack, by id and params (ids aside).
 fn tools(st: &[prism_core::edit::StackEntry]) -> Vec<String> {
     st.iter()
         .filter_map(|e| match e {
@@ -1675,21 +1572,18 @@ fn tools(st: &[prism_core::edit::StackEntry]) -> Vec<String> {
         .collect()
 }
 
-/// Photo `id`'s saved record.
 fn saved(rt: &Rt, id: u64) -> Option<prism_core::edit::EditRecord> {
     let p = rt.state.lib.library.get(id)?;
     let key = crate::library::Library::record_of(p)?.to_string();
     rt.state.lib.library.store().load(&SourceId(key)).unwrap()
 }
 
-/// The library on `phone()` with a, c and d imported and a's exposure edited; their ids.
 fn edited_library(dir: &std::path::Path) -> (Rt, [u64; 3]) {
     let mut rt = app_on(phone(), Some(dir));
     let ids = edited_library_on(&mut rt);
     (rt, ids)
 }
 
-/// [`edited_library`] in app `rt`.
 fn edited_library_on(rt: &mut Rt) -> [u64; 3] {
     import(rt, &["fake:a", "fake:c", "fake:d"]);
     settle(rt, "imported", quiet);
@@ -1701,7 +1595,6 @@ fn edited_library_on(rt: &mut Rt) -> [u64; 3] {
     ["fake:a", "fake:c", "fake:d"].map(|u| photo_id(&rt.state, u))
 }
 
-/// Copies photo `from`'s edits and selects `to` for pasting.
 fn copy_and_select(rt: &mut Rt, from: u64, to: &[u64]) {
     long_press(rt, &format!("lib-photo-{from}"));
     tap(rt, "library-copy");
@@ -1747,8 +1640,6 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
     });
     rec.stack = vec![StackEntry::Tool(Instance {
         id: InstanceId(1),
-        // A mask tool in the main stack: an edit the engine refuses (a tool it doesn't
-        // have is only left out).
         tool: prism_core::ToolId("builtin.mask.linear".into()),
         tool_version: 1,
         enabled: true,
@@ -1773,8 +1664,6 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
     }
 }
 
-/// Stop drops the photos not started and lets the one under way finish. The test media holds
-/// the first photo's read until Stop is tapped, so the batch is always mid-photo then.
 #[test]
 fn stopping_a_batch_leaves_the_photos_not_started() {
     let dir = temp_dir("paste-stop");
@@ -1844,7 +1733,6 @@ fn reset_makes_the_thumbnail_again_and_skips_photos_without_edits() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An Olympus raw: rawler's ORF decoder extracts no embedded image (`test_files::orf`).
 fn orf_item(uri: &str, o: u16) -> (MediaItem, Vec<u8>) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1856,16 +1744,12 @@ fn orf_item(uri: &str, o: u16) -> (MediaItem, Vec<u8>) {
     )
 }
 
-/// Library photo `id`'s thumbnail as shown, once loaded.
 fn shown_thumb(rt: &Rt, id: u64) -> Option<image::RgbaImage> {
     rt.state
         .lib_thumb(id)?
         .with_rgba(|w, h, px| image::RgbaImage::from_raw(w, h, px.to_vec()))?
 }
 
-/// A raw whose decoder extracts no embedded image (an Olympus ORF) is shown at import, from
-/// the preview in its maker note, upright and at its aspect ratio (it used to stay grey until
-/// opened in the editor).
 #[test]
 fn raw_tiles_show_previews_their_decoder_does_not_extract() {
     let dir = temp_dir("orf-tiles");
@@ -1883,8 +1767,6 @@ fn raw_tiles_show_previews_their_decoder_does_not_extract() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Library photo `id` takes `rec` as its edits, as an open and an edit in the editor leave it
-/// (for a photo the test can't develop, like the synthetic ORF).
 fn give_edits(rt: &mut Rt, id: u64, rec: &prism_core::edit::EditRecord) {
     let rec = rec.clone();
     rt.update(move |s, _| {
@@ -1895,10 +1777,6 @@ fn give_edits(rt: &mut Rt, id: u64, rec: &prism_core::edit::EditRecord) {
     settle(rt, "saved", quiet);
 }
 
-/// Reset edits on photos whose stack holds a mask (with a layer and adjustments under it) and
-/// Tone: a JPEG-like photo edited in the editor and a raw whose decoder extracts no embedded
-/// image (an Olympus ORF, whose reset used to fail: its thumbnail couldn't be made from the
-/// original). Both lose their edits and get their originals' thumbnails.
 #[test]
 fn reset_removes_masks_and_tone_from_photos_and_raws() {
     use crate::masks::tests as mask_ui;
@@ -1914,7 +1792,6 @@ fn reset_removes_masks_and_tone_from_photos_and_raws() {
     mask_ui::new_mask(&mut rt);
     mask_ui::add_layer_of(&mut rt, "builtin.mask.linear");
     mask_ui::adjust(&mut rt);
-    // Tone under the mask, too.
     edit_exposure(&mut rt, -0.5);
     mask_ui::settled(&mut rt);
     mask_ui::done(&mut rt);
@@ -1976,8 +1853,6 @@ fn reset_removes_masks_and_tone_from_photos_and_raws() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A reset whose photo's thumbnail can't be made from its original still removes the edits,
-/// and drops the edited thumbnail rather than keep showing it.
 #[test]
 fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
     let dir = temp_dir("reset-no-thumb");
@@ -1993,11 +1868,9 @@ fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
     settle(&mut rt, "left", quiet);
     let d = photo_id(&rt.state, "fake:d");
     give_edits(&mut rt, d, &rec);
-    // The edited thumbnail, on disk and shown.
     wait_for(&mut rt, "d shown", |rt| shown_thumb(rt, d).is_some());
     rt.state.lib.library.flush();
     assert!(rt.state.lib.library.has_thumb(d));
-    // Another app leaves the file unreadable as a picture.
     media.rewrite("fake:d", |b| *b = b"not a picture".to_vec());
 
     long_press(&mut rt, &format!("lib-photo-{d}"));
@@ -2013,33 +1886,22 @@ fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The bucket a library tile asks for: the photo filling the tile (cropped to it), in physical
-/// pixels on its long edge (at `scale` pixels per point), as `library_ui::tile_px` works it out.
 fn tile_bucket(rt: &Rt, id: u64, aspect: f32, scale: f32) -> u32 {
     let [_, _, w, h] = rect_of(rt, &format!("lib-photo-{id}"));
     let px = w.max(h * aspect).max(h.max(w / aspect)) * scale;
     crate::library::thumb_bucket(px)
 }
 
-/// A tile's thumbnail is as sharp as the tile is large on screen: the photo is decoded at the
-/// bucket the tile needs (here 4 pixels per point, a large tile), shown first at the smallest bucket and then
-/// sharpened in place, and both are kept on disk.
 #[test]
 fn library_tiles_are_as_sharp_as_they_are_large_on_screen() {
     tiles_are_sharp(None);
 }
 
-/// The same with the system's thumbnails, which never exceed their own size whatever is asked
-/// (MediaStore's is about half the screen): one smaller than a large tile needs is not used
-/// for it, the photo is decoded instead. (It was, at every bucket: large JPEG tiles were
-/// blurred while raw tiles, decoded by the app, were sharp.)
 #[test]
 fn library_tiles_are_sharp_where_system_thumbnails_are_small() {
     tiles_are_sharp(Some(540));
 }
 
-/// [`library_tiles_are_as_sharp_as_they_are_large_on_screen`], with system thumbnails of at
-/// most `system` pixels when given.
 fn tiles_are_sharp(system: Option<u32>) {
     let dir = temp_dir("sharp-tiles");
     let phone = phone();
@@ -2057,7 +1919,6 @@ fn tiles_are_sharp(system: Option<u32>) {
         .unwrap()
         .push((item("fake:big", "big.png", "Camera", now + 5), png(2400, 1600, 70)));
     let mut rt = app_at(phone, Some(&dir), 4.0);
-    // Two photos: one alone opens in the editor.
     import(&mut rt, &["fake:big", "fake:a"]);
     settle(&mut rt, "imported", quiet);
     let id = photo_id(&rt.state, "fake:big");
@@ -2075,11 +1936,10 @@ fn tiles_are_sharp(system: Option<u32>) {
         w == bucket && h.abs_diff(bucket * 2 / 3) <= 1,
         "the image shown from the start, sharpened: {w}×{h}"
     );
-    // The rule: at least the tile's size on screen in physical pixels, within the slack.
     let [_, _, tw, th] = rect_of(&rt, &format!("lib-photo-{id}"));
     let on_screen = tw.max(th * 1.5).max(th.max(tw / 1.5)) * 4.0;
     assert!(
-        w as f32 >= on_screen * crate::library::THUMB_SLACK,
+        w as f32 >= on_screen * crate::library::THUMB_MIN_FRACTION_OF_TILE_PX,
         "{w} px for a tile {on_screen} px long"
     );
     rt.state.lib.library.flush();
@@ -2089,7 +1949,6 @@ fn tiles_are_sharp(system: Option<u32>) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The element keyed `key` as presented (`.rect`, moving) and laid out (`.target`).
 fn element(rt: &Rt, key: &str) -> rune::ElementInfo {
     rt.elements()
         .into_iter()
@@ -2097,8 +1956,6 @@ fn element(rt: &Rt, key: &str) -> rune::ElementInfo {
         .unwrap_or_else(|| panic!("no element `{key}`"))
 }
 
-/// A tap on element `key` in a frame that doesn't advance the clock: what it starts to move
-/// is where it starts.
 fn press_still(rt: &mut Rt, key: &str) {
     rt.frame(0.0);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
@@ -2107,7 +1964,6 @@ fn press_still(rt: &mut Rt, key: &str) {
     rt.frame(0.0);
 }
 
-/// Steps `n` frames of 1/60 s (motion plays on).
 fn frames(rt: &mut Rt, n: usize) {
     for _ in 0..n {
         rt.frame(1.0 / 60.0);
@@ -2121,8 +1977,6 @@ fn assert_near(a: [f32; 4], b: [f32; 4], what: &str) {
     );
 }
 
-/// The photo's rect at fit on the editor's stage, in window points, as the stage's motion
-/// reports it (`StageTarget::fit`, the stage the controls move to, here at rest on screen).
 fn stage_fit_rect(rt: &Rt, aspect: f32) -> [f32; 4] {
     let [x, y, w, h] = rect_of(rt, "preview");
     let target = rt.state.stage_target;
@@ -2132,9 +1986,6 @@ fn stage_fit_rect(rt: &Rt, aspect: f32) -> [f32; 4] {
     [x + fx, y + fy, fw, fh]
 }
 
-/// Opening a photo flies its tile's image from the tile into the photo's place at fit on the
-/// stage, on one curve of `FLIGHT_SECS`, while the photo decodes; closing it flies back into
-/// its tile, where the grid was scrolled to.
 #[test]
 fn photos_fly_between_their_tile_and_the_stage() {
     let dir = temp_dir("flight");
@@ -2143,7 +1994,6 @@ fn photos_fly_between_their_tile_and_the_stage() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    // Enough photos for the grid to scroll; the one opened is far down.
     let mut uris = Vec::new();
     for i in 0..24 {
         let uri = format!("fake:f{i}");
@@ -2161,7 +2011,6 @@ fn photos_fly_between_their_tile_and_the_stage() {
     let id = photo_id(&rt.state, "fake:f16");
     let tile_key = format!("lib-photo-{id}");
     let image_key = format!("lib-image-{id}");
-    // Scrolled down to it.
     rt.update(|_, tx| tx.scroll_center(format!("lib-photo-{id}")));
     wait_for(&mut rt, "its tile and thumbnail", |rt| {
         has(rt, &tile_key) && thumb_size(rt, &format!("l:{id}")).is_some()
@@ -2169,12 +2018,10 @@ fn photos_fly_between_their_tile_and_the_stage() {
     frames(&mut rt, 60);
     let tile = rect_of(&rt, &tile_key);
 
-    // Open: the stage's photo starts on the tile and lands at fit on the stage.
     press_still(&mut rt, &tile_key);
     assert_eq!(rt.state.lib.screen, Screen::Editor);
     let start = element(&rt, "stage-photo");
     assert_near(start.rect, tile, "flies from its tile");
-    // The chrome comes in with it; the tool row's place is there before its tools.
     assert!(element(&rt, "header").opacity < 0.5, "the header fades in");
     assert!(has(&rt, "tool-row"), "the tool row's place");
     rt.frame(f64::from(crate::library_ui::FLIGHT_SECS) / 2.0);
@@ -2187,9 +2034,6 @@ fn photos_fly_between_their_tile_and_the_stage() {
         "half way, it is between the two: {mid:?}"
     );
     frames(&mut rt, 30);
-    // Landed where it is laid out. The stage's target isn't known yet: `poll` sets it from
-    // the room the view measured, and nothing rebuilds the view while the photo decodes. It is
-    // checked against the target once the photo shows (below).
     let landed = element(&rt, "stage-photo").rect;
     assert_near(landed, to, "lands where it is laid out");
     settle(&mut rt, "opened", |s| s.has_preview && quiet(s));
@@ -2200,7 +2044,6 @@ fn photos_fly_between_their_tile_and_the_stage() {
     assert_near(element(&rt, "stage-photo").rect, fit, "the photo's place at fit");
     assert_near(landed, fit, "where it landed: the stage keeps its size as the photo shows");
 
-    // Close: the photo flies back into its tile, the grid scrolled as it was.
     press_still(&mut rt, "library");
     assert_eq!(rt.state.lib.screen, Screen::Library);
     let start = element(&rt, &image_key);
@@ -2216,8 +2059,6 @@ fn photos_fly_between_their_tile_and_the_stage() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A HEIC (which the app can't decode) is shown in the picker and the Library and opens in the
-/// editor, decoded by the platform (`Media::decode_image`, ImageDecoder on Android).
 #[test]
 fn heic_photos_are_decoded_by_the_platform_for_thumbnails_and_the_editor() {
     let dir = temp_dir("heic");
@@ -2255,10 +2096,6 @@ fn heic_photos_are_decoded_by_the_platform_for_thumbnails_and_the_editor() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Real DNGs (from raw.pixls.us, kept outside the repository in
-/// `~/.cache/prism-samples/dng-r6`; skipped without them) that embed no preview, as Samsung
-/// and OnePlus phones write them: their tiles used to stay grey and their resets fail. Their
-/// thumbnails are developed by the engine, and a reset makes them again.
 #[test]
 fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     let Some(home) = std::env::var_os("HOME") else {
@@ -2294,8 +2131,6 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     rt.state.lib.develop_started = Some(Arc::new(move || {
         counted.fetch_add(1, Ordering::SeqCst);
     }));
-    // The picker never develops (photos merely scrolled past would hold the engine): these
-    // show a placeholder there.
     open_picker(&mut rt);
     wait_for(&mut rt, "the picker's thumbnails", |rt| {
         thumb_size(rt, "m:fake:a").is_some()
@@ -2324,7 +2159,6 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     eprintln!("library thumbnails developed in {:?}", started.elapsed());
     assert_eq!(develops.load(Ordering::SeqCst), ids.len() as u64, "each developed once");
 
-    // Edited (as the editor leaves a photo), then reset: the thumbnail is made again.
     open_from_library(&mut rt, "fake:a");
     edit_exposure(&mut rt, 0.5);
     settle(&mut rt, "edited", quiet);
@@ -2351,8 +2185,6 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Junk behind a TIFF header, named .dng: a raw nothing reads (neither rawler nor the engine
-/// nor the platform), as an iPhone ProRAW in JPEG XL is to older code.
 fn unreadable_raw() -> Vec<u8> {
     [b"II*\0".as_slice(), &[7u8; 4000]].concat()
 }
@@ -2364,9 +2196,6 @@ fn now_secs() -> i64 {
         .as_secs() as i64
 }
 
-/// A raw whose previews and develop all fail shows the system's thumbnail of it (MediaStore
-/// has one) instead of a grey tile, in the picker and the Library; once its develop failed
-/// for good, that stays (review finding 7).
 #[test]
 fn a_raw_nothing_can_read_shows_the_system_thumbnail() {
     let phone = phone();
@@ -2397,9 +2226,6 @@ fn a_raw_nothing_can_read_shows_the_system_thumbnail() {
     assert_eq!(thumb_size(&rt, &key), Some((80, 60)));
 }
 
-/// Opening a photo while a thumbnail is being developed waits for that develop only: the
-/// develops queued behind it are dropped, and one already taken sees the open and stops
-/// before touching the engine (review finding 3).
 #[test]
 fn opening_a_photo_waits_for_at_most_one_thumbnail_develop() {
     let phone = phone();
@@ -2419,7 +2245,6 @@ fn opening_a_photo_waits_for_at_most_one_thumbnail_develop() {
     rt.state.lib.develop_started = Some(Arc::new(move || {
         counted.fetch_add(1, Ordering::SeqCst);
         let _ = started.lock().unwrap().send(());
-        // Holds the engine until the editor asks for it.
         let _ = wait
             .lock()
             .unwrap()
@@ -2436,13 +2261,9 @@ fn opening_a_photo_waits_for_at_most_one_thumbnail_develop() {
     assert_eq!(develops.load(Ordering::SeqCst), 1, "only the develop under way ran");
 }
 
-/// Only a HEIF goes to the platform when the engine can't open a photo: another unreadable
-/// file keeps the engine's error without a platform decode, and a HEIC over the size limit is
-/// refused before its pixels are decoded, with the engine's message (review finding 1).
 #[test]
 fn only_heif_photos_are_opened_by_the_platform_within_the_size_limit() {
     let phone = phone();
-    // 4000×3000 by its `ispe` property (the PNG inside is what the fake platform decodes).
     let ispe = [
         &20u32.to_be_bytes()[..],
         b"ispe",
@@ -2477,15 +2298,11 @@ fn only_heif_photos_are_opened_by_the_platform_within_the_size_limit() {
         }
     }
     assert_eq!(phone.platform_opens.load(Ordering::SeqCst), 0);
-    // Within the limit, the same HEIC opens through the platform.
     rt.state.engine.as_ref().unwrap().set_max_megapixels(20);
     open_from_library(&mut rt, "fake:h");
     assert_eq!(phone.platform_opens.load(Ordering::SeqCst), 1);
 }
 
-/// Guides waiting for Done when the app goes to the background (Android's pause arrives as
-/// the window losing focus) or the GPU is lost are settled by the setting before the edits
-/// are saved: applied at Ask (no one to ask) and Apply, dropped at Discard.
 #[test]
 fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
     use crate::settings::UnappliedGuides;
@@ -2537,14 +2354,12 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
     }
 }
 
-/// Picks `uris` in the open picker, in this order, and taps Done.
 fn pick_and_import(rt: &mut Rt, uris: &[String]) {
     open_picker(rt);
     rt.update(|s, _| s.lib.picker.selected = uris.to_vec());
     tap(rt, "picker-done");
 }
 
-/// Steps frames until `done` holds, returning every toast shown meanwhile.
 fn wait_with_toasts(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) -> Vec<String> {
     let mut toasts: Vec<String> = Vec::new();
     for _ in 0..3000 {
@@ -2561,7 +2376,6 @@ fn wait_with_toasts(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) -> Vec<
     panic!("timed out waiting for {what}");
 }
 
-/// The tile of library photo `uri`, when shown.
 fn tile_of(rt: &Rt, uri: &str) -> Option<[f32; 4]> {
     let id = rt.state.lib.library.photos().iter().find(|p| p.uri == uri)?.id;
     let key = format!("lib-photo-{id}");
@@ -2571,9 +2385,6 @@ fn tile_of(rt: &Rt, uri: &str) -> Option<[f32; 4]> {
         .map(|e| e.rect)
 }
 
-/// An import's photos stay out of the layout until every header is read, across aspect
-/// jobs: the tiles already there don't move while it loads, then the import appears in one
-/// relayout, with its toast.
 #[test]
 fn an_import_joins_the_library_at_once_when_its_last_header_is_read() {
     let media = phone();
@@ -2590,7 +2401,6 @@ fn an_import_joins_the_library_at_once_when_its_last_header_is_read() {
     let before = [tile_of(&rt, "fake:a"), tile_of(&rt, "fake:b")];
     assert!(before.iter().all(Option::is_some), "{before:?}");
 
-    // The 66th photo's header is in the second aspect job; it waits.
     media.hold(&["fake:n65"]);
     pick_and_import(&mut rt, &many);
     wait_for(&mut rt, "the first job read", |rt| {
@@ -2614,8 +2424,6 @@ fn an_import_joins_the_library_at_once_when_its_last_header_is_read() {
     assert_eq!(toasts.last().map(String::as_str), Some("Imported 70 photos"));
 }
 
-/// Photos whose headers can't be read, or whose aspect job fails outright, still join the
-/// library (at the square guess until their thumbnails tell).
 #[test]
 fn unreadable_headers_and_failed_reads_still_show_the_photos() {
     let media = phone();
@@ -2637,8 +2445,6 @@ fn unreadable_headers_and_failed_reads_still_show_the_photos() {
     });
 }
 
-/// A GPU lost while a tool ran (decision 10): that instance is skipped like a missing tool,
-/// the photo comes back on the new engine with the tool's notice, and Retry runs it again.
 #[test]
 fn gpu_loss_skips_the_running_tool_until_retry() {
     use prism_core::edit::{Instance, StackEntry};

@@ -1,6 +1,4 @@
 id = "builtin.color_grading"
-# v2: a wheel's `hue` is an HSV hue (v1 stored the OKLab hue angle of the tint).
-# v3: adds the `global` wheel (applies to all tones).
 version = 3
 name = "Color Grading"
 icon = "icon.svg"

@@ -1,13 +1,3 @@
-//! The engine: opens sources, validates and renders edit records on the GPU, exports,
-//! probes, and maps on-canvas handles.
-//!
-//! Rendering runs in two phases. `plan` walks the record on the CPU (frames from geometry
-//! `bounds`, uniform bytes, atlas/data resources). `exec::Exec` then runs the stack on the
-//! GPU tile by tile: consecutive Pixel tools are fused, consecutive Geometry tools are
-//! composed into one resample, and results are cached by a hash of everything below them.
-//! Output is split into tiles whenever any tile texture would exceed `max_tile` px (the
-//! preview proxy is bounded separately, see `ProxyEntry`).
-
 use crate::util::LockExt;
 use crate::color::{BitDepth, OutputTarget, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
 use crate::export::{ExportDepth, ExportImage, ExportPixels, ExportSize, Sharpening};
@@ -61,8 +51,6 @@ pub enum EngineError {
     Param(#[from] crate::params::ParamError),
     #[error("{0}")]
     Other(String),
-    /// The caller's `stale` check said the render was no longer wanted
-    /// ([`Engine::render_texture_unless`]).
     #[error("render abandoned: no longer wanted")]
     Abandoned,
 }
@@ -75,25 +63,14 @@ pub enum Issue {
     Advisory { at: InstanceId, msg: String },
 }
 
-/// Why the engine leaves an instance out of every render ([`Engine::skipped`]). The instance
-/// stays in the record untouched, so saving keeps it, and it runs again once its tool is
-/// back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
-    /// No tool with its id is loaded (never installed, or its source was removed).
     Missing,
-    /// It was saved with a newer version of its tool (`saved`) than the one loaded
-    /// (`loaded`), whose params it may not read (e.g. after a Revert).
     Newer { saved: u32, loaded: u32 },
-    /// The GPU was lost while it ran ([`Engine::gpu_loss_suspects`]), and the app skips it
-    /// until the user retries it ([`Engine::set_gpu_skips`]).
     GpuLost,
-    /// Its tool's `migrate` failed when the record was upgraded ([`Engine::upgrade`]), so its
-    /// params are still the older version's, which the tool can't read.
     MigrateFailed,
 }
 
-/// An instance the engine skips, and why ([`Engine::skipped`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skipped {
     pub at: InstanceId,
@@ -103,41 +80,13 @@ pub struct Skipped {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderRequest {
-    /// Region of the final frame (Pt units). `None` = whole frame.
     pub roi: Option<Rect>,
-    /// Render px per source px.
     pub scale: f32,
-    /// Render px per source px at which the preview proxy (the cached, developed source)
-    /// is built, while the stack still runs at `scale`. `None` = develop at `scale`.
-    ///
-    /// Interactive previews pass the final preview's scale here: the expensive develop
-    /// (and demosaic) is reused, and only the base and the stack run at the smaller output
-    /// size. A proxy already cached for the same developed source (same pixels, raw block
-    /// and working space) is reused even if its density differs, as long as it is at least
-    /// this density, or, for a render whose `scale` is below it, at least half of `scale`
-    /// (sampled up). A new proxy is built at the next power of √2 at or above this, and
-    /// a cached one more than one such step denser is replaced by that step, sampled down
-    /// from it without developing the source again.
-    ///
-    /// It only affects `scale < 1` renders and never the output size. It must be at least
-    /// `scale` (smaller values are raised to `scale`), and 1.0 or more turns the proxy off,
-    /// as in a full-scale render.
-    ///
-    /// The proxy is one texture of the whole source frame, bounded by the device's texture
-    /// size and, in bytes, by `Engine::cache_budget` (not by `Engine::max_tile`). A proxy
-    /// too large for that is built at the largest scale that fits, if that is still at least
-    /// `scale`. Otherwise, and in `Engine::render_rgb8`, the source is developed tile by
-    /// tile at `scale` without the proxy.
     pub proxy_scale: Option<f32>,
-    /// When true, develops from an internal CFA-aware binned variant of the source (cached
-    /// per `SourceId`) when the source is large enough to benefit, instead of the full
-    /// source. Output dimensions and `Unit::SourcePixels` detail sizes/halos remain in
-    /// full-resolution coordinates.
     pub binned: bool,
 }
 
 impl RenderRequest {
-    /// The whole frame at `scale`.
     pub fn full(scale: f32) -> Self {
         Self {
             roi: None,
@@ -147,20 +96,16 @@ impl RenderRequest {
         }
     }
 
-    /// Builds the preview proxy at `proxy_scale`; see [`Self::proxy_scale`].
     pub fn develop_at(mut self, proxy_scale: f32) -> Self {
         self.proxy_scale = Some(proxy_scale);
         self
     }
 
-    /// Develops from a smaller CFA-aware binned variant of the source when available;
-    /// see [`Self::binned`].
     pub fn binned(mut self) -> Self {
         self.binned = true;
         self
     }
 
-    /// The density the source is developed at: `proxy_scale`, never below `scale`.
     fn develop_scale(&self) -> f32 {
         self.proxy_scale.map_or(self.scale, |p| p.max(self.scale))
     }
@@ -170,22 +115,14 @@ impl RenderRequest {
 pub struct RenderStats {
     pub dispatches: u32,
     pub cache_hits: u32,
-    /// Geometry resamples (one per run of consecutive geometry tools).
     pub resamples: u32,
-    /// Fused pixel units executed.
     pub pixel_units: u32,
-    /// Output tiles rendered (1 unless the image exceeds `max_tile`).
     pub tiles: u32,
-    /// Time spent developing the source (upload + raw block + resample), µs. Includes the
-    /// proxy build on the first scale < 1 render; later renders reuse the cached proxy.
     pub base_micros: u64,
-    /// Keys probed in the result cache and how many matched.
     pub cache_queries: u32,
     pub cache_entry_hits: u32,
 }
 
-/// Engine cache/allocation counters, for diagnosing render cost. Cheap to read; the
-/// `uploaded_bytes` value only grows (diff it between renders to measure per-render uploads).
 #[cfg(feature = "test-util")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DebugStats {
@@ -194,16 +131,10 @@ pub struct DebugStats {
     pub upload_entries: usize,
     pub upload_bytes: u64,
     pub proxy_bytes: u64,
-    /// Preview proxies developed so far (one per rebuild; the expensive path).
     pub proxy_builds: u64,
-    /// Frame probe inputs developed so far (cache misses of the probe input).
     pub probe_inputs: u64,
-    /// Range-mask analysis inputs developed (cache misses of the stack-below image).
     pub range_inputs: u64,
-    /// Range-mask layers evaluated at analysis resolution (cache misses).
     pub range_masks: u64,
-    /// Guided-filter upsamplings run (render-scale range layer tiles not served by the
-    /// mask layer cache).
     pub range_guided: u64,
     pub units: usize,
     pub pipelines: usize,
@@ -219,7 +150,6 @@ pub enum ProbePoint {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
-    /// Working-space linear for Before/After; encoded output values for Final.
     pub rgba: [f32; 4],
 }
 
@@ -231,14 +161,10 @@ pub struct Histogram {
     pub luma: Vec<u32>,
 }
 
-/// Lines the final output of one record up with another's ([`Engine::output_map`]).
 pub struct OutputMap {
-    /// Output frames in Pt units (the source's long edge is 1).
     from_frame: [f32; 2],
     to_frame: [f32; 2],
-    /// `to`'s geometry above what the two share, undone top first.
     undo: Vec<MapStep>,
-    /// `from`'s geometry above what the two share, redone bottom first.
     redo: Vec<MapStep>,
 }
 
@@ -250,19 +176,14 @@ struct MapStep {
 }
 
 impl OutputMap {
-    /// Nothing moves: the two outputs line up pixel for pixel.
     pub fn is_identity(&self) -> bool {
         self.undo.is_empty() && self.redo.is_empty()
     }
 
-    /// The output frame aspect (width / height) of `to`.
     pub fn to_aspect(&self) -> f32 {
         self.to_frame[0] / self.to_frame[1]
     }
 
-    /// Maps `uv`, a position in `to`'s output as a fraction of its frame, to the same
-    /// source point in `from`'s output as a fraction of that frame. It may land outside
-    /// `0..1`: that part of `to`'s output is not in `from`'s.
     pub fn to_from(&self, uv: [f32; 2]) -> [f32; 2] {
         let mut p = Pt::new(uv[0] * self.to_frame[0], uv[1] * self.to_frame[1]);
         for s in self.undo.iter().rev() {
@@ -282,24 +203,17 @@ impl OutputMap {
 pub struct ScreenHandle {
     pub id: String,
     pub shape: HandleShape,
-    /// Position in the final output frame (Pt units). The app maps it to the screen.
     pub at: Pt,
 }
 
 pub use crate::export::ExportFormat;
 
-/// Final encoded pixels (identical to what the screen receives).
 #[derive(Clone, Debug)]
 pub struct Pixels {
     pub size: Size,
     pub data: Vec<[f32; 4]>,
 }
 
-/// Final encoded pixels at the output target's bit depth. Channel layouts:
-/// - `Rgba8`: 4 bytes/px, RGBA (bit depth U8).
-/// - `Rgb10a2`: 4 bytes/px, little-endian u32 packed RGB10A2 (bit depth U10).
-/// - `Rgba16`: 8 bytes/px, native-endian u16 per RGBA channel (bit depth U16).
-/// - `Rgba16Float`: 8 bytes/px, half-floats RGBA (bit depth F16).
 #[derive(Clone, Debug)]
 pub enum RenderedPixels {
     Rgba8(Vec<u8>),
@@ -309,7 +223,6 @@ pub enum RenderedPixels {
 }
 
 impl RenderedPixels {
-    /// Bytes per pixel.
     pub fn bytes_per_pixel(&self) -> usize {
         match self {
             RenderedPixels::Rgba8(_) | RenderedPixels::Rgb10a2(_) => 4,
@@ -318,64 +231,34 @@ impl RenderedPixels {
     }
 }
 
-/// GPU memory the source-region upload cache may use by default.
 pub(crate) const DEFAULT_UPLOAD_BUDGET: u64 = 128 << 20;
-/// GPU memory the rendered-result cache may use by default.
 pub(crate) const DEFAULT_CACHE_BUDGET: u64 = 256 << 20;
-/// Memory the rasterized mask layers may use: eight at 1600×1200.
 const MASK_LAYER_BUDGET: u64 = 64 << 20;
-/// CPU memory budget for cached low-res whole-frame probe images (at most 128 px long edge).
+
 const DEFAULT_PROBE_BUDGET: u64 = 8 << 20;
-/// CPU memory budget for cached `FrameProbe` results: a statistic plus its data, from tens
-/// of bytes up to 256 KB ([`ProbeValue::MAX_DATA`] floats). Room for 32 of the largest, and
-/// for a few hundred typical ones (a phone's gain grids are a few KB).
 const DEFAULT_PROBE_STAT_BUDGET: u64 = 8 << 20;
-/// Long edge in px of the low-resolution whole-frame probe image handed to `FrameProbe`.
 const PROBE_LONG_EDGE: f32 = 128.0;
-/// Long edge in full-resolution px at which an image-dependent range mask (color,
-/// luminance) is evaluated once. The preview proxy's scale is chosen per render request
-/// (and absent for exports), so it is not a stable analysis grid; a fixed source-relative
-/// resolution makes preview and export select the same regions regardless of device or
-/// zoom. 2048 matches the Android tile bound and leaves a 1600 px preview comfortably
-/// below it, so previews sample the analysis mask directly.
 pub(crate) const RANGE_ANALYSIS_LONG_EDGE: f32 = 2048.0;
-/// Guided-filter radius (full-resolution source px) used to lift the analysis mask to a
-/// larger render. Source-relative so the refinement covers the same photo detail at every
-/// zoom; the render-px radius and halo scale with `scale`.
 pub(crate) const RANGE_GUIDE_RADIUS: f32 = 6.0;
-/// Guided-filter regularizer on the response guide's variance (0..1).
 pub(crate) const RANGE_GUIDE_EPS: f32 = 1e-3;
-/// Range analysis caches, independent of `set_cache_budget` so a small result cache cannot
-/// make them thrash: room for two mask stacks, each with its 2048 px `Rgba16Float` input
-/// (~25 MB) and four `R32Float` layer masks (~12.6 MB each; r16float/r8unorm are not
-/// storage formats in core WebGPU). Inputs and masks have separate budgets, and a cached
-/// mask is used without its input, so losing an input never forces a redevelop.
 const RANGE_INPUT_BUDGET: u64 = 64 << 20;
 const RANGE_MASK_BUDGET: u64 = 128 << 20;
 
-/// Cached result: image, frame size (Pt) and tile origin.
 type CachedFrame = (Img, [f32; 2], [i32; 2]);
 
-/// A probe's cache keys and whether it needs its input ([`Engine::run_probe`]).
 #[derive(Clone, Copy)]
 struct Probe {
-    /// Of its input image.
     key: u64,
-    /// Of its value.
     stat_key: u64,
     needed: bool,
 }
 
-/// What a probe walk does at each instance with a `FrameProbe`.
 #[derive(Clone, Copy)]
 enum ProbeMode {
-    /// Compute (or reuse from `probe_stats`) every probe, as a render does.
     Compute,
-    /// Only read this instance's probe from `probe_stats`; never develop or compute.
     Lookup(InstanceId),
 }
 
-/// State of one probe walk over a record (`Engine::compute_probes`).
 struct ProbeWalk<'a> {
     mode: ProbeMode,
     frames: &'a HashMap<InstanceId, Frame>,
@@ -383,35 +266,11 @@ struct ProbeWalk<'a> {
     probe_scale: f32,
     tool_data: ToolData,
 }
-/// Output-encode pipeline and its two bind group layouts.
 type Encoder = (wgpu::RenderPipeline, [wgpu::BindGroupLayout; 2]);
 type CheckFn<'a> = dyn Fn(&Instance, &mut Vec<Issue>) -> Option<Arc<ToolDef>> + 'a;
 
-/// A developed, downscaled preview base (the "proxy"). For proxy-scale < 1 renders the
-/// source's raw block is developed once into a full-frame `Rgba16Float` texture at the
-/// proxy scale and the stack runs from that, so tiling depends only on stack halos (a
-/// preview within `max_tile` is one tile) and repeated renders reuse the expensive develop.
-/// The proxy is developed in tiles within `max_tile`, but may itself be larger: it is
-/// bounded by the device's texture size and the cache budget (`Engine::cache_budget`, so
-/// the device's memory class bounds it), which can lower its scale
-/// (`exec::largest_proxy_scale`). It is built on a fixed density step (`exec::proxy_step`,
-/// powers of √2), and any render the cached proxy is at least as fine for samples it down
-/// instead of rebuilding it; an interactive frame may also sample up one at least half its
-/// density (`exec::proxy_reusable`). A crop or rotation that changes the preview density
-/// therefore develops the source again only when it needs a finer proxy. A cached proxy
-/// more than one step denser than a render needs is replaced by that step, sampled down
-/// on the GPU (`exec::proxy_too_dense`), so memory follows the current view.
-///
-/// Keyed by source content + raw block (demosaic choice and raw tool params) + working
-/// space + proxy scale — not the stack. Stored outside the evictable result LRU (one slot
-/// per source id, replaced when the key changes) and released with
-/// `remove_source`/`clear_sources`. `Rgba16Float` keeps the proxy at half the bytes of a
-/// working image; full-scale renders and exports are unaffected and stay `Rgba32Float`.
 pub(crate) struct ProxyEntry {
     pub(crate) key: u64,
-    /// Hash of source + raw block + working space (everything except proxy scale), so
-    /// coarse interactive frames can reuse an existing proxy even while a geometry drag
-    /// changes the output frame's scale.
     pub(crate) content_key: u64,
     pub(crate) scale: f32,
     pub(crate) img: Img,
@@ -423,60 +282,30 @@ pub struct Engine {
     pub(crate) pipelines: PipelineCache,
     units: Mutex<HashMap<String, Arc<Unit>>>,
     sources: Mutex<HashMap<String, Arc<SourceImage>>>,
-    /// Smaller CFA-aware binned source variants cached per source id for `RenderRequest::binned`.
-    /// `None` means the source is already small enough that binning is skipped.
     binned_sources: Mutex<HashMap<String, Option<Arc<SourceImage>>>>,
-    /// Source pixels uploaded per (source id, region) for tiled renders.
     pub(crate) uploads: Mutex<Lru<(String, u64), Img>>,
     blob_tex: Mutex<HashMap<BlobRef, Img>>,
-    /// Rendered stack prefixes, keyed by a hash of everything below them.
     pub(crate) cache: Mutex<Lru<u64, CachedFrame>>,
-    /// Rasterized mask layer sources, so one edited layer does not rerun the others and a
-    /// brush only adds its new dabs (see `Exec::mask_source`).
     pub(crate) mask_layers: Mutex<Lru<u64, LayerRaster>>,
-    /// Range-mask analysis inputs at `RANGE_ANALYSIS_LONG_EDGE`, keyed by the stack
-    /// prefix, and one mask per layer keyed by input × layer params.
     pub(crate) range_input_cache: Mutex<Lru<u64, RangeInput>>,
     pub(crate) range_mask_cache: Mutex<Lru<u64, Img>>,
-    /// Developed analysis bases (one per stored source), like the preview proxy.
     pub(crate) analysis_bases: Mutex<HashMap<String, ProxyEntry>>,
-    /// Low-resolution whole-frame working images for `FrameProbe` callbacks (CPU memory).
     probe_cache: Mutex<Lru<u64, Arc<CpuImage>>>,
-    /// Computed `FrameProbe` results, keyed by the probe input and the params the probe
-    /// reads ([`ToolDef::probe_key`]), so
-    /// every tile of a render (and every render of an unchanged record) skips the CPU work.
     probe_stats: Mutex<Lru<u64, Arc<ProbeValue>>>,
-    /// Developed, downscaled preview bases (scale < 1), keyed by `(source id, is_binned)`.
-    /// Keeping binned Stage-2 proxies separate from full Stage-3 proxies avoids evicting
-    /// one with the other; building the full proxy drops the binned entry. See `ProxyEntry`.
     pub(crate) proxy: Mutex<HashMap<(String, bool), ProxyEntry>>,
-    /// How many preview proxies were developed (a diagnostic counter).
     pub(crate) proxy_builds: AtomicU64,
-    /// Frame probe inputs developed (see `DebugStats::probe_inputs`).
     probe_inputs: AtomicU64,
-    /// Range-mask analysis inputs developed (see `DebugStats::range_inputs`).
     pub(crate) range_inputs: AtomicU64,
-    /// Range-mask layers evaluated at analysis resolution (`DebugStats::range_masks`).
     pub(crate) range_masks: AtomicU64,
-    /// Guided upsampling passes actually run (`DebugStats::range_guided`).
     pub(crate) range_guided: AtomicU64,
-    /// When false, scale < 1 renders develop per tile as before (used by tests to compare
-    /// the proxy path against the reference).
     proxy_enabled: AtomicBool,
-    /// Largest tile texture (px per side). Defaults to the device's max texture size.
     max_tile: AtomicU32,
-    /// Decode limit; 0 disables it.
     max_megapixels: AtomicU32,
     encoders: Mutex<HashMap<wgpu::TextureFormat, Arc<Encoder>>>,
     zero_tex: Img,
-    /// Data tools read through [`Ctx::data`] ([`Self::set_tool_data`]).
     pub(crate) tool_data: Mutex<ToolData>,
-    /// The dispatches the GPU hasn't finished, for [`Self::gpu_loss_suspects`].
     pub(crate) in_flight: Arc<InFlight>,
-    /// Instances render skips because the GPU was lost while they ran ([`Skip::GpuLost`]),
-    /// by photo.
     gpu_skips: Mutex<HashSet<(SourceId, InstanceId)>>,
-    /// Instances whose `migrate` failed ([`Skip::MigrateFailed`]), by photo.
     migrate_skips: Mutex<HashSet<(SourceId, InstanceId)>>,
 }
 
@@ -492,7 +321,6 @@ impl BlobLookup for Lookup<'_> {
         let at = |i: usize| -> [f32; 3] {
             std::array::from_fn(|c| b.data.get(i * b.channels as usize + c))
         };
-        // Resample (trilinear) to the core's fixed LUT size.
         let m = LUT_SIZE;
         let mut out = Vec::with_capacity(m * m * m);
         for bz in 0..m {
@@ -523,7 +351,6 @@ impl BlobLookup for Lookup<'_> {
     }
 }
 
-/// Parses a `.cube` 3D LUT into a Blob (RGB, `size` × `size²`, r fastest).
 pub fn parse_cube(text: &str) -> std::result::Result<Blob, String> {
     let mut size = 0usize;
     let mut data = Vec::new();
@@ -613,10 +440,6 @@ impl Engine {
         &self.gpu
     }
 
-    /// A new engine with `registry`'s tools on this one's device, keeping its sources, limits,
-    /// budgets and tool data, so an open photo stays open. Nothing cached carries over, as
-    /// cached results may come from tools that changed. For installing or removing tools
-    /// while the app runs.
     pub fn with_registry(&self, registry: Registry) -> Engine {
         let eng = Engine::new(self.gpu.clone(), registry);
         *eng.sources.lock_ok() = self.sources.lock_ok().clone();
@@ -628,14 +451,10 @@ impl Engine {
         eng.proxy_enabled
             .store(self.proxy_enabled(), Ordering::Relaxed);
         *eng.tool_data.lock_ok() = self.tool_data();
-        // An open record isn't upgraded again, so its unmigrated instances stay skipped.
         *eng.migrate_skips.lock_ok() = self.migrate_skips.lock_ok().clone();
         eng
     }
 
-    /// Why render leaves `inst` of `rec` out, or `None` when it runs: its tool isn't loaded,
-    /// is older than the version `inst` was saved with, the GPU was lost while it ran, or its
-    /// `migrate` failed.
     pub fn skip_of(&self, rec: &EditRecord, inst: &Instance) -> Option<Skip> {
         self.tool_skip(inst).or_else(|| {
             let key = (rec.source.id.clone(), inst.id);
@@ -647,12 +466,10 @@ impl Engine {
         })
     }
 
-    /// Whether `inst`'s `migrate` failed ([`Skip::MigrateFailed`]).
     fn migrate_failed(&self, rec: &EditRecord, inst: &Instance) -> bool {
         (self.migrate_skips.lock_ok()).contains(&(rec.source.id.clone(), inst.id))
     }
 
-    /// [`Self::skip_of`] for the tool alone: missing or older than `inst`.
     fn tool_skip(&self, inst: &Instance) -> Option<Skip> {
         match self.registry.tool(&inst.tool) {
             None => Some(Skip::Missing),
@@ -664,9 +481,6 @@ impl Engine {
         }
     }
 
-    /// The instances of `rec` that render leaves out ([`Skip`]), in [`EditRecord::instances`]
-    /// order. A raw block's demosaic is never skipped (nothing develops without it): a
-    /// missing one is a validation error instead.
     pub fn skipped(&self, rec: &EditRecord) -> Vec<Skipped> {
         let demosaic = rec.raw.as_ref().map(|r| r.demosaic.id);
         (rec.instances().into_iter())
@@ -681,8 +495,6 @@ impl Engine {
             .collect()
     }
 
-    /// `rec` without the instances render skips ([`Self::skipped`]); borrowed as is when
-    /// there are none. Every render entry point runs on this.
     fn runnable<'a>(&self, rec: &'a EditRecord) -> std::borrow::Cow<'a, EditRecord> {
         if self.skipped(rec).is_empty() {
             return std::borrow::Cow::Borrowed(rec);
@@ -709,20 +521,10 @@ impl Engine {
         std::borrow::Cow::Owned(out)
     }
 
-    // ── sources & records ───────────────────────────────────────────
-
-    /// Extracts the largest embedded preview/thumbnail image from a camera raw source,
-    /// with the raw's orientation applied, as RGBA8 sRGB bytes. Returns `Ok(None)` for
-    /// non-raw files or raw files without an embedded preview.
     pub fn embedded_preview(src: &dyn SourceIo) -> Result<Option<(Size, Vec<u8>)>> {
         Ok(crate::raw::embedded_preview(Self::source_bytes(src)?)?)
     }
 
-    /// The smallest embedded image of a camera raw source whose long edge is at least
-    /// `min_px` pixels, else the largest it embeds, with the raw's orientation applied, as
-    /// RGBA8 sRGB bytes: what a thumbnail of about `min_px` needs, without decoding a
-    /// full-size preview when a smaller one will do. Returns `Ok(None)` for non-raw files or
-    /// raw files without an embedded image. `min_px = u32::MAX` is [`Self::embedded_preview`].
     pub fn embedded_preview_at_least(
         src: &dyn SourceIo,
         min_px: u32,
@@ -733,7 +535,6 @@ impl Engine {
         )?)
     }
 
-    /// `src`'s bytes, shared when it holds them, else read.
     fn source_bytes(src: &dyn SourceIo) -> Result<Arc<Vec<u8>>> {
         Ok(match src.bytes() {
             Some(b) => b,
@@ -745,8 +546,6 @@ impl Engine {
         })
     }
 
-    /// Decodes `src`, loads its edit record from `store` (or starts a new one) and
-    /// upgrades old tool versions.
     pub fn open(
         &self,
         src: &dyn SourceIo,
@@ -770,7 +569,6 @@ impl Engine {
         Ok((img, rec))
     }
 
-    /// Registers an already decoded source (custom decoders, tests) and returns a fresh record.
     pub fn add_source(&self, img: SourceImage) -> Result<EditRecord> {
         let limit = self.max_megapixels();
         crate::io::check_megapixels(img.size.w, img.size.h, limit)?;
@@ -792,7 +590,6 @@ impl Engine {
             .insert(id.clone(), img)
             .is_some();
         if replaced {
-            // Old pixels and stack prefixes are unreachable now: free them promptly.
             self.binned_sources.lock_ok().remove(&id);
             self.uploads
                 .lock()
@@ -812,7 +609,6 @@ impl Engine {
         }
     }
 
-    /// Releases a source and every GPU/CPU cache entry derived from it.
     pub fn remove_source(&self, id: &str) {
         if self.sources.lock_ok().remove(id).is_none() {
             return;
@@ -822,8 +618,6 @@ impl Engine {
             .lock()
             .unwrap()
             .retain(|(source, _)| source != id);
-        // Result keys hash the content but not the id; dropping the whole cache is the only
-        // way to guarantee this source's textures are gone.
         self.cache.lock_ok().clear();
         self.mask_layers.lock_ok().clear();
         self.range_input_cache.lock_ok().clear();
@@ -837,7 +631,6 @@ impl Engine {
         proxy.remove(&(id.to_string(), true));
     }
 
-    /// Releases every opened source and all cached uploads/results.
     pub fn clear_sources(&self) {
         self.sources.lock_ok().clear();
         self.binned_sources.lock_ok().clear();
@@ -857,7 +650,6 @@ impl Engine {
         self.sources.lock_ok().len()
     }
 
-    /// Mosaic sources get a raw block with the best demosaic tool for their CFA.
     fn init_raw(&self, img: &SourceImage, rec: &mut EditRecord) -> Result<()> {
         if let SourcePixels::Mosaic(m) = &img.pixels {
             let cfa = &m.cfa;
@@ -881,7 +673,6 @@ impl Engine {
         Ok(())
     }
 
-    /// The CFA of the record's source, if it is a raw mosaic.
     pub fn source_cfa(&self, rec: &EditRecord) -> Option<Cfa> {
         match &self.source(rec).ok()?.pixels {
             SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
@@ -889,7 +680,6 @@ impl Engine {
         }
     }
 
-    /// Demosaic tools that handle `cfa`; tools listing its exact pattern size come first.
     pub fn demosaic_tools(&self, cfa: &Cfa) -> Vec<&ToolDef> {
         let mut tools: Vec<&ToolDef> = self
             .registry
@@ -903,8 +693,6 @@ impl Engine {
         tools
     }
 
-    /// Switches the record's demosaic algorithm (fresh params). Leaves the record
-    /// unchanged if the tool is not a demosaic tool for this source's CFA.
     pub fn set_demosaic(&self, rec: &mut EditRecord, tool: &ToolId) -> Result<()> {
         let def = self
             .registry
@@ -938,10 +726,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Runs `migrate` for instances saved with an older tool version, and raises an older
-    /// record format to [`crate::edit::FORMAT_VERSION`] (its changes so far read as is).
-    /// An instance whose `migrate` fails stays as it was saved, and render skips it
-    /// ([`Skip::MigrateFailed`]) so its old params never reach the tool's shaders.
     pub fn upgrade(&self, rec: &mut EditRecord) {
         rec.format_version = rec.format_version.max(crate::edit::FORMAT_VERSION);
         let mut failed = Vec::new();
@@ -966,8 +750,6 @@ impl Engine {
         skips.extend(failed.into_iter().map(|id| (rec.source.id.clone(), id)));
     }
 
-    /// Where a new `tool` should be inserted in the top-level stack, from its `Placement`
-    /// and `Advisory` ordering hints (both on `tool` and on tools already in the stack).
     pub fn insert_index(&self, rec: &EditRecord, tool: &crate::tool::ToolId) -> usize {
         let Some(def) = self.registry.tool(tool) else {
             return rec.stack.len();
@@ -1009,19 +791,15 @@ impl Engine {
         if lo <= hi { idx.clamp(lo, hi) } else { idx }
     }
 
-    // ── validation ──────────────────────────────────────────────────
-
     pub fn validate(&self, rec: &EditRecord) -> Vec<Issue> {
         let src = self.source(rec).ok();
         self.validate_with(rec, src.as_deref())
     }
 
-    /// Validation against one already-resolved source (render paths resolve it once).
     fn validate_with(&self, rec: &EditRecord, src: Option<&SourceImage>) -> Vec<Issue> {
         let mut issues = Vec::new();
         let err = |at: Option<InstanceId>, msg: String| Issue::Error { at, msg };
-        // An instance render skips ([`Skip`]) is not checked: it stays as it was saved.
-        let check = |inst: &Instance, issues: &mut Vec<Issue>| -> Option<Arc<ToolDef>> {
+        let check_unless_skipped = |inst: &Instance, issues: &mut Vec<Issue>| -> Option<Arc<ToolDef>> {
             let def = self.registry.tool_arc(&inst.tool)?;
             if inst.tool_version > def.version || self.migrate_failed(rec, inst) {
                 return None;
@@ -1039,7 +817,6 @@ impl Engine {
             Some(def)
         };
         if let Some(raw) = &rec.raw {
-            // Nothing develops without the demosaic, so it can't be skipped.
             match self.tool_skip(&raw.demosaic) {
                 Some(Skip::Missing) => issues.push(err(
                     Some(raw.demosaic.id),
@@ -1057,7 +834,7 @@ impl Engine {
                     format!("`{}` can't read this edit's settings", raw.demosaic.tool),
                 ));
             }
-            if let Some(d) = check(&raw.demosaic, &mut issues) {
+            if let Some(d) = check_unless_skipped(&raw.demosaic, &mut issues) {
                 let cfa = src.and_then(|s| match &s.pixels {
                     SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
                     _ => None,
@@ -1078,7 +855,7 @@ impl Engine {
                 }
             }
             for t in &raw.tools {
-                if let Some(d) = check(t, &mut issues)
+                if let Some(d) = check_unless_skipped(t, &mut issues)
                     && (d.input != InputKind::Mosaic || matches!(d.kind, ToolKind::Demosaic(_)))
                 {
                     issues.push(err(
@@ -1091,7 +868,7 @@ impl Engine {
                 }
             }
         }
-        fn walk(entries: &[StackEntry], in_mask: bool, issues: &mut Vec<Issue>, check: &CheckFn) {
+        fn walk(entries: &[StackEntry], in_mask: bool, issues: &mut Vec<Issue>, check_unless_skipped: &CheckFn) {
             let err = |at, msg| Issue::Error { at: Some(at), msg };
             let ids: Vec<Option<crate::tool::ToolId>> = entries
                 .iter()
@@ -1103,7 +880,7 @@ impl Engine {
             for (idx, e) in entries.iter().enumerate() {
                 match e {
                     StackEntry::Tool(inst) => {
-                        let Some(d) = check(inst, issues) else {
+                        let Some(d) = check_unless_skipped(inst, issues) else {
                             continue;
                         };
                         if d.input == InputKind::Mosaic {
@@ -1148,7 +925,7 @@ impl Engine {
                     }
                     StackEntry::Masked(ms) => {
                         for l in &ms.mask.layers {
-                            if let Some(d) = check(&l.source, issues)
+                            if let Some(d) = check_unless_skipped(&l.source, issues)
                                 && (d.output != ToolOutput::Mask || d.input == InputKind::Mask)
                             {
                                 issues.push(err(
@@ -1158,21 +935,19 @@ impl Engine {
                             }
                         }
                         for m in &ms.mask.modifiers {
-                            if let Some(d) = check(m, issues)
+                            if let Some(d) = check_unless_skipped(m, issues)
                                 && d.input != InputKind::Mask
                             {
                                 issues
                                     .push(err(m.id, format!("`{}` is not a mask modifier", d.id)));
                             }
                         }
-                        walk(&ms.entries, true, issues, check);
+                        walk(&ms.entries, true, issues, check_unless_skipped);
                     }
                 }
             }
         }
-        walk(&rec.stack, false, &mut issues, &check);
-        // Blobs become textures as they are: their shape must match their data and fit the
-        // GPU (a record read from a file may claim anything).
+        walk(&rec.stack, false, &mut issues, &check_unless_skipped);
         let max = self.gpu.device.limits().max_texture_dimension_2d;
         for (r, b) in &rec.blobs {
             let len = b.width as u64 * b.height as u64 * b.channels as u64;
@@ -1212,8 +987,6 @@ impl Engine {
             .ok_or_else(|| EngineError::UnknownSource(rec.source.id.0.clone()))
     }
 
-    /// Lazily builds and caches the smaller CFA-aware binned variant of `full`, or `None`
-    /// when `full` is already small enough that binning is skipped.
     fn binned_source(&self, full: &SourceImage) -> Option<Arc<SourceImage>> {
         let id = &full.id.0;
         if let Some(entry) = self.binned_sources.lock_ok().get(id) {
@@ -1221,7 +994,6 @@ impl Engine {
         }
         let built = crate::raw::quick_bin_factor(full.size, full.cfa_period())
             .map(|bin| Arc::new(crate::raw::bin_source_image(full, bin)));
-        // Re-check that `id` is still the same source before caching.
         let still_present = self
             .sources
             .lock()
@@ -1237,10 +1009,6 @@ impl Engine {
         built
     }
 
-    /// Resolves the source and adjusted `RenderRequest` for a render: when `req.binned` is
-    /// set and a binned variant exists, switches to it and rescales `scale` / `proxy_scale`
-    /// so the output dimensions and `Unit::SourcePixels` quantities stay in full-resolution
-    /// coordinates.
     fn resolve_render_source(
         &self,
         rec: &EditRecord,
@@ -1279,9 +1047,6 @@ impl Engine {
             .ok_or_else(|| EngineError::UnknownTool(inst.tool.0.clone()))
     }
 
-    /// A tool context on `src`. `warp` is the record's applied lens warp
-    /// ([`Self::lens_warp`]); it is only passed on while `frame` is still the developed
-    /// source frame.
     fn ctx_for_src(
         src: &SourceImage,
         scale: f32,
@@ -1290,8 +1055,7 @@ impl Engine {
         warp: Option<&Arc<LensWarp>>,
     ) -> Ctx {
         Ctx {
-            // Source-pixel quantities are in full-res pixels; scale to the proxy.
-            scale: scale / src.bin() as f32,
+            scale: src.scale_for_full_res_source_px(scale),
             source_size: src.size,
             frame: frame.rect(),
             lens: src.lens.clone(),
@@ -1302,9 +1066,6 @@ impl Engine {
         }
     }
 
-    /// The lens warp the develop applies for `rec` on `src`: the parts of the source's
-    /// [`SourceImage::lens_warp`] that the first enabled raw tool with a
-    /// [`crate::tool::Callbacks::lens_warp`] callback turns on.
     pub(crate) fn lens_warp(&self, rec: &EditRecord, src: &SourceImage) -> Option<Arc<LensWarp>> {
         let w = src.lens_warp.as_ref()?;
         let parts = rec
@@ -1320,9 +1081,6 @@ impl Engine {
         crate::warp::select(w, parts)
     }
 
-    /// Sets the engine's tool data of type `T`, which tool callbacks read with
-    /// [`Ctx::tool_data`] (e.g. user lens profiles). Callbacks may compute anything from
-    /// it, so every cached result is dropped: renders after this pick up the change.
     pub fn set_tool_data<T: std::any::Any + Send + Sync>(&self, value: T) {
         let mut data = self.tool_data.lock_ok();
         *data = data.with(value);
@@ -1331,16 +1089,10 @@ impl Engine {
         self.proxy.lock_ok().clear();
     }
 
-    /// The current tool data snapshot ([`Self::set_tool_data`]).
     pub(crate) fn tool_data(&self) -> ToolData {
         self.tool_data.lock_ok().clone()
     }
 
-    // ── planning ────────────────────────────────────────────────────
-
-    /// Builds the CPU-side plan for `rec` against one already-resolved source and tool-data
-    /// snapshot, so a render never mixes two versions of a photo or tool data replaced
-    /// mid-call.
     fn plan_for(
         &self,
         rec: &EditRecord,
@@ -1363,12 +1115,9 @@ impl Engine {
         let start = source_frame(src.size);
         let mut ser = |plan: &mut Plan, inst: &Instance, frame: Frame, scale: f32| -> Result<()> {
             let def = self.def(inst)?;
-            // An untouched identity tool never reads its uniform or resources; leaving it
-            // out keeps the atlas/data/LUT uploads as small as a stack without it.
-            if !inst.enabled || !inst.is_identity(&def) {
+            if !(inst.enabled && inst.is_identity(&def)) {
                 let mut cx = SerializeCtx {
-                    // Source-pixel quantities are in full-res pixels; scale to the proxy.
-                    scale: scale / src.bin() as f32,
+                    scale: src.scale_for_full_res_source_px(scale),
                     res: &mut plan.res,
                     blobs: &lookup,
                 };
@@ -1564,7 +1313,6 @@ impl Engine {
         img
     }
 
-    /// An executor for `req`'s scales (its `roi` is applied by the caller) over `src`.
     fn executor_with<'a>(
         &'a self,
         rec: &'a EditRecord,
@@ -1594,22 +1342,6 @@ impl Engine {
         Ok(ex)
     }
 
-    /// Populates `plan.probes` for every enabled, non-identity instance whose `FrameProbe`
-    /// callback requests a whole-frame statistic. Each probe renders the stack prefix
-    /// strictly before that instance at a fixed low resolution (`PROBE_LONG_EDGE`), tile by
-    /// tile within `max_tile`, so the statistic is identical for tiled, untiled and ROI
-    /// renders.
-    ///
-    /// Probes never reuse the preview proxy: the prefix is always developed directly at the
-    /// fixed probe size, so the statistic cannot depend on whether (or when) a proxy exists,
-    /// on the render's scale, or on `caching`. Instances at or past `stop` are skipped; their
-    /// results are never read.
-    ///
-    /// Inside a masked stack a probe sees the outer stack before the group, then the group's
-    /// entries before it applied unmasked: a probe measures the pixels its tool's input has
-    /// where the mask is full (a masked Tone before a masked Presence brightens what Dehaze
-    /// measures). The whole-frame statistic stays mask-independent: the mask's own coverage
-    /// is not part of the probe input.
     fn compute_probes(
         &self,
         rec: &EditRecord,
@@ -1630,9 +1362,6 @@ impl Engine {
             .map(|_| ())
     }
 
-    /// Probes of raw block (Mosaic) tools. A raw tool's probe input is the photo developed
-    /// with only the raw tools before it (white balance, demosaic and camera matrix applied,
-    /// an empty stack), so a correction never measures its own result.
     fn collect_raw_probes(
         &self,
         rec: &EditRecord,
@@ -1673,9 +1402,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Walks `entries`, computing probes until `stop` is reached, with `prefix` the stack
-    /// before them (each entry joins it after its own probe). Returns true when the stack
-    /// stop was hit, so the caller stops walking.
     fn collect_probes(
         &self,
         rec: &EditRecord,
@@ -1689,7 +1415,6 @@ impl Engine {
             match e {
                 StackEntry::Tool(inst) => {
                     if inst.enabled {
-                        // A disabled tool is skipped before its stop point is checked.
                         if stop == Some(Stop::Before(inst.id)) {
                             return Ok(true);
                         }
@@ -1715,11 +1440,8 @@ impl Engine {
                         if stop == Some(Stop::Before(ms.id)) || stop == Some(Stop::MaskOf(ms.id)) {
                             return Ok(true);
                         }
-                        // The group's entries see the outer stack, then their earlier
-                        // siblings unmasked (see `compute_probes`); outside it, the group
-                        // joins the prefix whole, masked.
-                        let mut inner = prefix.clone();
-                        if self.collect_probes(rec, src, &ms.entries, &mut inner, stop, walk)? {
+                        let mut inner_prefix = prefix.clone();
+                        if self.collect_probes(rec, src, &ms.entries, &mut inner_prefix, stop, walk)? {
                             return Ok(true);
                         }
                         if stop == Some(Stop::After(ms.id)) {
@@ -1733,8 +1455,6 @@ impl Engine {
         Ok(false)
     }
 
-    /// One instance's step of a probe walk: computes its value (or, for a lookup, only reads
-    /// it from `probe_stats`, and only for the asked instance) into `walk.probes`.
     #[allow(clippy::too_many_arguments)]
     fn walk_probe(
         &self,
@@ -1771,17 +1491,10 @@ impl Engine {
         Ok(())
     }
 
-    /// What a probe's cached value is keyed on: its input `key`, the params it reads
-    /// ([`ToolDef::probe_key`]) and whether it asked for the input (`needed`), so a probe
-    /// that reads no params still tells "no input" from "input".
     fn probe_stat_key(key: u64, def: &ToolDef, params: &Params, needed: bool) -> u64 {
         mix(key, mix(def.probe_key(params), needed as u64))
     }
 
-    /// One instance's probe value (from `probe_stats` when its input and the params it reads
-    /// are unchanged): `fp` run on `input_rec` with `prefix` as its stack. The input is only
-    /// developed when `fp.needed` asked for it (`probe.needed`). Fails when the value's data
-    /// exceeds [`ProbeValue::MAX_DATA`].
     #[allow(clippy::too_many_arguments)]
     fn run_probe(
         &self,
@@ -1832,10 +1545,6 @@ impl Engine {
         Ok(value)
     }
 
-    /// Cache key of a probe's input image: the source pixels, working space, raw block and
-    /// the stack prefix before the probe. It excludes the preview proxy and render scale by
-    /// design: a probe is always developed directly at `PROBE_LONG_EDGE`.
-    /// Includes the tool data generation: probes and the tools before them may read it.
     pub(crate) fn probe_input_key(
         src: &SourceImage,
         rec: &EditRecord,
@@ -1852,8 +1561,6 @@ impl Engine {
         )
     }
 
-    /// A copy of `rec` with `stack` in place of its own (same source, raw block, output and
-    /// blobs). Used to render a stack prefix as a record.
     pub(crate) fn record_with_stack(rec: &EditRecord, stack: Vec<StackEntry>) -> EditRecord {
         let mut r = EditRecord::new(rec.source.clone());
         r.working = rec.working;
@@ -1865,11 +1572,10 @@ impl Engine {
         r
     }
 
-    /// Renders a stack prefix whole-frame at `scale`, tile by tile within `max_tile`, and
-    /// hands each finished tile to `sink`. Probe inputs and range analysis share this one
-    /// path (and the same prefix record); `base` starts the stack from an already-developed
-    /// whole-frame image instead of developing the source.
-    #[allow(clippy::too_many_arguments)] // private plumbing: source, stack, scale, sink
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "private plumbing: source, stack, scale, sink"
+    )]
     pub(crate) fn render_prefix(
         &self,
         rec: &EditRecord,
@@ -1899,9 +1605,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Renders (or fetches from `probe_cache`) the working-space linear whole-frame image
-    /// produced by `prefix` at `probe_scale`, tile by tile within `max_tile`. `key` is
-    /// [`Self::probe_input_key`]; the develop is always direct (never the preview proxy).
     fn probe_input(
         &self,
         rec: &EditRecord,
@@ -1958,8 +1661,6 @@ impl Engine {
         Ok(img)
     }
 
-    /// Runs the whole stack on whole frames (probes, bake, freeze). Returns the image at
-    /// the stop point (or the end) and whether a stop was reached.
     fn run_full<'a>(
         &'a self,
         rec: &'a EditRecord,
@@ -1978,7 +1679,6 @@ impl Engine {
         })
     }
 
-    /// Reads a whole-frame image back, without the alignment padding.
     fn read_frame(&self, frm: &Frm, long_edge: f32, scale: f32) -> Result<(Size, Vec<[f32; 4]>)> {
         self.gpu.with_error_scopes(|| {
             let px = frm.frame.px(long_edge, scale);
@@ -1991,11 +1691,6 @@ impl Engine {
         })
     }
 
-    // ── public rendering API ────────────────────────────────────────
-
-    /// Largest texture side used for a tile. Smaller values bound GPU memory per tile
-    /// (large exports on phones); renders are identical at any tile size. The preview proxy
-    /// is not a tile and may be larger (see `RenderRequest::proxy_scale`).
     pub fn set_max_tile(&self, px: u32) {
         self.max_tile
             .store(px.max(2 * crate::exec::ALIGN as u32), Ordering::Relaxed);
@@ -2005,9 +1700,6 @@ impl Engine {
         self.max_tile.load(Ordering::Relaxed)
     }
 
-    /// The megapixel limit; `0` disables it. `open` loads larger raw files as a
-    /// reduced-size proxy (exports stay full resolution) and rejects other larger images,
-    /// as `add_source` does.
     pub fn set_max_megapixels(&self, mp: u32) {
         self.max_megapixels.store(mp, Ordering::Relaxed);
     }
@@ -2016,21 +1708,16 @@ impl Engine {
         self.max_megapixels.load(Ordering::Relaxed)
     }
 
-    /// GPU byte budget for cached rendered stack prefixes (evicts least-recently-used). It
-    /// also caps the preview proxy's bytes (see [`RenderRequest::proxy_scale`]).
     pub fn set_cache_budget(&self, bytes: u64) {
         self.cache.lock_ok().set_budget(bytes);
-        // The mask layers follow, up to half of it. Range analysis has its own fixed
-        // budget: two whole-frame inputs plus their layer masks must coexist.
-        let layers = (bytes / 2).min(MASK_LAYER_BUDGET);
-        self.mask_layers.lock_ok().set_budget(layers);
+        let mask_layers_up_to_half = (bytes / 2).min(MASK_LAYER_BUDGET);
+        self.mask_layers.lock_ok().set_budget(mask_layers_up_to_half);
     }
 
     pub fn cache_budget(&self) -> u64 {
         self.cache.lock_ok().budget()
     }
 
-    /// GPU byte budget for uploaded source regions.
     pub fn set_upload_budget(&self, bytes: u64) {
         self.uploads.lock_ok().set_budget(bytes);
     }
@@ -2047,8 +1734,6 @@ impl Engine {
         self.uploads.lock_ok().bytes()
     }
 
-    /// Enables/disables the developed preview proxy (scale < 1). Disabling makes those
-    /// renders develop per tile; used by tests to compare the two paths.
     #[cfg(feature = "test-util")]
     pub fn set_proxy_enabled(&self, enabled: bool) {
         self.proxy_enabled.store(enabled, Ordering::Relaxed);
@@ -2058,10 +1743,8 @@ impl Engine {
         self.proxy_enabled.load(Ordering::Relaxed)
     }
 
-    /// Counters for the render-time performance investigation.
     #[cfg(feature = "test-util")]
     pub fn debug_stats(&self) -> DebugStats {
-        // GPU bytes held by the preview proxies (outside the result cache).
         let proxy_bytes = self
             .proxy
             .lock()
@@ -2088,7 +1771,6 @@ impl Engine {
         }
     }
 
-    /// Drops cached render results (keeps opened sources and uploaded pixels).
     pub fn clear_caches(&self) {
         self.cache.lock_ok().clear();
         self.mask_layers.lock_ok().clear();
@@ -2098,46 +1780,32 @@ impl Engine {
         self.probe_stats.lock_ok().clear();
     }
 
-    /// Drops uploaded source pixels (keeps cached render results).
     pub fn clear_uploads(&self) {
         self.uploads.lock_ok().clear();
     }
 
-    /// True after the GPU device was lost; the engine must be recreated.
     pub fn is_gpu_lost(&self) -> bool {
         self.gpu.is_lost()
     }
 
-    /// The tool instances the GPU was running when its device was lost: those of the oldest
-    /// dispatch it hadn't finished ([`InFlight`] explains why that one). Several when that
-    /// dispatch fused several pixel tools; empty when a core shader was running or nothing
-    /// was. Meaningful once [`Self::is_gpu_lost`]: until then it is whatever runs now.
     pub fn gpu_loss_suspects(&self) -> Vec<GpuSuspect> {
         self.in_flight.suspects()
     }
 
-    /// Sets the instances render skips because the GPU was lost while they ran
-    /// ([`Skip::GpuLost`]), by photo. The app keeps this list across engines (a lost device
-    /// needs a new one) and drops an entry to retry it.
     pub fn set_gpu_skips(&self, skips: impl IntoIterator<Item = (SourceId, InstanceId)>) {
         *self.gpu_skips.lock_ok() = skips.into_iter().collect();
     }
 
-    /// Makes [`Self::gpu_loss_suspects`] report `suspects`, as if a dispatch running them had
-    /// hung (a test switch).
     #[cfg(feature = "test-util")]
     pub fn debug_hang(&self, suspects: Vec<GpuSuspect>) {
         self.in_flight.hang(suspects);
     }
 
-    /// Turns the loop budget ([`crate::wgsl::budget`]) of tool pipelines built from now on
-    /// on or off. Tests compare renders without it; the app never turns it off.
     #[cfg(feature = "test-util")]
     pub fn set_loop_budget(&self, on: bool) {
-        self.pipelines.set_budget(on);
+        self.pipelines.set_loop_budget(on);
     }
 
-    /// The exact output pixel region of `req` in the final frame.
     fn out_region(&self, plan: &Plan, long: f32, req: RenderRequest) -> Region {
         match req.roi {
             None => {
@@ -2155,7 +1823,6 @@ impl Engine {
         }
     }
 
-    /// Splits `out` into tiles small enough that no texture exceeds `max_tile`.
     fn tiles(&self, ex: &Exec, out: Region) -> Result<Vec<Region>> {
         let limit = self.max_tile() as i32;
         let a = crate::exec::ALIGN;
@@ -2190,7 +1857,6 @@ impl Engine {
         }
     }
 
-    /// Size in px of a render of `req` (the whole frame or the roi).
     pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
         let rec = self.runnable(rec);
         let rec = &*rec;
@@ -2200,15 +1866,10 @@ impl Engine {
         Ok(self.out_region(&plan, long, req).size())
     }
 
-    /// The size of the source as it is held in memory: for a proxied over-cap raw this is
-    /// the reduced size being edited, otherwise the source's own size.
     pub fn source_size(&self, rec: &EditRecord) -> Result<Size> {
         Ok(self.source(rec)?.size)
     }
 
-    /// The original full-resolution size of a source: for a proxied over-cap raw this is
-    /// the full-resolution frame size (larger than `source_size`), otherwise it is the
-    /// source's own size.
     pub fn source_original_size(&self, rec: &EditRecord) -> Result<Size> {
         let src = self.source(rec)?;
         Ok(match &src.original {
@@ -2217,8 +1878,6 @@ impl Engine {
         })
     }
 
-    /// Renders tile by tile; `sink` encodes each finished tile `frm` for output rect
-    /// `rect` (absolute px in the final frame) of the whole output region `out`.
     fn render_tiles(
         &self,
         rec: &EditRecord,
@@ -2272,8 +1931,6 @@ impl Engine {
         })
     }
 
-    /// Renders and encodes into `into` (any color-renderable format with RENDER_ATTACHMENT,
-    /// sized like `render_size`).
     pub fn render(
         &self,
         rec: &EditRecord,
@@ -2299,10 +1956,6 @@ impl Engine {
         })
     }
 
-    /// Renders into a new RGBA8 texture sized like `render_size`, for display: sampled by the
-    /// UI, readable back (`COPY_SRC`) and copyable into (`COPY_DST`). Values are what
-    /// `render_pixels_native` returns for an 8-bit output target. Waits for the GPU, so the
-    /// texture is complete when this returns.
     pub fn render_texture(
         &self,
         rec: &EditRecord,
@@ -2311,9 +1964,6 @@ impl Engine {
         self.render_texture_unless(rec, req, &|| false)
     }
 
-    /// [`Self::render_texture`], abandoned with [`EngineError::Abandoned`] as soon as
-    /// `stale` says it is no longer wanted: it is asked between stack entries, so a render
-    /// an edit has already superseded stops early instead of running the whole stack.
     pub fn render_texture_unless(
         &self,
         rec: &EditRecord,
@@ -2323,9 +1973,6 @@ impl Engine {
         self.render_texture_live(rec, req, stale, None)
     }
 
-    /// [`Self::render_texture_unless`] for a step of a live gesture editing instance `live`:
-    /// results from its top-level entry up are not cached, as the next step changes them,
-    /// so they don't evict the cached input every step reuses.
     pub fn render_texture_live(
         &self,
         rec: &EditRecord,
@@ -2366,7 +2013,6 @@ impl Engine {
         })
     }
 
-    /// Renders to CPU memory, tile by tile. Values are exactly what `render` puts on screen.
     pub fn render_pixels(
         &self,
         rec: &EditRecord,
@@ -2420,11 +2066,6 @@ impl Engine {
         })
     }
 
-    /// Renders to CPU memory at the output target's bit depth, without ever holding an
-    /// f32 copy of the whole image. Returns the raw bytes in a `RenderedPixels` variant
-    /// matching `rec.output.bit_depth`. Values are exactly what `render` puts on screen;
-    /// the app hands `Rgba8` straight to Rune instead of a CPU float→u8 pass. Tiles are
-    /// read back verbatim, except U16, which is quantized from f32 per tile on the CPU.
     pub fn render_pixels_native(
         &self,
         rec: &EditRecord,
@@ -2489,8 +2130,6 @@ impl Engine {
         })
     }
 
-    /// Renders tiny per-tile 8-bit buffers straight into one contiguous `N`-byte-per-pixel
-    /// image. Exports use this to avoid ever materializing a full-resolution f32 image.
     fn render_cpu_bytes<const N: usize>(
         &self,
         rec: &EditRecord,
@@ -2504,7 +2143,6 @@ impl Engine {
         self.render_cpu_bytes_from(rec, src, req, caching, convert)
     }
 
-    /// [`Engine::render_cpu_bytes`] from a resolved source, into samples of any type.
     fn render_cpu_bytes_from<T: Copy + Default, const N: usize>(
         &self,
         rec: &EditRecord,
@@ -2553,16 +2191,6 @@ impl Engine {
         })
     }
 
-    /// Renders the mask of `stack_id` (at any depth) as it lies on the photo `render` shows
-    /// for the same `request`: one value 0..1 per pixel of `render_size`, row by row. It is
-    /// the whole mask (layers, modifiers and `Mask::invert`) before the stack's `opacity`,
-    /// warped through the geometry that runs above the stack; output that geometry leaves
-    /// uncovered (filled white) is 0. The mask of a nested stack is its own, not cut by the
-    /// masks around it.
-    ///
-    /// It does not matter whether the stack, or one around it, is enabled or has any effect.
-    /// Nothing above the stack but geometry runs, and the steps below it share `render`'s
-    /// caches, so it is cheap enough to call for every move of a brush.
     pub fn render_mask(
         &self,
         rec: &EditRecord,
@@ -2572,8 +2200,6 @@ impl Engine {
         self.render_mask_with(rec, stack_id, request, true)
     }
 
-    /// `render_mask`; `caching = false` keeps a one-off render (`freeze_mask`) out of the
-    /// interactive caches.
     fn render_mask_with(
         &self,
         rec: &EditRecord,
@@ -2613,9 +2239,6 @@ impl Engine {
         })
     }
 
-    /// The source an export renders at full resolution. For a proxied over-cap raw this
-    /// re-decodes the original file (CFA samples stay `u16`, normalized per tile on
-    /// upload); otherwise it is the stored source.
     fn export_source(&self, rec: &EditRecord) -> Result<Arc<SourceImage>> {
         let src = self.source(rec)?;
         match &src.original {
@@ -2627,7 +2250,6 @@ impl Engine {
         }
     }
 
-    /// One-off RGB8 render (no result caching). Used by low-memory export paths.
     pub fn render_rgb8(
         &self,
         rec: &EditRecord,
@@ -2638,7 +2260,6 @@ impl Engine {
         Ok((size, data, stats))
     }
 
-    /// Full-resolution export to a file, with the output target's ICC profile embedded.
     pub fn export(&self, rec: &EditRecord, path: &Path, fmt: ExportFormat) -> Result<()> {
         let file = std::fs::File::create(path).map_err(IoError::from)?;
         let mut out = std::io::BufWriter::new(file);
@@ -2648,8 +2269,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Full-resolution export to any writer (Android content URIs, memory). Tiles are
-    /// converted to their output bytes as they finish, so no full-res f32 image exists.
     pub fn export_to(
         &self,
         rec: &EditRecord,
@@ -2657,7 +2276,6 @@ impl Engine {
         fmt: ExportFormat,
     ) -> Result<()> {
         let result = self.export_to_impl(rec, out, fmt);
-        // A full-res render's source uploads are not useful to the interactive preview.
         self.clear_uploads();
         result
     }
@@ -2727,7 +2345,6 @@ impl Engine {
                 enc.write_image(&data, size.w, size.h, image::ExtendedColorType::Rgb8)
                     .map_err(fail)?;
             }
-            // The newer formats go through the two-step export path, at full size.
             _ => {
                 let img = self.export_image_from(rec, src, fmt.depth(), ExportSize::Original, None)?;
                 let file = crate::export::encode(&img, fmt, None)?;
@@ -2737,10 +2354,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Renders `rec` for an export ([`crate::export`]): at `size` (never larger than full
-    /// resolution), in `rec.output`'s colour space at `depth`, then `sharpening`. Like
-    /// [`Engine::export`] it renders from the full-resolution source, keeps nothing in the
-    /// interactive caches and clears source uploads afterward.
     pub fn export_image(
         &self,
         rec: &EditRecord,
@@ -2780,10 +2393,9 @@ impl Engine {
                 let full = size_at(1.0)?.long_edge();
                 let mut s = 1.0;
                 if target < full {
-                    // The frame rounds to whole pixels: correct the scale until the long
-                    // edge lands on `target`.
                     s = target as f32 / full as f32;
-                    for _ in 0..4 {
+                    const MAX_SCALE_CORRECTIONS: usize = 4;
+                    for _ in 0..MAX_SCALE_CORRECTIONS {
                         let got = size_at(s)?.long_edge();
                         if got == target {
                             break;
@@ -2821,8 +2433,6 @@ impl Engine {
         Ok(img)
     }
 
-    /// Encodes a full-resolution JPEG in memory without building a full f32 image.
-    /// Does not touch the interactive result cache and clears source uploads afterward.
     pub fn export_jpeg_bytes(&self, rec: &EditRecord, quality: u8) -> Result<Vec<u8>> {
         let rec = self.runnable(rec);
         let rec = &*rec;
@@ -2856,8 +2466,6 @@ impl Engine {
         self.read_frame(&frm, ex.long_edge, scale)
     }
 
-    /// Samples one pixel at `pos` (Pt units of the frame at that point), at full resolution.
-    /// `Final` renders only a small tile around `pos`.
     pub fn probe(&self, rec: &EditRecord, at: ProbePoint, pos: Pt) -> Result<Sample> {
         let rec = self.runnable(rec);
         let rec = &*rec;
@@ -2899,7 +2507,6 @@ impl Engine {
         })
     }
 
-    /// 256-bin histogram. Final = encoded output; Before/After = working values clipped to 0..1.
     pub fn histogram(&self, rec: &EditRecord, at: ProbePoint, scale: f32) -> Result<Histogram> {
         let rec = self.runnable(rec);
         let rec = &*rec;
@@ -2925,21 +2532,12 @@ impl Engine {
         Ok(h)
     }
 
-    // ── bake & freeze ───────────────────────────────────────────────
-
-    /// Runs the tool's `bake` on the image at its position and freezes the result.
-    /// Blocks until the bake finishes; see [`Self::bake`] to run it off the UI thread.
     pub fn rebake(&self, rec: &mut EditRecord, inst: InstanceId) -> Result<()> {
         let blobs = self.bake(rec, inst, Arc::default())?;
         rec.set_baked(inst, blobs);
         Ok(())
     }
 
-    /// Runs instance `inst`'s `bake` on the image at its position and returns its blobs,
-    /// for [`EditRecord::set_baked`]. Reads `rec` only, so it can run on a worker thread
-    /// over a copy of the record. The input is rendered at the tool's
-    /// [`crate::tool::Callbacks::bake_size`]. Setting `cancel` tells the bake its answer is
-    /// no longer wanted ([`BakeCtx::cancel`]).
     pub fn bake(
         &self,
         rec: &EditRecord,
@@ -2961,20 +2559,19 @@ impl Engine {
             None => Stop::Before(inst),
         };
         let src = self.source(rec)?;
-        // Before the render: the whole source at scale 1 (see `Callbacks::bake_size`).
-        let src_ctx =
+        let whole_source_at_scale_1 =
             Self::ctx_for_src(&src, 1.0, source_frame(src.size), self.tool_data(), None);
-        let want = (def.callbacks.bake_size.as_ref()).map(|f| f(&target.params, &src_ctx).max(1));
+        let want = (def.callbacks.bake_size.as_ref())
+            .map(|f| f(&target.params, &whole_source_at_scale_1).max(1));
         let long = src.size.long_edge() as f32;
         drop(src);
-        // The frame at the tool may be smaller than the source (a crop below it): render
-        // once at the source's ratio, then again if the frame came out well short.
+        const MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE: f32 = 0.9;
         let mut scale = want.map_or(1.0, |w| (w as f32 / long).min(1.0));
         let (frm, ex) = loop {
             let (frm, ex, _) = self.run_full(rec, scale, Some(stop))?;
             let got = frm.frame.px(ex.long_edge, scale).long_edge() as f32;
             match want {
-                Some(w) if scale < 1.0 && got < 0.9 * w as f32 => {
+                Some(w) if scale < 1.0 && got < MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE * w as f32 => {
                     let next = (scale * w as f32 / got).min(1.0);
                     if next <= scale {
                         break (frm, ex);
@@ -3004,21 +2601,15 @@ impl Engine {
         .map_err(EngineError::Other)
     }
 
-    /// Replaces a ministack's mask with a frozen bitmap of its current result. Uses the
-    /// tiled mask renderer (at scale 1.0, in the stack's own input frame), so neither the
-    /// whole frame nor the guided-filter intermediates have to fit one texture. Fails with
-    /// [`EngineError::UnknownTool`] when the [`BITMAP_MASK`] tool isn't registered.
     pub fn freeze_mask(&self, rec: &mut EditRecord, stack: InstanceId) -> Result<()> {
         if mask_index(&rec.stack, stack).is_none() {
             return Err(EngineError::UnknownInstance(stack));
         }
-        // The bitmap mask is a package (prism-tools' `mask/bitmap`), not part of the core.
         let def = self
             .registry
             .tool(&crate::tool::ToolId::new(BITMAP_MASK))
             .ok_or_else(|| EngineError::UnknownTool(BITMAP_MASK.into()))?
             .clone();
-        // Nothing above the stack runs, so the mask lies in the stack's own input frame.
         let mut upto = rec.clone();
         upto.stack = through_mask(&rec.stack, stack);
         let (size, data, _) =
@@ -3045,10 +2636,6 @@ impl Engine {
         Ok(())
     }
 
-    // ── interaction ─────────────────────────────────────────────────
-
-    /// Geometry instances that run after `inst` at the top level (they move the screen
-    /// position of anything `inst` draws), with their input contexts.
     fn geometry_after(
         &self,
         rec: &EditRecord,
@@ -3091,7 +2678,6 @@ impl Engine {
         })
     }
 
-    /// The tool's on-canvas handles, mapped to the final output frame.
     pub fn handles(&self, rec: &EditRecord, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
         let rec = self.runnable(rec);
         let rec = &*rec;
@@ -3123,7 +2709,6 @@ impl Engine {
         Ok(out)
     }
 
-    /// Maps a final-output position back into `inst`'s own frame (for clicks and drags).
     pub fn screen_to_tool(&self, rec: &EditRecord, inst: InstanceId, pos: Pt) -> Result<Pt> {
         let rec = self.runnable(rec);
         let rec = &*rec;
@@ -3139,16 +2724,6 @@ impl Engine {
         Ok(p)
     }
 
-    /// How the final output of `to` lines up with the final output of `from`, two records of
-    /// the same photo: maps a position in `to`'s output to where the same source point sits
-    /// in `from`'s. The editor uses it to draw a render of `from` where `to` puts it, until
-    /// `to`'s own render lands. Only top-level geometry moves pixels, so the other tools may
-    /// differ freely. Cheap: it walks only the frame-changing `bounds` callbacks.
-    ///
-    /// `None` when the two cannot be lined up: different photos, or a geometry instance
-    /// they differ in has no CPU `inverse` (a displacement field), or the frames differ with
-    /// no geometry to explain it, or the raw block's lens corrections differ (they move
-    /// pixels below the stack).
     pub fn output_map(&self, from: &EditRecord, to: &EditRecord) -> Result<Option<OutputMap>> {
         let (from, to) = (self.runnable(from), self.runnable(to));
         let (from, to) = (&*from, &*to);
@@ -3161,20 +2736,17 @@ impl Engine {
         }
         let (from_chain, from_frame) = self.geometry_chain(from, &src)?;
         let (to_chain, to_frame) = self.geometry_chain(to, &src)?;
-        // What both share at the bottom maps a point to itself: leave it out.
-        let same = from_chain
+        let shared_prefix_len = from_chain
             .iter()
             .zip(&to_chain)
             .take_while(|((a, ac), (b, bc))| {
                 a.id == b.id && a.params == b.params && ac.frame == bc.frame
             })
             .count();
-        // Both directions need `inverse`: undoing runs it, redoing solves it when the
-        // tool has no `forward`.
-        let steps = |chain: Vec<(Instance, Ctx)>| {
+        let steps_above_shared_prefix = |chain: Vec<(Instance, Ctx)>| {
             chain
                 .into_iter()
-                .skip(same)
+                .skip(shared_prefix_len)
                 .map(|(i, ctx)| {
                     let cb = &self.def(&i)?.callbacks;
                     let Some(inverse) = cb.inverse.clone() else {
@@ -3189,7 +2761,7 @@ impl Engine {
                 })
                 .collect::<Result<Option<Vec<_>>>>()
         };
-        let (Some(undo), Some(redo)) = (steps(to_chain)?, steps(from_chain)?) else {
+        let (Some(undo), Some(redo)) = (steps_above_shared_prefix(to_chain)?, steps_above_shared_prefix(from_chain)?) else {
             return Ok(None);
         };
         if undo.is_empty() && redo.is_empty() && from_frame.pt != to_frame.pt {
@@ -3203,8 +2775,6 @@ impl Engine {
         }))
     }
 
-    /// The enabled, non-identity geometry instances at the top level of `rec` with their
-    /// input contexts (full resolution), and the final output frame.
     fn geometry_chain(
         &self,
         rec: &EditRecord,
@@ -3238,11 +2808,6 @@ impl Engine {
         Ok((chain, frame))
     }
 
-    /// The [`FrameProbe`] value instance `inst` got in the latest render of `rec` that
-    /// computed it, from the engine's probe cache: from the full source or its binned quick
-    /// copy. Never develops, plans or computes anything, so it is cheap on a UI thread;
-    /// `None` when no such value is cached (not rendered yet, evicted, or `inst` has no
-    /// probe).
     pub fn frame_probe_value(
         &self,
         rec: &EditRecord,
@@ -3286,12 +2851,6 @@ impl Engine {
         Ok(None)
     }
 
-    /// The input context of `inst` (for calling its drag/stroke callbacks).
-    ///
-    /// Walks only the frame-changing `bounds` callbacks instead of building a full plan:
-    /// tools with `on_change` (geometry) call this for every drag tick on the UI thread,
-    /// and the value it needs (one frame) must not cost the uniform/atlas serialization of
-    /// the whole stack.
     pub fn tool_ctx(&self, rec: &EditRecord, inst: InstanceId) -> Result<Ctx> {
         let rec = self.runnable(rec);
         let rec = &*rec;
@@ -3308,9 +2867,6 @@ impl Engine {
         Ok(Self::ctx_for_src(&src, 1.0, frame, data, warp.as_ref()))
     }
 
-    /// Input frame of one instance, walking only the frame-changing `bounds` callbacks.
-    /// [`Self::tool_ctx`] uses this instead of [`Self::plan_for`]: `on_change` runs on the
-    /// UI thread for every drag tick and needs one frame, not every uniform and atlas row.
     fn frame_at(
         &self,
         rec: &EditRecord,
@@ -3367,8 +2923,6 @@ impl Engine {
                                 *found = Some(frame);
                             }
                         }
-                        // Frames of a ministack's entries stay inside it, exactly as
-                        // `plan_for` discards the frame `walk` returns for the group.
                         walk(
                             eng,
                             src,
@@ -3387,8 +2941,6 @@ impl Engine {
         }
 
         let start = source_frame(src.size);
-        // Raw-block instances (demosaic and the mosaic tools before it) all see the
-        // source frame, exactly as `plan_for` records them.
         if let Some(raw) = &rec.raw
             && (raw.demosaic.id == inst || raw.tools.iter().any(|t| t.id == inst))
         {
@@ -3410,10 +2962,6 @@ impl Engine {
         Ok(found)
     }
 
-    /// Sets one value of instance `id` (anywhere in the stack, masks included): validates
-    /// `value` against the tool's schema (kind and range), writes it at `path` and runs the
-    /// tool's `on_change` exactly once. See [`ToolDef::apply_param`]; on error `rec` is
-    /// unchanged.
     pub fn set_param(
         &self,
         rec: &mut EditRecord,
@@ -3424,8 +2972,6 @@ impl Engine {
         let inst = rec.find(id).ok_or(EngineError::UnknownInstance(id))?;
         let def = self.def(inst)?;
         let mut params = inst.params.clone();
-        // The context is only computed for tools with an `on_change`, and comes from
-        // `tool_ctx` (a bounds-only walk) rather than a full plan.
         let mut ctx_err = None;
         def.apply_param_with(&mut params, path, value, || {
             self.tool_ctx(rec, id).map_err(|e| ctx_err = Some(e)).ok()
@@ -3438,8 +2984,6 @@ impl Engine {
         }
         Ok(())
     }
-
-    // ── output encode ───────────────────────────────────────────────
 
     fn encoder(&self, format: wgpu::TextureFormat) -> Arc<Encoder> {
         if let Some(e) = self.encoders.lock_ok().get(&format) {
@@ -3519,8 +3063,6 @@ impl Engine {
         e
     }
 
-    /// Output encode of `img` into `view`. Framebuffer px `p` reads texel `p + texel`;
-    /// `abs_origin` is the absolute output px of framebuffer (0,0) (keeps dither stable).
     #[allow(clippy::too_many_arguments)]
     fn encode(
         &self,
@@ -3536,19 +3078,20 @@ impl Engine {
     ) {
         let m = rgb_matrix(&working.primaries, &out.space.primaries);
         let mut table_res = Resources::default();
+        use crate::internal::EncodeTransfer as T;
         let (tf, gamma) = match &out.space.transfer {
-            TransferFn::Linear => (0u32, 1.0f32),
-            TransferFn::Gamma(g) => (1, *g as f32),
-            TransferFn::Srgb => (2, 1.0),
-            TransferFn::Pq => (3, 1.0),
-            TransferFn::Hlg => (4, 1.0),
+            TransferFn::Linear => (T::Linear, 1.0f32),
+            TransferFn::Gamma(g) => (T::Gamma, *g as f32),
+            TransferFn::Srgb => (T::Srgb, 1.0),
+            TransferFn::Pq => (T::Pq, 1.0),
+            TransferFn::Hlg => (T::Hlg, 1.0),
             other => {
                 let other = other.clone();
                 table_res.push_row(move |x| [other.encode(x as f64) as f32, 0.0, 0.0, 0.0]);
-                (5, 1.0)
+                (T::AtlasTable, 1.0)
             }
         };
-        let atlas = if tf == 5 {
+        let atlas = if tf == T::AtlasTable {
             Some(self.upload_core(&table_res))
         } else {
             None
@@ -3559,7 +3102,7 @@ impl Engine {
         u[88..96].copy_from_slice(bytemuck::cast_slice(&abs_origin));
         let levels = out.bit_depth.max_code().map(|n| n as f32).unwrap_or(0.0);
         let peak = out.peak_nits.unwrap_or(10000.0) / 10000.0;
-        u[56..60].copy_from_slice(&tf.to_le_bytes());
+        u[56..60].copy_from_slice(&tf.code().to_le_bytes());
         u[60..64].copy_from_slice(&gamma.to_le_bytes());
         u[64..68].copy_from_slice(&levels.to_le_bytes());
         u[68..72].copy_from_slice(&(out.dither as u32).to_le_bytes());
@@ -3593,7 +3136,6 @@ impl Engine {
                     view,
                     depth_slice: None,
                     resolve_target: None,
-                    // Load: tiles are drawn one by one into the same target.
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
@@ -3621,11 +3163,6 @@ fn to_u16(v: f32) -> u16 {
     (v.clamp(0.0, 1.0) * 65535.0).round() as u16
 }
 
-/// The texture format `render_pixels_native` encodes tiles into for an output bit depth.
-/// `Rgba16Unorm` is not a render target in wgpu's portable format table (not even with
-/// `TEXTURE_FORMAT_16BIT_NORM`), so U16 encodes to f32 and is quantized on the CPU.
-/// An RGBA8 texture holding display-encoded pixels ([`Engine::render_texture`]): sampled,
-/// rendered or copied into, and read back.
 pub fn display_texture(device: &wgpu::Device, size: Size) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("display"),
@@ -3667,7 +3204,6 @@ fn contains(e: &StackEntry, id: InstanceId) -> bool {
     }
 }
 
-/// The MaskStack whose mask (layers/modifiers) holds `id`, if any.
 fn container_mask(entries: &[StackEntry], id: InstanceId) -> Option<InstanceId> {
     for e in entries {
         if let StackEntry::Masked(ms) = e {
@@ -3770,7 +3306,6 @@ mod tests {
         rec.stack.push(StackEntry::Tool(inst));
         let src = eng.source(&rec).unwrap();
 
-        // Snapshot G1 in two executors (proxy-mode and direct-mode) before set_tool_data.
         eng.set_tool_data(0.25f32);
         let mut stale_proxy = eng
             .executor_with(&rec, src.clone(), RenderRequest::full(0.5), None, true)
@@ -3785,27 +3320,25 @@ mod tests {
         let base_key_g1 = stale_direct.base_key(&reqs_g1);
         let proxy_key_g1 = stale_proxy.proxy_key();
 
-        // Advance tool data to G2 (as UI thread does without render_lock).
         eng.set_tool_data(0.75f32);
         let g2 = eng.tool_data().generation();
-        assert_ne!(g1, g2);
+        assert_ne!(
+            g1, g2,
+            "the UI thread advances tool data without render_lock, starting a new generation"
+        );
 
-        // Stale G1 renders finish and write their caches.
         stale_proxy.run(Region::new(0, 0, 32, 32), false).unwrap();
         stale_direct.run(Region::new(0, 0, 64, 64), false).unwrap();
 
-        // Proxy must not have been populated by the stale G1 render.
         assert!(
             eng.proxy.lock_ok().is_empty(),
             "stale render must not insert into engine proxy cache"
         );
-        // Probe lookup at G2 must not hit G1's cached probe value.
         assert!(
             eng.frame_probe_value(&rec, inst_id).unwrap().is_none(),
             "G2 lookup must not hit G1 probe_stats entry"
         );
 
-        // Keys for G2 differ from G1.
         let fresh_direct = eng
             .executor_with(&rec, src.clone(), RenderRequest::full(1.0), None, true)
             .unwrap();
@@ -3830,15 +3363,13 @@ mod tests {
         drop(fresh_direct);
         drop(fresh_proxy);
 
-        // Fresh G2 render sees G2's probe value (0.75), not G1's (0.25).
         let (out_direct, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
         let (out_proxy, _) = eng.render_pixels(&rec, RenderRequest::full(0.5)).unwrap();
         let probe = eng.frame_probe_value(&rec, inst_id).unwrap().unwrap();
-        assert_eq!(probe.stat[0], 0.75);
-        // 0.1 + 0.75 = 0.85 linear (~0.93 sRGB) vs 0.1 + 0.25 = 0.35 linear (~0.63 sRGB).
+        assert_eq!(probe.stat[0], 0.75, "a fresh render sees the new generation's probe");
         assert!(
             out_direct.data[0][0] > 0.85,
-            "direct render got stale G1 pixels: {:?}",
+            "direct render got stale G1 pixels (0.1 + 0.25 linear, not 0.1 + 0.75): {:?}",
             out_direct.data[0]
         );
         assert!(

@@ -1,5 +1,3 @@
-//! Headless tests of renaming, driving the real app as `crate::tests` does.
-
 use super::*;
 use crate::history::{self, Dir};
 use crate::masks::tests::{add, adjust, done, new_mask, settled, tap_off_name};
@@ -24,7 +22,6 @@ fn mask_name(rt: &Rt, id: InstanceId) -> Option<String> {
     find_stack(&rec(rt).stack, id).unwrap().name.clone()
 }
 
-/// What the open rename dialog renames.
 fn renaming(rt: &Rt) -> Option<InstanceId> {
     rt.state.rename.as_ref().map(|r| r.id)
 }
@@ -33,7 +30,6 @@ fn steps(rt: &Rt) -> usize {
     rt.state.history.len(Dir::Undo)
 }
 
-/// The text shown by element `key`'s first text descendant (its own text, if it has one).
 fn shown_text(rt: &Rt, key: &str) -> Option<String> {
     let rect = element_rect(rt, key);
     rt.elements().into_iter().find_map(|e| {
@@ -46,14 +42,12 @@ fn shown_text(rt: &Rt, key: &str) -> Option<String> {
     })
 }
 
-/// Opens the dialog on `id` from its name, past any earlier tap's double-tap window.
 fn open_rename(rt: &mut Rt, id: InstanceId) {
     rt.frame(1.0);
     tap(rt, &format!("rename-{}", id.0));
     assert_eq!(renaming(rt), Some(id));
 }
 
-/// Types `name` into the open rename dialog and presses OK.
 fn rename_to(rt: &mut Rt, name: &str) {
     assert!(
         rt.find("rename-dialog").is_some(),
@@ -77,7 +71,6 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
         Some("Tone")
     );
 
-    // Tapping the name opens the dialog, empty, with the default as its placeholder.
     open_rename(&mut rt, id);
     assert_eq!(rt.state.rename_text.text, "");
     assert_eq!(rt.state.rename.as_ref().unwrap().default_name(), "Tone");
@@ -91,7 +84,6 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
         Some("Warm look")
     );
 
-    // Saved only when set, and read back.
     let json = serde_json::to_string(rec(&rt)).unwrap();
     assert!(json.contains("\"name\":\"Warm look\""), "{json}");
     let back: EditRecord = serde_json::from_str(&json).unwrap();
@@ -102,14 +94,12 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     rt.update(|s, tx| history::step(s, Dir::Redo, tx));
     assert_eq!(name_of(&rt, id).as_deref(), Some("Warm look"), "redo");
 
-    // The dialog starts from the custom name; OK without a change adds no step.
     open_rename(&mut rt, id);
     assert_eq!(rt.state.rename_text.text, "Warm look");
     let before = steps(&rt);
     tap(&mut rt, "rename-ok");
     assert_eq!(steps(&rt), before);
 
-    // Cancel writes nothing; an empty name goes back to the default.
     open_rename(&mut rt, id);
     rt.update(|s, _| s.rename_text = TextEdit::new("Other"));
     tap(&mut rt, "rename-cancel");
@@ -123,7 +113,6 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
         "an unset name is not saved: {json}"
     );
 
-    // Clearing an unnamed tool's name, or typing its default, changes nothing.
     let before = steps(&rt);
     open_rename(&mut rt, id);
     rename_to(&mut rt, "");
@@ -132,14 +121,12 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     assert_eq!(name_of(&rt, id), None);
     assert_eq!(steps(&rt), before, "no undo steps");
 
-    // The default typed over a custom name clears it.
     open_rename(&mut rt, id);
     rename_to(&mut rt, "Warm");
     open_rename(&mut rt, id);
     rename_to(&mut rt, "Tone");
     assert_eq!(name_of(&rt, id), None);
 
-    // Names are cut to their longest.
     open_rename(&mut rt, id);
     rename_to(&mut rt, &"é".repeat(100));
     let long = name_of(&rt, id).unwrap();
@@ -188,7 +175,6 @@ fn a_double_tap_on_a_name_leaves_the_dialog_open() {
         Some(id),
         "the second tap, on the scrim, is ignored"
     );
-    // A later tap on the scrim dismisses it.
     rt.frame(1.0);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -202,7 +188,6 @@ fn a_saved_record_without_names_reads_and_upgrades() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     let mask = new_mask(&mut rt);
     settle(&mut rt, "render", idle);
-    // A version 1 record: no instance names, and a mask's name a plain string.
     let mut json: serde_json::Value = serde_json::to_value(rec(&rt)).unwrap();
     json["format_version"] = 1.into();
     for e in json["stack"].as_array_mut().unwrap() {
@@ -236,14 +221,11 @@ fn a_mask_layer_renames_from_its_name_and_the_rest_of_the_row_opens_it() {
     settled(&mut rt);
     let second = *crate::masks::tests::layer_ids(&rt.state).last().unwrap();
     assert_ne!(first, second);
-    // The layer rows are the Layers panel's: the selected mask on the rail goes back from the
-    // selected layer to Layers.
     tap(&mut rt, crate::masks::CURRENT);
     settled(&mut rt);
     rt.frame(1.0);
     assert!(rt.find(&format!("mask-layer-open-{}", first.0)).is_some());
 
-    // The name, inside the row's open button, renames.
     open_rename(&mut rt, first);
     rename_to(&mut rt, "Face");
     settled(&mut rt);
@@ -252,7 +234,6 @@ fn a_mask_layer_renames_from_its_name_and_the_rest_of_the_row_opens_it() {
     let other = shown_text(&rt, &format!("rename-{}", second.0)).unwrap_or_default();
     assert!(other.starts_with("Radial Gradient"), "{other}");
 
-    // Off the name (its second line), the row still opens the layer.
     tap_off_name(&mut rt, &format!("mask-layer-open-{}", second.0));
     settled(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(second));
@@ -317,7 +298,6 @@ fn a_mask_renames_from_the_stack_and_shows_its_default_when_unnamed() {
     );
     assert_eq!(mask_title(rec(&rt), b), "Mask 2", "the other keeps its own");
 
-    // Empty clears it: it shows its default again; clearing it again adds no step.
     open_rename(&mut rt, a);
     rename_to(&mut rt, "");
     assert_eq!(mask_name(&rt, a), None);
@@ -330,7 +310,6 @@ fn a_mask_renames_from_the_stack_and_shows_its_default_when_unnamed() {
     assert_eq!(mask_name(&rt, a), None, "its default typed out");
     assert_eq!(steps(&rt), before);
 
-    // Mask mode's actions open the same dialog.
     tap(&mut rt, &format!("stack-edit-{}", b.0));
     settled(&mut rt);
     tap(&mut rt, "mask-actions");
@@ -360,12 +339,11 @@ fn default_mask_names_are_unique_across_nested_masks() {
     assert_eq!(titles, ["Mask 1", "Mask 3", "Mask 2", "Mask 4"]);
 }
 
-/// Every dialog key is inside the window, above `inset` at its bottom.
-fn assert_clear_of(rt: &Rt, keys: &[&str], window_h: f32, inset: f32) {
+fn assert_clear_of(rt: &Rt, keys: &[&str], last_layout_window_h: f32, inset: f32) {
     for key in keys {
         let r = element_rect(rt, key);
         assert!(
-            r[1] + r[3] <= window_h - inset + 0.5,
+            r[1] + r[3] <= last_layout_window_h - inset + 0.5,
             "{key} is above the keyboard: {r:?}"
         );
         assert!(r[1] >= -0.5, "{key} is on screen: {r:?}");
@@ -378,7 +356,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "render", idle);
     let id = rec(&rt).stack[0].id();
-    let window_h = 844.0;
+    let last_layout_window_h = 844.0;
     let keyboard = 330.0;
     rt.set_keyboard_inset(keyboard);
 
@@ -397,7 +375,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     assert_clear_of(
         &rt,
         &["value-entry-dialog", "value-entry-field", "value-entry-ok"],
-        window_h,
+        last_layout_window_h,
         keyboard,
     );
     tap(&mut rt, "value-entry-cancel");
@@ -407,16 +385,15 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     assert_clear_of(
         &rt,
         &["rename-dialog", "rename-field", "rename-ok"],
-        window_h,
+        last_layout_window_h,
         keyboard,
     );
 
-    // Without a keyboard the dialog is centred in the window again.
     rt.set_keyboard_inset(0.0);
     rt.frame(1.0 / 60.0);
     let r = element_rect(&rt, "rename-dialog");
     let mid = r[1] + r[3] * 0.5;
-    assert!((mid - window_h * 0.5).abs() < 40.0, "centred: {r:?}");
+    assert!((mid - last_layout_window_h * 0.5).abs() < 40.0, "centred: {r:?}");
 }
 
 #[test]
@@ -436,13 +413,11 @@ fn a_short_landscape_window_keeps_the_buttons_and_title_in_view() {
         h,
         keyboard,
     );
-    // The title stays at the top, out of the body that scrolls.
     let title = element_rect(&rt, "rename-dialog-title");
     let body = element_rect(&rt, "rename-dialog-body");
     assert!(title[1] >= 0.0, "{title:?}");
     assert!(title[1] + title[3] <= body[1] + 0.5, "{title:?} {body:?}");
 
-    // The value dialog too.
     rt.update(|s, _| close(s));
     rt.update(|s, _| {
         let field = value_entry::ValueField {

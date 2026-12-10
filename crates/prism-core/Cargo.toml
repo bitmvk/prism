@@ -5,8 +5,6 @@ license.workspace = true
 version.workspace = true
 
 [features]
-# Diagnostics and test switches (`Engine::debug_stats`, `Engine::set_proxy_enabled`) for
-# this workspace's tests and benches. Not part of the supported API.
 test-util = []
 
 [dependencies]
@@ -23,19 +21,17 @@ pollster.workspace = true
 thiserror.workspace = true
 base64.workspace = true
 rawler = "0.8"
-# Embedded JPEG previews: header scan (memchr) and DCT-scaled decode (jpeg-decoder).
 memchr = "2"
 jpeg-decoder = { version = "0.3", default-features = false }
-# Export encoders (see src/export.rs). JPEG XL through Prism's own libjxl binding.
 prism-jxl = { path = "../prism-jxl" }
-# libwebp (BSD-3) built from its bundled sources; the binding is MIT.
 libwebp-sys = "0.14"
 tiff = "0.11"
 avif-serialize = "0.8.9"
 
-# AVIF's AV1 encoder (BSD-2). Its NEON assembly needs only a C compiler, so phones get it;
-# the x86 assembly would need nasm and only speeds up the desktop and tests.
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 rav1e = { version = "0.8", default-features = false, features = ["threading", "asm"] }
 [target.'cfg(not(target_arch = "aarch64"))'.dependencies]
 rav1e = { version = "0.8", default-features = false, features = ["threading"] }
+
+[build-dependencies]
+prism-lint = { path = "../prism-lint" }

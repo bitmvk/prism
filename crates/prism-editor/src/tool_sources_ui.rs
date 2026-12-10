@@ -1,8 +1,3 @@
-//! Settings' Tool sources page ([`settings_page`]): the list of sources, each with its name,
-//! address, last check, a switch and an updates badge; a source's own page, listing its tools
-//! with Install, Update and Revert; the Add source dialog ([`add_choices`]); and the editor's
-//! dialog for a tool an edit uses that isn't here ([`missing_dialog`]).
-
 use crate::settings_ui::{
     Choices, Press, Tone, action_row, group, info_row, note, row_button, section,
 };
@@ -15,12 +10,9 @@ use rune::tok::{self, TextStyle, type_};
 use rune::{El, Tx, col, el, row, text, text_input};
 use std::rc::Rc;
 
-/// What the note under a non-default source's tools, and the one-time confirm, say.
 pub(crate) const WARNING: &str = "Tools from other sources run their own code on your photos.";
-/// An index or package this app can't run.
 pub(crate) const NEEDS_NEWER: &str = "Needs a newer Prism";
 
-/// The category's line in the Settings list.
 pub(crate) fn settings_summary(s: &State) -> String {
     let n = s.sources.sources.len();
     let updates: usize = (s.sources.sources.iter())
@@ -35,7 +27,6 @@ pub(crate) fn settings_summary(s: &State) -> String {
     }
 }
 
-/// The open source's page, or the list of sources.
 pub(crate) fn settings_page(s: &State) -> Vec<El> {
     match (s.lib.settings.source.as_deref()).and_then(|a| s.sources.source(a)) {
         Some(src) => source_page(s, src),
@@ -43,15 +34,13 @@ pub(crate) fn settings_page(s: &State) -> Vec<El> {
     }
 }
 
-/// The open source's name, the page's heading.
 pub(crate) fn page_title(s: &State) -> Option<String> {
     let src = s.sources.source(s.lib.settings.source.as_deref()?)?;
     Some(src.name())
 }
 
-/// "5 min ago", "3 h ago", "2 days ago" for Unix time `t`.
-fn ago(t: u64) -> String {
-    let d = ts::now().saturating_sub(t);
+fn ago(unix_secs: u64) -> String {
+    let d = ts::now().saturating_sub(unix_secs);
     match d {
         0..60 => "just now".into(),
         60..3600 => format!("{} min ago", d / 60),
@@ -61,7 +50,6 @@ fn ago(t: u64) -> String {
     }
 }
 
-/// A source's check: under way, failed, when it last ran.
 fn check_line(s: &State, src: &Source) -> String {
     if s.sources.checking.contains(&src.address) {
         return "Checking…".into();
@@ -75,12 +63,9 @@ fn check_line(s: &State, src: &Source) -> String {
     }
 }
 
-/// Whether this app reads `src`'s index (an unread one is not known yet).
 fn readable(src: &Source) -> bool {
     src.index.as_ref().is_none_or(|ix| ix.readable())
 }
-
-// ── the list ────────────────────────────────────────────────────────
 
 fn list_page(s: &State) -> Vec<El> {
     let rows = (s.sources.sources.iter().enumerate())
@@ -116,8 +101,6 @@ fn list_page(s: &State) -> Vec<El> {
     ]
 }
 
-/// Source `i`'s row: its name and updates badge, address and last check, and its switch. A
-/// tap beside the switch opens its page.
 fn source_row(s: &State, i: usize, src: &Source) -> El {
     let t = tok::theme(true);
     let key = format!("settings-source-{i}");
@@ -193,8 +176,6 @@ fn source_row(s: &State, i: usize, src: &Source) -> El {
         .child(switch)
 }
 
-// ── a source's page ─────────────────────────────────────────────────
-
 fn source_page(s: &State, src: &Source) -> Vec<El> {
     let address = src.address.clone();
     let mut about = vec![info_row("settings-source-address", "Address", src.address.clone())];
@@ -251,7 +232,6 @@ fn source_page(s: &State, src: &Source) -> Vec<El> {
     out
 }
 
-/// "18 KB", "1.2 MB".
 fn size(bytes: u64) -> String {
     if bytes < 1_000_000 {
         format!("{} KB", bytes.div_ceil(1000))
@@ -260,8 +240,6 @@ fn size(bytes: u64) -> String {
     }
 }
 
-/// Tool `e`'s row: icon, name, revs, its notes when it has an update, why its last install
-/// failed, and Install, Update or Revert.
 fn tool_row(s: &State, src: &Source, e: &Entry) -> El {
     let t = tok::theme(true);
     let st = ts::status(s, src, e);
@@ -336,10 +314,6 @@ fn tool_row(s: &State, src: &Source, e: &Entry) -> El {
         .child(col().gap(8.0).items_end().children(buttons))
 }
 
-// ── the Add dialog ──────────────────────────────────────────────────
-
-/// The Add source dialog: a field for the address, then the index's tools, then (once) the
-/// warning about other sources' tools.
 pub(crate) fn add_choices(s: &State) -> Choices {
     let t = tok::theme(true);
     let adding = s.sources.adding.clone().unwrap_or(Adding::Typing);
@@ -435,10 +409,6 @@ pub(crate) fn add_choices(s: &State) -> Choices {
     }
 }
 
-// ── a missing tool in the editor ────────────────────────────────────
-
-/// What a stack row says for an instance render skips, named `name` (its own, or its tool's
-/// last-known name, [`ts::tool_name`]): "Grain (missing)" or "needs a newer Grain".
 pub(crate) fn skipped_label(name: &str, why: Skip) -> String {
     match why {
         Skip::Missing => format!("{name} (missing)"),
@@ -448,8 +418,6 @@ pub(crate) fn skipped_label(name: &str, why: Skip) -> String {
     }
 }
 
-/// The row name of `inst` when render skips it ([`skipped_label`] of its own name, else its
-/// tool's last-known name), or `None` when it runs. Stack rows and mask-layer rows use it.
 pub(crate) fn skipped_name(
     s: &State,
     eng: &prism_core::Engine,
@@ -463,7 +431,6 @@ pub(crate) fn skipped_name(
     Some(skipped_label(&base, why))
 }
 
-/// Opens the dialog of skipped instance `id`.
 pub(crate) fn open_missing(s: &mut State, id: prism_core::InstanceId) {
     s.sources.missing = Some(id);
 }
@@ -472,8 +439,6 @@ fn close_missing(s: &mut State) {
     s.sources.missing = None;
 }
 
-/// The dialog of a tool an edit uses that render skips: why, and "Install from <source>"
-/// when a source lists it.
 pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
     let id = s.sources.missing?;
     let (eng, inst) = (s.engine.as_ref()?, s.find_instance(id)?);

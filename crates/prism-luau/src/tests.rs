@@ -93,19 +93,16 @@ label = "Stops"
 kind = { list = { item = { float = { default = 0.5, min = 0.0, max = 1.0 } }, default_len = 2 } }
 "#;
 
-/// A pixel tool `id` with every param kind and `luau` as its `tool.luau`.
 fn tool(id: &str, luau: &str) -> Result<ToolDef, String> {
     let mut def = unattached(id, luau)?;
     attach(&mut def)?;
     Ok(def)
 }
 
-/// [`tool`] before its hooks are attached.
 fn unattached(id: &str, luau: &str) -> Result<ToolDef, String> {
     unattached_with(id, luau, PARAMS)
 }
 
-/// [`unattached`] with `params` (`[[params]]` tables) for its params.
 fn unattached_with(id: &str, luau: &str, params: &str) -> Result<ToolDef, String> {
     let toml = format!(
         "id = \"{id}\"\nversion = 2\nname = \"Test\"\nicon = \"i.svg\"\n\n[luau]\napi = 1\n\n\
@@ -127,7 +124,6 @@ fn ctx() -> Ctx {
     Ctx::new(0.5, Size::new(4000, 3000), Rect::from_size(1.0, 0.75))
 }
 
-/// The errors queued for `id`.
 fn errors_of(id: &str) -> Vec<String> {
     let mut mine = Vec::new();
     let mut e = errors();
@@ -269,7 +265,6 @@ fn hooks_see_and_write_plain_values() {
     assert_eq!(p.get::<prism_core::params::Curve>("curve").unwrap().points.len(), 3);
 }
 
-/// A hook body writing one stroke whose second point is `bad`.
 fn stroke(bad: &str) -> String {
     format!(
         "p.strokes = {{ {{ points = {{ {{ at = vector.one, pressure = 1 }}, {bad} }}, \
@@ -291,7 +286,6 @@ fn a_bad_write_back_leaves_the_params_and_reports() {
         ("p.mask = 'other'", "read-only"),
         ("p.stops[5] = 1", "no holes"),
         ("p.amount = 0/0", "finite"),
-        // Stroke points are read in bulk; a bad one still gets the precise error.
         (&stroke("{ at = vector.zero }"), "strokes.0.points.1.pressure: expected a number"),
         (&stroke("{ at = vector.zero, pressure = 1, z = 1 }"), "strokes.0.points.1: unknown field `z`"),
         (&stroke("{ at = vector.zero, pressure = 1e39 }"), "strokes.0.points.1.pressure: 1000000000000000000000000000000000000000 is too large"),
@@ -311,8 +305,6 @@ fn a_bad_write_back_leaves_the_params_and_reports() {
     }
 }
 
-/// Read-only hooks share one cached params table per VM, kept up to date key by key. It is
-/// read-only throughout, so a hook's writes can't reach the next call.
 #[test]
 fn read_only_hooks_get_a_frozen_up_to_date_table() {
     let def = tool(
@@ -346,21 +338,17 @@ fn read_only_hooks_get_a_frozen_up_to_date_table() {
     let mut b = a.clone().with("count", 3).with("amount", -0.1f32);
     b.0.remove("model");
     for _ in 0..2 {
-        // Alternating between two instances' params, each call sees its own.
         assert_eq!(halo(&a, &ctx()), 1050, "{:?}", errors_of("t.cache"));
         assert_eq!(halo(&b, &ctx()), 7990, "{:?}", errors_of("t.cache"));
     }
-    // A mutating hook changes its own table, not the cached one.
     let mut c = a.clone();
     drag(&mut c, &ctx(), "x", Pt::new(0.0, 0.0));
     assert_eq!(c.get::<f32>("amount"), Some(0.25));
-    assert_eq!(halo(&a, &ctx()), 1050);
+    assert_eq!(halo(&a, &ctx()), 1050, "a mutating hook changes its own table, not the cached one");
     assert_eq!(halo(&c, &ctx()), 1025);
     assert!(errors_of("t.cache").is_empty());
 }
 
-/// A VM keeps one read-only `ctx` table while the context is the same, and makes a new one
-/// when anything in it changes: values, lens data or tool data.
 #[test]
 fn ctx_is_cached_until_it_changes() {
     let def = tool(
@@ -449,7 +437,6 @@ fn geometry_handles_and_strokes_convert() {
         ]
     );
     assert_eq!(h[0].at, Pt::new(0.5, 0.25));
-    // Each event adds what the hook returns: a stroke, a point to the last one, or nothing.
     let mut q = p.clone();
     let stroke = cb.stroke.as_ref().unwrap();
     let ev = |phase, x: f32| StrokeEvent { phase, at: Pt::new(x, 0.1), pressure: 0.5 };
@@ -471,8 +458,6 @@ fn geometry_handles_and_strokes_convert() {
     assert!(errors_of("t.geo").is_empty());
 }
 
-/// `stroke` returns a stroke, a point or nil; anything else is an error that adds nothing,
-/// and a tool needs exactly one `strokes` param for it.
 #[test]
 fn a_bad_stroke_result_adds_nothing() {
     let cases = [
@@ -501,8 +486,6 @@ fn a_bad_stroke_result_adds_nothing() {
     }
 }
 
-/// `lens_warp` names the parts of the source's warp to apply; a missing part is off, and a
-/// failing hook applies none.
 #[test]
 fn lens_warp_names_the_parts() {
     use prism_core::tool::LensWarpParts;
@@ -533,8 +516,6 @@ fn on_change_gets_the_path() {
     assert_eq!(p.get::<f32>("amount"), Some(0.5));
 }
 
-/// `on_change` runs once per edit, so it gets [`ON_CHANGE_TIME`] rather than [`HOOK_TIME`];
-/// `drag`, the other hook that changes `p`, keeps [`HOOK_TIME`].
 #[test]
 fn on_change_has_a_longer_limit() {
     let spin = "function(p) if p.amount > 0.5 then while true do end end end";
@@ -603,8 +584,6 @@ fn a_runaway_hook_is_stopped_and_counts_as_absent() {
     assert!(!hooks_off(&ToolId::new("t.slow")));
 }
 
-/// Compiled at optimisation level 2, a helper gets inlined into its caller, and its errors
-/// still name the line they are on.
 #[test]
 fn errors_name_the_authors_line_at_o2() {
     let src = "local function check(x)\n\
@@ -630,8 +609,6 @@ fn errors_name_the_authors_line_at_o2() {
     assert!(errs.len() == 1 && errs[0].starts_with("tool.luau:8: attempt to perform arithmetic"), "{errs:?}");
 }
 
-/// Native code still checks the interrupt at loop back edges: an arithmetic loop that never
-/// calls anything stops at the hook limit, the bake limit and on cancel.
 #[test]
 fn native_loops_still_stop() {
     assert!(native_code(), "the test machine runs native code (x86-64 with AVX, or arm64)");
@@ -668,8 +645,6 @@ fn native_loops_still_stop() {
     assert!(e.contains("cancelled") && t.elapsed() < Duration::from_secs(2), "{e}");
 }
 
-/// Each thread calling a tool's hooks gets its own VM (its own top-level state), made on
-/// its first call, up to `MAX_VMS`; past that, threads share the idle ones.
 #[test]
 fn each_thread_gets_its_own_vm_up_to_the_cap() {
     let def = tool("t.threads", "local calls = 0\nreturn { halo = function() calls += 1; return calls end }").unwrap();
@@ -677,21 +652,17 @@ fn each_thread_gets_its_own_vm_up_to_the_cap() {
     let p = def.default_params();
     let call = || halo(&p, &ctx());
     assert_eq!((call(), call(), call()), (1, 2, 3), "this thread keeps its VM");
-    // New threads, one after another: the first `MAX_VMS - 1` get new VMs (this thread has
-    // one), later ones reuse an idle one.
     let firsts: Vec<u32> = (0..2 * MAX_VMS).map(|_| std::thread::scope(|s| s.spawn(call).join().unwrap())).collect();
     assert_eq!(firsts.iter().filter(|n| **n == 1).count(), MAX_VMS - 1, "{firsts:?}");
     assert_eq!(call(), 4, "this thread still gets its own VM back");
-    // Many threads at once: they wait for a free VM rather than fail.
     std::thread::scope(|s| {
         for _ in 0..3 * MAX_VMS {
-            s.spawn(|| (0..50).for_each(|_| assert!(call() > 0)));
+            s.spawn(|| (0..50).for_each(|_| assert!(call() > 0, "threads wait for a free VM rather than fail")));
         }
     });
     assert!(errors_of("t.threads").is_empty());
 }
 
-/// Error counts are per tool, whichever VM the errors happened in.
 #[test]
 fn errors_count_per_tool_across_vms() {
     let def = tool("t.vms_off", "return { halo = function() error('nope') end }").unwrap();
@@ -716,20 +687,16 @@ fn five_errors_turn_a_tools_hooks_off() {
         assert_eq!(halo(&p, &ctx()), 0);
     }
     assert!(hooks_off(&ToolId::new("t.flaky")));
-    // The script would succeed now, but stays off.
-    assert_eq!(halo(&p, &ctx()), 0);
+    assert_eq!(halo(&p, &ctx()), 0, "hooks stay off though the script would succeed now");
     let errs = errors_of("t.flaky");
     assert_eq!(errs.len(), 2, "the first error and the note: {errs:?}");
     assert!(errs[0].starts_with("tool.luau:2: nope"), "{errs:?}");
     assert!(errs[1].contains("turned off after 5 errors"), "{errs:?}");
 }
 
-// ── bake ────────────────────────────────────────────────────────────
-
 use prism_core::color::WorkingSpace;
 use prism_core::tool::{BakeCtx, BlobData, CpuImage};
 
-/// A 4×2 input whose pixel (x, y) is `(x / 4, y / 2, 0.5, 1)`.
 fn input() -> CpuImage {
     let size = Size::new(4, 2);
     let data = (0..2)
@@ -738,7 +705,6 @@ fn input() -> CpuImage {
     CpuImage { size, data }
 }
 
-/// Runs `def`'s bake on [`input`] at its default params.
 fn bake(def: &ToolDef) -> Result<Vec<(String, prism_core::tool::Blob)>, String> {
     let cx = BakeCtx {
         input: input(),
@@ -750,20 +716,17 @@ fn bake(def: &ToolDef) -> Result<Vec<(String, prism_core::tool::Blob)>, String> 
     pollster::block_on((def.callbacks.bake.as_ref().expect("a bake"))(cx))
 }
 
-/// [`tool`] with `ml` as its models and its bake VM limited to `time` and `buffers`.
 fn limited(id: &str, luau: &str, ml: Option<Arc<dyn Ml>>, time: Duration, buffers: usize) -> ToolDef {
     let mut def = unattached(id, luau).unwrap();
     let limits = Limits {
-        time,
-        buffers,
+        time_per_call: time,
+        live_image_bytes: buffers,
         ..BAKE_LIMITS
     };
     attach_limited(&mut def, App { ml: Arc::new(move |_| ml.clone()), ..App::default() }, limits).unwrap();
     def
 }
 
-/// Stand-in models: the subject is where red is at least a half; matting returns the coarse
-/// mask's mean everywhere. Each call sleeps `delay` first.
 struct FakeMl {
     delay: Duration,
 }
@@ -791,21 +754,17 @@ impl Ml for FakeMl {
         Ok(vec![mean; image.data.len()])
     }
 
-    /// A 2×1 mask: the quality's index, then the image's width.
     fn refined(&self, image: &CpuImage, _: &WorkingSpace, q: MlQuality, model: Option<&str>) -> Result<(Size, Vec<f32>), String> {
         self.input_size(q, model, true).ok_or("not installed")?;
         Ok((Size::new(2, 1), vec![q as u32 as f32 / 2.0, image.size.w as f32 / 8.0]))
     }
 
-    /// 256, 512 or 1024 px by quality, twice that refined.
     fn input_size(&self, q: MlQuality, model: Option<&str>, refine: bool) -> Option<u32> {
         let size = [256, 512, 1024][q as usize] * if refine { 2 } else { 1 };
         model.is_none_or(|m| m == "fake.subject").then_some(size)
     }
 }
 
-/// `prism.ml.subject` with `refine` gives the app's refined mask at its own size;
-/// `prism.ml.input_size` says what input it wants, in `bake_size` too.
 #[test]
 fn ml_refines_and_says_its_input_size() {
     let fake: Arc<dyn Ml> = Arc::new(FakeMl { delay: Duration::ZERO });
@@ -866,8 +825,7 @@ fn bake_returns_its_images_as_the_tools_blobs() {
     assert_eq!(blobs.len(), 1);
     let (name, b) = &blobs[0];
     assert_eq!((name.as_str(), b.width, b.height, b.channels), ("mask", 4, 2, 1));
-    // u8 by default: x / 4 quantised to 1/255.
-    assert_eq!(b.data, BlobData::U8(vec![0, 64, 128, 191, 0, 64, 128, 191]));
+    assert_eq!(b.data, BlobData::U8(vec![0, 64, 128, 191, 0, 64, 128, 191]), "u8 by default: x / 4 quantised to 1/255");
 }
 
 #[test]
@@ -999,7 +957,6 @@ fn ml_runs_the_models_at_the_images_size() {
 
 #[test]
 fn host_calls_dont_count_toward_the_bake_time() {
-    // Each model call sleeps 3 times the bake's limit; Luau itself is quick.
     let limit = Duration::from_millis(100);
     let ml: Arc<dyn Ml> = Arc::new(FakeMl { delay: 3 * limit });
     let def = limited(
@@ -1016,7 +973,6 @@ fn host_calls_dont_count_toward_the_bake_time() {
         BAKE_BUFFERS,
     );
     bake(&def).unwrap_or_else(|e| panic!("{e}"));
-    // Luau time still counts, before and after a host call.
     let slow = limited(
         "t.clock_slow",
         r#"
@@ -1035,7 +991,6 @@ fn host_calls_dont_count_toward_the_bake_time() {
     assert!(t.elapsed() < Duration::from_secs(2));
 }
 
-/// Setting the bake's `cancel` flag stops a running script at its next instruction.
 #[test]
 fn a_cancelled_bake_stops() {
     let def = limited(
@@ -1075,7 +1030,6 @@ fn bake_limits_stop_runaway_scripts() {
         BAKE_BUFFERS,
     );
     assert!(bake(&def).unwrap_err().contains("ran longer than 50 ms"));
-    // The bake VM's heap: 64 MB, above the hooks' 16.
     let heap = tool(
         "t.bake_heap",
         r#"return { bake = function()
@@ -1087,8 +1041,6 @@ fn bake_limits_stop_runaway_scripts() {
     .unwrap();
     let e = bake(&heap).unwrap_err();
     assert!(e.contains("used more than 64 MB of memory"), "{e}");
-    // Images: 1 MB here, so two of 0.5 MB at a time. Dropped ones are collected when the
-    // budget runs out, and each bake starts with the whole budget again.
     let budget = |id: &str, body: &str| {
         let src = format!("return {{ bake = function()\n{body}\nreturn {{}}\nend }}");
         limited(id, &src, None, BAKE_TIME, 1 << 20)
@@ -1104,7 +1056,6 @@ fn bake_limits_stop_runaway_scripts() {
 
 #[test]
 fn a_bake_doesnt_hold_up_the_other_hooks() {
-    // The bake runs in its own VM: halo answers while a bake is still running.
     let ml: Arc<dyn Ml> = Arc::new(FakeMl { delay: Duration::from_millis(300) });
     let def = limited(
         "t.parallel",
@@ -1126,12 +1077,8 @@ fn a_bake_doesnt_hold_up_the_other_hooks() {
     });
 }
 
-
-// ── probe ───────────────────────────────────────────────────────────
-
 use prism_core::tool::ProbeValue;
 
-/// The `model` text param.
 fn text(p: &Params) -> String {
     match p.value("model") {
         Some(ParamValue::Text(s)) => s.clone(),
@@ -1139,7 +1086,6 @@ fn text(p: &Params) -> String {
     }
 }
 
-/// A probe context on `img` (the 0×0 one when the probe said it doesn't need it).
 fn probe_ctx(img: CpuImage) -> ProbeCtx {
     ProbeCtx {
         input: img,
@@ -1184,8 +1130,6 @@ fn probe_runs_on_the_frame_and_gives_stat_and_data() {
     assert!(errors_of("t.probe").is_empty());
 }
 
-/// `probe` may make images and use the helpers (not `prism.ml`), and runs up to
-/// [`PROBE_TIME`] rather than [`HOOK_TIME`].
 #[test]
 fn probe_has_the_image_helpers_and_a_longer_limit() {
     let def = tool(
@@ -1215,9 +1159,8 @@ fn probe_has_the_image_helpers_and_a_longer_limit() {
     )
     .unwrap();
     let fp = def.callbacks.frame_probe.as_ref().unwrap();
-    // Red is x / 4; the minimum over a 3×3 square is its leftmost column's.
     let v = (fp.compute)(&def.default_params(), &probe_ctx(input()));
-    assert_eq!(v.stat, [0.0, 0.5, 1.0, 1.0], "{:?}", errors_of("t.probe_images"));
+    assert_eq!(v.stat, [0.0, 0.5, 1.0, 1.0], "red is x / 4, so a 3×3 minimum is its leftmost column's: {:?}", errors_of("t.probe_images"));
     let t = Instant::now();
     (fp.compute)(&def.default_params().with("forever", true), &probe_ctx(input()));
     let spent = t.elapsed();
@@ -1259,8 +1202,6 @@ fn a_bad_probe_counts_as_none() {
     assert!(e.contains("it is `probe` in Luau"), "{e}");
 }
 
-// ── status and pick ─────────────────────────────────────────────────
-
 #[test]
 fn status_gets_the_probe_stat() {
     let def = tool(
@@ -1282,9 +1223,8 @@ fn status_gets_the_probe_stat() {
     let v = ProbeValue { stat: [0.5, 2.0, 0.0, 0.0], data: vec![3.0, 4.0] };
     assert_eq!(status(&p, &ctx(), Some(&v)).as_deref(), Some("0.5 2 0 0 / 4"), "the stat, not the data");
     assert!(errors_of("t.status").is_empty());
-    // An error, or something not a string, is no status.
-    assert_eq!(status(&p, &ctx(), Some(&[0.0, 0.0, 0.0, 1.0].into())), None);
-    assert_eq!(status(&p, &ctx(), Some(&[0.0, 0.0, 0.0, 2.0].into())), None);
+    assert_eq!(status(&p, &ctx(), Some(&[0.0, 0.0, 0.0, 1.0].into())), None, "an error is no status");
+    assert_eq!(status(&p, &ctx(), Some(&[0.0, 0.0, 0.0, 2.0].into())), None, "a non-string is no status");
     let e = errors_of("t.status");
     assert!(e.len() == 1 && e[0].contains("attempt to perform arithmetic"), "{e:?}");
 }
@@ -1332,9 +1272,8 @@ fn pick_returns_checked_params_or_a_message() {
     assert_eq!(got.get::<f32>("amount"), Some(0.25));
     assert_eq!(got.get::<bool>("on"), Some(true));
     assert_eq!(got.get::<i32>("count"), Some(3), "the rest as they were");
-    // Clamped like any write.
     let got = pick(&p, &ctx(), [5.0, 0.3, 0.0], false).params.unwrap();
-    assert_eq!(got.get::<f32>("amount"), Some(1.0));
+    assert_eq!(got.get::<f32>("amount"), Some(1.0), "a pick is clamped like any write");
     assert_eq!(got.get::<bool>("on"), Some(false));
     assert_eq!(
         pick(&p, &ctx(), [0.5, 0.001, 0.5], false),
@@ -1342,15 +1281,11 @@ fn pick_returns_checked_params_or_a_message() {
     );
     assert_eq!(pick(&p, &ctx(), [0.5, 0.95, 0.5], false), Picked::default());
     assert!(errors_of("t.pick").is_empty());
-    // Params that don't check out are a failure: nothing.
-    assert_eq!(pick(&p, &ctx(), [0.5, 0.85, 0.5], false), Picked::default());
+    assert_eq!(pick(&p, &ctx(), [0.5, 0.85, 0.5], false), Picked::default(), "params that don't check out are a failure: nothing");
     let e = errors_of("t.pick");
     assert!(e.len() == 1 && e[0].contains("nope"), "{e:?}");
 }
 
-// ── lens data ───────────────────────────────────────────────────────
-
-/// A tool whose `drag` writes what `ctx` holds under `id` into `p.model`.
 const LENS_READER: &str = r#"
 return { drag = function(p, ctx, id, at)
   local function show(v) return if v == nil then "nil" else tostring(v) end
@@ -1445,8 +1380,6 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
     assert!(errs.len() == 1 && errs[0].contains("readonly"), "{errs:?}");
 }
 
-/// The `ctx.lens_profile` lookup is host work, like a bake's helpers: a slow one (the first
-/// loads the app's lens database) doesn't count toward the hook's time limit.
 #[test]
 fn a_slow_lens_profile_lookup_is_not_timed() {
     use prism_core::io::LensInfo;
@@ -1457,8 +1390,6 @@ fn a_slow_lens_profile_lookup_is_not_timed() {
         }),
         ..App::default()
     };
-    // The loop after the read reaches the interrupt's clock check (every 256th tick), as
-    // RAW Vignette's does.
     let src = r#"return { drag = function(p, ctx)
       local pr = ctx.lens_profile
       local n = 0
@@ -1474,8 +1405,6 @@ fn a_slow_lens_profile_lookup_is_not_timed() {
     assert_eq!(text(&p), "Slow/-0.25/50005000", "{:?}", errors_of("t.lens_slow"));
     assert!(errors_of("t.lens_slow").is_empty());
 }
-
-// ── maths ───────────────────────────────────────────────────────────
 
 #[test]
 fn maths_primitives_give_the_apps_answers() {
@@ -1534,18 +1463,4 @@ fn maths_primitives_give_the_apps_answers() {
     let w = why("bad bradford", 3.0);
     assert!(w.contains("from: y must be above 0"), "{w}");
     assert!(errors_of("t.maths").is_empty());
-}
-
-/// HOST_TYPES names every type `prism.d.luau` exports, so no annotation falls back to the
-/// compiler's userdata guess (which kept table-typed hooks out of native code).
-#[test]
-fn host_types_follow_prism_d_luau() {
-    let declared: Vec<&str> = include_str!("../../../docs/formats/prism.d.luau")
-        .lines()
-        .filter_map(|l| l.strip_prefix("export type "))
-        .map(|l| l.split([' ', '<']).next().unwrap())
-        .collect();
-    let host: Vec<&str> =
-        HOST_TYPES.split("type ").skip(1).map(|t| t.split([' ', '<']).next().unwrap()).collect();
-    assert_eq!(host, declared);
 }

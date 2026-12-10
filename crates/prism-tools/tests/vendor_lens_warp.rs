@@ -1,8 +1,3 @@
-//! Real camera raw files with lens distortion / lateral CA data (DNG warp opcodes, Sony ARW
-//! and Fujifilm RAF makernote tables). Set `PRISM_RAW_SAMPLES` to a folder of raw files to
-//! run; every file that carries a warp is checked for a plausible one, for the Lens
-//! Corrections switches turning it on and off, and for a clean render with it.
-
 mod common;
 
 use prism_core::edit::{RawBlock, StackEntry};
@@ -17,7 +12,6 @@ fn extension(path: &Path) -> Option<String> {
         .map(|e| e.to_ascii_uppercase())
 }
 
-/// Corrected radius → captured radius must stay increasing, and the planes close together.
 fn check_warp(name: &str, w: &LensWarp, size: [f32; 2], vendor: bool) {
     assert!(
         w.test_centre().iter().all(|c| (0.3..=0.7).contains(c)),
@@ -34,7 +28,6 @@ fn check_warp(name: &str, w: &LensWarp, size: [f32; 2], vendor: bool) {
                 "{name}: plane {p} ratio {k} at r={r}"
             );
         }
-        // Lateral CA: red and blue land within a few pixels of green.
         for p in [0, 2] {
             let px = (w.test_ratio(p, r) - w.test_ratio(1, r)).abs() * r * r_px;
             assert!(
@@ -44,7 +37,6 @@ fn check_warp(name: &str, w: &LensWarp, size: [f32; 2], vendor: bool) {
         }
     }
     if vendor {
-        // Sony and Fujifilm warps are normalised to fill the frame: no blank edges.
         let [fw, fh] = size;
         for i in 0..=64 {
             let t = i as f32 / 64.0;
@@ -100,7 +92,6 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
         *warped.entry(ext.clone()).or_default() += 1;
         let size = [img.size.w as f32, img.size.h as f32];
         check_warp(&name, &w, size, ext != "DNG");
-        // The switches decide whether the develop applies it.
         let rec = eng.add_source(img.clone()).unwrap();
         let demosaic = rec.raw.as_ref().unwrap().demosaic.clone();
         let with = |distortion: bool, ca: bool| {
@@ -115,7 +106,6 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
             });
             r
         };
-        // Raw-block tools see the captured frame; the first stack tool sees the warp.
         let applied = |r: &prism_core::EditRecord| {
             let mut r = r.clone();
             let first = r.instance(&geometry);
@@ -128,7 +118,6 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
             !applied(&with(false, false)),
             "{name}: switches off, still warped"
         );
-        // A small render with the warp is finite.
         let scale = 480.0 / img.size.long_edge() as f32;
         let (px, _) = eng
             .render_pixels(&with(true, true), RenderRequest::full(scale))
@@ -145,8 +134,6 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
             w.test_ratio(2, 1.0) / w.test_ratio(1, 1.0) - 1.0,
         );
     }
-    // Coverage: Sony and Fujifilm bodies write the tables on every sample seen so far, so
-    // a folder with either must produce at least one warp.
     for ext in ["ARW", "RAF"] {
         let n = seen.get(ext).copied().unwrap_or(0);
         if n > 0 {
@@ -156,7 +143,6 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
     }
 }
 
-/// An RGB image in display values (0..1), row-major.
 struct Rgb {
     w: usize,
     h: usize,
@@ -168,7 +154,6 @@ impl Rgb {
         self.px.iter().map(|&p| f(p)).collect()
     }
 
-    /// Box-filtered downscale to `w`×`h`.
     fn resize(&self, w: usize, h: usize) -> Rgb {
         let (sx, sy) = (self.w as f32 / w as f32, self.h as f32 / h as f32);
         let mut px = vec![[0.0; 3]; w * h];
@@ -194,9 +179,6 @@ impl Rgb {
 
 const PATCH_HALF: usize = 12;
 
-/// Where the `PATCH_HALF` patch of `a` centred on (`px`, `py`) best matches `b` within
-/// ±`search` px (normalised cross-correlation, sub-pixel by parabola). None for flat patches,
-/// weak matches (score < 0.85) and matches on the search border.
 fn match_patch(
     a: &[f32],
     b: &[f32],
@@ -254,8 +236,6 @@ fn match_patch(
     ])
 }
 
-/// Displacements of `b` relative to `a` on a 28×28 grid: (x, y) about the centre in
-/// half-diagonals, then (dx, dy) in px.
 fn displacements(a: &[f32], b: &[f32], w: usize, h: usize, search: i32) -> Vec<[f32; 4]> {
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     let r = cx.hypot(cy);
@@ -276,10 +256,7 @@ fn displacements(a: &[f32], b: &[f32], w: usize, h: usize, search: i32) -> Vec<[
     out
 }
 
-/// RMS misalignment (px) left after fitting a translation and a uniform scale, which framing
-/// differences explain; what remains is the radial shape the lens correction should remove.
 fn misalignment(d: &[[f32; 4]]) -> f32 {
-    // Least squares for dx = tx + s·x, dy = ty + s·y.
     let n = d.len() as f64;
     let mean = |k: usize| d.iter().map(|p| p[k] as f64).sum::<f64>() / n;
     let (mx, my, mdx, mdy) = (mean(0), mean(1), mean(2), mean(3));
@@ -302,16 +279,10 @@ fn misalignment(d: &[[f32; 4]]) -> f32 {
     (se / n).sqrt() as f32
 }
 
-/// RMS displacement (px) of one colour plane against green: lateral chromatic aberration.
 fn misregistration(d: &[[f32; 4]]) -> f32 {
     (d.iter().map(|p| p[2] * p[2] + p[3] * p[3]).sum::<f32>() / d.len() as f32).sqrt()
 }
 
-/// Real samples against the camera's own JPEG: with the file's distortion data applied the
-/// render lines up with the in-camera corrected JPEG better than without, and red and blue
-/// register on green better than without. One Sony, one Fujifilm and one DNG with a warp
-/// opcode are measured: the `MEASURED` files found in `PRISM_RAW_SAMPLES` (kinds without one
-/// are skipped). Slow; run in release.
 #[test]
 fn lens_corrections_line_up_with_the_cameras_jpeg() {
     let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") else {
@@ -330,9 +301,6 @@ fn lens_corrections_line_up_with_the_cameras_jpeg() {
         .tool(&ToolId::new("builtin.raw.vignette"))
         .unwrap()
         .clone();
-    // Only bodies whose JPEGs are corrected in camera and were checked by hand: Sony
-    // bodies with distortion compensation off (A7 III, A7R V S35) keep uncorrected JPEGs,
-    // and the Fujifilm X-H1 JPEG does not line up better with its RAF's table applied.
     const MEASURED: [&str; 3] = ["Sony_A7RM4.ARW", "Fuji_XT4.RAF", "Leica_Q2.DNG"];
     files.retain(|p| MEASURED.iter().any(|n| p.ends_with(n)));
     let mut table = vec![];

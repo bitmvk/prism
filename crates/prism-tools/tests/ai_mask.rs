@@ -1,6 +1,3 @@
-//! AI masks (`builtin.mask.subject`) with a stand-in model: the bake, the guided lift to
-//! render resolution, the fine-tune controls, and tiling.
-
 mod common;
 use common::*;
 use prism_core::color::WorkingSpace;
@@ -16,7 +13,6 @@ use std::sync::{Arc, Mutex};
 const W: u32 = 640;
 const H: u32 = 480;
 
-/// A disk: the "subject" on a dark background.
 fn inside(x: f32, y: f32) -> bool {
     (x - 300.0).powi(2) + (y - 250.0).powi(2) < 150.0f32.powi(2)
 }
@@ -48,7 +44,6 @@ fn setup(name: &str) -> (Engine, EditRecord, Arc<Threshold>) {
     (eng, rec, runner)
 }
 
-/// Adds a subject mask stack (inverted for Background) and returns (stack, layer source).
 fn add_subject(
     eng: &Engine,
     rec: &mut EditRecord,
@@ -74,7 +69,6 @@ fn mask(eng: &Engine, rec: &EditRecord, ms: InstanceId) -> Vec<f32> {
     m
 }
 
-/// Mean absolute difference from the true disk.
 fn error(m: &[f32]) -> f32 {
     let mut e = 0.0;
     for y in 0..H {
@@ -126,12 +120,9 @@ fn bake_fails_without_a_model_or_a_runner() {
     let mut rec = flat_record(&plain, "ai-no-runner", 0.5);
     let (_, src) = add_subject(&plain, &mut rec, false, |_| {});
     let e = plain.rebake(&mut rec, src).unwrap_err().to_string();
-    // Without the app's models `prism.ml` has none installed.
-    assert!(e.contains("no subject model installed"), "{e}");
+    assert!(e.contains("no subject model installed"), "without the app's models prism.ml has none installed: {e}");
 }
 
-/// The photo-guided upsampling puts the 10 px mask texels' edge back on the photo's edge:
-/// far closer to the true disk than the bilinear upscale of the same mask.
 #[test]
 fn guided_lift_follows_the_photo_edge() {
     let (eng, mut rec, _) = setup("ai-guided");
@@ -211,7 +202,6 @@ fn fine_tune_controls_move_and_soften_the_edge() {
     assert!(soft(&mask(&eng, &rec, ms)) < soft(&base), "feather softens");
 }
 
-/// Tiles see the same mask as one whole-frame pass (the halo covers every window).
 #[test]
 fn tiled_mask_equals_untiled() {
     let (eng, mut rec, _) = setup("ai-tiles");
@@ -229,13 +219,11 @@ fn tiled_mask_equals_untiled() {
     assert!(d < 1e-4, "max diff {d}");
 }
 
-/// An edge in hue alone (equal luminance on both sides) is followed too.
 #[test]
 fn upsampling_follows_an_edge_in_colour_alone() {
     let eng = engine();
     let runner = Arc::new(Threshold(Mutex::default()));
     eng.set_tool_data(MaskModels::new(runner));
-    // Rec.709 luminance of (0.4, 0.1, 0.1) and (0.1, 0.1+k, 0.1) match for k = 0.3 * 0.2126 / 0.7152.
     let k = 0.3 * 0.2126 / 0.7152;
     let data = (0..H)
         .flat_map(|y| (0..W).map(move |x| (x, y)))
@@ -257,7 +245,6 @@ fn upsampling_follows_an_edge_in_colour_alone() {
         ))
         .unwrap();
     let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
-    // The model's mask, as a perfect 64×48 model would draw it: each texel's coverage.
     let (bw, bh) = (MODEL_INPUT, 48);
     let cover = (0..bh)
         .flat_map(|y| (0..bw).map(move |x| (x, y)))
@@ -282,13 +269,9 @@ fn upsampling_follows_an_edge_in_colour_alone() {
         )],
     );
     let e = error(&mask(&eng, &rec, ms));
-    // About 0.7 px off along the edge on average (bilinear: 3 px).
-    assert!(e < 0.003, "error {e}");
+    assert!(e < 0.003, "about 0.7 px off along the edge on average (bilinear: 3 px): error {e}");
 }
 
-/// Stand-in model that, like a real one, sees its input shrunk to `MODEL_INPUT` long edge
-/// (each texel the mean disk coverage of its input px, read back from their grey level).
-/// Logs its input sizes.
 struct Shrinking(Mutex<Vec<Size>>);
 
 impl MaskRunner for Shrinking {
@@ -307,7 +290,6 @@ impl MaskRunner for Shrinking {
         let (iw, ih) = (image.size.w as f32, image.size.h as f32);
         let s = MODEL_INPUT as f32 / iw.max(ih);
         let size = Size::new((iw * s).round() as u32, (ih * s).round() as u32);
-        // Exact box filter: each input px weighted by its overlap with the texel.
         let (sx, sy) = (iw / size.w as f32, ih / size.h as f32);
         let overlap = |a: f32, b: f32, i: u32| (b.min(i as f32 + 1.0) - a.max(i as f32)).max(0.0);
         let values = (0..size.h)
@@ -331,10 +313,6 @@ impl MaskRunner for Shrinking {
     }
 }
 
-/// Two passes: the second runs on the crop around the subject (its extremes plus padding)
-/// at the model's full input size and gives a finer bitmap, set into the first without a
-/// seam. (The guided lift puts this clean disk's edge in place from one pass already, so
-/// the gain shows on real photos, not here.)
 #[test]
 fn two_pass_reruns_the_model_on_the_subject_crop() {
     let one_pass = |refine: Refine| {
@@ -344,7 +322,7 @@ fn two_pass_reruns_the_model_on_the_subject_crop() {
             runner: runner.clone(),
             refine,
             matting: None,
-            subject: None,
+            settings_subject_model: None,
         });
         let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
         eng.rebake(&mut rec, src).unwrap();
@@ -356,22 +334,18 @@ fn two_pass_reruns_the_model_on_the_subject_crop() {
     let (log2, blob2, e2) = one_pass(Refine::TwoPass);
     assert_eq!(log1, vec![Size::new(W / 10, H / 10)]);
     assert_eq!(blob1, (MODEL_INPUT, 48));
-    // Rendered at 3× the model input. The disk spans 300 of 640 px, so its padded crop is
-    // about 0.6 of the frame: the second pass sees it at the model's full 64 px, and the
-    // bitmap is about 64 / 0.6 wide.
-    assert_eq!(log2, vec![Size::new(192, 144), Size::new(64, 64)]);
+    assert_eq!(
+        log2,
+        vec![Size::new(192, 144), Size::new(64, 64)],
+        "rendered at 3× the model input. The disk spans 300 of 640 px, so its padded crop is \
+         about 0.6 of the frame: the second pass sees it at the model's full 64 px, and the \
+         bitmap is about 64 / 0.6 wide"
+    );
     assert!(blob2.0 > blob1.0 * 3 / 2, "{blob2:?}");
-    // On this clean disk one pass is already on the edge; two must stay there too: no seam
-    // or shift (1 px off all round would be 0.003).
     eprintln!("error one pass {e1}, two passes {e2}");
     assert!(e2 < 0.0015, "one pass {e1}, two passes {e2}");
 }
 
-
-/// Stand-in subject model (thresholds at its input size, long edge `input`) with stand-in
-/// matting files `models` (id, tile size) that answer `answer` everywhere, reading the
-/// trimap when `trimap`. Logs the subject runs' input sizes and each matting tile's (file,
-/// crop size, dist values).
 struct WithMatting {
     input: u32,
     models: Vec<(&'static str, u32)>,
@@ -382,7 +356,6 @@ struct WithMatting {
 }
 
 impl WithMatting {
-    /// Files `models` answering 0.5 from the trimap.
     fn new(input: u32, models: Vec<(&'static str, u32)>) -> Self {
         Self {
             input,
@@ -408,7 +381,6 @@ impl MaskRunner for WithMatting {
         _: &WorkingSpace,
     ) -> Result<ModelMask, String> {
         self.runs.lock().unwrap().push(image.size);
-        // At the model's own resolution (long edge `input`), sampled at texel centres.
         let s = self.input as f32 / image.size.w.max(image.size.h) as f32;
         let size = Size::new(
             (image.size.w as f32 * s).round() as u32,
@@ -453,9 +425,6 @@ impl MaskRunner for WithMatting {
     }
 }
 
-/// Bakes a subject mask of a 1200×800 photo (a disk of radius 300 at its centre) with
-/// `runner`, `refine` and preferred matting file `matting`; returns the baked bitmap's size
-/// and values (0..255).
 fn bake_matting(
     name: &str,
     runner: Arc<WithMatting>,
@@ -468,7 +437,7 @@ fn bake_matting(
         runner,
         refine,
         matting: matting.map(String::from),
-        subject: None,
+        settings_subject_model: None,
     });
     let data = (0..h)
         .flat_map(|y| (0..w).map(move |x| (x, y)))
@@ -497,9 +466,6 @@ fn bake_matting(
     (Size::new(blob.width, blob.height), values)
 }
 
-/// Matting: the bake asks for twice the model's input, runs the subject model, then the
-/// matting model on the band's 512 px tiles (the photo's short side is under 1024), and
-/// keeps its alpha in the band and 0 / 1 outside it.
 #[test]
 fn matting_refines_the_band_in_tiles_at_twice_the_model_input() {
     let runner = Arc::new(WithMatting::new(600, vec![("m512", 512), ("m1024", 1024)]));
@@ -507,8 +473,11 @@ fn matting_refines_the_band_in_tiles_at_twice_the_model_input() {
     assert_eq!(*runner.runs.lock().unwrap(), [Size::new(1200, 800)]);
     assert_eq!(size, Size::new(1200, 800));
     let mattes = runner.mattes.lock().unwrap().clone();
-    // A 3 × 2 grid of 512 px tiles; the disk's outline reaches all six.
-    assert_eq!(mattes.len(), 6);
+    assert_eq!(
+        mattes.len(),
+        6,
+        "A 3 × 2 grid of 512 px tiles; the disk's outline reaches all six"
+    );
     assert!(
         (mattes.iter()).all(|m| *m == ("m512".into(), Size::new(512, 512), 2 * 512 * 512)),
         "{mattes:?}"
@@ -516,13 +485,10 @@ fn matting_refines_the_band_in_tiles_at_twice_the_model_input() {
     let at = |x: u32, y: u32| v[(y * 1200 + x) as usize];
     assert_eq!(at(600, 400), 255, "sure foreground");
     assert_eq!(at(20, 20), 0, "sure background");
-    // On the outline (x = 300 at the centre row) the band holds the matting model's 0.5.
-    assert!((127..=128).contains(&at(300, 400)), "{}", at(300, 400));
+    assert!((127..=128).contains(&at(300, 400)), "on the outline (x = 300 at the centre row) the band holds the matting model's 0.5: {}", at(300, 400));
     assert!((127..=128).contains(&at(310, 400)), "{}", at(310, 400));
 }
 
-/// Without a matting model, a matting bake is a plain one: the model's own input size and
-/// no matting runs. Two passes plus matting runs both passes, then matting.
 #[test]
 fn matting_is_skipped_without_a_model_and_follows_two_passes() {
     let runner = Arc::new(WithMatting::new(600, vec![]));
@@ -533,7 +499,6 @@ fn matting_is_skipped_without_a_model_and_follows_two_passes() {
     let runner = Arc::new(WithMatting::new(300, vec![("m512", 512)]));
     let (size, _) =
         bake_matting("ai-matting-two", runner.clone(), Refine::TwoPassMatting, None);
-    // Rendered at 3 × 300 = 900 px: two passes, then matting at that size.
     let runs = runner.runs.lock().unwrap().clone();
     assert_eq!(runs.len(), 2, "{runs:?}");
     assert_eq!(runs[0], Size::new(900, 600));
@@ -541,8 +506,6 @@ fn matting_is_skipped_without_a_model_and_follows_two_passes() {
     assert!(!runner.mattes.lock().unwrap().is_empty());
 }
 
-/// The preferred matting file runs when its tiles fit; one whose tiles don't fit the
-/// input gives way to the largest file that does.
 #[test]
 fn matting_runs_the_preferred_file_when_it_fits() {
     let files = || vec![("fba", 512), ("modnet", 512), ("big", 1024)];
@@ -551,16 +514,12 @@ fn matting_runs_the_preferred_file_when_it_fits() {
     let mattes = runner.mattes.lock().unwrap().clone();
     assert!(!mattes.is_empty() && mattes.iter().all(|m| m.0 == "modnet"), "{mattes:?}");
 
-    // 1024 px tiles don't fit an 800 px tall input: the first 512 px file runs.
     let runner = Arc::new(WithMatting::new(600, files()));
     bake_matting("ai-matting-big", runner.clone(), Refine::Matting, Some("big"));
     let mattes = runner.mattes.lock().unwrap().clone();
     assert!(!mattes.is_empty() && mattes.iter().all(|m| m.0 == "fba"), "{mattes:?}");
 }
 
-/// A file that reads no trimap and calls a tile background where the coarse mask is sure
-/// of the subject is guarded: the subject side of the band keeps the coarse mask, the other
-/// side keeps the file's alpha.
 #[test]
 fn a_tile_from_a_file_without_the_trimap_is_guarded_by_the_coarse_mask() {
     let runner = Arc::new(WithMatting {
@@ -570,11 +529,10 @@ fn a_tile_from_a_file_without_the_trimap_is_guarded_by_the_coarse_mask() {
     });
     let (_, v) = bake_matting("ai-matting-guard", runner, Refine::Matting, None);
     let at = |x: u32, y: u32| v[(y * 1200 + x) as usize];
-    // The disk's outline is at x = 300 on the centre row; the band spans both sides.
-    assert_eq!(at(310, 400), 255, "inside the coarse subject");
+    assert_eq!(at(310, 400), 255, "the disk's outline is at x = 300 on the centre row; the band spans both sides: inside \
+         the coarse subject");
     assert_eq!(at(290, 400), 0, "outside it");
 
-    // The same answer from a file that reads the trimap is kept.
     let runner = Arc::new(WithMatting {
         answer: 0.0,
         ..WithMatting::new(600, vec![("fba", 512)])

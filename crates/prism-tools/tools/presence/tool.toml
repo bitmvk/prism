@@ -4,19 +4,10 @@ name = "Presence"
 icon = "icon.svg"
 placement = "early"
 category = "light"
-# A new Presence goes right after Tone: Exposure -> Levels -> Tone, then Presence.
 advisories = [{ after = "builtin.tone" }]
 
 identity_at_default = true
 
-# Lightroom's Presence group. Processing order: Dehaze -> Texture -> Clarity -> Vibrance &
-# Saturation. When Texture, Clarity and Dehaze are all 0, `pixel_wgsl` runs as a single
-# fusable pixel pass (fusing with adjacent Pixel tools in the stack, Tone among them).
-# Otherwise only the non-default stages dispatch.
-
-# Dehaze's airlight (`probe` in tool.luau) reads no params, only the frame: the sliders don't
-# probe again. Whether it needs the frame at all (`probe_needed`, Dehaze ≠ 0) is part of the
-# probe's cache key anyway.
 probe_params = []
 
 [luau]

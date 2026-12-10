@@ -1,8 +1,5 @@
-//! The photo stage: zoom, pan, pinch, holds, taps and the crop view.
-
 use super::*;
 
-/// The furthest pan the current stage, zoom and aspect allow on each axis.
 fn max_pan(s: &State) -> [f32; 2] {
     let stage = s.zoom.stage_size();
     let fit = s.zoom.fit_rect(stage[0], stage[1], s.preview_aspect());
@@ -24,11 +21,9 @@ fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
     rt.frame(0.0);
 
     let (cx, cy) = rt.find(&param_key(id, &path)).expect("exposure slider");
-    // 80 pt left of centre is well off the thumb (which sits right of centre at +1.5 EV).
     let off_x = cx - 80.0;
     let on_x = cx + 80.0;
 
-    // 1. A single tap off-thumb steps one notch: left of the thumb decreases by 1% of range.
     rt.frame(1.0);
     rt.pointer_down(off_x, cy);
     rt.pointer_up(off_x, cy);
@@ -37,7 +32,6 @@ fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
         (current_scalar(&rt.state, id, &path).unwrap() - 1.4).abs() < 1e-4,
         "left tap steps down one 0.1 EV notch"
     );
-    // Right of the thumb steps back up by the same notch.
     rt.pointer_down(on_x, cy);
     rt.pointer_up(on_x, cy);
     rt.frame(1.0 / 60.0);
@@ -46,7 +40,6 @@ fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
         "right tap steps up one notch"
     );
 
-    // 2. Dragging starting off-thumb moves the value RELATIVELY by the drag delta.
     rt.frame(1.0);
     rt.pointer_down(off_x, cy);
     rt.pointer_move(off_x + 40.0, cy);
@@ -61,7 +54,6 @@ fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
     let after_drag = current_scalar(&rt.state, id, &path).expect("final drag value");
     assert!((after_drag - mid).abs() < 1e-4);
 
-    // 3. Double-tap off-thumb: acts as two step-taps (never resets to default).
     rt.frame(1.0);
     rt.pointer_down(off_x, cy);
     rt.pointer_up(off_x, cy);
@@ -80,7 +72,6 @@ fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
         "second tap off-thumb nudges a second notch instead of resetting: {after_second} vs {after_drag}"
     );
 
-    // 4. Double-tap ON the thumb: resets cleanly to the schema default (0.0).
     let slider_k = param_key(id, &path);
     let slider_rect = rt
         .elements()
@@ -117,9 +108,6 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
     );
     let (px, py) = rt.find("preview").expect("preview");
 
-    // 1. Two-finger touch pinch zooms about the pinch centre via GPU frame transform (deferring
-    //    tile rendering until gesture end), shows reset-zoom, and renders sharp ROI on release
-    //    without rebuilding the full-frame fit proxy.
     let gen_before_pinch = rt.state.generation.load(Ordering::SeqCst);
     rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
     rt.touch(2, TouchPhase::Started, px + 30.0, py, 0.01);
@@ -140,7 +128,6 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
         rt.find("reset-zoom").is_some(),
         "reset-zoom button visible while zoomed"
     );
-    // Release both fingers -> Final sharp tiles (+ margin ring) land immediately.
     rt.touch(2, TouchPhase::Ended, px + 75.0, py, 0.04);
     rt.touch(1, TouchPhase::Ended, px - 75.0, py, 0.05);
     settle(&mut rt, "final pinch tiles", |s| {
@@ -166,7 +153,6 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
         "zoomed pyramid tile rendering must not rebuild the full-frame fit proxy"
     );
 
-    // 2. One-finger drag pans while zoomed and shifts the visible tiles.
     let pan_before = rt.state.zoom.pan;
     let uv_before = rt.state.zoom.visible_uv(rt.state.preview_aspect());
     rt.frame(1.0);
@@ -190,7 +176,6 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
         uv_after
     );
 
-    // 3. Tapping reset-zoom returns to fit and hides the button.
     tap(&mut rt, "reset-zoom");
     settle(&mut rt, "reset zoom", idle);
     assert!(!rt.state.zoom.is_zoomed());
@@ -203,7 +188,6 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
         "no tile elements mounted at fit"
     );
 
-    // 4. Double-tap on photo toggles fit <-> 100%.
     rt.frame(1.0);
     for _ in 0..2 {
         rt.pointer_down(px, py);
@@ -229,7 +213,6 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
 #[test]
 fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
     let mut rt = big_opened();
-    // The Geometry tab: the Crop & Rotate view frames its box and has no free view zoom.
     let id = open_geometry_tab(&mut rt);
     let rotate90 = [Seg::Key("crop".into()), Seg::Key("rotate90".into())];
 
@@ -295,12 +278,10 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
         );
     });
     settle(&mut rt, "cropped", idle);
-    // Close Crop & Rotate: the preview becomes the cropped output.
     close_panel(&mut rt);
     settle(&mut rt, "cropped preview", idle);
     let cropped_frame = rt.state.frame_px;
 
-    // Zoom while the cropped preview is the base.
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom.stage_size();
@@ -312,8 +293,6 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
-    // Re-open Geometry: the panel shows Crop & Rotate, so the preview must become the
-    // uncropped frame; the base and the pyramid tiles both have to follow it.
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "uncropped base and tiles", |s| {
         idle(s)
@@ -376,8 +355,6 @@ fn panning_before_the_rotated_fit_lands_still_refreshes_the_base() {
     });
     let before = rt.state.frame_px;
 
-    // Rotation changes the output frame: `render_inner` sees the new `render_size` differs
-    // from `base_frame_px` and starts a fit refresh directly. Pan before it lands.
     rt.update(|s, _| {
         set_param_value(s, id, &rotate90, ParamValue::Enum(1), Quality::Final);
         assert!(s.rendered.is_pending(), "fit refresh started immediately");
@@ -408,7 +385,6 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
-    // Close the panel and zoom in on the cropped output.
     close_panel(&mut rt);
     settle(&mut rt, "cropped preview", idle);
     rt.update(|s, _| {
@@ -422,8 +398,6 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
-    // Re-open Geometry, pan, and supersede its fit with a render in the same turn:
-    // `base_crop_view` mismatches `crop_view(s)`, so `render` still forces the fit base.
     rt.update(|s, _| {
         tap_tool(s, &ToolId::new("builtin.geometry"));
         let aspect = s.preview_aspect();
@@ -513,8 +487,6 @@ fn pan_stays_clamped_when_the_panel_toggles() {
     settle(&mut rt, "panel open", idle);
     let open_stage = rt.state.zoom.stage_size();
 
-    // Zoom far enough that the image is taller than the stage, then pin the pan to its
-    // bottom limit while the panel is open.
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom.stage_size();
@@ -566,8 +538,6 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
         .tool_ctx(rt.state.rec.as_ref().unwrap(), id)
         .unwrap()
         .frame;
-    // Place the crop rect inside the middle of the frame so its top-left corner stays inside
-    // the zoomed viewport after zooming & panning.
     let start_rect = Rect::new(
         Pt::new(frame.width() * 0.35, frame.height() * 0.35),
         Pt::new(frame.width() * 0.75, frame.height() * 0.75),
@@ -584,7 +554,6 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
     settle(&mut rt, "initial crop", idle);
     rt.frame(0.0);
 
-    // Zoom in 2.5× about the centre and pan slightly.
     let aspect = rt.state.preview_aspect();
     let frame_px = rt.state.frame_px;
     let stage = rt.state.zoom.stage_size();
@@ -604,8 +573,6 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
     let handle_local = widgets::image_to_local(start_rect.min, frame, img);
     let (hx, hy) = (ox + handle_local[0], oy + handle_local[1]);
 
-    // Drag the top-left crop corner handle by (+40, +20) screen points; image-space delta
-    // must match 40/img_w * frame_w and 20/img_h * frame_h.
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx + 40.0, hy + 20.0);
@@ -627,16 +594,14 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
 
 #[test]
 fn crop_handle_drag_updates_rect_and_output_size() {
-    let mut rt = opened(); // 320×200 photo
+    let mut rt = opened();
     let full_w = preview_width(&rt.state);
     let eng = rt.state.engine.clone().unwrap();
 
-    // Open Geometry through the normal toolbar tap flow (starts pending at default 0..100 rect).
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
     rt.frame(0.0);
     rt.frame(1.0);
     rt.frame(0.0);
-    // The crop handles mount once the uncropped base render lands.
     settle(&mut rt, "uncropped base", idle);
     let id = rt.state.pending.as_ref().expect("pending geometry").id;
     let rect_path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
@@ -649,8 +614,6 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
     let img = rt.state.zoom.image_rect(ow, oh, rt.state.preview_aspect());
 
-    // 1. Grab the bottom-right corner handle (comp = 2) and drag inward by (-60, -40) pt.
-    // Nudge 2 pt inward so the press lands strictly inside the preview bounds (well within HIT_R).
     let br = widgets::image_to_local(frame.max, frame, img);
     let (hx, hy) = (ox + br[0] - 2.0, oy + br[1] - 2.0);
     rt.frame(1.0);
@@ -689,7 +652,6 @@ fn crop_handle_drag_updates_rect_and_output_size() {
         "Crop & Rotate keeps showing the uncropped photo under the box"
     );
 
-    // 2. Switch aspect to 1:1 (Enum(2)), reset rect to full, drag top-left inward -> stays square.
     rt.update(|s, _| {
         set_param_value(
             s,
@@ -703,7 +665,6 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     settle(&mut rt, "1:1 aspect", idle);
     rt.frame(0.0);
 
-    // Effective 1:1 rect centered inside 1.0 × 0.625 is [0.1875..0.8125, 0..0.625].
     let eff_tl = Pt::new((1.0 - frame.height()) * 0.5, 0.0);
     let img2 = rt.state.zoom.image_rect(ow, oh, rt.state.preview_aspect());
     let tl = widgets::image_to_local(eff_tl, frame, img2);
@@ -729,7 +690,6 @@ fn crop_handle_drag_updates_rect_and_output_size() {
         "rendered output is square and smaller than 200px: {out2:?}"
     );
 
-    // 3. Rotate 90° CW (portrait pre_crop_frame 0.625 × 1.0) with Free aspect, drag bottom-right.
     rt.update(|s, _| {
         set_param_value(s, id, &aspect_path, ParamValue::Enum(1), Quality::Final);
         set_param_value(
@@ -781,9 +741,7 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
     let rotate = [Seg::Key("geometry".into()), Seg::Key("rotate".into())];
     let scale = [Seg::Key("geometry".into()), Seg::Key("scale".into())];
 
-    // Crop & Rotate is the first tab: its Straighten slider shows, Geometry's sliders don't.
-    assert!(rt.find(&param_key(id, &rotate)).is_none());
-    // The aspect picker sits above Straighten: scroll the panel until the slider shows.
+    assert!(rt.find(&param_key(id, &rotate)).is_none(), "crop & Rotate is the first tab: its Straighten slider shows, Geometry's sliders don't");
     let panel = element_rect(&rt, "panel");
     let slider = element_rect(&rt, &param_key(id, &straighten));
     let (px, py) = (panel[0] + panel[2] * 0.5, panel[1] + panel[3] * 0.5);
@@ -819,7 +777,6 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
     let zoom = current_scalar(&rt.state, id, &scale).unwrap();
     assert_eq!(zoom, 100.0, "Constrain crop waits for the Geometry tab");
 
-    // The Geometry tab's sliders show the real state (scroll back up to the tabs first).
     rt.wheel_xy(px, py, 0.0, 2000.0);
     rt.frame(1.0);
     tap(&mut rt, &format!("tab-{}-geometry", id.0));
@@ -847,7 +804,7 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
 
 #[test]
 fn the_crop_box_maps_onto_the_uncropped_preview() {
-    let mut rt = opened(); // 320×200 photo
+    let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
@@ -871,8 +828,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
         "the edit itself is cropped"
     );
 
-    // Crop & Rotate open: the preview is the straightened photo without the crop.
-    assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
+    assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)), "crop & Rotate open: the preview is the straightened photo without the crop");
     assert_eq!(rt.state.frame_px, (320, 200));
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
     let (pcx, pcy) = rt.find("preview").expect("preview");
@@ -880,9 +836,6 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
     let img = rt.state.zoom.image_rect(ow, oh, rt.state.preview_aspect());
 
-    // The top-left handle sits where the crop's corner is on that preview: grabbing it there
-    // and dragging moves exactly that corner. Mid-drag a preview of another shape lands; the
-    // drag keeps mapping through the image rect it started with.
     let tl = widgets::image_to_local(crop.min, frame, img);
     let (hx, hy) = (ox + tl[0], oy + tl[1]);
     rt.frame(1.0);
@@ -910,7 +863,6 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     );
     assert_eq!(r.max, crop.max, "the opposite corner stayed");
 
-    // The Geometry tab shows the cropped result again.
     tap(&mut rt, &format!("tab-{}-geometry", id.0));
     rt.frame(0.0);
     settle(&mut rt, "geometry tab render", idle);
@@ -937,7 +889,6 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
         );
     };
 
-    // Edits (interactive + final) never raise a toast or status line.
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     check_clean(&rt, "immediately after add_tool");
     settle_checking(&mut rt, "exposure added", idle, |rt, i| {
@@ -974,7 +925,6 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
         check_clean(rt, &format!("final frame {i}"));
     });
 
-    // Zoom (pinch, pan, double-tap, reset) never shows a status bar or toast.
     let (px, py) = rt.find("preview").expect("preview");
     rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
     rt.touch(2, TouchPhase::Started, px + 30.0, py, 0.01);
@@ -1008,7 +958,6 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
 #[test]
 fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     let mut rt = big_opened();
-    // Add geometry (rotate 90°) + exposure (+3 EV), then close panel and zoom in.
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.geometry"));
         let geom_id = s.selected.unwrap();
@@ -1033,7 +982,6 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     close_panel(&mut rt);
     settle(&mut rt, "panel closed", idle);
 
-    // Verify `original_zoomed_record` keeps geometry enabled and disables exposure.
     let eng = rt.state.engine.clone().unwrap();
     let zrec = original_zoomed_record(&eng, rt.state.rec.as_ref().unwrap());
     for entry in &zrec.stack {
@@ -1046,8 +994,6 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
         }
     }
 
-    // Double-tap to zoom in to 100%.
-    // Past the stage's resize, so the photo's centre is where it lands.
     rt.frame(1.0);
     let (px, py) = rt.find("preview").expect("preview");
     for _ in 0..2 {
@@ -1076,7 +1022,6 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
         })
         .collect();
 
-    // Press and hold while zoomed.
     rt.frame(1.0);
     rt.pointer_down(px, py);
     for _ in 0..25 {
@@ -1116,7 +1061,6 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
         );
     }
 
-    // Release: restores edited tiles immediately with NO new render.
     rt.pointer_up(px, py);
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.holding_original);
@@ -1153,7 +1097,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
 
 #[test]
 fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
-    let mut rt = opened(); // 320×200 photo
+    let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
@@ -1180,7 +1124,6 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
     let tl = widgets::image_to_local(crop.min, frame, img);
     let (hx, hy) = (ox + tl[0], oy + tl[1]);
 
-    // Press right on the top-left crop handle, wait > 350ms, then drag it.
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
     for _ in 0..25 {
@@ -1204,7 +1147,6 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
         "handle drag moved the crop corner: {crop:?} -> {after:?}"
     );
 
-    // Holding away from all handles does nothing in the crop view.
     settle(&mut rt, "reframed", idle);
     let (pcx, pcy) = rt.find("preview").expect("preview");
     rt.frame(1.0);
@@ -1225,14 +1167,13 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
 
 #[test]
 fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
-    let mut rt = big_opened(); // 1800×900
+    let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
     let aspect = rt.state.preview_aspect();
     let frame_px = rt.state.frame_px;
     let stage = rt.state.zoom.stage_size();
     let centre = [stage[0] * 0.5, stage[1] * 0.5];
 
-    // 1. Zooming to 1600% displays "1600% · Fit" on the reset pill.
     rt.update(|s, _| {
         let z1600 = s.zoom.one_to_one_zoom(frame_px) * 16.0;
         s.zoom.zoom_at(z1600, centre, aspect, frame_px);
@@ -1247,7 +1188,6 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
         "reset pill must show real 1600% zoom"
     );
 
-    // 2. Repeated two-finger pinch-in gestures and extreme zoom_at clamp strictly at 3200%.
     let (px, py) = rt.find("preview").expect("preview");
     for round in 0..4 {
         let t0 = 1.0 + round as f64;
@@ -1284,7 +1224,6 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
         "reset pill must show 3200% · Fit"
     );
 
-    // 3. Pan clamping stays valid even at the extreme corners of 3200% zoom.
     for [dx, dy] in [[1e7, 1e7], [-1e7, -1e7], [1e7, -1e7], [-1e7, 1e7]] {
         rt.update(|s, _| s.zoom.pan_by(dx, dy, aspect));
         let max = max_pan(&rt.state);
@@ -1306,13 +1245,11 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
         );
     }
 
-    // 4. Reset pill returns to fit cleanly, and double-tap still toggles fit <-> 100%.
     tap(&mut rt, "reset-zoom");
     settle(&mut rt, "reset from 3200%", idle);
     assert!(!rt.state.zoom.is_zoomed());
     assert_photo_visible_this_frame(&rt, "after reset from 3200%");
 
-    // Past the stage's resize, so the photo's centre is where it lands.
     rt.frame(1.0);
     let (px, py) = rt.find("preview").expect("preview");
     for _ in 0..2 {
@@ -1331,7 +1268,7 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
 #[test]
 fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
 
-    let mut rt = big_opened(); // 1800×900
+    let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
@@ -1354,7 +1291,6 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     let centre = [stage[0] * 0.5, stage[1] * 0.5];
     let pyramid = tiles::Pyramid::new(frame_px);
 
-    // Helper: the nearest flag of every photo tile slot inside the preview.
     let tile_nearest_flags = |rt: &Runtime<State>| -> Vec<bool> {
         let els = rt.elements();
         let preview_el = els
@@ -1375,7 +1311,6 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
                     return false;
                 }
                 let r = slot.rect;
-                // Exclude small UI icons and the full `preview-fit` base rect.
                 let is_fit = (r[0] - fr[0]).abs() < 2.0
                     && (r[1] - fr[1]).abs() < 2.0
                     && (r[2] - fr[2]).abs() < 2.0
@@ -1388,12 +1323,10 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
                     && r[1] < pr[1] + pr[3]
                     && r[1] + r[3] > pr[1]
             })
-            // `GpuImage::paint`'s nearest flag.
             .map(|slot| slot.data[0] > 0.5)
             .collect()
     };
 
-    // 1. Below 100% (downscaled level 0): tiles use Linear sampling.
     rt.update(|s, _| {
         s.zoom.zoom_at(1.2, centre, aspect, frame_px);
         s.render(Quality::Final);
@@ -1412,7 +1345,6 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
         "downscaled tiles below 100% use Linear sampling: {flags_below:?}"
     );
 
-    // 2. Zoom to 100% and settle (renders 1:1 visible tiles + 1-tile margin ring).
     rt.update(|s, _| {
         let z100 = s.zoom.one_to_one_zoom(frame_px);
         s.zoom.zoom_at(z100, centre, aspect, frame_px);
@@ -1428,8 +1360,6 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
         Some(pyramid.max_level)
     );
 
-    // 3. Zoom further past 100% -> 400% -> 1600% -> 3200%: ZERO new tile renders, and
-    //    every displayed tile uses Nearest sampling!
     for mult in [4.0f32, 16.0, 32.0] {
         rt.update(|s, _| {
             let z = s.zoom.one_to_one_zoom(frame_px) * mult;
@@ -1453,8 +1383,6 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
         );
     }
 
-    // 4. Pan far across the image at 1600% into uncached regions: only 1:1 tiles are requested,
-    //    never any level past `pyramid.max_level`.
     rt.update(|s, _| {
         let z1600 = s.zoom.one_to_one_zoom(frame_px) * 16.0;
         s.zoom.zoom_at(z1600, centre, aspect, frame_px);
@@ -1470,7 +1398,6 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
         "tile requests must never exceed level 1:1"
     );
 
-    // 5. Press-and-hold Original at 1600% uses 1:1 original tiles and restores edited on release.
     let (px, py) = rt.find("preview").expect("preview");
     let jobs_before_hold = rt.state.tile_worker.jobs_submitted();
     rt.frame(1.0);
@@ -1499,13 +1426,11 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     );
 }
 
-/// Zoomed far in, the photo shows its magnified pixels and nothing over them: no pixel grid
-/// (no 1-physical-px lines over the photo) at 600 %, 1600 % or 3200 %.
 #[test]
 fn high_zoom_draws_no_pixel_grid() {
     use rune::render::KIND_RECT;
 
-    let mut rt = big_opened(); // 1800×900
+    let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
     let aspect = rt.state.preview_aspect();
     let frame_px = rt.state.frame_px;
@@ -1540,7 +1465,7 @@ fn high_zoom_draws_no_pixel_grid() {
 
 #[test]
 fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
-    let mut rt = big_opened(); // 1800×900
+    let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
@@ -1552,8 +1477,6 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
         .frame;
     rt.frame(0.0);
 
-    // The crop view frames its box: a box 1/16 of the fit's 1:1 width (and wider than tall,
-    // so its width sets the zoom) is framed at 1600 %.
     let aspect = rt.state.preview_aspect();
     let frame_px = rt.state.frame_px;
     let stage = rt.state.zoom.stage_size();
@@ -1595,8 +1518,6 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     let handle_local = widgets::image_to_local(start_rect.min, frame, img);
     let (hx, hy) = (ox + handle_local[0], oy + handle_local[1]);
 
-    // Grab the top-left handle and drag it inward by (+32, +16) pt: it maps through the
-    // 1600 % view.
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx + 32.0, hy + 16.0);
@@ -1620,9 +1541,7 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
 fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() {
     use rune::TouchPhase;
 
-    let mut rt = big_opened(); // 1800×900
-    // Vignette in the stack, its panel closed: with a panel open a tap on the photo closes it
-    // instead (`tap_closes_panel`).
+    let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
     settle(&mut rt, "vignette added", idle);
     close_panel(&mut rt);
@@ -1634,7 +1553,6 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
     let mut touch_id: u64 = 100;
     let mut touch_t: f64 = 1.0;
 
-    // Varied intervals between 100 ms and 350 ms, varied positions & thumb drift between taps.
     let intervals_ms = [100u64, 140, 185, 230, 275, 315, 350, 120, 250, 340];
     let offsets: &[(f32, f32)] = &[
         (-80.0, -50.0),
@@ -1648,7 +1566,6 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
         (-65.0, -65.0),
         (55.0, 65.0),
     ];
-    // Realistic phone finger drift (12–34 pt) between tap 1 and tap 2 — far larger than 4 pt!
     let drifts: &[(f32, f32)] = &[
         (14.0, -10.0),
         (-22.0, 16.0),
@@ -1665,24 +1582,18 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
         let (ox, oy) = offsets[round % offsets.len()];
         let (dx2, dy2) = drifts[round % drifts.len()];
 
-        // Exercise transitions right before selected rounds:
         let x1 = (pcx + ox).clamp(pcx - stage[0] * 0.4, pcx + stage[0] * 0.4);
-        // Both taps land on the 2:1 photo (taps off it neither zoom nor hide the controls),
-        // which at fit is half the stage's width tall.
         let y1 = pcy + oy * 0.5;
         let x2 = x1 + dx2;
         let y2 = y1 + dy2;
         if round == 5 {
-            // Round 5 starts zoomed: pan first, then double-tap MUST still return to fit.
-            assert!(rt.state.zoom.is_zoomed());
+            assert!(rt.state.zoom.is_zoomed(), "round 5 starts zoomed: pan first, then double-tap MUST still return to fit");
             rt.pointer_down(pcx, pcy);
             rt.pointer_move(pcx + 45.0, pcy - 25.0);
             rt.pointer_up(pcx + 45.0, pcy - 25.0);
             rt.frame(1.0 / 60.0);
         }
         if round == 8 {
-            // Round 8 starts at fit: pinch-out leaving tiny 0.5% residual (`zoom = 1.005 <= 1.01`).
-            // Under the 1% rule, double-tap MUST zoom to 100% (not silently stay at fit!).
             let aspect = rt.state.preview_aspect();
             rt.update(|s, _| {
                 s.zoom
@@ -1691,8 +1602,6 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
             rt.frame(1.0 / 60.0);
         }
         if round == 11 {
-            // Round 11 starts zoomed: two-finger pinch to intermediate zoom (1.35x, > 1% from fit).
-            // Double-tap after pinch MUST return to fit cleanly.
             touch_id += 2;
             let (f1, f2) = (touch_id, touch_id + 1);
             rt.touch(f1, TouchPhase::Started, pcx - 40.0, pcy, touch_t);
@@ -1706,19 +1615,16 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
             assert!(rt.state.zoom.zoom > 1.01);
         }
 
-        // Pause cleanly between separate double-taps except on rounds 14-15 (back-to-back test!).
         if round != 15 {
             rt.frame(0.6);
         }
 
         let pan_before = rt.state.zoom.pan;
 
-        // Alternate between touch double-taps (with slight finger jitter on tap 1) and pointer taps.
         if round % 2 == 0 {
             touch_id += 2;
             let (t1, t2) = (touch_id, touch_id + 1);
             rt.touch(t1, TouchPhase::Started, x1, y1, touch_t);
-            // Tiny 4 pt finger roll during tap 1 (within 8 pt touch slop) must NOT start a pan!
             rt.touch(t1, TouchPhase::Moved, x1 + 3.0, y1 - 2.5, touch_t + 0.01);
             rt.touch(t1, TouchPhase::Ended, x1 + 3.0, y1 - 2.5, touch_t + 0.02);
             rt.frame(1.0 / 60.0);
@@ -1747,7 +1653,6 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
         }
 
         expect_zoomed = !expect_zoomed;
-        // Double-tap animates smoothly over ZOOM_ANIM_SECS (~220 ms); step through completion.
         for _ in 0..25 {
             if rt.state.zoom_anim.is_none() {
                 break;
@@ -1792,7 +1697,7 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
 
 #[test]
 fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame_renders() {
-    let mut rt = big_opened(); // 1800×900
+    let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
     let prev_rect = rt
         .elements()
@@ -1811,8 +1716,6 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
             .zoom
             .compute_zoom_at(expected_100, anchor_local, aspect, rt.state.frame_px);
 
-    // 1. Double-tap from fit -> 100%: animates smoothly over ~220 ms, requests tiles ONCE for
-    //    the target view, and issues zero intermediate renders per animation frame.
     rt.frame(1.0);
     rt.pointer_down(anchor[0], anchor[1]);
     rt.pointer_up(anchor[0], anchor[1]);
@@ -1827,7 +1730,6 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
     let gen_after_start = rt.state.generation.load(Ordering::SeqCst);
     let jobs_after_start = rt.state.tile_worker.jobs_submitted();
 
-    // Mid-animation (~80 ms in): zoom is strictly between 1.0 and target, with zero extra renders.
     for _ in 0..5 {
         rt.frame(1.0 / 60.0);
     }
@@ -1847,7 +1749,6 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
         "tiles scheduled once for target view, never per animation frame"
     );
 
-    // Finish animation and settle sharp tiles.
     settle(&mut rt, "double-tap 100% anim + tiles", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
@@ -1855,7 +1756,6 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
     assert!((rt.state.zoom.pan[0] - expected_pan[0]).abs() < 1e-2);
     assert!((rt.state.zoom.pan[1] - expected_pan[1]).abs() < 1e-2);
 
-    // 2. Double-tap back to fit animates smoothly to 1.0 and [0, 0].
     rt.frame(1.0);
     for _ in 0..2 {
         rt.pointer_down(anchor[0], anchor[1]);
@@ -1875,7 +1775,6 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
     assert!(!rt.state.zoom.is_zoomed());
     assert_eq!(rt.state.zoom.pan, [0.0, 0.0]);
 
-    // 3. Double-tap to 100% again, then tap reset-zoom pill -> animates back to fit the same way.
     rt.frame(1.0);
     for _ in 0..2 {
         rt.pointer_down(px, py);
@@ -1908,7 +1807,7 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
 
 #[test]
 fn zoom_animation_rebakes_when_the_preview_aspect_changes() {
-    let mut rt = big_opened(); // 1800×900, aspect 2:1
+    let mut rt = big_opened();
     rt.frame(1.0);
     let pr = rt
         .elements()
@@ -1929,8 +1828,6 @@ fn zoom_animation_rebakes_when_the_preview_aspect_changes() {
     for _ in 0..4 {
         rt.frame(1.0 / 60.0);
     }
-    // Rotate the output frame mid-animation: the baked baseline must be re-clamped for the
-    // new aspect, and the live transform must use it, or the photo jumps.
     rt.update(|s, _| {
         let (w, h) = s.frame_px;
         s.frame_px = (h, w);
@@ -1960,13 +1857,9 @@ fn zoom_animation_rebakes_when_the_preview_aspect_changes() {
     settle(&mut rt, "aspect-change animation", idle);
 }
 
-/// A double-tap drag zooms about the tap point the whole way: the photo point under it
-/// stays put, even once an edge of the photo would pass the stage's edge (the pan used to
-/// clamp each step, so that edge stuck and the point drifted). The release eases the pan
-/// back in bounds.
 #[test]
 fn double_tap_drag_zooms_about_the_tap_point() {
-    let mut rt = big_opened(); // 1800×900: wide photo on a tall stage
+    let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
     let stage = element_rect(&rt, "preview");
     let (px, py) = rt.find("preview").expect("preview");
@@ -2007,7 +1900,6 @@ fn double_tap_drag_zooms_about_the_tap_point() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.zoom_anim.is_some_and(|a| a.free), "the release eases back");
     assert!(rt.state.zoom.free_pan.get());
-    // A press mid-ease stops it in bounds: a pan from there moves the photo at once.
     rt.frame(0.05);
     assert!(rt.state.zoom_anim.is_some(), "still easing");
     rt.pointer_down(px, py);
@@ -2040,7 +1932,7 @@ fn double_tap_drag_zooms_about_the_tap_point() {
 
 #[test]
 fn a_double_tap_zooms_about_the_tap_point_without_stopping_at_an_edge() {
-    let mut rt = big_opened(); // 1800×900: wide photo on a tall stage
+    let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
     let stage = element_rect(&rt, "preview");
     let (px, py) = rt.find("preview").expect("preview");
@@ -2062,8 +1954,6 @@ fn a_double_tap_zooms_about_the_tap_point_without_stopping_at_an_edge() {
     rt.frame(1.0 / 60.0);
     let anim = rt.state.zoom_anim.expect("the double tap animates");
     assert!(anim.free && anim.anchor.is_some(), "{anim:?}");
-    // Through the animation the zoom only grows and the point under the tap drifts
-    // steadily to where it ends, with no part held at an edge.
     let (mut last_zoom, mut last_drift) = (rt.state.zoom.zoom, 0.0f32);
     let mut path = Vec::new();
     while rt.state.zoom_anim.is_some() {
@@ -2086,11 +1976,10 @@ fn a_double_tap_zooms_about_the_tap_point_without_stopping_at_an_edge() {
 
 #[test]
 fn a_double_tap_drag_back_to_fit_centres_the_photo_only_after_the_release() {
-    let mut rt = big_opened(); // 1800×900
+    let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
     let (px, py) = rt.find("preview").expect("preview");
     let anchor = [px + 40.0, py - 50.0];
-    // Zoomed in by a double tap first, so the drag starts off-centre.
     rt.frame(1.0);
     rt.pointer_down(anchor[0], anchor[1]);
     rt.pointer_up(anchor[0], anchor[1]);
@@ -2099,7 +1988,6 @@ fn a_double_tap_drag_back_to_fit_centres_the_photo_only_after_the_release() {
     rt.pointer_up(anchor[0], anchor[1]);
     settle(&mut rt, "zoomed in", |s| s.zoom_anim.is_none() && idle(s));
     assert!(rt.state.zoom.is_zoomed());
-    // A second tap held, dragged up past fit.
     let at = [px - 60.0, py + 80.0];
     rt.frame(1.0);
     rt.pointer_down(at[0], at[1]);
@@ -2128,13 +2016,11 @@ fn a_double_tap_drag_back_to_fit_centres_the_photo_only_after_the_release() {
 
 #[test]
 fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestures() {
-    let mut rt = big_opened(); // 1800×900
+    let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
     let (px, py) = rt.find("preview").expect("preview");
     let anchor = [px + 25.0, py - 15.0];
 
-    // 1. Second tap held down + drag down -> zooms in continuously, never triggers Original hold,
-    //    never triggers 1-finger pan, and defers tile scheduling until release.
     rt.frame(1.0);
     rt.pointer_down(anchor[0], anchor[1]);
     rt.pointer_up(anchor[0], anchor[1]);
@@ -2144,7 +2030,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
     let jobs0 = rt.state.tile_worker.jobs_submitted();
     for step in 1..=10 {
         rt.pointer_move(anchor[0], anchor[1] + step as f32 * 22.0);
-        rt.frame(0.05); // 500 ms total > HOLD_ORIGINAL_MS (300 ms)
+        rt.frame(0.05);
         assert!(
             !rt.state.holding_original,
             "double-tap-drag must never activate Original hold"
@@ -2166,7 +2052,6 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
         "zero mid-gesture tile jobs during double-tap-drag"
     );
 
-    // Dragging back up zooms out continuously.
     rt.pointer_move(anchor[0], anchor[1] + 50.0);
     rt.frame(1.0 / 60.0);
     let zoomed_mid = rt.state.zoom.zoom;
@@ -2175,7 +2060,6 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
         "dragging up zoomed back out smoothly: {zoomed_in} -> {zoomed_mid}"
     );
 
-    // Release ends the gesture and immediately schedules sharp tiles once.
     rt.pointer_up(anchor[0], anchor[1] + 50.0);
     settle(&mut rt, "double-tap-drag sharp tiles", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
@@ -2189,7 +2073,6 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
         "release keeps the exact final zoom level"
     );
 
-    // 2. Does not conflict with plain double-tap: double-tap without drag returns cleanly to fit.
     rt.frame(1.0);
     for _ in 0..2 {
         rt.pointer_down(px, py);
@@ -2199,7 +2082,6 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
     settle(&mut rt, "plain double-tap back to fit", idle);
     assert!(!rt.state.zoom.is_zoomed());
 
-    // 3. Does not conflict with on-canvas crop handle drags or double-tap handle reset.
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry opened", idle);
     let gid = rt.state.selected.unwrap();
@@ -2256,11 +2138,10 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
 #[test]
 fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_scheduling() {
     use rune::TouchPhase;
-    let mut rt = big_opened(); // 1800×900
+    let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
     let (px, py) = rt.find("preview").expect("preview");
 
-    // 1. Multi-step two-finger pinch from fit -> ~400%: ZERO engine/tile scheduling during move.
     let gen0 = rt.state.generation.load(Ordering::SeqCst);
     let jobs0 = rt.state.tile_worker.jobs_submitted();
     let live_before = rt.live_only_events();
@@ -2293,7 +2174,6 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
         "live_only warnings during pinch: {:?}",
         rt.live_only_warnings()
     );
-    // Gesture end schedules sharp tiles immediately.
     rt.touch(2, TouchPhase::Ended, px + 150.0, py, t + 0.01);
     rt.touch(1, TouchPhase::Ended, px - 150.0, py, t + 0.012);
     rt.frame(1.0 / 60.0);
@@ -2305,11 +2185,9 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
-    // 2. Multi-step one-finger pan: ZERO engine/tile scheduling during move, immediate on release.
     rt.frame(1.0);
     rt.pointer_down(px, py);
     rt.frame(1.0 / 60.0);
-    // Record counters after pointer_down has been processed (which may speculatively queue Original).
     let gen_pan = rt.state.generation.load(Ordering::SeqCst);
     let jobs_pan = rt.state.tile_worker.jobs_submitted();
     let live_pan = rt.live_only_events();
@@ -2344,12 +2222,11 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
 
 #[test]
 fn unphased_ctrl_wheel_and_notched_wheel_zoom_end_and_schedule_sharp_tiles() {
-    let mut rt = big_opened(); // 1800×900
+    let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
     let (px, py) = rt.find("preview").expect("preview");
     let at = [px + 60.0, py + 40.0];
 
-    // Ctrl+wheel arrives as unphased `Moved` ticks and never sends `Ended`.
     let jobs0 = rt.state.tile_worker.jobs_submitted();
     rt.magnify_event(MagnifyEvent::new(0.5).at(at[0], at[1]).wheel(true));
     rt.frame(1.0 / 60.0);
@@ -2366,7 +2243,6 @@ fn unphased_ctrl_wheel_and_notched_wheel_zoom_end_and_schedule_sharp_tiles() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
-    // A notched wheel pan while zoomed is also unphased (no `Ended`).
     let gen1 = rt.state.generation.load(Ordering::SeqCst);
     let pan_before = rt.state.zoom.pan;
     rt.wheel_event(
@@ -2399,7 +2275,6 @@ fn photo_stage_resize_animates_smoothly_without_per_frame_renders() {
     rt.frame(0.5);
     let gen_before = rt.state.generation.load(Ordering::SeqCst);
 
-    // Open Tone (0 -> PANEL_H panel): stage animates smoothly over ~220ms with zero renders.
     tap(&mut rt, "tool-builtin.tone");
     assert!(
         rt.state.stage_anim.is_some(),
@@ -2442,7 +2317,6 @@ fn a_touch_pan_over_the_sliders_scrolls_the_panel() {
     rt.frame(0.5);
     let key = param_key(id, &exposure);
     let track = element_rect(&rt, &key);
-    // From the overhang over the next name line and from the track zone.
     for (n, dy) in [20.0, 0.0].into_iter().enumerate() {
         let start = element_rect(&rt, &key)[1];
         let (x, y) = (track[0] + 30.0, start + 24.0 + dy);
@@ -2470,7 +2344,7 @@ fn a_touch_pan_over_the_sliders_scrolls_the_panel() {
 
 #[test]
 fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
-    let mut rt = big_opened(); // 1800×900
+    let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
     let prev_rect = element_rect(&rt, "preview");
     let cx = prev_rect[0] + prev_rect[2] * 0.5;
@@ -2483,7 +2357,6 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
         rt.frame(1.0 / 60.0);
     };
 
-    // 1. A tap waits out the double-tap window, then hides everything but the photo.
     tap_photo(&mut rt);
     assert!(rt.state.pending_chrome_toggle.is_some(), "tap is pending");
     assert!(!rt.state.chrome_hidden, "deferred until the window elapses");
@@ -2500,7 +2373,6 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
         "the photo takes the room: {hidden_stage:?} vs {prev_rect:?}"
     );
 
-    // 2. Double-tap still zooms while hidden, and toggles nothing.
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
     rt.pointer_up(cx, cy);
@@ -2512,7 +2384,6 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     assert!(rt.state.chrome_hidden, "a double-tap is not a toggle");
     assert!(!shown(&rt, "reset-zoom"), "no zoom pill while hidden");
 
-    // 3. One finger pans while hidden.
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
     rt.pointer_move(cx - 40.0, cy);
@@ -2522,7 +2393,6 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
     assert!(pan[0] < -1.0, "panned left: {pan:?}");
 
-    // 4. Another tap shows the controls again, keeping zoom and pan.
     tap_photo(&mut rt);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
     assert!(!rt.state.chrome_hidden, "the tap showed the controls");
@@ -2559,8 +2429,6 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
         (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
     };
 
-    // 1. Crop & Rotate (tool canvas with handles) open: a single tap does NOT hide anything
-    //    (the view stays framed on the box: it has no free zoom).
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry open", idle);
@@ -2576,13 +2444,11 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
         "single tap must not hide the controls while Crop & Rotate handles are active"
     );
 
-    // 2. Armed eyedropper: single tap samples and does NOT hide anything.
     rt.update(|s, _| {
         s.selected = None;
         add_tool(s, &ToolId::new("builtin.white_balance"));
     });
     settle(&mut rt, "wb open", idle);
-    // Leaving the crop view returned to fit; zoom in for this part.
     zoom_in(&mut rt);
     let wb_id = rt.state.selected.expect("wb selected");
     tap(&mut rt, &format!("eyedropper-{}-#pick", wb_id.0));
@@ -2599,7 +2465,6 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
         "single tap must not hide the controls while eyedropper is armed"
     );
 
-    // 3. Brush mask screen active: single tap paints and does NOT hide anything.
     rt.update(|s, _| {
         eyedropper::disarm(s);
     });
@@ -2618,9 +2483,6 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
     );
 }
 
-/// The crop box's corner handles (and so its edges), with their touch areas, are fully
-/// inside the photo stage:
-/// the fit leaves room around the photo while a crop is edited.
 #[test]
 fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
     for size in [(390.0, 844.0), (1200.0, 800.0)] {
@@ -2639,7 +2501,6 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
             .state
             .zoom
             .image_rect(stage[2], stage[3], rt.state.preview_aspect());
-        // At least half the touch area of each corner, not only the drawn handle.
         let r = FIT_MARGIN - 0.01;
         for [x, y] in [
             [img[0], img[1]],
@@ -2652,13 +2513,11 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
                 "{size:?}: handle at {x},{y} must be inside the stage {stage:?}"
             );
         }
-        // The photo itself is drawn in that inset rect.
         let fit = element_rect(&rt, "preview-fit");
         assert!(
             (fit[0] - (stage[0] + img[0])).abs() < 0.5 && (fit[2] - img[2]).abs() < 0.5,
             "{size:?}: photo {fit:?} vs inset fit {img:?}"
         );
-        // Outside the crop view the photo keeps the same margin.
         tap(&mut rt, &format!("tab-{}-geometry", id.0));
         rt.frame(0.0);
         let stage = element_rect(&rt, "preview");
@@ -2673,8 +2532,6 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
     }
 }
 
-/// The crop box as the crop view shows it (in the view's params, see
-/// `State::crop_view_params`).
 fn crop_rect_of(rt: &Runtime<State>, id: InstanceId) -> Rect {
     match crate::crop_frame::shown_value(
         &rt.state,
@@ -2686,18 +2543,15 @@ fn crop_rect_of(rt: &Runtime<State>, id: InstanceId) -> Rect {
     }
 }
 
-/// The 320×200 test photo's frame in geometry units.
 fn test_frame() -> Rect {
     Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0))
 }
 
-/// The stage point at the centre of crop box `r` (frame units).
 fn crop_centre_on_screen(origin: [f32; 2], img: [f32; 4], r: Rect) -> (f32, f32) {
     let c = widgets::image_to_local(r.center(), test_frame(), img);
     (origin[0] + c[0], origin[1] + c[1])
 }
 
-/// The view shows crop box `id` framed: it fills the stage less the fit inset.
 fn assert_framed(rt: &Runtime<State>, id: InstanceId, what: &str) {
     let (z, pan) = crate::crop_frame::framed_for(&rt.state, id).expect("a crop box");
     let zoom = &rt.state.zoom;
@@ -2720,12 +2574,9 @@ fn geometry_scale(rt: &Runtime<State>, id: InstanceId) -> f32 {
     .expect("geometry.scale")
 }
 
-/// Coming back to the crop view frames the box on the first frame, before the uncropped
-/// photo has rendered: the cropped photo on screen already sits in the box, and the frame
-/// around it stays the stage's background (not white) until the render lands.
 #[test]
 fn re_entering_the_crop_view_frames_the_box_at_once() {
-    let mut rt = opened(); // 320×200
+    let mut rt = opened();
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
     let (id, _, _) = open_crop(&mut rt, crop);
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
@@ -2748,13 +2599,9 @@ fn re_entering_the_crop_view_frames_the_box_at_once() {
     assert_framed(&rt, id, "once it lands");
 }
 
-/// In the crop view the box fills the stage, and a one-finger drag anywhere moves the crop:
-/// the photo slides under the box with the finger (so the crop moves the other way) while
-/// the box stays framed. The crop keeps its size, stops at the photo's edges, and each move
-/// is one edit.
 #[test]
 fn a_one_finger_drag_in_the_crop_view_moves_the_crop() {
-    let mut rt = opened(); // 320×200: frame 1 × 0.625
+    let mut rt = opened();
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
     let (id, origin, img) = open_crop(&mut rt, crop);
     assert!(rt.state.zoom.is_zoomed(), "the box fills the stage");
@@ -2788,8 +2635,6 @@ fn a_one_finger_drag_in_the_crop_view_moves_the_crop() {
     );
     assert_framed(&rt, id, "after the move");
 
-    // Anywhere: a press outside the box (below it, clear of the handles) moves it too, and
-    // far enough it stops at the photo's edges.
     rt.frame(0.0);
     let stage = element_rect(&rt, "preview");
     let img = rt
@@ -2818,10 +2663,8 @@ fn a_one_finger_drag_in_the_crop_view_moves_the_crop() {
     assert_framed(&rt, id, "after the clamped move");
 }
 
-/// In the crop view a hold or a double-tap does nothing: no original, no zoom, no edit.
 #[test]
 fn hold_and_double_tap_in_the_crop_view_do_nothing() {
-    // A stage narrower than the 320 px photo, so a double-tap zoom would be a real zoom.
     let mut rt = opened_at((260.0, 600.0));
     let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.8, 0.5));
     let (id, origin, img) = open_crop(&mut rt, crop);
@@ -2851,10 +2694,6 @@ fn hold_and_double_tap_in_the_crop_view_do_nothing() {
     assert_eq!(rt.state.history.len(history::Dir::Undo), undo, "no edit");
 }
 
-/// A pinch in the crop view resizes the crop about the point under the fingers (here the
-/// box centre), keeping its aspect:
-/// spreading the fingers zooms the photo in under the box (a tighter crop), pinching
-/// zooms back out. The box stays framed.
 #[test]
 fn a_pinch_in_the_crop_view_resizes_the_crop() {
     let mut rt = opened();
@@ -2894,8 +2733,6 @@ fn a_pinch_in_the_crop_view_resizes_the_crop() {
     assert_framed(&rt, id, "after the second pinch");
 }
 
-/// An off-centre pinch in the crop view zooms toward the fingers: the photo point under them
-/// keeps its place in the box, so it stays put on screen once the box is framed again.
 #[test]
 fn a_crop_view_pinch_zooms_about_the_fingers() {
     let mut rt = opened();
@@ -2906,7 +2743,6 @@ fn a_crop_view_pinch_zooms_about_the_fingers() {
         let img = rt.state.zoom.image_rect(stage[2], stage[3], rt.state.preview_aspect());
         widgets::local_to_image(x - stage[0], y - stage[1], test_frame(), img)
     };
-    // Up and left of the box centre, inside the box.
     let img = rt.state.zoom.image_rect(stage[2], stage[3], rt.state.preview_aspect());
     let at = widgets::image_to_local(Pt::new(0.35, 0.2), test_frame(), img);
     let (x, y) = (stage[0] + at[0], stage[1] + at[1]);
@@ -2933,16 +2769,11 @@ fn a_crop_view_pinch_zooms_about_the_fingers() {
     );
 }
 
-/// Pinching out with the crop already at the full frame changes nothing, so it writes no
-/// edit and starts no render (each used to re-render the whole photo, on top of any tile
-/// batch still running). Neither does a pinch that tightens the crop and then opens it
-/// back to the full frame: the box ends where the edit has it.
 #[test]
 fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
     let mut rt = opened();
     let (id, _, _) = open_crop(&mut rt, test_frame());
     let (x, y) = rt.find("preview").expect("preview");
-    // Whether a preview render was requested on any frame of the pinch.
     let pinch = |rt: &mut Runtime<State>, deltas: &[f32]| -> bool {
         let mut rendered = false;
         rt.frame(1.0);
@@ -2977,31 +2808,22 @@ fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
     assert_eq!(edits(&rt), before, "nothing written");
     assert_eq!(crop_rect_of(&rt, id), test_frame());
 
-    // In and back out: nothing to commit at the end.
     assert!(!pinch(&mut rt, &[0.3, 0.3, -0.9]), "no render");
     assert_eq!(edits(&rt), before, "nothing written");
     assert_eq!(crop_rect_of(&rt, id), test_frame());
 }
 
-/// Crop & Rotate ignores Constrain crop (it belongs to the Geometry tab). With a Geometry
-/// tilt that Constrain zoomed in for, the crop view shows the photo at 100 % and the box
-/// framing the edit's picture; a pinch keeps exactly what is inside its box when the
-/// fingers lift (no zoom, no view jump), and a pinch out reaches the whole frame, white
-/// corners included. Leaving the view keeps Constrain on while the box is covered, and
-/// switches it off when the box holds white.
 #[test]
 fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
     let mut rt = opened();
     let (id, _, _) = open_crop(&mut rt, test_frame());
     let path = |a: &str, b: &str| [Seg::Key(a.into()), Seg::Key(b.into())];
-    // The Geometry tab's Rotate: a change Constrain fits.
     rt.update(|s, _| {
         set_param_value(s, id, &path("geometry", "rotate"), ParamValue::Float(10.0), Quality::Final);
     });
     settle(&mut rt, "tilted", idle);
     rt.frame(0.0);
     assert!(geometry_scale(&rt, id) > 100.5, "Constrain zoomed in for the tilt");
-    // The output's corners, mapped to the photo, of the edit or of the box the view draws.
     let picture = |rt: &Runtime<State>, drawn: bool| {
         let s = &rt.state;
         let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
@@ -3072,13 +2894,11 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
         });
         settle(rt, "tab", idle);
     };
-    // A covered box: Constrain stays on.
     switch_tab(&mut rt, geometry_tab);
     assert!(constrain(&rt), "the box is covered: Constrain stays on");
     switch_tab(&mut rt, crop_tab);
     assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
 
-    // Pinching far out reaches the whole frame, white corners included.
     rt.frame(1.0);
     rt.magnify_event(MagnifyEvent::new(-0.9).at(x, y).phase(GesturePhase::Began));
     rt.frame(1.0 / 60.0);
@@ -3096,17 +2916,12 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
     assert!(!constrain(&rt), "white in the box: leaving switches Constrain off");
 }
 
-/// The drawn size of element `key` (its width; handles are round).
 fn drawn_w(rt: &Runtime<State>, key: &str) -> f32 {
     rt.presented(key)
         .unwrap_or_else(|| panic!("no element `{key}`"))
         .0[2]
 }
 
-/// On-photo handles and lines keep their size on screen while a pinch scales the photo
-/// under them: the crop view's corner handles and outline, and Guided Upright's guide
-/// endpoints and lines. A line layer is drawn at the scaled photo's size (so it follows the
-/// photo) without being scaled itself (so its strokes keep their width).
 #[test]
 fn on_photo_handles_and_lines_keep_their_size_during_a_pinch() {
     let size = 2.0 * (widgets::PHOTO_HANDLE_R + 1.0);
@@ -3139,7 +2954,6 @@ fn on_photo_handles_and_lines_keep_their_size_during_a_pinch() {
         rt.magnify_event(MagnifyEvent::new(0.0).at(at.0, at.1).phase(GesturePhase::Ended));
         settle(rt, "pinch", idle);
         rt.frame(0.0);
-        // The zoomed view may leave the handle off screen (a guide's then has none).
         if let Some((r, _)) = rt.presented(handle) {
             assert!((r[2] - size).abs() < 0.5, "{what}: after");
         }
@@ -3174,12 +2988,9 @@ fn on_photo_handles_and_lines_keep_their_size_during_a_pinch() {
     );
 }
 
-/// Zoomed in the crop view, the sharp (target-level) tiles render only once the user is
-/// done: after a crop move ends plus a short pause, and not while a new touch holds the
-/// view. Coarser tiles show in the meantime.
 #[test]
 fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
-    let mut rt = big_opened(); // 1800×900: frame 1 × 0.5
+    let mut rt = big_opened();
     let crop = Rect::new(Pt::new(0.42, 0.2), Pt::new(0.52, 0.25));
     let (id, origin, img) = open_crop(&mut rt, crop);
     settle(&mut rt, "sharp tiles", |s| {
@@ -3201,7 +3012,6 @@ fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
         }
     };
 
-    // A crop move: once it ends, only coarser tiles render until the view has settled.
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
     rt.pointer_move(cx + 30.0, cy + 10.0);
@@ -3219,7 +3029,6 @@ fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
         "no sharp tiles before the pause ends"
     );
 
-    // Touching again before then holds them back for as long as the finger stays down.
     let (cx, cy) = crop_centre_on_screen(origin, img, crop_rect_of(&rt, id));
     rt.pointer_down(cx, cy);
     rt.frame(1.0 / 60.0);
@@ -3237,8 +3046,6 @@ fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
     );
 }
 
-/// The coarse tiles shown while the crop view settles never set off the gesture-end
-/// fallback render, which would cancel and restart the sharp batch.
 #[test]
 fn settling_crop_tiles_do_not_restart_the_sharp_render() {
     let mut rt = big_opened();
@@ -3268,8 +3075,6 @@ fn settling_crop_tiles_do_not_restart_the_sharp_render() {
     );
 }
 
-/// A panel control held still in the zoomed crop view (a Straighten drag paused, the finger
-/// still down) keeps the sharp tiles back until it is released.
 #[test]
 fn a_held_crop_panel_control_holds_the_sharp_tiles() {
     let mut rt = big_opened();
@@ -3302,7 +3107,6 @@ fn a_held_crop_panel_control_holds_the_sharp_tiles() {
     assert!(rt.state.visible_tiles_fresh(tiles::TileNamespace::Edited));
 }
 
-/// After a corner drag resizes the box, the view animates so the box fills the stage again.
 #[test]
 fn the_crop_view_reframes_the_box_after_a_resize() {
     let mut rt = opened();
@@ -3335,14 +3139,11 @@ fn the_crop_view_reframes_the_box_after_a_resize() {
     assert_framed(&rt, id, "after the resize");
 }
 
-/// With a Geometry tilt under Constrain crop, Scale stays put while the crop moves (no zoom
-/// under the finger), and the release writes the box at 100 %, as the crop view shows it.
 #[test]
 fn a_crop_move_under_constrain_holds_scale_and_writes_the_box_at_100() {
     let mut rt = opened();
     let frame = test_frame();
     let h = frame.height();
-    // A square near the top-left corner needs more zoom under the tilt than a centred one.
     let m = 0.02 * h;
     let crop = Rect::new(Pt::new(m, m), Pt::new(m + 0.5 * h, m + 0.5 * h));
     let (id, _, _) = open_crop(&mut rt, crop);
@@ -3355,7 +3156,6 @@ fn a_crop_move_under_constrain_holds_scale_and_writes_the_box_at_100() {
             ParamValue::Bool(true),
             Quality::Final,
         );
-        // The Geometry tab's Rotate: Constrain fits it for the box.
         set_param_value(
             s,
             id,
@@ -3370,8 +3170,6 @@ fn a_crop_move_under_constrain_holds_scale_and_writes_the_box_at_100() {
     assert!(scale > 100.0, "Constrain zoomed in for the tilt: {scale}");
     let before = crop_rect_of(&rt, id);
 
-    // Move the crop toward the centre (the finger goes up-left): Scale holds through the
-    // drag.
     let (x, y) = rt.find("preview").expect("preview");
     rt.frame(1.0);
     rt.pointer_down(x, y);
@@ -3396,7 +3194,6 @@ fn a_crop_move_under_constrain_holds_scale_and_writes_the_box_at_100() {
     assert_eq!(after, 100.0, "the release writes the box at 100 %, as the view shows it");
 }
 
-/// The screen position (window points) of frame point `pt` in the current view.
 fn crop_point_on_screen(rt: &Runtime<State>, pt: Pt) -> [f32; 2] {
     let stage = element_rect(rt, "preview");
     let img = rt
@@ -3407,9 +3204,6 @@ fn crop_point_on_screen(rt: &Runtime<State>, pt: Pt) -> [f32; 2] {
     [stage[0] + l[0], stage[1] + l[1]]
 }
 
-/// A real two-finger pinch that starts while one finger moves the crop keeps the move (the
-/// second finger cancels the drag, whose draft the pinch takes over) and then resizes the
-/// crop toward the fingers, all as one edit written when the pinch ends.
 #[test]
 fn a_second_finger_keeps_a_crop_move_and_pinches() {
     use rune::TouchPhase;
@@ -3440,7 +3234,6 @@ fn a_second_finger_keeps_a_crop_move_and_pinches() {
     settle(&mut rt, "pinched", idle);
     assert_eq!(done(&rt), before + 1, "the move and the pinch are one edit");
     let r = crop_rect_of(&rt, id);
-    // The pinch shrinks the moved box toward the fingers, so it stays inside it.
     let e = 1e-4;
     assert!(
         r.min.x >= moved.min.x - e
@@ -3459,7 +3252,6 @@ fn a_second_finger_keeps_a_crop_move_and_pinches() {
     );
     assert_framed(&rt, id, "after the pinch");
 
-    // The same from a corner handle: the resize is kept, then the pinch.
     let resized_from = r;
     let [hx, hy] = crop_point_on_screen(&rt, r.min);
     rt.frame(1.0);
@@ -3488,11 +3280,9 @@ fn a_second_finger_keeps_a_crop_move_and_pinches() {
     );
 }
 
-/// Near the photo's top edge a 3:2 box on a tall stage stays centred on screen: the view
-/// pans as far as needed, so the photo slides under the box instead of the box moving.
 #[test]
 fn a_crop_moved_to_the_photo_edge_stays_centred() {
-    let mut rt = opened(); // tall stage
+    let mut rt = opened();
     let crop = Rect::new(Pt::new(0.275, 0.16), Pt::new(0.725, 0.46));
     let (id, origin, img) = open_crop(&mut rt, crop);
     let stage = element_rect(&rt, "preview");
@@ -3520,8 +3310,6 @@ fn a_crop_moved_to_the_photo_edge_stays_centred() {
     );
 }
 
-/// The crop view shows no reset-zoom pill (it would cover the bottom-right handle), and a
-/// press on that corner drags it.
 #[test]
 fn the_crop_view_has_no_reset_zoom_and_its_bottom_right_corner_drags() {
     let mut rt = opened();
@@ -3543,8 +3331,6 @@ fn the_crop_view_has_no_reset_zoom_and_its_bottom_right_corner_drags() {
     );
 }
 
-/// Entering the crop view on a small crop frames it fully once the uncropped base lands
-/// (the zoom limit comes from the uncropped frame, not the cropped one shown before).
 #[test]
 fn entering_the_crop_view_frames_a_small_crop() {
     let mut rt = opened();
@@ -3567,7 +3353,6 @@ fn entering_the_crop_view_frames_a_small_crop() {
     );
 }
 
-/// A double-tap on a crop handle does nothing in the crop view.
 #[test]
 fn double_tapping_a_crop_handle_does_nothing() {
     let mut rt = opened();
@@ -3586,8 +3371,6 @@ fn double_tapping_a_crop_handle_does_nothing() {
     assert_eq!(rt.state.history.len(history::Dir::Undo), undo, "no edit");
 }
 
-/// Growing the box with a corner handle zooms the view out live, so the dragged handle
-/// stays on the stage; the release frames the box again.
 #[test]
 fn growing_the_crop_with_a_corner_keeps_the_handle_on_screen() {
     let mut rt = opened();
@@ -3621,7 +3404,6 @@ fn growing_the_crop_with_a_corner_keeps_the_handle_on_screen() {
     assert_framed(&rt, id, "after growing");
 }
 
-/// A box that cannot move (it fills the frame) never starts a move or writes an edit.
 #[test]
 fn dragging_a_full_frame_crop_box_writes_nothing() {
     let mut rt = opened();
@@ -3644,7 +3426,6 @@ fn dragging_a_full_frame_crop_box_writes_nothing() {
     );
     assert!(rt.state.canvas_drag.is_none());
 
-    // The same for an untouched crop (its stored rect is the full-frame default).
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
@@ -3671,11 +3452,9 @@ fn dragging_a_full_frame_crop_box_writes_nothing() {
     );
 }
 
-/// Leaving the crop view shows the crop at once from the uncropped preview on screen,
-/// before the cropped frame renders; the render then replaces it with matching pixels.
 #[test]
 fn committing_a_crop_shows_the_cropped_preview_at_once() {
-    let mut rt = opened(); // 320×200 at full resolution
+    let mut rt = opened();
     let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.7, 0.5));
     let (id, _, _) = open_crop(&mut rt, crop);
     assert_eq!(rt.state.preview.size(), (320, 200), "crop view: uncropped");
@@ -3700,7 +3479,6 @@ fn committing_a_crop_shows_the_cropped_preview_at_once() {
     });
     let (w, h, rough) = rt.state.preview.to_rgba().unwrap();
     assert_eq!((w, h), (160, 128), "the crop box's share of the preview");
-    // Committing for real (the next poll) renders the cropped frame.
     rt.update(|s, _| s.shown_crop_view = Some(CropView::Crop(id)));
     rt.frame(1.0 / 60.0);
     settle(&mut rt, "cropped render", idle);
@@ -3717,19 +3495,12 @@ fn committing_a_crop_shows_the_cropped_preview_at_once() {
         "the rough crop shows what the render does: {diff}"
     );
 
-    // A crop that is not the last frame change (here: not shown uncropped) is not guessed.
     rt.update(|s, _| assert!(!s.show_rough_crop(id)));
 }
 
-/// The stuck/stale crop zoom (`docs/research/crop-zoom-render-path.md` §4b). In the crop
-/// view with Constrain and a tilt, a crop change renders a new fit base. A
-/// preview-neutral edit dedups against that render while it is in flight, and a zoom-in
-/// framing bumps the generation before it lands. Zooming back out must still show the
-/// fit base for the current record, not the one from before the refit.
 #[test]
-fn zooming_out_after_a_dropped_fit_render_shows_the_current_crop_view() {
+fn zooming_out_after_a_tilted_constrained_crop_refit_whose_fit_render_was_deduped_and_outrun_by_a_zoom_shows_the_refit_crop_view() {
     let mut rt = opened();
-    // A box near the corner needs Constrain to zoom in under the tilt.
     let h = test_frame().height();
     let m = 0.02 * h;
     let crop = Rect::new(Pt::new(m, m), Pt::new(m + 0.5 * h, m + 0.5 * h));
@@ -3743,7 +3514,6 @@ fn zooming_out_after_a_dropped_fit_render_shows_the_current_crop_view() {
             ParamValue::Bool(true),
             Quality::Final,
         );
-        // The Geometry tab's Rotate: Constrain fits it for the box.
         set_param_value(
             s,
             id,
@@ -3756,23 +3526,18 @@ fn zooming_out_after_a_dropped_fit_render_shows_the_current_crop_view() {
     let scale = geometry_scale(&rt, id);
     assert!(scale > 100.0, "Constrain zoomed in for the tilt: {scale}");
 
-    // Hold the GPU so the fit render for the new crop stays in flight.
     let lock = rt.state.render_lock.clone();
     let held = lock.lock().unwrap();
-    // The same box moved toward the centre: Constrain needs less zoom there.
     let smaller = Rect::new(Pt::new(0.2, 0.05), Pt::new(0.2 + 0.5 * h, 0.05 + 0.5 * h));
-    // The release happens at fit (the box fills the stage), so the edit renders the fit.
     rt.update(|s, _| {
         s.clear_zoom();
         set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(smaller), Quality::Final);
     });
     assert_ne!(geometry_scale(&rt, id), scale, "the box is written at 100 %");
     assert!(rt.state.rendered.is_pending(), "the fit render is in flight");
-    // The same box again changes nothing the preview shows: deduped against that render.
     rt.update(|s, _| {
         set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(smaller), Quality::Final);
     });
-    // A zoom-in framing before the fit lands bumps the generation.
     rt.update(|s, _| {
         s.zoom.zoom = 3.0;
         s.sync_zoom_live();
@@ -3791,8 +3556,6 @@ fn zooming_out_after_a_dropped_fit_render_shows_the_current_crop_view() {
     );
 }
 
-/// darktable-style crop: a crop gesture moves only the draft box and the view. The edit
-/// (record, revision, undo) changes once, when the finger lifts.
 #[test]
 fn a_crop_gesture_edits_the_record_once_on_release() {
     let mut rt = opened();
@@ -3828,8 +3591,6 @@ fn a_crop_gesture_edits_the_record_once_on_release() {
     assert_eq!(stored(&rt), Some(ParamValue::Rect(crop_rect_of(&rt, id))));
 }
 
-/// A second finger that lands and lifts without moving cancels the crop drag but starts
-/// no pinch: the drag's box is still committed, once, a moment later.
 #[test]
 fn a_second_finger_that_never_pinches_still_commits_the_drag() {
     use rune::TouchPhase;
@@ -3856,13 +3617,10 @@ fn a_second_finger_that_never_pinches_still_commits_the_drag() {
     assert_eq!(stored, Some(ParamValue::Rect(moved)), "the drag's box was kept");
 }
 
-/// Under Constrain, a corner drag leaves Scale (and so the photo under the box) as it is
-/// while the finger is down; the release writes the box at 100 %, as the crop view shows it.
 #[test]
 fn a_constrained_corner_drag_refits_scale_only_on_release() {
     let mut rt = opened();
     let h = test_frame().height();
-    // Near the top-left corner, so the tilt needs zoom to cover it.
     let m = 0.02 * h;
     let crop = Rect::new(Pt::new(m, m), Pt::new(m + 0.4 * h, m + 0.4 * h));
     let (id, _, _) = open_crop(&mut rt, crop);
@@ -3870,7 +3628,6 @@ fn a_constrained_corner_drag_refits_scale_only_on_release() {
     rt.update(|s, _| {
         set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(crop), Quality::Final);
         set_param_value(s, id, &path("geometry", "constrain"), ParamValue::Bool(true), Quality::Final);
-        // The Geometry tab's Rotate: Constrain fits it (Crop & Rotate's changes never do).
         set_param_value(s, id, &path("geometry", "rotate"), ParamValue::Float(10.0), Quality::Final);
     });
     settle(&mut rt, "constrained", idle);
@@ -3878,7 +3635,6 @@ fn a_constrained_corner_drag_refits_scale_only_on_release() {
     let scale = geometry_scale(&rt, id);
     assert!(scale > 100.0, "Constrain zoomed in for the tilt: {scale}");
     let r = crop_rect_of(&rt, id);
-    // Drag the top-left corner inward, off the photo's corner: the box needs less zoom.
     let [hx, hy] = crop_point_on_screen(&rt, r.min);
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
@@ -3894,15 +3650,11 @@ fn a_constrained_corner_drag_refits_scale_only_on_release() {
     assert_eq!(after, 100.0, "the release takes Scale to 100 % (was {scale})");
 }
 
-/// A crop view whose fit base was rendered for another view (its render was lost) heals
-/// itself: `poll` renders the fit again, so the handles and framing come back without an
-/// edit, and only once for the same revision and view.
 #[test]
 fn a_crop_view_with_a_lost_base_render_heals() {
     let mut rt = opened();
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
     let (id, _, _) = open_crop(&mut rt, crop);
-    // Lose the base: it now claims the cropped view, with nothing rendering.
     rt.update(|s, _| {
         s.base_crop_view = None;
         s.fit_heal_rev = None;

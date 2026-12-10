@@ -1,13 +1,3 @@
-//! Times the app's two preview renders on a 50 MP synthetic raw once the 1600 px proxy
-//! exists: an interactive frame (half the preview long edge, from the same proxy) and the
-//! final frame on release (the full preview, from the same proxy).
-//!
-//! This mirrors `render_preview` in `crates/prism-editor/src/render.rs`: each sample pays the
-//! `render_size` plan pass, then `render_pixels_native` at the quality's scale
-//! with the 1600 px proxy scale. Exposure changes between samples so the stack actually
-//! runs. Env: BENCH_N samples (default 30), BENCH_W/BENCH_H source size, BENCH_CROP the
-//! share of each side a centered crop keeps (default 1, no crop).
-
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
 use prism_core::{DeviceLimits, Engine, GpuContext, Primaries, Registry, RenderRequest};
@@ -35,7 +25,6 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
     id
 }
 
-/// The app's `render_preview`, minus the readback into `RenderedPixels` (included here).
 fn preview(eng: &Engine, rec: &EditRecord, long_edge: f32) -> f64 {
     let t = Instant::now();
     let editing = eng.render_size(rec, RenderRequest::full(1.0)).unwrap();
@@ -64,7 +53,6 @@ fn main() {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     let eng = Engine::new(gpu, reg);
-    // The Android app's budgets and tile bound.
     eng.set_cache_budget(64 << 20);
     eng.set_upload_budget(48 << 20);
     eng.set_max_tile(2048);
@@ -151,7 +139,6 @@ fn main() {
             tone.insert("exposure".into(), prism_core::ParamValue::Float(v));
         }
         inter.push(preview(&eng, &rec, INTERACTIVE_LONG_EDGE));
-        // Release: same parameters, full preview, from the same cached proxy.
         fin.push(preview(&eng, &rec, PREVIEW_LONG_EDGE));
     }
     let (im, ip) = stats(inter);

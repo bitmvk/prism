@@ -1,18 +1,3 @@
-//! FBA matting with the real model files on the host's LiteRT, against the study's PyTorch
-//! references (`docs/research/ai-mask-models.md` section 9, `models/export/fba_litert.py`
-//! on the `fba` branch). Ignored by default: it needs the study's cache and the files.
-//!
-//! - `PRISM_FBA_CACHE` (default `~/.cache/prism-fba`): `photos/<name>.png`, the coarse IS-Net
-//!   masks `masks/<name>.npy` and the references `refs/<name>-<T>-<m>.npz` (the rewrite in
-//!   fp32, tiled as the app tiles) and `refs/<name>-whole.npz` (the original, whole photo);
-//! - `PRISM_FBA_MODELS` (default `target/models`): `fba-<T>-<fp32|fp16>.tflite`;
-//! - the host `libLiteRt.so` (`scripts/fetch-litert.sh linux_x86_64`).
-//!
-//! Run: `cargo test -p prism-ml --release --test fba -- --ignored --nocapture`.
-//! For each file it runs the app's path (`refine_edges`: trimap, distance maps, tiles,
-//! [`ModelStore::run_matting`], blend) on the 5 hard photos and prints alpha's mean and
-//! worst difference from the references, in the band and over the photo.
-
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::tool::CpuImage;
@@ -38,7 +23,6 @@ fn models() -> PathBuf {
     )
 }
 
-/// A float16 or float32, C-order `.npy` array: its shape and values.
 fn npy(bytes: &[u8]) -> (Vec<usize>, Vec<f32>) {
     assert_eq!(&bytes[..6], b"\x93NUMPY");
     let (len, start) = if bytes[6] == 1 {
@@ -70,8 +54,6 @@ fn npy(bytes: &[u8]) -> (Vec<usize>, Vec<f32>) {
     (shape, values)
 }
 
-/// Array `name` of an `.npz` that `np.savez` wrote (stored, not compressed): the `.npy`
-/// right after its entry's name.
 fn npz(bytes: &[u8], name: &str) -> (Vec<usize>, Vec<f32>) {
     let key = format!("{name}.npy");
     let at = (bytes.windows(key.len()))
@@ -100,7 +82,6 @@ fn linear(v: u8) -> f32 {
     }
 }
 
-/// The catalog's manifest for a file of tile size `tile`, renamed for the test.
 fn manifest(tile: u32, file: &str) -> Manifest {
     let json = include_bytes!("../../../models/catalog.json");
     let all: serde_json::Value = serde_json::from_slice(json).unwrap();
@@ -114,9 +95,6 @@ fn manifest(tile: u32, file: &str) -> Manifest {
     m
 }
 
-/// The store as the matting runner: the app's [`MaskRunner`] offers `.tflite` matting
-/// files only where they are this build's format (Android), so on the host it lists the
-/// installed file (id, tile size) itself and runs [`ModelStore::run_matting`].
 struct Matting<'a>(&'a ModelStore, String, u32);
 
 impl MaskRunner for Matting<'_> {
@@ -179,11 +157,9 @@ fn fba_files_match_the_pytorch_references() {
         let lib = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/litert/linux_x86_64/libLiteRt.so");
         assert!(lib.exists(), "run scripts/fetch-litert.sh linux_x86_64");
-        // SAFETY: set before any thread reads the environment (LiteRT loads once, lazily).
         unsafe { std::env::set_var("PRISM_LITERT_LIB", lib) };
     }
     let cache = cache();
-    // The photos' pixels are linear sRGB (Rec. 709 primaries).
     let ws = WorkingSpace {
         primaries: prism_core::Primaries::REC709,
     };
@@ -232,7 +208,6 @@ fn fba_files_match_the_pytorch_references() {
         let mut src = bytes.as_slice();
         (store.install_from(&m, &sha, &mut src, bytes.len() as u64, &|_, _| {}, &AtomicBool::new(false)))
             .unwrap();
-        // A `.tflite` has no default target on the host (`Manifest::targets`).
         store.set_targets(&m.id, vec![prism_ml::Accelerator::Cpu]);
         drop(bytes);
         let (mut tiled, mut whole) = (Diff::default(), Diff::default());
@@ -273,11 +248,6 @@ fn fba_files_match_the_pytorch_references() {
     }
 }
 
-/// The performance test's matting cases with the real files on the host's CPU: the
-/// published spec's `FBA 512` cases (fp32 reference, fp16) on the spec's photo and mask,
-/// read from `PRISM_BENCH_PHOTO` (the COCO photo) and `models/bench-mask.png`.
-/// Run: `PRISM_BENCH_PHOTO=<jpg> cargo test -p prism-ml --release --test fba real_matting_bench
-/// -- --ignored --nocapture`.
 #[test]
 #[ignore]
 fn real_matting_bench() {
@@ -285,12 +255,12 @@ fn real_matting_bench() {
     if std::env::var_os("PRISM_LITERT_LIB").is_none() {
         let lib = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/litert/linux_x86_64/libLiteRt.so");
-        // SAFETY: set before any thread reads the environment (LiteRT loads once, lazily).
         unsafe { std::env::set_var("PRISM_LITERT_LIB", lib) };
     }
     let mut spec = BenchSpec::parse(include_bytes!("../../../models/bench.json")).unwrap();
-    // No GPU or NPU on this host; the 8-bit file takes far too long on its CPU.
-    spec.cases.retain(|c| !c.entry.manifest.id.contains("a16w8"));
+    let is_eight_bit =
+        |c: &prism_ml::bench::BenchCase| c.entry.manifest.id.contains("a16w8");
+    spec.cases.retain(|c| !is_eight_bit(c));
     for c in &mut spec.cases {
         c.accelerators = vec![BenchAccelerator::Cpu];
     }

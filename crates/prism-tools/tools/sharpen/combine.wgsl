@@ -1,4 +1,3 @@
-// Unsharp mask on luminance.
 fn run(ctx: PassCtx, p: Params, blur: texture_2d<f32>) -> vec4f {
     let c = textureLoad(core_input, ctx.px, 0);
     let l = core_luminance(c.rgb);

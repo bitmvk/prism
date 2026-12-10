@@ -1,5 +1,3 @@
-//! Headless tests of the tool row, the tools browser, and the pins.
-
 use super::{DEFAULT_PINS, MASKS_CELL, Over, Source, move_pin, pins, toggle_pin};
 use crate::app_data::AppData;
 use crate::masks::tests::{Rt, settled};
@@ -16,7 +14,6 @@ fn has(rt: &Rt, key: &str) -> bool {
         .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
 }
 
-/// The tool row's cells, left to right, by key.
 fn row_keys(rt: &Runtime<State>) -> Vec<String> {
     let row = element_rect(rt, "tools");
     let mut cells: Vec<(f32, String)> = rt
@@ -27,12 +24,10 @@ fn row_keys(rt: &Runtime<State>) -> Vec<String> {
             let key = e.key.as_deref()?;
             let cell =
                 key.starts_with("tool-builtin.") || ["tool-masks", "tool-raw"].contains(&key);
-            // Where layout puts it (`target`), not where an animation shows it now.
             (cell && e.target[1] >= row[1] - 1.0).then(|| (e.target[0], key.to_string()))
         })
         .collect();
     cells.sort_by(|a, b| a.0.total_cmp(&b.0));
-    // All sits outside the scrolling pins, at the end.
     let all = has(rt, "tool-all").then(|| "tool-all".to_string());
     cells.into_iter().map(|(_, k)| k).chain(all).collect()
 }
@@ -45,7 +40,6 @@ fn default_row() -> Vec<String> {
         .collect()
 }
 
-/// Ids of the browser's cells (its grid, or edit mode's list), in reading order.
 fn grid_keys(rt: &Rt) -> Vec<String> {
     let mut cells: Vec<([f32; 2], String)> = rt
         .elements()
@@ -60,7 +54,6 @@ fn grid_keys(rt: &Rt) -> Vec<String> {
     cells.into_iter().map(|(_, k)| k).collect()
 }
 
-/// A fresh folder for the app's stored data.
 fn temp_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "prism-pins-{tag}-{}-{}",
@@ -86,7 +79,6 @@ fn the_row_shows_the_default_pins_then_all() {
     assert_eq!(all.label.as_deref(), Some("All tools"));
 }
 
-/// The tab strip's selected tab: the one whose underline shows, which sits along its bottom.
 fn selected_tab(rt: &Rt) -> String {
     let line = rt
         .elements()
@@ -119,8 +111,7 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
     settled(&mut rt);
 
-    // A tab strip, All underlined: every tool, Masks among them, in the row's order.
-    assert_eq!(selected_tab(&rt), "tools-tab-all");
+    assert_eq!(selected_tab(&rt), "tools-tab-all", "A tab strip, All underlined: every tool, Masks among them, in the row's order");
     assert_eq!(grid_keys(&rt), DEFAULT_PINS);
     for tab in [
         "tools-tab-all",
@@ -159,7 +150,6 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
     tap(&mut rt, "tools-tab-Light");
     assert_eq!(grid_keys(&rt), ["builtin.tone", "builtin.presence", "builtin.tone_curve"]);
 
-    // Opening a tool closes the browser and opens its panel.
     tap(&mut rt, "browse-builtin.tone_curve");
     match panel_view(&rt.state) {
         PanelView::Tool(id) => assert_eq!(
@@ -170,13 +160,11 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
     }
     assert!(!rt.state.tools_open);
 
-    // All toggles the browser.
     tap(&mut rt, "tool-all");
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
     tap(&mut rt, "tool-all");
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
 
-    // Masks opens from the browser too.
     tap(&mut rt, "tool-all");
     settled(&mut rt);
     tap(&mut rt, "tools-tab-Masking");
@@ -192,7 +180,6 @@ fn the_selected_tabs_underline_slides_to_the_next_tab() {
     settled(&mut rt);
     let from = element_rect(&rt, "tools-tab-line");
     tap(&mut rt, "tools-tab-Effects");
-    // A frame in, the underline is still on its way from All to Effects.
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     let line = rt
@@ -238,8 +225,6 @@ fn the_browsers_cells_fill_the_panels_width_evenly() {
     );
 }
 
-/// Whether the row's cell `key` wiggles: over a few frames it is drawn turned (its upright
-/// bounding box wider than its layout box).
 fn wiggles(rt: &mut Rt, key: &str) -> bool {
     let mut turned = false;
     for _ in 0..20 {
@@ -254,27 +239,23 @@ fn wiggles(rt: &mut Rt, key: &str) -> bool {
     turned
 }
 
-/// The centre of the element keyed `key`.
 fn centre(rt: &Rt, key: &str) -> (f32, f32) {
     let r = element_rect(rt, key);
     (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
 }
 
-/// Scrolls the row back to its start (opening the browser from All may have scrolled it).
 fn scroll_row_home(rt: &mut Rt) {
     let (x, y) = centre(rt, "tools");
     rt.wheel_xy(x, y, 2000.0, 0.0);
     rt.frame(1.0);
 }
 
-/// Steps frames until the row's wiggle has cooled down.
 fn calm(rt: &mut Rt) {
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
 }
 
-/// Opens the browser in edit mode, the row scrolled to its start.
 fn edit_pins(rt: &mut Rt) {
     tap(rt, "tool-all");
     settled(rt);
@@ -283,14 +264,12 @@ fn edit_pins(rt: &mut Rt) {
     scroll_row_home(rt);
 }
 
-/// The lifted cell floating under the finger.
 fn ghost(rt: &Rt) -> Option<rune::ElementInfo> {
     rt.elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some("pin-ghost") && !e.exiting)
 }
 
-/// Presses the cell `key` (of the row or the edit mode's list) and rests until it lifts.
 fn lift(rt: &mut Rt, key: &str) -> (f32, f32) {
     let (x, y) = centre(rt, key);
     rt.frame(1.0);
@@ -303,7 +282,6 @@ fn lift(rt: &mut Rt, key: &str) -> (f32, f32) {
         "{key} lifted: {:?}",
         rt.state.pin_drag
     );
-    // It shows lifted: a bigger cell under the finger, and nothing left in its place.
     let g = ghost(rt).expect("the lifted cell");
     assert!(g.scale > 1.005, "drawn lifted: {g:?}");
     for _ in 0..30 {
@@ -333,7 +311,6 @@ fn element(rt: &Rt, key: &str) -> rune::ElementInfo {
         .unwrap_or_else(|| panic!("no element `{key}`"))
 }
 
-/// Moves the finger from `(x, y)` to `(x1, y1)` in `steps` frames.
 fn glide(rt: &mut Rt, (x, y): (f32, f32), (x1, y1): (f32, f32), steps: usize) {
     for i in 1..=steps {
         let f = i as f32 / steps as f32;
@@ -342,7 +319,6 @@ fn glide(rt: &mut Rt, (x, y): (f32, f32), (x1, y1): (f32, f32), steps: usize) {
     }
 }
 
-/// Where the drag is over.
 fn over(rt: &Rt) -> Option<Over> {
     rt.state.pin_drag.as_ref().map(|p| p.over)
 }
@@ -357,14 +333,11 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
     }
     rt.frame(1.0 / 60.0);
 
-    // Outside edit mode the browser shows every tool by category, and the row is still.
     tap(&mut rt, "tool-all");
     settled(&mut rt);
     assert!(has(&rt, "browse-builtin.hsl"));
     assert!(!wiggles(&mut rt, "tool-builtin.hsl"));
 
-    // The pencil: no tabs, one list of the unpinned tools by name; the pinned cells wiggle
-    // (not RAW's, the stack's or All's).
     tap(&mut rt, "pins-edit");
     settled(&mut rt);
     assert!(!has(&rt, "tools-tabs"));
@@ -381,12 +354,10 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
         }
     }
 
-    // A tap on a wiggling cell opens nothing.
     tap(&mut rt, "tool-builtin.hsl");
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
     assert!(rt.state.pins_editing);
 
-    // A tap on a listed tool pins it at the row's end, and takes it off the list.
     tap(&mut rt, "browse-builtin.grain");
     let mut row = default_row();
     row.retain(|k| !["tool-builtin.vignette", "tool-builtin.tone"].contains(&k.as_str()));
@@ -398,7 +369,6 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
     let stored = AppData::load(Some(&dir)).settings().pinned_tools.unwrap();
     assert_eq!(stored.last().map(String::as_str), Some("builtin.grain"));
 
-    // Done stops the wiggle and brings the tabs back; so does closing the browser.
     tap(&mut rt, "pins-edit");
     calm(&mut rt);
     assert!(!rt.state.pins_editing);
@@ -428,12 +398,10 @@ fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
     rt.frame(1.0 / 60.0);
     edit_pins(&mut rt);
 
-    // Geometry two cells right.
     let (x, y) = lift(&mut rt, "tool-builtin.geometry");
     let pitch = super::CELL_PITCH;
     let tone = element_rect(&rt, "tool-builtin.tone");
     glide(&mut rt, (x, y), (x + pitch * 2.0, y), 8);
-    // It follows the finger over the cells it passes, which make room.
     let g = ghost(&rt).unwrap();
     assert!(
         (g.rect[0] + g.rect[2] * 0.5 - (x + pitch * 2.0)).abs() < 4.0,
@@ -458,7 +426,6 @@ fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
     assert!(ghost(&rt).is_none());
     assert!(rt.state.pins_editing, "still editing");
 
-    // The order is saved: a new launch reads it back.
     tap(&mut rt, "pins-edit");
     let pins = AppData::load(Some(&dir)).settings().pinned_tools.unwrap();
     let want: Vec<String> = row
@@ -480,7 +447,6 @@ fn a_dropped_cell_slides_into_its_slot() {
     rt.pointer_up(x + pitch * 2.0 + 14.0, y - 10.0);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    // Its look starts from where it was let go, not at once in the slot.
     let cell = element(&rt, "tool-builtin.geometry");
     let look = rt
         .elements()
@@ -527,7 +493,6 @@ fn a_pinned_cell_dragged_into_the_browser_is_unpinned() {
     glide(&mut rt, (x, y), to, 10);
     assert_eq!(over(&rt), Some(Over::Panel));
     assert!(has(&rt, "tools-header"));
-    // The cells after it close its gap.
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
@@ -560,7 +525,6 @@ fn a_listed_tool_dragged_onto_the_row_is_pinned_where_it_lands() {
         rt.state.pin_drag.as_ref().map(|p| p.from),
         Some(Source::List)
     );
-    // Over the row, between its second and third cells: they part to make room.
     let hsl = element_rect(&rt, "tool-builtin.tone");
     let at = (
         hsl[0] + 4.0 + super::TOOL_CELL_W * 0.5,
@@ -581,7 +545,6 @@ fn a_listed_tool_dragged_onto_the_row_is_pinned_where_it_lands() {
     assert_eq!(row_keys(&rt)[2], "tool-builtin.grain");
     assert!(grid_keys(&rt).is_empty());
 
-    // Let go over the photo instead, a listed tool goes back to the list.
     rt.update(|s, _| toggle_pin(s, "builtin.grain"));
     rt.frame(1.0);
     let (x, y) = lift(&mut rt, "browse-builtin.grain");
@@ -605,7 +568,6 @@ fn a_quick_drag_on_a_pinned_cell_pans_the_row_instead() {
         rt.pointer_move(x - 20.0 * i as f32, y);
         rt.frame(1.0 / 60.0);
     }
-    // Resting now doesn't lift it any more.
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
@@ -632,7 +594,6 @@ fn a_lifted_cell_near_an_end_scrolls_the_hidden_cells_into_view() {
     };
     assert!(hidden(&rt, &last), "the last pin starts out of view");
 
-    // Lift Geometry and hold it at the right end: the row scrolls to its end.
     let (x, y) = lift(&mut rt, "tool-builtin.geometry");
     let edge = tools[0] + tools[2] - 10.0;
     glide(&mut rt, (x, y), (edge, y), 10);
@@ -652,7 +613,6 @@ fn a_lifted_cell_near_an_end_scrolls_the_hidden_cells_into_view() {
         "dropped near the end: {row:?}"
     );
 
-    // Back at the start: holding at the left end scrolls back.
     let key = format!("tool-{}", DEFAULT_PINS[DEFAULT_PINS.len() - 1]);
     let (x, y) = lift(&mut rt, &key);
     let edge = tools[0] + 10.0;
@@ -667,8 +627,6 @@ fn a_lifted_cell_near_an_end_scrolls_the_hidden_cells_into_view() {
 
 #[test]
 fn the_edge_scroll_keeps_its_pace_however_often_the_finger_reports() {
-    // How far the row scrolls in 20 frames held at its right end, with `jitter` extra finger
-    // reports a frame.
     let scrolled = |jitter: usize| {
         let mut rt = opened();
         edit_pins(&mut rt);
@@ -691,7 +649,7 @@ fn the_edge_scroll_keeps_its_pace_however_often_the_finger_reports() {
     let (still, shaky) = (scrolled(0), scrolled(6));
     assert!(still > 0.0, "it scrolls");
     assert!(
-        (shaky - still).abs() <= super::EDGE_STEP * 2.0,
+        (shaky - still).abs() <= super::EDGE_SCROLL_STEP_PT * 2.0,
         "the same pace: {still} still, {shaky} with jitter"
     );
 }
@@ -703,7 +661,6 @@ fn closing_the_browser_mid_drag_drops_the_lifted_cell_where_it_was() {
     let (x, y) = lift(&mut rt, "tool-builtin.geometry");
     glide(&mut rt, (x, y), (x + super::CELL_PITCH * 2.0, y), 8);
     assert_eq!(over(&rt), Some(Over::Row(2)));
-    // Back (or All) closes the browser while the finger is still down.
     rt.update(|s, _| crate::close_panels(s));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.pin_drag.is_none() && !rt.state.pins_editing);
@@ -723,7 +680,6 @@ fn a_pin_change_under_a_lifted_cell_cancels_its_move() {
     let (x, y) = lift(&mut rt, "tool-builtin.geometry");
     glide(&mut rt, (x, y), (x + super::CELL_PITCH * 2.0, y), 8);
     assert_eq!(over(&rt), Some(Over::Row(2)));
-    // Another pin goes away while the cell is held: its slots no longer mean what they did.
     rt.update(|s, _| toggle_pin(s, "builtin.grain"));
     rt.frame(1.0 / 60.0);
     rt.pointer_up(x + super::CELL_PITCH * 2.0, y);
@@ -759,12 +715,10 @@ fn a_mask_adjustments_row_and_browser_leave_out_masks_and_geometry_and_have_no_e
     );
 }
 
-/// Tool-row panels stay within a third of the window (a selected mask layer, which has no bottom
-/// row, may take that row's height too: see the masks tests).
 #[test]
 fn tool_row_panels_have_no_close_button_and_stay_within_a_third_of_the_window() {
     let mut rt = opened();
-    let window_h = 844.0;
+    let last_layout_window_h = 844.0;
     for key in [
         "tool-builtin.color_grading",
         "tool-builtin.tone_curve",
@@ -776,7 +730,7 @@ fn tool_row_panels_have_no_close_button_and_stay_within_a_third_of_the_window() 
         assert_ne!(panel_view(&rt.state), PanelView::Hidden, "{key} opened");
         let shell = element_rect(&rt, "panel-shell");
         assert!(
-            shell[3] <= (window_h / 3.0_f32).floor() + 0.5,
+            shell[3] <= (last_layout_window_h / 3.0_f32).floor() + 0.5,
             "{key}: panel {} tall",
             shell[3]
         );
@@ -807,7 +761,6 @@ fn all_closes_an_open_tool_that_is_not_pinned() {
     tap(&mut rt, "tool-all");
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "All closed Grain");
 
-    // With a pinned tool open, All opens the browser.
     tap(&mut rt, "tool-builtin.tone");
     tap(&mut rt, "tool-all");
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
@@ -913,7 +866,6 @@ fn a_new_launch_reads_the_stored_settings() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The accessibility tree's nodes labelled `label`.
 fn a11y_nodes(rt: &Rt, label: &str) -> Vec<rune::accesskit::Node> {
     rt.accessibility_tree()
         .nodes
@@ -937,7 +889,6 @@ fn the_edit_list_sorts_by_the_shown_label_and_pins_and_unpins_by_screen_reader()
         rt.update(|s, _| toggle_pin(s, id));
     }
     edit_pins(&mut rt);
-    // As shown: Balance, Curves, Grading, Grain, Mixer (not by their full names).
     assert_eq!(
         grid_keys(&rt),
         [
@@ -949,7 +900,6 @@ fn the_edit_list_sorts_by_the_shown_label_and_pins_and_unpins_by_screen_reader()
         ]
     );
 
-    // A listed cell is one button that pins its tool; its look is not a second one.
     let cell = element(&rt, "browse-builtin.grain");
     assert_eq!(
         (cell.role, cell.label.as_deref()),
@@ -961,7 +911,6 @@ fn the_edit_list_sorts_by_the_shown_label_and_pins_and_unpins_by_screen_reader()
     assert_eq!(row_keys(&rt).iter().rev().nth(1).map(String::as_str), Some("tool-builtin.grain"));
     assert!(!grid_keys(&rt).iter().any(|k| k == "builtin.grain"));
 
-    // The row's cell offers to unpin it.
     let node = a11y_nodes(&rt, "Grain").pop().expect("the row's Grain");
     let unpin = node
         .custom_actions()
@@ -993,7 +942,6 @@ fn a_listed_tool_held_and_let_go_in_place_stays_listed() {
 #[test]
 fn a_listed_tool_over_the_rows_end_opens_a_slot_there() {
     let mut rt = opened();
-    // A row short enough to show whole: Tone and HSL.
     let keep = ["builtin.tone", "builtin.hsl"];
     for id in DEFAULT_PINS.iter().filter(|p| !keep.contains(p)) {
         rt.update(|s, _| toggle_pin(s, id));
@@ -1019,7 +967,6 @@ fn a_listed_tool_over_the_rows_end_opens_a_slot_there() {
     assert_eq!(row_keys(&rt)[2], "tool-builtin.grain");
 }
 
-/// Steps `frames` frames, returning the drawn x of the element keyed `key` after each.
 fn xs(rt: &mut Rt, key: &str, frames: usize) -> Vec<f32> {
     (0..frames)
         .map(|_| {
@@ -1035,7 +982,6 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
     edit_pins(&mut rt);
     let pitch = super::CELL_PITCH;
 
-    // Geometry lifted two cells right: Tone eases a cell left, not at once.
     let (x, y) = lift(&mut rt, "tool-builtin.geometry");
     let from = element(&rt, "tool-builtin.tone").rect[0];
     rt.pointer_move(x + pitch * 2.0, y);
@@ -1050,7 +996,6 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
     );
     let aside = *path.last().unwrap();
     assert!((aside - (from - pitch)).abs() < 3.0, "{path:?}");
-    // Dropped there, the cells already show the new order: nothing moves.
     rt.pointer_up(x + pitch * 2.0, y);
     let path = xs(&mut rt, "tool-builtin.tone", 20);
     assert!(
@@ -1058,8 +1003,6 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
         "stays put: {aside} then {path:?}"
     );
 
-    // A cell dragged up into the browser: the cells after it ease shut, and stay when it is
-    // unpinned. Geometry now sits third, Tone Curve after it.
     let curve = element(&rt, "tool-builtin.tone_curve").rect[0];
     let (x, _) = lift(&mut rt, "tool-builtin.geometry");
     assert!(!rt.state.pin_landed, "a new lift eases again");
@@ -1080,20 +1023,15 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
         path.iter().all(|x| (*x - shut).abs() < 3.0),
         "stays put: {shut} then {path:?}"
     );
-    // Done leaves edit mode, and the next one's cells ease from the start.
-    assert!(rt.state.pin_landed);
+    assert!(rt.state.pin_landed, "done leaves edit mode, and the next one's cells ease from the start");
     tap(&mut rt, "pins-edit");
     assert!(!rt.state.pins_editing && !rt.state.pin_landed);
 }
 
-/// Travels up `step` points a frame, `n` frames.
 fn climb(step: f32, n: usize) -> Vec<f32> {
     (1..=n).map(|i| step * i as f32).collect()
 }
 
-/// With no panel open, a pull up on the tool row opens the last tool used, the panel following
-/// the finger: let go past halfway, or flicked up, it stays open; short of halfway it drops
-/// back. With no tool used yet, nothing opens. The last tool is the app run's, across photos.
 #[test]
 fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     let mut rt = opened();
@@ -1114,7 +1052,6 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     settled(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
 
-    // Mid-pull the panel follows the finger; let go short of halfway, slowly, it drops back.
     let (x, y) = rt.find("stack").unwrap();
     rt.frame(1.0);
     rt.pointer_down(x, y);
@@ -1134,7 +1071,6 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     settled(&mut rt);
     assert_eq!(element_rect(&rt, "tool-row"), row);
 
-    // Past halfway, slowly, it stays open where a tap opens it.
     let far = (open[3] * 0.6 / 8.0).ceil() as usize;
     pull_up(&mut rt, "stack", &climb(8.0, far), 0.3);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(tone));
@@ -1145,13 +1081,11 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     close_panel(&mut rt);
     settled(&mut rt);
 
-    // A quick flick up opens it though short, from any cell.
     pull_up(&mut rt, "tool-builtin.presence", &[12.0, 24.0, 40.0], 0.0);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(tone));
     close_panel(&mut rt);
     settled(&mut rt);
 
-    // Another photo: the same tool.
     open_via(&mut rt, "other.png", photo_png2());
     settle(&mut rt, "second photo", |s| s.has_preview && idle(s) && s.name == "other.png");
     settled(&mut rt);

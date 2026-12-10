@@ -1,5 +1,3 @@
-//! End-to-end GPU tests of the core with the built-in tools.
-
 mod common;
 use common::*;
 use prism_core::edit::StackEntry;
@@ -86,13 +84,10 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
     let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!(s.pixel_units, 1);
 
-    // The fused result equals running the tools one by one (probe after each).
     let mut split = pattern_record(&eng, "fuse");
     push(&eng, &mut split, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
-    // Sharpen at amount 0 is identity but not skipped (its radius is changed), so it
-    // breaks fusion without changing pixels.
     push(&eng, &mut split, "builtin.sharpen", |p| {
         p.set("radius", 2.0f32)
     });
@@ -160,7 +155,6 @@ fn crop_and_flip_move_pixels_correctly() {
         }
     }
     let mut rec = pattern_record(&eng, "cf");
-    // Crop to source pixels 16..48 × 8..40 (Pt = px / 64).
     push(&eng, &mut rec, "builtin.geometry", |p| {
         set_field(p, "crop", "aspect", 1usize);
         set_field(
@@ -210,8 +204,6 @@ fn nested_ministacks_intersect() {
     let eng = engine();
     let mut rec = flat_record(&eng, "nest", 0.18);
     let base = render(&eng, &rec);
-    // Outer: left half (linear gradient fading around x = 0.5). Inner: a disc on the
-    // left-right boundary. Only the overlap (left part of the disc) changes.
     let outer_src = inst(&eng, &mut rec, "builtin.mask.linear", |p| {
         p.set("start", Pt::new(0.49, 0.3));
         p.set("end", Pt::new(0.51, 0.3));
@@ -260,7 +252,6 @@ fn mask_combine_is_photoshop_style() {
     let eng = engine();
     let mut rec = flat_record(&eng, "sub", 0.18);
     let base = render(&eng, &rec);
-    // Soft disc: full inside, ~0.5 coverage around 10 px from the center.
     let disc = |eng: &prism_core::Engine, rec: &mut prism_core::EditRecord| {
         inst(eng, rec, "builtin.mask.radial", |p| {
             p.set("center", Pt::new(0.5, 0.375));
@@ -284,7 +275,6 @@ fn mask_combine_is_photoshop_style() {
     };
     let gain = |out: &prism_core::engine::Pixels, x| px(out, x, 24)[0] - px(&base, x, 24)[0];
 
-    // A − A = a·(1 − a): nothing where a = 1, a soft residual on the feathered edge.
     let sub = run(&mut rec, Combine::Subtract, false);
     assert_eq!(
         px(&sub, 32, 24),
@@ -297,7 +287,6 @@ fn mask_combine_is_photoshop_style() {
         gain(&sub, 42)
     );
 
-    // A ∩ A = a²: same center, weaker edge than A alone (A + A = max = A).
     let add = run(&mut rec, Combine::Add, false);
     let int = run(&mut rec, Combine::Intersect, false);
     assert!((gain(&int, 32) - gain(&add, 32)).abs() < 1e-6);
@@ -308,7 +297,6 @@ fn mask_combine_is_photoshop_style() {
         gain(&add, 42)
     );
 
-    // Inverting A − A selects the center fully.
     let inv = run(&mut rec, Combine::Subtract, true);
     assert!(gain(&inv, 32) > 0.2);
 }
@@ -316,7 +304,6 @@ fn mask_combine_is_photoshop_style() {
 #[test]
 fn luminance_range_mask_follows_the_image_below_it() {
     let eng = engine();
-    // 0.05 linear ≈ 0.25 encoded: just at the range's lower edge (0.3..0.7 with feather 0.02).
     let mut rec = flat_record(&eng, "lum", 0.05);
     let exp_below = push(&eng, &mut rec, "builtin.tone", |_| {});
     let src = inst(&eng, &mut rec, "builtin.mask.luminance", |p| {
@@ -355,7 +342,6 @@ fn luminance_range_mask_follows_the_image_below_it() {
         (probe(&rec) - 1.0).abs() < 1e-3,
         "dark image: outside the range"
     );
-    // Brighten the image below the mask: now it is midtone, so the mask selects it.
     set_field(
         &mut rec.find_mut(exp_below).unwrap().params,
         "tone",

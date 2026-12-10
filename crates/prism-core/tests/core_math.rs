@@ -1,4 +1,3 @@
-//! CPU-only tests: color math, ICC, curves, params, WGSL codegen.
 
 use prism_core::color::{
     Cct, Chromaticity, ColorSpace, IccParametric, Primaries, TransferFn, bradford, cct_to_xy,
@@ -21,9 +20,11 @@ fn srgb_to_xyz_matches_the_standard() {
         close(y[0], 0.2126, 1e-4) && close(y[1], 0.7152, 1e-4) && close(y[2], 0.0722, 1e-4),
         "{y:?}"
     );
-    // White maps to white.
     let w = m.apply([1.0; 3]);
-    assert!(close(w[0], 0.9505, 1e-3) && close(w[1], 1.0, 1e-9) && close(w[2], 1.089, 1e-3));
+    assert!(
+        close(w[0], 0.9505, 1e-3) && close(w[1], 1.0, 1e-9) && close(w[2], 1.089, 1e-3),
+        "RGB white must map to the D65 white point: {w:?}"
+    );
 }
 
 #[test]
@@ -32,11 +33,10 @@ fn matrices_roundtrip_and_adapt() {
     let b = rgb_matrix(&Primaries::PROPHOTO, &Primaries::REC709);
     let v = b.mul(&a).apply([0.2, 0.5, 0.9]);
     assert!(close(v[0], 0.2, 1e-9) && close(v[1], 0.5, 1e-9) && close(v[2], 0.9, 1e-9));
-    // D65 white → ProPhoto (D50) white stays neutral thanks to Bradford.
     let w = a.apply([1.0; 3]);
     assert!(
         close(w[0], 1.0, 1e-3) && close(w[1], 1.0, 1e-3) && close(w[2], 1.0, 1e-3),
-        "{w:?}"
+        "Bradford adaptation keeps D65 white neutral in ProPhoto's D50: {w:?}"
     );
     assert_eq!(
         bradford(Primaries::REC709.white, Primaries::REC709.white)
@@ -128,13 +128,8 @@ fn planckian_locus() {
     assert!(magenta.y < d.y, "positive tint is magenta");
 }
 
-/// `Cct::from_xy` inverts `Cct::xy` over White Balance's ranges: to 0.5 % in temperature at
-/// worst, at 4000 K and the far ends of Tint, where the locus formula's two pieces meet with
-/// a small kink in its normal (and so the normals of neighbouring temperatures cross). Tint is Lightroom's:
-/// 3000 × Δuv, positive = green, so D65 (Δuv ≈ +0.0032) is about 6504 K, tint +10, and the
-/// conversion to `cct_to_xy`'s units (1e-4 Δuv toward magenta) is × -1/0.3.
 #[test]
-fn cct_round_trips() {
+fn cct_from_xy_inverts_xy_to_half_a_percent_worst_at_the_4000k_locus_kink() {
     for kelvin in [
         2000.0, 2900.0, 4000.0, 5003.0, 6500.0, 9000.0, 12000.0, 25000.0, 50000.0,
     ] {
@@ -148,24 +143,29 @@ fn cct_round_trips() {
     }
     let d65 = Cct::from_xy(Chromaticity::D65).unwrap();
     assert!(close(d65.kelvin, 6504.0, 30.0), "{d65:?}");
-    assert!(close(d65.tint, 10.0, 2.0), "{d65:?}");
+    assert!(
+        close(d65.tint, 10.0, 2.0),
+        "tint is Lightroom's 3000 x duv, so D65 (duv +0.0032) reads about +10: {d65:?}"
+    );
     let t = Cct {
         kelvin: 5000.0,
         tint: 30.0,
     };
     let lr = t.xy();
     let locus = cct_to_xy(5000.0, -100.0);
-    assert!(close(lr.x, locus.x, 1e-9) && close(lr.y, locus.y, 1e-9));
+    assert!(
+        close(lr.x, locus.x, 1e-9) && close(lr.y, locus.y, 1e-9),
+        "cct_to_xy takes tint in 1e-4 duv toward magenta, so Lightroom tint converts by x -1/0.3"
+    );
     assert!(
         lr.y > cct_to_xy(5000.0, 0.0).y,
         "positive tint is a greener white"
     );
     assert_eq!(Cct::NEUTRAL.xy(), cct_to_xy(6500.0, 0.0));
-    // Past 25000 K the locus keeps going smoothly toward its end (x ≈ 0.24).
     let hot = [25000.0, 35000.0, 50000.0].map(|k| cct_to_xy(k, 0.0));
     assert!(
         hot[0].x > hot[1].x && hot[1].x > hot[2].x && hot[2].x > 0.239,
-        "{hot:?}"
+        "past 25000 K the locus keeps going smoothly toward its end at x 0.24: {hot:?}"
     );
 }
 
@@ -218,12 +218,18 @@ fn lru_hits_refresh_and_budget_evicts_least_recent() {
     assert!(lru.contains(&"a") && lru.contains(&"c") && lru.contains(&"d"));
     assert!(!lru.contains(&"b"), "b was the least recently used");
 
-    // An entry larger than the budget still replaces everything older, and the newest
-    // entry is always kept (a single full-frame preview must remain visible).
     lru.put("big", 4, 10);
-    assert_eq!((lru.len(), lru.bytes()), (1, 10));
+    assert_eq!(
+        (lru.len(), lru.bytes()),
+        (1, 10),
+        "an entry over the budget evicts everything older"
+    );
     lru.set_budget(1);
-    assert_eq!((lru.len(), lru.bytes()), (1, 10));
+    assert_eq!(
+        (lru.len(), lru.bytes()),
+        (1, 10),
+        "the newest entry is always kept, so a full-frame preview over budget stays visible"
+    );
 
     lru.retain(|k| *k != "big");
     assert!(lru.is_empty());
@@ -301,7 +307,6 @@ fn wgsl_mangling_prefixes_tool_names_only() {
     );
 }
 
-/// Reading an in-memory source shares its buffer instead of copying it.
 #[test]
 fn memory_source_reader_does_not_copy() {
     use prism_core::edit::SourceId;
@@ -373,15 +378,19 @@ kind = { float = { default = 0.1, min = 0.0, max = 1.0 } }
     assert!(def.identity_at_default);
     let defaults = def.default_params();
     assert_eq!(defaults.get::<f32>("amount"), Some(0.1));
-    // A reset writes `default_params()`; serialized records must give back the same floats.
     let json = serde_json::to_string(&defaults).unwrap();
-    assert_eq!(serde_json::from_str::<Params>(&json).unwrap(), defaults);
+    assert_eq!(
+        serde_json::from_str::<Params>(&json).unwrap(),
+        defaults,
+        "a reset writes default_params(), so a saved record must give back the same floats"
+    );
     assert_eq!(Params::defaults(&def.params), defaults);
 
-    // Omitted in a manifest = false.
-    assert!(!build(&pixel.replace("identity_at_default = true\n", "")).identity_at_default);
+    assert!(
+        !build(&pixel.replace("identity_at_default = true\n", "")).identity_at_default,
+        "identity_at_default omitted from a manifest means false"
+    );
 
-    // The raw block always needs a demosaic to run, so it can't opt into skipping.
     let demosaic = pixel
         .replace("id = \"user.identity\"", "id = \"user.demosaic\"")
         .replace(
@@ -390,7 +399,10 @@ kind = { float = { default = 0.1, min = 0.0, max = 1.0 } }
         );
     match Registry::new(DeviceLimits::MOBILE).add_tool(build(&demosaic)) {
         Err(RegisterError::Invalid { msg, .. }) => {
-            assert!(msg.contains("identity_at_default"), "{msg}")
+            assert!(
+                msg.contains("identity_at_default"),
+                "a demosaic is never skipped, since a raw always needs one: {msg}"
+            )
         }
         other => panic!("expected an invalid-tool error, got {:?}", other.err()),
     }
@@ -444,15 +456,25 @@ kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
     assert!(def.params[0].gesture, "sliders take part by default");
     assert!(!def.params[1].gesture);
 
-    // Omitted: listed only under All.
     let none = build(&manifest.replace("category = \"effects\"\n", "")).unwrap();
-    assert_eq!(none.category, None);
+    assert_eq!(none.category, None, "no category means listed only under All");
 
-    // A tool-level opt-out.
     let off = build(&manifest.replace("category = \"effects\"\n", "gesture = false\n")).unwrap();
-    assert!(!off.gesture);
+    assert!(!off.gesture, "gesture = false opts the whole tool out");
 
-    // Only the fixed set is accepted.
     let err = build(&manifest.replace("\"effects\"", "\"sparkles\"")).unwrap_err();
-    assert!(err.to_string().contains("sparkles"), "{err}");
+    assert!(
+        err.to_string().contains("sparkles"),
+        "only the fixed category set is accepted: {err}"
+    );
+}
+
+#[test]
+fn mat3_is_row_major_and_to_wgsl_is_column_major_with_vec4_padded_columns() {
+    let m = Mat3::from_cols([1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]);
+    assert_eq!(m.0[0], [1.0, 4.0, 7.0], "Mat3.0[row][col]");
+    assert_eq!(
+        m.to_wgsl(),
+        [1.0, 2.0, 3.0, 0.0, 4.0, 5.0, 6.0, 0.0, 7.0, 8.0, 9.0, 0.0]
+    );
 }

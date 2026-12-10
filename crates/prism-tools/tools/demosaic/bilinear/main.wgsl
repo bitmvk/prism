@@ -1,6 +1,5 @@
 fn run(ctx: PassCtx, p: Params) -> vec4f {
     let px = ctx.px;
-    // 3×3 is enough for Bayer; larger patterns (X-Trans) need 5×5 to find every color.
     var r = 1;
     if (max(core_cfa_size().x, core_cfa_size().y) > 2u) { r = 2; }
     var sum = vec3f(0.0);

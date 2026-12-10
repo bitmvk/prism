@@ -1,14 +1,3 @@
-//! Schema controls that look like the inputs photo editors use, instead of one slider per
-//! number: a hue/saturation wheel, a tone-curve editor, a two-handle range bar, an HSV colour
-//! picker and matrix cells. Position parameters (Point/Rect) are dragged on the preview image
-//! instead, built here as an overlay.
-//!
-//! These widgets are stateless: every handler reads the current value from the edit record and
-//! writes it back through [`crate::set_param`] / [`crate::set_param_value`], so the view stays a
-//! pure function of `State`. Double-tapping any control writes the tool schema's default back.
-//! Tapping a slider's value label, or a matrix cell, opens the value dialog
-//! ([`crate::value_entry`]) to type the number instead.
-
 use crate::value_entry::{self, Units, ValueField};
 use crate::{
     CanvasDrag, DOUBLE_TAP_WINDOW_SECS, Quality, Seg, State, current_bool,
@@ -32,32 +21,15 @@ mod canvas;
 pub(crate) use canvas::*;
 
 pub(crate) const HANDLE_R: f32 = 9.0;
-/// Radius (points) of an on-photo handle dot: crop corners, guide endpoints, tool points
-/// and mask handles. Small, so it hides little of the photo; [`HIT_R`] keeps it easy to grab.
 pub(crate) const PHOTO_HANDLE_R: f32 = 5.0;
 pub(crate) const HIT_R: f32 = 24.0;
-/// Room between the disc rim and the puck's outer edge at full saturation.
-const WHEEL_RING: f32 = 13.0;
-/// Minimum pointer travel (points) before a drag starts changing a value, so a slightly
-/// wobbly tap or the first tap of a double-tap never writes an intermediate value.
+const PUCK_ROOM_INSIDE_DISC_RIM_PT: f32 = 13.0;
 pub(crate) const DRAG_SLOP: f32 = 2.0;
 
-/// How far a finger on a horizontal control ([`axis_move`]) travels along one axis before the
-/// control decides between changing its value and scrolling the panel. It is past Rune's 8 pt
-/// touch slop on purpose: Rune hands over only fingers whose first 8 points went mostly
-/// sideways, so deciding there would always pick the value, even for a thumb swiping up.
-const AXIS_DECIDE: f32 = 12.0;
+const AXIS_DECIDE_PT: f32 = 12.0;
 
-/// How far a press on a slider's thumb may wander sideways and still be a tap (which leaves
-/// the value alone and may start a double-tap). Past it, the release applies the travel even
-/// if the drag never reached [`AXIS_DECIDE`].
 pub(crate) const THUMB_TAP_SLOP: f32 = 6.0;
 
-/// What a drag on a horizontal control (a slider, range bar or matrix cell) is: not decided
-/// yet, changing the value (by all the sideways travel since the press, so once it latches the
-/// value sits under the finger with no lag), or scrolling the bottom panel (from its scroll
-/// offset `from` and the vertical travel `dy0` at the decision). A decision holds until the
-/// finger lifts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum AxisLock {
     Undecided,
@@ -65,38 +37,23 @@ pub(crate) enum AxisLock {
     Pan { from: f32, dy0: f32 },
 }
 
-/// Starts a drag on the horizontal control `key` ([`axis_move`]). Each control keeps its own
-/// lock, so a second finger on another control leaves this one's alone. A fling of the panel
-/// still running stops, as a finger on a scrolling list stops it.
 pub(crate) fn axis_down(s: &mut State, key: &str) {
     s.axis_lock.insert(key.to_string(), AxisLock::Undecided);
     s.panel_fling.stop();
 }
 
-/// Decides what a move of a drag on the horizontal control `key` does, and returns the
-/// sideways travel to apply to the value: `Some` once the drag changes the value (all the
-/// travel since the press, so the value tracks the finger), `None` while undecided or
-/// scrolling.
-///
-/// Rune hands such a control (`touch_drag_axis(true)`) every finger whose first 8 points went
-/// mostly sideways, which a thumb swiping up often does; its later sideways drift would then
-/// change the value. So the control only changes its value once the finger has gone
-/// [`AXIS_DECIDE`] points mostly sideways; a finger that goes that far mostly up or down
-/// scrolls the panel instead ([`PanelFling`] carries it on after the lift). Either decision
-/// holds for the rest of the drag. Outside the phone layout the value follows at once.
 pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> Option<f32> {
     let lock = s.axis_lock.get(key).copied().unwrap_or(AxisLock::Undecided);
     let lock = match lock {
-        // A desktop's pointer drags the value at once: its panels scroll by wheel.
         AxisLock::Undecided if !s.phone() => AxisLock::Value,
-        AxisLock::Undecided if d.dy.abs() > d.dx.abs() && d.dy.abs() >= AXIS_DECIDE => {
+        AxisLock::Undecided if d.dy.abs() > d.dx.abs() && d.dy.abs() >= AXIS_DECIDE_PT => {
             s.panel_fling.stop();
             AxisLock::Pan {
                 from: s.panel_scroll.get().offset,
                 dy0: d.dy,
             }
         }
-        AxisLock::Undecided if d.dx.abs() >= d.dy.abs() && d.dx.abs() >= AXIS_DECIDE => {
+        AxisLock::Undecided if d.dx.abs() >= d.dy.abs() && d.dx.abs() >= AXIS_DECIDE_PT => {
             AxisLock::Value
         }
         l => l,
@@ -112,17 +69,10 @@ pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -
         }
         AxisLock::Undecided => {}
     }
-    // Nothing the view reads changes until the drag changes the value.
     tx.live_only();
     None
 }
 
-/// Ends a drag on the horizontal control `key`, and returns the sideways travel the release
-/// applies to the value, as [`axis_move`] does: `None` when the drag scrolled the panel (which
-/// flings on at the finger's speed, [`PanelFling`]) or, still undecided, went more up or down
-/// than sideways (past [`DRAG_SLOP`]). A short drag that never decided applies all its travel;
-/// a tap's wobble keeps it a tap. (The slider treats a press on its thumb that stays within
-/// [`THUMB_TAP_SLOP`] as a tap, whatever this returns.)
 pub(crate) fn axis_up(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> Option<f32> {
     match s.axis_lock.remove(key).unwrap_or(AxisLock::Undecided) {
         AxisLock::Value => Some(d.dx),
@@ -143,48 +93,39 @@ pub(crate) fn axis_up(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> 
     }
 }
 
-/// How far back from the lift a fling measures the finger's speed, in seconds.
-const FLING_WINDOW: f64 = 0.1;
-/// A fling's speed decays by `e` every this many seconds.
-const FLING_DECAY: f64 = 0.325;
-/// Below this speed (points per second) a fling stops, and a release this slow doesn't start
-/// one.
-const FLING_MIN_SPEED: f32 = 40.0;
+const FLING_SPEED_WINDOW_SECS: f64 = 0.1;
+const FLING_DECAY_TAU_SECS: f64 = 0.325;
+const FLING_MIN_PT_PER_SEC: f32 = 40.0;
 
-/// The bottom panel's scroll carried on after a finger that scrolled it through a horizontal
-/// control lifts ([`axis_up`]): it starts at the finger's speed over the last
-/// [`FLING_WINDOW`] and slows exponentially, a step per frame ([`PanelFling::step`], from
-/// `poll`), until it stops or reaches an end. Rune scrolls the panel itself under a finger
-/// that lands off the controls, with its own fling.
+#[derive(Clone, Copy, Debug)]
+struct FlingRun {
+    offset: f32,
+    speed_pt_per_sec_down: f32,
+    last_step_clock: f64,
+    scroll_max: f32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PanelFling {
-    /// The scroll offsets the drag reached and when, newest last, back to [`FLING_WINDOW`].
-    samples: Vec<(f64, f32)>,
-    /// The running fling: offset, speed (points per second, positive scrolls down), the
-    /// clock it was last stepped at, and the panel's scroll range.
-    run: Option<(f32, f32, f64, f32)>,
-    /// The panel it scrolls: once another shows, or none, the fling stops.
-    of: Option<crate::PanelView>,
+    clock_and_offset: Vec<(f64, f32)>,
+    run: Option<FlingRun>,
+    panel: Option<crate::PanelView>,
 }
 
 impl PanelFling {
-    /// Records the drag's scroll offset `at` clock `t`.
     pub(crate) fn track(&mut self, t: f64, at: f32) {
-        self.samples.push((t, at));
-        // Keep one sample older than the window, so the speed spans all of it.
-        while self.samples.len() > 2 && self.samples[1].0 < t - FLING_WINDOW {
-            self.samples.remove(0);
+        self.clock_and_offset.push((t, at));
+        while self.clock_and_offset.len() > 2 && self.clock_and_offset[1].0 < t - FLING_SPEED_WINDOW_SECS {
+            self.clock_and_offset.remove(0);
         }
     }
 
-    /// The finger lifted at clock `t` with panel `of` at `at` (of `0..=max`): starts a fling
-    /// at its speed over the last [`FLING_WINDOW`], if it was moving.
     pub(crate) fn release(&mut self, t: f64, at: f32, max: f32, of: crate::PanelView) {
         self.track(t, at);
-        let samples = std::mem::take(&mut self.samples);
+        let samples = std::mem::take(&mut self.clock_and_offset);
         self.run = None;
-        self.of = Some(of);
-        let Some(&(t0, p0)) = samples.iter().find(|(st, _)| *st >= t - FLING_WINDOW - 1e-9)
+        self.panel = Some(of);
+        let Some(&(t0, p0)) = samples.iter().find(|(st, _)| *st >= t - FLING_SPEED_WINDOW_SECS - 1e-9)
         else {
             return;
         };
@@ -193,8 +134,13 @@ impl PanelFling {
             return;
         }
         let v = (at - p0) / dt;
-        if v.abs() >= FLING_MIN_SPEED {
-            self.run = Some((at, v, t, max));
+        if v.abs() >= FLING_MIN_PT_PER_SEC {
+            self.run = Some(FlingRun {
+                offset: at,
+                speed_pt_per_sec_down: v,
+                last_step_clock: t,
+                scroll_max: max,
+            });
         }
     }
 
@@ -202,71 +148,56 @@ impl PanelFling {
         self.run.is_some()
     }
 
-    /// Stops a running fling and forgets the drag's samples.
     pub(crate) fn stop(&mut self) {
         self.run = None;
-        self.samples.clear();
+        self.clock_and_offset.clear();
     }
 
-    /// Advances a running fling to clock `t`, with panel `now` showing: the offset to scroll
-    /// the panel to, or `None` when no fling runs. The fling ends at an end of the range, once
-    /// slow, or once its panel has changed or closed, whatever changed it.
     pub(crate) fn step(&mut self, t: f64, now: crate::PanelView) -> Option<f32> {
-        let (at, v, t0, max) = self.run?;
-        if self.of != Some(now) {
+        let FlingRun {
+            offset: at,
+            speed_pt_per_sec_down: v,
+            last_step_clock: t0,
+            scroll_max: max,
+        } = self.run?;
+        if self.panel != Some(now) {
             self.stop();
             return None;
         }
         let dt = (t - t0).max(0.0);
-        // Exact for speed `v·e^(−t/τ)`: the distance it covers over `dt`.
-        let k = (-dt / FLING_DECAY).exp();
-        let next = (at + v * (FLING_DECAY * (1.0 - k)) as f32).clamp(0.0, max);
+        let k = (-dt / FLING_DECAY_TAU_SECS).exp();
+        let distance_of_exponential_decay_over_dt = v * (FLING_DECAY_TAU_SECS * (1.0 - k)) as f32;
+        let next = (at + distance_of_exponential_decay_over_dt).clamp(0.0, max);
         let v = v * k as f32;
-        let ended = v.abs() < FLING_MIN_SPEED || next <= 0.0 || next >= max;
-        self.run = (!ended).then_some((next, v, t, max));
+        let ended = v.abs() < FLING_MIN_PT_PER_SEC || next <= 0.0 || next >= max;
+        self.run = (!ended).then_some(FlingRun {
+            offset: next,
+            speed_pt_per_sec_down: v,
+            last_step_clock: t,
+            scroll_max: max,
+        });
         Some(next)
     }
 }
 
-/// A compact slider row in points: the name and value on a [`CONTROL_LABEL_H`] line, then a
-/// [`SLIDER_TRACK_H`] track zone with a [`SLIDER_KNOB_D`] thumb. The control itself is
-/// [`SLIDER_HIT_H`] tall and reaches [`SLIDER_HIT_OVERHANG`] past the track zone on both sides
-/// (through negative margins), so the thumb keeps a 48 dp touch area. A row packed into a short
-/// panel has a shorter zone (down to [`SLIDER_TRACK_MIN`]) and reaches `(48 − track) / 2` past
-/// it, at most 16: still inside its own label line above, and below over the next row (which
-/// paints above it, so wins) or, under the last row, over the room the panel keeps for it.
-///
-/// The overhang lies over this row's label line and the next row's. Who gets a touch there:
-/// 1. a value label ([`VALUE_HIT_H`] tall) always wins: its line paints above its own slider,
-///    and the next row paints above this one;
-/// 2. otherwise the slider gets it, but acts only when it lands on the thumb. Off the thumb,
-///    only the track zone steps or drags ([`in_track_zone`]).
 pub(crate) const CONTROL_LABEL_H: f32 = 20.0;
 pub(crate) const SLIDER_TRACK_H: f32 = 32.0;
 pub(crate) const SLIDER_ROW_H: f32 = CONTROL_LABEL_H + SLIDER_TRACK_H;
 pub(crate) const SLIDER_HIT_H: f32 = 48.0;
 const SLIDER_HIT_OVERHANG: f32 = (SLIDER_HIT_H - SLIDER_TRACK_H) * 0.5;
-/// A [`switch_row`]'s height without a description.
 pub(crate) const SWITCH_ROW_H: f32 = 48.0;
-/// The shortest track zone of a [`slider`] packed into a short panel (its hit area stays
-/// [`SLIDER_HIT_H`]).
 pub(crate) const SLIDER_TRACK_MIN: f32 = 16.0;
 pub(crate) const SLIDER_KNOB_D: f32 = 20.0;
 pub(crate) const SLIDER_THUMB_HIT_R: f32 = 24.0;
 const SLIDER_BAR_H: f32 = 4.5;
 const GRADIENT_BAR_H: f32 = 6.0;
-/// A value label's tap height: its line plus 2 dp on each side, half of the empty space
-/// between the text and the nearest thumbs, so neither covers the other's visible part.
 pub(crate) const VALUE_HIT_H: f32 = 24.0;
 
-/// Range bar geometry: the slider's zones, handles and thickness.
 const RANGE_HANDLE_R: f32 = SLIDER_KNOB_D * 0.5;
 pub(crate) const RANGE_HANDLE_HIT_R: f32 = 24.0;
 
-/// Wheel puck hit radius (48 dp hit circle around the ~24 dp visual puck).
 pub(crate) const PUCK_HIT_R: f32 = 24.0;
 
-/// 6-dot vertical grip icon for draggable stack rows.
 pub(crate) fn grip_shape([w, h]: [f32; 2], color: Color) -> Shape {
     let mut s = Shape::new();
     let cx = w * 0.5;
@@ -279,7 +210,6 @@ pub(crate) fn grip_shape([w, h]: [f32; 2], color: Color) -> Shape {
     s
 }
 
-/// Snaps `target` to `step` (if positive and finite) and clamps to `[lo, hi]`.
 fn snap_slider(target: f32, lo: f32, hi: f32, step: f32) -> f32 {
     let clamped = target.clamp(lo, hi);
     if step > 0.0 && step.is_finite() {
@@ -290,37 +220,27 @@ fn snap_slider(target: f32, lo: f32, hi: f32, step: f32) -> f32 {
     }
 }
 
-/// True when a pointer X position (local points) lands inside the slider thumb's hit radius.
 pub(crate) fn is_on_slider_thumb(x: f32, thumb_x: f32) -> bool {
     (x - thumb_x).abs() <= SLIDER_THUMB_HIT_R
 }
 
-/// Whether a press at `x` on slider `key`'s thumb at clock `now` is the second tap of a
-/// double-tap after the thumb tap `last` (see `State::slider_thumb_tap`): the same slider,
-/// within [`DOUBLE_TAP_WINDOW_SECS`] of the first tap's release and [`SLIDER_THUMB_HIT_R`]
-/// of where it landed.
 pub(crate) fn is_thumb_double_tap(
-    last: Option<&(String, f64, f32)>,
+    last: Option<&crate::state::ThumbTap>,
     key: &str,
     now: f64,
     x: f32,
 ) -> bool {
-    last.is_some_and(|(k, at, x0)| {
-        k == key
-            && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - at))
-            && (x - x0).abs() <= SLIDER_THUMB_HIT_R
+    last.is_some_and(|t| {
+        t.slider_key == key
+            && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - t.released_secs))
+            && (x - t.x_pt).abs() <= SLIDER_THUMB_HIT_R
     })
 }
 
-/// True when a touch at `y` in a [`SLIDER_HIT_H`] control is in its track zone rather than in
-/// the overhang over a neighbouring label line.
 pub(crate) fn in_track_zone(y: f32, track_h: f32) -> bool {
     (y - SLIDER_HIT_H * 0.5).abs() <= track_h * 0.5
 }
 
-/// The value a single tap on a slider produces: one step up when the tap is right of the
-/// thumb, one step down when left of it, `None` when it lands inside the thumb's hit area.
-/// `thumb_x` is the thumb's centre in the control's local points.
 pub(crate) fn slider_tap_value(
     value: f32,
     x: f32,
@@ -342,30 +262,11 @@ pub(crate) fn slider_tap_value(
     Some((value + dir * step).clamp(lo, hi))
 }
 
-// ── shared scalar slider ────────────────────────────────────────────
-
-/// Optional custom track appearance for a slider.
 pub(crate) enum SliderTrack {
-    /// Standard dark track with an accent fill bar from the default (or left edge) to the thumb.
     Standard,
-    /// Full-width gradient pixels (e.g. HSL Hue / Saturation / Luminance tracks).
     Gradient(Pixels),
 }
 
-/// A labelled phone-friendly Lightroom-style relative scalar slider:
-/// - A [`SLIDER_ROW_H`] row whose 20 dp thumb has a 48 dp invisible hit area (the sizes and
-///   the overlap rule are at [`CONTROL_LABEL_H`]), 4.5 dp track. A shorter `track_h` (down to
-///   [`SLIDER_TRACK_MIN`]) packs the row into a short panel; the hit area stays [`SLIDER_HIT_H`].
-/// - A single tap left of the thumb steps the value down, right of it steps it up; a tap
-///   inside the thumb hit area does nothing. The step is `step` when the schema declares one,
-///   else 1 % of the range (Int sliders pass step 1).
-/// - Dragging anywhere on the track moves the value relatively by the drag delta.
-/// - Double-tapping restores `default` ONLY when both taps land on the thumb (within
-///   [`SLIDER_THUMB_HIT_R`]); double-tapping elsewhere on the track produces two step-taps.
-///   A press on the thumb that stays within [`THUMB_TAP_SLOP`] sideways (and never latched
-///   a value drag) is a tap and leaves the value alone; it starts a double-tap only if it
-///   was released within [`DOUBLE_TAP_WINDOW_SECS`] of the press ([`is_thumb_double_tap`]).
-/// - `step` of zero means continuous dragging.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn slider(
     id: InstanceId,
@@ -384,7 +285,6 @@ pub(crate) fn slider(
     )
 }
 
-/// A [`slider`] with `pick` (an eyedropper button) beside its value.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn slider_picking(
     id: InstanceId,
@@ -416,7 +316,6 @@ pub(crate) fn slider_picking(
     )
 }
 
-/// A 0..1 slider whose label shows a whole percent (a wheel's Saturation).
 pub(crate) fn percent_slider(
     id: InstanceId,
     path: &[Seg],
@@ -443,9 +342,6 @@ pub(crate) fn percent_slider(
     )
 }
 
-/// The [`slider`] every variant builds: its value shown as `value_text`, typed in `units`, on
-/// a `track_style` track zone `track_h` tall (clamped to [`SLIDER_TRACK_MIN`]..[`SLIDER_TRACK_H`]).
-/// The control keeps its [`SLIDER_HIT_H`] hit area, reaching further past a shorter zone.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn slider_with_track(
     id: InstanceId,
@@ -603,22 +499,16 @@ pub(crate) fn slider_with_track(
                     let now = tx.clock().max(s.clock);
                     let last = s.slider_thumb_tap.take();
                     if on_thumb && is_thumb_double_tap(last.as_ref(), &key, now, d.x) {
-                        // The second tap of a double-tap on the thumb resets. Both taps must
-                        // land on it: a first tap just off it steps and may move the thumb
-                        // under the pointer; that second tap must step again, not reset.
                         set_param(s, id, &drag_path, default, Quality::Final);
                         d.data = f32::NAN;
                         return;
                     }
                     if !on_thumb && !in_track_zone(d.y, track_h) {
-                        // Over a neighbouring label line: not this track's touch.
                         d.data = f32::NAN;
                         return;
                     }
-                    // Save the starting value; Up decides between a tap and a drag.
-                    // A double-tap off the thumb falls through as a second step-tap.
                     d.data = cur;
-                    s.slider_press_at = now;
+                    s.slider_press_secs = now;
                     axis_down(s, &key);
                 }
                 Phase::Move => {
@@ -628,8 +518,6 @@ pub(crate) fn slider_with_track(
                     let Some(dx) = axis_move(s, &key, d, tx) else {
                         return;
                     };
-                    // A value drag stays one even if the pointer comes back to where it
-                    // started, so the release is not mistaken for a tap.
                     s.drag_moved.insert(key.clone());
                     let travel = (d.w - SLIDER_KNOB_D).max(1.0);
                     let dx = if d.direction() == Direction::Rtl { -dx } else { dx };
@@ -642,7 +530,6 @@ pub(crate) fn slider_with_track(
                         return;
                     }
                     let start = d.data;
-                    // Where the press landed, against the thumb where it was then.
                     let press_x = d.x - d.dx;
                     let on_thumb = is_on_slider_thumb(press_x, thumb_x_for(start, d.w));
                     let latched = matches!(s.axis_lock.get(&key), Some(AxisLock::Value));
@@ -659,18 +546,18 @@ pub(crate) fn slider_with_track(
                         return;
                     };
                     if on_thumb && !(latched && dragged) && dx.abs() < THUMB_TAP_SLOP {
-                        // A press on the thumb that never became a value drag is a tap, even
-                        // if the finger wobbled: it leaves the value alone. A short one may
-                        // start a double-tap; a long hold (reading the value) does not.
                         restore(s);
                         let now = tx.clock().max(s.clock);
-                        if now - s.slider_press_at <= DOUBLE_TAP_WINDOW_SECS {
-                            s.slider_thumb_tap = Some((key.clone(), now, press_x));
+                        if now - s.slider_press_secs <= DOUBLE_TAP_WINDOW_SECS {
+                            s.slider_thumb_tap = Some(crate::state::ThumbTap {
+                                slider_key: key.clone(),
+                                released_secs: now,
+                                x_pt: press_x,
+                            });
                         }
                         return;
                     }
                     if !dragged {
-                        // A single tap steps one notch: left of the thumb down, right up.
                         let cur = live_val(s);
                         let thumb_x = thumb_x_for(cur, d.w);
                         if let Some(next) = slider_tap_value(cur, d.x, thumb_x, (lo, hi), step) {
@@ -727,8 +614,6 @@ pub(crate) fn slider_with_track(
         .child(control)
 }
 
-/// A control's value with `pick` (an eyedropper button) after it, for [`control_head`]. The gap
-/// keeps the eyedropper's touch area, which reaches past its face, off the value's.
 fn beside_value(value: El, pick: Option<El>) -> El {
     match pick {
         Some(pick) => row().gap(14.0).center_y().child(value).child(pick),
@@ -736,8 +621,6 @@ fn beside_value(value: El, pick: Option<El>) -> El {
     }
 }
 
-/// The line above a control: its name flush with the track's left end and its value flush with
-/// the right end, on one centre line.
 fn control_head(name: El, value: El) -> El {
     row()
         .w_full()
@@ -749,9 +632,6 @@ fn control_head(name: El, value: El) -> El {
         .child(value.nowrap())
 }
 
-/// A slider's value label, which opens the value dialog on tap. Its text ends at the track's
-/// right end and shares the name's font size, so both sit on one baseline; its tap area
-/// ([`VALUE_HIT_H`]) reaches past the label line through negative margins.
 fn value_label(field: ValueField, value_text: &str, color: Color) -> El {
     let t = tok::theme(true);
     row()
@@ -782,10 +662,6 @@ fn value_label(field: ValueField, value_text: &str, color: Color) -> El {
         })
 }
 
-// ── themed boolean toggle ───────────────────────────────────────────
-
-/// Custom mobile-friendly boolean toggle switch matching Prism's dark theme:
-/// ≥ 48 dp interactive hit row, clear accent on/off state, and smooth knob slide animation.
 pub(crate) fn toggle(
     id: InstanceId,
     path: &[Seg],
@@ -809,8 +685,6 @@ pub(crate) fn toggle(
     })
 }
 
-/// A switch's track and knob, keyed under `key`: the accent with the knob at the end while
-/// `checked`. Not pressable itself; the element holding it is the switch.
 pub(crate) fn switch_track(key: &str, checked: bool) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
@@ -851,7 +725,6 @@ pub(crate) fn switch_track(key: &str, checked: bool) -> El {
         .a11y_hidden()
 }
 
-/// The toggle switch row without an action: the caller adds `on_press` when enabled.
 pub(crate) fn switch_row(
     key: String,
     label: &str,
@@ -902,40 +775,24 @@ pub(crate) fn switch_row(
     r
 }
 
-// ── colour wheel ────────────────────────────────────────────────────
-
-/// Largest wheel disc in points. Sized so a 4-swatch selector, the disc, and the Hue,
-/// Saturation and Luminance sliders all fit in [`crate::WHEEL_PANEL_H`].
-const WHEEL_MAX: f32 = 156.0;
-/// Smallest disc when a wheel group packs into a short panel.
-const WHEEL_MIN: f32 = 88.0;
-/// A wheel group's selector row.
+const WHEEL_DISC_MAX_PT: f32 = 156.0;
+const WHEEL_DISC_MIN_PT: f32 = 88.0;
 const WHEEL_TABS_H: f32 = 50.0;
-/// Between the disc and the sliders beside it.
 const WHEEL_SIDE_GAP: f32 = 12.0;
 
-// The reference wheel is HSV-like: the hue is the angle, the value is near 1 at the primaries
-// and dips at the secondaries, and the saturation rises with radius. A 6-harmonic Fourier
-// series in the reference hue fits each of the two hue-dependent terms to the 144 measured
-// samples (15° steps). Over the rounded hue ramp of `hue_srgb` the result is within mean ΔE
-// 0.8, max 3.0 (OKLab×100) / mean 1.1, max 4.1 (CIEDE2000) of them.
-// `WHEEL_SAT_COEF` is A(h) in S = A(h)·r^0.88; `WHEEL_VAL_COEF` is B(h) in
-// V = 1 − B(h)·min(r/0.57, 1)^0.70.
-const WHEEL_SAT_COEF: [f32; 13] = [
+const WHEEL_SAT_FOURIER_COEF: [f32; 13] = [
     0.945_664, 0.010_727, 0.022_740, -0.005_443, 0.010_252, -0.041_647, -0.000_276, -0.000_340,
     0.005_366, 0.001_681, 0.001_298, -0.035_863, -0.001_573,
 ];
-const WHEEL_VAL_COEF: [f32; 13] = [
+const WHEEL_VAL_FOURIER_COEF: [f32; 13] = [
     0.046_257, -0.000_179, -0.000_148, 0.000_189, 0.001_218, -0.053_511, 0.000_304, -0.000_110,
     0.000_118, -0.000_932, 0.000_007, 0.016_647, 0.000_636,
 ];
 const WHEEL_SAT_POWER: f32 = 0.88;
 const WHEEL_VAL_RADIUS: f32 = 0.57;
 const WHEEL_VAL_POWER: f32 = 0.70;
-/// Resolution of the per-hue saturation and value lookup tables.
 const WHEEL_TABLE_STEPS: usize = 1024;
 
-/// One wheel in a multi-wheel group.
 #[derive(Clone)]
 pub(crate) struct WheelEntry {
     pub label: String,
@@ -944,8 +801,6 @@ pub(crate) struct WheelEntry {
     pub path: Vec<Seg>,
 }
 
-/// Keeps non-Global wheels in schema order and places any Global wheel last, matching
-/// Lightroom's 4-tab colour-grading layout (Shadows / Midtones / Highlights / Global).
 pub(crate) fn order_wheels(wheels: &mut [WheelEntry]) {
     let mut non_global = Vec::with_capacity(wheels.len());
     let mut global = Vec::new();
@@ -963,13 +818,6 @@ pub(crate) fn order_wheels(wheels: &mut [WheelEntry]) {
     }
 }
 
-/// A hue/saturation wheel with Hue, Saturation and Luminance sliders under it. Hue is the angle
-/// (0° right, growing counter-clockwise) and saturation the distance from the centre, matching
-/// the disc drawn by [`wheel_pixels`]. Dragging moves the puck relatively; double-tapping the
-/// disc restores the schema default.
-///
-/// `scale` is the window's device pixels per point: the disc is baked at its physical size so a
-/// phone's 2.6× density gets a crisp image instead of a stretched 256 px one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn wheel(
     id: InstanceId,
@@ -1037,14 +885,6 @@ pub(crate) fn wheel(
         ))
 }
 
-/// Several wheels in one group, shown one at a time. A row of labelled round swatches picks
-/// the wheel (each tinted with that wheel's current colour, laid out cleanly for 3 or 4 wheels
-/// with Global last as in Lightroom); the selected wheel and its Hue, Saturation and Luminance
-/// sliders follow. Kept in [`State`] per tool instance and group path.
-///
-/// The group fits in `room` points of height: when the disc over the sliders is taller, the
-/// disc goes beside them, both sized from the height left under the selector (slider rows
-/// tighten down to [`SLIDER_TRACK_MIN`] track zones; every hit area stays 48).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn wheel_group(
     state: &State,
@@ -1079,8 +919,6 @@ pub(crate) fn wheel_group(
             )
             .a11y_hidden();
         if selected {
-            // A contrast dot keeps the selection readable even when the accent ring sits on a
-            // swatch of a similar blue.
             let dot = if swatch.luminance() > 0.5 {
                 Color::BLACK.alpha(0.7)
             } else {
@@ -1188,11 +1026,10 @@ pub(crate) fn wheel_group(
             )
             .children(sliders(width, SLIDER_TRACK_H));
     }
-    // Side by side: three slider rows share the height under the selector with the disc.
     let rows_room = room - WHEEL_TABS_H;
     let track_h = (rows_room / 3.0 - CONTROL_LABEL_H).clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H);
     let rows_h = 3.0 * (CONTROL_LABEL_H + track_h);
-    let size = rows_h.min(width * 0.42).clamp(WHEEL_MIN, WHEEL_MAX);
+    let size = rows_h.min(width * 0.42).clamp(WHEEL_DISC_MIN_PT, WHEEL_DISC_MAX_PT);
     let slider_w = (width - size - WHEEL_SIDE_GAP).max(SLIDER_KNOB_D);
     group.child(
         row()
@@ -1204,9 +1041,6 @@ pub(crate) fn wheel_group(
     )
 }
 
-/// A wheel's Hue slider, in degrees over a track of the wheel's rim colours, so the hue can be
-/// set exactly. It writes the same wheel value the disc does (360° wraps to 0°). Dimmed while
-/// the wheel's saturation is 0, where the hue has no effect.
 fn hue_slider(
     id: InstanceId,
     path: &[Seg],
@@ -1241,12 +1075,8 @@ fn hue_slider(
     .opacity(dim)
 }
 
-/// The Hue slider's opacity while it has no effect (saturation 0). It stays usable: setting the
-/// hue first, then the saturation, is a normal way to work.
 pub(crate) const HUE_IDLE_OPACITY: f32 = 0.5;
 
-/// The Hue slider's track: the wheel's rim colour from 0° to 360°, baked at the track's
-/// physical size and cached per size.
 fn wheel_hue_track(width: f32, scale: f32) -> Pixels {
     static CACHE: OnceLock<Mutex<HashMap<(u32, u32), Pixels>>> = OnceLock::new();
     let scale = scale.clamp(0.5, 4.0);
@@ -1262,14 +1092,13 @@ fn wheel_hue_track(width: f32, scale: f32) -> Pixels {
         .clone()
 }
 
-/// The element key of one wheel's swatch in a group, also used by tests.
 pub(crate) fn wheel_swatch_key(id: InstanceId, parent: &[Seg], index: usize) -> String {
     let group = crate::seg_path(parent);
     format!("wheel-{}-{group}-{index}", id.0)
 }
 
 fn wheel_size(width: f32) -> f32 {
-    width.clamp(120.0, WHEEL_MAX)
+    width.clamp(120.0, WHEEL_DISC_MAX_PT)
 }
 
 fn wheel_disc(
@@ -1284,8 +1113,6 @@ fn wheel_disc(
     let key = param_key(id, path);
     let disc_path = path.to_vec();
     let px = (size * scale.clamp(0.5, 6.0)).round().max(16.0) as u32;
-    // `pixels` paints over the element's own shape, so the puck is a child overlay instead:
-    // it stays hollow and legible on every part of the disc, including the white centre.
     let puck = el()
         .absolute(0.0, 0.0)
         .size(size, size)
@@ -1313,7 +1140,6 @@ fn wheel_disc(
                         let r = wheel_radius(d.w.min(d.h));
                         let puck_at = wheel_point(w.hue, w.sat, c, r);
                         if (d.x - puck_at[0]).hypot(d.y - puck_at[1]) <= PUCK_HIT_R {
-                            // Double-tap resets ONLY when landing on the puck's hit area.
                             s.wheel_drag = None;
                             set_param_value(
                                 s,
@@ -1326,8 +1152,6 @@ fn wheel_disc(
                             return;
                         }
                     }
-                    // Save starting puck state without jumping: a plain tap (or off-puck
-                    // double-tap) leaves the wheel untouched.
                     s.wheel_drag = cur;
                     d.data = 1.0;
                 }
@@ -1379,7 +1203,6 @@ fn wheel_disc(
                         return;
                     }
                     if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
-                        // Single tap leaves the wheel untouched.
                         return;
                     }
                     let c = [d.w * 0.5, d.h * 0.5];
@@ -1395,9 +1218,6 @@ fn wheel_disc(
         })
 }
 
-/// The wheel's mapping: hue around the centre, saturation by radius. The angle is the HSV hue
-/// the tool stores (0° red at the right, 120° green, 240° blue, counter-clockwise); the
-/// colour-grading shader tints toward the OKLab hue of [`hue_srgb`] at that angle.
 pub(crate) fn wheel_from_point(x: f32, y: f32, center: [f32; 2], radius: f32) -> (f32, f32) {
     let (dx, dy) = (x - center[0], y - center[1]);
     let hue = (-dy).atan2(dx).to_degrees().rem_euclid(360.0);
@@ -1409,7 +1229,6 @@ pub(crate) fn wheel_from_point(x: f32, y: f32, center: [f32; 2], radius: f32) ->
     (hue, sat)
 }
 
-/// Inverse of [`wheel_from_point`], for drawing the puck.
 pub(crate) fn wheel_point(hue: f32, sat: f32, center: [f32; 2], radius: f32) -> [f32; 2] {
     let angle = hue.to_radians();
     [
@@ -1419,10 +1238,9 @@ pub(crate) fn wheel_point(hue: f32, sat: f32, center: [f32; 2], radius: f32) -> 
 }
 
 pub(crate) fn wheel_radius(size: f32) -> f32 {
-    (size * 0.5 - WHEEL_RING).max(1.0)
+    (size * 0.5 - PUCK_ROOM_INSIDE_DISC_RIM_PT).max(1.0)
 }
 
-/// The puck's grey outline (~#A5A5A5) and dark centre dot (~#6A6A6A), in linear sRGB.
 const PUCK_RING: Color = Color {
     r: 0.376,
     g: 0.376,
@@ -1436,32 +1254,22 @@ const PUCK_DOT: Color = Color {
     a: 1.0,
 };
 
-/// The puck's radii in points, from the reference wheel: a 23.8 pt disc with a 2.7 pt grey
-/// ring and a 5.3 pt dark centre dot.
-const PUCK_OUTER: f32 = 11.9;
-const PUCK_FACE: f32 = 9.2;
-const PUCK_DOT_R: f32 = 2.65;
+const PUCK_OUTER_R_PT: f32 = 11.9;
+const PUCK_FACE_R_PT: f32 = 9.2;
+const PUCK_DOT_R_PT: f32 = 2.65;
 
-/// The puck at the current hue/saturation, like the reference wheel's: a white disc with a
-/// thick grey ring and a small dark centre dot, over a soft shadow. The white face reads on
-/// saturated colours, the dark dot on the near-white centre.
-///
-/// The ring is two filled discs rather than a stroked circle: a round-capped stroke on a
-/// polygon shows its segment joins as a beaded edge at this size, while the fills stay smooth.
 fn wheel_puck(w: WheelVal, [width, height]: [f32; 2]) -> Shape {
     let c = [width * 0.5, height * 0.5];
     let at = wheel_point(w.hue, w.sat, c, wheel_radius(width.min(height)));
     let shadow = [at[0] + 0.6, at[1] + 1.8];
     Shape::new()
-        .fill(circle(shadow, PUCK_OUTER + 0.8), Color::BLACK.alpha(0.05))
-        .fill(circle(shadow, PUCK_OUTER + 0.2), Color::BLACK.alpha(0.07))
-        .fill(circle(at, PUCK_OUTER), PUCK_RING)
-        .fill(circle(at, PUCK_FACE), Color::WHITE)
-        .fill(circle(at, PUCK_DOT_R), PUCK_DOT)
+        .fill(circle(shadow, PUCK_OUTER_R_PT + 0.8), Color::BLACK.alpha(0.05))
+        .fill(circle(shadow, PUCK_OUTER_R_PT + 0.2), Color::BLACK.alpha(0.07))
+        .fill(circle(at, PUCK_OUTER_R_PT), PUCK_RING)
+        .fill(circle(at, PUCK_FACE_R_PT), Color::WHITE)
+        .fill(circle(at, PUCK_DOT_R_PT), PUCK_DOT)
 }
 
-/// The disc of [`wheel_srgb`] colours, with the HSV hue as the angle. Baked at `size_px` physical pixels and cached per size, so its
-/// one-pixel rim stays crisp at the window's scale factor.
 fn wheel_pixels(size_px: u32) -> Pixels {
     static CACHE: OnceLock<Mutex<HashMap<u32, Pixels>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -1481,7 +1289,6 @@ pub(crate) fn bake_wheel(n: u32) -> Pixels {
         for x in 0..n {
             let (dx, dy) = (x as f32 + 0.5 - r, y as f32 + 0.5 - r);
             let dist = (dx * dx + dy * dy).sqrt();
-            // A one-physical-pixel antialiased rim.
             let edge = (r - dist + 0.5).clamp(0.0, 1.0);
             if edge <= 0.0 {
                 rgba.extend_from_slice(&[0, 0, 0, 0]);
@@ -1498,10 +1305,6 @@ pub(crate) fn bake_wheel(n: u32) -> Pixels {
     p
 }
 
-/// The wheel's colour at an HSV hue and radius fraction (0 at the white centre, 1 at the rim),
-/// in encoded sRGB (0..1). It is the fitted reference wheel: [`hue_srgb`] under a hue-shaped
-/// saturation and a value dip at the secondaries. The luminous centre comes from saturation
-/// falling to zero as the radius does.
 pub(crate) fn wheel_srgb(hue: f32, radius: f32) -> [f32; 3] {
     let tables = wheel_tables();
     let r = radius.clamp(0.0, 1.0);
@@ -1511,20 +1314,12 @@ pub(crate) fn wheel_srgb(hue: f32, radius: f32) -> [f32; 3] {
     hue_srgb(hue).map(|c| val * (1.0 - sat + sat * c))
 }
 
-/// The same colour as a linear-sRGB [`Color`], for the swatch and the OKLab tests.
 pub(crate) fn wheel_color(hue: f32, radius: f32) -> Color {
     color_from_srgb(wheel_srgb(hue, radius))
 }
 
-/// The wheel's fully saturated colour at a hue in degrees, in encoded sRGB: the HSV ramp (red at
-/// 0°, yellow at 60°, green at 120°, evenly spaced) with its corner every 60° rounded, because
-/// sharp corners show on the disc as spokes. It is the ramp's triangular average over ±15°, which
-/// keeps the HSV hue within 0.07° of the angle. The colour-grading tool tints toward this same
-/// colour (`hue_srgb` in its `shader.wgsl`), so the two must change together.
 pub(crate) fn hue_srgb(hue: f32) -> [f32; 3] {
-    // Red, green and blue peak at 0°, 120° and 240°.
     [0.0, 120.0, 240.0].map(|peak| {
-        // Distance from the channel's peak in 60° sectors, 0..3. The plain ramp turns at 1 and 2.
         let away = ((hue - peak + 180.0).rem_euclid(360.0) - 180.0).abs() / 60.0;
         let near = |corner: f32| (1.0 - (away - corner).abs() * 4.0).max(0.0).powi(3);
         (2.0 - away).clamp(0.0, 1.0) + (near(2.0) - near(1.0)) / 24.0
@@ -1540,7 +1335,6 @@ fn color_from_srgb([r, g, b]: [f32; 3]) -> Color {
     }
 }
 
-/// One hue-dependent term of the fitted wheel: a 6-harmonic Fourier series in degrees.
 fn fourier(coef: &[f32; 13], hue: f32) -> f32 {
     let x = hue.to_radians();
     let mut value = coef[0];
@@ -1551,7 +1345,6 @@ fn fourier(coef: &[f32; 13], hue: f32) -> f32 {
     value
 }
 
-/// Periodic table lookup: `hue` selects a slot and the neighbouring slots are blended.
 fn table_lookup(table: &[f32], hue: f32) -> f32 {
     let n = table.len();
     let x = hue.rem_euclid(360.0) * n as f32 / 360.0;
@@ -1562,8 +1355,6 @@ fn table_lookup(table: &[f32], hue: f32) -> f32 {
     a + (b - a) * t
 }
 
-/// The two hue-dependent terms of the fitted wheel, sampled once from their coefficients so
-/// baking a disc does not evaluate a Fourier series per pixel.
 struct WheelTables {
     sat: Vec<f32>,
     val: Vec<f32>,
@@ -1578,19 +1369,17 @@ fn wheel_tables() -> &'static WheelTables {
                 .collect()
         };
         WheelTables {
-            sat: sample(&WHEEL_SAT_COEF),
-            val: sample(&WHEEL_VAL_COEF).iter().map(|v| v.max(0.0)).collect(),
+            sat: sample(&WHEEL_SAT_FOURIER_COEF),
+            val: sample(&WHEEL_VAL_FOURIER_COEF).iter().map(|v| v.max(0.0)).collect(),
         }
     })
 }
 
-/// Encoded sRGB bytes with a sub-LSB ordered dither, so the 8-bit disc has no visible banding.
 fn wheel_bytes(hue: f32, sat: f32, x: u32, y: u32) -> [u8; 3] {
     let d = dither(x, y);
     wheel_srgb(hue, sat).map(|v| (v.clamp(0.0, 1.0) * 255.0 + d).clamp(0.0, 255.0) as u8)
 }
 
-/// 8×8 Bayer threshold in `-0.5..0.5`, to break 8-bit gradient steps.
 fn dither(x: u32, y: u32) -> f32 {
     const BAYER: [[u8; 8]; 8] = [
         [0, 32, 8, 40, 2, 34, 10, 42],
@@ -1623,14 +1412,8 @@ fn disc(center: [f32; 2], radius: f32) -> Vec<[f32; 2]> {
         .collect()
 }
 
-// ── OKLCH vivid colour & gradient tracks ────────────────────────────
-
-/// Vivid in-gamut linear-sRGB colour at OKLCH hue `h` (degrees), preserving exact OKLCH hue
-/// without clipping distortion. Matches the OKLCH hue convention of `builtin.tone_curve` and
-/// `builtin.hsl`.
 pub(crate) fn oklch_vivid(h: f32) -> Color {
     let rad = h.to_radians();
-    // Brighter lightness near yellow/green (~106°), richer near blue/purple (~286°).
     let l = 0.67 + 0.14 * (rad - 1.85).cos();
     let (mut lo, mut hi) = (0.0f32, 0.34f32);
     for _ in 0..10 {
@@ -1669,7 +1452,6 @@ fn bake_horizontal_gradient(w: u32, h: u32, sample: impl Fn(f32) -> Color) -> Pi
     px
 }
 
-/// Cached full-spectrum OKLCH hue strip (`0°..360°`) drawn under periodic hue curves.
 fn hue_strip_pixels(w_px: u32, h_px: u32) -> Pixels {
     static CACHE: OnceLock<Mutex<HashMap<(u32, u32), Pixels>>> = OnceLock::new();
     let key = (w_px.clamp(32, 2048), h_px.clamp(4, 64));
@@ -1683,7 +1465,6 @@ fn hue_strip_pixels(w_px: u32, h_px: u32) -> Pixels {
     p
 }
 
-/// Shortest signed angular delta in degrees from `a` to `b` (`-180..=180`).
 fn hue_delta(a: f32, b: f32) -> f32 {
     (b - a + 180.0).rem_euclid(360.0) - 180.0
 }
@@ -1697,8 +1478,6 @@ enum HslTrackKind {
 
 type HslTrackCacheKey = (HslTrackKind, i32, i32, i32, u32, u32);
 
-/// Cached horizontal gradient track for an HSL band slider (Hue: prev→cur→next hue;
-/// Saturation: grey→vivid colour; Luminance: dark→colour→light).
 fn hsl_track_pixels(
     kind: HslTrackKind,
     prev_hue: f32,
@@ -1756,10 +1535,6 @@ fn hsl_track_pixels(
     p
 }
 
-// ── HSL / colour-band group ─────────────────────────────────────────
-
-/// OKLCH hue center (degrees) for a colour band, derived from its name or index. Matches
-/// `builtin.hsl`'s `CENTERS` so swatches and slider gradients match the shader.
 pub(crate) fn band_hue_deg(name: &str, index: usize, count: usize) -> f32 {
     match name.to_ascii_lowercase().as_str() {
         "red" => 25.0,
@@ -1774,7 +1549,6 @@ pub(crate) fn band_hue_deg(name: &str, index: usize, count: usize) -> f32 {
     }
 }
 
-/// Element key of one colour band's swatch button in a band group (used by tests too).
 pub(crate) fn band_swatch_key(id: InstanceId, parent: &[Seg], index: usize) -> String {
     let group = crate::seg_path(parent);
     format!("band-{}-{group}-{index}", id.0)
@@ -1794,10 +1568,6 @@ fn hsl_field_kind(key: &str, label: &str) -> Option<HslTrackKind> {
     }
 }
 
-/// Renders a `List<Struct>` of colour bands (e.g. `builtin.hsl`) like the colour-grading page:
-/// a row of round colour swatches with an accent ring on the active band, the band's name, and
-/// phone-friendly gradient-track sliders for Hue / Saturation / Luminance. One band is shown
-/// at a time and remembered per tool instance and group path.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn band_group(
     state: &State,
@@ -1971,27 +1741,17 @@ pub(crate) fn band_group(
     body
 }
 
-// ── curve editor ────────────────────────────────────────────────────
-
-/// Tallest curve graph in points. Sized so the tab strip, graph and hue strip all fit in
-/// [`crate::CURVE_PANEL_H`].
 const CURVE_GRAPH_MAX_H: f32 = 180.0;
-/// Shortest curve graph when a curve group packs into a short panel.
 const CURVE_GRAPH_MIN_H: f32 = 80.0;
-/// A curve group's height besides its graph: the tab strip and gap, and room for a hue strip
-/// and its gap (kept for every curve so the graph does not jump between tabs).
 const CURVE_GROUP_CHROME: f32 = 48.0 + 4.0 + 4.0 + CURVE_HUE_STRIP_H + 4.0;
 const CURVE_HUE_STRIP_H: f32 = 12.0;
 
-/// A lone curve graph's height for `width`.
 fn curve_graph_h(width: f32) -> f32 {
     (width * 0.5).clamp(150.0, CURVE_GRAPH_MAX_H)
 }
 
-/// Number of horizontal bins in a curve background histogram.
 pub(crate) const CURVE_HIST_BINS: usize = 128;
 
-/// Precomputed normalized histograms (`0..=1`) of the image entering a curve tool instance.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CurveHistogram {
     pub r: Vec<f32>,
@@ -1999,27 +1759,19 @@ pub(crate) struct CurveHistogram {
     pub b: Vec<f32>,
     pub luma: Vec<f32>,
     pub oklab_l: Vec<f32>,
-    /// Chroma-weighted OKLCH hue histogram over 0°..360°.
     pub hue: Vec<f32>,
 }
 
-/// Which histogram projection matches a curve parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CurveHistKind {
-    /// RGB master curve: combined luminance with faint R/G/B overlays.
     Rgb,
     Red,
     Green,
     Blue,
-    /// OKLab L (Luminance and Lum vs Sat curves).
     OklabL,
-    /// Chroma-weighted OKLCH hue over 0°..360° (Hue vs Hue/Sat/Lum).
     OklchHue,
 }
 
-/// Picks the histogram for a curve param from its key and label (tone_curve's names). Known
-/// limitation: the schema has no histogram hint, so a renamed param or a new curve tool with
-/// other names silently gets the RGB histogram.
 pub(crate) fn curve_hist_kind(key: &str, label: &str, periodic: bool) -> CurveHistKind {
     if periodic {
         return CurveHistKind::OklchHue;
@@ -2049,10 +1801,6 @@ pub(crate) fn encode_srgb_channel(v: f32) -> f32 {
     }
 }
 
-/// Computes all curve histograms in one pass over linear working-space RGBA pixels, each
-/// counting `weights[i]` (0..1; a mask's value) for pixel `i`, or 1 without weights.
-/// Matches `tone_curve/shader.wgsl` and the core WGSL modules (`core_encode_srgb` in
-/// `core/srgb.wgsl`, `core_to_oklch` in `core/oklab.wgsl`).
 pub(crate) fn compute_curve_histogram(
     pixels: &[[f32; 4]],
     weights: Option<&[f32]>,
@@ -2074,7 +1822,6 @@ pub(crate) fn compute_curve_histogram(
         let r = px[0];
         let g = px[1];
         let b = px[2];
-        // `!(w > 0.0)` also drops a NaN weight.
         if !(w > 0.0 && w.is_finite()) || !(r.is_finite() && g.is_finite() && b.is_finite()) {
             continue;
         }
@@ -2138,7 +1885,6 @@ pub(crate) fn compute_curve_histogram(
     }
 }
 
-/// One curve in a multi-curve group.
 #[derive(Clone)]
 pub(crate) struct CurveEntry {
     pub key: String,
@@ -2149,7 +1895,6 @@ pub(crate) struct CurveEntry {
     pub path: Vec<Seg>,
 }
 
-/// Visual accent for a curve tab and its graph stroke.
 #[derive(Clone, Copy)]
 enum CurveStyle {
     Neutral,
@@ -2158,7 +1903,6 @@ enum CurveStyle {
     Hue,
 }
 
-/// Short tab label and visual accent derived from a curve's schema key/label and periodicity.
 pub(crate) fn curve_short_label(key: &str, label: &str) -> String {
     let k = key.to_ascii_lowercase();
     let l = label.to_ascii_lowercase();
@@ -2201,24 +1945,16 @@ fn curve_style(key: &str, label: &str, periodic: bool) -> CurveStyle {
     }
 }
 
-/// Element key of one curve's tab button in a curve group (used by tests too).
 pub(crate) fn curve_tab_key(id: InstanceId, parent: &[Seg], index: usize) -> String {
     let group = crate::seg_path(parent);
     format!("curve-{}-{group}-{index}", id.0)
 }
 
-/// Element key of one curve tab's "modified" dot (used by tests too).
 pub(crate) fn curve_modified_key(id: InstanceId, parent: &[Seg], index: usize) -> String {
     let group = crate::seg_path(parent);
     format!("curve-modified-{}-{group}-{index}", id.0)
 }
 
-/// Several curves in one group, shown one at a time via a horizontal tab strip of short
-/// labels and colour swatches (like the colour-grading wheel selector). Selection is
-/// remembered per tool instance and group path in [`State`].
-///
-/// The group fits in `room` points of height: the graph shrinks (down to
-/// [`CURVE_GRAPH_MIN_H`]) and the tab already names the curve, so no heading repeats it.
 pub(crate) fn curve_group(
     state: &State,
     id: InstanceId,
@@ -2339,14 +2075,11 @@ pub(crate) fn curve_group(
         ))
 }
 
-/// How a curve graph is framed: its height, and whether a heading line (name and point count)
-/// sits above it.
 struct CurveFrame {
     height: f32,
     heading: bool,
 }
 
-/// If `default` is a flat horizontal curve (e.g. "vs" curves flat at 0.5), returns its neutral Y.
 pub(crate) fn flat_neutral_y(default: &Curve) -> Option<f32> {
     let first = default.points.first()?;
     if default.points.iter().all(|p| (p.y - first.y).abs() < 1e-4) {
@@ -2356,9 +2089,6 @@ pub(crate) fn flat_neutral_y(default: &Curve) -> Option<f32> {
     }
 }
 
-/// True when control point `idx` is a protected endpoint that double-tap must not delete.
-/// On non-periodic curves, the leftmost and rightmost points (min X / max X) are endpoints.
-/// Periodic curves wrap around and have no fixed endpoints, but always keep at least 2 points.
 pub(crate) fn is_curve_endpoint(c: &Curve, idx: usize, periodic: bool) -> bool {
     if c.points.len() <= 2 {
         return true;
@@ -2370,7 +2100,6 @@ pub(crate) fn is_curve_endpoint(c: &Curve, idx: usize, periodic: bool) -> bool {
     min_i == Some(idx) || max_i == Some(idx)
 }
 
-/// The indices of `c`'s leftmost and rightmost points (min X / max X; the first of equals).
 fn curve_ends(c: &Curve) -> (Option<usize>, Option<usize>) {
     let min_i = c
         .points
@@ -2388,9 +2117,6 @@ fn curve_ends(c: &Curve) -> (Option<usize>, Option<usize>) {
     (min_i, max_i)
 }
 
-/// Where the `default` curve has control point `i` of `c`, when that point is one of the
-/// default's: the default has a point at its index, and where that one is the default's
-/// leftmost or rightmost, it is `c`'s too. Points added later sit after the default's.
 pub(crate) fn default_point(c: &Curve, default: &Curve, i: usize) -> Option<Pt> {
     let p = *default.points.get(i)?;
     let (dl, dr) = curve_ends(default);
@@ -2399,18 +2125,7 @@ pub(crate) fn default_point(c: &Curve, default: &Curve, i: usize) -> Option<Pt> 
     (holds(dl, cl) && holds(dr, cr)).then_some(p)
 }
 
-/// An interactive tone curve:
-/// - Drag existing points (clamped to graph bounds, or wrapping X on periodic hue curves;
-///   dragging off the graph never removes a point).
-/// - A press on the curve's line (within [`HIT_R`] of it) adds a point there at once, on the
-///   curve so its shape stays, and dragging moves it.
-/// - Drag empty graph space off the line to add and position a point.
-/// - Double-tap a point of the schema default ([`default_point`]) to put it back where the
-///   default has it.
-/// - Double-tap any other interior control point to remove it (endpoints are never removed).
-/// - Double-tap empty graph space to reset the curve to its schema default.
-/// - Otherwise a single tap without dragging never mutates the curve.
-#[allow(clippy::too_many_arguments)] // private widget plumbing: schema, value, geometry, scale
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn curve(
     state: &State,
     id: InstanceId,
@@ -2498,7 +2213,6 @@ fn curve_with_style(
                     let hit = nearest_curve_point(&c, d.x, d.y, rect, HIT_R);
                     if let Some(i) = hit {
                         if let Some(p) = default_point(&c, &default, i) {
-                            // A point of the default goes back where the default has it.
                             place_curve_point(&mut c, i, p.x, p.y, periodic);
                             set_param_value(s, id, &path, ParamValue::Curve(c), Quality::Final);
                         } else if !is_curve_endpoint(&c, i, periodic) {
@@ -2517,12 +2231,10 @@ fn curve_with_style(
                     d.data = -2.0;
                     return;
                 }
-                // The original curve, for a cancel. A plain tap off the line does nothing.
                 s.curve_drag = Some(c.clone());
                 d.data = match nearest_curve_point(&c, d.x, d.y, rect, HIT_R) {
                     Some(i) => i as f32,
                     None => match curve_line_hit(&c, periodic, d.x, d.y, rect, HIT_R) {
-                        // On the line: a point there at once, on the curve, for the drag.
                         Some(x) => {
                             c.points.push(Pt::new(x, c.eval(x, periodic).clamp(0.0, 1.0)));
                             tx.instant();
@@ -2539,8 +2251,6 @@ fn curve_with_style(
                 }
                 let start = s.curve_drag.as_ref();
                 let moved = start != Some(&c);
-                // The point the press added on the line waits for the slop as an untouched
-                // curve does.
                 let added = start.is_some_and(|o| o.points.len() < c.points.len());
                 if d.dx.hypot(d.dy) < DRAG_SLOP && (!moved || added) {
                     return;
@@ -2583,15 +2293,12 @@ fn curve_with_style(
                 if d.data >= 0.0 {
                     let added = start.as_ref().is_some_and(|o| o.points.len() < c.points.len());
                     if d.dx.hypot(d.dy) < DRAG_SLOP && (!moved || added) {
-                        // A plain tap on a point does nothing; one on the line keeps the
-                        // point it added where it is.
                         if added {
                             set_param_value(s, id, &path, ParamValue::Curve(c), Quality::Final);
                         }
                         d.data = 0.0;
                         return;
                     }
-                    // Dragging clamps (or wraps X for periodic) and NEVER removes the point.
                     let i = d.data as usize;
                     let mut edit = CurveEdit {
                         state: s,
@@ -2622,7 +2329,6 @@ fn curve_with_style(
     out = out.child(canvas);
 
     if periodic {
-        // Align the OKLCH hue gradient strip directly beneath the graph's inner box.
         let pad = 14.0;
         let strip_w = (width - pad * 2.0).max(1.0);
         let strip_h = CURVE_HUE_STRIP_H;
@@ -2649,19 +2355,15 @@ fn current_curve(s: &State, id: InstanceId, path: &[Seg]) -> Option<Curve> {
     }
 }
 
-/// One curve editor's write target during a drag.
 struct CurveEdit<'a> {
     state: &'a mut State,
     id: InstanceId,
     path: &'a [Seg],
     rect: [f32; 4],
     periodic: bool,
-    /// Interactive while a point is dragged; Final for the release.
     quality: Quality,
 }
 
-/// Moves point `i` of `c` to curve-space `(vx, vy)`. On a periodic hue curve a point put at
-/// the seam (0.0 or 1.0) takes its opposite seam twin to the same Y, so the wrap stays smooth.
 fn place_curve_point(c: &mut Curve, i: usize, vx: f32, vy: f32, periodic: bool) {
     let Some(p) = c.points.get_mut(i) else { return };
     p.x = vx;
@@ -2689,25 +2391,19 @@ fn set_curve_point(edit: &mut CurveEdit<'_>, c: &mut Curve, i: usize, x: f32, y:
     }
 }
 
-/// The graph's drawable box `[x, y, w, h]` inside an editor of `w × h`.
 pub(crate) fn curve_graph_rect(w: f32, h: f32) -> [f32; 4] {
     let pad = 14.0;
     [pad, pad, (w - pad * 2.0).max(1.0), (h - pad * 2.0).max(1.0)]
 }
 
-/// Local pointer position to curve space (x right, y up, both 0..1, clamped).
 #[cfg(test)]
 pub(crate) fn curve_local_value(x: f32, y: f32, rect: [f32; 4]) -> (f32, f32) {
     curve_local_value_for(x, y, rect, false)
 }
 
-/// Local pointer position to curve space; wraps X in `0..1` for periodic hue curves while
-/// clamping Y to `0..1`.
 pub(crate) fn curve_local_value_for(x: f32, y: f32, rect: [f32; 4], periodic: bool) -> (f32, f32) {
     let raw_x = (x - rect[0]) / rect[2];
     let vx = if periodic {
-        // Keep a right-seam handle at x = 1.0 instead of folding it onto its left twin at
-        // 0.0: a purely vertical drag must not make the right handle disappear.
         if (raw_x - 1.0).abs() <= 1e-4 {
             1.0
         } else {
@@ -2720,12 +2416,10 @@ pub(crate) fn curve_local_value_for(x: f32, y: f32, rect: [f32; 4], periodic: bo
     (vx, vy)
 }
 
-/// Curve space to local points.
 pub(crate) fn curve_value_local(x: f32, y: f32, rect: [f32; 4]) -> [f32; 2] {
     [rect[0] + x * rect[2], rect[1] + (1.0 - y) * rect[3]]
 }
 
-/// Index of the control point within `threshold` points of `(x, y)`, nearest first.
 pub(crate) fn nearest_curve_point(
     c: &Curve,
     x: f32,
@@ -2745,7 +2439,6 @@ pub(crate) fn nearest_curve_point(
         .map(|(i, _)| i)
 }
 
-/// The curve's line as the graph draws it: local points along it, across the whole graph.
 fn curve_line(c: &Curve, periodic: bool, rect: [f32; 4]) -> Vec<[f32; 2]> {
     (0..=128)
         .map(|i| {
@@ -2756,8 +2449,6 @@ fn curve_line(c: &Curve, periodic: bool, rect: [f32; 4]) -> Vec<[f32; 2]> {
         .collect()
 }
 
-/// Curve-space X of the spot on the drawn line ([`curve_line`]) nearest `(x, y)`, when it is
-/// within `threshold` points.
 pub(crate) fn curve_line_hit(
     c: &Curve,
     periodic: bool,
@@ -2970,7 +2661,6 @@ fn curve_shape(
             );
     }
     if let Some(ny) = neutral_y {
-        // Horizontal neutral reference line for flat "vs" curves.
         let y = rect[1] + (1.0 - ny.clamp(0.0, 1.0)) * rect[3];
         s = s.line(
             [rect[0], y],
@@ -2980,7 +2670,6 @@ fn curve_shape(
             t.text_secondary.alpha(0.45),
         );
     } else {
-        // Identity diagonal guide for tonal curves.
         s = s.line(
             [rect[0], rect[1] + rect[3]],
             [rect[0] + rect[2], rect[1]],
@@ -3000,16 +2689,8 @@ fn curve_shape(
     s
 }
 
-// ── range ───────────────────────────────────────────────────────────
-
-/// Height of a [`range`]: its label line and bar, then its Feather slider row.
 pub(crate) const RANGE_H: f32 = SLIDER_ROW_H * 2.0;
 
-/// One bar with low and high handles plus a feather slider, instead of three unrelated sliders.
-/// Dragging anywhere moves the nearest handle relatively; a single tap steps the nearest
-/// handle by 1 % of the bar (left of it down, right up; a tap inside a handle's hit area does
-/// nothing); double-tapping restores the range's schema default ONLY when it lands on a handle
-/// (within [`RANGE_HANDLE_HIT_R`]), while double-tapping elsewhere steps twice.
 pub(crate) fn range(
     id: InstanceId,
     path: &[Seg],
@@ -3056,25 +2737,26 @@ pub(crate) fn range(
                         return;
                     }
                     if !on_handle && !in_track_zone(d.y, SLIDER_TRACK_H) {
-                        // Over a neighbouring label line: not this track's touch.
                         d.data = f32::NAN;
                         return;
                     }
-                    // Encode handle index in sign and starting value + 1.0 in magnitude:
-                    // lo -> +(lo + 1.0), hi -> -(hi + 1.0). Never mutates on Down.
                     let h = nearest_range_handle(r, d.x, track);
-                    d.data = if h == 0 { r.lo + 1.0 } else { -(r.hi + 1.0) };
+                    d.data = if h == 0 {
+                        RangeHandleDrag::Lo { start: r.lo }
+                    } else {
+                        RangeHandleDrag::Hi { start: r.hi }
+                    }
+                    .to_drag_data();
                     axis_down(s, &key);
                 }
                 Phase::Move => {
-                    if d.data.is_nan() || d.data == 0.0 {
+                    let Some(handle) = RangeHandleDrag::from_drag_data(d.data) else {
                         return;
-                    }
+                    };
                     let Some(dx) = axis_move(s, &key, d, tx) else {
                         return;
                     };
-                    let is_lo = d.data > 0.0;
-                    let start = d.data.abs() - 1.0;
+                    let (is_lo, start) = handle.is_lo_and_start();
                     s.drag_moved.insert(key.clone());
                     let v = (start + dx / span).clamp(0.0, 1.0);
                     if is_lo {
@@ -3086,11 +2768,10 @@ pub(crate) fn range(
                     set_param_value(s, id, &bar_path, ParamValue::Range(r), Quality::Interactive);
                 }
                 Phase::Up => {
-                    if d.data.is_nan() || d.data == 0.0 {
+                    let Some(handle) = RangeHandleDrag::from_drag_data(d.data) else {
                         return;
-                    }
-                    let is_lo = d.data > 0.0;
-                    let start = d.data.abs() - 1.0;
+                    };
+                    let (is_lo, start) = handle.is_lo_and_start();
                     let cur = if is_lo { r.lo } else { r.hi };
                     let travel = axis_up(s, &key, d, tx);
                     let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
@@ -3107,7 +2788,6 @@ pub(crate) fn range(
                         return;
                     };
                     if !dragged {
-                        // A single tap steps the nearest handle; inside its hit area, nothing.
                         let handle_x = track.0 + start * span;
                         if (d.x - handle_x).abs() <= RANGE_HANDLE_HIT_R {
                             return;
@@ -3148,7 +2828,6 @@ pub(crate) fn range(
                     pick,
                 ),
             )
-            // Over the bar's touch overhang, as a slider's label line is: its eyedropper wins.
             .paint_order(1),
         )
         .child(bar)
@@ -3166,7 +2845,38 @@ pub(crate) fn range(
         ))
 }
 
-/// The handles' travel inside a range bar of width `w`, inset like a slider's thumb.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RangeHandleDrag {
+    Lo { start: f32 },
+    Hi { start: f32 },
+}
+
+impl RangeHandleDrag {
+    fn to_drag_data(self) -> f32 {
+        match self {
+            Self::Lo { start } => start + 1.0,
+            Self::Hi { start } => -(start + 1.0),
+        }
+    }
+
+    fn from_drag_data(data: f32) -> Option<Self> {
+        if data.is_nan() || data == 0.0 {
+            None
+        } else if data > 0.0 {
+            Some(Self::Lo { start: data - 1.0 })
+        } else {
+            Some(Self::Hi { start: -data - 1.0 })
+        }
+    }
+
+    fn is_lo_and_start(self) -> (bool, f32) {
+        match self {
+            Self::Lo { start } => (true, start),
+            Self::Hi { start } => (false, start),
+        }
+    }
+}
+
 pub(crate) fn range_track(w: f32) -> (f32, f32) {
     (
         RANGE_HANDLE_R,
@@ -3229,9 +2939,6 @@ fn range_shape(v: RangeVal, [w, h]: [f32; 2]) -> Shape {
     s
 }
 
-// ── colour ──────────────────────────────────────────────────────────
-
-/// Height of a [`color`] control `width` wide: its head row, the gap and the picker.
 pub(crate) fn color_height(width: f32) -> f32 {
     48.0 + 8.0 + color_picker_height(width)
 }
@@ -3240,8 +2947,6 @@ fn color_picker_height(width: f32) -> f32 {
     (width * 0.55).clamp(120.0, 180.0)
 }
 
-/// A swatch, hex code, the eyedropper (`pick`) and HSV square: the colour control a photo editor
-/// uses, replacing three channel sliders. Values are working-space linear RGB, converted for the sRGB picker.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn color(
     k: &Kit,
@@ -3266,8 +2971,6 @@ pub(crate) fn color(
         .size(width, color_picker_height(width))
         .on_change(move |s: &mut State, next: Hsv, _tx| {
             let c = next.to_color();
-            // The colour picker reports no drag phase, so its live changes stay coarse
-            // until the settle fallback in `poll` renders the final frame.
             set_param_value(
                 s,
                 id,
@@ -3333,19 +3036,13 @@ pub(crate) fn color(
         .child(picker)
 }
 
-// ── matrix ──────────────────────────────────────────────────────────
-
-/// The coefficient range matrix cells drag (and type) within.
 const MATRIX_RANGE: (f32, f32) = (-2.0, 2.0);
 
 const MATRIX_CELL_H: f32 = 48.0;
 const MATRIX_GAP: f32 = 6.0;
 const MATRIX_ROW_LABEL_W: f32 = 14.0;
-/// Height of the whole matrix control: its head line and three rows of cells.
 pub(crate) const MATRIX_H: f32 = CONTROL_LABEL_H + (MATRIX_GAP + MATRIX_CELL_H) * 3.0;
 
-/// A 3×3 matrix of drag cells: drag horizontally to change a coefficient, double-tap a cell to
-/// reset that cell to its schema default. Each cell is labelled by its output and input channel.
 pub(crate) fn matrix3(
     id: InstanceId,
     path: &[Seg],
@@ -3407,9 +3104,9 @@ pub(crate) fn matrix3(
                         Phase::Down => {
                             s.drag_moved.remove(&cell_key);
                             let is_double = d.clicks >= 2
-                                || s.matrix_last_tap.as_ref().is_some_and(|(k, t0, _)| {
-                                    k == &cell_key
-                                        && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - *t0))
+                                || s.matrix_last_tap.as_ref().is_some_and(|t| {
+                                    t.cell_key == cell_key
+                                        && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - t.at_secs))
                                 });
                             if is_double {
                                 s.matrix_last_tap = None;
@@ -3424,7 +3121,6 @@ pub(crate) fn matrix3(
                                 d.data = f32::NAN;
                                 return;
                             }
-                            // A press on another cell cancels the first cell's pending dialog.
                             s.matrix_last_tap = None;
                             d.data = m.0[row_i][col_i] as f32;
                             axis_down(s, &cell_key);
@@ -3472,9 +3168,6 @@ pub(crate) fn matrix3(
                                 return;
                             };
                             if !dragged && !moved {
-                                // Clean single tap: arm per-cell double-tap without mutating.
-                                // Unless a second tap resets the cell in time, `poll` then
-                                // opens the value dialog for it.
                                 let mut cell = cell_path.clone();
                                 cell.push(Seg::Comp(comp));
                                 let field = ValueField {
@@ -3485,7 +3178,11 @@ pub(crate) fn matrix3(
                                     units: Units::of_slider(Unit::None, MATRIX_RANGE, 0.0),
                                     whole: false,
                                 };
-                                s.matrix_last_tap = Some((cell_key.clone(), now, field));
+                                s.matrix_last_tap = Some(crate::state::MatrixTap {
+                                    cell_key: cell_key.clone(),
+                                    at_secs: now,
+                                    field,
+                                });
                                 tx.wake_after(std::time::Duration::from_secs_f64(
                                     DOUBLE_TAP_WINDOW_SECS + 0.02,
                                 ));
@@ -3522,10 +3219,6 @@ pub(crate) fn matrix3(
         .child(grid)
 }
 
-// ── crop aspect + orientation picker ────────────────────────────────
-
-/// Dimensions `(w, h)` of the outline box drawn inside an aspect cell for `ar` (`None` = Free),
-/// fit inside `max_side × max_side` dp.
 pub(crate) fn aspect_box_dims(ar: Option<f32>, landscape_free: bool, max_side: f32) -> (f32, f32) {
     match ar {
         Some(r) if r.is_finite() && r > 0.0 => {
@@ -3562,7 +3255,6 @@ fn aspect_box_shape(
         let pts = vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
         s = s.stroke(pts, 1.6, color);
     } else {
-        // Dashed outline for Free aspect: 3 dashes per edge.
         let dash_edge = |mut shape: Shape, a: [f32; 2], b: [f32; 2]| -> Shape {
             for i in 0..3 {
                 let t0 = i as f32 / 3.0;
@@ -3581,10 +3273,6 @@ fn aspect_box_shape(
     s
 }
 
-/// Compact Aspect + Orientation picker for Crop & Rotate:
-/// a 3-way `Auto / Landscape / Portrait` segmented control above a 4×2 grid of tappable
-/// ratio cells, each drawing an outline box in the chosen orientation. Fits 320 dp panels
-/// without horizontal scrolling.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn aspect_picker(
     state: &State,
@@ -3599,8 +3287,6 @@ pub(crate) fn aspect_picker(
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
 
-    // Current pre-crop frame (accounts for crop.rotate90) so "Original" and "Auto"
-    // follow the photo's live orientation.
     let pre_frame = state
         .engine
         .as_ref()
@@ -3638,7 +3324,6 @@ pub(crate) fn aspect_picker(
         _ => pre_frame[0] >= pre_frame[1],
     };
 
-    // Compact 3-way orientation segmented control (Auto / Landscape / Portrait).
     let orient_buttons = orient_options
         .iter()
         .enumerate()
@@ -3658,7 +3343,6 @@ pub(crate) fn aspect_picker(
         .role("radiogroup")
         .label("Orientation");
 
-    // 4×2 grid of aspect ratio cells.
     let mut grid = col()
         .key(format!("{}-grid", param_key(id, aspect_path)))
         .w_full()
@@ -3743,4 +3427,24 @@ pub(crate) fn aspect_picker(
         )
         .child(orient_bar)
         .child(grid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn axis_decision_lies_past_runes_touch_slop_because_rune_hands_over_only_sideways_starts() {
+        const { assert!(AXIS_DECIDE_PT > crate::RUNE_TOUCH_SLOP_PT) };
+    }
+
+    #[test]
+    fn range_handle_drag_survives_the_f32_drag_data_round_trip_at_both_ends() {
+        for start in [0.0, 0.25, 1.0] {
+            for handle in [RangeHandleDrag::Lo { start }, RangeHandleDrag::Hi { start }] {
+                assert_eq!(RangeHandleDrag::from_drag_data(handle.to_drag_data()), Some(handle));
+            }
+        }
+        assert_eq!(RangeHandleDrag::from_drag_data(f32::NAN), None, "NaN marks a touch on a neighbouring label line");
+    }
 }

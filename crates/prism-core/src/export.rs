@@ -1,41 +1,21 @@
-//! Export files: what an export renders ([`ExportSize`], [`ExportSpace`], [`Sharpening`]) and
-//! how its pixels become a file ([`encode`]).
-//!
-//! An export is two steps. [`crate::Engine::export_image`] renders the edit at the export's size
-//! and colour space (the record's [`crate::OutputTarget`]) and sharpens it for its medium; then
-//! [`encode`] writes the pixels in an [`ExportFormat`] with the colour space's ICC profile (or
-//! CICP / an enum encoding where the format uses one) and, when given, the photo's EXIF. Between
-//! the two the caller knows the final pixel size, which the EXIF it passes should state.
-//!
-//! The encoders: JPEG and PNG (the `image` crate), WebP (libwebp), TIFF (the `tiff` crate),
-//! JPEG XL (Prism's own libjxl binding, `prism-jxl`) and AVIF (rav1e). HEIC is not here: on
-//! Android the platform's HEVC encoder writes it from [`ExportImage`]'s 8-bit pixels.
-
 use crate::color::{ColorSpace, IccParametric, Primaries, TransferFn};
 use crate::engine::{EngineError, Result};
 use crate::geom::Size;
 use std::borrow::Cow;
 
-/// The file format of an export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportFormat {
     Png8,
     Png16,
-    /// Baseline JPEG, quality 1–100.
     Jpeg { quality: u8 },
-    /// WebP (always 8-bit): lossy at quality 0–100, or lossless (`None`).
     WebP { quality: Option<u8> },
     Tiff8,
-    /// 16-bit TIFF, Deflate-compressed like the 8-bit one.
     Tiff16,
-    /// JPEG XL: lossy at quality 0–100, or lossless (`None`); 8- or 16-bit samples.
     Jxl { quality: Option<u8>, sixteen_bit: bool },
-    /// AVIF (lossy, 4:4:4) at quality 0–100, 10-bit when `ten_bit`, else 8-bit.
     Avif { quality: u8, ten_bit: bool },
 }
 
 impl ExportFormat {
-    /// The sample depth [`crate::Engine::export_image`] should render for this format.
     pub fn depth(self) -> ExportDepth {
         match self {
             Self::Png16 | Self::Tiff16 => ExportDepth::Sixteen,
@@ -45,7 +25,6 @@ impl ExportFormat {
         }
     }
 
-    /// The file name extension, without the dot.
     pub fn extension(self) -> &'static str {
         match self {
             Self::Png8 | Self::Png16 => "png",
@@ -69,28 +48,22 @@ impl ExportFormat {
     }
 }
 
-/// Samples per channel of an [`ExportImage`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportDepth {
     Eight,
     Sixteen,
 }
 
-/// How large an export is. Never larger than the edit at full resolution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportSize {
     Original,
-    /// The long edge in pixels; a smaller photo keeps its own size.
     LongEdge(u32),
 }
 
-/// The colour spaces an export offers, each an [`crate::OutputTarget`] space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportSpace {
     Srgb,
     DisplayP3,
-    /// ITU-R BT.2020 primaries with the BT.2020 (= BT.709) transfer curve, the curve the
-    /// format's CICP code (and the ICC registry's BT.2020 profile) describe.
     Rec2020,
 }
 
@@ -108,8 +81,6 @@ impl ExportSpace {
     }
 }
 
-/// BT.709 / BT.2020's curve as an ICC type-3 parametric curve (signal → linear):
-/// `((x + 0.099) / 1.099)^(1/0.45)` above 0.081, else `x / 4.5`.
 pub const BT709_CURVE: IccParametric = IccParametric {
     function: 3,
     g: 1.0 / 0.45,
@@ -121,7 +92,6 @@ pub const BT709_CURVE: IccParametric = IccParametric {
     f: 0.0,
 };
 
-/// Output sharpening (as Lightroom's): for a medium, at an amount. Applied after resizing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sharpening {
     pub medium: SharpenMedium,
@@ -143,9 +113,6 @@ pub enum SharpenAmount {
 }
 
 impl Sharpening {
-    /// The unsharp mask: Gaussian sigma in output pixels and the amount (1.0 adds the full
-    /// difference from the blur). Matte paper soaks up ink and needs the most; a screen shows
-    /// every pixel and needs the least and finest.
     pub fn unsharp_mask(self) -> (f32, f32) {
         let (sigma, base) = match self.medium {
             SharpenMedium::Screen => (0.6, 0.5),
@@ -161,14 +128,12 @@ impl Sharpening {
     }
 }
 
-/// Rendered export pixels: interleaved RGB, row by row.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExportPixels {
     Rgb8(Vec<u8>),
     Rgb16(Vec<u16>),
 }
 
-/// An export render ([`crate::Engine::export_image`]), encoded in `space`.
 #[derive(Clone, Debug)]
 pub struct ExportImage {
     pub size: Size,
@@ -177,8 +142,6 @@ pub struct ExportImage {
 }
 
 impl ExportImage {
-    /// The pixels at 8 bits: borrowed when they are 8-bit, else a copy (16-bit samples
-    /// rounded).
     pub fn to_rgb8(&self) -> Cow<'_, [u8]> {
         match &self.pixels {
             ExportPixels::Rgb8(p) => Cow::Borrowed(p),
@@ -186,8 +149,6 @@ impl ExportImage {
         }
     }
 
-    /// The pixels at 16 bits: borrowed when they are 16-bit, else a copy (8-bit samples scaled
-    /// by 257).
     pub fn to_rgb16(&self) -> Cow<'_, [u16]> {
         match &self.pixels {
             ExportPixels::Rgb8(p) => p.iter().map(|&v| v as u16 * 257).collect(),
@@ -195,7 +156,6 @@ impl ExportImage {
         }
     }
 
-    /// Drops the last column and/or row so both sides are even (what 4:2:0 encoders need).
     pub fn crop_even(&mut self) {
         let (w, h) = (self.size.w & !1, self.size.h & !1);
         if (w, h) == (self.size.w, self.size.h) {
@@ -216,7 +176,6 @@ impl ExportImage {
         self.size = Size::new(w, h);
     }
 
-    /// Sharpens in place (see [`Sharpening`]).
     pub fn sharpen(&mut self, s: Sharpening) {
         let (sigma, amount) = s.unsharp_mask();
         let (w, h) = (self.size.w as usize, self.size.h as usize);
@@ -231,7 +190,6 @@ fn u16_to_u8(v: u16) -> u8 {
     ((v as u32 * 255 + 32767) / 65535) as u8
 }
 
-/// A sample [`unsharp`] can work on.
 trait Sample: Copy {
     fn get(self) -> f32;
     fn put(v: f32) -> Self;
@@ -255,9 +213,6 @@ impl Sample for u16 {
     }
 }
 
-/// Unsharp mask on interleaved RGB, in place: `v + amount * (v - gaussian(v))`, edges clamped.
-/// Rows are blurred horizontally into a ring of `2r + 1` rows as the vertical window needs
-/// them, each before it is overwritten, so only the ring is extra memory.
 fn unsharp<T: Sample>(px: &mut [T], w: usize, h: usize, sigma: f32, amount: f32, max: f32) {
     if w == 0 || h == 0 || amount <= 0.0 {
         return;
@@ -286,13 +241,13 @@ fn unsharp<T: Sample>(px: &mut [T], w: usize, h: usize, sigma: f32, amount: f32,
             out[x * 3..x * 3 + 3].copy_from_slice(&acc);
         }
     };
-    let mut ready = 0; // rows blurred into the ring so far
+    let mut rows_blurred_into_ring = 0;
     let mut out_row = vec![0f32; w * 3];
     for y in 0..h {
-        while ready <= (y + r).min(h - 1) {
-            let slot = ready % n;
-            hblur(px, ready, &mut ring[slot * w * 3..(slot + 1) * w * 3]);
-            ready += 1;
+        while rows_blurred_into_ring <= (y + r).min(h - 1) {
+            let slot = rows_blurred_into_ring % n;
+            hblur(px, rows_blurred_into_ring, &mut ring[slot * w * 3..(slot + 1) * w * 3]);
+            rows_blurred_into_ring += 1;
         }
         out_row.iter_mut().for_each(|v| *v = 0.0);
         for (i, kv) in k.iter().enumerate() {
@@ -315,25 +270,16 @@ fn fail(what: &str, e: impl std::fmt::Display) -> EngineError {
     EngineError::Other(format!("export ({what}): {e}"))
 }
 
-/// Writes `img` as a file in `fmt`, with `img.space`'s colour description and, when given,
-/// `exif` (a TIFF block without the `Exif\0\0` header, already stating the export's size).
-/// 16-bit pixels are rounded for 8-bit formats and 8-bit ones widened for 16-bit formats.
-///
-/// Memory: pixels already at the format's depth are borrowed, so an export holds the render, at
-/// most one converted full-size copy (only when the depths differ) and the encoder's own
-/// buffers (libjxl's planes, rav1e's YCbCr frame) besides the output file.
 pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Result<Vec<u8>> {
     let (w, h) = (img.size.w, img.size.h);
     if w == 0 || h == 0 {
         return Err(fail("size", "the image is empty"));
     }
-    // PQ / HLG outputs have no matrix/TRC profile (as `Engine::export`).
-    let icc = (!matches!(img.space.transfer, TransferFn::Pq | TransferFn::Hlg))
-        .then(|| crate::icc::write(&img.space));
+    let has_matrix_trc_profile = !matches!(img.space.transfer, TransferFn::Pq | TransferFn::Hlg);
+    let icc = has_matrix_trc_profile.then(|| crate::icc::write(&img.space));
     match fmt {
         ExportFormat::Png8 | ExportFormat::Png16 | ExportFormat::Jpeg { .. } => {
             use image::ImageEncoder;
-            // PNG16 takes native-endian 16-bit samples as bytes: a view of the same buffer.
             let (p16, p8);
             let (bytes, color): (&[u8], _) = match fmt {
                 ExportFormat::Png16 => {
@@ -346,8 +292,7 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
                 }
             };
             let mut out = Vec::new();
-            // One of the `image` crate's encoders, with the metadata.
-            macro_rules! write {
+            macro_rules! write_with_image_crate_encoder_and_metadata {
                 ($enc:expr) => {{
                     let mut enc = $enc;
                     if let Some(icc) = icc {
@@ -362,10 +307,10 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
                 }};
             }
             match fmt {
-                ExportFormat::Jpeg { quality } => write!(
+                ExportFormat::Jpeg { quality } => write_with_image_crate_encoder_and_metadata!(
                     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
                 ),
-                _ => write!(image::codecs::png::PngEncoder::new(&mut out)),
+                _ => write_with_image_crate_encoder_and_metadata!(image::codecs::png::PngEncoder::new(&mut out)),
             }
             Ok(out)
         }
@@ -381,7 +326,7 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
             let (p8, p16);
             let samples = if sixteen_bit {
                 p16 = img.to_rgb16();
-                prism_jxl::Samples::U16(&p16)
+                prism_jxl::Samples::U16NativeEndian(&p16)
             } else {
                 p8 = img.to_rgb8();
                 prism_jxl::Samples::U8(&p8)
@@ -394,18 +339,20 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
                 &prism_jxl::Image {
                     width: w,
                     height: h,
-                    alpha: false,
+                    has_alpha: false,
                     samples,
                 },
                 &prism_jxl::Options {
                     quality: quality.map_or(prism_jxl::Quality::Lossless, |q| {
                         prism_jxl::Quality::Lossy(q as f32)
                     }),
-                    // libjxl's default effort for lossy; lossless at 7 is several times slower
-                    // for little gain on photos.
-                    effort: if quality.is_some() { 7 } else { 5 },
+                    effort: if quality.is_some() {
+                        LIBJXL_DEFAULT_LOSSY_EFFORT
+                    } else {
+                        LIBJXL_LOSSLESS_EFFORT
+                    },
                     colour,
-                    exif,
+                    exif_tiff: exif,
                 },
             )
             .map_err(|e| fail("JPEG XL", e))
@@ -414,7 +361,6 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
     }
 }
 
-/// The JPEG XL enum encoding of `space`, when it has one (the [`ExportSpace`] spaces do).
 fn jxl_enum(space: &ColorSpace) -> Option<(prism_jxl::Primaries, prism_jxl::Transfer)> {
     use prism_jxl::{Primaries as P, Transfer as T};
     let p = cicp_primaries(&space.primaries)?;
@@ -433,7 +379,6 @@ fn jxl_enum(space: &ColorSpace) -> Option<(prism_jxl::Primaries, prism_jxl::Tran
     Some((p, t))
 }
 
-/// Primaries with a CICP code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cicp {
     Bt709,
@@ -457,7 +402,6 @@ fn cicp_primaries(p: &Primaries) -> Option<Cicp> {
     .map(|(_, c)| c)
 }
 
-/// A bare WebP file (`RIFF` / `WEBP` / one `VP8 ` or `VP8L` chunk) from libwebp.
 fn webp_bitstream(rgb: &[u8], w: u32, h: u32, quality: Option<u8>) -> Result<Vec<u8>> {
     #![allow(unsafe_code)]
     if w > 16383 || h > 16383 {
@@ -465,7 +409,10 @@ fn webp_bitstream(rgb: &[u8], w: u32, h: u32, quality: Option<u8>) -> Result<Vec
     }
     let mut out: *mut u8 = std::ptr::null_mut();
     let stride = w as i32 * 3;
-    // SAFETY: `rgb` holds `h` rows of `stride` bytes; libwebp allocates `out`, freed below.
+    assert!(
+        rgb.len() >= h as usize * stride as usize,
+        "libwebp reads h rows of stride bytes from rgb"
+    );
     let len = unsafe {
         match quality {
             Some(q) => libwebp_sys::WebPEncodeRGB(
@@ -488,14 +435,11 @@ fn webp_bitstream(rgb: &[u8], w: u32, h: u32, quality: Option<u8>) -> Result<Vec
     if len == 0 || out.is_null() {
         return Err(fail("WebP", "libwebp could not encode the image"));
     }
-    // SAFETY: libwebp returned `len` bytes at `out`.
     let bytes = unsafe { std::slice::from_raw_parts(out, len) }.to_vec();
     unsafe { libwebp_sys::WebPFree(out.cast()) };
     Ok(bytes)
 }
 
-/// A WebP file with `ICCP` and `EXIF` chunks: the extended (`VP8X`) layout around the
-/// bitstream's own chunk. Without either it is the bitstream as it is.
 pub(crate) fn webp_with_metadata(
     bitstream: &[u8],
     w: u32,
@@ -529,8 +473,8 @@ pub(crate) fn webp_with_metadata(
     if let Some(icc) = icc {
         chunk(&mut body, b"ICCP", icc);
     }
-    // The image chunk(s) as libwebp wrote them, after `RIFF size WEBP`.
-    body.extend_from_slice(&bitstream[12..]);
+    const RIFF_SIZE_WEBP_HEADER_LEN: usize = 12;
+    body.extend_from_slice(&bitstream[RIFF_SIZE_WEBP_HEADER_LEN..]);
     if let Some(exif) = exif {
         chunk(&mut body, b"EXIF", exif);
     }
@@ -540,23 +484,18 @@ pub(crate) fn webp_with_metadata(
     out
 }
 
-/// One EXIF directory entry, its value in little-endian order.
 struct ExifEntry {
     tag: u16,
     typ: u16,
     data: Vec<u8>,
 }
 
-/// EXIF tags that point at other directories or at data a TIFF export doesn't have.
 const POINTER_TAGS: &[u16] = &[0x8769, 0x8825, 0xA005, 0x0201, 0x0202, 0x927C];
 
-/// IFD0 tags of the EXIF a TIFF export keeps (descriptive ones; its own image tags win).
 const TIFF_IFD0_KEEP: &[u16] = &[
     0x010E, 0x010F, 0x0110, 0x0131, 0x0132, 0x013B, 0x8298,
 ];
 
-/// The EXIF block's IFD0, Exif IFD and GPS IFD entries (maker note and pointers left out),
-/// values converted to little-endian. `None` for a malformed block.
 fn exif_dirs(t: &[u8]) -> Option<[Vec<ExifEntry>; 3]> {
     let le = match t.get(..4)? {
         b"II*\0" => true,
@@ -597,7 +536,6 @@ fn exif_dirs(t: &[u8]) -> Option<[Vec<ExifEntry>; 3]> {
             let Some(raw) = t.get(at..at.checked_add(len)?) else {
                 continue;
             };
-            // Swap each unit (rationals as two 4-byte halves) into little-endian.
             let part = match typ {
                 5 | 10 => 4,
                 _ => unit,
@@ -622,8 +560,6 @@ fn exif_dirs(t: &[u8]) -> Option<[Vec<ExifEntry>; 3]> {
     Some([ifd0, sub(exif_at), sub(gps_at)])
 }
 
-/// A Deflate-compressed TIFF (horizontal predictor) with the ICC profile and the EXIF's
-/// descriptive IFD0 tags, Exif IFD and GPS IFD.
 fn tiff(
     img: &ExportImage,
     fmt: ExportFormat,
@@ -639,8 +575,7 @@ fn tiff(
         .with_compression(Compression::Deflate(DeflateLevel::Balanced))
         .with_predictor(Predictor::Horizontal);
     let [ifd0, exif_ifd, gps_ifd] = exif.and_then(exif_dirs).unwrap_or_default();
-    // Sub-directories first: the image directory points at them.
-    let mut sub = |entries: &[ExifEntry]| -> Result<Option<u32>> {
+    let mut write_sub_ifd = |entries: &[ExifEntry]| -> Result<Option<u32>> {
         if entries.is_empty() {
             return Ok(None);
         }
@@ -654,8 +589,8 @@ fn tiff(
         d.extend_from(&dir);
         Ok(Some(d.finish_with_offsets().map_err(tf)?.offset))
     };
-    let exif_at = sub(&exif_ifd)?;
-    let gps_at = sub(&gps_ifd)?;
+    let exif_at = write_sub_ifd(&exif_ifd)?;
+    let gps_at = write_sub_ifd(&gps_ifd)?;
     let (w, h) = (img.size.w, img.size.h);
     macro_rules! write_image {
         ($ct:ty, $data:expr) => {{
@@ -690,8 +625,21 @@ fn tiff(
     Ok(cursor.into_inner())
 }
 
-/// AVIF through rav1e: full-range 4:4:4 YCbCr (BT.709 matrix, BT.2020's for Rec. 2020),
-/// tagged with the space's CICP primaries and transfer.
+fn ravif_quality_to_quantizer_0_255(quality: u8) -> usize {
+    let q = quality.min(100) as f32 / 100.0;
+    let x = if q >= 0.82 {
+        (1.0 - q) * 2.6
+    } else if q > 0.25 {
+        1.0 - 0.125 - q * 0.5
+    } else {
+        1.0 - q
+    };
+    (x * 255.0).round() as usize
+}
+
+const LIBJXL_DEFAULT_LOSSY_EFFORT: u8 = 7;
+const LIBJXL_LOSSLESS_EFFORT: u8 = 5;
+
 fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> Result<Vec<u8>> {
     use avif_serialize::constants as c;
     use rav1e::prelude::*;
@@ -727,16 +675,7 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
         ),
     };
     let depth = if ten_bit { 10 } else { 8 };
-    // ravif's quality → quantizer curve (0..255).
-    let q = quality.min(100) as f32 / 100.0;
-    let x = if q >= 0.82 {
-        (1.0 - q) * 2.6
-    } else if q > 0.25 {
-        1.0 - 0.125 - q * 0.5
-    } else {
-        1.0 - q
-    };
-    let quantizer = (x * 255.0).round() as usize;
+    let quantizer = ravif_quality_to_quantizer_0_255(quality);
     let mut enc = EncoderConfig::with_speed_preset(AVIF_SPEED);
     enc.width = w;
     enc.height = h;
@@ -756,8 +695,7 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
     let cfg = Config::new().with_encoder_config(enc);
     let (kr, kb) = kr_kb;
     let max = ((1u32 << depth) - 1) as f32;
-    // Full-range YCbCr of one pixel, its samples 0..1.
-    let ycc = move |r: f32, g: f32, b: f32| -> [f32; 3] {
+    let full_range_ycbcr_of_samples_0_to_1 = move |r: f32, g: f32, b: f32| -> [f32; 3] {
         let y = kr * r + (1.0 - kr - kb) * g + kb * b;
         let cb = (b - y) / (2.0 * (1.0 - kb)) + 0.5;
         let cr = (r - y) / (2.0 * (1.0 - kr)) + 0.5;
@@ -768,7 +706,7 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
         let px = img.to_rgb16();
         av1_frame::<u16>(&cfg, w, h, |i| {
             let p = &px[i * 3..i * 3 + 3];
-            ycc(p[0] as f32 / 65535.0, p[1] as f32 / 65535.0, p[2] as f32 / 65535.0)
+            full_range_ycbcr_of_samples_0_to_1(p[0] as f32 / 65535.0, p[1] as f32 / 65535.0, p[2] as f32 / 65535.0)
                 .map(|v| v as u16)
         })
         .map_err(av1)?
@@ -776,7 +714,7 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
         let px = img.to_rgb8();
         av1_frame::<u8>(&cfg, w, h, |i| {
             let p = &px[i * 3..i * 3 + 3];
-            ycc(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0).map(|v| v as u8)
+            full_range_ycbcr_of_samples_0_to_1(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0).map(|v| v as u8)
         })
         .map_err(av1)?
     };
@@ -791,10 +729,8 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
     Ok(a.to_vec(&data, None, w as u32, h as u32, depth as u8))
 }
 
-/// rav1e's speed preset for AVIF exports (0 slowest .. 10 fastest): a phone-friendly middle.
 const AVIF_SPEED: u8 = 7;
 
-/// Encodes one still frame whose pixel `i` (row-major) is YCbCr `px(i)`.
 fn av1_frame<P: rav1e::Pixel>(
     cfg: &rav1e::Config,
     w: usize,
@@ -845,41 +781,41 @@ mod tests {
         }
     }
 
-    /// A little-endian EXIF block: IFD0 with Make and an Exif IFD with a rational.
     fn exif() -> Vec<u8> {
+        const IFD_ENTRY_LEN: u32 = 12;
+        const IFD0_AT: u32 = 8;
+        const MAKE_AT: u32 = IFD0_AT + 2 + 2 * IFD_ENTRY_LEN + 4;
+        const EXIF_IFD_AT: u32 = MAKE_AT + b"Prism\0".len() as u32;
+        const EXPOSURE_TIME_AT: u32 = EXIF_IFD_AT + 2 + IFD_ENTRY_LEN + 4;
         let mut t = b"II*\0\x08\0\0\0".to_vec();
-        // IFD0 at 8: 2 entries, then next 0 → ends at 8 + 2 + 24 + 4 = 38.
+        assert_eq!(t.len() as u32, IFD0_AT);
         t.extend_from_slice(&2u16.to_le_bytes());
         t.extend_from_slice(&0x010Fu16.to_le_bytes());
         t.extend_from_slice(&2u16.to_le_bytes());
         t.extend_from_slice(&6u32.to_le_bytes());
-        t.extend_from_slice(&38u32.to_le_bytes()); // "Prism\0" at 38
+        t.extend_from_slice(&MAKE_AT.to_le_bytes());
         t.extend_from_slice(&0x8769u16.to_le_bytes());
         t.extend_from_slice(&4u16.to_le_bytes());
         t.extend_from_slice(&1u32.to_le_bytes());
-        t.extend_from_slice(&44u32.to_le_bytes()); // Exif IFD at 44
+        t.extend_from_slice(&EXIF_IFD_AT.to_le_bytes());
         t.extend_from_slice(&0u32.to_le_bytes());
         t.extend_from_slice(b"Prism\0");
-        // Exif IFD at 44: ExposureTime 1/250 at 44 + 2 + 12 + 4 = 62.
         t.extend_from_slice(&1u16.to_le_bytes());
         t.extend_from_slice(&0x829Au16.to_le_bytes());
         t.extend_from_slice(&5u16.to_le_bytes());
         t.extend_from_slice(&1u32.to_le_bytes());
-        t.extend_from_slice(&62u32.to_le_bytes());
+        t.extend_from_slice(&EXPOSURE_TIME_AT.to_le_bytes());
         t.extend_from_slice(&0u32.to_le_bytes());
         t.extend_from_slice(&1u32.to_le_bytes());
         t.extend_from_slice(&250u32.to_le_bytes());
         t
     }
 
-    /// Decodes with the image crate, or libwebp for WebP (the image crate is built without it).
     fn decode(file: &[u8]) -> std::result::Result<image::DynamicImage, String> {
         if &file[8..12] != b"WEBP" {
             return image::load_from_memory(file).map_err(|e| e.to_string());
         }
         let (mut w, mut h) = (0, 0);
-        // SAFETY: libwebp reads `file` and returns a malloc'ed RGB buffer of w*h*3 bytes, freed
-        // after the copy.
         unsafe {
             let p = libwebp_sys::WebPDecodeRGB(file.as_ptr(), file.len(), &mut w, &mut h);
             if p.is_null() {
@@ -911,14 +847,18 @@ mod tests {
                 image::ColorType::Rgb16 | image::ColorType::Rgba16
             );
             assert_eq!(sixteen, fmt.depth() == ExportDepth::Sixteen, "{fmt:?}");
-            // Lossless formats give back the exact pixels.
-            if matches!(
+            let lossless = matches!(
                 fmt,
                 ExportFormat::Png8
                     | ExportFormat::Tiff8
                     | ExportFormat::WebP { quality: None }
-            ) {
-                assert_eq!(dec.to_rgb8().into_raw(), &img.to_rgb8()[..], "{fmt:?}");
+            );
+            if lossless {
+                assert_eq!(
+                    dec.to_rgb8().into_raw(),
+                    &img.to_rgb8()[..],
+                    "lossless formats give back the exact pixels: {fmt:?}"
+                );
             }
             if matches!(fmt, ExportFormat::Png16 | ExportFormat::Tiff16) {
                 assert_eq!(dec.to_rgb16().into_raw(), &img.to_rgb16()[..], "{fmt:?}");
@@ -984,13 +924,16 @@ mod tests {
         );
         assert!(dec.get_tag(Tag::IccProfile).is_ok(), "the ICC profile");
         let exif_at = dec.get_tag_u32(Tag::ExifDirectory).unwrap();
-        // ExposureTime (1/250) in the Exif IFD, read back from the raw file.
         let at = exif_at as usize;
         let n = u16::from_le_bytes(file[at..at + 2].try_into().unwrap());
         assert_eq!(n, 1);
         assert_eq!(&file[at + 2..at + 4], &0x829Au16.to_le_bytes());
         let v = u32::from_le_bytes(file[at + 10..at + 14].try_into().unwrap()) as usize;
-        assert_eq!(&file[v..v + 8], &[1, 0, 0, 0, 250, 0, 0, 0]);
+        assert_eq!(
+            &file[v..v + 8],
+            &[1, 0, 0, 0, 250, 0, 0, 0],
+            "ExposureTime 1/250 in the Exif IFD"
+        );
     }
 
     #[test]
@@ -1015,12 +958,14 @@ mod tests {
         assert_eq!(at(0), 60, "flat stays");
         assert_eq!(at(19), 180, "flat stays");
         assert!(at(9) < 60 && at(10) > 180, "the edge overshoots: {} {}", at(9), at(10));
-        // Stronger settings sharpen more.
         let weak = Sharpening {
             medium: SharpenMedium::Screen,
             amount: SharpenAmount::Low,
         };
-        assert!(weak.unsharp_mask().1 < img_strength());
+        assert!(
+            weak.unsharp_mask().1 < img_strength(),
+            "stronger settings sharpen more"
+        );
         fn img_strength() -> f32 {
             Sharpening {
                 medium: SharpenMedium::MattePaper,
@@ -1049,9 +994,11 @@ mod tests {
             jxl_enum(&s),
             Some((prism_jxl::Primaries::Rec2020, prism_jxl::Transfer::Bt709))
         );
-        // The BT.709 curve: 0.081 ↔ 0.018, 1 ↔ 1.
         let t = &s.transfer;
-        assert!((t.decode(0.081) - 0.018).abs() < 1e-4);
+        assert!(
+            (t.decode(0.081) - 0.018).abs() < 1e-4,
+            "the BT.709 curve maps 0.081 to 0.018"
+        );
         assert!((t.decode(1.0) - 1.0).abs() < 1e-9);
     }
 }

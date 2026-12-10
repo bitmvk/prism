@@ -1,6 +1,3 @@
-//! Memory behavior: byte-budgeted caches, source release, decode limits and the
-//! low-memory export path.
-
 mod common;
 use common::*;
 use prism_core::edit::SourceId;
@@ -13,7 +10,6 @@ fn tmp(name: &str) -> std::path::PathBuf {
     d
 }
 
-/// A larger source so a tiled render produces well over the old 24-entry cache capacity.
 fn big_record(eng: &prism_core::Engine, name: &str) -> prism_core::EditRecord {
     const BW: u32 = 256;
     const BH: u32 = 192;
@@ -38,8 +34,6 @@ fn big_record(eng: &prism_core::Engine, name: &str) -> prism_core::EditRecord {
 #[test]
 fn tiled_cache_survives_toggling_a_tool_back_and_forth() {
     let eng = engine();
-    // 16 px tiles over 256×192 = 192 tiles, so a stack prefix per tile is far beyond
-    // the old fixed 24-entry cache. Large RAW previews need the same headroom.
     eng.set_max_tile(20);
     let mut rec = big_record(&eng, "lru-tiles");
     push(&eng, &mut rec, "builtin.tone", |p| {
@@ -93,7 +87,6 @@ fn removing_and_clearing_sources_frees_sources_and_caches() {
         eng.render_pixels(&a, RenderRequest::full(1.0)),
         Err(EngineError::UnknownSource(_))
     ));
-    // The other photo still renders and repopulates the caches.
     let _ = render(&eng, &b);
     assert!(eng.cache_bytes() > 0);
     assert!(eng.upload_bytes() > 0);
@@ -134,7 +127,6 @@ fn megapixel_limit_rejects_before_full_decode() {
     let (img, _) = eng.open(&PathSource(path), &SidecarStore).unwrap();
     assert_eq!((img.size.w, img.size.h), (w, h));
 
-    // Already-decoded sources are checked too.
     let oversized = SourceImage::new(
         SourceId("too-big".into()),
         1,
@@ -171,7 +163,6 @@ fn low_memory_jpeg_export_is_valid_and_does_not_pollute_the_cache() {
     assert_eq!(eng.upload_bytes(), 0, "export clears source uploads");
     assert!(!eng.is_gpu_lost());
 
-    // RGB8 matches the f32 render modulo quantization.
     let (size, rgb, _) = eng.render_rgb8(&rec, RenderRequest::full(1.0)).unwrap();
     assert_eq!((size.w, size.h), (W, H));
     let (px, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();

@@ -1,5 +1,3 @@
-//! `builtin.raw.vignette` end to end: each correction source flattens a vignetted mosaic.
-
 mod common;
 
 use common::{engine, px, render, srgb_decode};
@@ -10,7 +8,6 @@ use prism_core::{EditRecord, Engine, Primaries, Size, ToolId};
 use prism_tools::vignette_correction::falloff_at;
 use std::sync::Arc;
 
-/// Lens Corrections' panel status, from its `status` hook, at its defaults.
 fn status(ctx: &Ctx, probe: Option<&ProbeValue>) -> Option<String> {
     static DEF: std::sync::OnceLock<prism_core::ToolDef> = std::sync::OnceLock::new();
     let def = DEF.get_or_init(|| {
@@ -30,7 +27,6 @@ fn radius(x: f32, y: f32) -> f32 {
     (dx * dx + dy * dy).sqrt() / (0.5 * (w * w + h * h).sqrt())
 }
 
-/// A flat grey mosaic darkened by the falloff `k`, with `meta` applied to the source.
 fn record(
     eng: &Engine,
     name: &str,
@@ -68,7 +64,6 @@ fn with_tool(eng: &Engine, mut rec: EditRecord) -> EditRecord {
     rec
 }
 
-/// Corner brightness over centre brightness (linear).
 fn corner_ratio(eng: &Engine, rec: &EditRecord) -> f32 {
     let p = render(eng, rec);
     let lin = |x, y| srgb_decode(px(&p, x, y)[1]);
@@ -90,7 +85,6 @@ fn check(eng: &Engine, rec: EditRecord, tolerance: f32) {
 #[test]
 fn camera_gain_map_flattens_the_falloff() {
     let eng = engine();
-    // A 9×7 gain grid of exactly 1 / falloff.
     let (nx, ny) = (9u32, 7u32);
     let gains = (0..ny)
         .flat_map(|j| (0..nx).map(move |i| (i, j)))
@@ -125,7 +119,7 @@ fn lens_profile_flattens_the_falloff() {
         f_number: Some(4.5),
         crop_factor: None,
     };
-    let k = prism_tools::lensfun::profile(&info, None).unwrap().k;
+    let k = prism_tools::lensfun::profile(&info, None).unwrap().k_r1_at_photo_corners;
     let rec = record(&eng, "vig-lens", k, |img| img.lens = Some(Arc::new(info)));
     check(&eng, rec, 0.04);
 }
@@ -134,7 +128,6 @@ fn lens_profile_flattens_the_falloff() {
 fn estimate_flattens_a_plain_vignetted_frame() {
     let eng = engine();
     let rec = record(&eng, "vig-estimate", K, |_| {});
-    // The estimate is deliberately conservative: most, not all, of the falloff.
     check(&eng, rec, 0.15);
 }
 
@@ -146,19 +139,16 @@ fn an_unvignetted_frame_without_metadata_is_left_alone() {
     assert!((after - 1.0).abs() < 0.01, "{after}");
 }
 
-/// Per-Bayer-site gain `1 / falloff` for the off-centre, colour-dependent shading below:
-/// the falloff is centred at (35 %, 45 %) of the frame and R and B fall off faster than G.
 fn shading_falloff(site: (u32, u32), u: f32, v: f32) -> f32 {
     let strength = match site {
-        (0, 0) => 0.6, // R
-        (1, 1) => 0.5, // B
-        _ => 0.35,     // G
+        (0, 0) => 0.6,
+        (1, 1) => 0.5,
+        _ => 0.35,
     };
     let (dx, dy) = ((u - 0.35) * 1.5, v - 0.45);
     1.0 - strength * (dx * dx + dy * dy)
 }
 
-/// The shading above as a GainMap of 41×31 grids per Bayer site.
 fn shading_map() -> GainMap {
     let (nx, ny) = (41u32, 31u32);
     let grids = [(0, 0), (1, 0), (0, 1), (1, 1)]
@@ -185,7 +175,6 @@ fn shading_map() -> GainMap {
     }
 }
 
-/// A flat grey RGGB mosaic shaded by `shading_falloff`, with the matching GainMap.
 fn shaded_record(eng: &Engine, name: &str) -> EditRecord {
     let data = (0..H)
         .flat_map(|y| (0..W).map(move |x| (x, y)))
@@ -210,22 +199,21 @@ fn shaded_record(eng: &Engine, name: &str) -> EditRecord {
     eng.add_source(img).unwrap()
 }
 
-/// Linear RGB at `(x, y)`.
 fn rgb(p: &prism_core::engine::Pixels, x: u32, y: u32) -> [f32; 3] {
     let c = px(p, x, y);
     [srgb_decode(c[0]), srgb_decode(c[1]), srgb_decode(c[2])]
 }
 
-/// Colour shading and an off-centre falloff — which no single radial curve around the
-/// centre can describe — are both removed by applying the file's grids.
 #[test]
 fn camera_gain_maps_remove_colour_shading_and_off_centre_falloff() {
     let eng = engine();
     let rec = shaded_record(&eng, "vig-colour");
     let before = render(&eng, &rec);
     let (l, r) = (rgb(&before, 3, H / 2), rgb(&before, W - 4, H / 2));
-    // The radial estimate would not take this map's place: it is a valid camera map.
-    assert!(prism_tools::vignette_correction::encode_gain_map(&shading_map()).is_some());
+    assert!(
+        prism_tools::vignette_correction::encode_gain_map(&shading_map()).is_some(),
+        "the radial estimate would not take this map's place: it is a valid camera map"
+    );
     assert!(
         l[1] > r[1] * 1.15,
         "off-centre: the right edge is darker {l:?} {r:?}"
@@ -250,7 +238,6 @@ fn camera_gain_maps_remove_colour_shading_and_off_centre_falloff() {
         }
     }
 
-    // The engine reports the grid probe the shader used.
     let inst = rec.raw.as_ref().unwrap().tools[0].id;
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat[3], 2.0);
@@ -259,7 +246,6 @@ fn camera_gain_maps_remove_colour_shading_and_off_centre_falloff() {
         prism_tools::vignette_correction::encode_gain_map(&shading_map())
     );
 
-    // Tiled renders apply the same grid on every tile.
     eng.set_max_tile(48);
     let tiled = render(&eng, &rec);
     eng.set_max_tile(4096);
@@ -271,8 +257,11 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     let eng = engine();
     let rec = with_tool(&eng, record(&eng, "vig-none", [0.0; 3], |_| {}));
     let inst = rec.raw.as_ref().unwrap().tools[0].id;
-    // Cache only: nothing until a render has computed it, and asking develops nothing.
-    assert_eq!(eng.frame_probe_value(&rec, inst).unwrap(), None);
+    assert_eq!(
+        eng.frame_probe_value(&rec, inst).unwrap(),
+        None,
+        "cache only: nothing until a render has computed it, and asking develops nothing"
+    );
     assert_eq!(eng.debug_stats().probe_inputs, 0);
     render(&eng, &rec);
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
@@ -288,7 +277,6 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     let ctx = eng.tool_ctx(&rec, inst).unwrap();
     assert_eq!(status(&ctx, Some(&value)).as_deref(), Some("Estimated"));
 
-    // Instances without a probe have none.
     let demosaic = rec.raw.as_ref().unwrap().demosaic.id;
     assert_eq!(eng.frame_probe_value(&rec, demosaic).unwrap(), None);
 }
@@ -319,8 +307,6 @@ fn probe_data_over_the_limit_fails_the_render() {
     assert!(err.to_string().contains("limit"), "{err}");
 }
 
-/// File shading and lens profiles need no look at the photo: the probe input is only
-/// developed for an estimate.
 #[test]
 fn metadata_corrections_skip_the_probe_develop() {
     let eng = engine();
@@ -337,7 +323,7 @@ fn metadata_corrections_skip_the_probe_develop() {
         f_number: Some(4.5),
         crop_factor: None,
     };
-    let k = prism_tools::lensfun::profile(&info, None).unwrap().k;
+    let k = prism_tools::lensfun::profile(&info, None).unwrap().k_r1_at_photo_corners;
     let rec = with_tool(
         &eng,
         record(&eng, "vig-no-develop-lens", k, |img| {
@@ -358,8 +344,6 @@ fn metadata_corrections_skip_the_probe_develop() {
     assert_eq!(eng.debug_stats().probe_inputs, 1, "and reuses it");
 }
 
-/// User lens profiles live with the engine: setting them drops the cached probes, so the
-/// next render of the same record uses the imported profile, and clearing them goes back.
 #[test]
 fn user_lens_profiles_replace_the_estimate_after_set() {
     use prism_tools::lensfun::{Db, set_lens_profiles};

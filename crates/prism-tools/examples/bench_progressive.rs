@@ -1,14 +1,3 @@
-//! Benchmarks Lightroom-style progressive rendering on a 50 MP (8192×6144) synthetic RAW:
-//!
-//! 1. **Open time-to-first-pixels per stage:**
-//!    - Stage 1: Embedded JPEG extraction via `Engine::embedded_preview` (with EXIF orientation)
-//!    - Stage 2: Quick develop from CFA-aware binned mosaic (`RenderRequest::binned`)
-//!    - Stage 3: Full-quality 1600 px preview proxy (baseline path)
-//!
-//! 2. **Edit latency with and without the quick low-res pass (fit & zoomed 1:1):**
-//!    - Fit: 400 px quick pass vs 1600 px Final (reusing cached proxy)
-//!    - Zoomed 1:1 (~1024×1024 visible ROI): next-coarser pyramid level vs target level
-
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::{EditStore, IoError, MemorySource};
@@ -43,7 +32,6 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
     id
 }
 
-/// Sets one field of a Tone or Presence struct param (`tone`, `levels`, `presence`).
 fn set_group(rec: &mut EditRecord, id: InstanceId, group: &str, key: &str, v: f32) {
     let Some(prism_core::ParamValue::Struct(m)) = rec.find_mut(id).unwrap().params.0.get_mut(group)
     else {
@@ -52,13 +40,10 @@ fn set_group(rec: &mut EditRecord, id: InstanceId, group: &str, key: &str, v: f3
     m.insert(key.into(), prism_core::ParamValue::Float(v));
 }
 
-/// Builds a synthetic 50 MP Bayer RGGB DNG with an embedded 2048×1536 JPEG preview SubIFD
-/// (Orientation = 1).
 fn synthetic_50mp_dng_with_jpeg(w: u32, h: u32) -> Vec<u8> {
     let short = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
     let long = |v: u32| v.to_le_bytes().to_vec();
 
-    // 2048×1536 embedded JPEG preview.
     let (pw, ph) = (w / 4, h / 4);
     let prev_img = image::RgbImage::from_fn(pw, ph, |x, y| {
         let fx = x as f32 / pw as f32;
@@ -125,7 +110,6 @@ fn synthetic_50mp_dng_with_jpeg(w: u32, h: u32) -> Vec<u8> {
     out.extend_from_slice(&42u16.to_le_bytes());
     out.extend_from_slice(&8u32.to_le_bytes());
     write_ifd(&mut out, root_tags, root_extra_at);
-    // Fill raw sensor samples directly into `out`.
     for y in 0..h {
         let fy = y as f32 / h as f32;
         for x in 0..w {
@@ -185,22 +169,18 @@ fn main() {
         bytes: dng_bytes,
     };
 
-    // ── Open stages benchmark ───────────────────────────────────────
-    // Stage 1: Embedded JPEG extraction
     let t_open = Instant::now();
     let emb = Engine::embedded_preview(&src)
         .unwrap()
         .expect("embedded preview");
     let stage1_ms = t_open.elapsed().as_secs_f64() * 1000.0;
 
-    // Decode & register RAW in Engine
     let t_dec = Instant::now();
     let (img, rec) = eng.open(&src, &NoopStore).unwrap();
     let decode_ms = t_dec.elapsed().as_secs_f64() * 1000.0;
 
     let fit_scale = (PREVIEW_LONG / img.size.long_edge() as f32).min(1.0);
 
-    // Stage 2: Binned quick develop (cold pipelines: first photo after launch)
     let t_s2 = Instant::now();
     let (s2_sz, _, _) = eng
         .render_pixels_native(
@@ -212,14 +192,12 @@ fn main() {
         .unwrap();
     let stage2_cold_ms = t_s2.elapsed().as_secs_f64() * 1000.0;
 
-    // Stage 3: Full-quality preview proxy (baseline path)
     let t_s3 = Instant::now();
     let (s3_sz, _, _) = eng
         .render_pixels_native(&rec, RenderRequest::full(fit_scale).develop_at(fit_scale))
         .unwrap();
     let stage3_dev_ms = t_s3.elapsed().as_secs_f64() * 1000.0;
 
-    // Re-open with warm pipelines (typical photo-to-photo switch after launch).
     eng.clear_sources();
     let t_dec2 = Instant::now();
     let (_, rec2) = eng.open(&src, &NoopStore).unwrap();
@@ -264,8 +242,6 @@ fn main() {
         decode_ms + stage3_dev_ms
     );
 
-    // ── Edit latency benchmark (with vs without quick pass) ─────────
-    // Heavy realistic stack: Tone (exposure, contrast), Presence (clarity, dehaze) + sharpen.
     let exp_id = add_tool(&eng, &mut rec, "builtin.tone");
     set_group(&mut rec, exp_id, "tone", "contrast", 25.0);
     let presence_id = add_tool(&eng, &mut rec, "builtin.presence");
@@ -281,7 +257,6 @@ fn main() {
         .params
         .set("radius", 2.0f32);
 
-    // Warm shaders once.
     let quick_scale = (QUICK_LONG / img.size.long_edge() as f32).min(1.0);
     let _ = eng
         .render_pixels_native(&rec, RenderRequest::full(quick_scale).develop_at(fit_scale))
@@ -290,7 +265,6 @@ fn main() {
         .render_pixels_native(&rec, RenderRequest::full(fit_scale).develop_at(fit_scale))
         .unwrap();
 
-    // Fit edit latencies (10 samples).
     let mut fit_quick_ms = Vec::new();
     let mut fit_final_ms = Vec::new();
     for i in 0..10 {
@@ -309,8 +283,7 @@ fn main() {
         fit_final_ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // Zoomed 1:1 visible viewport (~1024×1024 at scale 1.0 -> ~512×512 at next-coarser scale 0.5).
-    let roi = Rect::new(Pt::new(0.35, 0.25), Pt::new(0.475, 0.375)); // 1024×1024 at 8192 long edge
+    let roi = Rect::new(Pt::new(0.35, 0.25), Pt::new(0.475, 0.375));
     let coarse_req = RenderRequest {
         roi: Some(roi),
         scale: 0.5,
@@ -323,7 +296,6 @@ fn main() {
         proxy_scale: Some(1.0),
         binned: false,
     };
-    // Warm shaders.
     let _ = eng.render_pixels_native(&rec, coarse_req).unwrap();
     let _ = eng.render_pixels_native(&rec, target_req).unwrap();
 

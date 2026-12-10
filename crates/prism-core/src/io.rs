@@ -1,6 +1,3 @@
-//! Where sources come from (`SourceIo`) and where edit records live (`EditStore`).
-//! Desktop uses paths and sidecars; Android uses content URIs and an app catalog.
-
 use crate::color::{ColorSpace, Primaries, TransferFn};
 use crate::edit::{EditRecord, SourceId};
 use crate::geom::{Mat3, Size};
@@ -26,8 +23,6 @@ pub enum IoError {
     Record(#[from] serde_json::Error),
 }
 
-/// Rejects images over `max_megapixels` before their pixels are decoded.
-/// `max_megapixels == 0` disables the limit.
 pub(crate) fn check_megapixels(
     width: u32,
     height: u32,
@@ -47,12 +42,8 @@ pub trait ReadSeek: Read + Seek + Send {}
 impl<T: Read + Seek + Send> ReadSeek for T {}
 
 pub trait SourceIo: Send + Sync {
-    /// Stable identity: canonical path, content URI, …
     fn id(&self) -> SourceId;
     fn read(&self) -> Result<Box<dyn ReadSeek>, IoError>;
-    /// The whole source when it is already in memory, so decoding can reuse the bytes
-    /// instead of reading them into a second buffer. An owned `Arc<Vec<u8>>` so the raw
-    /// decoder can borrow it without copying.
     fn bytes(&self) -> Option<std::sync::Arc<Vec<u8>>> {
         None
     }
@@ -72,7 +63,6 @@ impl SourceIo for PathSource {
     }
 }
 
-/// Shared bytes behind a `Cursor`, so reading them doesn't copy the buffer.
 struct SharedBytes(std::sync::Arc<Vec<u8>>);
 
 impl AsRef<[u8]> for SharedBytes {
@@ -81,7 +71,6 @@ impl AsRef<[u8]> for SharedBytes {
     }
 }
 
-/// In-memory source (tests, Android bytes handed over from a content resolver).
 pub struct MemorySource {
     pub id: SourceId,
     pub bytes: std::sync::Arc<Vec<u8>>,
@@ -104,7 +93,6 @@ pub trait EditStore: Send + Sync {
     fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), IoError>;
 }
 
-/// `<source path>.prism.json` next to the original (desktop, or Android with folder access).
 pub struct SidecarStore;
 
 impl SidecarStore {
@@ -122,7 +110,6 @@ impl EditStore for SidecarStore {
     }
 }
 
-/// App-private catalog directory, one JSON file per source (Android without folder access).
 pub struct CatalogStore {
     pub dir: PathBuf,
 }
@@ -159,8 +146,6 @@ fn save_json(p: &Path, rec: &EditRecord) -> Result<(), IoError> {
     Ok(())
 }
 
-/// Color filter array: a repeating `width` × `height` pattern (up to 8×8) of photosite
-/// colors, 0 = R, 1 = G, 2 = B, row-major. Bayer is 2×2, X-Trans 6×6.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cfa {
     pub width: u32,
@@ -181,7 +166,6 @@ impl Cfa {
         }
     }
 
-    /// Bayer pattern from a name like "RGGB".
     pub fn bayer(name: &str) -> Self {
         let colors = name
             .chars()
@@ -199,66 +183,40 @@ impl Cfa {
     }
 }
 
-/// Raw sensor data, already black-subtracted and normalized so white = 1.0.
 #[derive(Clone, Debug)]
 pub struct Mosaic {
     pub cfa: Cfa,
     pub data: Vec<f32>,
-    /// As-shot white balance multipliers (applied by the core before demosaic).
     pub wb: [f32; 3],
-    /// Camera RGB (white-balanced) → XYZ (D65).
     pub cam_to_xyz: Mat3,
 }
 
-/// How the photo was taken, as far as the file says. Filled by the raw decoder; tools read
-/// it through [`crate::tool::Ctx::lens`] (e.g. to look up a lens correction profile).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LensInfo {
     pub camera_make: String,
     pub camera_model: String,
-    /// Empty when the file does not name the lens (e.g. most fixed-lens cameras).
     pub lens_make: String,
     pub lens_model: String,
-    /// Actual (not 35 mm equivalent) focal length in mm.
     pub focal_length: Option<f32>,
     pub f_number: Option<f32>,
-    /// Sensor diagonal crop factor relative to 35 mm film, when the file implies it
-    /// (from its 35 mm equivalent focal length).
     pub crop_factor: Option<f32>,
 }
 
-/// Flat-field (lens shading) gains carried by the file, e.g. a DNG `GainMap` opcode.
-/// Every embedded format converts into this: smooth grids of multipliers over the source
-/// frame (after the decoder's crop and orientation). A photosite's corrected value is its
-/// value times the bilinearly interpolated gain of the grid for its position in the
-/// repeating `period` pattern (see [`GainMap::gain_at`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GainMap {
-    /// Width and height of the photosite pattern the grids repeat over: `[1, 1]` is one grid
-    /// for every photosite, `[2, 2]` one grid per Bayer site (R, G, G, B can differ).
     pub period: [u32; 2],
-    /// One grid per pattern position, row-major (`y * period[0] + x`), where position
-    /// `(x % period[0], y % period[1])` of source pixel `(x, y)` picks the grid.
     pub grids: Vec<GainGrid>,
 }
 
-/// One grid of gains. Positions are fractions of the source frame's width and height,
-/// measured at pixel centres: pixel `(x, y)` of a `w × h` frame is at
-/// `((x + 0.5) / w, (y + 0.5) / h)`. Gains outside the grid repeat its edge values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GainGrid {
-    /// Grid points per row and per column: `[columns, rows]`, each at least 1.
     pub points: [u32; 2],
-    /// Position of the first (top-left) point.
     pub origin: [f32; 2],
-    /// Distance between neighbouring points (positive).
     pub spacing: [f32; 2],
-    /// `points[0] * points[1]` gains, row-major.
     pub gains: Vec<f32>,
 }
 
 impl GainGrid {
-    /// The bilinearly interpolated gain at frame position `(u, v)` (fractions of the frame).
     pub fn gain_at(&self, u: f32, v: f32) -> f32 {
         let [nx, ny] = self.points.map(|n| n.max(1) as usize);
         let axis = |p: f32, o: f32, s: f32, n: usize| {
@@ -276,7 +234,6 @@ impl GainGrid {
 }
 
 impl GainMap {
-    /// The gain of source pixel `(x, y)` in a frame of `size` pixels.
     pub fn gain_at(&self, x: u32, y: u32, size: Size) -> f32 {
         let [pw, ph] = self.period.map(|p| p.max(1));
         let grid = &self.grids[((y % ph) * pw + x % pw) as usize];
@@ -287,41 +244,23 @@ impl GainMap {
     }
 }
 
-/// Radial lens distortion and lateral chromatic aberration carried by the file (a DNG warp
-/// opcode, or a manufacturer table: Sony ARW, Fujifilm RAF). Every embedded format converts
-/// into this: per colour plane, how far from the optical centre the captured image holds
-/// what belongs at each position of the corrected image. The core applies it while
-/// developing the photo (see [`crate::tool::Callbacks::lens_warp`]); positions in the
-/// developed (corrected) frame map to the captured frame with [`LensWarp::source`].
-///
-/// Radii are measured in pixels (the same scale on both axes) from `centre`, normalised so
-/// that 1 is the farthest frame corner.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LensWarp {
-    /// Optical centre, as fractions of the frame's width and height.
     pub(crate) centre: [f32; 2],
-    /// Per plane (R, G, B): captured radius / corrected radius, at equally spaced corrected
-    /// radii from 0 to 1 (at least two samples each, linearly interpolated). Green carries
-    /// the distortion; red and blue also carry their lateral chromatic aberration.
-    pub(crate) ratios: [Vec<f32>; 3],
+    pub(crate) captured_over_corrected_radius: [Vec<f32>; 3],
 }
 
 impl LensWarp {
-    /// The optical centre, as fractions of the frame's width and height.
     pub fn centre(&self) -> [f32; 2] {
         self.centre
     }
 
-    /// Per plane (R, G, B): captured radius / corrected radius, at equally spaced corrected
-    /// radii from 0 to 1 (see [`Self::source`] for how they are read).
     pub fn ratios(&self) -> &[Vec<f32>; 3] {
-        &self.ratios
+        &self.captured_over_corrected_radius
     }
 
-    /// Plane `plane`'s ratio at corrected radius `r` (clamped to 0..1); 1 for planes past
-    /// blue.
     pub(crate) fn ratio(&self, plane: usize, r: f32) -> f32 {
-        let Some(t) = self.ratios.get(plane) else {
+        let Some(t) = self.captured_over_corrected_radius.get(plane) else {
             return 1.0;
         };
         let n = t.len();
@@ -333,8 +272,6 @@ impl LensWarp {
         t[i] + (t[i + 1] - t[i]) * (x - i as f32)
     }
 
-    /// Distance from the centre to the farthest corner of a `size` frame (the radius
-    /// normalisation), in `size`'s units.
     pub(crate) fn max_radius(&self, size: [f32; 2]) -> f32 {
         let c = [self.centre[0] * size[0], self.centre[1] * size[1]];
         let mx = c[0].max(size[0] - c[0]);
@@ -342,8 +279,6 @@ impl LensWarp {
         (mx * mx + my * my).sqrt()
     }
 
-    /// Where plane `plane` of corrected position `p` was captured, in a frame of `size`
-    /// (any unit, the same for `p`, `size` and the result).
     pub(crate) fn source(&self, plane: usize, size: [f32; 2], p: [f32; 2]) -> [f32; 2] {
         let c = [self.centre[0] * size[0], self.centre[1] * size[1]];
         let d = [p[0] - c[0], p[1] - c[1]];
@@ -352,24 +287,20 @@ impl LensWarp {
         [c[0] + d[0] * k, c[1] + d[1] * k]
     }
 
-    /// Whether corrected position `p` of a `size` frame shows captured image: its green
-    /// plane (the distortion) maps inside the frame, `0 ≤ q ≤ size`, the develop shader's
-    /// own test. Positions that do not are left blank by the develop (opaque white, like
-    /// Geometry); red and blue only shift by their chromatic aberration and repeat the frame
-    /// edge instead.
     pub fn covers(&self, size: [f32; 2], p: [f32; 2]) -> bool {
         let q = self.source(1, size, p);
         q[0] >= 0.0 && q[1] >= 0.0 && q[0] <= size[0] && q[1] <= size[1]
     }
 }
 
-/// Test-only access to a [`LensWarp`]'s model (the `test-util` feature): other crates'
-/// tests build synthetic warps and check decoded ones.
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 impl LensWarp {
     pub fn for_tests(centre: [f32; 2], ratios: [Vec<f32>; 3]) -> Self {
-        Self { centre, ratios }
+        Self {
+            centre,
+            captured_over_corrected_radius: ratios,
+        }
     }
     pub fn test_centre(&self) -> [f32; 2] {
         self.centre
@@ -387,7 +318,6 @@ impl LensWarp {
 
 #[derive(Clone, Debug)]
 pub enum SourcePixels {
-    /// Linear RGBA in `SourceImage::primaries`.
     Rgb(Vec<[f32; 4]>),
     Mosaic(Mosaic),
 }
@@ -399,33 +329,16 @@ pub struct SourceImage {
     pub size: Size,
     pub primaries: Primaries,
     pub pixels: SourcePixels,
-    /// Camera and lens, when the decoder knows them (camera raw files).
     pub lens: Option<Arc<LensInfo>>,
-    /// Lens shading gains embedded in the file: DNG `GainMap` and `FixVignetteRadial`
-    /// opcodes, or a radial table from a manufacturer makernote (Sony ARW, Fujifilm RAF,
-    /// Olympus ORF). Not applied by
-    /// the core: a correction tool reads them through [`crate::tool::Ctx::shading`].
     pub shading: Option<Arc<GainMap>>,
-    /// Distortion and lateral chromatic aberration embedded in the file. Applied by the
-    /// core's develop when a raw block tool turns it on ([`crate::tool::Callbacks::lens_warp`]).
     pub lens_warp: Option<Arc<LensWarp>>,
-    /// The camera's as-shot white (camera raw files whose develop applies the as-shot
-    /// multipliers): the scene light the develop maps to the working white. Tools read it
-    /// through [`crate::tool::Ctx::as_shot`], shaders as `core_as_shot()`.
     pub as_shot: Option<crate::color::Cct>,
-    /// Set for the two sources of an over-cap raw (its editing proxy and its full-res
-    /// export decode); `None` when `pixels` is the whole source.
     pub(crate) original: Option<Original>,
 }
 
 impl SourceImage {
-    /// The default megapixel limit of `decode` and the engine: larger raw files open as a
-    /// reduced-size proxy, other larger images are rejected.
     pub const DEFAULT_MAX_MEGAPIXELS: u32 = 64;
 
-    /// A source from already decoded pixels (custom decoders, tests), ready for
-    /// `Engine::add_source`. `content_hash` identifies the pixel content: it keys the
-    /// engine's caches and is stored in edit records.
     pub fn new(
         id: SourceId,
         content_hash: u64,
@@ -447,10 +360,7 @@ impl SourceImage {
         }
     }
 
-    /// The proxy binning factor (`1` for non-proxied sources). Source-pixel quantities
-    /// (e.g. a sharpen radius in `Unit::SourcePixels`) are expressed in full-resolution
-    /// pixels, so the engine scales them by the render scale divided by this factor.
-    pub(crate) fn bin(&self) -> u32 {
+    pub(crate) fn proxy_bin_factor(&self) -> u32 {
         match &self.original {
             Some(Original::Proxy(o)) => o.bin.max(1),
             Some(Original::QuickProxy { bin }) => (*bin).max(1),
@@ -458,7 +368,10 @@ impl SourceImage {
         }
     }
 
-    /// The CFA period that must divide any valid bin factor (`1` for non-mosaic sources).
+    pub(crate) fn scale_for_full_res_source_px(&self, render_scale: f32) -> f32 {
+        render_scale / self.proxy_bin_factor() as f32
+    }
+
     pub(crate) fn cfa_period(&self) -> u32 {
         match &self.pixels {
             SourcePixels::Mosaic(m) => crate::raw::lcm(m.cfa.width, m.cfa.height),
@@ -466,22 +379,16 @@ impl SourceImage {
         }
     }
 
-    /// Decodes camera raw files (via `rawler`), then PNG / JPEG / TIFF / EXR. Embedded ICC profiles are honored; untagged
-    /// integer files are assumed sRGB, EXR is assumed linear Rec.709. Over
-    /// `DEFAULT_MAX_MEGAPIXELS`, raw files open as a binned proxy (see `crate::raw`) and
-    /// other images are rejected before their pixels are decoded.
     pub fn decode(src: &dyn SourceIo) -> Result<SourceImage, IoError> {
         Self::decode_with_limit(src, Self::DEFAULT_MAX_MEGAPIXELS)
     }
 
-    /// `decode` with an explicit megapixel limit (`0` disables it).
     pub fn decode_with_limit(
         src: &dyn SourceIo,
         max_megapixels: u32,
     ) -> Result<SourceImage, IoError> {
         use image::ImageDecoder;
         let id = src.id();
-        // In-memory sources hand over their bytes; paths are read once into a Vec.
         let bytes: std::sync::Arc<Vec<u8>> = match src.bytes() {
             Some(b) => b,
             None => {
@@ -491,11 +398,9 @@ impl SourceImage {
             }
         };
         let content_hash = hash_bytes(&bytes);
-        // Camera raw first: many raw formats are TIFF containers the image crate would
-        // misread (e.g. as the embedded thumbnail).
-        let raw =
-            crate::raw::decode_with_limit(id.clone(), content_hash, bytes.clone(), max_megapixels)?;
-        if let Some(img) = raw {
+        if let Some(img) =
+            crate::raw::decode_with_limit(id.clone(), content_hash, bytes.clone(), max_megapixels)?
+        {
             return Ok(img);
         }
         let reader = image::ImageReader::new(Cursor::new(bytes.as_slice()))
@@ -505,17 +410,15 @@ impl SourceImage {
         let mut dec = reader
             .into_decoder()
             .map_err(|e| IoError::Decode(e.to_string()))?;
-        // Dimensions are known from the header: enforce the cap before allocating pixels.
         let (width, height) = dec.dimensions();
         check_megapixels(width, height, max_megapixels)?;
         let icc = dec.icc_profile().ok().flatten();
-        // Phone JPEGs store their rotation in EXIF; apply it so the photo is upright.
-        let orientation = dec
+        let exif_orientation = dec
             .orientation()
             .unwrap_or(image::metadata::Orientation::NoTransforms);
         let mut img =
             image::DynamicImage::from_decoder(dec).map_err(|e| IoError::Decode(e.to_string()))?;
-        img.apply_orientation(orientation);
+        img.apply_orientation(exif_orientation);
         let space = if format == Some(image::ImageFormat::OpenExr) {
             ColorSpace::builtin("linear-srgb").unwrap()
         } else {
@@ -533,8 +436,6 @@ impl SourceImage {
             Some(l) => l[(v.clamp(0.0, 1.0) * 65535.0).round() as usize],
             None => v,
         };
-        // Convert the decoded buffer straight into linear RGBA f32. Matching the concrete
-        // pixel formats avoids `to_rgba32f()`, which would allocate a second full image.
         let px = (size.w * size.h) as usize;
         let mut data: Vec<[f32; 4]> = Vec::with_capacity(px);
         let u8v = |v: u8| decode(v as f32 / 255.0);

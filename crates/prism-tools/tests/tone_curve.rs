@@ -1,6 +1,3 @@
-//! `builtin.tone_curve`: the RGB/per-channel point curves plus the Luminance, Lum vs Sat
-//! and hue-range curves. Hue curves are keyed on OKLCH hue, periodic over 0..1 turns.
-
 mod common;
 use common::*;
 use prism_core::edit::{EditRecord, SourceId, StackEntry};
@@ -20,14 +17,12 @@ fn color_record(eng: &Engine, name: &str, rgb: [f32; 3]) -> EditRecord {
             SourcePixels::Rgb(data),
         ))
         .unwrap();
-    // Keep the working space linear Rec.709 so the test's OKLab helpers are exact.
     rec.working = prism_core::WorkingSpace {
         primaries: Primaries::REC709,
     };
     rec
 }
 
-/// Applies `curves` to a flat colour and returns the working-space colour before and after.
 fn run(eng: &Engine, name: &str, rgb: [f32; 3], curves: &[(&str, Curve)]) -> ([f32; 3], [f32; 3]) {
     let mut rec = color_record(eng, name, rgb);
     let curves = curves.to_vec();
@@ -51,7 +46,6 @@ fn curve(points: &[(f32, f32)]) -> Curve {
     }
 }
 
-/// A dip around the red band (OKLCH hue ~29°, x ~0.081), flat at neutral elsewhere.
 fn red_dip(y: f32) -> Curve {
     curve(&[(0.0, 0.5), (0.04, y), (0.1, y), (0.16, 0.5), (1.0, 0.5)])
 }
@@ -107,7 +101,6 @@ fn hue_vs_sat_lowers_only_the_red_band() {
 fn hue_vs_hue_shifts_by_the_curve_and_wraps_at_the_seam() {
     let eng = engine();
 
-    // A flat 0.75 curve is a +90° shift everywhere.
     let flat = Curve::flat(0.75);
     let (before, after) = run(
         &eng,
@@ -118,7 +111,6 @@ fn hue_vs_hue_shifts_by_the_curve_and_wraps_at_the_seam() {
     let shift = (oklch(after)[2] - oklch(before)[2]).rem_euclid(360.0);
     assert!((shift - 90.0).abs() < 1.0, "shift {shift}°");
 
-    // The same curve value on both sides of the 0/360 seam gives the same shift.
     let seam = curve(&[(0.02, 0.55), (0.5, 0.6), (0.98, 0.55)]);
     let mut shifts = Vec::new();
     for (name, hue) in [("tc-hh-a", 358.0f32), ("tc-hh-b", 2.0)] {
@@ -241,9 +233,6 @@ fn all_curves_compose_and_tiled_equals_untiled() {
 #[test]
 fn black_and_neutral_grey_stay_finite_and_neutral_through_a_tone_curve() {
     let eng = engine();
-    // A non-identity master curve forces every pixel (including exact neutrals) through
-    // the OKLCH round trip. Black must stay black and greys must stay neutral and finite;
-    // `atan2(0, 0)` on a zero-chroma pixel must never leak NaN into the hue curves.
     let c = curve(&[(0.0, 0.0), (0.5, 0.72), (1.0, 0.9)]);
     for (name, rgb) in [
         ("tc-neutral-black", [0.0, 0.0, 0.0]),

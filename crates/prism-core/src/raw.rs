@@ -1,35 +1,3 @@
-//! Camera raw decoding (via `rawler`) into the core's source representation.
-//!
-//! Color-filter-array sensors (Bayer, X-Trans) become a `Mosaic`: black-subtracted, normalized so white = 1.0, cropped
-//! to the camera's recommended area and rotated by the file's orientation. Demosaic,
-//! white balance and the camera matrix then run in the core's raw block on the GPU;
-//! the demosaic algorithm is a user-selectable tool.
-//! Linear (already demosaiced) DNGs and monochrome sensors become RGB sources.
-//!
-//! Images larger than the engine's megapixel limit are still opened, but as a *proxy*. The
-//! limit applies to the decoded frame (after the recommended crop). An over-cap sensor is
-//! binned straight from its samples — a CFA sensor per color into a valid (smaller) mosaic,
-//! linear and monochrome sensors by box average — and never developed to a full-resolution
-//! `f32` image. The original file is kept with the source (`OriginalRaw`), so export can
-//! re-decode it (`FullRes`) and develop it tile by tile.
-//!
-//! ## Binning rule
-//!
-//! The bin factor is always a multiple of the CFA period (`lcm(pattern w, h)`), so every
-//! output photosite averages only photosites of its own color and the proxy is a true mosaic
-//! of the same pattern; the normal raw block (white balance, demosaic tool) then applies
-//! unchanged.
-//!
-//! * Bayer (2×2) at 200 MP with a 64 MP cap → bin 2 (50 MP), the smallest factor that fits.
-//! * X-Trans (6×6) is *not* binnable by an arbitrary factor: binning by 2 leaves a 3×3 pattern
-//!   whose 2×2 blocks need not contain the block's own color (some blocks would come out
-//!   black), and binning by 3 samples the all-green diagonal of the 6×6 cell (an all-G
-//!   "mosaic" with no red or blue). So its smallest valid bin is the full period, 6: the
-//!   proxy is a genuine 6×6 X-Trans mosaic sampled 36:1 (5.6 MP at 200 MP, coarser than the
-//!   2× needed for the cap) which the any-pattern bilinear demosaic on the raw block handles.
-//!   Keeping a real mosaic matters more than proxy resolution: only the proxy is reduced, the
-//!   export is still developed from the full-resolution original.
-
 use crate::color::{Cct, Chromaticity, Primaries};
 use crate::dng::{Layout, Stage};
 use crate::edit::SourceId;
@@ -45,56 +13,36 @@ use rawler::tags::{DngTag, ExifTag};
 use std::ops::Range;
 use std::sync::Arc;
 
-/// What an over-cap or quick-preview raw's `SourceImage` carries besides its public fields.
 #[derive(Clone, Debug)]
 pub(crate) enum Original {
-    /// `pixels` is a binned proxy for editing; the file is kept for full-res export.
     Proxy(OriginalRaw),
-    /// `pixels` is a smaller CFA-aware binned copy of an already-opened source, used only
-    /// for quick Stage-2 previews. `bin` is the total bin factor relative to full-res.
     QuickProxy { bin: u32 },
-    /// The export's re-decode: the full-resolution sensor samples. The source's `pixels`
-    /// holds no data (a mosaic still carries the CFA, white balance and matrix).
     FullRes(Box<FullRes>),
 }
 
-/// Why a `SourceImage` is smaller than the file it came from: an over-cap raw was decoded
-/// and bin-averaged into a proxy for editing, and its original kept for full-res export.
 #[derive(Clone, Debug)]
 pub(crate) struct OriginalRaw {
-    /// Full-resolution frame size (after crop and orientation).
     pub(crate) size: Size,
-    /// Binning factor used to build the proxy (proxy px ≈ full-res px / `bin`, per axis).
     pub(crate) bin: u32,
-    /// The raw file bytes, kept so export can re-decode at full resolution. Held as an owned
-    /// `Arc<Vec<u8>>` so the re-decode borrows them without copying.
     pub(crate) bytes: Arc<Vec<u8>>,
 }
 
-/// A full-resolution sensor kept as decoded samples (`u16` for most files), never developed
-/// to `f32` in full: the export path develops each tile on upload.
 #[derive(Clone, Debug)]
 pub(crate) struct FullRes {
     dev: Develop,
-    /// Whole-sensor samples (uncropped, unoriented).
     data: RawImageData,
 }
 
 impl FullRes {
-    /// RGBA texels of the rectangle `xs × ys` of the cropped, oriented frame, row-major; a
-    /// mosaic carries its value in R. Bit-identical to an uncapped decode of the file.
     pub(crate) fn texels(&self, xs: Range<usize>, ys: Range<usize>) -> Vec<[f32; 4]> {
         self.dev.texels((&self.data).into(), xs, ys).collect()
     }
 }
 
-/// Black-subtracted sensor value scaled so `white` maps to 1.0, clamped at 0.
 fn normalize(v: f32, black: f32, white: f32) -> f32 {
     ((v - black) / (white - black).max(1.0)).max(0.0)
 }
 
-/// Sensor orientation, mirroring rawler's. Values are applied to source coordinates
-/// within the recommended crop; see [`Orient::map`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Orient {
     Normal,
@@ -108,7 +56,6 @@ pub(crate) enum Orient {
 }
 
 impl Orient {
-    /// Whether this orientation swaps the two axes (the output size is `h × w`).
     pub(crate) fn transposes(&self) -> bool {
         matches!(
             self,
@@ -116,8 +63,6 @@ impl Orient {
         )
     }
 
-    /// Maps an oriented output pixel `(x, y)` (of a `w × h` source) back to its source
-    /// pixel. `w, h` are the source (cropped) dimensions.
     pub(crate) fn map(&self, x: usize, y: usize, w: usize, h: usize) -> (usize, usize) {
         match self {
             Orient::Normal => (x, y),
@@ -131,9 +76,6 @@ impl Orient {
         }
     }
 
-    /// [`Orient::map`] on fractions of the frame: `(swap, flip_x, flip_y)` such that the
-    /// source fraction is `(p, q) = if swap { (v, u) } else { (u, v) }` of the oriented
-    /// fraction `(u, v)`, then `1 - p` when `flip_x` and `1 - q` when `flip_y`.
     pub(crate) fn fractional(&self) -> (bool, bool, bool) {
         match self {
             Orient::Normal => (false, false, false),
@@ -148,30 +90,10 @@ impl Orient {
     }
 }
 
-/// Extracts the largest embedded preview/thumbnail image from `bytes` (if it is a camera
-/// raw file `rawler` knows), applies the raw's orientation ([`file_orientation`]), and
-/// returns RGBA8 pixels. Returns `Ok(None)` when `bytes` is not a raw file or has no
-/// embedded preview.
 pub(crate) fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Option<(Size, Vec<u8>)>, IoError> {
     embedded_preview_at_least(bytes, u32::MAX)
 }
 
-/// The smallest embedded image of `bytes` (a raw file) whose long edge is at least `min_px`,
-/// else the largest, turned by the raw's orientation, as RGBA8. In order:
-///
-/// 1. The JPEGs the file embeds are ranked by their frame headers ([`embedded_jpegs`]), and
-///    the smallest one at least `min_px` is decoded at the smallest JPEG (DCT) scale that keeps
-///    it at least `min_px` ([`decode_jpeg_at_least`]): a 512 px thumbnail of a raw with a
-///    6000 px preview decodes it at 1/8 scale.
-/// 2. Else rawler's thumbnail and preview (which may be uncompressed), smallest kind first.
-/// 3. Else, if rawler's best is smaller than `min_px`, the largest JPEG whose header beats it
-///    (a raw whose decoder extracts none, like rawler's ORF: Olympus keeps its preview in its
-///    maker note). Nothing is decoded that can't win, so `min_px = u32::MAX` (the editor's
-///    [`embedded_preview`]) decodes one image.
-///
-/// `Ok(None)` when `bytes` is not a raw rawler takes or embeds no image. A body rawler doesn't
-/// list (a camera newer than it) is skipped even if it embeds a JPEG: its orientation is not
-/// known, and it can't be developed either.
 pub(crate) fn embedded_preview_at_least(
     bytes: Arc<Vec<u8>>,
     min_px: u32,
@@ -183,12 +105,10 @@ pub(crate) fn embedded_preview_at_least(
         };
         let long = |img: &image::DynamicImage| img.width().max(img.height());
         let jpegs = embedded_jpegs(&bytes);
-        // 1. The smallest JPEG big enough (if one fails to decode, the next).
         let mut best = jpegs
             .iter()
             .filter(|j| j.long >= min_px)
             .find_map(|j| decode_jpeg_at_least(&bytes[j.start..], min_px));
-        // 2. rawler's, smallest kind first; stop at the first big enough.
         if best.is_none() {
             let params = RawDecodeParams::default();
             for kind in 0..3 {
@@ -204,7 +124,6 @@ pub(crate) fn embedded_preview_at_least(
                     continue;
                 }
                 if long(&img) >= min_px {
-                    // Kinds are not always ordered by size: keep the smaller big-enough one.
                     if best
                         .as_ref()
                         .is_none_or(|b| long(b) < min_px || long(&img) < long(b))
@@ -218,7 +137,6 @@ pub(crate) fn embedded_preview_at_least(
                 }
             }
         }
-        // 3. A larger JPEG than rawler's best, when that is too small.
         let best_long = best.as_ref().map_or(0, long);
         if best_long < min_px
             && let Some(img) = jpegs
@@ -249,15 +167,11 @@ pub(crate) fn embedded_preview_at_least(
     }
 }
 
-/// A JPEG embedded in a raw file: where it starts and its long edge (from its header).
 struct EmbeddedJpeg {
     start: usize,
     long: u32,
 }
 
-/// The JPEGs embedded anywhere in `bytes`, smallest first, found by their start markers and
-/// sized by their frame headers ([`jpeg_size`]) without decoding any. A size seen three times
-/// or more is a tiling (a lossy DNG stores its sensor data as JPEG tiles), not a picture.
 fn embedded_jpegs(bytes: &[u8]) -> Vec<EmbeddedJpeg> {
     let mut found: Vec<(usize, (u32, u32))> = memchr::memmem::find_iter(bytes, b"\xFF\xD8\xFF")
         .filter_map(|start| Some((start, jpeg_size(&bytes[start..])?)))
@@ -280,25 +194,19 @@ fn embedded_jpegs(bytes: &[u8]) -> Vec<EmbeddedJpeg> {
 
 #[cfg(test)]
 thread_local! {
-    /// How many embedded JPEGs this thread decoded (tests check nothing is decoded twice).
     static JPEG_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Decodes the JPEG at the start of `b` at the smallest DCT scale (1, 1/2, 1/4 or 1/8) whose
-/// long edge is still at least `min_px`, so a large preview costs a fraction of a full decode.
-/// Only colour JPEGs come here ([`jpeg_size`]); one the scaling decoder fails on is decoded in
-/// full by the image crate. Unturned; `None` if it doesn't decode.
 fn decode_jpeg_at_least(b: &[u8], min_px: u32) -> Option<image::DynamicImage> {
     #[cfg(test)]
     JPEG_DECODES.with(|n| n.set(n.get() + 1));
     let scaled = || {
         let mut d = jpeg_decoder::Decoder::new(b);
-        // As the image crate's default limit: a false header can't ask for gigabytes.
-        d.set_max_decoding_buffer_size(512 << 20);
+        const MAX_DECODING_BUFFER_BYTES: usize = 512 << 20;
+        d.set_max_decoding_buffer_size(MAX_DECODING_BUFFER_BYTES);
         d.read_info().ok()?;
         let info = d.info()?;
         let (w, h) = (info.width as u32, info.height as u32);
-        // The requested size keeps the aspect; the decoder picks the smallest scale at least it.
         let fit = |v: u32| (v as u64 * min_px as u64).div_ceil(w.max(h) as u64) as u32;
         let (rw, rh) = (fit(w).clamp(1, w), fit(h).clamp(1, h));
         let (w, h) = d.scale(rw as u16, rh as u16).ok()?;
@@ -317,11 +225,13 @@ fn decode_jpeg_at_least(b: &[u8], min_px: u32) -> Option<image::DynamicImage> {
     scaled().or_else(|| image::load_from_memory_with_format(b, image::ImageFormat::Jpeg).ok())
 }
 
-/// The size (width, height) of the JPEG at the start of `b`, from its frame header, without
-/// decoding it. `None` unless its markers lead to a baseline, extended or progressive colour
-/// frame (three components): a lossless JPEG (how raws store sensor data) or a greyscale one
-/// (an iPhone ProRAW's semantic maps) is not a picture to show, and random bytes that happen to
-/// start like a JPEG rarely chain valid segments that far.
+fn no_colour_frame_can_follow(marker: u8) -> bool {
+    let lossless_or_arithmetic_frame = matches!(marker, 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
+    let scan_end_or_second_start = matches!(marker, 0xD0..=0xDA);
+    let lengthless_marker = matches!(marker, 0x00 | 0x01);
+    lossless_or_arithmetic_frame || scan_end_or_second_start || lengthless_marker
+}
+
 fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
     let be16 = |at: usize| Some(u16::from_be_bytes([*b.get(at)?, *b.get(at + 1)?]));
     if b.get(..2)? != [0xFF, 0xD8] {
@@ -332,7 +242,6 @@ fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
         if *b.get(at)? != 0xFF {
             return None;
         }
-        // Fill bytes may precede a marker.
         while *b.get(at + 1)? == 0xFF {
             at += 1;
         }
@@ -343,22 +252,13 @@ fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
                 let (h, w, components) = (be16(at + 5)?, be16(at + 7)?, *b.get(at + 9)?);
                 return (w > 0 && h > 0 && components == 3).then_some((w as u32, h as u32));
             }
-            // Other frames (lossless, arithmetic), a scan, an end, a second start or a marker
-            // without a length before any frame: nothing to show. (DHT, JPG and DAC, 0xC4,
-            // 0xC8 and 0xCC, are ordinary segments.)
-            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xD0..=0xDA | 0x00 | 0x01 => {
-                return None;
-            }
+            m if no_colour_frame_can_follow(m) => return None,
             _ if len < 2 => return None,
             _ => at += 2 + len,
         }
     }
 }
 
-/// The orientation a raw file is meant to be seen in. rawler reports one in the decoded
-/// image only for DNG (its other decoders leave it Normal), so when `decoded` (the decoded
-/// image's, if known) says nothing, the file's EXIF orientation (which rawler reads from the
-/// format's own metadata) decides. `None` when neither says.
 fn file_orientation(
     decoder: &dyn rawler::decoders::Decoder,
     src: &RawSource,
@@ -373,8 +273,6 @@ fn file_orientation(
     resolve_orientation(decoded, exif)
 }
 
-/// [`file_orientation`]'s rule: a decoded orientation other than Normal/Unknown wins, else
-/// the EXIF code `exif` gives.
 fn resolve_orientation(
     decoded: Option<Orientation>,
     exif: impl FnOnce() -> Option<u16>,
@@ -388,14 +286,8 @@ fn resolve_orientation(
     }
 }
 
-/// Target long edge (px) for the Stage-2 quick-develop binned source (~2× the 1600 px
-/// preview), so a 50 MP RAW bins 4× to ~2048 px (16× fewer pixels) and a 24 MP RAW bins
-/// 2× to ~3000 px (4× fewer pixels).
 pub(crate) const QUICK_BIN_TARGET_LONG: u32 = 3200;
 
-/// Chooses the CFA-valid bin factor (`>= 2`, multiple of `period`) for a quick Stage-2
-/// develop of a `size` source, or `None` when the source is already small enough that
-/// binning is not worthwhile.
 pub(crate) fn quick_bin_factor(size: Size, period: u32) -> Option<u32> {
     const MIN_LONG: u32 = 1600;
     let period = period.max(1);
@@ -410,18 +302,18 @@ pub(crate) fn quick_bin_factor(size: Size, period: u32) -> Option<u32> {
     while long.div_ceil(n + period) >= MIN_LONG && long.div_ceil(n) > QUICK_BIN_TARGET_LONG {
         n += period;
     }
-    // Larger CFA periods (X-Trans = 6) may land below 1600 px on 24–50 MP sensors; still
-    // allow them down to 800 px so X-Trans RAWs get a fast Stage-2 preview.
-    let min_ok = if period > 2 { 800 } else { MIN_LONG };
+    const X_TRANS_MIN_LONG: u32 = 800;
+    let min_ok = if period > 2 {
+        X_TRANS_MIN_LONG
+    } else {
+        MIN_LONG
+    };
     if long.div_ceil(n) < min_ok {
         return None;
     }
     Some(n)
 }
 
-/// Builds a smaller CFA-aware binned copy of `src` for fast Stage-2 previews, preserving
-/// CFA pattern alignment and scaling `SourceImage::bin()` by `bin` so `Unit::SourcePixels`
-/// detail sizes and halos stay accurate in full-resolution coordinates.
 pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
     let bin_u = bin.max(1) as usize;
     let sw = src.size.w as usize;
@@ -435,13 +327,11 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
             let ph = cfa.height as usize;
             let data = &m.data;
             let mut out = vec![0.0f32; bw * bh];
-            // Precompute per-color (dx, dy) offsets inside one CFA period for the fast
-            // interior path (where `bin` is an exact multiple of `pw` and `ph`).
-            let mut offsets: [Vec<(usize, usize)>; 3] = Default::default();
+            let mut per_colour_offsets: [Vec<(usize, usize)>; 3] = Default::default();
             for dy in 0..ph {
                 for dx in 0..pw {
                     let c = cfa.color_at(dx as u32, dy as u32).min(2) as usize;
-                    offsets[c].push((dx, dy));
+                    per_colour_offsets[c].push((dx, dy));
                 }
             }
             let cells_x = bin_u / pw;
@@ -456,7 +346,7 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
                     if y_in_bounds && (bx + 1) * bin_u <= sw {
                         let x0 = bx * bin_u;
                         let y0 = by * bin_u;
-                        let pts = &offsets[target as usize];
+                        let pts = &per_colour_offsets[target as usize];
                         let mut sum = 0.0f32;
                         let cnt = (cells_y * cells_x * pts.len()) as f32;
                         for cy in 0..cells_y {
@@ -534,15 +424,13 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
         (Some(g), SourcePixels::Mosaic(m)) if binnable(g, &m.cfa) => Some(g.clone()),
         _ => None,
     };
-    // Warps are in frame fractions, so a binned copy uses them unchanged.
     img.lens_warp = src.lens_warp.clone();
     img.original = Some(Original::QuickProxy {
-        bin: src.bin().saturating_mul(bin.max(1)),
+        bin: src.proxy_bin_factor().saturating_mul(bin.max(1)),
     });
     img
 }
 
-/// Decodes `bytes` as a camera raw file. `Ok(None)` means "not a raw file rawler knows".
 pub fn decode(
     id: SourceId,
     content_hash: u64,
@@ -551,9 +439,6 @@ pub fn decode(
     decode_with_limit(id, content_hash, bytes, SourceImage::DEFAULT_MAX_MEGAPIXELS)
 }
 
-/// `decode` with an explicit megapixel limit (`0` disables it). Decoder panics on
-/// malformed files become `Err` instead of unwinding through the engine. Images over the
-/// limit become a downscaled proxy (see module docs).
 pub fn decode_with_limit(
     id: SourceId,
     content_hash: u64,
@@ -569,9 +454,6 @@ pub fn decode_with_limit(
     )
 }
 
-/// Full-resolution re-decode for export: the sensor samples are kept as decoded
-/// (`Original::FullRes`) and developed per tile on upload, so no full-resolution `f32`
-/// image exists for any sensor layout.
 pub(crate) fn decode_full(
     id: SourceId,
     content_hash: u64,
@@ -608,7 +490,6 @@ fn decode_source(
     };
     let dev = Develop::new(&raw)?;
     let full_size = dev.size();
-    // The decoded, cropped frame decides: it is what would be developed to full `f32`.
     if !over_cap(full_size.w, full_size.h, max_megapixels) {
         let mut img = dev.source((&raw.data).into(), id, content_hash)?;
         attach_metadata(&mut img, &src, bytes.as_slice(), &raw, &dev, false);
@@ -626,10 +507,6 @@ fn decode_source(
     Ok(Some(img))
 }
 
-/// Fills `img.as_shot` from the develop, and `img.lens` and `img.shading` from the file.
-/// Metadata is optional: a decoder error or panic leaves lens and shading unset instead of
-/// failing the decode.
-/// `binned` drops shading a binned proxy cannot use (see [`binnable`]).
 fn attach_metadata(
     img: &mut SourceImage,
     src: &RawSource,
@@ -648,7 +525,6 @@ fn attach_metadata(
         let meta = decoder.raw_metadata(src, &RawDecodeParams::default()).ok();
         let lens = meta.map(|m| {
             let exif = &m.exif;
-            // Prefer the file's EXIF lens name; without one, rawler's lens database name.
             let (lens_make, lens_model) = match (&exif.lens_model, &m.lens) {
                 (Some(model), _) if !model.trim().is_empty() => {
                     (exif.lens_make.clone().unwrap_or_default(), model.clone())
@@ -663,13 +539,12 @@ fn attach_metadata(
             };
             let focal_length = exif.focal_length.as_ref().and_then(ratio);
             let f_number = exif.fnumber.as_ref().and_then(ratio).or_else(|| {
-                // APEX aperture value: N = 2^(Av / 2).
+                let apex_to_f_number = |av: f32| 2f32.powf(av / 2.0);
                 exif.aperture_value
                     .as_ref()
                     .and_then(ratio)
-                    .map(|av| 2f32.powf(av / 2.0))
+                    .map(apex_to_f_number)
             });
-            // EXIF tags live in the Exif IFD, but some DNGs keep them in the root IFD.
             let f35 = [&exif_ifd, &root_ifd]
                 .into_iter()
                 .flatten()
@@ -686,8 +561,6 @@ fn attach_metadata(
                 crop_factor: f35.zip(focal_length).map(|(e, f)| e / f),
             }
         });
-        // OpcodeList1 runs on raw values before linearization and black subtraction, so
-        // its gains do not mean the same on our normalized mosaic: only lists 2 and 3.
         let lists = [DngTag::OpcodeList2, DngTag::OpcodeList3].map(|t| {
             dng_ifd
                 .as_ref()
@@ -697,12 +570,10 @@ fn attach_metadata(
                     _ => None,
                 })
         });
-        // Maker-note tables describe native raws; DNGs carry their own opcodes and may still
-        // hold a copied maker note that is not in its original place. Vendor tables are
-        // radial over the decoded frame; only mosaic raws use them.
         let is_dng =
             dng_ifd.is_some() || decoder.format_hint() == rawler::decoders::FormatHint::DNG;
-        let vendor_frame = (!is_dng && dev.cfa.is_some()).then_some(crate::makernote::Frame {
+        let native_mosaic = !is_dng && dev.cfa.is_some();
+        let vendor_frame = native_mosaic.then_some(crate::makernote::Frame {
             sensor: [raw.width as u32, raw.height as u32],
             crop_origin: [dev.x0 as u32, dev.y0 as u32],
             crop: [dev.w as u32, dev.h as u32],
@@ -725,8 +596,6 @@ fn attach_metadata(
     img.lens_warp = warp.map(Arc::new);
 }
 
-/// Where the decoded frame sits in the active area, which OpcodeList2 and 3 apply to.
-/// `None` when the crop is not inside it.
 fn stage_frame(raw: &RawImage, dev: &Develop) -> Option<crate::dng::StageFrame> {
     let [sx, sy, sw, sh] = raw
         .active_area
@@ -742,7 +611,6 @@ fn stage_frame(raw: &RawImage, dev: &Develop) -> Option<crate::dng::StageFrame> 
     })
 }
 
-/// The lens warp of a DNG's OpcodeList3 (`list3`) over its decoded frame.
 fn dng_lens_warp(raw: &RawImage, dev: &Develop, list3: Option<&[u8]>) -> Option<LensWarp> {
     let warps = crate::dng::parse_warps(list3?);
     if warps.is_empty() {
@@ -751,29 +619,25 @@ fn dng_lens_warp(raw: &RawImage, dev: &Develop, list3: Option<&[u8]>) -> Option<
     crate::dng::to_lens_warp(&warps, &stage_frame(raw, dev)?)
 }
 
-/// Whether a binned copy of a mosaic may keep `g`: a binned photosite averages full-res
-/// photosites of its colour, so `g` must pick its grid by colour alone, i.e. its period
-/// divides the CFA period. (Otherwise the binned preview gets no file shading and falls
-/// back like a file without any, while the full-resolution export applies it.)
 pub(crate) fn binnable(g: &GainMap, cfa: &Cfa) -> bool {
     cfa.width.is_multiple_of(g.period[0].max(1)) && cfa.height.is_multiple_of(g.period[1].max(1))
 }
 
-/// The GainMaps of a CFA raw's opcode lists, in its decoded frame. Other layouts (linear
-/// DNGs) get none: the mosaic-stage correction tool cannot apply them.
 fn shading(raw: &RawImage, dev: &Develop, lists: &[Option<Vec<u8>>; 2]) -> Option<GainMap> {
     let (_, flat, pw, ph) = dev.cfa.as_ref()?;
     let color = |x: u32, y: u32| {
         flat[((dev.y0 + y as usize) % ph) * pw + (dev.x0 + x as usize) % pw].min(2)
     };
-    // Lists 2 and 3 apply to the active area.
-    let active = raw
+    let active_area = raw
         .active_area
         .map(|r| [r.p.x, r.p.y, r.d.w, r.d.h])
         .unwrap_or([0, 0, raw.width, raw.height]);
     let layouts: Vec<(Stage, Layout, Vec<crate::dng::OpcodeGainMap>)> = lists
         .iter()
-        .zip([(Stage::Cfa, active), (Stage::Rgb, active)])
+        .zip([
+            (Stage::Cfa, active_area),
+            (Stage::Rgb, active_area),
+        ])
         .filter_map(|(list, (stage, [sx, sy, sw, sh]))| {
             let maps = crate::dng::parse_gain_maps(list.as_deref()?);
             let inside = dev.x0 >= sx
@@ -794,7 +658,6 @@ fn shading(raw: &RawImage, dev: &Develop, lists: &[Option<Vec<u8>>; 2]) -> Optio
         })
         .collect();
     let maps = crate::dng::to_gain_map(&layouts);
-    // FixVignetteRadial (lists 2 and 3) is one gain for every photosite.
     let frame = stage_frame(raw, dev);
     let vignettes: Vec<_> = lists
         .iter()
@@ -807,16 +670,13 @@ fn shading(raw: &RawImage, dev: &Develop, lists: &[Option<Vec<u8>>; 2]) -> Optio
     }
 }
 
-/// Whether a frame of `w × h` photosites is over the limit (`0` disables the limit).
 fn over_cap(w: u32, h: u32, max_megapixels: u32) -> bool {
     max_megapixels > 0 && w as u64 * h as u64 > max_megapixels as u64 * 1_000_000
 }
 
-/// Full decompress; `Ok(None)` means "not a raw file rawler knows".
 fn decode_real(src: &RawSource) -> Result<Option<RawImage>, IoError> {
     let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut raw = rawler::decode(src, &RawDecodeParams::default())?;
-        // rawler sets the orientation for DNG only: other raws take their EXIF one.
         if let Ok(decoder) = rawler::get_decoder(src)
             && let Some(o) = file_orientation(decoder.as_ref(), src, Some(raw.orientation))
         {
@@ -831,8 +691,6 @@ fn decode_real(src: &RawSource) -> Result<Option<RawImage>, IoError> {
     }
 }
 
-/// The smallest bin factor that brings an over-cap image under the limit, as a multiple of
-/// the CFA period (so binning keeps a valid mosaic).
 fn bin_factor(w: u32, h: u32, period: u32, max_megapixels: u32) -> u32 {
     let period = period.max(1);
     let mut n = period;
@@ -849,13 +707,10 @@ fn gcd(a: u32, b: u32) -> u32 {
     if b == 0 { a } else { gcd(b, a % b) }
 }
 
-/// Linear sRGB (D65) → XYZ.
 fn srgb_to_xyz() -> Mat3 {
     Primaries::REC709.to_xyz()
 }
 
-/// White-balanced camera RGB → XYZ (D65), dcraw-style: the camera matrix is normalized
-/// so a neutral (white-balanced) camera value maps to the D65 white.
 fn cam_to_xyz(raw: &RawImage) -> Mat3 {
     let Some(xyz_to_cam) = xyz_to_cam(raw) else {
         return srgb_to_xyz();
@@ -873,8 +728,6 @@ fn cam_to_xyz(raw: &RawImage) -> Mat3 {
     }
 }
 
-/// The camera's XYZ → camera-native RGB matrix (the DNG `ColorMatrix` convention), preferring
-/// a daylight calibration.
 fn xyz_to_cam(raw: &RawImage) -> Option<Mat3> {
     let m = raw
         .color_matrix_find_first([
@@ -891,14 +744,6 @@ fn xyz_to_cam(raw: &RawImage) -> Option<Mat3> {
     ))
 }
 
-/// The as-shot white: the light whose camera response the develop's multipliers `wb` make
-/// neutral (DNG's `AsShotNeutral`, `1 / multiplier`), taken to XYZ through the camera's
-/// calibration matrices and named by CCT and tint, clamped to White Balance's ranges
-/// ([`Cct::clamped`]) so shaders, tools and the app all see the same value. With two
-/// calibrations (a DNG's own `ColorMatrix1/2`, or rawler's camera data) the matrix is
-/// interpolated for the white's own temperature as the DNG specification describes:
-/// weighted by inverse temperature between the two illuminants, iterated until the
-/// temperature settles. `None` without a camera matrix.
 fn as_shot(raw: &RawImage, wb: [f32; 3]) -> Option<Cct> {
     let mut cals: Vec<(f64, Mat3)> = raw
         .color_matrix
@@ -944,8 +789,6 @@ fn as_shot(raw: &RawImage, wb: [f32; 3]) -> Option<Cct> {
     Some(Cct::from_xy(xy)?.clamped())
 }
 
-/// A calibration illuminant's nominal correlated color temperature (CIE illuminants, and
-/// the EXIF light sources' usual values); `None` for an unknown one.
 fn illuminant_kelvin(i: Illuminant) -> Option<f64> {
     use Illuminant as I;
     Some(match i {
@@ -964,7 +807,6 @@ fn illuminant_kelvin(i: Illuminant) -> Option<f64> {
     })
 }
 
-/// As-shot white balance, normalized to green = 1. Falls back to neutral.
 fn white_balance(raw: &RawImage) -> [f32; 3] {
     let wb = raw.wb_coeffs;
     if wb[..3].iter().any(|v| !v.is_finite() || *v <= 0.0) {
@@ -986,7 +828,6 @@ fn orient_from_rawler(o: Orientation) -> Orient {
     }
 }
 
-/// Borrowed sensor samples (u16 or float), indexed by flat source offset.
 #[derive(Clone, Copy)]
 enum DevData<'a> {
     U16(&'a [u16]),
@@ -1018,9 +859,6 @@ enum DevKind {
     Mono,
 }
 
-/// Everything needed to develop a raw except its pixel data (which is passed separately so
-/// the export path can move the samples into `FullRes` without copying). Fully owned;
-/// computed once from the decoded `RawImage`.
 #[derive(Clone, Debug)]
 struct Develop {
     fw: usize,
@@ -1033,9 +871,7 @@ struct Develop {
     oh: usize,
     wb: [f32; 3],
     cam: Mat3,
-    /// The white `wb` makes neutral ([`as_shot`]); `None` for monochrome sensors.
     as_shot: Option<Cct>,
-    /// Mosaic only: (oriented CFA, source flat pattern, source pattern width, height).
     cfa: Option<(Cfa, Vec<u8>, usize, usize)>,
     cpp: usize,
     kind: DevKind,
@@ -1050,7 +886,6 @@ impl Develop {
     fn new(raw: &RawImage) -> Result<Self, IoError> {
         let fail = |m: String| IoError::Decode(m);
         let (fw, cpp) = (raw.width, raw.cpp);
-        // Recommended crop, else the active (non-masked) area, else everything.
         let (x0, y0, w, h) = match raw.crop_area.or(raw.active_area) {
             Some(r) => (r.p.x, r.p.y, r.d.w, r.d.h),
             None => (0, 0, raw.width, raw.height),
@@ -1070,9 +905,8 @@ impl Develop {
         let wb = white_balance(raw);
         let cam = cam_to_xyz(raw);
 
-        // Black level (source space), flattened to a small periodic table.
         let bl = &raw.blacklevel;
-        let (blacklevel, bl_w, bl_h, bl_cpp) = if bl.levels.len() <= 1 {
+        let (black_level_periodic_table_in_source_space, bl_w, bl_h, bl_cpp) = if bl.levels.len() <= 1 {
             (
                 vec![bl.levels.first().map(|r| r.as_f32()).unwrap_or(0.0)],
                 1usize,
@@ -1153,7 +987,7 @@ impl Develop {
             cfa,
             cpp,
             kind,
-            blacklevel,
+            blacklevel: black_level_periodic_table_in_source_space,
             bl_w,
             bl_h,
             bl_cpp,
@@ -1169,7 +1003,6 @@ impl Develop {
         &self.cfa.as_ref().expect("mosaic source has a CFA").0
     }
 
-    /// Source-space CFA color at source pixel `(sx, sy)` (0..3), clamped to RGB.
     fn color(&self, sx: usize, sy: usize) -> u8 {
         match &self.cfa {
             Some((_, flat, w, h)) => flat[((self.y0 + sy) % *h) * *w + (self.x0 + sx) % *w].min(2),
@@ -1177,7 +1010,6 @@ impl Develop {
         }
     }
 
-    /// Maps an oriented output pixel to its source pixel.
     fn map(&self, x: usize, y: usize) -> (usize, usize) {
         self.orientation.map(x, y, self.w, self.h)
     }
@@ -1191,7 +1023,6 @@ impl Develop {
         self.blacklevel.get(i).copied().unwrap_or(0.0)
     }
 
-    /// Normalized value at source pixel `(sx, sy)` (single-component mosaic/mono).
     fn sample(&self, data: DevData, sx: usize, sy: usize, c: usize) -> f32 {
         let (ax, ay) = (self.x0 + sx, self.y0 + sy);
         normalize(
@@ -1201,7 +1032,6 @@ impl Develop {
         )
     }
 
-    /// The full-resolution developed source (f32).
     fn source(
         &self,
         data: DevData,
@@ -1218,7 +1048,6 @@ impl Develop {
         ))
     }
 
-    /// A CFA source's `Mosaic` around already normalized `data`.
     fn mosaic(&self, data: Vec<f32>) -> Mosaic {
         Mosaic {
             cfa: self.cfa().clone(),
@@ -1228,14 +1057,12 @@ impl Develop {
         }
     }
 
-    /// The CFA period that must divide a valid bin factor (`1` for non-mosaic sources).
     fn period(&self) -> u32 {
         self.cfa
             .as_ref()
             .map_or(1, |(c, _, _, _)| lcm(c.width, c.height))
     }
 
-    /// The primaries of the developed pixels (unused for mosaics).
     fn primaries(&self) -> Primaries {
         match self.kind {
             DevKind::LinearRgb => Primaries::REC2020,
@@ -1243,7 +1070,6 @@ impl Develop {
         }
     }
 
-    /// White-balanced camera RGB → linear Rec.2020 (linear sensors).
     fn cam_to_rec2020(&self) -> Mat3 {
         Primaries::REC2020
             .to_xyz()
@@ -1252,7 +1078,6 @@ impl Develop {
             .mul(&self.cam)
     }
 
-    /// Normalized, white-balanced camera RGB at source pixel `(sx, sy)` of a linear sensor.
     fn camera_rgb(&self, data: DevData, sx: usize, sy: usize) -> [f64; 3] {
         let (ax, ay) = (self.x0 + sx, self.y0 + sy);
         let i = (ay * self.fw + ax) * self.cpp;
@@ -1262,9 +1087,6 @@ impl Develop {
         })
     }
 
-    /// Develops the rectangle `xs × ys` of the cropped, oriented frame to RGBA texels,
-    /// row-major. A mosaic carries its value in R. The uncapped decode and the export's
-    /// per-tile upload both go through here.
     fn texels<'a>(
         &'a self,
         data: DevData<'a>,
@@ -1292,11 +1114,9 @@ impl Develop {
             })
     }
 
-    /// Full-resolution `SourcePixels` + primaries.
     fn pixels(&self, data: DevData) -> Result<(SourcePixels, Primaries), IoError> {
         let len = self.ow * self.oh;
         let texels = self.texels(data, 0..self.ow, 0..self.oh);
-        // `flat_map` hides the length: reserve once so a full frame is not over-allocated.
         let pixels = match self.kind {
             DevKind::Cfa => {
                 let mut out = Vec::with_capacity(len);
@@ -1312,7 +1132,6 @@ impl Develop {
         Ok((pixels, self.primaries()))
     }
 
-    /// The binned (proxy) source. Returns `(pixels, primaries, size)`.
     fn binned(&self, data: DevData, bin: u32) -> Result<(SourcePixels, Primaries, Size), IoError> {
         let bin = bin.max(1) as usize;
         let bw = self.ow.div_ceil(bin);
@@ -1324,16 +1143,14 @@ impl Develop {
                 for by in 0..bh {
                     let ys = cfa_window(by, bin, self.oh);
                     for bx in 0..bw {
-                        // The proxy is a mosaic of the same pattern: each photosite averages
-                        // the block's photosites of the color the pattern has *there*.
-                        let target = cfa.color_at(bx as u32, by as u32);
+                        let site_colour = cfa.color_at(bx as u32, by as u32);
                         let mut sum = 0.0f32;
                         let mut cnt = 0u32;
                         for y in ys.clone() {
                             for x in cfa_window(bx, bin, self.ow) {
                                 let (sx, sy) = self.map(x, y);
                                 let c = self.color(sx, sy);
-                                if c == target {
+                                if c == site_colour {
                                     sum += self.sample(data, sx, sy, c as usize);
                                     cnt += 1;
                                 }
@@ -1413,9 +1230,6 @@ impl Develop {
     }
 }
 
-/// The photosites proxy pixel `i` averages along one axis of a CFA sensor `len` long. The
-/// last window slides back when the frame ends mid-block, so it still spans a whole CFA
-/// period (`bin` is a multiple of it) and holds every color.
 fn cfa_window(i: usize, bin: usize, len: usize) -> Range<usize> {
     let start = (i * bin).min(len.saturating_sub(bin));
     start..(start + bin).min(len)
@@ -1426,23 +1240,17 @@ fn white_level(raw: &RawImage, c: usize) -> f32 {
     *wl.get(c).or(wl.first()).unwrap_or(&65535) as f32
 }
 
-/// Synthetic raw files for tests here and in other crates (the `test-util` feature).
 #[cfg(any(test, feature = "test-util"))]
 #[doc(hidden)]
 pub mod test_files {
-    /// A minimal ORF rawler takes (a supported Olympus body with an Olympus maker note) in
-    /// `orientation`, whose maker note holds `jpegs`, as Olympus bodies keep their thumbnail
-    /// and preview. rawler's ORF decoder extracts no embedded image.
     pub fn orf(orientation: u16, jpegs: &[&[u8]]) -> Vec<u8> {
         let mut note = b"OLYMPUS\0II\x03\0".to_vec();
-        // An empty maker note IFD (rawler reads it), then the images.
         note.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
         for j in jpegs {
             note.extend_from_slice(j);
         }
         let make = b"OLYMPUS CORPORATION\0".to_vec();
         let model = b"E-M10MarkII\0".to_vec();
-        // IFD0 at 8 (4 entries), then its values, the Exif IFD (1 entry), the maker note.
         let ifd0_len = 2 + 4 * 12 + 4;
         let make_at = 8 + ifd0_len;
         let model_at = make_at + make.len();
@@ -1478,21 +1286,40 @@ pub mod test_files {
 
 #[cfg(test)]
 mod tests {
+    const NEW_SUBFILE_TYPE: u16 = 254;
+    const IMAGE_WIDTH: u16 = 256;
+    const IMAGE_LENGTH: u16 = 257;
+    const BITS_PER_SAMPLE: u16 = 258;
+    const COMPRESSION: u16 = 259;
+    const PHOTOMETRIC_INTERPRETATION: u16 = 262;
+    const STRIP_OFFSETS: u16 = 273;
+    const ORIENTATION: u16 = 274;
+    const SAMPLES_PER_PIXEL: u16 = 277;
+    const ROWS_PER_STRIP: u16 = 278;
+    const STRIP_BYTE_COUNTS: u16 = 279;
+    const PLANAR_CONFIGURATION: u16 = 284;
+    const SUB_IFDS: u16 = 330;
+    const CFA_REPEAT_PATTERN_DIM: u16 = 33421;
+    const CFA_PATTERN: u16 = 33422;
+    const DNG_VERSION: u16 = 50706;
+    const BLACK_LEVEL: u16 = 50714;
+    const WHITE_LEVEL: u16 = 50717;
+    const FULL_RESOLUTION_IMAGE: u32 = 0;
+    const REDUCED_RESOLUTION_IMAGE: u32 = 1;
+    const UNCOMPRESSED: u16 = 1;
+    const JPEG_COMPRESSION: u16 = 7;
+    const PHOTOMETRIC_YCBCR: u16 = 6;
+    const PHOTOMETRIC_CFA: u16 = 32803;
+    const PATCHED_BELOW: u32 = 0;
     use super::*;
 
     #[test]
     fn bin_factor_keeps_the_proxy_under_the_cap_at_a_valid_cfa_period() {
-        // 200 MP Bayer (2×2), 64 MP cap → n = 2 (200 / 4 = 50 ≤ 64).
-        assert_eq!(bin_factor(16000, 12500, 2, 64), 2);
-        // 500 MP, 64 MP cap → n = 4 (500 / 16 = 31.25).
-        assert_eq!(bin_factor(25000, 20000, 2, 64), 4);
-        // X-Trans (6×6) at 200 MP: the smallest valid bin is a multiple of 6, so n = 6
-        // (a 2×2 bin would misalign the pattern; see the module docs).
-        assert_eq!(bin_factor(16000, 12500, 6, 64), 6);
-        // A multiple-of-2 bin that already fits stays at the period (no over-reduction).
-        assert_eq!(bin_factor(4000, 3000, 2, 64), 2);
-        // Non-mosaic period 1: any integer n is valid.
-        assert_eq!(bin_factor(16000, 12500, 1, 64), 2);
+        assert_eq!(bin_factor(16000, 12500, 2, 64), 2, "200 MP Bayer (2×2), 64 MP cap → n = 2 (200 / 4 = 50 ≤ 64)");
+        assert_eq!(bin_factor(25000, 20000, 2, 64), 4, "500 MP, 64 MP cap → n = 4 (500 / 16 = 31.25)");
+        assert_eq!(bin_factor(16000, 12500, 6, 64), 6, "x-Trans (6×6) at 200 MP: the smallest valid bin is a multiple of 6, so n = 6 (a 2×2 bin would misalign the pattern; see the module docs)");
+        assert_eq!(bin_factor(4000, 3000, 2, 64), 2, "a multiple-of-2 bin that already fits stays at the period (no over-reduction)");
+        assert_eq!(bin_factor(16000, 12500, 1, 64), 2, "non-mosaic period 1: any integer n is valid");
     }
 
     #[test]
@@ -1513,7 +1340,6 @@ mod tests {
         Orient::Rotate270,
     ];
 
-    /// The Bayer RGGB and Fuji X-Trans patterns as `(width, colors)`.
     fn patterns() -> [(usize, Vec<u8>); 2] {
         let xtrans = "GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG"
             .chars()
@@ -1522,8 +1348,6 @@ mod tests {
         [(2, vec![0, 1, 1, 2]), (6, xtrans)]
     }
 
-    /// A develop of the crop `(x0, y0, w, h)` of an `fw`-wide sensor, with an identity
-    /// white balance. `cfa` is the square sensor pattern (`None` for linear and mono).
     fn develop(
         kind: DevKind,
         cfa: Option<(usize, &[u8])>,
@@ -1537,7 +1361,6 @@ mod tests {
             (w, h)
         };
         let cfa = cfa.map(|(n, flat)| {
-            // The oriented pattern, built as `Develop::new` does.
             let colors = (0..n * n)
                 .map(|i| {
                     let (sx, sy) = orientation.map(i % n, i / n, w, h);
@@ -1569,9 +1392,6 @@ mod tests {
         }
     }
 
-    /// Every proxy photosite averages photosites of the color its own pattern position has:
-    /// a sensor with one value per color bins to a mosaic with those same values, for any
-    /// orientation, crop phase and frame size that ends mid-block.
     #[test]
     fn binned_mosaic_keeps_each_color_plane() {
         const VALUE: [u16; 3] = [800, 400, 100];
@@ -1581,7 +1401,6 @@ mod tests {
                 .map(|i| VALUE[flat[(i / fw % n) * n + i % fw % n] as usize])
                 .collect();
             for orientation in ORIENTATIONS {
-                // Odd origin; 27 × 21 is not a multiple of either bin.
                 let dev = develop(
                     DevKind::Cfa,
                     Some((n, &flat)),
@@ -1611,8 +1430,6 @@ mod tests {
         }
     }
 
-    /// The export's per-tile development is bit-identical to the uncapped decode, for every
-    /// layout and orientation, with an odd crop and a black level pattern.
     #[test]
     fn full_res_tiles_equal_the_developed_source() {
         let (fw, fh) = (9usize, 7usize);
@@ -1642,7 +1459,6 @@ mod tests {
                     dev,
                     data: RawImageData::Integer(data.clone()),
                 };
-                // A tile that starts inside the frame.
                 let tile = full.texels(1..ow, 2..oh);
                 let expected: Vec<[f32; 4]> = (2..oh)
                     .flat_map(|y| want[y * ow + 1..(y + 1) * ow].iter().copied())
@@ -1661,23 +1477,16 @@ mod tests {
 
     #[test]
     fn quick_bin_factor_picks_valid_cfa_multiples() {
-        // 50 MP Bayer (period 2) -> bin 4 (2048×1536, 16× fewer pixels).
-        assert_eq!(quick_bin_factor(Size::new(8192, 6144), 2), Some(4));
-        // 24 MP Bayer -> bin 2 (3000×2000).
-        assert_eq!(quick_bin_factor(Size::new(6000, 4000), 2), Some(2));
-        // 12 MP Bayer -> bin 2 (2000×1500).
-        assert_eq!(quick_bin_factor(Size::new(4000, 3000), 2), Some(2));
-        // Small photo -> skipped.
-        assert_eq!(quick_bin_factor(Size::new(1800, 900), 2), None);
-        // 50 MP X-Trans (period 6) -> bin 6 (1366×1024).
-        assert_eq!(quick_bin_factor(Size::new(8192, 6144), 6), Some(6));
+        assert_eq!(quick_bin_factor(Size::new(8192, 6144), 2), Some(4), "50 MP Bayer (period 2) -> bin 4 (2048×1536, 16× fewer pixels)");
+        assert_eq!(quick_bin_factor(Size::new(6000, 4000), 2), Some(2), "24 MP Bayer -> bin 2 (3000×2000)");
+        assert_eq!(quick_bin_factor(Size::new(4000, 3000), 2), Some(2), "12 MP Bayer -> bin 2 (2000×1500)");
+        assert_eq!(quick_bin_factor(Size::new(1800, 900), 2), None, "small photo -> skipped");
+        assert_eq!(quick_bin_factor(Size::new(8192, 6144), 6), Some(6), "50 MP X-Trans (period 6) -> bin 6 (1366×1024)");
     }
 
     #[test]
     fn bin_source_image_matches_develop_binned_on_cfa_and_rgb() {
         for (n, flat) in patterns() {
-            // Non-multiple dimensions to exercise both the fast interior path and the
-            // sliding border `cfa_window`.
             let (w, h) = (n * 5 + 1, n * 4 + 1);
             let dev = develop(
                 DevKind::Cfa,
@@ -1696,7 +1505,7 @@ mod tests {
                 .unwrap();
             let got = bin_source_image(&full, bin);
             assert_eq!(got.size, want_sz);
-            assert_eq!(got.bin(), bin);
+            assert_eq!(got.proxy_bin_factor(), bin);
             let (SourcePixels::Mosaic(gm), SourcePixels::Mosaic(wm)) = (&got.pixels, &want_px)
             else {
                 panic!("expected mosaic");
@@ -1706,7 +1515,6 @@ mod tests {
                 assert!((a - b).abs() < 1e-5, "{n}×{n} idx {i}: {a} vs {b}");
             }
         }
-        // RGB source: box-averaged and bin factor preserved.
         let rgb: Vec<[f32; 4]> = (0..12 * 8)
             .map(|i| [i as f32 / 96.0, 0.5, 0.25, 1.0])
             .collect();
@@ -1719,10 +1527,9 @@ mod tests {
         );
         let binned = bin_source_image(&src, 2);
         assert_eq!(binned.size, Size::new(6, 4));
-        assert_eq!(binned.bin(), 2);
+        assert_eq!(binned.proxy_bin_factor(), 2);
     }
 
-    /// Builds a minimal DNG with an optional embedded JPEG preview SubIFD (NewSubFileType=1).
     fn synthetic_dng(
         w: u32,
         h: u32,
@@ -1732,7 +1539,6 @@ mod tests {
         synthetic_dng_with(w, h, orientation, preview, Vec::new())
     }
 
-    /// [`synthetic_dng`] with extra root IFD tags `(tag, type, count, little-endian value)`.
     fn synthetic_dng_with(
         w: u32,
         h: u32,
@@ -1745,26 +1551,26 @@ mod tests {
         let raw_pixels = vec![30000u16; (w * h) as usize];
 
         let mut root_tags: Vec<(u16, u16, u32, Vec<u8>)> = vec![
-            (254, 4, 1, long(0)), // NewSubFileType: full-res raw
-            (256, 4, 1, long(w)),
-            (257, 4, 1, long(h)),
-            (258, 3, 1, short(&[16])),
-            (259, 3, 1, short(&[1])),     // Compression: none
-            (262, 3, 1, short(&[32803])), // CFA
-            (273, 4, 1, long(0)),         // StripOffsets (patched)
-            (274, 3, 1, short(&[orientation])),
-            (277, 3, 1, short(&[1])),
-            (278, 4, 1, long(h)),
-            (279, 4, 1, long(w * h * 2)),
-            (284, 3, 1, short(&[1])),
-            (33421, 3, 2, short(&[2, 2])),
-            (33422, 1, 4, vec![0, 1, 1, 2]),
-            (50706, 1, 4, vec![1, 4, 0, 0]),
-            (50714, 3, 1, short(&[64])),
-            (50717, 4, 1, long(65535)),
+            (NEW_SUBFILE_TYPE, 4, 1, long(FULL_RESOLUTION_IMAGE)),
+            (IMAGE_WIDTH, 4, 1, long(w)),
+            (IMAGE_LENGTH, 4, 1, long(h)),
+            (BITS_PER_SAMPLE, 3, 1, short(&[16])),
+            (COMPRESSION, 3, 1, short(&[UNCOMPRESSED])),
+            (PHOTOMETRIC_INTERPRETATION, 3, 1, short(&[PHOTOMETRIC_CFA])),
+            (STRIP_OFFSETS, 4, 1, long(PATCHED_BELOW)),
+            (ORIENTATION, 3, 1, short(&[orientation])),
+            (SAMPLES_PER_PIXEL, 3, 1, short(&[1])),
+            (ROWS_PER_STRIP, 4, 1, long(h)),
+            (STRIP_BYTE_COUNTS, 4, 1, long(w * h * 2)),
+            (PLANAR_CONFIGURATION, 3, 1, short(&[1])),
+            (CFA_REPEAT_PATTERN_DIM, 3, 2, short(&[2, 2])),
+            (CFA_PATTERN, 1, 4, vec![0, 1, 1, 2]),
+            (DNG_VERSION, 1, 4, vec![1, 4, 0, 0]),
+            (BLACK_LEVEL, 3, 1, short(&[64])),
+            (WHITE_LEVEL, 4, 1, long(65535)),
         ];
         if preview.is_some() {
-            root_tags.push((330, 4, 1, long(0))); // SubIFDs (patched)
+            root_tags.push((SUB_IFDS, 4, 1, long(PATCHED_BELOW)));
         }
         root_tags.extend(extra);
         root_tags.sort_by_key(|t| t.0);
@@ -1774,9 +1580,9 @@ mod tests {
         let root_extra_len: usize = root_tags.iter().map(|t| t.3.len()).filter(|&n| n > 4).sum();
         let raw_data_at = root_extra_at + root_extra_len;
         let after_raw = raw_data_at + raw_pixels.len() * 2;
-        root_tags.iter_mut().find(|t| t.0 == 273).unwrap().3 = long(raw_data_at as u32);
+        root_tags.iter_mut().find(|t| t.0 == STRIP_OFFSETS).unwrap().3 = long(raw_data_at as u32);
         if preview.is_some() {
-            root_tags.iter_mut().find(|t| t.0 == 330).unwrap().3 = long(after_raw as u32);
+            root_tags.iter_mut().find(|t| t.0 == SUB_IFDS).unwrap().3 = long(after_raw as u32);
         }
 
         let mut out = Vec::new();
@@ -1809,24 +1615,24 @@ mod tests {
         }
         if let Some((pw, ph, jpeg)) = preview {
             let mut sub_tags: Vec<(u16, u16, u32, Vec<u8>)> = vec![
-                (254, 4, 1, long(1)), // NewSubFileType: reduced-res preview
-                (256, 4, 1, long(pw)),
-                (257, 4, 1, long(ph)),
-                (258, 3, 3, short(&[8, 8, 8])),
-                (259, 3, 1, short(&[7])), // Compression: JPEG
-                (262, 3, 1, short(&[6])), // YCbCr
-                (273, 4, 1, long(0)),     // StripOffsets (patched)
-                (277, 3, 1, short(&[3])),
-                (278, 4, 1, long(ph)),
-                (279, 4, 1, long(jpeg.len() as u32)),
-                (284, 3, 1, short(&[1])),
+                (NEW_SUBFILE_TYPE, 4, 1, long(REDUCED_RESOLUTION_IMAGE)),
+                (IMAGE_WIDTH, 4, 1, long(pw)),
+                (IMAGE_LENGTH, 4, 1, long(ph)),
+                (BITS_PER_SAMPLE, 3, 3, short(&[8, 8, 8])),
+                (COMPRESSION, 3, 1, short(&[JPEG_COMPRESSION])),
+                (PHOTOMETRIC_INTERPRETATION, 3, 1, short(&[PHOTOMETRIC_YCBCR])),
+                (STRIP_OFFSETS, 4, 1, long(PATCHED_BELOW)),
+                (SAMPLES_PER_PIXEL, 3, 1, short(&[3])),
+                (ROWS_PER_STRIP, 4, 1, long(ph)),
+                (STRIP_BYTE_COUNTS, 4, 1, long(jpeg.len() as u32)),
+                (PLANAR_CONFIGURATION, 3, 1, short(&[1])),
             ];
             sub_tags.sort_by_key(|t| t.0);
             let sub_ifd_len = 2 + sub_tags.len() * 12 + 4;
             let sub_extra_at = after_raw + sub_ifd_len;
             let sub_extra_len: usize = sub_tags.iter().map(|t| t.3.len()).filter(|&n| n > 4).sum();
             let jpeg_at = sub_extra_at + sub_extra_len;
-            sub_tags.iter_mut().find(|t| t.0 == 273).unwrap().3 = long(jpeg_at as u32);
+            sub_tags.iter_mut().find(|t| t.0 == STRIP_OFFSETS).unwrap().3 = long(jpeg_at as u32);
             write_ifd(&mut out, sub_tags, sub_extra_at);
             assert_eq!(out.len(), jpeg_at);
             out.extend_from_slice(jpeg);
@@ -1834,8 +1640,6 @@ mod tests {
         out
     }
 
-    /// Non-DNG raws: rawler leaves the decoded orientation Normal (or Unknown), so the EXIF
-    /// orientation decides; a decoded one other than Normal (DNG) wins.
     #[test]
     fn a_raw_takes_its_exif_orientation_when_the_decoder_has_none() {
         use Orientation::*;
@@ -1856,8 +1660,6 @@ mod tests {
         assert_eq!(resolve_orientation(None, || None), None);
     }
 
-    /// The smallest-sufficient preview is turned like the largest, in every orientation,
-    /// and falls back to the largest when none is big enough.
     #[test]
     fn embedded_preview_at_least_is_upright_and_falls_back_to_the_largest() {
         let img = image::RgbImage::from_fn(64, 32, |x, y| {
@@ -1871,7 +1673,6 @@ mod tests {
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
             .encode_image(&img)
             .unwrap();
-        // Where the red top-left quadrant lands: (right, bottom).
         for (o, red_at) in [
             (1u16, (false, false)),
             (3, (true, true)),
@@ -1879,7 +1680,6 @@ mod tests {
             (8, (false, true)),
         ] {
             let dng = Arc::new(synthetic_dng(64, 32, o, Some((64, 32, &jpeg))));
-            // 32 decodes the 64 px preview at half scale.
             for (min_px, long) in [(32, 32), (64, 64), (100_000, 64)] {
                 let (size, rgba) = embedded_preview_at_least(dng.clone(), min_px)
                     .unwrap()
@@ -1906,7 +1706,6 @@ mod tests {
         );
     }
 
-    /// A JPEG of `w × h` whose top-left quadrant is red and the rest blue.
     fn quadrant_jpeg(w: u32, h: u32) -> Vec<u8> {
         let img = image::RgbImage::from_fn(w, h, |x, y| {
             if x < w / 2 && y < h / 2 {
@@ -1922,8 +1721,6 @@ mod tests {
         jpeg
     }
 
-    /// A raw whose decoder extracts no embedded image (rawler's ORF decoder) still gives the
-    /// JPEGs it embeds: the smallest big enough, else the largest, turned by its orientation.
     #[test]
     fn embedded_jpegs_rawler_does_not_extract_are_found_and_turned() {
         let thumb = quadrant_jpeg(16, 12);
@@ -1939,8 +1736,6 @@ mod tests {
                 rawler::get_decoder(&RawSource::new_from_shared_vec(orf.clone())).is_ok(),
                 "rawler takes the synthetic ORF"
             );
-            // The smallest big enough, at the smallest DCT scale still big enough (64 at 1/2
-            // for 17..=32), else the largest.
             for (min_px, long) in [(16, 16), (17, 32), (33, 64), (100_000, 64)] {
                 let (size, rgba) = embedded_preview_at_least(orf.clone(), min_px)
                     .unwrap()
@@ -1954,13 +1749,10 @@ mod tests {
                 assert!(px(x, y)[0] > 150 && px(x, y)[2] < 100, "o {o}, min {min_px}");
             }
         }
-        // Nothing embedded: still none.
         let bare = Arc::new(test_files::orf(1, &[]));
         assert!(embedded_preview_at_least(bare, 1).unwrap().is_none());
     }
 
-    /// A minimal DNG whose IFD0 is a `w × h` uncompressed RGB thumbnail of `rgb` (what rawler's
-    /// DNG decoder extracts), followed by `jpegs` (which only the JPEG scan finds).
     fn dng_with_thumbnail(w: u32, h: u32, rgb: [u8; 3], jpegs: &[&[u8]]) -> Vec<u8> {
         let n = 12u16;
         let px_at = 8 + 2 + n as usize * 12 + 4;
@@ -1976,18 +1768,18 @@ mod tests {
             f.extend_from_slice(&value.to_le_bytes());
         };
         let (short, long) = (3, 4);
-        entry(254, long, 1); // NewSubFileType: a reduced image
-        entry(256, long, w);
-        entry(257, long, h);
-        entry(258, short, 8);
-        entry(259, short, 1);
-        entry(262, short, 2);
-        entry(273, long, px_at as u32);
-        entry(274, short, 1);
-        entry(277, short, 3);
-        entry(278, long, h);
-        entry(279, long, px_len as u32);
-        entry(50706, 1, u32::from_le_bytes([1, 4, 0, 0])); // DNGVersion
+        entry(NEW_SUBFILE_TYPE, long, REDUCED_RESOLUTION_IMAGE);
+        entry(IMAGE_WIDTH, long, w);
+        entry(IMAGE_LENGTH, long, h);
+        entry(BITS_PER_SAMPLE, short, 8);
+        entry(COMPRESSION, short, 1);
+        entry(PHOTOMETRIC_INTERPRETATION, short, 2);
+        entry(STRIP_OFFSETS, long, px_at as u32);
+        entry(ORIENTATION, short, 1);
+        entry(SAMPLES_PER_PIXEL, short, 3);
+        entry(ROWS_PER_STRIP, long, h);
+        entry(STRIP_BYTE_COUNTS, long, px_len as u32);
+        entry(DNG_VERSION, 1, u32::from_le_bytes([1, 4, 0, 0]));
         f.extend_from_slice(&0u32.to_le_bytes());
         assert_eq!(f.len(), px_at);
         f.extend(std::iter::repeat_n(rgb, (w * h) as usize).flatten());
@@ -1997,9 +1789,6 @@ mod tests {
         f
     }
 
-    /// Only an embedded JPEG that can win is decoded, and once (review finding 1): the editor's
-    /// `u32::MAX` takes rawler's image without decoding an equal JPEG, a larger JPEG is decoded
-    /// once, and a thumbnail decodes only the smallest JPEG big enough, scaled down.
     #[test]
     fn only_an_embedded_jpeg_that_wins_is_decoded() {
         let green = [20, 200, 20];
@@ -2025,8 +1814,6 @@ mod tests {
         assert_eq!(decodes(&more, 30), (1, 40, 20, true), "80 at 1/2 scale");
     }
 
-    /// The embedded image the previous version picked (rawler's kinds, smallest first, the
-    /// first big enough), for comparison: its size, unturned.
     fn rawler_preview_at_least(bytes: &Arc<Vec<u8>>, min_px: u32) -> Option<(u32, u32)> {
         let src = RawSource::new_from_shared_vec(bytes.clone());
         let decoder = rawler::get_decoder(&src).ok()?;
@@ -2050,11 +1837,6 @@ mod tests {
         best
     }
 
-    /// Real DNGs (from raw.pixls.us, kept outside the repository in
-    /// `~/.cache/prism-samples/dng-r6`; skipped without them): a thumbnail of each decodes one
-    /// embedded image, the smallest big enough at a reduced DCT scale (else the largest), and
-    /// none when the file embeds none (Samsung's, OnePlus's: the app develops those). Prints
-    /// the previous version's pick and this one's, with times (`--nocapture`).
     #[test]
     fn sample_dngs_decode_the_smallest_preview_big_enough() {
         let Some(home) = std::env::var_os("HOME") else {
@@ -2114,7 +1896,6 @@ mod tests {
         }
     }
 
-    /// The JPEG walk reads frame sizes from headers and skips what isn't a JPEG to show.
     #[test]
     fn jpeg_size_reads_the_frame_header_and_rejects_the_rest() {
         let j = quadrant_jpeg(40, 24);
@@ -2122,10 +1903,8 @@ mod tests {
         assert_eq!(jpeg_size(&j[..20]), None, "cut off before its frame");
         assert_eq!(jpeg_size(b"\xFF\xD8\xFF\xE0\x00"), None);
         assert_eq!(jpeg_size(b"not a jpeg"), None);
-        // A lossless JPEG (SOF3, as raws store sensor data) is not an image to show.
         let lossless = [0xFF, 0xD8, 0xFF, 0xC3, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0];
         assert_eq!(jpeg_size(&lossless), None);
-        // Nor a greyscale one (an iPhone ProRAW's semantic maps).
         let mut grey = Vec::new();
         image::codecs::jpeg::JpegEncoder::new(&mut grey)
             .encode_image(&image::GrayImage::new(40, 24))
@@ -2135,8 +1914,6 @@ mod tests {
 
     #[test]
     fn embedded_preview_extracts_with_orientation_and_handles_missing() {
-        // Build a 64×32 JPEG whose top-left quadrant is bright red and bottom-right is blue,
-        // embedded in a DNG with Orientation = 6 (Rotate90 CW -> 32×64, red moves to top-right).
         let img = image::RgbImage::from_fn(64, 32, |x, y| {
             if x < 32 && y < 16 {
                 image::Rgb([240, 20, 20])
@@ -2153,17 +1930,14 @@ mod tests {
         let (size, rgba) = embedded_preview(dng_with_prev)
             .unwrap()
             .expect("embedded preview extracted");
-        // Orientation 6 swaps 64×32 -> 32×64.
-        assert_eq!(size, Size::new(32, 64));
+        assert_eq!(size, Size::new(32, 64), "orientation 6 swaps 64×32 -> 32×64");
         assert_eq!(rgba.len(), (32 * 64 * 4) as usize);
-        // After 90° CW rotation, top-left (x=4, y=4) of source moves to top-right (x=27, y=4).
         let tr = ((4 * 32 + 27) * 4) as usize;
         assert!(
             rgba[tr] > 180 && rgba[tr + 2] < 80,
             "top-right should be red after Rotate90: {:?}",
             &rgba[tr..tr + 4]
         );
-        // Bottom-left was unrotated bottom-left -> now top-left (x=4, y=4), which should be blue.
         let tl = ((4 * 32 + 4) * 4) as usize;
         assert!(
             rgba[tl + 2] > 150 && rgba[tl] < 80,
@@ -2171,18 +1945,15 @@ mod tests {
             &rgba[tl..tl + 4]
         );
 
-        // DNG without embedded preview -> clean Ok(None).
         let dng_no_prev = Arc::new(synthetic_dng(64, 32, 1, None));
         assert!(embedded_preview(dng_no_prev).unwrap().is_none());
 
-        // Non-RAW bytes -> clean Ok(None).
         assert!(
             embedded_preview(Arc::new(b"not a raw".to_vec()))
                 .unwrap()
                 .is_none()
         );
 
-        // Optional real RAW sample check when PRISM_RAW_SAMPLES is set.
         if let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") {
             let mut found = 0usize;
             for entry in std::fs::read_dir(&dir).unwrap() {
@@ -2197,8 +1968,6 @@ mod tests {
         }
     }
 
-    /// A DNG's camera/lens tags and OpcodeList2 GainMaps reach the decoded source (with
-    /// the frame rotated by the file's orientation), and its quick binned copy keeps them.
     #[test]
     fn dng_lens_info_and_gain_maps_are_decoded() {
         let ascii = |s: &str| {
@@ -2207,8 +1976,6 @@ mod tests {
             (b.len() as u32, b)
         };
         let rational = |n: u32, d: u32| [n.to_le_bytes(), d.to_le_bytes()].concat();
-        // One map per Bayer site; site (x, y) has the constant gain 1 + site / 10, and the
-        // R site (0, 0) also ramps from 1 at the left edge to 2 at the right.
         let mut ops = Vec::new();
         for site in 0..4u32 {
             let g = 1.0 + site as f32 / 10.0;
@@ -2234,14 +2001,14 @@ mod tests {
         let bytes = synthetic_dng_with(
             24,
             16,
-            6, // Rotate90: the frame is 16 × 24
+            6,
             None,
             vec![
                 (271, 2, make_n, make),
                 (272, 2, model_n, model),
                 (33437, 5, 1, rational(168, 100)),
                 (37386, 5, 1, rational(690, 100)),
-                (41989, 3, 1, 24u16.to_le_bytes().to_vec()), // 35 mm equivalent focal
+                (41989, 3, 1, 24u16.to_le_bytes().to_vec()),
                 (42036, 2, lens_n, lens),
                 (51009, 7, list.len() as u32, list),
             ],
@@ -2267,8 +2034,6 @@ mod tests {
         let SourcePixels::Mosaic(m) = &img.pixels else {
             panic!("CFA source")
         };
-        // Rotate90 maps frame (x, y) to sensor (y, h - 1 - x): the sensor's left-to-right R
-        // ramp runs top to bottom in the frame, and every other site keeps its constant.
         for y in 0..24 {
             for x in 0..16 {
                 let (sx, sy) = Orient::Rotate90.map(x, y, 24, 16);
@@ -2280,8 +2045,7 @@ mod tests {
                 };
                 let got = gm.gain_at(x as u32, y as u32, img.size);
                 assert!((got - want).abs() < 1e-4, "({x},{y}): {got} vs {want}");
-                // The R site of the frame's CFA is the one carrying the ramp.
-                assert_eq!(m.cfa.color_at(x as u32, y as u32) == 0, site == 0);
+                assert_eq!(m.cfa.color_at(x as u32, y as u32) == 0, site == 0, "the R site of the frame's CFA is the one carrying the ramp");
             }
         }
         let binned = bin_source_image(&img, 2);
@@ -2289,8 +2053,6 @@ mod tests {
         assert_eq!(binned.shading, img.shading);
     }
 
-    /// A pincushion-correcting DNG warp (which reaches past the captured frame as written)
-    /// is normalised to fill the frame: no edge pixel of the default view is blank.
     #[test]
     fn dng_pincushion_warps_leave_no_blank_edges() {
         let warp =
@@ -2321,8 +2083,6 @@ mod tests {
         }
     }
 
-    /// A DNG's OpcodeList3 warp becomes the source's lens warp over the oriented frame, and
-    /// its FixVignetteRadial joins the shading gains.
     #[test]
     fn dng_warp_and_radial_vignetting_are_decoded() {
         let warp = crate::dng::tests::rectilinear_params(
@@ -2347,12 +2107,8 @@ mod tests {
             .unwrap();
         let w = img.lens_warp.as_ref().expect("lens warp");
         assert!((w.centre[0] - 0.5).abs() < 1e-6 && (w.centre[1] - 0.5).abs() < 1e-6);
-        // Our radius 1 is the frame corner (12, 8 from the centre), the spec's the corner
-        // pixel's centre (11.5, 7.5).
         let r2 = (12f32.powi(2) + 8f32.powi(2)) / (11.5f32.powi(2) + 7.5f32.powi(2));
         let want = 0.96 + 0.03 * r2;
-        // Normalised to fill the frame: green relative to its centre ratio (0.96) follows
-        // the spec, and the largest ratio on the edge (red, at the corner) is 1.
         let rel = w.ratio(1, 1.0) / w.ratio(1, 0.0);
         assert!((rel - want / 0.96).abs() < 1e-4, "{rel}");
         assert!(w.ratio(0, 1.0) > w.ratio(2, 1.0));
@@ -2364,7 +2120,6 @@ mod tests {
         assert_eq!(binned.lens_warp, img.lens_warp);
     }
 
-    /// A binned copy keeps file shading only when the map picks its grid by colour alone.
     #[test]
     fn binned_sources_keep_only_shading_whose_period_divides_the_cfa() {
         use crate::io::GainGrid;

@@ -1,25 +1,7 @@
-//! The Library's actions on photos that aren't open: exporting them, pasting edits onto them,
-//! making their thumbnails again after a reset, and developing a thumbnail of a raw whose
-//! embedded previews are too small ([`develop_thumb`]). Each photo is one job on the Library's
-//! batch worker (one thread, so photos never overlap): export and paste decode the photo into
-//! the engine as an open does (under the render lock, after freeing whatever the engine
-//! held), do their work and free the photo again.
-//!
-//! Copying edits takes a photo's stack (tools, masks and the data they keep) and leaves its
-//! source-specific parts behind: the raw block (demosaic and sensor tools, which depend on the
-//! camera), the working space and the output target, and every tool or mask holding data made
-//! from the photo's pixels (a frozen or baked bitmap, [`ParamValue::Blob`]), which would be
-//! wrong on another photo. Geometric and parametric masks (gradients, ranges, brush strokes,
-//! which are kept in frame-relative coordinates) are copied. Pasting replaces each target's
-//! stack with it, the copied tools renumbered after the target's own.
-
 use crate::jobs::Job;
-use crate::library::THUMB_LONG_EDGE;
+use crate::library::PRERENDERED_THUMB_LONG_EDGE_PX;
 use crate::media::Thumb;
-use crate::{
-    FindOriginal, PREVIEW_LONG_EDGE, content_key, export, guard, nd_export, open_plan,
-    reeditable_original,
-};
+use crate::{PREVIEW_LONG_EDGE, content_key, export, guard, open_bytes};
 use crate::export::{ExportChoice, ExportLocation};
 use crate::media::Media;
 use prism_core::Engine;
@@ -31,30 +13,22 @@ use rune::FileHandle;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-/// What the batch worker needs from the app.
 #[derive(Clone)]
 pub(crate) struct Ctx {
     pub(crate) eng: Arc<Engine>,
     pub(crate) lock: Arc<Mutex<()>>,
-    /// Raw tools a new record gets (as an open adds them).
     pub(crate) raw_tools: Vec<&'static str>,
-    pub(crate) find: Option<FindOriginal>,
-    /// Decodes what the engine can't (a HEIC, [`crate::media::Media::decode_image`]).
     pub(crate) platform: Option<Arc<dyn crate::media::Media>>,
 }
 
-/// Edits copied from a library photo.
 #[derive(Clone)]
 pub(crate) struct Copied {
     stack: Vec<StackEntry>,
     blobs: BTreeMap<BlobRef, prism_core::tool::Blob>,
-    /// One more than the highest id in `stack`.
     next_id: u64,
-    /// What was left out as made from the photo's pixels.
     pub(crate) left_out: LeftOut,
 }
 
-/// Tools and masks a copy left out because they hold data made from their photo's pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LeftOut {
     pub(crate) masks: usize,
@@ -62,7 +36,6 @@ pub(crate) struct LeftOut {
 }
 
 impl LeftOut {
-    /// "2 masks need their own photo and weren't pasted", `None` when nothing was left out.
     pub(crate) fn message(self) -> Option<String> {
         let n = |k: usize, what: &str| format!("{k} {what}{}", if k == 1 { "" } else { "s" });
         let what = match (self.masks, self.tools) {
@@ -81,11 +54,9 @@ impl LeftOut {
 }
 
 impl Copied {
-    /// `rec`'s edits that can go on another photo, `None` when it has none (see the module
-    /// docs for what is left out).
     pub(crate) fn of(rec: &EditRecord) -> Option<Self> {
         let mut left_out = LeftOut::default();
-        let stack = portable(&rec.stack, &mut left_out);
+        let stack = without_pixel_derived_entries(&rec.stack, &mut left_out);
         if stack.is_empty() {
             return None;
         }
@@ -105,8 +76,6 @@ impl Copied {
         })
     }
 
-    /// Replaces `rec`'s stack (and the data it keeps) with these edits, numbering the copied
-    /// tools after `rec`'s own so they never clash with its raw block.
     pub(crate) fn paste_into(&self, rec: &mut EditRecord) {
         let base = rec.next_id;
         let mut stack = self.stack.clone();
@@ -119,23 +88,20 @@ impl Copied {
     }
 }
 
-/// `stack` without the entries holding data made from their photo's pixels, counted in
-/// `left_out`. A mask is left out whole (with the tools under it) when any of its layers or
-/// modifiers holds such data.
-fn portable(stack: &[StackEntry], left_out: &mut LeftOut) -> Vec<StackEntry> {
+fn without_pixel_derived_entries(stack: &[StackEntry], left_out: &mut LeftOut) -> Vec<StackEntry> {
     let mut out = Vec::with_capacity(stack.len());
     for e in stack {
         match e {
-            StackEntry::Tool(i) if per_photo(i) => left_out.tools += 1,
+            StackEntry::Tool(i) if holds_pixel_derived_blob(i) => left_out.tools += 1,
             StackEntry::Tool(_) => out.push(e.clone()),
             StackEntry::Masked(m) => {
                 let mask = m.mask.layers.iter().map(|l| &l.source);
-                if mask.chain(&m.mask.modifiers).any(per_photo) {
+                if mask.chain(&m.mask.modifiers).any(holds_pixel_derived_blob) {
                     left_out.masks += 1;
                     continue;
                 }
                 let mut m = m.clone();
-                m.entries = portable(&m.entries, left_out);
+                m.entries = without_pixel_derived_entries(&m.entries, left_out);
                 out.push(StackEntry::Masked(m));
             }
         }
@@ -143,8 +109,7 @@ fn portable(stack: &[StackEntry], left_out: &mut LeftOut) -> Vec<StackEntry> {
     out
 }
 
-/// Whether `i` holds data made from its photo's pixels (a baked or frozen bitmap).
-fn per_photo(i: &prism_core::edit::Instance) -> bool {
+fn holds_pixel_derived_blob(i: &prism_core::edit::Instance) -> bool {
     fn holds(v: &ParamValue) -> bool {
         match v {
             ParamValue::Blob(r) => r.is_some(),
@@ -156,7 +121,6 @@ fn per_photo(i: &prism_core::edit::Instance) -> bool {
     i.params.0.values().any(holds)
 }
 
-/// Calls `f` with every blob `e` refers to.
 fn blob_refs(e: &StackEntry, f: &mut impl FnMut(&BlobRef)) {
     fn walk(v: &ParamValue, f: &mut impl FnMut(&BlobRef)) {
         match v {
@@ -177,7 +141,6 @@ fn blob_refs(e: &StackEntry, f: &mut impl FnMut(&BlobRef)) {
     }
 }
 
-/// Adds `base` to every instance id in `e`.
 fn renumber(e: &mut StackEntry, base: u64) {
     let shift = |id: &mut InstanceId| id.0 += base;
     match e {
@@ -197,39 +160,28 @@ fn renumber(e: &mut StackEntry, base: u64) {
     }
 }
 
-/// What one batch job did.
 pub(crate) enum Done {
-    /// A photo exported to the export location.
     Exported {
-        /// Something was left out of the file (see [`export::render_file`]).
         warning: bool,
     },
-    /// Photo `id` with the pasted edits: its file's content key, the record to save and its
-    /// new thumbnail.
     Pasted {
         id: u64,
         key: SourceId,
         rec: Box<EditRecord>,
         thumb: Thumb,
     },
-    /// Photo `id`'s thumbnail made from its original, for a reset; the reset happens even
-    /// when it can't be made (the error).
     Unedited {
         id: u64,
         thumb: Result<Thumb, String>,
     },
 }
 
-/// A photo decoded into the engine: its file's content key, its record and the original
-/// (for an export's EXIF and container). The engine holds it until the caller frees it.
 struct Open {
     key: SourceId,
     rec: EditRecord,
-    original: nd_export::Original,
+    source_exif: Option<Vec<u8>>,
 }
 
-/// Decodes `handle` into the engine (freeing what it held) with its record from `store`.
-/// Call with the render lock held.
 fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, String> {
     let bytes = Arc::new(
         handle
@@ -240,16 +192,17 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, St
         return Err("the file is empty".into());
     }
     let key = content_key(&bytes);
-    let plan = reeditable_original(bytes, key.clone(), ctx.find.as_ref());
     ctx.eng.clear_sources();
     let platform = ctx.platform.as_deref();
-    let (_, rec) = open_plan(&ctx.eng, &plan, store, &key, &ctx.raw_tools, platform)?;
-    let file = Some(plan.linked.clone().unwrap_or(handle));
-    let original = nd_export::Original::new(plan.id.clone(), &plan.bytes, file);
-    Ok(Open { key, rec, original })
+    let source_exif = crate::exif::extract(&bytes);
+    let (_, rec) = open_bytes(&ctx.eng, bytes, store, &key, &ctx.raw_tools, platform)?;
+    Ok(Open {
+        key,
+        rec,
+        source_exif,
+    })
 }
 
-/// Runs `work` with photo `handle` decoded, then frees it; a panic becomes an error.
 fn with_photo<T>(
     ctx: &Ctx,
     handle: FileHandle,
@@ -265,8 +218,6 @@ fn with_photo<T>(
     r
 }
 
-/// Exports a photo (`handle`, edits in `store`) as `choice` into `location`, named after its
-/// file (a taken name gets a numeric suffix).
 pub(crate) fn export_job(
     ctx: Ctx,
     handle: FileHandle,
@@ -278,17 +229,15 @@ pub(crate) fn export_job(
     Box::new(move || {
         let name = export::file_name(export::stem(handle.name()), choice.format.extension());
         let file = with_photo(&ctx, handle, store.as_ref(), |eng, o| {
-            export::render_file(eng, &o.rec, Some(&o.original), &choice, media.as_ref())
+            export::render_file(eng, &o.rec, o.source_exif.as_deref(), &choice, media.as_ref())
         })?;
         media.write_export(&location, &name, choice.mime(), &file.bytes)?;
         Ok(Done::Exported {
-            warning: file.notice.is_some_and(|n| n.warning),
+            warning: file.warning.is_some(),
         })
     })
 }
 
-/// Pastes `copied` onto photo `id` (`handle`, edits in `store`) and renders its thumbnail.
-/// Nothing is saved here: the UI saves the returned record.
 pub(crate) fn paste_job(
     ctx: Ctx,
     id: u64,
@@ -310,7 +259,7 @@ pub(crate) fn paste_job(
             if !errors.is_empty() {
                 return Err(errors.join("; "));
             }
-            let thumb = render_thumb(eng, &o.rec, THUMB_LONG_EDGE)?;
+            let thumb = render_thumb(eng, &o.rec, PRERENDERED_THUMB_LONG_EDGE_PX)?;
             Ok(Done::Pasted {
                 id,
                 key: o.key,
@@ -321,8 +270,6 @@ pub(crate) fn paste_job(
     })
 }
 
-/// Makes photo `id`'s thumbnail from its original with `thumb` (a reset). Never fails: a
-/// thumbnail that can't be made doesn't stop the reset.
 pub(crate) fn unedited_job(
     id: u64,
     thumb: impl FnOnce() -> Result<Thumb, String> + Send + 'static,
@@ -330,9 +277,6 @@ pub(crate) fn unedited_job(
     Box::new(move || Ok(Done::Unedited { id, thumb: thumb() }))
 }
 
-/// Photo `handle` developed in the engine with its edits in `store` (none: as shot), as a
-/// thumbnail `long_edge` pixels on its long edge ([`render_thumb`]). `Ok(None)` when `free`,
-/// asked under the render lock, says the engine is the editor's now (its photo must stay).
 pub(crate) fn develop_thumb(
     ctx: &Ctx,
     handle: FileHandle,
@@ -352,9 +296,6 @@ pub(crate) fn develop_thumb(
     r.map(Some)
 }
 
-/// A library thumbnail of `rec` (its photo decoded in `eng`), `long_edge` pixels on its long
-/// edge, developed from the same fit-size proxy the editor's preview uses rather than the
-/// full-size photo.
 fn render_thumb(eng: &Engine, rec: &EditRecord, long_edge: u32) -> Result<Thumb, String> {
     let frame = eng
         .render_size(rec, RenderRequest::full(1.0))
@@ -436,8 +377,8 @@ mod tests {
         );
         let copied = Copied::of(&from).unwrap();
 
-        // The target's raw block took ids 1 and 2 and had an old stack.
-        let mut to = record(3);
+        let next_id_after_raw_block_ids_1_and_2 = 3;
+        let mut to = record(next_id_after_raw_block_ids_1_and_2);
         to.stack = vec![StackEntry::Tool(instance(2, "saturation"))];
         copied.paste_into(&mut to);
         let mut ids = Vec::new();
@@ -534,13 +475,12 @@ mod tests {
         );
         assert_eq!(LeftOut::default().message(), None);
 
-        // Nothing left: nothing to copy.
         let mut only = record(9);
         only.stack = vec![masked(2, {
             let mut f = instance(3, "bitmap");
             f.params.0.insert("bitmap".into(), blob("b1"));
             f
         })];
-        assert!(Copied::of(&only).is_none());
+        assert!(Copied::of(&only).is_none(), "nothing left once pixel data is out: nothing to copy");
     }
 }

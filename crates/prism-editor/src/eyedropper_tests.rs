@@ -1,5 +1,3 @@
-//! Headless tests of the eyedropper.
-
 use super::*;
 use crate::history::Dir;
 use crate::masks::tests::{Rt, add, add_picking, adjust, on_photo, photo_rect, rotate_photo, settled, tap_at};
@@ -22,7 +20,6 @@ fn steps(rt: &Rt) -> usize {
     rt.state.history.len(Dir::Undo)
 }
 
-/// Where the open instance's frame lies under `uv` of the photo.
 fn frame_pos(rt: &Rt, id: InstanceId, uv: [f32; 2]) -> Pt {
     let map = mapping(&rt.state, id).unwrap();
     let (at, r) = (on_photo(rt, uv), photo_rect(rt));
@@ -97,7 +94,6 @@ fn it_arms_and_disarms() {
     rt.frame(1.0 / 60.0);
     assert!(!is_on(&rt), "its panel closed");
     assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
-    // Other controls have no button: an ordinary color is mixed, an ordinary slider dragged.
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(!rt.elements().iter().any(|e| {
@@ -124,7 +120,6 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     let c = (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5);
     let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
 
-    // A second finger drops the sample and pinches; it stays armed, and nothing is picked.
     rt.touch(1, TouchPhase::Started, c.0, c.1, 0.0);
     rt.frame(1.0 / 60.0);
     rt.touch(1, TouchPhase::Moved, c.0 + 12.0, c.1, 0.02);
@@ -149,7 +144,6 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     assert!(armed(&rt.state).is_some());
     assert!(rt.state.pending.is_some() && steps(&rt) == 0);
 
-    // Dragging moves the point, with its color in the loupe; lifting picks there, once.
     let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
     rt.pointer_down(c.0, c.1);
     rt.frame(1.0 / 60.0);
@@ -171,8 +165,6 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     assert_eq!(steps(&rt), 1);
     assert!(armed(&rt.state).is_none(), "one pick per arming");
 
-    // Two quick taps do not zoom while armed. Each pick disarms, so re-arm before the second:
-    // an unarmed tap on the photo would (correctly) schedule hiding the controls.
     for _ in 0..2 {
         tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
         tap_at(&mut rt, c);
@@ -185,7 +177,6 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     let p = element_rect(&rt, "preview");
     let outside = (p[0] + 2.0, p[1] + 2.0);
     assert_eq!(rt.state.zoom.zoom, zoom);
-    // Off the photo there is nothing to pick.
     rt.update(|s, _| {
         s.zoom.reset();
         s.finish_unzoom();
@@ -227,7 +218,6 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     assert!(close(color(&rt), want), "{:?} vs {want:?}", color(&rt));
     assert_eq!(steps(&rt), before + 1, "one step");
 
-    // Unarmed, a tap is the photo's own.
     let picked = color(&rt);
     tap_photo(&mut rt, [0.2, 0.2]);
     settled(&mut rt);
@@ -248,7 +238,6 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     let id = crate::masks::tests::add_layer_of(&mut rt, "builtin.mask.luminance");
     tap(&mut rt, &format!("eyedropper-{}-range", id.0));
     assert!(armed(&rt.state).is_some());
-    // Its panel is as tall as its rows, so the photo may have moved.
     rt.frame(1.0);
     let at = on_photo(&rt, uv);
     let range = |rt: &Rt| -> RangeVal {
@@ -265,13 +254,11 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     let r = range(&rt);
     let mid = tone(&rt.state.rec.as_ref().unwrap().working, want);
     assert!(((r.lo + r.hi) * 0.5 - mid).abs() < 0.03, "{r:?} {mid}");
-    // At either end the range moves over without narrowing.
     for mid in [0.0, 1.0, 0.5] {
         let r = centred(r, mid);
         assert!((r.hi - r.lo - width).abs() < 1e-5, "{r:?}");
         assert!(r.lo >= 0.0 && r.hi <= 1.0 + 1e-6, "{r:?}");
     }
-    // Its button arms it again, and undo takes the pick back.
     let key = format!("eyedropper-{}-range", id.0);
     let b = element_rect(&rt, &key);
     assert!(
@@ -285,7 +272,6 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     assert_ne!(range(&rt), r);
 }
 
-/// A flat photo of one sRGB color.
 fn flat(rgb: [u8; 3]) -> Vec<u8> {
     let img = image::RgbImage::from_pixel(96, 64, image::Rgb(rgb));
     let mut out = std::io::Cursor::new(Vec::new());
@@ -306,7 +292,6 @@ fn assert_neutral(rgb: [f32; 3], what: &str) {
     assert!(min > 0.0 && max / min < 1.02, "{what}: {rgb:?}");
 }
 
-/// The overlay's alpha at `uv` of the photo.
 fn alpha_at(img: &(u32, u32, Vec<u8>), uv: [f32; 2]) -> f32 {
     let (w, h, px) = img;
     let x = ((uv[0] * *w as f32) as usize).min(*w as usize - 1);
@@ -314,7 +299,6 @@ fn alpha_at(img: &(u32, u32, Vec<u8>), uv: [f32; 2]) -> f32 {
     f32::from(px[(y * *w as usize + x) * 4 + 3])
 }
 
-/// Mean difference of two overlays' alpha over a grid of the photo, 0..255.
 fn overlay_diff(a: &(u32, u32, Vec<u8>), b: &(u32, u32, Vec<u8>)) -> f32 {
     let n = 40;
     let mut sum = 0.0;
@@ -327,7 +311,6 @@ fn overlay_diff(a: &(u32, u32, Vec<u8>), b: &(u32, u32, Vec<u8>)) -> f32 {
     sum / (n * n) as f32
 }
 
-/// Whether the last preview asked for is that of the newest sample's color.
 fn preview_is_newest(s: &State) -> bool {
     let Some(a) = armed(s) else { return false };
     let (Some(x), Pick::Param(path)) = (&a.sample, &a.pick) else {
@@ -340,7 +323,6 @@ fn preview_is_newest(s: &State) -> bool {
     !x.dirty && x.previewed == picked(current, &working, rgb).and_then(|v| preview_key(&v))
 }
 
-/// Settles with the finger still down: every sample and the preview of the newest have landed.
 fn previewed(rt: &mut Rt) {
     for _ in 0..3 {
         settle(rt, "the preview", |s| {
@@ -352,7 +334,6 @@ fn previewed(rt: &mut Rt) {
 
 #[test]
 fn a_mask_layer_previews_the_pick_under_the_finger() {
-    // Larger than the preview's resolution, so that the preview is the rough one.
     let big = {
         let img = image::RgbImage::from_fn(1280, 800, |x, y| {
             image::Rgb([(x * 255 / 1279) as u8, (y * 255 / 799) as u8, 120])
@@ -372,7 +353,6 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
         let params = rt.state.find_instance(id).unwrap().params.clone();
         let (before, history) = (masks::overlay_rgba(&rt.state).unwrap(), steps(&rt));
 
-        // While the finger is down the overlay shows the pick it would make; nothing is written.
         let (from, to) = (on_photo(&rt, [0.2, 0.2]), on_photo(&rt, [0.9, 0.85]));
         rt.pointer_down(from.0, from.1);
         rt.frame(1.0 / 60.0);
@@ -392,7 +372,6 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
             "nothing committed while the finger is down"
         );
 
-        // Lifting picks there: one step, and the precise overlay agrees with the rough one.
         rt.pointer_up(to.0, to.1);
         rt.frame(1.0 / 60.0);
         settled(&mut rt);
@@ -407,7 +386,6 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
         let d = overlay_diff(&preview, &committed);
         assert!(d < 6.0, "{tool}: preview and pick differ by {d}");
 
-        // Lifting off the photo picks nothing and puts the preview away.
         tap(
             &mut rt,
             &format!(
@@ -430,7 +408,6 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
         rt.frame(1.0 / 60.0);
         previewed(&mut rt);
         let shown = masks::overlay_rgba(&rt.state).unwrap();
-        // Off the photo the preview goes; back over the same color it comes again.
         rt.pointer_move(outside.0, outside.1);
         rt.frame(1.0 / 60.0);
         assert_eq!(masks::preview_rev(&rt.state), None, "{tool}: off the photo");
@@ -460,7 +437,6 @@ fn the_pick_preview_shows_in_place_of_the_overlay() {
     let mut rt = opened();
     let id = add_picking(&mut rt, "builtin.mask.luminance");
     settled(&mut rt);
-    // A selected layer always shows its mask's overlay (the overlay toggle cannot turn it off).
     let own = masks::overlay_rgba(&rt.state);
     assert!(own.is_some(), "the overlay is on");
     let history = steps(&rt);
@@ -497,7 +473,6 @@ fn a_jittery_finger_starts_few_previews() {
     let at = on_photo(&rt, [0.7, 0.6]);
     rt.pointer_down(at.0, at.1);
     rt.frame(1.0 / 60.0);
-    // A second of a finger trembling by a point either way.
     for i in 0..60 {
         let dx = if i % 2 == 0 { 1.0 } else { -1.0 };
         rt.pointer_move(at.0 + dx, at.1);
@@ -533,7 +508,6 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         settled(&mut rt);
         assert_eq!(steps(&rt), 1, "{name}: Temp and Tint are one step");
         assert_neutral(probe(&rt, ProbePoint::After(id), pos), name);
-        // What it renders is what it measures: picking the result again changes nothing much.
         let px = rt
             .state
             .preview
@@ -544,8 +518,6 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         settled(&mut rt);
         assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
     }
-    // A cast past the sliders' ends goes as far as they do: a green light, Lightroom's
-    // positive Tint.
     open_flat(&mut rt, "very green", [30, 200, 30]);
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
@@ -580,7 +552,6 @@ fn white_balance_makes_the_picked_pixel_neutral() {
 #[test]
 fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let mut rt = opened();
-    // Above an exposure, rotated and zoomed.
     tap(&mut rt, "tool-builtin.white_balance");
     let id = rt.state.pending.as_ref().unwrap().id;
     rt.update(|s, _| {
@@ -611,13 +582,11 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
     tap_at(&mut rt, at);
     settled(&mut rt);
-    // The test photo is a fine gradient: the sample averages a few of its pixels.
     let out = probe(&rt, ProbePoint::After(id), pos);
     let input = probe(&rt, ProbePoint::Before(id), pos);
     let spread = |c: [f32; 3]| {
         c.iter().copied().fold(0.0, f32::max) / c.iter().copied().fold(f32::MAX, f32::min)
     };
-    // What the hook makes of the input there, at once.
     let working = rt.state.rec.as_ref().unwrap().working;
     let def = rt.state.engine.as_ref().unwrap().registry().tool(&ToolId::new("builtin.white_balance")).unwrap();
     let xyz = working.to_xyz_d65().apply(input.map(f64::from)).map(|v| v as f32);
@@ -640,7 +609,6 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     });
     settled(&mut rt);
 
-    // In a mask: what the mask gets, and the tools below it there.
     add(&mut rt, "builtin.mask.radial");
     let mask = adjust(&mut rt);
     expose(&mut rt, 0.7);
@@ -653,8 +621,6 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
         s.find_instance(id).unwrap(),
         s.pending_place(id),
     );
-    // White Balance goes on top in the mask: it sees the photo's stack below the mask
-    // (its own White Balance and the Geometry) and the mask's Tone.
     assert!(before.iter().all(|e| e.id() != mask));
     assert_eq!(before.len(), 3, "{before:?}");
     tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
@@ -678,7 +644,6 @@ fn answers_for_what_is_gone_are_dropped() {
     let at = on_photo(&rt, [0.5, 0.5]);
     let stale = |rt: &Rt| rt.state.eyedropper.epoch.load(Ordering::SeqCst);
     let epoch = stale(&rt);
-    // Undo while the pick is on its way.
     rt.pointer_down(at.0, at.1);
     rt.frame(1.0 / 60.0);
     rt.pointer_up(at.0, at.1);
@@ -697,10 +662,8 @@ fn answers_for_what_is_gone_are_dropped() {
         )
     });
     assert!(gone(&rt));
-    // Its mask went with it: they were made as one step.
     assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
 
-    // Another photo.
     tap(&mut rt, "mask-done");
     settled(&mut rt);
     tap(&mut rt, "tool-builtin.white_balance");
@@ -716,8 +679,6 @@ fn answers_for_what_is_gone_are_dropped() {
     assert!(rt.state.rec.as_ref().unwrap().stack.is_empty() && steps(&rt) == 0);
 }
 
-/// Gives the open photo an as-shot white, as a camera raw file has (same id, so the record
-/// keeps pointing at it).
 fn with_as_shot(rt: &mut Rt, as_shot: Cct) {
     rt.update(|s, _| {
         let eng = s.engine.clone().unwrap();
@@ -743,8 +704,6 @@ fn wb_params(rt: &Rt, id: InstanceId) -> prism_core::Params {
     rt.state.find_instance(id).unwrap().params.clone()
 }
 
-/// On a photo with an as-shot white, As Shot shows its Temp and Tint without storing them;
-/// moving one switches to Custom from what was shown, and the mode row switches back and forth.
 #[test]
 fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     let mut rt = opened();
@@ -764,7 +723,6 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     assert_eq!(shown(&rt, "tint"), Some(12.0));
     assert!(!has_key(&rt, &format!("wb-relative-{}", id.0)));
 
-    // A slider write, as a drag from the shown value makes.
     rt.update(|s, _| {
         set_param(
             s,
@@ -780,8 +738,6 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     assert_eq!(p.get::<f32>("temperature"), Some(4800.0));
     assert_eq!(p.get::<f32>("tint"), Some(12.0));
 
-    // Back at the as-shot pair (a drag or a double-tap to the slider's as-shot default):
-    // As Shot again, storing nothing.
     rt.update(|s, _| {
         set_param(
             s,
@@ -793,7 +749,6 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     });
     settled(&mut rt);
     assert_eq!(wb_params(&rt, id), defaults, "Custom at the as-shot pair");
-    // In As Shot that reset changes nothing and is no undo step.
     let before = steps(&rt);
     rt.update(|s, _| set_param(s, id, &[Seg::Key("tint".into())], 12.0, Quality::Final));
     settled(&mut rt);
@@ -820,15 +775,12 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     assert_eq!(p.get::<usize>("mode"), Some(1));
     assert_eq!(p.get::<f32>("temperature"), Some(5210.0));
     assert_eq!(p.get::<f32>("tint"), Some(12.0));
-    // Tapping the chosen option again keeps the values.
     rt.update(|s, _| set_param(s, id, &[Seg::Key("tint".into())], 30.0, Quality::Final));
     tap(&mut rt, &format!("wb-mode-{}-1", id.0));
     settled(&mut rt);
     assert_eq!(wb_params(&rt, id).get::<f32>("tint"), Some(30.0));
 }
 
-/// A file without an as-shot white keeps the relative values (6500 K / 0 = unchanged) and
-/// says so.
 #[test]
 fn white_balance_notes_a_file_without_an_as_shot_white() {
     let mut rt = opened();
@@ -846,7 +798,6 @@ fn white_balance_notes_a_file_without_an_as_shot_white() {
     assert_eq!(p.get::<f32>("tint"), Some(0.0));
 }
 
-/// The centre line `y` of element `key`.
 fn mid_y(rt: &Rt, key: &str) -> f32 {
     let r = element_rect(rt, key);
     r[1] + r[3] * 0.5
@@ -860,7 +811,6 @@ fn fill_of(rt: &Rt, key: &str) -> Color {
         .fill
 }
 
-/// The drawn button inside eyedropper `key`'s touch area.
 fn face(key: &str) -> String {
     format!("{key}-face")
 }
@@ -870,8 +820,6 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     let t = tok::theme(true);
     let mut rt = opened();
 
-    // White Balance: a compact button beside the Temp value, which it sets (with Tint), in a
-    // 48 dp touch area.
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
     let id = rt.state.pending.as_ref().unwrap().id;
@@ -899,18 +847,15 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
         t.control_off,
         "filled like a button"
     );
-    // The Temp value still opens its dialog, not the eyedropper.
     tap(&mut rt, &temp);
     assert!(rt.state.value_entry.is_some() && armed(&rt.state).is_none());
     tap(&mut rt, "value-entry-cancel");
     rt.frame(1.0);
-    // The touch area's edge arms it.
     let (x, y) = (hit[0] + hit[2] - 2.0, hit[1] + 2.0);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
     assert!(armed(&rt.state).is_some(), "the touch area took the tap");
-    // Off the button, so no hover tint is drawn over it.
     rt.pointer_move(1.0, 1.0);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
@@ -924,7 +869,6 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     close_panel(&mut rt);
     settled(&mut rt);
 
-    // Luminance Range: compact, in the range's label line, over the bar's right end.
     let lum = add(&mut rt, "builtin.mask.luminance");
     rt.update(|s, _| {
         disarm(s);
@@ -933,7 +877,6 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     let key = format!("eyedropper-{}-range", lum.0);
     let bar = format!("{}-bar", crate::param_key(lum, &[Seg::Key("range".into())]));
     let (b, track) = (element_rect(&rt, &face(&key)), element_rect(&rt, &bar));
-    // The bar's touch area reaches 8 dp above its track zone.
     let track_top = track[1] + 8.0;
     let bottom = b[1] + b[3];
     assert!(
@@ -951,7 +894,6 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     assert_eq!((b[2], b[3]), (36.0, 26.0), "compact");
     let hit = element_rect(&rt, &key);
     assert!(hit[2] >= 48.0 && hit[3] >= 48.0, "touch area: {hit:?}");
-    // Its lower edge, over the bar's overhang, still arms it.
     let (x, y) = (b[0] + b[2] * 0.5, bottom - 1.0);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -963,7 +905,6 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     rt.frame(1.0 / 60.0);
     assert_eq!(fill_of(&rt, &face(&key)), t.control_off);
 
-    // Color Range: a full button on the row showing the picked color, beside its Reset.
     let color = crate::masks::tests::add_layer_of(&mut rt, "builtin.mask.color");
     rt.update(|s, _| {
         disarm(s);

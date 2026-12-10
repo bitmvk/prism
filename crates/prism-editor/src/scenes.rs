@@ -1,28 +1,9 @@
-//! The `PRISM_SNAP` scenes for desktop snapshots.
-
 use super::*;
 
-/// Desktop development scene: preloads `$PRISM_SNAP_FILE` synchronously (for `--snap`),
-/// adds Vignette and Tone, and selects Tone. Optional env vars configure specific screenshot states:
-/// - `PRISM_SNAP_STACK=1`: open the stack panel (with `PRISM_SNAP_STACK_DRAG=1` for mid-drag).
-/// - `PRISM_SNAP_COLOR_GRADING=1`: open the colour-grading panel with a tinted wheel.
-/// - `PRISM_SNAP_CURVES=<index|key>`: open the Tone Curve panel on the requested curve tab.
-/// - `PRISM_SNAP_HSL=<band_index>`: open the HSL panel on the requested colour band.
-/// - `PRISM_SNAP_ZOOM=<factor>`: show a zoomed view with the sharp ROI tile and reset button.
-/// - `PRISM_SNAP_GEOMETRY=crop|tilt|geometry|guided`: open the geometry tool on Crop & Rotate with a
-///   crop box over the straightened photo, a Constrain-off tilt (white corners), the
-///   Geometry tab, or the Guided panel with three guides (one selected, one hidden).
-/// - `PRISM_SNAP_TONE=1`: add White Balance, Tone and Presence, and open Presence.
-/// - `PRISM_SNAP_TOOL=<tool id>`: open that tool at its defaults.
-/// - `PRISM_SNAP_MASKS=list|empty|brush|radial|linear|color|layers|adjust|menu`: Mask mode in
-///   one of its states ([`masks::scene`]).
-/// - `PRISM_SNAP_EYEDROPPER=1`: open White Balance with its eyedropper armed and sampling.
 pub fn scene_photo(s: &mut State) {
     let Ok(path) = std::env::var("PRISM_SNAP_FILE") else {
         return;
     };
-    // The engine is built on Rune's device, which its first frame hands over: run again once
-    // it is installed ([`State::set_engine`]).
     let Some(eng) = s.engine.clone() else {
         s.scene_pending = Some(scene_photo);
         return;
@@ -46,7 +27,6 @@ pub fn scene_photo(s: &mut State) {
     s.rec = Some(o.rec);
     s.name = o.name;
     s.lib.screen = library_ui::Screen::Editor;
-    // Scene values go through the same validated write as the controls.
     let set = |s: &mut State, path: &str, v: ParamValue| {
         if let (Some(rec), Some(id)) = (&mut s.rec, s.selected) {
             eng.set_param(rec, id, &ParamPath::parse(path), v)
@@ -132,13 +112,11 @@ pub fn scene_photo(s: &mut State) {
         add_tool(s, &ToolId::new("builtin.geometry"));
         let id = s.selected.expect("geometry selected");
         match mode.as_str() {
-            // Constrain off: a tilt keeps the frame and shows white corners.
             "tilt" => {
                 set(s, "geometry.constrain", ParamValue::Bool(false));
                 set(s, "geometry.vertical", ParamValue::Float(10.0));
                 set(s, "crop.straighten", ParamValue::Float(12.0));
             }
-            // The Guided panel: three guides, the first selected, the third hidden.
             "guided" => {
                 s.tabs.insert(id, 1);
                 let guides = [
@@ -162,13 +140,11 @@ pub fn scene_photo(s: &mut State) {
                 open_guided(s, id);
                 select_guide(s, id, Some(0));
             }
-            // The Geometry tab: Straighten and Constrain show up as Rotate and Scale.
             "geometry" => {
                 set(s, "crop.straighten", ParamValue::Float(6.0));
                 set(s, "geometry.vertical", ParamValue::Float(35.0));
                 s.tabs.insert(id, 1);
             }
-            // Crop & Rotate: the box over the uncropped (but straightened) photo.
             _ => {
                 set(s, "crop.straighten", ParamValue::Float(6.0));
                 set(s, "crop.aspect", ParamValue::Enum(1));
@@ -191,8 +167,6 @@ pub fn scene_photo(s: &mut State) {
         tap_tool(s, &ToolId::new("builtin.white_balance"));
         eyedropper::scene(s);
     }
-    // Synchronous preview for the snap. `add_tool` queued async renders of the record as it
-    // was before the scene's values: a newer generation makes `poll` drop their answers.
     s.shown_crop_view = crop_view(s);
     let generation = s.generation.fetch_add(1, Ordering::SeqCst) + 1;
     s.settle.cancel();
@@ -216,7 +190,6 @@ pub fn scene_photo(s: &mut State) {
     if masks_mode.is_some() {
         masks::scene_overlay(s);
     }
-    // Populate curve histogram synchronously for `--snap` when a curve tool is selected.
     if let PanelView::Tool(id) = panel_view(s)
         && let Some(rec) = &s.rec
         && let Some(inst) = s.find_instance(id).cloned()

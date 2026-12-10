@@ -1,7 +1,3 @@
-//! `builtin.tone` and `builtin.presence` against the Basic tool they replaced: on the main
-//! stack, inside a mask, with Tone hidden, tiled, and with the preview proxy.
-//! `fixtures/basic_reference/README.md` says how the references were made.
-
 mod common;
 use common::*;
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
@@ -11,9 +7,6 @@ use prism_core::{BitDepth, Combine, Engine, ParamPath, ParamValue, Primaries, Re
 const RW: u32 = 48;
 const RH: u32 = 32;
 
-/// Settings rendered by the old `builtin.basic` (v4) into `fixtures/basic_reference/`.
-/// Keys are Basic's param paths; `tone.*` / `levels.*` now belong to Tone, `presence.*` to
-/// Presence.
 const CASES: &[(&str, &[(&str, f32)])] = &[
     (
         "fused",
@@ -62,7 +55,6 @@ fn scene(eng: &Engine, name: &str) -> EditRecord {
     scene_at(eng, name, RW, RH)
 }
 
-/// The reference scene at `w × h` (the references are 48 × 32).
 fn scene_at(eng: &Engine, name: &str, w: u32, h: u32) -> EditRecord {
     let data = (0..h)
         .flat_map(|y| {
@@ -116,7 +108,6 @@ fn reference(case: &str) -> Vec<f32> {
         .collect()
 }
 
-/// Sets `edits` (Basic's param paths) on Tone and Presence.
 fn apply(eng: &Engine, rec: &mut EditRecord, tone: InstanceId, presence: InstanceId, edits: &[(&str, f32)]) {
     for &(k, v) in edits {
         let id = if k.starts_with("presence.") { presence } else { tone };
@@ -124,9 +115,6 @@ fn apply(eng: &Engine, rec: &mut EditRecord, tone: InstanceId, presence: Instanc
     }
 }
 
-/// Asserts `out` is case `case`'s reference: identical without Dehaze; with it, within
-/// float rounding, which Dehaze's guided filter magnifies (its airlight is measured on
-/// Tone's GPU output, not a CPU port; Mesa 26.2's lavapipe differs by 0.0032).
 fn assert_reference(case: &str, edits: &[(&str, f32)], out: &prism_core::engine::Pixels, how: &str) {
     let reference = reference(case);
     assert_eq!(reference.len(), out.data.len() * 4, "{case}: size");
@@ -142,7 +130,6 @@ fn assert_reference(case: &str, edits: &[(&str, f32)], out: &prism_core::engine:
     assert!(d <= tol, "{case} {how}: max difference {d} (allowed {tol})");
 }
 
-/// A mask that selects the whole of the scene: a luminance range over everything.
 fn everything(eng: &Engine, rec: &mut EditRecord) -> prism_core::MaskLayer {
     let src = inst(eng, rec, "builtin.mask.luminance", |p| {
         p.set(
@@ -157,8 +144,6 @@ fn everything(eng: &Engine, rec: &mut EditRecord) -> prism_core::MaskLayer {
     layer(src, Combine::Add)
 }
 
-/// Tone followed by Presence renders what Basic rendered for the same values: the reference
-/// outputs were captured from `builtin.basic` (v4) before it was split.
 #[test]
 fn tone_then_presence_matches_the_old_basic() {
     let eng = engine();
@@ -171,8 +156,6 @@ fn tone_then_presence_matches_the_old_basic() {
     }
 }
 
-/// Inside a mask that covers everything, Tone then Presence still render what Basic did:
-/// Dehaze's airlight probe sees the mask's Tone before it, as Basic's saw its own.
 #[test]
 fn tone_then_presence_in_a_mask_matches_the_old_basic() {
     let eng = engine();
@@ -188,7 +171,6 @@ fn tone_then_presence_in_a_mask_matches_the_old_basic() {
         assert_reference(case, edits, &render(&eng, &rec), "in a mask");
     }
 
-    // A strong masked Tone under masked Dehaze: the mask's result is the stack's.
     let strong: &[(&str, f32)] = &[("tone.exposure", 1.5), ("presence.dehaze", 40.0)];
     let mut main = scene(&eng, "strong-main");
     let tone = push(&eng, &mut main, "builtin.tone", |_| {});
@@ -206,8 +188,6 @@ fn tone_then_presence_in_a_mask_matches_the_old_basic() {
     assert!(d < 1e-5, "masked Tone + Dehaze differs from the stack's by {d}");
 }
 
-/// A hidden Tone changes nothing, Dehaze's airlight included: Presence alone renders the
-/// Presence-only references.
 #[test]
 fn presence_under_a_hidden_tone_matches_the_old_basic() {
     let eng = engine();
@@ -225,8 +205,6 @@ fn presence_under_a_hidden_tone_matches_the_old_basic() {
     }
 }
 
-/// Tone then Presence render the same tiled as whole, with the halos of Texture, Clarity and
-/// Dehaze crossing the tool boundary.
 #[test]
 fn tone_then_presence_tile_like_the_whole() {
     let render_with = |tile: Option<u32>, case: &str, edits: &[(&str, f32)]| {
@@ -251,8 +229,6 @@ fn tone_then_presence_tile_like_the_whole() {
     }
 }
 
-/// Dehaze measures its airlight on Tone's output developed at the fixed probe size, never on
-/// the preview proxy: the same value with the proxy on and off.
 #[test]
 fn dehaze_after_tone_probes_the_same_with_the_proxy() {
     let edits: &[(&str, f32)] = &[("tone.exposure", 0.6), ("presence.dehaze", 45.0)];
@@ -270,7 +246,6 @@ fn dehaze_after_tone_probes_the_same_with_the_proxy() {
     assert_eq!(probe(true), probe(false));
 }
 
-/// A new Presence goes right after Tone, and a new White Balance below Tone.
 #[test]
 fn presence_is_added_right_after_tone() {
     let eng = engine();

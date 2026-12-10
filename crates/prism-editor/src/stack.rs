@@ -1,9 +1,5 @@
-//! The stack: [`Place`], entries, reorder / toggle / remove / reset, instance names and
-//! moving entries between lists.
-
 use super::*;
 
-/// Where tools live: the photo's stack, or one mask's adjustments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     Stack,
@@ -25,13 +21,10 @@ impl Place {
         }
     }
 
-    /// Where a new entry goes among this place's entries: on top, as in a stack (the last
-    /// entry applies last). Only the user reorders.
     pub(crate) fn insert_index(self, rec: &EditRecord) -> usize {
         self.entries(rec).len()
     }
 
-    /// Adds `inst` on top of this place's entries.
     pub(crate) fn insert(self, rec: &mut EditRecord, inst: Instance) {
         let at = self.insert_index(rec);
         if let Some(entries) = self.entries_mut(rec) {
@@ -40,15 +33,10 @@ impl Place {
     }
 }
 
-/// The place whose tools the tool row and panels edit: the open mask's adjustments in Mask
-/// mode (whether the mask or one of its layers is selected), else the photo's stack.
 pub(crate) fn place(s: &State) -> Place {
     s.masks.open_mask().map_or(Place::Stack, Place::Mask)
 }
 
-/// The stack entries whose result `inst` sees: those before it and, when it is in a mask,
-/// those before that mask and then, for an adjustment, the ones before it inside (mask entries
-/// see the whole image). A pending instance counts as inserted in its place.
 pub(crate) fn entries_before<'a>(
     rec: &'a EditRecord,
     inst: &Instance,
@@ -87,7 +75,6 @@ pub(crate) fn entries_before<'a>(
     out
 }
 
-/// A record whose output is what `inst` sees, in the linear working space.
 pub(crate) fn input_record(
     rec: &EditRecord,
     inst: &Instance,
@@ -100,7 +87,6 @@ pub(crate) fn input_record(
     with_stack(rec, stack)
 }
 
-/// `rec` with `stack` in place of its own, output in the linear working space.
 pub(crate) fn with_stack(rec: &EditRecord, stack: Vec<StackEntry>) -> EditRecord {
     EditRecord {
         format_version: rec.format_version,
@@ -119,9 +105,6 @@ pub(crate) fn with_stack(rec: &EditRecord, stack: Vec<StackEntry>) -> EditRecord
     }
 }
 
-/// Where the mask stacks around `inst` (an adjustment inside them, or pending in one) are:
-/// per level, outermost first, the entries holding that level's stack and its index there.
-/// Empty outside masks.
 pub(crate) fn mask_path<'a>(
     rec: &'a EditRecord,
     inst: &Instance,
@@ -152,7 +135,6 @@ pub(crate) fn mask_path<'a>(
     path
 }
 
-/// The mask stack at one level of a [`mask_path`].
 pub(crate) fn stack_at(level: (&[StackEntry], usize)) -> &MaskStack {
     match &level.0[level.1] {
         StackEntry::Masked(m) => m,
@@ -160,12 +142,6 @@ pub(crate) fn stack_at(level: (&[StackEntry], usize)) -> &MaskStack {
     }
 }
 
-/// The mask stacks around `inst` ([`mask_path`]), outermost first, and a record of only what
-/// their masks need: each stack keeps just the entries before the next one in, and the
-/// innermost keeps none (its mask is evaluated on its input, before its entries run). Their
-/// masks rendered from this record lie in the frame `inst` sees, as long as geometry runs
-/// outside masks. A disabled stack is kept as it is: its mask still says where `inst` acts, as
-/// its overlay does.
 pub(crate) fn enclosing_masks(
     rec: &EditRecord,
     inst: &Instance,
@@ -190,9 +166,6 @@ pub(crate) fn enclosing_masks(
     (ids, with_stack(rec, inner))
 }
 
-// ── edits ───────────────────────────────────────────────────────────
-
-/// The topmost instance of `tool` in the place being edited.
 pub(crate) fn topmost(s: &State, tool: &ToolId) -> Option<InstanceId> {
     let entries = place(s).entries(s.rec.as_ref()?);
     entries.iter().rev().find_map(|e| match e {
@@ -201,12 +174,9 @@ pub(crate) fn topmost(s: &State, tool: &ToolId) -> Option<InstanceId> {
     })
 }
 
-/// Selects the topmost instance of `tool` if it is already in the place being edited, closes
-/// its panel if it already owns the open panel, or opens a pending (not-yet-added) instance at
-/// defaults. A pending tool is only inserted on its first real parameter change.
 pub(crate) fn tap_tool(s: &mut State, tool: &ToolId) {
     let again = tool.clone();
-    if pending_guides::hold(s, move |s| tap_tool(s, &again)) {
+    if pending_guides::defer_until_settled(s, move |s| tap_tool(s, &again)) {
         return;
     }
     let open = match panel_view(s) {
@@ -226,7 +196,6 @@ pub(crate) fn tap_tool(s: &mut State, tool: &ToolId) {
     s.close_other_panels();
 }
 
-/// Opens the topmost instance of `tool` in the place being edited, or a pending one.
 pub(crate) fn open_tool(s: &mut State, tool: &ToolId) {
     let Some(next_id) = s.rec.as_ref().map(|r| r.next_id) else {
         return;
@@ -240,9 +209,6 @@ pub(crate) fn open_tool(s: &mut State, tool: &ToolId) {
     let Some(def) = eng.registry().tool(tool) else {
         return;
     };
-    // Reserve the next available InstanceId without mutating `rec.next_id` until commit:
-    // widget keys, `wheel_selection`, and active drag closures keep the same id across
-    // promotion into the stack so an active drag never drops mid-gesture.
     s.set_pending(Some(Instance {
         id: InstanceId(next_id),
         tool: def.id.clone(),
@@ -256,9 +222,6 @@ pub(crate) fn open_tool(s: &mut State, tool: &ToolId) {
     s.set_selected(None);
 }
 
-/// Commits a new default instance of `tool` to the place being edited, where its tool belongs,
-/// and opens it (the "+" in a tool header). Opening a tool from the tool bar stays pending
-/// instead ([`tap_tool`]).
 pub(crate) fn add_tool(s: &mut State, tool: &ToolId) {
     let Some(eng) = s.engine.clone() else { return };
     let Some(def) = eng.registry().tool(tool).cloned() else {
@@ -276,15 +239,10 @@ pub(crate) fn add_tool(s: &mut State, tool: &ToolId) {
     s.close_other_panels();
 }
 
-/// Moves entry `id` among the entries of `place` to `target_idx` (0 = first-applied / bottom,
-/// `len - 1` = last-applied / top). Validates the proposed stack against [`Engine::validate`]
-/// and refuses invalid moves (raw block entries, input-kind violations, or any
-/// `Issue::Error`) with a transient toast. Valid moves trigger exactly one [`Quality::Final`] render.
 pub(crate) fn reorder_entry(s: &mut State, place: Place, id: InstanceId, target_idx: usize) -> bool {
     let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
         return false;
     };
-    // Raw block entries (demosaic and mosaic tools) are fixed at the bottom.
     if let Some(raw) = &rec.raw
         && (raw.demosaic.id == id || raw.tools.iter().any(|t| t.id == id))
     {
@@ -363,7 +321,6 @@ pub(crate) fn remove_entry(s: &mut State, id: InstanceId) {
 }
 
 pub(crate) fn reset_entry(s: &mut State, id: InstanceId) {
-    // A pending tool is already at defaults; resetting it must not insert it into the stack.
     if s.pending.as_ref().is_some_and(|p| p.id == id) {
         return;
     }
@@ -377,8 +334,6 @@ pub(crate) fn reset_entry(s: &mut State, id: InstanceId) {
     });
 }
 
-/// The list holding entry `id`: a mask's entries, the stack, or (for a pending instance) those
-/// of `place`.
 pub(crate) fn entries_with(rec: &EditRecord, place: Place, id: InstanceId) -> &[StackEntry] {
     fn walk(entries: &[StackEntry], id: InstanceId) -> Option<&[StackEntry]> {
         if entries.iter().any(|e| e.id() == id) {
@@ -392,8 +347,6 @@ pub(crate) fn entries_with(rec: &EditRecord, place: Place, id: InstanceId) -> &[
     walk(&rec.stack, id).unwrap_or_else(|| place.entries(rec))
 }
 
-/// The instances of `tool` in one list of entries, bottom (first-applied) to top, each with
-/// its 1-based position in that list.
 pub(crate) fn tool_instances<'a>(entries: &'a [StackEntry], tool: &ToolId) -> Vec<(usize, &'a Instance)> {
     entries
         .iter()
@@ -405,8 +358,6 @@ pub(crate) fn tool_instances<'a>(entries: &'a [StackEntry], tool: &ToolId) -> Ve
         .collect()
 }
 
-/// The instances of `inst`'s tool where it is, first-applied first, each with its 1-based
-/// position there: among its mask's layers for a layer's source, else in its list of entries.
 pub(crate) fn siblings<'a>(rec: &'a EditRecord, place: Place, inst: &Instance) -> Vec<(usize, &'a Instance)> {
     if let Some((m, _)) = masks::layer(rec, inst.id) {
         let layers = m.mask.layers.iter().enumerate();
@@ -418,8 +369,6 @@ pub(crate) fn siblings<'a>(rec: &'a EditRecord, place: Place, inst: &Instance) -
     tool_instances(entries_with(rec, place, inst.id), &inst.tool)
 }
 
-/// An instance's display name: the user's own name when set ([`Instance::name`]), else
-/// [`default_instance_name`].
 pub(crate) fn instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
     match inst
         .name
@@ -432,9 +381,6 @@ pub(crate) fn instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> 
     }
 }
 
-/// The name an instance shows without one of its own: the tool name, numbered "Tone · 2" (in
-/// the order they apply) when the stack (or the mask it is in) holds several instances of the
-/// tool.
 pub(crate) fn default_instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
     let base = eng
         .registry()
@@ -448,8 +394,6 @@ pub(crate) fn default_instance_name(eng: &Engine, rec: &EditRecord, inst: &Insta
     }
 }
 
-/// Opens instance `id` in the tool panel (dropping an untouched pending instance), or the mask
-/// layer it is the source of.
 pub(crate) fn switch_instance(s: &mut State, id: InstanceId) {
     s.instance_menu = false;
     if s.rec
@@ -463,9 +407,6 @@ pub(crate) fn switch_instance(s: &mut State, id: InstanceId) {
     s.close_other_panels();
 }
 
-/// Deletes instance `id` from the instance dropdown. When it was the open instance, the panel
-/// moves to the nearest remaining instance of the same tool (by stack position, the one below
-/// on a tie), or, when none remain, to a fresh pending instance (a mask layer's panel closes).
 pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
     let Some(rec) = s.rec.as_ref() else { return };
     if masks::layer(rec, id).is_some() {
@@ -502,10 +443,6 @@ pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
     }
 }
 
-/// Moves entry `id` from wherever it is (the stack or a mask) into the entries of `to`, `at`
-/// rows from their top as the panel lists them (last applied first). Refuses anything but an
-/// adjustment going into a mask ([`moves_between_lists`]; any entry may leave one), and a move
-/// [`Engine::validate`] finds an error in (with a toast). One undo step.
 pub(crate) fn move_entry(s: &mut State, id: InstanceId, to: Place, at: usize) -> bool {
     let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
         return false;

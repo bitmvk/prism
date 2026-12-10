@@ -1,7 +1,3 @@
-//! The colour-grading tool's hue convention, measured through the engine: a wheel's `hue` is an
-//! HSV hue, the tint follows the OKLab hue of the colour wheel's saturated colour there, and v1
-//! edits (which stored the OKLab hue itself) keep their look when upgraded.
-
 mod common;
 
 use common::*;
@@ -12,7 +8,6 @@ const TOOL: &str = "builtin.color_grading";
 const WHEELS: [&str; 4] = ["shadows", "midtones", "highlights", "global"];
 const V1_WHEELS: [&str; 3] = ["shadows", "midtones", "highlights"];
 
-/// OKLab of a linear sRGB colour (Björn Ottosson's matrices).
 fn oklab([r, g, b]: [f32; 3]) -> [f32; 3] {
     let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
     let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
@@ -24,7 +19,6 @@ fn oklab([r, g, b]: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// The fully saturated sRGB colour at an HSV hue.
 fn hsv_ramp(hue: f32) -> [f32; 3] {
     let sector = hue.rem_euclid(360.0) / 60.0;
     let x = 1.0 - (sector % 2.0 - 1.0).abs();
@@ -38,9 +32,6 @@ fn hsv_ramp(hue: f32) -> [f32; 3] {
     }
 }
 
-/// The OKLab hue, in degrees, that a wheel hue should tint toward: that of the HSV ramp averaged
-/// over ±15° with triangular weights. Computed numerically from that definition, as a check on
-/// the shader's closed form.
 fn expected_tint_angle(hue: f32) -> f32 {
     const STEPS: i32 = 300;
     let mut sum = [0.0f64; 3];
@@ -58,12 +49,10 @@ fn expected_tint_angle(hue: f32) -> f32 {
     b.atan2(a).to_degrees()
 }
 
-/// Signed shortest turn from `b` to `a`, in degrees.
 fn hue_difference(a: f32, b: f32) -> f32 {
     (a - b + 180.0).rem_euclid(360.0) - 180.0
 }
 
-/// A mid-dark grey photo rendered to 16-bit sRGB, with an ungraded render to compare against.
 struct Grey {
     eng: Engine,
     rec: EditRecord,
@@ -87,14 +76,12 @@ impl Grey {
         oklab([p[0], p[1], p[2]].map(srgb_decode))
     }
 
-    /// How far the current stack moves the grey in OKLab a/b: (direction in degrees, length).
     fn shift(&self) -> (f32, f32) {
         let [_, a, b] = Self::lab(&self.eng, &self.rec);
         let (da, db) = (a - self.base[1], b - self.base[2]);
         (db.atan2(da).to_degrees(), da.hypot(db))
     }
 
-    /// The tone weight the shader gives each wheel on this grey at zero balance.
     fn weight(&self, wheel: &str) -> f32 {
         let t = self.base[0];
         let (shadows, highlights) = ((1.0 - t) * (1.0 - t), t * t);
@@ -106,7 +93,6 @@ impl Grey {
         }
     }
 
-    /// Replaces the stack with one colour-grading instance that has a single wheel set.
     fn grade(&mut self, wheel: &str, hue: f32, sat: f32) -> InstanceId {
         self.rec.stack.clear();
         push(&self.eng, &mut self.rec, TOOL, |p| {
@@ -118,7 +104,6 @@ impl Grey {
 #[test]
 fn tint_direction_follows_the_wheel_hue() {
     let mut grey = Grey::new("grading-hsv");
-    // Every 5°, which includes the six primaries and secondaries, on all three wheels.
     for step in 0..72 {
         let hue = step as f32 * 5.0;
         for wheel in WHEELS {
@@ -142,8 +127,6 @@ fn tint_direction_follows_the_wheel_hue() {
 
 #[test]
 fn global_wheel_applies_equally_across_all_tones() {
-    // Global tints dark shadows and bright highlights by the same OKLab chroma shift
-    // regardless of the balance slider.
     for (name, level) in [("dark", 0.04f32), ("mid", 0.2), ("bright", 0.65)] {
         let eng = engine();
         let mut rec = flat_record(&eng, &format!("grading-global-{name}"), level);
@@ -184,9 +167,6 @@ fn global_wheel_applies_equally_across_all_tones() {
 #[test]
 fn v1_edits_keep_their_tint_direction() {
     let mut grey = Grey::new("grading-v1");
-    // v1 applied `hue` as the OKLab angle itself. The extra angles are around red (where the
-    // search wraps) and pure blue (where the angle barely moves with the hue), and values outside
-    // 0..360.
     let hues = (0..72).map(|step| step as f32 * 5.0).chain([
         28.9, 28.966, 29.0, 263.9, 264.0, 264.06, 264.1, 359.99, -30.0, 400.0,
     ]);
@@ -198,7 +178,6 @@ fn v1_edits_keep_their_tint_direction() {
         };
         assert_eq!(inst.id, id);
         inst.tool_version = 1;
-        // Simulate a real v1 record (no `global` param saved yet).
         inst.params.0.remove("global");
         grey.eng.upgrade(&mut grey.rec);
         let StackEntry::Tool(inst) = &grey.rec.stack[0] else {
@@ -263,7 +242,6 @@ fn v2_edits_upgrade_to_v3_with_default_global() {
     );
     assert!(grey.eng.validate(&grey.rec).is_empty());
 
-    // An untouched v2 instance (no `global` key) upgrades cleanly to an identity v3 instance.
     let mut untouched = grey.rec.instance(&def);
     untouched.tool_version = 2;
     untouched.params.0.remove("global");
@@ -309,7 +287,6 @@ fn upgrading_leaves_wheels_without_a_tint_alone() {
         Some(WheelVal::default())
     );
 
-    // A wholly untouched v1 instance is still a no-op after the upgrade.
     inst.tool_version = 1;
     inst.params = def.default_params();
     inst.params.0.remove("global");

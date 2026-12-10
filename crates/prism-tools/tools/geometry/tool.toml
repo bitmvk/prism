@@ -1,13 +1,4 @@
 id = "builtin.geometry"
-# v3: `constrain` moved from `crop` to `geometry` (default false). While Geometry is
-# untouched, Crop & Rotate is always constrained; once any Geometry transform is edited,
-# `geometry.constrain` controls whether `geometry.scale` auto-fits to cover the crop.
-# v4: hidden `scale_manual` replaces the Scale heuristic; Guided Upright adds hidden
-# `guides` (input-frame point pairs) and the solved `guide_*` offsets. The lens focal is
-# read at render time from the source metadata, not saved in params.
-# v5: each guide gets `enabled` (default true); a hidden guide is left out of the solve.
-# v6: `constrain` defaults to true and alone decides whether `geometry.scale` auto-fits
-# (no more "always constrained while untouched"); v5 records migrate to render the same.
 version = 6
 name = "Geometry"
 icon = "icon.svg"
@@ -16,7 +7,6 @@ category = "geometry"
 
 identity_at_default = true
 
-# The hooks (point maps, crop handles, level linking, migrate) are in tool.luau.
 [luau]
 api = 1
 
@@ -24,10 +14,6 @@ api = 1
 type = "geometry"
 wgsl = "inverse.wgsl"
 changes_frame = true
-
-# Forward order (input -> output): distortion -> vertical/horizontal keystone -> rotate ->
-# aspect -> scale -> offset -> rotate 90° -> flip -> crop. Every parameter is a no-op at
-# its default.
 
 [[params]]
 key = "crop"
@@ -41,13 +27,11 @@ kind = { rect = { default = { min = { x = 0.0, y = 0.0 }, max = { x = 100.0, y =
 [[params.kind.struct.fields]]
 key = "aspect"
 label = "Aspect"
-# Ratios are orientation-free: `orientation` decides landscape or portrait.
 kind = { enum = { default = 0, options = ["Original", "Free", "1:1", "4:5", "5:7", "3:4", "2:3", "9:16"] } }
 
 [[params.kind.struct.fields]]
 key = "orientation"
 label = "Orientation"
-# Auto follows the (rotated) photo.
 kind = { enum = { default = 0, options = ["Auto", "Landscape", "Portrait"] } }
 
 [[params.kind.struct.fields]]
@@ -125,9 +109,6 @@ label = "Manual scale"
 hidden = true
 kind = { bool = { default = false } }
 
-# Guided Upright. Guides are two points in the tool's input frame (pre-transform); the
-# solved offsets below are added to the matching visible sliders for rendering only. A
-# guide with `enabled` false is kept but left out of the solve.
 [[params.kind.struct.fields]]
 key = "guides"
 label = "Guides"

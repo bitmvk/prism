@@ -1,14 +1,3 @@
-//! Tool packages: a folder with `tool.toml` (manifest + param schema), an icon, WGSL and
-//! optionally `tool.luau` (CPU hooks, `docs/formats/tool-luau.md`). Callbacks are attached
-//! afterwards: by Rust code for built-ins, by the `prism-luau` crate from [`ToolDef::luau`]
-//! for the rest. This crate only reads the script; it never runs it. Packages ship
-//! their shaders as readable WGSL source (a rule of the format; `docs/formats/tool-shaders.md`
-//! is the shader contract).
-//!
-//! `#include "path"` in WGSL resolves from the package root, never relative to the including
-//! file, so a shared helper is written the same way from every package file. Paths under
-//! `core/` name the app's opt-in WGSL modules instead ([`crate::wgsl::core_module`]).
-
 use crate::params::{ParamKind, ParamSpec, Params, Unit};
 use crate::tool::{
     Advisory, BakeMode, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, GeometryDef, HaloFn, Icon,
@@ -18,37 +7,10 @@ use serde::Deserialize;
 use std::path::Path;
 use std::sync::Arc;
 
-/// The tool package format this build reads: the `tool.toml` grammar ([`ToolDef::from_files`])
-/// and the WGSL prelude and bindings the core assembles a package's shaders with
-/// ([`crate::wgsl`]). A tool source's index states the version each package needs
-/// (`requires.package`), and the app lists a package that needs a newer one as "Needs a
-/// newer Prism" instead of installing it.
-///
-/// Bump it when a package written for the new build could fail to load or compile on an
-/// older one: a new manifest key, tool kind or param kind, or a new function or binding in
-/// the prelude or a `core/` module. Changes that only add checks, or touch nothing a package
-/// can name, don't need it.
-///
-/// It is also the version of the tool shader contract (`docs/formats/tool-shaders.md`): the
-/// shader forms, the prelude and `core/` modules, the generated names and the checks. The
-/// contract has no number of its own because shaders only ever ship inside packages: a second
-/// number would need its own field in the index and would move with this one anyway, since a
-/// contract change is a package change.
-///
-/// History:
-/// - 1: the first published format (tool sources, step 1), after the tool API cleanup
-///   (`docs/plans/tool-api-cleanup.md`) and the shader contract's `run` pass form, `PassCtx`
-///   and `loop_budget`.
-/// - 2: the `[luau]` table and `tool.luau` (Luau hooks, [`LUAU_API`]).
 pub const PACKAGE_VERSION: u32 = 2;
 
-/// The Luau hook API versions this build runs (`[luau] api` in `tool.toml`, `requires.luau`
-/// in a source's index). A package naming another version doesn't load. The API is
-/// described in `docs/formats/tool-luau.md`: adding a hook or a `ctx` field keeps the
-/// version, changing or removing anything needs a new one.
 pub const LUAU_API: std::ops::RangeInclusive<u32> = 1..=1;
 
-/// The file holding a package's Luau hooks.
 pub const LUAU_FILE: &str = "tool.luau";
 
 #[derive(Debug, thiserror::Error)]
@@ -57,15 +19,12 @@ pub enum PackageError {
     MissingFile(String),
     #[error("tool.toml: {0}")]
     Manifest(#[from] toml::de::Error),
-    /// `[luau] api` names a version outside [`LUAU_API`]: the package needs another app.
     #[error("`[luau] api = {0}`: this app runs Luau API {start}..={end}", start = LUAU_API.start(), end = LUAU_API.end())]
     LuauApi(u32),
     #[error("{0}")]
     Invalid(String),
 }
 
-/// `tool.toml`. Unknown keys are refused (here and in every table below), so a typo fails
-/// the load instead of being ignored.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -73,88 +32,47 @@ struct Manifest {
     version: u32,
     name: String,
     icon: String,
-    /// `"rgb"` (the default), `"mosaic"` (raw block tools) or `"mask"` (mask modifiers).
     #[serde(default = "rgb")]
     input: InputKind,
-    /// `"image"` (the default) or `"mask"` (mask sources and modifiers).
     #[serde(default = "image")]
     output: ToolOutput,
-    /// Where a new instance goes: `"early"`, `"middle"` (the default) or `"late"`.
     #[serde(default = "middle")]
     placement: Placement,
-    /// The tools browser section: one of "light", "color", "effects", "detail", "optics",
-    /// "geometry", "masking" (any other value is refused). Without it the tool is listed only
-    /// under All.
     #[serde(default)]
     category: Option<Category>,
-    /// `gesture = false` keeps every slider of the tool out of the app's drag-on-the-photo
-    /// adjustment; a single slider opts out with its own `gesture = false`.
     #[serde(default = "yes")]
     gesture: bool,
-    /// Opt in when the tool's default params are a no-op (exposure 0, radius 0, an
-    /// identity matrix…). The engine then skips an instance whose params still equal
-    /// `ToolDef::default_params()` and its opacity/blend are default: no dispatch, no
-    /// halo, no geometry step, and no fusion break. Only set it when a stack with the
-    /// tool at its defaults must render the same image as the same stack without it
-    /// (skipping makes that exact). Not allowed on demosaic tools.
     #[serde(default)]
     identity_at_default: bool,
     #[serde(default)]
     advisories: Vec<Advisory>,
     #[serde(default)]
     params: Vec<ParamSpec>,
-    /// A top-level enum param with `icons` whose selected option's icon stands for the tool
-    /// ([`ToolDef::icon_from`]).
     #[serde(default)]
     icon_from: Option<String>,
     #[serde(default)]
     halo: Option<HaloManifest>,
-    /// Loop iterations each invocation of the tool's shaders may run
-    /// ([`crate::wgsl::budget`]). Without it the tool gets
-    /// [`crate::wgsl::budget::DEFAULT_LOOP_BUDGET`]; at most
-    /// [`crate::wgsl::budget::MAX_LOOP_BUDGET`].
     #[serde(default)]
     loop_budget: Option<u32>,
-    /// `[luau] api = 1`: the package has `tool.luau` hooks written against that API version.
-    /// Required exactly when the package has a `tool.luau`.
     #[serde(default)]
     luau: Option<LuauManifest>,
-    /// When the app runs the tool's `bake`: `"auto"` (the default) or `"manual"`
-    /// ([`BakeMode`]). Allowed only on a tool with a bake hook, which this crate can't see:
-    /// [`ToolDef::check_bake`] refuses it once the callbacks are attached.
     #[serde(default)]
     bake: Option<BakeMode>,
-    /// The top-level params a bake reads (`bake_params = ["model"]`): only their changes
-    /// make a bake stale ([`ToolDef::bake_params`]). Every param when absent. Each must be a
-    /// param of the tool, listed once; like `bake`, it needs a bake hook.
     #[serde(default)]
     bake_params: Option<Vec<String>>,
-    /// The top-level params `probe` reads (`probe_params = ["dehaze"]`): the engine keeps a
-    /// probe's result while only other params change ([`ToolDef::probe_params`]). Every param
-    /// when absent. Checked like `bake_params`; it needs a `probe` hook.
     #[serde(default)]
     probe_params: Option<Vec<String>>,
-    /// The param path of the control the tool's eyedropper button sits on (`pick =
-    /// "temperature"`): a top-level param, or a field of a `struct` param (`"band.hue"`),
-    /// not a path through a `list`. A pick there runs the `pick` hook
-    /// (`docs/formats/tool-luau.md`), which this key needs, and which needs this key
-    /// ([`ToolDef::check_hooks`]).
     #[serde(default)]
     pick: Option<String>,
     kind: KindManifest,
 }
 
-/// `[luau]` in `tool.toml`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LuauManifest {
-    /// The Luau hook API version ([`LUAU_API`]).
     api: u32,
 }
 
-/// Pixels of context a tool needs around each output pixel (drives tiling):
-/// `halo = 2`, or `halo = { param = "radius", factor = 3.0, add = 2 }` for
-/// `ceil(radius_in_render_px * factor + add)`.
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum HaloManifest {
@@ -168,15 +86,11 @@ enum HaloManifest {
     },
 }
 
-/// `[kind]`: `type` is `"pixel"`, `"filter"`, `"demosaic"` or `"geometry"`.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum KindManifest {
     Pixel {
         wgsl: String,
-        /// Mask sources only: the response reads the image (`px`), not just geometry.
-        /// The core evaluates these once at a fixed analysis resolution (see
-        /// [`crate::tool::ToolKind::Pixel`]); `true` is rejected on image tools.
         #[serde(default)]
         reads_image: bool,
     },
@@ -189,12 +103,10 @@ enum KindManifest {
     },
     Demosaic {
         passes: Vec<PassManifest>,
-        /// CFA pattern sizes handled, e.g. `[[2, 2]]`. Omit for any pattern.
         #[serde(default)]
         patterns: Vec<[u32; 2]>,
     },
     Geometry {
-        /// The inverse map, `fn inverse(out_pos: vec2f, ctx: PixelCtx, p: Params) -> vec2f`.
         wgsl: String,
         #[serde(default)]
         changes_frame: bool,
@@ -206,7 +118,6 @@ enum KindManifest {
 struct PassManifest {
     name: String,
     wgsl: String,
-    /// Textures besides `core_input` (always bound): `"mask"` and intermediates.
     #[serde(default)]
     reads: Vec<String>,
     writes: WriteManifest,
@@ -253,10 +164,7 @@ fn tex_ref(s: &str) -> TexRef {
     }
 }
 
-/// Normalises an `#include` path for lookup, dedup and error messages. Includes always
-/// resolve from the package root (never relative to the including file), so `.` segments and
-/// repeated or leading slashes are dropped. `..` is refused: it could leave the package.
-fn normalize_include(path: &str) -> Result<String, PackageError> {
+fn normalize_include_from_package_root(path: &str) -> Result<String, PackageError> {
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
@@ -277,18 +185,8 @@ fn normalize_include(path: &str) -> Result<String, PackageError> {
     Ok(parts.join("/"))
 }
 
-/// Largest a shader file may be with its includes expanded. The built-ins' largest is
-/// under 8 KB; the limit only keeps a package from making the app parse megabytes.
 pub const MAX_SHADER_BYTES: usize = 256 << 10;
 
-/// Expands `#include "path"` lines in a WGSL source using `text`. Paths resolve from the
-/// package root, except `core/…`, which are the core's opt-in modules. Each file is emitted
-/// at most once per shader (preventing duplicate declarations when two helpers include the
-/// same file). A trailing `// comment` after the closing quote is allowed. Cyclic includes
-/// return `PackageError::Invalid`, and so does a result over [`MAX_SHADER_BYTES`].
-///
-/// The result keeps a source map: a [`crate::wgsl::line_marker`] wherever the text switches
-/// files, so shader errors name the author's file and line, not the expanded text's.
 fn expand_wgsl(
     name: &str,
     text: &dyn Fn(&str) -> Result<String, PackageError>,
@@ -298,7 +196,7 @@ fn expand_wgsl(
         name: &str,
         text: &dyn Fn(&str) -> Result<String, PackageError>,
         stack: &mut Vec<String>,
-        included: &mut std::collections::HashSet<String>,
+        emitted_once_per_shader: &mut std::collections::HashSet<String>,
         out: &mut String,
     ) -> Result<(), PackageError> {
         if stack.iter().any(|s| s == name) {
@@ -306,14 +204,13 @@ fn expand_wgsl(
                 "cyclic WGSL #include involving `{name}`"
             )));
         }
-        // Where the include of `name` is, for errors about it.
-        let from = stack.last().map(|f| format!(" (included from `{f}`)")).unwrap_or_default();
+        let included_from = stack.last().map(|f| format!(" (included from `{f}`)")).unwrap_or_default();
         let src = match name.strip_prefix("core/") {
             Some(_) => crate::wgsl::core_module(name)
-                .ok_or_else(|| PackageError::Invalid(format!("no core WGSL module `{name}`{from}")))?
+                .ok_or_else(|| PackageError::Invalid(format!("no core WGSL module `{name}`{included_from}")))?
                 .to_string(),
             None => text(name).map_err(|e| match e {
-                PackageError::MissingFile(f) => PackageError::MissingFile(format!("{f}{from}")),
+                PackageError::MissingFile(f) => PackageError::MissingFile(format!("{f}{included_from}")),
                 e => e,
             })?,
         };
@@ -338,15 +235,13 @@ fn expand_wgsl(
                 if !(tail.is_empty() || tail.starts_with("//")) {
                     return Err(malformed());
                 }
-                let inc = normalize_include(inc)
+                let inc = normalize_include_from_package_root(inc)
                     .map_err(|e| PackageError::Invalid(format!("{name}:{}: {e}", i + 1)))?;
-                if included.insert(inc.clone()) {
-                    walk(&inc, text, stack, included, out)?;
-                    // Back in this file: the next line is line i + 2.
+                if emitted_once_per_shader.insert(inc.clone()) {
+                    walk(&inc, text, stack, emitted_once_per_shader, out)?;
                     out.push_str(&line_marker(i + 2, name));
                     out.push('\n');
                 } else {
-                    // Keep the line count: the include line becomes empty.
                     out.push('\n');
                 }
             } else {
@@ -359,9 +254,9 @@ fn expand_wgsl(
     }
     let mut out = String::new();
     let mut stack = Vec::new();
-    let mut included = std::collections::HashSet::new();
-    let name = normalize_include(name)?;
-    walk(&name, text, &mut stack, &mut included, &mut out)?;
+    let mut emitted_once_per_shader = std::collections::HashSet::new();
+    let name = normalize_include_from_package_root(name)?;
+    walk(&name, text, &mut stack, &mut emitted_once_per_shader, &mut out)?;
     if out.len() > MAX_SHADER_BYTES {
         return Err(PackageError::Invalid(format!(
             "`{name}` is over {} KB with its includes",
@@ -371,8 +266,6 @@ fn expand_wgsl(
     Ok(out)
 }
 
-/// Loads the icon files that enum params name in `icons`, anywhere in `params` (struct
-/// fields and list items included). Each enum must name one icon per option.
 fn option_icons(
     params: &[ParamSpec],
     load: &dyn Fn(&str) -> Result<Icon, PackageError>,
@@ -415,21 +308,19 @@ fn option_icons(
     Ok(out)
 }
 
-/// Whether dotted `path` names a param of `specs`, or a field of one of their struct params.
-fn names_field(specs: &[ParamSpec], path: &str) -> bool {
+fn names_param_or_struct_field(specs: &[ParamSpec], path: &str) -> bool {
     let (key, rest) = path.split_once('.').map_or((path, None), |(k, r)| (k, Some(r)));
     let Some(spec) = specs.iter().find(|s| s.key == key) else {
         return false;
     };
     match (rest, &spec.kind) {
         (None, _) => true,
-        (Some(rest), ParamKind::Struct { fields }) => names_field(fields, rest),
+        (Some(rest), ParamKind::Struct { fields }) => names_param_or_struct_field(fields, rest),
         _ => false,
     }
 }
 
 impl ToolDef {
-    /// Builds a tool from package files provided by `read` (relative names → bytes).
     pub fn from_files(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<ToolDef, PackageError> {
         let text = |name: &str| -> Result<String, PackageError> {
             let b = read(name).ok_or_else(|| PackageError::MissingFile(name.to_string()))?;
@@ -570,7 +461,7 @@ impl ToolDef {
             }
         }
         if let Some(path) = &m.pick
-            && !names_field(&m.params, path)
+            && !names_param_or_struct_field(&m.params, path)
         {
             return Err(PackageError::Invalid(format!(
                 "pick names `{path}`, which is not a param or a field of a struct param"
@@ -619,13 +510,12 @@ impl ToolDef {
             {
                 return None;
             }
-            // Resolve symlinks and refuse any file that points outside the package: a
-            // package may include its own files, never arbitrary ones on disk.
-            let path = root.join(rel).canonicalize().ok()?;
-            if !path.starts_with(&root) {
+            let resolved_through_symlinks = root.join(rel).canonicalize().ok()?;
+            let stays_inside_the_package = resolved_through_symlinks.starts_with(&root);
+            if !stays_inside_the_package {
                 return None;
             }
-            std::fs::read(path).ok()
+            std::fs::read(resolved_through_symlinks).ok()
         })
     }
 }
@@ -665,7 +555,6 @@ writes = { name = "out", format = "rgba32f" }
         haystack.matches(needle).count()
     }
 
-    /// [`MANIFEST`] with `icon_from` and an enum param whose icons are `icons`.
     fn with_mode(icon_from: &str, icons: &str) -> String {
         MANIFEST.replace(
             "placement = \"middle\"\n",
@@ -751,10 +640,9 @@ writes = { name = "out", format = "rgba32f" }
         assert_eq!(with("bake = \"auto\"").unwrap().bake, Some(BakeMode::Auto));
         assert_eq!(with("bake = \"manual\"").unwrap().bake, Some(BakeMode::Manual));
         assert!(with("bake = \"later\"").is_err(), "only auto or manual");
-        // Without a bake callback no mode applies, and a declared one is refused.
         let manual = with("bake = \"manual\"").unwrap();
-        assert_eq!(manual.bake_mode(), None);
-        assert!(manual.check_hooks().is_err());
+        assert_eq!(manual.bake_mode(), None, "without a bake callback no mode applies");
+        assert!(manual.check_hooks().is_err(), "a declared mode needs a bake hook");
         assert!(with("").unwrap().check_hooks().is_ok());
     }
 
@@ -780,8 +668,7 @@ writes = { name = "out", format = "rgba32f" }
         assert!(unknown.contains("unknown param `nope`"), "{unknown}");
         let twice = with("bake_params = [\"amount\", \"amount\"]").unwrap_err().to_string();
         assert!(twice.contains("`amount` twice"), "{twice}");
-        // Like `bake`, it needs a bake hook.
-        assert!(one.check_hooks().unwrap_err().contains("bake_params"));
+        assert!(one.check_hooks().unwrap_err().contains("bake_params"), "bake_params needs a bake hook");
     }
 
     #[test]
@@ -808,8 +695,7 @@ writes = { name = "out", format = "rgba32f" }
         assert!(unknown.contains("probe_params names unknown param `nope`"), "{unknown}");
         let twice = with("probe_params = [\"amount\", \"amount\"]").unwrap_err().to_string();
         assert!(twice.contains("`amount` twice"), "{twice}");
-        // It needs a probe hook.
-        assert!(one.check_hooks().unwrap_err().contains("probe_params"));
+        assert!(one.check_hooks().unwrap_err().contains("probe_params"), "probe_params needs a probe hook");
     }
 
     #[test]
@@ -840,7 +726,6 @@ writes = { name = "out", format = "rgba32f" }
             let e = r.unwrap_err().to_string();
             assert!(e.contains(&format!("pick names `{bad}`")), "{e}");
         }
-        // The key needs the hook, and the hook the key.
         assert!(top.check_hooks().unwrap_err().contains("`pick` in tool.toml"));
         let mut hook = with("").unwrap();
         hook.callbacks.pick = Some(Arc::new(|_, _, _, _| Default::default()));
@@ -934,7 +819,6 @@ writes = { name = "out", format = "rgba32f" }
             other => panic!("expected the escaping include to be refused, got {other:?}"),
         }
 
-        // A symlink that stays inside the package is fine.
         std::fs::write(pkg.join("real.wgsl"), "// inside\n").unwrap();
         symlink(pkg.join("real.wgsl"), pkg.join("inside.wgsl")).unwrap();
         std::fs::write(
@@ -942,7 +826,7 @@ writes = { name = "out", format = "rgba32f" }
             "#include \"inside.wgsl\"\nfn main() {}\n",
         )
         .unwrap();
-        ToolDef::from_dir(&pkg).unwrap();
+        ToolDef::from_dir(&pkg).expect("a symlink that stays inside the package is fine");
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -989,14 +873,13 @@ writes = { name = "out", format = "rgba32f" }
              kind = {{ float = {{ default = 0.0, min = 0.0, max = 1.0, unti = \"stops\" }} }}\n"
         );
         assert!(matches!(load(kind_field), Err(PackageError::Manifest(_))), "a param kind");
-        // The old geometry and mask modifier grammar is gone.
         let geometry = MANIFEST.replace(
             "type = \"filter\"",
             "type = \"geometry\"\nmap = \"analytic\"\ninverse_wgsl = \"main.wgsl\"",
         );
-        assert!(matches!(load(geometry), Err(PackageError::Manifest(_))), "map");
+        assert!(matches!(load(geometry), Err(PackageError::Manifest(_))), "the old geometry `map` grammar is gone");
         let modifier = MANIFEST.replace("type = \"filter\"", "type = \"mask_modifier\"");
-        assert!(matches!(load(modifier), Err(PackageError::Manifest(_))), "mask_modifier");
+        assert!(matches!(load(modifier), Err(PackageError::Manifest(_))), "the old mask_modifier kind is gone");
     }
 
     #[test]
@@ -1019,9 +902,8 @@ writes = { name = "out", format = "rgba32f" }
         let labels: Vec<_> = options.iter().map(|o| o.label.as_str()).collect();
         assert_eq!(keys, ["as_shot", "4_5", "90", "custom_light", "fill_light"]);
         assert_eq!(labels, ["As Shot", "4:5", "90°", "Custom", "Fill Light"]);
-        // Saved edits keep the option's index.
         let v = crate::params::ParamValue::Enum(3);
-        assert_eq!(serde_json::to_string(&v).unwrap(), r#"{"enum":3}"#);
+        assert_eq!(serde_json::to_string(&v).unwrap(), r#"{"enum":3}"#, "saved edits keep the option's index");
     }
 
     #[test]
@@ -1109,9 +991,16 @@ kind = { float = { default = 0.0, min = -10.0, max = 10.0 } }
         };
         assert!(!fields[0].hidden);
         assert!(fields[1].hidden);
-        // Defaults still include hidden params and struct fields.
         let defaults = def.default_params();
-        assert_eq!(defaults.get::<bool>("secret"), Some(false));
-        assert_eq!(defaults.get_at_as::<f32>("group.internal"), Some(0.0));
+        assert_eq!(
+            defaults.get::<bool>("secret"),
+            Some(false),
+            "defaults still include hidden params"
+        );
+        assert_eq!(
+            defaults.get_at_as::<f32>("group.internal"),
+            Some(0.0),
+            "defaults still include hidden struct fields"
+        );
     }
 }

@@ -1,9 +1,3 @@
-//! Coordinates, sizes and small matrix math.
-//!
-//! Positions (`Pt`) are normalized to the ORIGINAL image's long edge: a 6000×4000 source
-//! spans `0..1.0 × 0..0.667`. The origin is the top-left of the frame at the point in the
-//! stack where the position is used. Positions are never mapped through geometry tools.
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -63,7 +57,6 @@ impl Size {
     }
 }
 
-/// Row-major 3×3 matrix. Color math runs in f64 on the CPU and is uploaded as f32.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mat3(pub [[f64; 3]; 3]);
 
@@ -72,6 +65,9 @@ impl Default for Mat3 {
         Self::IDENTITY
     }
 }
+
+const SINGULAR_DETERMINANT: f64 = 1e-14;
+const SINGULAR_PIVOT: f64 = 1e-12;
 
 impl Mat3 {
     pub const IDENTITY: Mat3 = Mat3([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
@@ -121,7 +117,7 @@ impl Mat3 {
 
     pub fn inverse(&self) -> Option<Mat3> {
         let d = self.det();
-        if d.abs() < 1e-14 {
+        if d.abs() < SINGULAR_DETERMINANT {
             return None;
         }
         let m = &self.0;
@@ -133,8 +129,6 @@ impl Mat3 {
         ]))
     }
 
-    /// `x` with `self · x = b`, by Gaussian elimination with partial pivoting; `None` when
-    /// a pivot is below 1e-12 (singular, or close to it).
     pub fn solve(&self, mut b: [f64; 3]) -> Option<[f64; 3]> {
         let mut a = self.0;
         for col in 0..3 {
@@ -161,7 +155,6 @@ impl Mat3 {
         Some(x)
     }
 
-    /// Column-major f32 with WGSL `mat3x3f` padding (3 columns × vec4).
     pub fn to_wgsl(&self) -> [f32; 12] {
         let m = &self.0;
         let mut out = [0.0f32; 12];
@@ -174,40 +167,37 @@ impl Mat3 {
     }
 }
 
-/// 2D affine rotation helper used by tools and handle mapping.
 pub fn rotate(p: Pt, degrees: f32, center: Pt) -> Pt {
     let (s, c) = degrees.to_radians().sin_cos();
     let (dx, dy) = (p.x - center.x, p.y - center.y);
     Pt::new(center.x + dx * c - dy * s, center.y + dx * s + dy * c)
 }
 
-/// Four-point homography mapping `from[i]` to `to[i]`.
-#[allow(clippy::needless_range_loop)] // index-based Gaussian elimination reads clearer
+#[allow(clippy::needless_range_loop)]
 pub fn homography(from: [Pt; 4], to: [Pt; 4]) -> Option<Mat3> {
-    // Solve the 8×8 system with Gaussian elimination.
-    let mut a = [[0.0f64; 9]; 8];
+    let mut augmented_8x9 = [[0.0f64; 9]; 8];
     for i in 0..4 {
         let (x, y) = (from[i].x as f64, from[i].y as f64);
         let (u, v) = (to[i].x as f64, to[i].y as f64);
-        a[2 * i] = [x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y, u];
-        a[2 * i + 1] = [0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y, v];
+        augmented_8x9[2 * i] = [x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y, u];
+        augmented_8x9[2 * i + 1] = [0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y, v];
     }
     for col in 0..8 {
-        let piv = (col..8).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
-        if a[piv][col].abs() < 1e-12 {
+        let piv = (col..8).max_by(|&i, &j| augmented_8x9[i][col].abs().total_cmp(&augmented_8x9[j][col].abs()))?;
+        if augmented_8x9[piv][col].abs() < SINGULAR_PIVOT {
             return None;
         }
-        a.swap(col, piv);
+        augmented_8x9.swap(col, piv);
         for row in 0..8 {
             if row != col {
-                let f = a[row][col] / a[col][col];
+                let f = augmented_8x9[row][col] / augmented_8x9[col][col];
                 for k in col..9 {
-                    a[row][k] -= f * a[col][k];
+                    augmented_8x9[row][k] -= f * augmented_8x9[col][k];
                 }
             }
         }
     }
-    let h: Vec<f64> = (0..8).map(|i| a[i][8] / a[i][i]).collect();
+    let h: Vec<f64> = (0..8).map(|i| augmented_8x9[i][8] / augmented_8x9[i][i]).collect();
     Some(Mat3([
         [h[0], h[1], h[2]],
         [h[3], h[4], h[5]],
@@ -215,23 +205,25 @@ pub fn homography(from: [Pt; 4], to: [Pt; 4]) -> Option<Mat3> {
     ]))
 }
 
-/// Numerically inverts `f` at `target` (Newton with a finite-difference Jacobian).
-/// Used when a geometry tool provides only its inverse map.
 pub fn solve_inverse(f: &dyn Fn(Pt) -> Pt, target: Pt) -> Pt {
+    const MAX_ITERATIONS: usize = 32;
+    const CONVERGED_ERROR: f32 = 1e-7;
+    const FINITE_DIFFERENCE_STEP: f32 = 1e-4;
+    const SINGULAR_JACOBIAN: f32 = 1e-12;
     let mut p = target;
-    for _ in 0..32 {
+    for _ in 0..MAX_ITERATIONS {
         let fp = f(p);
         let (ex, ey) = (fp.x - target.x, fp.y - target.y);
-        if ex.abs() < 1e-7 && ey.abs() < 1e-7 {
+        if ex.abs() < CONVERGED_ERROR && ey.abs() < CONVERGED_ERROR {
             break;
         }
-        let h = 1e-4;
+        let h = FINITE_DIFFERENCE_STEP;
         let fx = f(Pt::new(p.x + h, p.y));
         let fy = f(Pt::new(p.x, p.y + h));
         let (a, b) = ((fx.x - fp.x) / h, (fy.x - fp.x) / h);
         let (c, d) = ((fx.y - fp.y) / h, (fy.y - fp.y) / h);
         let det = a * d - b * c;
-        if det.abs() < 1e-12 {
+        if det.abs() < SINGULAR_JACOBIAN {
             break;
         }
         p.x -= (d * ex - b * ey) / det;
