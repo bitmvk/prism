@@ -1014,7 +1014,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         let id = inst.id();
         rec.stack.insert(idx, StackEntry::Tool(inst));
         for (path, val) in params {
-            eng.set_param(&mut rec, id, &ParamPath::parse(&path).unwrap(), val)
+            eng.set_param(&mut rec, id, &ParamPath::parse(path).unwrap(), val)
                 .unwrap();
         }
     }
@@ -3380,7 +3380,7 @@ fn a_warped_fit_layer_fills_its_whole_frame() {
         ("geometry.constrain", ParamValue::Bool(false)),
         ("geometry.rotate", ParamValue::Float(20.0)),
     ] {
-        eng.set_param(&mut after, id, &ParamPath::parse(&path).unwrap(), v).unwrap();
+        eng.set_param(&mut after, id, &ParamPath::parse(path).unwrap(), v).unwrap();
     }
     let map = eng.output_map(&before, &after).unwrap().expect("a geometry map");
     let warp = Warp::new(&map).expect("the tilt moves pixels");

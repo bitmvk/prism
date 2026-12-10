@@ -66,7 +66,7 @@ fn crop_and_aspect_change_output_frame_size_exactly() {
 }
 
 fn geom_f(rec: &prism_core::EditRecord, id: prism_core::InstanceId, path: &str) -> f32 {
-    rec.find(id).unwrap().params.at_as(&prism_core::ParamPath::parse(&path).unwrap()).unwrap()
+    rec.find(id).unwrap().params.at_as(&prism_core::ParamPath::parse(path).unwrap()).unwrap()
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn level_one_edits_write_level_two_values_through_set_param() {
     let mut rec = pattern_record(&eng, "geom-link");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), v).unwrap()
+        eng.set_param(rec, id, &ParamPath::parse(path).unwrap(), v).unwrap()
     };
 
     set(&mut rec, "crop.straighten", ParamValue::Float(10.0));
@@ -954,7 +954,7 @@ fn whole_struct_writes_keep_straighten_and_rotate_in_sync() {
     let mut rec = pattern_record(&eng, "geom-whole");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let map =
-        |rec: &prism_core::EditRecord, key: &str| match rec.find(id).unwrap().params.at(&prism_core::ParamPath::parse(&key).unwrap()) {
+        |rec: &prism_core::EditRecord, key: &str| match rec.find(id).unwrap().params.at(&prism_core::ParamPath::parse(key).unwrap()) {
             Some(ParamValue::Struct(m)) => m.clone(),
             _ => panic!("missing struct {key}"),
         };
@@ -1258,7 +1258,7 @@ fn constrain_switch_alone_decides_autofit_and_straighten_never_refits() {
     let mut rec = flat_record(&eng, "geom-constrain-switch", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), v).unwrap();
+        eng.set_param(rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
     };
     let constrain = |rec: &prism_core::EditRecord| {
         rec.find(id)
@@ -1314,7 +1314,7 @@ fn hand_set_scale_survives_crop_changes_while_off_and_reset_refits_while_on() {
     let mut rec = flat_record(&eng, "geom-scale-manual", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), v).unwrap();
+        eng.set_param(rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
     };
     let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
 
@@ -1527,7 +1527,7 @@ fn constrained_move_reaches_the_frame(name: &str, setup: &[(&str, ParamValue)]) 
     let mut base = pattern_record(&eng, name);
     let id = push(&eng, &mut base, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), v).unwrap();
+        eng.set_param(rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
     };
     for (path, v) in setup {
         set(&mut base, path, v.clone());
@@ -1616,7 +1616,7 @@ fn constrain_fit_follows_the_box_size() {
     let mut rec = pattern_record(&eng, "geom-shrink-refit");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), v).unwrap();
+        eng.set_param(rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
     };
     set(&mut rec, "crop.aspect", ParamValue::Enum("free".into()));
     set(&mut rec, "geometry.rotate", ParamValue::Float(10.0));
@@ -1676,7 +1676,7 @@ fn guided_upright_solves_hidden_offsets_and_respects_constrain() {
     let mut rec = flat_record(&eng, "geom-guided", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), v).unwrap();
+        eng.set_param(rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
     };
     let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
     set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
@@ -1728,7 +1728,7 @@ fn guided_upright_four_guides_solve_keystone_and_re_solve_on_move() {
     let mut rec = flat_record(&eng, "geom-guided4", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), v).unwrap();
+        eng.set_param(rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
     };
     let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
 
@@ -1778,7 +1778,7 @@ fn keystone_uses_the_lens_focal_without_saving_it() {
             ("geometry.constrain", ParamValue::Bool(false)),
             ("geometry.vertical", ParamValue::Float(30.0)),
         ] {
-            eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), v).unwrap();
+            eng.set_param(rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
         }
     }
     assert_eq!(
@@ -1841,7 +1841,7 @@ fn clearing_guides_and_zeroing_sliders_returns_to_identity() {
         .unwrap()
         .clone();
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), v).unwrap();
+        eng.set_param(rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
     };
     set(&mut rec, "geometry.vertical", ParamValue::Float(12.0));
     set(
@@ -1865,7 +1865,7 @@ fn crop_turns_after_the_transform_keep_the_guided_solution() {
     let mut rec = flat_record(&eng, "geom-guided-orient", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), v).unwrap();
+        eng.set_param(rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
     };
     let offsets = |rec: &prism_core::EditRecord| {
         let p = &rec.find(id).unwrap().params;
@@ -2096,7 +2096,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
         let mut rec = pattern_record(&eng, name);
         let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
         let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-            eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), v).unwrap();
+            eng.set_param(rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
         };
         for (path, v) in *setup {
             set(&mut rec, path, v.clone());
@@ -2181,7 +2181,7 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
     let mut rec = pattern_record(&eng, "geom-corner-covered");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), v).unwrap();
+        eng.set_param(rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
     };
     set(&mut rec, "crop.aspect", ParamValue::Enum("free".into()));
     set(&mut rec, "geometry.rotate", ParamValue::Float(12.0));

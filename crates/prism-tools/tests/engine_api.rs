@@ -1271,7 +1271,7 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
     stack[2]["Tool"]["params"]["mode"] = serde_json::json!({ "enum": 1 });
 
     let opened = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
-    let key = |p: &prism_core::Params, path: &str| p.at_as::<prism_core::params::OptionKey>(&prism_core::ParamPath::parse(&path).unwrap());
+    let key = |p: &prism_core::Params, path: &str| p.at_as::<prism_core::params::OptionKey>(&prism_core::ParamPath::parse(path).unwrap());
     let geometry = &opened.instances()[0].params;
     assert_eq!(key(geometry, "crop.aspect"), Some("4_5".into()));
     assert_eq!(key(geometry, "crop.rotate90"), Some("0".into()));

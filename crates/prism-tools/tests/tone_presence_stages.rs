@@ -35,7 +35,7 @@ impl Pair {
 }
 
 fn set_path(eng: &Engine, rec: &mut EditRecord, id: prism_core::InstanceId, path: &str, v: f32) {
-    eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), ParamValue::Float(v))
+    eng.set_param(rec, id, &ParamPath::parse(path).unwrap(), ParamValue::Float(v))
         .unwrap_or_else(|e| panic!("set {path} = {v}: {e}"));
 }
 
