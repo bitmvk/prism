@@ -270,7 +270,7 @@ fn tool_row(s: &State, src: &Source, e: &Entry) -> El {
                 .wrap(),
         );
     let notes = [
-        (!st.runs).then(|| NEEDS_NEWER.to_string()),
+        st.unfit.map(|u| u.to_string()),
         (st.update).then(|| e.notes.clone()).flatten(),
         s.sources.errors.get(&e.id).cloned(),
     ];
@@ -286,7 +286,7 @@ fn tool_row(s: &State, src: &Source, e: &Entry) -> El {
     let mut buttons: Vec<El> = Vec::new();
     if s.sources.installing.contains(&e.id) {
         buttons.push(row_button(key("busy"), "Installing…", None).disabled(true));
-    } else if st.runs && (st.update || st.have.is_none()) {
+    } else if st.unfit.is_none() && (st.update || st.have.is_none()) {
         let label = if st.have.is_some() { "Update" } else { "Install" };
         let (a, i) = (address.clone(), id.clone());
         buttons.push(
@@ -302,7 +302,7 @@ fn tool_row(s: &State, src: &Source, e: &Entry) -> El {
     }
     row()
         .key(key("row"))
-        .opacity(if st.runs { 1.0 } else { 0.45 })
+        .opacity(if st.unfit.is_none() { 1.0 } else { 0.45 })
         .w_full()
         .min_h(56.0)
         .px(16.0)

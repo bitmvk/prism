@@ -1,4 +1,4 @@
-use crate::sources::Entry;
+use crate::sources::{Entry, Unfit};
 use prism_core::package::PackageError;
 use prism_core::registry::{DeviceLimits, Registry};
 use prism_core::tool::{ToolDef, ToolId};
@@ -33,6 +33,8 @@ pub enum InstallError {
     Invalid(String),
     #[error("Needs a newer Prism")]
     NeedsNewer,
+    #[error("Made for an older Prism")]
+    MadeForOlder,
     #[error("{0}")]
     Io(String),
 }
@@ -198,8 +200,10 @@ impl Store {
     }
 
     pub fn install(&self, namespace: &str, entry: &Entry, zip: &[u8]) -> Result<(), InstallError> {
-        if !entry.runs_here() {
-            return Err(InstallError::NeedsNewer);
+        match entry.unfit() {
+            None => {}
+            Some(Unfit::NeedsNewerApp) => return Err(InstallError::NeedsNewer),
+            Some(Unfit::MadeForOlderApp) => return Err(InstallError::MadeForOlder),
         }
         let files = verify(entry, zip)?;
         let dir = self.tool_dir(namespace, &entry.id);
@@ -382,7 +386,7 @@ mod tests {
             sha256: sha.into(),
             bytes: zip.len() as u64,
             requires: Requires {
-                package: 1,
+                package: PACKAGE_VERSION,
                 luau: None,
                 app: None,
             },

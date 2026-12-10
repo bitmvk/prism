@@ -32,7 +32,7 @@ fn web() -> HashMap<String, Vec<u8>> {
         let url = format!("https://x.test/{id}.zip");
         let json = format!(
             r#"{{"id":"{id}","rev":{rev},"name":"{name}","zip":"{url}","sha256":"{sha}","bytes":{},
-               "requires":{{"package":1,"luau":null}},"notes":"Finer grain."}}"#,
+               "requires":{{"package":3,"luau":null}},"notes":"Finer grain."}}"#,
             zip.len()
         );
         web.insert(url, zip);

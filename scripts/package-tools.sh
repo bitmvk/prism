@@ -30,7 +30,7 @@ done
 TAG="v$VERSION"
 TOOLS="$ROOT/crates/prism-tools/tools"
 OUT="$ROOT/dist/tools/$VERSION"
-PACKAGE_VERSION="$(sed -n 's/^pub const PACKAGE_VERSION: u32 = \([0-9]*\);/\1/p' "$ROOT/crates/prism-core/src/package.rs")"
+PACKAGE_VERSION="$(sed -n 's/^pub const PACKAGE_VERSION: u32 = \([0-9]*\);/\1/p' "$ROOT/crates/prism-tools/src/sources.rs")"
 [ -n "$PACKAGE_VERSION" ] || { echo "PACKAGE_VERSION not found" >&2; exit 1; }
 
 rm -rf "$OUT"

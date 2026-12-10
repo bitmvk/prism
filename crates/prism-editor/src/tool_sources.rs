@@ -2,7 +2,7 @@ use crate::jobs::Jobs;
 use crate::{Quality, State, ToastKind};
 use prism_core::{DeviceLimits, Engine, Registry};
 use prism_tools::installed::{self, Package, Store};
-use prism_tools::sources::{Address, BUILTIN_NAMESPACE, DEFAULT_SOURCE, Entry, Index};
+use prism_tools::sources::{Address, BUILTIN_NAMESPACE, DEFAULT_SOURCE, Entry, Index, Unfit};
 use rune::{Latest, TextEdit, Waker};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -232,7 +232,7 @@ pub(crate) fn now() -> u64 {
 pub(crate) struct Status {
     pub(crate) package: Option<Package>,
     pub(crate) have: Option<u32>,
-    pub(crate) runs: bool,
+    pub(crate) unfit: Option<Unfit>,
     pub(crate) update: bool,
     pub(crate) can_revert: bool,
 }
@@ -243,15 +243,15 @@ pub(crate) fn status(s: &State, source: &Source, e: &Entry) -> Status {
     let builtin = ns == BUILTIN_NAMESPACE && installed::builtin_rev(&e.id) > 0;
     let have = (package.as_ref().map(|p| p.rev))
         .or_else(|| builtin.then(|| installed::builtin_rev(&e.id)));
-    let runs = e.runs_here();
+    let unfit = e.unfit();
     Status {
-        update: runs && have.is_some_and(|h| e.rev > h),
+        update: unfit.is_none() && have.is_some_and(|h| e.rev > h),
         can_revert: package
             .as_ref()
             .is_some_and(|p| p.previous.is_some() || builtin),
         package,
         have,
-        runs,
+        unfit,
     }
 }
 
