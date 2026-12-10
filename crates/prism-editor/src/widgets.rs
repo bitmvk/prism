@@ -1678,10 +1678,12 @@ pub(crate) fn band_group(
         })
         .collect();
 
-    let shown_defaults: Vec<(&str, ParamValue)> = (fields.iter())
-        .filter(|f| !f.hidden)
-        .map(|f| (f.key.as_str(), f.kind.default_value()))
-        .collect();
+    let def = state.engine.as_ref().zip(state.find_instance(id)).and_then(|(eng, i)| eng.registry().tool(&i.tool));
+    let item_default = def.and_then(|d| d.params.list_item_default(parent));
+    let field_default = |key: &str| match item_default.as_deref() {
+        Some(ParamValue::Struct(defaults)) => defaults.get(key),
+        _ => None,
+    };
     let mut selector = row().w_full().center_y();
     if n > 8 {
         selector = selector.gap(4.0);
@@ -1694,8 +1696,9 @@ pub(crate) fn band_group(
             .unwrap_or_else(|| format!("Band {}", i + 1));
         let swatch = oklch_vivid(hues[i]);
         let modified = match item {
-            ParamValue::Struct(map) => (shown_defaults.iter())
-                .any(|(key, default)| map.get(*key).is_some_and(|v| !v.matches_default(default))),
+            ParamValue::Struct(map) => (fields.iter().filter(|f| !f.hidden)).any(|f| {
+                map.get(&f.key).zip(field_default(&f.key)).is_some_and(|(v, default)| !v.matches_default(default))
+            }),
             _ => false,
         };
         let mut disc_el = el()
@@ -1784,10 +1787,9 @@ pub(crate) fn band_group(
     };
     for f in fields.iter().filter(|f| !f.hidden) {
         let field_path = Field::param(parent.clone().index(pick).field(&f.key));
-        let fv = map
-            .and_then(|m| m.get(&f.key))
-            .cloned()
-            .unwrap_or_else(|| f.kind.default_value());
+        let Some(fv) = map.and_then(|m| m.get(&f.key)).or_else(|| field_default(&f.key)).cloned() else {
+            continue;
+        };
         if let (
             ParamKind::Float {
                 default,

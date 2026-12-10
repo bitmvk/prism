@@ -654,6 +654,19 @@ impl ParamSchema {
         })
     }
 
+    pub fn list_item_default(&self, list: &ParamPath) -> Option<std::borrow::Cow<'_, ParamValue>> {
+        let ParamValue::List(stored) = self.defaults.at(list)? else {
+            return None;
+        };
+        match stored.first() {
+            Some(item) => Some(std::borrow::Cow::Borrowed(item)),
+            None => match kind_at(&self.specs, list)? {
+                ParamKind::List { item, .. } => Some(std::borrow::Cow::Owned(item.default_value())),
+                _ => None,
+            },
+        }
+    }
+
     pub fn is_default_at(&self, params: &Params, path: &ParamPath) -> bool {
         let Some(value) = params.at(path) else {
             return true;
@@ -1086,6 +1099,36 @@ mod tests {
             flow: 1.0,
             erase: false,
         }
+    }
+
+    #[test]
+    fn a_list_item_default_comes_from_the_stored_defaults_even_for_an_empty_default_list() {
+        let band = ParamKind::Struct {
+            fields: vec![ParamSpec {
+                key: "hue".into(),
+                label: "Hue".into(),
+                kind: ParamKind::Float { default: 3.0, min: 0.0, max: 10.0, unit: Unit::None },
+                hidden: false,
+                gesture: true,
+            }],
+        };
+        let list = |key: &str, default_len| ParamSpec {
+            key: key.into(),
+            label: key.into(),
+            kind: ParamKind::List { item: Box::new(band.clone()), default_len },
+            hidden: false,
+            gesture: true,
+        };
+        let schema = ParamSchema::new(vec![list("bands", 2), list("none", 0)]);
+        let hue = |v: Option<std::borrow::Cow<'_, ParamValue>>| match v.as_deref() {
+            Some(ParamValue::Struct(m)) => m.get("hue").cloned(),
+            _ => None,
+        };
+        let stored = schema.list_item_default(&ParamPath::key("bands"));
+        assert!(matches!(stored, Some(std::borrow::Cow::Borrowed(_))), "a stored default item is borrowed");
+        assert_eq!(hue(stored), Some(ParamValue::Float(3.0)));
+        assert_eq!(hue(schema.list_item_default(&ParamPath::key("none"))), Some(ParamValue::Float(3.0)));
+        assert!(schema.list_item_default(&ParamPath::key("missing")).is_none());
     }
 
     #[test]
