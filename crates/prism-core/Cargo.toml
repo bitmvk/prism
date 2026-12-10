@@ -32,3 +32,6 @@ avif-serialize = "0.8.9"
 rav1e = { version = "0.8", default-features = false, features = ["threading", "asm"] }
 [target.'cfg(not(target_arch = "aarch64"))'.dependencies]
 rav1e = { version = "0.8", default-features = false, features = ["threading"] }
+
+[build-dependencies]
+prism-lint = { path = "../prism-lint" }

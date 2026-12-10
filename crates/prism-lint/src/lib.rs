@@ -10,7 +10,7 @@ const MAX_REPORTED: usize = 50;
 
 pub fn deny_comments_in_build_script(paths_from_manifest: &[&str]) {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("run from build.rs"));
-    let roots: Vec<PathBuf> = paths_from_manifest.iter().map(|p| manifest.join(p)).collect();
+    let roots: Vec<PathBuf> = paths_from_manifest.iter().map(|p| manifest.join(p).components().collect()).collect();
     for root in &roots {
         println!("cargo::rerun-if-changed={}", root.display());
     }
@@ -67,23 +67,23 @@ fn collect_files(path: &Path, files: &mut Vec<PathBuf>) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Syntax {
-    SlashComments,
-    TomlHashComments,
-    ShellHashComments,
-    XmlComments,
+    CLike,
+    Toml,
+    Shell,
+    Xml,
 }
 
 impl Syntax {
     pub fn of(path: &Path) -> Option<Self> {
         if path.file_name()? == "CMakeLists.txt" {
-            return Some(Self::ShellHashComments);
+            return Some(Self::Shell);
         }
         let extension = path.extension()?.to_str()?;
         match extension {
-            "rs" | "wgsl" | "kt" | "c" | "h" => Some(Self::SlashComments),
-            "toml" => Some(Self::TomlHashComments),
-            "sh" | "py" => Some(Self::ShellHashComments),
-            "xml" => Some(Self::XmlComments),
+            "rs" | "wgsl" | "kt" | "c" | "h" => Some(Self::CLike),
+            "toml" => Some(Self::Toml),
+            "sh" | "py" => Some(Self::Shell),
+            "xml" => Some(Self::Xml),
             _ => None,
         }
     }
@@ -91,10 +91,10 @@ impl Syntax {
 
 pub fn comment_lines(source: &str, syntax: Syntax) -> Vec<usize> {
     let mut lines = match syntax {
-        Syntax::SlashComments => slash_comment_lines(source),
-        Syntax::TomlHashComments => hash_comment_lines(source, HashRule::Anywhere),
-        Syntax::ShellHashComments => hash_comment_lines(source, HashRule::WordStart),
-        Syntax::XmlComments => xml_comment_lines(source),
+        Syntax::CLike => slash_comment_lines(source),
+        Syntax::Toml => hash_comment_lines(source, HashRule::Anywhere),
+        Syntax::Shell => hash_comment_lines(source, HashRule::WordStart),
+        Syntax::Xml => xml_comment_lines(source),
     };
     lines.dedup();
     lines
@@ -315,7 +315,7 @@ mod tests {
     use super::*;
 
     fn slash(source: &str) -> Vec<usize> {
-        comment_lines(source, Syntax::SlashComments)
+        comment_lines(source, Syntax::CLike)
     }
 
     #[test]
@@ -347,18 +347,18 @@ mod tests {
     #[test]
     fn toml_hash_outside_strings_is_a_comment() {
         let source = "a = \"#x\" # c\n# d\nb = '''\n# kept\n'''\n";
-        assert_eq!(comment_lines(source, Syntax::TomlHashComments), vec![1, 2]);
+        assert_eq!(comment_lines(source, Syntax::Toml), vec![1, 2]);
     }
 
     #[test]
     fn xml_comments_cover_every_line_they_span() {
         let source = "<a>\n<!-- one\ntwo -->\n<b/>\n";
-        assert_eq!(comment_lines(source, Syntax::XmlComments), vec![2, 3]);
+        assert_eq!(comment_lines(source, Syntax::Xml), vec![2, 3]);
     }
 
     #[test]
     fn shell_hash_counts_only_at_word_start_and_skips_shebang() {
         let source = "#!/bin/bash\necho ${#x} $#\n  # c\nx=1 # d\n";
-        assert_eq!(comment_lines(source, Syntax::ShellHashComments), vec![3, 4]);
+        assert_eq!(comment_lines(source, Syntax::Shell), vec![3, 4]);
     }
 }
