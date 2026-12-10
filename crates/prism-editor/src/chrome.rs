@@ -572,7 +572,7 @@ pub(crate) fn tool_row_shown(s: &State) -> bool {
 }
 
 pub(crate) fn rows_below_panel(s: &State) -> f32 {
-    let safe = s.safe_bottom.get();
+    let safe = s.safe_bottom_pt.get();
     if s.engine.is_none() || (s.rec.is_none() && !s.open_in_flight) {
         return safe;
     }

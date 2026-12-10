@@ -1164,7 +1164,7 @@ pub(crate) fn own_gpu() -> Option<GpuContext> {
 
 #[cfg(test)]
 pub(crate) fn own_gpu() -> Option<GpuContext> {
-    crate::tests::gpu_context().ok()
+    crate::tests::shared_test_gpu_context().ok()
 }
 
 pub(crate) fn make_engine(gpu: GpuContext) -> Result<Arc<Engine>, String> {
@@ -1448,10 +1448,10 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     pending_guides::poll(s);
     if s.matrix_last_tap
         .as_ref()
-        .is_some_and(|(_, t0, _)| clock - t0 > DOUBLE_TAP_WINDOW_SECS)
-        && let Some((_, _, field)) = s.matrix_last_tap.take()
+        .is_some_and(|t| clock - t.at_secs > DOUBLE_TAP_WINDOW_SECS)
+        && let Some(tap) = s.matrix_last_tap.take()
     {
-        value_entry::open(s, field, clock);
+        value_entry::open(s, tap.field, clock);
         changed = true;
     }
     if s.pending_chrome_toggle
@@ -1525,7 +1525,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             chrome: chrome_target(s),
             covers: covers_target(s),
             room,
-            safe: s.safe_bottom.get(),
+            safe: s.safe_bottom_pt.get(),
         };
         if s.stage_anim.is_some_and(|a| a.held) && s.panel_swipe.is_none() {
             release_panel(s, clock, 0.0, 0.0);
@@ -1566,12 +1566,12 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             .is_none_or(|i| pending_guides::shown(s, i).len() != s.guide_selected_len)
     {
         s.guide_selected = None;
-        s.guide_flash_until = 0.0;
+        s.guide_flash_until_secs = 0.0;
         changed = true;
     }
-    if s.guide_flash_until > 0.0 {
-        if clock >= s.guide_flash_until {
-            s.guide_flash_until = 0.0;
+    if s.guide_flash_until_secs > 0.0 {
+        if clock >= s.guide_flash_until_secs {
+            s.guide_flash_until_secs = 0.0;
         } else {
             tx.wake_after(Duration::ZERO);
         }
@@ -2083,12 +2083,17 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         let pending = s.pending_place(id);
         let is_pending = pending.is_some();
         let open_gen = s.open_gen.load(Ordering::SeqCst);
-        let sig = s.prefix_sig(rec, &inst, pending);
+        let sig = s.open_record_prefix_sig(rec, &inst, pending);
         let fresh = s
             .curve_histograms
             .get(&(id, is_pending))
             .is_some_and(|c| c.open_gen == open_gen && c.prefix_sig == sig);
-        let key = Some((open_gen, id, is_pending, sig));
+        let key = Some(crate::state::ToolInputKey {
+            open_gen,
+            id,
+            pending: is_pending,
+            prefix_sig: sig,
+        });
         let in_flight = s.curve_hist_in_flight == key;
         let failed = s.curve_hist_failed == key;
         if !fresh && !in_flight && !failed {
@@ -2100,7 +2105,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             let lock = s.render_lock.clone();
             let open_gens = s.open_gen.clone();
             let binned = s.needs_full_proxy;
-            s.curve_hist_in_flight = Some((open_gen, id, is_pending, sig));
+            s.curve_hist_in_flight = key;
             s.curve_hist_req.request((), move |_| {
                 guard(
                     move || {

@@ -1,6 +1,3 @@
-//! Headless tests of the real app: Rune runtime + Prism core on a real (or software) GPU.
-//! They drive the same handlers a phone would, by tapping elements by key.
-
 use super::*;
 use crate::tool_row::{DEFAULT_PINS, MASKS_CELL, tool_order};
 use prism_core::edit::SourceRef;
@@ -13,23 +10,16 @@ use rune::{App, Env, Runtime};
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
-/// The one GPU device of the whole test binary: under test, `make_engine` builds every
-/// engine on it. A device per test is not safe: tests run in parallel, and the Vulkan
-/// loader can segfault when one thread names a GPU object (wgpu does in debug builds)
-/// while another creates or destroys a Vulkan instance.
-pub(super) fn gpu_context() -> Result<GpuContext, String> {
+pub(super) fn shared_test_gpu_context() -> Result<GpuContext, String> {
     static GPU: OnceLock<Result<GpuContext, String>> = OnceLock::new();
     GPU.get_or_init(|| GpuContext::headless().map_err(|e| e.to_string()))
         .clone()
 }
 
-/// `w × h` RGBA8 pixels as a photo image on the test device.
 pub(super) fn gpu_image(w: u32, h: u32, rgba: &[u8]) -> GpuImage {
-    GpuImage::upload(&gpu_context().unwrap(), w, h, rgba)
+    GpuImage::upload(&shared_test_gpu_context().unwrap(), w, h, rgba)
 }
 
-/// Every photo image painted this frame (`GpuImage::paint`): its drawn rect (letterboxed
-/// for `paint_fit`) and its clip, in device pixels.
 pub(super) fn drawn_photos(rt: &Runtime<State>) -> Vec<([f32; 4], [f32; 4])> {
     let shown = crate::gpu_image::shown_images(&rt.state);
     rt.effect_slots()
@@ -46,8 +36,6 @@ pub(super) fn drawn_photos(rt: &Runtime<State>) -> Vec<([f32; 4], [f32; 4])> {
         .collect()
 }
 
-/// The shells tests run: this computer's media (in-memory under test, [`State::new`]), in
-/// the phone or the desktop layout.
 pub(crate) struct PhoneTest;
 pub(crate) struct DesktopTest;
 
@@ -65,12 +53,10 @@ impl Shell for DesktopTest {
     }
 }
 
-/// The app as the Android shell runs it: the phone layout.
 pub(crate) fn phone_app() -> AppSpec<State> {
     app_spec::<PhoneTest>()
 }
 
-/// A 320×200 sRGB test photo with gradients and detail, as PNG bytes.
 fn photo_png() -> Vec<u8> {
     let img = image::RgbImage::from_fn(320, 200, |x, y| {
         let w = ((x as f32 * 0.3).sin() * 0.5 + 0.5) * 60.0;
@@ -85,7 +71,6 @@ fn photo_png() -> Vec<u8> {
     out.into_inner()
 }
 
-/// A second, different photo (240×160): the same file name, other content.
 pub(super) fn photo_png2() -> Vec<u8> {
     let img = image::RgbImage::from_fn(240, 160, |x, y| {
         image::Rgb([(x * 255 / 239) as u8, (y * 255 / 159) as u8, 60])
@@ -99,8 +84,6 @@ fn runtime() -> Runtime<State> {
     runtime_at((390.0, 844.0))
 }
 
-/// The app in a window of `size` points, on the editor (the app itself starts on the Library;
-/// its own tests are in `library_tests`).
 fn runtime_at(size: (f32, f32)) -> Runtime<State> {
     let mut rt = App::new(phone_app()).headless_runtime(size, Env::new(true, 3.0));
     rt.state.lib.screen = library_ui::Screen::Editor;
@@ -111,8 +94,6 @@ pub(super) fn toast_text(s: &State) -> &str {
     s.toast.as_ref().map_or("", |t| t.message.as_str())
 }
 
-/// Like [`settle`], but in frames that don't advance the clock: for work that must land
-/// before a timer runs out (a flash), however slow the machine.
 pub(super) fn settle_still(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
     for _ in 0..3000 {
         rt.frame(0.0);
@@ -124,7 +105,6 @@ pub(super) fn settle_still(rt: &mut Runtime<State>, what: &str, done: impl Fn(&S
     panic!("timed out waiting for {what}; toast: {:?}", rt.state.toast);
 }
 
-/// Steps frames until `done` holds (background work lands through `poll`).
 pub(super) fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
     for _ in 0..3000 {
         rt.frame(1.0 / 60.0);
@@ -136,13 +116,10 @@ pub(super) fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) 
     panic!("timed out waiting for {what}; toast: {:?}", rt.state.toast);
 }
 
-/// No work in flight and every landed answer consumed by `poll`.
 pub(super) fn idle(s: &State) -> bool {
     idle_but_held(s) && s.crop_settle.is_none()
 }
 
-/// [`idle`] but for the zoomed crop view's sharp tiles, which wait while a slider is held
-/// (`State::crop_settle`).
 pub(super) fn idle_but_held(s: &State) -> bool {
     !s.rendered.is_pending()
         && s.render_in_flight.is_none()
@@ -159,7 +136,6 @@ pub(super) fn idle_but_held(s: &State) -> bool {
         && s.stage_anim.is_none()
 }
 
-/// Returns the visible pyramid tile slots at the current zoom level for `ns`.
 pub(super) fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<tiles::TileSlot> {
     if !s.zoom.is_zoomed() || s.base_frame_px.0 == 0 || s.base_frame_px.1 == 0 {
         return Vec::new();
@@ -185,7 +161,6 @@ pub(super) fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<
     out
 }
 
-/// The drawn box `[x, y, w, h]` of a mounted element.
 pub(super) fn element_rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
     rt.elements()
         .into_iter()
@@ -194,8 +169,6 @@ pub(super) fn element_rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
         .rect
 }
 
-/// Whether the controls around the photo stage are where the state asks for and still (or
-/// held by a finger): no panel opening, closing or changing height, and none about to.
 pub(super) fn stage_settled(s: &State) -> bool {
     let t = &s.stage_target;
     let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.5);
@@ -204,8 +177,6 @@ pub(super) fn stage_settled(s: &State) -> bool {
             || (near(&t.chrome, &chrome_target(s)) && near(&t.covers, &covers_target(s))))
 }
 
-/// Steps frames until the controls around the photo are where the state asks for and still
-/// ([`stage_settled`]), so what they hold, and the photo, are where they land.
 pub(super) fn past_stage_motion(rt: &mut Runtime<State>) {
     for _ in 0..300 {
         if rt.state.stage_anim.is_some_and(|a| a.held) || stage_settled(&rt.state) {
@@ -224,7 +195,6 @@ pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
     reveal_in_panel(rt, key);
     reveal_in_layers(rt, key);
     reveal_in(rt, "export-options", key, 0.0);
-    // Settings' page reaches under the system bar at the bottom.
     reveal_in(rt, "settings-body", key, 80.0);
     reveal_in(rt, "settings-dialog-body", key, 0.0);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
@@ -233,10 +203,6 @@ pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.frame(1.0 / 60.0);
 }
 
-/// Opens the stack panel as a user does, with a tap on the tool row's Stack cell (in place of
-/// any other panel; the row scrolled back to its start, where the cell is), and steps past the
-/// panel's opening, so its rows are where they land. With the stack panel open it closes it
-/// instead.
 pub(super) fn toggle_stack(rt: &mut Runtime<State>) {
     rt.frame(0.0);
     if let Some((x, y)) = rt.find("tools") {
@@ -247,9 +213,6 @@ pub(super) fn toggle_stack(rt: &mut Runtime<State>) {
     rt.frame(1.0);
 }
 
-/// Drags up from the middle of element `key` by `moves` (each the travel since the press, a
-/// frame apart), rests `rest` seconds, and lifts: a pull up on the tool row
-/// ([`crate::pull_up_panel`]).
 pub(super) fn pull_up(rt: &mut Runtime<State>, key: &str, moves: &[f32], rest: f64) {
     rt.frame(0.0);
     past_stage_motion(rt);
@@ -268,8 +231,6 @@ pub(super) fn pull_up(rt: &mut Runtime<State>, key: &str, moves: &[f32], rest: f
     rt.frame(1.0 / 60.0);
 }
 
-/// Closes the open panel the way a user does (panels have no close button): by tapping the
-/// cell or button that opened it again.
 pub(super) fn close_panel(rt: &mut Runtime<State>) {
     rt.frame(0.0);
     let s = &rt.state;
@@ -280,8 +241,6 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
         PanelView::Stack => "stack".into(),
         PanelView::Raw => "tool-raw".into(),
         PanelView::Tools => "tool-all".into(),
-        // The selected mask on the rail goes back a level of the Layers panel and the
-        // feather's and a layer's reached from it, then closes it.
         PanelView::Layer(_) | PanelView::MaskFeather(_) | PanelView::MaskLayers(_) => {
             while masks::covers_tools(&rt.state) && rt.find(masks::CURRENT).is_some() {
                 tap(rt, masks::CURRENT);
@@ -290,7 +249,6 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
         }
     };
     if rt.find(&key).is_none() {
-        // A test tool that is not pinned: what its cell would do.
         rt.update(|s, _| close_panels(s));
         rt.frame(1.0 / 60.0);
         return;
@@ -298,10 +256,6 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
     tap(rt, &key);
 }
 
-/// Opens the selected mask's Layers panel, as a finger would, when `key` is one of its
-/// controls and not there: the selected mask on the rail opens it (from a selected layer or
-/// the feather's panel it goes back to it). Then scrolls its layer list (and the panel) to
-/// `key`.
 pub(super) fn reveal_in_layers(rt: &mut Runtime<State>, key: &str) {
     const LAYERS_KEYS: [&str; 8] = [
         "mask-layer-",
@@ -323,7 +277,6 @@ pub(super) fn reveal_in_layers(rt: &mut Runtime<State>, key: &str) {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
-        // Past the panel's growth.
         rt.frame(1.0);
     };
     if !rt.state.masks.open() || !LAYERS_KEYS.iter().any(|k| key.starts_with(k)) {
@@ -341,15 +294,10 @@ pub(super) fn reveal_in_layers(rt: &mut Runtime<State>, key: &str) {
     reveal_in_panel(rt, key);
 }
 
-/// Scrolls the bottom panel, as a finger would, until its element `key` is wholly in view
-/// (panels are capped at a third of the window, a bit more for a mask layer, and content that
-/// doesn't fit even with packed slider rows scrolls).
 pub(super) fn reveal_in_panel(rt: &mut Runtime<State>, key: &str) {
     reveal_in(rt, "panel", key, PANEL_PAD_B);
 }
 
-/// Scrolls the vertical scroller `scroller` (its content ending `pad_b` above its bottom), as a
-/// finger would, until its element `key` is wholly in view.
 fn reveal_in(rt: &mut Runtime<State>, scroller: &str, key: &str, pad_b: f32) {
     let live = |rt: &Runtime<State>, k: &str| {
         rt.elements()
@@ -376,9 +324,6 @@ fn reveal_in(rt: &mut Runtime<State>, scroller: &str, key: &str, pad_b: f32) {
     rt.frame(1.0);
 }
 
-/// In Mask mode, brings the tool row back, as a finger would, when `key` is one of its cells
-/// and a panel of the Layers level covers it: the selected mask on the rail goes back a level
-/// at a time until that panel is closed.
 fn uncover_tool_row(rt: &mut Runtime<State>, key: &str) {
     let cell = key == "stack" || key.starts_with("tool-");
     if !cell {
@@ -396,9 +341,7 @@ fn uncover_tool_row(rt: &mut Runtime<State>, key: &str) {
     }
 }
 
-/// Scrolls the tool row, as a finger would, until its cell `key` is on screen.
 fn reveal_tool_cell(rt: &mut Runtime<State>, key: &str) {
-    // The tools browser's tabs scroll sideways the same way.
     let row_key = if key.starts_with("tools-tab-") {
         "tools-tabs"
     } else {
@@ -420,7 +363,6 @@ fn reveal_tool_cell(rt: &mut Runtime<State>, key: &str) {
     rt.frame(1.0);
 }
 
-/// Scrolls the open panel, as a finger would, until its row `key` is fully inside it.
 pub(super) fn reveal_panel_row(rt: &mut Runtime<State>, key: &str) {
     rt.frame(0.0);
     let panel = element_rect(rt, "panel");
@@ -435,17 +377,14 @@ pub(super) fn reveal_panel_row(rt: &mut Runtime<State>, key: &str) {
     }
 }
 
-/// Opens `name` with `bytes` through the app's real open path.
 pub(super) fn open_via(rt: &mut Runtime<State>, name: &str, bytes: Vec<u8>) {
     rt.update(|s, _| s.open(FileHandle::from_bytes(name, bytes)));
 }
 
-/// Starts the app, waits for the GPU, opens the test photo through the real open path.
 pub(super) fn opened() -> Runtime<State> {
     opened_at((390.0, 844.0))
 }
 
-/// [`opened`] in a window of `size` points.
 pub(super) fn opened_at(size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime_at(size);
     rt.frame(0.0);
@@ -480,20 +419,14 @@ fn instances(s: &State) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// Long edge of the preview pixels currently on screen.
 fn preview_long_edge(s: &State) -> u32 {
     s.preview.with_rgba(|w, h, _| w.max(h)).unwrap_or(0)
 }
 
-/// Whether the preview is an Interactive (drag) frame: [`State::drag_long_edge`] on its
-/// long edge, give or take the rounding of the render scale.
 fn is_drag_frame(s: &State) -> bool {
     (preview_long_edge(s) as f32 - s.drag_long_edge()).abs() <= 1.0
 }
 
-/// Starts the app and opens an 1800×900 photo through the real picker path: its final
-/// 1600 px preview and interactive drag frames differ in size, and its proxy develop is
-/// worth reusing.
 fn big_opened() -> Runtime<State> {
     let (w, h) = (1800u32, 900u32);
     let img = image::RgbImage::from_fn(w, h, |x, y| {
@@ -520,7 +453,6 @@ fn big_opened() -> Runtime<State> {
     rt
 }
 
-/// The files the test media's export location holds.
 pub(super) fn exported_files(rt: &Runtime<State>) -> Vec<crate::media::ExportedFile> {
     exports_of(&rt.state)
 }
@@ -530,7 +462,6 @@ pub(super) fn exports_of(s: &State) -> Vec<crate::media::ExportedFile> {
     sink.files.lock().unwrap().clone()
 }
 
-/// Opens the export panel and presses its Export.
 pub(super) fn export_now(rt: &mut Runtime<State>) {
     tap(rt, "export");
     assert!(rt.state.export_panel.is_some(), "the export panel opened");
@@ -538,7 +469,6 @@ pub(super) fn export_now(rt: &mut Runtime<State>) {
     assert!(rt.state.export_panel.is_none(), "Export closes the panel");
 }
 
-/// A record with one tool instance, for panel-state tests that never touch the GPU.
 fn record_with(id: InstanceId, tool: &str) -> EditRecord {
     let mut rec = EditRecord::new(SourceRef {
         id: SourceId("panel-test".into()),
@@ -557,20 +487,15 @@ fn record_with(id: InstanceId, tool: &str) -> EditRecord {
     rec
 }
 
-/// A tool with every parameter kind that has a reset control, each with a schema default
-/// that differs from the kind's zero value. Temperature is a real built-in parameter.
-/// An engine with the built-ins plus `extra` test tools. Every value the app writes is
-/// validated against the registered schema, so tests with made-up params register them.
 pub(super) fn engine_with(extra: Vec<ToolDef>) -> Arc<Engine> {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     for def in extra {
         reg.add_tool(def).unwrap();
     }
-    Arc::new(Engine::new(gpu_context().unwrap(), reg))
+    Arc::new(Engine::new(shared_test_gpu_context().unwrap(), reg))
 }
 
-/// A pass-through Pixel tool `id` with the given parameters.
 pub(super) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
     let mut def = prism_tools::tools()
         .into_iter()
@@ -586,7 +511,6 @@ pub(super) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
     def
 }
 
-/// A minimal uncompressed 16-bit Bayer RGGB DNG of `w × h` photosites.
 pub(super) fn synthetic_dng(w: u32, h: u32) -> Vec<u8> {
     let le16 = |v: u16| {
         let mut b = [0u8; 4];
@@ -637,8 +561,6 @@ fn preview_width(s: &State) -> u32 {
     s.preview.with_rgba(|w, _, _| w).unwrap_or(0)
 }
 
-/// Asserts that on the current frame, the photo viewport has non-empty, full-opacity drawable
-/// pixels with no exiting photo ghost and no empty `Pixels` handle drawn.
 fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
     assert!(rt.state.has_preview, "{context}: has_preview became false");
     let (pw, ph) = rt.state.preview.size();
@@ -667,7 +589,6 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
         preview_el.rect[3] * scale,
     ];
 
-    // No photo layer element (or pyramid tile) may fade in from low opacity or linger exiting.
     for e in &els {
         let Some(key) = e.key.as_deref() else {
             continue;
@@ -687,9 +608,6 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
         );
     }
 
-    // Check the effect slots emitted for this frame: at least one full-opacity photo image
-    // (a slot whose mark the compositor paints, `gpu_image::shown_images`) must overlap the
-    // preview stage.
     let shown = crate::gpu_image::shown_images(&rt.state);
     let mut photo_instances = 0usize;
     let mut full_opacity_photo = false;
@@ -723,7 +641,6 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
     );
 }
 
-/// Steps frames until `done` holds, checking `check` on every frame in between.
 fn settle_checking(
     rt: &mut Runtime<State>,
     what: &str,
@@ -749,29 +666,23 @@ pub(super) fn texts(rt: &Runtime<State>) -> Vec<String> {
         .collect()
 }
 
-/// Types `input` into the open value dialog's field and lays the frame out.
 fn type_value(rt: &mut Runtime<State>, input: &str) {
     let input = input.to_string();
     rt.update(move |s, _| s.value_text = TextEdit::new(input));
     rt.frame(1.0 / 60.0);
 }
 
-/// Opens Geometry's tab, where Guided Upright's controls and overlay live.
 pub(super) fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
     tap(rt, &format!("tab-{}-geometry", id.0));
-    // Switching from Crop & Rotate (uncropped preview) to Geometry (cropped preview)
-    // changes the base; the overlay cannot mount until that fit lands.
     settle(rt, "geometry tab preview", |s| {
         idle(s) && s.base_crop_view == crop_view(s)
     });
     id
 }
 
-/// Opens the Guided panel, which shows the edit itself (cropped), and waits for the
-/// preview to settle.
 pub(super) fn open_guided_panel(rt: &mut Runtime<State>, id: InstanceId) {
     tap(rt, &format!("guides-open-{}", id.0));
     settle(rt, "guided panel", |s| {
@@ -780,20 +691,16 @@ pub(super) fn open_guided_panel(rt: &mut Runtime<State>, id: InstanceId) {
     rt.frame(0.0);
 }
 
-/// Draws one guide across the photo through the on-screen input layer, arming it with Add
-/// guide first when the Guided panel is open.
 fn draw_guide(rt: &mut Runtime<State>, id: InstanceId, n: usize) {
     let x = 0.15 + 0.14 * n as f32;
     draw_guide_from(rt, id, x, x + 0.02);
 }
 
-/// Draws a guide from `x0` at the top to `x1` at the bottom (fractions of the guide layer).
 fn draw_guide_from(rt: &mut Runtime<State>, id: InstanceId, x0: f32, x1: f32) {
     sketch_guide_from(rt, id, x0, x1);
     press_done(rt, id);
 }
 
-/// Draws a guide like [`draw_guide_from`] but leaves it unapplied (no Done).
 fn sketch_guide_from(rt: &mut Runtime<State>, id: InstanceId, x0: f32, x1: f32) {
     if rt.state.guided_open == Some(id) && !rt.state.guide_armed {
         tap(rt, &format!("guide-add-{}", id.0));
@@ -807,15 +714,12 @@ fn sketch_guide_from(rt: &mut Runtime<State>, id: InstanceId, x0: f32, x1: f32) 
     rt.frame(1.0 / 60.0);
 }
 
-/// Presses the Guided panel's Apply, when it shows (unapplied guides).
 fn press_done(rt: &mut Runtime<State>, id: InstanceId) {
     rt.frame(0.0);
     let key = format!("guides-done-{}", id.0);
     if rt.find(&key).is_some() {
         tap(rt, &key);
         rt.frame(1.0 / 60.0);
-        // The panel loses its footer: step past the stage's resize, so the photo is where
-        // it lands.
         past_stage_motion(rt);
     }
 }
@@ -833,8 +737,6 @@ fn guides_of(rt: &Runtime<State>, id: InstanceId) -> Vec<Guide> {
     rt.state.find_instance(id).map(instance_guides).unwrap()
 }
 
-/// Opens Geometry on Crop & Rotate with a Free crop box `crop` (frame units) and returns
-/// the instance, the stage origin and the displayed image rect.
 fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], [f32; 4]) {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(rt, "geometry added", idle);
@@ -858,7 +760,6 @@ fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], [f32
     (id, [stage[0], stage[1]], img)
 }
 
-/// Whether switch `key` shows on (its knob at the track's right end, once it has moved).
 fn switch_on(rt: &mut Runtime<State>, key: &str) -> bool {
     rt.frame(1.0);
     let row = element_rect(rt, key);
@@ -866,10 +767,6 @@ fn switch_on(rt: &mut Runtime<State>, key: &str) -> bool {
     knob[0] + knob[2] * 0.5 > row[0] + row[2] - 25.0
 }
 
-/// Checks the open panel against its cap (`cap` tall at most, and no taller than its content)
-/// and that every one of `sliders` keeps its 48 pt hit area. Returns whether `content` shows
-/// whole without scrolling; when it doesn't, its slider rows must be full size (packing only
-/// applies when it then fits whole), so the panel scrolls rows of the usual size.
 pub(super) fn panel_fits(rt: &Runtime<State>, content: &str, sliders: &[String], cap: f32) -> bool {
     let s = &rt.state;
     let view = panel_view(s);
@@ -900,15 +797,12 @@ pub(super) fn panel_fits(rt: &Runtime<State>, content: &str, sliders: &[String],
     if natural <= cap {
         assert_eq!(track_h, widgets::SLIDER_TRACK_H, "{content} fits as it is");
     }
-    // The row model matches the render: a modelled panel at its natural height, or packed,
-    // ends exactly at its content (no empty band, nothing cut).
     if packed_rows(s).is_some() && (natural <= cap || track_h < widgets::SLIDER_TRACK_H) {
         assert!(
             (c[1] + c[3] - (panel[1] + panel[3] - PANEL_PAD_B)).abs() < 0.5,
             "{content} {c:?} in {panel:?}"
         );
     }
-    // A last slider keeps its whole 48 pt hit area: the panel's clip doesn't cut it.
     if fits && packed_rows(s).is_some_and(|(rows, _)| rows.last_slider) {
         let key = sliders.last().unwrap();
         let r = element_rect(rt, key);
@@ -928,7 +822,6 @@ pub(super) fn panel_fits(rt: &Runtime<State>, content: &str, sliders: &[String],
     fits
 }
 
-/// The key of the element an interactive press at window point (`x`, `y`) lands on.
 pub(super) fn hit_key(rt: &Runtime<State>, x: f32, y: f32) -> Option<String> {
     rt.element_at_with(x, y, rune::Pick::new().interactive(true))
         .and_then(|p| p.key().map(String::from))
@@ -938,9 +831,6 @@ fn done_key(id: InstanceId) -> String {
     format!("guides-done-{}", id.0)
 }
 
-/// The ways out of the Guided panel with unapplied guides. (The tool's tabs are hidden
-/// while the panel is open, and a tap on the photo never closes it:
-/// [`a_photo_tap_keeps_the_guided_panel_and_its_guides`].)
 #[derive(Clone, Copy, Debug)]
 enum Leave {
     Back,
@@ -977,7 +867,6 @@ fn leave(rt: &mut Runtime<State>, id: InstanceId, how: Leave) {
     }
 }
 
-/// Whether `how` has left the Guided panel (Export opens its own panel instead).
 fn left(s: &State, how: Leave) -> bool {
     match how {
         Leave::Export => s.export_panel.is_some(),

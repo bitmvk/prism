@@ -1,13 +1,7 @@
-//! Mask mode's views: the mask rail, the Layers panel and the layer panels, the dialogs and menus.
-
 use super::*;
 
-// ── view ────────────────────────────────────────────────────────────
-
-/// The accents masks take, by id: a mask keeps its colour whatever else changes.
 const MASK_ACCENTS: [usize; 5] = [1, 2, 3, 4, 0];
 
-/// Mask `id`'s colour: its thumbnail dot and its pin.
 fn mask_colour(id: InstanceId) -> Color {
     tok::accent(
         MASK_ACCENTS[(id.0 % MASK_ACCENTS.len() as u64) as usize],
@@ -15,8 +9,6 @@ fn mask_colour(id: InstanceId) -> Color {
     )
 }
 
-/// Mask mode's header, in place of the editor's and never like it: an accent fill, "Masks",
-/// undo and redo, the overlay toggle ([`toggle_overlay`]), and ✓ to leave.
 pub(crate) fn header(s: &State) -> El {
     let t = tok::theme(true);
     let overlay = overlay_pinned(s);
@@ -58,15 +50,6 @@ pub(crate) fn header(s: &State) -> El {
     )
 }
 
-/// The mask rail at the very bottom, under the tool row, above the `bottom` safe-area inset.
-/// With a mask selected: every top-level mask in the stack's order, which selecting never
-/// changes, in a strip that scrolls ([`RAIL_LIST`]), then + making a new mask, right after the
-/// last mask or, once the strip is full, at the rail's right end. The selected mask is
-/// expanded in place ([`current_item`]); the others are thumbnails ([`thumb`]). A nested mask
-/// (selected from the stack) shows expanded right after the top-level mask holding it. The
-/// selected mask is scrolled into view, easing, when it changes ([`reveal_current`]); otherwise
-/// the strip stays where the finger left it. With no mask, a "New mask" chip is all it holds.
-/// It takes every press inside it.
 pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
     let v = s.masks.view.as_ref()?;
     let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
@@ -87,7 +70,6 @@ pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
         .center_y();
     match v.mask.and_then(|id| find_stack(&rec.stack, id)) {
         Some(sel) => {
-            // A nested mask goes after the top-level mask holding it.
             let holder = mask_path(&rec.stack, sel.id)
                 .first()
                 .map(|&i| rec.stack[i].id());
@@ -138,13 +120,9 @@ pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
     )
 }
 
-/// The rail's strip of masks, the scroll viewport.
 pub(crate) const RAIL_LIST: &str = "mask-thumbs";
-/// Room between the rail's masks.
 const RAIL_GAP: f32 = 4.0;
 
-/// The button making a new mask from the type sheet (+), with its `label` beside it when there
-/// is one: the rail's only control while there is no mask.
 fn new_button(s: &State, label: Option<&str>) -> El {
     let t = tok::theme(true);
     row()
@@ -172,19 +150,12 @@ fn new_button(s: &State, label: Option<&str>) -> El {
         .on_press(|s: &mut State| open_picker(s, Picker::Create))
 }
 
-/// A thumbnail's size in points.
 pub(crate) const THUMB: f32 = 48.0;
-/// The selected mask's ring. It is drawn inside its own box (a border takes no room), so
-/// nothing around it can clip one side of it.
 pub(crate) const RING: f32 = 2.0;
-/// Room between the rail's edges and what it holds, the same above and below.
 pub(super) const BAR_PAD: f32 = 4.0;
-/// The rail's height, without the safe-area inset under it.
 pub(crate) const RAIL_H: f32 = THUMB + 2.0 * BAR_PAD;
-/// The widest the selected mask's name gets before it truncates.
 const CURRENT_NAME_W: f32 = 96.0;
 
-/// The icon of mask `m`'s first layer's tool.
 fn first_icon(eng: &Engine, m: &MaskStack) -> String {
     m.mask
         .layers
@@ -193,7 +164,6 @@ fn first_icon(eng: &Engine, m: &MaskStack) -> String {
         .map_or_else(|| "ui:mask".to_string(), |d| d.id.0.clone())
 }
 
-/// Mask `m`'s look: its first layer's icon with the mask's colour dot, `size` points.
 fn mask_icon(s: &State, eng: &Engine, m: &MaskStack, size: f32) -> El {
     let dot = el()
         .key(format!("mask-dot-{}", m.id.0))
@@ -209,11 +179,6 @@ fn mask_icon(s: &State, eng: &Engine, m: &MaskStack, size: f32) -> El {
         .child(dot)
 }
 
-/// The selected mask `m`, expanded in place on the rail (keyed as its thumbnail is, so it
-/// keeps its place): ringed in the accent, its icon and its name ([`CURRENT`]). A tap toggles
-/// its Layers panel ([`tap_layers`]; it is filled in the accent while a panel of the Layers
-/// level shows), a long press opens the mask's actions ([`menu`]). It is the `index`th item of
-/// the strip: every item before it is a thumbnail, which [`reveal_current`] counts on.
 fn current_item(s: &State, eng: &Engine, m: &MaskStack, name: &str, index: usize) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
@@ -261,12 +226,8 @@ fn current_item(s: &State, eng: &Engine, m: &MaskStack, name: &str, index: usize
         .on_layout_tx(move |s: &mut State, at, tx| reveal_current(s, id, index, at, tx))
 }
 
-/// The selected mask's body on the rail: its Layers toggle.
 pub(crate) const CURRENT: &str = "mask-current";
 
-/// Scrolls the rail's strip, easing, just far enough to show the selected mask `id` (laid out
-/// `at`, the `index`th item) the first time it is laid out since it was selected; every later
-/// layout (a scroll by the finger, a panel moving the rail) leaves the strip alone.
 fn reveal_current(s: &mut State, id: InstanceId, index: usize, at: [f32; 4], tx: &mut Tx) {
     tx.live_only();
     let Some(v) = &mut s.masks.view else { return };
@@ -276,7 +237,6 @@ fn reveal_current(s: &mut State, id: InstanceId, index: usize, at: [f32; 4], tx:
     v.revealed = Some(id);
     tx.read_layout(RAIL_LIST, move |_: &mut State, strip, tx| {
         let Some(strip) = strip else { return };
-        // Every item before it is a thumbnail: where it starts in the strip's content.
         let start = index as f32 * (THUMB + RAIL_GAP);
         let offset = strip[0] + start - at[0];
         let to = if at[0] < strip[0] {
@@ -292,8 +252,6 @@ fn reveal_current(s: &mut State, id: InstanceId, index: usize, at: [f32; 4], tx:
     });
 }
 
-/// Another mask `m`'s thumbnail: its icon with the mask's colour; its name is its label.
-/// Tapping it selects the mask, which expands in place; a long press opens its actions.
 fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str) -> El {
     let t = tok::theme(true);
     let id = m.id;
@@ -312,13 +270,6 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str) -> El {
         .on_secondary_press(move |s: &mut State, _, _| set_menu(s, Some(id)))
 }
 
-/// Mask mode's rows under the panel: the editor's tool `row` while it shows (built by
-/// [`crate::tool_row::tool_bar`] without an inset, untouched; [`crate::tool_row_shown`]),
-/// then the [`rail`] above the `bottom` inset. A panel of the Layers level covering the row
-/// takes its place at once, as the panel's shell grows into it, so the row has no exit. The
-/// rail moves at once with this column, which the stage motion places: on its own spring it
-/// would slide by the row's height each time the row comes or goes, dropping off the screen
-/// as Layers opens and jumping up as it closes.
 pub(crate) fn bottom_bar(s: &State, row_: Option<El>, bottom: f32) -> El {
     col()
         .key("mask-bottom")
@@ -327,14 +278,9 @@ pub(crate) fn bottom_bar(s: &State, row_: Option<El>, bottom: f32) -> El {
         .children(rail(s, bottom).map(|r| r.frame_motion(rune::Anim::INSTANT)))
 }
 
-/// The Layers panel's header: the selected mask's Hide / Show, Invert and Feather (filled
-/// while the feather is on; it opens the feather's panel, whose switch turns it on and off),
-/// and its actions.
 fn layers_header(s: &State, m: &MaskStack) -> El {
     let t = tok::theme(true);
     let mask = m.id;
-    // A button of the mask, its icon over its name (so all fit a narrow phone), filled while
-    // `on`.
     let button = |key: &str, ic: &str, label: &str, on: bool| {
         col()
             .key(key.to_string())
@@ -399,7 +345,6 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
         )
 }
 
-/// The Feather switch, `on` while the mask's feather is.
 fn feather_switch(on: bool) -> El {
     el().key("mask-feather-switch")
         .size(56.0, 48.0)
@@ -410,15 +355,9 @@ fn feather_switch(on: bool) -> El {
         .child(widgets::switch_track("mask-feather-switch", on))
 }
 
-/// The Layers panel's header height.
 const LAYERS_HEADER_H: f32 = 48.0;
-/// The Layers panel's "Add layer" row.
 const ADD_ROW_H: f32 = 48.0;
 
-/// The Layers panel of mask `id` (the selected one): its header ([`layers_header`]), then its
-/// layers in the order they apply, each with its reorder handle, show / hide, edit (opening the
-/// layer's panel) and delete, scrolling when they don't fit, and under them "Add layer" (the
-/// type dialog), always in view.
 pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
     let (Some(eng), Some(rec)) = (s.engine.as_ref(), s.rec.as_ref()) else {
         return PanelParts::body(col());
@@ -466,8 +405,6 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
                 &format!("Show or hide {name}"),
             ))
             .child(
-                // The pencil beside the name renames; edit shows what it opens, as the stack's
-                // rows do.
                 entry_button(
                     s,
                     format!("mask-layer-edit-{}", id.0),
@@ -508,7 +445,6 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
                 .a11y_hidden(),
         )
         .on_press(|s: &mut State| open_picker(s, Picker::Join));
-    // The body takes exactly the room under the header, so only the list scrolls.
     let room =
         crate::panel_height(s, PanelView::MaskLayers(m.id)) - LAYERS_HEADER_H - crate::PANEL_PAD_B;
     PanelParts::new(
@@ -533,24 +469,18 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
     )
 }
 
-/// The Layers panel's height for the selected mask: its header, every layer row and "Add
-/// layer" (capped like any panel's, its list scrolling beyond).
 pub(crate) fn layers_height(s: &State) -> f32 {
     let n = current(s).map_or(0, |m| m.mask.layers.len()) as f32;
     LAYERS_HEADER_H + n * (STACK_ROW_H + STACK_ROW_GAP) + ADD_ROW_H + crate::PANEL_PAD_B
 }
 
-/// Mask mode's layers over the photo: the overlay and the pins, then the selected layer's
-/// drawing and input, or with the mask selected its open adjustment's.
 pub(crate) fn canvas(s: &State, lay: &StageLayout, showing_original: bool) -> Option<(El, El)> {
     let v = s.masks.view.as_ref()?;
-    // Until the photo shows the final crop, nothing on it maps right.
     if s.base_crop_view != crate::crop_view(s) {
         return Some((full(el()), full(el())));
     }
     let visuals = full(el().key("mask-visuals")).child(overlay_layer(s, lay));
     let (visuals, input) = match v.selected {
-        // An open adjustment's own handles take the photo, as in the editor.
         Selected::Mask => {
             let (drawn, input) = crate::tool_canvas(s, lay, showing_original)
                 .unwrap_or_else(|| (full(el()), full(el())));
@@ -561,8 +491,6 @@ pub(crate) fn canvas(s: &State, lay: &StageLayout, showing_original: bool) -> Op
     Some((visuals, input.child(pins(s, lay))))
 }
 
-/// The selected layer's drawing over the photo and its input: a brush paints, a gradient's
-/// handles drag.
 fn layer_canvas(
     s: &State,
     v: &View,
@@ -595,13 +523,9 @@ fn layer_canvas(
     (visuals, input)
 }
 
-/// A pin's touch target and dot, in points.
 const PIN_HIT: f32 = 44.0;
 const PIN_DOT: f32 = 14.0;
 
-/// The top-level masks' pins on the photo while they show ([`pins_visible`]): one at each
-/// mask's centre, tapping it selects the mask. A selected layer owns the photo (a brush paints
-/// where its pin would be), so they hide then.
 fn pins(s: &State, lay: &StageLayout) -> El {
     let mut host = full(el().key("mask-pins"));
     let Some(rec) = s.rec.as_ref() else {
@@ -647,7 +571,6 @@ fn pins(s: &State, lay: &StageLayout) -> El {
     host
 }
 
-/// Fills the stage.
 pub(crate) fn full(e: El) -> El {
     e.absolute(0.0, 0.0)
         .w_full()
@@ -655,7 +578,6 @@ pub(crate) fn full(e: El) -> El {
         .transition(Transition::none())
 }
 
-/// The overlay image to show now: a pick's preview (overlay on or off), or the mask's own.
 fn overlay_shown(s: &State) -> Option<&Pixels> {
     if let Some(p) = s.masks.preview
         && s.masks.open_mask() == Some(p.mask)
@@ -665,19 +587,15 @@ fn overlay_shown(s: &State) -> Option<&Pixels> {
     }
     let mask = overlay_mask(s).filter(|_| overlay_on(s))?;
     let shown = s.masks.shown.filter(|k| k.mask == mask)?;
-    // A stale image stays only while the overlay was up already (turned on); a flash shows
-    // nothing until the mask as it is now lands, never the mask as it was.
     let current = wanted_overlay(s).is_some_and(|w| shown.same(w));
     (current || overlay_up(s)).then_some(&s.masks.overlay_px)
 }
 
-/// [`overlay_shown`] as RGBA.
 #[cfg(test)]
 pub(crate) fn overlay_rgba(s: &State) -> Option<(u32, u32, Vec<u8>)> {
     overlay_shown(s)?.to_rgba()
 }
 
-/// The mask in red, on the photo's own rectangle.
 fn overlay_layer(s: &State, lay: &StageLayout) -> El {
     let host = full(el().key("mask-overlay-host")).a11y_hidden();
     let Some(px) = overlay_shown(s) else {
@@ -694,8 +612,6 @@ fn overlay_layer(s: &State, lay: &StageLayout) -> El {
     )
 }
 
-/// A gradient's lines ([`widgets::photo_lines`]) and its handles ([`widgets::handle_el`]),
-/// both laid out for `lay` and keeping their size on screen while the photo scales live.
 fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) -> El {
     let lines = s.line_layer(lay);
     let unit = map.handles(&eng, [0.0, 0.0, 1.0, 1.0]);
@@ -708,7 +624,6 @@ fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) 
             .collect()
     };
     let mut dots = place(lines.img);
-    // The center is drawn last: at 100 % feather it covers the feather handle it beats.
     dots.sort_by_key(|(id, _)| id == "center");
     let mut layer = full(el().key("mask-handles"))
         .a11y_hidden()
@@ -727,11 +642,8 @@ fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) 
     layer
 }
 
-/// The brush: its circle at the finger while painting. While a brush slider is dragged
-/// (Size, Feather, Flow or Layer strength) it shows in the middle with one dab inside, in
-/// the mask overlay's red, as the slider values would paint it ([`dab_shape`]).
 fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
-    let r = brush_radius(&l.source.params, &lay.baked, lay.size, lay.aspect);
+    let r = brush_radius_pt(&l.source.params, &lay.baked, lay.size, lay.aspect);
     let id = l.source.id;
     let adjusting = [
         vec![Seg::Key("size".into())],
@@ -780,12 +692,6 @@ fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
     })
 }
 
-/// One brush dab of radius `r` centred in a `2r` square, in the mask overlay's red: the
-/// coverage a dab paints at distance `d` (0 centre, 1 edge) is
-/// `strength · (1 − smoothstep(hardness, 1, d))`, as the brush shader paints it (`strength`
-/// is Flow times Layer strength), shown at the overlay's opacity. Drawn as nested discs from
-/// the edge in, each with the alpha that brings the stack's opacity to the coverage at its
-/// radius.
 fn dab_shape(r: f32, hardness: f32, strength: f32) -> Shape {
     const RINGS: usize = 24;
     let [cr, cg, cb] = crate::masks::OVERLAY_RGB;
@@ -799,17 +705,15 @@ fn dab_shape(r: f32, hardness: f32, strength: f32) -> Shape {
         let t = ((x - e0) / (e1 - e0).max(1e-6)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
-    let opacity = |d: f32| {
-        crate::masks::OVERLAY_ALPHA
-            * strength.clamp(0.0, 1.0)
-            * (1.0 - smoothstep(hardness.clamp(0.0, 1.0), 1.0, d))
-    };
+    let brush_shader_coverage =
+        |d: f32| strength.clamp(0.0, 1.0) * (1.0 - smoothstep(hardness.clamp(0.0, 1.0), 1.0, d));
+    let overlay_opacity = |d: f32| crate::masks::OVERLAY_ALPHA * brush_shader_coverage(d);
     let mut s = Shape::new();
     let mut below = 0.0f32;
     for k in 0..RINGS {
-        // Each disc covers the ring from its radius in; sample the ring's outer half.
         let d = 1.0 - k as f32 / RINGS as f32;
-        let target = opacity(d - 0.5 / RINGS as f32);
+        let ring_sample_d = d - 0.5 / RINGS as f32;
+        let target = overlay_opacity(ring_sample_d);
         if target <= below {
             continue;
         }
@@ -820,11 +724,6 @@ fn dab_shape(r: f32, hardness: f32, strength: f32) -> Shape {
     s
 }
 
-// ── panels ──────────────────────────────────────────────────────────
-
-/// A row's main part: icon, name and a small second line, pressable.
-/// The name of `renames` is a [`crate::rename::name_button`]: tapping it renames `renames`
-/// rather than pressing the row.
 fn row_main(
     s: &State,
     icon_id: &str,
@@ -834,7 +733,6 @@ fn row_main(
     renames: InstanceId,
 ) -> El {
     let t = tok::theme(true);
-    // Room for a layer's name before the row's buttons take it.
     let mut names = col().grow(1.0).min_w(NAME_MIN_W).justify_center().child(
         row()
             .w_full()
@@ -856,7 +754,6 @@ fn row_main(
         .gap(2.0)
         .center_y()
         .child(icon(s, icon_id, 20.0));
-    // The name stays reachable for accessibility: it is its own (rename) button.
     r.radius(12.0)
         .hover(t.hover)
         .press(t.press)
@@ -869,14 +766,10 @@ fn row_main(
         .child(names)
 }
 
-/// The least width a layer row gives its name: what is left on a 320 pt phone beside the
-/// row's handle and its eye, edit and × (it grows on wider ones).
 pub(super) const NAME_MIN_W: f32 = 72.0;
 
-/// The name line of a two-line row, its rename button's height.
 const NAME_LINE_H: f32 = 26.0;
 
-/// An icon button that is on or off, filled while on.
 fn switch_button(s: &State, key: String, icon_id: &str, label: &str, on: bool) -> El {
     entry_button(s, key, icon_id, label)
         .role("switch")
@@ -908,7 +801,6 @@ fn combine_name(c: Combine) -> &'static str {
 
 const COMBINES: [Combine; 3] = [Combine::Add, Combine::Subtract, Combine::Intersect];
 
-/// The Add / Subtract / Intersect choice. The first layer's is fixed to Add and inert.
 fn combine_control(
     key: &str,
     value: Combine,
@@ -931,7 +823,6 @@ fn combine_control(
     segmented_control(buttons).opacity(if fixed { 0.45 } else { 1.0 })
 }
 
-/// The button inverting a layer.
 fn invert_button(s: &State, l: &MaskLayer, name: &str) -> El {
     let id = l.source.id;
     let label = format!("Invert {name}");
@@ -947,8 +838,6 @@ fn invert_button(s: &State, l: &MaskLayer, name: &str) -> El {
     })
 }
 
-/// The panel of the open layer: the editor's tool panel on its source (its header pinned),
-/// with how the layer joins the mask.
 pub(crate) fn layer_panel(
     s: &State,
     id: InstanceId,
@@ -1000,7 +889,6 @@ pub(crate) fn layer_panel(
         let value = l.source.params.value(&spec.key).cloned();
         let value = value.unwrap_or_else(|| spec.kind.default_value());
         c = c.child(match (&spec.kind, &value) {
-            // A share of the photo's long edge: percent, with a decimal for small brushes.
             (
                 ParamKind::Float {
                     default, min, max, ..
@@ -1042,19 +930,14 @@ pub(crate) fn layer_panel(
     PanelParts::new(header, c.children(crate::packed_tail(s)))
 }
 
-/// The "first layer always adds" line's height.
 const HINT_H: f32 = 20.0;
 
-/// Whether layer `id` is `m`'s first, whose combine is fixed to Add.
 fn is_first(m: &MaskStack, id: InstanceId) -> bool {
     let layers = &m.mask.layers;
     let at = layers.iter().position(|l| l.source.id == id);
-    at.is_some_and(|i| always_adds(layers, i))
+    at.is_some_and(|i| is_first_enabled_layer(layers, i))
 }
 
-/// The parameters a layer panel shows, in its order. Positions are dragged on the photo and
-/// strokes painted there, so neither shows. A mode picked while painting (Brush's Brush |
-/// Erase icons) comes first; the color picker is tall, so last.
 fn layer_specs(def: &ToolDef) -> Vec<&ParamSpec> {
     let mut specs: Vec<_> = def
         .params
@@ -1070,9 +953,6 @@ fn layer_specs(def: &ToolDef) -> Vec<&ParamSpec> {
     specs
 }
 
-/// The rows of layer `id`'s panel under its header, as [`layer_panel`] lays them out `width`
-/// wide: the combine row, the first layer's hint, an AI layer's status row, its controls and
-/// Layer strength.
 pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate::Rows> {
     use crate::Rows;
     let (m, _, def) = current_layer(s).filter(|(_, l, _)| l.source.id == id)?;
@@ -1091,9 +971,6 @@ pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate:
     Some(controls + Rows::sliders(1))
 }
 
-/// The type sheet, while open: a cell per layer type (the drawn and range types, then the
-/// AI ones), rising from the rail ([`above_rail`]) over a scrim that closes it. The choice
-/// makes a new mask holding it, or adds a layer of it to the selected mask.
 pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
     let picker = s.masks.view.as_ref()?.picker?;
     let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
@@ -1103,8 +980,6 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
         Picker::Join => format!("Add to {}", mask_title(rec, current(s)?.id)),
     };
     const GAP: f32 = 4.0;
-    /// Cells per row: every type alike, sharing the card's width (room for "Background"), in
-    /// rows that fit a narrow phone.
     const PER_ROW: usize = 4;
     let inner =
         rune::memo::layout_size("app").map_or(MENU_W, |[w, _]| w).min(MENU_W) - 2.0 * DIALOG_PAD;
@@ -1168,9 +1043,6 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
     Some(above_rail(s, "mask-picker", card, 0.0))
 }
 
-/// A modal's scrim and the layer holding `card` `gap` points above the rail, centred across:
-/// the rail's type sheet and the mask's actions. The layer ends at that gap, and clips, so a
-/// sheet sliding in from its bottom edge rises out of the rail.
 fn above_rail(s: &State, key: &str, card: El, gap: f32) -> [El; 2] {
     let scrim = el()
         .key(format!("{key}-scrim"))
@@ -1185,7 +1057,7 @@ fn above_rail(s: &State, key: &str, card: El, gap: f32) -> [El; 2] {
             Some(0.0),
             Some(8.0),
             Some(0.0),
-            Some(RAIL_H + s.safe_bottom.get() + gap),
+            Some(RAIL_H + s.safe_bottom_pt.get() + gap),
         )
         .items_center()
         .justify_end()
@@ -1194,13 +1066,8 @@ fn above_rail(s: &State, key: &str, card: El, gap: f32) -> [El; 2] {
     [scrim, layer]
 }
 
-/// The type dialog's padding.
 const DIALOG_PAD: f32 = 12.0;
 
-/// The selected mask's whole feather `id`: a bottom panel like a tool's, in place of the Layers
-/// panel it is reached from, so the mask's edge stays in sight while its radius is dragged.
-/// Its header holds a back button to the Layers panel and the Feather switch (off keeps the
-/// amount); its back button and the selected mask on the rail return to the Layers panel.
 pub(crate) fn feather_panel(
     s: &State,
     id: InstanceId,
@@ -1262,18 +1129,12 @@ pub(crate) fn feather_panel(
     )
 }
 
-// ── menus ───────────────────────────────────────────────────────────
-
 pub(super) fn set_menu(s: &mut State, menu: Option<InstanceId>) {
     if let Some(v) = &mut s.masks.view {
         v.menu = menu;
     }
 }
 
-/// The actions of a mask (a long press on any mask on the rail, the selected one included, or
-/// ⋯ in the Layers panel), while open, as a card just above the rail: rename, duplicate (a
-/// top-level mask) and delete. Hide / Show, Invert and Feather are the Layers panel's
-/// ([`layers_header`]).
 pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     let id = s.masks.view.as_ref()?.menu?;
     let rec = s.rec.as_ref()?;
@@ -1337,7 +1198,6 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     Some(above_rail(s, "mask-menu", card, 8.0))
 }
 
-/// The actions menu's width.
 pub(crate) const MENU_W: f32 = 360.0;
 
 pub(crate) fn menu_item(s: &State, key: &str, icon_id: &str, label: &str) -> El {
@@ -1363,8 +1223,6 @@ pub(crate) fn menu_item(s: &State, key: &str, icon_id: &str, label: &str) -> El 
         )
 }
 
-/// The first-layer warning ([`Confirm`]), when a layer change waits for it: a modal card
-/// saying which layer will act as Add, a "Don't show again" checkbox, and Cancel / OK.
 pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
     let c = s.masks.confirm.as_ref()?;
     let t = tok::theme(true);

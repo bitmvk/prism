@@ -415,7 +415,7 @@ fn conform(rect: [f32; 4], aspect: f32) -> [f32; 4] {
 
 pub(crate) fn chrome_target(s: &State) -> [f32; 2] {
     if s.chrome_hidden {
-        return [0.0, s.safe_bottom.get()];
+        return [0.0, s.safe_bottom_pt.get()];
     }
     [HEADER_H, desired_panel_height(s) + rows_below_panel(s)]
 }
@@ -494,7 +494,7 @@ impl State {
     }
 
     pub(crate) fn chrome_now(&self) -> [f32; 2] {
-        let safe_moved = (self.safe_bottom.get() - self.stage_target.safe).abs() >= 0.5;
+        let safe_moved = (self.safe_bottom_pt.get() - self.stage_target.safe).abs() >= 0.5;
         if self.stage_target.stage().is_none() || safe_moved {
             return chrome_target(self);
         }
@@ -853,11 +853,12 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
     match d.phase {
         Phase::Down => {
             s.pending_chrome_toggle = None;
-            let is_double_tap = s.photo_last_tap.is_some_and(|(t0, p0, closed_panel)| {
-                let dt = now - t0;
+            let is_double_tap = s.photo_last_tap.is_some_and(|last| {
+                let dt = now - last.at_secs;
+                let p0 = last.stage_pt;
                 (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&dt)
                     && (d.x - p0[0]).hypot(d.y - p0[1]) <= DOUBLE_TAP_SLOP_PT
-                    && (closed_panel || on_photo(&s.zoom, drag_stage(s, d), aspect, [d.x, d.y]))
+                    && (last.closed_panel || on_photo(&s.zoom, drag_stage(s, d), aspect, [d.x, d.y]))
             });
             if is_double_tap {
                 s.photo_last_tap = None;
@@ -1085,11 +1086,19 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             if tap && tap_closes_panel(s) {
                 close_open_panel(s);
                 s.pending_chrome_toggle = None;
-                s.photo_last_tap = photo.then_some((now, [d.start_x, d.start_y], true));
+                s.photo_last_tap = photo.then_some(PhotoTap {
+                    at_secs: now,
+                    stage_pt: [d.start_x, d.start_y],
+                    closed_panel: true,
+                });
                 tx.animated();
                 return;
             }
-            s.photo_last_tap = (tap && photo).then_some((now, [d.start_x, d.start_y], false));
+            s.photo_last_tap = (tap && photo).then_some(PhotoTap {
+                at_secs: now,
+                stage_pt: [d.start_x, d.start_y],
+                closed_panel: false,
+            });
             if tap && (photo || s.chrome_hidden) && can_toggle_chrome(s) {
                 s.pending_chrome_toggle = Some(now);
                 tx.wake_after(Duration::from_secs_f64(DOUBLE_TAP_WINDOW_SECS + 0.02));

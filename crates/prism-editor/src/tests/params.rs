@@ -1,5 +1,3 @@
-//! Writing parameters.
-
 use super::*;
 
 #[test]
@@ -10,7 +8,6 @@ fn nested_bool_params_toggle_on_and_off() {
         id: SourceId("t".into()),
         content_hash: 0,
     });
-    // A Bool inside a List of Structs (like per-band controls) and one at the top level.
     let band = ParamValue::Struct(
         [("enabled".to_string(), ParamValue::Bool(false))]
             .into_iter()
@@ -59,8 +56,6 @@ fn nested_bool_params_toggle_on_and_off() {
         Seg::Key("enabled".into()),
     ];
     let top = vec![Seg::Key("horizontal".into())];
-    // The Switch handler's exact logic: read, invert, write — twice, so the value
-    // toggles both on and off.
     let flip = |s: &mut State, path: &[Seg]| {
         let next = if current_bool(s, id, path) { 0.0 } else { 1.0 };
         set_param(s, id, path, next, Quality::Final);

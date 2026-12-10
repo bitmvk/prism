@@ -69,7 +69,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         s.last_layout_window_h.set(h);
     }
     let [top, right, bottom, left] = cx.safe_area();
-    s.safe_bottom.set(bottom);
+    s.safe_bottom_pt.set(bottom);
     let lay = stage_layout(s, scale);
     let mask_mode = s.masks.open();
     let chrome = !s.chrome_hidden;

@@ -35,7 +35,7 @@ pub(crate) fn open_guided(s: &mut State, id: InstanceId) {
     s.guided_open = Some(id);
     s.guide_armed = false;
     s.guide_selected = None;
-    s.guide_flash_until = 0.0;
+    s.guide_flash_until_secs = 0.0;
     s.guide_drag = None;
     s.instance_menu = false;
     s.clear_photo_tap();
@@ -48,7 +48,7 @@ pub(crate) fn leave_guided(s: &mut State) -> bool {
     s.guided_open = None;
     s.guide_armed = false;
     s.guide_selected = None;
-    s.guide_flash_until = 0.0;
+    s.guide_flash_until_secs = 0.0;
     s.guide_drag = None;
     true
 }
@@ -178,7 +178,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         );
         let select = move |s: &mut State| {
             select_guide(s, id, Some(i));
-            s.guide_flash_until = s.clock + GUIDE_FLASH_SECS;
+            s.guide_flash_until_secs = s.clock + GUIDE_FLASH_SECS;
         };
         list = list.child(
             entry_row(format!("guide-row-{i}"), s.guide_selected == Some(i))
@@ -468,7 +468,7 @@ pub(crate) fn guide_canvas(
         return None;
     }
     let selected = s.guide_selected.filter(|_| armed);
-    let flash = ((s.guide_flash_until - s.clock) / GUIDE_FLASH_SECS).clamp(0.0, 1.0) as f32;
+    let flash = ((s.guide_flash_until_secs - s.clock) / GUIDE_FLASH_SECS).clamp(0.0, 1.0) as f32;
     let forward = def.callbacks.forward.clone()?;
     let inverse = def.callbacks.inverse.clone()?;
     let drag = s.guide_drag.as_ref().filter(|cd| cd.instance == id);

@@ -1,5 +1,3 @@
-//! Headless tests of undo and redo over the whole record.
-
 use super::*;
 use crate::masks::tests::{
     Rt, add, add_layer_of, adjust, done, drag, layer_ids, on_photo, rotate_photo, settled,
@@ -39,7 +37,6 @@ fn pixels(rt: &Rt) -> Vec<u8> {
     rt.state.preview.with_rgba(|_, _, px| px.to_vec()).unwrap()
 }
 
-/// Opens Tone and sets its exposure: the pending instance joins the stack.
 fn tone(rt: &mut Rt, ev: f32) -> InstanceId {
     if rt.state.pending.is_none() && rt.state.selected.is_none() {
         tap(rt, "tool-builtin.tone");
@@ -82,7 +79,6 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
     note(&mut rt, &mut states);
     rt.update(|s, _| crate::remove_entry(s, second));
     note(&mut rt, &mut states);
-    // A mask with its layer, a stroke, another layer and an adjustment, in Mask mode.
     add(&mut rt, "builtin.mask.brush");
     note(&mut rt, &mut states);
     let (a, b) = (on_photo(&rt, [0.3, 0.5]), on_photo(&rt, [0.6, 0.5]));
@@ -105,8 +101,7 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
         assert_eq!(rt.state.rec.as_ref().unwrap().next_id, next_id);
         assert_eq!(counts(&rt), (i, last - i));
     }
-    // The mask that was selected is gone: Mask mode stays, with no mask and no panel.
-    assert!(rt.state.masks.open());
+    assert!(rt.state.masks.open(), "the mask that was selected is gone: Mask mode stays, with no mask and no panel");
     assert_eq!(rt.state.masks.open_mask(), None);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     undo(&mut rt);
@@ -134,22 +129,18 @@ fn a_gesture_is_one_step_and_changing_nothing_is_none() {
     assert_eq!(counts(&rt), (2, 0));
     undo(&mut rt);
     assert_eq!(crate::current_scalar(&rt.state, id, &exposure()), Some(0.5));
-    // A cancelled drag puts its start back: no step, and redo is still there.
     rt.update(|s, _| {
         set_param(s, id, &exposure(), 3.0, Quality::Interactive);
         set_param(s, id, &exposure(), 0.5, Quality::Final);
     });
     settled(&mut rt);
     assert_eq!(counts(&rt), (1, 1));
-    // Opening a tool and closing it again is no edit.
     tap(&mut rt, "tool-builtin.vignette");
     tap(&mut rt, "tool-builtin.vignette");
     assert_eq!(counts(&rt), (1, 1));
-    // A real edit clears redo.
     rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Quality::Final));
     settled(&mut rt);
     assert_eq!(counts(&rt), (2, 0));
-    // Live changes of a control that reports no end are a step of their own.
     rt.update(|s, _| set_param(s, id, &exposure(), 2.5, Quality::Interactive));
     settle(&mut rt, "the settle", |s| {
         !s.history.in_gesture() && idle(s)
@@ -167,11 +158,11 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
     let mut rt = opened();
     let id = tone(&mut rt, 0.0 + 0.5);
     rt.update(|s, _| {
-        for i in 0..STEP_LIMIT + 5 {
+        for i in 0..UNDO_STEPS_PER_PHOTO + 5 {
             set_param(s, id, &exposure(), i as f32 * 0.01, Quality::Final);
         }
     });
-    assert_eq!(counts(&rt).0, STEP_LIMIT);
+    assert_eq!(counts(&rt).0, UNDO_STEPS_PER_PHOTO);
     let brush = add(&mut rt, "builtin.mask.brush");
     rt.update(|s, _| {
         let points = vec![
@@ -179,7 +170,7 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
                 at: prism_core::geom::Pt::new(0.5, 0.5),
                 pressure: 1.0,
             };
-            STEP_BYTES / 4 / size_of::<prism_core::params::StrokePoint>()
+            UNDO_STROKE_BYTES_MAX / 4 / size_of::<prism_core::params::StrokePoint>()
         ];
         let stroke = prism_core::params::Stroke {
             points,
@@ -200,7 +191,7 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
             }
         }
         let kept: usize = s.history.undo.iter().map(|u| stroke_bytes(&u.stack)).sum();
-        assert!(kept <= STEP_BYTES, "{kept}");
+        assert!(kept <= UNDO_STROKE_BYTES_MAX, "{kept}");
         assert!(s.history.undo.len() >= 3);
     });
 }
@@ -221,7 +212,6 @@ fn undo_during_a_live_drag_cancels_it_first() {
     assert!(crate::current_scalar(&rt.state, id, &exposure()).unwrap() > 1.0);
     rt.update(|s, tx| step(s, Dir::Undo, tx));
     rt.frame(1.0 / 60.0);
-    // The finger moves on and lifts: the drag is dead.
     rt.pointer_move(k[0] + k[2] * 0.9, y);
     rt.frame(1.0 / 60.0);
     rt.pointer_up(k[0] + k[2] * 0.9, y);
@@ -231,7 +221,6 @@ fn undo_during_a_live_drag_cancels_it_first() {
     redo(&mut rt);
     assert_eq!(crate::current_scalar(&rt.state, id, &exposure()), Some(0.8));
 
-    // A stroke being painted.
     add(&mut rt, "builtin.mask.radial");
     let layer = add_layer_of(&mut rt, "builtin.mask.brush");
     let (a, b) = (on_photo(&rt, [0.3, 0.5]), on_photo(&rt, [0.6, 0.5]));
@@ -265,7 +254,6 @@ fn undo_during_a_live_drag_cancels_it_first() {
 fn what_is_open_follows_what_is_there() {
     let mut rt = opened();
     let id = tone(&mut rt, 1.0);
-    // The panel of a tool that goes shows it before its first change, and follows it back.
     undo(&mut rt);
     assert!(stack(&rt).is_empty());
     let pending = rt.state.pending.as_ref().expect("still open");
@@ -275,7 +263,6 @@ fn what_is_open_follows_what_is_there() {
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
     assert!(rt.state.pending.is_none());
 
-    // A value dialog, an instance menu and a row drag do not outlive their target.
     rt.update(|s, _| {
         s.instance_menu = true;
         let now = s.clock;
@@ -295,8 +282,6 @@ fn what_is_open_follows_what_is_there() {
     assert!(rt.state.value_entry.is_none() && !rt.state.instance_menu);
     redo(&mut rt);
 
-    // A layer's panel closes with it and its mask is selected, its Layers panel showing; then
-    // the mask goes, and no panel is left.
     close_panel(&mut rt);
     add(&mut rt, "builtin.mask.radial");
     let mask = rt.state.masks.open_mask().unwrap();
@@ -341,7 +326,6 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
     }
     assert!(stack(&rt).is_empty());
 
-    // Zoomed: the visible tiles are of the restored record.
     let id = tone(&mut rt, 1.0);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
@@ -357,7 +341,6 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
     );
     redo(&mut rt);
 
-    // The histogram of a curve above the undone edit is the restored input's.
     rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone_curve")));
     let curve = rt.state.selected.unwrap();
     settle(&mut rt, "histogram", |s| {
@@ -412,8 +395,6 @@ fn the_headers_fit_a_phone() {
     );
 }
 
-/// The color picker reports no end: its edits are one step until a pause, even while no frame
-/// lands to say the gesture is over.
 #[test]
 fn a_control_without_a_gesture_end_steps_after_a_pause() {
     let mut rt = opened();
@@ -427,7 +408,7 @@ fn a_control_without_a_gesture_end_steps_after_a_pause() {
     drag(&mut rt, 1.2);
     assert_eq!(counts(&rt).0, before + 1);
     rt.frame(0.1);
-    rt.frame(QUIET_SECS + 0.1);
+    rt.frame(UNENDED_GESTURE_QUIET_SECS + 0.1);
     assert!(!rt.state.history.in_gesture());
     drag(&mut rt, 1.3);
     assert_eq!(counts(&rt).0, before + 2, "the next drag is its own step");

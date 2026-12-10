@@ -85,7 +85,7 @@ pub(crate) fn open(s: &mut State, field: ValueField, now: f64) {
     edit.focus = edit.text.len();
     s.value_text = edit;
     s.value_entry = Some(field);
-    s.value_entry_opened = now;
+    s.value_entry_opened_secs = now;
 }
 
 pub(crate) fn close(s: &mut State) {
@@ -287,7 +287,7 @@ fn keyboard_for(f: &ValueField) -> InputMode {
 }
 
 fn close_unless_within_opening_double_tap(s: &mut State, now: f64) {
-    if now.max(s.clock) - s.value_entry_opened > crate::DOUBLE_TAP_WINDOW_SECS {
+    if now.max(s.clock) - s.value_entry_opened_secs > crate::DOUBLE_TAP_WINDOW_SECS {
         close(s);
     }
 }

@@ -52,7 +52,7 @@ pub(crate) fn set_crop_draft(s: &mut State, id: InstanceId, rect: ParamValue) {
 }
 
 pub(crate) fn commit_crop_draft(s: &mut State) -> bool {
-    s.crop_draft_orphan = None;
+    s.crop_draft_orphaned_secs = None;
     let Some((id, rect)) = s.crop_draft.take() else {
         return false;
     };
@@ -102,12 +102,12 @@ pub(crate) const CROP_ORPHAN_SECS: f64 = 0.3;
 
 pub(crate) fn orphan_crop_draft(s: &mut State, clock: f64) {
     if s.crop_draft.is_some() {
-        s.crop_draft_orphan = Some(clock);
+        s.crop_draft_orphaned_secs = Some(clock);
     }
 }
 
 pub(crate) fn commit_orphaned_draft(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
-    let Some(at) = s.crop_draft_orphan else {
+    let Some(at) = s.crop_draft_orphaned_secs else {
         return false;
     };
     if s.zoom_gesture_active || clock < at + CROP_ORPHAN_SECS {
@@ -273,7 +273,7 @@ fn rect_path() -> [Seg; 2] {
 
 pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx) -> bool {
     s.canvas_drag = None;
-    s.crop_draft_orphan = None;
+    s.crop_draft_orphaned_secs = None;
     let ended = e.wheel || matches!(e.phase, GesturePhase::Ended);
     let Some((r, frame)) = crop_box(s, id) else {
         if ended {

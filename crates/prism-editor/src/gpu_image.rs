@@ -728,7 +728,7 @@ mod tests {
 
     #[test]
     fn photo_shader_validates_and_its_pipelines_build() {
-        let gpu = crate::tests::gpu_context().expect("test GPU");
+        let gpu = crate::tests::shared_test_gpu_context().expect("test GPU");
         gpu.with_error_scopes(|| -> Result<(), prism_core::gpu::GpuError> {
             let mut photo = Gpu::new(&gpu.device);
             photo.pipeline(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);

@@ -1,5 +1,3 @@
-//! The stack panel: reordering, toggling and removing entries.
-
 use super::*;
 
 #[test]
@@ -20,7 +18,6 @@ fn stack_panel_reorders_hides_and_removes() {
     rt.frame(0.0);
     let exposure = rt.state.rec.as_ref().unwrap().stack[0].id();
     let vignette = rt.state.rec.as_ref().unwrap().stack[1].id();
-    // Bottom-to-top display: vignette (last-applied) sits ABOVE exposure (first-applied).
     let (_, ey) = rt
         .find(&format!("entry-{}", exposure.0))
         .expect("exposure row");
@@ -31,7 +28,6 @@ fn stack_panel_reorders_hides_and_removes() {
         vy < ey,
         "stack displays bottom-to-top: vignette (y={vy}) must appear above exposure (y={ey})"
     );
-    // Drag vignette's handle down onto exposure's slot to move vignette earlier.
     let (hx, hy) = rt
         .find(&format!("drag-{}", vignette.0))
         .expect("drag handle");
@@ -50,7 +46,6 @@ fn stack_panel_reorders_hides_and_removes() {
         "builtin.vignette",
         "moved earlier by drag-and-drop"
     );
-    // Let drop-glide animation settle before tapping row buttons.
     for _ in 0..20 {
         rt.frame(1.0 / 60.0);
     }
@@ -77,8 +72,6 @@ fn reorder_advisories_are_allowed_without_warning_ui() {
     let vignette = rt.state.rec.as_ref().unwrap().stack[1].id();
     assert_eq!(instances(&rt.state)[0].0, "builtin.geometry");
 
-    // Moving vignette before geometry violates vignette's "after geometry" advisory. The
-    // move stays allowed and no advisory warning or toast is shown.
     rt.update(|s, _| {
         assert!(
             reorder_entry(s, Place::Stack, vignette, 0),
@@ -101,15 +94,12 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     rt.frame(0.0);
     assert!(rt.find("in-stack-builtin.tone").is_none());
 
-    // Opening a tool creates a pending panel without adding it to the stack.
     tap(&mut rt, "tool-builtin.tone");
     assert!(instances(&rt.state).is_empty());
     let pending_id = rt.state.pending.as_ref().expect("pending exposure").id;
     let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
     rt.frame(0.0);
 
-    // Tapping the thumb (the value is at its default, so the thumb sits at the centre)
-    // and double-tapping it must NOT insert the pending tool: neither changes the value.
     let (sx, sy) = rt.find(&param_key(pending_id, &exp_path)).expect("slider");
     rt.frame(1.0);
     rt.pointer_down(sx, sy);
@@ -123,7 +113,6 @@ fn lazy_tool_insertion_and_in_stack_dot() {
         "tapping a pending control's thumb at default must not insert into stack"
     );
 
-    // Closing the panel without changes leaves the stack untouched and shows no dot.
     close_panel(&mut rt);
     assert!(instances(&rt.state).is_empty());
     rt.frame(0.0);
@@ -132,7 +121,6 @@ fn lazy_tool_insertion_and_in_stack_dot() {
         "closed unedited tool gets no in-stack dot"
     );
 
-    // Reopen and drag the slider: first real change inserts at Engine::insert_index.
     tap(&mut rt, "tool-builtin.tone");
     let id = rt.state.pending.as_ref().expect("pending exposure").id;
     rt.frame(1.0);
@@ -145,7 +133,6 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     assert_eq!(rt.state.selected, Some(id));
     assert!(rt.state.pending.is_none());
 
-    // Closing the panel now shows the "already in stack" dot on the exposure icon.
     close_panel(&mut rt);
     rt.frame(0.0);
     assert!(
@@ -153,7 +140,6 @@ fn lazy_tool_insertion_and_in_stack_dot() {
         "committed tool shows in-stack dot when not active"
     );
 
-    // Double-tapping ON the thumb back to default does NOT remove an already-added instance.
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(1.0);
     let exp_k = param_key(id, &exp_path);
@@ -179,7 +165,6 @@ fn lazy_tool_insertion_and_in_stack_dot() {
         "double-tap reset does not remove an already-added instance"
     );
 
-    // A true stack: each promoted tool goes on top, whatever its kind.
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.vignette")));
     let vig_id = rt.state.pending.as_ref().unwrap().id;
     rt.update(|s, _| {
@@ -235,13 +220,11 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
 
     toggle_stack(&mut rt);
     rt.frame(0.0);
-    // Verify bottom-to-top display: vignette (top) -> color_grading -> exposure (bottom).
     let (_, y_vig) = rt.find(&format!("entry-{}", vig_id.0)).expect("vig");
     let (_, y_cg) = rt.find(&format!("entry-{}", cg_id.0)).expect("cg");
     let (_, y_exp) = rt.find(&format!("entry-{}", exp_id.0)).expect("exp");
     assert!(y_vig < y_cg && y_cg < y_exp, "{y_vig} < {y_cg} < {y_exp}");
 
-    // Row edit button opens that exact instance in its tool panel (replacing stack-reset).
     assert!(
         rt.find(&format!("stack-reset-{}", exp_id.0)).is_none(),
         "stack rows no longer have reset buttons"
@@ -254,7 +237,6 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     rt.frame(0.0);
     settle(&mut rt, "stack reopened", idle);
 
-    // Drag exposure (bottom) up by 2 rows to top: exactly ONE Final render follows drop.
     let gen_before = rt.state.generation.load(Ordering::SeqCst);
     let (hx, hy) = rt.find(&format!("drag-{}", exp_id.0)).expect("exp handle");
     rt.pointer_down(hx, hy);
@@ -279,7 +261,6 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
         ["builtin.color_grading", "builtin.vignette", "builtin.tone"]
     );
 
-    // Engine::validate rule: an invalid mosaic entry in the RGB stack causes reorder refusal.
     let mosaic_id = {
         let eng = rt.state.engine.clone().unwrap();
         let def = eng
@@ -342,7 +323,6 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
     settle(&mut rt, "exposure", idle);
     let exp_id = rt.state.selected.unwrap();
 
-    // Direct refusal when trying to move the RAW demosaic entry itself.
     let mut moved = true;
     rt.update(|s, _| moved = reorder_entry(s, Place::Stack, raw_demosaic_id, 0));
     assert!(!moved, "RAW demosaic cannot move");
@@ -352,7 +332,6 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
         rt.state.toast
     );
 
-    // Dragging a tool downward past the bottom onto the fixed RAW row refuses with a toast.
     toggle_stack(&mut rt);
     rt.frame(0.0);
     assert!(rt.find("entry-raw").is_some(), "RAW block shown at bottom");
@@ -393,7 +372,6 @@ fn stack_drag_animates_siblings_and_glides_on_drop() {
     let cg_y0 = row_y(&rt, cg_id);
     let vig_y0 = row_y(&rt, vig_id);
 
-    // Drag vignette down past color_grading; color_grading must animate smoothly UP (not snap).
     let (hx, hy) = rt.find(&format!("drag-{}", vig_id.0)).expect("drag handle");
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx, hy + STACK_ROW_PITCH * 1.35);
@@ -403,7 +381,6 @@ fn stack_drag_animates_siblings_and_glides_on_drop() {
         cg_y_mid < cg_y0 && cg_y_mid > vig_y0 + 1.0,
         "sibling row animates smoothly mid-drag instead of snapping: start={cg_y0}, mid={cg_y_mid}, target={vig_y0}"
     );
-    // Let sibling settle into slot 0 while drag is still held.
     for _ in 0..20 {
         rt.frame(1.0 / 60.0);
     }
@@ -413,7 +390,6 @@ fn stack_drag_animates_siblings_and_glides_on_drop() {
         "sibling settles into vacated slot 0: {cg_y_open} vs {vig_y0}"
     );
 
-    // Drop vignette while 0.35*PITCH past slot 1: it must glide smoothly into slot 1, not snap.
     rt.pointer_up(hx, hy + STACK_ROW_PITCH * 1.35);
     rt.frame(1.0 / 60.0);
     let vig_y_after_drop = row_y(&rt, vig_id);

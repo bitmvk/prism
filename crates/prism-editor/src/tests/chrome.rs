@@ -1,5 +1,3 @@
-//! The chrome: panels opening and closing, toasts and the tool row.
-
 use super::*;
 use crate::masks::tests::settled;
 
@@ -15,7 +13,7 @@ fn the_panel_appears_and_disappears_from_real_taps() {
         .expect("exposure opened pending")
         .id;
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
-    tap(&mut rt, &format!("reset-{}", id.0)); // a second tap on the icon is not needed
+    tap(&mut rt, &format!("reset-{}", id.0));
     tap(&mut rt, "tool-builtin.tone");
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "icon closes");
     tap(&mut rt, "tool-builtin.tone");
@@ -30,7 +28,6 @@ fn the_panel_appears_and_disappears_from_real_taps() {
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
 }
 
-/// The tool row's cells by their key after `tool-`, left to right.
 fn tool_row_keys(rt: &Runtime<State>) -> Vec<String> {
     let mut cells: Vec<(f32, String)> = rt
         .elements()
@@ -74,7 +71,6 @@ fn the_tool_row_follows_its_list() {
         .collect();
     assert_eq!(order[..tools.len()], tools[..]);
 
-    // A mask's Edit Adjustments: the same, without the tools that change the frame or Masks.
     crate::masks::tests::add(&mut rt, "builtin.mask.radial");
     crate::masks::tests::adjust(&mut rt);
     let inner: Vec<&str> = row
@@ -91,7 +87,6 @@ fn panel_header_icon_does_not_morph_when_switching_from_stack_to_tone() {
     settle(&mut rt, "tone added", idle);
     let tone_id = rt.state.selected.expect("tone id");
 
-    // Open Stack panel (no header icon, wide title text), settle, then switch to Tone.
     toggle_stack(&mut rt);
     settle(&mut rt, "stack open", idle);
     tap(&mut rt, &format!("stack-edit-{}", tone_id.0));
@@ -118,7 +113,6 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
     let mut rt = opened();
     assert!(rt.find("status").is_none(), "status bar is removed");
 
-    // Trigger a transient toast and verify it renders and auto-dismisses after ~3 s.
     rt.update(|s, _| s.show_toast("Exported test.jpg", ToastKind::Info));
     rt.frame(1.0 / 60.0);
     assert!(rt.find("toast").is_some(), "toast appears over photo");
@@ -127,7 +121,6 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
     rt.frame(2.0);
     assert!(rt.state.toast.is_none(), "toast auto-dismisses after ~3 s");
 
-    // Zoom in and verify Fit pill is compact visually while keeping a >= 44 dp hit area.
     let aspect = rt.state.preview_aspect();
     let stage = rt.state.zoom.stage_size();
     rt.update(|s, _| {
@@ -156,7 +149,6 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
         fit_pill.rect
     );
 
-    // Geometry segmented tabs and custom toggle switch keep >= 44-48 dp touch targets.
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let geom_id = rt.state.selected.expect("geometry id");
@@ -230,20 +222,12 @@ fn tool_row_labels_fit_their_cells() {
     }
 }
 
-/// Switching from one tool's panel to another's never makes the photo jump: when the two
-/// panels differ in height the photo eases to its new place, as when a panel opens.
-/// Switching between tools whose panels differ in height (White Balance's modelled rows,
-/// Tone's full panel) eases the drawn photo to its new place: no frame jumps it. A tool
-/// switch runs more than one view pass before `poll` starts the stage animation, and the
-/// animation used to start from the already-shrunk stage, snapping the photo there, easing
-/// it past its place by the same amount, then snapping back.
 #[test]
 fn switching_tools_moves_the_photo_smoothly() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.white_balance");
     settle(&mut rt, "white balance open", idle);
     rt.frame(0.5);
-    // The drawn photo, in points.
     let photo = |rt: &Runtime<State>| {
         let sc = rt.window_scale();
         drawn_photos(rt)
@@ -268,14 +252,12 @@ fn switching_tools_moves_the_photo_smoothly() {
     let moved = panel(&rt) - wb_panel;
     assert!(moved.abs() > 10.0, "the panels differ in height: {moved}");
     assert!(rt.state.stage_anim.is_none(), "the animation finished");
-    // A width-limited photo stays centred in the stage: it moves by half the panel change.
     assert!(
         ((start[1] - last[1]) - moved * 0.5).abs() < 1.0,
         "{start:?} -> {last:?} for a {moved} pt taller panel"
     );
 }
 
-/// The photo as drawn this frame, `[x, y, w, h]` in points: the largest image painted.
 fn drawn_photo(rt: &Runtime<State>) -> [f32; 4] {
     let sc = rt.window_scale();
     drawn_photos(rt)
@@ -286,15 +268,10 @@ fn drawn_photo(rt: &Runtime<State>) -> [f32; 4] {
         .expect("the photo is drawn")
 }
 
-/// How far `r` is from `a` to `b` along each of `[x, y, w, h]` that changes (`None` where `a`
-/// and `b` are the same).
 fn progress_of(a: [f32; 4], b: [f32; 4], r: [f32; 4]) -> [Option<f32>; 4] {
     std::array::from_fn(|i| ((b[i] - a[i]).abs() > 2.0).then(|| (r[i] - a[i]) / (b[i] - a[i])))
 }
 
-/// Opening a panel moves and scales the photo as one: in a window short enough that the
-/// panel makes the photo height-limited, its place and size run on one curve from the first
-/// frame to the last (it used to move first and only shrink once the stage got short enough).
 #[test]
 fn a_panel_opening_moves_and_scales_the_photo_on_one_curve() {
     let mut rt = opened_at((390.0, 500.0));
@@ -330,10 +307,6 @@ fn a_panel_opening_moves_and_scales_the_photo_on_one_curve() {
     );
 }
 
-/// Entering Mask mode with a mask brings the tool row and the rail under it up as one motion
-/// with the photo: the rail is part of the controls' target, so the row's rise and the
-/// photo's move run on one curve from the first frame to the last, the photo never going the
-/// other way (it used to jump for the mask bar first, then ease for the panel).
 #[test]
 fn entering_mask_mode_moves_the_rail_the_row_and_the_photo_as_one() {
     let mut rt = opened();
@@ -373,13 +346,10 @@ fn entering_mask_mode_moves_the_rail_the_row_and_the_photo_as_one() {
     }
 }
 
-/// The panel's height on screen.
 fn shell_h(rt: &Runtime<State>) -> f32 {
     element_rect(rt, "panel-shell")[3]
 }
 
-/// A panel closed while it opens carries on from where it is at the speed it had, then
-/// turns back: no frame jumps it, nor drops its speed.
 #[test]
 fn a_panel_closed_while_opening_carries_on_before_turning_back() {
     let mut rt = opened();
@@ -411,8 +381,6 @@ fn a_panel_closed_while_opening_carries_on_before_turning_back() {
     assert!(rt.state.stage_anim.is_none());
 }
 
-/// Pulls the open panel's header from its middle down by each of `moves` (the travel since the
-/// press, a frame apart), and returns the panel's height and the drawn photo after each.
 fn pull(rt: &mut Runtime<State>, moves: &[f32]) -> (f32, f32, Vec<(f32, [f32; 4])>) {
     let h = element_rect(rt, "panel-header");
     let (x, y) = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
@@ -428,10 +396,6 @@ fn pull(rt: &mut Runtime<State>, moves: &[f32]) -> (f32, f32, Vec<(f32, [f32; 4]
     (x, y, out)
 }
 
-/// Dragging the panel's header pulls the whole panel with the finger, the photo above growing
-/// with it on the same path it takes when the panel closes; a release short of half way and
-/// slow springs it back from where it is, and one past half way carries on, at the finger's
-/// speed, to closed.
 #[test]
 fn a_pulled_panel_follows_the_finger_and_the_release_carries_on() {
     let mut rt = opened();
@@ -439,7 +403,6 @@ fn a_pulled_panel_follows_the_finger_and_the_release_carries_on() {
     settled(&mut rt);
     let open_h = shell_h(&rt);
     let open = drawn_photo(&rt);
-    // Where the photo goes with the panel closed.
     let closed = {
         let mut probe = opened();
         probe.frame(0.5);
@@ -455,7 +418,6 @@ fn a_pulled_panel_follows_the_finger_and_the_release_carries_on() {
             assert!((v - want).abs() < 0.02, "the photo follows: {p:?} at {want}");
         }
     }
-    // Held still, then let go short of half way: it springs back from where it is.
     rt.frame(0.3);
     let held = shell_h(&rt);
     rt.pointer_up(x, y + 96.0);
@@ -471,7 +433,6 @@ fn a_pulled_panel_follows_the_finger_and_the_release_carries_on() {
     assert_eq!(*hs.last().unwrap(), open_h);
     assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)), "it stays");
 
-    // Past half way, moving down at 600 pt/s: it closes, carrying on at that speed.
     let moves: Vec<f32> = (1..=16).map(|i| 10.0 * i as f32).collect();
     let (x, y, pulled) = pull(&mut rt, &moves);
     let last = pulled.last().unwrap().0;
@@ -493,15 +454,12 @@ fn a_pulled_panel_follows_the_finger_and_the_release_carries_on() {
     );
 }
 
-/// A flick decides where a pulled panel goes, wherever the finger lifts: up reopens it from
-/// past half way, down closes it from a short pull.
 #[test]
 fn a_flicked_panel_goes_the_way_of_the_flick() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     let open_h = shell_h(&rt);
-    // Down past half way, then a quick flick back up.
     let mut moves: Vec<f32> = (1..=10).map(|i| 18.0 * i as f32).collect();
     moves.extend([160.0, 140.0, 120.0]);
     let (x, y, _) = pull(&mut rt, &moves);
@@ -510,16 +468,12 @@ fn a_flicked_panel_goes_the_way_of_the_flick() {
     settled(&mut rt);
     assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)), "reopened");
     assert_eq!(shell_h(&rt), open_h);
-    // A short, quick flick down closes it.
     let (x, y, _) = pull(&mut rt, &[15.0, 30.0, 45.0]);
     rt.pointer_up(x, y + 45.0);
     settled(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "closed");
 }
 
-/// The photo at fit keeps [`FIT_MARGIN`] from the edges of the stage, in the plain editor,
-/// under a panel that makes it height-limited, and above Mask mode's tool row and rail:
-/// on both sides along the axis it fills, and at least that on the other.
 #[test]
 fn the_photo_keeps_one_margin_from_every_edge() {
     let check = |rt: &mut Runtime<State>, what: &str| {

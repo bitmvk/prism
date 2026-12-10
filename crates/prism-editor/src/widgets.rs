@@ -225,15 +225,15 @@ pub(crate) fn is_on_slider_thumb(x: f32, thumb_x: f32) -> bool {
 }
 
 pub(crate) fn is_thumb_double_tap(
-    last: Option<&(String, f64, f32)>,
+    last: Option<&crate::state::ThumbTap>,
     key: &str,
     now: f64,
     x: f32,
 ) -> bool {
-    last.is_some_and(|(k, at, x0)| {
-        k == key
-            && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - at))
-            && (x - x0).abs() <= SLIDER_THUMB_HIT_R
+    last.is_some_and(|t| {
+        t.slider_key == key
+            && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - t.released_secs))
+            && (x - t.x_pt).abs() <= SLIDER_THUMB_HIT_R
     })
 }
 
@@ -508,7 +508,7 @@ pub(crate) fn slider_with_track(
                         return;
                     }
                     d.data = cur;
-                    s.slider_press_at = now;
+                    s.slider_press_secs = now;
                     axis_down(s, &key);
                 }
                 Phase::Move => {
@@ -548,8 +548,12 @@ pub(crate) fn slider_with_track(
                     if on_thumb && !(latched && dragged) && dx.abs() < THUMB_TAP_SLOP {
                         restore(s);
                         let now = tx.clock().max(s.clock);
-                        if now - s.slider_press_at <= DOUBLE_TAP_WINDOW_SECS {
-                            s.slider_thumb_tap = Some((key.clone(), now, press_x));
+                        if now - s.slider_press_secs <= DOUBLE_TAP_WINDOW_SECS {
+                            s.slider_thumb_tap = Some(crate::state::ThumbTap {
+                                slider_key: key.clone(),
+                                released_secs: now,
+                                x_pt: press_x,
+                            });
                         }
                         return;
                     }
@@ -3100,9 +3104,9 @@ pub(crate) fn matrix3(
                         Phase::Down => {
                             s.drag_moved.remove(&cell_key);
                             let is_double = d.clicks >= 2
-                                || s.matrix_last_tap.as_ref().is_some_and(|(k, t0, _)| {
-                                    k == &cell_key
-                                        && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - *t0))
+                                || s.matrix_last_tap.as_ref().is_some_and(|t| {
+                                    t.cell_key == cell_key
+                                        && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - t.at_secs))
                                 });
                             if is_double {
                                 s.matrix_last_tap = None;
@@ -3174,7 +3178,11 @@ pub(crate) fn matrix3(
                                     units: Units::of_slider(Unit::None, MATRIX_RANGE, 0.0),
                                     whole: false,
                                 };
-                                s.matrix_last_tap = Some((cell_key.clone(), now, field));
+                                s.matrix_last_tap = Some(crate::state::MatrixTap {
+                                    cell_key: cell_key.clone(),
+                                    at_secs: now,
+                                    field,
+                                });
                                 tx.wake_after(std::time::Duration::from_secs_f64(
                                     DOUBLE_TAP_WINDOW_SECS + 0.02,
                                 ));

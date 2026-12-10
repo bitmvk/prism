@@ -1,5 +1,3 @@
-//! Headless tests of Mask mode, driving the real app as `crate::tests` does.
-
 use super::*;
 use crate::history::Dir;
 use crate::tests::{
@@ -18,7 +16,6 @@ fn mask_of(s: &State) -> &MaskStack {
     current(s).expect("a mask is selected")
 }
 
-/// The selected layer.
 fn layer_of(s: &State) -> InstanceId {
     s.masks.open_layer().expect("a layer is selected")
 }
@@ -35,8 +32,6 @@ pub(crate) fn settled(rt: &mut Rt) {
             && !eyedropper::is_busy(s)
             && (s.masks.shown == wanted_overlay(s) || !overlay_on(s))
     };
-    // At least twice: an answer may land right after a frame's `poll`, and start a render in
-    // the next (pins render one at a time, each once the rest is idle).
     for i in 0..12 {
         settle(rt, "masks idle", quiet);
         rt.frame(1.0 / 60.0);
@@ -46,12 +41,9 @@ pub(crate) fn settled(rt: &mut Rt) {
     }
 }
 
-/// Taps the row `key` near its bottom right corner, away from its name (which renames),
-/// opening the Layers panel first when `key` is one of its rows.
 pub(crate) fn tap_off_name(rt: &mut Rt, key: &str) {
     rt.frame(0.0);
     crate::tests::past_stage_motion(rt);
-    // A layer row is the Layers panel's: its button opens it when it is not open.
     reveal_in_layers(rt, key);
     let row = element_rect(rt, key);
     let (x, y) = (row[0] + row[2] - 8.0, row[1] + row[3] - 6.0);
@@ -59,11 +51,9 @@ pub(crate) fn tap_off_name(rt: &mut Rt, key: &str) {
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.rename.is_none(), "{key}: the tap missed the name");
-    // Past the stage's resize to the layer's panel, so the photo is where it lands.
     crate::tests::past_stage_motion(rt);
 }
 
-/// Enters Mask mode from the editor's Masks cell, unless it is open.
 pub(crate) fn enter_mode(rt: &mut Rt) {
     if !rt.state.masks.open() {
         tap(rt, "tool-masks");
@@ -71,7 +61,6 @@ pub(crate) fn enter_mode(rt: &mut Rt) {
     settled(rt);
 }
 
-/// Leaves Mask mode with ✓.
 pub(crate) fn done(rt: &mut Rt) {
     tap(rt, "mask-done");
     settled(rt);
@@ -81,8 +70,6 @@ fn picker(s: &State) -> Option<Picker> {
     s.masks.view.as_ref()?.picker
 }
 
-/// Makes a mask holding a layer of `tool` from the picker, as a user does, and returns the
-/// layer, which is selected.
 pub(crate) fn add(rt: &mut Rt, tool: &str) -> InstanceId {
     enter_mode(rt);
     if picker(&rt.state) != Some(Picker::Create) {
@@ -94,7 +81,6 @@ pub(crate) fn add(rt: &mut Rt, tool: &str) -> InstanceId {
     layer_of(&rt.state)
 }
 
-/// [`add`] for a color or luminance range, then turns its eyedropper on with its button.
 pub(crate) fn add_picking(rt: &mut Rt, tool: &str) -> InstanceId {
     let id = add(rt, tool);
     let key = if tool.ends_with("color") { "color" } else { "range" };
@@ -103,13 +89,11 @@ pub(crate) fn add_picking(rt: &mut Rt, tool: &str) -> InstanceId {
     id
 }
 
-/// [`add`], returning the mask.
 pub(crate) fn new_mask(rt: &mut Rt) -> InstanceId {
     add(rt, "builtin.mask.radial");
     rt.state.masks.open_mask().unwrap()
 }
 
-/// Adds a layer of `tool` to the selected mask with its card's +, and returns it.
 pub(crate) fn add_layer_of(rt: &mut Rt, tool: &str) -> InstanceId {
     settled(rt);
     tap(rt, "mask-add-layer");
@@ -119,8 +103,6 @@ pub(crate) fn add_layer_of(rt: &mut Rt, tool: &str) -> InstanceId {
     layer_of(&rt.state)
 }
 
-/// Leaves the selected layer (or the Layers panel) for its mask with the selected mask on the
-/// rail, a level at a time, so the tool row edits the mask's adjustments.
 pub(crate) fn adjust(rt: &mut Rt) -> InstanceId {
     let mask = rt.state.masks.open_mask().unwrap();
     for _ in 0..3 {
@@ -134,8 +116,6 @@ pub(crate) fn adjust(rt: &mut Rt) -> InstanceId {
     mask
 }
 
-/// Opens the selected mask's Layers panel with the selected mask on the rail (from a layer's
-/// panel it goes back to it), unless it is open.
 fn open_layers(rt: &mut Rt) {
     if !layers_open(&rt.state) {
         tap(rt, CURRENT);
@@ -163,14 +143,12 @@ fn mapping_of(s: &State) -> Mapping {
     layer_mapping(s).expect("a layer is selected")
 }
 
-/// The photo's rectangle in window points.
 pub(crate) fn photo_rect(rt: &Rt) -> [f32; 4] {
     let [x, y, w, h] = element_rect(rt, "preview");
     let img = rt.state.zoom.image_rect(w, h, rt.state.preview_aspect());
     [x + img[0], y + img[1], img[2], img[3]]
 }
 
-/// Window point of the photo's normalized `uv`.
 pub(crate) fn on_photo(rt: &Rt, uv: [f32; 2]) -> (f32, f32) {
     let r = photo_rect(rt);
     (r[0] + uv[0] * r[2], r[1] + uv[1] * r[3])
@@ -189,7 +167,6 @@ pub(crate) fn drag(rt: &mut Rt, from: (f32, f32), to: (f32, f32)) {
     rt.frame(1.0 / 60.0);
 }
 
-/// A finger held still on element `key` until it long-presses, then lifted.
 fn long_press(rt: &mut Rt, key: &str) {
     rt.frame(0.0);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
@@ -218,7 +195,6 @@ fn handle_at(rt: &Rt, id: &str) -> (f32, f32) {
     (p[0], p[1])
 }
 
-/// Where gradient layer `id`'s center handle is on screen, whatever is selected.
 fn centre_handle(rt: &Rt, id: InstanceId) -> (f32, f32) {
     let s = &rt.state;
     let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
@@ -232,13 +208,11 @@ fn centre_handle(rt: &Rt, id: InstanceId) -> (f32, f32) {
     (p[0], p[1])
 }
 
-/// The centre of element `key`.
 fn centre_of(rt: &Rt, key: &str) -> (f32, f32) {
     let r = element_rect(rt, key);
     (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
 }
 
-/// Adds a rotated, cropped-in geometry above everything.
 pub(crate) fn rotate_photo(rt: &mut Rt) {
     rt.update(|s, _| {
         let eng = s.engine.clone().unwrap();
@@ -258,7 +232,6 @@ pub(crate) fn rotate_photo(rt: &mut Rt) {
     settled(rt);
 }
 
-/// Moves the photo's Geometry to the top of the stack, above the masks added after it.
 pub(crate) fn raise_geometry(rt: &mut Rt) {
     rt.update(|s, _| {
         s.edit(Quality::Final, |rec| {
@@ -274,7 +247,6 @@ pub(crate) fn raise_geometry(rt: &mut Rt) {
     settled(rt);
 }
 
-/// The exposure of Tone `id`.
 fn exposure() -> [Seg; 2] {
     [Seg::Key("tone".into()), Seg::Key("exposure".into())]
 }
@@ -287,9 +259,7 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     settled(&mut rt);
     assert!(rt.state.masks.open());
     assert!(rt.state.pending.is_none(), "the editor's panel closed");
-    // No mask: the rail with its "New mask" and nothing else. No tool row, selected mask,
-    // hint, panel or dialog.
-    assert_eq!(picker(&rt.state), None);
+    assert_eq!(picker(&rt.state), None, "no mask: the rail with its \"New mask\" and nothing else. No tool row, selected mask, hint, panel or dialog");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
     assert!(!crate::tool_row_shown(&rt.state));
     for key in [
@@ -310,7 +280,6 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     assert_eq!(steps(&rt.state), 0);
     assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
 
-    // + opens the type dialog; Back (or the scrim) closes it, making nothing.
     tap(&mut rt, "mask-new");
     assert_eq!(picker(&rt.state), Some(Picker::Create));
     element_rect(&rt, "mask-picker");
@@ -346,17 +315,13 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
         crate::panel_view(&rt.state),
         PanelView::Layer(m.mask.layers[0].source.id)
     );
-    // The new mask is the rail's selected one, expanded; its layer's panel covers the tool
-    // row.
     element_rect(&rt, CURRENT);
     element_rect(&rt, &format!("mask-thumb-{}", m.id.0));
     assert!(!has(&rt, "tool-row"));
-    // Its tools are there once the layer is left: the tool row edits its adjustments.
     adjust(&mut rt);
     assert!(crate::tool_row_shown(&rt.state));
     element_rect(&rt, "tool-builtin.tone");
 
-    // With masks, entering selects the newest and opens no dialog.
     done(&mut rt);
     let id = new_mask(&mut rt);
     done(&mut rt);
@@ -413,7 +378,6 @@ fn plus_adds_a_layer_from_the_dialog_and_the_layer_panel_changes_its_combine() {
     let mut rt = opened();
     let first = add(&mut rt, "builtin.mask.radial");
     let before = steps(&rt.state);
-    // One + in place of Add and Subtract.
     reveal_in_layers(&mut rt, "mask-add-layer");
     assert!(!has(&rt, "mask-join-add") && !has(&rt, "mask-join-subtract"));
     tap(&mut rt, "mask-add-layer");
@@ -447,7 +411,6 @@ fn plus_adds_a_layer_from_the_dialog_and_the_layer_panel_changes_its_combine() {
         "a new layer always adds"
     );
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(added));
-    // The layer's own panel subtracts or intersects it.
     tap(&mut rt, &format!("combine-{}-Subtract", added.0));
     tap(&mut rt, &format!("combine-{}-Intersect", added.0));
     assert_eq!(combines(&rt)[2], (added, Combine::Intersect));
@@ -463,8 +426,6 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     assert_eq!(layer_of(&rt.state), ids[1], "the new layer is selected");
     rt.update(|s, _| edit_layer(s, ids[1], Quality::Final, |l| l.combine = Combine::Subtract));
 
-    // Dragging the second row of the Layers panel above the first makes it first, so it adds
-    // (after the first-layer warning).
     reveal_in_layers(&mut rt, &format!("drag-{}", ids[1].0));
     let h = element_rect(&rt, &format!("drag-{}", ids[1].0));
     let c = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
@@ -475,7 +436,6 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     assert_eq!(layer_ids(&rt.state), [ids[1], ids[0]]);
     assert_eq!(mask_of(&rt.state).mask.layers[0].combine, Combine::Add);
 
-    // The choice does nothing on the first layer, and works on the second.
     rt.update(|s, _| {
         edit_layer(s, ids[1], Quality::Final, |l| {
             l.combine = Combine::Intersect
@@ -497,7 +457,6 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
         crate::current_scalar(&rt.state, ids[0], &[Seg::Density]),
         Some(0.4)
     );
-    // A Layers row selects its layer; its panel inverts it.
     tap_off_name(&mut rt, &format!("mask-layer-open-{}", ids[0].0));
     assert_eq!(layer_of(&rt.state), ids[0]);
     tap(&mut rt, &format!("layer-invert-{}", ids[0].0));
@@ -505,15 +464,12 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     tap(&mut rt, &format!("toggle-{}", ids[0].0));
     assert!(!mask_of(&rt.state).mask.layers[1].source.enabled);
     tap(&mut rt, &format!("toggle-{}", ids[0].0));
-    // With the first layer off, the next enabled one would subtract from nothing: it adds.
     tap(&mut rt, &format!("toggle-{}", ids[1].0));
     tap(&mut rt, "first-layer-ok");
     assert_eq!(mask_of(&rt.state).mask.layers[1].combine, Combine::Add);
     tap(&mut rt, &format!("toggle-{}", ids[1].0));
     tap(&mut rt, &format!("toggle-{}", ids[0].0));
 
-    // Deleting the selected layer (from its dropdown) leaves the mask selected, the other
-    // layer adding.
     tap(&mut rt, &format!("mask-layer-edit-{}", ids[0].0));
     settled(&mut rt);
     tap(&mut rt, "instance-dropdown-builtin.mask.radial");
@@ -525,7 +481,6 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     assert_eq!(rt.state.masks.open_layer(), None, "its mask is selected");
     assert!(!rt.state.instance_menu);
 
-    // Deleting the last layer deletes the mask: no mask is left empty.
     let mask = mask_of(&rt.state).id;
     rt.update(|s, _| delete_layer(s, ids[1]));
     settled(&mut rt);
@@ -546,8 +501,6 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
     let original = rt.state.masks.open_mask().unwrap();
-    // A long press on the selected mask opens its actions, as a card just above the rail, and
-    // leaves its layer as it was (it doesn't toggle Layers).
     long_press(&mut rt, CURRENT);
     assert_eq!(view_of(&rt.state).menu, Some(original));
     settled(&mut rt);
@@ -567,14 +520,11 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
         "Face, layers",
         "the selected mask shows the name, and says what it opens"
     );
-    // Escape closes the actions.
     long_press(&mut rt, CURRENT);
     assert_eq!(view_of(&rt.state).menu, Some(original));
     escape(&mut rt);
     assert_eq!(view_of(&rt.state).menu, None);
 
-    // The Layers panel's ⋯ opens it too. Hide, Invert and Feather are the Layers panel's, not
-    // the menu's: it holds only what is nowhere else.
     adjust(&mut rt);
     rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone")));
     tap(&mut rt, "mask-actions");
@@ -597,7 +547,6 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
         "{items:?}"
     );
 
-    // Duplicate selects the copy, with new ids everywhere.
     tap(&mut rt, "mask-duplicate");
     settled(&mut rt);
     assert_eq!(view_of(&rt.state).menu, None);
@@ -613,13 +562,11 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     assert_eq!(ids.len(), n, "every id is unique");
     assert_eq!(n, 6);
 
-    // A long press on the other mask's thumbnail opens that mask's actions.
     long_press(&mut rt, &format!("mask-thumb-{}", original.0));
     assert_eq!(view_of(&rt.state).menu, Some(original));
     escape(&mut rt);
     assert_eq!(view_of(&rt.state).menu, None);
 
-    // Delete leaves the other mask selected; deleting that leaves the rail's "New mask" alone.
     long_press(&mut rt, CURRENT);
     tap(&mut rt, "mask-delete");
     settled(&mut rt);
@@ -629,8 +576,7 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
         [original]
     );
     assert_eq!(rt.state.masks.open_mask(), Some(original));
-    // Delete, duplicate, add tool, rename, create.
-    assert_eq!(steps(&rt.state), 5);
+    assert_eq!(steps(&rt.state), 5, "delete, duplicate, add tool, rename, create");
     long_press(&mut rt, CURRENT);
     tap(&mut rt, "mask-delete");
     settled(&mut rt);
@@ -664,7 +610,6 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     assert_eq!(steps(&rt.state), before_steps + 1, "one step per stroke");
     let st = strokes(&rt.state);
     assert_eq!(st.len(), 1);
-    // The photo is 320×200: 0.3 of its width, and half its height, in long-edge units.
     let (first, last) = (st[0].points[0].at, st[0].points.last().unwrap().at);
     assert!(first.dist(Pt::new(0.3, 0.3125)) < 0.01, "{first:?}");
     assert!(last.dist(Pt::new(0.7, 0.3125)) < 0.01, "{last:?}");
@@ -673,7 +618,6 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
         "at fit the size is the parameter's"
     );
 
-    // Erase is this layer's own stroke.
     let id = layer_of(&rt.state);
     rt.update(|s, _| crate::set_param(s, id, &[Seg::Key("mode".into())], 1.0, Quality::Final));
     let p = on_photo(&rt, [0.5, 0.5]);
@@ -682,7 +626,6 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     let st = strokes(&rt.state);
     assert!(st.len() == 2 && st[1].erase, "a tap paints one erasing dab");
 
-    // A second finger right away drops the stroke and pinches.
     let before = rt.state.rec.as_ref().unwrap().stack.clone();
     let before_steps = steps(&rt.state);
     rt.touch(1, TouchPhase::Started, a.0, a.1, 0.0);
@@ -704,7 +647,6 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     assert_eq!(steps(&rt.state), before_steps);
     assert!(rt.state.zoom.is_zoomed(), "the two fingers zoomed");
 
-    // Zoomed in, the brush keeps its size on screen: smaller on the photo.
     let z = rt.state.zoom.zoom;
     let p = element_rect(&rt, "preview");
     tap_at(&mut rt, (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5));
@@ -725,7 +667,6 @@ fn painting_under_rotation_and_zoom_lands_under_the_finger() {
     let mut rt = opened();
     rotate_photo(&mut rt);
     add(&mut rt, "builtin.mask.brush");
-    // The rotation applies after the mask, so it maps the finger to the mask.
     raise_geometry(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
@@ -738,7 +679,6 @@ fn painting_under_rotation_and_zoom_lands_under_the_finger() {
     tap_at(&mut rt, (p[0] + at[0], p[1] + at[1]));
     settled(&mut rt);
     let dab = strokes(&rt.state)[0].points[0].at;
-    // The overlay there is the mask: full under the finger, empty well away from it.
     let s = &rt.state;
     let img = s.zoom.image_rect(p[2], p[3], s.preview_aspect());
     let uv = [(at[0] - img[0]) / img[2], (at[1] - img[1]) / img[3]];
@@ -757,10 +697,9 @@ fn painting_under_rotation_and_zoom_lands_under_the_finger() {
         "red under the finger: dab {dab:?}"
     );
     assert_eq!(alpha(uv[0] + 0.2, uv[1]), 0);
-    // And it is not where an unrotated mapping would have put it.
     let plain = Pt::new(
-        uv[0] * mapping_of(s).frame.width(),
-        uv[1] * mapping_of(s).frame.height(),
+        uv[0] * mapping_of(s).frame_pt.width(),
+        uv[1] * mapping_of(s).frame_pt.height(),
     );
     assert!(dab.dist(plain) > 0.01, "{dab:?} {plain:?}");
 }
@@ -780,7 +719,6 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
     let before_steps = steps(&rt.state);
     for id in ["center", "width", "rotation", "feather"] {
         let from = handle_at(&rt, id);
-        // Outwards from the center, so the handle itself ends at the finger.
         let c = handle_at(&rt, "center");
         let to = match id {
             "center" => (from.0 + 25.0, from.1 - 15.0),
@@ -792,7 +730,6 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
         settled(&mut rt);
         let now = handle_at(&rt, id);
         let off = (now.0 - to.0).hypot(now.1 - to.1);
-        // The rotation handle keeps its distance, so it only turns towards the finger.
         assert!(
             off < if id == "rotation" { 8.0 } else { 1.5 },
             "{id}: {off}"
@@ -802,7 +739,6 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
     tap(&mut rt, "undo");
     assert_eq!(steps(&rt.state), before_steps + 3);
 
-    // At 100 % feather its handle lies on the center, and the center wins.
     let id = layer_of(&rt.state);
     rt.update(|s, _| crate::set_param(s, id, &[Seg::Key("feather".into())], 100.0, Quality::Final));
     settled(&mut rt);
@@ -811,7 +747,6 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
     let inst = rt.state.find_instance(id).unwrap();
     assert_eq!(inst.params.get::<f32>("feather"), Some(100.0));
 
-    // A drag that misses the handles pans.
     let pan = rt.state.zoom.pan;
     let p = element_rect(&rt, "preview");
     let from = (p[0] + p[2] - 12.0, p[1] + p[3] - 12.0);
@@ -824,7 +759,6 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
 fn a_drag_places_a_gradient_just_added() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.linear");
-    // Away from the default handles.
     let (a, b) = (on_photo(&rt, [0.1, 0.8]), on_photo(&rt, [0.4, 0.9]));
     drag(&mut rt, a, b);
     settled(&mut rt);
@@ -836,9 +770,7 @@ fn a_drag_places_a_gradient_just_added() {
     assert_eq!(view_of(&rt.state).place, None, "only once");
 }
 
-/// Waits until the overlay that belongs on screen has landed.
 fn overlay_landed(rt: &mut Rt) {
-    // The flash's clock stands still meanwhile, so a slow render can't outlast it.
     settle_still(rt, "the overlay", |s| {
         !s.masks.overlay_req.is_pending() && s.masks.shown == wanted_overlay(s)
     });
@@ -853,8 +785,6 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     rt.frame(FLASH_SECS + 0.5);
     assert!(has(&rt, "mask-overlay"), "and it stays");
 
-    // Selecting the mask (Back from its layer) flashes it, then it fades. (Its thumbnail
-    // opens its Layers without a flash.)
     escape(&mut rt);
     settled(&mut rt);
     let mask = rt.state.masks.adjusted().expect("the mask is selected");
@@ -864,7 +794,6 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "mask-overlay"), "then fades");
 
-    // Adjusting the mask never shows its overlay: not a slider's drag, nor its end.
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(!has(&rt, "mask-overlay"), "opening a tool is no edit");
@@ -889,7 +818,6 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
             .len(),
         1
     );
-    // Nor a typed value, nor a drag on the photo adjusting the open tool.
     rt.update(|s, _| crate::set_param(s, id, &exposure(), 0.7, Quality::Final));
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
@@ -901,8 +829,6 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     settled(&mut rt);
     assert!(!has(&rt, "mask-overlay"), "nor after a drag on the photo");
 
-    // A change to what the mask selects flashes it: a layer shown or hidden, the mask hidden
-    // or inverted.
     let layer = layer_ids(&rt.state)[0];
     for key in [
         format!("toggle-{}", layer.0),
@@ -920,8 +846,6 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
         assert!(!has(&rt, "mask-overlay"), "{key}: then it fades");
     }
 
-    // The toggle pins it on, except while a slider is dragged. (The Layers panel took Tone's
-    // place: open Tone again.)
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     let k = element_rect(&rt, &key);
@@ -945,7 +869,6 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     rt.frame(FLASH_SECS + 0.5);
     assert!(!has(&rt, "mask-overlay"));
 
-    // An answer for another mask never shows, even one of the current epoch.
     let previous = rt.state.masks.shown.unwrap();
     assert_eq!(previous.mask, mask);
     add(&mut rt, "builtin.mask.linear");
@@ -975,8 +898,7 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
 fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
-    // A layer selected: its panel covers the tool row, over the rail.
-    assert!(!has(&rt, "tool-builtin.tone") && has(&rt, CURRENT));
+    assert!(!has(&rt, "tool-builtin.tone") && has(&rt, CURRENT), "A layer selected: its panel covers the tool row, over the rail");
     adjust(&mut rt);
     assert!(has(&rt, "tool-builtin.tone"));
     let mask = rt.state.masks.adjusted().expect("the mask is selected");
@@ -991,7 +913,6 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     };
     assert_eq!(crate::place(&rt.state), Place::Mask(mask));
 
-    // Pending until its first change, which lands in the mask.
     tap(&mut rt, "tool-builtin.tone");
     tap(&mut rt, "tool-builtin.tone");
     assert!(entries(&rt).is_empty() && rt.state.pending.is_none());
@@ -1003,9 +924,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     assert_eq!(rt.state.rec.as_ref().unwrap().stack.len(), 1);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Tool(id));
 
-    // No "Mask 1 ▸ Tone" label over the panel: the rail's selected mask and the header say where
-    // edits land.
-    assert!(!has(&rt, "mask-chip-text"));
+    assert!(!has(&rt, "mask-chip-text"), "no \"Mask 1 ▸ Tone\" label over the panel: the rail's selected mask and the header say where edits land");
     assert!(
         !rt.elements()
             .iter()
@@ -1014,7 +933,6 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     );
     element_rect(&rt, &format!("tool-header-{}", id.0));
 
-    // The header's + adds a second one here, and names tell them apart.
     tap(&mut rt, &format!("add-instance-{}", id.0));
     settled(&mut rt);
     let second = rt.state.selected.unwrap();
@@ -1032,7 +950,6 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     tap(&mut rt, &format!("instance-option-{}", id.0));
     assert_eq!(rt.state.selected, Some(id));
 
-    // The stack button lists the mask's adjustments; rows reorder, toggle, edit and remove.
     settled(&mut rt);
     toggle_stack(&mut rt);
     settled(&mut rt);
@@ -1054,7 +971,6 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     tap(&mut rt, &format!("stack-edit-{}", id.0));
     assert_eq!(crate::panel_view(&rt.state), PanelView::Tool(id));
 
-    // With an adjustment open, a one-finger drag on the photo adjusts it, in the mask.
     let before = crate::current_scalar(&rt.state, id, &exposure()).unwrap();
     let p = element_rect(&rt, "preview");
     let c = (p[0] + p[2] * 0.5, p[1] + p[3] * 0.85);
@@ -1062,7 +978,6 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     settled(&mut rt);
     let after = crate::current_scalar(&rt.state, id, &exposure()).unwrap();
     assert!(after > before, "{before} -> {after}");
-    // Set to adjust only when not zoomed, the zoomed photo pans.
     rt.state.settings.photo_drag = crate::settings::PhotoDrag::AdjustWhenNotZoomed;
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
@@ -1071,14 +986,11 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     });
     settled(&mut rt);
     let pan = rt.state.zoom.pan;
-    // Away from the mask's pin, which the zoom brought near `c`.
     let off_pin = (p[0] + p[2] * 0.3, c.1);
     drag(&mut rt, off_pin, (off_pin.0 + 30.0, off_pin.1));
     settled(&mut rt);
     assert_ne!(rt.state.zoom.pan, pan);
 
-    // A single tap on the photo closes the adjustment's panel; with none open, the next hides
-    // the controls, the rail and the pins too.
     rt.state.settings.photo_drag = crate::settings::PhotoDrag::Adjust;
     rt.frame(1.0);
     tap_at(&mut rt, c);
@@ -1100,7 +1012,6 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     assert!(!rt.state.chrome_hidden);
     element_rect(&rt, "mask-rail");
 
-    // Deleting the last instance leaves the panel on a pending one, as in the editor.
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
@@ -1126,7 +1037,6 @@ fn a_selected_layer_owns_the_photo_with_its_overlay_on() {
     assert!(overlay_on(&rt.state), "the overlay is on");
     assert!(overlay_pinned(&rt.state), "its toggle says so");
 
-    // A tap paints, and does not hide the controls; a drag paints, and does not adjust.
     rt.frame(1.0);
     let p = on_photo(&rt, [0.5, 0.8]);
     tap_at(&mut rt, p);
@@ -1139,7 +1049,6 @@ fn a_selected_layer_owns_the_photo_with_its_overlay_on() {
     assert_eq!(strokes(&rt.state).len(), 2);
     assert!(!rt.state.photo_adjust.active());
 
-    // A gradient's handles move under the finger.
     let radial = add_layer_of(&mut rt, "builtin.mask.radial");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(radial));
     rt.update(|s, _| s.masks.view.as_mut().unwrap().place = None);
@@ -1150,9 +1059,6 @@ fn a_selected_layer_owns_the_photo_with_its_overlay_on() {
     assert!((now.0 - from.0 - 20.0).abs() < 1.5, "{from:?} {now:?}");
 }
 
-/// The overlay turns on as a layer is selected, and the header's toggle turns it off and on
-/// again while the layer stays selected; the next layer selected turns it on again. The mask's
-/// own setting is kept apart.
 #[test]
 fn the_overlay_toggle_turns_a_selected_layers_overlay_off_and_on() {
     let mut rt = opened();
@@ -1174,12 +1080,10 @@ fn the_overlay_toggle_turns_a_selected_layers_overlay_off_and_on() {
     toggle(&mut rt);
     assert!(!has(&rt, "mask-overlay"));
 
-    // The mask's own setting is apart: still off with the mask selected.
     adjust(&mut rt);
     rt.frame(FLASH_SECS + 0.5);
     settled(&mut rt);
     assert!(!overlay_pinned(&rt.state) && !has(&rt, "mask-overlay"));
-    // A layer selected again turns its overlay on, and turning it off leaves the mask's on.
     toggle(&mut rt);
     assert!(view_of(&rt.state).overlay);
     rt.update(|s, _| select_layer(s, layer));
@@ -1203,7 +1107,6 @@ fn pins_mark_each_mask_while_one_is_selected_and_tapping_one_selects_it() {
         !has(&rt, &pin_key(radial_mask)),
         "a selected layer owns the photo: no pins"
     );
-    // A gradient's pin is at its center handle.
     adjust(&mut rt);
     let handle = centre_handle(&rt, radial);
     let pin = centre_of(&rt, &pin_key(radial_mask));
@@ -1212,7 +1115,6 @@ fn pins_mark_each_mask_while_one_is_selected_and_tapping_one_selects_it() {
         "{pin:?} {handle:?}"
     );
 
-    // A brush mask's is at its overlay's centroid, once it selects anything.
     add(&mut rt, "builtin.mask.brush");
     let brush_mask = rt.state.masks.open_mask().unwrap();
     adjust(&mut rt);
@@ -1223,7 +1125,6 @@ fn pins_mark_each_mask_while_one_is_selected_and_tapping_one_selects_it() {
     element_rect(&rt, &pin_key(radial_mask));
     let brush = layer_ids(&rt.state)[0];
     tap_off_name(&mut rt, &format!("mask-layer-open-{}", brush.0));
-    // Past the stage's resize to the layer's controls.
     settled(&mut rt);
     rt.frame(1.0);
     let (a, b) = (on_photo(&rt, [0.6, 0.75]), on_photo(&rt, [0.9, 0.75]));
@@ -1238,8 +1139,6 @@ fn pins_mark_each_mask_while_one_is_selected_and_tapping_one_selects_it() {
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
     adjust(&mut rt);
-    // Its centroid comes from a pin render once nothing else renders: wait for that pin,
-    // not for a number of frames.
     settle(&mut rt, "the brush mask's pin", |s| {
         s.masks.pins.get(&brush_mask).is_some_and(|p| p.at.is_some())
     });
@@ -1251,7 +1150,6 @@ fn pins_mark_each_mask_while_one_is_selected_and_tapping_one_selects_it() {
         (pin.0 - mid.0).abs() < r[2] * 0.03 && (pin.1 - mid.1).abs() < r[3] * 0.03,
         "{pin:?} {mid:?}"
     );
-    // One per mask.
     let pins = rt
         .elements()
         .iter()
@@ -1259,16 +1157,13 @@ fn pins_mark_each_mask_while_one_is_selected_and_tapping_one_selects_it() {
         .count();
     assert_eq!(pins, 2);
 
-    // A pin is a finger's target, though its dot is small.
     let r = element_rect(&rt, &pin_key(radial_mask));
     assert!(r[2] >= 44.0 && r[3] >= 44.0, "{r:?}");
 
-    // Tapping a pin selects its mask.
     tap(&mut rt, &pin_key(radial_mask));
     settled(&mut rt);
     assert_eq!(rt.state.masks.adjusted(), Some(radial_mask));
 
-    // A moved gradient moves its pin.
     tap_off_name(&mut rt, &format!("mask-layer-open-{}", radial.0));
     let from = handle_at(&rt, "center");
     let to = (from.0 - 30.0, from.1 + 10.0);
@@ -1287,7 +1182,6 @@ fn pins_mark_each_mask_while_one_is_selected_and_tapping_one_selects_it() {
 fn done_and_back_leave_and_undo_works_inside_the_mode() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
-    // The mask selected, no panel is open, as in the editor after leaving.
     let mask = adjust(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
@@ -1306,13 +1200,9 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
     done(&mut rt);
     assert!(!rt.state.masks.open());
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
-    // The same zoom and sideways pan; vertically the photo re-centres in the stage the rail
-    // no longer shortens.
-    assert_eq!((rt.state.zoom.zoom, rt.state.zoom.pan[0]), (zoom.0, zoom.1[0]));
+    assert_eq!((rt.state.zoom.zoom, rt.state.zoom.pan[0]), (zoom.0, zoom.1[0]), "the same zoom and sideways pan; vertically the photo re-centres in the stage the rail no longer shortens");
     element_rect(&rt, "library");
 
-    // Back leaves too, after closing an open menu and the Layers panel (⋯ is the Layers
-    // panel's, which its button opens).
     enter_mode(&mut rt);
     assert_eq!(rt.state.masks.open_mask(), Some(mask));
     tap(&mut rt, "mask-actions");
@@ -1323,11 +1213,8 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
     assert!(rt.state.masks.open() && !layers_open(&rt.state));
     escape(&mut rt);
     assert!(!rt.state.masks.open());
-    // Past the menu's exit, whose scrim takes taps while it fades.
     rt.frame(1.0);
 
-    // Undo inside the mode: a layer goes and its mask is selected; the mask goes and only the
-    // bar's + is left; the mode stays.
     enter_mode(&mut rt);
     let second = add_layer_of(&mut rt, "builtin.mask.linear");
     assert_eq!(layer_of(&rt.state), second);
@@ -1376,7 +1263,6 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     toggle_stack(&mut rt);
     settled(&mut rt);
 
-    // Indented under the mask's row, last applied first.
     let row = |rt: &Rt, id: InstanceId| element_rect(rt, &format!("entry-{}", id.0));
     let (m, ra, rb) = (row(&rt, mask), row(&rt, a), row(&rt, b));
     assert!(
@@ -1385,13 +1271,10 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     );
     assert!(m[1] < rb[1] && rb[1] < ra[1], "{m:?} {rb:?} {ra:?}");
 
-    // Their buttons act inside the mask.
     tap(&mut rt, &format!("toggle-{}", a.0));
     assert!(!rt.state.find_instance(a).unwrap().enabled);
     tap(&mut rt, &format!("toggle-{}", a.0));
 
-    // A drag within its mask reorders it there (dragged out of the mask's rows it would go to
-    // the stack: see `editor_ui_tests`).
     let top = rt
         .state
         .rec
@@ -1417,14 +1300,12 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
         .collect();
     assert_eq!(after, top, "the photo's stack is as it was");
 
-    // A mask's edit enters the mode with it selected.
     tap(&mut rt, &format!("stack-edit-{}", mask.0));
     settled(&mut rt);
     assert!(rt.state.masks.open());
     assert_eq!(rt.state.masks.adjusted(), Some(mask));
     done(&mut rt);
 
-    // An adjustment's edit enters it on its mask with that adjustment's panel.
     toggle_stack(&mut rt);
     settled(&mut rt);
     tap(&mut rt, &format!("stack-edit-{}", a.0));
@@ -1460,7 +1341,6 @@ fn a_masked_curves_histogram_reads_what_the_mask_sees() {
     assert!(before.is_empty(), "neither its own mask nor anything above");
 }
 
-/// The luma histogram of `px`, each pixel counting `w`, binned by hand.
 fn weighted_luma(px: &[[f32; 4]], w: &[f32], working: &prism_core::WorkingSpace) -> Vec<f32> {
     let n = widgets::CURVE_HIST_BINS;
     let y = working.to_xyz().0[1];
@@ -1488,7 +1368,6 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
     settle(&mut rt, "histogram", |s| {
         s.curve_histogram_for(id).is_some()
     });
-    // What the curve sees, and its mask, at the histogram's resolution.
     let reference = |rt: &Rt| {
         let s = &rt.state;
         let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
@@ -1517,7 +1396,6 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
     );
     assert!(distance(&hist, &whole) > 1.0, "not the whole image's");
 
-    // A change of the mask alone brings a new one.
     rt.update(|s, _| {
         s.edit(Quality::Final, |rec| {
             rec.find_mask_stack_mut(mask).unwrap().mask.invert = true;
@@ -1532,7 +1410,6 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
     assert!(distance(&inverted, &hist) > 1.0);
 }
 
-/// A radial layer around `center` (frame fractions) of radius `r`.
 fn radial(eng: &Engine, rec: &mut EditRecord, center: [f32; 2], r: f32) -> MaskLayer {
     let def = eng
         .registry()
@@ -1567,8 +1444,6 @@ fn mask_of_layer(rec: &mut EditRecord, l: MaskLayer, entries: Vec<StackEntry>) -
     m
 }
 
-/// `curve`'s luma histogram in `rec`, and references binned by hand: weighted by the product
-/// of the masks of `masks` rendered from `mask_rec`, and unweighted.
 fn masked_luma(
     eng: &Engine,
     rec: &EditRecord,
@@ -1668,7 +1543,6 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
         "weighted in the frame the curve sees"
     );
     assert!(distance(&hist, &whole) > 1.0);
-    // The crop does change the frame the whole record's mask lies in.
     let req = RenderRequest::full(0.5);
     let cropped = eng.render_mask(&rec, mask, req).unwrap().0;
     let uncropped = eng.render_mask(&mask_rec, mask, req).unwrap().0;
@@ -1746,7 +1620,6 @@ fn exports_include_the_mask() {
             .get_pixel(x, y)
             .0
     };
-    // The radial's default center is (0.5, 0.33) of the 320 px long edge.
     let (a, b) = (px(&plain, 160, 105), px(&masked, 160, 105));
     assert!(b[1] > a[1] + 30, "brighter inside: {a:?} {b:?}");
     let (a, b) = (px(&plain, 5, 5), px(&masked, 5, 5));
@@ -1785,8 +1658,7 @@ fn a_disabled_gradients_handles_are_not_draggable() {
 fn losing_the_engine_leaves_mask_mode_and_its_history() {
     let mut rt = opened();
     add_picking(&mut rt, "builtin.mask.color");
-    // The mask with its layer, as one step.
-    assert!(has(&rt, "eyedropper-input") && steps(&rt.state) == 1);
+    assert!(has(&rt, "eyedropper-input") && steps(&rt.state) == 1, "the mask with its layer, as one step");
     rt.update(|s, _| s.engine_lost());
     rt.frame(1.0 / 60.0);
     assert!(rt.state.masks.view.is_none());
@@ -1798,14 +1670,12 @@ fn losing_the_engine_leaves_mask_mode_and_its_history() {
     add(&mut rt, "builtin.mask.radial");
 }
 
-/// The temporary app data folder of one test, emptied first.
 pub(crate) fn temp_app_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("prism-test-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
 
-/// A mask of a radial and a linear layer, the linear one subtracting. Returns the layer ids.
 fn subtracting_second_layer(rt: &mut Rt) -> Vec<InstanceId> {
     add(rt, "builtin.mask.radial");
     let second = add_layer_of(rt, "builtin.mask.linear");
@@ -1823,7 +1693,6 @@ fn combines(s: &State) -> Vec<(InstanceId, bool, Combine)> {
         .collect()
 }
 
-/// Deletes layer `id` from its panel's instance dropdown, as a user does.
 fn delete_from_dropdown(rt: &mut Rt, id: InstanceId) {
     tap_off_name(rt, &format!("mask-layer-open-{}", id.0));
     settled(rt);
@@ -1833,8 +1702,6 @@ fn delete_from_dropdown(rt: &mut Rt, id: InstanceId) {
     tap(rt, &format!("instance-delete-{}", id.0));
 }
 
-/// Hiding, deleting or moving a layer so that a subtracting (or intersecting) layer becomes
-/// the first visible one asks first; Cancel changes nothing, OK makes the change as one step.
 #[test]
 fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
     let mut rt = opened();
@@ -1844,7 +1711,6 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
     let steps_before = steps(&rt.state);
     let dialog = |rt: &Rt| has(rt, "first-layer-dialog");
 
-    // Changes that keep the first visible layer ask nothing.
     tap(&mut rt, &format!("toggle-{}", ids[1].0));
     assert!(!dialog(&rt));
     assert!(!mask_of(&rt.state).mask.layers[1].source.enabled);
@@ -1852,7 +1718,6 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
     let steps_before = steps_before + 2;
     assert_eq!(steps(&rt.state), steps_before);
 
-    // Hiding the first layer: the dialog names the layer that will add.
     type Change<'a> = Box<dyn Fn(&mut Rt) + 'a>;
     let changes: [(&str, Change); 3] = [
         (
@@ -1910,10 +1775,8 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
         assert_eq!(steps(&rt.state), steps_before);
     }
 
-    // The dropdown the delete came from stays open after Cancel: put it away.
     rt.update(|s, _| s.instance_menu = false);
 
-    // Escape cancels too.
     tap(&mut rt, &format!("toggle-{}", ids[0].0));
     assert!(dialog(&rt));
     escape(&mut rt);
@@ -1921,7 +1784,6 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
     assert!(rt.state.masks.open(), "Escape only closed the dialog");
     assert_eq!(combines(&rt.state), before);
 
-    // OK makes each change, as one undo step.
     for (what, change) in &changes {
         change(&mut rt);
         tap(&mut rt, "first-layer-ok");
@@ -1939,8 +1801,6 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
     assert!(!rt.state.app_data.hide_first_layer_warning());
 }
 
-/// "Don't show again" with OK turns the warning off for good (kept in the settings file);
-/// with Cancel it changes nothing.
 #[test]
 fn dont_show_again_turns_the_first_layer_warning_off_for_good() {
     let dir = temp_app_dir("first-layer-warning");
@@ -1976,7 +1836,6 @@ fn dont_show_again_turns_the_first_layer_warning_off_for_good() {
         "persisted"
     );
 
-    // No more warnings: the next such change happens at once.
     tap(&mut rt, "undo");
     settled(&mut rt);
     delete_from_dropdown(&mut rt, ids[0]);
@@ -1986,8 +1845,6 @@ fn dont_show_again_turns_the_first_layer_warning_off_for_good() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// First-layer warning edge cases with a hidden index-0 layer or an already non-Add first
-/// visible layer, and clearing a pending confirmation when leaving.
 #[test]
 fn first_layer_warning_tracks_only_new_first_enabled_layer() {
     let three = |rt: &mut Rt, combines: [Combine; 3]| -> Vec<InstanceId> {
@@ -2005,7 +1862,6 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
         settled(rt);
         layer_ids(&rt.state)
     };
-    // 1. Hidden index-0 Subtract + deleting first enabled Add when next visible is Add: no dialog.
     let mut rt = opened();
     let ids = three(&mut rt, [Combine::Subtract, Combine::Add, Combine::Add]);
     rt.update(|s, _| delete_layer(s, ids[1]));
@@ -2021,8 +1877,6 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
         "hidden index-0 layer is left alone"
     );
 
-    // 2. Hidden index-0 Subtract + deleting first enabled Add when next visible is Subtract:
-    // dialog opens naming the next visible layer (Linear gradient), not the hidden index-0 Brush.
     let mut rt = opened();
     let ids = three(
         &mut rt,
@@ -2041,7 +1895,6 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
     assert_eq!(mask_of(&rt.state).mask.layers[0].combine, Combine::Subtract);
     assert_eq!(mask_of(&rt.state).mask.layers[1].combine, Combine::Add);
 
-    // 3. Unrelated change when the first enabled layer is already non-Add: no dialog.
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
     add_layer_of(&mut rt, "builtin.mask.linear");
@@ -2059,7 +1912,6 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
         "first enabled layer did not change"
     );
 
-    // 4. Leaving clears any pending first-layer confirmation.
     let mut rt = opened();
     let ids = subtracting_second_layer(&mut rt);
     tap(&mut rt, &format!("toggle-{}", ids[0].0));
@@ -2070,9 +1922,6 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
     assert!(rt.state.masks.confirm.is_none());
 }
 
-/// Mask mode's header replaces the editor's and looks like it in nothing but its undo and
-/// redo: an accent fill, "Masks", the overlay toggle and ✓ (a selected mask's adjustments
-/// open from the floating stack button).
 #[test]
 fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
     let mut rt = crate::tests::opened_at((320.0, 700.0));
@@ -2113,7 +1962,6 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
     ];
     check(&rt, &keys);
     adjust(&mut rt);
-    // Past the header's layout transition to its new button.
     rt.frame(1.0);
     check(
         &rt,
@@ -2125,16 +1973,13 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
             "mask-done",
         ],
     );
-    // The adjustments open from the tool row's Stack cell, not the header.
     let b = element_rect(&rt, "stack");
     let row = element_rect(&rt, "tool-row");
     assert!(b[1] >= row[1] && b[0] >= 0.0 && b[0] + b[2] <= 320.5, "{b:?} in {row:?}");
-    // The header stays at the top; the rail spans the window under the tool row.
-    assert!(element_rect(&rt, "mask-header")[1] < 0.5);
+    assert!(element_rect(&rt, "mask-header")[1] < 0.5, "the header stays at the top; the rail spans the window under the tool row");
     assert_rail_spans_the_window(&rt);
 }
 
-/// The rects of the rail's masks (by id) and of +, as drawn now.
 fn rail_rects(rt: &Rt, masks: &[InstanceId]) -> Vec<[f32; 4]> {
     masks
         .iter()
@@ -2144,14 +1989,12 @@ fn rail_rects(rt: &Rt, masks: &[InstanceId]) -> Vec<[f32; 4]> {
         .collect()
 }
 
-/// Whether mask `id` shows whole in the rail's strip.
 fn in_strip(rt: &Rt, id: InstanceId) -> bool {
     let strip = element_rect(rt, RAIL_LIST);
     let item = element_rect(rt, &format!("mask-thumb-{}", id.0));
     item[0] >= strip[0] - 0.5 && item[0] + item[2] <= strip[0] + strip[2] + 0.5
 }
 
-/// Steps frames until mask `id` shows whole in the rail's strip (its reveal eases there).
 fn until_in_strip(rt: &mut Rt, id: InstanceId) {
     for _ in 0..300 {
         if in_strip(rt, id) {
@@ -2162,11 +2005,6 @@ fn until_in_strip(rt: &mut Rt, id: InstanceId) {
     panic!("mask {id:?} never scrolled into view");
 }
 
-/// The mask rail is the bottom-most row, under the tool row: the masks (the selected one
-/// expanded: the Layers entry) and +, one slim row whatever is selected
-/// or however many layers the mask has. The Layers panel, opened from the selected mask,
-/// covers the tool row, the rail staying under it; its buttons and layer rows are touch
-/// targets that fit a narrow phone.
 #[test]
 fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
     for size in [(390.0, 844.0), (320.0, 700.0)] {
@@ -2176,7 +2014,6 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
             add_layer_of(&mut rt, "builtin.mask.linear");
         }
         let mask = rt.state.masks.open_mask().unwrap();
-        // The mask's adjustments: the tool row, then the rail at the very bottom.
         adjust(&mut rt);
         settled(&mut rt);
         rt.frame(1.0);
@@ -2186,8 +2023,7 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         assert!((row[1] + row[3] - rail[1]).abs() < 0.5, "{size:?}: {row:?} on {rail:?}");
         assert!((rail[1] + rail[3] - size.1).abs() < 0.5, "{size:?}: {rail:?}");
         assert_rail_spans_the_window(&rt);
-        // Left to right: the selected mask, then +. No Layers button.
-        assert!(!has(&rt, "mask-layers-button") && !has(&rt, "mask-layer-count"));
+        assert!(!has(&rt, "mask-layers-button") && !has(&rt, "mask-layer-count"), "left to right: the selected mask, then +. No Layers button");
         let item = element_rect(&rt, &format!("mask-thumb-{}", mask.0));
         let body = element_rect(&rt, CURRENT);
         let new = element_rect(&rt, "mask-new");
@@ -2201,8 +2037,7 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         assert!(body[0] >= item[0] - 0.5 && body[0] + body[2] <= item[0] + item[2] + 0.5);
         assert!(body[2] >= 48.0 && body[3] >= 48.0, "{size:?}: {body:?}");
         assert_eq!(thumb_label(&rt, CURRENT), "Mask 1, layers");
-        // Stack leads the tool row, Layers no longer in it.
-        assert!(!has(&rt, "tool-layers"));
+        assert!(!has(&rt, "tool-layers"), "stack leads the tool row, Layers no longer in it");
         let stack = element_rect(&rt, "stack");
         let cells: Vec<f32> = rt
             .elements()
@@ -2217,8 +2052,6 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
             .collect();
         assert!(!cells.is_empty() && cells.iter().all(|x| *x > stack[0]), "{size:?}");
 
-        // The selected mask opens the Layers panel over the tool row: the panel reaches down
-        // to the rail, which stays as it was.
         tap(&mut rt, CURRENT);
         settled(&mut rt);
         rt.frame(1.0);
@@ -2227,14 +2060,11 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         assert_eq!(element_rect(&rt, "mask-rail-host"), rail, "{size:?}");
         let shell = element_rect(&rt, "panel-shell");
         assert!((shell[1] + shell[3] - rail[1]).abs() < 0.5, "{size:?}: {shell:?}");
-        // It may take the tool row's room on top of a panel's third of the window.
-        assert!(shell[3] <= (size.1 / 3.0).floor() + crate::TOOL_ROW_H + 0.5);
+        assert!(shell[3] <= (size.1 / 3.0).floor() + crate::TOOL_ROW_H + 0.5, "it may take the tool row's room on top of a panel's third of the window");
         let panel = element_rect(&rt, "panel");
         let first = layer_ids(&rt.state)[0];
         let name = element_rect(&rt, &format!("rename-{}", first.0));
         assert!(name[2] >= NAME_MIN_W - 0.5, "{size:?}: {name:?}");
-        // A layer row's eye, edit and ×: touch targets, whole inside the panel, after the
-        // name.
         let mut right = name[0] + name[2];
         for key in [
             format!("toggle-{}", first.0),
@@ -2250,7 +2080,6 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
             );
             right = r[0] + r[2];
         }
-        // The header's buttons: touch targets in a row, whole inside the panel.
         let mut right = 0.0f32;
         for key in [
             "mask-hide",
@@ -2270,7 +2099,6 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         let add_row = element_rect(&rt, "mask-add-layer");
         assert!(add_row[3] >= 48.0, "{size:?}: {add_row:?}");
 
-        // Again: Layers closes and the tool row is back above the rail.
         tap(&mut rt, CURRENT);
         settled(&mut rt);
         rt.frame(1.0);
@@ -2278,8 +2106,6 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         assert_eq!(element_rect(&rt, "tool-row"), row, "{size:?}");
     }
 
-    // Six masks on a narrow phone: the strip scrolls, + stays put at the rail's right end,
-    // and the newest (selected) mask was scrolled into view.
     let mut rt = opened_at((320.0, 700.0));
     let masks: Vec<InstanceId> = (0..6).map(|_| new_mask(&mut rt)).collect();
     adjust(&mut rt);
@@ -2298,7 +2124,6 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
     assert!(scrolled[0] > first[0] + 10.0, "the strip scrolled: {first:?} {scrolled:?}");
     assert_eq!(element_rect(&rt, "mask-new"), new);
 
-    // Selecting the first mask, now in view, leaves the strip where the finger left it.
     let before = rail_rects(&rt, &masks[..1]);
     tap(&mut rt, &format!("mask-thumb-{}", masks[0].0));
     settled(&mut rt);
@@ -2307,11 +2132,6 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
     assert!((rail_rects(&rt, &masks[..1])[0][0] - before[0][0]).abs() < 0.5);
 }
 
-/// The rail keeps the masks in their own order whatever is selected: tapping a thumbnail
-/// selects that mask in place, which expands (filled and ringed in the accent, its name
-/// shown), the others staying thumbnails (icon only, their name their label). The selected
-/// mask and the thumbnails sit with the same room above and below in the rail, and the
-/// icons are centred across the thumbnails. Default names show whole.
 #[test]
 fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
     for size in [(390.0, 844.0), (320.0, 700.0)] {
@@ -2328,7 +2148,6 @@ fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
             let order = rt.state.rec.as_ref().unwrap();
             let in_stack: Vec<InstanceId> = top_masks(order).map(|m| m.id).collect();
             assert_eq!(in_stack, masks, "selecting moves nothing in the stack");
-            // Left to right in creation order, never overlapping.
             let rects = rail_rects(&rt, &masks);
             for w in rects.windows(2) {
                 assert!(w[1][0] >= w[0][0] + w[0][2] - 0.5, "{size:?}: {rects:?}");
@@ -2366,7 +2185,6 @@ fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
         }
     }
 
-    // "Mask 1" to "Mask 12" show whole, not cut to "Mas…", when selected.
     let mut rt = opened_at((320.0, 700.0));
     enter_mode(&mut rt);
     let tool = ToolId::new("builtin.mask.radial");
@@ -2391,16 +2209,10 @@ fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
             .expect("the name");
         assert_eq!(e.text.as_deref(), Some(format!("Mask {}", i + 1).as_str()));
         assert!(!e.text_cut, "Mask {} is cut", i + 1);
-        // Selected from code (as a pin or an undo does), it is scrolled into view.
         until_in_strip(&mut rt, *id);
     }
 }
 
-/// The rail holds still while the panels above it move: opening and closing Layers, going
-/// into a layer's panel and back, and the feather's, move none of the rail's masks or its +,
-/// sideways or up and down, in any frame of the stage's motion. (The rail used to slide by the
-/// tool row's height on its own spring each time the row came or went: off the screen as
-/// Layers opened, up over the photo as it closed.)
 #[test]
 fn the_rail_never_moves_as_layers_opens_and_closes() {
     for size in [(390.0, 844.0), (320.0, 700.0)] {
@@ -2417,7 +2229,6 @@ fn the_rail_never_moves_as_layers_opens_and_closes() {
         let same = |a: &[[f32; 2]], b: &[[f32; 2]]| {
             a.iter().zip(b).all(|(p, q)| (p[0] - q[0]).abs() < 0.5 && (p[1] - q[1]).abs() < 0.5)
         };
-        // Steps frames from a press until the stage has settled, checking every frame.
         let press = |rt: &mut Rt, key: &str, what: &str| {
             let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
             rt.pointer_down(x, y);
@@ -2453,9 +2264,6 @@ fn the_rail_never_moves_as_layers_opens_and_closes() {
     }
 }
 
-/// The selected mask on the rail is the Layers entry, a level at a time as Back goes: it opens
-/// Layers; from a layer's panel, or the feather's, it goes back to Layers; on Layers it closes
-/// it. A long press on it opens the actions and leaves the level as it was.
 #[test]
 fn the_selected_mask_toggles_layers_and_goes_back_from_a_layer_first() {
     let mut rt = opened_at((390.0, 844.0));
@@ -2470,7 +2278,6 @@ fn the_selected_mask_toggles_layers_and_goes_back_from_a_layer_first() {
     assert!(layers_open(&rt.state), "and opens");
     tap_off_name(&mut rt, &format!("mask-layer-open-{}", layer.0));
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(layer));
-    // Back does the same, one level at a time.
     escape(&mut rt);
     assert!(layers_open(&rt.state));
     tap(&mut rt, "mask-feather");
@@ -2486,7 +2293,6 @@ fn the_selected_mask_toggles_layers_and_goes_back_from_a_layer_first() {
     assert!(rt.state.masks.open());
 }
 
-/// A hidden mask's adjustments leave the photo.
 #[test]
 fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
     let mut rt = opened();
@@ -2519,7 +2325,6 @@ fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
     );
 }
 
-/// On a 320 pt phone every type shows in the type dialog's one row, none scrolled away.
 #[test]
 fn the_type_dialog_fits_a_narrow_phone() {
     let mut rt = opened_at((320.0, 700.0));
@@ -2536,18 +2341,12 @@ fn the_type_dialog_fits_a_narrow_phone() {
     for (i, r) in cells.iter().enumerate() {
         assert!(r[0] >= 0.0 && r[0] + r[2] <= 320.0, "{r:?}");
         assert_eq!(r[2], cells[0][2], "every cell alike");
-        // Four to a row, AI types among the rest.
         assert_eq!(r[1], cells[i / 4 * 4][1], "{i}");
         assert_eq!(r[0], cells[i % 4][0], "{i}");
     }
     assert!(cells[4][1] > cells[0][1], "a second row");
 }
 
-/// The selected mask on the rail toggles the Layers level, from an adjustment's panel too,
-/// without flashing the overlay; from a layer's panel it goes back to Layers first, selecting
-/// the mask again with its flash, as Back does. It is lit while a panel of the Layers level
-/// shows. A long press on it opens the mask's actions and leaves Layers as
-/// it was; another mask's thumbnail selects it.
 #[test]
 fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
     let mut rt = opened_at((390.0, 844.0));
@@ -2563,7 +2362,6 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
         assert!(view_of(&rt.state).flash == Flash::Off, "{what}");
         assert!(!overlay_on(&rt.state), "{what}");
     };
-    // Lit: filled, as a tool cell is while its panel is open.
     let lit = |rt: &Rt| {
         rt.elements()
             .into_iter()
@@ -2571,8 +2369,7 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
             .is_some_and(|e| e.fill.a > 0.0)
     };
     no_flash(&rt, "the selection's flash is over");
-    // Another mask's selection keeps the Layers level it had: the layer's panel, as Layers.
-    assert!(layers_open(&rt.state) && lit(&rt));
+    assert!(layers_open(&rt.state) && lit(&rt), "another mask's selection keeps the Layers level it had: the layer's panel, as Layers");
     tap(&mut rt, CURRENT);
     no_flash(&rt, "closing");
     settled(&mut rt);
@@ -2585,14 +2382,12 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
     rt.frame(1.0);
     assert!(layers_open(&rt.state) && lit(&rt), "closed: the tap opens Layers");
 
-    // A long press opens the actions; Layers stays.
     long_press(&mut rt, CURRENT);
     assert_eq!(view_of(&rt.state).menu, Some(first));
     assert!(layers_open(&rt.state));
     escape(&mut rt);
     rt.frame(1.0);
 
-    // In place of an adjustment's panel; a selected layer's closes with it.
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
@@ -2611,7 +2406,6 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
     assert!(lit(&rt), "the mask is lit for a layer's panel: {view:?}");
     tap(&mut rt, CURRENT);
     assert!(layers_open(&rt.state), "from a layer: back to Layers");
-    // Back from a layer selects its mask again, as Back does: the mask flashes once.
     assert!(view_of(&rt.state).flash != Flash::Off, "back from a layer flashes, as Back");
     overlay_landed(&mut rt);
     rt.frame(FLASH_SECS + 0.05);
@@ -2629,15 +2423,11 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
     assert_eq!(rt.state.masks.open_mask(), Some(second));
 }
 
-/// A selected layer's panel covers the tool row from the rail up (capped like every panel
-/// plus the row's room, scrolling beyond); Back returns to the mask's Layers panel, then
-/// closes it, bringing the tools back, then leaves.
 #[test]
 fn a_selected_layers_panel_covers_the_tool_row_and_back_returns_to_its_mask() {
     let mut rt = opened_at((390.0, 844.0));
     add(&mut rt, "builtin.mask.brush");
     settled(&mut rt);
-    // Past the panel's height animation.
     rt.frame(1.0);
     assert!(rt.state.masks.layer_selected());
     assert!(!has(&rt, "tool-row") && has(&rt, CURRENT));
@@ -2670,8 +2460,6 @@ fn a_selected_layers_panel_covers_the_tool_row_and_back_returns_to_its_mask() {
     assert!(!rt.state.masks.open(), "then Back leaves Mask mode");
 }
 
-/// Back in Mask mode closes what is open, one thing at a time: a dialog or menu, then the
-/// layer's or a tool's panel; only with nothing open does it leave the mode.
 #[test]
 fn back_in_mask_mode_closes_what_is_open_before_leaving() {
     let mut rt = opened_at((390.0, 844.0));
@@ -2683,7 +2471,6 @@ fn back_in_mask_mode_closes_what_is_open_before_leaving() {
         assert!(rt.state.masks.open(), "{what}: Back stays in Mask mode");
     };
 
-    // The mask's actions menu, then the Layers panel.
     open_layers(&mut rt);
     rt.update(|s, _| set_menu(s, Some(mask)));
     rt.frame(1.0 / 60.0);
@@ -2694,7 +2481,6 @@ fn back_in_mask_mode_closes_what_is_open_before_leaving() {
     back(&mut rt, "Layers");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
 
-    // The type dialog, then nothing else.
     tap(&mut rt, "mask-new");
     settled(&mut rt);
     assert!(view_of(&rt.state).picker.is_some());
@@ -2702,7 +2488,6 @@ fn back_in_mask_mode_closes_what_is_open_before_leaving() {
     assert!(view_of(&rt.state).picker.is_none());
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
 
-    // An adjustment's panel, its tool menu first; the stack; the tools browser.
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     rt.update(|s, _| s.instance_menu = true);
@@ -2719,7 +2504,6 @@ fn back_in_mask_mode_closes_what_is_open_before_leaving() {
         assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden, "{cell}");
     }
 
-    // A layer's panel goes back to the Layers panel, which closes next.
     let layer = layer_ids(&rt.state)[0];
     rt.update(|s, _| select_layer(s, layer));
     settled(&mut rt);
@@ -2731,7 +2515,6 @@ fn back_in_mask_mode_closes_what_is_open_before_leaving() {
     assert!(!rt.state.masks.open(), "nothing open: Back leaves");
 }
 
-/// The keys of layer `id`'s sliders: its scalar parameters and Layer strength.
 fn layer_sliders(s: &State, id: InstanceId) -> Vec<String> {
     let inst = s.find_instance(id).unwrap();
     let def = s
@@ -2749,14 +2532,9 @@ fn layer_sliders(s: &State, id: InstanceId) -> Vec<String> {
         .collect()
 }
 
-/// A layer's panel is as tall as its rows, up to its cap (a third of the window, as every
-/// panel's). On a tall phone Linear's panel shows whole (packing its sliders where needed); what
-/// doesn't fit scrolls full-size rows (accepted: a few panels may scroll). Every hit area stays
-/// 48.
 #[test]
 fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0), (320.0, 700.0)] {
-        // A layer's panel covers the tool row, so it may take that row's room too.
         let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
         for tool in [
             "builtin.mask.brush",
@@ -2773,8 +2551,6 @@ fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
                 &layer_sliders(&rt.state, id),
                 cap,
             );
-            // Capped at a third of the window and the tool row's room, Linear's panel shows
-            // whole on a tall phone; the others may scroll.
             if size.1 == 844.0 && tool == "builtin.mask.linear" {
                 assert!(fits, "{size:?}: {tool}");
             }
@@ -2782,12 +2558,9 @@ fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     }
 }
 
-/// A layer that isn't its mask's first has no hint line, so its rows pack less (or not at all);
-/// its panel is sized as modelled.
 #[test]
 fn later_layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0)] {
-        // A layer's panel covers the tool row, so it may take that row's room too.
         let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
         let mut rt = opened_at(size);
         add(&mut rt, "builtin.mask.linear");
@@ -2795,7 +2568,6 @@ fn later_layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
             let id = add_layer_of(&mut rt, tool);
             rt.frame(1.0);
             assert_ne!(layer_ids(&rt.state)[0], id, "not the first layer");
-            // Sized and packed as modelled, scrolling what doesn't fit.
             crate::tests::panel_fits(
                 &rt,
                 &format!("panel-layer-{}", id.0),
@@ -2807,9 +2579,6 @@ fn later_layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     }
 }
 
-/// A packed slider's hit area reaches past its track zone but never takes a touch from the
-/// control above it: the centre of the Erase switch and of each combine button, and a point
-/// 2 pt above each one's bottom edge, land on that control, in packed panels and full-size ones.
 #[test]
 fn packed_sliders_leave_the_controls_above_them_their_touches() {
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0)] {
@@ -2828,7 +2597,6 @@ fn packed_sliders_leave_the_controls_above_them_their_touches() {
             assert_eq!(rt.state.masks.open_layer(), Some(id));
             let track_h = crate::slider_track_h(&rt.state);
             let mut keys = Vec::new();
-            // Brush's Brush | Erase segments.
             for n in 0..2 {
                 let mode = format!("{}-{n}", crate::param_key(id, &[Seg::Key("mode".into())]));
                 if has(&rt, &mode) {
@@ -2860,7 +2628,6 @@ fn packed_sliders_leave_the_controls_above_them_their_touches() {
     }
 }
 
-/// The accessibility label of element `key`.
 fn thumb_label(rt: &Rt, key: &str) -> String {
     rt.elements()
         .into_iter()
@@ -2869,7 +2636,6 @@ fn thumb_label(rt: &Rt, key: &str) -> String {
         .unwrap_or_else(|| panic!("no label on {key}"))
 }
 
-/// The mask rail spans the window's width, and ends at its bottom.
 fn assert_rail_spans_the_window(rt: &Rt) {
     let app = element_rect(rt, "app");
     let rail = element_rect(rt, "mask-rail-host");
@@ -2881,7 +2647,6 @@ fn assert_rail_spans_the_window(rt: &Rt) {
     );
 }
 
-/// On a wide window with many masks the rail still spans the window.
 #[test]
 fn the_rail_spans_a_wide_window_with_many_masks() {
     let mut rt = opened_at((1200.0, 800.0));
@@ -2892,8 +2657,6 @@ fn the_rail_spans_a_wide_window_with_many_masks() {
     assert_rail_spans_the_window(&rt);
 }
 
-/// The rail runs through the bottom safe-area inset, its controls above it; the tool row sits
-/// on the rail, and a layer's panel, covering the row, on the rail too.
 #[test]
 fn the_rail_runs_through_the_bottom_inset_under_the_tool_row() {
     let mut rt = opened_at((390.0, 844.0));
@@ -2917,8 +2680,6 @@ fn the_rail_runs_through_the_bottom_inset_under_the_tool_row() {
     assert!((row[1] + row[3] - host[1]).abs() < 0.5, "{row:?} {host:?}");
 }
 
-/// Each layer row in the Layers panel has its own ×: one step, undone like any other, and
-/// with no confirmation.
 #[test]
 fn a_layer_rows_x_deletes_it_and_undo_brings_it_back() {
     let mut rt = opened();
@@ -2934,7 +2695,6 @@ fn a_layer_rows_x_deletes_it_and_undo_brings_it_back() {
     tap(&mut rt, "undo");
     settled(&mut rt);
     assert_eq!(layer_ids(&rt.state), [first, second]);
-    // A selected layer's own × leaves its mask selected. (Past the row's entrance.)
     rt.frame(1.0);
     tap_off_name(&mut rt, &format!("mask-layer-open-{}", second.0));
     assert_eq!(rt.state.masks.open_layer(), Some(second));
@@ -2944,9 +2704,6 @@ fn a_layer_rows_x_deletes_it_and_undo_brings_it_back() {
     assert_eq!(rt.state.masks.open_layer(), None);
 }
 
-/// Hide / Show, Invert and the Feather switch head the Layers panel. The switch turns the
-/// feather on (adding it, at its default amount, the first time) and off, keeping its amount;
-/// the Feather name and amount open the feather's panel, whose back button returns to Layers.
 #[test]
 fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     let mut rt = opened();
@@ -2972,8 +2729,6 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     tap(&mut rt, "mask-invert");
     assert!(!mask_of(&rt.state).mask.invert);
 
-    // Feather is a plain button here: no switch in the Layers panel. It opens the feather's
-    // panel, adding the feather (on) as one step when the mask has none.
     assert!(!has(&rt, "mask-feather-switch"), "the switch is the feather panel's");
     let before = steps(&rt.state);
     tap(&mut rt, "mask-feather");
@@ -3005,7 +2760,6 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     };
     let (on, params) = amount(&rt);
     assert!(on);
-    // The feather panel's switch turns it off and on; the amount stays.
     let switch_on = |rt: &Rt| {
         let track = element_rect(rt, "mask-feather-switch-track");
         let knob = element_rect(rt, "mask-feather-switch-knob");
@@ -3019,7 +2773,6 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     assert_eq!(amount(&rt), (false, params.clone()), "its amount kept");
     tap(&mut rt, "mask-feather-switch");
     assert_eq!(amount(&rt), (true, params.clone()));
-    // Back: the Layers panel again, where Feather opens the same feather (no second).
     tap(&mut rt, "mask-feather-back");
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
     assert!(!has(&rt, "mask-feather-switch"));
@@ -3029,8 +2782,7 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
         PanelView::MaskFeather(feather)
     );
     assert_eq!(mask_of(&rt.state).mask.modifiers.len(), 1, "no second");
-    // The selected mask on the rail, lit for both, goes back to Layers, then closes it.
-    assert!(layers_open(&rt.state));
+    assert!(layers_open(&rt.state), "the selected mask on the rail, lit for both, goes back to Layers, then closes it");
     tap(&mut rt, CURRENT);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
     tap(&mut rt, CURRENT);
@@ -3039,12 +2791,9 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
 }
 
-/// Pressing and holding the photo in Mask mode shows it with the selected mask and everything
-/// above it turned off, and every edit below kept: not the original photo.
 #[test]
 fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     let mut rt = opened();
-    // An edit below the mask, which the hold keeps, and one above it, which it drops.
     let mut above = None;
     for x in [-1.0, 0.6] {
         rt.update(|s, _| {
@@ -3058,7 +2807,6 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     let above = above.unwrap();
     add(&mut rt, "builtin.mask.radial");
     let mask = adjust(&mut rt);
-    // New entries go on top: move the mask below the second Tone.
     rt.update(|s, _| {
         s.edit(Quality::Final, |rec| {
             let m = rec.stack.iter().position(|e| e.id() == mask).unwrap();
@@ -3144,7 +2892,6 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
         "the hold's image serves that hold only"
     );
 
-    // A press that becomes a tap starts no render of it.
     let generation = rt.state.original_gen.load(Ordering::SeqCst);
     rt.frame(1.0);
     tap_at(&mut rt, p);
@@ -3156,7 +2903,6 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);
     settled(&mut rt);
 
-    // Leaving Mask mode after a hold leaves the true original to the next hold.
     rt.frame(1.0);
     rt.pointer_down(p.0, p.1);
     for _ in 0..25 {
@@ -3178,7 +2924,6 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     );
 }
 
-/// The header's overlay toggle has its own icon, rasterized like the other ui icons.
 #[test]
 fn the_overlay_toggle_has_its_own_icon() {
     let mut rt = opened();
@@ -3190,10 +2935,6 @@ fn the_overlay_toggle_has_its_own_icon() {
     element_rect(&rt, "mask-overlay-toggle");
 }
 
-/// The overlay is keyed on what the mask selects, not on every edit: hiding the mask, or an
-/// adjustment with the overlay pinned on, reuses the overlay on screen, so hiding flashes it at
-/// once. A change to what it selects renders a rough overlay first, so its flash shows soon,
-/// then the full one.
 #[test]
 fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
     let mut rt = opened();
@@ -3206,8 +2947,6 @@ fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
     let full = rt.state.masks.shown.expect("the selection flash's overlay");
     assert_eq!(full.long_edge, PREVIEW_LONG_EDGE as u32);
 
-    // Hiding the mask leaves what it selects alone: the flash shows in the same frame, from the
-    // overlay already rendered.
     tap(&mut rt, "mask-hide");
     assert!(!mask_of(&rt.state).enabled);
     assert!(matches!(view_of(&rt.state).flash, Flash::Until(_)));
@@ -3219,7 +2958,6 @@ fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
     assert!(has(&rt, "mask-overlay"));
     rt.frame(FLASH_SECS + 0.1);
     settled(&mut rt);
-    // Undo and redo of the hide reuse it too.
     for key in ["undo", "redo", "undo"] {
         tap(&mut rt, key);
         assert!(matches!(view_of(&rt.state).flash, Flash::Until(_)), "{key}");
@@ -3234,13 +2972,10 @@ fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
     }
     assert!(mask_of(&rt.state).enabled);
 
-    // Showing or hiding a layer changes the mask: a rough overlay first, then the full one.
     let layer = layer_ids(&rt.state)[0];
     tap(&mut rt, &format!("toggle-{}", layer.0));
     let (asked, _) = rt.state.masks.requested.expect("an overlay render started");
     assert_eq!(asked.long_edge, QUICK_LONG_EDGE as u32);
-    // The flash's clock stands still meanwhile, so the full size lands before it ends however
-    // slow the render.
     settle_still(&mut rt, "the rough overlay", |s| {
         s.masks
             .shown
@@ -3253,7 +2988,6 @@ fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
     });
     settled(&mut rt);
 
-    // Pinned on, an adjustment of the mask renders no overlay again.
     rt.frame(FLASH_SECS + 0.1);
     tap(&mut rt, "mask-overlay-toggle");
     settled(&mut rt);
@@ -3269,8 +3003,6 @@ fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
     assert_eq!(rt.state.masks.shown, shown);
 }
 
-/// A flash of a mask whose selection changed never shows the mask as it was: nothing until the
-/// rough image of the new mask lands, then that.
 #[test]
 fn a_flash_never_shows_the_mask_as_it_was() {
     let mut rt = opened();
@@ -3308,8 +3040,6 @@ fn a_flash_never_shows_the_mask_as_it_was() {
     }
 }
 
-/// Undoing the feather's adding closes its panel (back to Layers); one tap on Feather opens it
-/// again.
 #[test]
 fn feather_after_undo_opens_with_one_tap() {
     let mut rt = opened();
@@ -3342,7 +3072,6 @@ fn feather_after_undo_opens_with_one_tap() {
     );
 }
 
-/// Dragging the feather's radius keeps a pinned overlay up: it edits the mask itself.
 #[test]
 fn dragging_the_feather_keeps_the_pinned_overlay() {
     let mut rt = opened();
@@ -3368,7 +3097,6 @@ fn dragging_the_feather_keeps_the_pinned_overlay() {
     rt.frame(1.0 / 60.0);
 }
 
-/// A row's × never asks: when a Subtract layer becomes the first, a toast says it now adds.
 #[test]
 fn a_rows_x_never_asks_and_says_when_a_layer_now_adds() {
     let mut rt = opened();
@@ -3386,7 +3114,6 @@ fn a_rows_x_never_asks_and_says_when_a_layer_now_adds() {
     );
 }
 
-/// Zoomed in, a hold in Mask mode shows the edit with the selected mask off, tile by tile.
 #[test]
 fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     use crate::tiles::TileNamespace;
@@ -3428,7 +3155,6 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     settled(&mut rt);
     tiles(&mut rt, TileNamespace::Edited);
 
-    // Low on the photo, above the stack button in its corner.
     let p = element_rect(&rt, "preview");
     let at = (p[0] + 30.0, p[1] + p[3] - 90.0);
     rt.frame(1.0);
@@ -3451,9 +3177,6 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     assert!(!rt.state.holding_original);
 }
 
-/// Layers is no tool-row cell: Stack leads a mask's tool row, as it does the editor's, and
-/// Layers is the selected mask on the rail. With no mask there is neither tool row nor
-/// selected mask.
 #[test]
 fn stack_leads_a_masks_tool_row_and_layers_is_the_rails() {
     let mut rt = opened_at((390.0, 844.0));
@@ -3485,10 +3208,6 @@ fn stack_leads_a_masks_tool_row_and_layers_is_the_rails() {
     assert!(!has(&rt, "mask-layers-button"), "no Layers button");
 }
 
-/// Only one panel shows at a time: Layers gives way to any tool, the stack or All tools (their
-/// cells back once the selected mask on the rail closes it) and takes their place again from
-/// it, which also closes it; the feather's panel goes with it. The rail has nothing to expand,
-/// and a tap on the photo hides an open Layers panel with the controls, as it does any panel.
 #[test]
 fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
     let mut rt = opened();
@@ -3521,7 +3240,6 @@ fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
     tap(&mut rt, CURRENT);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
 
-    // The feather's panel, reached from Layers, gives way to a tool too.
     tap(&mut rt, CURRENT);
     tap(&mut rt, "mask-feather");
     settled(&mut rt);
@@ -3534,8 +3252,6 @@ fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     assert!(!layers_open(&rt.state));
 
-    // A tap on the photo, away from the pins, closes the open panel; with none open, the
-    // next hides the controls.
     tap(&mut rt, CURRENT);
     settled(&mut rt);
     let p = on_photo(&rt, [0.1, 0.9]);
@@ -3552,9 +3268,6 @@ fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
     assert!(!has(&rt, "mask-layers-header") && !has(&rt, "mask-rail"));
 }
 
-/// A layer row's edit button opens that layer's panel, over the tool row as Layers was;
-/// Android's Back shows the Layers panel it came from. Another mask's thumbnail keeps the
-/// Layers panel open, on that mask.
 #[test]
 fn a_layer_rows_edit_button_opens_its_panel_and_back_returns_to_layers() {
     let mut rt = opened();
@@ -3575,7 +3288,6 @@ fn a_layer_rows_edit_button_opens_its_panel_and_back_returns_to_layers() {
     rt.update(|s, _| assert!(back_to_mask(s)));
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
 
-    // Another mask: its layer is selected first; back on the first mask, Layers shows it.
     add(&mut rt, "builtin.mask.brush");
     let other = adjust(&mut rt);
     open_layers(&mut rt);
@@ -3586,8 +3298,6 @@ fn a_layer_rows_edit_button_opens_its_panel_and_back_returns_to_layers() {
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(other));
 }
 
-/// "Add layer" stays in view under the Layers panel's list however many layers the mask has:
-/// the list scrolls, Add does not.
 #[test]
 fn add_layer_stays_in_view_under_a_long_layer_list() {
     let mut rt = opened_at((320.0, 700.0));
@@ -3609,8 +3319,6 @@ fn add_layer_stays_in_view_under_a_long_layer_list() {
         list[1] + list[3] <= add_row[1] + 0.5,
         "{list:?} above {add_row:?}"
     );
-    // The panel is no taller than its content needs, and the list is what scrolls: its last
-    // row is reachable, and Add stays where it was.
     let last = *layer_ids(&rt.state).last().unwrap();
     tap(&mut rt, &format!("mask-layer-edit-{}", last.0));
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(last));
@@ -3618,7 +3326,6 @@ fn add_layer_stays_in_view_under_a_long_layer_list() {
     rt.frame(1.0);
     assert_eq!(element_rect(&rt, "mask-add-layer"), add_row);
 
-    // A short list: the panel fits its content exactly.
     let mut rt = opened_at((390.0, 844.0));
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
@@ -3632,8 +3339,6 @@ fn add_layer_stays_in_view_under_a_long_layer_list() {
     );
 }
 
-/// Android's Back: from a selected layer or the feather's panel to the Layers panel, which it
-/// closes next; with nothing open, out of Mask mode.
 #[test]
 fn back_returns_to_layers_closes_them_then_leaves_the_mode() {
     let mut rt = opened();
@@ -3657,7 +3362,6 @@ fn back_returns_to_layers_closes_them_then_leaves_the_mode() {
     assert!(!rt.state.masks.open(), "with nothing open Back leaves the mode");
 }
 
-/// The row's Masks cell carries the in-use dot while the photo holds a mask.
 #[test]
 fn the_masks_cell_has_a_dot_while_a_mask_exists() {
     let mut rt = opened();
@@ -3670,8 +3374,6 @@ fn the_masks_cell_has_a_dot_while_a_mask_exists() {
     assert!(has(&rt, "in-stack-masks"));
 }
 
-/// The selected mask on the rail is its icon and name, with no layers glyph or menu button
-/// beside them: a tap still toggles Layers, and a long press opens its actions.
 #[test]
 fn the_selected_mask_has_no_glyph_or_menu_button_and_a_long_press_opens_its_actions() {
     let mut rt = opened();
@@ -3702,15 +3404,12 @@ fn the_selected_mask_has_no_glyph_or_menu_button_and_a_long_press_opens_its_acti
     assert_eq!(view_of(&rt.state).menu, Some(mask));
     escape(&mut rt);
     assert_eq!(view_of(&rt.state).menu, None);
-    // From the selected layer: back to Layers, then closed.
     tap(&mut rt, CURRENT);
     assert!(layers_open(&rt.state));
     tap(&mut rt, CURRENT);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
 }
 
-/// With Layers closed and no adjustment open, a pull up on the mask's tool row opens Layers,
-/// the row holding under the finger until it lets go; short of halfway it drops back.
 #[test]
 fn a_pull_up_on_a_masks_tool_row_opens_layers() {
     let mut rt = opened();

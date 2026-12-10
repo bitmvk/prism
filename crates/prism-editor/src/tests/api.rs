@@ -1,6 +1,3 @@
-//! The editor API for shells (`crate::editor`): panels, reading, actions, history step names,
-//! the photo histogram and expanded sections.
-
 use super::*;
 use crate::editor as api;
 use crate::masks::tests::new_mask;
@@ -22,7 +19,6 @@ fn history_steps_are_named_by_what_they_changed() {
     settle(&mut rt, "exposure set", idle);
     rt.update(|s, _| toggle_entry(s, id));
     settle(&mut rt, "Tone hidden", idle);
-    // A second Tone is named as the editor names it.
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     let second = rt.state.selected.expect("the second Tone is open");
     settle(&mut rt, "second Tone", idle);
@@ -37,7 +33,6 @@ fn history_steps_are_named_by_what_they_changed() {
         );
     });
     settle(&mut rt, "moved", idle);
-    // Moving into a new mask in one step is a move.
     rt.update(|s, _| {
         s.edit(Quality::Final, |rec| {
             let i = rec.stack.iter().position(|e| e.id() == second).unwrap();
@@ -75,14 +70,12 @@ fn history_steps_are_named_by_what_they_changed() {
     );
     assert!(h.undone.is_empty());
 
-    // A gesture still running isn't a step yet.
     rt.update(|s, _| set_param(s, id, &exposure(), 1.7, Quality::Interactive));
     assert_eq!(api::history(&rt.state).done.len(), 7, "the drag runs");
     rt.update(|s, _| set_param(s, id, &exposure(), 1.8, Quality::Final));
     settle(&mut rt, "drag released", idle);
     assert_eq!(api::history(&rt.state).done.last().unwrap(), "Exposure");
 
-    // Undone steps keep their names, the next redo first.
     rt.update(api::undo);
     rt.update(api::undo);
     settle(&mut rt, "undone", idle);
@@ -109,7 +102,6 @@ fn unapplied_guides_are_the_newest_step() {
     let done = api::history(&rt.state).done;
     assert_eq!(done[..before.len()], before[..]);
     assert_eq!(done[before.len()..], ["Guides"]);
-    // Undo drops them, and the list with them.
     rt.update(api::undo);
     settle(&mut rt, "dropped", idle);
     assert_eq!(api::history(&rt.state).done, before);
@@ -127,13 +119,11 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
 
     let mut rt = opened();
     let a = api::photo_histogram(&rt.state).expect("a preview");
-    // 320×200, sampled every 2nd pixel to stay within 256 along the long edge.
-    assert_eq!(rt.state.preview.size(), (320, 200));
+    assert_eq!(rt.state.preview.size(), (320, 200), "320×200, sampled every 2nd pixel to stay within 256 along the long edge");
     assert_eq!(a.luma.iter().sum::<u32>(), 160 * 100, "a grid of samples");
     let again = api::photo_histogram(&rt.state).unwrap();
     assert!(Arc::ptr_eq(&a, &again), "computed once per preview");
 
-    // A brighter photo moves the histogram.
     tap(&mut rt, "tool-builtin.tone");
     let id = rt.state.pending.as_ref().unwrap().id;
     rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Quality::Final));
@@ -212,7 +202,6 @@ fn shells_build_panels_and_act_through_the_editor_api() {
 
 #[test]
 fn each_shell_starts_its_app_in_its_own_layout() {
-    // Alternating, in one process: nothing global carries one shell into the next app.
     for _ in 0..2 {
         let rt =
             App::new(app_spec::<DesktopTest>()).headless_runtime((1200.0, 800.0), Env::new(true, 2.0));

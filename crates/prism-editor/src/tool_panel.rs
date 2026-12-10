@@ -1,21 +1,12 @@
-//! A tool's panel: [`Ctl`] control rows, row packing, tabs and the wheel / curve / band
-//! groups.
-
 use super::*;
 
-/// App state (opaque outside this crate).
-/// Cached input [`Ctx`] entry for the currently open tool on the UI thread.
-pub(crate) type CachedToolCtx = (u64, InstanceId, bool, u64, Ctx);
+pub(crate) type CachedToolCtx = (crate::state::ToolInputKey, Ctx);
 
-/// [`State::rows_cache`] key: the panel view, its controls' width bits and `edit_rev`.
 pub(crate) type RowsKey = (PanelView, u32, u64);
 
-/// [`State::prefix_sig`] cache entry: `(open_gen, edit_rev, id, pending, tool)` and the
-/// signature computed for it.
 pub(crate) type CachedPrefixSig = ((u64, u64, InstanceId, Option<Place>, ToolId), u64);
 
 impl State {
-    /// The wheel a multi-wheel group shows, clamped to `count` (a schema change may shrink it).
     pub(crate) fn wheel_pick(&self, id: InstanceId, group: &str, count: usize) -> usize {
         self.wheel_selection
             .get(&(id, group.to_string()))
@@ -24,12 +15,10 @@ impl State {
             .min(count.saturating_sub(1))
     }
 
-    /// Remembers the selected wheel for this tool instance and group.
     pub(crate) fn select_wheel(&mut self, id: InstanceId, group: &str, index: usize) {
         self.wheel_selection.insert((id, group.to_string()), index);
     }
 
-    /// The curve a multi-curve group shows, clamped to `count`.
     pub(crate) fn curve_pick(&self, id: InstanceId, group: &str, count: usize) -> usize {
         self.curve_selection
             .get(&(id, group.to_string()))
@@ -38,12 +27,10 @@ impl State {
             .min(count.saturating_sub(1))
     }
 
-    /// Remembers the selected curve tab for this tool instance and group.
     pub(crate) fn select_curve(&mut self, id: InstanceId, group: &str, index: usize) {
         self.curve_selection.insert((id, group.to_string()), index);
     }
 
-    /// The colour band a `List<Struct>` band group shows, clamped to `count`.
     pub(crate) fn band_pick(&self, id: InstanceId, group: &str, count: usize) -> usize {
         self.band_selection
             .get(&(id, group.to_string()))
@@ -52,14 +39,11 @@ impl State {
             .min(count.saturating_sub(1))
     }
 
-    /// Remembers the selected colour band for this tool instance and group.
     pub(crate) fn select_band(&mut self, id: InstanceId, group: &str, index: usize) {
         self.band_selection.insert((id, group.to_string()), index);
     }
 }
 
-/// Formats a value using only its unit. Slider labels go through [`slider_text`], which also
-/// looks at the schema range.
 pub(crate) fn unit_text(v: f32, unit: Unit) -> String {
     match unit {
         Unit::Stops => format!("{v:+.2} EV"),
@@ -71,30 +55,23 @@ pub(crate) fn unit_text(v: f32, unit: Unit) -> String {
     }
 }
 
-/// A slider's value label, following the schema's unit, step and range. Units with a fixed
-/// precision keep it (whole kelvin and percent, one decimal for degrees and source pixels,
-/// two for stops so "+0.35 EV" stays legible). A unitless slider shows whole numbers, like
-/// Lightroom's "22", when its step is whole (Int sliders pass 1) or its range is both
-/// integral and wide (`-100..100`, `0..100`, `1..64`). Narrow continuous ranges (`0..1`
-/// blends, `0.5..10` radii) keep decimals, where they carry information.
+const WHOLE_NUMBER_RANGE_MIN_SPAN: f32 = 10.0;
+
 pub(crate) fn slider_text(v: f32, unit: Unit, range: (f32, f32), step: f32) -> String {
     let whole_step = step >= 1.0 && step.fract() == 0.0;
-    let whole_range =
-        (range.1 - range.0) >= 10.0 && range.0.fract() == 0.0 && range.1.fract() == 0.0;
+    let whole_range = (range.1 - range.0) >= WHOLE_NUMBER_RANGE_MIN_SPAN
+        && range.0.fract() == 0.0 && range.1.fract() == 0.0;
     match unit {
         Unit::None if whole_step || whole_range => format!("{v:.0}"),
         _ => unit_text(v, unit),
     }
 }
 
-/// Builds controls for one instance's parameters.
 pub(crate) struct Ctl<'a> {
     pub(crate) k: &'a Kit,
     pub(crate) id: InstanceId,
     pub(crate) width: f32,
-    /// Device pixels per point, for widgets that bake pixels (the colour wheel).
     pub(crate) scale: f32,
-    /// Slider rows' track zone ([`slider_track_h`]).
     pub(crate) track_h: f32,
     pub(crate) state: &'a State,
 }
@@ -114,9 +91,6 @@ impl Ctl<'_> {
         c
     }
 
-    /// The Geometry tab's entry to Guided Upright: a full-width row, like the RAW panel's
-    /// Lens profiles row, that opens the Guided panel ([`guided_panel`]). While the instance
-    /// has guides, a dot like the tool row's in-use dot sits beside its name.
     pub(crate) fn guided_row(&self, inst: &Instance) -> El {
         let id = self.id;
         let t = tok::theme(true);
@@ -168,8 +142,6 @@ impl Ctl<'_> {
             .on_press(move |s: &mut State| open_guided(s, id))
     }
 
-    /// The controls of every parameter of one tool instance, as its panel shows them; for a
-    /// tabbed tool, the fields of the open tab's struct.
     pub(crate) fn tool_params(&self, def: &ToolDef, inst: &Instance) -> Vec<El> {
         if let Some(tab) = active_tab(self.state, self.id, def)
             && let ParamKind::Struct { fields } = &tab.kind
@@ -198,7 +170,6 @@ impl Ctl<'_> {
         }
         let shown = self.state.shown_params(self.id);
         let params = shown.as_deref().unwrap_or(&inst.params);
-        // White Balance's sliders are centred on the photo's as-shot values.
         let wb_ctx = white_balance::is_white_balance(&inst.tool)
             .then(|| self.state.instance_ctx(self.id))
             .flatten();
@@ -228,10 +199,6 @@ impl Ctl<'_> {
         self.children(&[], items)
     }
 
-    /// Controls for one parameter list (a tool's top level, a struct's fields or a list's
-    /// items). Wheels and curves are each collected into one selector-driven group; sibling
-    /// struct sections are separated by thin horizontal dividers; everything else keeps its
-    /// schema order.
     pub(crate) fn children(
         &self,
         parent: &[Seg],
@@ -302,7 +269,6 @@ impl Ctl<'_> {
                 panel_room(self.state),
             ));
         }
-        // Crop & Rotate combines `crop.aspect` and `crop.orientation` into one compact picker.
         let crop_aspect_pair = if matches!(parent, [Seg::Key(k)] if k == "crop") {
             let aspect = items.iter().find_map(|(_, kind, value, path)| {
                 if matches!(path.last(), Some(Seg::Key(k)) if k == "aspect")
@@ -411,17 +377,12 @@ impl Ctl<'_> {
                 self.track_h,
             ),
             (K::Bool { .. }, V::Bool(b)) => {
-                // Constrain crop cannot be turned on when even the maximum Scale leaves part
-                // of the crop uncovered. Disable it there rather than let a true toggle lie;
-                // a toggle that is somehow already on stays enabled so it can be turned off.
                 if path == constrain_path() {
                     constrain_toggle(self.state, id, label)
                 } else {
                     widgets::toggle(id, &path, label, *b, false, None)
                 }
             }
-            // Option icons: a full-width row of icon-only segments, no heading (each segment
-            // is labelled with its option for accessibility).
             (K::Enum { options, icons, .. }, V::Enum(i)) if !icons.is_empty() => {
                 let tool = self.state.find_instance(id).map(|inst| inst.tool.0.clone());
                 let buttons = options
@@ -511,7 +472,7 @@ impl Ctl<'_> {
                 let names = list_item_names(label, items.len());
                 if items.len() >= 2
                     && let K::Struct { fields } = item.as_ref()
-                    && band_fields(fields)
+                    && all_shown_fields_are_floats(fields)
                 {
                     widgets::band_group(
                         self.state, id, &path, &names, fields, items, self.width, self.scale,
@@ -536,7 +497,6 @@ impl Ctl<'_> {
     }
 }
 
-/// Friendly names for list items (HSL's eight bands), else "Item n".
 pub(crate) fn list_item_names(label: &str, n: usize) -> Vec<String> {
     const BANDS: [&str; 8] = [
         "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta",
@@ -562,7 +522,6 @@ pub(crate) fn editable(kind: &ParamKind) -> bool {
     }
 }
 
-/// Tools the phone UI offers: image tools on RGB with at least one editable parameter.
 pub(crate) fn addable(def: &ToolDef) -> bool {
     def.input == InputKind::Rgb
         && def.output == ToolOutput::Image
@@ -573,9 +532,6 @@ pub(crate) fn addable(def: &ToolDef) -> bool {
         && def.params.iter().any(|p| !p.hidden && editable(&p.kind))
 }
 
-/// Tools with the geometry two-level struct structure (Crop & Rotate + Geometry) show one tab
-/// per struct. Other tools whose top-level parameters are structs (such as Tone's Tone
-/// and Levels) render as a single scrolling list of sections separated by dividers.
 pub(crate) fn tabbed(def: &ToolDef) -> bool {
     if !matches!(def.kind, ToolKind::Geometry(_)) {
         return false;
@@ -588,7 +544,6 @@ pub(crate) fn tabbed(def: &ToolDef) -> bool {
         && matches!(second.kind, ParamKind::Struct { .. })
 }
 
-/// The open tab of a tabbed tool's panel.
 pub(crate) fn active_tab<'a>(s: &State, id: InstanceId, def: &'a ToolDef) -> Option<&'a ParamSpec> {
     if !tabbed(def) {
         return None;
@@ -600,7 +555,6 @@ pub(crate) fn active_tab<'a>(s: &State, id: InstanceId, def: &'a ToolDef) -> Opt
         .filter(|p| !p.hidden)
 }
 
-/// The parameters an instance's panel shows right now: the open tab, or all of them.
 pub(crate) fn visible_specs<'a>(s: &State, id: InstanceId, def: &'a ToolDef) -> &'a [ParamSpec] {
     match active_tab(s, id, def) {
         Some(tab) => std::slice::from_ref(tab),
@@ -617,8 +571,6 @@ pub(crate) fn kind_has_rect(kind: &ParamKind) -> bool {
     }
 }
 
-/// Whether a parameter list can produce on-canvas handles at all. `view` uses it to skip
-/// `tool_ctx_for` (which plans the stack) for tools made only of ordinary controls.
 pub(crate) fn has_canvas_targets(specs: &[ParamSpec]) -> bool {
     fn kind_has(kind: &ParamKind) -> bool {
         match kind {
@@ -631,9 +583,6 @@ pub(crate) fn has_canvas_targets(specs: &[ParamSpec]) -> bool {
     specs.iter().any(|p| !p.hidden && kind_has(&p.kind))
 }
 
-/// Whether a tool's output depends on where a pixel is in the frame or on the whole frame
-/// (so a crop below it changes more than which pixels are kept): it changes the frame,
-/// reads a frame probe, or its shaders read the position, frame size or tile origin.
 pub(crate) fn frame_sensitive(def: &ToolDef) -> bool {
     const READS: [&str; 5] = [
         "ctx.pos",
@@ -655,10 +604,6 @@ pub(crate) fn frame_sensitive(def: &ToolDef) -> bool {
         }
 }
 
-/// The open tool's instance dropdown list, when open: every instance of the tool where it is,
-/// in stack order (top of the list runs last, as in the stack panel; a mask's layers are
-/// listed as they apply), in stack-row style. A row switches to its instance; its trash button
-/// deletes it.
 pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
     let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
         return None;
@@ -765,16 +710,12 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
     Some(modal_layers("instance-menu", 0.45, card, [0.0; 2]))
 }
 
-/// The header of a tool's or a mask layer's panel: its name, which is the instance dropdown,
-/// and the buttons adding another, resetting, switching and closing it.
 pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
     let t = tok::theme(true);
     let id = inst.id;
     let is_pending = s.pending.as_ref().is_some_and(|p| p.id == id);
     let is_layer = panel_view(s) == PanelView::Layer(id);
     let tool_id = inst.tool.clone();
-    // The title is the instance dropdown once the stack holds an instance of this tool (even
-    // one, so Delete stays reachable): the open instance's name and a chevron.
     let committed = s
         .rec
         .as_ref()
@@ -922,16 +863,10 @@ pub(crate) fn tool_panel(
     PanelParts::new(instance_header(s, def, inst), c.children(packed_tail(s)))
 }
 
-/// Geometry's Constrain crop: one setting, shown on the Geometry tab and last in the Guided
-/// panel.
 pub(crate) fn constrain_path() -> Vec<Seg> {
     vec![Seg::Key("geometry".into()), Seg::Key("constrain".into())]
 }
 
-/// The Constrain crop switch of geometry instance `id`, always switchable. It cannot be
-/// turned on when even the maximum Scale leaves part of the crop uncovered: it is disabled
-/// there rather than let a true toggle lie; a toggle that is somehow already on stays
-/// enabled so it can be turned off.
 pub(crate) fn constrain_toggle(s: &State, id: InstanceId, label: &str) -> El {
     let Some(inst) = s.find_instance(id) else {
         return el();
@@ -951,7 +886,6 @@ pub(crate) fn constrain_toggle(s: &State, id: InstanceId, label: &str) -> El {
     widgets::toggle(id, &constrain_path(), label, on, cannot_cover, hint)
 }
 
-/// Whether a parameter list holds several wheels (rendered as one selector-driven group).
 pub(crate) fn wheel_group(kinds: &[&ParamKind]) -> bool {
     let wheels = kinds
         .iter()
@@ -974,7 +908,6 @@ pub(crate) fn kind_has_wheel_group(kind: &ParamKind) -> bool {
     }
 }
 
-/// Whether a parameter list holds several curves (rendered as one tab-selected curve group).
 pub(crate) fn has_curve_group(kinds: &[&ParamKind]) -> bool {
     let curves = kinds
         .iter()
@@ -997,15 +930,11 @@ pub(crate) fn kind_has_curve_group(kind: &ParamKind) -> bool {
     }
 }
 
-/// Whether a parameter list holds a `List<Struct>` colour-band group (e.g. HSL).
 pub(crate) fn has_band_group(kinds: &[&ParamKind]) -> bool {
     kinds.iter().any(|k| kind_has_band_group(k))
 }
 
-/// True when a list item struct can use the HSL-style colour-band UI: every field must be
-/// a float. Anything else (bools, enums, colours, …) falls back to the generic list editor
-/// so no field is silently dropped.
-pub(crate) fn band_fields(fields: &[ParamSpec]) -> bool {
+pub(crate) fn all_shown_fields_are_floats(fields: &[ParamSpec]) -> bool {
     fields.iter().any(|f| !f.hidden)
         && fields
             .iter()
@@ -1017,7 +946,7 @@ pub(crate) fn kind_has_band_group(kind: &ParamKind) -> bool {
     match kind {
         ParamKind::List { item, default_len } => {
             *default_len >= 2
-                && matches!(item.as_ref(), ParamKind::Struct { fields } if band_fields(fields))
+                && matches!(item.as_ref(), ParamKind::Struct { fields } if all_shown_fields_are_floats(fields))
         }
         ParamKind::Struct { fields } => fields
             .iter()
@@ -1026,13 +955,10 @@ pub(crate) fn kind_has_band_group(kind: &ParamKind) -> bool {
     }
 }
 
-/// The natural height of a panel's plain rows of controls: `fixed` points of controls that keep
-/// their size, and `sliders` slider rows, which pack into a short panel ([`Rows::track_h`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Rows {
     pub(crate) fixed: f32,
     pub(crate) sliders: u16,
-    /// The last row is a slider, whose hit area reaches past it ([`Rows::tail`]).
     pub(crate) last_slider: bool,
 }
 
@@ -1053,14 +979,10 @@ impl Rows {
         }
     }
 
-    /// The height at full size.
     pub(crate) fn height(self) -> f32 {
         self.fixed + f32::from(self.sliders) * widgets::SLIDER_ROW_H
     }
 
-    /// The room kept under the rows when their sliders' track zones are `track_h` tall: a last
-    /// slider's 48 pt hit area reaches `(48 − track_h) / 2` past its row; the panel's bottom pad
-    /// covers that at full size, and this the rest, so the panel's clip never cuts it.
     pub(crate) fn tail(self, track_h: f32) -> f32 {
         if self.last_slider {
             (widgets::SLIDER_TRACK_H - track_h).max(0.0) * 0.5
@@ -1069,15 +991,10 @@ impl Rows {
         }
     }
 
-    /// The slider track zone that fits these rows (and their [`Rows::tail`]) into `room`: full
-    /// size when they fit as they are; shrunk evenly when that makes them fit whole; full size
-    /// again when even [`widgets::SLIDER_TRACK_MIN`] zones don't fit, so the panel scrolls rows
-    /// of the usual size.
     pub(crate) fn track_h(self, room: f32) -> f32 {
         if self.sliders == 0 || self.height() <= room {
             return widgets::SLIDER_TRACK_H;
         }
-        // room = fixed + n (label + t) + tail(t), with tail(t) = (32 − t) / 2 under a last slider.
         let n = f32::from(self.sliders);
         let last = if self.last_slider { 1.0 } else { 0.0 };
         let track_h = (room
@@ -1086,6 +1003,12 @@ impl Rows {
             - last * widgets::SLIDER_TRACK_H * 0.5)
             / (n - last * 0.5);
         if track_h >= widgets::SLIDER_TRACK_MIN {
+            debug_assert!(
+                (self.fixed + n * (widgets::CONTROL_LABEL_H + track_h) + self.tail(track_h) - room)
+                    .abs()
+                    < 0.01,
+                "track_h solves fixed + n·(label + track) + tail(track) = room"
+            );
             track_h.min(widgets::SLIDER_TRACK_H)
         } else {
             widgets::SLIDER_TRACK_H
@@ -1109,8 +1032,6 @@ impl std::ops::Add for Rows {
     }
 }
 
-/// The rows [`Ctl::value`] lays out for one parameter `width` wide; `None` when its height isn't
-/// known up front.
 pub(crate) fn control_rows(kind: &ParamKind, width: f32) -> Option<Rows> {
     use ParamKind as K;
     match kind {
@@ -1123,10 +1044,6 @@ pub(crate) fn control_rows(kind: &ParamKind, width: f32) -> Option<Rows> {
     }
 }
 
-/// The plain rows under the header of panel `view` (a tool's, a mask feather's or a mask
-/// layer's), White Balance's own rows included; `None` for other panels and for tools with
-/// groups, tabs or controls of unknown height. Several callers ask each frame, so the answer is
-/// kept until the view, the panel's width or the record changes ([`State::rows_cache`]).
 pub(crate) fn panel_rows(s: &State, view: PanelView) -> Option<Rows> {
     let key = (view, panel_width().to_bits(), s.edit_rev);
     if let Some((k, rows)) = s.rows_cache.get()
@@ -1139,7 +1056,6 @@ pub(crate) fn panel_rows(s: &State, view: PanelView) -> Option<Rows> {
     rows
 }
 
-/// [`panel_rows`] computed afresh for controls `width` wide.
 pub(crate) fn model_rows(s: &State, view: PanelView, width: f32) -> Option<Rows> {
     let id = match view {
         PanelView::Layer(id) => return masks::layer_rows(s, id, width),
@@ -1162,7 +1078,6 @@ pub(crate) fn model_rows(s: &State, view: PanelView, width: f32) -> Option<Rows>
     })
 }
 
-/// The kinds of `def`'s shown parameters.
 pub(crate) fn shown_kinds(def: &ToolDef) -> Vec<&ParamKind> {
     def.params
         .iter()
@@ -1171,26 +1086,20 @@ pub(crate) fn shown_kinds(def: &ToolDef) -> Vec<&ParamKind> {
         .collect()
 }
 
-/// The open panel's plain rows ([`panel_rows`]) and their track zone: packed to fit
-/// [`panel_room`] when they need it, else full size.
 pub(crate) fn packed_rows(s: &State) -> Option<(Rows, f32)> {
     let rows = panel_rows(s, panel_view(s))?;
     Some((rows, rows.track_h(panel_room(s))))
 }
 
-/// The track zone of the open panel's slider rows ([`packed_rows`]).
 pub(crate) fn slider_track_h(s: &State) -> f32 {
     packed_rows(s).map_or(widgets::SLIDER_TRACK_H, |(_, track_h)| track_h)
 }
 
-/// The room a packed panel keeps under its rows ([`Rows::tail`]), when it needs any.
 pub(crate) fn packed_tail(s: &State) -> Option<El> {
     let h = packed_rows(s).map_or(0.0, |(rows, track_h)| rows.tail(track_h));
     (h > 0.0).then(|| el().key("panel-tail").w_full().h(h).a11y_hidden())
 }
 
-/// `Engine::tool_ctx` for `inst`, whether it is committed in `rec.stack` or still pending
-/// (then as if inserted in its place).
 pub(crate) fn tool_ctx_for(
     eng: &Engine,
     rec: &EditRecord,
@@ -1205,12 +1114,6 @@ pub(crate) fn tool_ctx_for(
     eng.tool_ctx(&tmp, inst.id).ok()
 }
 
-/// Deterministic 64-bit signature of what `inst`'s histogram reads: `source.id`, `raw`
-/// settings, every entry of [`entries_before`], and the masks of the stacks around it
-/// ([`mask_path`]: id, enabled, opacity, layers, modifiers and invert, not their entries,
-/// which `entries_before` already covers up to `inst`). Changing `inst`'s own
-/// parameters (e.g. during a geometry slider drag) leaves this signature unchanged. Values
-/// are hashed field by field, without allocating; [`State::prefix_sig`] caches the result.
 pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance, pending: Option<Place>) -> u64 {
     use std::hash::{Hash, Hasher};
 
@@ -1374,7 +1277,6 @@ pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance, pending: Option
         0u8.hash(&mut h);
     }
     hash_entries(&mut h, entries_before(rec, inst, pending).into_iter());
-    // The masks around `inst` weight its histogram.
     let path = mask_path(rec, inst, pending);
     path.len().hash(&mut h);
     for level in path {
@@ -1384,10 +1286,7 @@ pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance, pending: Option
 }
 
 impl State {
-    /// [`tool_prefix_sig`] of `inst` in `rec`, cached until the record changes. `rec` must be
-    /// `self.rec`: every write to it goes through [`State::edit`], [`history`] or an open, which
-    /// bump `edit_rev` or `open_gen`, or through `masks::edit_live`, whose gesture ends in an edit.
-    pub(crate) fn prefix_sig(
+    pub(crate) fn open_record_prefix_sig(
         &self,
         rec: &EditRecord,
         inst: &Instance,
@@ -1410,8 +1309,6 @@ impl State {
         sig
     }
 
-    /// Returns the input [`Ctx`] of `inst`, hitting a single-entry UI-thread cache when
-    /// `open_gen`, `inst.id`, whether it is pending, and the upstream prefix are unchanged.
     pub(crate) fn tool_ctx_cached(
         &self,
         eng: &Engine,
@@ -1419,20 +1316,19 @@ impl State {
         inst: &Instance,
         pending: Option<Place>,
     ) -> Option<Ctx> {
-        let is_pending = pending.is_some();
-        let open_gen = self.open_gen.load(Ordering::SeqCst);
-        let sig = self.prefix_sig(rec, inst, pending);
-        if let Some((cg, cid, cp, csig, ctx)) = &*self.cached_tool_ctx.borrow()
-            && *cg == open_gen
-            && *cid == inst.id
-            && *cp == is_pending
-            && *csig == sig
+        let key = crate::state::ToolInputKey {
+            open_gen: self.open_gen.load(Ordering::SeqCst),
+            id: inst.id,
+            pending: pending.is_some(),
+            prefix_sig: self.open_record_prefix_sig(rec, inst, pending),
+        };
+        if let Some((cached, ctx)) = &*self.cached_tool_ctx.borrow()
+            && *cached == key
         {
             return Some(ctx.clone());
         }
         let ctx = tool_ctx_for(eng, rec, inst, pending)?;
-        self.cached_tool_ctx
-            .replace(Some((open_gen, inst.id, is_pending, sig, ctx.clone())));
+        self.cached_tool_ctx.replace(Some((key, ctx.clone())));
         Some(ctx)
     }
 }
