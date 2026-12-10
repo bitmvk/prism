@@ -1,7 +1,7 @@
 use super::{EditRecord, IdError};
 use crate::params::ParamKind;
 use crate::registry::Registry;
-use crate::tool::{Blob, ToolId};
+use crate::tool::{LoadedBlob, ToolId};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -116,7 +116,7 @@ fn blobs_keyed_by_a_fixed_hash(json: &mut Value, _: &Registry) -> Result<(), Str
     };
     let mut renamed = BTreeMap::new();
     for (old, blob) in std::mem::take(saved) {
-        let parsed: Blob = serde_json::from_value(blob.clone()).map_err(|e| format!("blob `{old}`: {e}"))?;
+        let LoadedBlob(parsed) = serde_json::from_value(blob.clone()).map_err(|e| format!("blob `{old}`: {e}"))?;
         let new = parsed.content_ref().0;
         saved.insert(new.clone(), blob);
         renamed.insert(old, new);

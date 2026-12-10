@@ -1,7 +1,7 @@
 use crate::color::{OutputTarget, WorkingSpace};
 use crate::params::{BlobBinding, BlobRef, ParamPath, ParamValue, Params};
 use crate::registry::Registry;
-use crate::tool::{Blob, ToolDef, ToolId};
+use crate::tool::{Blob, LoadedBlob, SavedBlob, ToolDef, ToolId};
 use crate::util::{ContentHash, mix};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -223,7 +223,7 @@ impl Serialize for EditRecord {
             raw: &'a Option<RawBlock>,
             stack: &'a [StackEntry],
             output: &'a OutputTarget,
-            blobs: BTreeMap<&'a BlobRef, &'a Blob>,
+            blobs: BTreeMap<&'a BlobRef, SavedBlob<'a>>,
             next_id: u64,
         }
         let EditRecord {
@@ -245,6 +245,7 @@ impl Serialize for EditRecord {
             output,
             blobs: (blobs.iter())
                 .filter(|(r, _)| referenced.contains(r))
+                .map(|(r, blob)| (r, SavedBlob(blob)))
                 .collect(),
             next_id: *next_id,
         }
@@ -261,7 +262,7 @@ impl EditRecord {
             raw: Option<RawBlock>,
             stack: Vec<StackEntry>,
             output: OutputTarget,
-            blobs: BTreeMap<BlobRef, Blob>,
+            blobs: BTreeMap<BlobRef, LoadedBlob>,
             next_id: u64,
         }
         let Current {
@@ -279,7 +280,7 @@ impl EditRecord {
             raw,
             stack,
             output,
-            blobs: Blobs::from_saved(blobs),
+            blobs: Blobs::from_saved(blobs.into_iter().map(|(r, LoadedBlob(blob))| (r, blob)).collect()),
             next_id,
         })
     }

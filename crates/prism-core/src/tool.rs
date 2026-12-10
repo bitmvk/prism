@@ -320,13 +320,28 @@ pub struct LensWarpParts {
     pub chromatic_aberration: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Blob {
     pub width: u32,
     pub height: u32,
     pub channels: u8,
     pub data: BlobData,
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Blob")]
+struct BlobFields {
+    width: u32,
+    height: u32,
+    channels: u8,
+    data: BlobData,
+}
+
+#[derive(Serialize)]
+pub(crate) struct SavedBlob<'a>(#[serde(with = "BlobFields")] pub(crate) &'a Blob);
+
+#[derive(Deserialize)]
+pub(crate) struct LoadedBlob(#[serde(with = "BlobFields")] pub(crate) Blob);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
