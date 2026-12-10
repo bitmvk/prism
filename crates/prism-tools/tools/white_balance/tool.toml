@@ -21,7 +21,7 @@ wgsl = "shader.wgsl"
 key = "mode"
 label = "White Balance"
 hidden = true
-kind = { enum = { default = 0, options = ["As Shot", "Custom"] } }
+kind = { enum = { default = "as_shot", options = [{ key = "as_shot", label = "As Shot" }, { key = "custom", label = "Custom" }] } }
 
 [[params]]
 key = "temperature"

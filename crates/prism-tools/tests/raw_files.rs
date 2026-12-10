@@ -151,7 +151,7 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
             &mut rec,
             id,
             &prism_core::ParamPath::parse("mode"),
-            prism_core::params::ParamValue::Enum(1),
+            prism_core::params::ParamValue::Enum("custom".into()),
         )
         .unwrap();
         let (custom, _) = eng.render_pixels(&rec, req).unwrap();

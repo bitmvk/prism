@@ -20,7 +20,7 @@ fn crop_and_aspect_change_output_frame_size_exactly() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-crop");
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", 1usize);
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
         set_field(
             p,
             "crop",
@@ -32,19 +32,19 @@ fn crop_and_aspect_change_output_frame_size_exactly() {
     assert_eq!(out.size, Size::new(32, 32));
 
     for (aspect, orientation, want) in [
-        (2usize, 0usize, Size::new(48, 48)),
-        (7, 0, Size::new(64, 36)),
-        (7, 1, Size::new(64, 36)),
-        (7, 2, Size::new(27, 48)),
-        (3, 1, Size::new(60, 48)),
-        (3, 2, Size::new(38, 48)),
-        (0, 2, Size::new(36, 48)),
-        (0, 1, Size::new(64, 48)),
+        ("1_1", "auto", Size::new(48, 48)),
+        ("9_16", "auto", Size::new(64, 36)),
+        ("9_16", "landscape", Size::new(64, 36)),
+        ("9_16", "portrait", Size::new(27, 48)),
+        ("4_5", "landscape", Size::new(60, 48)),
+        ("4_5", "portrait", Size::new(38, 48)),
+        ("original", "portrait", Size::new(36, 48)),
+        ("original", "landscape", Size::new(64, 48)),
     ] {
         let mut rec = pattern_record(&eng, "geom-aspect");
         push(&eng, &mut rec, "builtin.geometry", |p| {
-            set_field(p, "crop", "aspect", aspect);
-            set_field(p, "crop", "orientation", orientation);
+            set_field(p, "crop", "aspect", prism_core::params::OptionKey::new(aspect));
+            set_field(p, "crop", "orientation", prism_core::params::OptionKey::new(orientation));
         });
         assert_eq!(
             eng.render_size(&rec, RenderRequest::full(1.0)).unwrap(),
@@ -55,8 +55,8 @@ fn crop_and_aspect_change_output_frame_size_exactly() {
 
     let mut rec = pattern_record(&eng, "geom-auto90");
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", 3usize);
-        set_field(p, "crop", "rotate90", 1usize);
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("4_5"));
+        set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
     });
     assert_eq!(
         eng.render_size(&rec, RenderRequest::full(1.0)).unwrap(),
@@ -132,7 +132,7 @@ fn level_one_edits_write_level_two_values_through_set_param() {
         "crop.rect",
         ParamValue::Rect(Rect::new(Pt::new(0.1, 0.1), Pt::new(0.5, 0.4))),
     );
-    set(&mut rec, "crop.rotate90", ParamValue::Enum(1));
+    set(&mut rec, "crop.rotate90", ParamValue::Enum("90".into()));
     let r: Rect = rec.find(id).unwrap().params.get_at_as("crop.rect").unwrap();
     assert_eq!(r, Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0)));
 
@@ -397,7 +397,7 @@ fn rotate90_and_flips_are_exact_pixel_permutations() {
 
     let mut rec = pattern_record(&eng, "geom-r90");
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "rotate90", 1usize);
+        set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
     });
     let r90 = render(&eng, &rec);
     assert_eq!(r90.size, Size::new(H, W));
@@ -409,7 +409,7 @@ fn rotate90_and_flips_are_exact_pixel_permutations() {
 
     let mut rec = pattern_record(&eng, "geom-r180");
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "rotate90", 2usize);
+        set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("180"));
     });
     let r180 = render(&eng, &rec);
     assert_eq!(r180.size, Size::new(W, H));
@@ -425,7 +425,7 @@ fn rotate90_and_flips_are_exact_pixel_permutations() {
 
     let mut rec = pattern_record(&eng, "geom-r270");
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "rotate90", 3usize);
+        set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("270"));
     });
     let r270 = render(&eng, &rec);
     assert_eq!(r270.size, Size::new(H, W));
@@ -537,11 +537,11 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
             set_field(p, "geometry", "horizontal", -20.0f32);
             set_field(p, "geometry", "scale", 110.0f32);
             set_field(p, "geometry", "rotate", 8.0f32);
-            set_field(p, "crop", "rotate90", 1usize);
+            set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
             set_field(p, "crop", "flip_h", true);
         });
         push(eng, &mut rec, "builtin.geometry", |p| {
-            set_field(p, "crop", "aspect", 1usize);
+            set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
             set_field(
                 p,
                 "crop",
@@ -659,7 +659,7 @@ fn radial_mask_after_geometry_uses_post_geometry_frame() {
     let eng = engine();
     let mut rec = flat_record(&eng, "mask-after-geom", 0.18);
     let g = push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", 2usize);
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("1_1"));
     });
     eng.set_param(
         &mut rec,
@@ -756,7 +756,7 @@ fn all_extreme_sliders_render_finite_and_tile_exactly() {
                 for (k, v) in keys.iter().zip(vals) {
                     set_field(p, "geometry", k, v);
                 }
-                set_field(p, "crop", "rotate90", 3usize);
+                set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("270"));
                 set_field(p, "crop", "flip_h", true);
             });
             rec
@@ -794,8 +794,8 @@ fn uncropped_params_keep_the_transform_and_drop_the_crop() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-uncrop");
     let id = push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", 2usize);
-        set_field(p, "crop", "rotate90", 1usize);
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("1_1"));
+        set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
         set_field(
             p,
             "crop",
@@ -1124,7 +1124,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
                     "rect",
                     V::Rect(Rect::new(Pt::new(0.1, 0.1), Pt::new(0.6, 0.5))),
                 ),
-                ("aspect", V::Enum(7)),
+                ("aspect", V::Enum("9_16".into())),
                 ("portrait", V::Bool(true)),
             ],
         ),
@@ -1132,7 +1132,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
             "rotate",
             &[
                 ("straighten", V::Float(6.0)),
-                ("rotate90", V::Enum(2)),
+                ("rotate90", V::Int(2)),
                 ("flip_h", V::Bool(true)),
                 ("flip_v", V::Bool(false)),
             ],
@@ -1172,10 +1172,10 @@ fn v1_params_migrate_to_the_two_level_schema() {
         i.params
     );
     let p = &i.params;
-    assert_eq!(p.get_at_as::<usize>("crop.aspect"), Some(7));
+    assert_eq!(p.get_at_as::<prism_core::params::OptionKey>("crop.aspect"), Some("9_16".into()));
     assert_eq!(
-        p.get_at_as::<usize>("crop.orientation"),
-        Some(2),
+        p.get_at_as::<prism_core::params::OptionKey>("crop.orientation"),
+        Some("portrait".into()),
         "portrait"
     );
     assert_eq!(
@@ -1184,7 +1184,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
         "straighten + rotate"
     );
     assert_eq!(p.get_at_as::<f32>("crop.straighten"), Some(8.0));
-    assert_eq!(p.get_at_as::<usize>("crop.rotate90"), Some(2));
+    assert_eq!(p.get_at_as::<prism_core::params::OptionKey>("crop.rotate90"), Some("180".into()));
     assert_eq!(p.get_at_as::<bool>("crop.flip_h"), Some(true));
     assert_eq!(p.get_at_as::<f32>("geometry.vertical"), Some(20.0));
     assert_eq!(p.get_at_as::<f32>("geometry.scale"), Some(110.0));
@@ -1494,7 +1494,7 @@ fn crop_rect_drag_moves_the_box_inside_the_frame() {
     let mut p = rec.find(id).unwrap().params.clone();
     if let Some(ParamValue::Struct(c)) = p.0.get_mut("crop") {
         c.insert("rect".into(), ParamValue::Rect(start));
-        c.insert("aspect".into(), ParamValue::Enum(1));
+        c.insert("aspect".into(), ParamValue::Enum("free".into()));
     }
     let drag = def.callbacks.drag.as_ref().unwrap();
     let rect = |p: &prism_core::Params| p.get_at_as::<Rect>("crop.rect").unwrap();
@@ -1617,7 +1617,7 @@ fn constrain_fit_follows_the_box_size() {
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
         eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
     };
-    set(&mut rec, "crop.aspect", ParamValue::Enum(1));
+    set(&mut rec, "crop.aspect", ParamValue::Enum("free".into()));
     set(&mut rec, "geometry.rotate", ParamValue::Float(10.0));
     set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
     let ctx = eng.tool_ctx(&rec, id).unwrap();
@@ -1651,7 +1651,7 @@ fn crop_move_under_constrain_with_a_tilt_reaches_the_frame() {
     constrained_move_reaches_the_frame(
         "geom-move-straighten",
         &[
-            ("crop.aspect", ParamValue::Enum(1)),
+            ("crop.aspect", ParamValue::Enum("free".into())),
             ("geometry.rotate", ParamValue::Float(10.0)),
         ],
     );
@@ -1662,8 +1662,8 @@ fn crop_move_under_constrain_with_aspect_and_rotate90_reaches_the_frame() {
     constrained_move_reaches_the_frame(
         "geom-move-rot90",
         &[
-            ("crop.aspect", ParamValue::Enum(2)),
-            ("crop.rotate90", ParamValue::Enum(1)),
+            ("crop.aspect", ParamValue::Enum("1_1".into())),
+            ("crop.rotate90", ParamValue::Enum("90".into())),
             ("geometry.rotate", ParamValue::Float(-8.0)),
         ],
     );
@@ -1880,7 +1880,7 @@ fn crop_turns_after_the_transform_keep_the_guided_solution() {
         ]),
     );
     let before = offsets(&rec);
-    set(&mut rec, "crop.rotate90", ParamValue::Enum(1));
+    set(&mut rec, "crop.rotate90", ParamValue::Enum("90".into()));
     set(&mut rec, "crop.flip_h", ParamValue::Bool(true));
     assert_eq!(offsets(&rec), before);
 }
@@ -2060,7 +2060,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
         (
             "geom-view-tilt",
             &[
-                ("crop.aspect", ParamValue::Enum(1)),
+                ("crop.aspect", ParamValue::Enum("free".into())),
                 ("geometry.rotate", ParamValue::Float(10.0)),
             ],
         ),
@@ -2075,8 +2075,8 @@ fn committing_the_crop_views_box_keeps_the_picture() {
         (
             "geom-view-turned",
             &[
-                ("crop.aspect", ParamValue::Enum(2)),
-                ("crop.rotate90", ParamValue::Enum(1)),
+                ("crop.aspect", ParamValue::Enum("1_1".into())),
+                ("crop.rotate90", ParamValue::Enum("90".into())),
                 ("crop.flip_h", ParamValue::Bool(true)),
                 ("crop.flip_v", ParamValue::Bool(true)),
                 ("geometry.rotate", ParamValue::Float(-7.0)),
@@ -2182,7 +2182,7 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
         eng.set_param(rec, id, &ParamPath::parse(path), v).unwrap();
     };
-    set(&mut rec, "crop.aspect", ParamValue::Enum(1));
+    set(&mut rec, "crop.aspect", ParamValue::Enum("free".into()));
     set(&mut rec, "geometry.rotate", ParamValue::Float(12.0));
     assert!(geom_f(&rec, id, "geometry.scale") > 100.0);
     let ctx = eng.tool_ctx(&rec, id).unwrap();

@@ -559,7 +559,8 @@ writes = { name = "out", format = "rgba32f" }
             &format!("placement = \"middle\"\nicon_from = \"{icon_from}\"\n"),
         ) + &format!(
             "\n[[params]]\nkey = \"mode\"\nlabel = \"Mode\"\n\
-             kind = {{ enum = {{ default = 0, options = [\"A\", \"B\"], icons = {icons} }} }}\n"
+             kind = {{ enum = {{ default = \"a\", options = [{{ key = \"a\", label = \"A\" }}, \
+             {{ key = \"b\", label = \"B\" }}], icons = {icons} }} }}\n"
         )
     }
 
@@ -577,7 +578,7 @@ writes = { name = "out", format = "rgba32f" }
         assert!(matches!(&def.option_icons["b.svg"], Icon::Svg(s) if s == "<svg>b</svg>"));
         let mut p = def.default_params();
         assert_eq!(def.icon_file(&p), Some("icon.svg"));
-        p.set("mode", crate::params::ParamValue::Enum(1));
+        p.set("mode", crate::params::ParamValue::Enum("b".into()));
         assert_eq!(def.icon_file(&p), Some("b.svg"));
     }
 
@@ -881,27 +882,34 @@ writes = { name = "out", format = "rgba32f" }
     }
 
     #[test]
-    fn enum_options_take_a_label_or_a_key_and_label() {
-        let toml = format!(
-            "{MANIFEST}\n[[params]]\nkey = \"mode\"\nlabel = \"Mode\"\n\
-             kind = {{ enum = {{ default = 0, options = [\"As Shot\", \"4:5\", \"90°\", \
-             {{ key = \"custom_light\", label = \"Custom\" }}, {{ label = \"Fill Light\" }}] }} }}\n"
-        );
-        let files = [
-            ("tool.toml", toml.as_str()),
-            ("icon.svg", "<svg/>"),
-            ("main.wgsl", "fn main() {}\n"),
-        ];
-        let def = build(&files).unwrap();
-        let ParamKind::Enum { options, .. } = &def.params[0].kind else {
+    fn enum_options_need_a_key_and_saved_edits_keep_it() {
+        let manifest = |options: &str| {
+            format!(
+                "{MANIFEST}\n[[params]]\nkey = \"mode\"\nlabel = \"Mode\"\n\
+                 kind = {{ enum = {{ default = \"custom_light\", options = [{options}] }} }}\n"
+            )
+        };
+        let build_with = |toml: &str| {
+            build(&[
+                ("tool.toml", toml),
+                ("icon.svg", "<svg/>"),
+                ("main.wgsl", "fn main() {}\n"),
+            ])
+        };
+        let def = build_with(&manifest(
+            "{ key = \"as_shot\", label = \"As Shot\" }, { key = \"custom_light\", label = \"Custom\" }",
+        ))
+        .unwrap();
+        let ParamKind::Enum { options, default, .. } = &def.params[0].kind else {
             panic!("expected an enum")
         };
         let keys: Vec<_> = options.iter().map(|o| o.key.as_str()).collect();
-        let labels: Vec<_> = options.iter().map(|o| o.label.as_str()).collect();
-        assert_eq!(keys, ["as_shot", "4_5", "90", "custom_light", "fill_light"]);
-        assert_eq!(labels, ["As Shot", "4:5", "90°", "Custom", "Fill Light"]);
-        let v = crate::params::ParamValue::Enum(3);
-        assert_eq!(serde_json::to_string(&v).unwrap(), r#"{"enum":3}"#, "saved edits keep the option's index");
+        assert_eq!(keys, ["as_shot", "custom_light"]);
+        assert_eq!(default.as_str(), "custom_light");
+        let label_only = manifest("\"As Shot\", { key = \"custom_light\", label = \"Custom\" }");
+        assert!(matches!(build_with(&label_only), Err(PackageError::Manifest(_))), "a label is not a key");
+        let v = crate::params::ParamValue::Enum("custom_light".into());
+        assert_eq!(serde_json::to_string(&v).unwrap(), r#"{"enum":"custom_light"}"#);
     }
 
     #[test]

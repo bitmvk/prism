@@ -743,7 +743,7 @@ fn choose(s: &mut State, id: InstanceId, model: Option<String>, quality: Option<
                 inst.params.set("model", ParamValue::Text(m.clone()));
             }
             if let Some(q) = quality {
-                inst.params.set("quality", ParamValue::Enum(q.index()));
+                inst.params.set("quality", ParamValue::Enum(q.key().into()));
             }
         }
     });
@@ -999,7 +999,7 @@ fn settings_card(s: &State, id: InstanceId) -> Option<[El; 2]> {
                     ModelQuality::Balanced => "Balanced",
                     ModelQuality::Best => "Best",
                 };
-                crate::segment_button(format!("ai-quality-{}", q.index()), label, q == quality)
+                crate::segment_button(format!("ai-quality-{}", q as usize), label, q == quality)
                     .on_press(move |s: &mut State| {
                         if q != quality {
                             choose(s, id, None, Some(q));

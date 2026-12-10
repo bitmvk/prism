@@ -578,14 +578,19 @@ impl ToolDef {
     pub fn icon_file(&self, params: &Params) -> Option<&str> {
         let key = self.icon_from.as_deref()?;
         let spec = self.params.iter().find(|p| p.key == key)?;
-        let ParamKind::Enum { default, icons, .. } = &spec.kind else {
+        let ParamKind::Enum {
+            default,
+            options,
+            icons,
+        } = &spec.kind
+        else {
             return None;
         };
-        let i = match params.value(key) {
-            Some(ParamValue::Enum(i)) => *i,
-            _ => *default,
+        let chosen = match params.value(key) {
+            Some(ParamValue::Enum(k)) => k,
+            _ => default,
         };
-        icons.get(i).map(String::as_str)
+        icons.get(crate::params::option_index(options, chosen)?).map(String::as_str)
     }
 
     pub(crate) fn uses_pixel_fast_path(&self, params: &Params) -> bool {

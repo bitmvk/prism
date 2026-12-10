@@ -2811,8 +2811,8 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
             .find_instance(id)
             .unwrap()
             .params
-            .get_at_as::<usize>("crop.aspect"),
-        Some(3)
+            .get_at_as::<prism_core::params::OptionKey>("crop.aspect"),
+        Some("4_5".into())
     );
     let (_, _, st3) = a11y_node(&rt, &format!("{aspect_base}-3"));
     assert!(st3.contains(&"checked".to_string()), "{st3:?}");
@@ -2824,8 +2824,8 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
             .find_instance(id)
             .unwrap()
             .params
-            .get_at_as::<usize>("crop.orientation"),
-        Some(2)
+            .get_at_as::<prism_core::params::OptionKey>("crop.orientation"),
+        Some("portrait".into())
     );
     let (_, _, stp) = a11y_node(&rt, &format!("{orient_base}-2"));
     assert!(stp.contains(&"checked".to_string()), "{stp:?}");

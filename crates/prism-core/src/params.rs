@@ -210,66 +210,56 @@ pub struct Stroke {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BlobRef(pub String);
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct OptionKey(String);
+
+impl OptionKey {
+    pub fn new(key: &str) -> Self {
+        Self(key.to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for OptionKey {
+    fn from(key: &str) -> Self {
+        Self::new(key)
+    }
+}
+
+impl PartialEq<str> for OptionKey {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl std::fmt::Display for OptionKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "OptionManifest")]
+#[serde(deny_unknown_fields)]
 pub struct EnumOption {
-    pub key: String,
+    pub key: OptionKey,
     pub label: String,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum OptionManifest {
-    Label(String),
-    Keyed {
-        #[serde(default)]
-        key: Option<String>,
-        label: String,
-    },
-}
-
-impl From<OptionManifest> for EnumOption {
-    fn from(m: OptionManifest) -> Self {
-        match m {
-            OptionManifest::Label(label) | OptionManifest::Keyed { key: None, label } => {
-                Self::new(&label)
-            }
-            OptionManifest::Keyed {
-                key: Some(key),
-                label,
-            } => Self { key, label },
-        }
-    }
-}
-
 impl EnumOption {
-    pub fn new(label: &str) -> Self {
+    pub fn new(key: &str, label: &str) -> Self {
         Self {
-            key: Self::key_of(label),
+            key: OptionKey::new(key),
             label: label.to_string(),
         }
     }
-
-    pub fn key_of(label: &str) -> String {
-        let mut key = String::with_capacity(label.len());
-        for c in label.chars() {
-            if c.is_ascii_alphanumeric() {
-                key.push(c.to_ascii_lowercase());
-            } else if !key.is_empty() && !key.ends_with('_') {
-                key.push('_');
-            }
-        }
-        while key.ends_with('_') {
-            key.pop();
-        }
-        key
-    }
 }
 
-impl From<&str> for EnumOption {
-    fn from(label: &str) -> Self {
-        Self::new(label)
-    }
+pub fn option_index(options: &[EnumOption], key: &OptionKey) -> Option<usize> {
+    options.iter().position(|o| o.key == *key)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -291,7 +281,7 @@ pub enum ParamKind {
         default: bool,
     },
     Enum {
-        default: usize,
+        default: OptionKey,
         options: Vec<EnumOption>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         icons: Vec<String>,
@@ -353,7 +343,7 @@ pub enum ParamValue {
     Float(f32),
     Int(i32),
     Bool(bool),
-    Enum(usize),
+    Enum(OptionKey),
     Range(RangeVal),
     Color([f32; 3]),
     Wheel(WheelVal),
@@ -395,7 +385,7 @@ impl ParamKind {
             K::Float { default, .. } => V::Float(*default),
             K::Int { default, .. } => V::Int(*default),
             K::Bool { default } => V::Bool(*default),
-            K::Enum { default, .. } => V::Enum(*default),
+            K::Enum { default, .. } => V::Enum(default.clone()),
             K::Range { default, .. } => V::Range(*default),
             K::Color { default, .. } => V::Color(*default),
             K::Wheel { default } => V::Wheel(*default),
@@ -437,7 +427,7 @@ impl ParamKind {
             | (K::Lut3d, V::Lut3d(_))
             | (K::Blob, V::Blob(_))
             | (K::Text { .. }, V::Text(_)) => true,
-            (K::Enum { options, .. }, V::Enum(i)) => *i < options.len(),
+            (K::Enum { options, .. }, V::Enum(key)) => option_index(options, key).is_some(),
             (K::Struct { fields }, V::Struct(m)) => fields
                 .iter()
                 .all(|f| m.get(&f.key).is_some_and(|v| f.kind.accepts(v))),
@@ -600,7 +590,7 @@ macro_rules! param_conv {
 param_conv!(f32, Float => Float);
 param_conv!(i32, Int => Int);
 param_conv!(bool, Bool => Bool);
-param_conv!(usize, Enum => Enum);
+param_conv!(OptionKey, Enum => Enum);
 param_conv!(RangeVal, Range => Range);
 param_conv!([f32; 3], Color => Color);
 param_conv!(WheelVal, Wheel => Wheel);

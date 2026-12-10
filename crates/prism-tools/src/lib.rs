@@ -1,6 +1,6 @@
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::LensWarp;
-use prism_core::params::ParamValue;
+use prism_core::params::{OptionKey, ParamValue};
 use prism_core::registry::{Extension, RegisterError, Registry};
 use prism_core::tool::{Ctx, ToolDef};
 use prism_core::Params;
@@ -158,7 +158,20 @@ const LENS_FOCAL_MAX: f32 = 1000.0;
 const FOCAL_RANGE: (f32, f32) = (0.05, 50.0);
 const DISTORT_MAX_K: f32 = 0.25;
 const OUTSIDE: Pt = Pt { x: -1e6, y: -1e6 };
+pub(crate) const ASPECT_KEYS: [&str; 8] = ["original", "free", "1_1", "4_5", "5_7", "3_4", "2_3", "9_16"];
+pub(crate) const ORIENTATION_KEYS: [&str; 3] = ["auto", "landscape", "portrait"];
+pub(crate) const TURN_KEYS: [&str; 4] = ["0", "90", "180", "270"];
 const ASPECT_FREE: usize = 1;
+
+pub fn geometry_quarter_turns(p: &Params) -> usize {
+    option_index_at(p, "crop.rotate90", &TURN_KEYS)
+}
+
+fn option_index_at(p: &Params, path: &str, keys: &[&str]) -> usize {
+    (p.get_at_as::<OptionKey>(path))
+        .and_then(|chosen| keys.iter().position(|k| chosen == **k))
+        .unwrap_or(0)
+}
 const SCALE_RANGE: (f32, f32) = (50.0, 400.0);
 const VERTICAL_RANGE: (f32, f32) = (-100.0, 100.0);
 const HORIZONTAL_RANGE: (f32, f32) = (-100.0, 100.0);
@@ -202,9 +215,9 @@ impl GeomParams {
             crop_rect: p
                 .get_at_as("crop.rect")
                 .unwrap_or_else(|| Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))),
-            crop_aspect: p.get_at_as("crop.aspect").unwrap_or(0),
-            orientation: p.get_at_as("crop.orientation").unwrap_or(0),
-            rotate90: p.get_at_as("crop.rotate90").unwrap_or(0),
+            crop_aspect: option_index_at(p, "crop.aspect", &ASPECT_KEYS),
+            orientation: option_index_at(p, "crop.orientation", &ORIENTATION_KEYS),
+            rotate90: option_index_at(p, "crop.rotate90", &TURN_KEYS),
             flip_h: p.get_at_as("crop.flip_h").unwrap_or(false),
             flip_v: p.get_at_as("crop.flip_v").unwrap_or(false),
             distortion: f("geometry.distortion", 0.0),
@@ -609,7 +622,7 @@ pub fn geometry_uncropped(p: &Params) -> Option<Params> {
         "crop",
         "rect",
         ParamValue::Rect(default_crop_rect()),
-    ) || !set_struct_field(&mut out, "crop", "aspect", ParamValue::Enum(ASPECT_FREE))
+    ) || !set_struct_field(&mut out, "crop", "aspect", ParamValue::Enum(ASPECT_KEYS[ASPECT_FREE].into()))
     {
         return None;
     }
@@ -736,6 +749,29 @@ mod tests {
     use prism_core::color::Cct;
     use prism_core::params::ParamKind;
     use prism_core::{Pt, Size};
+
+    #[test]
+    fn geometry_option_key_tables_match_the_manifest() {
+        let def = tools().into_iter().find(|d| d.id.0 == "builtin.geometry").unwrap();
+        let Some(ParamKind::Struct { fields }) =
+            def.params.iter().find(|p| p.key == "crop").map(|p| &p.kind)
+        else {
+            panic!("geometry has a `crop` struct");
+        };
+        for (field, table) in [
+            ("aspect", &ASPECT_KEYS[..]),
+            ("orientation", &ORIENTATION_KEYS[..]),
+            ("rotate90", &TURN_KEYS[..]),
+        ] {
+            let Some(ParamKind::Enum { options, .. }) =
+                fields.iter().find(|f| f.key == field).map(|f| &f.kind)
+            else {
+                panic!("crop.{field} is an enum");
+            };
+            let keys: Vec<&str> = options.iter().map(|o| o.key.as_str()).collect();
+            assert_eq!(keys, table, "crop.{field}");
+        }
+    }
 
     #[test]
     fn white_balance_ranges_match_the_as_shot_clamp() {

@@ -618,7 +618,7 @@ fn proxy_matches_direct_with_geometry() {
     });
     push(&eng, &mut rec, "builtin.geometry", |p| {
         set_field(p, "geometry", "rotate", 9.0f32);
-        set_field(p, "crop", "aspect", 1usize);
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
         set_field(
             p,
             "crop",

@@ -1,6 +1,7 @@
 use mlua::{Lua, Table, Value, Vector};
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{
+    OptionKey,
     BlobRef, ColorRamp, Curve, ParamKind, ParamSpec, ParamValue, Params, RampStop, RangeVal,
     Stroke, StrokePoint, WheelVal,
 };
@@ -77,12 +78,7 @@ fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Re
         V::Float(x) => num(*x),
         V::Int(i) => Value::Number(*i as f64),
         V::Bool(b) => Value::Boolean(*b),
-        V::Enum(i) => match kind {
-            Some(ParamKind::Enum { options, .. }) => {
-                Value::String(lua.create_string(&options[*i].key)?)
-            }
-            _ => Value::Number(*i as f64),
-        },
+        V::Enum(key) => Value::String(lua.create_string(key.as_str())?),
         V::Range(r) => vec3(r.lo, r.hi, r.feather),
         V::Color(c) => vec3(c[0], c[1], c[2]),
         V::Wheel(w) => vec3(w.hue, w.sat, w.lum),
@@ -396,12 +392,12 @@ fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValu
             _ => return Err(format!("{path}: expected a boolean")),
         },
         K::Enum { options, .. } => {
-            let key = string(&v, path)?;
-            let i = (options.iter().position(|o| o.key == key)).ok_or_else(|| {
+            let key = OptionKey::new(&string(&v, path)?);
+            if prism_core::params::option_index(options, &key).is_none() {
                 let keys: Vec<&str> = options.iter().map(|o| o.key.as_str()).collect();
-                format!("{path}: `{key}` is not one of {}", keys.join(", "))
-            })?;
-            V::Enum(i)
+                return Err(format!("{path}: `{key}` is not one of {}", keys.join(", ")));
+            }
+            V::Enum(key)
         }
         K::Range { .. } => {
             let [lo, hi, feather] = vec3_from_lua(&v, path)?;

@@ -634,7 +634,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
             s,
             geom_id,
             &[Seg::Key("crop".into()), Seg::Key("rotate90".into())],
-            ParamValue::Enum(1),
+            ParamValue::Enum("90".into()),
             Quality::Final,
         );
         add_tool(s, &ToolId::new("builtin.tone"));
@@ -2332,7 +2332,7 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
             s,
             gid,
             &[Seg::Key("crop".into()), Seg::Key("aspect".into())],
-            ParamValue::Enum(1),
+            ParamValue::Enum("free".into()),
             Quality::Final,
         );
         set_param_value(
@@ -3344,7 +3344,7 @@ fn geometry_edit_warps_the_shown_preview_until_its_render_lands() {
             s,
             id,
             &[Seg::Key("crop".into()), Seg::Key("rotate90".into())],
-            ParamValue::Enum(1),
+            ParamValue::Enum("90".into()),
             Quality::Final,
         );
     });

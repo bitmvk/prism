@@ -1,6 +1,6 @@
 use prism_core::color::{Cct, Chromaticity, Primaries, WorkingSpace, bradford, rgb_matrix};
 use prism_core::geom::{Pt, rotate};
-use prism_core::params::{Curve, ParamKind, ParamValue, Stroke, StrokePoint, WheelVal};
+use prism_core::params::{Curve, OptionKey, ParamKind, ParamValue, Stroke, StrokePoint, WheelVal};
 use prism_core::tool::{
     Ctx, Handle, HandleShape, MigrateFn, OnChangeFn, Phase, ProbeCtx, StrokeEvent, ToolDef,
 };
@@ -21,14 +21,15 @@ pub(crate) fn migrate_tone_curve(from: u32, mut p: Params) -> Params {
     p
 }
 
-pub(crate) const BRUSH_ERASE: usize = 1;
+pub(crate) const BRUSH_ERASE: &str = "erase";
+const BRUSH_PAINT: &str = "brush";
 
 pub(crate) fn migrate_brush(from: u32, mut p: Params) -> Params {
     if from >= 2 {
         return p;
     }
     if let Some(ParamValue::Bool(erase)) = p.0.remove("erase") {
-        p.set("mode", ParamValue::Enum(if erase { BRUSH_ERASE } else { 0 }));
+        p.set("mode", ParamValue::Enum(if erase { BRUSH_ERASE } else { BRUSH_PAINT }.into()));
     }
     if let Some(ParamValue::Float(h)) = p.0.remove("hardness") {
         p.set("feather", ParamValue::Float(100.0 - h));
@@ -38,7 +39,7 @@ pub(crate) fn migrate_brush(from: u32, mut p: Params) -> Params {
 
 pub(crate) struct WbSchema {
     defaults: Params,
-    custom: usize,
+    custom: OptionKey,
 }
 
 impl WbSchema {
@@ -48,7 +49,7 @@ impl WbSchema {
             .iter()
             .find_map(|p| match (&p.key[..], &p.kind) {
                 ("mode", ParamKind::Enum { options, .. }) => {
-                    options.iter().position(|o| o.key == "custom")
+                    options.iter().find(|o| o.key == *"custom").map(|o| o.key.clone())
                 }
                 _ => None,
             })
@@ -60,7 +61,7 @@ impl WbSchema {
     }
 
     fn is_custom(&self, p: &Params) -> bool {
-        p.get::<usize>("mode") == Some(self.custom)
+        p.get::<OptionKey>("mode").as_ref() == Some(&self.custom)
     }
 
     fn values(p: &Params) -> (f32, f32) {
@@ -94,7 +95,7 @@ pub(crate) fn white_balance_on_change(def: &ToolDef) -> OnChangeFn {
         } else if !custom && (changed.is("temperature") || changed.is("tint")) {
             p.set(
                 "mode",
-                ParamValue::Enum(wb.custom),
+                ParamValue::Enum(wb.custom.clone()),
             );
             wb.as_shot(ctx)
         } else {
@@ -119,7 +120,7 @@ pub(crate) fn white_balance_migrate(def: &ToolDef) -> MigrateFn {
             if at_v1_defaults {
                 return Ok(wb.defaults.clone());
             }
-            p.set("mode", ParamValue::Enum(wb.custom));
+            p.set("mode", ParamValue::Enum(wb.custom.clone()));
             p.set("temperature", temperature);
             p.set("tint", tint);
         }
@@ -485,7 +486,7 @@ pub(crate) fn brush_stroke(p: &mut Params, _: &Ctx, ev: StrokeEvent) {
             radius: p.get("size").unwrap_or(0.03),
             hardness: 1.0 - p.get::<f32>("feather").unwrap_or(50.0) / 100.0,
             flow: p.get::<f32>("flow").unwrap_or(100.0) / 100.0,
-            erase: p.get::<usize>("mode") == Some(BRUSH_ERASE),
+            erase: p.get::<OptionKey>("mode").is_some_and(|m| m == *BRUSH_ERASE),
         }),
         Phase::Move => {
             if let Some(s) = strokes.last_mut() {
@@ -500,7 +501,8 @@ pub(crate) fn brush_stroke(p: &mut Params, _: &Ctx, ev: StrokeEvent) {
 use crate::{
     effective_crop, fwd_rotate90, fwd_transform, inverse_geom, set_struct_field,
     target_aspect, covers_crop, default_crop_rect, geometry_constrain, GeomParams, OUTSIDE,
-    GUIDE_MAX, HORIZONTAL_RANGE, ROTATE_RANGE, SCALE_RANGE, VERTICAL_RANGE,
+    GUIDE_MAX, HORIZONTAL_RANGE, ROTATE_RANGE, SCALE_RANGE, VERTICAL_RANGE, ASPECT_KEYS,
+    ORIENTATION_KEYS, TURN_KEYS,
 };
 use prism_core::geom::Rect;
 use prism_core::ParamPath;
@@ -1058,11 +1060,21 @@ pub(crate) fn migrate_geometry(from: u32, mut p: Params) -> Params {
     p
 }
 
+fn saved_index(p: &Params, path: &str, keys: &[&str]) -> usize {
+    match p.get_at(path) {
+        Some(ParamValue::Enum(chosen)) => keys.iter().position(|k| *chosen == **k).unwrap_or(0),
+        Some(ParamValue::Int(index_the_schema_could_not_name)) => {
+            usize::try_from(*index_the_schema_could_not_name).unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
 fn geometry_v1_to_v2(p: &Params) -> Params {
     {
         let f = |k: &str, d: f32| p.get_at_as::<f32>(k).unwrap_or(d);
         let b = |k: &str| p.get_at_as::<bool>(k).unwrap_or(false);
-        let aspect: usize = p.get_at_as("crop.aspect").unwrap_or(0).min(7);
+        let aspect = saved_index(p, "crop.aspect", &ASPECT_KEYS).min(ASPECT_KEYS.len() - 1);
         let orientation = match (b("crop.portrait"), aspect) {
             (true, _) => 2,
             (false, 2..) => 1,
@@ -1088,12 +1100,14 @@ fn geometry_v1_to_v2(p: &Params) -> Params {
                 "rect",
                 ParamValue::Rect(p.get_at_as("crop.rect").unwrap_or_else(default_crop_rect)),
             ),
-            ("aspect", ParamValue::Enum(aspect)),
-            ("orientation", ParamValue::Enum(orientation)),
+            ("aspect", ParamValue::Enum(ASPECT_KEYS[aspect].into())),
+            ("orientation", ParamValue::Enum(ORIENTATION_KEYS[orientation].into())),
             ("straighten", ParamValue::Float(rotate)),
             (
                 "rotate90",
-                ParamValue::Enum(p.get_at_as::<usize>("rotate.rotate90").unwrap_or(0).min(3)),
+                ParamValue::Enum(
+                    TURN_KEYS[saved_index(p, "rotate.rotate90", &TURN_KEYS).min(TURN_KEYS.len() - 1)].into(),
+                ),
             ),
             ("flip_h", ParamValue::Bool(b("rotate.flip_h"))),
             ("flip_v", ParamValue::Bool(b("rotate.flip_v"))),
@@ -1172,7 +1186,7 @@ mod tests {
         p.set("erase", ParamValue::Bool(true));
         p.set("hardness", ParamValue::Float(80.0));
         let p = migrate_brush(1, p);
-        assert_eq!(p.value("mode"), Some(&ParamValue::Enum(BRUSH_ERASE)));
+        assert_eq!(p.value("mode"), Some(&ParamValue::Enum(BRUSH_ERASE.into())));
         assert_eq!(p.value("feather"), Some(&ParamValue::Float(20.0)));
         assert!(p.value("erase").is_none() && p.value("hardness").is_none());
         let kept = migrate_brush(2, p.clone());

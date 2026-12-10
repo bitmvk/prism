@@ -660,7 +660,7 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     );
 
     let id = layer_of(&rt.state);
-    rt.update(|s, _| crate::set_param(s, id, &[Seg::Key("mode".into())], 1.0, Quality::Final));
+    rt.update(|s, _| crate::set_param_value(s, id, &[Seg::Key("mode".into())], prism_core::ParamValue::Enum("erase".into()), Quality::Final));
     let p = on_photo(&rt, [0.5, 0.5]);
     tap_at(&mut rt, p);
     settled(&mut rt);

@@ -10,6 +10,16 @@ fn tool(id: &str) -> ToolDef {
     def.unwrap_or_else(|| panic!("{id} is a built-in"))
 }
 
+const BRUSH_MODES: [&str; 2] = ["brush", "erase"];
+const WB_MODES: [&str; 2] = ["as_shot", "custom"];
+
+fn option(keys: &[&str], index: usize) -> ParamValue {
+    match keys.get(index) {
+        Some(key) => ParamValue::Enum((*key).into()),
+        None => ParamValue::Int(index as i32),
+    }
+}
+
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -321,7 +331,7 @@ fn brush_strokes() {
             .with("size", rng.uniform_or_edge(0.001, 0.3, &[0.001, 0.3, 0.03]))
             .with("feather", rng.uniform_or_edge(0.0, 100.0, &[0.0, 100.0, 50.0, 33.3]))
             .with("flow", rng.uniform_or_edge(1.0, 100.0, &[1.0, 100.0, 7.0]))
-            .with("mode", ParamValue::Enum(rng.below(2)));
+            .with("mode", option(&BRUSH_MODES, rng.below(2)));
         let mut q = p.clone();
         for _ in 0..60 {
             let phase = match rng.below(6) {
@@ -387,7 +397,7 @@ fn brush_migrate() {
         }
         migrate_both(&def, &rust::migrate_brush, 1, &v1);
         let mut v2 = def.default_params().with("strokes", strokes(&mut rng));
-        v2.set("mode", ParamValue::Enum(rng.below(2)));
+        v2.set("mode", option(&BRUSH_MODES, rng.below(2)));
         v2.set("feather", rng.uniform(0.0, 100.0));
         migrate_both(&def, &rust::migrate_brush, 2, &v2);
     }
@@ -473,7 +483,7 @@ fn white_balance_on_change() {
         }
         let p = def
             .default_params()
-            .with("mode", ParamValue::Enum(rng.below(2)))
+            .with("mode", option(&WB_MODES, rng.below(2)))
             .with("temperature", rng.uniform_or_edge(2000.0, 50000.0, &[2000.0, 6500.0, 50000.0]))
             .with("tint", rng.uniform_or_edge(-150.0, 150.0, &[-150.0, 0.0, 150.0]));
         let path = &paths[rng.below(paths.len())];
@@ -503,7 +513,7 @@ fn white_balance_migrate() {
         migrate_both(&def, &rust, 1, &v1);
         let v2 = def
             .default_params()
-            .with("mode", ParamValue::Enum(rng.below(2)))
+            .with("mode", option(&WB_MODES, rng.below(2)))
             .with("temperature", rng.uniform(2000.0, 50000.0))
             .with("tint", rng.uniform(-150.0, 150.0));
         migrate_both(&def, &rust, 2, &v2);
@@ -533,7 +543,7 @@ fn white_balance_pick_within_a_thousandth_mired_and_tint_since_lua_takes_xyz_f32
         }
         let p = def
             .default_params()
-            .with("mode", ParamValue::Enum(rng.below(2)))
+            .with("mode", option(&WB_MODES, rng.below(2)))
             .with("temperature", rng.uniform_or_edge(2000.0, 50000.0, &[6500.0]))
             .with("tint", rng.uniform_or_edge(-150.0, 150.0, &[0.0]));
         let grey = rng.uniform_or_edge(0.001, 1.0, &[0.003, 0.0045, 0.9, 0.96]);
@@ -598,9 +608,9 @@ fn geometry_params(rng: &mut Rng, def: &ToolDef, frame: [f32; 2]) -> Params {
         let (c, d) = (rng.uniform_or_edge(-0.1, frame[1] + 0.1, &edges), rng.uniform_or_edge(-0.1, frame[1] + 0.1, &edges));
         set_field(&mut p, "crop", "rect", Rect::new(Pt::new(a.min(b), c.min(d)), Pt::new(a.max(b), c.max(d))));
     }
-    set_field(&mut p, "crop", "aspect", ParamValue::Enum(rng.below(8)));
-    set_field(&mut p, "crop", "orientation", ParamValue::Enum(rng.below(3)));
-    set_field(&mut p, "crop", "rotate90", ParamValue::Enum(rng.below(4)));
+    set_field(&mut p, "crop", "aspect", option(&crate::ASPECT_KEYS, rng.below(8)));
+    set_field(&mut p, "crop", "orientation", option(&crate::ORIENTATION_KEYS, rng.below(3)));
+    set_field(&mut p, "crop", "rotate90", option(&crate::TURN_KEYS, rng.below(4)));
     set_field(&mut p, "crop", "flip_h", rng.chance(3));
     set_field(&mut p, "crop", "flip_v", rng.chance(3));
     let mut slider = |rng: &mut Rng, key: &str, lo: f32, hi: f32| {
@@ -802,12 +812,12 @@ fn geometry_migrate() {
     for i in 0..1500 {
         let mut crop = vec![
             ("rect", ParamValue::Rect(Rect::new(rng.pt(0.0, 0.3), rng.pt(0.4, 0.66)))),
-            ("aspect", ParamValue::Enum(rng.below(10))),
+            ("aspect", option(&crate::ASPECT_KEYS, rng.below(10))),
             ("portrait", ParamValue::Bool(rng.chance(2))),
         ];
         let mut rotate = vec![
             ("straighten", ParamValue::Float(rng.uniform_or_edge(-45.0, 45.0, &[0.0, 45.0]))),
-            ("rotate90", ParamValue::Enum(rng.below(6))),
+            ("rotate90", ParamValue::Int(rng.below(6) as i32)),
             ("flip_h", ParamValue::Bool(rng.chance(2))),
             ("flip_v", ParamValue::Bool(rng.chance(2))),
         ];
@@ -1041,7 +1051,7 @@ struct FakeModel {
 
 impl crate::ai_mask::MaskRunner for FakeModel {
     fn input_size(&self, model: &str, quality: crate::ai_mask::Quality) -> Option<u32> {
-        (model == "subject").then_some(self.input * (1 + quality.index() as u32))
+        (model == "subject").then_some(self.input * (1 + quality as u32))
     }
 
     fn run(
@@ -1119,8 +1129,8 @@ fn ai_mask_hooks() {
     for refine in Refine::ALL {
         for matting in [vec![], vec![crate::ai_mask::MattingModel { id: "matte".into(), tile: 64 }]] {
             let models = MaskModels { refine, ..MaskModels::new(std::sync::Arc::new(FakeModel { input: 48, matting: matting.clone() })) };
-            for (model, quality) in [("subject", 0), ("subject", 1), ("subject", 2), ("", 1), ("other", 1)] {
-                let p = def.default_params().with("model", ParamValue::Text(model.into())).with("quality", ParamValue::Enum(quality));
+            for (model, quality) in [("subject", "fast"), ("subject", "balanced"), ("subject", "best"), ("", "balanced"), ("other", "balanced")] {
+                let p = def.default_params().with("model", ParamValue::Text(model.into())).with("quality", ParamValue::Enum(quality.into()));
                 let mut c = ctx(1.0);
                 c.data = c.data.with(models.clone());
                 let (a, b) = (bake_size(&p, &c), crate::ai_mask::bake_size(&p, &c));
@@ -1174,7 +1184,7 @@ fn timings() {
     let mut shot = c.clone();
     shot.as_shot = Some(prism_core::color::Cct { kelvin: 5200.0, tint: 8.0 });
     let path = prism_core::ParamPath::parse("temperature");
-    let p = wb.default_params().with("mode", ParamValue::Enum(1)).with("temperature", 4800.0f32);
+    let p = wb.default_params().with("mode", option(&WB_MODES, 1)).with("temperature", 4800.0f32);
     let mut q = p.clone();
     let t_rust = per_call(20_000, || rust(&mut q, &shot, &path));
     let mut q = p.clone();

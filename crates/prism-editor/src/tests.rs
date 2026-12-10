@@ -750,7 +750,7 @@ fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], [f32
     let id = rt.state.selected.expect("geometry selected");
     rt.update(|s, _| {
         let path = |k: &str| [Seg::Key("crop".into()), Seg::Key(k.into())];
-        set_param_value(s, id, &path("aspect"), ParamValue::Enum(1), Quality::Final);
+        set_param_value(s, id, &path("aspect"), ParamValue::Enum("free".into()), Quality::Final);
         set_param_value(s, id, &path("rect"), ParamValue::Rect(crop), Quality::Final);
     });
     settle(rt, "cropped", idle);

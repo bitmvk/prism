@@ -27,12 +27,12 @@ kind = { rect = { default = { min = { x = 0.0, y = 0.0 }, max = { x = 100.0, y =
 [[params.kind.struct.fields]]
 key = "aspect"
 label = "Aspect"
-kind = { enum = { default = 0, options = ["Original", "Free", "1:1", "4:5", "5:7", "3:4", "2:3", "9:16"] } }
+kind = { enum = { default = "original", options = [{ key = "original", label = "Original" }, { key = "free", label = "Free" }, { key = "1_1", label = "1:1" }, { key = "4_5", label = "4:5" }, { key = "5_7", label = "5:7" }, { key = "3_4", label = "3:4" }, { key = "2_3", label = "2:3" }, { key = "9_16", label = "9:16" }] } }
 
 [[params.kind.struct.fields]]
 key = "orientation"
 label = "Orientation"
-kind = { enum = { default = 0, options = ["Auto", "Landscape", "Portrait"] } }
+kind = { enum = { default = "auto", options = [{ key = "auto", label = "Auto" }, { key = "landscape", label = "Landscape" }, { key = "portrait", label = "Portrait" }] } }
 
 [[params.kind.struct.fields]]
 key = "straighten"
@@ -42,7 +42,7 @@ kind = { float = { default = 0.0, min = -45.0, max = 45.0, unit = "degrees" } }
 [[params.kind.struct.fields]]
 key = "rotate90"
 label = "Rotate 90°"
-kind = { enum = { default = 0, options = ["0°", "90°", "180°", "270°"] } }
+kind = { enum = { default = "0", options = [{ key = "0", label = "0°" }, { key = "90", label = "90°" }, { key = "180", label = "180°" }, { key = "270", label = "270°" }] } }
 
 [[params.kind.struct.fields]]
 key = "flip_h"

@@ -1,6 +1,6 @@
-use crate::{Quality, Seg, State, set_param};
+use crate::{Quality, Seg, State, set_param_value};
 use prism_core::edit::InstanceId;
-use prism_core::params::{ParamKind, ParamPath, Params};
+use prism_core::params::{EnumOption, OptionKey, ParamKind, ParamPath, ParamValue, Params};
 use prism_core::tool::{Ctx, ToolDef, ToolId};
 use rune::tok::{self, type_};
 use rune::{El, col, el, text};
@@ -18,20 +18,18 @@ fn values(p: &Params) -> (f32, f32) {
     )
 }
 
-fn modes(def: &ToolDef) -> (Vec<String>, usize) {
+fn modes(def: &ToolDef) -> (&[EnumOption], Option<&OptionKey>) {
     def.params
         .iter()
         .find_map(|p| match (&p.key[..], &p.kind) {
-            ("mode", ParamKind::Enum { options, default, .. }) => {
-                Some((options.iter().map(|o| o.label.clone()).collect(), *default))
-            }
+            ("mode", ParamKind::Enum { options, default, .. }) => Some((&options[..], Some(default))),
             _ => None,
         })
         .unwrap_or_default()
 }
 
 fn in_as_shot(def: &ToolDef, p: &Params) -> bool {
-    p.get::<usize>("mode") == Some(modes(def).1)
+    p.get::<OptionKey>("mode").as_ref() == modes(def).1
 }
 
 pub(crate) fn as_shot(def: &ToolDef, ctx: &Ctx) -> (f32, f32) {
@@ -67,15 +65,15 @@ pub(crate) fn settle(def: &ToolDef, ctx: &Ctx, changed: &ParamPath, p: &mut Para
 
 pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
     let (options, _) = modes(def);
-    let mode = s
-        .find_instance(id)
-        .and_then(|i| i.params.get::<usize>("mode"))
-        .unwrap_or_default();
+    let mode = s.find_instance(id).and_then(|i| i.params.get::<OptionKey>("mode"));
     let buttons = options.iter().enumerate().map(|(n, o)| {
-        let mut b = crate::segment_button(format!("wb-mode-{}-{n}", id.number()), o, n == mode);
-        if n != mode {
+        let chosen = mode.as_ref() == Some(&o.key);
+        let mut b = crate::segment_button(format!("wb-mode-{}-{n}", id.number()), &o.label, chosen);
+        if !chosen {
+            let key = o.key.clone();
             b = b.on_press(move |s: &mut State| {
-                set_param(s, id, &[Seg::Key("mode".into())], n as f32, Quality::Final)
+                let mode = ParamValue::Enum(key.clone());
+                set_param_value(s, id, &[Seg::Key("mode".into())], mode, Quality::Final)
             });
         }
         b

@@ -1,14 +1,17 @@
 use super::{EditRecord, IdError};
+use crate::params::ParamKind;
 use crate::registry::Registry;
+use crate::tool::ToolId;
 use serde_json::Value;
 
 type Migration = fn(&mut Value, &Registry) -> Result<(), String>;
 
 pub const FIRST_FORMAT_VERSION: u32 = 1;
 
-const MIGRATIONS: [Migration; 2] = [
+const MIGRATIONS: [Migration; 3] = [
     fields_added_with_serde_defaults,
     fields_added_with_serde_defaults,
+    enums_saved_by_option_key,
 ];
 
 pub const FORMAT_VERSION: u32 = FIRST_FORMAT_VERSION + MIGRATIONS.len() as u32;
@@ -17,6 +20,102 @@ const VERSION_FIELD: &str = "format_version";
 
 fn fields_added_with_serde_defaults(_: &mut Value, _: &Registry) -> Result<(), String> {
     Ok(())
+}
+
+fn enums_saved_by_option_key(json: &mut Value, registry: &Registry) -> Result<(), String> {
+    for_each_saved_instance(json, &mut |inst| {
+        let tool = inst.get("tool").and_then(Value::as_str).map(ToolId::new);
+        let def = tool.and_then(|t| registry.tool(&t));
+        let Some(params) = inst.get_mut("params").and_then(Value::as_object_mut) else {
+            return;
+        };
+        for (key, value) in params {
+            let kind = def.and_then(|d| d.params.iter().find(|s| s.key == *key)).map(|s| &s.kind);
+            enum_index_to_key(kind, value);
+        }
+    });
+    Ok(())
+}
+
+fn enum_index_to_key(kind: Option<&ParamKind>, value: &mut Value) {
+    let Some((tag, inner)) = value.as_object_mut().and_then(|o| o.iter_mut().next()) else {
+        return;
+    };
+    match (tag.as_str(), kind) {
+        ("enum", kind) => {
+            let Some(index) = inner.as_u64() else {
+                return;
+            };
+            let key = match kind {
+                Some(ParamKind::Enum { options, .. }) => options.get(index as usize).map(|o| o.key.as_str()),
+                _ => None,
+            };
+            *value = match key {
+                Some(key) => serde_json::json!({ "enum": key }),
+                None => index_the_schema_cannot_name(index),
+            };
+        }
+        ("struct", Some(ParamKind::Struct { fields })) => {
+            for (key, field) in inner.as_object_mut().into_iter().flatten() {
+                enum_index_to_key(fields.iter().find(|f| f.key == *key).map(|f| &f.kind), field);
+            }
+        }
+        ("struct", _) => {
+            for field in inner.as_object_mut().into_iter().flat_map(|o| o.values_mut()) {
+                enum_index_to_key(None, field);
+            }
+        }
+        ("list", kind) => {
+            let item = match kind {
+                Some(ParamKind::List { item, .. }) => Some(&**item),
+                _ => None,
+            };
+            for v in inner.as_array_mut().into_iter().flatten() {
+                enum_index_to_key(item, v);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn index_the_schema_cannot_name(index: u64) -> Value {
+    serde_json::json!({ "int": index })
+}
+
+fn for_each_saved_instance(json: &mut Value, f: &mut impl FnMut(&mut Value)) {
+    if let Some(raw) = json.get_mut("raw").filter(|r| !r.is_null()) {
+        if let Some(demosaic) = raw.get_mut("demosaic") {
+            f(demosaic);
+        }
+        for t in raw.get_mut("tools").and_then(Value::as_array_mut).into_iter().flatten() {
+            f(t);
+        }
+    }
+    if let Some(stack) = json.get_mut("stack") {
+        for_each_saved_entry_instance(stack, f);
+    }
+}
+
+fn for_each_saved_entry_instance(entries: &mut Value, f: &mut impl FnMut(&mut Value)) {
+    for entry in entries.as_array_mut().into_iter().flatten() {
+        if let Some(inst) = entry.get_mut("Tool") {
+            f(inst);
+        } else if let Some(masked) = entry.get_mut("Masked") {
+            if let Some(mask) = masked.get_mut("mask") {
+                for layer in mask.get_mut("layers").and_then(Value::as_array_mut).into_iter().flatten() {
+                    if let Some(source) = layer.get_mut("source") {
+                        f(source);
+                    }
+                }
+                for m in mask.get_mut("modifiers").and_then(Value::as_array_mut).into_iter().flatten() {
+                    f(m);
+                }
+            }
+            if let Some(entries) = masked.get_mut("entries") {
+                for_each_saved_entry_instance(entries, f);
+            }
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

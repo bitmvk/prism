@@ -29,15 +29,18 @@ impl Quality {
     pub const ALL: [Quality; 3] = [Quality::Fast, Quality::Balanced, Quality::Best];
 
     pub fn of(p: &Params) -> Self {
-        match p.get::<usize>("quality").unwrap_or(1) {
-            0 => Self::Fast,
-            2 => Self::Best,
-            _ => Self::Balanced,
-        }
+        let chosen = p.get::<prism_core::params::OptionKey>("quality");
+        (Self::ALL.into_iter())
+            .find(|q| chosen.as_ref().is_some_and(|k| *k == *q.key()))
+            .unwrap_or(Self::Balanced)
     }
 
-    pub fn index(self) -> usize {
-        self as usize
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Balanced => "balanced",
+            Self::Best => "best",
+        }
     }
 }
 

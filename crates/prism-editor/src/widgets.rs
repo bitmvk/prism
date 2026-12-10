@@ -5,7 +5,10 @@ use crate::{
 };
 use prism_core::edit::{Instance, InstanceId};
 use prism_core::geom::{Mat3, Pt, Rect, Size};
-use prism_core::params::{Curve, ParamKind, ParamSpec, ParamValue, RangeVal, Unit, WheelVal};
+use prism_core::params::{
+    Curve, EnumOption, OptionKey, ParamKind, ParamSpec, ParamValue, RangeVal, Unit, WheelVal,
+    option_index,
+};
 use prism_core::tool::{Ctx, DragFn, HandleShape, ToolDef};
 use prism_core::{Params, WorkingSpace};
 use rune::{
@@ -3278,12 +3281,14 @@ pub(crate) fn aspect_picker(
     state: &State,
     id: InstanceId,
     aspect_path: &[Seg],
-    aspect_options: &[String],
-    aspect_idx: usize,
+    aspect_options: &[EnumOption],
+    aspect_chosen: &OptionKey,
     orient_path: &[Seg],
-    orient_options: &[String],
-    orient_idx: usize,
+    orient_options: &[EnumOption],
+    orient_chosen: &OptionKey,
 ) -> El {
+    let aspect_idx = option_index(aspect_options, aspect_chosen).unwrap_or(0);
+    let orient_idx = option_index(orient_options, orient_chosen).unwrap_or(0);
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
 
@@ -3309,8 +3314,7 @@ pub(crate) fn aspect_picker(
             };
             let rot90 = state
                 .find_instance(id)
-                .and_then(|i| i.params.get_at_as::<usize>("crop.rotate90"))
-                .unwrap_or(0);
+                .map_or(0, |i| prism_tools::geometry_quarter_turns(&i.params));
             if (rot90 & 1) != 0 {
                 [raw[1], raw[0]]
             } else {
@@ -3331,11 +3335,12 @@ pub(crate) fn aspect_picker(
             let selected = n == orient_idx;
             let p = orient_path.to_vec();
             let key = format!("{}-{n}", param_key(id, orient_path));
-            crate::segment_button(key, o, selected)
+            let option = ParamValue::Enum(o.key.clone());
+            crate::segment_button(key, &o.label, selected)
                 .role("radio")
                 .checked(selected)
-                .label(format!("Orientation {o}"))
-                .on_press(move |s: &mut State| set_param(s, id, &p, n as f32, Quality::Final))
+                .label(format!("Orientation {}", o.label))
+                .on_press(move |s: &mut State| set_param_value(s, id, &p, option.clone(), Quality::Final))
         })
         .collect();
     let orient_bar = crate::segmented_control(orient_buttons)
@@ -3367,7 +3372,7 @@ pub(crate) fn aspect_picker(
                     .size(24.0, 24.0)
                     .a11y_hidden();
 
-            let label_el = text(opt.clone())
+            let label_el = text(opt.label.clone())
                 .font(if selected {
                     TextStyle::new(11.0, 600.0)
                 } else {
@@ -3407,10 +3412,13 @@ pub(crate) fn aspect_picker(
                 .press_scale(0.97)
                 .role("radio")
                 .checked(selected)
-                .label(format!("Aspect {opt}"))
+                .label(format!("Aspect {}", opt.label))
                 .child(icon)
                 .child(label_el)
-                .on_press(move |s: &mut State| set_param(s, id, &p, idx as f32, Quality::Final));
+                .on_press({
+                    let option = ParamValue::Enum(opt.key.clone());
+                    move |s: &mut State| set_param_value(s, id, &p, option.clone(), Quality::Final)
+                });
             r = r.child(cell);
         }
         grid = grid.child(r);

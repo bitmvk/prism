@@ -272,18 +272,18 @@ impl Ctl<'_> {
         let crop_aspect_pair = if matches!(parent, [Seg::Key(k)] if k == "crop") {
             let aspect = items.iter().find_map(|(_, kind, value, path)| {
                 if matches!(path.last(), Some(Seg::Key(k)) if k == "aspect")
-                    && let (ParamKind::Enum { options, .. }, ParamValue::Enum(i)) = (kind, value)
+                    && let (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) = (kind, value)
                 {
-                    Some((path.clone(), labels(options), *i))
+                    Some((path.clone(), options.clone(), chosen.clone()))
                 } else {
                     None
                 }
             });
             let orient = items.iter().find_map(|(_, kind, value, path)| {
                 if matches!(path.last(), Some(Seg::Key(k)) if k == "orientation")
-                    && let (ParamKind::Enum { options, .. }, ParamValue::Enum(i)) = (kind, value)
+                    && let (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) = (kind, value)
                 {
-                    Some((path.clone(), labels(options), *i))
+                    Some((path.clone(), options.clone(), chosen.clone()))
                 } else {
                     None
                 }
@@ -302,7 +302,7 @@ impl Ctl<'_> {
             if let Some(((ap, ao, ai), (op, oo, oi))) = &crop_aspect_pair {
                 if matches!(path.last(), Some(Seg::Key(k)) if k == "aspect") {
                     out.push(widgets::aspect_picker(
-                        self.state, self.id, ap, ao, *ai, op, oo, *oi,
+                        self.state, self.id, ap, ao, ai, op, oo, oi,
                     ));
                     continue;
                 }
@@ -371,7 +371,7 @@ impl Ctl<'_> {
                     widgets::toggle(id, &path, label, *b, false, None)
                 }
             }
-            (K::Enum { options, icons, .. }, V::Enum(i)) if !icons.is_empty() => {
+            (K::Enum { options, icons, .. }, V::Enum(chosen)) if !icons.is_empty() => {
                 let tool = self.state.find_instance(id).map(|inst| inst.tool.0.clone());
                 let buttons = options
                     .iter()
@@ -381,14 +381,15 @@ impl Ctl<'_> {
                         let p = path.clone();
                         let key = format!("{}-{n}", param_key(id, &path));
                         let icon_id = option_icon_id(tool.as_deref().unwrap_or(""), file);
-                        icon_segment_button(self.state, key, &icon_id, &o.label, n == *i).on_press(
-                            move |s: &mut State| set_param(s, id, &p, n as f32, Quality::Final),
+                        let option = ParamValue::Enum(o.key.clone());
+                        icon_segment_button(self.state, key, &icon_id, &o.label, o.key == *chosen).on_press(
+                            move |s: &mut State| set_param_value(s, id, &p, option.clone(), Quality::Final),
                         )
                     })
                     .collect();
                 segmented_control(buttons)
             }
-            (K::Enum { options, .. }, V::Enum(i)) => {
+            (K::Enum { options, .. }, V::Enum(chosen)) => {
                 let compact_bar =
                     options.len() <= 4 && options.iter().all(|o| o.label.len() <= 12);
                 let control = if compact_bar {
@@ -398,8 +399,9 @@ impl Ctl<'_> {
                         .map(|(n, o)| {
                             let (id, p) = (self.id, path.clone());
                             let key = format!("{}-{n}", param_key(self.id, &path));
-                            segment_button(key, &o.label, n == *i).on_press(move |s: &mut State| {
-                                set_param(s, id, &p, n as f32, Quality::Final)
+                            let option = ParamValue::Enum(o.key.clone());
+                            segment_button(key, &o.label, o.key == *chosen).on_press(move |s: &mut State| {
+                                set_param_value(s, id, &p, option.clone(), Quality::Final)
                             })
                         })
                         .collect();
@@ -409,8 +411,9 @@ impl Ctl<'_> {
                     for (n, o) in options.iter().enumerate() {
                         let (id, p) = (self.id, path.clone());
                         let key = format!("{}-{n}", param_key(self.id, &path));
-                        r = r.child(pill_button(key, &o.label, n == *i).on_press(move |s: &mut State| {
-                            set_param(s, id, &p, n as f32, Quality::Final)
+                        let option = ParamValue::Enum(o.key.clone());
+                        r = r.child(pill_button(key, &o.label, o.key == *chosen).on_press(move |s: &mut State| {
+                            set_param_value(s, id, &p, option.clone(), Quality::Final)
                         }));
                     }
                     r.scroll_x()
@@ -509,10 +512,6 @@ pub(crate) fn editable(kind: &ParamKind) -> bool {
         K::List { item, .. } => editable(item),
         _ => true,
     }
-}
-
-fn labels(options: &[prism_core::params::EnumOption]) -> Vec<String> {
-    options.iter().map(|o| o.label.clone()).collect()
 }
 
 pub(crate) fn addable(def: &ToolDef) -> bool {

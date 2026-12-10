@@ -295,13 +295,13 @@ fn put_u32s(buf: &mut Vec<u8>, off: usize, v: &[u32]) {
     put(buf, off, bytemuck::cast_slice(v));
 }
 
-pub fn flatten_value(kind: &ParamKind, v: &ParamValue, out: &mut Vec<f32>) {
+fn flatten_value(kind: &ParamKind, v: &ParamValue, out: &mut Vec<f32>) {
     use ParamValue as V;
     match (kind, v) {
         (_, V::Float(x)) => out.push(*x),
         (_, V::Int(x)) => out.push(*x as f32),
         (_, V::Bool(b)) => out.push(*b as u32 as f32),
-        (_, V::Enum(i)) => out.push(*i as f32),
+        (ParamKind::Enum { options, .. }, V::Enum(key)) => out.push(uniform_index(options, key) as f32),
         (_, V::Range(r)) => out.extend([r.lo, r.hi, r.feather]),
         (_, V::Wheel(w)) => out.extend([w.hue, w.sat, w.lum]),
         (_, V::Color(c)) => out.extend(c),
@@ -382,6 +382,12 @@ pub fn stroke_dabs(strokes: &[Stroke]) -> Vec<f32> {
     out
 }
 
+fn uniform_index(options: &[crate::params::EnumOption], key: &crate::params::OptionKey) -> u32 {
+    crate::params::option_index(options, key)
+        .expect("only a value its kind accepts reaches a uniform, and that names one of the options")
+        as u32
+}
+
 fn write_value(
     kind: &ParamKind,
     v: &ParamValue,
@@ -405,7 +411,7 @@ fn write_value(
         (_, V::Float(x)) => put_f32s(buf, off, &[*x]),
         (_, V::Int(x)) => put(buf, off, &x.to_le_bytes()),
         (_, V::Bool(b)) => put_u32s(buf, off, &[*b as u32]),
-        (_, V::Enum(i)) => put_u32s(buf, off, &[*i as u32]),
+        (K::Enum { options, .. }, V::Enum(key)) => put_u32s(buf, off, &[uniform_index(options, key)]),
         (_, V::Range(r)) => put_f32s(buf, off, &[r.lo, r.hi, r.feather]),
         (_, V::Wheel(w)) => put_f32s(buf, off, &[w.hue, w.sat, w.lum]),
         (_, V::Color(c)) => put_f32s(buf, off, c),

@@ -1,6 +1,7 @@
 
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{
+    EnumOption, OptionKey,
     ColorRamp, Curve, ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, Params,
     RangeVal, Stroke, StrokePoint, WheelVal,
 };
@@ -56,8 +57,12 @@ fn tool_with_a_b_mode_group_and_list(on_change: Option<OnChangeFn>) -> ToolDef {
             spec(
                 "mode",
                 ParamKind::Enum {
-                    default: 0,
-                    options: vec!["one".into(), "two".into(), "three".into()],
+                    default: "one".into(),
+                    options: vec![
+                        EnumOption::new("one", "One"),
+                        EnumOption::new("two", "Two"),
+                        EnumOption::new("three", "Three"),
+                    ],
                     icons: Vec::new(),
                 },
             ),
@@ -207,7 +212,7 @@ fn apply_param_validates_against_the_schema() {
         ParamError::WrongKind { .. }
     ));
     assert!(matches!(
-        err("mode", ParamValue::Enum(3)),
+        err("mode", ParamValue::Enum("four".into())),
         ParamError::WrongKind { .. }
     ));
     assert!(matches!(
@@ -465,7 +470,7 @@ fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
         |p: &mut Params, _: &Ctx, changed: &ParamPath| {
             if changed.is("a") {
                 p.set("a", 0.0f32);
-                p.set("mode", 2usize);
+                p.set("mode", OptionKey::new("three"));
             }
         },
     )));
@@ -473,7 +478,7 @@ fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
     def.apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(3.0))
         .unwrap();
     assert_eq!(p.get::<f32>("a"), Some(3.0), "the written value stands");
-    assert_eq!(p.get::<usize>("mode"), Some(2), "other writes are kept");
+    assert_eq!(p.get::<OptionKey>("mode"), Some("three".into()), "other writes are kept");
 
     let bad_on_change_leaves_b_out_of_range = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &mut Params, _: &Ctx, _: &ParamPath| {
         p.set("b", 1000.0f32);
@@ -497,7 +502,7 @@ fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
 fn tools_without_on_change_just_write() {
     let def = tool_with_a_b_mode_group_and_list(None);
     let mut p = def.default_params();
-    def.apply_param(&mut p, &ctx(), &path("mode"), ParamValue::Enum(1))
+    def.apply_param(&mut p, &ctx(), &path("mode"), ParamValue::Enum("two".into()))
         .unwrap();
-    assert_eq!(p.get::<usize>("mode"), Some(1));
+    assert_eq!(p.get::<OptionKey>("mode"), Some("two".into()));
 }

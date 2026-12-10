@@ -87,7 +87,7 @@ fn set(rec: &mut EditRecord, id: InstanceId, key: &str, v: f32) {
 #[test]
 fn bake_runs_the_model_at_its_input_size_and_stores_a_u8_mask() {
     let (eng, mut rec, runner) = setup("ai-bake");
-    let (ms, src) = add_subject(&eng, &mut rec, false, |p| p.set("quality", 2usize));
+    let (ms, src) = add_subject(&eng, &mut rec, false, |p| p.set("quality", prism_core::params::OptionKey::new("best")));
     assert!(
         mask(&eng, &rec, ms).iter().all(|v| *v == 0.0),
         "not baked: empty"

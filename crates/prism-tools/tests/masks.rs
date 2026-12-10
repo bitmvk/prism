@@ -99,7 +99,7 @@ fn tilt(p: &mut Params) {
 }
 
 fn crop(p: &mut Params) {
-    set_field(p, "crop", "aspect", 1usize);
+    set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
     let rect = Rect::new(Pt::new(0.1, 0.05), Pt::new(0.8, 0.6));
     set_field(p, "crop", "rect", rect);
 }
@@ -113,7 +113,7 @@ fn render_mask_lies_where_the_render_shows_the_mask() {
         (
             "turn",
             &[|p| {
-                set_field(p, "crop", "rotate90", 1usize);
+                set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
                 set_field(p, "crop", "flip_h", true);
             }],
         ),
@@ -547,14 +547,14 @@ fn a_brush_saved_by_v1_opens_and_masks_the_same() {
     let (mut rec, id, brush) = brush_record(&eng);
     set_strokes(&mut rec, brush, &[wave(0, false), wave(1, true), wave(2, false)]);
     let p = &mut rec.find_mut(brush).unwrap().params;
-    p.set("mode", ParamValue::Enum(1));
+    p.set("mode", ParamValue::Enum("erase".into()));
     p.set("feather", 20.0f32);
     let mut old = serde_json::to_value(&rec).unwrap();
     let source = &mut old["stack"][1]["Masked"]["mask"]["layers"][0]["source"];
     assert_eq!(source["tool"], "builtin.mask.brush");
     source["tool_version"] = 1.into();
     let params = source["params"].as_object_mut().unwrap();
-    assert_eq!(params.remove("mode"), Some(serde_json::json!({ "enum": 1 })));
+    assert_eq!(params.remove("mode"), Some(serde_json::json!({ "enum": "erase" })));
     assert_eq!(params.remove("feather"), Some(serde_json::json!({ "float": 20.0 })));
     params.insert("erase".into(), serde_json::json!({ "bool": true }));
     params.insert("hardness".into(), serde_json::json!({ "float": 80.0 }));

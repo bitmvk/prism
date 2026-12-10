@@ -736,7 +736,7 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     });
     settled(&mut rt);
     let p = wb_params(&rt, id);
-    assert_eq!(p.get::<usize>("mode"), Some(1));
+    assert_eq!(p.get::<prism_core::params::OptionKey>("mode"), Some("custom".into()));
     assert_eq!(p.get::<f32>("temperature"), Some(4800.0));
     assert_eq!(p.get::<f32>("tint"), Some(12.0));
 
@@ -774,7 +774,7 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     tap(&mut rt, &format!("wb-mode-{}-1", id.number()));
     settled(&mut rt);
     let p = wb_params(&rt, id);
-    assert_eq!(p.get::<usize>("mode"), Some(1));
+    assert_eq!(p.get::<prism_core::params::OptionKey>("mode"), Some("custom".into()));
     assert_eq!(p.get::<f32>("temperature"), Some(5210.0));
     assert_eq!(p.get::<f32>("tint"), Some(12.0));
     rt.update(|s, _| set_param(s, id, &[Seg::Key("tint".into())], 30.0, Quality::Final));
@@ -795,7 +795,7 @@ fn white_balance_notes_a_file_without_an_as_shot_white() {
     tap(&mut rt, &format!("wb-mode-{}-1", id.number()));
     settled(&mut rt);
     let p = wb_params(&rt, id);
-    assert_eq!(p.get::<usize>("mode"), Some(1));
+    assert_eq!(p.get::<prism_core::params::OptionKey>("mode"), Some("custom".into()));
     assert_eq!(p.get::<f32>("temperature"), Some(6500.0));
     assert_eq!(p.get::<f32>("tint"), Some(0.0));
 }

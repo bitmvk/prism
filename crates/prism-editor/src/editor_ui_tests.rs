@@ -432,7 +432,7 @@ fn photo_taps_follow_the_photo_zoomed_panned_and_rotated() {
     let mut rt = opened();
     let id = crate::tests::open_geometry_tab(&mut rt);
     let rotate90 = [Seg::Key("crop".into()), Seg::Key("rotate90".into())];
-    rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum(1), Quality::Final));
+    rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum("90".into()), Quality::Final));
     close_panels(&mut rt.state);
     settled(&mut rt);
     assert!(rt.state.preview_aspect() < 1.0, "rotated to portrait");

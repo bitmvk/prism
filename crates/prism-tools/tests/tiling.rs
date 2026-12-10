@@ -73,7 +73,7 @@ fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
     });
     push(eng, rec, "builtin.geometry", |p| {
         set_field(p, "geometry", "rotate", 7.0f32);
-        set_field(p, "crop", "aspect", 1usize);
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
         set_field(
             p,
             "crop",

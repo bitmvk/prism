@@ -228,7 +228,7 @@ fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
     });
     let before = rt.state.frame_px;
 
-    rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum(1), Quality::Final));
+    rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum("90".into()), Quality::Final));
     settle(&mut rt, "rotated while zoomed", |s| {
         idle(s)
             && s.frame_px != before
@@ -356,7 +356,7 @@ fn panning_before_the_rotated_fit_lands_still_refreshes_the_base() {
     let before = rt.state.frame_px;
 
     rt.update(|s, _| {
-        set_param_value(s, id, &rotate90, ParamValue::Enum(1), Quality::Final);
+        set_param_value(s, id, &rotate90, ParamValue::Enum("90".into()), Quality::Final);
         assert!(s.rendered.is_pending(), "fit refresh started immediately");
         assert_eq!(s.frame_px, before, "frame_px waits for the new fit base");
         let aspect = s.preview_aspect();
@@ -657,7 +657,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
             ParamValue::Rect(Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))),
             Quality::Final,
         );
-        set_param_value(s, id, &aspect_path, ParamValue::Enum(2), Quality::Final);
+        set_param_value(s, id, &aspect_path, ParamValue::Enum("1_1".into()), Quality::Final);
     });
     settle(&mut rt, "1:1 aspect", idle);
     rt.frame(0.0);
@@ -688,7 +688,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     );
 
     rt.update(|s, _| {
-        set_param_value(s, id, &aspect_path, ParamValue::Enum(1), Quality::Final);
+        set_param_value(s, id, &aspect_path, ParamValue::Enum("free".into()), Quality::Final);
         set_param_value(
             s,
             id,
@@ -696,7 +696,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
             ParamValue::Rect(Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))),
             Quality::Final,
         );
-        set_param_value(s, id, &rot90_path, ParamValue::Enum(1), Quality::Final);
+        set_param_value(s, id, &rot90_path, ParamValue::Enum("90".into()), Quality::Final);
     });
     settle(&mut rt, "rotate 90", idle);
     rt.frame(0.0);
@@ -809,7 +809,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     rt.update(|s, _| {
         let path = |k: &str| [Seg::Key("crop".into()), Seg::Key(k.into())];
         set_param(s, id, &path("straighten"), 10.0, Quality::Final);
-        set_param_value(s, id, &path("aspect"), ParamValue::Enum(1), Quality::Final);
+        set_param_value(s, id, &path("aspect"), ParamValue::Enum("free".into()), Quality::Final);
         set_param_value(s, id, &path("rect"), ParamValue::Rect(crop), Quality::Final);
     });
     settle(&mut rt, "cropped", idle);
@@ -962,7 +962,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
             s,
             geom_id,
             &[Seg::Key("crop".into()), Seg::Key("rotate90".into())],
-            ParamValue::Enum(1),
+            ParamValue::Enum("90".into()),
             Quality::Final,
         );
         add_tool(s, &ToolId::new("builtin.tone"));
@@ -1105,7 +1105,7 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
             s,
             id,
             &[Seg::Key("crop".into()), Seg::Key("aspect".into())],
-            ParamValue::Enum(1),
+            ParamValue::Enum("free".into()),
             Quality::Final,
         );
         set_param_value(s, id, &rect_path, ParamValue::Rect(crop), Quality::Final);
@@ -1492,7 +1492,7 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
             s,
             id,
             &[Seg::Key("crop".into()), Seg::Key("aspect".into())],
-            ParamValue::Enum(1),
+            ParamValue::Enum("free".into()),
             Quality::Final,
         );
         set_param_value(

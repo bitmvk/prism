@@ -36,4 +36,4 @@ kind = { float = { default = 100.0, min = 1.0, max = 100.0 } }
 [[params]]
 key = "mode"
 label = "Mode"
-kind = { enum = { default = 0, options = ["Brush", "Erase"], icons = ["icon.svg", "eraser.svg"] } }
+kind = { enum = { default = "brush", options = [{ key = "brush", label = "Brush" }, { key = "erase", label = "Erase" }], icons = ["icon.svg", "eraser.svg"] } }

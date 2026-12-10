@@ -406,7 +406,7 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
     let eng = engine();
     let mut rec = rich_scene(&eng, "dehaze-airlight", 512, 384);
     push(&eng, &mut rec, "builtin.white_balance", |p| {
-        p.set("mode", ParamValue::Enum(1));
+        p.set("mode", ParamValue::Enum("custom".into()));
         p.set("temperature", 7000.0f32);
     });
     let pair = Pair::push(&eng, &mut rec);
@@ -493,7 +493,7 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
 
     let mut rec = rich_scene(&eng, "tp-fuse", 96, 64);
     push(&eng, &mut rec, "builtin.white_balance", |p| {
-        p.set("mode", ParamValue::Enum(1));
+        p.set("mode", ParamValue::Enum("custom".into()));
         p.set("temperature", 5500.0f32);
     });
     let pair = Pair::push(&eng, &mut rec);

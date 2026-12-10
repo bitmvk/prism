@@ -108,7 +108,7 @@ fn consecutive_geometry_resamples_once() {
         set_field(p, "geometry", "rotate", 5.0f32);
     });
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", 1usize);
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
         set_field(
             p,
             "crop",
@@ -128,7 +128,7 @@ fn consecutive_geometry_resamples_once() {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     push(&eng, &mut split, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", 1usize);
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
         set_field(
             p,
             "crop",
@@ -156,7 +156,7 @@ fn crop_and_flip_move_pixels_correctly() {
     }
     let mut rec = pattern_record(&eng, "cf");
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", 1usize);
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
         set_field(
             p,
             "crop",

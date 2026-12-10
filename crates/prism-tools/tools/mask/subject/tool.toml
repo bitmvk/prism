@@ -54,7 +54,7 @@ hidden = true
 [[params]]
 key = "quality"
 label = "Quality"
-kind = { enum = { default = 1, options = ["Fast", "Balanced", "Best"] } }
+kind = { enum = { default = "balanced", options = [{ key = "fast", label = "Fast" }, { key = "balanced", label = "Balanced" }, { key = "best", label = "Best" }] } }
 hidden = true
 
 [[params]]

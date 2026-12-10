@@ -400,7 +400,7 @@ fn skipped_tools_do_not_break_fusion() {
     });
     push(&eng, &mut rec, "builtin.geometry", |_| {});
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", 1usize);
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
         set_field(
             p,
             "crop",

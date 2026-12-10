@@ -370,7 +370,7 @@ fn a_stale_render_is_abandoned_between_stack_entries() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "abandon");
     push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 1.0f32));
-    push(&eng, &mut rec, "builtin.geometry", |p| set_field(p, "crop", "rotate90", 1usize));
+    push(&eng, &mut rec, "builtin.geometry", |p| set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90")));
     let err = eng
         .render_texture_unless(&rec, RenderRequest::full(1.0), &|| true)
         .unwrap_err();
@@ -398,7 +398,7 @@ fn output_map_lines_up_two_records_through_their_geometry() {
     assert!((map.to_aspect() - W as f32 / H as f32).abs() < 1e-5);
 
     let mut rotated = plain.clone();
-    set_field(&mut rotated.find_mut(geom).unwrap().params, "crop", "rotate90", 1usize);
+    set_field(&mut rotated.find_mut(geom).unwrap().params, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
     let map = eng.output_map(&plain, &rotated).unwrap().unwrap();
     assert!(!map.is_identity());
     assert!((map.to_aspect() - H as f32 / W as f32).abs() < 1e-5);
@@ -407,7 +407,7 @@ fn output_map_lines_up_two_records_through_their_geometry() {
 
     let mut cropped = plain.clone();
     let p = &mut cropped.find_mut(geom).unwrap().params;
-    set_field(p, "crop", "aspect", 1usize);
+    set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
     set_field(p, "crop", "rect", Rect::new(Pt::new(0.25, 0.125), Pt::new(0.75, 0.625)));
     let map = eng.output_map(&plain, &cropped).unwrap().unwrap();
     assert!(close(map.to_from([0.0, 0.0]), [0.25, 0.125 / 0.75]));
@@ -438,7 +438,7 @@ fn handles_map_through_geometry_above_and_back() {
     );
     rec.stack.push(StackEntry::Masked(ms));
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", 1usize);
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
         set_field(
             p,
             "crop",
@@ -447,7 +447,7 @@ fn handles_map_through_geometry_above_and_back() {
         );
     });
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "rotate90", 1usize);
+        set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
     });
 
     let hs = eng.handles(&rec, src_id).unwrap();
@@ -1245,4 +1245,39 @@ fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
     let (_, reopened) = eng.open(&src, &SidecarStore).unwrap();
     assert_eq!(reopened.find(tone).unwrap().name.as_deref(), Some("Warm"));
     assert_eq!(reopened, opened);
+}
+
+#[test]
+fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "format-v3-enums");
+    push(&eng, &mut rec, "builtin.geometry", |p| {
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("4_5"));
+    });
+    push(&eng, &mut rec, "builtin.white_balance", |p| {
+        p.set("mode", ParamValue::Enum("custom".into()));
+    });
+    let missing = push(&eng, &mut rec, "builtin.grain", |_| {});
+    let mut json = serde_json::to_value(&rec).unwrap();
+    json["format_version"] = 3.into();
+    let stack = json["stack"].as_array_mut().unwrap();
+    stack[0]["Tool"]["params"]["crop"]["struct"]["aspect"] = serde_json::json!({ "enum": 3 });
+    stack[0]["Tool"]["params"]["crop"]["struct"]["rotate90"] = serde_json::json!({ "enum": 0 });
+    stack[1]["Tool"]["params"]["mode"] = serde_json::json!({ "enum": 1 });
+    stack[2]["Tool"]["tool"] = "ann.uninstalled".into();
+    stack[2]["Tool"]["params"]["mode"] = serde_json::json!({ "enum": 2 });
+
+    let opened = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
+    let key = |p: &prism_core::Params, path: &str| p.get_at_as::<prism_core::params::OptionKey>(path);
+    let geometry = &opened.instances()[0].params;
+    assert_eq!(key(geometry, "crop.aspect"), Some("4_5".into()));
+    assert_eq!(key(geometry, "crop.rotate90"), Some("0".into()));
+    assert_eq!(key(&opened.instances()[1].params, "mode"), Some("custom".into()));
+    assert_eq!(
+        opened.find(missing).unwrap().params.value("mode"),
+        Some(&ParamValue::Int(2)),
+        "an index no installed schema can name is kept as a number"
+    );
+    let saved = serde_json::to_value(&opened).unwrap();
+    assert_eq!(saved["stack"][1]["Tool"]["params"]["mode"], serde_json::json!({ "enum": "custom" }));
 }

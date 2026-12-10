@@ -669,7 +669,7 @@ fn freeze_mask_ignores_geometry_above_the_stack() {
     let l = range_layer(&eng, &mut rec, 0.3, 0.7);
     let id = push_range(&eng, &mut rec, vec![l]);
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", 1usize);
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
         let r = Rect::new(Pt::new(0.3, 0.1), Pt::new(0.8, 0.6));
         set_field(p, "crop", "rect", r);
     });

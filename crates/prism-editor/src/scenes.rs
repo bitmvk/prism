@@ -147,7 +147,7 @@ pub fn scene_photo(s: &mut State) {
             }
             _ => {
                 set(s, "crop.straighten", ParamValue::Float(6.0));
-                set(s, "crop.aspect", ParamValue::Enum(1));
+                set(s, "crop.aspect", ParamValue::Enum("free".into()));
                 set(
                     s,
                     "crop.rect",

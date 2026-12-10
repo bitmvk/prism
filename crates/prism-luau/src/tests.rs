@@ -22,7 +22,7 @@ kind = { bool = { default = false } }
 [[params]]
 key = "mode"
 label = "Mode"
-kind = { enum = { default = 0, options = ["As Shot", { key = "custom", label = "Custom…" }] } }
+kind = { enum = { default = "as_shot", options = [{ key = "as_shot", label = "As Shot" }, { key = "custom", label = "Custom…" }] } }
 
 [[params]]
 key = "tone"
@@ -199,7 +199,7 @@ fn halo_in_both_files_is_refused() {
 fn params_round_trip_unchanged() {
     let def = tool("t.round", "return { drag = function(p, ctx, id, at) end }").unwrap();
     let mut p = def.default_params();
-    p.set("mode", ParamValue::Enum(1));
+    p.set("mode", ParamValue::Enum("custom".into()));
     p.set(
         "strokes",
         vec![Stroke {
@@ -257,7 +257,7 @@ fn hooks_see_and_write_plain_values() {
     assert_eq!(p.get::<[f32; 3]>("tone"), Some([0.2, 0.4, 0.6]));
     let b = Rect::new(Pt::new(0.1, 0.2), Pt::new(0.3, 0.4 / 0.75));
     assert_eq!(p.get::<Rect>("box"), Some(b));
-    assert_eq!(p.get::<usize>("mode"), Some(1));
+    assert_eq!(p.get::<prism_core::params::OptionKey>("mode"), Some("custom".into()));
     assert_eq!(p.get::<f32>("amount"), Some(1.0));
     assert_eq!(p.get::<i32>("count"), Some(0));
     assert_eq!(p.get_at_as::<f32>("band.hue"), Some(90.0));
@@ -554,7 +554,7 @@ fn migrate_returns_params_or_fails() {
     let m = def.callbacks.migrate.as_ref().unwrap();
     let old = Params::default().with("erase", true).with("amount", 0.5f32);
     let new = m(1, old).unwrap();
-    assert_eq!(new.get::<usize>("mode"), Some(1));
+    assert_eq!(new.get::<prism_core::params::OptionKey>("mode"), Some("custom".into()));
     assert_eq!(new.get::<f32>("amount"), Some(0.5));
     assert_eq!(new.get::<i32>("count"), Some(1), "missing keys take their defaults");
     let err = m(1, Params::default().with("broken", true)).unwrap_err();

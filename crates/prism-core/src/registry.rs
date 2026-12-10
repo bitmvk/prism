@@ -190,23 +190,24 @@ fn check_schema(def: &ToolDef) -> Result<(), String> {
                 ParamKind::Struct { fields } => fields
                     .iter()
                     .try_for_each(|f| nested(&f.kind, &f.key, false)),
-                ParamKind::Enum { options, .. } => {
+                ParamKind::Enum { default, options, .. } => {
                     let mut seen = std::collections::HashSet::new();
                     for o in options {
-                        let ok = !o.key.is_empty()
-                            && o.key
-                                .chars()
+                        let ok = !o.key.as_str().is_empty()
+                            && (o.key.as_str().chars())
                                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
                         if !ok {
                             return Err(format!(
-                                "enum `{key}`: option `{}` needs a key of [a-z0-9_] (got `{}`); \
-                                 write it as {{ key = \"…\", label = \"{}\" }}",
-                                o.label, o.key, o.label
+                                "enum `{key}`: option `{}` needs a key of [a-z0-9_] (got `{}`)",
+                                o.label, o.key
                             ));
                         }
                         if !seen.insert(&o.key) {
                             return Err(format!("enum `{key}`: two options have the key `{}`", o.key));
                         }
+                    }
+                    if crate::params::option_index(options, default).is_none() {
+                        return Err(format!("enum `{key}`: the default `{default}` is not one of its options"));
                     }
                     Ok(())
                 }
@@ -504,7 +505,7 @@ mod tests {
                 key: "mode".into(),
                 label: "Mode".into(),
                 kind: ParamKind::Enum {
-                    default: 0,
+                    default: options.first().map(|o| o.key.clone()).unwrap_or_default(),
                     options,
                     icons: vec![],
                 },
@@ -515,16 +516,31 @@ mod tests {
                 .add_tool(def)
                 .map_err(|e| e.to_string())
         };
-        with(vec!["As Shot".into(), "Custom".into()]).unwrap();
-        let err = with(vec!["°".into()]).unwrap_err();
+        with(vec![EnumOption::new("as_shot", "As Shot"), EnumOption::new("custom", "Custom")]).unwrap();
+        let err = with(vec![EnumOption::new("°", "°")]).unwrap_err();
         assert!(err.contains("needs a key"), "{err}");
-        let err = with(vec!["A b".into(), "a-b".into()]).unwrap_err();
+        let err = with(vec![EnumOption::new("a_b", "A b"), EnumOption::new("a_b", "a-b")]).unwrap_err();
         assert!(err.contains("two options"), "{err}");
-        let upper = EnumOption {
-            key: "Shot".into(),
-            label: "Shot".into(),
-        };
-        assert!(with(vec![upper]).is_err());
+        assert!(with(vec![EnumOption::new("Shot", "Shot")]).is_err());
+    }
+
+    #[test]
+    fn an_enum_default_names_one_of_its_options() {
+        let mut def = pixel("test.enum_default", ToolOutput::Mask, false);
+        def.params = vec![crate::params::ParamSpec {
+            key: "mode".into(),
+            label: "Mode".into(),
+            kind: ParamKind::Enum {
+                default: "missing".into(),
+                options: vec![crate::params::EnumOption::new("one", "One")],
+                icons: vec![],
+            },
+            hidden: false,
+            gesture: true,
+        }]
+        .into();
+        let err = Registry::new(DeviceLimits::MOBILE).add_tool(def).unwrap_err().to_string();
+        assert!(err.contains("default `missing`"), "{err}");
     }
 
     #[test]
