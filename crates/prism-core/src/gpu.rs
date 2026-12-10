@@ -488,16 +488,14 @@ fn core_group0_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
 
 pub struct PipelineCache {
     map: Mutex<HashMap<u64, Arc<Compiled>>>,
-    /// Whether tool pipelines get their loop budget. Always on in the app; a test switch
-    /// (`Engine::set_loop_budget`) compares renders without it.
-    budget: std::sync::atomic::AtomicBool,
+    loop_budget_on: std::sync::atomic::AtomicBool,
 }
 
 impl Default for PipelineCache {
     fn default() -> Self {
         Self {
             map: Default::default(),
-            budget: true.into(),
+            loop_budget_on: true.into(),
         }
     }
 }
@@ -508,14 +506,13 @@ impl PipelineCache {
         self.map.lock_ok().len()
     }
 
-    /// Turns the loop budget of tool pipelines built from now on on or off (a test switch).
     #[cfg(feature = "test-util")]
-    pub(crate) fn set_budget(&self, on: bool) {
-        self.budget.store(on, std::sync::atomic::Ordering::Relaxed);
+    pub(crate) fn set_loop_budget(&self, on: bool) {
+        self.loop_budget_on.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn get(&self, gpu: &GpuContext, unit: &Unit) -> Arc<Compiled> {
-        let budget = self.budget.load(std::sync::atomic::Ordering::Relaxed);
+        let budget = self.loop_budget_on.load(std::sync::atomic::Ordering::Relaxed);
         let key = crate::util::hash_bytes(unit.src.as_bytes()) ^ (budget && unit.budget.is_some()) as u64;
         if let Some(c) = self.map.lock_ok().get(&key) {
             return c.clone();
@@ -576,7 +573,6 @@ pub fn uniform(gpu: &GpuContext, bytes: &[u8]) -> wgpu::Buffer {
         })
 }
 
-/// A read-only storage buffer holding `bytes`.
 pub fn storage(gpu: &GpuContext, bytes: &[u8]) -> wgpu::Buffer {
     gpu.device
         .create_buffer_init(&wgpu::util::BufferInitDescriptor {

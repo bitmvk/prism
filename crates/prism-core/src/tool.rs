@@ -35,8 +35,6 @@ pub enum Icon {
 pub enum InputKind {
     Mosaic,
     Rgb,
-    /// A mask stack's mask so far: the tool is a mask modifier (feather, grow, refine). It
-    /// outputs a mask, is a `Filter` tool and reads the mask as `mask` in its passes.
     Mask,
 }
 
@@ -118,20 +116,15 @@ pub struct FilterGraph {
 pub struct Pass {
     pub name: String,
     pub wgsl: String,
-    /// `TexRef::Mask` or intermediates. `TexRef::Input` is refused: `core_input` is
-    /// always bound.
     pub reads: Vec<TexRef>,
     pub writes: TexDecl,
     pub when: Vec<String>,
     pub fallback: Option<TexRef>,
 }
 
-/// A texture a pass reads or falls back to: `"input"`, `"mask"` or an intermediate's name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TexRef {
-    /// The tool's input. Only as a `fallback`.
     Input,
-    /// The mask so far, for mask modifiers ([`InputKind::Mask`]).
     Mask,
     Intermediate(String),
 }
@@ -233,18 +226,14 @@ impl std::fmt::Debug for ToolData {
 
 pub type HandleId = String;
 
-/// What an on-canvas handle draws besides its grab point at [`Handle::at`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum HandleShape {
     Point,
-    /// A line from `at` to this point.
     Line(Pt),
-    /// An ellipse centred on `at`, radii in Pt units, `angle` in degrees.
     Ellipse { rx: f32, ry: f32, angle: f32 },
     Rect(Rect),
 }
 
-/// An on-canvas handle ([`Callbacks::handles`]); `drag` gets its `id` back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Handle {
     pub id: HandleId,
@@ -259,13 +248,10 @@ pub enum Phase {
     End,
 }
 
-/// One step of a brush stroke ([`Callbacks::stroke`]). Pen tilt and pointer kind can join
-/// once stylus input does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StrokeEvent {
     pub phase: Phase,
     pub at: Pt,
-    /// 0..=1; 1 for touch.
     pub pressure: f32,
 }
 
@@ -280,21 +266,14 @@ pub struct BakeCtx {
     pub working: crate::color::WorkingSpace,
     pub ctx: Ctx,
     pub params: Params,
-    /// Set when the caller no longer wants the answer (the bake was superseded or
-    /// cancelled): a long bake may stop early and fail. Luau bakes stop at their next
-    /// instruction.
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// When the app runs a tool's `bake` (`bake = "auto" | "manual"` in `tool.toml`). Only a
-/// tool with a bake callback may declare it ([`ToolDef::check_bake`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BakeMode {
-    /// When the tool is added, and again after its params change, once they settle.
     #[default]
     Auto,
-    /// When the user asks (the tool's Bake button).
     Manual,
 }
 
@@ -424,14 +403,9 @@ pub type LensWarpFn = Arc<dyn Fn(&Params) -> LensWarpParts + Send + Sync>;
 pub type IdentityFn = Arc<dyn Fn(&Params) -> bool + Send + Sync>;
 pub type MigrateFn = Arc<dyn Fn(u32, Params) -> Result<Params, String> + Send + Sync>;
 pub type OnChangeFn = Arc<dyn Fn(&mut Params, &Ctx, &ParamPath) + Send + Sync>;
-/// A short status line for the tool's panel, given its probe result when known; see
-/// [`Callbacks::status`].
 pub type StatusFn = Arc<dyn Fn(&Params, &Ctx, Option<&ProbeValue>) -> Option<String> + Send + Sync>;
-/// The eyedropper: what a pick of a colour (CIE XYZ, D65 white) makes of the params, on a
-/// raw mosaic photo or not; see [`Callbacks::pick`].
 pub type PickFn = Arc<dyn Fn(&Params, &Ctx, [f32; 3], bool) -> Picked + Send + Sync>;
 
-/// What a [`PickFn`] answers: the new params, or none and why (shown to the user).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picked {
     pub params: Option<Params>,
@@ -454,12 +428,7 @@ pub struct Callbacks {
     pub frame_probe: Option<FrameProbe>,
     pub lens_warp: Option<LensWarpFn>,
     pub identity: Option<IdentityFn>,
-    /// A short status line for the tool's panel (where Lens Corrections' vignetting comes
-    /// from). Its probe result is `None` while it isn't computed; `None` back means no
-    /// status, or, while the probe is pending, that the panel keeps its last one.
     pub status: Option<StatusFn>,
-    /// The eyedropper on the control [`ToolDef::pick`] names: the params a picked colour
-    /// gives, or a message (White Balance's neutral pick).
     pub pick: Option<PickFn>,
 }
 
@@ -503,33 +472,16 @@ pub struct ToolDef {
     pub identity_at_default: bool,
     pub option_icons: HashMap<String, Icon>,
     pub icon_from: Option<String>,
-    /// Loop iterations each invocation of the tool's shaders may run before its loops exit
-    /// early ([`crate::wgsl::budget`]): [`crate::wgsl::budget::DEFAULT_LOOP_BUDGET`] unless
-    /// the manifest declares `loop_budget`, up to [`crate::wgsl::budget::MAX_LOOP_BUDGET`].
     pub loop_budget: u32,
-    /// The package's Luau hooks (`tool.luau`), unrun: the `prism-luau` crate turns them into
-    /// [`Self::callbacks`]. `None` for tools without one.
     pub luau: Option<LuauScript>,
-    /// `bake` in `tool.toml`, as declared: `None` when the manifest doesn't say.
-    /// [`Self::bake_mode`] is what applies.
     pub bake: Option<BakeMode>,
-    /// `bake_params` in `tool.toml`: the top-level params whose change makes a bake stale.
-    /// `None` (absent) means every param ([`Self::bake_reads`]).
     pub bake_params: Option<Vec<String>>,
-    /// `probe_params` in `tool.toml`: the top-level params the `probe` reads, so the
-    /// engine keeps a probe's result while only other params change. `None` (absent) means
-    /// every param ([`Self::probe_key`]).
     pub probe_params: Option<Vec<String>>,
-    /// `pick` in `tool.toml`: the param path (`"temperature"`, `"band.hue"`) of the control
-    /// the tool's eyedropper button sits on. Set exactly when the tool has a
-    /// [`Callbacks::pick`] ([`Self::check_hooks`]).
     pub pick: Option<String>,
     pub kind: ToolKind,
     pub callbacks: Callbacks,
 }
 
-/// A package's `tool.luau` and the hook API version it is written against
-/// ([`crate::package::LUAU_API`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LuauScript {
     pub api: u32,
@@ -541,16 +493,11 @@ impl ToolDef {
         Params::defaults(&self.params)
     }
 
-    /// When the app bakes this tool: as declared ([`Self::bake`], [`BakeMode::Auto`] by
-    /// default) when it has a bake callback, else never (`None`).
     pub fn bake_mode(&self) -> Option<BakeMode> {
         self.callbacks.bake.as_ref()?;
         Some(self.bake.unwrap_or_default())
     }
 
-    /// Refuses a declared `bake` mode or `bake_params` on a tool without a bake callback,
-    /// `probe_params` on one without a frame probe, and `pick` without a pick callback or
-    /// the reverse. Run once the callbacks are attached.
     pub fn check_hooks(&self) -> Result<(), String> {
         let needs = |key: &str, hook: &str| format!("`{key}` in tool.toml needs `{hook}` in tool.luau");
         if self.callbacks.bake.is_none() {
@@ -574,8 +521,6 @@ impl ToolDef {
         Ok(())
     }
 
-    /// What a probe's cached result is keyed on besides its input: the params `probe`
-    /// reads ([`Self::probe_params`]), or all of them. A param not set reads as `None`.
     pub fn probe_key(&self, params: &Params) -> u64 {
         match &self.probe_params {
             Some(keys) => {
@@ -587,8 +532,6 @@ impl ToolDef {
         }
     }
 
-    /// Whether a change of top-level param `key` (anywhere under it) makes a bake stale: it
-    /// is in [`Self::bake_params`], or the tool doesn't list them.
     pub fn bake_reads(&self, key: &str) -> bool {
         self.bake_params.as_ref().is_none_or(|keys| keys.iter().any(|k| k == key))
     }

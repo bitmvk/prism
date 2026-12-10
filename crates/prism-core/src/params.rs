@@ -14,7 +14,6 @@ pub enum Unit {
     SourcePixels,
 }
 
-/// One parameter of a tool's schema (`[[params]]` in `tool.toml`; unknown keys are refused).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParamSpec {
@@ -211,10 +210,6 @@ pub struct Stroke {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BlobRef(pub String);
 
-/// One option of an enum param: `"As Shot"` or `{ key = "as_shot", label = "As Shot" }` in
-/// `tool.toml`. The key is the option's stable id (what Luau hooks see), so the label can be
-/// reworded without breaking scripts; it defaults to the label in snake_case
-/// ([`EnumOption::key_of`]). Saved edits store the option's index, not its key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "OptionManifest")]
 pub struct EnumOption {
@@ -248,7 +243,6 @@ impl From<OptionManifest> for EnumOption {
 }
 
 impl EnumOption {
-    /// An option keyed by its label in snake_case.
     pub fn new(label: &str) -> Self {
         Self {
             key: Self::key_of(label),
@@ -256,9 +250,6 @@ impl EnumOption {
         }
     }
 
-    /// `label` in snake_case: ASCII letters and digits lowercased, every other run of
-    /// characters one `_`, none at either end (`"As Shot"` → `as_shot`, `"4:5"` → `4_5`,
-    /// `"90°"` → `90`). Empty when the label has no ASCII letter or digit.
     pub fn key_of(label: &str) -> String {
         let mut key = String::with_capacity(label.len());
         for c in label.chars() {
@@ -300,7 +291,6 @@ pub enum ParamKind {
         default: bool,
     },
     Enum {
-        /// Index of the default option.
         default: usize,
         options: Vec<EnumOption>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -308,8 +298,6 @@ pub enum ParamKind {
     },
     Range {
         default: RangeVal,
-        /// Offer the eyedropper: picking a spot on the photo centres the range on its
-        /// perceptual luminance.
         #[serde(default)]
         picker: bool,
     },

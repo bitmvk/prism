@@ -1,43 +1,14 @@
-//! The loop budget: a naga IR pass that caps how many loop iterations one shader invocation
-//! (one pixel of one dispatch) may run, so no tool, built-in or downloaded, can keep the GPU
-//! busy forever.
-//!
-//! The pass adds a private counter (`core_internal_budget`, one per invocation) and puts this
-//! at the top of every loop body in the module:
-//!
-//! ```wgsl
-//! core_internal_budget = core_internal_budget + 1u;
-//! if (core_internal_budget > BUDGET) { break; }
-//! ```
-//!
-//! Every loop and every function shares the one counter, so the budget caps the total
-//! iterations of an invocation, nested loops included. Once it runs out, each loop exits at
-//! its next iteration, and the shader finishes with whatever it has computed so far. WGSL has
-//! no recursion, so loops are the only way to run unbounded work.
-//!
-//! The budget bounds the work; it doesn't guarantee that a dispatch stays under the driver's
-//! watchdog. A device loss that still happens is handled by the engine (see
-//! `Engine::gpu_loss_suspects`).
-
 use naga::{
     AddressSpace, BinaryOperator, Block, Expression, Function, GlobalVariable, Handle, Literal,
     Module, Range, Scalar, Span, Statement, Type, TypeInner,
 };
 
-/// Loop iterations per invocation a tool gets unless its manifest asks for more
-/// (`loop_budget`). The built-ins peak around 150 (Subject's feather at 50 source px: a
-/// 151-tap blur), so this leaves them a wide margin; `budget_keeps_builtins` in
-/// `prism-tools/tests` checks that no built-in reaches it.
 pub const DEFAULT_LOOP_BUDGET: u32 = 4096;
 
-/// The most a tool may declare in `loop_budget`.
 pub const MAX_LOOP_BUDGET: u32 = 65536;
 
-/// The counter the pass adds. The `core_internal_` prefix keeps it out of tools' reach.
-const COUNTER: &str = "core_internal_budget";
+const ITERATIONS_COUNTER_SHARED_BY_ALL_LOOPS: &str = "core_internal_budget";
 
-/// Adds the loop budget `limit` to every function and entry point of `module` (see the
-/// module docs). The result still validates whenever `module` did.
 pub fn apply(module: &mut Module, limit: u32) {
     let u32_ty = module.types.insert(
         Type {
@@ -51,7 +22,7 @@ pub fn apply(module: &mut Module, limit: u32) {
         .append(Expression::Literal(Literal::U32(0)), Span::UNDEFINED);
     let counter = module.global_variables.append(
         GlobalVariable {
-            name: Some(COUNTER.into()),
+            name: Some(ITERATIONS_COUNTER_SHARED_BY_ALL_LOOPS.into()),
             space: AddressSpace::Private,
             binding: None,
             ty: u32_ty,
@@ -70,29 +41,28 @@ pub fn apply(module: &mut Module, limit: u32) {
 
 fn budget_function(f: &mut Function, counter: Handle<GlobalVariable>, limit: u32) {
     let mut body = std::mem::take(&mut f.body);
-    budget_block(&mut body, f, counter, limit);
+    prepend_check_to_every_loop(&mut body, f, counter, limit);
     f.body = body;
 }
 
-/// Prepends the counter check to the body of every loop in `block`, nested blocks included.
-fn budget_block(block: &mut Block, f: &mut Function, counter: Handle<GlobalVariable>, limit: u32) {
+fn prepend_check_to_every_loop(block: &mut Block, f: &mut Function, counter: Handle<GlobalVariable>, limit: u32) {
     for stmt in block.iter_mut() {
         match stmt {
             Statement::Loop {
                 body, continuing, ..
             } => {
-                budget_block(body, f, counter, limit);
-                budget_block(continuing, f, counter, limit);
-                body.splice(0..0, check(f, counter, limit));
+                prepend_check_to_every_loop(body, f, counter, limit);
+                prepend_check_to_every_loop(continuing, f, counter, limit);
+                body.splice(0..0, count_iteration_then_break_past_limit(f, counter, limit));
             }
-            Statement::Block(b) => budget_block(b, f, counter, limit),
+            Statement::Block(b) => prepend_check_to_every_loop(b, f, counter, limit),
             Statement::If { accept, reject, .. } => {
-                budget_block(accept, f, counter, limit);
-                budget_block(reject, f, counter, limit);
+                prepend_check_to_every_loop(accept, f, counter, limit);
+                prepend_check_to_every_loop(reject, f, counter, limit);
             }
             Statement::Switch { cases, .. } => {
                 for c in cases {
-                    budget_block(&mut c.body, f, counter, limit);
+                    prepend_check_to_every_loop(&mut c.body, f, counter, limit);
                 }
             }
             _ => {}
@@ -100,11 +70,9 @@ fn budget_block(block: &mut Block, f: &mut Function, counter: Handle<GlobalVaria
     }
 }
 
-/// `counter += 1; if (counter > limit) { break; }`, with its expressions added to `f`.
-fn check(f: &mut Function, counter: Handle<GlobalVariable>, limit: u32) -> Block {
+fn count_iteration_then_break_past_limit(f: &mut Function, counter: Handle<GlobalVariable>, limit: u32) -> Block {
     let ex = &mut f.expressions;
     let mut add = |e: Expression| ex.append(e, Span::UNDEFINED);
-    // Pointers and literals need no `Emit`; loads and arithmetic do.
     let ptr = add(Expression::GlobalVariable(counter));
     let one = add(Expression::Literal(Literal::U32(1)));
     let max = add(Expression::Literal(Literal::U32(limit)));
@@ -182,7 +150,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         let counter = m
             .global_variables
             .iter()
-            .find(|(_, g)| g.name.as_deref() == Some(COUNTER));
-        assert!(counter.is_some());
+            .find(|(_, g)| g.name.as_deref() == Some(ITERATIONS_COUNTER_SHARED_BY_ALL_LOOPS));
+        assert!(counter.is_some(), "one private counter per invocation, shared by every loop and function");
     }
 }

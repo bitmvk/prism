@@ -1,5 +1,3 @@
-// `#include "core/oklab.wgsl"`: Oklab and its polar form Oklch, from the working space.
-
 fn core_to_oklab(rgb: vec3f) -> vec3f {
     let xyz = core_to_xyz(rgb);
     let lms = xyz * mat3x3f(

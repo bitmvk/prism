@@ -1,6 +1,3 @@
-// `#include "core/cct.wgsl"`: correlated color temperature (kelvin + tint) and Bradford
-// chromatic adaptation.
-
 fn core_internal_planck_xy(t: f32) -> vec2f {
     let t1 = 1.0 / t;
     var x: f32;

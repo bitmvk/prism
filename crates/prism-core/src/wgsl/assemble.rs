@@ -18,10 +18,7 @@ pub enum Bind {
 #[derive(Clone, Debug)]
 pub struct Unit {
     pub src: String,
-    /// `src` parsed and validated, without the loop budget.
     pub module: Arc<naga::Module>,
-    /// The loop budget of its pipeline (the sum of its tools'), or `None` for core shaders
-    /// ([`crate::internal`]), which get none.
     pub budget: Option<u32>,
     pub g1: Vec<Bind>,
     pub g2: Vec<Bind>,
@@ -30,7 +27,6 @@ pub struct Unit {
 }
 
 impl Unit {
-    /// A core shader: no tool code, so no contract checks and no loop budget.
     pub(crate) fn core(src: String, module: naga::Module, g1: Vec<Bind>, g2: Vec<Bind>) -> Unit {
         let workgroup = module.entry_points[0].workgroup_size;
         let entry = module.entry_points[0].name.clone();
@@ -45,11 +41,9 @@ impl Unit {
         }
     }
 
-    /// The module to compile: [`Self::module`], with its loop budget unless `budget` is false
-    /// (a test switch, `Engine::set_loop_budget`).
-    pub fn shader(&self, budget: bool) -> naga::Module {
+    pub fn shader(&self, with_loop_budget: bool) -> naga::Module {
         let mut m = (*self.module).clone();
-        if let (Some(n), true) = (self.budget, budget) {
+        if let (Some(n), true) = (self.budget, with_loop_budget) {
             budget::apply(&mut m, n);
         }
         m
@@ -73,16 +67,13 @@ pub fn tex_format(f: TexFormat) -> wgpu::TextureFormat {
     }
 }
 
-/// Group-0 bindings the prelude declares.
 const CORE_BINDINGS: usize = 6;
 
-/// The marker for generated code.
-fn generated() -> String {
+fn generated_code_marker() -> String {
     line_marker(1, "<generated>")
 }
 
-/// Validates a tool unit, checks it against the contract and works out its budget.
-fn finish(
+fn validate_tool_unit(
     src: String,
     g1: Vec<Bind>,
     g2: Vec<Bind>,
@@ -90,7 +81,6 @@ fn finish(
     tools: &[&ToolDef],
 ) -> Result<Unit, ShaderError> {
     let module = validate(&src)?;
-    // Every binding is generated: group 0 by the prelude, groups 1 and 2 by the assembler.
     let bound = module
         .global_variables
         .iter()
@@ -134,23 +124,15 @@ fn finish(
         entry: entry.to_string(),
         workgroup,
     };
-    // The budget pass must keep the module valid; a failure here is the app's bug, but it
-    // refuses the tool rather than failing later at pipeline creation.
     validate_module(&unit.shader(true))
         .map_err(|e| ShaderError(format!("loop budget: {}", e.as_inner())))?;
     Ok(unit)
 }
 
-/// Textual checks of a tool's own WGSL (its package files; the `core/` modules it includes
-/// are the app's): no `enable` or `requires` directive (the app's prelude comes first, so a
-/// tool can't turn on language extensions), and no `core_globals` or `core_internal_*`,
-/// whose layout and behaviour may change without a contract version (tools use the
-/// `core_*` accessors).
-fn check_text(wgsl: &str, label: &str) -> Result<(), ShaderError> {
+fn check_tool_text(wgsl: &str, label: &str) -> Result<(), ShaderError> {
     static INTERNAL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let internal = INTERNAL
         .get_or_init(|| regex::Regex::new(r"\b(core_globals|core_internal_\w*)").unwrap());
-    // The file and line of each line come from the source map (`label` before a marker).
     let (mut file, mut n) = (label.to_string(), 0);
     for (code, raw) in without_comments(wgsl).lines().zip(wgsl.lines()) {
         if let Some((f, l)) = super::marker(raw) {
@@ -183,11 +165,11 @@ fn tool_block(
     base: u32,
     body: &str,
 ) -> Result<(String, Vec<Bind>), ShaderError> {
-    check_text(body, &def.id.0)?;
+    check_tool_text(body, &def.id.0)?;
     let (decls, n) = tool_decls(&def.params, base, "params");
     let src = format!(
         "{}\n{decls}\n{}\n{body}",
-        generated(),
+        generated_code_marker(),
         line_marker(1, &def.id.0)
     );
     let (block, names) = mangle_names(&src, &format!("t{i}_"))?;
@@ -236,10 +218,10 @@ pub fn pixel_unit(
          \x20   let px = vec2i(id.xy);\n\
          \x20   var c = textureLoad(core_input, px, 0);\n{body}\
          \x20   textureStore(core_out, px, c);\n}}\n",
-        generated(),
+        generated_code_marker(),
         wgsl_format(out)
     ));
-    finish(src, g1, vec![Bind::StorageTex(out)], "core_main", tools)
+    validate_tool_unit(src, g1, vec![Bind::StorageTex(out)], "core_main", tools)
 }
 
 pub(crate) fn dab_unit(def: &ToolDef) -> Result<Unit, ShaderError> {
@@ -259,10 +241,10 @@ pub(crate) fn dab_unit(def: &ToolDef) -> Result<Unit, ShaderError> {
          \x20   let m = t0_apply(vec4f(0.0), core_internal_ctx(px, t0_params.core_frame), t0_params);\n\
          \x20   textureStore(core_out, vec2i(id.xy), vec4f(m, 0.0, 0.0, 1.0));\n}}\n",
         line_marker(1, "<prelude>"),
-        generated(),
+        generated_code_marker(),
     );
     let r32 = Bind::StorageTex(wgpu::TextureFormat::R32Float);
-    finish(src, g1, vec![Bind::Texture, r32], "core_main", &[def])
+    validate_tool_unit(src, g1, vec![Bind::Texture, r32], "core_main", &[def])
 }
 
 pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
@@ -297,9 +279,9 @@ pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
          \x20       c = core_internal_sample_bicubic_texel(core_input, t);\n\
          \x20   }}\n\
          \x20   textureStore(core_out, px, c);\n}}\n",
-        generated(),
+        generated_code_marker(),
     ));
-    finish(src, g1, vec![Bind::StorageTex(WORKING)], "core_main", tools)
+    validate_tool_unit(src, g1, vec![Bind::StorageTex(WORKING)], "core_main", tools)
 }
 
 fn decl_of<'a>(graph: &'a FilterGraph, name: &str) -> Option<&'a crate::tool::TexDecl> {
@@ -329,25 +311,23 @@ impl PassForm {
 }
 
 pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit, ShaderError> {
-    check_text(&pass.wgsl, &format!("{} pass {}", def.id, pass.name))?;
+    check_tool_text(&pass.wgsl, &format!("{} pass {}", def.id, pass.name))?;
     let form = PassForm::of(&pass.wgsl);
     let uniform = match form {
         PassForm::Raw => "params",
         PassForm::Run => "core_internal_params",
     };
-    let mut src = format!("{}\n{PRELUDE}\n{}\n", line_marker(1, "<prelude>"), generated());
+    let mut src = format!("{}\n{PRELUDE}\n{}\n", line_marker(1, "<prelude>"), generated_code_marker());
     let (decls, n) = tool_decls(&def.params, 0, uniform);
     src.push_str(&format!("{decls}\n"));
     let g1: Vec<Bind> = std::iter::once(Bind::Uniform)
         .chain((1..n).map(|_| Bind::Texture))
         .collect();
     let mut g2 = Vec::new();
-    // The texture names `run` gets, in `reads` order.
-    let mut args = Vec::new();
+    let mut run_texture_args = Vec::new();
     for r in &pass.reads {
         let b = g2.len();
         let name = match r {
-            // Always bound in group 0 (the registry refuses it in `reads`).
             TexRef::Input => continue,
             TexRef::Mask => "core_mask".to_string(),
             TexRef::Intermediate(name) => {
@@ -366,7 +346,7 @@ pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit
         src.push_str(&format!(
             "@group(2) @binding({b}) var {name}: texture_2d<f32>;\n"
         ));
-        args.push(name);
+        run_texture_args.push(name);
         g2.push(Bind::Texture);
     }
     let b = g2.len();
@@ -387,9 +367,9 @@ pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit
     let entry = match form {
         PassForm::Raw => "main",
         PassForm::Run => {
-            let scalar = run_returns_scalar(&src, pass, args.len())?;
+            let scalar = run_returns_scalar(&src, pass, run_texture_args.len())?;
             let mut call = String::from("run(PassCtx(px, dims), core_internal_params");
-            for a in &args {
+            for a in &run_texture_args {
                 call.push_str(&format!(", {a}"));
             }
             call.push(')');
@@ -402,14 +382,12 @@ pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit
                  \x20   if (id.x >= dims.x || id.y >= dims.y) {{ return; }}\n\
                  \x20   let px = vec2i(id.xy);\n\
                  \x20   textureStore(core_out, px, {call});\n}}\n",
-                generated(),
+                generated_code_marker(),
             ));
             "core_main"
         }
     };
-    let unit = finish(src, g1, g2, entry, &[def])?;
-    // Names the tool declared: everything but the prelude's, the core modules' and the
-    // generated ones (which `check_tool_names` doesn't count as the tool's).
+    let unit = validate_tool_unit(src, g1, g2, entry, &[def])?;
     let generated_names = ["core_out", "core_mask", "core_internal_params", "core_main"];
     let names = super::declared_names(&unit.module);
     check_tool_names(names.iter().filter(|n| {
@@ -418,8 +396,6 @@ pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit
     Ok(unit)
 }
 
-/// Checks the signature of a `run` pass's `run` in `src` (everything but the entry point):
-/// `(ctx: PassCtx, p: Params, <reads textures>) -> vec4f | f32`. True for `-> f32`.
 fn run_returns_scalar(src: &str, pass: &Pass, reads: usize) -> Result<bool, ShaderError> {
     use naga::{ImageClass, ImageDimension, ScalarKind, TypeInner, VectorSize};
     let module = super::parse(src)?;

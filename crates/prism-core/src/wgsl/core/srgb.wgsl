@@ -1,5 +1,3 @@
-// `#include "core/srgb.wgsl"`: linear sRGB / Rec.709 primaries and the sRGB transfer curve.
-
 fn core_to_srgb_linear(rgb: vec3f) -> vec3f {
     return core_to_xyz(rgb) * mat3x3f(
         vec3f(3.2404542, -1.5371385, -0.4985314),

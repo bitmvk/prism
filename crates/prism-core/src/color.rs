@@ -439,8 +439,6 @@ impl WorkingSpace {
         self.primaries.to_xyz()
     }
 
-    /// Linear RGB in this space → CIE XYZ with a D65 white: adapted with Bradford when the
-    /// space's own white differs (what a `pick` hook gets, `docs/formats/tool-luau.md`).
     pub fn to_xyz_d65(&self) -> Mat3 {
         let adapt = if self.primaries.white == Chromaticity::D65 {
             Mat3::IDENTITY

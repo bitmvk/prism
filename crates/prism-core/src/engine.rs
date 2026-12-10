@@ -63,25 +63,14 @@ pub enum Issue {
     Advisory { at: InstanceId, msg: String },
 }
 
-/// Why the engine leaves an instance out of every render ([`Engine::skipped`]). The instance
-/// stays in the record untouched, so saving keeps it, and it runs again once its tool is
-/// back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
-    /// No tool with its id is loaded (never installed, or its source was removed).
     Missing,
-    /// It was saved with a newer version of its tool (`saved`) than the one loaded
-    /// (`loaded`), whose params it may not read (e.g. after a Revert).
     Newer { saved: u32, loaded: u32 },
-    /// The GPU was lost while it ran ([`Engine::gpu_loss_suspects`]), and the app skips it
-    /// until the user retries it ([`Engine::set_gpu_skips`]).
     GpuLost,
-    /// Its tool's `migrate` failed when the record was upgraded ([`Engine::upgrade`]), so its
-    /// params are still the older version's, which the tool can't read.
     MigrateFailed,
 }
 
-/// An instance the engine skips, and why ([`Engine::skipped`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skipped {
     pub at: InstanceId,
@@ -315,12 +304,8 @@ pub struct Engine {
     encoders: Mutex<HashMap<wgpu::TextureFormat, Arc<Encoder>>>,
     zero_tex: Img,
     pub(crate) tool_data: Mutex<ToolData>,
-    /// The dispatches the GPU hasn't finished, for [`Self::gpu_loss_suspects`].
     pub(crate) in_flight: Arc<InFlight>,
-    /// Instances render skips because the GPU was lost while they ran ([`Skip::GpuLost`]),
-    /// by photo.
     gpu_skips: Mutex<HashSet<(SourceId, InstanceId)>>,
-    /// Instances whose `migrate` failed ([`Skip::MigrateFailed`]), by photo.
     migrate_skips: Mutex<HashSet<(SourceId, InstanceId)>>,
 }
 
@@ -814,8 +799,7 @@ impl Engine {
     fn validate_with(&self, rec: &EditRecord, src: Option<&SourceImage>) -> Vec<Issue> {
         let mut issues = Vec::new();
         let err = |at: Option<InstanceId>, msg: String| Issue::Error { at, msg };
-        // An instance render skips ([`Skip`]) is not checked: it stays as it was saved.
-        let check = |inst: &Instance, issues: &mut Vec<Issue>| -> Option<Arc<ToolDef>> {
+        let check_unless_skipped = |inst: &Instance, issues: &mut Vec<Issue>| -> Option<Arc<ToolDef>> {
             let def = self.registry.tool_arc(&inst.tool)?;
             if inst.tool_version > def.version || self.migrate_failed(rec, inst) {
                 return None;
@@ -833,7 +817,6 @@ impl Engine {
             Some(def)
         };
         if let Some(raw) = &rec.raw {
-            // Nothing develops without the demosaic, so it can't be skipped.
             match self.tool_skip(&raw.demosaic) {
                 Some(Skip::Missing) => issues.push(err(
                     Some(raw.demosaic.id),
@@ -851,7 +834,7 @@ impl Engine {
                     format!("`{}` can't read this edit's settings", raw.demosaic.tool),
                 ));
             }
-            if let Some(d) = check(&raw.demosaic, &mut issues) {
+            if let Some(d) = check_unless_skipped(&raw.demosaic, &mut issues) {
                 let cfa = src.and_then(|s| match &s.pixels {
                     SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
                     _ => None,
@@ -872,7 +855,7 @@ impl Engine {
                 }
             }
             for t in &raw.tools {
-                if let Some(d) = check(t, &mut issues)
+                if let Some(d) = check_unless_skipped(t, &mut issues)
                     && (d.input != InputKind::Mosaic || matches!(d.kind, ToolKind::Demosaic(_)))
                 {
                     issues.push(err(
@@ -885,7 +868,7 @@ impl Engine {
                 }
             }
         }
-        fn walk(entries: &[StackEntry], in_mask: bool, issues: &mut Vec<Issue>, check: &CheckFn) {
+        fn walk(entries: &[StackEntry], in_mask: bool, issues: &mut Vec<Issue>, check_unless_skipped: &CheckFn) {
             let err = |at, msg| Issue::Error { at: Some(at), msg };
             let ids: Vec<Option<crate::tool::ToolId>> = entries
                 .iter()
@@ -897,7 +880,7 @@ impl Engine {
             for (idx, e) in entries.iter().enumerate() {
                 match e {
                     StackEntry::Tool(inst) => {
-                        let Some(d) = check(inst, issues) else {
+                        let Some(d) = check_unless_skipped(inst, issues) else {
                             continue;
                         };
                         if d.input == InputKind::Mosaic {
@@ -942,7 +925,7 @@ impl Engine {
                     }
                     StackEntry::Masked(ms) => {
                         for l in &ms.mask.layers {
-                            if let Some(d) = check(&l.source, issues)
+                            if let Some(d) = check_unless_skipped(&l.source, issues)
                                 && (d.output != ToolOutput::Mask || d.input == InputKind::Mask)
                             {
                                 issues.push(err(
@@ -952,19 +935,19 @@ impl Engine {
                             }
                         }
                         for m in &ms.mask.modifiers {
-                            if let Some(d) = check(m, issues)
+                            if let Some(d) = check_unless_skipped(m, issues)
                                 && d.input != InputKind::Mask
                             {
                                 issues
                                     .push(err(m.id, format!("`{}` is not a mask modifier", d.id)));
                             }
                         }
-                        walk(&ms.entries, true, issues, check);
+                        walk(&ms.entries, true, issues, check_unless_skipped);
                     }
                 }
             }
         }
-        walk(&rec.stack, false, &mut issues, &check);
+        walk(&rec.stack, false, &mut issues, &check_unless_skipped);
         let max = self.gpu.device.limits().max_texture_dimension_2d;
         for (r, b) in &rec.blobs {
             let len = b.width as u64 * b.height as u64 * b.channels as u64;
@@ -1820,7 +1803,7 @@ impl Engine {
 
     #[cfg(feature = "test-util")]
     pub fn set_loop_budget(&self, on: bool) {
-        self.pipelines.set_budget(on);
+        self.pipelines.set_loop_budget(on);
     }
 
     fn out_region(&self, plan: &Plan, long: f32, req: RenderRequest) -> Region {

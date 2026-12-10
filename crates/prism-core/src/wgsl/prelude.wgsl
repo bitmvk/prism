@@ -31,11 +31,9 @@ struct PixelCtx {
     frame: vec2f,
 }
 
-// What a filter pass written as `fn run(ctx: PassCtx, p: Params, …) -> vec4f` gets for each
-// output pixel (docs/formats/tool-shaders.md).
 struct PassCtx {
-    px: vec2i,     // tile-local output pixel (texture coordinate of the pass's output)
-    size: vec2u,   // the output texture's size in px
+    px: vec2i,
+    size: vec2u,
 }
 
 struct CoreRange { lo: f32, hi: f32, feather: f32 }
@@ -50,15 +48,10 @@ fn core_px_to_pos(px: vec2f) -> vec2f { return (px + vec2f(core_globals.origin))
 fn core_pos_to_px(pos: vec2f) -> vec2f { return pos * core_globals.scale * core_globals.long_edge - vec2f(core_globals.origin); }
 fn core_source_px(v: f32) -> f32 { return v * core_globals.source_scale; }
 fn core_frame_size() -> vec2f { return core_globals.frame; }
-// Render px per Pt unit (Pt units are fractions of the source's long edge).
 fn core_px_per_pt() -> f32 { return core_globals.scale * core_globals.long_edge; }
-// The source's long edge in full-resolution px.
 fn core_long_edge() -> f32 { return core_globals.long_edge; }
-// Absolute render px of this dispatch's tile-local (0, 0) (full-scale images).
 fn core_origin() -> vec2i { return core_globals.origin; }
-// Raw CFA pattern width and height (up to 8×8; see `core_cfa`).
 fn core_cfa_size() -> vec2u { return core_globals.cfa_size; }
-// Lens focal length as a fraction of the sensor diagonal; 0 when unknown.
 fn core_lens_focal() -> f32 { return core_globals.lens_focal; }
 fn core_probe() -> vec4f { return core_globals.probe; }
 fn core_as_shot() -> vec2f { return core_globals.as_shot; }
@@ -76,7 +69,6 @@ fn core_to_xyz(rgb: vec3f) -> vec3f { return core_globals.to_xyz * rgb; }
 fn core_from_xyz(xyz: vec3f) -> vec3f { return core_globals.from_xyz * xyz; }
 fn core_luminance(rgb: vec3f) -> f32 { return core_to_xyz(rgb).y; }
 
-// ── sampling ────────────────────────────────────────────────────────
 fn core_load(t: texture_2d<f32>, px: vec2i) -> vec4f {
     let d = vec2i(textureDimensions(t));
     return textureLoad(t, clamp(px, vec2i(0), d - 1), 0);

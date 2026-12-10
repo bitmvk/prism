@@ -550,27 +550,17 @@ fn prelude_names() -> &'static HashSet<String> {
 #[error("{0}")]
 pub struct ShaderError(pub String);
 
-// ── source map ──────────────────────────────────────────────────────
-
-/// A source-map marker: the line after it is line `line` of `file`. `#include` expansion
-/// ([`crate::package`]) and the assemblers put one wherever the text switches files, so an
-/// error in an assembled shader can name the author's file and line ([`locate`]). It is a
-/// comment, so it changes nothing else, and [`mangle`] leaves comments alone.
 pub fn line_marker(line: usize, file: &str) -> String {
     format!("{MARKER}{line} \"{file}\"")
 }
 
 const MARKER: &str = "// #line ";
 
-/// The file and line a [`line_marker`] line names, if `line` is one.
 pub(crate) fn marker(line: &str) -> Option<(&str, usize)> {
     let (n, f) = line.strip_prefix(MARKER)?.split_once(' ')?;
     Some((f.trim_matches('"'), n.parse().ok()?))
 }
 
-/// The file and line that byte `offset` of an assembled `src` came from, by the last
-/// [`line_marker`] above it (`<shader>` and the plain line number without one), and the text
-/// of that line.
 pub fn locate(src: &str, offset: usize) -> (String, usize, &str) {
     let offset = offset.min(src.len());
     let at = src[..offset].matches('\n').count();
@@ -586,8 +576,6 @@ pub fn locate(src: &str, offset: usize) -> (String, usize, &str) {
     (file, base.1 + at - base.0, text)
 }
 
-/// A naga error as text, with every location mapped to the author's file and line
-/// ([`locate`]): `file:line: message`, the source line, then the error's notes.
 fn report(src: &str, message: &str, spans: &[(std::ops::Range<usize>, String)], notes: &[String]) -> String {
     let mut out = String::new();
     match spans.first() {
@@ -632,8 +620,6 @@ fn validation_error(src: &str, e: &naga::WithSpan<naga::valid::ValidationError>)
     ShaderError(report(src, &e.as_inner().to_string(), &spans, &notes))
 }
 
-// ── mangling & validation ───────────────────────────────────────────
-
 pub fn parse(src: &str) -> Result<naga::Module, ShaderError> {
     naga::front::wgsl::parse_str(src).map_err(|e| parse_error(src, &e))
 }
@@ -644,7 +630,6 @@ pub fn validate(src: &str) -> Result<naga::Module, ShaderError> {
     Ok(module)
 }
 
-/// Validates `module` with every check on (as wgpu will). The error is boxed: it is large.
 pub(crate) fn validate_module(
     module: &naga::Module,
 ) -> Result<naga::valid::ModuleInfo, Box<naga::WithSpan<naga::valid::ValidationError>>> {
@@ -656,7 +641,6 @@ pub(crate) fn validate_module(
     .map_err(Box::new)
 }
 
-/// Byte ranges of the comments in WGSL `src` (`// …` and nested `/* … */`).
 fn comments(src: &str) -> Vec<std::ops::Range<usize>> {
     let b = src.as_bytes();
     let mut out = Vec::new();
@@ -688,8 +672,6 @@ fn comments(src: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// `src` with its comments blanked out (replaced by spaces, newlines kept), for the
-/// textual checks of a tool's WGSL.
 pub(crate) fn without_comments(src: &str) -> String {
     let mut out = src.to_string().into_bytes();
     for r in comments(src) {
@@ -706,7 +688,6 @@ pub fn mangle(block: &str, prefix: &str) -> Result<String, ShaderError> {
     Ok(mangle_names(block, prefix)?.0)
 }
 
-/// [`mangle`], also returning the names `block` declares (before the prefix).
 pub(crate) fn mangle_names(
     block: &str,
     prefix: &str,

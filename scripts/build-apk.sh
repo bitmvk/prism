@@ -38,17 +38,12 @@ CC_PATH="$(ls -1 "$NDK_BIN/$TARGET"26-clang 2>/dev/null || ls -1 "$NDK_BIN/$TARG
 TARGET_ENV="${TARGET//-/_}"
 TARGET_UPPER="$(printf '%s' "$TARGET_ENV" | tr '[:lower:]' '[:upper:]')"
 export "CC_${TARGET_ENV}=$CC_PATH"
-# Luau (prism-luau) is C++, linked with the static libc++ as prism-jxl is (the APK ships no
-# libc++_shared.so).
 export "CXX_${TARGET_ENV}=$CC_PATH++"
 export "CXXSTDLIB_${TARGET_ENV}=c++_static"
 export "AR_${TARGET_ENV}=$NDK_BIN/llvm-ar"
 export "CARGO_TARGET_${TARGET_UPPER}_LINKER=$CC_PATH"
-# Rust links with -nodefaultlibs, so clang leaves out its builtins (compiler-rt). Luau's
-# arm64 native code needs one of them (`__clear_cache`, after writing code); without the
-# archive the .so builds but fails to load on the phone.
-BUILTINS="$(ls -1 "$NDK"/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/*/lib/linux/libclang_rt.builtins-"${TARGET%%-*}"-android.a | tail -n 1)"
-export "CARGO_TARGET_${TARGET_UPPER}_RUSTFLAGS=-C link-arg=$BUILTINS"
+COMPILER_RT_BUILTINS="$(ls -1 "$NDK"/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/*/lib/linux/libclang_rt.builtins-"${TARGET%%-*}"-android.a | tail -n 1)"
+export "CARGO_TARGET_${TARGET_UPPER}_RUSTFLAGS=-C link-arg=$COMPILER_RT_BUILTINS"
 
 VERSION="$(awk -F'"' '/android:versionName=/{print $2; exit}' "$ROOT/crates/prism-android/AndroidManifest.xml")"
 echo "Building prism-android $VERSION ($TARGET, release)..."

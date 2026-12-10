@@ -97,17 +97,12 @@ impl Registry {
         Ok(())
     }
 
-    /// Registers `def` in place of the tool with its id, if there is one (an installed
-    /// package over a compiled-in built-in). A tool that fails the checks of
-    /// [`Self::add_tool`] leaves the registry as it was.
     pub fn replace_tool(&mut self, def: ToolDef) -> Result<(), RegisterError> {
         self.check(&def)?;
         self.tools.insert(def.id.clone(), Arc::new(def));
         Ok(())
     }
 
-    /// Checks `def` as [`Self::add_tool`] does, its shaders assembled and validated, without
-    /// registering it.
     pub fn check(&self, def: &ToolDef) -> Result<(), RegisterError> {
         let invalid = |msg: String| RegisterError::Invalid {
             tool: def.id.clone(),
@@ -439,7 +434,6 @@ mod tests {
         }
     }
 
-    /// A one-pass filter that copies the mask (when it reads it) or the input to `out`.
     fn filter(id: &str, input: InputKind, output: ToolOutput, reads: Vec<TexRef>) -> ToolDef {
         let (src, format) = match (reads.first(), output) {
             (Some(TexRef::Mask), _) => ("textureLoad(core_mask, p, 0)", TexFormat::R32f),
