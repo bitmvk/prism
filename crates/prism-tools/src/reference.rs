@@ -104,11 +104,11 @@ pub(crate) fn white_balance_on_change(def: &ToolDef) -> OnChangeFn {
             );
             wb.as_shot(ctx)
         } else {
-            return Some(p);
+            return Ok(p);
         };
         p.set("temperature", temperature);
         p.set("tint", tint);
-        Some(p)
+        Ok(p)
     })
 }
 

@@ -447,9 +447,10 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
             }
             "on_change" => {
                 cb.on_change = Some(Arc::new(move |p, ctx, path: &ParamPath| {
-                    s.propose(hook, ON_CHANGE_TIME, p, |a, f, t| {
+                    let proposed = s.try_propose(hook, ON_CHANGE_TIME, p, |a, f, t| {
                         f.call::<()>((t, a.ctx(ctx)?, path.to_string()))
-                    })
+                    })?;
+                    Ok(proposed.unwrap_or_else(|| p.clone()))
                 }))
             }
             "lens_warp" => {
@@ -604,12 +605,23 @@ impl Script {
         time: Duration,
         f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>,
     ) -> Option<R> {
+        self.try_call_timed(hook, time, f).ok().flatten()
+    }
+
+    fn try_call_timed<R>(
+        &self,
+        hook: &str,
+        time: Duration,
+        f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>,
+    ) -> Result<Option<R>, String> {
         if hooks_off(&self.tool) {
-            return None;
+            return Ok(None);
         }
-        let mut lease = self.lease()?;
+        let mut lease = self.lease().ok_or_else(|| format!("{}'s Luau did not load", self.name))?;
         let vm = lease.vm.as_mut().expect("held until dropped");
-        let func = vm.hooks.get(hook)?;
+        let Some(func) = vm.hooks.get(hook) else {
+            return Ok(None);
+        };
         let mut args = Args {
             lua: &vm.lua,
             specs: &self.specs,
@@ -617,10 +629,11 @@ impl Script {
             lens_profile: &self.app.lens_profile,
         };
         match timed(&vm.clock, time, || f(&mut args, func)) {
-            Ok(r) => Some(r),
+            Ok(r) => Ok(Some(r)),
             Err(e) => {
-                report(&self.tool, &self.name, describe(&e, vm.limits.heap_bytes));
-                None
+                let message = describe(&e, vm.limits.heap_bytes);
+                report(&self.tool, &self.name, message.clone());
+                Err(message)
             }
         }
     }
@@ -703,7 +716,17 @@ impl Script {
         p: &Params,
         f: impl FnOnce(&mut Args, &Function, Table) -> mlua::Result<()>,
     ) -> Option<Params> {
-        self.call_timed(hook, time, |a, func| {
+        self.try_propose(hook, time, p, f).ok().flatten()
+    }
+
+    fn try_propose(
+        &self,
+        hook: &str,
+        time: Duration,
+        p: &Params,
+        f: impl FnOnce(&mut Args, &Function, Table) -> mlua::Result<()>,
+    ) -> Result<Option<Params>, String> {
+        self.try_call_timed(hook, time, |a, func| {
             let t = a.writable_params(p)?;
             f(a, func, t.clone())?;
             conv(params_from_lua(a.specs, &t, p))

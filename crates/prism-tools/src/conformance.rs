@@ -31,9 +31,7 @@ fn assert_no_luau_hook_failed() {
 }
 
 fn run_on_change(hook: &OnChangeFn, p: &mut Params, c: &Ctx, path: &ParamPath) {
-    if let Some(proposed) = hook(p, c, path) {
-        *p = proposed;
-    }
+    *p = hook(p, c, path).expect("the on_change hook succeeds");
 }
 
 fn bit_identical<T: std::fmt::Debug>(a: &T, b: &T) -> bool {

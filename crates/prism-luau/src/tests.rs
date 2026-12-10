@@ -517,18 +517,32 @@ fn on_change_gets_the_path() {
 }
 
 #[test]
+fn an_on_change_proposal_that_fails_validation_refuses_the_write() {
+    let def = tool("t.change_bad", "return { on_change = function(p) p.amount = 'loud' end }").unwrap();
+    let mut p = def.default_params();
+    let before = p.clone();
+    let err = def.apply_param(&mut p, &ctx(), &"band.hue".into(), ParamValue::Float(90.0)).unwrap_err();
+    assert!(matches!(err, prism_core::params::ParamError::HookFailed { .. }), "{err}");
+    assert_eq!(p, before, "neither the user's write nor the proposal lands");
+    assert_eq!(errors_of("t.change_bad").len(), 1, "the failure is reported");
+}
+
+#[test]
 fn on_change_has_a_longer_limit() {
     let spin = "function(p) if p.amount > 0.5 then while true do end end end";
     let def = tool("t.change_slow", &format!("return {{ on_change = {spin}, drag = {spin} }}")).unwrap();
     let mut p = def.default_params();
+    let before = p.clone();
     let t = Instant::now();
-    def.apply_param(&mut p, &ctx(), &"amount".into(), ParamValue::Float(1.0)).unwrap();
+    def.apply_param(&mut p, &ctx(), &"amount".into(), ParamValue::Float(1.0)).unwrap_err();
     let spent = t.elapsed();
+    assert_eq!(p, before, "a timed-out on_change refuses the write");
     let errs = errors_of("t.change_slow");
     assert!(errs.len() == 1 && errs[0].contains("ran longer than 100 ms"), "{errs:?}");
     assert!(spent >= ON_CHANGE_TIME && spent < ON_CHANGE_TIME * 5, "{spent:?}");
+    let mut spinning = before.with("amount", 1.0f32);
     let t = Instant::now();
-    (def.callbacks.drag.as_ref().unwrap())(&mut p, &ctx(), "x", Pt::new(0.0, 0.0));
+    (def.callbacks.drag.as_ref().unwrap())(&mut spinning, &ctx(), "x", Pt::new(0.0, 0.0));
     let spent = t.elapsed();
     assert!(spent >= HOOK_TIME && spent < ON_CHANGE_TIME, "{spent:?}");
 }

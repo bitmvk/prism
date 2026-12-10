@@ -161,7 +161,7 @@ fn raw_block_instances_have_a_source_frame_context() {
     let seen_cb = seen.clone();
     def.callbacks.on_change = Some(Arc::new(move |params, ctx, _path| {
         *seen_cb.lock().unwrap() = Some(ctx.clone());
-        Some(params.clone())
+        Ok(params.clone())
     }));
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();

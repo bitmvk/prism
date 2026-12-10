@@ -2924,7 +2924,9 @@ impl Engine {
             None => None,
         };
         let inst = rec.find_mut(id).expect("found above");
-        def.apply_param_with(&mut inst.params, path, value, || ctx)?;
+        def.apply_param_with(&mut inst.params, path, value, || {
+            ctx.expect("set_param builds the context whenever the tool has on_change")
+        })?;
         Ok(())
     }
 

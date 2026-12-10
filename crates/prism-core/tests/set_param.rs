@@ -288,7 +288,7 @@ fn partial_struct_values_fail_without_panicking() {
         };
         group.remove("y");
         p.set("group", ParamValue::Struct(group));
-        Some(p)
+        Ok(p)
     })));
     let mut p = bad_on_change_removes_a_field.default_params();
     let before = p.clone();
@@ -422,7 +422,7 @@ fn on_change_that_deletes_the_changed_list_item_rolls_back() {
     let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &Params, _: &Ctx, _: &ParamPath| {
         let mut p = p.clone();
         p.set("list", Vec::<ParamValue>::new());
-        Some(p)
+        Ok(p)
     })));
     let mut p = def.default_params();
     let before = p.clone();
@@ -452,7 +452,7 @@ fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
                 let b = p.get::<f32>("b").unwrap();
                 p.set("a", b / 10.0);
             }
-        Some(p)
+        Ok(p)
     },
     )));
     let mut p = def.default_params();
@@ -489,7 +489,7 @@ fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
                 p.set("a", 0.0f32);
                 p.set("mode", OptionKey::new("three"));
             }
-        Some(p)
+        Ok(p)
     },
     )));
     let mut p = def.default_params();
@@ -501,7 +501,7 @@ fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
     let bad_on_change_leaves_b_out_of_range = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &Params, _: &Ctx, _: &ParamPath| {
         let mut p = p.clone();
         p.set("b", 1000.0f32);
-        Some(p)
+        Ok(p)
     })));
     let mut p = bad_on_change_leaves_b_out_of_range.default_params();
     let before = p.clone();
@@ -516,6 +516,23 @@ fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
         p, before,
         "nothing is written when on_change breaks the schema"
     );
+}
+
+#[test]
+fn a_failing_on_change_refuses_the_write_and_leaves_params_untouched() {
+    let failing = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: &Params, _: &Ctx, _: &ParamPath| {
+        Err("the hook could not run".to_string())
+    })));
+    let mut p = failing.default_params();
+    let before = p.clone();
+    let err = failing
+        .apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(1.0))
+        .unwrap_err();
+    assert!(
+        matches!(err, ParamError::HookFailed { ref reason, .. } if reason == "the hook could not run"),
+        "{err:?}"
+    );
+    assert_eq!(p, before, "the user's write is refused too");
 }
 
 #[test]

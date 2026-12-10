@@ -852,8 +852,8 @@ pub enum ParamError {
     },
     #[error("`{path}`: value is not finite")]
     NotFinite { path: String },
-    #[error("`{path}`: the tool's on_change needs the tool's context, which is not available")]
-    NoContext { path: String },
+    #[error("`{path}`: the tool's on_change failed: {reason}")]
+    HookFailed { path: String, reason: String },
     #[error("`{path}`: the tool's on_change left an invalid value at `{at}`")]
     Callback { path: String, at: String },
 }

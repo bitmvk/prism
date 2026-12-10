@@ -438,7 +438,7 @@ pub type StrokeFn = Arc<dyn Fn(&mut Params, &Ctx, StrokeEvent) + Send + Sync>;
 pub type LensWarpFn = Arc<dyn Fn(&Params) -> LensWarpParts + Send + Sync>;
 pub type IdentityFn = Arc<dyn Fn(&Params) -> bool + Send + Sync>;
 pub type MigrateFn = Arc<dyn Fn(u32, Params) -> Result<Params, String> + Send + Sync>;
-pub type OnChangeFn = Arc<dyn Fn(&Params, &Ctx, &ParamPath) -> Option<Params> + Send + Sync>;
+pub type OnChangeFn = Arc<dyn Fn(&Params, &Ctx, &ParamPath) -> Result<Params, String> + Send + Sync>;
 pub type StatusFn = Arc<dyn Fn(&Params, &Ctx, Option<&ProbeValue>) -> Option<String> + Send + Sync>;
 pub type PickFn = Arc<dyn Fn(&Params, &Ctx, [f32; 3], bool) -> Picked + Send + Sync>;
 
@@ -658,7 +658,7 @@ impl ToolDef {
         path: &ParamPath,
         value: ParamValue,
     ) -> Result<(), ParamError> {
-        self.apply_param_with(params, path, value, || Some(ctx.clone()))
+        self.apply_param_with(params, path, value, || ctx.clone())
     }
 
     pub(crate) fn apply_param_with(
@@ -666,25 +666,22 @@ impl ToolDef {
         params: &mut Params,
         path: &ParamPath,
         value: ParamValue,
-        ctx: impl FnOnce() -> Option<Ctx>,
+        ctx_for_on_change: impl FnOnce() -> Ctx,
     ) -> Result<(), ParamError> {
         self.check_param(path, &value)?;
-        let linked = match &self.callbacks.on_change {
-            Some(on_change) => {
-                let ctx = ctx().ok_or_else(|| ParamError::NoContext { path: path.to_string() })?;
-                Some((on_change, ctx, value.clone()))
-            }
-            None => None,
+        let Some(on_change) = &self.callbacks.on_change else {
+            return self.params.replace_at(params, path, value).map(|_| ());
         };
+        let written = value.clone();
         let replaced = self.params.replace_at(params, path, value)?;
-        let Some((on_change, ctx, written)) = linked else {
-            return Ok(());
-        };
-        let Some(mut proposed) = on_change(params, &ctx, path) else {
-            return Ok(());
-        };
-        match self.settle_proposal(&mut proposed, path, written) {
-            Ok(()) => {
+        let settled = on_change(params, &ctx_for_on_change(), path)
+            .map_err(|reason| ParamError::HookFailed {
+                path: path.to_string(),
+                reason,
+            })
+            .and_then(|mut proposed| self.settle_proposal(&mut proposed, path, written).map(|()| proposed));
+        match settled {
+            Ok(proposed) => {
                 *params = proposed;
                 Ok(())
             }
