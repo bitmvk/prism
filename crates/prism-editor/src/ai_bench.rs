@@ -340,9 +340,9 @@ fn result_row(i: usize, r: &BenchRow) -> El {
             };
             let mut d = format!(
                 "median {}{per} · first {} · load {}",
-                secs(tm.median),
-                secs(tm.first),
-                secs(tm.load)
+                secs(tm.median_s),
+                secs(tm.first_s),
+                secs(tm.load_s)
             );
             if let (Some(iou), Some(mae)) = (tm.iou, tm.mae) {
                 let what = if tm.tiles.is_some() { "band diff" } else { "mean diff" };

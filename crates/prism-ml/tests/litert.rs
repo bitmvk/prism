@@ -1,9 +1,3 @@
-//! LiteRT on the host with tiny real models (`fixtures/brightness.tflite`, the twin of
-//! `brightness.onnx`, the two-input `fixtures/matting.tflite` and the one-input
-//! `fixtures/matting-image.tflite`). Needs the host's `libLiteRt.so`: `PRISM_LITERT_LIB`, or the one
-//! `scripts/fetch-litert.sh` puts under `target/litert/linux_x86_64/`; without it the tests
-//! say so and pass.
-
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::tool::CpuImage;
@@ -16,7 +10,6 @@ fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brightness.tflite")
 }
 
-/// Points LiteRT at the host library; false when there is none.
 fn have_litert() -> bool {
     if std::env::var_os("PRISM_LITERT_LIB").is_none() {
         let lib = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -25,8 +18,8 @@ fn have_litert() -> bool {
             eprintln!("no host libLiteRt.so: run scripts/fetch-litert.sh");
             return false;
         }
-        // SAFETY: set before any thread reads the environment (LiteRT loads once, lazily).
-        unsafe { std::env::set_var("PRISM_LITERT_LIB", lib) };
+        let set_before_litert_loads_once_lazily = lib;
+        unsafe { std::env::set_var("PRISM_LITERT_LIB", set_before_litert_loads_once_lazily) };
     }
     true
 }
@@ -38,7 +31,6 @@ fn runs_on_the_cpu() {
     }
     let mut m = Model::open(&fixture(), Accelerator::Cpu, None).unwrap();
     assert_eq!(m.input_shape(), [1, 64, 64, 3]);
-    // Bright left half, dark right half.
     let input: Vec<f32> = (0..64 * 64)
         .flat_map(|i| {
             let v = if i % 64 < 32 { 0.9 } else { 0.1 };
@@ -71,7 +63,6 @@ fn a_wrong_size_input_is_refused() {
     assert!(m.run(&[0.0; 3], 0).is_err());
 }
 
-/// The store runs a `.tflite` model through LiteRT: a bright left half is selected.
 #[test]
 fn the_store_runs_a_tflite_model() {
     use prism_tools::ai_mask::{MaskRunner, Quality};
@@ -99,8 +90,8 @@ fn the_store_runs_a_tflite_model() {
     )
     .unwrap();
     assert_eq!(s.installed().len(), 1);
-    // A `.tflite` has no default target on the host (`Manifest::targets`).
-    s.set_targets("test.brightness", vec![Accelerator::Cpu]);
+    let a_tflite_has_no_default_target_on_the_host = vec![Accelerator::Cpu];
+    s.set_targets("test.brightness", a_tflite_has_no_default_target_on_the_host);
     let size = Size::new(64, 64);
     let image = CpuImage {
         size,
@@ -114,7 +105,6 @@ fn the_store_runs_a_tflite_model() {
             })
             .collect(),
     };
-    // On the CPU, as set above.
     {
         let mask = s
             .run(
@@ -134,8 +124,6 @@ fn the_store_runs_a_tflite_model() {
     let _ = std::fs::remove_dir_all(s.dir());
 }
 
-/// The performance test runs the ONNX reference on the CPU and the `.tflite` on the CPU,
-/// times both, and finds the same mask.
 #[test]
 fn the_performance_test_times_and_compares() {
     use prism_ml::bench::{BenchRow, BenchSpec};
@@ -166,7 +154,6 @@ fn the_performance_test_times_and_compares() {
             .install_from(&e.manifest, &e.sha256, &mut src, 1, &|_, _| {}, &none)
             .unwrap();
     }
-    // A photo with a bright left half.
     let img = image::RgbImage::from_fn(80, 60, |x, _| {
         image::Rgb([if x < 40 { 230 } else { 10 }; 3])
     });
@@ -178,14 +165,10 @@ fn the_performance_test_times_and_compares() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].label, "Brightness ONNX · CPU");
     let t = rows[1].result.as_ref().unwrap();
-    assert!(t.median > 0.0 && t.load > 0.0);
+    assert!(t.median_s > 0.0 && t.load_s > 0.0);
     assert!(t.iou.unwrap() > 0.99 && t.mae.unwrap() < 0.01, "{t:?}");
 }
 
-/// The performance test on real files, on the host's CPU (no GPU or NPU here): IS-Net's
-/// ONNX (the reference) and `.tflite` files. Run with
-/// `PRISM_BENCH_PHOTO=<jpg> PRISM_BENCH_ONNX=<onnx> PRISM_BENCH_TFLITE=<a.tflite>:<b.tflite>
-/// cargo test --release -p prism-ml --test litert real_bench -- --ignored --nocapture`.
 #[test]
 #[ignore]
 fn real_bench() {
@@ -246,17 +229,9 @@ fn real_bench() {
         println!("{}: {:?}", r.label, r.result)
     })
     .unwrap();
-    // The model copies are large, and /tmp may be memory.
-    let _ = std::fs::remove_dir_all(&dir);
+    let _large_model_copies_and_tmp_may_be_memory = std::fs::remove_dir_all(&dir);
 }
 
-/// A real `.tflite` model through Prism's own path on the host CPU (photo → input tensor →
-/// LiteRT → mask), checked against the original model's mask from the export script
-/// (`models/export/<model>_litert.py reference`, raw little-endian f32 at the model's
-/// output size). Run with `PRISM_ML_MODEL=<x.tflite> PRISM_ML_MANIFEST=<manifest.json>
-/// PRISM_ML_PHOTO=<jpg> PRISM_ML_REFERENCE=<mask.f32> cargo test --release -p prism-ml --test
-/// litert real_tflite_model -- --ignored --nocapture`. The input resampling differs from the
-/// script's (box filter here, PIL bilinear there), so the masks agree closely, not exactly.
 #[test]
 #[ignore]
 fn real_tflite_model() {
@@ -328,32 +303,28 @@ fn real_tflite_model() {
         let iou = inter as f64 / union.max(1) as f64;
         let mae = diff / reference.len() as f64;
         println!("run {i}: {took:?}, IoU {iou:.4}, mean diff {mae:.4}");
-        assert!(iou > 0.95 && mae < 0.03, "IoU {iou}, mean diff {mae}");
+        assert!(
+            iou > 0.95 && mae < 0.03,
+            "close, not exact, as input resampling differs from the export script's (box \
+             filter here, PIL bilinear there): IoU {iou}, mean diff {mae}"
+        );
     }
-    // The model copy is large, and /tmp may be memory.
-    let _ = std::fs::remove_dir_all(&dir);
+    let _large_model_copy_and_tmp_may_be_memory = std::fs::remove_dir_all(&dir);
 }
 
-/// `fixtures/matting.tflite` (`make_matting_tflite.py`): a stand-in for FBA's tile files,
-/// 64 px tiles, inputs `dist` then `image` (FBA's order reversed), output `matte` with
-/// alpha = d_bg / (d_bg + d_fg).
 fn matting_fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting.tflite")
 }
 const MATTING_SHA: &str = "6b22f70397fd6aacd914c4f0009e5be10349e13c8ecf25d743694b20436c0633";
-/// `fixtures/matting-image.tflite` (`make_matting_image_tflite.py`): a stand-in for MODNet's
-/// tile file, input `image` only, alpha = the mean of its channels.
 const MATTING_IMAGE_SHA: &str = "17eedffd5a18279e0052afe170ac4ba0c498ac8203416483fbfe94be13ea8a98";
 const T: usize = 64;
 
-/// `dist` with every pixel `bg` px from the background and `fg` from the foreground.
 fn dist(bg: f32, fg: f32) -> Vec<f32> {
     let mut d = vec![bg; 2 * T * T];
     d[T * T..].fill(fg);
     d
 }
 
-/// Inputs are fed by their names in the model's signature, whatever their order.
 #[test]
 fn a_two_input_model_is_fed_by_name() {
     if !have_litert() {
@@ -371,7 +342,6 @@ fn a_two_input_model_is_fed_by_name() {
     assert!((out[T * T] - 0.5).abs() < 1e-5, "F {}", out[T * T]);
 }
 
-/// A wrong name, a missing input and a wrong size are refused before the model runs.
 #[test]
 fn named_inputs_are_checked() {
     if !have_litert() {
@@ -390,7 +360,6 @@ fn named_inputs_are_checked() {
     assert!(m.run_named(&[("image", &image), ("dist", &d)], 0).is_ok());
 }
 
-/// A matting manifest for the fixture: kind `matting`, 64 px tiles.
 fn matting_manifest(id: &str) -> prism_ml::Manifest {
     serde_json::from_str(&format!(
         r#"{{"id":"{id}","name":"Matting","kind":"matting","format":"tflite",
@@ -399,8 +368,6 @@ fn matting_manifest(id: &str) -> prism_ml::Manifest {
     .unwrap()
 }
 
-/// The store runs an installed matting file on a tile and returns its alpha; a file that
-/// isn't installed is refused.
 #[test]
 fn the_store_runs_a_matting_tile() {
     if !have_litert() {
@@ -425,15 +392,18 @@ fn the_store_runs_a_matting_tile() {
         data: vec![[0.2, 0.2, 0.2, 1.0]; T * T],
     };
     let ws = WorkingSpace::default();
-    // A `.tflite` has no default target on the host ([`prism_ml::Manifest::targets`]).
-    s.set_targets("test.matting", vec![Accelerator::Cpu]);
+    let a_tflite_has_no_default_target_on_the_host = vec![Accelerator::Cpu];
+    s.set_targets("test.matting", a_tflite_has_no_default_target_on_the_host);
     let out = s.run_matting("test.matting", &image, &ws, &dist(3.0, 1.0)).unwrap();
     assert_eq!(out.alpha.len(), T * T);
-    assert!((out.alpha[0] - 0.75).abs() < 1e-4, "{}", out.alpha[0]);
+    assert!(
+        (out.alpha[0] - 0.75).abs() < 1e-4,
+        "the fixture's alpha is d_bg / (d_bg + d_fg): {}",
+        out.alpha[0]
+    );
     assert!(out.trimap, "the file reads the distance maps");
     assert!(s.run_matting("test.other", &image, &ws, &dist(3.0, 1.0)).is_err());
 
-    // A file that reads only the photo (as MODNet does) gets no distance maps.
     let bytes = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting-image.tflite"),
     )
@@ -451,15 +421,15 @@ fn the_store_runs_a_matting_tile() {
     s.set_targets("test.image-only", vec![Accelerator::Cpu]);
     let out = s.run_matting("test.image-only", &image, &ws, &dist(3.0, 1.0)).unwrap();
     assert!(!out.trimap);
-    // The mean of the tile's sRGB channels: linear 0.2 is sRGB 0.4845.
-    assert!((out.alpha[0] - 0.4845).abs() < 1e-3, "{}", out.alpha[0]);
+    assert!(
+        (out.alpha[0] - 0.4845).abs() < 1e-3,
+        "the image-only fixture's alpha is the mean of the tile's sRGB channels, and linear \
+         0.2 is sRGB 0.4845: {}",
+        out.alpha[0]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The performance test's matting cases: the spec's mask is downloaded with the photo (and
-/// counted in what is left to download); each file runs every band tile of the photo at
-/// 2000 px and is compared with the reference in the band. Without a mask, a matting row
-/// says so.
 #[test]
 fn the_performance_test_runs_matting_cases() {
     use prism_ml::bench::{BenchRow, BenchSpec};
@@ -502,7 +472,6 @@ fn the_performance_test_runs_matting_cases() {
         (store.install_from(&e.manifest, &e.sha256, &mut src, 1, &|_, _| {}, &AtomicBool::new(false)))
             .unwrap();
     }
-    // A photo and its mask: the subject is the left half.
     let (w, h) = (80, 60);
     image::RgbImage::from_fn(w, h, |x, _| image::Rgb([if x < 40 { 230 } else { 10 }; 3]))
         .save_with_format(dir.join("photo"), image::ImageFormat::Png)
@@ -512,11 +481,10 @@ fn the_performance_test_runs_matting_cases() {
         spec.run(&store, "Matting", &mut |r| rows.push(r)).unwrap();
         rows
     };
-    // No mask downloaded: each matting row says why it couldn't run.
     let rows = run(&with_mask);
     assert_eq!(rows.len(), 2);
     let e = rows[0].result.as_ref().unwrap_err();
-    assert!(e.contains("no mask"), "{e}");
+    assert!(e.contains("no mask"), "each matting row says why it couldn't run: {e}");
 
     image::GrayImage::from_fn(w, h, |x, _| image::Luma([if x < 40 { 255 } else { 0 }]))
         .save_with_format(dir.join("mask"), image::ImageFormat::Png)
@@ -524,9 +492,12 @@ fn the_performance_test_runs_matting_cases() {
     assert_eq!(with_mask.missing_bytes(&store, "Matting"), 0);
     let rows = run(&with_mask);
     let reference = rows[0].result.as_ref().unwrap();
-    // 2000 × 1500 px; the edge at x = 1000 crosses the middle column of 64 px tiles.
     let tiles = reference.tiles.unwrap();
-    assert!(tiles >= 28, "{tiles} tiles");
+    assert!(
+        tiles >= 28,
+        "at 2000 × 1500 px the edge at x = 1000 crosses the middle column of 64 px tiles: \
+         {tiles} tiles"
+    );
     assert_eq!(reference.mae, None, "the reference has nothing to compare with");
     let other = rows[1].result.as_ref().unwrap();
     assert_eq!(other.tiles, Some(tiles));

@@ -1,6 +1,3 @@
-//! Installed models: one folder per model under the store's directory, holding the model
-//! file (`model.onnx` or `model.tflite`, as its manifest's format says) and `manifest.json`.
-
 use crate::catalog::CatalogEntry;
 use crate::image;
 use crate::litert::{self, Accelerator};
@@ -20,33 +17,30 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const MANIFEST_FILE: &str = "manifest.json";
-/// Where LiteRT keeps NPU compilations, so a model compiles once per device.
-const COMPILER_CACHE: &str = ".litert-cache";
+const LITERT_CACHE_SO_NPU_MODELS_COMPILE_ONCE_PER_DEVICE: &str = ".litert-cache";
 
-/// An installed model.
+pub(crate) struct MattingOutput {
+    pub(crate) shape: Vec<usize>,
+    pub(crate) values: Vec<f32>,
+    pub(crate) fed_distance_maps: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Installed {
     pub manifest: Manifest,
-    /// Size of the model file on disk.
     pub bytes: u64,
 }
 
-/// Bytes done and total (0 when the server did not say) of a download.
 pub type Progress<'a> = &'a dyn Fn(u64, u64);
 
-/// The models installed under one directory, and the session of the model run last (kept
-/// so running the same model again does not reload it; one at a time, as they are large).
 pub struct ModelStore {
     dir: PathBuf,
-    session: Mutex<Option<(String, Accelerator, Session)>>,
+    last_run_kept_alone_as_models_are_large: Mutex<Option<(String, Accelerator, Session)>>,
     running: Mutex<Running>,
-    /// Models that failed to load on an accelerator, and why: later runs skip it.
-    unsupported: Mutex<HashMap<(String, Accelerator), String>>,
-    /// Where each model runs, by id, in the order tried ([`ModelStore::set_targets`]).
+    failed_loads_skipped_later: Mutex<HashMap<(String, Accelerator), String>>,
     targets: Mutex<HashMap<String, Vec<Accelerator>>>,
 }
 
-/// A loaded model.
 #[derive(Clone)]
 enum Session {
     #[cfg(not(target_os = "android"))]
@@ -54,48 +48,39 @@ enum Session {
     LiteRt(Arc<Mutex<litert::Model>>),
 }
 
-/// The cancel token runs check ([`ModelStore::set_cancel`]), and the ONNX Runtime options of
-/// the run in flight, through which [`ModelStore::cancel`] stops it mid-graph.
 #[derive(Default)]
 struct Running {
     token: Option<Arc<AtomicBool>>,
     #[cfg(not(target_os = "android"))]
-    opts: Option<Arc<ort::session::RunOptions>>,
+    ort_options_of_run_in_flight: Option<Arc<ort::session::RunOptions>>,
 }
 
 impl ModelStore {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
-            session: Mutex::new(None),
+            last_run_kept_alone_as_models_are_large: Mutex::new(None),
             running: Mutex::default(),
-            unsupported: Mutex::default(),
+            failed_loads_skipped_later: Mutex::default(),
             targets: Mutex::default(),
         }
     }
 
-    /// Makes `targets` where model `id` runs from now on, tried in order
-    /// ([`MaskRunner::run`]); without it, a model runs on its manifest's default targets
-    /// ([`Manifest::targets`]).
     pub fn set_targets(&self, id: &str, targets: Vec<Accelerator>) {
         lock(&self.targets).insert(id.to_string(), targets);
     }
 
-    /// Makes `token` the cancel token of the runs that follow (models run one at a time):
-    /// once [`ModelStore::cancel`] sets it, they answer [`MlError::Cancelled`].
     pub fn set_cancel(&self, token: Arc<AtomicBool>) {
         lock(&self.running).token = Some(token);
     }
 
-    /// Sets `token`, stopping the run in flight when it is that token's (a LiteRT run checks
-    /// it itself).
     pub fn cancel(&self, token: &Arc<AtomicBool>) {
         token.store(true, Ordering::SeqCst);
         #[cfg(not(target_os = "android"))]
         {
             let r = lock(&self.running);
             if r.token.as_ref().is_some_and(|t| Arc::ptr_eq(t, token))
-                && let Some(opts) = &r.opts
+                && let Some(opts) = &r.ort_options_of_run_in_flight
             {
                 let _ = opts.terminate();
             }
@@ -110,7 +95,6 @@ impl ModelStore {
         self.dir.join(id)
     }
 
-    /// The installed models, by name.
     pub fn installed(&self) -> Vec<Installed> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return Vec::new();
@@ -123,7 +107,6 @@ impl ModelStore {
         out
     }
 
-    /// The installed model `id`.
     pub fn get(&self, id: &str) -> Option<Installed> {
         self.read(id)
     }
@@ -138,8 +121,6 @@ impl ModelStore {
         (manifest.id == id && manifest.validate().is_ok()).then_some(Installed { manifest, bytes })
     }
 
-    /// Downloads `entry` and installs it, replacing an installed copy. The file is checked
-    /// against the catalog's sha256 before it replaces anything. `cancel` stops it.
     pub fn install(
         &self,
         entry: &CatalogEntry,
@@ -166,7 +147,6 @@ impl ModelStore {
         )
     }
 
-    /// [`Self::install`] reading the model file from `src` (downloads, tests).
     pub fn install_from(
         &self,
         manifest: &Manifest,
@@ -222,7 +202,6 @@ impl ModelStore {
         Ok(())
     }
 
-    /// Deletes the installed model `id`.
     pub fn remove(&self, id: &str) -> Result<()> {
         self.drop_session(id);
         match std::fs::remove_dir_all(self.folder(id)) {
@@ -232,30 +211,27 @@ impl ModelStore {
     }
 
     fn drop_session(&self, id: &str) {
-        let mut s = lock(&self.session);
+        let mut s = lock(&self.last_run_kept_alone_as_models_are_large);
         if s.as_ref().is_some_and(|(k, _, _)| k == id) {
             *s = None;
         }
     }
 
-    /// The loaded model `m` (on `accelerator`, for a `.tflite`), loading it when it is not
-    /// the one loaded last.
     fn session(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {
-        let mut s = lock(&self.session);
+        let mut s = lock(&self.last_run_kept_alone_as_models_are_large);
         if let Some((k, a, sess)) = s.as_ref()
             && *k == m.id
             && *a == accelerator
         {
             return Ok(sess.clone());
         }
-        *s = None; // Free the previous model before loading the next.
+        let free_the_previous_model_before_loading_the_next = s.take();
+        drop(free_the_previous_model_before_loading_the_next);
         let sess = self.open(m, accelerator)?;
         *s = Some((m.id.clone(), accelerator, sess.clone()));
         Ok(sess)
     }
 
-    /// Loads `m` on `accelerator` (the performance test times it); for a `.tflite`, whether
-    /// every op runs on that accelerator.
     pub(crate) fn load(&self, m: &Manifest, accelerator: Accelerator) -> Result<Option<bool>> {
         Ok(match self.session(m, accelerator)? {
             #[cfg(not(target_os = "android"))]
@@ -277,16 +253,13 @@ impl ModelStore {
                 )));
             }
             Format::Tflite => {
-                let cache = self.dir.join(COMPILER_CACHE);
+                let cache = self.dir.join(LITERT_CACHE_SO_NPU_MODELS_COMPILE_ONCE_PER_DEVICE);
                 let model = litert::Model::open(&path, accelerator, Some(&cache))?;
                 Session::LiteRt(Arc::new(Mutex::new(model)))
             }
         })
     }
 
-    /// Runs model `id` on `image` and returns its mask at the model's output size. It tries
-    /// `targets` in order, going on to the next when one fails to load or run; a failed load
-    /// is remembered, so later runs skip that target.
     pub fn run_model(
         &self,
         id: &str,
@@ -314,26 +287,22 @@ impl ModelStore {
         mask_from_output(&m, &shape, &values)
     }
 
-    /// Loads `m` on `accel`, unless it failed to load there before; a failed load is
-    /// remembered, so later runs skip that target.
     fn load_on(&self, m: &Manifest, accel: Accelerator) -> Result<()> {
         let key = (m.id.clone(), accel);
-        if let Some(e) = lock(&self.unsupported).get(&key) {
+        if let Some(e) = lock(&self.failed_loads_skipped_later).get(&key) {
             return Err(MlError::Runtime(e.clone()));
         }
         match self.load(m, accel) {
             Err(MlError::Cancelled) => Err(MlError::Cancelled),
             Err(e) => {
                 eprintln!("prism: {} does not load on the {}: {e}", m.name, accel.name());
-                lock(&self.unsupported).insert(key, reason(&e));
+                lock(&self.failed_loads_skipped_later).insert(key, reason(&e));
                 Err(e)
             }
             Ok(_) => Ok(()),
         }
     }
 
-    /// Where `m` runs, in order: as [`Self::set_targets`] set, else its manifest's default
-    /// targets that are on ([`Manifest::targets`]).
     fn targets_of(&self, m: &Manifest) -> Vec<Accelerator> {
         if let Some(t) = lock(&self.targets).get(&m.id) {
             return t.clone();
@@ -343,17 +312,13 @@ impl ModelStore {
             .collect()
     }
 
-    /// The installed matting models ([`Kind::Matting`]).
-    fn matting_models(&self) -> Vec<Manifest> {
+    fn matting_models_runnable_here_or_not_so_host_tests_run_tflite(&self) -> Vec<Manifest> {
         (self.installed().into_iter())
             .map(|i| i.manifest)
             .filter(|m| m.kind == Kind::Matting)
             .collect()
     }
 
-    /// Runs installed matting file `id` on one tile: `image` its crop of the photo, `dist`
-    /// its distance maps (`[2, tile, tile]`), which a file without that input (MODNet)
-    /// doesn't get. Returns the tile's alpha.
     pub fn run_matting(
         &self,
         id: &str,
@@ -361,9 +326,8 @@ impl ModelStore {
         working: &WorkingSpace,
         dist: &[f32],
     ) -> Result<MattedTile> {
-        // Not only `can_run` ones: the host's tests run `.tflite` files too. An NPU file
-        // the phone can't run is refused (no targets).
-        let m = (self.matting_models().into_iter())
+        let m = (self.matting_models_runnable_here_or_not_so_host_tests_run_tflite())
+            .into_iter()
             .find(|m| m.id == id)
             .ok_or_else(|| MlError::NotInstalled(format!("matting model `{id}`")))?;
         let tile = m.input.sizes[0];
@@ -379,40 +343,42 @@ impl ModelStore {
         if targets.is_empty() {
             return Err(MlError::Runtime(format!("this device can't run {}", m.name)));
         }
-        let ((shape, values), trimap) = try_in_order(&m.name, &targets, |accel| {
+        let out = try_in_order(&m.name, &targets, |accel| {
             self.load_on(&m, accel)?;
             self.infer_matting(&m, accel, &data, dist)
         })?;
-        let alpha = mask_from_output(&m, &shape, &values)?.values;
-        Ok(MattedTile { alpha, trimap })
+        let alpha = mask_from_output(&m, &out.shape, &out.values)?.values;
+        Ok(MattedTile {
+            alpha,
+            trimap: out.fed_distance_maps,
+        })
     }
 
-    /// Runs matting file `m` on `accelerator` with a tile's input tensor `image` and its
-    /// distance maps `dist`, which only a file with a [`MATTING_DIST`] input gets. Returns
-    /// its output's shape and values, and whether it read `dist`.
     pub(crate) fn infer_matting(
         &self,
         m: &Manifest,
         accelerator: Accelerator,
         image: &[f32],
         dist: &[f32],
-    ) -> Result<((Vec<usize>, Vec<f32>), bool)> {
-        let trimap = match self.session(m, accelerator)? {
+    ) -> Result<MattingOutput> {
+        let fed_distance_maps = match self.session(m, accelerator)? {
             #[cfg(not(target_os = "android"))]
-            Session::Ort(_) => true, // refused by `infer_named`
+            Session::Ort(_) => true,
             Session::LiteRt(model) => lock(&model).input_names().iter().any(|n| n == MATTING_DIST),
         };
         let name = m.input.name.as_deref().unwrap_or(MATTING_IMAGE);
-        let out = if trimap {
+        let (shape, values) = if fed_distance_maps {
             self.infer_named(m, accelerator, &[(name, image), (MATTING_DIST, dist)])?
         } else {
             self.infer_named(m, accelerator, &[(name, image)])?
         };
-        Ok((out, trimap))
+        Ok(MattingOutput {
+            shape,
+            values,
+            fed_distance_maps,
+        })
     }
 
-    /// Runs `m` (a `.tflite`) on `accelerator` with named inputs, and returns its mask
-    /// output's shape and values.
     pub(crate) fn infer_named(
         &self,
         m: &Manifest,
@@ -434,9 +400,6 @@ impl ModelStore {
         }
     }
 
-    /// Takes the catalog's manifest for an installed model whose file is the catalog's
-    /// (same format and size), so a new name or setting reaches it without a download.
-    /// True when one changed.
     pub fn adopt(&self, entries: &[CatalogEntry]) -> bool {
         let mut changed = false;
         for e in entries {
@@ -461,8 +424,6 @@ impl ModelStore {
         changed
     }
 
-    /// Runs `m` on `accelerator` with the input tensor `data` of `size`, and returns its
-    /// mask output's shape and values (ONNX Runtime takes the size; a `.tflite` has its own).
     #[cfg_attr(target_os = "android", allow(unused_variables))]
     pub(crate) fn infer(
         &self,
@@ -514,14 +475,8 @@ impl ModelStore {
                 .map(|o| o.name().to_string())
                 .ok_or_else(|| MlError::Runtime(format!("no output {}", m.output.index)))?,
         };
-        // Registered before the token is read, so a cancel either sees these options or
-        // this run sees the token.
         let opts = Arc::new(ort::session::RunOptions::new()?);
-        let token = {
-            let mut r = lock(&self.running);
-            r.opts = Some(opts.clone());
-            r.token.clone()
-        };
+        let token = self.register_options_then_read_token_so_a_cancel_cannot_slip_between(&opts);
         let cancelled = || token.as_ref().is_some_and(|t| t.load(Ordering::SeqCst));
         let outputs = if cancelled() {
             Err(MlError::Cancelled)
@@ -535,7 +490,7 @@ impl ModelStore {
                     }
                 })
         };
-        lock(&self.running).opts = None;
+        lock(&self.running).ort_options_of_run_in_flight = None;
         let outputs = outputs?;
         let out = outputs
             .get(&out_name)
@@ -546,9 +501,18 @@ impl ModelStore {
     }
 }
 
-/// Runs `f` on each of `targets` in order until one succeeds. A cancel stops at once. When
-/// every target fails: the error of a lone target as it is, else one naming each target's
-/// failure (`name` is the model's).
+impl ModelStore {
+    #[cfg(not(target_os = "android"))]
+    fn register_options_then_read_token_so_a_cancel_cannot_slip_between(
+        &self,
+        opts: &Arc<ort::session::RunOptions>,
+    ) -> Option<Arc<AtomicBool>> {
+        let mut r = lock(&self.running);
+        r.ort_options_of_run_in_flight = Some(opts.clone());
+        r.token.clone()
+    }
+}
+
 fn try_in_order<T>(
     name: &str,
     targets: &[Accelerator],
@@ -574,7 +538,6 @@ fn try_in_order<T>(
     )))
 }
 
-/// Why `e` happened, without [`MlError::Runtime`]'s own preamble.
 fn reason(e: &MlError) -> String {
     match e {
         MlError::Runtime(s) => s.clone(),
@@ -582,13 +545,13 @@ fn reason(e: &MlError) -> String {
     }
 }
 
-/// Opens an ONNX Runtime session.
 #[cfg(not(target_os = "android"))]
 pub(crate) fn open_session(path: &Path) -> Result<ort::session::Session> {
+    use ort::session::builder::GraphOptimizationLevel;
+    let all_not_level3_which_ort_maps_to_layout_that_ort_before_1_23_rejects =
+        GraphOptimizationLevel::All;
     let mut b = ort::session::Session::builder(crate::runtime::env()?)?
-        // `All`, not `Level3`: ort maps `Level3` to ORT_ENABLE_LAYOUT (3), which ORT before
-        // 1.23 (Android's 1.22) rejects as invalid; `All` (99) is the full set everywhere.
-        .with_optimization_level(ort::session::builder::GraphOptimizationLevel::All)
+        .with_optimization_level(all_not_level3_which_ort_maps_to_layout_that_ort_before_1_23_rejects)
         .map_err(ort::Error::from)?;
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
@@ -597,21 +560,11 @@ pub(crate) fn open_session(path: &Path) -> Result<ort::session::Session> {
     Ok(b.commit_from_file(path)?)
 }
 
-/// The mask channel of the model's output, activated and normalised to 0..1.
 pub(crate) fn mask_from_output(m: &Manifest, dims: &[usize], values: &[f32]) -> Result<ModelMask> {
-    // Accept [H, W], [1, H, W], [1, C, H, W] (NCHW) or [1, H, W, C] (NHWC). A mask output
-    // has a few channels, so the short side is C (converters may change the output's layout
-    // but not the input's); when both are short, it is laid out like the input.
-    let few = |n: usize| n <= 4;
     let (c, h, w, nhwc) = match dims {
         [h, w] | [1, h, w] => (1, *h, *w, false),
         [1, a, b, d] => {
-            let nchw = match (few(*a), few(*d)) {
-                (true, false) => true,
-                (false, true) => false,
-                _ => m.input.layout == crate::Layout::Nchw,
-            };
-            if nchw {
+            if mask_output_is_nchw_though_converters_may_relayout_outputs(*a, *d, m.input.layout) {
                 (*a, *b, *d, false)
             } else {
                 (*d, *a, *b, true)
@@ -661,13 +614,43 @@ pub(crate) fn mask_from_output(m: &Manifest, dims: &[usize], values: &[f32]) -> 
     })
 }
 
+fn mask_output_is_nchw_though_converters_may_relayout_outputs(
+    dim1: usize,
+    dim3: usize,
+    input_layout: crate::Layout,
+) -> bool {
+    const MAX_MASK_CHANNELS: usize = 4;
+    let is_channel_axis = |n: usize| n <= MAX_MASK_CHANNELS;
+    match (is_channel_axis(dim1), is_channel_axis(dim3)) {
+        (true, false) => true,
+        (false, true) => false,
+        _both_or_neither_short_so_laid_out_like_the_input => input_layout == crate::Layout::Nchw,
+    }
+}
+
+fn unsqueeze_to_frame_aspect_at_model_resolution(mask: ModelMask, frame: Size) -> ModelMask {
+    let long = mask.size.w.max(mask.size.h) as f32;
+    let s = long / frame.w.max(frame.h).max(1) as f32;
+    let to = Size::new(
+        ((frame.w as f32 * s).round() as u32).max(1),
+        ((frame.h as f32 * s).round() as u32).max(1),
+    );
+    if to == mask.size {
+        return mask;
+    }
+    let px: Vec<[f32; 1]> = mask.values.iter().map(|v| [*v]).collect();
+    let values = image::resample(&px, mask.size, to)
+        .into_iter()
+        .map(|p| p[0])
+        .collect();
+    ModelMask { size: to, values }
+}
+
 impl MaskRunner for ModelStore {
     fn input_size(&self, model: &str, quality: Quality) -> Option<u32> {
         Some(self.get(model)?.manifest.size_for(quality))
     }
 
-    /// Runs the model and resamples its mask to the input's aspect: a squeezed square
-    /// output back to the frame's shape at the model's resolution.
     fn run(
         &self,
         model: &str,
@@ -682,28 +665,14 @@ impl MaskRunner for ModelStore {
         let mask = self
             .run_model(model, quality, &targets, image, working)
             .map_err(|e| e.to_string())?;
-        let long = mask.size.w.max(mask.size.h) as f32;
-        let s = long / image.size.w.max(image.size.h).max(1) as f32;
-        let to = Size::new(
-            ((image.size.w as f32 * s).round() as u32).max(1),
-            ((image.size.h as f32 * s).round() as u32).max(1),
-        );
-        if to == mask.size {
-            return Ok(mask);
-        }
-        let px: Vec<[f32; 1]> = mask.values.iter().map(|v| [*v]).collect();
-        let values = image::resample(&px, mask.size, to)
-            .into_iter()
-            .map(|p| p[0])
-            .collect();
-        Ok(ModelMask { size: to, values })
+        Ok(unsqueeze_to_frame_aspect_at_model_resolution(mask, image.size))
     }
 
-    /// GPU files before NPU ones of the same tile size.
     fn matting_models(&self) -> Vec<MattingModel> {
-        let mut models: Vec<Manifest> = self.matting_models();
+        let mut models = self.matting_models_runnable_here_or_not_so_host_tests_run_tflite();
         models.retain(|m| m.can_run());
-        models.sort_by_key(|m| m.runs_on != RunsOn::Gpu);
+        let gpu_files_before_npu_ones = |m: &Manifest| m.runs_on != RunsOn::Gpu;
+        models.sort_by_key(gpu_files_before_npu_ones);
         (models.into_iter())
             .map(|m| MattingModel {
                 tile: m.input.sizes[0],
@@ -723,15 +692,13 @@ impl MaskRunner for ModelStore {
     }
 }
 
-/// Room left free beyond a download, so the phone (or disk) is never filled to the brim.
-const SPARE: u64 = 500 << 20;
+const SPARE_BYTES_SO_THE_DISK_IS_NEVER_FILLED_TO_THE_BRIM: u64 = 500 << 20;
 
-/// Refuses a download of `bytes` into `dir` when it would leave less than [`SPARE`] free.
 pub(crate) fn check_space(dir: &Path, bytes: u64) -> Result<()> {
     let Some(free) = free_bytes(dir) else {
-        return Ok(()); // Unknown: let the write fail if it must.
+        return Ok(());
     };
-    let need = bytes + SPARE;
+    let need = bytes + SPARE_BYTES_SO_THE_DISK_IS_NEVER_FILLED_TO_THE_BRIM;
     if free < need {
         return Err(MlError::NoSpace {
             need_mb: need.div_ceil(1 << 20),
@@ -741,18 +708,19 @@ pub(crate) fn check_space(dir: &Path, bytes: u64) -> Result<()> {
     Ok(())
 }
 
-/// Bytes free to this app on `dir`'s file system.
 pub fn free_bytes(dir: &Path) -> Option<u64> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
         let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
         let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-        // SAFETY: `statvfs` writes into `st` and reads the NUL-terminated `path`.
         if unsafe { libc::statvfs(path.as_ptr(), &mut st) } != 0 {
             return None;
         }
-        #[allow(clippy::unnecessary_cast)] // The field types differ between platforms.
+        #[allow(
+            clippy::unnecessary_cast,
+            reason = "statvfs field types differ between platforms"
+        )]
         Some(st.f_bavail as u64 * st.f_frsize as u64)
     }
     #[cfg(not(unix))]
@@ -762,7 +730,6 @@ pub fn free_bytes(dir: &Path) -> Option<u64> {
     }
 }
 
-/// Whether `bytes` hash to the hex sha256 `sha`.
 pub(crate) fn sha256_matches(bytes: &[u8], sha: &str) -> bool {
     let got: String = Sha256::digest(bytes)
         .iter()
@@ -780,8 +747,6 @@ mod tests {
     use super::*;
     use Accelerator::*;
 
-    /// Targets are tried in order: the first that works answers; a cancel stops at once;
-    /// when all fail, the error names each target's failure (a lone target's comes as is).
     #[test]
     fn targets_are_tried_in_order_until_one_works() {
         let fail = |a: Accelerator| MlError::Runtime(format!("{} broke", a.name()));

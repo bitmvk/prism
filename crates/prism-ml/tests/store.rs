@@ -1,7 +1,3 @@
-//! The model store with a tiny real ONNX model (`fixtures/brightness.onnx`: logits that are
-//! positive where the photo is bright): installing checks the sha256, and a subject mask
-//! baked through the engine follows the photo.
-
 use prism_core::color::WorkingSpace;
 use prism_core::edit::{Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{SourceImage, SourcePixels};
@@ -19,7 +15,6 @@ use std::sync::atomic::AtomicBool;
 
 const MODEL: &[u8] = include_bytes!("fixtures/brightness.onnx");
 const SHA: &str = "5e162e658f4fc6e3806d5c8b0b8d8d727f95e13c0dd5b52b3f1408c777ed405f";
-/// Where an ONNX model runs.
 const CPU: &[Accelerator] = &[Accelerator::Cpu];
 
 fn manifest(aspect: &str) -> Manifest {
@@ -83,8 +78,6 @@ fn cancelling_stops_the_install() {
     assert!(s.installed().is_empty());
 }
 
-/// A bright left half and dark right half: the mask selects the left half, at the size
-/// quality picks, with the frame's aspect kept.
 #[test]
 fn runs_the_model_at_the_quality_size() {
     let s = store("run");
@@ -127,7 +120,6 @@ fn runs_the_model_at_the_quality_size() {
         at(58, 16)
     );
 
-    // A model taking the frame's aspect gets a 2:1 input directly.
     let k = store("run-keep");
     let mut m = manifest(r#"{"type":"keep","multiple":8}"#);
     m.input.sizes = vec![64];
@@ -141,14 +133,17 @@ fn runs_the_model_at_the_quality_size() {
             &WorkingSpace::default(),
         )
         .unwrap();
-    assert_eq!(mask.size, Size::new(64, 32));
+    assert_eq!(
+        mask.size,
+        Size::new(64, 32),
+        "a model keeping the frame's aspect gets a 2:1 input directly"
+    );
     assert!(
         s.run("missing", Quality::Fast, &image, &WorkingSpace::default())
             .is_err()
     );
 }
 
-/// A cancelled token stops the runs it guards; a fresh token lets them run again.
 #[test]
 fn a_cancelled_run_answers_cancelled() {
     let s = store("run-cancelled");
@@ -195,9 +190,6 @@ fn catalog_keeps_the_entries_this_build_can_run() {
     assert!(Catalog::parse(br#"{"version":2,"models":[]}"#).is_err());
 }
 
-/// An entry of a kind this build doesn't know is skipped, and the rest of the catalog
-/// still loads: how apps from 0.10.139 read the `matting` entries (they know only
-/// `subject`), and how this one will read the next new kind.
 #[test]
 fn a_catalog_entry_of_an_unknown_kind_is_skipped() {
     let entry = |id: &str, kind: &str| {
@@ -217,7 +209,6 @@ fn a_catalog_entry_of_an_unknown_kind_is_skipped() {
     assert_eq!(ids, ["before", "after"]);
 }
 
-/// The whole path: the engine bakes a subject layer through the store's model.
 #[test]
 fn engine_bakes_a_subject_mask_with_the_store() {
     let s = Arc::new(store("engine"));
@@ -275,22 +266,16 @@ fn engine_bakes_a_subject_mask_with_the_store() {
         .unwrap();
     assert_eq!(size, Size::new(w, h));
     let at = |x: u32| m[(60 * w + x) as usize];
-    // The model runs at 32 px (Balanced), so a mask texel is 6 px: the edge falls where
-    // the photo's is, and the few percent the model gave the texel the edge crosses fade
-    // out within two texels.
     assert!(
         at(68) > 0.95 && at(72) < 0.1 && at(85) < 0.01,
-        "{} {} {}",
+        "at 32 px (Balanced) a mask texel is 6 px: the edge falls on the photo's and the \
+         texel it crosses fades out within two texels: {} {} {}",
         at(68),
         at(72),
         at(85)
     );
 }
 
-/// Runs a real model through this build's ONNX Runtime and prints its time and mask
-/// coverage: `PRISM_ML_MODEL=<model.onnx> PRISM_ML_MANIFEST=<manifest.json> cargo test -p
-/// prism-ml --release -- --ignored real_model --nocapture`. Checks that the runtime has
-/// every operator the model uses on this platform.
 #[test]
 #[ignore]
 fn real_model() {
@@ -313,7 +298,6 @@ fn real_model() {
         &AtomicBool::new(false),
     )
     .unwrap();
-    // A bright disc on a dark field: a subject any model should find.
     let (w, h) = (1200u32, 800u32);
     let mut data = Vec::with_capacity((w * h) as usize);
     for y in 0..h {
@@ -341,12 +325,9 @@ fn real_model() {
             mask.size.h
         );
     }
-    // The model copy is large, and /tmp may be memory.
-    let _ = std::fs::remove_dir_all(s.dir());
+    let _large_model_copy_and_tmp_may_be_memory = std::fs::remove_dir_all(s.dir());
 }
 
-/// The catalog the app downloads (`models/catalog.json`) parses with every entry in this
-/// device's format kept.
 #[test]
 fn the_published_catalog_is_valid() {
     let json = include_bytes!("../../../models/catalog.json");
@@ -356,14 +337,15 @@ fn the_published_catalog_is_valid() {
         .count();
     let c = Catalog::parse(json).unwrap();
     assert_eq!(c.models.len(), here);
-    // Every entry parses and is valid here too, the phone's included.
     for m in all["models"].as_array().unwrap() {
-        let e: CatalogEntry = serde_json::from_value(m.clone()).unwrap();
-        e.manifest.validate().unwrap();
+        let e: CatalogEntry = serde_json::from_value(m.clone())
+            .expect("every entry parses here, the phone's included");
+        e.manifest
+            .validate()
+            .expect("every entry is valid here, the phone's included");
     }
 }
 
-/// A download that would leave the disk too full is refused before anything is written.
 #[test]
 fn a_download_larger_than_the_free_space_is_refused() {
     let s = store("space");
@@ -375,8 +357,6 @@ fn a_download_larger_than_the_free_space_is_refused() {
     assert!(s.installed().is_empty());
 }
 
-/// The performance test's spec (`models/bench.json`) parses; each model has a `.tflite`
-/// reference (Android) and at most one reference per format (desktop runs ONNX).
 #[test]
 fn the_published_bench_spec_is_valid() {
     let spec =
@@ -401,8 +381,6 @@ fn the_published_bench_spec_is_valid() {
     );
 }
 
-/// The performance test runs one model at a time: it downloads only that model's files, and
-/// compares its runs with that model's own reference.
 #[test]
 fn the_performance_test_runs_one_model_against_its_own_reference() {
     use prism_ml::bench::{BenchRow, BenchSpec};
@@ -455,16 +433,17 @@ fn the_performance_test_runs_one_model_against_its_own_reference() {
     assert_eq!(a.len(), 2);
     assert!(a[0].label.starts_with("a.ref"));
     assert!(a[1].result.as_ref().unwrap().iou.is_some());
-    // B's reference is its own run, not A's.
     let b = run("B");
     assert_eq!(b.len(), 1);
     assert!(b[0].label.starts_with("b.ref"));
-    assert_eq!(b[0].result.as_ref().unwrap().iou, None);
+    assert_eq!(
+        b[0].result.as_ref().unwrap().iou,
+        None,
+        "B's reference is its own run, not A's"
+    );
     let _ = std::fs::remove_dir_all(s.dir());
 }
 
-/// The performance test's spec skips a case it can't read (an unknown kind, say), as the
-/// catalog skips entries, so an app keeps its test working with a newer spec.
 #[test]
 fn the_bench_spec_skips_cases_it_cannot_read() {
     use prism_ml::bench::BenchSpec;
@@ -489,12 +468,12 @@ fn the_bench_spec_skips_cases_it_cannot_read() {
         .collect();
     assert_eq!(ids, ["a"]);
     assert_eq!(spec.mask, None);
-    // The spec itself must still be whole.
-    assert!(BenchSpec::parse(br#"{"version":1,"cases":[]}"#).is_err());
+    assert!(
+        BenchSpec::parse(br#"{"version":1,"cases":[]}"#).is_err(),
+        "the spec itself must still be whole"
+    );
 }
 
-/// The catalog's manifest replaces an installed copy's when the file is the same (format
-/// and size), so a rename or a new setting arrives without a download.
 #[test]
 fn adopt_takes_the_catalog_manifest_for_the_same_file() {
     let s = store("adopt");
@@ -516,8 +495,6 @@ fn adopt_takes_the_catalog_manifest_for_the_same_file() {
     let _ = std::fs::remove_dir_all(s.dir());
 }
 
-/// An NPU-only file says so in its manifest and never runs where the NPU can't take it
-/// (here: a desktop, with no NPU); a GPU file is the default.
 #[test]
 fn npu_only_models_need_a_capable_npu() {
     let m = manifest(r#"{"type":"stretch"}"#);
@@ -536,9 +513,6 @@ fn npu_only_models_need_a_capable_npu() {
     assert!(!npu.can_run());
 }
 
-/// Each kind of file lists only the targets it can run on, in the default order with the
-/// default switches: ONNX on the CPU; a GPU `.tflite` on the GPU then the CPU, with the NPU
-/// listed off where the phone has one; an 8-bit `.tflite` only on an NPU that runs it.
 #[test]
 fn each_file_lists_the_targets_it_runs_on() {
     use Accelerator::*;
@@ -578,14 +552,14 @@ fn each_file_lists_the_targets_it_runs_on() {
     assert_eq!(npu.targets_on(phone(true, true)), [(Npu, true)]);
     assert!(npu.targets_on(phone(true, false)).is_empty());
     assert!(npu.targets_on(phone(false, false)).is_empty());
-    // Each file has its own key.
     let keys = [onnx.file_key(), gpu.file_key(), npu.file_key()];
     assert_eq!(keys[0], "test.brightness:onnx:gpu");
-    assert!(keys[0] != keys[1] && keys[1] != keys[2]);
+    assert!(
+        keys[0] != keys[1] && keys[1] != keys[2],
+        "each file has its own key"
+    );
 }
 
-/// A model given no target can't run, and says so. The runner runs a model on the targets
-/// set for it, else on its defaults.
 #[test]
 fn a_model_runs_on_the_targets_it_is_given() {
     let s = store("targets");

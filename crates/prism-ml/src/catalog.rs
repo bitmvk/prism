@@ -1,39 +1,28 @@
-//! The remote catalog of downloadable models.
-
 use crate::manifest::Manifest;
 use crate::{MlError, Result};
 use serde::{Deserialize, Serialize};
 
-/// Where the app reads the catalog.
 pub const CATALOG_URL: &str =
     "https://raw.githubusercontent.com/bitmvk/prism/main/models/catalog.json";
 
-/// The catalog file: `{"version": 1, "models": [...]}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Catalog {
     pub version: u32,
     pub models: Vec<CatalogEntry>,
 }
 
-/// A downloadable model: its manifest and where its model file is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CatalogEntry {
     #[serde(flatten)]
     pub manifest: Manifest,
     pub url: String,
-    /// Hex sha256 of the file; a download that does not match is discarded.
     pub sha256: String,
-    /// File size, shown before downloading.
     pub bytes: u64,
 }
 
 impl Catalog {
-    /// Catalog versions this build reads.
     pub const VERSION: u32 = 1;
 
-    /// Parses a catalog, keeping the entries this build can run: newer kinds, invalid
-    /// manifests and other formats than this device's ([`crate::Format::runs_here`]) are left
-    /// out, so an old app keeps working with a newer catalog.
     pub fn parse(json: &[u8]) -> Result<Self> {
         #[derive(Deserialize)]
         struct Raw {
@@ -52,9 +41,7 @@ impl Catalog {
         let models = raw
             .models
             .into_iter()
-            .filter_map(|v| serde_json::from_value::<CatalogEntry>(v).ok())
-            .filter(|e| e.manifest.validate().is_ok() && is_sha256(&e.sha256))
-            .filter(|e| e.manifest.format.runs_here())
+            .filter_map(entry_this_build_can_run_so_old_apps_survive_newer_catalogs)
             .collect();
         Ok(Self {
             version: raw.version,
@@ -62,7 +49,6 @@ impl Catalog {
         })
     }
 
-    /// Downloads and parses the catalog at `url`.
     pub fn fetch(url: &str) -> Result<Self> {
         let mut resp = ureq::get(url)
             .call()
@@ -70,11 +56,21 @@ impl Catalog {
         let body = resp
             .body_mut()
             .with_config()
-            .limit(4 << 20)
+            .limit(MAX_CATALOG_BYTES)
             .read_to_vec()
             .map_err(|e| MlError::Http(e.to_string()))?;
         Self::parse(&body)
     }
+}
+
+const MAX_CATALOG_BYTES: u64 = 4 << 20;
+
+fn entry_this_build_can_run_so_old_apps_survive_newer_catalogs(
+    raw: serde_json::Value,
+) -> Option<CatalogEntry> {
+    let entry = serde_json::from_value::<CatalogEntry>(raw).ok()?;
+    let valid = entry.manifest.validate().is_ok() && is_sha256(&entry.sha256);
+    (valid && entry.manifest.format.runs_here()).then_some(entry)
 }
 
 fn is_sha256(s: &str) -> bool {

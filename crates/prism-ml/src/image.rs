@@ -1,11 +1,8 @@
-//! Image preparation for models: working space → sRGB, resampling, tensor layout.
-
 use crate::manifest::{Aspect, InputSpec, Layout};
 use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
 use prism_core::geom::Size;
 use prism_core::tool::CpuImage;
 
-/// The model input size for an image of `size` at long edge `edge`.
 pub fn input_size(spec: &InputSpec, size: Size, edge: u32) -> Size {
     match spec.aspect {
         Aspect::Stretch => Size::new(edge, edge),
@@ -18,7 +15,6 @@ pub fn input_size(spec: &InputSpec, size: Size, edge: u32) -> Size {
     }
 }
 
-/// `image` (linear, in `working`) as the model's input tensor data at `to`.
 pub fn tensor(image: &CpuImage, working: &WorkingSpace, spec: &InputSpec, to: Size) -> Vec<f32> {
     let m = rgb_matrix(&working.primaries, &Primaries::REC709);
     let srgb: Vec<[f32; 3]> = image
@@ -32,7 +28,6 @@ pub fn tensor(image: &CpuImage, working: &WorkingSpace, spec: &InputSpec, to: Si
     srgb_tensor(&srgb, image.size, spec, to)
 }
 
-/// sRGB pixels (0..1) of `size` as the model's input tensor data at `to`.
 pub fn srgb_tensor(srgb: &[[f32; 3]], size: Size, spec: &InputSpec, to: Size) -> Vec<f32> {
     let px = resample(srgb, size, to);
     let n = (to.w * to.h) as usize;
@@ -49,6 +44,31 @@ pub fn srgb_tensor(srgb: &[[f32; 3]], size: Size, spec: &InputSpec, to: Size) ->
     out
 }
 
+fn area_average_taps_when_shrinking(o: u32, n_from: u32, src_px_per_dst_px: f32) -> Vec<(usize, f32)> {
+    let s = src_px_per_dst_px;
+    let (a, b) = (o as f32 * s, (o + 1) as f32 * s);
+    let mut taps = Vec::new();
+    let mut i = a.floor() as u32;
+    while (i as f32) < b && i < n_from {
+        let w = (b.min(i as f32 + 1.0) - a.max(i as f32)).max(0.0);
+        taps.push((i as usize, w / s));
+        i += 1;
+    }
+    taps
+}
+
+fn center_aligned_bilinear_taps_so_masks_resampled_back_line_up(
+    o: u32,
+    n_from: u32,
+    src_px_per_dst_px: f32,
+) -> Vec<(usize, f32)> {
+    let p = ((o as f32 + 0.5) * src_px_per_dst_px - 0.5).clamp(0.0, (n_from - 1) as f32);
+    let i = p.floor() as usize;
+    let f = p - i as f32;
+    let j = (i + 1).min(n_from as usize - 1);
+    vec![(i, 1.0 - f), (j, f)]
+}
+
 fn encode_srgb(v: f32) -> f32 {
     if v <= 0.003_130_8 {
         v * 12.92
@@ -57,30 +77,19 @@ fn encode_srgb(v: f32) -> f32 {
     }
 }
 
-/// Resamples `src` (`from` px) to `to`: an area average when shrinking, bilinear when
-/// growing, pixel centers aligned (so a mask resampled back lines up with the photo).
 pub fn resample<const C: usize>(src: &[[f32; C]], from: Size, to: Size) -> Vec<[f32; C]> {
     let axis = |n_from: u32, n_to: u32| -> Vec<Vec<(usize, f32)>> {
-        let s = n_from as f32 / n_to as f32;
+        let src_px_per_dst_px = n_from as f32 / n_to as f32;
         (0..n_to)
             .map(|o| {
-                if s > 1.0 {
-                    // Box filter over the source span of this output pixel.
-                    let (a, b) = (o as f32 * s, (o + 1) as f32 * s);
-                    let mut taps = Vec::new();
-                    let mut i = a.floor() as u32;
-                    while (i as f32) < b && i < n_from {
-                        let w = (b.min(i as f32 + 1.0) - a.max(i as f32)).max(0.0);
-                        taps.push((i as usize, w / s));
-                        i += 1;
-                    }
-                    taps
+                if src_px_per_dst_px > 1.0 {
+                    area_average_taps_when_shrinking(o, n_from, src_px_per_dst_px)
                 } else {
-                    let p = ((o as f32 + 0.5) * s - 0.5).clamp(0.0, (n_from - 1) as f32);
-                    let i = p.floor() as usize;
-                    let f = p - i as f32;
-                    let j = (i + 1).min(n_from as usize - 1);
-                    vec![(i, 1.0 - f), (j, f)]
+                    center_aligned_bilinear_taps_so_masks_resampled_back_line_up(
+                        o,
+                        n_from,
+                        src_px_per_dst_px,
+                    )
                 }
             })
             .collect()
@@ -119,10 +128,9 @@ mod tests {
                 .iter()
                 .all(|p| (p[0] - 0.25).abs() < 1e-6)
         );
-        // A 4 px wide stripe pattern halves to its 2 px means.
         let src: Vec<[f32; 1]> = (0..4).map(|x| [x as f32]).collect();
         let got = resample(&src, Size::new(4, 1), Size::new(2, 1));
-        assert_eq!(got, vec![[0.5], [2.5]]);
+        assert_eq!(got, vec![[0.5], [2.5]], "a 4 px ramp halves to its 2 px means");
     }
 
     #[test]

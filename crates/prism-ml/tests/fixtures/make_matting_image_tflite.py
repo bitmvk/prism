@@ -22,16 +22,20 @@ class Matting(torch.nn.Module):
 
 litert_torch.convert(Matting().eval(), (torch.rand(1, 3, T, T),)).export("raw.tflite")
 
-# Name the tensors and the signature's input and output (the converter writes args_0, ...).
-buf = bytearray(open("raw.tflite", "rb").read())
-m = S.ModelT.InitFromObj(S.Model.GetRootAsModel(buf, 0))
-g = m.subgraphs[0]
-names = {g.inputs[0]: b"image", g.outputs[0]: b"matte"}
-for i, n in names.items():
-    g.tensors[i].name = n
-for sig in m.signatureDefs or []:
-    for t in list(sig.inputs) + list(sig.outputs):
-        t.name = names[t.tensorIndex]
-b = flatbuffers.Builder(1 << 16)
-b.Finish(m.Pack(b), b"TFL3")
-open("matting-image.tflite", "wb").write(b.Output())
+
+def name_tensors_over_the_converters_args_0_names():
+    buf = bytearray(open("raw.tflite", "rb").read())
+    m = S.ModelT.InitFromObj(S.Model.GetRootAsModel(buf, 0))
+    g = m.subgraphs[0]
+    names = {g.inputs[0]: b"image", g.outputs[0]: b"matte"}
+    for i, n in names.items():
+        g.tensors[i].name = n
+    for sig in m.signatureDefs or []:
+        for t in list(sig.inputs) + list(sig.outputs):
+            t.name = names[t.tensorIndex]
+    b = flatbuffers.Builder(1 << 16)
+    b.Finish(m.Pack(b), b"TFL3")
+    open("matting-image.tflite", "wb").write(b.Output())
+
+
+name_tensors_over_the_converters_args_0_names()

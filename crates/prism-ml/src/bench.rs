@@ -1,16 +1,3 @@
-//! The AI masks performance test: a model in several files (formats, quantisations), each
-//! run on the accelerators it suits, timed, and compared with that model's reference run.
-//!
-//! What it runs is a [`BenchSpec`] (`models/bench.json`): a test photo and a list of files,
-//! each naming its model and the accelerators to try. One model is tested at a time, so a
-//! phone downloads only that model's files. The files install into their own [`ModelStore`],
-//! apart from the user's models.
-//!
-//! A matting file ([`crate::Kind::Matting`]) runs the app's tiled matting on the photo scaled
-//! to a 2000 px long edge (the study's size; it also lets 1024 px tiles fit), with a fixed
-//! trimap and distance maps made from the spec's `mask` (the photo's subject mask). It is
-//! timed per tile and compared with its reference by alpha in the band.
-
 use crate::catalog::CatalogEntry;
 use crate::image;
 use crate::litert::Accelerator;
@@ -22,23 +9,17 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-/// Where the app reads the performance test's spec.
 pub const BENCH_URL: &str = "https://raw.githubusercontent.com/bitmvk/prism/main/models/bench.json";
 
-/// The performance test: what to download and run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BenchSpec {
     pub version: u32,
-    /// The test photo (JPEG or PNG).
     pub photo: Download,
-    /// The photo's subject mask (a grey PNG at the photo's size), from which matting cases
-    /// make their trimap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<Download>,
     pub cases: Vec<BenchCase>,
 }
 
-/// A downloadable file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Download {
     pub url: String,
@@ -46,18 +27,12 @@ pub struct Download {
     pub bytes: u64,
 }
 
-/// One model file and where to run it. Its manifest id names it (`bench.isnet-int8`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BenchCase {
-    /// The model this file is a version of, as shown to the user (`IS-Net`); the test runs
-    /// one model's files at a time.
     pub model: String,
     #[serde(flatten)]
     pub entry: CatalogEntry,
-    /// Where to run it; `.onnx` files run on the CPU only.
     pub accelerators: Vec<BenchAccelerator>,
-    /// The masks of the model's other runs are compared with the CPU run of its first
-    /// runnable reference (several, so each platform has one).
     #[serde(default)]
     pub reference: bool,
 }
@@ -80,37 +55,28 @@ impl From<BenchAccelerator> for Accelerator {
     }
 }
 
-/// One file on one accelerator: how long it took and how close its mask is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BenchRow {
-    /// The file's name and the accelerator (`IS-Net int8 · NPU`).
     pub label: String,
     pub result: std::result::Result<Timing, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Timing {
-    /// Loading and compiling for the accelerator.
-    pub load: f32,
-    pub first: f32,
-    /// Median of the runs after the first.
-    pub median: f32,
-    /// Every op ran on the accelerator (LiteRT only).
+    pub load_s: f32,
+    pub first_s: f32,
+    pub median_s: f32,
     pub fully_accelerated: Option<bool>,
-    /// Against the reference mask: IoU at 0.5 and mean absolute difference (none for the
-    /// reference itself, or when it failed). For matting, the difference is over the band.
     pub iou: Option<f32>,
     pub mae: Option<f32>,
-    /// Matting: the tiles run. `first` and `median` are then per tile.
     pub tiles: Option<usize>,
 }
 
-/// Runs after the first, for the median.
-const RUNS: usize = 3;
+const TIMED_RUNS_AFTER_THE_FIRST: usize = 3;
+const MAX_SPEC_BYTES: u64 = 1 << 20;
+const MAX_EXTRA_FILE_BYTES: u64 = 64 << 20;
 
 impl BenchSpec {
-    /// Parses a spec, leaving out cases this build can't read (a newer kind, say), as the
-    /// catalog does.
     pub fn parse(json: &[u8]) -> Result<Self> {
         #[derive(Deserialize)]
         struct Raw {
@@ -127,7 +93,7 @@ impl BenchSpec {
             photo: raw.photo,
             mask: raw.mask,
             cases: (raw.cases.into_iter())
-                .filter_map(|c| serde_json::from_value(c).ok())
+                .filter_map(skip_cases_this_build_cannot_read_like_the_catalog)
                 .collect(),
         })
     }
@@ -139,13 +105,12 @@ impl BenchSpec {
         let body = resp
             .body_mut()
             .with_config()
-            .limit(1 << 20)
+            .limit(MAX_SPEC_BYTES)
             .read_to_vec()
             .map_err(|e| MlError::Http(e.to_string()))?;
         Self::parse(&body)
     }
 
-    /// The models with a file this device can run, in the spec's order.
     pub fn models(&self) -> Vec<&str> {
         let mut models: Vec<&str> = Vec::new();
         for c in self.cases.iter().filter(|c| runs_here(c)) {
@@ -156,7 +121,6 @@ impl BenchSpec {
         models
     }
 
-    /// `model`'s cases this device can run, the reference first.
     pub fn runnable(&self, model: &str) -> Vec<&BenchCase> {
         let mut cases: Vec<&BenchCase> = (self.cases.iter())
             .filter(|c| c.model == model && runs_here(c))
@@ -165,8 +129,6 @@ impl BenchSpec {
         cases
     }
 
-    /// The extra files `model` needs (the mask, for matting), with their names in the
-    /// store's folder.
     fn extras(&self, model: &str) -> Vec<(&'static str, &Download)> {
         let matting = (self.runnable(model).iter())
             .any(|c| c.entry.manifest.kind == crate::Kind::Matting);
@@ -176,7 +138,6 @@ impl BenchSpec {
         }
     }
 
-    /// Bytes still to download into `store` to test `model`.
     pub fn missing_bytes(&self, store: &ModelStore, model: &str) -> u64 {
         let files = std::iter::once((PHOTO, &self.photo)).chain(self.extras(model));
         files
@@ -189,8 +150,6 @@ impl BenchSpec {
                 .sum::<u64>()
     }
 
-    /// Downloads the photo and `model`'s runnable files not yet in `store`, when the device
-    /// has room for all of them.
     pub fn download(
         &self,
         store: &ModelStore,
@@ -199,9 +158,12 @@ impl BenchSpec {
         cancel: &AtomicBool,
     ) -> Result<()> {
         let total = self.missing_bytes(store, model);
-        // All of it up front, so a phone short of room gets nothing half downloaded.
         std::fs::create_dir_all(store.dir())?;
-        crate::store::check_space(store.dir(), total)?;
+        let all_up_front_so_a_full_phone_gets_nothing_half_downloaded = total;
+        crate::store::check_space(
+            store.dir(),
+            all_up_front_so_a_full_phone_gets_nothing_half_downloaded,
+        )?;
         let mut done = 0u64;
         for (name, file) in std::iter::once((PHOTO, &self.photo)).chain(self.extras(model)) {
             let path = store.dir().join(name);
@@ -214,7 +176,7 @@ impl BenchSpec {
             let body = resp
                 .body_mut()
                 .with_config()
-                .limit(64 << 20)
+                .limit(MAX_EXTRA_FILE_BYTES)
                 .read_to_vec()
                 .map_err(|e| MlError::Http(e.to_string()))?;
             if !crate::store::sha256_matches(&body, &file.sha256) {
@@ -235,8 +197,6 @@ impl BenchSpec {
         Ok(())
     }
 
-    /// Runs `model`'s runnable cases on each of their accelerators, reporting each row as it
-    /// finishes (`row`).
     pub fn run(
         &self,
         store: &ModelStore,
@@ -252,8 +212,7 @@ impl BenchSpec {
             .map(|p| p.0.map(|v| v as f32 / 255.0))
             .collect();
         let mut reference: Option<Vec<f32>> = None;
-        // Matting's fixed inputs, made once for the model's files.
-        let mut matting: Option<Result<MattingInput>> = None;
+        let mut matting_inputs_made_once_per_model: Option<Result<MattingInput>> = None;
         for c in self.runnable(model) {
             let m = &c.entry.manifest;
             let accels: Vec<Accelerator> = match m.format {
@@ -263,7 +222,7 @@ impl BenchSpec {
             for accel in accels {
                 let label = format!("{} · {}", m.name, accel.name());
                 let result = if m.kind == crate::Kind::Matting {
-                    let input = matting
+                    let input = matting_inputs_made_once_per_model
                         .get_or_insert_with(|| MattingInput::new(store, &srgb, size));
                     match input {
                         Ok(input) => run_matting_case(store, m, accel, input),
@@ -272,7 +231,7 @@ impl BenchSpec {
                 } else {
                     run_case(store, m, accel, &srgb, size)
                 };
-                let band = matting.as_ref().and_then(|i| i.as_ref().ok());
+                let band = matting_inputs_made_once_per_model.as_ref().and_then(|i| i.as_ref().ok());
                 let result = result.map(|(mut t, mask)| {
                     match &reference {
                         Some(r) => {
@@ -281,7 +240,10 @@ impl BenchSpec {
                                 t.mae = Some(i.band_diff(r, &mask));
                             }
                         }
-                        None if c.reference && accel == Accelerator::Cpu => reference = Some(mask),
+                        None if c.reference && accel == Accelerator::Cpu => {
+                            let first_reference_cpu_run_is_the_baseline = mask;
+                            reference = Some(first_reference_cpu_run_is_the_baseline)
+                        }
                         None => {}
                     }
                     t
@@ -296,6 +258,10 @@ impl BenchSpec {
     }
 }
 
+fn skip_cases_this_build_cannot_read_like_the_catalog(raw: serde_json::Value) -> Option<BenchCase> {
+    serde_json::from_value(raw).ok()
+}
+
 fn runs_here(c: &BenchCase) -> bool {
     match c.entry.manifest.format {
         crate::Format::Onnx => cfg!(not(target_os = "android")),
@@ -303,19 +269,13 @@ fn runs_here(c: &BenchCase) -> bool {
     }
 }
 
-/// The test photo's file in the performance test's store.
 const PHOTO: &str = "photo";
-/// The photo's subject mask, for matting cases.
 const MASK: &str = "mask";
-/// Long edge matting cases run the photo at: the study's 2000 px.
-const MATTING_EDGE: u32 = 2000;
+const MATTING_LONG_EDGE_PX_AS_IN_THE_STUDY_SO_1024_TILES_FIT: u32 = 2000;
 
-/// What every matting case runs on: the photo and its mask scaled to [`MATTING_EDGE`], the
-/// mask's trimap, and its distance maps.
 struct MattingInput {
     size: Size,
     srgb: Vec<[f32; 3]>,
-    /// The mask the trimap is made from, for [`matting::guard`].
     coarse: Vec<f32>,
     trimap: Vec<u8>,
     dist: Vec<f32>,
@@ -331,7 +291,7 @@ impl MattingInput {
         if (mask.width(), mask.height()) != (size.w, size.h) {
             return Err(MlError::Runtime("the test mask isn't the photo's size".into()));
         }
-        let s = MATTING_EDGE as f32 / size.w.max(size.h) as f32;
+        let s = MATTING_LONG_EDGE_PX_AS_IN_THE_STUDY_SO_1024_TILES_FIT as f32 / size.w.max(size.h) as f32;
         let to = Size::new(
             (size.w as f32 * s).round() as u32,
             (size.h as f32 * s).round() as u32,
@@ -349,7 +309,6 @@ impl MattingInput {
         })
     }
 
-    /// Mean absolute difference of two alphas over the band.
     fn band_diff(&self, a: &[f32], b: &[f32]) -> f32 {
         let (mut sum, mut n) = (0f64, 0usize);
         for i in 0..self.trimap.len().min(a.len()).min(b.len()) {
@@ -362,8 +321,6 @@ impl MattingInput {
     }
 }
 
-/// Runs a matting file on every band tile of `input`, timing each tile, and returns the
-/// blended alpha.
 fn run_matting_case(
     store: &ModelStore,
     m: &crate::Manifest,
@@ -390,9 +347,9 @@ fn run_matting_case(
         let start = Instant::now();
         let out = store
             .infer_matting(m, accel, &data, t.dist)
-            .and_then(|((dims, values), trimap)| {
-                let mut alpha = mask_from_output(m, &dims, &values)?.values;
-                if !trimap {
+            .and_then(|out| {
+                let mut alpha = mask_from_output(m, &out.shape, &out.values)?.values;
+                if !out.fed_distance_maps {
                     let coarse: Vec<f32> = (0..n)
                         .flat_map(|j| {
                             let row = (t.y as usize + j) * w + t.x as usize;
@@ -425,9 +382,9 @@ fn run_matting_case(
     rest.sort_by(f32::total_cmp);
     Ok((
         Timing {
-            load,
-            first,
-            median: rest.get(rest.len() / 2).copied().unwrap_or(0.0),
+            load_s: load,
+            first_s: first,
+            median_s: rest.get(rest.len() / 2).copied().unwrap_or(0.0),
             fully_accelerated,
             iou: None,
             mae: None,
@@ -452,7 +409,7 @@ fn run_case(
     let load = t.elapsed().as_secs_f32();
     let mut times = Vec::new();
     let mut mask = None;
-    for _ in 0..=RUNS {
+    for _ in 0..=TIMED_RUNS_AFTER_THE_FIRST {
         let t = Instant::now();
         let (dims, values) = store.infer(m, accel, to, data.clone())?;
         times.push(t.elapsed().as_secs_f32());
@@ -465,9 +422,9 @@ fn run_case(
     rest.sort_by(f32::total_cmp);
     Ok((
         Timing {
-            load,
-            first,
-            median: rest[rest.len() / 2],
+            load_s: load,
+            first_s: first,
+            median_s: rest[rest.len() / 2],
             fully_accelerated,
             iou: None,
             mae: None,
@@ -477,7 +434,6 @@ fn run_case(
     ))
 }
 
-/// IoU of the masks thresholded at 0.5, and their mean absolute difference.
 fn compare(a: &[f32], b: &[f32]) -> (Option<f32>, Option<f32>) {
     if a.len() != b.len() || a.is_empty() {
         return (None, None);
