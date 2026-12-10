@@ -211,6 +211,10 @@ pub(crate) fn write_param(
     });
 }
 
+pub(crate) fn report_refused_choice(s: &mut State, tool: &ToolDef, refused: &impl std::fmt::Display) {
+    s.show_toast(format!("{}: {refused}", tool.name), ToastKind::Error);
+}
+
 pub(crate) fn set_param(s: &mut State, id: InstanceId, field: impl Into<Field>, x: f32, quality: Quality) {
     let Field::Param { path, comp } = field.into() else {
         return masks::set_density(s, id, x, quality);

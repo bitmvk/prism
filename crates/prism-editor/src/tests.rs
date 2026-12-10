@@ -500,11 +500,11 @@ fn record_with(id: InstanceId, tool: &str) -> EditRecord {
     rec
 }
 
-pub(crate) fn engine_with(extra: Vec<ToolDef>) -> Arc<Engine> {
+pub(crate) fn engine_with(extra_or_replacing_builtins: Vec<ToolDef>) -> Arc<Engine> {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
-    for def in extra {
-        reg.add_tool(def).unwrap();
+    for def in extra_or_replacing_builtins {
+        reg.replace_tool(def).unwrap();
     }
     Arc::new(Engine::new(shared_test_gpu_context().unwrap(), reg))
 }

@@ -1,4 +1,5 @@
 use super::*;
+use prism_core::engine::EngineError;
 
 impl State {
     pub(crate) fn add_lens_profile(&mut self, name: &str, bytes: &[u8]) {
@@ -286,52 +287,62 @@ pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
         .as_ref()
         .map(|rec| lens_warp_available(s, &eng, rec))
         .unwrap_or_default();
-    let refits = key == "distortion" && available[0];
-    let shown_on = move |p: &prism_core::Params, i: usize, k: &str| {
-        p.at_as::<bool>(&prism_core::ParamPath::key(k)).unwrap_or(true) && (i == 0 || available[i - 1])
-    };
-    let Some(def) = eng
-        .registry()
-        .tool(&ToolId::new(VIGNETTE_CORRECTION))
-        .cloned()
-    else {
+    let Some(def) = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION)).cloned() else {
         return;
     };
-    s.edit(Quality::Final, |rec| {
-        let on = lens_switch_on(rec, key);
-        let Some(raw) = rec.raw.as_ref() else { return };
-        match raw.tools.iter().find(|t| t.tool == def.id).map(|t| t.id()) {
-            Some(id) => {
-                choose_lens_switch(&eng, rec, id, key, !on);
-                let raw = rec.raw.as_mut().expect("checked above");
-                let i = (raw.tools.iter().position(|t| t.id() == id)).expect("set_param keeps the instance");
-                let p = &raw.tools[i].params;
-                if LENS_SWITCHES
-                    .iter()
-                    .enumerate()
-                    .all(|(i, k)| !shown_on(p, i, k))
-                {
-                    raw.tools.remove(i);
-                }
-            }
-            None => {
-                let fresh = rec.instance(&def);
-                let id = fresh.id();
-                rec.raw.as_mut().expect("checked above").tools.push(fresh);
-                for k in LENS_SWITCHES {
-                    choose_lens_switch(&eng, rec, id, k, k == key);
-                }
-            }
-        }
-        if refits {
-            refit_constrained_geometry(&eng, rec);
-        }
-    });
+    let Some(mut next) = s.rec.clone() else { return };
+    match switch_lens_correction(&eng, &def, &mut next, key, available) {
+        Ok(()) => s.edit(Quality::Final, |rec| *rec = next),
+        Err(refused) => report_refused_choice(s, &def, &refused),
+    }
 }
 
-fn choose_lens_switch(eng: &Engine, rec: &mut EditRecord, id: InstanceId, key: &str, on: bool) {
+fn switch_lens_correction(
+    eng: &Engine,
+    def: &ToolDef,
+    rec: &mut EditRecord,
+    key: &str,
+    available: [bool; 2],
+) -> Result<(), EngineError> {
+    let shown_on = |p: &Params, i: usize, k: &str| {
+        p.at_as::<bool>(&ParamPath::key(k)).unwrap_or(true) && (i == 0 || available[i - 1])
+    };
+    let on = lens_switch_on(rec, key);
+    let Some(raw) = rec.raw.as_ref() else { return Ok(()) };
+    match raw.tools.iter().find(|t| t.tool == def.id).map(|t| t.id()) {
+        Some(id) => {
+            choose_lens_switch(eng, rec, id, key, !on)?;
+            let raw = rec.raw.as_mut().expect("checked above");
+            let i = (raw.tools.iter().position(|t| t.id() == id)).expect("set_param keeps the instance");
+            let p = &raw.tools[i].params;
+            if LENS_SWITCHES.iter().enumerate().all(|(i, k)| !shown_on(p, i, k)) {
+                raw.tools.remove(i);
+            }
+        }
+        None => {
+            let fresh = rec.instance(def);
+            let id = fresh.id();
+            rec.raw.as_mut().expect("checked above").tools.push(fresh);
+            for k in LENS_SWITCHES {
+                choose_lens_switch(eng, rec, id, k, k == key)?;
+            }
+        }
+    }
+    let refits = key == "distortion" && available[0];
+    if refits {
+        refit_constrained_geometry(eng, rec);
+    }
+    Ok(())
+}
+
+fn choose_lens_switch(
+    eng: &Engine,
+    rec: &mut EditRecord,
+    id: InstanceId,
+    key: &str,
+    on: bool,
+) -> Result<(), EngineError> {
     eng.set_param(rec, id, &ParamPath::key(key), ParamValue::Bool(on))
-        .expect("lens corrections are switched by bool params of a raw tool in the record");
 }
 
 fn switch(def: &ToolDef, params: &mut Params, key: &str, on: bool) {

@@ -701,3 +701,22 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
     assert!(scale(auto) > 100.5, "untouched v5: refit to {}", scale(auto));
     assert_eq!(scale(touched_id), 100.0, "touched v5 with the switch off: no refit");
 }
+
+#[test]
+fn a_lens_switch_whose_on_change_fails_changes_nothing_and_says_so() {
+    let mut vignette = prism_tools::tools().into_iter().find(|d| d.id.0 == VIGNETTE_CORRECTION).unwrap();
+    vignette.callbacks.on_change = Some(Arc::new(|_, _, _| Err("the hook broke".into())));
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    rt.state.engine = Some(engine_with(vec![vignette]));
+    open_via(&mut rt, "new.dng", synthetic_dng(400, 300));
+    settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
+    let before = rt.state.rec.clone();
+    rt.update(|s, _| crate::raw_panel::toggle_lens_switch(s, "vignetting"));
+    settle(&mut rt, "refused", idle);
+    assert_eq!(rt.state.rec, before, "a refused switch leaves the record as it was");
+    assert_eq!(rt.state.history.len(history::Dir::Undo), 0, "and adds no undo step");
+    let toast = rt.state.toast.as_ref().map(|t| t.message.clone()).unwrap_or_default();
+    assert!(toast.contains("the hook broke"), "the refusal is reported: {toast:?}");
+}

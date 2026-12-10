@@ -3132,11 +3132,7 @@ fn aspect_grid_shown(rt: &Runtime<State>, id: InstanceId) -> bool {
 
 #[test]
 fn a_newer_built_in_geometry_with_an_unknown_aspect_opens_without_the_aspect_picker_and_renders() {
-    let mut reg = Registry::new(DeviceLimits::MOBILE);
-    reg.install(&prism_tools::Builtins).unwrap();
-    reg.replace_tool(geometry_with_an_aspect_this_app_does_not_know()).unwrap();
-    let eng = Arc::new(Engine::new(shared_test_gpu_context().unwrap(), reg));
-    let mut rt = opened_with_engine(eng);
+    let mut rt = opened_with_engine(engine_with(vec![geometry_with_an_aspect_this_app_does_not_know()]));
     rt.update(|s, _| add_tool(s, &ToolId::new(prism_tools::BuiltinGeometry::TOOL_ID)));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
