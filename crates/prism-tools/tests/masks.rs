@@ -1,4 +1,5 @@
 mod common;
+use prism_core::param_path;
 use common::*;
 use prism_core::edit::{EditRecord, Instance, InstanceId, MaskLayer, SourceId, StackEntry};
 use prism_core::engine::{EngineError, ProbePoint, RenderStats};
@@ -577,7 +578,7 @@ fn incremental_brush_equals_a_full_rebuild() {
         assert!(d < 1e-6, "{what}: cached differs from rebuilt by {d}");
         if req == FULL {
             let Some(ParamValue::Strokes(strokes)) =
-                rec.find(brush).unwrap().params.value("strokes")
+                rec.find(brush).unwrap().params.at(param_path!("strokes"))
             else {
                 panic!()
             };
@@ -832,11 +833,11 @@ impl<'a> Canvas<'a> {
     }
 
     fn get(&self, key: &str) -> f32 {
-        self.rec.find(self.id).unwrap().params.get(key).unwrap()
+        self.rec.find(self.id).unwrap().params.at_as(&prism_core::ParamPath::key(key)).unwrap()
     }
 
     fn pt(&self, key: &str) -> Pt {
-        self.rec.find(self.id).unwrap().params.get(key).unwrap()
+        self.rec.find(self.id).unwrap().params.at_as(&prism_core::ParamPath::key(key)).unwrap()
     }
 }
 

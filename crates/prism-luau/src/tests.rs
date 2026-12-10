@@ -1,6 +1,7 @@
 use super::*;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{ParamValue, Stroke, StrokePoint};
+use prism_core::param_path;
 use prism_core::tool::{Ctx, HandleShape, Phase, Picked, StrokeEvent};
 
 const PARAMS: &str = r#"
@@ -253,16 +254,16 @@ fn hooks_see_and_write_plain_values() {
     p.set("ramp", ParamValue::Gradient(Default::default()));
     (def.callbacks.drag.as_ref().unwrap())(&mut p, &ctx(), "c", Pt::new(0.3, 0.4));
     assert!(errors_of("t.values").is_empty(), "{:?}", errors_of("t.values"));
-    assert_eq!(p.get::<Pt>("center"), Some(Pt::new(0.3, 0.4)));
-    assert_eq!(p.get::<[f32; 3]>("tone"), Some([0.2, 0.4, 0.6]));
+    assert_eq!(p.at_as::<Pt>(param_path!("center")), Some(Pt::new(0.3, 0.4)));
+    assert_eq!(p.at_as::<[f32; 3]>(param_path!("tone")), Some([0.2, 0.4, 0.6]));
     let b = Rect::new(Pt::new(0.1, 0.2), Pt::new(0.3, 0.4 / 0.75));
-    assert_eq!(p.get::<Rect>("box"), Some(b));
-    assert_eq!(p.get::<prism_core::params::OptionKey>("mode"), Some("custom".into()));
-    assert_eq!(p.get::<f32>("amount"), Some(1.0));
-    assert_eq!(p.get::<i32>("count"), Some(0));
-    assert_eq!(p.at_as::<f32>(&prism_core::ParamPath::from("band.hue")), Some(90.0));
-    assert_eq!(p.at_as::<f32>(&prism_core::ParamPath::from("stops.2")), Some(0.25));
-    assert_eq!(p.get::<prism_core::params::Curve>("curve").unwrap().points.len(), 3);
+    assert_eq!(p.at_as::<Rect>(param_path!("box")), Some(b));
+    assert_eq!(p.at_as::<prism_core::params::OptionKey>(param_path!("mode")), Some("custom".into()));
+    assert_eq!(p.at_as::<f32>(param_path!("amount")), Some(1.0));
+    assert_eq!(p.at_as::<i32>(param_path!("count")), Some(0));
+    assert_eq!(p.at_as::<f32>(param_path!("band.hue")), Some(90.0));
+    assert_eq!(p.at_as::<f32>(param_path!("stops.2")), Some(0.25));
+    assert_eq!(p.at_as::<prism_core::params::Curve>(param_path!("curve")).unwrap().points.len(), 3);
 }
 
 fn stroke(bad: &str) -> String {
@@ -343,7 +344,7 @@ fn read_only_hooks_get_a_frozen_up_to_date_table() {
     }
     let mut c = a.clone();
     drag(&mut c, &ctx(), "x", Pt::new(0.0, 0.0));
-    assert_eq!(c.get::<f32>("amount"), Some(0.25));
+    assert_eq!(c.at_as::<f32>(param_path!("amount")), Some(0.25));
     assert_eq!(halo(&a, &ctx()), 1050, "a mutating hook changes its own table, not the cached one");
     assert_eq!(halo(&c, &ctx()), 1025);
     assert!(errors_of("t.cache").is_empty());
@@ -445,8 +446,8 @@ fn geometry_handles_and_strokes_convert() {
     for (phase, x) in [(Phase::Begin, 0.7), (Phase::Move, 0.2), (Phase::End, 0.3), (Phase::Begin, 0.4)] {
         stroke(&mut q, &ctx(), ev(phase, x));
     }
-    let strokes = q.get::<Vec<prism_core::params::Stroke>>("strokes").unwrap();
-    let amount = p.get::<f32>("amount").unwrap();
+    let strokes = q.at_as::<Vec<prism_core::params::Stroke>>(param_path!("strokes")).unwrap();
+    let amount = p.at_as::<f32>(param_path!("amount")).unwrap();
     let point = |x: f32, y: f32, pressure: f32| prism_core::params::StrokePoint { at: Pt::new(x, y), pressure };
     assert_eq!(strokes.len(), 2);
     assert_eq!(strokes[0].points, [point(0.7, 0.1, 0.5), point(0.4, 0.2, 1.0)]);
@@ -512,8 +513,8 @@ fn on_change_gets_the_path() {
     )
     .unwrap();
     let mut p = def.default_params();
-    def.apply_param(&mut p, &ctx(), &"band.hue".into(), ParamValue::Float(180.0)).unwrap();
-    assert_eq!(p.get::<f32>("amount"), Some(0.5));
+    def.apply_param(&mut p, &ctx(), param_path!("band.hue"), ParamValue::Float(180.0)).unwrap();
+    assert_eq!(p.at_as::<f32>(param_path!("amount")), Some(0.5));
 }
 
 #[test]
@@ -521,7 +522,7 @@ fn an_on_change_proposal_that_fails_validation_refuses_the_write() {
     let def = tool("t.change_bad", "return { on_change = function(p) p.amount = 'loud' end }").unwrap();
     let mut p = def.default_params();
     let before = p.clone();
-    let err = def.apply_param(&mut p, &ctx(), &"band.hue".into(), ParamValue::Float(90.0)).unwrap_err();
+    let err = def.apply_param(&mut p, &ctx(), param_path!("band.hue"), ParamValue::Float(90.0)).unwrap_err();
     assert!(matches!(err, prism_core::params::ParamError::HookFailed { .. }), "{err}");
     assert_eq!(p, before, "neither the user's write nor the proposal lands");
     assert_eq!(errors_of("t.change_bad").len(), 1, "the failure is reported");
@@ -534,7 +535,7 @@ fn on_change_has_a_longer_limit() {
     let mut p = def.default_params();
     let before = p.clone();
     let t = Instant::now();
-    def.apply_param(&mut p, &ctx(), &"amount".into(), ParamValue::Float(1.0)).unwrap_err();
+    def.apply_param(&mut p, &ctx(), param_path!("amount"), ParamValue::Float(1.0)).unwrap_err();
     let spent = t.elapsed();
     assert_eq!(p, before, "a timed-out on_change refuses the write");
     let errs = errors_of("t.change_slow");
@@ -568,9 +569,9 @@ fn migrate_returns_params_or_fails() {
     let m = def.callbacks.migrate.as_ref().unwrap();
     let old = Params::default().with("erase", true).with("amount", 0.5f32);
     let new = m(1, old).unwrap();
-    assert_eq!(new.get::<prism_core::params::OptionKey>("mode"), Some("custom".into()));
-    assert_eq!(new.get::<f32>("amount"), Some(0.5));
-    assert_eq!(new.get::<i32>("count"), Some(1), "missing keys take their defaults");
+    assert_eq!(new.at_as::<prism_core::params::OptionKey>(param_path!("mode")), Some("custom".into()));
+    assert_eq!(new.at_as::<f32>(param_path!("amount")), Some(0.5));
+    assert_eq!(new.at_as::<i32>(param_path!("count")), Some(1), "missing keys take their defaults");
     let err = m(1, Params::default().with("broken", true)).unwrap_err();
     assert!(err.contains("migrate failed"), "{err}");
     assert!(errors_of("t.migrate")[0].contains("can't read v1"));
@@ -1094,7 +1095,7 @@ fn a_bake_doesnt_hold_up_the_other_hooks() {
 use prism_core::tool::ProbeValue;
 
 fn text(p: &Params) -> String {
-    match p.value("model") {
+    match p.at(param_path!("model")) {
         Some(ParamValue::Text(s)) => s.clone(),
         v => panic!("model is {v:?}"),
     }
@@ -1283,12 +1284,12 @@ fn pick_returns_checked_params_or_a_message() {
     let r = pick(&p, &ctx(), [0.5, 0.3, 0.25], true);
     assert_eq!(r.message, None);
     let got = r.params.expect("params");
-    assert_eq!(got.get::<f32>("amount"), Some(0.25));
-    assert_eq!(got.get::<bool>("on"), Some(true));
-    assert_eq!(got.get::<i32>("count"), Some(3), "the rest as they were");
+    assert_eq!(got.at_as::<f32>(param_path!("amount")), Some(0.25));
+    assert_eq!(got.at_as::<bool>(param_path!("on")), Some(true));
+    assert_eq!(got.at_as::<i32>(param_path!("count")), Some(3), "the rest as they were");
     let got = pick(&p, &ctx(), [5.0, 0.3, 0.0], false).params.unwrap();
-    assert_eq!(got.get::<f32>("amount"), Some(1.0), "a pick is clamped like any write");
-    assert_eq!(got.get::<bool>("on"), Some(false));
+    assert_eq!(got.at_as::<f32>(param_path!("amount")), Some(1.0), "a pick is clamped like any write");
+    assert_eq!(got.at_as::<bool>(param_path!("on")), Some(false));
     assert_eq!(
         pick(&p, &ctx(), [0.5, 0.001, 0.5], false),
         Picked { params: None, message: Some("Too dark to pick".into()) }
@@ -1451,13 +1452,13 @@ fn maths_primitives_give_the_apps_answers() {
         drag(&mut p, &ctx(), id, Pt::new(x, 0.0));
         p
     };
-    let m = |id: &str| run(id, 0.0).get::<Mat3>("matrix").unwrap();
+    let m = |id: &str| run(id, 0.0).at_as::<Mat3>(param_path!("matrix")).unwrap();
     let a = Mat3([[2.0, 1.0, 0.5], [-1.0, 3.0, 0.25], [0.5, 0.125, 4.0]]);
     let b = Mat3([[0.3, -1.0, 2.0], [1.0, 0.5, 0.0], [0.0, 2.0, 1.5]]);
     assert_eq!(m("mul"), a.mul(&b));
     assert_eq!(m("inverse"), a.inverse().unwrap());
     assert_eq!(m("solve").0[0], a.solve([1.0, -2.0, 0.5]).unwrap());
-    assert_eq!(run("singular", 0.0).get::<bool>("on"), Some(true));
+    assert_eq!(run("singular", 0.0).at_as::<bool>(param_path!("on")), Some(true));
     let w = Cct { kelvin: 3200.0, tint: 12.0 }.xy();
     assert_eq!(m("bradford"), bradford(w, Chromaticity::new(0.3127, 0.329)));
     let xy = Cct { kelvin: 4300.0, tint: -6.0 }.xy();

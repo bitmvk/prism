@@ -895,7 +895,7 @@ pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, 
             l.invert = ty.invert;
             l.source.name = Some(ty.name.to_string());
         }
-        let _ = eng.set_param(rec, id, &ParamPath::key("model"), ParamValue::Text(model));
+        let _ = eng.set_param(rec, id, param_path!("model"), ParamValue::Text(model));
     };
     match join {
         Some(combine) => add_layer_with(s, &tool, combine, init),
@@ -1692,7 +1692,7 @@ fn edit_live(s: &mut State, f: impl FnOnce(&mut EditRecord)) {
 
 fn brush_radius_pt(params: &Params, zoom: &crate::ZoomView, stage: [f32; 2], aspect: f32) -> f32 {
     let fit = zoom.fit_rect(stage[0], stage[1], aspect);
-    params.get::<f32>("size").unwrap_or(0.0) * fit[2].max(fit[3])
+    params.at_as::<f32>(param_path!("size")).unwrap_or(0.0) * fit[2].max(fit[3])
 }
 
 fn tool_length(
@@ -1777,7 +1777,7 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
         def.params.iter().find(|p| p.key == "size").map(|p| &p.kind)
         && let Some(r) = tool_length(&map, &eng, at, radius, img)
     {
-        let _ = def.params.write_computed_value(&mut scratch, &ParamPath::key("size"), ParamValue::Float(r.min(*max)));
+        let _ = def.params.write_computed_value(&mut scratch, param_path!("size"), ParamValue::Float(r.min(*max)));
     }
     let layer = map.id;
     if let Some(v) = &mut s.masks.view {
@@ -2036,7 +2036,7 @@ fn move_handle(s: &mut State, by: [f32; 2], quality: Quality) {
     let layer = h.layer;
     let write = |rec: &mut EditRecord| {
         for (key, value) in params.iter() {
-            if rec.find(layer).and_then(|i| i.params.value(key)) != Some(value) {
+            if rec.find(layer).and_then(|i| i.params.at(&prism_core::ParamPath::key(key))) != Some(value) {
                 let _ = eng.set_param(rec, layer, &ParamPath::key(key), value.clone());
             }
         }

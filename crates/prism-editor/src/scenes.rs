@@ -27,43 +27,43 @@ pub fn scene_photo(s: &mut State) {
     s.rec = Some(o.rec);
     s.name = o.name;
     s.lib.screen = library_ui::Screen::Editor;
-    let set = |s: &mut State, path: &str, v: ParamValue| {
+    let set = |s: &mut State, path: &ParamPath, v: ParamValue| {
         if let (Some(rec), Some(id)) = (&mut s.rec, s.selected) {
-            eng.set_param(rec, id, &ParamPath::from(path), v)
+            eng.set_param(rec, id, path, v)
                 .expect("scene value");
             s.edit_rev += 1;
         }
     };
     if std::env::var("PRISM_SNAP_TONE").is_ok() {
         add_tool(s, &ToolId::new("builtin.white_balance"));
-        set(s, "temperature", ParamValue::Float(6850.0));
+        set(s, param_path!("temperature"), ParamValue::Float(6850.0));
         add_tool(s, &ToolId::new("builtin.tone"));
-        set(s, "tone.exposure", ParamValue::Float(0.35));
-        set(s, "tone.contrast", ParamValue::Float(22.0));
-        set(s, "tone.highlights", ParamValue::Float(-30.0));
-        set(s, "tone.shadows", ParamValue::Float(25.0));
+        set(s, param_path!("tone.exposure"), ParamValue::Float(0.35));
+        set(s, param_path!("tone.contrast"), ParamValue::Float(22.0));
+        set(s, param_path!("tone.highlights"), ParamValue::Float(-30.0));
+        set(s, param_path!("tone.shadows"), ParamValue::Float(25.0));
         add_tool(s, &ToolId::new("builtin.presence"));
-        set(s, "presence.vibrance", ParamValue::Float(20.0));
-        set(s, "presence.texture", ParamValue::Float(25.0));
-        set(s, "presence.clarity", ParamValue::Float(15.0));
-        set(s, "presence.dehaze", ParamValue::Float(30.0));
+        set(s, param_path!("presence.vibrance"), ParamValue::Float(20.0));
+        set(s, param_path!("presence.texture"), ParamValue::Float(25.0));
+        set(s, param_path!("presence.clarity"), ParamValue::Float(15.0));
+        set(s, param_path!("presence.dehaze"), ParamValue::Float(30.0));
     } else {
         add_tool(s, &ToolId::new("builtin.vignette"));
         add_tool(s, &ToolId::new("builtin.tone"));
-        set(s, "tone.exposure", ParamValue::Float(0.45));
+        set(s, param_path!("tone.exposure"), ParamValue::Float(0.45));
     }
     if std::env::var("PRISM_SNAP_COLOR_GRADING").is_ok() {
         add_tool(s, &ToolId::new("builtin.color_grading"));
         let wheel = |hue, sat, lum| ParamValue::Wheel(WheelVal { hue, sat, lum });
-        set(s, "shadows", wheel(215.0, 0.45, -0.15));
-        set(s, "highlights", wheel(38.0, 0.35, 0.1));
+        set(s, param_path!("shadows"), wheel(215.0, 0.45, -0.15));
+        set(s, param_path!("highlights"), wheel(38.0, 0.35, 0.1));
     }
     if let Ok(curve_pick) = std::env::var("PRISM_SNAP_CURVES") {
         add_tool(s, &ToolId::new("builtin.tone_curve"));
         let id = s.selected.expect("tone_curve selected");
         set(
             s,
-            "master",
+            param_path!("master"),
             ParamValue::Curve(Curve {
                 points: vec![
                     Pt::new(0.0, 0.0),
@@ -85,7 +85,7 @@ pub fn scene_photo(s: &mut State) {
             {
                 set(
                     s,
-                    &spec.key,
+                    &ParamPath::key(&spec.key),
                     ParamValue::Curve(Curve {
                         points: vec![
                             Pt::new(0.0, 0.5),
@@ -104,18 +104,18 @@ pub fn scene_photo(s: &mut State) {
         let id = s.selected.expect("hsl selected");
         let idx = band_pick.parse::<usize>().unwrap_or(1);
         s.select_band(id, "bands", idx);
-        set(s, &format!("bands.{idx}.hue"), ParamValue::Float(18.0));
-        set(s, &format!("bands.{idx}.sat"), ParamValue::Float(32.0));
-        set(s, &format!("bands.{idx}.lum"), ParamValue::Float(-12.0));
+        set(s, &ParamPath::parse(&format!("bands.{idx}.hue")).unwrap(), ParamValue::Float(18.0));
+        set(s, &ParamPath::parse(&format!("bands.{idx}.sat")).unwrap(), ParamValue::Float(32.0));
+        set(s, &ParamPath::parse(&format!("bands.{idx}.lum")).unwrap(), ParamValue::Float(-12.0));
     }
     if let Ok(mode) = std::env::var("PRISM_SNAP_GEOMETRY") {
         add_tool(s, &ToolId::new("builtin.geometry"));
         let id = s.selected.expect("geometry selected");
         match mode.as_str() {
             "tilt" => {
-                set(s, "geometry.constrain", ParamValue::Bool(false));
-                set(s, "geometry.vertical", ParamValue::Float(10.0));
-                set(s, "crop.straighten", ParamValue::Float(12.0));
+                set(s, param_path!("geometry.constrain"), ParamValue::Bool(false));
+                set(s, param_path!("geometry.vertical"), ParamValue::Float(10.0));
+                set(s, param_path!("crop.straighten"), ParamValue::Float(12.0));
             }
             "guided" => {
                 s.tabs.insert(id, 1);
@@ -141,16 +141,16 @@ pub fn scene_photo(s: &mut State) {
                 select_guide(s, id, Some(0));
             }
             "geometry" => {
-                set(s, "crop.straighten", ParamValue::Float(6.0));
-                set(s, "geometry.vertical", ParamValue::Float(35.0));
+                set(s, param_path!("crop.straighten"), ParamValue::Float(6.0));
+                set(s, param_path!("geometry.vertical"), ParamValue::Float(35.0));
                 s.tabs.insert(id, 1);
             }
             _ => {
-                set(s, "crop.straighten", ParamValue::Float(6.0));
-                set(s, "crop.aspect", ParamValue::Enum("free".into()));
+                set(s, param_path!("crop.straighten"), ParamValue::Float(6.0));
+                set(s, param_path!("crop.aspect"), ParamValue::Enum("free".into()));
                 set(
                     s,
-                    "crop.rect",
+                    param_path!("crop.rect"),
                     ParamValue::Rect(Rect::new(Pt::new(0.12, 0.1), Pt::new(0.78, 0.55))),
                 );
             }
@@ -212,9 +212,9 @@ pub fn scene_photo(s: &mut State) {
     }
     if std::env::var("PRISM_SNAP_INSTANCES").is_ok() {
         add_tool(s, &ToolId::new("builtin.tone"));
-        set(s, "tone.contrast", ParamValue::Float(18.0));
+        set(s, param_path!("tone.contrast"), ParamValue::Float(18.0));
         add_tool(s, &ToolId::new("builtin.tone"));
-        set(s, "tone.exposure", ParamValue::Float(0.3));
+        set(s, param_path!("tone.exposure"), ParamValue::Float(0.3));
     }
     if std::env::var("PRISM_SNAP_STACK").is_ok() {
         if std::env::var("PRISM_SNAP_COLOR_GRADING").is_err() {

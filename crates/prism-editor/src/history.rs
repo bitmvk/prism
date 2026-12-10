@@ -425,7 +425,7 @@ fn instance_label(eng: &Engine, rec: &EditRecord, before: &Instance, after: &Ins
     }
     eng.registry()
         .tool(&after.tool)
-        .and_then(|d| changed_label(&d.params, &|k| before.params.value(k), &|k| after.params.value(k)))
+        .and_then(|d| changed_label(&d.params, &|k| before.params.at(&prism_core::ParamPath::key(k)), &|k| after.params.at(&prism_core::ParamPath::key(k))))
         .unwrap_or_else(name)
 }
 

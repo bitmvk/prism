@@ -656,7 +656,7 @@ mod saved_record_tests {
         let new = blob.content_ref();
         assert_eq!(loaded.blobs().iter().map(|(r, _)| r).collect::<Vec<_>>(), [&new]);
         assert_eq!(
-            loaded.find(InstanceId(1)).unwrap().params.value("bitmap"),
+            loaded.find(InstanceId(1)).unwrap().params.at(param_path!("bitmap")),
             Some(&crate::params::ParamValue::Blob(Some(new)))
         );
     }

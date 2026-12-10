@@ -297,5 +297,5 @@ fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
     let saved = prism_core::edit::SavedRecord::from_json(&serde_json::to_vec(&rec).unwrap()).unwrap();
     let back = rt.state.engine.as_ref().unwrap().admit(saved).unwrap();
     let inst = back.find(id).unwrap();
-    assert_eq!((inst.tool_version, inst.params.get::<f32>("future")), (9, Some(1.0)));
+    assert_eq!((inst.tool_version, inst.params.at_as::<f32>(param_path!("future"))), (9, Some(1.0)));
 }

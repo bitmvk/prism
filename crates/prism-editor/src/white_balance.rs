@@ -13,8 +13,8 @@ pub(crate) fn is_white_balance(tool: &ToolId) -> bool {
 
 fn values(p: &Params) -> (f32, f32) {
     (
-        p.get::<f32>("temperature").unwrap_or_default(),
-        p.get::<f32>("tint").unwrap_or_default(),
+        p.at_as::<f32>(param_path!("temperature")).unwrap_or_default(),
+        p.at_as::<f32>(param_path!("tint")).unwrap_or_default(),
     )
 }
 
@@ -29,7 +29,7 @@ fn modes(def: &ToolDef) -> (&[EnumOption], Option<&OptionKey>) {
 }
 
 fn in_as_shot(def: &ToolDef, p: &Params) -> bool {
-    p.get::<OptionKey>("mode").as_ref() == modes(def).1
+    p.at_as::<OptionKey>(param_path!("mode")).as_ref() == modes(def).1
 }
 
 pub(crate) fn as_shot(def: &ToolDef, ctx: &Ctx) -> (f32, f32) {
@@ -54,19 +54,19 @@ pub(crate) fn shown(def: &ToolDef, p: &Params, ctx: &Ctx) -> Params {
 
 pub(crate) fn settle(def: &ToolDef, ctx: &Ctx, changed: &ParamPath, p: &mut Params) {
     if is_white_balance(&def.id)
-        && (changed.is("temperature") || changed.is("tint"))
+        && (changed.is(param_path!("temperature")) || changed.is(param_path!("tint")))
         && !in_as_shot(def, p)
         && values(p) == as_shot(def, ctx)
     {
-        let as_shot_mode = (def.params.defaults().value("mode").cloned())
+        let as_shot_mode = (def.params.defaults().at(param_path!("mode")).cloned())
             .expect("White Balance has a mode param");
-        let _ = def.apply_param(p, ctx, &ParamPath::key("mode"), as_shot_mode);
+        let _ = def.apply_param(p, ctx, param_path!("mode"), as_shot_mode);
     }
 }
 
 pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
     let (options, _) = modes(def);
-    let mode = s.find_instance(id).and_then(|i| i.params.get::<OptionKey>("mode"));
+    let mode = s.find_instance(id).and_then(|i| i.params.at_as::<OptionKey>(param_path!("mode")));
     let buttons = options.iter().enumerate().map(|(n, o)| {
         let chosen = mode.as_ref() == Some(&o.key);
         let mut b = crate::segment_button(format!("wb-mode-{}-{n}", id.number()), &o.label, chosen);
@@ -74,7 +74,7 @@ pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
             let key = o.key.clone();
             b = b.on_press(move |s: &mut State| {
                 let mode = ParamValue::Enum(key.clone());
-                set_param_value(s, id, &ParamPath::from("mode"), mode, Quality::Final)
+                set_param_value(s, id, param_path!("mode"), mode, Quality::Final)
             });
         }
         b

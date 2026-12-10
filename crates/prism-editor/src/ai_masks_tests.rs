@@ -69,7 +69,7 @@ fn enter_mode_with_subject(rt: &mut Rt) -> InstanceId {
 
 fn baked(rt: &Rt) -> bool {
     matches!(
-        layer(rt).params.value("bitmap"),
+        layer(rt).params.at(param_path!("bitmap")),
         Some(ParamValue::Blob(Some(_)))
     )
 }
@@ -457,7 +457,7 @@ fn only_the_latest_bake_of_a_layer_is_taken() {
     assert!(!rt.state.bakes.running.contains_key(&id));
     let rec = rt.state.rec.as_ref().unwrap();
     assert!(matches!(
-        rec.find(id).unwrap().params.value("bitmap"),
+        rec.find(id).unwrap().params.at(param_path!("bitmap")),
         Some(ParamValue::Blob(Some(_)))
     ));
     assert_eq!(steps(&rt), before + 1);
@@ -485,7 +485,7 @@ fn the_default_model_is_set_in_settings_and_used_by_layers_without_one() {
     let inst = rt.state.find_instance(id).unwrap();
     assert_eq!(ai_mask::model_of(&inst.params), MODEL_ID);
     assert!(matches!(
-        inst.params.value("bitmap"),
+        inst.params.at(param_path!("bitmap")),
         Some(ParamValue::Blob(Some(_)))
     ));
 }

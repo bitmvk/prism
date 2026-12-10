@@ -275,7 +275,7 @@ pub(crate) fn lens_switch_on(rec: &EditRecord, key: &str) -> bool {
         r.tools
             .iter()
             .find(|t| t.tool.0 == VIGNETTE_CORRECTION)
-            .is_some_and(|t| t.params.get::<bool>(key).unwrap_or(true))
+            .is_some_and(|t| t.params.at_as::<bool>(&prism_core::ParamPath::key(key)).unwrap_or(true))
     })
 }
 
@@ -288,7 +288,7 @@ pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
         .unwrap_or_default();
     let refits = key == "distortion" && available[0];
     let shown_on = move |p: &prism_core::Params, i: usize, k: &str| {
-        p.get::<bool>(k).unwrap_or(true) && (i == 0 || available[i - 1])
+        p.at_as::<bool>(&prism_core::ParamPath::key(k)).unwrap_or(true) && (i == 0 || available[i - 1])
     };
     let Some(def) = eng
         .registry()

@@ -97,7 +97,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     tap(&mut rt, "tool-builtin.tone");
     assert!(instances(&rt.state).is_empty());
     let pending_id = rt.state.pending.as_ref().expect("pending exposure").id();
-    let exp_path = ParamPath::from("tone.exposure");
+    let exp_path = param_path!("tone.exposure").clone();
     rt.frame(0.0);
 
     let (sx, sy) = rt.find(&param_key(pending_id, &exp_path)).expect("slider");
@@ -171,7 +171,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
         set_param(
             s,
             vig_id,
-            &ParamPath::from("amount"),
+            param_path!("amount"),
             -0.4,
             Quality::Final,
         )
@@ -183,7 +183,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
         set_param(
             s,
             cg_id,
-            &ParamPath::from("balance"),
+            param_path!("balance"),
             25.0,
             Quality::Final,
         )
@@ -211,7 +211,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
         set_param(
             s,
             exp_id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             1.2,
             Quality::Final,
         )

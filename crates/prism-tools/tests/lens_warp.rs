@@ -1,11 +1,12 @@
 mod common;
 
+use prism_core::param_path;
 use common::{engine, push, reopen};
 use prism_core::edit::SourceId;
 use prism_core::engine::Pixels;
 use prism_core::io::{Cfa, LensWarp, Mosaic, SourceImage, SourcePixels};
 use prism_core::{
-    BitDepth, ColorSpace, EditRecord, Engine, OutputTarget, ParamPath, ParamValue, Primaries,
+    BitDepth, ColorSpace, EditRecord, Engine, OutputTarget, ParamValue, Primaries,
     RenderRequest, Size, ToolId,
 };
 use std::sync::Arc;
@@ -227,10 +228,10 @@ fn constrained_geometry_crops_out_the_blank_corners() {
     );
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let on = ParamValue::Bool(true);
-    eng.set_param(&mut rec, id, &ParamPath::from("geometry.constrain"), on)
+    eng.set_param(&mut rec, id, param_path!("geometry.constrain"), on)
         .unwrap();
     let inst = rec.find(id).unwrap();
-    let scale = inst.params.at_as::<f32>(&prism_core::ParamPath::from("geometry.scale")).unwrap();
+    let scale = inst.params.at_as::<f32>(param_path!("geometry.scale")).unwrap();
     assert!(scale > 100.5, "fit scale {scale}");
     let out = render(&eng, &rec);
     let white = out
@@ -243,13 +244,13 @@ fn constrained_geometry_crops_out_the_blank_corners() {
     let mut rec = record(&eng, "warp-constrain-none", Some(pincushion()));
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let on = ParamValue::Bool(true);
-    eng.set_param(&mut rec, id, &ParamPath::from("geometry.constrain"), on)
+    eng.set_param(&mut rec, id, param_path!("geometry.constrain"), on)
         .unwrap();
     let scale = rec
         .find(id)
         .unwrap()
         .params
-        .at_as::<f32>(&prism_core::ParamPath::from("geometry.scale"))
+        .at_as::<f32>(param_path!("geometry.scale"))
         .unwrap();
     assert_eq!(scale, 100.0);
 }
@@ -265,9 +266,9 @@ fn version_one_instances_keep_vignetting_only() {
     rec.raw.as_mut().unwrap().tools.push(inst);
     rec = reopen(&eng, &rec);
     let p = &rec.raw.as_ref().unwrap().tools[0].params;
-    assert_eq!(p.get::<bool>("vignetting"), Some(true));
-    assert_eq!(p.get::<bool>("distortion"), Some(false));
-    assert_eq!(p.get::<bool>("chromatic_aberration"), Some(false));
+    assert_eq!(p.at_as::<bool>(param_path!("vignetting")), Some(true));
+    assert_eq!(p.at_as::<bool>(param_path!("distortion")), Some(false));
+    assert_eq!(p.at_as::<bool>(param_path!("chromatic_aberration")), Some(false));
     let plain = with_tool(
         &eng,
         record(&eng, "warp-migrate-plain", Some(barrel())),

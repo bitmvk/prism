@@ -487,7 +487,7 @@ fn apply_hook(s: &mut State, eng: &Engine, id: InstanceId, tool: &ToolId, xyz: [
     let Some(new) = picked.params else { return };
     let mut last = None;
     for spec in &def.params {
-        let want = new.value(&spec.key).cloned().unwrap_or_else(|| spec.kind.default_value());
+        let want = new.at(&prism_core::ParamPath::key(&spec.key)).cloned().unwrap_or_else(|| spec.kind.default_value());
         let path = ParamPath::key(&spec.key);
         let now = crate::current_value(s, id, &path).cloned().unwrap_or_else(|| spec.kind.default_value());
         if want != now {

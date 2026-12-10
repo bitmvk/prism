@@ -695,7 +695,7 @@ wgsl = "main.wgsl"
         let now = mask(0.75).content_ref();
         assert_eq!(rec.blobs().iter().map(|(r, _)| r).collect::<Vec<_>>(), [&now]);
         assert_eq!(
-            rec.find(id).unwrap().params.value("bitmap"),
+            rec.find(id).unwrap().params.at(param_path!("bitmap")),
             Some(&ParamValue::Blob(Some(now)))
         );
     }

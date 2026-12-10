@@ -1,3 +1,4 @@
+use prism_core::param_path;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::tool::{Ctx, HandleShape};
 use prism_tools::installed::{Files, Store, pack, verify};
@@ -52,16 +53,16 @@ fn the_spotlight_example_installs_and_its_hooks_run() {
 
     let drag = cb.drag.as_ref().unwrap();
     drag(&mut p, &ctx, "center", Pt::new(0.25, 0.5));
-    let center = p.get::<Pt>("center").unwrap();
+    let center = p.at_as::<Pt>(param_path!("center")).unwrap();
     assert!(center.dist(Pt::new(0.25, 0.75)) < 1e-6, "{center:?}");
     drag(&mut p, &ctx, "edge", Pt::new(0.25 + 1.0 / 3.0, 0.5));
-    assert!((p.get::<f32>("radius").unwrap() - 0.5).abs() < 1e-6);
+    assert!((p.at_as::<f32>(param_path!("radius")).unwrap() - 0.5).abs() < 1e-6);
     drag(&mut p, &ctx, "edge", Pt::new(5.0, 0.5));
-    assert_eq!(p.get::<f32>("radius"), Some(1.0), "clamped to its max");
+    assert_eq!(p.at_as::<f32>(param_path!("radius")), Some(1.0), "clamped to its max");
 
     let v1 = prism_core::params::Params::default().with("strength", 0.4f32);
     let v2 = (cb.migrate.as_ref().unwrap())(1, v1).unwrap();
-    assert_eq!(v2.get::<f32>("amount"), Some(40.0));
-    assert!(v2.value("strength").is_none());
+    assert_eq!(v2.at_as::<f32>(param_path!("amount")), Some(40.0));
+    assert!(v2.at(param_path!("strength")).is_none());
     assert!(prism_luau::take_errors().is_empty());
 }

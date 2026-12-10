@@ -8,7 +8,7 @@ use prism_core::Params;
 use std::sync::Arc;
 
 fn set_if_absent(p: &mut Params, key: &str, v: ParamValue) {
-    if p.value(key).is_none() {
+    if p.at(&prism_core::ParamPath::key(key)).is_none() {
         p.set(key, v);
     }
 }
@@ -60,13 +60,13 @@ impl WbSchema {
     }
 
     fn is_custom(&self, p: &Params) -> bool {
-        WhiteBalanceMode::chosen_at(p, &ParamPath::key("mode")) == WhiteBalanceMode::Custom
+        WhiteBalanceMode::chosen_at(p, param_path!("mode")) == WhiteBalanceMode::Custom
     }
 
     fn values(p: &Params) -> (f32, f32) {
         (
-            p.get::<f32>("temperature").unwrap_or_default(),
-            p.get::<f32>("tint").unwrap_or_default(),
+            p.at_as::<f32>(param_path!("temperature")).unwrap_or_default(),
+            p.at_as::<f32>(param_path!("tint")).unwrap_or_default(),
         )
     }
 
@@ -86,13 +86,13 @@ pub(crate) fn white_balance_on_change(def: &ToolDef) -> OnChangeFn {
     Arc::new(move |p, ctx, changed| {
         let mut p = p.clone();
         let custom = wb.is_custom(&p);
-        let (temperature, tint) = if changed.is("mode") {
+        let (temperature, tint) = if changed.is(param_path!("mode")) {
             if custom {
                 wb.as_shot(ctx)
             } else {
                 wb.identity_defaults()
             }
-        } else if !custom && (changed.is("temperature") || changed.is("tint")) {
+        } else if !custom && (changed.is(param_path!("temperature")) || changed.is(param_path!("tint"))) {
             p.set("mode", ParamValue::Enum(WhiteBalanceMode::Custom.key().into()));
             wb.as_shot(ctx)
         } else {
@@ -109,10 +109,10 @@ pub(crate) fn white_balance_migrate(def: &ToolDef) -> MigrateFn {
     Arc::new(move |from, mut p| {
         if from < 2 {
             let (t0, n0) = WbSchema::values(&wb.defaults);
-            let temperature = p.get::<f32>("temperature").unwrap_or(t0);
+            let temperature = p.at_as::<f32>(param_path!("temperature")).unwrap_or(t0);
             const V1_MAGENTA_1E4_DUV_TO_LIGHTROOM_GREEN_3000_DUV: f32 = -0.3;
             let tint = p
-                .get::<f32>("tint")
+                .at_as::<f32>(param_path!("tint"))
                 .map_or(n0, |n| n * V1_MAGENTA_1E4_DUV_TO_LIGHTROOM_GREEN_3000_DUV);
             let at_v1_defaults = (temperature, tint) == (t0, n0);
             if at_v1_defaults {
@@ -167,8 +167,8 @@ pub(crate) fn white_balance_pick(
     }
     let defaults = def.default_params();
     let (as_shot_kelvin, as_shot_tint) = ctx.as_shot.map(|c| (c.kelvin as f32, c.tint as f32)).unwrap_or((
-        defaults.get::<f32>("temperature").unwrap(),
-        defaults.get::<f32>("tint").unwrap(),
+        defaults.at_as::<f32>(param_path!("temperature")).unwrap(),
+        defaults.at_as::<f32>(param_path!("tint")).unwrap(),
     ));
     let as_shot = Cct { kelvin: as_shot_kelvin.into(), tint: as_shot_tint.into() }.xy();
     let xyz = working.to_xyz().apply(rgb.map(f64::from));
@@ -234,7 +234,7 @@ pub(crate) fn migrate_color_grading(from: u32, mut p: Params) -> Params {
     if from < 2 {
         color_grading_v1_to_v2(&mut p);
     }
-    if from < 3 && p.value("global").is_none() {
+    if from < 3 && p.at(param_path!("global")).is_none() {
         p.set("global", WheelVal::default());
     }
     p
@@ -243,7 +243,7 @@ pub(crate) fn migrate_color_grading(from: u32, mut p: Params) -> Params {
 fn color_grading_v1_to_v2(p: &mut Params) {
     for key in ["shadows", "midtones", "highlights"] {
         let untouched = |w: &WheelVal| w.sat == 0.0;
-        if let Some(mut wheel) = p.get::<WheelVal>(key)
+        if let Some(mut wheel) = p.at_as::<WheelVal>(&prism_core::ParamPath::key(key))
             && !untouched(&wheel)
         {
             wheel.hue = hue_for_tint_angle(wheel.hue);
@@ -253,19 +253,19 @@ fn color_grading_v1_to_v2(p: &mut Params) {
 }
 
 pub(crate) fn presence_halo(p: &Params, ctx: &Ctx) -> u32 {
-    let f = |k: &str| p.at_as::<f32>(&prism_core::ParamPath::from(k)).unwrap_or(0.0);
+    let f = |k: &ParamPath| p.at_as::<f32>(k).unwrap_or(0.0);
     let mut halo = 0u32;
-    if f("presence.dehaze") != 0.0 {
+    if f(param_path!("presence.dehaze")) != 0.0 {
         let r_min = (8.0 * ctx.scale * 0.25).round().clamp(1.0, 12.0);
         let r_g = (20.0 * ctx.scale * 0.25).round().clamp(2.0, 20.0);
         halo += (4.0 * (r_min + 2.0 * r_g) + 16.0).ceil() as u32;
     }
-    if f("presence.texture") != 0.0 {
+    if f(param_path!("presence.texture")) != 0.0 {
         let sigma_hi = (6.0 * ctx.scale).max(0.4);
         let r_hi = (sigma_hi * 3.0).ceil().min(32.0);
         halo += (r_hi + 4.0).ceil() as u32;
     }
-    if f("presence.clarity") != 0.0 {
+    if f(param_path!("presence.clarity")) != 0.0 {
         halo += (40.0 * ctx.scale * 1.5 + 16.0).ceil() as u32;
     }
     halo
@@ -340,7 +340,7 @@ pub(crate) fn feather_halo(p: &Params, ctx: &Ctx) -> u32 {
     const THREE_SIGMA_IN_RADII: f32 = 1.5;
     const EIGHTH_SIZE_MIN_REACH: f32 = 63.0;
     const EIGHTH_SIZE_PAD: f32 = 24.0;
-    let reach = p.get::<f32>("radius").unwrap_or(0.0) * ctx.scale * THREE_SIGMA_IN_RADII;
+    let reach = p.at_as::<f32>(param_path!("radius")).unwrap_or(0.0) * ctx.scale * THREE_SIGMA_IN_RADII;
     let extra = if reach > EIGHTH_SIZE_MIN_REACH {
         EIGHTH_SIZE_PAD
     } else {
@@ -359,8 +359,8 @@ pub(crate) fn point_handle(id: &str, at: Pt) -> Handle {
 
 pub(crate) fn linear_ends(p: &Params) -> (Pt, Pt) {
     (
-        p.get("start").unwrap_or_default(),
-        p.get("end").unwrap_or_default(),
+        p.at_as(param_path!("start")).unwrap_or_default(),
+        p.at_as(param_path!("end")).unwrap_or_default(),
     )
 }
 
@@ -408,13 +408,13 @@ pub(crate) struct Ellipse {
 
 impl Ellipse {
     fn from_params(p: &Params) -> Self {
-        let f = |k: &str| p.get::<f32>(k).unwrap_or(0.0);
+        let f = |k: &ParamPath| p.at_as::<f32>(k).unwrap_or(0.0);
         Self {
-            center: p.get("center").unwrap_or_default(),
-            rx: f("radius_x"),
-            ry: f("radius_y"),
-            angle: f("angle"),
-            feather_share_of_radius: f("feather") / 100.0,
+            center: p.at_as(param_path!("center")).unwrap_or_default(),
+            rx: f(param_path!("radius_x")),
+            ry: f(param_path!("radius_y")),
+            angle: f(param_path!("angle")),
+            feather_share_of_radius: f(param_path!("feather")) / 100.0,
         }
     }
 
@@ -473,7 +473,7 @@ pub(crate) fn radial_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
 }
 
 pub(crate) fn brush_stroke(p: &mut Params, _: &Ctx, ev: StrokeEvent) {
-    let mut strokes: Vec<Stroke> = p.get("strokes").unwrap_or_default();
+    let mut strokes: Vec<Stroke> = p.at_as(param_path!("strokes")).unwrap_or_default();
     let pt = StrokePoint {
         at: ev.at,
         pressure: ev.pressure,
@@ -481,10 +481,10 @@ pub(crate) fn brush_stroke(p: &mut Params, _: &Ctx, ev: StrokeEvent) {
     match ev.phase {
         Phase::Begin => strokes.push(Stroke {
             points: vec![pt],
-            radius: p.get("size").unwrap_or(0.03),
-            hardness: 1.0 - p.get::<f32>("feather").unwrap_or(50.0) / 100.0,
-            flow: p.get::<f32>("flow").unwrap_or(100.0) / 100.0,
-            erase: BrushMode::chosen_at(p, &ParamPath::key("mode")) == BrushMode::Erase,
+            radius: p.at_as(param_path!("size")).unwrap_or(0.03),
+            hardness: 1.0 - p.at_as::<f32>(param_path!("feather")).unwrap_or(50.0) / 100.0,
+            flow: p.at_as::<f32>(param_path!("flow")).unwrap_or(100.0) / 100.0,
+            erase: BrushMode::chosen_at(p, param_path!("mode")) == BrushMode::Erase,
         }),
         Phase::Move => {
             if let Some(s) = strokes.last_mut() {
@@ -512,7 +512,7 @@ pub(crate) struct Guide {
 }
 
 pub(crate) fn stored_guides(p: &Params) -> Vec<(Guide, bool)> {
-    let Some(ParamValue::List(items)) = p.at(&prism_core::ParamPath::from("geometry.guides")) else {
+    let Some(ParamValue::List(items)) = p.at(param_path!("geometry.guides")) else {
         return Vec::new();
     };
     let field = |v: &ParamValue, key: &str| match v {
@@ -835,7 +835,7 @@ pub(crate) fn fit_scale(p: &Params, ctx: &Ctx) -> (f32, bool) {
 
 pub(crate) fn geometry_is_untouched(p: &Params) -> bool {
     let g = GeomParams::from_params(p);
-    let scale_manual = p.at_as::<bool>(&prism_core::ParamPath::from("geometry.scale_manual")).unwrap_or(false);
+    let scale_manual = p.at_as::<bool>(param_path!("geometry.scale_manual")).unwrap_or(false);
     geometry_warps_default(&g) && !has_guides(p) && !scale_manual
 }
 
@@ -855,29 +855,29 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
             set_struct_field(p, group, key, v);
         }
     };
-    let get = |p: &Params, path: &str, d: f32| p.at_as::<f32>(&prism_core::ParamPath::from(path)).unwrap_or(d);
+    let get = |p: &Params, path: &ParamPath, d: f32| p.at_as::<f32>(path).unwrap_or(d);
 
-    if changed.is("crop") {
-        let v = get(p, "crop.straighten", 0.0);
+    if changed.is(param_path!("crop")) {
+        let v = get(p, param_path!("crop.straighten"), 0.0);
         set(p, "geometry.rotate", ParamValue::Float(v));
-    } else if changed.is("geometry") {
+    } else if changed.is(param_path!("geometry")) {
         return sync_straighten(p);
-    } else if changed.is("crop.straighten") {
-        let v = get(p, "crop.straighten", 0.0);
+    } else if changed.is(param_path!("crop.straighten")) {
+        let v = get(p, param_path!("crop.straighten"), 0.0);
         set(p, "geometry.rotate", ParamValue::Float(v));
-    } else if changed.is("geometry.rotate") {
-        let v = get(p, "geometry.rotate", 0.0);
+    } else if changed.is(param_path!("geometry.rotate")) {
+        let v = get(p, param_path!("geometry.rotate"), 0.0);
         set(p, "crop.straighten", ParamValue::Float(v));
-    } else if changed.is("crop.rotate90") {
+    } else if changed.is(param_path!("crop.rotate90")) {
         set(
             p,
             "crop.rect",
             ParamValue::Rect(default_crop_rect()),
         );
-    } else if changed.is("crop.flip_h") || changed.is("crop.flip_v") {
+    } else if changed.is(param_path!("crop.flip_h")) || changed.is(param_path!("crop.flip_v")) {
         let g = GeomParams::from_params(p);
         let pre = g.pre_crop_frame(in_frame);
-        let r = if changed.is("crop.flip_h") {
+        let r = if changed.is(param_path!("crop.flip_h")) {
             let (lo, hi) = (
                 g.crop_rect.min.x.clamp(0.0, pre[0]),
                 g.crop_rect.max.x.clamp(0.0, pre[0]),
@@ -915,7 +915,7 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
         );
     }
     let guide_inputs_moved =
-        changed.is("geometry.guides") || changed.is("geometry.distortion");
+        changed.is(param_path!("geometry.guides")) || changed.is(param_path!("geometry.distortion"));
     update_guide_solution(
         p,
         ctx,
@@ -923,18 +923,18 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
     );
     let constrain = geometry_constrain(p);
     let uncovers = [
-        "geometry.distortion",
-        "geometry.vertical",
-        "geometry.horizontal",
-        "geometry.rotate",
-        "geometry.aspect",
-        "geometry.offset_x",
-        "geometry.offset_y",
-        "geometry.guides",
+        param_path!("geometry.distortion"),
+        param_path!("geometry.vertical"),
+        param_path!("geometry.horizontal"),
+        param_path!("geometry.rotate"),
+        param_path!("geometry.aspect"),
+        param_path!("geometry.offset_x"),
+        param_path!("geometry.offset_y"),
+        param_path!("geometry.guides"),
     ]
-    .iter()
+    .into_iter()
     .any(|k| changed.is(k));
-    if changed.is("geometry.constrain") {
+    if changed.is(param_path!("geometry.constrain")) {
         if constrain {
             let (scale, _) =
                 fit_scale(p, ctx);
@@ -943,16 +943,16 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
             set(p, "geometry.scale", ParamValue::Float(100.0));
         }
         set(p, "geometry.scale_manual", ParamValue::Bool(false));
-    } else if changed.is("geometry.scale") {
-        let sc = get(p, "geometry.scale", 100.0);
+    } else if changed.is(param_path!("geometry.scale")) {
+        let sc = get(p, param_path!("geometry.scale"), 100.0);
         let manual = sc != 100.0;
         set(p, "geometry.scale_manual", ParamValue::Bool(manual));
         if manual && constrain && sc < fit_scale(p, ctx).0 {
             set(p, "geometry.constrain", ParamValue::Bool(false));
         }
-    } else if changed.is("crop.rect") {
+    } else if changed.is(param_path!("crop.rect")) {
         let zoomed_in =
-            constrain && get(p, "geometry.scale", 100.0) > 100.0;
+            constrain && get(p, param_path!("geometry.scale"), 100.0) > 100.0;
         if zoomed_in {
             set(p, "geometry.scale", ParamValue::Float(100.0));
             set(p, "geometry.scale_manual", ParamValue::Bool(false));
@@ -968,7 +968,7 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
 }
 
 fn sync_straighten(p: &mut Params) {
-    let v = p.at_as::<f32>(&prism_core::ParamPath::from("geometry.rotate")).unwrap_or(0.0);
+    let v = p.at_as::<f32>(param_path!("geometry.rotate")).unwrap_or(0.0);
     set_struct_field(p, "crop", "straighten", ParamValue::Float(v));
 }
 
@@ -1060,11 +1060,11 @@ pub(crate) fn migrate_geometry(from: u32, mut p: Params) -> Params {
 
 fn saved_option<T: Copy + Default>(
     p: &Params,
-    path: &str,
+    path: &ParamPath,
     all: &[T],
     from_key: impl Fn(&str) -> Option<T>,
 ) -> T {
-    match p.at(&prism_core::ParamPath::from(path)) {
+    match p.at(path) {
         Some(ParamValue::Enum(chosen)) => from_key(chosen.as_str()).unwrap_or_default(),
         Some(ParamValue::UnresolvedEnumIndex(index)) => all[(*index as usize).min(all.len() - 1)],
         _ => T::default(),
@@ -1073,41 +1073,41 @@ fn saved_option<T: Copy + Default>(
 
 fn geometry_v1_to_v2(p: &Params) -> Params {
     {
-        let f = |k: &str, d: f32| p.at_as::<f32>(&prism_core::ParamPath::from(k)).unwrap_or(d);
-        let b = |k: &str| p.at_as::<bool>(&prism_core::ParamPath::from(k)).unwrap_or(false);
-        let aspect = saved_option(p, "crop.aspect", CropAspect::ALL, CropAspect::from_key);
-        let orientation = match (b("crop.portrait"), aspect) {
+        let f = |k: &ParamPath, d: f32| p.at_as::<f32>(k).unwrap_or(d);
+        let b = |k: &ParamPath| p.at_as::<bool>(k).unwrap_or(false);
+        let aspect = saved_option(p, param_path!("crop.aspect"), CropAspect::ALL, CropAspect::from_key);
+        let orientation = match (b(param_path!("crop.portrait")), aspect) {
             (true, _) => CropOrientation::Portrait,
             (false, CropAspect::Original | CropAspect::Free) => CropOrientation::Auto,
             (false, _) => CropOrientation::Landscape,
         };
-        let turn = saved_option(p, "rotate.rotate90", RightAngleTurn::ALL, RightAngleTurn::from_key);
+        let turn = saved_option(p, param_path!("rotate.rotate90"), RightAngleTurn::ALL, RightAngleTurn::from_key);
         let rotate =
-            (f("rotate.straighten", 0.0) + f("perspective.rotate", 0.0)).clamp(-45.0, 45.0);
+            (f(param_path!("rotate.straighten"), 0.0) + f(param_path!("perspective.rotate"), 0.0)).clamp(-45.0, 45.0);
         let geometry: [(&str, f32); 8] = [
             ("distortion", 0.0),
-            ("vertical", f("perspective.vertical", 0.0)),
-            ("horizontal", f("perspective.horizontal", 0.0)),
+            ("vertical", f(param_path!("perspective.vertical"), 0.0)),
+            ("horizontal", f(param_path!("perspective.horizontal"), 0.0)),
             ("rotate", rotate),
-            ("aspect", f("perspective.aspect", 0.0)),
+            ("aspect", f(param_path!("perspective.aspect"), 0.0)),
             (
                 "scale",
-                f("perspective.scale", 100.0).clamp(SCALE_RANGE.0, SCALE_RANGE.1),
+                f(param_path!("perspective.scale"), 100.0).clamp(SCALE_RANGE.0, SCALE_RANGE.1),
             ),
-            ("offset_x", f("perspective.offset_x", 0.0)),
-            ("offset_y", f("perspective.offset_y", 0.0)),
+            ("offset_x", f(param_path!("perspective.offset_x"), 0.0)),
+            ("offset_y", f(param_path!("perspective.offset_y"), 0.0)),
         ];
         let crop = [
             (
                 "rect",
-                ParamValue::Rect(p.at_as(&prism_core::ParamPath::from("crop.rect")).unwrap_or_else(default_crop_rect)),
+                ParamValue::Rect(p.at_as(param_path!("crop.rect")).unwrap_or_else(default_crop_rect)),
             ),
             ("aspect", ParamValue::Enum(aspect.key().into())),
             ("orientation", ParamValue::Enum(orientation.key().into())),
             ("straighten", ParamValue::Float(rotate)),
             ("rotate90", ParamValue::Enum(turn.key().into())),
-            ("flip_h", ParamValue::Bool(b("rotate.flip_h"))),
-            ("flip_v", ParamValue::Bool(b("rotate.flip_v"))),
+            ("flip_h", ParamValue::Bool(b(param_path!("rotate.flip_h")))),
+            ("flip_v", ParamValue::Bool(b(param_path!("rotate.flip_v")))),
             ("constrain", ParamValue::Bool(true)),
         ];
         let mut out = Params::default();
@@ -1170,7 +1170,7 @@ fn geometry_v4_to_v5(p: &mut Params) {
 
 fn geometry_v5_to_v6(p: &mut Params) {
     let constrain = geometry_is_untouched(p)
-        || p.at_as::<bool>(&prism_core::ParamPath::from("geometry.constrain"))
+        || p.at_as::<bool>(param_path!("geometry.constrain"))
             .unwrap_or(false);
     set_struct_field(
         p,
@@ -1205,9 +1205,9 @@ mod tests {
         p.set("erase", ParamValue::Bool(true));
         p.set("hardness", ParamValue::Float(80.0));
         let p = migrate_brush(1, p);
-        assert_eq!(p.value("mode"), Some(&ParamValue::Enum(BrushMode::Erase.key().into())));
-        assert_eq!(p.value("feather"), Some(&ParamValue::Float(20.0)));
-        assert!(p.value("erase").is_none() && p.value("hardness").is_none());
+        assert_eq!(p.at(param_path!("mode")), Some(&ParamValue::Enum(BrushMode::Erase.key().into())));
+        assert_eq!(p.at(param_path!("feather")), Some(&ParamValue::Float(20.0)));
+        assert!(p.at(param_path!("erase")).is_none() && p.at(param_path!("hardness")).is_none());
         let kept = migrate_brush(2, p.clone());
         assert_eq!(kept, p, "v2 params are left alone");
     }

@@ -1,4 +1,5 @@
 mod common;
+use prism_core::param_path;
 use common::*;
 use prism_core::edit::{EditRecord, StackEntry};
 use prism_core::engine::{Skip, Skipped};
@@ -56,7 +57,7 @@ fn skipped_instances_survive_a_save_round_trip_untouched() {
     let back = reopen(&eng, &rec);
     assert_eq!(back, before);
     let glow = back.instances().into_iter().find(|i| i.tool.0 == "ann.glow").unwrap();
-    assert_eq!(glow.params.get::<f32>("glow"), Some(3.0));
+    assert_eq!(glow.params.at_as::<f32>(param_path!("glow")), Some(3.0));
     assert_eq!(eng.skipped(&back).len(), 3);
 }
 
@@ -106,7 +107,7 @@ fn an_instance_whose_migrate_fails_is_skipped() {
     rec = reopen(&eng, &rec);
     let insts = rec.instances();
     assert_eq!(*insts[0], *saved.instances()[0], "the failed one stays as saved");
-    assert_eq!((insts[1].tool_version, insts[1].params.get::<f32>("amount")), (2, Some(20.0)));
+    assert_eq!((insts[1].tool_version, insts[1].params.at_as::<f32>(param_path!("amount"))), (2, Some(20.0)));
     let whys: Vec<Skip> = eng.skipped(&rec).iter().map(|s| s.why).collect();
     assert_eq!(whys, [Skip::MigrateFailed]);
     let issues = eng.validate(&rec);

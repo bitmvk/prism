@@ -38,7 +38,7 @@ impl State {
 
 pub(crate) fn write_crop_rect(s: &State, tool: &ToolId, params: &mut Params, rect: ParamValue) -> Option<()> {
     let def = s.engine.as_ref()?.registry().tool(tool)?;
-    let Some(ParamValue::Struct(_)) = params.value("crop") else {
+    let Some(ParamValue::Struct(_)) = params.at(param_path!("crop")) else {
         return None;
     };
     def.params.write_computed_value(params, &rect_path(), rect).ok()
@@ -99,7 +99,7 @@ pub(crate) fn leave(s: &mut State, id: InstanceId) {
     if prism_tools::geometry_constrain(&inst.params)
         && !prism_tools::geometry_crop_covered(&inst.params, &ctx)
     {
-        let path = ParamPath::from("geometry.constrain");
+        let path = param_path!("geometry.constrain").clone();
         if !s.history.in_gesture() {
             s.history.join_last();
         }
@@ -277,7 +277,7 @@ pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
 }
 
 fn rect_path() -> ParamPath {
-    ParamPath::from("crop.rect")
+    param_path!("crop.rect").clone()
 }
 
 pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx) -> bool {

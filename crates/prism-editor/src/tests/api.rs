@@ -5,7 +5,7 @@ use crate::masks::tests::new_mask;
 const EXPOSURE: [&str; 2] = ["tone", "exposure"];
 
 fn exposure() -> ParamPath {
-    ParamPath::from(&EXPOSURE.join("."))
+    ParamPath::parse(&EXPOSURE.join(".")).unwrap()
 }
 
 #[test]

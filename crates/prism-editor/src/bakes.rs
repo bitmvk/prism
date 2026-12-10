@@ -329,7 +329,7 @@ fn remember(s: &mut State, id: InstanceId, keys: &[String], sig: u64) {
         return;
     };
     for k in keys {
-        if let Some(ParamValue::Blob(Some(r))) = inst.params.value(k) {
+        if let Some(ParamValue::Blob(Some(r))) = inst.params.at(&prism_core::ParamPath::key(k)) {
             let at = (id, r.clone());
             s.bakes.baked_for.entry(at).or_default().insert(sig);
         }

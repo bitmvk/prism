@@ -444,7 +444,7 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
         set_param(
             s,
             tool,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             1.0,
             Quality::Final,
         )
@@ -659,7 +659,7 @@ fn a_finished_edit_is_saved_at_once_and_a_drag_once_it_rests() {
     };
     tap(&mut rt, "tool-builtin.tone");
     let tool = rt.state.pending.as_ref().unwrap().id();
-    let path = ParamPath::from("tone.exposure");
+    let path = param_path!("tone.exposure").clone();
 
     rt.update(|s, _| set_param(s, tool, &path, 0.7, Quality::Interactive));
     rt.frame(1.0 / 60.0);
@@ -774,7 +774,7 @@ fn edit_exposure(rt: &mut Rt, x: f32) {
         set_param(
             s,
             tool,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             x,
             Quality::Final,
         )

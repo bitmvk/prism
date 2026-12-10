@@ -185,7 +185,7 @@ fn long_press(rt: &mut Rt, key: &str) {
 
 fn strokes(s: &State) -> Vec<Stroke> {
     let id = layer_of(s);
-    s.find_instance(id).unwrap().params.get("strokes").unwrap()
+    s.find_instance(id).unwrap().params.at_as(param_path!("strokes")).unwrap()
 }
 
 fn handle_at(rt: &Rt, id: &str) -> (f32, f32) {
@@ -226,7 +226,7 @@ pub(crate) fn rotate_photo(rt: &mut Rt) {
             eng.set_param(
                 rec,
                 id,
-                &ParamPath::from("crop.straighten"),
+                param_path!("crop.straighten"),
                 ParamValue::Float(12.0),
             )
             .unwrap();
@@ -252,7 +252,7 @@ pub(crate) fn raise_geometry(rt: &mut Rt) {
 }
 
 fn exposure() -> ParamPath {
-    ParamPath::from("tone.exposure")
+    param_path!("tone.exposure").clone()
 }
 
 #[test]
@@ -660,7 +660,7 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     );
 
     let id = layer_of(&rt.state);
-    rt.update(|s, _| crate::set_param_value(s, id, &ParamPath::from("mode"), prism_core::ParamValue::Enum("erase".into()), Quality::Final));
+    rt.update(|s, _| crate::set_param_value(s, id, param_path!("mode"), prism_core::ParamValue::Enum("erase".into()), Quality::Final));
     let p = on_photo(&rt, [0.5, 0.5]);
     tap_at(&mut rt, p);
     settled(&mut rt);
@@ -781,12 +781,12 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
     assert_eq!(steps(&rt.state), before_steps + 3);
 
     let id = layer_of(&rt.state);
-    rt.update(|s, _| crate::set_param(s, id, &ParamPath::from("feather"), 100.0, Quality::Final));
+    rt.update(|s, _| crate::set_param(s, id, param_path!("feather"), 100.0, Quality::Final));
     settled(&mut rt);
     let from = handle_at(&rt, "center");
     drag(&mut rt, from, (from.0 - 20.0, from.1 + 20.0));
     let inst = rt.state.find_instance(id).unwrap();
-    assert_eq!(inst.params.get::<f32>("feather"), Some(100.0));
+    assert_eq!(inst.params.at_as::<f32>(param_path!("feather")), Some(100.0));
 
     let pan = rt.state.zoom.pan;
     let p = element_rect(&rt, "preview");
@@ -805,7 +805,7 @@ fn a_drag_places_a_gradient_just_added() {
     settled(&mut rt);
     let id = layer_of(&rt.state);
     let p = &rt.state.find_instance(id).unwrap().params;
-    let (start, end) = (p.get::<Pt>("start").unwrap(), p.get::<Pt>("end").unwrap());
+    let (start, end) = (p.at_as::<Pt>(param_path!("start")).unwrap(), p.at_as::<Pt>(param_path!("end")).unwrap());
     assert!(start.dist(Pt::new(0.1, 0.5)) < 0.01, "{start:?}");
     assert!(end.dist(Pt::new(0.4, 0.5625)) < 0.01, "{end:?}");
     assert_eq!(view_of(&rt.state).place, None, "only once");
@@ -1570,7 +1570,7 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
     eng.set_param(
         &mut rec,
         gid,
-        &ParamPath::from("crop.rect"),
+        param_path!("crop.rect"),
         ParamValue::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(70.0, 80.0))),
     )
     .unwrap();
@@ -1644,7 +1644,7 @@ fn exports_include_the_mask() {
             eng.set_param(
                 rec,
                 id,
-                &ParamPath::from("tone.exposure"),
+                param_path!("tone.exposure"),
                 ParamValue::Float(2.0),
             )
             .unwrap();
@@ -1679,7 +1679,7 @@ fn a_disabled_gradients_handles_are_not_draggable() {
             .find_instance(id)
             .unwrap()
             .params
-            .get("center")
+            .at_as(param_path!("center"))
             .unwrap()
     };
     let before = center(&rt);
@@ -2636,7 +2636,7 @@ fn packed_sliders_leave_the_controls_above_them_their_touches() {
             let track_h = crate::slider_track_h(&rt.state);
             let mut keys = Vec::new();
             for n in 0..2 {
-                let mode = format!("{}-{n}", crate::param_key(id, &ParamPath::from("mode")));
+                let mode = format!("{}-{n}", crate::param_key(id, param_path!("mode")));
                 if has(&rt, &mode) {
                     keys.push(mode);
                 }
@@ -2779,13 +2779,13 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
         crate::panel_view(&rt.state),
         PanelView::MaskFeather(feather)
     );
-    let radius = crate::param_key(feather, &ParamPath::from("radius"));
+    let radius = crate::param_key(feather, param_path!("radius"));
     element_rect(&rt, &radius);
     rt.update(|s, _| {
         crate::set_param(
             s,
             feather,
-            &ParamPath::from("radius"),
+            param_path!("radius"),
             0.3,
             Quality::Final,
         )
@@ -3121,7 +3121,7 @@ fn dragging_the_feather_keeps_the_pinned_overlay() {
     let feather = mask_of(&rt.state).mask.modifiers[0].id();
     let k = element_rect(
         &rt,
-        &crate::param_key(feather, &ParamPath::from("radius")),
+        &crate::param_key(feather, param_path!("radius")),
     );
     let y = k[1] + k[3] * 0.5;
     rt.pointer_down(k[0] + k[2] * 0.5, y);

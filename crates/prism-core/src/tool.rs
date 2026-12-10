@@ -705,7 +705,7 @@ impl ToolDef {
         let slot = proposed.at_mut(path).ok_or_else(|| callback_error(path.to_string()))?;
         *slot = written;
         for spec in &self.params {
-            let v = proposed.value(&spec.key).ok_or_else(|| callback_error(spec.key.clone()))?;
+            let v = proposed.at(&ParamPath::key(&spec.key)).ok_or_else(|| callback_error(spec.key.clone()))?;
             check_value(&spec.kind, v, &spec.key).map_err(|e| {
                 callback_error(match e {
                     ParamError::WrongKind { path }

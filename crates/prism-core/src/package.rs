@@ -747,7 +747,7 @@ writes = { name = "out", format = "rgba32f" }
         };
         assert_eq!(with("").unwrap().pick, None);
         let top = with("pick = \"amount\"").unwrap();
-        assert_eq!(top.pick, Some(ParamPath::key("amount")));
+        assert_eq!(top.pick, Some(param_path!("amount").clone()));
         assert!(with("pick = \"band.hue\"").is_ok());
         for bad in ["nope", "band.nope", "amount.x", "band"] {
             let r = with(&format!("pick = \"{bad}\""));
@@ -762,7 +762,7 @@ writes = { name = "out", format = "rgba32f" }
         let mut hook = with("").unwrap();
         hook.callbacks.pick = Some(Arc::new(|_, _, _, _| Default::default()));
         assert!(hook.check_hooks().unwrap_err().contains("`pick` in tool.luau"));
-        hook.pick = Some("amount".into());
+        hook.pick = Some(param_path!("amount").clone());
         assert!(hook.check_hooks().is_ok());
     }
 
@@ -1032,12 +1032,12 @@ kind = { float = { default = 0.0, min = -10.0, max = 10.0 } }
         assert!(fields[1].hidden);
         let defaults = def.default_params();
         assert_eq!(
-            defaults.get::<bool>("secret"),
+            defaults.at_as::<bool>(param_path!("secret")),
             Some(false),
             "defaults still include hidden params"
         );
         assert_eq!(
-            defaults.at_as::<f32>(&crate::params::ParamPath::from("group.internal")),
+            defaults.at_as::<f32>(param_path!("group.internal")),
             Some(0.0),
             "defaults still include hidden struct fields"
         );

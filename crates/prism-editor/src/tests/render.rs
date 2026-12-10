@@ -134,7 +134,7 @@ fn a_geometry_drag_reuses_the_proxy() {
     let eng = rt.state.engine.clone().unwrap();
     let before = eng.debug_stats().proxy_builds;
 
-    let path = ParamPath::from("crop.straighten");
+    let path = param_path!("crop.straighten").clone();
     rt.update(|s, _| {
         s.drag_moved.insert("straighten".into());
     });
@@ -177,7 +177,7 @@ fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
             set_param(
                 s,
                 id,
-                &ParamPath::from("tone.exposure"),
+                param_path!("tone.exposure"),
                 v,
                 Quality::Interactive,
             );
@@ -185,7 +185,7 @@ fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
         set_param(
             s,
             id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             1.5,
             Quality::Final,
         );
@@ -209,7 +209,7 @@ fn a_slider_drag_renders_coarse_and_its_release_renders_final() {
     let (x, y) = rt
         .find(&param_key(
             id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
         ))
         .expect("exposure slider");
     rt.pointer_down(x, y);
@@ -550,7 +550,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
         set_param(
             s,
             id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             1.2,
             Quality::Final,
         );
@@ -633,7 +633,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         set_param_value(
             s,
             geom_id,
-            &ParamPath::from("crop.rotate90"),
+            param_path!("crop.rotate90"),
             ParamValue::Enum("90".into()),
             Quality::Final,
         );
@@ -642,7 +642,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         set_param(
             s,
             exp_id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             3.0,
             Quality::Final,
         );
@@ -1014,7 +1014,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         let id = inst.id();
         rec.stack.insert(idx, StackEntry::Tool(inst));
         for (path, val) in params {
-            eng.set_param(&mut rec, id, &ParamPath::from(path), val)
+            eng.set_param(&mut rec, id, &ParamPath::parse(&path).unwrap(), val)
                 .unwrap();
         }
     }
@@ -1257,7 +1257,7 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
-    let exp_path = ParamPath::from("tone.exposure");
+    let exp_path = param_path!("tone.exposure").clone();
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
 
@@ -1549,7 +1549,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     eng.set_param(
         &mut edited_rec,
         exp_id,
-        &ParamPath::from("tone.exposure"),
+        param_path!("tone.exposure"),
         ParamValue::Float(0.85),
     )
     .unwrap();
@@ -1582,7 +1582,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
-    let exp_path = ParamPath::from("tone.exposure");
+    let exp_path = param_path!("tone.exposure").clone();
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
 
@@ -1720,7 +1720,7 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
-    let exp_path = ParamPath::from("tone.exposure");
+    let exp_path = param_path!("tone.exposure").clone();
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
 
@@ -1802,7 +1802,7 @@ fn fit_layer_and_tiles_stay_consistent() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
-    let exp_path = ParamPath::from("tone.exposure");
+    let exp_path = param_path!("tone.exposure").clone();
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
 
@@ -1895,7 +1895,7 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
         set_param(
             s,
             id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             3.0,
             Quality::Final,
         );
@@ -1955,7 +1955,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
         set_param(
             s,
             id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             3.0,
             Quality::Final,
         );
@@ -2072,7 +2072,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
         set_param(
             s,
             id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             2.5,
             Quality::Final,
         );
@@ -2286,7 +2286,7 @@ fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
         set_param(
             s,
             exp_id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             1.6,
             Quality::Final,
         );
@@ -2326,12 +2326,12 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let gid = rt.state.selected.expect("geometry selected");
-    let path = ParamPath::from("crop.rect");
+    let path = param_path!("crop.rect").clone();
     rt.update(|s, _| {
         set_param_value(
             s,
             gid,
-            &ParamPath::from("crop.aspect"),
+            param_path!("crop.aspect"),
             ParamValue::Enum("free".into()),
             Quality::Final,
         );
@@ -2395,7 +2395,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
         set_param(
             s,
             exp_id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             1.1,
             Quality::Final,
         );
@@ -2427,7 +2427,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
         set_param(
             s,
             exp_id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             1.8,
             Quality::Final,
         );
@@ -2457,7 +2457,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
         set_param(
             s,
             exp_id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             0.9,
             Quality::Final,
         );
@@ -2557,7 +2557,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
         set_param(
             s,
             exp_id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             1.4,
             Quality::Final,
         );
@@ -2599,7 +2599,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
         set_param(
             s,
             exp_id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             2.1,
             Quality::Interactive,
         );
@@ -2706,7 +2706,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
         set_param(
             s,
             id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             2.0,
             Quality::Final,
         );
@@ -2747,7 +2747,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
             .find(exp_id)
             .unwrap()
             .params
-            .at_as::<f32>(&prism_core::ParamPath::from("tone.exposure")),
+            .at_as::<f32>(param_path!("tone.exposure")),
         Some(2.0)
     );
 }
@@ -2814,7 +2814,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     eng.set_param(
         &mut saved_rec,
         exp_id,
-        &ParamPath::from("tone.exposure"),
+        param_path!("tone.exposure"),
         ParamValue::Float(1.5),
     )
     .unwrap();
@@ -2992,7 +2992,7 @@ fn measure_zoom_and_geometry_latency() {
         set_param(
             s,
             bid,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             0.35,
             Quality::Final,
         );
@@ -3001,7 +3001,7 @@ fn measure_zoom_and_geometry_latency() {
         set_param(
             s,
             bid,
-            &ParamPath::from("presence.clarity"),
+            param_path!("presence.clarity"),
             20.0,
             Quality::Final,
         );
@@ -3012,7 +3012,7 @@ fn measure_zoom_and_geometry_latency() {
     let proxies_before_geom = eng.debug_stats().proxy_builds;
     let mut ui_ticks = Vec::new();
     let mut render_latencies = Vec::new();
-    let straight_path = ParamPath::from("crop.straighten");
+    let straight_path = param_path!("crop.straighten").clone();
     for i in 1..=15 {
         let angle = i as f32 * 0.8;
         let t0 = Instant::now();
@@ -3149,7 +3149,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         set_param_value(
             s,
             curve_id,
-            &ParamPath::from("master"),
+            param_path!("master"),
             ParamValue::Curve(Curve {
                 points: vec![Pt::new(0.0, 0.0), Pt::new(0.5, 0.75), Pt::new(1.0, 1.0)],
             }),
@@ -3169,7 +3169,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         set_param(
             s,
             vig_id,
-            &ParamPath::from("amount"),
+            param_path!("amount"),
             -50.0,
             Quality::Final,
         );
@@ -3187,7 +3187,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         set_param(
             s,
             tone_id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             2.0,
             Quality::Final,
         );
@@ -3311,7 +3311,7 @@ fn no_rough_crop_from_a_stale_base() {
         set_param_value(
             s,
             id,
-            &ParamPath::from("crop.straighten"),
+            param_path!("crop.straighten"),
             ParamValue::Float(5.0),
             Quality::Final,
         );
@@ -3343,7 +3343,7 @@ fn geometry_edit_warps_the_shown_preview_until_its_render_lands() {
         set_param_value(
             s,
             id,
-            &ParamPath::from("crop.rotate90"),
+            param_path!("crop.rotate90"),
             ParamValue::Enum("90".into()),
             Quality::Final,
         );
@@ -3380,7 +3380,7 @@ fn a_warped_fit_layer_fills_its_whole_frame() {
         ("geometry.constrain", ParamValue::Bool(false)),
         ("geometry.rotate", ParamValue::Float(20.0)),
     ] {
-        eng.set_param(&mut after, id, &ParamPath::from(path), v).unwrap();
+        eng.set_param(&mut after, id, &ParamPath::parse(&path).unwrap(), v).unwrap();
     }
     let map = eng.output_map(&before, &after).unwrap().expect("a geometry map");
     let warp = Warp::new(&map).expect("the tilt moves pixels");
@@ -3398,7 +3398,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.unwrap();
-    let rotate = ParamPath::from("geometry.rotate");
+    let rotate = param_path!("geometry.rotate").clone();
     let generation = |s: &State| s.generation.load(Ordering::SeqCst);
 
     let before = generation(&rt.state);
@@ -3498,7 +3498,7 @@ fn only_new_tile_coverage_fades_in() {
 #[ignore]
 fn perf_slider_drag_ui_time() {
     use std::time::Instant;
-    let tone_path = ParamPath::from("tone.exposure");
+    let tone_path = param_path!("tone.exposure").clone();
     let above: [(&str, &[&str], f32); 7] = [
         ("builtin.presence", &["presence", "texture"], 30.0),
         ("builtin.vignette", &["amount"], -30.0),
@@ -3518,7 +3518,7 @@ fn perf_slider_drag_ui_time() {
                 rt.update(|s, _| {
                     add_tool(s, &ToolId::new(tool));
                     let id = s.selected.unwrap();
-                    let p = ParamPath::from(&path.join("."));
+                    let p = ParamPath::parse(&path.join(".")).unwrap();
                     set_param(s, id, &p, *v, Quality::Final);
                 });
                 settle(&mut rt, "added below", idle);
@@ -3533,7 +3533,7 @@ fn perf_slider_drag_ui_time() {
                     rt.update(|s, _| {
                         add_tool(s, &ToolId::new(tool));
                         let id = s.selected.unwrap();
-                        let p = ParamPath::from(&path.join("."));
+                        let p = ParamPath::parse(&path.join(".")).unwrap();
                         set_param(s, id, &p, *v, Quality::Final);
                     });
                     settle(&mut rt, "added", idle);

@@ -1,7 +1,7 @@
 use mlua::{Lua, Table, Value, Vector};
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{
-    BlobRef, ColorRamp, Curve, OptionKey, ParamKind, ParamSchema, ParamSpec, ParamValue, Params, RampStop, RangeVal,
+    BlobRef, ColorRamp, Curve, OptionKey, ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, RampStop, RangeVal,
     Stroke, StrokePoint, WheelVal,
 };
 use crate::{LensProfile, LensProfileFor};
@@ -361,7 +361,7 @@ pub(crate) fn params_from_lua(schema: &ParamSchema, t: &Table, old: &Params) -> 
     let mut out = Vec::with_capacity(schema.len());
     for s in schema.iter() {
         let v: Value = t.raw_get(s.key.as_str()).map_err(lua_err)?;
-        out.push((s.key.clone(), value_from_lua(&s.kind, v, &s.key, old.value(&s.key))?));
+        out.push((s.key.clone(), value_from_lua(&s.kind, v, &s.key, old.at(&ParamPath::key(&s.key)))?));
     }
     schema.params_from(out).map_err(|e| e.to_string())
 }

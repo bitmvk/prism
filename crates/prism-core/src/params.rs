@@ -466,9 +466,6 @@ impl Params {
                 .collect(),
         )
     }
-    pub fn get<T: FromParam>(&self, key: &str) -> Option<T> {
-        self.0.get(key).and_then(T::from_param)
-    }
     #[cfg(any(test, feature = "test-util"))]
     pub fn set(&mut self, key: &str, v: impl Into<ParamValue>) {
         self.0.insert(key.to_string(), v.into());
@@ -485,9 +482,6 @@ impl Params {
     #[cfg(any(test, feature = "test-util"))]
     pub fn remove(&mut self, key: &str) -> Option<ParamValue> {
         self.0.remove(key)
-    }
-    pub fn value(&self, key: &str) -> Option<&ParamValue> {
-        self.0.get(key)
     }
     pub fn iter(&self) -> impl Iterator<Item = (&str, &ParamValue)> {
         self.0.iter().map(|(k, v)| (k.as_str(), v))
@@ -635,7 +629,7 @@ impl ParamSchema {
                 ParamKind::Lut3d => BlobBinding::Lut3d,
                 _ => continue,
             };
-            if let Some(ParamValue::Blob(Some(r))) = params.value(&spec.key) {
+            if let Some(ParamValue::Blob(Some(r))) = params.at(&ParamPath::key(&spec.key)) {
                 f(r, binding);
             }
         }
@@ -839,13 +833,42 @@ impl ParamPath {
         self.0.iter().all(|s| matches!(s, PathSeg::Key(_)))
     }
 
-    pub fn is(&self, dotted: &str) -> bool {
-        *self == Self::from(dotted)
+    pub fn is(&self, other: &ParamPath) -> bool {
+        self == other
     }
 
-    pub fn is_under(&self, dotted: &str) -> bool {
-        self.0.starts_with(&Self::from(dotted).0)
+    pub fn is_under(&self, prefix: &ParamPath) -> bool {
+        self.0.starts_with(&prefix.0)
     }
+}
+
+pub const fn is_well_formed_path(dotted: &str) -> bool {
+    let bytes = dotted.as_bytes();
+    if bytes.is_empty() || bytes[0] == b'.' || bytes[bytes.len() - 1] == b'.' {
+        return false;
+    }
+    let mut i = 1;
+    while i < bytes.len() {
+        if bytes[i] == b'.' && bytes[i - 1] == b'.' {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[macro_export]
+macro_rules! param_path {
+    ($dotted:literal) => {{
+        const _: () = assert!(
+            $crate::params::is_well_formed_path($dotted),
+            concat!("`", $dotted, "` is a well-formed param path")
+        );
+        static PATH: std::sync::LazyLock<$crate::params::ParamPath> = std::sync::LazyLock::new(|| {
+            $crate::params::ParamPath::parse($dotted).expect("the path was checked when it compiled")
+        });
+        &*PATH
+    }};
 }
 
 impl TryFrom<String> for ParamPath {
@@ -853,18 +876,6 @@ impl TryFrom<String> for ParamPath {
 
     fn try_from(dotted: String) -> Result<Self, PathError> {
         Self::parse(&dotted)
-    }
-}
-
-impl From<&str> for ParamPath {
-    fn from(dotted: &str) -> Self {
-        Self::parse(dotted).unwrap_or_else(|e| panic!("a param path written in code is well formed: {e}"))
-    }
-}
-
-impl From<&String> for ParamPath {
-    fn from(dotted: &String) -> Self {
-        Self::from(dotted.as_str())
     }
 }
 

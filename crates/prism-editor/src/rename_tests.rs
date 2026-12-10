@@ -362,7 +362,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     rt.update(|s, _| {
         let field = value_entry::ValueField {
             id,
-            path: Field::from("tone.exposure"),
+            path: Field::from(param_path!("tone.exposure")),
             label: "Exposure".into(),
             range: (-5.0, 5.0),
             units: value_entry::Units::of_slider(prism_core::params::Unit::Stops, (-5.0, 5.0), 0.0),
@@ -421,7 +421,7 @@ fn a_short_landscape_window_keeps_the_buttons_and_title_in_view() {
     rt.update(|s, _| {
         let field = value_entry::ValueField {
             id,
-            path: Field::from("tone.exposure"),
+            path: Field::from(param_path!("tone.exposure")),
             label: "Exposure".into(),
             range: (-5.0, 5.0),
             units: value_entry::Units::of_slider(prism_core::params::Unit::Stops, (-5.0, 5.0), 0.0),

@@ -19,7 +19,7 @@ fn tapping_icons_adds_selects_and_edits() {
         set_param(
             s,
             id,
-            &ParamPath::from("tone.exposure"),
+            param_path!("tone.exposure"),
             1.5,
             Quality::Final,
         )
@@ -55,7 +55,7 @@ fn tapping_icons_adds_selects_and_edits() {
             .find(id)
             .unwrap()
             .params
-            .at_as::<f32>(&prism_core::ParamPath::from("tone.exposure")),
+            .at_as::<f32>(param_path!("tone.exposure")),
         Some(0.0)
     );
     tap(&mut rt, &format!("toggle-tool-{}", id.number()));
@@ -110,7 +110,7 @@ fn tool_ids(s: &State, tool: &str) -> Vec<InstanceId> {
 fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     let mut rt = opened();
     let tone = ToolId::new("builtin.tone");
-    let exp_path = ParamPath::from("tone.exposure");
+    let exp_path = param_path!("tone.exposure").clone();
 
     rt.update(|s, _| add_tool(s, &tone));
     settle(&mut rt, "tone 1 added", idle);

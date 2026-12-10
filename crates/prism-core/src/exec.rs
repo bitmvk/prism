@@ -10,7 +10,7 @@ use crate::engine::{
 use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{GpuContext, GpuSuspect, Img, Res, bind_group, uniform};
 use crate::io::{SourceImage, SourcePixels};
-use crate::params::{BlobRef, Params};
+use crate::params::{BlobRef, ParamPath, Params};
 use crate::raw::Original;
 use crate::tool::{Ctx, MapFn, ProbeValue, TexRef, ToolDef, ToolKind};
 use crate::util::{ContentHash, mix};
@@ -1041,7 +1041,7 @@ impl<'a> Exec<'a> {
         for (def, inst) in defs {
             bufs.push(uniform(self.gpu(), &self.plan.uniforms[&inst.id]));
             for k in crate::wgsl::blob_keys(&def.params) {
-                let r = inst.params.get::<Option<BlobRef>>(&k).flatten();
+                let r = inst.params.at_as::<Option<BlobRef>>(&ParamPath::key(&k)).flatten();
                 blobs.push(self.eng.blob_view(self.rec, r.as_ref()));
             }
         }

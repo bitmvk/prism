@@ -1,4 +1,5 @@
 mod common;
+use prism_core::param_path;
 use common::*;
 use prism_core::color::{Cct, Chromaticity, Primaries, bradford, cct_to_xy, rgb_matrix};
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
@@ -42,7 +43,7 @@ fn source(eng: &Engine, name: &str, data: Vec<[f32; 4]>, as_shot: Option<Cct>) -
 }
 
 fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, key: &str, v: ParamValue) {
-    eng.set_param(rec, id, &ParamPath::from(key), v)
+    eng.set_param(rec, id, &ParamPath::parse(&key).unwrap(), v)
         .unwrap_or_else(|e| panic!("set {key}: {e}"));
 }
 
@@ -88,8 +89,8 @@ fn as_shot_and_custom_at_the_as_shot_values_render_the_photo_unchanged() {
 
         set(&eng, &mut rec, id, "mode", mode(CUSTOM));
         let p = &rec.find(id).unwrap().params;
-        assert_eq!(p.get::<f32>("temperature"), Some(white.kelvin as f32));
-        assert_eq!(p.get::<f32>("tint"), Some(white.tint as f32));
+        assert_eq!(p.at_as::<f32>(param_path!("temperature")), Some(white.kelvin as f32));
+        assert_eq!(p.at_as::<f32>(param_path!("tint")), Some(white.tint as f32));
         assert_eq!(
             render(&eng, &rec).data,
             base.data,
@@ -126,7 +127,7 @@ fn custom_is_the_same_scene_light_on_every_photo() {
         set(&eng, &mut rec, id, "tint", ParamValue::Float(15.0));
         rec.find(id).unwrap().params.clone()
     };
-    assert_eq!(custom.get::<prism_core::params::OptionKey>("mode"), Some(CUSTOM.into()));
+    assert_eq!(custom.at_as::<prism_core::params::OptionKey>(param_path!("mode")), Some(CUSTOM.into()));
 
     let tungsten = Cct {
         kelvin: 3100.0,
@@ -163,10 +164,10 @@ fn mode_and_values_stay_linked() {
 
     set(&eng, &mut rec, id, "temperature", ParamValue::Float(4000.0));
     let p = params(&rec);
-    assert_eq!(p.value("mode"), Some(&mode(CUSTOM)));
-    assert_eq!(p.get::<f32>("temperature"), Some(4000.0));
+    assert_eq!(p.at(param_path!("mode")), Some(&mode(CUSTOM)));
+    assert_eq!(p.at_as::<f32>(param_path!("temperature")), Some(4000.0));
     assert_eq!(
-        p.get::<f32>("tint"),
+        p.at_as::<f32>(param_path!("tint")),
         Some(12.0),
         "Tint keeps its as-shot value"
     );
@@ -182,14 +183,14 @@ fn mode_and_values_stay_linked() {
     let id = push(&eng, &mut jpeg, WB, |_| {});
     set(&eng, &mut jpeg, id, "tint", ParamValue::Float(20.0));
     let p = jpeg.find(id).unwrap().params.clone();
-    assert_eq!(p.value("mode"), Some(&mode(CUSTOM)));
-    assert_eq!(p.get::<f32>("temperature"), Some(6500.0));
-    assert_eq!(p.get::<f32>("tint"), Some(20.0));
+    assert_eq!(p.at(param_path!("mode")), Some(&mode(CUSTOM)));
+    assert_eq!(p.at_as::<f32>(param_path!("temperature")), Some(6500.0));
+    assert_eq!(p.at_as::<f32>(param_path!("tint")), Some(20.0));
     set(&eng, &mut jpeg, id, "mode", mode(AS_SHOT));
     set(&eng, &mut jpeg, id, "mode", mode(CUSTOM));
     let p = jpeg.find(id).unwrap().params.clone();
     assert_eq!(
-        (p.get::<f32>("temperature"), p.get::<f32>("tint")),
+        (p.at_as::<f32>(param_path!("temperature")), p.at_as::<f32>(param_path!("tint"))),
         (Some(6500.0), Some(0.0))
     );
 }
@@ -245,9 +246,9 @@ fn v1_records_upgrade_to_custom_with_the_same_render() {
             assert_eq!(p, defaults(&eng));
             continue;
         }
-        assert_eq!(p.value("mode"), Some(&mode(CUSTOM)));
-        assert_eq!(p.get::<f32>("temperature"), Some(temperature));
-        let lr = p.get::<f32>("tint").unwrap();
+        assert_eq!(p.at(param_path!("mode")), Some(&mode(CUSTOM)));
+        assert_eq!(p.at_as::<f32>(param_path!("temperature")), Some(temperature));
+        let lr = p.at_as::<f32>(param_path!("tint")).unwrap();
         assert!((lr - tint * -0.3).abs() < 1e-5, "{tint} → {lr}");
 
         let want = v1_render(rec.working, rgb, temperature, tint);

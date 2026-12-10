@@ -1,4 +1,5 @@
 
+use prism_core::param_path;
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{
     EnumOption, OptionKey,
@@ -175,14 +176,30 @@ fn ctx() -> Ctx {
 }
 
 fn path(s: &str) -> ParamPath {
-    ParamPath::from(s)
+    ParamPath::parse(s).unwrap()
+}
+
+#[test]
+fn malformed_paths_are_errors_at_run_time_and_refused_when_written_in_code() {
+    use prism_core::params::{PathError, is_well_formed_path};
+    assert_eq!(ParamPath::parse(""), Err(PathError::Empty));
+    assert_eq!(ParamPath::parse("a..b"), Err(PathError::EmptySegment("a..b".into())));
+    for malformed in ["", ".a", "a.", "a..b"] {
+        assert!(!is_well_formed_path(malformed), "{malformed:?}");
+    }
+    assert!(is_well_formed_path("bands.3.sat"));
+    assert!(std::ptr::eq(param_path_once(), param_path_once()), "a path written in code is built once");
+}
+
+fn param_path_once() -> &'static ParamPath {
+    param_path!("bands.3.sat")
 }
 
 #[test]
 fn param_paths_parse_and_print_in_dotted_form() {
     let p = path("bands.3.sat");
     assert_eq!(p.to_string(), "bands.3.sat");
-    assert!(p.is("bands.3.sat") && p.is_under("bands") && !p.is_under("band"));
+    assert!(p.is(param_path!("bands.3.sat")) && p.is_under(param_path!("bands")) && !p.is_under(param_path!("band")));
     assert_eq!(
         path("0").segments(),
         [prism_core::PathSeg::Key("0".into())],
@@ -256,9 +273,9 @@ fn apply_param_validates_against_the_schema() {
         .expect("range ends are included");
     def.apply_param(&mut p, &ctx(), &path("list.1"), ParamValue::Float(1.0))
         .unwrap();
-    assert_eq!(p.at_as::<f32>(&prism_core::ParamPath::from("a")), Some(-10.0));
-    assert_eq!(p.at_as::<f32>(&prism_core::ParamPath::from("list.1")), Some(1.0));
-    assert_eq!(p.at(&prism_core::ParamPath::from("b")), before.at(&prism_core::ParamPath::from("b")), "failed writes left the params alone");
+    assert_eq!(p.at_as::<f32>(param_path!("a")), Some(-10.0));
+    assert_eq!(p.at_as::<f32>(param_path!("list.1")), Some(1.0));
+    assert_eq!(p.at(param_path!("b")), before.at(param_path!("b")), "failed writes left the params alone");
 }
 
 #[test]
@@ -414,7 +431,7 @@ fn integer_bounds_compare_without_losing_precision() {
         ParamValue::Int(16_777_216),
     )
     .unwrap();
-    assert_eq!(params.at_as::<i32>(&prism_core::ParamPath::from("count")), Some(16_777_216));
+    assert_eq!(params.at_as::<i32>(param_path!("count")), Some(16_777_216));
 }
 
 #[test]
@@ -445,11 +462,11 @@ fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
         let mut p = p.clone();
             seen.lock().unwrap().push(changed.to_string());
             assert_eq!(cx.frame.height(), 0.75, "on_change gets the caller's ctx");
-            if changed.is("a") {
-                let a = p.get::<f32>("a").unwrap();
+            if changed.is(param_path!("a")) {
+                let a = p.at_as::<f32>(param_path!("a")).unwrap();
                 p.set("b", (a * 10.0).abs());
-            } else if changed.is("b") {
-                let b = p.get::<f32>("b").unwrap();
+            } else if changed.is(param_path!("b")) {
+                let b = p.at_as::<f32>(param_path!("b")).unwrap();
                 p.set("a", b / 10.0);
             }
         Ok(p)
@@ -460,7 +477,7 @@ fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
         .unwrap();
     assert_eq!(*calls.lock().unwrap(), vec!["a".to_string()]);
     assert_eq!(
-        p.get::<f32>("b"),
+        p.at_as::<f32>(param_path!("b")),
         Some(40.0),
         "the linked value was written"
     );
@@ -485,7 +502,7 @@ fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
     let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(
         |p: &Params, _: &Ctx, changed: &ParamPath| {
         let mut p = p.clone();
-            if changed.is("a") {
+            if changed.is(param_path!("a")) {
                 p.set("a", 0.0f32);
                 p.set("mode", OptionKey::new("three"));
             }
@@ -495,8 +512,8 @@ fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
     let mut p = def.default_params();
     def.apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(3.0))
         .unwrap();
-    assert_eq!(p.get::<f32>("a"), Some(3.0), "the written value stands");
-    assert_eq!(p.get::<OptionKey>("mode"), Some("three".into()), "other writes are kept");
+    assert_eq!(p.at_as::<f32>(param_path!("a")), Some(3.0), "the written value stands");
+    assert_eq!(p.at_as::<OptionKey>(param_path!("mode")), Some("three".into()), "other writes are kept");
 
     let bad_on_change_leaves_b_out_of_range = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &Params, _: &Ctx, _: &ParamPath| {
         let mut p = p.clone();
@@ -541,5 +558,5 @@ fn tools_without_on_change_just_write() {
     let mut p = def.default_params();
     def.apply_param(&mut p, &ctx(), &path("mode"), ParamValue::Enum("two".into()))
         .unwrap();
-    assert_eq!(p.get::<OptionKey>("mode"), Some("two".into()));
+    assert_eq!(p.at_as::<OptionKey>(param_path!("mode")), Some("two".into()));
 }

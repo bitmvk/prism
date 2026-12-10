@@ -146,7 +146,7 @@ impl Ctl<'_> {
         if let Some(tab) = active_tab(self.state, self.id, def)
             && let ParamKind::Struct { fields } = &tab.kind
         {
-            let map = match inst.params.value(&tab.key) {
+            let map = match inst.params.at(&prism_core::ParamPath::key(&tab.key)) {
                 Some(ParamValue::Struct(m)) => m.clone(),
                 _ => Default::default(),
             };
@@ -179,7 +179,7 @@ impl Ctl<'_> {
             .filter(|spec| !spec.hidden)
             .map(|spec| {
                 let v = params
-                    .value(&spec.key)
+                    .at(&prism_core::ParamPath::key(&spec.key))
                     .cloned()
                     .unwrap_or_else(|| spec.kind.default_value());
                 let mut kind = spec.kind.clone();
@@ -270,7 +270,7 @@ impl Ctl<'_> {
             ));
         }
         let names = |path: &ParamPath, key: &str| matches!(path.segments().last(), Some(PathSeg::Key(k)) if k == key);
-        let crop_aspect_pair = if parent.is_some_and(|p| p.is("crop")) {
+        let crop_aspect_pair = if parent.is_some_and(|p| p.is(param_path!("crop"))) {
             let aspect = items.iter().find_map(|(_, kind, value, path)| {
                 if names(path, "aspect")
                     && let (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) = (kind, value)
@@ -855,7 +855,7 @@ pub(crate) fn tool_panel(
 }
 
 pub(crate) fn constrain_path() -> ParamPath {
-    ParamPath::from("geometry.constrain")
+    param_path!("geometry.constrain").clone()
 }
 
 pub(crate) fn constrain_toggle(s: &State, id: InstanceId, label: &str) -> El {

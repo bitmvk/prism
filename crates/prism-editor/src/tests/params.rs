@@ -40,8 +40,8 @@ fn nested_bool_params_toggle_on_and_off() {
         ],
     )]));
     s.rec = Some(rec);
-    let nested = ParamPath::from("bands.0.enabled");
-    let top = ParamPath::from("horizontal");
+    let nested = param_path!("bands.0.enabled").clone();
+    let top = param_path!("horizontal").clone();
     let flip = |s: &mut State, path: &ParamPath| {
         let next = if current_bool(s, id, path) { 0.0 } else { 1.0 };
         set_param(s, id, path, next, Quality::Final);

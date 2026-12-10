@@ -1,3 +1,4 @@
+use prism_core::param_path;
 use super::*;
 
 fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, [f32; 4]) {
@@ -83,7 +84,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     assert!(
         rt.find(&param_key(
             id,
-            &ParamPath::from("geometry.guide_vertical")
+            param_path!("geometry.guide_vertical")
         ))
         .is_none(),
         "the solved guide fields are hidden"
@@ -91,7 +92,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     assert!(
         rt.find(&param_key(
             id,
-            &ParamPath::from("geometry.vertical")
+            param_path!("geometry.vertical")
         ))
         .is_some(),
         "the manual slider is shown"
@@ -109,7 +110,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         assert_eq!(guide_count(&rt, id), n + 1, "drawing guide {}", n + 1);
     }
     for key in ["vertical", "horizontal", "rotate"] {
-        let path = ParamPath::key("geometry").field(key);
+        let path = param_path!("geometry").clone().field(key);
         assert_eq!(
             current_scalar(&rt.state, id, &path),
             Some(0.0),
@@ -122,7 +123,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
                 .iter()
                 .any(|k| {
                     i.params
-                        .at_as::<f32>(&prism_core::ParamPath::from(&format!("geometry.{k}")))
+                        .at_as::<f32>(&prism_core::ParamPath::parse(&format!("geometry.{k}")).unwrap())
                         .is_some_and(|v| v != 0.0)
                 })
         }),
@@ -135,7 +136,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     assert!(
         rt.state
             .find_instance(id)
-            .and_then(|i| i.params.at_as::<bool>(&prism_core::ParamPath::from("geometry.constrain")))
+            .and_then(|i| i.params.at_as::<bool>(param_path!("geometry.constrain")))
             == Some(true),
         "Constrain crop is on"
     );
@@ -184,7 +185,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         .find_instance(id)
         .unwrap()
         .params
-        .at_as::<f32>(&prism_core::ParamPath::from("geometry.guide_rotate"))
+        .at_as::<f32>(param_path!("geometry.guide_rotate"))
         .unwrap();
     rt.update(|s, _| write_guides(s, id, &after, Quality::Final));
     let solved_after = rt
@@ -192,7 +193,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         .find_instance(id)
         .unwrap()
         .params
-        .at_as::<f32>(&prism_core::ParamPath::from("geometry.guide_rotate"))
+        .at_as::<f32>(param_path!("geometry.guide_rotate"))
         .unwrap();
     assert!(
         (solved_before - solved_after).abs() < 0.05,
@@ -219,7 +220,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     assert!(
         rt.state
             .find_instance(id)
-            .is_some_and(|i| i.params.at_as::<f32>(&prism_core::ParamPath::from("geometry.guide_rotate")) == Some(0.0)),
+            .is_some_and(|i| i.params.at_as::<f32>(param_path!("geometry.guide_rotate")) == Some(0.0)),
         "deleting every guide resets the solved offsets"
     );
 }
@@ -232,7 +233,7 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
         set_param(
             s,
             id,
-            &ParamPath::from("geometry.vertical"),
+            param_path!("geometry.vertical"),
             20.0,
             Quality::Final,
         )
@@ -242,7 +243,7 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
             .find_instance(id)
             .unwrap()
             .params
-            .at_as::<f32>(&prism_core::ParamPath::from("geometry.vertical")),
+            .at_as::<f32>(param_path!("geometry.vertical")),
         Some(20.0)
     );
 
@@ -254,7 +255,7 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
             .find_instance(id)
             .unwrap()
             .params
-            .at_as::<f32>(&prism_core::ParamPath::from("geometry.vertical")),
+            .at_as::<f32>(param_path!("geometry.vertical")),
         Some(0.0),
         "the first guide takes over the manual correction"
     );
@@ -264,7 +265,7 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
             .find_instance(id)
             .unwrap()
             .params
-            .at_as::<bool>(&prism_core::ParamPath::from("geometry.constrain")),
+            .at_as::<bool>(param_path!("geometry.constrain")),
         Some(true),
         "Constrain crop stays as it was (on, its default): a guide never changes it"
     );
@@ -277,7 +278,7 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
             .find_instance(id)
             .unwrap()
             .params
-            .at_as::<f32>(&prism_core::ParamPath::from("geometry.vertical")),
+            .at_as::<f32>(param_path!("geometry.vertical")),
         Some(20.0),
         "undo restores the manual correction zeroed by the first guide"
     );
@@ -286,7 +287,7 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
             .find_instance(id)
             .unwrap()
             .params
-            .at_as::<bool>(&prism_core::ParamPath::from("geometry.constrain")),
+            .at_as::<bool>(param_path!("geometry.constrain")),
         Some(true),
         "and leaves Constrain crop as it was"
     );
@@ -297,16 +298,16 @@ fn geometry_scale_reset_refits_in_the_same_edit() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
     rt.update(|s, _| {
-        let rotate = ParamPath::from("geometry.rotate");
+        let rotate = param_path!("geometry.rotate").clone();
         set_param(s, id, &rotate, 10.0, Quality::Final);
         let fit = current_scalar(
             s,
             id,
-            &ParamPath::from("geometry.scale"),
+            param_path!("geometry.scale"),
         )
         .unwrap();
         assert!(fit > 100.0, "Rotate auto-fits: {fit}");
-        let scale = ParamPath::from("geometry.scale");
+        let scale = param_path!("geometry.scale").clone();
         set_param(s, id, &scale, fit + 30.0, Quality::Final);
         set_param(s, id, &scale, 100.0, Quality::Final);
         assert!(
@@ -399,7 +400,7 @@ fn guided_upright_armed_still_pinches_with_two_fingers() {
 fn solved(rt: &Runtime<State>, id: InstanceId) -> [f32; 3] {
     let p = &rt.state.find_instance(id).unwrap().params;
     ["guide_vertical", "guide_horizontal", "guide_rotate"]
-        .map(|k| p.at_as::<f32>(&prism_core::ParamPath::from(&format!("geometry.{k}"))).unwrap())
+        .map(|k| p.at_as::<f32>(&prism_core::ParamPath::parse(&format!("geometry.{k}")).unwrap()).unwrap())
 }
 
 fn solution_diff(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -456,7 +457,7 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
             .find_instance(id)
             .unwrap()
             .params
-            .at_as::<bool>(&prism_core::ParamPath::from("geometry.constrain")),
+            .at_as::<bool>(param_path!("geometry.constrain")),
         Some(true)
     );
     rt.frame(1.0);
@@ -603,13 +604,13 @@ fn guided_panel_constrain_crop_toggle() {
     let id = open_geometry_tab(&mut rt);
     open_guided_panel(&mut rt, id);
     assert_eq!(crop_view(&rt.state), None, "the Guided panel shows the cropped edit");
-    let path = ParamPath::from("geometry.constrain");
+    let path = param_path!("geometry.constrain").clone();
     let toggle = param_key(id, &path);
     let get = |rt: &Runtime<State>| {
         let p = &rt.state.find_instance(id).unwrap().params;
         (
-            p.at_as::<bool>(&prism_core::ParamPath::from("geometry.constrain")).unwrap_or(false),
-            p.at_as::<f32>(&prism_core::ParamPath::from("geometry.scale")).unwrap_or(100.0),
+            p.at_as::<bool>(param_path!("geometry.constrain")).unwrap_or(false),
+            p.at_as::<f32>(param_path!("geometry.scale")).unwrap_or(100.0),
         )
     };
     assert!(switch_on(&mut rt, &toggle), "on by default");
@@ -688,7 +689,7 @@ fn guide_handles_stay_on_their_endpoints() {
     assert!(near(shown[0], a) && near(shown[1], b), "{shown:?} on {a:?} {b:?}");
 
     rt.update(|s, _| {
-        let scale = ParamPath::from("geometry.scale");
+        let scale = param_path!("geometry.scale").clone();
         set_param(s, id, &scale, 400.0, Quality::Final);
     });
     settle(&mut rt, "scaled", idle);
@@ -1043,7 +1044,7 @@ fn another_edit_applies_unapplied_guides_first() {
             .find_instance(id)
             .unwrap()
             .params
-            .at_as::<bool>(&prism_core::ParamPath::from("geometry.constrain"))
+            .at_as::<bool>(param_path!("geometry.constrain"))
     };
     assert_eq!(constrain(&rt), Some(false));
     assert_eq!(guide_count(&rt, id), 1, "the guide was applied first");

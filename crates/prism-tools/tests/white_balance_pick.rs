@@ -1,3 +1,4 @@
+use prism_core::param_path;
 use prism_core::color::{Cct, Primaries, WorkingSpace, bradford, rgb_matrix};
 use prism_core::geom::{Rect, Size};
 use prism_core::tool::{Ctx, Picked};
@@ -16,7 +17,7 @@ fn pick_without_as_shot_white(def: &ToolDef, rgb: [f32; 3], raw: bool) -> Picked
 
 fn light(def: &ToolDef, rgb: [f32; 3]) -> (f32, f32) {
     let p = pick_without_as_shot_white(def, rgb, true).params.unwrap_or_else(|| panic!("{:?}", prism_tools::luau::take_errors()));
-    (p.get::<f32>("temperature").unwrap(), p.get::<f32>("tint").unwrap())
+    (p.at_as::<f32>(param_path!("temperature")).unwrap(), p.at_as::<f32>(param_path!("tint")).unwrap())
 }
 
 #[test]

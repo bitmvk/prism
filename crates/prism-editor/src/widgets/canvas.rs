@@ -48,7 +48,7 @@ fn collect_targets(specs: &[ParamSpec], params: &Params, out: &mut Vec<Target>) 
         if spec.hidden {
             continue;
         }
-        let Some(v) = params.value(&spec.key) else {
+        let Some(v) = params.at(&prism_core::ParamPath::key(&spec.key)) else {
             continue;
         };
         collect_kind(&spec.kind, v, &ParamPath::key(&spec.key), out);
@@ -423,7 +423,7 @@ fn apply_geometry_crop_drag(
     let tool = s.find_instance(id)?.tool.clone();
     crate::crop_frame::write_crop_rect(s, &tool, &mut params, cd.start_val.clone())?;
     drag_cb(&mut params, tool_ctx, crop_handle_id(cd.comp), p);
-    params.at(&prism_core::ParamPath::from("crop.rect")).cloned()
+    params.at(param_path!("crop.rect")).cloned()
 }
 
 fn crop_handle_id(comp: usize) -> &'static str {

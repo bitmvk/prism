@@ -86,7 +86,7 @@ fn lens_profile(ctx: &Ctx) -> Option<crate::lensfun::Profile> {
 
 #[cfg(test)]
 fn switch(p: &Params, key: &str) -> bool {
-    p.get::<bool>(key).unwrap_or(true)
+    p.at_as::<bool>(&prism_core::ParamPath::key(key)).unwrap_or(true)
 }
 
 #[cfg(test)]

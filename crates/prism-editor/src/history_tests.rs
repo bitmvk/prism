@@ -10,7 +10,7 @@ use prism_core::params::ParamValue;
 use prism_core::tool::ToolId;
 
 fn exposure() -> ParamPath {
-    ParamPath::from("tone.exposure")
+    param_path!("tone.exposure").clone()
 }
 
 fn stack(rt: &Rt) -> Vec<StackEntry> {
@@ -247,7 +247,7 @@ fn undo_during_a_live_drag_cancels_it_first() {
         .find_instance(layer)
         .unwrap()
         .params
-        .get("strokes")
+        .at_as(param_path!("strokes"))
         .unwrap();
     assert!(strokes.is_empty(), "the stroke is nowhere");
 }
@@ -335,7 +335,7 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
         _ => unreachable!(),
     };
     rt.update(|s, _| {
-        let path = ParamPath::from("crop.rect");
+        let path = param_path!("crop.rect").clone();
         let half = prism_core::geom::Rect::from_size(0.5, 0.3);
         crate::set_param_value(s, id, &path, ParamValue::Rect(half), Quality::Final);
     });

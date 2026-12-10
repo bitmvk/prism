@@ -1,8 +1,9 @@
+use prism_core::param_path;
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::params::{Stroke, StrokePoint};
 use prism_core::{
-    Combine, DeviceLimits, Engine, GpuContext, ParamPath, ParamValue, Primaries, Pt, Registry,
+    Combine, DeviceLimits, Engine, GpuContext, ParamValue, Primaries, Pt, Registry,
     RenderRequest, Size, ToolId,
 };
 use std::time::Instant;
@@ -97,7 +98,7 @@ fn main() {
     eng.set_param(
         &mut rec,
         exposure_id,
-        &ParamPath::from("tone.exposure"),
+        param_path!("tone.exposure"),
         ParamValue::Float(1.0),
     )
     .unwrap();

@@ -514,7 +514,7 @@ pub fn serialize_params(
         off = round_up(off, t.align());
         if let Some(spec) = specs.get(i) {
             let v = params
-                .value(&spec.key)
+                .at(&crate::params::ParamPath::key(&spec.key))
                 .cloned()
                 .unwrap_or_else(|| spec.kind.default_value());
             write_value(&spec.kind, &v, off, &mut buf, cx);

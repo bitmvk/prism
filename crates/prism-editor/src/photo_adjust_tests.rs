@@ -13,7 +13,7 @@ use prism_core::edit::InstanceId;
 use prism_core::params::{ParamKind, ParamSpec, Unit};
 
 fn tone(key: &str) -> ParamPath {
-    ParamPath::key("tone").field(key)
+    param_path!("tone").clone().field(key)
 }
 
 fn open_id(rt: &Rt) -> InstanceId {

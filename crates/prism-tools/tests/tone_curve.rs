@@ -1,4 +1,5 @@
 mod common;
+use prism_core::param_path;
 use common::*;
 use prism_core::edit::{EditRecord, SourceId, StackEntry};
 use prism_core::engine::ProbePoint;
@@ -279,13 +280,13 @@ fn v1_records_get_the_new_curves_on_upgrade() {
     rec = reopen(&eng, &rec);
     let p = &rec.find(id).unwrap().params;
     assert_eq!(
-        p.get::<Curve>("luminance").unwrap(),
+        p.at_as::<Curve>(param_path!("luminance")).unwrap(),
         Curve::identity(),
         "point curve gets the identity diagonal"
     );
     for key in ["lum_sat", "hue_hue", "hue_sat", "hue_lum"] {
         assert_eq!(
-            p.get::<Curve>(key).unwrap(),
+            p.at_as::<Curve>(&prism_core::ParamPath::key(key)).unwrap(),
             Curve::flat(0.5),
             "{key} gets the neutral flat curve"
         );

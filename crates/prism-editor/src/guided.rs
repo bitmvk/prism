@@ -247,7 +247,7 @@ pub(crate) fn add_guide(s: &mut State, id: InstanceId) {
 }
 
 pub(crate) fn instance_guides(inst: &Instance) -> Vec<Guide> {
-    let Some(ParamValue::List(items)) = inst.params.at(&prism_core::ParamPath::from("geometry.guides")) else {
+    let Some(ParamValue::List(items)) = inst.params.at(param_path!("geometry.guides")) else {
         return Vec::new();
     };
     let field = |v: &ParamValue, key: &str| match v {
@@ -290,7 +290,7 @@ pub(crate) fn write_guides(s: &mut State, id: InstanceId, guides: &[Guide], qual
     set_param_value(
         s,
         id,
-        &ParamPath::from("geometry.guides"),
+        param_path!("geometry.guides"),
         guides_value(guides),
         quality,
     );

@@ -1,4 +1,5 @@
 
+use prism_core::param_path;
 use prism_core::color::{
     Cct, Chromaticity, ColorSpace, IccParametric, Primaries, TransferFn, TransferTable, bradford, cct_to_xy,
     rgb_matrix,
@@ -245,13 +246,13 @@ fn nested_param_path_lookup_reads_structs_and_lists() {
     let params = Params::default()
         .with("bands", ParamValue::List(vec![band(true, 0.2), band(false, 0.8)]))
         .with("enabled", ParamValue::Bool(true));
-    assert_eq!(params.at_as::<bool>(&prism_core::ParamPath::from("bands.0.enabled")), Some(true));
-    assert_eq!(params.at_as::<bool>(&prism_core::ParamPath::from("bands.1.enabled")), Some(false));
-    assert_eq!(params.at_as::<f32>(&prism_core::ParamPath::from("bands.1.sat")), Some(0.8));
-    assert_eq!(params.at_as::<bool>(&prism_core::ParamPath::from("enabled")), Some(true));
-    assert!(params.at(&prism_core::ParamPath::from("bands.9.enabled")).is_none());
-    assert!(params.at(&prism_core::ParamPath::from("enabled.0")).is_none());
-    assert!(params.at(&prism_core::ParamPath::from("bands.missing")).is_none());
+    assert_eq!(params.at_as::<bool>(param_path!("bands.0.enabled")), Some(true));
+    assert_eq!(params.at_as::<bool>(param_path!("bands.1.enabled")), Some(false));
+    assert_eq!(params.at_as::<f32>(param_path!("bands.1.sat")), Some(0.8));
+    assert_eq!(params.at_as::<bool>(param_path!("enabled")), Some(true));
+    assert!(params.at(param_path!("bands.9.enabled")).is_none());
+    assert!(params.at(param_path!("enabled.0")).is_none());
+    assert!(params.at(param_path!("bands.missing")).is_none());
 }
 
 #[test]
@@ -367,7 +368,7 @@ kind = { float = { default = 0.1, min = 0.0, max = 1.0 } }
     let def = build(pixel);
     assert!(def.identity_at_default);
     let defaults = def.default_params();
-    assert_eq!(defaults.get::<f32>("amount"), Some(0.1));
+    assert_eq!(defaults.at_as::<f32>(param_path!("amount")), Some(0.1));
     let json = serde_json::to_string(&defaults).unwrap();
     assert_eq!(
         serde_json::from_str::<Params>(&json).unwrap(),

@@ -656,9 +656,9 @@ fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
     let r = brush_radius_pt(&l.source.params, &lay.baked, lay.size, lay.aspect);
     let id = l.source.id();
     let adjusting = [
-        Field::from("size"),
-        Field::from("feather"),
-        Field::from("flow"),
+        Field::from(param_path!("size")),
+        Field::from(param_path!("feather")),
+        Field::from(param_path!("flow")),
         Field::Density,
     ]
     .iter()
@@ -672,8 +672,8 @@ fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
     let p = &l.source.params;
     let dab = adjusting.then(|| {
         (
-            1.0 - p.get::<f32>("feather").unwrap_or(50.0) / 100.0,
-            p.get::<f32>("flow").unwrap_or(100.0) / 100.0 * l.density,
+            1.0 - p.at_as::<f32>(param_path!("feather")).unwrap_or(50.0) / 100.0,
+            p.at_as::<f32>(param_path!("flow")).unwrap_or(100.0) / 100.0 * l.density,
         )
     });
     let circle = el()
@@ -899,7 +899,7 @@ pub(crate) fn layer_panel(
     }
     for spec in layer_specs(def) {
         let path = ParamPath::key(&spec.key);
-        let value = l.source.params.value(&spec.key).cloned();
+        let value = l.source.params.at(&prism_core::ParamPath::key(&spec.key)).cloned();
         let value = value.unwrap_or_else(|| spec.kind.default_value());
         c = c.child(match (&spec.kind, &value) {
             (

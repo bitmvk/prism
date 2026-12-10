@@ -1,4 +1,5 @@
 mod common;
+use prism_core::param_path;
 use common::*;
 use prism_core::edit::{EditRecord, SourceId, StackEntry};
 use prism_core::engine::RenderedPixels;
@@ -822,7 +823,7 @@ fn proxy_peak_bytes_50mp() {
         .find(geom)
         .unwrap()
         .params
-        .at_as::<Rect>(&prism_core::ParamPath::from("crop.rect"))
+        .at_as::<Rect>(param_path!("crop.rect"))
         .unwrap();
     set_field(
         &mut rec.find_mut(geom).unwrap().params,

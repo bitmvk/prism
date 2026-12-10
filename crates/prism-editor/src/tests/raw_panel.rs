@@ -247,7 +247,7 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     let switch = |rt: &Runtime<State>, key: &str| {
         let raw = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap();
         let t = raw.tools.iter().find(|t| t.tool.0 == VIGNETTE_CORRECTION);
-        t.and_then(|t| t.params.get::<bool>(key))
+        t.and_then(|t| t.params.at_as::<bool>(&prism_core::ParamPath::key(key)))
     };
     for key in ["vignetting", "distortion", "chromatic_aberration"] {
         assert_eq!(switch(&rt, key), Some(true), "{key} starts on");
@@ -360,7 +360,7 @@ fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
             .find(id)
             .unwrap()
             .params
-            .at_as::<f32>(&prism_core::ParamPath::from("geometry.scale"))
+            .at_as::<f32>(param_path!("geometry.scale"))
             .unwrap()
     };
     let press = |rt: &mut Runtime<State>, key: &str| {
@@ -695,7 +695,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
         rec.find(id)
             .unwrap()
             .params
-            .at_as::<f32>(&prism_core::ParamPath::from("geometry.scale"))
+            .at_as::<f32>(param_path!("geometry.scale"))
             .unwrap()
     };
     assert!(scale(auto) > 100.5, "untouched v5: refit to {}", scale(auto));

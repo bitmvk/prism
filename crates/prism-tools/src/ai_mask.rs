@@ -26,7 +26,7 @@ option_enum!(pub enum Quality default Balanced {
 
 impl Quality {
     pub fn of(p: &Params) -> Self {
-        Self::chosen_at(p, &prism_core::ParamPath::key("quality"))
+        Self::chosen_at(p, param_path!("quality"))
     }
 }
 
@@ -295,7 +295,7 @@ const MIN_RESOLUTION_GAIN_FOR_A_SECOND_PASS: f32 = 1.2;
 const MATTING_INPUT: u32 = 2;
 
 pub fn model_of(p: &Params) -> String {
-    match p.value("model") {
+    match p.at(param_path!("model")) {
         Some(prism_core::ParamValue::Text(t)) => t.clone(),
         _ => String::new(),
     }
@@ -303,7 +303,7 @@ pub fn model_of(p: &Params) -> String {
 
 #[cfg(test)]
 pub(crate) fn unbaked(p: &Params) -> bool {
-    !matches!(p.value("bitmap"), Some(prism_core::ParamValue::Blob(Some(_))))
+    !matches!(p.at(param_path!("bitmap")), Some(prism_core::ParamValue::Blob(Some(_))))
 }
 
 #[cfg(test)]
@@ -589,7 +589,7 @@ fn sample(mask: &ModelMask, x: f32, y: f32) -> f32 {
 pub(crate) fn halo(p: &Params, ctx: &Ctx) -> u32 {
     const FEATHER_THREE_SIGMA_IN_RADII: f32 = 1.5;
     let feather =
-        p.get::<f32>("feather").unwrap_or(0.0).max(0.0) * ctx.scale * FEATHER_THREE_SIGMA_IN_RADII;
+        p.at_as::<f32>(param_path!("feather")).unwrap_or(0.0).max(0.0) * ctx.scale * FEATHER_THREE_SIGMA_IN_RADII;
     UPSAMPLE_REACH + feather.ceil() as u32 + 2
 }
 

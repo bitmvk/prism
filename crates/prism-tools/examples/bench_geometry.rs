@@ -29,7 +29,7 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
 
 fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, path: &str, v: ParamValue) -> f64 {
     let t = Instant::now();
-    eng.set_param(rec, id, &ParamPath::from(path), v)
+    eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), v)
         .unwrap_or_else(|e| panic!("set {path}: {e}"));
     t.elapsed().as_secs_f64() * 1000.0
 }

@@ -1,5 +1,6 @@
 mod common;
 
+use prism_core::param_path;
 use common::*;
 use prism_core::params::WheelVal;
 use prism_core::{BitDepth, EditRecord, Engine, InstanceId, OutputTarget, StackEntry, ToolId};
@@ -185,10 +186,10 @@ fn v1_edits_keep_their_tint_direction() {
         };
         assert_eq!(inst.tool_version, 3);
         assert_eq!(
-            inst.params.get::<WheelVal>("global"),
+            inst.params.at_as::<WheelVal>(param_path!("global")),
             Some(WheelVal::default())
         );
-        let new: WheelVal = inst.params.get(wheel).unwrap();
+        let new: WheelVal = inst.params.at_as(&prism_core::ParamPath::key(wheel)).unwrap();
         assert!(
             (0.0..360.0).contains(&new.hue),
             "{old}° became {}°",
@@ -232,12 +233,12 @@ fn v2_edits_upgrade_to_v3_with_default_global() {
     };
     assert_eq!(inst.tool_version, 3);
     assert_eq!(
-        inst.params.get::<WheelVal>("midtones"),
+        inst.params.at_as::<WheelVal>(param_path!("midtones")),
         Some(v2_wheel),
         "v2 HSV hue must not be re-migrated"
     );
     assert_eq!(
-        inst.params.get::<WheelVal>("global"),
+        inst.params.at_as::<WheelVal>(param_path!("global")),
         Some(WheelVal::default())
     );
     assert!(grey.eng.validate(&grey.rec).is_empty());
@@ -275,15 +276,15 @@ fn upgrading_leaves_wheels_without_a_tint_alone() {
     };
     assert_eq!(inst.tool_version, 3);
     assert_eq!(
-        inst.params.get::<WheelVal>("midtones"),
+        inst.params.at_as::<WheelVal>(param_path!("midtones")),
         Some(luminance_only)
     );
     assert_eq!(
-        inst.params.get::<WheelVal>("shadows"),
+        inst.params.at_as::<WheelVal>(param_path!("shadows")),
         Some(WheelVal::default())
     );
     assert_eq!(
-        inst.params.get::<WheelVal>("global"),
+        inst.params.at_as::<WheelVal>(param_path!("global")),
         Some(WheelVal::default())
     );
 

@@ -1,4 +1,5 @@
 mod common;
+use prism_core::param_path;
 use common::*;
 use prism_core::edit::{SourceId, StackEntry};
 use prism_core::engine::{ExportFormat, Issue, ProbePoint};
@@ -184,7 +185,7 @@ fn raw_block_instances_have_a_source_frame_context() {
     eng.set_param(
         &mut rec,
         clip_id,
-        &prism_core::ParamPath::from("threshold"),
+        param_path!("threshold"),
         ParamValue::Float(0.7),
     )
     .unwrap();
@@ -192,7 +193,7 @@ fn raw_block_instances_have_a_source_frame_context() {
         rec.find(clip_id)
             .unwrap()
             .params
-            .at_as::<f32>(&prism_core::ParamPath::from("threshold")),
+            .at_as::<f32>(param_path!("threshold")),
         Some(0.7)
     );
     let seen = seen
@@ -722,7 +723,7 @@ fn migrate_upgrades_old_params() {
     };
     let s = &ms.mask.layers[0].source;
     assert_eq!(
-        (s.tool_version, s.params.get::<f32>("strength")),
+        (s.tool_version, s.params.at_as::<f32>(param_path!("strength"))),
         (2, Some(0.7))
     );
     assert_eq!(errors(&eng.validate(&rec)), 0);
@@ -1270,13 +1271,13 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
     stack[2]["Tool"]["params"]["mode"] = serde_json::json!({ "enum": 1 });
 
     let opened = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
-    let key = |p: &prism_core::Params, path: &str| p.at_as::<prism_core::params::OptionKey>(&prism_core::ParamPath::from(path));
+    let key = |p: &prism_core::Params, path: &str| p.at_as::<prism_core::params::OptionKey>(&prism_core::ParamPath::parse(&path).unwrap());
     let geometry = &opened.instances()[0].params;
     assert_eq!(key(geometry, "crop.aspect"), Some("4_5".into()));
     assert_eq!(key(geometry, "crop.rotate90"), Some("0".into()));
     assert_eq!(key(&opened.instances()[1].params, "mode"), Some("custom".into()));
     assert_eq!(
-        opened.find(missing).unwrap().params.value("mode"),
+        opened.find(missing).unwrap().params.at(param_path!("mode")),
         Some(&ParamValue::UnresolvedEnumIndex(1)),
         "an index no installed schema can name stays an unresolved index"
     );

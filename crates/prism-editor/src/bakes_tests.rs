@@ -55,7 +55,7 @@ fn rust_tool(id: &str, mode: Option<BakeMode>) -> (ToolDef, Arc<Fixture>) {
     def.callbacks.bake = Some(Arc::new(move |cx: BakeCtx| {
         let f = f.clone();
         Box::pin(async move {
-            let a = cx.params.get::<f32>("amount").unwrap_or(0.0);
+            let a = cx.params.at_as::<f32>(param_path!("amount")).unwrap_or(0.0);
             while f.hold.load(Ordering::SeqCst) && !cx.cancel.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -111,12 +111,12 @@ fn set_amount(rt: &mut Rt, id: InstanceId, a: f32, q: Quality) {
 }
 
 fn amount(rt: &Rt, id: InstanceId) -> f32 {
-    rt.state.find_instance(id).unwrap().params.get::<f32>("amount").unwrap()
+    rt.state.find_instance(id).unwrap().params.at_as::<f32>(param_path!("amount")).unwrap()
 }
 
 fn blob(rt: &Rt, id: InstanceId, key: &str) -> Option<Blob> {
     let rec = rt.state.rec.as_ref()?;
-    match rec.find(id)?.params.value(key)? {
+    match rec.find(id)?.params.at(&prism_core::ParamPath::key(key))? {
         ParamValue::Blob(Some(r)) => rec.blobs().get(r).cloned(),
         _ => None,
     }
@@ -329,9 +329,9 @@ fn only_listed_bake_params_make_a_bake_stale() {
         rt.state.edit(Quality::Final, |rec| rec.find_mut(id).unwrap().params.set(key, v));
     };
     let (mut auto, fx) = rust_tool(AUTO, None);
-    auto.bake_params = Some(vec!["amount".into()]);
+    auto.bake_params = Some(vec![param_path!("amount").clone()]);
     let (mut manual, _) = rust_tool(MANUAL, Some(BakeMode::Manual));
-    manual.bake_params = Some(vec!["amount".into()]);
+    manual.bake_params = Some(vec![param_path!("amount").clone()]);
     let mut rt = with_tools(vec![auto, manual]);
     let id = add(&mut rt, AUTO);
     bakes_land(&mut rt);
@@ -536,7 +536,7 @@ fn bake_signatures_are_forgotten_once_neither_the_record_nor_history_holds_the_b
     let (def, _fx) = rust_tool(MANUAL, Some(BakeMode::Manual));
     let mut rt = with_tools(vec![def]);
     let id = add(&mut rt, MANUAL);
-    let mask_ref = |rt: &Rt| match rt.state.find_instance(id).unwrap().params.value("mask") {
+    let mask_ref = |rt: &Rt| match rt.state.find_instance(id).unwrap().params.at(param_path!("mask")) {
         Some(ParamValue::Blob(Some(r))) => r.clone(),
         other => panic!("no baked mask: {other:?}"),
     };

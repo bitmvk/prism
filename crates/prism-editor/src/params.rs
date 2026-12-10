@@ -45,12 +45,6 @@ impl From<&ParamPath> for Field {
     }
 }
 
-impl From<&str> for Field {
-    fn from(dotted: &str) -> Self {
-        Self::param(ParamPath::from(dotted))
-    }
-}
-
 impl std::fmt::Display for Field {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -119,32 +113,34 @@ pub(crate) fn geometry_follow_ups(
     if def.id.0 != "builtin.geometry" {
         return;
     }
-    let apply = |params: &mut Params, path: &str, v: ParamValue| {
-        let _ = def.apply_param(params, ctx, &ParamPath::from(path), v);
+    let apply = |params: &mut Params, path: &ParamPath, v: ParamValue| {
+        let _ = def.apply_param(params, ctx, path, v);
     };
     if quality != Quality::Interactive && is_scale_reset_under_constrain(params, schema) {
-        apply(params, "geometry.constrain", ParamValue::Bool(true));
-    } else if schema.is("geometry.guides") && !had_guides && has_guides(params) {
-        for key in MANUAL_CORRECTIONS_FIRST_GUIDE_ZEROES {
+        apply(params, param_path!("geometry.constrain"), ParamValue::Bool(true));
+    } else if schema.is(param_path!("geometry.guides")) && !had_guides && has_guides(params) {
+        for key in manual_corrections_first_guide_zeroes() {
             apply(params, key, ParamValue::Float(0.0));
         }
     }
 }
 
-const MANUAL_CORRECTIONS_FIRST_GUIDE_ZEROES: [&str; 3] = [
-    "geometry.vertical",
-    "geometry.horizontal",
-    "geometry.rotate",
-];
+fn manual_corrections_first_guide_zeroes() -> [&'static ParamPath; 3] {
+    [
+        param_path!("geometry.vertical"),
+        param_path!("geometry.horizontal"),
+        param_path!("geometry.rotate"),
+    ]
+}
 
 fn is_scale_reset_under_constrain(params: &Params, schema: &ParamPath) -> bool {
-    schema.is("geometry.scale")
-        && params.at_as::<f32>(&prism_core::ParamPath::from("geometry.scale")) == Some(100.0)
+    schema.is(param_path!("geometry.scale"))
+        && params.at_as::<f32>(param_path!("geometry.scale")) == Some(100.0)
         && prism_tools::geometry_constrain(params)
 }
 
 pub(crate) fn has_guides(p: &Params) -> bool {
-    matches!(p.at(&prism_core::ParamPath::from("geometry.guides")), Some(ParamValue::List(l)) if !l.is_empty())
+    matches!(p.at(param_path!("geometry.guides")), Some(ParamValue::List(l)) if !l.is_empty())
 }
 
 pub(crate) fn write_param(
@@ -258,38 +254,38 @@ pub(crate) fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
     for id in ids {
         let manual = rec.find(id).and_then(|i| {
             i.params
-                .at_as::<bool>(&prism_core::ParamPath::from("geometry.scale_manual"))
+                .at_as::<bool>(param_path!("geometry.scale_manual"))
                 .filter(|m| *m)
-                .and_then(|_| i.params.at_as::<f32>(&prism_core::ParamPath::from("geometry.scale")))
+                .and_then(|_| i.params.at_as::<f32>(param_path!("geometry.scale")))
         });
         let _ = eng.set_param(
             rec,
             id,
-            &ParamPath::from("geometry.constrain"),
+            param_path!("geometry.constrain"),
             ParamValue::Bool(true),
         );
         let Some(def) = rec.find(id).and_then(|i| eng.registry().tool(&i.tool)) else {
             continue;
         };
-        let write = |i: &mut Instance, path: &str, v: ParamValue| {
-            let _ = def.params.write_computed_value(&mut i.params, &ParamPath::from(path), v);
+        let write = |i: &mut Instance, path: &ParamPath, v: ParamValue| {
+            let _ = def.params.write_computed_value(&mut i.params, path, v);
         };
         if let Ok(ctx) = eng.tool_ctx(rec, id)
             && let Some(i) = rec.find_mut(id)
             && !prism_tools::geometry_can_constrain(&i.params, &ctx)
         {
-            write(i, "geometry.constrain", ParamValue::Bool(false));
+            write(i, param_path!("geometry.constrain"), ParamValue::Bool(false));
             continue;
         }
         let refit = rec
             .find(id)
-            .and_then(|i| i.params.at_as::<f32>(&prism_core::ParamPath::from("geometry.scale")));
+            .and_then(|i| i.params.at_as::<f32>(param_path!("geometry.scale")));
         if let (Some(scale), Some(refit)) = (manual, refit)
             && refit < scale
             && let Some(i) = rec.find_mut(id)
         {
-            write(i, "geometry.scale", ParamValue::Float(scale));
-            write(i, "geometry.scale_manual", ParamValue::Bool(true));
+            write(i, param_path!("geometry.scale"), ParamValue::Float(scale));
+            write(i, param_path!("geometry.scale_manual"), ParamValue::Bool(true));
         }
     }
 }

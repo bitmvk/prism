@@ -54,7 +54,7 @@ fn expose(rt: &mut Rt, ev: f32) {
         crate::add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         s.edit(Quality::Final, |rec| {
-            let path = ParamPath::from("tone.exposure");
+            let path = param_path!("tone.exposure").clone();
             eng.set_param(rec, id, &path, ParamValue::Float(ev))
                 .unwrap();
         });
@@ -214,7 +214,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
             .find_instance(id)
             .unwrap()
             .params
-            .get("color")
+            .at_as(param_path!("color"))
             .unwrap()
     };
     assert!(close(color(&rt), want), "{:?} vs {want:?}", color(&rt));
@@ -247,7 +247,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
             .find_instance(id)
             .unwrap()
             .params
-            .get("range")
+            .at_as(param_path!("range"))
             .unwrap()
     };
     let width = range(&rt).hi - range(&rt).lo;
@@ -527,7 +527,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
     tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
     tap_photo(&mut rt, [0.5, 0.5]);
     settled(&mut rt);
-    let tint = crate::current_scalar(&rt.state, id, &ParamPath::from("tint"));
+    let tint = crate::current_scalar(&rt.state, id, param_path!("tint"));
     assert_eq!(tint, Some(150.0));
     for (name, rgb) in [("dark", [1, 1, 2]), ("clipped", [255, 250, 240])] {
         open_flat(&mut rt, name, rgb);
@@ -557,7 +557,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     tap(&mut rt, "tool-builtin.white_balance");
     let id = rt.state.pending.as_ref().unwrap().id();
     rt.update(|s, _| {
-        let path = ParamPath::from("temperature");
+        let path = param_path!("temperature").clone();
         write_param(s, id, &path, Quality::Final, |v| {
             *v = ParamValue::Float(4000.0)
         });
@@ -595,7 +595,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let ctx = rt.state.instance_ctx(id).unwrap();
     let want = (def.callbacks.pick.as_ref().unwrap())(&def.default_params(), &ctx, xyz, false);
     let want = want.params.unwrap();
-    let (t, n) = (want.get::<f32>("temperature").unwrap(), want.get::<f32>("tint").unwrap());
+    let (t, n) = (want.at_as::<f32>(param_path!("temperature")).unwrap(), want.at_as::<f32>(param_path!("tint")).unwrap());
     let get = |key: &str| crate::current_scalar(&rt.state, id, &ParamPath::key(key)).unwrap();
     assert!(
         (get("temperature") / t - 1.0).abs() < 0.12,
@@ -659,7 +659,7 @@ fn answers_for_what_is_gone_are_dropped() {
             s,
             id,
             &tool,
-            &Pick::Param(ParamPath::from("color")),
+            &Pick::Param(param_path!("color").clone()),
             [0.1; 3],
         )
     });
@@ -729,22 +729,22 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
         set_param(
             s,
             id,
-            &ParamPath::from("temperature"),
+            param_path!("temperature"),
             4800.0,
             Quality::Final,
         )
     });
     settled(&mut rt);
     let p = wb_params(&rt, id);
-    assert_eq!(p.get::<prism_core::params::OptionKey>("mode"), Some("custom".into()));
-    assert_eq!(p.get::<f32>("temperature"), Some(4800.0));
-    assert_eq!(p.get::<f32>("tint"), Some(12.0));
+    assert_eq!(p.at_as::<prism_core::params::OptionKey>(param_path!("mode")), Some("custom".into()));
+    assert_eq!(p.at_as::<f32>(param_path!("temperature")), Some(4800.0));
+    assert_eq!(p.at_as::<f32>(param_path!("tint")), Some(12.0));
 
     rt.update(|s, _| {
         set_param(
             s,
             id,
-            &ParamPath::from("temperature"),
+            param_path!("temperature"),
             5210.0,
             Quality::Final,
         )
@@ -752,7 +752,7 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     settled(&mut rt);
     assert_eq!(wb_params(&rt, id), defaults, "Custom at the as-shot pair");
     let before = steps(&rt);
-    rt.update(|s, _| set_param(s, id, &ParamPath::from("tint"), 12.0, Quality::Final));
+    rt.update(|s, _| set_param(s, id, param_path!("tint"), 12.0, Quality::Final));
     settled(&mut rt);
     assert_eq!(wb_params(&rt, id), defaults, "no flip to Custom");
     assert_eq!(steps(&rt), before, "no edit recorded");
@@ -761,7 +761,7 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
         set_param(
             s,
             id,
-            &ParamPath::from("temperature"),
+            param_path!("temperature"),
             4800.0,
             Quality::Final,
         )
@@ -774,13 +774,13 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     tap(&mut rt, &format!("wb-mode-{}-1", id.number()));
     settled(&mut rt);
     let p = wb_params(&rt, id);
-    assert_eq!(p.get::<prism_core::params::OptionKey>("mode"), Some("custom".into()));
-    assert_eq!(p.get::<f32>("temperature"), Some(5210.0));
-    assert_eq!(p.get::<f32>("tint"), Some(12.0));
-    rt.update(|s, _| set_param(s, id, &ParamPath::from("tint"), 30.0, Quality::Final));
+    assert_eq!(p.at_as::<prism_core::params::OptionKey>(param_path!("mode")), Some("custom".into()));
+    assert_eq!(p.at_as::<f32>(param_path!("temperature")), Some(5210.0));
+    assert_eq!(p.at_as::<f32>(param_path!("tint")), Some(12.0));
+    rt.update(|s, _| set_param(s, id, param_path!("tint"), 30.0, Quality::Final));
     tap(&mut rt, &format!("wb-mode-{}-1", id.number()));
     settled(&mut rt);
-    assert_eq!(wb_params(&rt, id).get::<f32>("tint"), Some(30.0));
+    assert_eq!(wb_params(&rt, id).at_as::<f32>(param_path!("tint")), Some(30.0));
 }
 
 #[test]
@@ -790,14 +790,14 @@ fn white_balance_notes_a_file_without_an_as_shot_white() {
     settled(&mut rt);
     let id = rt.state.pending.as_ref().unwrap().id();
     assert!(has_key(&rt, &format!("wb-relative-{}", id.number())));
-    let temp = ParamPath::from("temperature");
+    let temp = param_path!("temperature").clone();
     assert_eq!(crate::current_scalar(&rt.state, id, &temp), Some(6500.0));
     tap(&mut rt, &format!("wb-mode-{}-1", id.number()));
     settled(&mut rt);
     let p = wb_params(&rt, id);
-    assert_eq!(p.get::<prism_core::params::OptionKey>("mode"), Some("custom".into()));
-    assert_eq!(p.get::<f32>("temperature"), Some(6500.0));
-    assert_eq!(p.get::<f32>("tint"), Some(0.0));
+    assert_eq!(p.at_as::<prism_core::params::OptionKey>(param_path!("mode")), Some("custom".into()));
+    assert_eq!(p.at_as::<f32>(param_path!("temperature")), Some(6500.0));
+    assert_eq!(p.at_as::<f32>(param_path!("tint")), Some(0.0));
 }
 
 fn mid_y(rt: &Rt, key: &str) -> f32 {
@@ -828,7 +828,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     let key = format!("eyedropper-{}-#pick", id.number());
     let temp = format!(
         "{}-value",
-        crate::param_key(id, &ParamPath::from("temperature"))
+        crate::param_key(id, param_path!("temperature"))
     );
     let (b, v) = (element_rect(&rt, &face(&key)), element_rect(&rt, &temp));
     assert!(
@@ -877,7 +877,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     });
     rt.frame(1.0 / 60.0);
     let key = format!("eyedropper-{}-range", lum.number());
-    let bar = format!("{}-bar", crate::param_key(lum, &ParamPath::from("range")));
+    let bar = format!("{}-bar", crate::param_key(lum, param_path!("range")));
     let (b, track) = (element_rect(&rt, &face(&key)), element_rect(&rt, &bar));
     let track_top = track[1] + 8.0;
     let bottom = b[1] + b[3];
@@ -912,7 +912,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
         disarm(s);
     });
     rt.frame(1.0 / 60.0);
-    let path = ParamPath::from("color");
+    let path = param_path!("color").clone();
     let key = format!("eyedropper-{}-{}", color.number(), path);
     let reset = format!("{}-reset", crate::param_key(color, &path));
     assert!((mid_y(&rt, &key) - mid_y(&rt, &reset)).abs() < 1.0);

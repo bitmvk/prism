@@ -1,4 +1,5 @@
 mod common;
+use prism_core::param_path;
 use common::*;
 use prism_core::edit::{EditRecord, InstanceId, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{SourceImage, SourcePixels};
@@ -678,7 +679,7 @@ fn freeze_mask_ignores_geometry_above_the_stack() {
     eng.freeze_mask(&mut rec, id).unwrap();
     let ms = rec.find_mask_stack_mut(id).unwrap();
     let bitmap = ms.mask.layers[0].source.params.clone();
-    let Some(prism_core::ParamValue::Blob(Some(r))) = bitmap.value("bitmap") else {
+    let Some(prism_core::ParamValue::Blob(Some(r))) = bitmap.at(param_path!("bitmap")) else {
         panic!("no bitmap");
     };
     let blob = rec.blobs().get(r).unwrap();

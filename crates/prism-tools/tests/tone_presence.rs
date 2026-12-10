@@ -87,7 +87,7 @@ fn scene_at(eng: &Engine, name: &str, w: u32, h: u32) -> EditRecord {
 }
 
 fn set(eng: &Engine, rec: &mut EditRecord, id: prism_core::InstanceId, path: &str, v: f32) {
-    eng.set_param(rec, id, &ParamPath::from(path), ParamValue::Float(v))
+    eng.set_param(rec, id, &ParamPath::parse(&path).unwrap(), ParamValue::Float(v))
         .unwrap_or_else(|e| panic!("set {path} = {v}: {e}"));
 }
 

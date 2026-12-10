@@ -1,7 +1,8 @@
+use prism_core::param_path;
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
 use prism_core::{
-    Combine, DeviceLimits, Engine, GpuContext, ParamPath, ParamValue, Primaries, Pt, Rect,
+    Combine, DeviceLimits, Engine, GpuContext, ParamValue, Primaries, Pt, Rect,
     Registry, RenderRequest, Size, ToolId,
 };
 use std::time::Instant;
@@ -84,7 +85,7 @@ fn main() {
     eng.set_param(
         &mut rec,
         tone_id,
-        &ParamPath::from("tone.exposure"),
+        param_path!("tone.exposure"),
         ParamValue::Float(0.7),
     )
     .unwrap();
@@ -95,7 +96,7 @@ fn main() {
         eng.set_param(
             rec,
             sharpen_id,
-            &ParamPath::from("amount"),
+            param_path!("amount"),
             ParamValue::Float(v),
         )
         .unwrap();

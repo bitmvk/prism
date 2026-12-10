@@ -1,4 +1,5 @@
 mod common;
+use prism_core::param_path;
 use common::*;
 use prism_core::edit::{EditRecord, SourceId};
 use prism_core::io::{SourceImage, SourcePixels};
@@ -60,7 +61,7 @@ fn the_example_bakes_the_subject_and_spares_it() {
 
     let log = runner.0.lock().unwrap().clone();
     assert_eq!(log, vec![("test.threshold".to_string(), Quality::Best, Size::new(W, H))], "the chosen model is not installed, so the first installed runs, at full size since bake_size asks 1024 px");
-    let Some(ParamValue::Blob(Some(r))) = rec.find(id).unwrap().params.value("subject").cloned() else {
+    let Some(ParamValue::Blob(Some(r))) = rec.find(id).unwrap().params.at(param_path!("subject")).cloned() else {
         panic!("no subject blob");
     };
     let blob = rec.blobs().get(&r).unwrap();
@@ -89,5 +90,5 @@ fn without_models_the_bake_fails_with_why() {
     let (eng, mut rec, id) = setup("luau-bake-no-models");
     let e = eng.rebake(&mut rec, id).unwrap_err().to_string();
     assert!(e.contains("no subject model installed"), "{e}");
-    assert!(matches!(rec.find(id).unwrap().params.value("subject"), Some(ParamValue::Blob(None)) | None));
+    assert!(matches!(rec.find(id).unwrap().params.at(param_path!("subject")), Some(ParamValue::Blob(None)) | None));
 }
